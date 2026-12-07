@@ -33,12 +33,12 @@ failure is not a product defect until reproduced separately.
 | SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration PASS; other transitions pending |
 | Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup and automatic 1152 × 900 mode change PASS; manual selection pending |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | UNMEASURED |
-| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup Work Disk and corrected live mount PASS; target-disk guest write and corrected same-PID restart persistence pending |
-| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Baseline A/B completed; software installation still UNMEASURED |
+| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; all three remembered writable volumes returned after corrected same-PID Restart; note save/reopen on system disk PASS; new LiveMount target write pending |
+| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO downloaded, remembered, launched and played; full installer flow pending |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | UNMEASURED |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | UNMEASURED |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | UNMEASURED |
-| Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | UNMEASURED |
+| Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
 | Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Baseline 50b93a87 and candidate b13a71bf package verification PASS; newest menu candidate rebuilding |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
@@ -312,3 +312,138 @@ The reviewed Devices change is integrated at `d14a5816`. A clean full bundle at
 that exact source passed package verification, including the built-in helper,
 Guest Tools, Python and SheepSSL. It remains ad-hoc signed, unpublished and
 unnotarized; its commit archive source offer is explicitly override-unverified.
+
+
+### C — Independent software and document journey
+
+Fresh participant C entered the viewed, stopped Macs list of full bundle
+`d14a5816`, parent PID 70292. Exact lease `20261207-235614.71229` bound guest
+71398. Arm: v02.28 / guest-controlled VM started / installed Dogfood Setup 922 /
+256 MiB / Standard. Initial goals were installing/using a catalogue title and
+bringing in, editing, saving and reopening a supplied disposable note.
+
+The participant expected **Stage Software** to offer games, but it opened
+**Insert a Folder of Mac Files**. They used that route to import the legitimate
+note folder, then found Software Library through the product's own Help.
+Glider PRO downloaded through the catalogue, became a remembered writable copy,
+launched, requested 256 colors, and reached actual Slumberland gameplay. Viewed
+captures show the glider moving and animated candles. No level-completion or
+rendering-correctness benchmark is claimed. A full installer wizard remains
+unmeasured.
+
+The note opened in SimpleText. The coordinator's modern LF fixture displayed
+line-break squares; no line-ending conversion was promised or measured.
+Synthetic controller typing and modifier shortcuts produced literal `a`
+characters. Native System Events keyboard actions and clipboard input recovered
+the task without coordinator navigation coaching. The participant saved a
+readable three-line desktop copy, closed it and reopened the marker and edit.
+Original host input stayed unchanged. This establishes same-session disk saving;
+the participant's Restart persistence goal remained unmet.
+
+A Documents-access alert obstructed one coordinate action. The coordinator viewed
+it but the attempted **Don't Allow** action was refused as the alert disappeared
+from the controller's window inventory. No permission-granted claim is made; the
+unrelated app process was left alone. Later, the coordinator discovered that a
+concurrent hidden lifecycle process could acquire foreground focus. That affects
+interpretation of subsequent synthetic input and is excluded from independent
+host-input acceptance. Initial download, editing and gameplay preceded that
+batch. Future visual trials run without concurrent hidden launches.
+
+The participant exited Glider normally, including its save-game confirmation.
+Parent Restart requests did not produce RESET in the preserved run. Separate
+source/log diagnosis confirms that a request encountered Glider's dialog, released
+the Power key after four idle callbacks, refused unready controls, then stayed
+pending after the candidate disappeared. Further explicit requests could not
+start a fresh sequence. The initial Power-packet delivery cause remains
+unmeasured; the missing retry transition is verified. Full notes and material
+viewed captures: `participant-c/`; root checkpoints: `participant-c-root-observations/`.
+
+### Reviewed power and interface repairs
+
+`ea2e0cde` renames the three folder-only **Stage Software** actions to **Insert
+Folder**, uses request-acknowledgment toasts rather than claiming the guest has
+already restarted/shut down, and gives the custom Power/close decision panel a
+scrollable body with a fixed Cancel footer. Root reproduced the clipped Cancel
+button in the previous bundle; this panel is separate from the generic modal
+footer repaired earlier.
+
+`e97d658a` requires the ready shutdown default control's exact English **Shut
+Down** title. Previously any stable ready default could qualify, including Save;
+Restart already required its named action. Actual-header tests reject foreign,
+empty, prefix/case and localized titles without changing outputs, and a mutation
+removing the guard must fail. The English-only/resource-control bound is explicit;
+localized and OldWorld live compatibility remain unmeasured. An exact label does
+not establish universal Shutdown Manager identity.
+
+`62e23867` admits explicit supersession only before confirmation in WAIT/SETTLE,
+after the owed Power key-up. Confirmation history, acknowledgement, pause and
+completion block rearming. Cleanup retires owner/dwell/audio state and stale
+intent; initial idle-boot queued intent is preserved. Actual handlers/full-FSM
+checks and six unsafe mutations cover the boundary, including foreign Save
+receiving no Return. Signal bits still coalesce requests: there is no queued,
+exactly-once or latest-request-wins claim. Independent reviews found no blocker.
+
+The old run was preserved, then recovered through the product's confirmed Force
+Stop. Its lease records **interrupted**, not normal shutdown. Console RPC pointer
+input was refused for the diagnostic caller; that ownership boundary was not
+bypassed. Ordinary native keyboard navigation remained usable.
+
+### Corrected power, retention and foreign-dialog live acceptance
+
+A clean release-style `62e23867` bundle passed package verification. Its private
+unpublished source offer remains override-unverified and signing remains ad-hoc.
+Root's informed pass used parent 15366 and exact lease
+`20261208-003646.15734`, guest 15893. Arm: v02.28 / guest-controlled VM (positive
+started witness during initial boot) / installed Dogfood Setup 922 / 256 MiB /
+Standard. This pass requested the ADB trace flag; no separate original-delivery
+cause is inferred from that request.
+
+Viewed actual Power panels at 560 × 440 and 520 × 320 retain Cancel completely.
+At minimum size, the choices scroll while Cancel stays fixed; clicking Cancel
+returns to the running Mac. The corrected folder label is visible. The preceding
+bundle's Devices toolbar also showed its first optical item and Software Library;
+the Library action successfully opened the catalogue. Menu tracking was observed,
+not an instrumented count of rebuilds during tracking.
+
+Normal parent Restart produced authentic CUDA RESET in the same PID 15893.
+The retained startup Work Disk was reused without reopening its handle; the
+returned Finder showed **Overnight Work**, **OvernightLiveMount** and **Glider
+PRO**. Reopening the saved system-disk note showed the exact three lines, marker
+and edit. This verifies note persistence and all three remounts; a new write to
+the LiveMount target remains unmeasured.
+
+Root then intentionally modified the disposable note and opened SimpleText's
+Save confirmation. Its copied live default was **Save**. Host shutdown produced
+a balanced Power press/release and observed that same candidate. Two bound,
+nonce-tagged snapshots show the Save prompt still present over **2,000 advancing
+guest ticks**, sampled `$AF0=0000`, and no automatic confirmation/lifecycle marker
+in that request window. Root then chose Save manually. A fresh native shutdown
+request logged explicit supersession of the unconfirmed phase-3 attempt, a fresh
+balanced Power sequence, the real **Shut Down** control ready for 30 guest ticks,
+and authentic CUDA POWERDOWN. NVRAM saved, parent reached Stopped and lease exit
+was **0**. No Force Stop was used on this corrected pass. Evidence:
+`power-live-62e23867/`, including full final boot/lease, exact snapshots and viewed
+persistence/foreign-dialog/default/minimum captures.
+
+### Longer repetitions and gate followups
+
+At clean `5ca823b5`, six more hidden installer cycles each passed with an actual
+180-second settle, verified pointer movement and authentic shutdown/exit 0.
+Arm: v02.28 / guest-controlled VM not started / private writable ATA copies from
+immutable universal 9.2.2 installer media / SHM console. They overlap the end of
+C's session and later informed work, so neither their timings nor the overlapping
+host-input actions are isolation/performance evidence. Artifacts:
+`native-lifecycle-long6/`. All guests were stopped before further gates.
+
+`product-smoke` at clean `5ca823b5` passed 3/3 stages, including 512 Rust tests
+and the real surface tour. Its 104 ignored entries include isolated/retained
+controls and two private-media cases. The explicit private-storage runner then
+passed both real-ISO cases (graft and installed partition reorder) in 61.63
+seconds. New power/UI code still needs its own full branch-tip gates.
+
+CI at `5ca823b5` passed machine, tool, Rust, source and documentation jobs, but
+one e2e admission negative control timed out after 60 seconds with no child output.
+The unchanged private-root case passes locally in 1.60 seconds; the stuck helper
+and a CI-specific cause remain unmeasured. The failed-job rerun then passed on the same source (`run_attempt=2`), without a
+timeout increase or product-code change. Its original cause remains unmeasured. Raw logs:
+`ci-5ca823b5/`. Fresh eligible gates and CI for the new code remain pending.
