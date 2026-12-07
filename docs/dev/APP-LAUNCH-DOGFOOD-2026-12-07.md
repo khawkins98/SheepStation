@@ -74,10 +74,52 @@ No Mac was created in the first attempt. Original notes are preserved as
 | Recover from invalid to valid media | Choosing the original valid ISO replaces the error with green readiness and enables Continue. |
 | Universal Mac OS 9.2.2 ISO | After the bundle fix, UI recognises `v02.28`, checks storage and enables Continue while VMs directory is still absent. |
 | Space/Unicode symlink to valid ISO | Helper resolves and admits the original image. Participant could not resolve the optional symlink through Go to Folder; native chooser case remains unverified. |
-| 4 to 32 GiB | UI updates target size and capacity, with Continue enabled on this host. |
+| 2, 32, then 4 GiB | UI updates target size and capacity; final created disk is 4 GiB. |
+| Blank name | Continue disabled; entering the Dogfood name enables it. |
+| Back and Continue | Valid media, size and entered name survive navigation. |
+| Create & Start | One new Mac is created; default ATI graphics starts the installer at visible Finder. |
+| Install Mac OS | Actual installer finishes copying Mac OS 9.2.2 onto the new disk. |
+| Cancel Eject Installer CD | Installer role and stopped Mac remain available. |
+| Eject CD & Start Mac | Installed disk boots with no optical disc; Mac OS Setup Assistant appears above the desktop. |
+| Native Power menu Restart | After confirming the guest assistant's Quit dialog, the same engine PID restarts and returns to Finder. |
+| Close running display, then Cancel | Four-way safe-close dialog appears in the supervisor; Cancel retains the running guest. |
+| Library Power, Shut Down | Guest POWERDOWN is acknowledged; app returns to Stopped. |
 
-Final recovery, creation and guest lifecycle results are recorded below after the
-informed retest. Unattempted outcomes must not be read as passing.
+Only one disposable Mac was created: `dogfood-setup-922-bace0dc8.sheepvm`, named
+**Dogfood Setup 922**. It is left installed and stopped in the app's library.
+
+## Guest lifecycle evidence
+
+Both runs used **v02.28 ROM, 256 MiB RAM, Coherent Memory, guest-controlled VM**,
+and the default ATI Rage 128 Pro graphics. In-band logs record
+`osVersion=0x0922`, `rom=v02.28`, `vm=on`, and `policy=guest-controlled`.
+
+- Installer arm: universal `macos-922-uni.iso`, read-only CD plus the new 4 GiB
+  writable target. Slot lease binds wrapper PID `76846`, engine PID `77005`, start
+  `1796674618`, run `20261207-211658.76846`. Visible CD Finder and the completed
+  installer were inspected. Native Power → Shut Down produced authentic guest
+  POWERDOWN and exit status 0.
+- Installed arm: the newly installed `Dogfood Setup 922.dsk`, with no optical disc.
+  Slot lease binds wrapper PID `93408`, engine PID `93567`, wrapper start `1796675331`
+  (engine start `1796675332`), run
+  `20261207-212851.93408`. Initial startup reached the guest Setup Assistant. Native
+  Power → Restart elicited its ordinary Quit confirmation; confirming Quit allowed
+  an in-place restart. The log records reset/rebind, a second `osVersion=0x0922`,
+  and a second READY; the engine remained PID `93567`. Finder was visually inspected
+  afterward. Library Power → Shut Down produced authentic guest POWERDOWN, saved
+  NVRAM and exit status 0.
+- Authenticated read-only RPC snapshots check peer PID and carry unique nonces for
+  installation, installed startup and after restart. Each sampled `$AF0` was readable
+  and `0000`. This is a sampled system-error check, not an uninterrupted census of
+  all error transitions. Power receipts also recorded `AF0=0000` before shutdown.
+
+Installation used the visible guest installer. Orca mouse input and captures were
+occasionally delayed; keyboard controls and settled recaptures allowed progress.
+One direct RPC input attempt was correctly refused by the console-owner check;
+no admission change or guest-state patch was used. The auxiliary native controller
+could not address the unbundled development engine. These are controller boundaries,
+not diagnosed product input defects. The guest's personal/network setup was not
+filled out; quitting its assistant for the restart did not invent user details.
 
 ## Validation and follow-up
 
@@ -89,10 +131,21 @@ informed retest. Unattempted outcomes must not be read as passing.
 - Full wrapper dry-run suite: 94 tests PASS.
 - Media-refusal and PRAM-choice frontend suites: 26 tests PASS.
 - Independent read-only review: no remaining blocking findings after fixes.
+- `tools/gates.sh product-smoke`: PASS, 3/3 stages at clean code commit
+  `01c4ab1b573603174587ece747c8ea9ff2838beb`; receipt and logs preserved locally as
+  `product-smoke-01c4ab1b/`. Includes full frontend/Rust checks, UI-test build, and
+  isolated empty/populated/unreadable library surface tours. The production app was
+  kept at a distinct artifact path during the tour and restored afterward; its
+  running PID was never mistaken for a tour fixture.
+- Production app and engine hashes, local logs, lease identities, original participant
+  notes, informed retest notes and selected screenshots are preserved with the evidence.
 
 Potential follow-up: a distinct retry action could make launch-prerequisite
 recovery clearer than choosing the same installer again. This is a discoverability
 hypothesis from a simulated participant, not a measured human-usability result.
 
-Guest installation, installed-disk startup, restart/shutdown and final branch-tip
-gate are pending the informed retest; they are UNMEASURED here until updated.
+Limits: this was a development production-build app using a freshly built external
+engine. Release-helper embedding, signing/notarization, a second clean host,
+OldWorld setup, full-screen/display changes, and space/Unicode native chooser
+selection remain UNMEASURED. No JIT/CPU/MMU/emulator runtime code changed, so
+`make test-jit` is N/A for these app and launcher-script fixes.
