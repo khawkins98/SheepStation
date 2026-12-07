@@ -31,16 +31,16 @@ failure is not a product defect until reproduced separately.
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
 | SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | In progress, participant A |
-| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | In progress, participant A |
+| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI desktop observed; Standard blocked at mode change; fixes pending live retest |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | UNMEASURED |
-| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | In progress, participant A |
+| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Preboot Work Disk mounted and folder created; live mount and restart persistence failed/remaining |
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | In progress, participant A |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | UNMEASURED |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | UNMEASURED |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | UNMEASURED |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | UNMEASURED |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Prerequisite inventory in progress |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Local bundle verified at 50b93a87; built-in helper exercised; candidate rebuild pending |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -132,8 +132,8 @@ Participant A's first-start graphics dialog hid **Start Mac** and **Cancel** bel
 its scroll area at the default 560 × 440 Library size. A source change moves only
 the trailing direct action group into a fixed dialog footer; body content still
 scrolls. Added real-WebView checks cover both default and minimum 520 × 320 sizes,
-button containment and footer stability while scrolling. Build, visual retest and
-independent review are pending; no passing layout claim yet.
+button containment and footer stability while scrolling. Independent review passed;
+the populated tour passed and its default/minimum screenshots were viewed.
 
 ### Reviewed changes queued for live acceptance
 
@@ -150,8 +150,8 @@ App changes `b212261e` and `118b90fe` keep dialog actions visible, correct timeo
 wording, retain running-control scroll position across refreshes for the same Mac,
 and let that column gain width with the window while device menus wrap. Source
 review found no remaining blocker. Typecheck, 38 writable-volume frontend tests,
-2 Rust timeout tests, spec consistency and the updated UI-test build pass. Real
-WebView tour and original-task visual retests are still pending.
+2 Rust timeout tests, spec consistency and the updated UI-test build pass. The
+populated WebView tour passes; running-control and guest-path live retests remain.
 
 B's resumed session opened the preboot Work Disk and created a guest folder.
 Synthetic controller typing produced repeated `a` characters instead of its
@@ -162,3 +162,56 @@ native menu-bar route is absent. Root's nonce-bound checkpoint for bundled helpe
 PID 49636 retained a valid UI snapshot and sampled `$AF0=0000`. The local-network
 permission prompt disappeared before the attempted normal Allow action could be
 confirmed; no permission-granted claim is made.
+
+### B — Completed baseline journey and diagnosed Standard stall
+
+The resumed participant opened the startup Work Disk and created a folder, resized
+and minimized the guest, requested Restart, reached Finder again in the same
+PID 49636, then used normal Shut Down. The retained log authenticates CUDA RESET
+and POWERDOWN. Work Disk was absent in post-restart samples: file persistence
+across that restart is not established, and this needs its own recovery check.
+Synthetic typing, delayed captures and the toolbar's resolution label do not
+prove physical keyboard behavior or the guest's actual resolution.
+
+Bring Display to Front left the native window minimized in both immediate and
+later inventory; controller restore recovered it. Reviewed change `fbd3c826`
+requests restoration only when minimized, preserving the existing maximize policy.
+Live restoration acceptance is pending.
+
+Baseline Standard startup at `20261207-223941.65247`, PID 65406, exited 133 just
+after ROM admission. No matching crash report was found; fresh report mtimes
+belonged to other older events and were excluded by internal PID/time. The
+separate earlier ATI startup failure has the same unexplained signal class.
+Retry `20261207-224027.72270`, PID 72428, required macOS **Don't Reopen** recovery,
+then remained black beyond three minutes. A normal shutdown request did not
+complete. The saved host sample shows the CPU thread blocked acquiring the
+framebuffer mutex during `video_open()` (301/301 samples), with AppKit still
+pumping. Source supports an ownership mismatch between initial main-thread open
+and CPU-thread mode reopen; that mutex has no other remaining SDL3 consumer.
+Reviewed `8e065e3f` removes this obsolete lifetime lock, preserving redraw joins,
+palette and presentation synchronization. Live Standard acceptance is pending.
+After evidence capture, the app's two-step Force Stop reached Stopped and an
+interrupted lease; this is recovery, not a normal guest shutdown. Sampled `$AF0`
+was `0000`, but UI snapshot timed out, so the guest was not scored healthy.
+
+### Candidate startup and test infrastructure limits
+
+The first hidden lifecycle invocation was refused before boot because the source
+tree had pending documentation. The next was inconclusive because the preceding
+Tauri bundle build had removed the standalone NVRAM creator path; rebuilding the
+creator restored it. These are setup failures, not five successful guest runs.
+
+The ready five-attempt batch then consistently exited 5 before guest execution:
+the added EmulOp changes the sealed high-ROM dispatch mirror, but its exact
+manifest still had the previous expected hash. The existing guard correctly
+refused it. A worker regenerated current pins using owned ROMs and added a
+regression through that same production guard; independent review and a new live
+batch are pending. No manifest bypass was used, and this candidate failure is
+separate from baseline's intermittent SIGTRAP.
+
+The graphics footer's populated WebView tour passed in 16.3 seconds; captures at
+560 × 440 and 520 × 320 were viewed. An attempted assets-free simulated-running
+fixture could not affect the app's authoritative running query through the
+controller's script context. Those failures were retained, then that fixture was
+removed. No production mock seam was added. Running scroll/width/wrap coverage
+will use an actual owned guest; it is not claimed from the assets-free tour.
