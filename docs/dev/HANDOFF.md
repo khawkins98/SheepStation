@@ -1,10 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
+<!-- RIGHT-NOW-VERIFIED-AT: b1926a181b2080d24c9709e1e9a63c10b79f3c54 -->
+<!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
+
+> **Public import.** RIGHT NOW reflects the private development state at
+> `c2c6b8bad426123ff94b6f193ad6ae47a6be905f`, imported in `b1926a181b2080d24c9709e1e9a63c10b79f3c54`.
+> Commit IDs below that this history lacks name the private archive.
 
 > **Initial public 1.0 baseline, verified against `d00040c9bf31d432a12403798cc24c6b9544e3b0` on 2026-12-07.**
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline d00040c9bf31d432a12403798cc24c6b9544e3b0..origin/main
+> git fetch && git log --oneline b1926a181b2080d24c9709e1e9a63c10b79f3c54..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
