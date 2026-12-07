@@ -6837,9 +6837,29 @@ void ns_disk_classic_nw_install_tick(void)
 	if (extfs_probe)
 		ns_disk_classic_extfs_probe("pre-install");
 
-	if (image != NULL && !DiskAttachHostVolume(image, read_only)) {
-		fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
-		return;
+	if (image != NULL) {
+		DiskVolumeState retained;
+		if (DiskVolumeStateForPath(image, &retained)) {
+			// Same-PID Restart retains the owned host file but clears guest
+			// registration. DiskOpen must enumerate that same entry, not try
+			// to open the image again or reuse a previous generation's DQE.
+			// read_only is effective: preserve a stricter RO fallback for an
+			// RW request, but never satisfy a requested RO policy with an RW
+			// handle. Named entries without a host window retain their handle;
+			// detach clears the path and window-open marks released handles.
+			if (DiskDriverIsOpen() || retained.installed || retained.drive != 0 ||
+			    retained.host_window || (read_only && !retained.read_only)) {
+				fprintf(stderr, "[DISK-CLASSIC] install ABORTED - retained startup "
+				        "volume is registered, held for host writes, or has incompatible protection\n");
+				return;
+			}
+			fprintf(stderr, "[DISK-CLASSIC] reusing retained startup image '%s' (%s); "
+			        "guest driver will register it anew\n", image,
+			        retained.read_only ? "read-only" : "read-write");
+		} else if (!DiskAttachHostVolume(image, read_only)) {
+			fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
+			return;
+		}
 	}
 
 	const uint32 stub = InstallDiskClassicNW();
@@ -6855,11 +6875,10 @@ void ns_disk_classic_nw_install_tick(void)
 		ns_disk_classic_extfs_probe("post-install");
 
 	if (image == NULL) {
-		// Nothing was attached, so there is no volume to watch for.  Reporting
-		// "NOT MOUNTED after 60s" here would name a mount failure that never
-		// had a candidate.
-		fprintf(stderr, "[DISK-CLASSIC] driver open with no volume; awaiting a runtime "
-		        "attach (#1012)\n");
+		// No named startup image to watch. Retained runtime volumes, if any,
+		// were enumerated by DiskOpen and use their normal mount callbacks.
+		fprintf(stderr, "[DISK-CLASSIC] driver open with no startup image; runtime "
+		        "volumes use normal mount callbacks (#1012)\n");
 		g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		return;
 	}
