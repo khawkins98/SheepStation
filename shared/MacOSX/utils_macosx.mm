@@ -824,39 +824,56 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 	[_sharedFolderMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
 
-	// Rebuild toolbar Devices popup menu cleanly.
+	// Populate a detached menu: refilling one already attached to NSMenuToolbarItem
+	// lets AppKit hide its first real item as the popup title. Assign only after
+	// every item is present, leaving any menu currently being tracked untouched.
 	if (_toolbarDevicesMenu) {
-		[_toolbarDevicesMenu removeAllItems];
+		NSMenu *nextMenu = [[NSMenu alloc] initWithTitle:@"Devices"];
+		[nextMenu setAutoenablesItems:NO];
 		if ([opticalReason length] > 0) {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:opticalReason]];
+			[nextMenu addItem:[self makeDisabledInfoItem:opticalReason]];
 		} else if (canUseOptical) {
-			[_toolbarDevicesMenu addItem:[self makeActionItem:@"Insert Optical Disc…" actionId:@"devices.optical.insert" enabled:YES]];
+			[nextMenu addItem:[self makeActionItem:@"Insert Optical Disc…" actionId:@"devices.optical.insert" enabled:YES]];
 			if (hasDisc) {
 				NSString *ejectTitle = ([opticalLabel length] > 0)
 				    ? [NSString stringWithFormat:@"Eject %@", opticalLabel]
 				    : @"Eject Optical Disc";
-				[_toolbarDevicesMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
+				[nextMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
 			}
+			[nextMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];
 		} else {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
+			[nextMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 		}
-		[_toolbarDevicesMenu addItem:[NSMenuItem separatorItem]];
+		[nextMenu addItem:[NSMenuItem separatorItem]];
 		if ([workDiskReason length] > 0) {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:workDiskReason]];
+			[nextMenu addItem:[self makeDisabledInfoItem:workDiskReason]];
 		} else if (canUseWritable) {
 			if (workDiskOnMac) {
-				[_toolbarDevicesMenu addItem:[self makeActionItem:@"Open Work Disk" actionId:@"devices.workdisk.open" enabled:YES]];
+				[nextMenu addItem:[self makeActionItem:@"Open Work Disk" actionId:@"devices.workdisk.open" enabled:YES]];
 			} else {
-				[_toolbarDevicesMenu addItem:[self makeActionItem:(hasWorkDisk ? @"Attach Work Disk" : @"Create Work Disk…")
+				[nextMenu addItem:[self makeActionItem:(hasWorkDisk ? @"Attach Work Disk" : @"Create Work Disk…")
 				                                         actionId:@"devices.workdisk.attach"
 				                                          enabled:YES]];
 			}
 		} else {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:@"Work Disk Unavailable"]];
+			[nextMenu addItem:[self makeDisabledInfoItem:@"Work Disk Unavailable"]];
 		}
-		[_toolbarDevicesMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
-		[_toolbarDevicesMenu addItem:[NSMenuItem separatorItem]];
-		[_toolbarDevicesMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+		[nextMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
+		[nextMenu addItem:[NSMenuItem separatorItem]];
+		[nextMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+
+		// Initial seeding precedes toolbar creation. Later syncs replace every
+		// installed Devices item before releasing our ownership of the old menu.
+		if (@available(macOS 10.15, *)) {
+			for (NSToolbarItem *item in [_toolbar items]) {
+				if ([[item itemIdentifier] isEqualToString:SSToolbarDevicesId] &&
+				    [item isKindOfClass:[NSMenuToolbarItem class]]) {
+					[(NSMenuToolbarItem *)item setMenu:nextMenu];
+				}
+			}
+		}
+		[_toolbarDevicesMenu release];
+		_toolbarDevicesMenu = nextMenu;
 	}
 
 	// Rebuild Window menu open Macs list.
