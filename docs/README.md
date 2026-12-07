@@ -168,6 +168,8 @@ roughly 14 such names in the active docs no longer resolve. They record *where* 
 done, not somewhere you can still check out; the issue and PR numbers beside them are the durable
 pointer.
 
+Website source, local preview, artwork credits, and manual Pages deployment: [website README](../website/README.md).
+
 ## Private development archive
 
 **Maintainer access on request.** These links point into the private repository

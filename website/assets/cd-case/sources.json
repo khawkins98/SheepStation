@@ -1,0 +1,16 @@
+{
+  "builder": "tools/build-cd-case.py",
+  "packagingInspiration": {
+    "title": "Copland Developer Release: Tools Edition",
+    "sharedBy": "u/MrFahrenheit_451",
+    "community": "r/VintageApple",
+    "url": "https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/"
+  },
+  "screenshots": [
+    "ie5-sheepssl.webp"
+  ],
+  "artPanels": [
+    "copland-studies/silicon/art.webp"
+  ],
+  "note": "Losslessly encoded WebP pixels embedded unchanged. SVG type and layout remain editable. All 3-D transforms belong to cd-case.js."
+}

@@ -1,6 +1,6 @@
 # Getting started, by tier
 
-> **Status:** Active · **Created:** 2026-10-19 · **Owner issue:** [#2527](https://github.com/khawkins98/NewSheep/issues/2527)
+> **Status:** Active · **Created:** 2026-10-19
 > **Why this doc exists:** a newcomer should be able to tell, before installing anything, what
 > each kind of work needs. Each tier lists exactly what to have and which commands to run.
 
@@ -29,7 +29,7 @@ from elsewhere:
 | Homebrew packages | `brew bundle --file=Brewfile` from the repository root | Build, tests, tooling (each line says why) |
 | Node 26 and pnpm | `node@26` from the Brewfile (CI uses 26), or your own Node manager; install corepack (`npm install -g corepack` or `brew install corepack`, since Node 26 no longer bundles it) and run `corepack enable` in `SheepStation/`, which uses the pnpm version pinned in `package.json` | SheepStation, `make e2e-smoke`, golden journey |
 | Rust (stable) | [rustup](https://rustup.rs) | SheepStation's Tauri backend, and the native NVRAM creator the 9.2.2 `make e2e*` lanes need |
-| Python 3.11+ | `python3` on `PATH` (CI uses 3.12), for example `brew install python`. The Command Line Tools' `/usr/bin/python3` is 3.9 and too old: `sheep` stops with `sheep: needs Python 3.11 or newer, found 3.9.x ...` and the fix ([#2571](https://github.com/khawkins98/NewSheep/issues/2571)) | `sheep`, gates, the e2e venv that `make` creates |
+| Python 3.11+ | `python3` on `PATH` (CI uses 3.12), for example `brew install python`. The Command Line Tools' `/usr/bin/python3` is 3.9 and too old: `sheep` stops with `sheep: needs Python 3.11 or newer, found 3.9.x ...` and prints the fix | `sheep`, gates, the e2e venv that `make` creates |
 | capstone Python bindings | `python3 -m pip install capstone` (optional) | Disassembly and diagnostic tools only |
 
 To see what is missing without installing anything, run
@@ -62,6 +62,29 @@ cd ../..                  # SheepShaver/
 make build
 make doctor
 ```
+
+**Configure and compile-cache details:**
+
+- `autogen.sh` requires the `SheepShaver/src/Unix` working directory. A failed generator stops setup
+  with a nonzero status (including with `NO_CONFIGURE=1`); fix the reported failure before running
+  `configure` or building.
+- **Re-run `autogen.sh` and `configure` whenever `configure.ac` or a `Makefile.in` changes** (common
+  after `git pull`). The build refuses rather than producing a stale binary
+  (`FATAL: Makefile.in/configure.ac is newer than the configured Makefile`); remove
+  `SheepShaver/src/Unix/obj` and re-run from the repository root.
+- **Shared compile cache (`ns-ccache`).** Passing `CC="$PWD/../../tools/ns-ccache gcc"` and
+  `CXX="$PWD/../../tools/ns-ccache g++"` routes compiles through
+  [`SheepShaver/tools/ns-ccache`](../SheepShaver/tools/ns-ccache) (`brew install ccache`; falls back
+  to the compiler directly if `ccache` is absent). Unlike plain `CC="ccache gcc"`, `ns-ccache` sets
+  `CCACHE_BASEDIR` to the checkout root and disables directory hashing so worktrees share one cache
+  even with `-g` debug info (note that cached debug info can name the worktree that first compiled
+  an object). `sheep doctor` reports `compile-cache`, and `ccache -s` shows the hit rate. The native
+  NVRAM creator (`make -C SheepShaver nvram-creator`) uses a separate content-keyed cache rather
+  than a shared `CARGO_TARGET_DIR` (see [TESTING.md](TESTING.md#native-nvram-on-the-ordinary-922-lanes)).
+- **Emulator-only rebuilds.** After configuring, `make -C SheepShaver build-ss` rebuilds only the
+  emulator; `make -C SheepShaver build` also builds the ROM harness. The recommended standalone
+  `--without-gtk` build has no in-app preferences UI — use SheepStation, `sheep boot`, or edit
+  `~/.sheepshaver_prefs`.
 
 Then the offline tests, from `SheepShaver/`:
 
@@ -103,21 +126,17 @@ choose **New Mac → Mac OS 9.2.2**, and select the installer. The app checks th
 ROM inside it before creating anything.
 
 **SheepStation with a built-in engine.** `pnpm build:release` instead of `pnpm build` makes an
-arm64-only (Apple Silicon; no Intel or universal build) app carrying its own SheepShaver,
+arm64-only (Apple silicon; no Intel or universal build) app carrying its own SheepShaver,
 libraries, and Python 3.13 for its launcher scripts, so it opens to **No Macs yet** and runs
-without a checkout, Homebrew, or Python 3.11+ ([#2543](https://github.com/khawkins98/NewSheep/issues/2543)). Its minimum macOS comes from the newest
-`minos` among bundled binaries (26.2 as of 2026-10-19), and licence notices live in
-`Contents/Resources/Licenses/`. Because it is signed ad hoc rather than notarised with a
-Developer ID ([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), macOS quarantines downloaded copies and blocks the first double-click with
-**"SheepStation.app" Not Opened** — follow the one-time Gatekeeper steps (and see packaging/override
+without a checkout, Homebrew, or Python 3.11+. Its minimum macOS comes from the newest
+`minos` among bundled binaries (macOS Tahoe 26.2 as of release packaging), and license notices live
+in `Contents/Resources/Licenses/`. Because pre-release builds are ad-hoc signed rather than
+notarized with a Developer ID, macOS quarantines downloaded copies and blocks the first double-click
+with **"SheepStation.app" Not Opened** — follow the one-time Gatekeeper steps (and see packaging
 details) in [Release app with a built-in engine](../SheepStation/README.md#release-app-with-a-built-in-engine).
-A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v0.1.0-alpha.N`). It
-also needs a GPL source offer that resolves. This is checked before the engine build, so a missing
-tag or offer fails in seconds. Until the public repository exists, a pre-cutover private build names
-the private archive:
-`NS_RELEASE_TAG=v0.1.0-alpha.N NS_SOURCE_OFFER_URL=https://github.com/khawkins98/NewSheep pnpm build:release`.
-After cutover, no override is needed.
-To test a downloaded copy on a second, clean Mac, follow
+A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.1`), and a
+GPL source offer that resolves (checked before the engine build so a missing tag or offer fails in
+seconds). To test a downloaded copy on a second, clean Mac, follow
 [dev/RELEASE-CLEAN-MAC-TEST.md](dev/RELEASE-CLEAN-MAC-TEST.md).
 
 **Standalone `sheep boot`.** Put the installer where the launcher finds it: either copy or symlink
@@ -138,7 +157,7 @@ assets in the manifest (other ROMs, 9.0.4/9.1/9.2.1 media, research disks) are o
 appear as one grouped warning, not as failures. Every warning names its remedy. One exception
 looks like a failure but is not: under **Test tiers**, `[FAIL] [boot] variations — needs
 rom-oldworld` means only that the advanced variations cannot run; it does not change `READY` or
-the exit status ([#2570](https://github.com/khawkins98/NewSheep/issues/2570)). Likewise `[FAIL] [boot] e2e — needs nvram-creator` does not change
+the exit status. Likewise `[FAIL] [boot] e2e — needs nvram-creator` does not change
 `READY`: it means the native NVRAM creator is not built yet, which only the tier 3 lanes need
 (see [tier 3](#3-make-e2e-and-the-golden-journey)).
 
@@ -156,8 +175,34 @@ make boot SHEEP_ARGS="--gui --timeout 900"      # a longer session
 To check that a boot reached the Finder without watching, run `make e2e` (tier 3).
 
 `tools/sheep boot --optical /path/to/installer.iso` boots a specific image without staging it.
+To boot supported media without modifying the source:
+
+```sh
+cd SheepShaver
+tools/sheep boot --media /path/to/prepared-ata6.dsk
+```
+
+Automatic `--media` accepts bootable physical CDs or prepared ATA disks whose selected HFS partition
+is physical APM index 6 (ATA6 copies preserve geometry and guest writability; CDs use the locked
+compatibility wrapper; bare volumes are refused). With `--profile` omitted, `sheep boot` extracts
+the admitted ROM from the selected boot volume (use `--rom FILE` for a validated manual override).
+Run `tools/sheep profiles` to list named recipes (supported 9.2.2 first, advanced/legacy labeled).
 [`assets/README.md`](../assets/README.md) gives the full lookup order (environment variable,
-`assets/`, `~/.config/sheep/assets.toml`).
+`assets/`, `~/.config/sheep/assets.toml`), and [`SheepShaver/tools/README.md`](../SheepShaver/tools/README.md)
+documents source roles and partition limits.
+
+**Direct executable vs. developer diagnostics:**
+
+- The direct `./SheepShaver` binary in `SheepShaver/src/Unix/` reads `~/.sheepshaver_prefs` (written
+  by `make setup` for the legacy OldWorld 8.6 path). Use it only for your own interactive,
+  single-instance personal VM (`./SheepShaver` for JIT, or `NS_USE_JIT=0 ./SheepShaver` for the
+  interpreter).
+- For repository diagnostics, never kill SheepShaver by process name or reuse another run's writable
+  disk — use `sheep boot --profile <name>` or `ss-slot-boot.sh` with an explicit `--profile` or
+  `--prefs` (for example, the advanced 9.2.1 `heavy-baseline` diagnostic control:
+  `SheepShaver/tools/sheep boot --profile heavy-baseline` or
+  `SheepShaver/tools/ss-slot-boot.sh --profile heavy-baseline --env 'NS_USE_JIT=0'`). See
+  [`SheepShaver/tools/README-slots.md`](../SheepShaver/tools/README-slots.md).
 
 ## 3. `make e2e` and the golden journey
 
@@ -231,11 +276,9 @@ they still work on a best-effort basis and are what some maintainer research run
 | Other Mac OS 9 pairings | `iso-904`, `iso-91` and their ROMs | named `newworld-e2e-v02xx` profiles |
 | Maintainer workload media | Photoshop and AppleWorks disks, the games disk and game CDs, benchmark disks | `make e2e-newworld-photoshop`, `e2e-newworld-appleworks`, `e2e-bench`, the ATI game census |
 
-The maintainer workload media live on one maintainer's machine and are not distributed.
-[`MAINTAINER-MEDIA-RECIPES.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md) records how each
-disk was built, whether it can be rebuilt from named inputs, and which irreplaceable disks are
-kept in the maintainer's private store ([#2527](https://github.com/khawkins98/NewSheep/issues/2527)). The
-[asset inventory](planning/newsheep/ASSETS-AND-TOOLING.md) records what exists.
+The maintainer workload media live on one maintainer's machine and are not distributed (recipes are
+archived in the private development archive). The [asset inventory](planning/newsheep/ASSETS-AND-TOOLING.md)
+records what exists.
 
 Gate tiers that need these assets (for example `make e2e-oldworld` inside `tools/gates.sh full`)
 are a maintainer concern. A missing asset is reported as UNMEASURED, never as passing:

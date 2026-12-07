@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<title>Get started — SheepStation</title>
+<meta name="description" content="Step-by-step setup guide for installing Mac OS 9.2.2 in SheepStation on Apple silicon, from gathering your installer ISO to launching Guest Tools.">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="setup-booklet.css">
+</head>
+<body data-page="setup">
+<a href="#main" class="skip">Skip to content</a>
+<div class="wrap">
+<header class="mast">
+<a class="brand" href="index.html">
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
+<nav aria-label="Main navigation">
+<a href="product.html">Features</a>
+<a href="setup.html" aria-current="page">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html">Download</a>
+</nav>
+</header>
+<main id="main" class="setup-booklet">
+<header class="booklet-welcome">
+ <div>
+<p class="kicker">SheepStation · Get started</p>
+<h1>Say hello to <br>your new old Mac.</h1>
+<p class="booklet-intro">A familiar desktop is waiting. Let’s get you there.</p>
+ <nav class="booklet-contents" aria-label="In this guide">
+<a href="#before-you-start">
+<span>1</span> Gather a few things</a>
+<a href="#create-your-mac">
+<span>2</span> Make it your Mac</a>
+<a href="#first-start">
+<span>3</span> Meet the desktop</a>
+<a href="#start-exploring">
+<span>4</span> Find your way around</a>
+</nav>
+</div>
+ <figure>
+<div class="macbook-frame">
+<div class="macbook-lid">
+<div class="macbook-notch" aria-hidden="true"></div>
+<div class="macbook-screen">
+<div class="macbook-menubar" aria-hidden="true">
+<span class="macbook-menubar-left"><span>SheepStation</span><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></span>
+<span class="macbook-menubar-right">5:49 PM</span>
+</div>
+<div class="macbook-desktop">
+<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside a native SheepStation window on a MacBook" width="640" height="520" fetchpriority="high">
+</div>
+</div>
+</div>
+<div class="macbook-base" aria-hidden="true"></div>
+</div>
+<figcaption>Mac OS 9.2.2 in a native SheepStation macOS window.</figcaption>
+</figure>
+</header>
+<section class="booklet-spread" id="before-you-start">
+ <header>
+<p class="booklet-folio">1 / Before you start</p>
+<h2>What will I need?</h2>
+<p>Your Mac, SheepStation, and your own Mac OS 9.2.2 installer.</p>
+</header>
+ <div class="booklet-inventory">
+ <figure>
+<img src="assets/library-current.webp" alt="The SheepStation Library on macOS" width="560" height="440" loading="lazy">
+<figcaption>
+<h3>Your modern Mac</h3>
+<p>An Apple silicon Mac running macOS Tahoe 26.2 or later for packaged pre-release builds (building from source may work on earlier releases).</p>
+<a href="https://github.com/khawkins98/sheepstation/releases">GitHub Releases (v1.0.0-rc.1 soon) ↗</a>
+<p>Free and open source (GPL-2.0-or-later)—or <a href="https://github.com/khawkins98/sheepstation#build">build from source today ↗</a>.</p>
+</figcaption>
+</figure>
+ <figure>
+<img src="assets/editorial-cd-stack.webp" alt="A stack of CD jewel cases" width="1229" height="1280" loading="lazy">
+<figcaption>
+<h3>Your Mac OS installer</h3>
+<p>A legally obtained universal Mac OS 9.2.2 installer ISO (avoid the 2013 “MacOS9Lives” edition). The matching ROM is inside—no separate ROM file needed. <a href="download.html#installer">Finding the installer →</a></p>
+</figcaption>
+</figure>
+ <figure>
+<img src="assets/editorial-floppies.webp" alt="A small collection of floppy disks" width="1536" height="1024" loading="lazy">
+<figcaption>
+<h3>A little room to grow</h3>
+<p>Space for your system disk and apps. Fresh disks range from 2 to 32 GB (4 GB by default).</p>
+</figcaption>
+</figure>
+ </div>
+ <aside class="booklet-footnote">
+<strong>First launch.</strong> Pre-release builds aren’t notarized by Apple yet. If macOS warns on first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="download.html">Read the pre-release notes →</a>
+<br>Mac OS and Apple ROMs are never included. Packaged builds are self-contained and need no Homebrew, source checkout, or Python.</aside>
+</section>
+<section class="booklet-spread" id="create-your-mac">
+ <header>
+<p class="booklet-folio">2 / Make it your Mac</p>
+<h2>How do I set up my Mac?</h2>
+<p>The New Mac assistant keeps every choice in one place.</p>
+</header>
+ <div class="booklet-diagram booklet-assistant">
+ <figure class="booklet-screen">
+<a href="assets/setup-live-20261203/setup-disk-choices.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: New Mac assistant recognizing the Mac OS 9.2.2 installer and offering a 4 GB system disk">
+<img src="assets/setup-live-20261203/setup-disk-choices.webp" alt="New Mac assistant recognizing the Mac OS 9.2.2 installer and offering a 4 GB system disk" width="600" height="660" loading="lazy">
+</a>
+<figcaption>Installer verified. System disk ready to create.</figcaption>
+</figure>
+ <ol class="booklet-directions">
+<li>
+<h3>Choose New Mac.</h3>
+<p>Open SheepStation and choose <strong>New Mac…</strong>. Mac OS 9.2.2 is selected by default; older releases sit under Advanced.</p>
+</li>
+<li>
+<h3>Bring the installer.</h3>
+<p>Select or drag in your universal Mac OS 9.2.2 installer ISO. SheepStation verifies the ROM inside and keeps the ISO read-only.</p>
+</li>
+<li>
+<h3>Name it and pick a disk size.</h3>
+<p>Give your Mac a name and choose a system disk size. SheepStation creates a fresh, ready-to-install disk automatically.</p>
+</li>
+</ol>
+ </div>
+ <p class="booklet-footnote">Importing an existing Classic Mac disk? Keep a separate backup first.</p>
+</section>
+<section class="booklet-spread" id="first-start">
+ <header>
+<p class="booklet-folio">3 / Meet the desktop</p>
+<h2>What happens when I start it?</h2>
+<p>A few old friends make an appearance.</p>
+</header>
+ <div class="booklet-diagram booklet-first-start">
+ <ol class="booklet-directions" start="4">
+<li>
+<h3>Install Mac OS.</h3>
+<p>Start your new Mac, run the Mac OS installer, and choose your newly created disk as the destination. Shut down the guest when installation finishes.</p>
+</li>
+<li>
+<h3>Boot from your new disk.</h3>
+<p>Choose <strong>Eject Installer CD…</strong>, then <strong>Eject CD &amp; Start Mac</strong>. Your Mac starts from its new disk and heads straight for the Finder.</p>
+</li>
+<li>
+<h3>There it is.</h3>
+<p>Your Mac opens in its own native macOS window, with power, device, and display controls right above the desktop.</p>
+</li>
+</ol>
+ <div class="booklet-desktop-sequence">
+<figure>
+<a href="assets/setup-live-20261103/macos-installer.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Mac OS 9.2.2 installer ready to install onto the newly created disk">
+<img src="assets/setup-live-20261103/macos-installer.webp" alt="The live Mac OS 9.2.2 installer ready to install onto the newly created disk" width="640" height="480" loading="lazy">
+</a>
+</figure>
+<figure>
+<a href="assets/console-native-finder.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Mac OS 9.2.2 Finder desktop in a native SheepStation macOS window">
+<img class="window-capture" src="assets/console-native-finder.webp" alt="Mac OS 9.2.2 Finder desktop in a native SheepStation macOS window with the toolbar above it" width="640" height="520" loading="lazy">
+</a>
+<figcaption>Install onto your new disk, then boot straight into the Finder.</figcaption>
+</figure>
+</div>
+ </div>
+</section>
+<section class="booklet-spread" id="start-exploring">
+ <header>
+<p class="booklet-folio">4 / Find your way around</p>
+<h2>Where do I go from here?</h2>
+<p>Start with something familiar, then see what else fits.</p>
+</header>
+ <div class="booklet-diagram booklet-explore">
+ <figure class="booklet-screen">
+<a href="assets/setup-guest-tools.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Setup Guest Tools wizard checklist on the Mac OS 9 desktop">
+<img src="assets/setup-guest-tools.webp" alt="Setup Guest Tools checklist on the Mac OS 9 desktop, with certificate, time-zone, network, shared folder, and system report options" width="640" height="480" loading="lazy">
+</a>
+<figcaption>The Setup Guest Tools wizard inside Mac OS 9.2.2.</figcaption>
+</figure>
+ <div class="booklet-explore-notes">
+<article>
+<h3>Open the toolbox.</h3>
+<p>Insert <strong>Guest Tools</strong> from <strong>Mac Settings → CD/DVD</strong> and run <strong>Setup Guest Tools</strong> to sync your time zone, check networking, or <a href="product.html#secure-web">enable HTTPS in classic browsers</a>.</p>
+</article>
+<article>
+<h3>Bring something along.</h3>
+<p>Move Classic apps with a Work Disk so resource forks stay intact, or browse the Software Library for freeware and demos.</p>
+<a href="product.html#files">Moving files →</a>
+</article>
+<article>
+<h3>Make yourself at home.</h3>
+<p>Keep multiple Macs in your Library—each running Mac gets its own native window in Command-Tab.</p>
+<a href="product.html">Explore all features →</a>
+</article>
+</div>
+ </div>
+ <aside class="booklet-footnote">
+<strong>Pre-release software.</strong> Keep backups and <a href="download.html#limits">check known limits</a>. Spot a bug? Choose <strong>Help → Create Bug Report</strong> in SheepStation.</aside>
+</section>
+<p class="booklet-source">Layout inspiration: the original <a href="https://archive.org/details/imacbooklet/mode/2up">iMac booklet, preserved on Internet Archive ↗</a>. All screenshots and artwork are from the SheepStation project.</p>
+</main>
+<footer class="footer">
+<span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="story.html">Project story</a>
+<a href="download.html">Download</a>
+<a href="credits.html">Sources &amp; credits</a>
+<a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
+</span>
+</footer>
+</div>
+</body>
+</html>

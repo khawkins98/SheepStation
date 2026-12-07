@@ -1,0 +1,69 @@
+/* Homepage magazine composition: hero, two-column cutouts, and closing moon panel. */
+.hybrid-selected .hybrid-hero{align-items:stretch}
+.hybrid-selected .hybrid-hero h1{white-space:pre-line;font-size:64px;line-height:1.04;letter-spacing:-2.5px;margin-bottom:20px;text-wrap:balance}
+.hybrid-selected .hybrid-hero .device-art{margin:0;min-height:0;display:flex;flex-direction:column;justify-content:center;background:#fff;overflow:visible}
+.hybrid-selected .hybrid-hero .device-art figcaption{font-size:11px;line-height:1.5;text-align:center;color:#666;max-width:440px;margin:0 auto;padding:8px 12px}
+
+.under-hood{padding:62px 0 45px}
+.under-hood>h2{font:bold clamp(36px,4.3vw,61px)/1.05 Arial,Helvetica,sans-serif;letter-spacing:-2.5px;white-space:pre-line;margin:17px 0 25px;max-width:960px;text-wrap:balance}
+.under-hood-intro{font-size:19px;line-height:1.6;max-width:800px!important;margin-bottom:35px}
+
+/* Period magazine flow: semantic topics stay separate for reading and deep links,
+   without card boxes. Wrapping per-entry widths in :where() keeps specificity low
+   so responsive breakpoints cleanly override every entry. */
+.engineering-flow{column-count:2;column-gap:54px;margin:38px 0 26px}
+.engineering-entry{break-inside:avoid;display:flow-root;margin:0 0 27px;border:0;padding:0;background:transparent}
+.engineering-entry .entry-art{width:145px;height:100px;object-fit:contain;image-rendering:auto}
+.engineering-entry.image-left .entry-art{float:left;margin:2px 19px 9px 0}
+.engineering-entry.image-right .entry-art{float:right;margin:2px 0 9px 19px}
+.engineering-entry h3{display:inline;font:800 21px/1.4 Arial,Helvetica,sans-serif;letter-spacing:-.25px;margin:0}
+.engineering-entry h3::after{content:' ';white-space:pre}
+.engineering-entry p{display:inline;font:17px/1.65 Georgia,'Times New Roman',serif;margin:0;text-wrap:pretty}
+:where(.engineering-entry.entry-jit) .entry-art{width:128px;height:128px}
+:where(.engineering-entry.entry-altivec) .entry-art{width:104px;height:158px}
+:where(.engineering-entry.entry-graphics) .entry-art{width:176px;height:124px}
+:where(.engineering-entry.entry-window) .entry-art{width:170px;height:138px;border-radius:6px;box-shadow:0 4px 12px #0000001a;outline:1px solid #00000014}
+:where(.engineering-entry.entry-sound) .entry-art{width:175px;height:127px}
+:where(.engineering-entry.entry-setup) .entry-art{width:160px;height:105px}
+:where(.engineering-entry.entry-software) .entry-art{width:121px;height:170px}
+:where(.engineering-entry.entry-files) .entry-art{width:145px;height:112px}
+:where(.engineering-entry.entry-library) .entry-art{width:164px;height:125px}
+:where(.engineering-entry.entry-backup) .entry-art{width:137px;height:157px}
+:where(.engineering-entry.entry-network) .entry-art{width:177px;height:104px}
+:where(.engineering-entry.entry-pram) .entry-art{width:213px;height:81px}
+
+/* Attribution and onward links are distinct rows so links don't strand mid-wrap. */
+.engineering-tail{display:block;border-top:1px solid #bbb;padding-top:20px;font-size:14px}
+.engineering-tail p{max-width:none;margin:0 0 12px;line-height:1.6;font-weight:bold}
+.engineering-tail nav{display:flex;gap:8px 28px;flex-wrap:wrap}
+.engineering-tail nav a{display:inline-flex;align-items:center;min-height:40px;white-space:nowrap;padding:0}
+
+.moon-ad{max-width:1000px;margin:48px auto 0;display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr);align-items:center;gap:clamp(16px,3vw,34px);padding:clamp(16px,3vw,30px);background:var(--site-panel);border-top:3px solid var(--site-accent)}
+.moon-ad>img{display:block;width:100%;height:auto}
+.moon-caption h2{font:normal clamp(30px,4vw,48px)/1.08 Georgia,serif;letter-spacing:-.03em;margin:0 0 16px}
+.moon-caption a{display:inline-flex;align-items:center;min-height:44px}
+
+@media(max-width:900px){
+  .hybrid-selected .hybrid-hero h1{font-size:51px}
+  .engineering-flow{column-gap:30px}
+  .engineering-entry .entry-art{width:120px;height:96px}
+  .engineering-entry.entry-pram .entry-art{width:150px;height:56px}
+  .engineering-entry p{font-size:16px}
+  .engineering-entry h3{font-size:19px}
+}
+@media(max-width:740px){
+  .hybrid-selected .hybrid-hero h1{font-size:46px;letter-spacing:-2px}
+  .hybrid-selected .hybrid-hero .device-art{padding-bottom:22px}
+  .under-hood>h2{font-size:38px;letter-spacing:-1.5px}
+  .under-hood-intro{font-size:17px}
+  .engineering-flow{column-count:1;margin-top:28px}
+  .engineering-entry{margin-bottom:29px}
+  .engineering-entry .entry-art{width:137px;height:105px}
+  .engineering-entry p{font-size:17px}
+  .engineering-entry h3{font-size:20px}
+  .engineering-entry.entry-pram .entry-art{float:none;display:block;width:260px;height:98px;margin:0 0 15px}
+  .moon-ad{grid-template-columns:1fr;margin-top:30px}
+}
+@media(max-width:580px){
+  .engineering-tail nav{flex-direction:column;align-items:flex-start;gap:2px}
+}

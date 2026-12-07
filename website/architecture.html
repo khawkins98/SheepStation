@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<title>How it works — SheepStation</title>
+<meta name="description" content="Inside SheepStation’s architecture: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, mutation-tested instruction audits, Coherent Memory, SheepSSL, and the SDL3 Console.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="architecture">
+<a href="#main" class="skip">Skip to content</a>
+<div class="wrap">
+<header class="mast">
+<a class="brand" href="index.html">
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
+<nav aria-label="Main navigation">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html" aria-current="page">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html">Download</a>
+</nav>
+</header>
+<main id="main">
+<section class="story-hero">
+<div class="subhero">
+<p class="kicker">Inside SheepStation</p>
+<h1>PowerPC software. <br>Apple silicon engine.</h1>
+<p class="lede">A hard fork of SheepShaver with a PowerPC-to-ARM64 JIT, a New World boot path, and a sharp focus on Mac OS 9.2.2.</p>
+</div>
+<figure>
+<img src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="Purple G4-style processor concept with a gold rocket-sheep mark" fetchpriority="high">
+<figcaption>A familiar idea, with a new engine underneath.</figcaption>
+</figure>
+</section>
+<section class="section story-opening" id="architecture">
+<p class="kicker">The architectural choice</p>
+<h2>Keep the thin design. Move the engine forward.</h2>
+<p>SheepShaver was built to cooperate closely with its host. SheepStation keeps that model: guest memory, threads, minimal ROM hooks, and host services work together while the JIT translates PowerPC instructions to ARM64.</p>
+<p>Retiring BasiliskII and the legacy Routed memory model (~6,700 lines removed) let this hard fork focus on authentic New World <code>v02.28</code> Trampoline/NanoKernel boot and Coherent Memory—a deliberate tradeoff compared to a full-machine emulator like QEMU.</p>
+</section>
+<section class="section architecture-notes">
+<article>
+<span class="story-number">01</span>
+<h2>Translate the instructions.</h2>
+<p>Mac OS and its applications still run as guest PowerPC software. SheepStation’s just-in-time compiler translates their instructions to ARM64 on the fly, pairing ARM NEON translations for hot AltiVec operations with interpreter fallbacks for the rest.</p>
+</article>
+<article id="accuracy">
+<span class="story-number">02</span>
+<h2>Check the arithmetic.</h2>
+<p>A translated instruction only counts if it produces the answer a G4 would. The instruction set is audited family by family against the PowerPC manuals, with deliberately wrong answers planted in every suite to prove the harness catches bugs.</p>
+<ul class="requirements">
+<li><strong>AltiVec.</strong> All 172 implemented vector forms are mapped: 101 compile directly to ARM NEON, 2 run natively with a pinned fallback, 66 use the interpreter, and 3 are no-op hints. Moving the 18 hottest interpreted forms in a Photoshop 7.0.1 session to NEON cut interpreter trips by 96% in that trace (though the timed filter itself saw no measurable wall-clock speedup, so we don’t quote this as a speed claim). Saturating/multiply-sum math, estimates, and record-form compares remain interpreted. The audit ran 24,602 comparisons across 10,980 test programs and fixed 21 vector bugs—16 of them when a destination register was also a source.</li>
+<li><strong>Scalar floating point.</strong> 82 forms audited across 71,657 comparisons, with 24 defects fixed (for example, <code>fctiw</code> rounding 2.5 to 2 ties-to-even as specified). QEMU serves as a cross-check rather than an oracle; on one tiny-result <code>frsp</code> case SheepStation follows the PowerPC manual over QEMU’s 750 model.</li>
+<li><strong>Integer.</strong> 1,000 of 1,000 randomized integer, condition-register, and XER programs match an independent Unicorn reference.</li>
+<li><strong>Jump cache.</strong> Cuts host instructions to reach the 9.2.2 desktop by ~28% compared to running SheepStation with the jump cache off (three runs per arm, single setup—an internal comparison, not a cross-emulator benchmark).</li>
+<li><strong>Coherent Memory.</strong> With ROM <code>v02.28</code>, the emulator and Mac OS share one view of every page. Retiring the older Routed memory model and its relaunch workaround for Restart removed ~6,700 lines of engine code. Coherent Memory also enables guest-controlled Virtual Memory at 128, 256, and 512 MB (~11% more host instructions when VM is active). Modernizing the CPU core into thin contracts is ongoing.</li>
+</ul>
+<p>These tests cover bounded input sets—not a guarantee that every app behaves—and exception delivery is still being refined. Read the <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/ARCHITECTURE.md">architecture overview ↗</a> and <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/TESTING.md">test suite guide ↗</a> in the repository.</p>
+</article>
+<article>
+<span class="story-number">03</span>
+<h2>Give Mac OS the machine it needs.</h2>
+<p>New World Mac OS expects more than a CPU. SheepStation provides a bounded PowerMac3,1/Core99 machine layer for authentic ROM startup, Trampoline/NanoKernel boot stages, interrupts, timers, ATI Rage 128 Pro graphics, and ATA storage—without attempting cycle-accurate motherboard emulation.</p>
+</article>
+<article id="host">
+<span class="story-number">04</span>
+<h2>Let the new Mac lend a hand.</h2>
+<p>Where macOS already does a job well, a thin layer hands it off instead of rebuilding a whole Power Mac in software.</p>
+<ul class="requirements">
+<li><strong>Networking.</strong> Mac OS sees an Ethernet card while your Mac carries the traffic—or use the experimental SheepStation paravirtual driver to skip the emulated card altogether.</li>
+<li><strong>Sound.</strong> Guest audio plays straight through macOS, startup chime included.</li>
+<li><strong>Persistent PRAM.</strong> Your Mac stores PRAM across restarts using Mac OS 9.2.2’s own ROM.</li>
+<li><strong>Software unpacking.</strong> Library downloads are unpacked before Mac OS ever sees them.</li>
+<li><strong>Modern extras.</strong> Shared Folders, two-way text clipboard, and Follow Window Size resolution tracking—clearly labeled as host conveniences no Power Mac shipped with.</li>
+</ul>
+<p id="sheepssl"><strong>SheepSSL.</strong> The classic browser connects over legacy SSL 3.0 locally to SheepStation’s statically linked GnuTLS bridge (keeping the emulator engine GPL-2.0-or-later compatible with zero OpenSSL); SheepStation opens a separate modern TLS connection upstream via macOS <code>Network.framework</code> and validates the server’s certificate against macOS system trust. If validation fails, SheepStation returns an error page. Because the browser’s padlock reflects its local hop to SheepStation, read any error page directly. <a href="product.html#secure-web">Set up HTTPS with Guest Tools →</a></p>
+</article>
+<article>
+<span class="story-number">05</span>
+<h2>Put a Mac around the engine.</h2>
+<p>The SheepStation Tauri app wraps the engine in a single macOS experience: guided setup, the Library, media, settings, and backups.</p>
+<img class="arch-sdl-logo" src="assets/sdl-logo.png" width="457" height="266" alt="Simple DirectMedia Layer (SDL) logo" loading="lazy">
+<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus—removing the legacy browser frontend, <code>libvncserver</code>, and OpenSSL from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
+<a href="product.html">Explore the app’s features →</a>
+</article>
+</section>
+<section class="section story-focus" id="focus">
+<p class="kicker">A deliberate focus</p>
+<h2>Apple silicon. macOS. Mac OS 9.2.2.</h2>
+<p>One supported target lets setup, defaults, and testing improve together: universal Mac OS 9.2.2 with its matching ROM on Apple silicon. Linux desktop is not yet supported, though the asset-free JIT test suite runs on Linux ARM64.</p>
+<p>Other Classic Mac OS versions remain best effort. For classic SheepShaver outside this focus, start with <a href="https://github.com/cebix/macemu">cebix/macemu ↗</a>. For a side-by-side breakdown, see <a href="compare.html">how SheepStation stacks up</a>.</p>
+<p>
+<a href="setup.html">Start with the setup guide →</a> <a href="download.html">Pre-release &amp; known limits →</a>
+</p>
+</section>
+<p class="story-source">More detail: <a href="https://github.com/khawkins98/sheepstation/blob/main/README.md">project README ↗</a>, <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/POSITIONING.md">design tradeoffs ↗</a>, and <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/GETTING-STARTED.md">contributor tiers ↗</a>.</p>
+</main>
+<footer class="footer">
+<span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="story.html">Project story</a>
+<a href="download.html">Download</a>
+<a href="credits.html">Sources &amp; credits</a>
+<a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
+</span>
+</footer>
+</div>
+</body>
+</html>

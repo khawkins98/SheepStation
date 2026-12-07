@@ -1,0 +1,70 @@
+# SheepStation website
+
+The selected site is ordinary HTML and CSS, with no package manager or framework. Text and
+navigation are available without JavaScript. `site.js` adds the landing-page gallery and download
+page scroll sequence; `cd-case.js` owns the interactive CD geometry. Relative URLs work at either a
+GitHub Pages project path or a custom-domain root.
+
+From the repository root:
+
+```sh
+python3 website/tools/check_site.py
+python3 -m http.server 8000 --directory website
+```
+
+Open `http://localhost:8000/`. Edit the HTML directly for copy and navigation. `styles.css` owns
+shared page styles, `landing.css` the magazine-style landing page and closing moon illustration,
+`setup-booklet.css` the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared
+navigation and footer links consistent across the pages.
+
+All pages describe the upcoming public `v1.0.0-rc.1` pre-release and current `main` builds.
+Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
+screenshots can be refreshed without regenerating mockup artwork.
+
+## Artwork
+
+See [ARTWORK.md](ARTWORK.md) for sources, credits, and screenshot limits. Only selected publication
+artwork is staged by `check_site.py` (earlier source studies remain under `assets/` for reference).
+Screenshot WebPs use lossless encoding and preserve the original decoded pixels. Campaign
+illustrations have compressed web exports. The pixel sheep retains its PNG. Prompts for selected
+generated images remain beside the assets.
+
+The CD face layouts contain editable SVG text and embedded artwork. To rebuild them:
+
+```sh
+python3 website/tools/build-cd-case.py
+```
+
+The shallow case is a CSS 3D object. Scroll maps deterministically to front → back → front,
+with a reflective underside and a printed disc extended beyond halfway at the end. Reduced
+motion shows a static front with the disc extended. The standalone artwork page retains
+pointer and keyboard rotation.
+
+## Review and deployment
+
+`.github/workflows/website.yml` validates local links, assets, JavaScript syntax, and the
+publication file set on pull requests. It uploads a review artifact; it never deploys a PR.
+`website/tools/check_site.py --output /tmp/sheepstation-site` produces the same publication
+folder locally, excluding prompts, developer docs, and source artwork used only by the builder.
+
+Deployment is dispatch-only, requires `main`, and uses the `github-pages` environment
+(configured in Settings → Pages → Source → GitHub Actions). The workflow does not enable
+Pages, change repository visibility, or publish automatically.
+
+After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
+selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+artifact/deployment model. Download buttons currently point to `https://github.com/khawkins98/sheepstation/releases` as a
+pre-release placeholder while `v1.0.0-rc.1` is prepared, with build-from-source pointers to the
+public README. The live hero captures show the native SDL3 Console from a development build.
+
+Before publishing the public 1.0 release candidate:
+
+- Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
+  Record the source and dimensions in ARTWORK.md.
+- Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
+  7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
+  vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
+- Once the public `v1.0.0-rc.1` tag and DMG asset are uploaded, update the main download links
+  and release copy. Verify the minimum macOS version and first-launch instructions against the
+  actual candidate bundle.
+- Link Ken's upcoming follow-up blog post on `story.html` and root `README.md` once published.
