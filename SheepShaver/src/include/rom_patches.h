@@ -155,7 +155,9 @@ extern void ns_extfs_disk_unit62_reset(void);
 // #1012 runtime writable volumes.  The RPC layer (main_unix.cpp) may not enter the
 // guest itself -- it runs on the video refresh thread, and every guest trap here has
 // to happen on the Process Manager idle seam.  So it posts a request and waits, and
-// ns_disk_volume_service_tick() executes it from that seam.
+// ns_disk_volume_service_tick() owns it after the idle opcode has produced its
+// normal result. Exact v02.28 mounts resume as guest code before that continuation;
+// the other volume primitives retain their nested idle-seam calls.
 //
 // The outcomes are the product contract, not debug text: SiliconSheep decides what to
 // tell the user from them, and B1 (an open file blocks the unmount) has to be
@@ -212,7 +214,10 @@ extern void NsVolumeRequestWindowOpen(uint64 request_id, const char *path, unsig
 extern void NsVolumeRequestWindowClose(uint64 request_id, const char *path, unsigned timeout_ms,
                                        NsVolumeResult *out);
 
-extern void ns_disk_volume_service_tick(void);
+struct M68kRegisters;
+extern void ns_disk_volume_service_tick(M68kRegisters *r);
+extern void ns_disk_volume_mount_step(M68kRegisters *r);
+extern void ns_disk_volume_mount_reset(void);
 
 // #1012 gate instrument, DEFAULT OFF (NS_M18_DISK_VOLUME_PROBE_DIR). A file-based
 // channel that asks the GUEST's own File Manager what it can see on one of our

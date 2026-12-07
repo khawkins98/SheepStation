@@ -275,6 +275,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 	g_force_altivec_done = false;
 	ns_extfs_disk_unit62_reset();
+	ns_disk_volume_mount_reset();
 	CDROMRemount(); // for System 7.x
 	TimerReset();
 	ns_m18_disk_newworld_mount_reset();
@@ -2508,7 +2509,6 @@ static void ns_idle_time_service(uint32 caller_a5)
 	ns_m18_disk_newworld_mount_tick();	// #332: selector-reviewed event-loop seam
 	ns_disk_classic_nw_install_tick();	// #1010: NewWorld native-display .Disk install (default OFF)
 	NsIiBootDiskReceiptTick(g_ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
-	ns_disk_volume_service_tick();	// #1012: runtime volume attach/detach + coherence window
 	ns_disk_volume_probe_tick();	// #1012: guest-side volume probe (gate instrument, default OFF)
 	e2e_check_host_shutdown();	// inject Power key (with dwell) if host asked (A5)
 	/* #2851 PK-8: newclassic posts no 68k interrupt level, so OP_IRQ's
@@ -3674,14 +3674,20 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 		}
 
+		case OP_VOLUME_MOUNT:
+			ns_disk_volume_mount_step(r);
+			break;
+
 		case OP_IDLE_TIME:
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
+			ns_disk_volume_service_tick(r);
 			break;
 
 		case OP_IDLE_TIME_2:
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
+			ns_disk_volume_service_tick(r);
 			break;
 
 		case OP_POWEROFF:			// Guest Mac OS shut down (Special > Shut Down)

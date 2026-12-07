@@ -47,6 +47,7 @@ SheepShaver/rom-inspect/rom-inspect
 SheepShaver/rom-inspect/test_rom_compat_plan
 SheepShaver/rom-inspect/rom-inspect-native-profile
 SheepShaver/rom-inspect/test_scrap_import_stub
+SheepShaver/rom-inspect/test_volume_mount_stub
 SheepShaver/rom-inspect/*.o
 SheepShaver/rom-inspect/*.dSYM
 *.log

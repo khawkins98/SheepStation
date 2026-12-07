@@ -36,7 +36,7 @@ make
 python3 ../tools/rom_variant_classifier.py "/path/to/Mac OS ROM"
 ```
 
-An exact admitted container reports 87/87, `ADMITTED`, and exits 0. A valid but unsupported ROM
+An exact admitted container reports 88/88, `ADMITTED`, and exits 0. A valid but unsupported ROM
 reports `UN-ADMITTED` and exits 5; malformed or undecodable input uses a different nonzero code.
 SheepShaver performs the same complete-identity admission before mutation or guest launch.
 

@@ -52,6 +52,7 @@
 #include "ns_kdp_inforec_alias.h"	// #3482: ns_coherent_vmon_active (unit-62 receipt; refusal is Routed-only, #3494)
 #include "rom_decode.hpp"	// decode_lzss/decode_parcels/decode_rom_image/rom_detect_type
 #include "rom_compat_plan.hpp"
+#include "vm_guest_buffer.h"
 #include "ns_dispatch_observe.h"	// #2927 C4 3a: the Ticks producer route bit
 
 // NS_M18 S3-impl T4: the NK-supervisor master gate (defined in
@@ -59,6 +60,9 @@
 // includeable from this translation unit). Forward-declared here so the
 // P-3 additive-clause forge-retirement (below) can consult it.
 extern bool NkSupervisorEnabled(void);
+#if EMULATED_PPC
+extern "C" unsigned ns_m18_cpu_execute_depth(void);
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -5990,6 +5994,14 @@ static bool patch_68k(void)
 	} else
 		fprintf(stderr, "[ROMPATCH] GetScrap GUARDED-SKIP (find_rom_trap(0xa9fd)=0 — stub would jmp ROMBase+0)\n");
 
+	// Independent, validated reservation; never reuse clipboard or callback code.
+	if (MachineProfileIsNewWorld() &&
+	    check_rom_patch_space(kVolumeMountStubOffset, kVolumeMountStubValidation)) {
+		const std::vector<uint8_t> stub = VolumeMountStubBytes(
+			M68K_EMUL_OPCODE_BASE + M68K_EMUL_SELECTOR_VOLUME_MOUNT);
+		memcpy(ROMBaseHost + kVolumeMountStubOffset, &stub[0], stub.size());
+	}
+
 	// Patch SynchIdleTime() for NewWorld even when idlewait is disabled:
 	// OP_IDLE_TIME is its mandatory post-startup service seam. The preference
 	// controls only whether that service sleeps the host. Preserve the historical
@@ -7527,6 +7539,28 @@ static NsVolumeRequest ns_vol_slots[NS_VOL_SLOTS];
 static pthread_mutex_t ns_vol_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ns_vol_cond = PTHREAD_COND_INITIALIZER;
 static uint64 ns_vol_idle_generation = 0;
+// CPU-thread-owned continuation; the mailbox remains owned across host timeouts.
+// A boot reset invalidates its tokens before the old guest execution is discarded.
+static bool ns_vol_servicing = false;
+static uint32 ns_vol_boot_generation = 1;
+static int ns_vol_mount_slot = -1;
+static int16 ns_vol_pending_mount = 0;
+static M68kRegisters ns_vol_mount_saved;
+static NsVolumeResult ns_vol_mount_result;
+static uint64 ns_vol_mount_started = 0;
+static uint32 ns_vol_mount_phase = 0;
+
+static bool ns_vol_mount_continuation_available(void)
+{
+#if EMULATED_PPC
+	if (!MachineProfileIsNewWorld() || !RomCompatIsV0228()) return false;
+	static const std::vector<uint8_t> stub = VolumeMountStubBytes(
+		M68K_EMUL_OPCODE_BASE + M68K_EMUL_SELECTOR_VOLUME_MOUNT);
+	return memcmp(ROMBaseHost + kVolumeMountStubOffset, &stub[0], stub.size()) == 0;
+#else
+	return false;
+#endif
+}
 
 static void ns_vol_lifecycle(const NsVolumeRequest &req, int slot, const char *phase)
 {
@@ -7633,6 +7667,12 @@ static int16 ns_vol_unmount(int16 vrefnum)
 // delivery without manufacturing mount state or accepting damaged media.
 static int16 ns_vol_mount_drive(int16 drive)
 {
+	if (ns_vol_mount_continuation_available()) {
+		// The owning idle request stages just the drive. The guest allocates its
+		// PB after this EmulOp returns; no SheepVar pointer escapes its scope.
+		ns_vol_pending_mount = drive;
+		return noErr; // staged, not a PBMountVol result (no completion claim)
+	}
 	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
 	const uint32 pb = pb_var.addr();
 	for (unsigned i = 0; i < ns_vol_SIZEOF_HVolumeParam; i += 2)
@@ -7691,8 +7731,9 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 	out->outcome = NS_VOL_OK;
 	ns_vol_result_from_state(state, out);
 	const int16 mount_err = ns_vol_mount_drive(state.drive);
-	fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after attach\n",
-	        (int)state.drive, (int)mount_err);
+	if (ns_vol_pending_mount == 0)
+		fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after attach\n",
+		        (int)state.drive, (int)mount_err);
 	// Report only the attach here. The caller still polls the independently read
 	// VCB queue and never turns PBMountVol's return into an invented mount claim.
 }
@@ -7809,8 +7850,9 @@ static void ns_vol_execute_window_close(const char *path, NsVolumeResult *out)
 		DiskRepresentDrive(state.drive);
 	if (state.drive != 0) {
 		const int16 mount_err = ns_vol_mount_drive(state.drive);
-		fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after window close\n",
-		        (int)state.drive, (int)mount_err);
+		if (ns_vol_pending_mount == 0)
+			fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after window close\n",
+			        (int)state.drive, (int)mount_err);
 	}
 	// Re-presenting RE-READS; it never repairs (B4).  A successful re-present is
 	// not evidence the volume is healthy, and nothing here claims it is.
@@ -7923,8 +7965,34 @@ void NsVolumeRequestWindowClose(uint64 request_id, const char *path, unsigned ti
 	ns_vol_request(request_id, NS_VOL_REQ_WINDOW_CLOSE, path, false, timeout_ms, out);
 }
 
-void ns_disk_volume_service_tick(void)
+static void ns_vol_complete(int slot, const NsVolumeResult &result)
 {
+	pthread_mutex_lock(&ns_vol_mutex);
+	ns_vol_slots[slot].result = result;
+	ns_vol_slots[slot].done = true;
+	ns_vol_slots[slot].result.mailbox_completed = true;
+	ns_vol_lifecycle(ns_vol_slots[slot], slot, "completed");
+	if (ns_vol_slots[slot].abandoned) {
+		ns_vol_slots[slot].in_use = false;	// its caller gave up; free it here
+		ns_vol_slots[slot].result.mailbox_cleaned = true;
+		ns_vol_lifecycle(ns_vol_slots[slot], slot, "late-cleanup");
+	}
+	pthread_cond_broadcast(&ns_vol_cond);
+	pthread_mutex_unlock(&ns_vol_mutex);
+}
+
+void ns_disk_volume_service_tick(M68kRegisters *r)
+{
+	// Set before attach/driver registration, which can itself reenter idle.
+	if (ns_vol_servicing || ns_vol_mount_slot >= 0) return;
+#if EMULATED_PPC
+	// A nested Execute68k can reach idle without being our own reentry. Leave
+	// requests queued until an authentic depth-1 idle can own the continuation.
+	if (ns_vol_mount_continuation_available() && ns_m18_cpu_execute_depth() != 1)
+		return;
+#endif
+	ns_vol_servicing = true;
+	struct Guard { ~Guard() { ns_vol_servicing = false; } } guard;
 	for (;;) {
 		// Take one request out under the lock, then run it WITHOUT holding it:
 		// the guest traps below can take arbitrarily long, and an RPC thread
@@ -7960,11 +8028,27 @@ void ns_disk_volume_service_tick(void)
 		result.mailbox_slot = (int16)slot;
 		result.loss_boundary = "none";
 		const uint64 t0 = ns_vol_now_ns();
+		ns_vol_pending_mount = 0;
 		switch (kind) {
 			case NS_VOL_REQ_ATTACH:       ns_vol_execute_attach(path, read_only, &result); break;
 			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, &result); break;
 			case NS_VOL_REQ_WINDOW_OPEN:  ns_vol_execute_window_open(path, &result); break;
 			case NS_VOL_REQ_WINDOW_CLOSE: ns_vol_execute_window_close(path, &result); break;
+		}
+		if (ns_vol_pending_mount != 0) {
+			ns_vol_mount_slot = slot;
+			ns_vol_mount_saved = *r;
+			ns_vol_mount_result = result;
+			ns_vol_mount_started = t0;
+			ns_vol_mount_phase = kVolumeMountFill;
+			r->d[3] = (uint32)(result.request_id >> 32);
+			r->d[4] = (uint32)result.request_id;
+			r->d[5] = ns_vol_boot_generation;
+			r->pc = ROMBase + kVolumeMountStubOffset;
+			fprintf(stderr, "[DISK-VOL] mount staged request=%llu generation=%u drive=%d continuation=%08x depth=1\n",
+			        (unsigned long long)result.request_id, ns_vol_boot_generation,
+			        (int)ns_vol_pending_mount, ns_vol_mount_saved.pc);
+			return;
 		}
 		const uint64 t1 = ns_vol_now_ns();
 		result.elapsed_ms = (uint32)((t1 > t0 ? t1 - t0 : 0) / 1000000ULL);
@@ -7976,18 +8060,7 @@ void ns_disk_volume_service_tick(void)
 		        result.volume_name, (unsigned)result.elapsed_ms);
 		fflush(stderr);
 
-		pthread_mutex_lock(&ns_vol_mutex);
-		ns_vol_slots[slot].result = result;
-		ns_vol_slots[slot].done = true;
-		ns_vol_slots[slot].result.mailbox_completed = true;
-		ns_vol_lifecycle(ns_vol_slots[slot], slot, "completed");
-		if (ns_vol_slots[slot].abandoned) {
-			ns_vol_slots[slot].in_use = false;	// its caller gave up; free it here
-			ns_vol_slots[slot].result.mailbox_cleaned = true;
-			ns_vol_lifecycle(ns_vol_slots[slot], slot, "late-cleanup");
-		}
-		pthread_cond_broadcast(&ns_vol_cond);
-		pthread_mutex_unlock(&ns_vol_mutex);
+		ns_vol_complete(slot, result);
 	}
 }
 
@@ -8337,4 +8410,76 @@ void ns_disk_volume_probe_tick(void)
 	fprintf(stderr, "[DISK-PROBE] %s\n", ack);
 	fflush(stderr);
 	ns_probe_publish(ack);
+}
+
+// Host-only steps from the ROM mount stub. The request, generation, phase,
+// exact callback PC and stack position must all name the active continuation.
+// A stale callback may never complete or release a newer mailbox owner.
+void ns_disk_volume_mount_step(M68kRegisters *r)
+{
+	const uint32 step = r->d[1];
+	const uint64 request = ((uint64)r->d[3] << 32) | r->d[4];
+	const bool valid =
+#if EMULATED_PPC
+		ns_m18_cpu_execute_depth() == 1 &&
+#endif
+		VolumeMountOwnsStep(ns_vol_mount_slot >= 0,
+		ns_vol_mount_phase, step, r->d[2], ns_vol_mount_result.request_id,
+		request, ns_vol_boot_generation, r->d[5], ROMBase, r->pc,
+		ns_vol_mount_saved.a[7], r->a[7]);
+	if (!valid) {
+		r->d[0] = 0;
+		fprintf(stderr, "[DISK-VOL] refused mount continuation step=%u request=%llu generation=%u pc=%08x\n",
+		        step, (unsigned long long)request, r->d[5], r->pc);
+		return;
+	}
+	if (step == kVolumeMountFill) {
+		// NewPtrSysClear authored the PB's zero fields. Only ioVRefNum is
+		// supplied here; the guest File Manager alone authors completion/VCB.
+		uint8 *drive = r->a[0] && r->a[0] <= UINT32_MAX - ns_vol_SIZEOF_HVolumeParam
+			? vm_guest_buffer_host_access_ex(r->a[0] + ioVRefNum, 2,
+			    VMGB_ACCESS_WRITE, NULL, NULL, NULL) : NULL;
+		const bool ok = drive != NULL && r->a[0] == r->a[2];
+		if (ok) {
+			drive[0] = (uint16)ns_vol_pending_mount >> 8;
+			drive[1] = (uint16)ns_vol_pending_mount;
+		}
+		fprintf(stderr, "[DISK-VOL] mount fill request=%llu generation=%u pc=%08x pb=%08x drive=%d copied=%d depth=1\n",
+		        (unsigned long long)request, ns_vol_boot_generation, r->pc,
+		        r->a[0], (int)ns_vol_pending_mount, (int)ok);
+		ns_vol_mount_result.os_err = ok ? 0 : (r->a[0] ? -50 : -108);
+		r->d[0] = ok ? 1 : 0;
+		ns_vol_mount_phase = ok ? kVolumeMountDone : kVolumeMountFinish;
+	} else if (step == kVolumeMountDone) {
+		ns_vol_mount_result.os_err = (int16)r->d[0]; // authentic PBMountVol return
+		ns_vol_mount_phase = kVolumeMountFinish;
+	} else {
+		const int slot = ns_vol_mount_slot;
+		const uint64 now = ns_vol_now_ns();
+		ns_vol_mount_result.elapsed_ms = (uint32)((now > ns_vol_mount_started ?
+			now - ns_vol_mount_started : 0) / 1000000ULL);
+		fprintf(stderr, "[DISK-VOL] mount finished request=%llu drive=%d result=%d\n",
+		        (unsigned long long)request, (int)ns_vol_pending_mount,
+		        (int)ns_vol_mount_result.os_err);
+		*r = ns_vol_mount_saved;
+		ns_vol_complete(slot, ns_vol_mount_result);
+		ns_vol_mount_slot = -1;
+		ns_vol_pending_mount = 0;
+	}
+}
+
+void ns_disk_volume_mount_reset(void)
+{
+	++ns_vol_boot_generation;
+	if (ns_vol_boot_generation == 0) ++ns_vol_boot_generation;
+	if (ns_vol_mount_slot >= 0) {
+		// Restart discards the old guest heap and continuation. Wake a live
+		// caller or clean an abandoned owner; do not dispose an old-heap PB.
+		ns_vol_mount_result.outcome = NS_VOL_TIMEOUT;
+		ns_vol_mount_result.loss_boundary = "guest-restarted";
+		ns_vol_complete(ns_vol_mount_slot, ns_vol_mount_result);
+	}
+	ns_vol_mount_slot = -1;
+	ns_vol_pending_mount = 0;
+	ns_vol_servicing = false;
 }
