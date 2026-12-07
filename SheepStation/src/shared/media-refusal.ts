@@ -40,10 +40,21 @@ const WANT_922 =
 export function describeMediaRefusal(raw: unknown): MediaRefusal {
   const mechanism = String(raw ?? "").replace(CLI_PREFIX, "").trim() || "No detail was reported.";
 
+  // Launcher setup can fail after ROM discovery succeeded. Keep those failures separate
+  // from media refusals so a valid installer does not send the user hunting for another ISO.
+  if (/timed out resolving profile|could not resolve profile|launcher runtime not found|Failed to run native NewWorld preflight/i.test(mechanism)) {
+    return {
+      headline: "SheepStation couldn't finish checking launch prerequisites.",
+      guidance: "Your installer file may be fine. Choose it again to retry. If this keeps happening, reopen SheepStation and include the detail below in a bug report.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
   // rom_media._identity / identify: the disc boots, but its Mac OS ROM is not the one 9.2.2
   // ships. In practice that is another Mac OS version, a machine-specific restore CD, or a
   // modified 9.2.2 build (MacOS9Lives carries a later ROM; docs/INSTALLER-MEDIA.md).
-  if (/Unsupported or ambiguous NewWorld ROM|not yet qualified for/i.test(mechanism)) {
+  if (/Unsupported or ambiguous NewWorld ROM|Unsupported installer ROM|not yet qualified for/i.test(mechanism)) {
     return {
       headline: "This disc image is not the universal Mac OS 9.2.2 installer.",
       guidance:

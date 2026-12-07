@@ -1505,13 +1505,38 @@ class NoGitOutsideACheckout(DryRunCase):
     def test_bundle_copy_runs_no_git(self):
         rec = self.run_wrapper(self.bundle_copy() / "ss-slot-boot.sh", "bundle")
         self.assertEqual(self.calls(), "", "the bundled wrapper ran git outside a checkout")
-        self.assertEqual(rec["git_head"], "unknown(no-checkout)")
-        self.assertEqual(rec["git_dirty"], "unknown(no-checkout)")
+        self.assertEqual(rec["git_head"], "unknown(app-bundle)")
+        self.assertEqual(rec["git_dirty"], "unknown(app-bundle)")
         self.assertEqual(rec["src_tree_hash"], "unknown")
         # Control: the checkout's own wrapper reaches the same shim, so the zero above is real.
         self.run_wrapper(SLOT_BOOT, "checkout")
         self.assertIn("rev-parse HEAD", self.calls(),
                       "control failed: the git shim is never reached from a checkout")
+
+    def test_bundle_inside_checkout_runs_no_git_for_external_engine(self):
+        tools = self.bundle_copy()
+        # Both the bundle and its external engine now have an enclosing checkout.
+        # The shim would record even an unsuccessful git call, as the control proves.
+        (self.tmp / ".git").mkdir()
+        env = dict(os.environ, PATH=f"{self.shim}:{os.environ['PATH']}",
+                   NS_SLOT_BINARY=str(self.binary))
+        env.pop("GIT_DIR", None)
+        env.pop("GIT_WORK_TREE", None)
+        resolved = subprocess.run(
+            [str(tools / "ss-slot-boot.sh"), "--print-resolved", "--profile",
+             "newworld-native-product-v0228"],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        self.assertIn("profile=newworld-native-product-v0228", resolved.stdout)
+        self.assertEqual(self.calls(), "")
+        rec = self.run_wrapper(tools / "ss-slot-boot.sh", "bundle-in-checkout")
+        self.assertEqual(self.calls(), "")
+        self.assertEqual(rec["git_head"], "unknown(app-bundle)")
+        self.assertEqual(rec["git_dirty"], "unknown(app-bundle)")
+        self.assertEqual(rec["src_tree_hash"], "unknown")
+        self.run_wrapper(SLOT_BOOT, "checkout-control")
+        self.assertIn("rev-parse HEAD", self.calls())
 
     def test_stub_git_without_command_line_tools_runs_no_git(self):
         if os.uname().sysname != "Darwin":

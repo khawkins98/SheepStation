@@ -19,12 +19,31 @@ const STORAGE_PROBE_ERROR =
   "Could not measure available storage for /Users/example/Library/Application Support/SheepStation/VMs: Permission denied (os error 13)";
 
 describe("describeMediaRefusal", () => {
+  it.each([
+    "sheep: timed out resolving profile 'newworld-native-product-v0228' after 60s",
+    "sheep: could not resolve profile 'newworld-native-product-v0228': unavailable",
+    "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
+    "Failed to run native NewWorld preflight: Permission denied",
+  ])("does not blame the installer for a launcher failure: %s", (raw) => {
+    const r = describeMediaRefusal(raw);
+    expect(r.headline).toBe("SheepStation couldn't finish checking launch prerequisites.");
+    expect(r.guidance).toContain("Choose it again to retry");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(raw);
+  });
   it("names a non-9.2.2 installer in plain words and says what to choose instead", () => {
     const r = describeMediaRefusal(WRONG_ROM);
     expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
     expect(r.guidance).toContain("universal Mac OS 9.2.2 install CD image");
     expect(r.guidance).toContain("MacOS9Lives");
     expect(r.linkGuide).toBe(true);
+  });
+
+  it("explains an admitted older ROM refused by the ordinary fresh-install flow", () => {
+    const r = describeMediaRefusal("Unsupported installer ROM v02.24. Choose the universal Mac OS 9.2.2 installer with its v02.28 ROM.");
+    expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
+    expect(r.linkGuide).toBe(true);
+    expect(r.mechanism).toContain("v02.24");
   });
 
   it("explains a non-bootable disc such as a game CD", () => {

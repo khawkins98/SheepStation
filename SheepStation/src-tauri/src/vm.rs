@@ -2136,10 +2136,18 @@ fn available_space(path: &Path) -> Result<u64, String> {
             path.display()
         )
     })?;
-    let probe = path
-        .ancestors()
-        .find(|p| !p.as_os_str().is_empty() && p.exists())
-        .unwrap_or(path);
+    let mut probe = path;
+    for candidate in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::metadata(candidate) {
+            Ok(_) => { probe = candidate; break; }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // exists() hides permission and malformed-path errors as absence. Only
+            // missing directories justify measuring an ancestor's volume instead.
+            Err(error) => return Err(format!(
+                "Could not measure available storage for {}: {}", path.display(), error
+            )),
+        }
+    }
     let raw = CString::new(probe.as_os_str().as_bytes()).map_err(|_| {
         format!(
             "Storage path contains an unsupported NUL byte: {}",
@@ -5699,6 +5707,19 @@ mod tests {
             );
         });
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn available_space_does_not_skip_non_directory_ancestors() {
+        let base = std::env::temp_dir().join(format!("ns-invalid-vms-ancestor-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let file = base.join("SheepStation");
+        fs::write(&file, b"not a directory").unwrap();
+        test_without_library_override(|| {
+            let error = available_space(&file.join("VMs")).unwrap_err();
+            assert!(error.starts_with("Could not measure available storage"), "{error}");
+        });
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

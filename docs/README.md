@@ -70,6 +70,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
 | [`dev/BOOT-TEST-METHOD.md`](dev/BOOT-TEST-METHOD.md) | Reproducible procedure for testing boot configurations and debugging execution loops. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
+| [`dev/APP-LAUNCH-DOGFOOD-2026-12-07.md`](dev/APP-LAUNCH-DOGFOOD-2026-12-07.md) | Launch-roundup setup trials, simulated-participant notes, reproduced defects and retests. |
 | [`dev/MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WORKLOADS.md) | Catalogue of demanding period software for stress testing, with measured workloads. |
 | [`dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md) | Getting period Mac software onto a disk image from the host with resource forks intact. |
 | [`dev/HFSUTILS-INVENTORY.md`](dev/HFSUTILS-INVENTORY.md) | Host-side HFS utility usage audit. |

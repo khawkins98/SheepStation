@@ -1594,6 +1594,7 @@ fn preflight_newworld_media(
         Some(rom) => resolve_rom_file(rom)?,
         None => resolve_media_rom(&path)?,
     };
+    validate_fresh_installer_rom(&binding.family, rom_override.as_deref())?;
     run_native_newworld_preflight(
         Some(&path),
         None,
@@ -1606,6 +1607,20 @@ fn preflight_newworld_media(
         "Selected supported {} ROM. Native read-only media and emulator are ready. {}",
         binding.family, capacity
     ))
+}
+
+fn validate_fresh_installer_rom(family: &str, rom_override: Option<&str>) -> Result<(), String> {
+    // The ordinary Fresh Install flow promises 9.2.2 and defaults to native PRAM,
+    // which requires v02.28. General ROM discovery also admits older diagnostic
+    // families; accepting those here mislabels 9.2.1 and fails later at Create.
+    // Explicit advanced ROM choices and existing-disk import keep their contracts.
+    // This checks the ROM family, not the identity of every file on the installer.
+    if rom_override.is_none_or(|path| path.is_empty()) && family != "v02.28" {
+        return Err(format!(
+            "Unsupported installer ROM {family}. Choose the universal Mac OS 9.2.2 installer with its v02.28 ROM. Older media requires an explicit advanced ROM choice."
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -11392,6 +11407,19 @@ mod main_tests {
 
         let _ = fs::remove_dir_all(&root);
         crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn fresh_installer_requires_922_unless_rom_is_explicit() {
+        assert!(super::validate_fresh_installer_rom("v02.28", None).is_ok());
+        for family in ["v02.24", "v02.27"] {
+            for automatic in [None, Some("")] {
+                let error = super::validate_fresh_installer_rom(family, automatic).unwrap_err();
+                assert!(error.contains("Unsupported installer ROM"));
+                assert!(error.contains(family));
+            }
+            assert!(super::validate_fresh_installer_rom(family, Some("/chosen/ROM")).is_ok());
+        }
     }
 
     fn rom_receipt_fixture() -> super::RomLaunchReceipt {
