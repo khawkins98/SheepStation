@@ -3142,6 +3142,16 @@ struct native_window_visibility_request {
 	bool visible;
 };
 
+static void show_and_raise_window_on_main(SDL_Window *window)
+{
+	// Show/raise alone leaves a minimized Machine window in the Dock. Restore
+	// only that state: SDL_RestoreWindow also unmaximizes maximized windows.
+	if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
+		SDL_RestoreWindow(window);
+	SDL_ShowWindow(window);
+	SDL_RaiseWindow(window);
+}
+
 static void SDLCALL apply_native_window_visibility_on_main(void *userdata)
 {
 	native_window_visibility_request *request =
@@ -3152,8 +3162,7 @@ static void SDLCALL apply_native_window_visibility_on_main(void *userdata)
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 			ensure_managed_chrome_installed_on_main(sdl_window);
 #endif
-			SDL_ShowWindow(sdl_window);
-			SDL_RaiseWindow(sdl_window);
+			show_and_raise_window_on_main(sdl_window);
 		} else {
 			SDL_HideWindow(sdl_window);
 		}
@@ -3328,8 +3337,7 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 		const bool wayland = sdl_video_driver_is_wayland();
 		if (wayland && !token.empty())
 			setenv("XDG_ACTIVATION_TOKEN", token.c_str(), 1);
-		SDL_ShowWindow(sdl_window);
-		SDL_RaiseWindow(sdl_window);
+		show_and_raise_window_on_main(sdl_window);
 		if (wayland && !token.empty())
 			unsetenv("XDG_ACTIVATION_TOKEN");
 #ifdef SDL_PLATFORM_MACOS
