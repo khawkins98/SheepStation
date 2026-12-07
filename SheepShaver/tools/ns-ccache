@@ -1,0 +1,47 @@
+#!/bin/bash
+# ns-ccache -- compiler launcher that lets every checkout of this repository share ONE ccache.
+#
+# USAGE (configure time, from SheepShaver/src/Unix; README.md "Standalone SheepShaver"):
+#   ./configure ... CC="$PWD/../../tools/ns-ccache gcc" CXX="$PWD/../../tools/ns-ccache g++"
+# configure writes that absolute path into the generated Makefile, so every later `make` in the
+# checkout, including tools/gates.sh's, compiles through here. `sheep doctor` reports whether it does.
+#
+# WHY (2026-09-26). Plain `CC="ccache gcc"` already uses one cache directory per user, but a
+# fresh worktree still missed on nearly everything: the build compiles with -g, and with -g
+# ccache hashes the current directory by default (hash_dir=true), because DWARF records it.
+# Every worktree has a different directory, so every worktree got its own cache entries.
+# Measured on this host: a fresh-worktree build-ss took 50-200 s quiet and ~1050 s contended,
+# which is most of a gate run.
+#
+# WHAT IT SETS, and why each is safe:
+#   CCACHE_BASEDIR=<this checkout's root>  absolute paths inside the checkout are rewritten
+#       relative to the compile directory before hashing, so they match across checkouts.
+#       Always this checkout's root, even if the caller exported another one: a base_dir from
+#       another checkout would silently stop the rewrite here.
+#   CCACHE_NOHASHDIR=1  do not hash the compile directory. Cost: an object taken from the cache
+#       keeps the DWARF compile directory of the checkout that first built it, so a debugger
+#       or atos may show another worktree's path for its source. Code and symbols are identical.
+#       NS_CCACHE_HASHDIR=1 hashes the directory again for one build (for exact debug paths).
+# It deliberately sets NO sloppiness. time_macros would serve a stale __DATE__/__TIME__
+# (ns_detlog.cpp documents why stamps are avoided, #1957); include_file_mtime/ctime are not
+# needed because a checkout's headers are older than its first compile.
+#
+# CACHE DIRECTORY: ccache's own default (macOS: ~/Library/Caches/ccache) or CCACHE_DIR, which is
+# one directory for every checkout of the same user. Nothing here changes it.
+#
+# WITHOUT CCACHE: runs the compiler directly, so a configured tree still builds on a machine
+# that lacks ccache; `sheep doctor` reports that case.
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)" || exit 2
+export CCACHE_BASEDIR="$root"
+if [[ "${NS_CCACHE_HASHDIR:-0}" == "1" ]]; then
+    unset CCACHE_NOHASHDIR
+    export CCACHE_HASHDIR=1
+else
+    export CCACHE_NOHASHDIR=1
+fi
+
+if command -v ccache >/dev/null 2>&1; then
+    exec ccache "$@"
+fi
+exec "$@"

@@ -1,0 +1,133 @@
+import { renderRamOptions, renderRamHelp } from "./ram-choice.ts";
+/** Focused editors for the item/value settings list, using the existing save actions. */
+import { escapeAttr, escapeHtml } from "../shared/escape.ts";
+import { fileName } from "../shared/format.ts";
+import { systemDiskPath } from "../shared/console-resources.ts";
+import type { VmProfile } from "../shared/ipc-types.ts";
+import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
+import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
+import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
+import { currentSystemArchitecture } from "./system-architecture.ts";
+import { getPref } from "./prefs-cache.ts";
+import { renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+
+export function renderHardwarePage(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
+  return `<div class="settings-editor-content">${renderHardwarePageContent(vm, running, page, context)}</div>`;
+}
+
+function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
+  const locked = running ? "disabled" : "";
+  const shutdown = running ? '<p class="configuration-lock-note">Shut down this Mac to change these settings.</p>' : "";
+  switch (page) {
+    case "general": return `
+      <p>Give this Mac a name to identify it in the Mac List.</p>
+      <div class="form-group"><label for="setting-name">Mac Name</label>
+        <input class="input" id="setting-name" value="${escapeAttr(vm.name)}" /></div>
+      <div class="form-group"><label for="setting-description">Notes</label>
+        <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
+      <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World Power Mac G4 · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
+    case "memory": return `${shutdown}
+      <p>Memory is reserved for this Mac when it starts.</p>
+      <div class="form-group"><label for="setting-ram">Mac Memory</label>
+        <select class="input" id="setting-ram" ${vm.machine_target === "newworld" ? 'aria-describedby="ram-help"' : ""} ${locked}>
+          ${renderRamOptions(vm)}
+        </select>
+        ${renderRamHelp(vm)}
+      </div>
+      ${vm.machine_target === "newworld" ? `<div class="form-group"><label for="setting-guest-vm">Virtual Memory</label>
+        <select class="input" id="setting-guest-vm" aria-describedby="guest-vm-help" ${locked}>
+          ${renderGuestVmOptions(vm)}
+        </select>
+        ${renderGuestVmHelp(vm)}
+      </div>` : ""}`;
+    case "pram": {
+      const state = nativeNvramSettingState(vm);
+      return `${shutdown}<div class="form-group"><label for="setting-native-nvram">${NATIVE_NVRAM_SETTING_LABEL}</label>
+        <select class="input" id="setting-native-nvram" aria-describedby="native-nvram-help" ${running || state.kind === "unavailable" ? "disabled" : ""}>
+          <option value="on" ${state.kind === "on" ? "selected" : ""}>On (recommended)</option>
+          <option value="off" ${state.kind === "on" ? "" : "selected"}>Off</option>
+        </select><p class="ss-text-muted" id="native-nvram-help">${escapeHtml(nativeNvramHelp(state))}</p>
+        ${vm.native_nvram_device ? `<button class="btn btn-secondary" data-action="reset-native-nvram" data-id="${escapeAttr(vm.id)}" aria-describedby="native-nvram-reset-note" ${locked}>Reset PRAM...</button>
+        <p class="ss-text-muted" id="native-nvram-reset-note">${running ? "Shut down this Mac to reset PRAM." : "Archives the saved PRAM and starts fresh. If a reset was interrupted, this resumes it."}</p>` : ""}
+      </div>`;
+    }
+    case "system-disk": return vm.machine_target === "newworld"
+      ? renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "system" })
+      : `<p>Drive 1 is this Mac’s system disk.</p>
+        <div class="form-group"><span class="form-label">Disk image</span><span class="file-path">${escapeHtml(systemDiskPath(vm) || "No system disk attached")}</span></div>
+        <button class="btn btn-secondary" data-action="switch-section" data-section="storage">Manage System Disk…</button>`;
+    case "work-disk": return vm.machine_target === "newworld" && hasPersistentNewWorldDisk(vm) && newWorldInstallPhase(vm) === "installed"
+      ? renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "work" })
+      : renderWritableVolumesGroup(vm, running, context);
+    case "storage": return renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "recovery" });
+    case "optical": return `
+      <p>Insert or release a read-only CD image.</p>
+      <div class="form-group"><span class="form-label">CD/DVD image</span><span class="file-path">${escapeHtml(vm.runtime_optical_media ? context.discLabelFor(vm.runtime_optical_media) : "No disc inserted")}</span></div>
+      ${vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installed" ? `
+        <div class="hardware-page-actions">
+          <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
+          <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
+        </div>
+        <p class="ss-text-muted">${vm.exchange_disk ? "Disconnect the removable disk before inserting a disc." : "While running, eject the disc inside Mac OS before releasing it here."}</p>` : `
+        <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
+        <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}`;
+    case "shared-folder": return `${shutdown}
+      <p>Only the selected folder appears in Mac OS as <strong>Unix</strong> after the next start.</p>
+      <div class="form-group"><span class="form-label">Host folder</span><span class="file-path">${escapeHtml(getPref("extfs") && getPref("extfs") !== "false" ? getPref("extfs") : "None selected")}</span></div>
+      <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-extfs" ${locked}>Choose Shared Folder…</button>
+      ${getPref("extfs") && getPref("extfs") !== "false" ? `<button class="btn btn-secondary" data-action="disconnect-setting-extfs" ${locked}>Disconnect</button>` : ""}</div>
+      <p class="ss-text-muted">Use a dedicated folder: the guest can directly change or delete its files, including files reached through symlinks. Classic resource forks and Finder metadata may not survive.</p>
+      <div class="form-group"><label for="setting-noclipboard">Clipboard Sharing</label>
+        <select class="input" id="setting-noclipboard" ${locked}><option value="false" ${getPref("noclipboard") !== "true" ? "selected" : ""}>On (bidirectional)</option><option value="true" ${getPref("noclipboard") === "true" ? "selected" : ""}>Off</option></select>
+        <p class="ss-text-muted">Shares text between macOS and Classic Mac OS. Basic Mac Roman text is verified; images and styled text remain unverified. Requires shutdown before changing.</p>
+      </div>`;
+    case "compatibility": return `${shutdown}
+      <div class="form-group"><span class="form-label">Mac ROM</span>
+        <span class="file-path">${escapeHtml(vm.machine_target === "newworld" ? vm.rom_override || "Automatic from the selected boot CD or system disk" : vm.rom_path || "Not set")}</span>
+        <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-rom" ${locked}>Choose ROM…</button>
+          ${vm.rom_override ? `<button class="btn btn-secondary" data-action="clear-setting-rom-override" ${locked}>Use Boot Media ROM</button>` : ""}</div>
+      </div>
+      <div class="form-group"><label for="setting-sdlrender">Drawing</label>
+        <select class="input" id="setting-sdlrender" ${locked}><option value="" ${getPref("sdlrender") ? "" : "selected"}>Automatic (recommended)</option><option value="software" ${getPref("sdlrender") === "software" ? "selected" : ""}>Software</option></select>
+        <p class="ss-text-muted">Try software drawing if the picture tears, flickers, or shows the wrong colours.</p>
+      </div>`;
+    default: return renderSettingsSectionContent(vm, running, page, context);
+  }
+}
+
+/** Configured values only. These are not activity or connectivity measurements. */
+export function hardwareSummary(
+  vm: VmProfile,
+  page: string,
+  discLabelFor: (path: string) => string = fileName,
+): string {
+  switch (page) {
+    case "general": return vm.name;
+    case "memory": {
+      if (vm.machine_target !== "newworld") return `${vm.ram_mb} MB`;
+      const choice = guestVmChoice(vm);
+      const vmLabel = choice === "on"
+        ? "Virtual Memory On"
+        : choice === "off"
+          ? "Virtual Memory Off"
+          : "Follow Mac OS";
+      return `${vm.ram_mb} MB · ${vmLabel}`;
+    }
+    case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
+    case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
+    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc";
+    case "shared-folder": { const folder = getPref("extfs"); return folder && folder !== "false" ? fileName(folder) : "None"; }
+    case "display": {
+      if (vm.machine_target === "newworld") {
+        if (vm.r100_graphics) return "ATI Radeon R100 · 640 × 480";
+        if (vm.ati_graphics) return "ATI Rage 128 Pro";
+      }
+      return (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+    }
+    case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
+    case "sound": return getPref("nosound") === "true" ? "Off" : "On";
+    case "pram": { const state = nativeNvramSettingState(vm); return state.kind === "unavailable" ? "Unavailable" : state.kind === "on" ? "Remembered" : "Off"; }
+    case "advanced": return currentSystemArchitecture(vm) === "newclassic" ? "New Classic" : "";
+    default: return "";
+  }
+}

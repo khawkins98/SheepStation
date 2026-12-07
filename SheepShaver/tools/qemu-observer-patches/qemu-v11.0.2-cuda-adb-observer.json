@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "purpose": "QEMU mac99 ADB/CUDA observer fallback for NewSheep issue 1151",
+  "upstream": {
+    "project": "QEMU",
+    "url": "https://gitlab.com/qemu-project/qemu.git",
+    "tag": "v11.0.2",
+    "tag_object": "0ab45d2af85f2fc9885b526ffbc8a15bbd1a2da8",
+    "commit": "e545d8bb9d63e9dd61542b88463183314cff9482",
+    "tree": "84f6a16912ed8b271a32beb2a2fe037f176766dd",
+    "license": "GPL-2.0"
+  },
+  "donor_policy": {
+    "tier": 3,
+    "scope": "diagnostic patch only",
+    "copied_into_newsheep_runtime": false
+  },
+  "patch": {
+    "path": "qemu-v11.0.2-cuda-adb-observer.patch",
+    "sha256": "252e6e7793d516fb92ea8f42b187a0c4b6f1cd13af07d4ab3ac692875c91c448"
+  },
+  "source_sha256": {
+    "hw/input/adb-mouse.c": "1c5538de2820642f5f008a0ae1ccbe6e69de2e375d024855b8dda7157dc5aec9",
+    "hw/input/trace-events": "1e241dbdddfb6aa393e187dd6f517d7888c60a4dd356e02fee6302acfd9a3584",
+    "hw/misc/macio/cuda.c": "acd412d57e957b341143741f03ffd4b782288105b3186bc18ed78f99b8316ea4",
+    "hw/misc/macio/trace-events": "e1ac0282e1e711eeed94b80e9d12c9ed285a5ab4c023dad894c6534152e100a2",
+    "include/hw/misc/macio/cuda.h": "c4eefbedf2cf048885663e8b529a625ca7a3399cf710e887848f0436b1eae6b5"
+  },
+  "patched_sha256": {
+    "hw/input/adb-mouse.c": "8699357727f8b2402085aba4ea71516d34173ba5c12be13d882e9e2b7c723622",
+    "hw/input/trace-events": "ac58c7506e26662510a0d560fea9b5d84c66ad7a7f6534b7c876b424af3f5312",
+    "hw/misc/macio/cuda.c": "7a65a3cc0783c97c54b60bd1bd08eb17de6afdc6110a6f21528f8dbc42a98fab",
+    "hw/misc/macio/trace-events": "a57b6b956e6d786a03a1e8d78ffa93e193cfb66e44684b8cccb6f1dc29a106af",
+    "include/hw/misc/macio/cuda.h": "694d82eb0849506d242cb1435ddc0f486f75b7e65f5dab9076ce7d9187f0a150"
+  },
+  "build": {
+    "configure_argv": ["./configure", "--target-list=ppc-softmmu", "--enable-trace-backends=simple,log", "--disable-werror"],
+    "build_argv": ["ninja", "-C", "build", "qemu-system-ppc"],
+    "expected_qemu_version": "11.0.2",
+    "expected_machine": "mac99"
+  },
+  "behavior_boundary": "Trace arguments and one observer-only generation counter; no packet, timer, IRQ, register, handshake, or guest-memory mutation"
+}

@@ -1,0 +1,1054 @@
+{
+  "schemaVersion": 1,
+  "backend": "A",
+  "nonce": "f0f5b385",
+  "ticks": 2290,
+  "sysVersion": "9.0.0",
+  "coords": "global",
+  "text": "utf-8",
+  "screen": {
+    "width": 800,
+    "height": 600,
+    "depth": 32
+  },
+  "menuBar": {
+    "height": 20,
+    "menus": [
+      {
+        "id": 128,
+        "enabled": true,
+        "role": "apple",
+        "title": "\uf8ff",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "About Speedometer\u2026"
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "\u0000\u0000Apple System Profiler"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "\u0000\u0000Calculator"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "\u0000\u0000Chooser"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "\u0000\u0000Control Panels"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "\u0000\u0000Favorites"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "\u0000\u0000Key Caps"
+          },
+          {
+            "index": 9,
+            "enabled": true,
+            "text": "\u0000\u0000Network Browser"
+          },
+          {
+            "index": 10,
+            "enabled": true,
+            "text": "\u0000\u0000Recent Applications"
+          },
+          {
+            "index": 11,
+            "enabled": true,
+            "text": "\u0000\u0000Recent Documents"
+          },
+          {
+            "index": 12,
+            "enabled": true,
+            "text": "\u0000\u0000Scrapbook"
+          },
+          {
+            "index": 13,
+            "enabled": true,
+            "text": "\u0000\u0000Sherlock 2"
+          },
+          {
+            "index": 14,
+            "enabled": true,
+            "text": "\u0000\u0000Stickies"
+          }
+        ]
+      },
+      {
+        "id": 129,
+        "enabled": true,
+        "title": "File",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Save Machine Record\u2026",
+            "cmdKey": "S"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "Save Text Report\u2026",
+            "cmdKey": "T"
+          },
+          {
+            "index": 3,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Page Setup\u2026"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Print Report\u2026",
+            "cmdKey": "P"
+          },
+          {
+            "index": 6,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Quit",
+            "cmdKey": "Q"
+          }
+        ]
+      },
+      {
+        "id": 130,
+        "enabled": true,
+        "title": "Edit",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Undo",
+            "cmdKey": "Z"
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Cut",
+            "cmdKey": "X"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Copy",
+            "cmdKey": "C"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Paste",
+            "cmdKey": "V"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "Clear"
+          },
+          {
+            "index": 7,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Edit System Comment\u2026",
+            "cmdKey": "/"
+          },
+          {
+            "index": 9,
+            "enabled": true,
+            "text": "Preferences\u2026"
+          }
+        ]
+      },
+      {
+        "id": 131,
+        "enabled": true,
+        "title": "Tests",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Performance Rating\u2026",
+            "cmdKey": "R"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "Benchmark Mix\u2026",
+            "cmdKey": "B"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "FPU Benchmarks\u2026",
+            "cmdKey": "F"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Color QuickDraw\u2026",
+            "cmdKey": "G"
+          },
+          {
+            "index": 5,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "Run All Tests\u2026",
+            "cmdKey": "A"
+          },
+          {
+            "index": 7,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Test With 68K Code",
+            "cmdKey": "N"
+          }
+        ]
+      },
+      {
+        "id": 132,
+        "enabled": true,
+        "title": "Analysis",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Systems Comparison",
+            "cmdKey": "="
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Load Record File\u2026",
+            "cmdKey": "L"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Print Graphs\u2026",
+            "cmdKey": "O"
+          }
+        ]
+      },
+      {
+        "id": 134,
+        "enabled": true,
+        "title": "Utilities",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Delete\u2026",
+            "submenu": 1
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "External Report\u2026"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Export Data\u2026",
+            "submenu": 2
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Merge Record Files\u2026"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Edit External Comment\u2026"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "View Text File\u2026"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Rename Record\u2026"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Convert Records\u2026",
+            "submenu": 3
+          }
+        ]
+      },
+      {
+        "id": 133,
+        "enabled": true,
+        "title": "Windows",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Hardware Information",
+            "cmdKey": "1"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "Benchmarks",
+            "cmdKey": "2"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "FPU Benchmarks",
+            "cmdKey": "3"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Color Benchmarks",
+            "cmdKey": "4"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Performance Rating",
+            "cmdKey": "5"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "System Comparison",
+            "cmdKey": "6"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Text Window",
+            "cmdKey": "7"
+          }
+        ]
+      },
+      {
+        "id": -16490,
+        "enabled": true,
+        "title": "Help",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "About Balloon Help\u2026"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Show/Hide Balloons"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Speedometer Help"
+          }
+        ]
+      },
+      {
+        "id": -16489,
+        "enabled": true,
+        "title": "\u0001\u001e\u2019\u000bT",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Hide Speedometer 4.02"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "Hide Others"
+          },
+          {
+            "index": 3,
+            "enabled": false,
+            "text": "Show All"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Finder"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "Speedometer 4.02"
+          }
+        ]
+      }
+    ]
+  },
+  "modalActive": false,
+  "windows": [
+    {
+      "index": 0,
+      "ptr": "0x1edd3a00",
+      "title": "",
+      "windowClass": "dialog",
+      "modality": "modeless",
+      "isDialog": true,
+      "active": true,
+      "visible": true,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 210,
+        "top": 157,
+        "right": 514,
+        "bottom": 341
+      },
+      "structBounds": {
+        "left": 204,
+        "top": 151,
+        "right": 521,
+        "bottom": 348
+      },
+      "refCon": 1937007718,
+      "defaultItem": 1,
+      "items": [
+        {
+          "index": 1,
+          "type": "button",
+          "rect": {
+            "left": 428,
+            "top": 272,
+            "right": 498,
+            "bottom": 290
+          },
+          "enabled": true,
+          "default": true,
+          "text": "OK",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 428,
+            "top": 272,
+            "right": 498,
+            "bottom": 290
+          },
+          "authored": {
+            "rect": {
+              "left": 428,
+              "top": 272,
+              "right": 498,
+              "bottom": 290
+            },
+            "enabled": true,
+            "text": "OK"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 428,
+              "top": 272,
+              "right": 498,
+              "bottom": 290
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "OK"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 2,
+          "type": "button",
+          "rect": {
+            "left": 428,
+            "top": 297,
+            "right": 498,
+            "bottom": 315
+          },
+          "enabled": true,
+          "text": "Cancel",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 428,
+            "top": 297,
+            "right": 498,
+            "bottom": 315
+          },
+          "authored": {
+            "rect": {
+              "left": 428,
+              "top": 297,
+              "right": 498,
+              "bottom": 315
+            },
+            "enabled": true,
+            "text": "Cancel"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 428,
+              "top": 297,
+              "right": 498,
+              "bottom": 315
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Cancel"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 3,
+          "type": "staticText",
+          "rect": {
+            "left": 225,
+            "top": 287,
+            "right": 408,
+            "bottom": 336
+          },
+          "enabled": false,
+          "text": "",
+          "authored": {
+            "rect": {
+              "left": 225,
+              "top": 287,
+              "right": 408,
+              "bottom": 336
+            },
+            "enabled": false,
+            "text": ""
+          },
+          "rectSource": "DITL",
+          "textSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "no-length-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 4,
+          "type": "userItem",
+          "rect": {
+            "left": 414,
+            "top": 186,
+            "right": 512,
+            "bottom": 206
+          },
+          "enabled": true,
+          "authored": {
+            "rect": {
+              "left": 414,
+              "top": 186,
+              "right": 512,
+              "bottom": 206
+            },
+            "enabled": true
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 5,
+          "type": "button",
+          "rect": {
+            "left": 428,
+            "top": 213,
+            "right": 498,
+            "bottom": 231
+          },
+          "enabled": true,
+          "text": "Eject",
+          "value": 0,
+          "hilite": 255,
+          "crect": {
+            "left": 428,
+            "top": 213,
+            "right": 498,
+            "bottom": 231
+          },
+          "authored": {
+            "rect": {
+              "left": 428,
+              "top": 213,
+              "right": 498,
+              "bottom": 231
+            },
+            "enabled": true,
+            "text": "Eject"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 428,
+              "top": 213,
+              "right": 498,
+              "bottom": 231
+            },
+            "visible": true,
+            "hilite": 255,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Eject"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        },
+        {
+          "index": 6,
+          "type": "button",
+          "rect": {
+            "left": 428,
+            "top": 239,
+            "right": 498,
+            "bottom": 257
+          },
+          "enabled": true,
+          "text": "Desktop",
+          "value": 0,
+          "hilite": 255,
+          "crect": {
+            "left": 428,
+            "top": 239,
+            "right": 498,
+            "bottom": 257
+          },
+          "authored": {
+            "rect": {
+              "left": 428,
+              "top": 239,
+              "right": 498,
+              "bottom": 257
+            },
+            "enabled": true,
+            "text": "Drive"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 428,
+              "top": 239,
+              "right": 498,
+              "bottom": 257
+            },
+            "visible": true,
+            "hilite": 255,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Desktop"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        },
+        {
+          "index": 7,
+          "type": "editText",
+          "rect": {
+            "left": 1227,
+            "top": 311,
+            "right": 1404,
+            "bottom": 333
+          },
+          "enabled": true,
+          "text": "`!@#Test File",
+          "authored": {
+            "rect": {
+              "left": 1227,
+              "top": 311,
+              "right": 1404,
+              "bottom": 333
+            },
+            "enabled": true,
+            "text": ""
+          },
+          "rectSource": "DITL",
+          "textSource": "TERecord",
+          "liveState": "live",
+          "live": {
+            "source": "TERecord",
+            "text": "`!@#Test File",
+            "focused": true,
+            "length": 13,
+            "complete": true
+          },
+          "hidden": false,
+          "onScreen": false,
+          "actionable": null
+        },
+        {
+          "index": 8,
+          "type": "userItem",
+          "rect": {
+            "left": 224,
+            "top": 186,
+            "right": 407,
+            "bottom": 284
+          },
+          "enabled": true,
+          "authored": {
+            "rect": {
+              "left": 224,
+              "top": 186,
+              "right": 407,
+              "bottom": 284
+            },
+            "enabled": true
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "ptr": "0x1ed98194",
+      "title": "Hardware Information",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": true,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 455,
+        "top": 42,
+        "right": 726,
+        "bottom": 242
+      },
+      "structBounds": {
+        "left": 449,
+        "top": 20,
+        "right": 733,
+        "bottom": 249
+      },
+      "items": []
+    },
+    {
+      "index": 2,
+      "ptr": "0x1ed97e88",
+      "title": "Text File",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": -37,
+        "top": -139,
+        "right": -37,
+        "bottom": -139
+      },
+      "structBounds": {
+        "left": -37,
+        "top": -139,
+        "right": -37,
+        "bottom": -139
+      },
+      "items": [
+        {
+          "index": 1,
+          "type": "control",
+          "rect": {
+            "left": 420,
+            "top": -140,
+            "right": 436,
+            "bottom": 123
+          },
+          "enabled": true,
+          "value": 0,
+          "hilite": 0,
+          "rectSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 420,
+              "top": -140,
+              "right": 436,
+              "bottom": 123
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 0,
+            "title": "",
+            "titleValid": true
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "ptr": "0x1ed97fc0",
+      "title": "FPU Benchmarks",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 66,
+        "top": 155,
+        "right": 66,
+        "bottom": 155
+      },
+      "structBounds": {
+        "left": 66,
+        "top": 155,
+        "right": 66,
+        "bottom": 155
+      },
+      "items": []
+    },
+    {
+      "index": 4,
+      "ptr": "0x1ed9805c",
+      "title": "Color Benchmarks",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 337,
+        "top": -61,
+        "right": 337,
+        "bottom": -61
+      },
+      "structBounds": {
+        "left": 337,
+        "top": -61,
+        "right": 337,
+        "bottom": -61
+      },
+      "items": []
+    },
+    {
+      "index": 5,
+      "ptr": "0x1ed980f8",
+      "title": "System Comparison",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": -37,
+        "top": -81,
+        "right": -37,
+        "bottom": -81
+      },
+      "structBounds": {
+        "left": -37,
+        "top": -81,
+        "right": -37,
+        "bottom": -81
+      },
+      "items": [
+        {
+          "index": 1,
+          "type": "control",
+          "rect": {
+            "left": 459,
+            "top": -64,
+            "right": 475,
+            "bottom": 297
+          },
+          "enabled": false,
+          "value": 0,
+          "hilite": 255,
+          "rectSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 459,
+              "top": -64,
+              "right": 475,
+              "bottom": 297
+            },
+            "visible": true,
+            "hilite": 255,
+            "value": 0,
+            "min": 0,
+            "max": 0,
+            "title": "",
+            "titleValid": true
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "ptr": "0x1ed98230",
+      "title": "Performance Test",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": -96,
+        "top": -240,
+        "right": -96,
+        "bottom": -240
+      },
+      "structBounds": {
+        "left": -96,
+        "top": -240,
+        "right": -96,
+        "bottom": -240
+      },
+      "items": []
+    },
+    {
+      "index": 7,
+      "ptr": "0x1ed982cc",
+      "title": "Benchmark Mix",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": false,
+      "visible": false,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 0,
+        "top": 214,
+        "right": 0,
+        "bottom": 214
+      },
+      "structBounds": {
+        "left": 0,
+        "top": 214,
+        "right": 0,
+        "bottom": 214
+      },
+      "items": []
+    }
+  ],
+  "frontWindowIndex": 0,
+  "_provenance": {
+    "source": "run_uidump_live_speedometer.py",
+    "guest": "Mac OS 9.0.0 (bench.dsk, Speedometer; isolated COW copy)",
+    "alert": "Speedometer 'choose a disk' modal dialog (raised by Cmd+A 'run all')",
+    "default_button": "OK",
+    "default_button_live_state": "live",
+    "default_button_actionable": true,
+    "default_button_rect_source": "ControlRecord",
+    "default_button_text_source": "ControlRecord",
+    "content_fraction": 0.8317460317460318,
+    "ring_fraction": 0.23958333333333334,
+    "note": "MEASURED live #1046 fixture -- liveState/actionable populated from a real guest ControlRecord read, unlike the authored-only pre-#1046 fixtures."
+  }
+}

@@ -59,7 +59,7 @@ public:
 
 	void initialize();
 	void clear();
-	void clear_range(uintptr start, uintptr end);
+	uint32 clear_range(uintptr start, uintptr end);
 	block_info *fast_find(uintptr pc);
 	block_info *find(uintptr pc);
 
@@ -116,21 +116,50 @@ void block_cache< block_info, block_allocator >::clear()
 	dormant = NULL;
 }
 
+/* Drop every block whose words overlap [start, end) (block_info::intersect).
+ *
+ * #3008 WHY (technical): blocks are hashed by their START pc only.  The old short-range
+ * path visited the buckets of start addresses inside [start, end) and tested two fields
+ * that were not the block's extent, so a block starting before the range and ending in it
+ * was kept: a guest that patched the last word of a straight-line run and issued icbi kept
+ * running the old word.  It also took that path for many ranges longer than the table
+ * (128 KiB of words), visiting a few buckets instead of all.  Now: every block that can
+ * overlap starts in [start - (MAX_SPAN - 4), end), because the decoder never creates a
+ * block longer than block_info::DECODE_MAX_BYTES (checked at creation), so probe exactly
+ * those start addresses' buckets, or walk the whole active list when that window has at
+ * least as many words as the table has buckets (each bucket would be probed anyway).
+ * WHY (plain): when the Mac says "I changed code here", forget every cached block that
+ * contains any of it, including blocks that began a little earlier.
+ * COST per call: min(window words, HASH_SIZE) bucket probes plus the blocks in them, where
+ * window words = range words + DECODE_MAX_INSNS - 1 (a 32-byte icbi line: 135 probes; a
+ * page: 1,151); a range of HASH_SIZE words or more costs one walk of the active list.
+ * Never range x block length.
+ * NOT ESTABLISHED: other names of the same bytes (the XLATE caller adds alias pages);
+ * blocks still running when they are dropped (the executor's own contract); the decoded
+ * arrays are not reclaimed (only a full invalidate_cache() resets them).
+ * Returns the work done: hash buckets probed plus blocks examined (#3008 census cost
+ * receipt; a local count, no memory traffic). */
 template< class block_info, template<class T> class block_allocator >
-void block_cache< block_info, block_allocator >::clear_range(uintptr start, uintptr end)
+uint32 block_cache< block_info, block_allocator >::clear_range(uintptr start, uintptr end)
 {
-	if (!active)
-		return;
+	uint32 visited = 0;
+	if (!active || end <= start)
+		return 0;
 
+	const uintptr back = block_info::DECODE_MAX_BYTES - 4;
+	const uintptr first = (start > back ? start - back : 0) & ~(uintptr)3;
+	const uintptr words = (end - first + 3) >> 2;
 	entry *p, *q;
-	if (cacheline(start) < cacheline(end - 1)) {
-		// Optimize for short ranges flush
-		const int end_cl = cacheline(end - 1);
-		for (int cl = cacheline(start); cl <= end_cl; cl++) {
+	if (words < HASH_SIZE) {
+		// Each start address in the window, so each bucket, exactly once (wrapping).
+		uint32 cl = cacheline(first);
+		for (uintptr i = 0; i < words; i++, cl = (cl + 1) & HASH_MASK) {
+			visited++;
 			p = cache_tags[cl];
 			while (p) {
 				q = p;
 				p = p->next_same_cl;
+				visited++;
 				if (q->intersect(start, end)) {
 					q->invalidate();
 					remove_from_cl_list(q);
@@ -145,6 +174,7 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 		while (p) {
 			q = p;
 			p = p->next;
+			visited++;
 			if (q->intersect(start, end)) {
 				q->invalidate();
 				remove_from_cl_list(q);
@@ -153,6 +183,7 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 			}
 		}
 	}
+	return visited;
 }
 
 template< class block_info, template<class T> class block_allocator >

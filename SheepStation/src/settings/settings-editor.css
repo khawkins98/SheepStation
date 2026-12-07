@@ -1,0 +1,95 @@
+/* Hardware editors share one form rhythm. Controls carry their own disabled
+   treatment; labels and explanations stay readable on the white editor sheet. */
+body .configuration-window .console-settings__pane { container-type: inline-size; }
+body .configuration-window .console-settings__body .settings-editor-content .form-group {
+  padding: 0;
+  margin: 0 0 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+body .configuration-window .console-settings__body .settings-editor-content .form-group:last-child { margin-bottom: 0; }
+.settings-editor-purpose { margin: 0 0 16px; color: var(--ss-text-muted); font-size: 12px; line-height: 1.5; }
+.settings-editor-group { padding: 0 0 16px; margin: 0 0 16px; border-bottom: 1px solid var(--ss-border); }
+.settings-editor-group:last-child { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
+.settings-editor-group__heading { display: flex; align-items: center; gap: 12px; min-height: 26px; margin-bottom: 10px; }
+.settings-editor-group__heading h3 { margin: 0; font-size: 12px; font-weight: 650; line-height: 1.35; color: var(--ss-text); }
+.settings-context-help {
+  position: relative; flex: 0 0 22px; width: 22px; height: 22px; padding: 0;
+  border: 1px solid var(--ss-border); border-radius: 50%; background: var(--ss-surface);
+  color: var(--ss-text-muted); font: 600 13px/20px -apple-system, BlinkMacSystemFont, sans-serif;
+  text-align: center; cursor: pointer;
+}
+/* The small classic help affordance retains a 40px hit area. Its neighbours
+   keep a 12px gap so the extended target never overlaps another control. */
+.settings-context-help::after { content: ""; position: absolute; inset: -9px; }
+.settings-context-help:hover { color: var(--ss-accent); border-color: var(--ss-accent); }
+.settings-context-help:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: 3px; }
+.settings-editor-help-row { display: flex; align-items: center; gap: 12px; min-height: 40px; margin-top: 10px; color: var(--ss-text-muted); font-size: 12px; }
+.settings-editor-help-row .planned-capabilities__badge { margin-left: 5px; }
+.settings-editor-instruction p { margin: 0 0 6px; font-size: 12px; line-height: 1.5; }
+body .configuration-window .settings-editor-content .configuration-lock-note,
+body .configuration-window .console-settings__note {
+  margin: 0 0 18px; padding: 10px 12px; background: var(--ss-surface-alt); border: 0;
+  border-radius: 6px; box-shadow: none; color: var(--ss-text-muted); font-size: 12px; line-height: 1.5;
+}
+body .configuration-window .console-settings__note { margin: 0 18px 18px; }
+/* WebKit fieldsets otherwise retain a min-content inline size from their
+   native selects. Constrain the wrapper as well as the controls so an aligned
+   grid can shrink inside the editor instead of widening the page. */
+body .configuration-window .settings-editor-content .configuration-lock-group {
+  opacity: 1; width: 100%; max-width: 100%; min-width: 0; min-inline-size: 0;
+}
+body .configuration-window .settings-editor-content .form-group > * { min-width: 0; }
+/* #2871: WebKit counts a <select>'s widest option as scrollable overflow of its grid row even
+   though the column sizes the control narrower. The expert Mouse Transport select ("USB when
+   guest-ready, otherwise ADB (recommended)") widened the Advanced editor by 53 px once that page
+   grew (surface tour horizontal-overflow check; 0 px with this rule). Clipping the control's own
+   overflow changes nothing visible: the closed select draws inside its box and the menu is native. */
+body .configuration-window .settings-editor-content .form-group > select { overflow: hidden; }
+body .configuration-window .settings-editor-content .form-group:has(> label[for]),
+body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) {
+  display: grid; grid-template-columns: 110px minmax(0, 1fr); column-gap: 12px; row-gap: 5px; align-items: center;
+}
+body .configuration-window .settings-editor-content .form-group > label,
+body .configuration-window .settings-editor-content .settings-field-heading > label { margin: 0; font-size: 12px; font-weight: 500; }
+body .configuration-window .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
+body .configuration-window .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted) { grid-column: 2; }
+body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) > p { grid-column: 2; }
+.settings-field-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.settings-field-heading > label { flex: 1; min-width: 0; }
+body .configuration-window .settings-editor-content .input {
+  width: 100%; max-width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px;
+  border: 1px solid var(--ss-border); border-radius: 6px; box-shadow: none;
+  background: var(--ss-surface); color: var(--ss-text); font-size: 13px;
+}
+body .configuration-window .settings-editor-content select.input { width: 100%; padding-right: 26px; text-overflow: ellipsis; white-space: nowrap; }
+body .configuration-window .settings-editor-content .input:disabled {
+  opacity: 1; color: var(--ss-text-muted); -webkit-text-fill-color: var(--ss-text-muted);
+  background: var(--ss-surface-alt); cursor: default;
+}
+body .configuration-window .settings-editor-content .input:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: 1px; }
+body .configuration-window .settings-editor-content .form-group > p { margin: 0; font-size: 12px; line-height: 1.5; }
+.settings-editor-value { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin-top: 7px; }
+.settings-editor-value strong { font-size: 13px; font-weight: 500; }
+.settings-editor-value .managed-badge { font-size: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; }
+.settings-editor-link-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.settings-editor-link-row + .settings-editor-link-row { margin-top: 8px; }
+.settings-editor-link-row > div { flex: 1; min-width: 0; }
+.settings-editor-link-row strong { font-size: 12px; font-weight: 500; }
+.settings-editor-link-row p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+.settings-editor-link-row .btn { flex: 0 1 auto; max-width: 55%; min-height: 40px; white-space: normal; text-align: center; }
+body .configuration-window .settings-editor-content .disclosure { margin: 10px 0 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+body .configuration-window .settings-editor-content .disclosure__summary { min-height: 40px; padding: 6px 0; font-size: 12px; font-weight: 500; }
+body .configuration-window .settings-editor-content .disclosure .expert-content { padding: 10px 0 0; }
+@container (max-width: 380px) {
+  body .configuration-window .settings-editor-content .form-group:has(> label[for]),
+  body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) { grid-template-columns: minmax(0, 1fr); }
+  body .configuration-window .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
+  body .configuration-window .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted),
+  body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) > p { grid-column: 1; }
+  .settings-field-heading { justify-content: space-between; }
+}
+
+body .configuration-window .settings-editor-content .planned-capabilities { padding: 0; background: transparent; border: 0; box-shadow: none; }

@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/autorelease.h
+../../../shared/MacOSX/autorelease.h

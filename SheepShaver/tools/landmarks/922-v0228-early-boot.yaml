@@ -1,0 +1,166 @@
+# landmarks/922-v0228-early-boot.yaml -- universal Mac OS 9.2.2 ISO, v02.28 ROM, guest VM off:
+# NanoKernel start -> 68k StartInit -> BootDrive -> Finder (#2927 WP1, 2026-11-12).
+#
+# ORDER SOURCE: the QEMU ladder922 capture (qemu-ladder922-plugin.c + qemu-ladder922.py), run r2 of
+# 2026-11-12 (QEMU 11.0.2 mac99, -cpu 7400, TCG, 256 MiB, the ISO alone and read-only). Rows are in
+# that measured order. Instruction counts drift by tens of percent between QEMU runs: compare ORDER.
+#
+# HOW EACH SIDE OBSERVES A ROW
+#   R rows are 68k ROM opcodes at ROM offset X. QEMU: the 68k emulator's (PC 0x680xxxxx) FIRST DATA
+#     READ of the opcode word at 0xffc00000+X ([ROMRD]). A READ IS NOT EXECUTION: the emulator can
+#     read ahead (decode lookahead, a branch target fetched before a call returns), so every R row is
+#     an opcode-read landmark only. Where a store follows, its distance says how tight the row is:
+#     rom-52f8a and rom-39bc precede their stores by 19 and 10 instructions; rom-70322 precedes the
+#     81000000 ScreenBase store by ~629k (see that row). Main: ROM at 0x50000000, so
+#     heavy.pc = 0x50000000+X.
+#     On main, NS_M18_DECODE_TRACE keys on PPC block-entry PCs and does not observe 68k ROM
+#     addresses (0x5000xxxx); observe R rows via NS_M18_REACH at X+2 (the DR's r24 = opcode+2
+#     convention; `qemu-ladder922.py reach-env` prints it) with NS_JIT_NO_CHAIN=1 so every DR
+#     dispatch boundary exits JIT to reach_latch_record() in-arena. Without NS_JIT_NO_CHAIN=1,
+#     a MISS is a sampled miss, never a certified negative.
+#   L rows are main log markers; QEMU has no log for them (qemu.log: null). They are REACHED-only:
+#     main's log lines cannot be ordered against REACH observation indices.
+#   The oracle side for R rows comes from `qemu-ladder922.py oracle-traj LADDER.json OUT.jsonl`,
+#     which ss-trajdiff reads with --oracle. The pcs= exec plugin is blind to 68k PCs; do not use it.
+#
+# NOT-COMPARABLE rows (QEMU-measured, kept OUT of the ladder on purpose; never invent an equivalence):
+#   nk-first-rfi        0x00f24524 first rfi: main has no observer that times the relocated NK
+#                       (NS_PROBE_PC is blind to the relocated-NK decode cache).
+#   screenbase-first    [0x824]=000c3410: a heap address on QEMU; main's video layer differs.
+#                       Store-observed ([LM], pc 680662a8, r2 ic 2625181607), 19 instructions after
+#                       the rom-52f8a opcode read.
+#   screenbase-81000000 [0x824]=81000000 is QEMU's framebuffer. A STORE-OBSERVED landmark of its own:
+#                       [LM] store at pc 680662a8, r2 ic 2694968341, q1 ic 2596250130. Its writing ROM
+#                       instruction is NOT established. rom-70322's opcode read precedes it by ~629k
+#                       instructions (r2 2694349616, q1 2595621036), and the ROM there is
+#                       70312 jsr ([$fcc]) / 7031c cmp.l $824,d1 / 70320 bne / 70322 move.l (a3),$824,
+#                       so that read is most likely lookahead before the called routine runs.
+#   first-ext           QEMU first 0x500 (r2/q1 [CENSUS]). Main logs no EXT delivery line: the only
+#                       "[EXC] EXT" lines are the host latch ("pending ASSERTED", printed before the
+#                       emulator's cold entry), a different event. Main's delivery witness is
+#                       NS_EXC_CENSUS (exit count ext > 0 and [EXC-CENSUS] first_t in host monotonic
+#                       seconds since first delivery), which qemu-ladder922.py compare places in host
+#                       time alongside dec/sc/program; it cannot be ordered against REACH obs or QEMU ic.
+#   first-saverec-alloc QEMU hook at arena 6806e328. Main samples the in-use word only at exception
+#                       deliveries (NS_SAVEREC_DEPTH), in host time: it can compare MAX depth, not place
+#                       the first allocation among ROM rows.
+#   first-depth2        same reason. Both allocation rows are interrupt-driven and move between QEMU
+#                       runs: first allocation after rom-33e in r2 but between rom-300 and rom-33a in
+#                       q1 (2026-11-12); first depth 2 between rom-3600 and rom-39bc in r2 but between
+#                       rom-344 and rom-34a in q1. Healthy max depth was 2 in r1, r2 and q1.
+#   bootdrive-store     [0x210]=0004: the drive number belongs to the device layer (QEMU IDE vs main's
+#                       ATAPI). Its writer is row rom-39bc.
+#   happy-mac           QEMU frames only (between 9.73 s and 10.02 s in r2); main has no marker.
+#   af0-fill            [0xaf0]=ffffffff (anchor A on QEMU, PC 68061414): main places it only by the
+#                       [0xaf0] value NS_M18_REACH captures at each R row's first in-arena hit, which
+#                       qemu-ladder922.py compare reports as value_placements, not as a ladder row.
+#
+# The 68k exception census and save-record depth are compared beside the ladder, not in it:
+# QEMU [CENSUS]/[DEPTH] against main NS_EXC_CENSUS / NS_SAVEREC_DEPTH (README-trajdiff.md).
+manifest: "9.2.2 / v02.28 early-boot ladder (QEMU ladder922 r2 order), #2927 WP1"
+rig_note: >
+  QEMU boots the universal 9.2.2 ISO on its own v02.28 ROM under OpenBIOS; main runs the patched
+  v02.28 ROM at 0x50000000 with HLE firmware and EmulOps. ROM-relative 68k offsets are shared;
+  firmware, device and RAM addresses are not.
+oracle_traj: null   # produce with qemu-ladder922.py oracle-traj
+
+landmarks:
+  # first-dec and emu-cold-entry: QEMU's first DEC (from [CENSUS]; the [EXC] log hides it) is 215
+  # instructions BEFORE the first KCall0 in r2 and q1, while main's first logged DEC follows two
+  # KCall0 deliveries. The timer models differ by design, so neither row is order-checked.
+  - name: first-dec
+    kind: L   # QEMU: first 0x900 (r2 ic 2474535766, q1 2412408739; [CENSUS] first_ic)
+    heavy: { log: '\[EXC\] DEC delivered #\d+:' }
+    qemu:  { log: null }
+    expect_order_after: null
+
+  - name: emu-cold-entry
+    kind: L   # QEMU: first KCall0 at 6806e8c0 (r2 ic 2474535981)
+    heavy: { log: '\[EXC\] PROGRAM delivered #\d+: srr0=6806e8c0' }
+    qemu:  { log: null }
+    expect_order_after: null
+
+  - name: rom-1fe
+    kind: R
+    heavy: { pc: 0x500001fe }
+    qemu:  { rebase: rom }            # 0xffc001fe, r2 ic 2482466849
+    expect_order_after: emu-cold-entry
+
+  - name: rom-268
+    kind: R
+    heavy: { pc: 0x50000268 }
+    qemu:  { rebase: rom }            # r2 ic 2574289621
+    expect_order_after: rom-1fe
+
+  - name: rom-2c6
+    kind: R   # move.w #$2000,sr: 68k interrupts enabled
+    heavy: { pc: 0x500002c6 }
+    qemu:  { rebase: rom }            # r2 ic 2624756962
+    expect_order_after: rom-268
+
+  - name: rom-52f8a
+    kind: R   # read 19 instructions before the [0x824] <- 000c3410 store on QEMU
+    heavy: { pc: 0x50052f8a }
+    qemu:  { rebase: rom }            # r2 ic 2625181588
+    expect_order_after: rom-2c6
+
+  - name: rom-300
+    kind: R
+    heavy: { pc: 0x50000300 }
+    qemu:  { rebase: rom }            # r2 ic 2628889551
+    expect_order_after: rom-52f8a
+
+  - name: rom-33a
+    kind: R
+    heavy: { pc: 0x5000033a }
+    qemu:  { rebase: rom }            # r2 ic 2652032745
+    expect_order_after: rom-300
+
+  - name: rom-70322
+    kind: R   # opcode-read landmark ONLY: move.l (a3),$0824 under bne at 70320; the read precedes
+              # the 81000000 store by ~629k instructions (lookahead), so not established as its writer
+    heavy: { pc: 0x50070322 }
+    qemu:  { rebase: rom }            # r2 ic 2694349616
+    expect_order_after: rom-33a
+
+  - name: rom-33e
+    kind: R
+    heavy: { pc: 0x5000033e }
+    qemu:  { rebase: rom }            # r2 ic 2697066597
+    expect_order_after: rom-70322
+
+  - name: rom-344
+    kind: R   # bsr.l ffc01910
+    heavy: { pc: 0x50000344 }
+    qemu:  { rebase: rom }            # r2 ic 2992934281
+    expect_order_after: rom-33e
+
+  - name: rom-34a
+    kind: R   # return from ffc01910; Epicycle v2's first missed landmark (#2927)
+    heavy: { pc: 0x5000034a }
+    qemu:  { rebase: rom }            # r2 ic 3371854629
+    expect_order_after: rom-344
+
+  - name: rom-354
+    kind: R
+    heavy: { pc: 0x50000354 }
+    qemu:  { rebase: rom }            # r2 ic 3371857133
+    expect_order_after: rom-34a
+
+  - name: rom-3600
+    kind: R
+    heavy: { pc: 0x50003600 }
+    qemu:  { rebase: rom }            # r2 ic 3411530898; gray screen is visible just before
+    expect_order_after: rom-354
+
+  - name: rom-39bc
+    kind: R   # read 10 instructions before the [0x210] <- 0004 BootDrive store on QEMU
+    heavy: { pc: 0x500039bc }
+    qemu:  { rebase: rom }            # r2 ic 3445827308; Happy Mac visible 3.394B..3.449B
+    expect_order_after: rom-3600
+
+  - name: finder-ready
+    kind: L   # QEMU: Finder in the 16 s frame of r1 (visual)
+    heavy: { log: '\[READY\] desktop settled' }
+    qemu:  { log: null }
+    expect_order_after: rom-39bc

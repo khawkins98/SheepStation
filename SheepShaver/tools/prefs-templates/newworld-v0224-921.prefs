@@ -1,0 +1,32 @@
+# 2026-09-02 (#1151): the MATCHED Mac OS 9.2.1 / NanoKernel v02.24 pair — the new default
+# baseline for heavy-finder.
+#
+# A real NewWorld Mac takes its Mac OS ROM from the System Folder on its boot volume, so
+# pairing the 9.2.1 medium with the v02.24 ROM it actually carries is the faithful
+# combination. The previous default paired that same medium with the 9.0.1 ROM (v02.27) —
+# a ROM/System combination no user media produces.
+#
+# It also matters for the oracle: QEMU boots this same v02.24 ROM off the disk, and #974
+# (6 runs) measured that two arms differing only in ROM family share 0.0% of their
+# loaded-System addresses. A matched arm is the precondition for any instruction-level
+# comparison against a Finder-reaching QEMU boot.
+#
+# ⚠ The `rom` line MUST be the @asset:@ form: ss-slot-boot.sh's BUILT-IN prefs hardcodes
+# the 9.0.1 path, and `sheep` resolves `rom-newworld` by that literal asset name
+# (tools/sheep:1112), so a profile that only overrides ASSETS= does NOT change the ROM the
+# emulator loads. That was measured on 2026-09-02: a heavy-finder run with
+# ASSETS='rom-newworld-921 ...' still reported
+#   [S2B-ROM-ADMITTED] family=v02.27 ... ROM-file-md5=66210b4f71df8a580eb175f52b9d0f88
+# i.e. the 9.0.1 ROM. The prefs template is the only thing that actually selects the ROM.
+rom @asset:rom-newworld-921@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld

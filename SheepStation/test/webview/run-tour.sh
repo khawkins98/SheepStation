@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Capture the SheepStation surface tour against an isolated VM library.
+#
+# The tour never touches the user's real library. A caller may seed a private
+# clone for visual review, while the smoke gate uses tiny generated fixtures:
+#
+#   ./run-tour.sh                         # empty first-run library
+#   ./run-tour.sh --fixture-state populated
+#   ./run-tour.sh --fixture-state unreadable
+#   ./run-tour.sh --all-states            # assets-free smoke coverage
+#   ./run-tour.sh --seed-from <lib>       # visual review of a cloned library
+#   NS_TOUR_INSTALLER=/path/to/922.iso ./run-tour.sh  # supported path through review, no creation
+#
+# Requires the opt-in ui-test build: pnpm build:ui-test
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app_root="$(cd "$here/../.." && pwd)"
+repo_root="$(cd "$app_root/.." && pwd)"
+e2e_root="$repo_root/SheepShaver/e2e"
+ports_python="$e2e_root/.venv/bin/python"
+[ -x "$ports_python" ] || ports_python="python3"
+# An alternate packaged binary lets this isolated tour leave a maintainer’s
+# already-running app and its resources alone. Explicit --binary still wins.
+binary="${NS_SILICONSHEEP_UI_TEST_BINARY:-$app_root/src-tauri/target/release/bundle/macos/SheepStation.app/Contents/MacOS/SheepStation}"
+
+seed_from=""
+fixture_state="empty"
+all_states=0
+lifecycle_wait_only=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --seed-from) seed_from="$2"; fixture_state="seeded"; shift 2 ;;
+    --fixture-state) fixture_state="$2"; shift 2 ;;
+    --all-states) all_states=1; shift ;;
+    --binary) binary="$2"; shift 2 ;;
+    --lifecycle-wait-only) lifecycle_wait_only=1; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$all_states" -eq 1 ] && [ -n "$seed_from" ]; then
+  echo "--all-states and --seed-from are mutually exclusive" >&2
+  exit 2
+fi
+case "$fixture_state" in
+  empty|populated|unreadable|seeded) ;;
+  *) echo "unknown fixture state: $fixture_state" >&2; exit 2 ;;
+esac
+
+if [ ! -x "$binary" ]; then
+  echo "ui-test binary not found at: $binary" >&2
+  echo "Build it first:  cd $app_root && pnpm build:ui-test" >&2
+  exit 1
+fi
+
+# WDIO resolves its application path before launch. Keep the lifecycle owner in that same
+# absolute spelling so a relative --binary cannot become invisible to the postcondition.
+binary="$(realpath "$binary")"
+
+prepare_fixture() {
+  local state="$1"
+  local library="$2"
+  mkdir -p "$library"
+
+  case "$state" in
+    empty)
+      ;;
+    unreadable)
+      # A truncated manifest must render the recovery surface, never the new-library invitation.
+      # Keeping this malformed on purpose prevents a later "helpful" fixture parser from turning
+      # the safety regression back into an empty-library pass.
+      printf '[{"id":"damaged-library"' > "$library/vms.json"
+      ;;
+    populated)
+      # The Console and Mac Settings windows need a profile, not a bootable guest. This fixture
+      # deliberately owns no ROM, disk, or ISO: adding one would make an assets-free UI assertion
+      # depend on proprietary media even though no emulator process is started.
+      # The synthetic media_rom binding exercises v02.28 settings with empty paths and digests.
+      mkdir -p "$library/tour-mac.sheepvm"
+      printf '%s\n' \
+        '[{' \
+        '  "id": "tour-mac.sheepvm",' \
+        '  "name": "Tour Mac",' \
+        '  "rom_path": "",' \
+        '  "ram_mb": 256,' \
+        '  "disk_paths": [],' \
+        '  "cd_path": "",' \
+        '  "screen": "win/800/600",' \
+        '  "machine_target": "newworld",' \
+        '  "media_rom": {' \
+        '    "family": "v02.28", "asset": "synthetic-tour-rom",' \
+        '    "path": "", "sha256": "", "md5": "", "source_path": "",' \
+        '    "source_size": 0, "source_mtime_ns": 0, "filesystem": "", "catalog_path": ""' \
+        '  },' \
+        '  "ati_graphics": true,' \
+        '  "r100_graphics": false,' \
+        '  "graphics_policy_version": 1' \
+        '}]' > "$library/vms.json"
+      printf '%s\n' \
+        'machine newworld' \
+        'ramsize 268435456' \
+        'screen win/800/600' \
+        'nosound false' \
+        'noclipboard false' \
+        'vncserver true' \
+        'mousegrabscale 150' \
+        'hardcursor true' \
+        'ignoresegv true' \
+        'jit68k true' \
+        'seriala /dev/synthetic-tour-serial' \
+        'dynamic_resize false' \
+        'video_mode_list full' \
+        'fastappletalk true' \
+        'ether slirp' > "$library/tour-mac.sheepvm/prefs"
+      ;;
+    seeded)
+      if [ ! -d "$seed_from" ]; then
+        echo "seed library not found: $seed_from" >&2
+        return 2
+      fi
+      # -c asks for APFS clones. The source is only ever read.
+      cp -c -R "$seed_from"/* "$library"/ 2>/dev/null || cp -R "$seed_from"/* "$library"/
+      echo "seeded from: $seed_from"
+      ;;
+  esac
+}
+
+wait_for_packaged_exit() {
+  local deadline=$((SECONDS + 10))
+  local pids=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    # The kernel-backed `txt` entry is the canonical executable identity. Command lines and
+    # macOS's truncated `comm` field are not. Exact awk equality keeps metacharacters literal and
+    # cannot charge an unrelated lookalike process to this run.
+    pids="$(lsof -d txt -Fn 2>/dev/null | awk -v executable="$binary" '
+      /^p[0-9]+$/ { pid=substr($0, 2); next }
+      /^n/ && substr($0, 2) == executable { print pid }
+    ')"
+    [ -z "$pids" ] && return 0
+    sleep 0.1
+  done
+  echo "packaged app/embedded driver was not reaped after the spec: ${pids//$'\n'/, }" >&2
+  return 1
+}
+
+if [ "$lifecycle_wait_only" -eq 1 ]; then
+  wait_for_packaged_exit
+  exit $?
+fi
+
+run_root="$(mktemp -d "${TMPDIR:-/tmp}/siliconsheep-tour.XXXXXX")"
+
+# Engine discovery must not silently skip the assistant on a fresh checkout. This
+# executable is discovery-only; its positive execution trap proves the tour boots no guest.
+engine="$run_root/nonbooting-engine"
+cat > "$engine" <<'EOF'
+#!/bin/sh
+# NewSheep-Engine-Marker/1
+printf '%s\n' 'ERROR: surface tour attempted to execute its nonbooting engine' > "$0.invoked"
+exit 99
+EOF
+chmod +x "$engine"
+export NS_SLOT_BINARY="$engine"
+
+run_state() {
+  local state="$1"
+  local state_root="$run_root/$state"
+  local library="$state_root/VMs"
+  prepare_fixture "$state" "$library"
+
+  # The tour does not install anything, but wdio.conf requires an ISO path for phases that do.
+  # Pointing it at the isolated library proves the variable is unused without inventing media.
+  export NS_SILICONSHEEP_UI_TEST_BINARY="$binary"
+  export NS_SILICONSHEEP_UI_TEST_LIBRARY="$library"
+  export NS_SILICONSHEEP_UI_TEST_ISO="$library"
+  export NS_SILICONSHEEP_UI_TEST_PHASE=tour
+  export NS_TOUR_LIBRARY_STATE="$state"
+  # Optional for a hand-run tour: a ROM lets it walk the later wizard pages. The assets-free
+  # smoke deliberately leaves this empty and stops before any proprietary input is required.
+  if [ "$state" = seeded ]; then
+    export NS_TOUR_ROM="${NS_TOUR_ROM:-}"
+  else
+    # Generated smoke fixtures must remain assets-free even when the caller's shell happens to
+    # carry a private ROM override from an earlier acceptance run.
+    export NS_TOUR_ROM=""
+  fi
+
+  echo "=== SheepStation surface tour: $state ==="
+  set +e
+  (cd "$app_root" && PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- pnpm exec wdio run test/webview/wdio.conf.ts)
+  local wdio_status=$?
+  set -e
+  # WDIO can return just before macOS reports the packaged process gone. Starting the next
+  # fixture in that window reuses the embedded driver's fixed port and observes the wrong app.
+  # Wait only for this exact worktree binary; never reap another contributor's SheepStation.
+  if ! wait_for_packaged_exit; then
+    wdio_status=1
+  fi
+  echo
+  echo "screenshots: $state_root/artifacts/tour"
+  [ -f "$state_root/artifacts/tour/INDEX.md" ] && cat "$state_root/artifacts/tour/INDEX.md"
+  return "$wdio_status"
+}
+
+status=0
+if [ "$all_states" -eq 1 ]; then
+  for state in empty populated unreadable; do
+    run_state "$state" || status=$?
+  done
+else
+  run_state "$fixture_state" || status=$?
+fi
+
+echo "tour artifacts: $run_root"
+
+if [ -e "$engine.invoked" ]; then
+  cat "$engine.invoked" >&2
+  exit 1
+fi
+echo "nonbooting engine: never executed (surface tour only)"
+exit "$status"

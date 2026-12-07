@@ -1,0 +1,104 @@
+# Asset-free correctness gates that need the same AArch64 ISA as NewSheep's JIT.
+# This remains dispatch-only while #620 qualifies the hosted Linux runner; macOS
+# is no longer justified here because its MAP_JIT path is not exercised by these tests.
+#
+# STILL DISPATCH-ONLY, ON PURPOSE. `ubuntu-24.04-arm` is a HOSTED runner and is
+# billable on this private repo; the self-hosted Contabo box is x86_64 and cannot
+# stand in. Do not add a `pull_request` trigger here -- automatic hosted runs are
+# what exhausted the allowance on 2026-08-01 (865d8d713).
+#
+# TRIMMED TO THE ARM-SPECIFIC REMAINDER (#1326, 2026-09-11). Three steps were
+# removed because #1329 restored the same work on every PR, natively, at zero cost:
+#
+#   removed "Tool unit tests"                  -> tool-tests.yml runs
+#                                                 `make -C SheepShaver test-tools-ci`,
+#                                                 which names 15 of the 16 modules this
+#                                                 step listed; the 16th,
+#                                                 test_workload_inventory, is named by
+#                                                 `test-sheep` and so is still reached
+#                                                 here through `test-all-offline` below.
+#                                                 Checked mechanically, not by eye.
+#   removed "Resolve every committed boot profile" -> byte-identical step in tool-tests.yml
+#   removed "Check the sheep CLI surface"          -> byte-identical step in tool-tests.yml
+#
+# All three are stdlib Python and shell: they read files and resolve config, and
+# nothing in them can observe the host ISA. Running them on x86_64 loses nothing.
+#
+# DELIBERATELY KEPT although machine-tests.yml also runs it: "Portable machine unit
+# tests". It is NOT a duplicate. That suite COMPILES C++ and calls getpagesize() /
+# sysconf(_SC_PAGESIZE) at runtime (test_host_page_prot, test_arena_alias,
+# test_shm_arena_spike, test_shm_arena_multientry), and AArch64 Linux does not have
+# to agree with x86_64 on page size. Dropping it to tidy this file would have removed
+# the only ARM64 run of the host-page-protection tests.
+name: ARM64 Linux gates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-linux-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake build-essential clang file pkg-config \
+            binutils-m68k-linux-gnu libvdeplug-dev libvncserver-dev libsdl2-dev
+
+      # Kept despite machine-tests.yml -- see the header. This is the only AArch64
+      # run of the host-page-protection and arena-alias tests, which read the host
+      # page size at runtime.
+      - name: Portable machine unit tests (ARM64 run; not a duplicate -- see header)
+        run: make -C SheepShaver/src/machine check-portable
+
+      - name: Configure and link SheepShaver with SDL2
+        working-directory: SheepShaver
+        run: tools/sdl2-link-gate.sh
+
+      - name: Verify the measured 64-bit addressing mode
+        run: |
+          set -euo pipefail
+          config=SheepShaver/src/Unix/config.h
+          makefile=SheepShaver/src/Unix/Makefile
+          macros=/tmp/address-macros.txt
+          echo "Address-related definitions in config.h:"
+          grep -nE 'NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$config" || true
+          echo "Address-mode -D flags in Makefile:"
+          grep -nE -- '(^|[[:space:]])-D(REAL_ADDRESSING|DIRECT_ADDRESSING)(=|[[:space:]]|$)' "$makefile" || true
+          printf '#include "sysdeps.h"\n' | g++ \
+            -I SheepShaver/src/Unix -I SheepShaver/src/include \
+            -I SheepShaver/src/kpx_cpu/include -I SheepShaver/src/kpx_cpu/src \
+            -DHAVE_CONFIG_H -dM -E -x c++ - >"$macros"
+          echo "Effective address-mode macros after sysdeps.h:"
+          grep -E 'NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$macros" || true
+          if ! grep -qE '^#define NATMEM_OFFSET ' "$macros" || \
+             ! grep -qE '^#define DIRECT_ADDRESSING 1$' "$macros" || \
+             grep -qE '^#define REAL_ADDRESSING 1$' "$macros"; then
+            echo "::error::64-bit ARM Linux did not select NATMEM direct addressing"
+            exit 1
+          fi
+          echo "VERIFIED: NATMEM direct addressing is active; REAL_ADDRESSING is not"
+
+      - name: Complete offline tier including native AArch64 JIT
+        run: |
+          set -euo pipefail
+          NS_HARNESS_BATCH=1 make -C SheepShaver test-all-offline | tee /tmp/offline-gates.log
+          grep -Eq '^METRIC score=100$' /tmp/offline-gates.log
+
+      - name: Configure and link the separate SDL2 VOSF leg
+        working-directory: SheepShaver
+        run: tools/sdl2-link-gate.sh --enable-vosf

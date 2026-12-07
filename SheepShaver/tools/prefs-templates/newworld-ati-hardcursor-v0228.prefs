@@ -1,0 +1,19 @@
+# newworld-ati-hardcursor.prefs with the universal Mac OS 9.2.2 ROM (v02.28) that
+# matches the 9.2.2 system disk e2e-ati-video boots (#2503). Every other line is
+# identical to the parent template; see it for the hardcursor/mousebus rationale.
+rom @asset:rom-newworld-922@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+# Sound Manager callbacks are part of real graphics/game lifecycles; disabling
+# them can leave an application waiting on work unrelated to its render path.
+nosound false
+nogui true
+idlewait true
+fastappletalk true
+vncserver true
+machine newworld
+hardcursor true
+mousebus usb

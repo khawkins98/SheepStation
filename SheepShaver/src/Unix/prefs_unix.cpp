@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/prefs_unix.cpp
+../../../shared/Unix/prefs_unix.cpp

@@ -1,0 +1,7 @@
+{
+ "fixture_source": "/Users/Shared/macemu/dumps/i1760-census-20260923/Q1b/manifest.json",
+ "label": "vmon-finder",
+ "profile": "heavy-finder-v0227-vmon",
+ "screen_expect": "PARK_LIVE",
+ "frames": []
+}

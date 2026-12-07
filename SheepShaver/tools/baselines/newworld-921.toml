@@ -1,0 +1,46 @@
+# The committed support envelope for the first reproducible NewWorld baseline (#381).
+# Proprietary inputs are named through assets.toml; their full SHA-256 identities are
+# measured into generated evidence by `sheep baseline`, never guessed or committed here.
+
+schema_version = 1
+id = "newworld-921-apple-silicon"
+status = "candidate"
+profile = "newworld-e2e"
+guest_os = "Mac OS 9.2.1"
+host_os = "Darwin"
+host_arch = "arm64"
+
+identity_assets = ["rom-newworld", "iso-921"]
+optional_assets = ["trampoline-elf"]
+source_media_asset = "iso-921"
+source_media_policy = "transient-locked-ata-wrapper"
+source_media_immutable = true
+
+minimum_release_runs = 5
+require_clean_worktree = true
+blocked_by = []
+
+# Measured 2026-07-26 from the known passing local lifecycle inputs. These are
+# identities, not distributed content; a same-sized but different image is not this baseline.
+[asset_sha256]
+rom-newworld = "281d53dcbb1037e4b0aac7592604877e1553708488c84f3f9f691986a396a9e8"
+iso-921 = "279d29d84366c13ea3f3a808f82b306f109d85681d27c60a4c4c0109f87d00d0"
+
+[expected]
+machine_profile = "newworld"
+display = "generated NDRV on /pci@f2000000/video@e"
+input = "ADB mouse/keyboard through SDL3 main-thread lifecycle"
+storage = "KeyLargo ATA with transient locked wrapper of iso-921"
+power = "authentic guest Cuda POWERDOWN"
+
+[lifecycle]
+markers = [
+  "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1636, runtime publications=9, legacy-mutators=skipped, identity=ec86128e, adb=502fd750/500098a2, ticks-r24=5000bbd2, exc=1:50315624-50315640/503244e4-50324528, sony=00000000",
+  "[SYSV] osVersion=0x0921",
+  "[READY] desktop settled",
+  "[input] mouse capture=ON source=rpc",
+  "[input] mouse capture=OFF source=rpc",
+  "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.",
+  "[DUMP-DONE] atexit dumps complete",
+  "BOOT-VERDICT: PASS",
+]

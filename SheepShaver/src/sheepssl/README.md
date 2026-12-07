@@ -1,0 +1,114 @@
+# SheepSSL: HTTPS for classic browsers (emulator module)
+
+SheepSSL lets the guest's 2001-era browsers open real `https://` URLs. Stock Netscape Navigator
+4.77 and IE5 speak only SSL 3.0 and send no SNI. When SheepSSL is on, slirp hands every guest TCP
+connection to port 443 to this bridge. The bridge answers the legacy handshake with a certificate
+issued by a per-host local CA. It then fetches the real site through Network.framework, verified by
+macOS system trust, and relays plain HTTP between the two. Design, guest measurements and limits are
+in [`docs/dev/SHEEPSSL-BRIDGE-SPIKE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md). Run-time
+controls and log lines are in
+[DIAGNOSTICS](../../docs/DIAGNOSTICS.md#sheepssl-https-bridge-sheepssl-ns_sheepssl-3725). Tracking:
+[#3719](https://github.com/khawkins98/NewSheep/issues/3719) and
+[#3725](https://github.com/khawkins98/NewSheep/issues/3725).
+
+| File | Role |
+|---|---|
+| `sheepssl.h` | C interface for slirp: the hand-off decision, `sheepssl_attach()` and DNS observation. |
+| `sheepssl_policy.*` | Pure decisions: the hand-off route, the on/off switch and its witness, the state directory, the CA page, the ClientHello scope, request parsing with the `Host` rules, request logging and the upstream receive buffer. These are always compiled and unit-tested. |
+| `sheepssl_guide.h` | The guided "Install the SheepStation certificate" page at `/`, ordered by the visitor's `User-Agent`. Header-only and pure; compiled into the policy unit. |
+| `sheepssl_bridge.cpp` | Runtime: socketpair hand-off, one worker thread per connection, legacy GnuTLS server, per-request `Host` check, relay, CA page, and Restart/quit lifecycle. |
+| `sheepssl_runtime.h` | Lifecycle calls made by `ether_unix.cpp`. |
+| `sheepssl_pki.*` | Local CA and leaf issuance (SHA-1/RSA-2048, PrintableString/T61String names, a CN shell expression, one shared leaf key). |
+| `sheepssl_css.*` | The [#3756](https://github.com/khawkins98/NewSheep/issues/3756) workaround: escapes non-ASCII in bridged `text/css` responses as CSS escapes, following each response's framing (pure, unit-tested with `sheepssl_css_test.cpp`). |
+| `sheepssl_dnsmap.*` | A bounded map from destination address to the names recently resolved to it, fed from slirp's DNS replies. |
+| `sheepssl_gnutls.h` | The only way the bridge includes GnuTLS, with a `static_assert` that the headers are the pinned release. |
+| `sheepssl_upstream.*` | Network.framework client with a system-trust verify block, backpressure and abort. |
+| `build-gnutls.sh`, `gnutls-sslv2-hello-resume.patch` | Builds the pinned static GnuTLS stack and applies the resumption patch. |
+| `sheepssl_test.cpp`, `sheepssl-unit-test.sh` | Offline unit test with mutation controls (`make -C SheepShaver sheepssl-unit-test`). |
+
+The earlier standalone research bridge (`tools/experimental/sheepssl-bridge/` in the private archive) also built from these sources.
+
+## Building
+
+SheepSSL is off unless you configure with it, and only builds on macOS:
+
+```sh
+cd SheepShaver/src/Unix
+./configure <your usual flags> --with-sheepssl          # or --with-sheepssl=PREFIX
+```
+
+With no `PREFIX`, configure uses `~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1`
+(override the root with `SHEEPSSL_DEPS_ROOT`). If that prefix has no stamp, configure builds it
+once with `build-gnutls.sh`, logging to `config-sheepssl-deps.log`. That build needs network access
+to ftp.gnu.org and gnupg.org and takes a few minutes. It builds gmp 6.3.0, nettle 4.0, libtasn1
+4.21.0 and GnuTLS 3.8.14 (`--enable-ssl3-support`, plus the resumption patch) from source. Each
+tarball is pinned by SHA-256, and Homebrew is never used. **That automatic build verifies
+checksums only.** Signatures are checked only when `GNU_KEYRING` and `GNUTLS_KEYRING` name the
+keyrings (and `gpgv` is installed). A cached tarball that fails its checksum is deleted, so the next
+run downloads it again instead of failing on the same file. To check signatures as well, build the
+prefix yourself first with the GNU and GnuTLS keyrings:
+
+```sh
+GNU_KEYRING=gnu-keyring.gpg GNUTLS_KEYRING=gnutls-release-keyring.gpg \
+  sh SheepShaver/src/sheepssl/build-gnutls.sh DL BUILD ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1
+```
+
+Configure links a prefix only if its `share/sheepssl-deps.stamp` matches
+`sh build-gnutls.sh --expected-stamp`, which records the four versions and the patch's SHA-256.
+The bridge units are compiled with the prefix's `include/` ahead of your own `CPPFLAGS`, so
+Homebrew's GnuTLS headers (from `-I/opt/homebrew/include`) are never used with the pinned library,
+and `sheepssl_gnutls.h` fails the build if the headers it sees are not GnuTLS 3.8.14.
+Archives are linked by path, so no Homebrew dylib can take their place. Afterwards, `otool -L` on
+`SheepShaver` should list no GnuTLS, gmp or nettle dylib, and `nm` should find no OpenSSL symbol
+from these units.
+
+**Licence.** GnuTLS and libtasn1 are taken under LGPL-2.1-or-later, and GMP and Nettle under their
+GPL-2.0-or-later options. A `--with-sheepssl` emulator therefore stays GPL-2.0-or-later. Nothing
+here links OpenSSL ([#3740](https://github.com/khawkins98/NewSheep/issues/3740)).
+
+## Using it
+
+1. Use Internet (NAT) (`ether slirp`) and set `sheepssl on` (or `NS_SHEEPSSL=1`). `boot.log`
+   shows `[SHEEPSSL] state=on ...`.
+2. In each guest browser, type `10.0.2.2:4430` in the address field. The page "Install the
+   SheepStation certificate" puts that browser's steps first. Its link
+   (`http://10.0.2.2:4430/sheepssl-ca.crt`) opens the browser's own dialog for accepting a
+   certificate authority: in Navigator, tick *Accept this Certificate Authority for Certifying
+   network sites*; IE5 asks for a certificate password three times, and empty works. Do this once
+   per browser. Why a page rather than an installer that writes the browsers' stores:
+   [Guest Tools CA install](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md#guest-tools-ca-install-3719-step-3).
+   Or use the Guest Tools disc: `make -C SheepShaver guest-tools-launcher` (Docker, pinned
+   Retro68) then `make -C SheepShaver guest-tools-disc` build it from this host's CA. Insert it
+   into a running Mac and double-click "Install Certificate", which finds the browser and opens
+   the same dialog ([the Guest Tools disc](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md#the-guest-tools-disc)).
+3. Type `https://` URLs as usual.
+
+The CA is created on first use in `~/Library/Application Support/SheepStation/sheepssl/` (mode
+0700; keys 0600). It is per host, so every Mac on the host uses the same CA. It never leaves the
+host and is never in the repository. While SheepSSL is on, the bridge answers guest connections to
+`10.0.2.2:4430`, which hides any host service on `127.0.0.1:4430` from the guest.
+
+**Scope.** The bridge answers only legacy clients: SSLv2-format hellos, and SSL 3.0 to TLS 1.1
+hellos with no SNI. A guest program with its own modern TLS (TLS 1.2 or later, or SNI), such as
+Classilla, is relayed unread to the real site, as if SheepSSL were off.
+
+**Logs.** `boot.log` names each decrypted request by method, site and first path segment only
+(`GET example.com /account/...`): no further path, no query and no headers.
+`NS_SHEEPSSL_LOG_URLS=1` logs full URLs and the CA page's User-Agent for local diagnosis.
+
+**Stylesheets.** Navigator 4.77 quits on a stylesheet that holds a byte 0x80-0x9F followed by
+enough CSS ([#3756](https://github.com/khawkins98/NewSheep/issues/3756)), which modern UTF-8 sites trigger. The bridge therefore rewrites every
+non-ASCII character of an HTTPS `text/css` response as a CSS escape (`\0030D2`), which means the
+same to a CSS parser, and drops `Accept-Encoding` from `.css` requests so the sheet arrives
+uncompressed. Other content types and plain HTTP are untouched. `NS_SHEEPSSL_CSS_ESCAPE=0` turns
+it off; bounds and log lines are in DIAGNOSTICS.md.
+
+**Prefs.** `sheepssl` is `on`, `off` or `auto` (`true`/`false` also work). Unset means `auto`:
+the build's product default, `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`, which is `1` (on by
+default in `--with-sheepssl` builds since `#3757`). The pref has no registered default, so saved
+prefs files keep it only when someone set it. Builds without SheepSSL ignore it and print no
+`[SHEEPSSL]` line.
+
+**What the padlock means.** The guest's padlock describes the connection to SheepStation, not to
+the site. macOS checks the site, and when that check fails the guest gets an error page, with no
+byte from the site.

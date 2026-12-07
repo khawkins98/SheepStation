@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/cdrom.h
+../../../shared/include/cdrom.h

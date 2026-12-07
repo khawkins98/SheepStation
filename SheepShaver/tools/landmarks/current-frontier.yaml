@@ -1,0 +1,108 @@
+# landmarks/current-frontier.yaml — the LIVE frontier control-flow ladder for ss-trajdiff (2026-07-16, PR #304).
+#
+# Replaces the stale 101.yaml ladder (all its landmarks — 0x500dcbb4/nrlib-init/abe9-install — were on the
+# pre-vperm #101 frontier, cleared by the JIT vperm fix PR #200). This ladder covers the CURRENT territory the
+# boot advances through with the faithful gate ladder #52(UI_USB_FEATURE) -> DTBASE_PROPAGATE -> EXT_VECTOR_GATE:
+#   _PowerDispatch install -> Ticks-delay wall (0x5000394c) -> Toolbox-init (0x50004a30) -> 0x68180000 crash.
+#
+# See 101.yaml for the full kind/heavy/qemu schema. Same rules: R=ROM PC (shareable, rebase virt-0x4f400000),
+# A=arena PC (identity VA), S=store event, L=HEAVY-side log, INV=HEAVY-only pathology. Ordered by the
+# ORACLE-measured reach order (fill via the qemu pcs= capture — see the run recipe at the bottom).
+#
+# ⚠ ORACLE SIDE IS UNCAPTURED until the oracle run below is done → the differ returns UNDETERMINED and NAMES
+#   the missing oracle measurements. That is the truth-protocol working, not a failure: capture, then diff.
+#
+# ⛔⛔ CRITICAL (learned 2026-07-16 the hard way): the ROM landmarks here (0x50003914/0x50004a30/0x5000dfa2)
+#   are **68k code** (run by the ROM's PPC 68LC040 emulator). The QEMU **`pcs=` exec plugin watches PPC
+#   EXECUTION and is BLIND to 68k PCs** — it will report 0 hits (false ORACLE_NEG) for every 68k landmark.
+#   Capture the oracle side for these with the **r24 execution ring** instead:
+#     `qemu-r24-plugin.so` (VA-independent; `NS_R24_STOP_PC=0xffc03914` to prove reach; ground truth verified
+#     2026-07-16 — the oracle DOES run 0x50003914). Only PPC-NATIVE ROM landmarks (e.g. the connect worker
+#     0x500e2544) may use `pcs=`. classify-probe-target.py EVERY landmark first.
+# ⚠⚠ STALE (s425, 2026-07-23, PR #321): this ladder is the PRE-MOUNT frontier. #314 crossed the mount and
+#   #317's frontier RE-IDENTIFIED (s425) as a ROM System Error ("bomb") DIALOG at 0x50004d5e (DSErrCode
+#   0x0af0 = 118); the QEMU oracle (ss-oracle-reach.py) NEVER reaches it (a healthy boot goes to Finder).
+#   The NEXT trajdiff task is a NEW boot-screen-phase ladder to find the first-divergence toward the bomb
+#   (the failing call returning OSErr 118). Landmarks to seed it: 0x50004a00 (_SysError dispatcher, but it is
+#   A-line-trap-invisible to r24 probes), 0x50004a9e (bomb draw), 0x50004d5e (bomb wait-loop). Until that
+#   ladder exists, use ss-oracle-reach.py for reach checks. See milestone plan §10.21 + ADDRESS-CODEX
+#   0x50004d5e/0x50004a9e/0x0af0. The rungs below remain valid for the EARLY (pre-mount) path only.
+manifest: "STALE pre-mount ladder; #317 frontier = SysError bomb 0x50004d5e (DSErrCode 118), see §10.21"
+rig_note: >
+  QEMU boots to Finder; HEAVY loads 9.0.1. System-RAM PCs (0x0/0x1xxxxxxx) are NOT cross-rig landmarks.
+  Shareable: ROM PCs 0x50xxxxxx (virt = pc - 0x4f400000), arena PCs 0x6806xxxx (identity VA), store events.
+oracle_tracedb: /tmp/fresh.tracedb.jsonl
+oracle_traj:    /tmp/oracle-frontier.traj.jsonl   # QEMU pcs= capture for THIS ladder (recipe at bottom)
+
+landmarks:
+  - name: nk-program8
+    kind: L
+    heavy: { log: 'program_max[=: ]+8' }
+    qemu:  { log: null }
+    expect_order_after: null
+
+  - name: dr68k-first-dispatch
+    kind: L
+    heavy: { log: '\[DR68K\] first instruction' }
+    qemu:  { log: null }
+    expect_order_after: nk-program8
+
+  # _PowerDispatch trap install: [0x67c] goes 0xffffffff -> real handler (0x5019882e) via NativePowerMgrLib
+  # InitNativePowerMgr, which runs once the real DeviceTreeBase is published (DTBASE_PROPAGATE / #290 un-shadow).
+  - name: powerdispatch-install
+    kind: S
+    heavy: { store: '67c', anchor: 0x5000394c }
+    qemu:  { store: '67c' }
+    expect_order_after: dr68k-first-dispatch
+
+  # Ticks-delay busy-wait: cmp.l $16a,d0; bcc 0x5000394c — spin until low-mem Ticks ($16a) advances ~15.
+  # Loop top 0x50003914 is the clean decode-cache leader. HEAVY REACHES this (post-_PowerDispatch); it PINS
+  # here on the base #52+DTBASE config (Ticks not advancing). The oracle passes through (its tick advances).
+  - name: ticks-delay-loop
+    kind: R
+    heavy: { pc: 0x50003914, interp_range: '50003900-50003958', leader: true, anchor: 0x5000394c }
+    qemu:  { rebase: rom }
+    expect_order_after: powerdispatch-install
+
+  # Toolbox-init poll loop (0x50004a30). ★ KEY DIVERGENCE CANDIDATE: on base #52+DTBASE (no EXT) HEAVY is
+  # a TRUE_NEG here (stuck in ticks-delay, never advances to 0x50004xxx); the oracle REACHES it. With
+  # EXT_VECTOR_GATE the tick advances -> HEAVY reaches this -> then crashes downstream. So the differ names
+  # whether the wall is the tick-delivery (base) or the MixedMode crash (EXT).
+  - name: toolbox-init
+    kind: R
+    heavy: { pc: 0x50004a30, interp_range: '50004a00-50004b00', leader: true, anchor: 0x5000394c }
+    qemu:  { rebase: rom }
+    expect_order_after: ticks-delay-loop
+
+  # $AAFE MixedMode dispatch (0x5000dfa2) — the Toolbox-init dispatcher. Oracle dispatches to a valid UPP;
+  # HEAVY (with EXT) dispatches to a null/garbage UPP -> wild branch to 0x68180000. Shareable ROM PC.
+  - name: mixedmode-dispatch
+    kind: R
+    heavy: { pc: 0x5000dfa2, interp_range: '5000df00-5000e000', leader: true, anchor: 0x5000394c }
+    qemu:  { rebase: rom }
+    expect_order_after: toolbox-init
+
+  # HEAVY-only pathology: the wild-PC crash into a zero-filled arena page (r24~0x08080809 -> 0x68180000).
+  # INV = never on the oracle (a working boot never wild-branches here); a HEAVY terminus, not a divergence row.
+  - name: mixedmode-null-upp-crash
+    kind: INV
+    heavy: { pc: 0x68180000, interp_range: '68180000-68180010', leader: true, anchor: 0x5000394c }
+    qemu:  { pc: null }
+    expect_order_after: mixedmode-dispatch
+
+# ── RUN RECIPE ───────────────────────────────────────────────────────────────────────────────────────────
+# 1. lint:            python3 ss-trajdiff.py --manifest landmarks/current-frontier.yaml --lint
+# 2. oracle capture (ONE qemu-rig boot, pcs= armed for the ROM landmark virts = pc - 0x4f400000):
+#      cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup -I/opt/homebrew/include \
+#         $(pkg-config --cflags glib-2.0) qemu-memwatch-traj-plugin.c -o /tmp/qemu-memwatch-traj-plugin.so
+#      PCS="pcs=0xffc03914:0xffc04a30:0xffc0dfa2"   # 0x50003914/0x50004a30/0x5000dfa2 rebased
+#      QEMU_EXTRA_ARGS="-plugin /tmp/qemu-memwatch-traj-plugin.so,$PCS -d plugin" \
+#         qemu-rig.sh --rundir /tmp/qemu-oracle-frontier --timeout 90 --ladder 90
+#      python3 ss-trajdiff.py --manifest landmarks/current-frontier.yaml \
+#         --fold-oracle-landmarks /tmp/qemu-oracle-frontier/qemu.log --out /tmp/oracle-frontier.traj.jsonl
+# 3. HEAVY boots (partitioned; ss-trajdiff --emit-heavy-recipes prints them; run via ss-slot-boot.sh with the
+#    faithful gate ladder + NS_JIT_NO_CHAIN=1 for certified TRUE_NEG). Run BOTH the base (#52+DTBASE) and the
+#    +EXT config so the differ shows the wall MOVE from ticks-delay to the MixedMode crash.
+# 4. diff:  python3 ss-trajdiff.py --manifest landmarks/current-frontier.yaml \
+#             --oracle-tracedb /tmp/fresh.tracedb.jsonl --oracle /tmp/oracle-frontier.traj.jsonl \
+#             --heavy <rundir>/.../boot.log ... --json

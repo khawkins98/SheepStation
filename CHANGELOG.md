@@ -1,0 +1,87 @@
+# SheepStation changelog
+
+Full development history: private archive `khawkins98/NewSheep` (access on request).
+
+This public changelog lists releases only. SheepStation (earlier alphas were called
+SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
+AArch64 JIT. The alphas below were private pre-releases for invited testers.
+
+## Unreleased
+
+- **The app is now SheepStation.** It builds as `SheepStation.app`, and its windows, menus and
+  help use the new name. App data moves to `~/Library/Application Support/SheepStation` and the
+  ROM cache to `~/Library/Caches/SheepStation/roms`. Nothing migrates automatically: move an
+  earlier alpha's `SiliconSheep` folders by hand (steps in `SheepStation/README.md`).
+- **Native SDL3 Console (replaces noVNC).** Running Macs open in a native macOS
+  `SheepStation Machine.app` helper window backed by SDL3/Metal with a compact native toolbar and
+  menu bar, 4-way safe close confirmation, resize confirmation, drag-and-drop staging and Work Disk
+  handover, and zero embedded WebView or VNC server overhead. The Tauri Library window stays the
+  single supervisor for setup, settings, media, and diagnostics.
+- **GPLv2-compatible release builds with zero OpenSSL.** Release bundles build `SheepShaver`
+  without `libvncserver` or OpenSSL (`--without-vnc`), use statically linked LGPLv2.1+ GnuTLS for
+  SheepSSL, isolate the JIT entitlement strictly to the `SheepStation Machine.app` helper via
+  bottom-up signing, and verify the full dependency closure automatically during packaging.
+- **SheepSSL secure web (on by default).** Navigator 4.77 and Internet Explorer 5 can open modern
+  `https://` sites through a host-side bridge in Internet (NAT) networking using statically linked
+  GnuTLS 3.8 and macOS system trust, with per-Mac **Automatic (default)**, **On**, and **Off**
+  controls in **Mac Settings → Networking**.
+- **SheepStation Guest Tools disc and Setup Guest Tools wizard.** **Insert Guest Tools** (from the
+  Mac window's **Devices → Optical Drive** menu or toolbar, or **Mac Settings → CD/DVD**) mounts a
+  component-based disc with a guided **Setup Guest Tools** wizard, **Install Certificate**,
+  **Classic Web Starter**, **Set Time Zone**, **Network Check**, **Shared Folder Helper**, and
+  **Guest System Report**, plus update indicators when newer tools ship.
+- **Two-way clipboard with Unicode.** Text copies both ways between macOS and Mac OS 9.2.2, using
+  Unicode in Unicode-aware apps and Mac Roman in classic apps (including Linux SDL3 clipboard
+  support).
+- **Window awareness and storage improvements.** The Mac window title mirrors the active Mac OS
+  front application, **Mac Settings → Networking** adds an experimental paravirtual SheepStation
+  Ethernet adapter alongside default Apple GMAC, and 9.2.2 Macs support attaching writable
+  secondary disks.
+- The app's source directory is now `SheepStation/`.
+- Licensing cleanup before the public release: the app declares `GPL-2.0-or-later`, and
+  `COPYRIGHT` carries the GPLv2 section 2(a) modification notice and the list of upstream changes
+  ported.
+- First public release of the source tree.
+
+## v0.1.0-alpha.3 — 2026-12-02
+
+Taken from the published alpha.3 release notes.
+
+- **Virtual Memory follows Mac OS by default.** On universal Mac OS 9.2.2 (`v02.28`) with 128,
+  256 or 512 MiB of RAM, **Follow Mac OS** lets Mac OS's own Memory control panel turn Virtual
+  Memory on or off on Coherent Memory. Legacy Routed Memory is retired.
+- **Restart works in the same window.** Special → Restart resets NewWorld Macs in place without
+  relaunching the app process, keeping PRAM and the Startup Disk selection across restarts.
+- **Mac Settings moves to its own window**, with unsupported legacy options hidden. The ATI Rage
+  128 Pro Ps supports **Follow Window Size**, and the app helps keep scheduled weekly Software
+  Update checks from stalling Shut Down.
+- **Sound plays streaming audio.** Sound Manager buffer completion streaming plays uncompressed
+  PCM streams such as AIFF and live MP3 decoding in Panic Audion 3.0.2 Classic, and uncompressed
+  QuickTime PCM tracks. Compressed QuickTime audio is still silent.
+- **More native AltiVec and scalar FP fixes.** Eighteen more AltiVec instructions translate
+  natively to Apple silicon NEON, alongside 24 scalar PowerPC floating-point conformance fixes.
+- **The Mac OS 9.2.2 installer driver step no longer stalls for good.** At "Updating Apple hard
+  disk drivers", the installer now pauses for about 10 seconds and continues.
+- **Exchange and Work Disk tools are bundled**, with `GPL-2.0-or-later` notices packaged, so
+  supported flows do not depend on Homebrew tools.
+
+## v0.1.0-alpha.2 — 2026-11-01
+
+- **PRAM settings persist.** Each new Mac OS 9.2.2 Mac gets its own emulated NVRAM, so settings
+  such as the highlight colour and time zone survive restarts. It can be switched off per Mac.
+- **Networking.** The Mac has an Ethernet card with NAT and DHCP, enough to load plain HTTP
+  websites in Internet Explorer 5.
+- **Shorter setup.** The system disk arrives pre-formatted in the size you choose, and the
+  installer starts straight from the CD without the blinking `?`.
+- Waking from sleep no longer hangs the Mac, and the ATI graphics option draws correctly at more
+  resolutions and colour depths.
+
+## v0.1.0-alpha.1 — 2026-10-25
+
+- First alpha: install universal Mac OS 9.2.2 from your own installer CD image and reach the
+  Finder on an Apple silicon Mac. No ROM file is needed; the app reads the ROM from the
+  installer.
+- The JIT reuses already-compiled code after validating it, which keeps the code cache from
+  filling during an install.
+- The emulated CD drive moves data by DMA by default.
+- A guest access to memory past the end of RAM no longer crashes the emulator.

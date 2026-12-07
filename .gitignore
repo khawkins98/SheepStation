@@ -37,8 +37,54 @@ project.xcworkspace/
 # JetBrains IDE settings
 #
 *.idea
-BasiliskII/src/Unix/compemu.cpp
-SheepShaver/rom-harness/rom-harness
 SheepShaver/rom-harness/rom-harness
 SheepShaver/rom-harness/*.o
+SheepShaver/rom-inspect/rom-inspect
+# The same Makefile also builds these two; without them they show up as untracked
+# dirt in every worktree that has run `make test` there, which is how three
+# worktrees were misread as holding uncommitted work during the 2026-08-04
+# history rewrite. Keep in step with rom-inspect/Makefile's `clean` target.
+SheepShaver/rom-inspect/test_rom_compat_plan
+SheepShaver/rom-inspect/rom-inspect-native-profile
+SheepShaver/rom-inspect/test_scrap_import_stub
+SheepShaver/rom-inspect/*.o
+SheepShaver/rom-inspect/*.dSYM
 *.log
+!SheepShaver/tools/testdata/
+!SheepShaver/tools/testdata/boot-progress/
+!SheepShaver/tools/testdata/boot-progress/*.log
+
+SheepShaver/src/rpc_socket
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
+# Compiled QEMU TCG plugin build artifacts (source .c is tracked)
+SheepShaver/tools/*.so
+
+# Local agent/tooling infra (not project code)
+.worktrees/
+.codex/
+
+# Emulator runtime state dumps (written to CWD by SheepShaver)
+nvram.bin
+pram.bin
+
+# AGENTS.md is the tracked entry doc; CLAUDE.md is a tracked symlink to it (2026-09-05).
+
+# Emulator run artifacts dropped in the repo root by a boot launched from here.
+# They are not fixtures and not inputs -- a newcomer cannot tell them apart from
+# tracked assets, so keep them out of `git status` rather than out of the tree.
+/boot_run*.log
+/nvram.bin
+/pram.bin
+/SheepShaver/src/sdlaudio.raw
+/.story/
+/boot_event.log
+/boot.log
+
+# Temporary (#3651): the app source moved from SiliconSheep/ to SheepStation/. A checkout
+# from before the rename keeps untracked SiliconSheep/node_modules and src-tauri/target;
+# ignoring the old root stops them being staged by mistake. Remove after the public cutover (#3646).
+/SiliconSheep/

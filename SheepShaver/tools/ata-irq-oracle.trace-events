@@ -1,0 +1,26 @@
+# QEMU mac99 ATA differential: command/data ordering plus CPU interrupt edges.
+# Usage: tools/qemu-rig.sh --trace tools/ata-irq-oracle.trace-events ...
+ide_ioport_read
+ide_ioport_write
+ide_status_read
+ide_ctrl_write
+ide_data_readw
+ide_data_writew
+ide_data_readl
+ide_data_writel
+ide_bus_exec_cmd
+ide_atapi_cmd
+ide_atapi_cmd_packet
+ide_atapi_cmd_read
+ide_atapi_cmd_reply_end
+ide_atapi_cmd_reply_end_eot
+ide_atapi_cmd_reply_end_bcl
+ide_atapi_cmd_reply_end_new
+ide_atapi_cmd_check_status
+ide_sector_read
+ide_sector_write
+ide_dma_cb
+ppc_irq_set
+ppc_irq_set_exit
+ppc_irq_set_state
+ppc_irq_cpu

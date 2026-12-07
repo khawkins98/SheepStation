@@ -1,0 +1,34 @@
+name: PR body lint
+
+# A PR description is the handoff to its reviewer and future readers. This
+# verifies the documented structure and catches a literal "\\n" submission;
+# it deliberately leaves prose quality to human review.
+on:
+  pull_request:
+    types: [opened, edited, ready_for_review, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  body-lint:
+    # Draft PRs are allowed to be incomplete. On edited, only body changes need
+    # another run; title-only edits belong to pr-title-lint.yml.
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: >-
+      !github.event.pull_request.draft &&
+      (github.event.action != 'edited' || github.event.changes.body != null) &&
+      (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, contabo-short]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: checker unit tests
+        run: python3 -m unittest -v tools.test_check_pr_body
+      - name: PR body follows the contribution protocol
+        run: python3 tools/check_pr_body.py --event "$GITHUB_EVENT_PATH"

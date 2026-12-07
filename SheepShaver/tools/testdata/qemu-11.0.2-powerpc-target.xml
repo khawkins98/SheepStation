@@ -1,0 +1,1 @@
+<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target><architecture>powerpc:common</architecture><xi:include href="power-core.xml"/><xi:include href="power-fpu.xml"/><xi:include href="power-altivec.xml"/><xi:include href="power-spr.xml"/></target>

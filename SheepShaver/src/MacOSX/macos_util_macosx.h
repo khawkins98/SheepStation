@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/macos_util_macosx.h
+../../../shared/MacOSX/macos_util_macosx.h

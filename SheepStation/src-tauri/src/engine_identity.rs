@@ -1,0 +1,286 @@
+//! Is this SheepShaver a NewSheep build? (#2529)
+//!
+//! SheepStation's managed Mac OS 9.2.2 path depends on NewSheep-only emulator behaviour: the
+//! v02.28 ROM read from the installer, the native read-only ATAPI installer drive, and the
+//! `sheep` launcher's environment. An upstream or older SheepShaver found first on `PATH`, or
+//! picked by hand, runs none of that and fails later, at boot, as a symptom with no cause.
+//!
+//! NewSheep builds carry a fixed marker string (`ns_newsheep_engine_marker` in
+//! `SheepShaver/src/Unix/user_strings_unix.cpp`). This module looks for it in the file's bytes.
+//! That is deliberately static: probing by running the binary would execute an unknown program
+//! just to label it, and SheepShaver does its host set-up before it parses `--help`.
+//!
+//! What this establishes, and what it does not:
+//! - present => the file was built from NewSheep sources at or after the marker's introduction.
+//!   It does not prove the build is current, unmodified, or healthy; `binary_build_id` (#1957)
+//!   answers "same build?", which is a different question.
+//! - absent => not identifiable as NewSheep. That includes upstream SheepShaver and NewSheep
+//!   builds older than the marker, which is why the caller WARNS rather than refuses: the
+//!   maintainer decision on #2529 allows overriding the bundled engine with another build.
+
+use std::path::Path;
+
+/// The prefix SheepStation searches for. The suffix after `/` is the marker contract version.
+pub const MARKER_PREFIX: &[u8] = b"NewSheep-Engine-Marker/";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineIdentity {
+    /// The marker is present; `contract` is the number after the `/`.
+    NewSheep { contract: u32 },
+    /// The file was read and carries no marker.
+    Unidentified,
+    /// The file could not be read, so nothing is known either way.
+    Unreadable(String),
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut index = 0;
+    while index <= last_start {
+        match haystack[index..=last_start].iter().position(|&byte| byte == first) {
+            Some(offset) => {
+                let start = index + offset;
+                if &haystack[start..start + needle.len()] == needle {
+                    return Some(start);
+                }
+                index = start + 1;
+            }
+            None => return None,
+        }
+    }
+    None
+}
+
+pub fn identify_bytes(bytes: &[u8]) -> EngineIdentity {
+    let Some(start) = find(bytes, MARKER_PREFIX) else {
+        return EngineIdentity::Unidentified;
+    };
+    let digits: Vec<u8> = bytes[start + MARKER_PREFIX.len()..]
+        .iter()
+        .take(9)
+        .take_while(|byte| byte.is_ascii_digit())
+        .copied()
+        .collect();
+    match std::str::from_utf8(&digits).ok().and_then(|text| text.parse().ok()) {
+        Some(contract) => EngineIdentity::NewSheep { contract },
+        None => EngineIdentity::Unidentified,
+    }
+}
+
+pub fn identify(path: &Path) -> EngineIdentity {
+    scan(path).0
+}
+
+/// The SheepSSL capability marker prefix (#3725). A `--with-sheepssl` engine carries
+/// `NewSheep-Engine-Capability/sheepssl/<n>` (`ns_sheepssl_capability_marker`, defined only under
+/// `ENABLE_SHEEPSSL` in `SheepShaver/src/Unix/user_strings_unix.cpp`).
+///
+/// What this establishes: the bridge was compiled into this file. It does not establish that the
+/// bridge is enabled (the per-Mac `sheepssl` pref and Internet (NAT) decide that at boot, and the
+/// engine prints `[SHEEPSSL] state=...`), nor that it works on this host. Absent means "built
+/// without SheepSSL, or before the marker existed"; both mean the setting would do nothing.
+///
+/// The number after the last `/` is the pref contract: `1` was the branch-era boolean pref,
+/// `2` the tri-state `on|off|auto` string pref (#3757). The app writes only `on`/`off`, which
+/// both accept, so the number is reported but nothing depends on it.
+pub const SHEEPSSL_CAPABILITY_PREFIX: &[u8] = b"NewSheep-Engine-Capability/sheepssl/";
+
+/// What Automatic (unset or `auto`) means in this engine (#3757): the engine derives this marker
+/// from `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`. Present => on. Absent, including the
+/// `/off` marker and engines older than it, => off, which is what those engines do.
+pub const SHEEPSSL_AUTO_ON_MARKER: &[u8] = b"NewSheep-Engine-SheepSSL-Auto/on\0";
+
+/// Whether the engine turns SheepSSL on for a Mac left on Automatic. Requires the NUL that ends
+/// the C string, so a longer word starting "on" cannot match.
+pub fn sheepssl_automatic_on(bytes: &[u8]) -> bool {
+    find(bytes, SHEEPSSL_AUTO_ON_MARKER).is_some()
+}
+
+/// The SheepSSL marker's contract number, or `None` when the bytes carry no marker.
+pub fn sheepssl_contract(bytes: &[u8]) -> Option<u32> {
+    let mut rest = bytes;
+    while let Some(start) = find(rest, SHEEPSSL_CAPABILITY_PREFIX) {
+        let after = &rest[start + SHEEPSSL_CAPABILITY_PREFIX.len()..];
+        let digits: Vec<u8> =
+            after.iter().take(9).take_while(|byte| byte.is_ascii_digit()).copied().collect();
+        if let Some(contract) = std::str::from_utf8(&digits).ok().and_then(|text| text.parse().ok()) {
+            return Some(contract);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// Whether `bytes` carry the SheepSSL capability marker followed by a contract number.
+pub fn has_sheepssl_bytes(bytes: &[u8]) -> bool {
+    sheepssl_contract(bytes).is_some()
+}
+
+/// What one read of the engine file says about SheepSSL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SheepSslSupport {
+    /// The capability marker's contract number; `None` = built without SheepSSL.
+    pub contract: Option<u32>,
+    /// Automatic means on in this engine. Only meaningful with a contract.
+    pub automatic_on: bool,
+}
+
+/// Identity and SheepSSL support from ONE read of the engine file. An unreadable file reports
+/// no capability: nothing is known, and the setting must not claim to work.
+pub fn scan(path: &Path) -> (EngineIdentity, SheepSslSupport) {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let contract = sheepssl_contract(&bytes);
+            let automatic_on = contract.is_some() && sheepssl_automatic_on(&bytes);
+            (identify_bytes(&bytes), SheepSslSupport { contract, automatic_on })
+        }
+        Err(error) => (EngineIdentity::Unreadable(error.to_string()), SheepSslSupport::default()),
+    }
+}
+
+/// The plain-language warning for an engine that is not identifiable as NewSheep, or `None`.
+/// `offer_built_in` is true only when the app carries an engine AND the user's own choice
+/// replaced it, i.e. exactly when the **Use Built-in Engine** button is shown.
+pub fn warning_for(identity: &EngineIdentity, offer_built_in: bool) -> Option<String> {
+    let back = if offer_built_in {
+        " Use Built-in Engine switches back to the engine inside SheepStation."
+    } else {
+        ""
+    };
+    match identity {
+        EngineIdentity::NewSheep { .. } => None,
+        EngineIdentity::Unidentified => Some(format!(
+            "This SheepShaver is not a recognisable SheepStation build. SheepStation needs its own \
+             SheepShaver build to install and run Mac OS 9.2.2; another build, such as upstream \
+             SheepShaver or an older build, may fail when a Mac starts.{}",
+            back
+        )),
+        EngineIdentity::Unreadable(detail) => Some(format!(
+            "SheepStation could not read this SheepShaver to check that it is a SheepStation build \
+             ({}). It may fail when a Mac starts.{}",
+            detail, back
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_marker_anywhere_in_the_file() {
+        let mut bytes = vec![0u8; 4096];
+        bytes.extend_from_slice(b"NewSheep-Engine-Marker/1\0");
+        bytes.extend_from_slice(&[0xff; 64]);
+        assert_eq!(identify_bytes(&bytes), EngineIdentity::NewSheep { contract: 1 });
+    }
+
+    #[test]
+    fn reads_a_later_contract_number() {
+        assert_eq!(
+            identify_bytes(b"xxNewSheep-Engine-Marker/12 managed\0"),
+            EngineIdentity::NewSheep { contract: 12 }
+        );
+    }
+
+    #[test]
+    fn upstream_text_is_not_mistaken_for_the_marker() {
+        // Near misses: the product name alone, a truncated prefix, and a prefix with no number.
+        for bytes in [
+            &b"SheepShaver (C) 1997-2008 Christian Bauer and Marc Hellwig"[..],
+            &b"NewSheep display"[..],
+            &b"NewSheep-Engine-Marker"[..],
+            &b"NewSheep-Engine-Marker/x"[..],
+            &b""[..],
+        ] {
+            assert_eq!(identify_bytes(bytes), EngineIdentity::Unidentified, "{:?}", bytes);
+        }
+    }
+
+    #[test]
+    fn a_partial_match_before_the_real_one_does_not_hide_it() {
+        assert_eq!(
+            identify_bytes(b"NewSheep-EngineNewSheep-Engine-Marker/3\0"),
+            EngineIdentity::NewSheep { contract: 3 }
+        );
+    }
+
+    #[test]
+    fn sheepssl_capability_needs_the_full_marker_and_a_number() {
+        assert!(has_sheepssl_bytes(b"\0NewSheep-Engine-Marker/1\0NewSheep-Engine-Capability/sheepssl/1\0"));
+        assert!(has_sheepssl_bytes(b"NewSheep-Engine-Capability/sheepssl/xNewSheep-Engine-Capability/sheepssl/2"));
+        for bytes in [
+            &b"NewSheep-Engine-Marker/1\0"[..],
+            // The pref text and the not-built witness are in every build; neither is the marker.
+            &b"sheepssl\0state=off reason=not-built\0SheepSSL: let classic browsers"[..],
+            &b"NewSheep-Engine-Capability/sheepssl/"[..],
+            &b"NewSheep-Engine-Capability/sheepssl/x"[..],
+            &b"NewSheep-Engine-Capability/other/1"[..],
+            &b""[..],
+        ] {
+            assert!(!has_sheepssl_bytes(bytes), "{:?}", bytes);
+        }
+        // The contract number says what Automatic means (#3757).
+        assert_eq!(sheepssl_contract(b"NewSheep-Engine-Capability/sheepssl/1\0"), Some(1));
+        assert_eq!(sheepssl_contract(b"NewSheep-Engine-Capability/sheepssl/2\0"), Some(2));
+        assert_eq!(sheepssl_contract(b"NewSheep-Engine-Capability/sheepssl/x/sheepssl/12"), None);
+        assert_eq!(
+            sheepssl_contract(b"NewSheep-Engine-Capability/sheepssl/xNewSheep-Engine-Capability/sheepssl/12"),
+            Some(12)
+        );
+        assert!(sheepssl_automatic_on(b"xNewSheep-Engine-SheepSSL-Auto/on\0"));
+        assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/off\0"));
+        assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/once\0"));
+        assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/on"));
+    }
+
+    #[test]
+    fn scan_reads_identity_and_capability_together() {
+        let dir = std::env::temp_dir().join(format!("sheepssl-ui-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let with = dir.join("with");
+        let without = dir.join("without");
+        std::fs::write(&with, b"NewSheep-Engine-Marker/1\0NewSheep-Engine-Capability/sheepssl/1\0").unwrap();
+        std::fs::write(&without, b"NewSheep-Engine-Marker/1\0").unwrap();
+        let auto_on = dir.join("auto-on");
+        let auto_off = dir.join("auto-off");
+        let orphan = dir.join("auto-on-without-capability");
+        std::fs::write(&auto_on, b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/on\0").unwrap();
+        std::fs::write(&auto_off, b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/off\0").unwrap();
+        std::fs::write(&orphan, b"NewSheep-Engine-SheepSSL-Auto/on\0").unwrap();
+        let support = |contract, automatic_on| SheepSslSupport { contract, automatic_on };
+        assert_eq!(scan(&with), (EngineIdentity::NewSheep { contract: 1 }, support(Some(1), false)));
+        assert_eq!(scan(&without), (EngineIdentity::NewSheep { contract: 1 }, support(None, false)));
+        assert_eq!(scan(&auto_on).1, support(Some(2), true));
+        assert_eq!(scan(&auto_off).1, support(Some(2), false));
+        assert_eq!(scan(&orphan).1, support(None, false));
+        assert!(matches!(scan(&dir.join("missing")), (EngineIdentity::Unreadable(_), s) if s == support(None, false)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_file_is_reported_not_guessed() {
+        let missing = std::env::temp_dir().join(format!(
+            "siliconsheep-identity-missing-{}",
+            std::process::id()
+        ));
+        assert!(matches!(identify(&missing), EngineIdentity::Unreadable(_)));
+    }
+
+    #[test]
+    fn warning_names_the_problem_and_only_offers_a_way_back_when_there_is_one() {
+        assert_eq!(warning_for(&EngineIdentity::NewSheep { contract: 1 }, true), None);
+        let plain = warning_for(&EngineIdentity::Unidentified, false).unwrap();
+        assert!(plain.contains("not a recognisable SheepStation build"), "{plain}");
+        assert!(!plain.contains("Use Built-in Engine"), "{plain}");
+        let with_back = warning_for(&EngineIdentity::Unidentified, true).unwrap();
+        assert!(with_back.contains("Use Built-in Engine"), "{with_back}");
+        let unreadable =
+            warning_for(&EngineIdentity::Unreadable("denied".into()), false).unwrap();
+        assert!(unreadable.contains("could not read"), "{unreadable}");
+    }
+}

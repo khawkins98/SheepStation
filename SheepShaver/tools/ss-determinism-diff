@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""ss-determinism-diff: name the first place two NS_DETLOG runs stop agreeing (#1938 Stage A).
+
+Usage:
+    ss-determinism-diff RUNDIR_A RUNDIR_B [--log-name detlog.bin] [-K 8] [--json]
+
+Each RUNDIR is a slot run directory (``/tmp/ss-slots/slotN/runs/<stamp>.<pid>``) whose run
+was launched with ``--env NS_DETLOG=detlog.bin --env NS_DETLOG_BUDGET=<n>`` (a record budget)
+or ``--env NS_DETLOG_BUDGET_WORK=<units>`` (a #2003 work budget, which needs
+``NS_VIRT_TICK=icount`` or ``NS_GUEST_CLOCK=work``).  A relative NS_DETLOG path resolves against $HOME, which the slot
+wrapper sets to the run directory.
+
+BUDGET KINDS (#2003).  A record budget counts CPU records, and a host-timed spin records at host
+speed (#1953: one arm spent 799,902 of 800,000 records in the Trampoline DEC spin), so two
+record-budget arms can end at different guest points.  A work budget ends each arm at the first
+record whose #1950 work counter reached the budget.  The report names which budget ended each
+arm, and the tool REFUSES (FATAL-HARNESS) a pair whose armed budget kinds or values differ:
+windows cut by different rules are not the same window.  When both kinds are armed in both arms
+and the arms end by different kinds, that is reported as an annotation, not refused.
+
+Verdicts (exactly one is printed, on a line starting ``VERDICT``).  The PRIMARY comparison is
+the guest PATH: the sequence of (kind, pc) after collapsing runs of identical (kind, pc) --
+spin loops -- into one element.  Values, register hashes and ordinals are host-time-derived
+from the first timer read onward, so they are ANNOTATIONS, never the verdict.
+
+    IDENTICAL-OVER-BUDGET        same path, same spin lengths, both arms stopped at the same
+                                 NS_DETLOG_BUDGET (records) or NS_DETLOG_BUDGET_WORK (work
+                                 units), nothing dropped.  Exit 0.  (Values may
+                                 still differ; see the annotations.)
+    SPIN-LENGTH-ONLY             same path, but at least one spin ran a different number of
+                                 iterations (``SPIN-LENGTH at pc X: a=n b=m``).  Exit 3.
+    PATH-DIVERGED(kind, pc, index)  the first path element that differs, named by arm A's kind,
+                                 pc and record index.  Reported with it: the CANDIDATE CAUSE,
+                                 i.e. the last host-time-valued CPU read (MFTB, DEC_READ,
+                                 VIA_TIME_READ, MICROSECONDS, TM_RMV, TM_INTERRUPT) before that
+                                 point whose value differed; when there is none, the HOST
+                                 candidate cause (APPROXIMATE): host-thread record kinds whose
+                                 COUNT up to each arm's split point differs (for example more
+                                 60 Hz ticks delivered in one arm by the same guest point).  The
+                                 first value / reghash / ordinal differences are annotations.
+                                 Exit 1.
+    FATAL-HARNESS: <reason>      the inputs cannot be compared; this is NOT a guest result.
+                                 Exit 2.
+
+Run identity comes from each slot's LEASE, never from a log line (docs/dev/HOW-WE-WORK.md, "Name
+the token that proves WHICH RUN the instrument read").  The lease check is
+``exact_lease_identity()`` from guest-file-mapping-probe/run_acceptance.py, plus two clauses
+for a finished run: the lease records a release (``exit_status``/``end``), and the log
+header's writer PID equals the lease's ``emu_pid``.  Because a slot's lease is overwritten by
+that slot's next run, run the two arms in DIFFERENT slots (``--slot``) or diff before reusing
+the slot; a mismatch refuses rather than guessing.
+
+What this does NOT establish: that the candidate cause IS the cause (it is the latest
+differing timer read before the split, a correlation; an unlogged input or an interrupt
+delivered at a different point can also split the path), that IDENTICAL extends past the budget, or
+anything about records the log does not collect (see ns_detlog.h for the list).  The host
+candidate cause is weaker still: host records carry an APPROXIMATE ordinal (a relaxed
+cross-thread read of the CPU counters), so "delivered before the split" is a count against a
+racy key, and a count difference says the host thread ran ahead in one arm, not that the extra
+delivery reached the guest before it branched.
+Log-on vs log-off agreement must be checked on proxy bands before any claim; see README.md
+next to this tool.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import struct
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+HERE = Path(__file__).resolve().parent
+
+MAGIC = b"NSDETLG1"
+VERSION = 1
+HEADER_BYTES = 256
+REC_BYTES = 64
+# Must match struct ns_detlog_header in SheepShaver/src/include/ns_detlog.h.
+# #2003 appended budget_work and final_work (carved from the zero pad; an older file reads 0/0).
+HEADER_FMT = "<8s6IQ5Q4Q4Q3Q32s2Q"
+REC_FMT = "<BBHIQ4QQII"
+assert struct.calcsize(REC_FMT) == REC_BYTES
+
+END_REASONS = {0: "UNKNOWN", 1: "BUDGET", 2: "EXIT", 3: "ABORT", 4: "BUDGET-WORK"}
+# Header flag bits (NS_DETLOG_FLAG_* in ns_detlog.h) and which end reason each budget writes.
+FLAG_BUDGET_RECORDS, FLAG_BUDGET_WORK = 1, 2
+BUDGET_ENDS = {"BUDGET": "records", "BUDGET-WORK": "work"}
+# Must match enum ns_detlog_kind in SheepShaver/src/include/ns_detlog.h (append, never renumber).
+KINDS = {
+    1: "MFTB", 2: "DEC_READ", 3: "IRQ_POLL", 4: "POWNAP", 5: "VTICK",
+    6: "VIA_TIME_READ", 7: "MICROSECONDS", 8: "TM_PRIME", 9: "TM_RMV", 10: "TM_INTERRUPT",
+    # #1950 increment 2 (NS_VIRT_TB=icount): a DEC work deadline taken on the CPU thread.  A
+    # path element like VTICK, not a timer value: its value is the work counter.
+    11: "VDEC",
+    # #1999/#2000 (NS_VIRT_EVENTS=cpu): host-produced writes and scheduler fires applied on the
+    # CPU thread, with exact ordinals.  Path elements, not timer values: VEVENT's value is the
+    # applied payload (a flag, a Ticks value), SCHED_FIRE's the timer interval.
+    12: "VEVENT", 13: "SCHED_FIRE",
+    16: "HOST_TICKS_16A", 17: "HOST_TIME_20C", 18: "HOST_INTFLAG", 19: "HOST_VEC_3F00",
+    20: "HOST_SCHED_FIRE",
+}
+# InterruptFlags bits (SheepShaver/src/include/main.h).  0x20 TIMER is set only by the HLE Time
+# Manager thread (timer_func), so HOST_INTFLAG(TIMER) is that thread's expiry record.
+INTFLAG_NAMES = {0x1: "VIA", 0x2: "SERIAL", 0x4: "ETHER", 0x10: "AUDIO", 0x20: "TIMER",
+                 0x40: "ADB"}
+LANES = ("legacy-jit", "cached-interp", "ijit", "interp-insn")
+# Per-run env entries the wrapper sets to run-specific values; excluded from the env delta.
+PER_RUN_ENV = ("HOME", "NS_JIT_DIAG_LOG", "NS_JIT_RING_DUMP_PATH", "NS_WINDOW_TITLE")
+
+
+class Harness(Exception):
+    """A refusal: the inputs cannot be compared.  Never a guest result."""
+
+
+class Rec(NamedTuple):
+    kind: int
+    lane: int
+    pc: int
+    seq: int
+    ord: tuple
+    value: int
+    reghash: int
+    aux: int
+
+    def render(self, idx: int) -> str:
+        lane = LANES[self.lane] if self.lane < len(LANES) else "-"
+        return (f"#{idx:<8d} {KINDS.get(self.kind, str(self.kind)):<15s} pc={self.pc:08x} "
+                f"value={self.value:#x} aux={self.aux:#x} reghash={self.reghash:08x} "
+                f"ord={list(self.ord)} lane={lane}")
+
+
+class Log(NamedTuple):
+    header: dict
+    cpu: list
+    host: list
+    torn_host: int
+
+
+def parse_log(path: Path) -> Log:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise Harness(f"cannot read {path}: {exc}") from exc
+    if len(data) < HEADER_BYTES:
+        raise Harness(f"{path}: shorter than the {HEADER_BYTES}-byte header")
+    fields = struct.unpack_from(HEADER_FMT, data, 0)
+    (magic, version, header_bytes, rec_bytes, end_reason, pid, flags, budget,
+     cpu_cap, cpu_stored, cpu_seen, cpu_dropped, cpu_after_stop,
+     host_cap, host_stored, host_seen, host_dropped) = fields[:17]
+    final_ord = tuple(fields[17:21])
+    exe_fnv64, exe_size, init_unix_s, build = fields[21:25]
+    budget_work, final_work = fields[25:27]
+    if magic != MAGIC or version != VERSION:
+        raise Harness(f"{path}: not an NS_DETLOG v{VERSION} file (magic={magic!r} version={version})")
+    if header_bytes != HEADER_BYTES or rec_bytes != REC_BYTES:
+        raise Harness(f"{path}: layout {header_bytes}/{rec_bytes} != {HEADER_BYTES}/{REC_BYTES}")
+    want = HEADER_BYTES + (cpu_stored + host_stored) * REC_BYTES
+    if len(data) != want:
+        raise Harness(f"{path}: {len(data)} bytes, header promises {want} (truncated write?)")
+    cpu, host, torn = [], [], 0
+    off = HEADER_BYTES
+    for i in range(cpu_stored + host_stored):
+        k, lane, _r, pc, seq, o0, o1, o2, o3, value, rh, aux = struct.unpack_from(REC_FMT, data, off)
+        off += REC_BYTES
+        rec = Rec(k, lane, pc, seq, (o0, o1, o2, o3), value, rh, aux)
+        if i < cpu_stored:
+            cpu.append(rec)
+        elif k == 0:
+            torn += 1          # reserved by a host thread but never committed before the flush
+        else:
+            host.append(rec)
+    header = {
+        "end": END_REASONS.get(end_reason, str(end_reason)), "pid": pid,
+        "budget": budget if flags & FLAG_BUDGET_RECORDS else 0,
+        "budget_work": budget_work if flags & FLAG_BUDGET_WORK else 0,
+        "budget_kinds": budget_kinds(flags), "ended_by": BUDGET_ENDS.get(
+            END_REASONS.get(end_reason, "")), "final_work": final_work,
+        "cpu_capacity": cpu_cap,
+        "cpu_stored": cpu_stored, "cpu_seen": cpu_seen, "cpu_dropped": cpu_dropped,
+        "cpu_after_stop": cpu_after_stop, "host_capacity": host_cap,
+        "host_stored": host_stored, "host_seen": host_seen, "host_dropped": host_dropped,
+        "final_ord": list(final_ord), "exe_fnv64": f"{exe_fnv64:016x}", "exe_size": exe_size,
+        "init_unix_s": init_unix_s, "build": build.rstrip(b"\0").decode("ascii", "replace"),
+    }
+    return Log(header, cpu, host, torn)
+
+
+def budget_kinds(flags: int) -> str:
+    """The armed budget kinds as one comparable token: none | records | work | records+work."""
+    kinds = [k for bit, k in ((FLAG_BUDGET_RECORDS, "records"), (FLAG_BUDGET_WORK, "work"))
+             if flags & bit]
+    return "+".join(kinds) or "none"
+
+
+def _load_lease_checker():
+    spec = importlib.util.spec_from_file_location(
+        "ns_run_acceptance", HERE / "guest-file-mapping-probe" / "run_acceptance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def lease_identity(run_dir: Path, checker=None) -> dict:
+    """Bind a run directory to its slot lease (HOW-WE-WORK), or refuse."""
+    mod = checker or _load_lease_checker()
+    try:
+        emu_pid, token = mod.exact_lease_identity(run_dir)
+    except Exception as exc:  # AcceptanceError, or a missing lease file
+        raise Harness(f"{run_dir}: {exc}") from exc
+    lease = mod.newworld.key_value_file(run_dir.parents[1] / "lease")
+    if not lease.get("exit_status") or not (lease.get("end") or "").isdigit():
+        raise Harness(f"{run_dir}: lease has no exit_status/end; the run has not been released")
+    env = {}
+    for item in (lease.get("env") or "").split(" "):
+        if "=" in item:
+            key, _, val = item.partition("=")
+            env[key] = val
+    return {"emu_pid": emu_pid, "token": token, "start": int(lease["start"]),
+            "end": int(lease["end"]), "exit_status": lease["exit_status"], "env": env}
+
+
+def bind(run_dir: Path, log: Log, ident: dict) -> None:
+    h = log.header
+    if h["pid"] != ident["emu_pid"]:
+        raise Harness(f"{run_dir}: log written by pid {h['pid']}, lease emu_pid is "
+                      f"{ident['emu_pid']}: this log is not this run's")
+    if not (ident["start"] - 5 <= h["init_unix_s"] <= ident["end"] + 5):
+        raise Harness(f"{run_dir}: log armed at {h['init_unix_s']}, outside the lease window "
+                      f"[{ident['start']}, {ident['end']}]")
+
+
+def env_delta(a: dict, b: dict) -> list:
+    keys = sorted((set(a) | set(b)) - set(PER_RUN_ENV))
+    return [(k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k)]
+
+
+def host_context(log: Log, ordv: tuple, k: int) -> list:
+    """Host records whose APPROXIMATE ordinal is component-wise <= ordv; the last k."""
+    near = [r for r in log.host if all(x <= y for x, y in zip(r.ord, ordv))]
+    return near[-k:]
+
+
+
+# The CPU records whose VALUE is derived from host time: MFTB, DEC_READ, VIA_TIME_READ (T1/T2
+# counter bytes and IFR), MICROSECONDS, TM_RMV (remaining time written back to tmCount) and
+# TM_INTERRUPT (how many tasks had expired at entry).  POWNAP and TM_PRIME are excluded: their
+# values are a wake reason and the guest's own delay argument, not a clock sample.
+TIMER_KINDS = (1, 2, 6, 7, 9, 10)
+
+
+def _host_key(r) -> str:
+    """Count key for a host record.  SetInterruptFlag is split by flag, because a tick flag
+    and a Time Manager flag are different deliveries that share one record kind."""
+    name = KINDS.get(r.kind, str(r.kind))
+    if r.kind != 18:
+        return name
+    flag = INTFLAG_NAMES.get(r.value)
+    return f"{name}(flag={r.value:#x} {flag})" if flag else f"{name}(flag={r.value:#x})"
+
+
+VTICK_KIND = 5
+# Host-ring keys that the CPU thread itself writes once NS_VIRT_TICK=icount is armed (#1950):
+# the tick's SetInterruptFlag(INTFLAG_VIA) and its 0x3f00 vector byte.  They land in the host
+# ring (with an exact ordinal) but are NOT host-thread deliveries; the tick itself is the VTICK
+# path element, so a timing difference there is already a PATH divergence.
+VTICK_CPU_DELIVERED = ("HOST_INTFLAG(flag=0x1 VIA)", "HOST_VEC_3F00")
+
+
+def vtick_armed(log: Log) -> bool:
+    """True when the arm recorded any VTICK, i.e. ran with NS_VIRT_TICK=icount.  NOT established
+    by False: an armed run whose budget ended before the first deadline has no VTICK either, and
+    its tick-flag records are then counted as host deliveries (there were none on the CPU yet)."""
+    return any(r.kind == VTICK_KIND for r in log.cpu)
+
+
+def host_counts_before(log: Log, ordv: tuple, exclude=()) -> dict:
+    """Host records per kind whose APPROXIMATE ordinal is component-wise <= ordv.
+
+    WHY: when no host-time VALUE differs before a path split, the next suspect is a host
+    thread that delivered a different NUMBER of events by the same guest point (the #1938 C1/C2
+    pair: the 60 Hz tick had written Ticks 24 times in one arm and 19 in the other).  NOT
+    established: exact ordering.  The ordinal is a relaxed cross-thread read, so a delivery
+    racing the split can land on either side; a difference of 1 is within that race."""
+    counts: dict = {}
+    for r in log.host:
+        if all(x <= y for x, y in zip(r.ord, ordv)):
+            key = _host_key(r)
+            if key in exclude:
+                continue
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def host_count_diffs(ca: dict, cb: dict) -> list:
+    """Kinds whose counts differ, largest absolute difference first, then by name."""
+    diffs = [{"kind": key, "a": ca.get(key, 0), "b": cb.get(key, 0)}
+             for key in set(ca) | set(cb) if ca.get(key, 0) != cb.get(key, 0)]
+    diffs.sort(key=lambda d: (-abs(d["a"] - d["b"]), d["kind"]))
+    return diffs
+
+
+class Group(NamedTuple):
+    """A run of consecutive CPU records with the same (kind, pc): one spin loop collapsed."""
+    kind: int
+    pc: int
+    start: int      # index of the first record of the run in its arm's CPU list
+    count: int
+
+    def key(self):
+        return (self.kind, self.pc)
+
+
+def collapse(cpu: list) -> list:
+    """Run-length collapse on (kind, pc).  WHY: a DEC/TB poll loop re-reads the timer until
+    host time crosses a threshold, so how MANY times it spins is itself host time.  Counting
+    iterations would make every pair 'diverge' at the first spin; collapsing makes the spin
+    one path element whose length is reported separately (SPIN-LENGTH)."""
+    groups = []
+    for i, r in enumerate(cpu):
+        if groups and groups[-1].kind == r.kind and groups[-1].pc == r.pc:
+            g = groups[-1]
+            groups[-1] = g._replace(count=g.count + 1)
+        else:
+            groups.append(Group(r.kind, r.pc, i, 1))
+    return groups
+
+
+def _pairs_in_group(ga: Group, gb: Group):
+    """Record index pairs compared inside two matched groups: position-by-position up to the
+    shorter run, plus last-vs-last (the read that EXITED the spin, the one the guest acted on)."""
+    n = min(ga.count, gb.count)
+    pairs = [(ga.start + k, gb.start + k) for k in range(n)]
+    last = (ga.start + ga.count - 1, gb.start + gb.count - 1)
+    if not pairs or pairs[-1] != last:
+        pairs.append(last)
+    return pairs
+
+
+def compare(a: Log, b: Log, k: int = 8) -> dict:
+    """Pure comparison of two parsed logs (identity already bound).
+
+    PRIMARY verdict is PATH, on (kind, pc) only, after spin collapse.  Values and register
+    hashes are host-time-derived from the first timer read onward, so they are annotations,
+    never the verdict: a value-only difference is the expected state of every pair, and the
+    question is where the guest's PATH first changes as a consequence of one."""
+    ha, hb = a.header, b.header
+    out = {"arms": {"A": ha, "B": hb}, "torn_host": {"A": a.torn_host, "B": b.torn_host}}
+    if ha["exe_fnv64"] != hb["exe_fnv64"] or ha["exe_size"] != hb["exe_size"]:
+        out["verdict"] = "FATAL-HARNESS: the arms ran different executables (exe_fnv64/exe_size)"
+        return out
+    for name, h in (("A", ha), ("B", hb)):
+        if h["end"] not in BUDGET_ENDS:
+            out["verdict"] = (f"FATAL-HARNESS: arm {name} ended by {h['end']}, not by "
+                              "NS_DETLOG_BUDGET or NS_DETLOG_BUDGET_WORK; an arm that stopped "
+                              "any other way is not comparable over a budget")
+            return out
+    # #2003: a record window and a work window are cut by different rules, so a pair of them
+    # is not one window measured twice.  Refuse, rather than annotate, any kind or value
+    # mismatch in what was ARMED.
+    if ha["budget_kinds"] != hb["budget_kinds"]:
+        out["verdict"] = (f"FATAL-HARNESS: budget kinds differ (A={ha['budget_kinds']} "
+                          f"B={hb['budget_kinds']}); compare arms budgeted the same way")
+        return out
+    if ha["budget"] != hb["budget"] or ha["budget_work"] != hb["budget_work"]:
+        out["verdict"] = (f"FATAL-HARNESS: budgets differ (records {ha['budget']} vs "
+                          f"{hb['budget']}, work {ha['budget_work']} vs {hb['budget_work']})")
+        return out
+    out["ended_by"] = {"A": ha["ended_by"], "B": hb["ended_by"]}
+    if ha["ended_by"] != hb["ended_by"]:
+        # Both kinds armed, different ones fired first: e.g. a host-timed spin burned one
+        # arm's record budget before its work budget.  The common prefix is still compared.
+        out["ended_by_differs"] = True
+
+    ga, gb = collapse(a.cpu), collapse(b.cpu)
+    n = min(len(ga), len(gb))
+    spins = []                  # SPIN-LENGTH differences, in path order
+    first = {"value": None, "reghash": None, "ord": None}
+    last_timer_diff = None      # most recent differing timer read before the current point
+    path_at = None
+    for gi in range(n):
+        x, y = ga[gi], gb[gi]
+        if x.key() != y.key():
+            path_at = gi
+            break
+        # The final compared group of either arm can be cut short by the budget (the arm that
+        # spun less has budget left over): its length is not a spin-length measurement.
+        truncated = gi == len(ga) - 1 or gi == len(gb) - 1
+        if x.count != y.count and not truncated:
+            spins.append({"kind": KINDS.get(x.kind, str(x.kind)), "pc": x.pc,
+                          "a": x.count, "b": y.count, "index_a": x.start, "index_b": y.start})
+        for ia, ib in _pairs_in_group(x, y):
+            ra, rb = a.cpu[ia], b.cpu[ib]
+            for field in ("value", "reghash", "ord"):
+                if first[field] is None and getattr(ra, field) != getattr(rb, field):
+                    first[field] = {"index_a": ia, "index_b": ib,
+                                    "kind": KINDS.get(ra.kind, str(ra.kind)), "pc": ra.pc}
+            if ra.kind in TIMER_KINDS and ra.value != rb.value:
+                last_timer_diff = {"index_a": ia, "index_b": ib,
+                                   "kind": KINDS.get(ra.kind, str(ra.kind)), "pc": ra.pc,
+                                   "a": ra.value, "b": rb.value}
+    out["spins"] = spins
+    out["first_value_diff"] = first["value"]
+    out["first_reghash_diff"] = first["reghash"]
+    out["first_ordinal_diff"] = first["ord"]
+    out["groups"] = {"A": len(ga), "B": len(gb), "compared": path_at if path_at is not None else n}
+
+    if path_at is not None:
+        x, y = ga[path_at], gb[path_at]
+        out["verdict"] = (f"PATH-DIVERGED({KINDS.get(x.kind, str(x.kind))}, pc={x.pc:08x}, "
+                          f"index={x.start})")
+        out["path"] = {"group": path_at, "index_a": x.start, "index_b": y.start,
+                       "a": {"kind": KINDS.get(x.kind, str(x.kind)), "pc": x.pc},
+                       "b": {"kind": KINDS.get(y.kind, str(y.kind)), "pc": y.pc}}
+        out["candidate_cause"] = last_timer_diff
+        # #1950: under NS_VIRT_TICK=icount the tick's flag/vector records come from the CPU
+        # thread.  Drop them from BOTH arms' host counts when EITHER arm ticked virtually, so the
+        # two sides count the same key set; the VTICK path elements already carry the tick.
+        exclude = VTICK_CPU_DELIVERED if (vtick_armed(a) or vtick_armed(b)) else ()
+        ca = host_counts_before(a, a.cpu[x.start].ord, exclude)
+        cb = host_counts_before(b, b.cpu[y.start].ord, exclude)
+        # A keep-first host ring that overflowed stores nothing after its last record, so a
+        # count up to a split PAST that record is a truncated count, not a measurement.  The
+        # ring is complete up to the split only if its last stored record is itself outside
+        # the "<= split" set (some ordinal component beyond the split's).
+        incomplete = [name for name, log, ordv in (("A", a, a.cpu[x.start].ord),
+                                                    ("B", b, b.cpu[y.start].ord))
+                      if log.header["host_dropped"] and
+                      (not log.host or all(h <= s for h, s in zip(log.host[-1].ord, ordv)))]
+        out["host_counts_before_split"] = {"A": ca, "B": cb, "approximate": True,
+                                           "incomplete": incomplete,
+                                           "excluded_cpu_delivered": list(exclude),
+                                           "differ": host_count_diffs(ca, cb)}
+        lo = max(0, path_at - k)
+
+        def render_groups(log, groups):
+            lines = []
+            for g in groups[lo:path_at + 1]:
+                r0, r1 = log.cpu[g.start], log.cpu[g.start + g.count - 1]
+                lines.append(f"#{g.start:<8d} x{g.count:<7d} {KINDS.get(g.kind, str(g.kind)):<15s} "
+                             f"pc={g.pc:08x} value first={r0.value:#x} last={r1.value:#x} "
+                             f"reghash last={r1.reghash:08x} ord last={list(r1.ord)}")
+            return lines
+        out["context"] = {"A": render_groups(a, ga), "B": render_groups(b, gb)}
+        out["host_context"] = {
+            "A": [r.render(r.seq) for r in host_context(a, a.cpu[x.start].ord, k)],
+            "B": [r.render(r.seq) for r in host_context(b, b.cpu[y.start].ord, k)],
+        }
+        return out
+
+    if ha["cpu_dropped"] or hb["cpu_dropped"]:
+        out["verdict"] = ("FATAL-HARNESS: CPU ring overflow (dropped A="
+                          f"{ha['cpu_dropped']} B={hb['cpu_dropped']}); the stored path "
+                          "agrees but the budget was not fully compared; raise NS_DETLOG_CAP")
+        return out
+    out["verdict"] = "SPIN-LENGTH-ONLY" if spins else "IDENTICAL-OVER-BUDGET"
+    return out
+
+
+def _fmt_first(d):
+    if d is None:
+        return "none"
+    return f"A#{d['index_a']} / B#{d['index_b']} ({d['kind']} pc={d['pc']:08x})"
+
+
+def print_report(res: dict, delta: list) -> None:
+    for name in ("A", "B"):
+        h = res["arms"][name]
+        print(f"arm {name}: end={h['end']} ended_by={h.get('ended_by') or '-'} "
+              f"budget_kinds={h.get('budget_kinds', '-')} budget={h['budget']} "
+              f"budget_work={h.get('budget_work', 0)} final_work={h.get('final_work', 0)} "
+              f"cpu stored={h['cpu_stored']} "
+              f"seen={h['cpu_seen']} dropped={h['cpu_dropped']} after_stop={h['cpu_after_stop']} "
+              f"host stored={h['host_stored']} dropped={h['host_dropped']} "
+              f"torn={res['torn_host'][name]} final_ord={h['final_ord']} exe={h['exe_fnv64']}")
+    if delta:
+        print("env delta (lease env, per-run paths excluded):")
+        for key, va, vb in delta:
+            print(f"  {key}: A={va!r} B={vb!r}")
+    else:
+        print("env delta: none (per-run paths excluded)")
+    if res.get("ended_by_differs"):
+        eb = res["ended_by"]
+        print(f"annotation arms ended by different budgets (A={eb['A']} B={eb['B']}): the "
+              "windows end at different points; only the common path prefix is compared")
+    if "groups" in res:
+        g = res["groups"]
+        print(f"path groups (spin-collapsed on kind,pc): A={g['A']} B={g['B']} compared={g['compared']}")
+        for s in res["spins"]:
+            print(f"SPIN-LENGTH at pc={s['pc']:08x} {s['kind']}: a={s['a']} b={s['b']} "
+                  f"(A#{s['index_a']} / B#{s['index_b']})")
+        print(f"annotation first value difference:   {_fmt_first(res['first_value_diff'])}")
+        print(f"annotation first reghash difference: {_fmt_first(res['first_reghash_diff'])}")
+        print(f"annotation first ordinal difference: {_fmt_first(res['first_ordinal_diff'])}")
+    if "path" in res:
+        p = res["path"]
+        print(f"PATH divergence at group {p['group']}: A#{p['index_a']} {p['a']['kind']} "
+              f"pc={p['a']['pc']:08x}  vs  B#{p['index_b']} {p['b']['kind']} pc={p['b']['pc']:08x}")
+        c = res["candidate_cause"]
+        hc = res.get("host_counts_before_split") or {"differ": [], "incomplete": []}
+        if not c and hc.get("incomplete"):
+            arms = ", ".join(hc["incomplete"])
+            print(f"candidate cause: UNMEASURED -- no timer read differed, and the host ring of "
+                  f"arm(s) {arms} overflowed before the split, so host-record counts are "
+                  "truncated (this is NOT a count of 0 and NOT 'no host cause')")
+        elif c:
+            print(f"candidate cause: last differing timer read before it: {c['kind']} "
+                  f"pc={c['pc']:08x} A#{c['index_a']}={c['a']:#x} B#{c['index_b']}={c['b']:#x}")
+            # The timer read stays primary; host counts are context only.
+            summary = "; ".join(f"{d['kind']} {d['a']} vs {d['b']}" for d in hc["differ"])
+            trunc = (f" [TRUNCATED: host ring overflowed in arm(s) {', '.join(hc['incomplete'])}]"
+                     if hc.get("incomplete") else "")
+            print("annotation host-record counts before the split (APPROXIMATE ordinal): "
+                  + (summary or "none differ") + trunc)
+        elif hc["differ"]:
+            for d in hc["differ"]:
+                print(f"candidate cause (host, APPROXIMATE): {d['kind']} delivered {d['a']} vs "
+                      f"{d['b']} before the split")
+            print("   (no host-time value differed before the split; each count is the host "
+                  "records whose approximate ordinal is <= that arm's own divergent record: a "
+                  "correlation against a racy key, not proof the extra delivery was consumed)")
+        else:
+            print("candidate cause: NONE -- no timer read differed and no host-thread record "
+                  "count differed before the path split (an unlogged input remains possible)")
+        if hc.get("excluded_cpu_delivered"):
+            print("note: VTICK armed (NS_VIRT_TICK=icount); excluded from host counts as "
+                  "CPU-thread tick deliveries: " + ", ".join(hc["excluded_cpu_delivered"]))
+        for name in ("A", "B"):
+            print(f"-- arm {name}: preceding path groups and the divergent one")
+            for line in res["context"][name]:
+                print("   " + line)
+            print(f"-- arm {name}: last host-thread records with APPROXIMATE ordinal <= it")
+            for line in res["host_context"][name] or ["(none)"]:
+                print("   " + line)
+    print(f"VERDICT {res['verdict']}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("rundir_a", type=Path)
+    ap.add_argument("rundir_b", type=Path)
+    ap.add_argument("--log-name", default="detlog.bin")
+    ap.add_argument("-K", type=int, default=8, help="preceding records to print per arm")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        dirs = [Path(str(p.absolute())) for p in (args.rundir_a, args.rundir_b)]
+        if dirs[0] == dirs[1]:
+            raise Harness("both arms are the same run directory")
+        checker = _load_lease_checker()
+        idents, logs = [], []
+        for d in dirs:
+            ident = lease_identity(d, checker)
+            log = parse_log(d / args.log_name)
+            bind(d, log, ident)
+            idents.append(ident)
+            logs.append(log)
+        res = compare(logs[0], logs[1], args.K)
+        delta = env_delta(idents[0]["env"], idents[1]["env"])
+    except Harness as exc:
+        res, delta = {"verdict": f"FATAL-HARNESS: {exc}"}, []
+        print(f"VERDICT {res['verdict']}")
+        return 2
+    if args.json:
+        res["env_delta"] = delta
+        json.dump(res, sys.stdout, indent=2, default=str)
+        print()
+    else:
+        print_report(res, delta)
+    v = res["verdict"]
+    return {"IDENTICAL-OVER-BUDGET": 0, "SPIN-LENGTH-ONLY": 3}.get(
+        v, 1 if v.startswith("PATH-DIVERGED") else 2)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

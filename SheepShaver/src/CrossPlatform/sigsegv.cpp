@@ -40,6 +40,7 @@
 #include <signal.h>
 #include <string.h>
 #include "sigsegv.h"
+#include "sigsegv_fault_path.h"
 
 #ifndef NO_STD_NAMESPACE
 using std::list;
@@ -2637,6 +2638,25 @@ static void mach_set_thread_state(sigsegv_info_t *SIP)
 										 SIP->thr_state_count);
 	MACH_CHECK_ERROR(thread_set_state, krc);
 }
+
+// Mach path only: raw ARM_THREAD_STATE64 of the faulting thread (mutable in
+// place; written back by handle_badaccess when the handler returns
+// SIGSEGV_RETURN_STATE_MODIFIED). Lazily fetches the thread state on first call,
+// mirroring the SKIP branch in handle_badaccess: on arm64 the user handler is
+// entered with has_thr_state == false (the pre-fetch block is x86_64-only), so a
+// raw &SIP->thr_state would otherwise hand back uninitialized storage and corrupt
+// the writeback. Returns NULL on non-Mach/non-arm64 builds.
+void *sigsegv_get_thread_state(sigsegv_info_t *SIP)
+{
+#if defined(_STRUCT_ARM_THREAD_STATE64)
+	if (!SIP->has_thr_state)
+		mach_get_thread_state(SIP);   // sets thr_state + thr_state_count + has_thr_state
+	return &SIP->thr_state;
+#else
+	(void)SIP;
+	return NULL;
+#endif
+}
 #endif
 
 // Return the address of the invalid memory reference
@@ -2650,15 +2670,31 @@ sigsegv_address_t sigsegv_get_fault_address(sigsegv_info_t *SIP)
 
 		sigsegv_address_t addr = (sigsegv_address_t)SIGSEGV_FAULT_ADDRESS;
 		if (use_fast_path < 0) {
+			// #2042: the first-fault latch. Upstream set
+			//     use_fast_path = addr == SIP->addr;
+			// which, with 32-bit exception codes on a 64-bit host, latches the
+			// truncated code[1] for the whole process whenever the FIRST fault
+			// is below 2^31. The decision (and why) lives in
+			// sigsegv_fault_path.h; here we only supply whether code[] can
+			// hold a pointer. That is a property of the MIG interface we were
+			// built with (exception_data_type_t vs mach_exception_data_type_t),
+			// so it re-enables upstream's fast path by itself if this file is
+			// ever moved to 64-bit codes (HAVE_MACH64_VM).
 			const char *machfault = getenv("SIGSEGV_MACH_FAULT");
-			if (machfault) {
-				if (strcmp(machfault, "fast") == 0)
-					use_fast_path = 1;
-				else if (strcmp(machfault, "slow") == 0)
-					use_fast_path = 0;
-			}
-			if (use_fast_path < 0)
-				use_fast_path = addr == SIP->addr;
+			const unsigned codes_bits = (unsigned)(sizeof(mach_exception_data_type_t) * 8);
+			const bool codes_full = sizeof(mach_exception_data_type_t) >= sizeof(sigsegv_address_t);
+			const sigsegv_fault_path_choice_t choice = sigsegv_choose_fault_path(
+				(uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)SIP->addr, machfault, codes_full);
+			// One-shot receipt: without it a run that latched the wrong path
+			// and never crashed leaves no trace (#2042 exposure analysis).
+			// Printed before use_fast_path is set. Like upstream's unguarded
+			// static, this relies on every SIP coming from handle_badaccess on
+			// the single exception-handler thread; it is not a lock.
+			char receipt[512];
+			sigsegv_format_fault_path_receipt(receipt, sizeof(receipt), choice,
+				(uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)SIP->addr, machfault, codes_bits);
+			fputs(receipt, stderr);
+			use_fast_path = choice.path;
 		}
 		SIP->addr = addr;
 	}
@@ -2806,6 +2842,14 @@ static bool handle_badaccess(SIGSEGV_FAULT_HANDLER_ARGLIST_1)
 			return true;
 		}
 		break;
+#endif
+#ifdef HAVE_MACH_EXCEPTIONS
+	case SIGSEGV_RETURN_STATE_MODIFIED:
+		// Handler mutated thread state in sip->thr_state in place (e.g. MMIO
+		// fault dispatch: register injection + PC advance via
+		// sigsegv_get_thread_state). Write it back WITHOUT the instruction skip.
+		mach_set_thread_state(SIP);
+		return true;
 #endif
 	case SIGSEGV_RETURN_FAILURE:
 		// We can't do anything with the fault_address, dump state?
@@ -3164,6 +3208,35 @@ static bool sigsegv_do_install_handler(sigsegv_fault_handler_t handler)
 #endif
 }
 #endif
+
+bool sigsegv_attach_current_thread(void)
+{
+#if defined(HAVE_MACH_EXCEPTIONS) && defined(__APPLE__) && defined(__MACH__)
+	if (_exceptionPort == MACH_PORT_NULL)
+		return false;
+	// Mach EXC_BAD_ACCESS ports are thread-scoped: a dedicated PPC CPU worker
+	// thread must attach its own thread port to the receive port created by
+	// sigsegv_install_handler() on thread 0.
+	const mach_port_t self = mach_thread_self();
+	const kern_return_t krc = thread_set_exception_ports(
+		self,
+		EXC_MASK_BAD_ACCESS,
+		_exceptionPort,
+		EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES,
+		SIGSEGV_THREAD_STATE_FLAVOR);
+	mach_port_deallocate(mach_task_self(), self);
+	if (krc != KERN_SUCCESS) {
+		mach_error("thread_set_exception_ports", krc);
+		return false;
+	}
+	return true;
+#elif defined(HAVE_MACH_EXCEPTIONS)
+	return false;
+#else
+	// POSIX signal handlers are process-wide, so new threads inherit them.
+	return true;
+#endif
+}
 
 #ifdef HAVE_WIN32_EXCEPTIONS
 static LONG WINAPI main_exception_filter(EXCEPTION_POINTERS *ExceptionInfo)

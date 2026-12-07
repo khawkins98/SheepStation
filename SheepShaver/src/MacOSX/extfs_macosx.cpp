@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/extfs_macosx.cpp
+../../../shared/MacOSX/extfs_macosx.cpp

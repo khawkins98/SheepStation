@@ -37,6 +37,7 @@ prefs_desc platform_prefs_items[] = {
 	{"mousewheelmode", TYPE_INT32, false,  "mouse wheel support mode (0=page up/down, 1=cursor up/down)"},
 	{"mousewheellines", TYPE_INT32, false, "number of lines to scroll in mouse wheel mode 1"},
 	{"idlewait", TYPE_BOOLEAN, false,      "sleep when idle"},
+	{"autorepair", TYPE_BOOLEAN, false,  "auto-confirm the completed Disk First Aid alert"},
 	{"keycodes", TYPE_BOOLEAN, false,      "use keycodes rather than keysyms to decode keyboard"},
 	{"keycodefile", TYPE_STRING, false,    "path of keycode translation file"},
 	{"mousewheelmode", TYPE_INT32, false,  "mouse wheel support mode (0=page up/down, 1=cursor up/down)"},
@@ -134,6 +135,7 @@ void AddPlatformPrefsDefaults(void)
 	PrefsAddInt32("windowmodes", 3);
 	PrefsAddInt32("screenmodes", 0x3f);
 	PrefsAddBool("idlewait", true);
+	PrefsAddBool("autorepair", true);
 	PrefsReplaceBool("etherpermanentaddress", true);
 	PrefsReplaceInt32("ethermulticastmode", 0);
 	PrefsReplaceBool("routerenabled", false);

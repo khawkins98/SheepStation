@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildRestoredConsoleWindowState,
+  buildSdl3ChromePayload,
+  formatSdl3CpuLabel,
+  formatSdl3WindowTitle,
+  isSdl3StageablePath,
+  parseSdl3CpuPercent,
+  parseSdl3PresentFrames,
+  partitionSdl3DroppedPaths,
+  sdl3WindowFramePayload,
+} from "./sdl3-console.ts";
+
+describe("sdl3 console helpers", () => {
+  it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {
+    expect(isSdl3StageablePath("/Users/alice/Downloads/ClarisWorks.sit")).toBe(true);
+    expect(isSdl3StageablePath("/Users/alice/Downloads/Games.ISO")).toBe(true);
+    expect(isSdl3StageablePath("/Users/alice/Downloads/Installer.dsk")).toBe(true);
+    expect(isSdl3StageablePath("/Users/alice/Documents/notes.txt")).toBe(false);
+    expect(isSdl3StageablePath("/Users/alice/Documents/ProjectFolder")).toBe(false);
+
+    const partitioned = partitionSdl3DroppedPaths([
+      "/tmp/SystemSoftware.iso",
+      "/tmp/README.txt",
+      "/tmp/StuffIt.sit",
+      "/tmp/Picture.png",
+      "   ",
+    ]);
+    expect(partitioned).toEqual({
+      stageable: ["/tmp/SystemSoftware.iso", "/tmp/StuffIt.sit"],
+      volumeFiles: ["/tmp/README.txt", "/tmp/Picture.png"],
+    });
+  });
+
+  it("maps restored frame plans with optional position to set_vm_window_frame arguments", () => {
+    expect(sdl3WindowFramePayload({ width: 1024, height: 768 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 1024,
+      height: 768,
+      setPos: false,
+    });
+    expect(sdl3WindowFramePayload({ width: 1024, height: 768, x: 140.4, y: 95.6 })).toEqual({
+      x: 140,
+      y: 96,
+      width: 1024,
+      height: 768,
+      setPos: true,
+    });
+  });
+
+  it("formats managed SDL3 window title with Mac name and CurApName without Console suffix", () => {
+    expect(
+      formatSdl3WindowTitle({ name: "Mac OS 9.2.2", os_version: "Mac OS 9.2.2" }, "SimpleText", true),
+    ).toBe("Mac OS 9.2.2 — Mac OS 9.2.2 — SimpleText");
+    expect(
+      formatSdl3WindowTitle({ name: "My Mac", os_version: null }, "Finder", true),
+    ).toBe("My Mac — Finder");
+    expect(
+      formatSdl3WindowTitle({ name: "My Mac", os_version: null }, null, true),
+    ).toBe("My Mac");
+  });
+
+  it("serializes chrome sync payload with resolution_locked and formats cpu_pct", () => {
+    const payload = buildSdl3ChromePayload({
+      vm_id: "mac-1",
+      mac_name: "Mac OS 9.2.2",
+      resolution_locked: true,
+      host_muted: false,
+      mouse_grabbed: true,
+      fullscreen: false,
+      can_restart: true,
+      can_use_optical: true,
+      has_disc: true,
+      optical_label: "Games.iso",
+      optical_reason: null,
+      can_use_writable_volumes: true,
+      has_work_disk: true,
+      work_disk_on_the_mac: false,
+      work_disk_reason: null,
+      shared_folder_reason: null,
+      resolution_label: "1024×768",
+      open_macs: [{ id: "mac-1", name: "Mac OS 9.2.2" }],
+    });
+    const decoded = JSON.parse(payload) as { resolution_locked: boolean; open_macs: { id: string }[] };
+    expect(decoded.resolution_locked).toBe(true);
+    expect(decoded.open_macs).toEqual([{ id: "mac-1", name: "Mac OS 9.2.2" }]);
+
+    expect(parseSdl3CpuPercent("blocks=42 pool=10 cpu_pct=37")).toBe(37);
+    expect(parseSdl3CpuPercent('{"cpu_pct":128.4}')).toBe(128);
+    expect(parseSdl3CpuPercent("blocks=42")).toBeNull();
+    expect(parseSdl3PresentFrames("blocks=42 cpu_pct=12 present_frames=9876")).toBe(9876);
+    expect(parseSdl3PresentFrames('{"present_frames":42}')).toBe(42);
+    expect(parseSdl3PresentFrames("blocks=42")).toBeNull();
+    expect(formatSdl3CpuLabel(37)).toBe("CPU 37%");
+    expect(formatSdl3CpuLabel(1200)).toBe("CPU 999%");
+    expect(formatSdl3CpuLabel(null)).toBe("CPU --%");
+
+    expect(
+      buildRestoredConsoleWindowState({ x: 100, y: 120 }, { width: 900, height: 700, x: 150, y: 80 }, false),
+    ).toEqual({
+      version: 2,
+      x: 150,
+      y: 80,
+      width: 900,
+      height: 700,
+      fullscreen: false,
+    });
+    expect(
+      buildRestoredConsoleWindowState({ x: 100, y: 120 }, { width: 900, height: 700 }, true),
+    ).toEqual({
+      version: 2,
+      x: 100,
+      y: 120,
+      width: 900,
+      height: 700,
+      fullscreen: true,
+    });
+  });
+});

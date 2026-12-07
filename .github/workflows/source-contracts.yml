@@ -1,0 +1,104 @@
+# Fast offline source-contract, lint, catalogue, and host-C++ unit suite.
+#
+# WHY THIS EXISTS: PRs that touch host-only source contracts (VDE reconnect,
+# guest-tools launcher, env inventory, addresses TSV, or poke ledger) do not need the full
+# ~150+ module Python harness sweep in tool-tests.yml. Running these stdlib/fast-C++ checks on
+# contabo-short gives ~1-2m PR feedback while keeping tool-tests.yml PR triggers focused on
+# SheepShaver/tools/** and emulator integration paths (and SheepSSL's 85-mutant C++ suite on
+# sheepssl-units.yml).
+name: Source contracts
+
+concurrency:
+  group: source-contracts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "SheepShaver/src/**"
+      - "shared/**"
+      - "SheepShaver/mk/host-tools.mk"
+      - "SheepShaver/tools/guest-tools-launcher/**"
+      - "!**/*.md"
+      - "tools/env_inventory.py"
+      - "SheepShaver/docs/diagnostics/instruments.yaml"
+      - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      - "docs/planning/newsheep/POKE-LEDGER.md"
+      - "docs/newworld-boot/addresses.tsv"
+      - "docs/newworld-boot/ADDRESS-CODEX.md"
+      - "tools/check_addresses_tsv.py"
+      - "tools/test_check_addresses_tsv.py"
+      - "tools/check_test_references.py"
+      - "tools/test_check_test_references.py"
+      - "SheepShaver/tools/test_host_subprocess_timeouts.py"
+      - "SheepShaver/tools/test_env_catalogue_parity.py"
+      - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
+      - "SheepShaver/tools/drift-gates/test_gate3_poke_lint.py"
+      - ".github/workflows/source-contracts.yml"
+  pull_request:
+    paths:
+      - "SheepShaver/src/**"
+      - "shared/**"
+      - "SheepShaver/mk/host-tools.mk"
+      - "SheepShaver/tools/guest-tools-launcher/**"
+      - "!**/*.md"
+      - "tools/env_inventory.py"
+      - "SheepShaver/docs/diagnostics/instruments.yaml"
+      - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      - "docs/planning/newsheep/POKE-LEDGER.md"
+      - "docs/newworld-boot/addresses.tsv"
+      - "docs/newworld-boot/ADDRESS-CODEX.md"
+      - "tools/check_addresses_tsv.py"
+      - "tools/test_check_addresses_tsv.py"
+      - "tools/check_test_references.py"
+      - "tools/test_check_test_references.py"
+      - "SheepShaver/tools/test_host_subprocess_timeouts.py"
+      - "SheepShaver/tools/test_env_catalogue_parity.py"
+      - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
+      - "SheepShaver/tools/drift-gates/test_gate3_poke_lint.py"
+      - ".github/workflows/source-contracts.yml"
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suite when this exact tree already passed it on a PR
+  # (tree-dedupe.yml states the rule and its limits). Skipped on pull requests, so a PR pays
+  # no extra job; `!cancelled()` below lets the suite run when this job is skipped or fails.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: source-contracts.yml
+
+  source-contracts:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo-short]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # tomllib and stdlib contract tools; matches e2e-harness.yml.
+          python-version: "3.12"
+      - name: diagnostic index matches its owning catalogue
+        run: python3 tools/env_inventory.py check-generated
+      - name: poke defaults and retired-row regression controls
+        run: python3 SheepShaver/tools/drift-gates/test_gate3_poke_lint.py && make -C SheepShaver gate-poke-lint
+      - name: env catalogue parity and host subprocess timeouts
+        run: (cd SheepShaver/tools && python3 -m unittest -v test_env_catalogue_parity test_host_subprocess_timeouts)
+      - name: address catalogue and test-reference checker units
+        run: python3 -m unittest -v tools/test_check_addresses_tsv.py tools/test_check_test_references.py
+      - name: address catalogue and test-reference checks
+        run: python3 tools/check_addresses_tsv.py && python3 tools/check_test_references.py
+      - name: VDE reconnect policy unit test
+        run: make -C SheepShaver vde-reconnect-policy-test

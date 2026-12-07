@@ -1,0 +1,66 @@
+# SheepSSL offline unit and 85-mutant C++ suite (`make -C SheepShaver sheepssl-unit-test`).
+#
+# WHY THIS EXISTS: compiling and running all 85 SheepSSL C++ mutants takes ~9-10m on Contabo,
+# which would block contabo-short's fast queue if left in source-contracts.yml. Splitting it
+# onto contabo keeps contabo-short ~1-2m while giving SheepSSL, slirp hook, prefs, and build
+# edits full mutant coverage without running the unrelated Python tool-tests suite on PRs.
+name: SheepSSL units
+
+concurrency:
+  group: sheepssl-units-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "SheepShaver/src/sheepssl/**"
+      - "SheepShaver/src/slirp/tcp_subr.c"
+      - "SheepShaver/src/slirp/socket.c"
+      - "SheepShaver/src/prefs_items.cpp"
+      - "shared/Unix/ether_unix.cpp"
+      - "SheepShaver/src/Unix/Makefile.in"
+      - "SheepShaver/mk/host-tools.mk"
+      - ".github/workflows/sheepssl-units.yml"
+      - "!**/*.md"
+  pull_request:
+    paths:
+      - "SheepShaver/src/sheepssl/**"
+      - "SheepShaver/src/slirp/tcp_subr.c"
+      - "SheepShaver/src/slirp/socket.c"
+      - "SheepShaver/src/prefs_items.cpp"
+      - "shared/Unix/ether_unix.cpp"
+      - "SheepShaver/src/Unix/Makefile.in"
+      - "SheepShaver/mk/host-tools.mk"
+      - ".github/workflows/sheepssl-units.yml"
+      - "!**/*.md"
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suite when this exact tree already passed it on a PR
+  # (tree-dedupe.yml states the rule and its limits). Skipped on pull requests, so a PR pays
+  # no extra job; `!cancelled()` below lets the suite run when this job is skipped or fails.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: sheepssl-units.yml
+
+  sheepssl-units:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo]
+    steps:
+      - uses: actions/checkout@v4
+      - name: SheepSSL policy, CSS, DNS, and mutant controls
+        run: make -C SheepShaver sheepssl-unit-test

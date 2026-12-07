@@ -1,0 +1,20 @@
+[UI-AUTH] AF0-LIVE t_ms=0 phase=0 from=none to=0000
+[UI-AUTH] AF0-LIVE t_ms=1514 phase=0 from=0000 to=ffff
+[UI-AUTH] AF0-LIVE t_ms=33413 phase=0 from=ffff to=0000
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=5093
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb2dc30 title='' ticks=5097
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=5109
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb2dc30 title='' ticks=5118
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=5142
+[APP] frontApp='Drive Setup' modal=1 win=0xe7f97a0 title='Drive Setup' ticks=5163
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb2dc30 title='' ticks=5163
+[APP] frontApp='Drive Setup' modal=1 win=0xe7f97a0 title='Drive Setup' ticks=5176
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb2dc30 title='' ticks=5176
+[UI-AUTH] AF0-LIVE HOLD t_ms=93430 phase=0 value=0000 samples=704
+[UI-AUTH] AF0-LIVE HOLD t_ms=153466 phase=0 value=0000 samples=668
+[APP] frontApp='Apple Software Restore' modal=0 win=0x0 title='' ticks=9528
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb2dc30 title='' ticks=9528
+[APP] frontApp='Apple Software Restore' modal=0 win=0x0 title='' ticks=9534
+[UI-AUTH] AF0-LIVE HOLD t_ms=213476 phase=0 value=0000 samples=679
+[ATA] reads=14000925 writes=122424373 identify=15 init_params=2 read=10491 write=13244 set_features=6/8 sec_rd=45643 sec_wr=476752 bad_cmd=4 aborts=2 berr=0 order=EC@77>91@78>20@79:PASS geom=16/63 slave_sel=744 absent_slave_cmd=0 slave_cmd=23764 identify=15 init_params=2 read=10491 write=13244 sec_rd=45643 sec_wr=476752 status=0x50 cmd=0x00 irq=1 pending=1 raises=533299 lowers=533298 media_deferre
+[DUMP-DONE] atexit dumps complete

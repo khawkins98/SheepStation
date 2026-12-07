@@ -1,0 +1,40 @@
+[package]
+name = "silicon-sheep"
+version = "0.1.0"
+edition = "2021"
+description = "A modern launcher and VM manager for SheepShaver"
+license = "GPL-2.0-or-later"
+
+[build-dependencies]
+cc = "1.2.63"
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+libc = "0.2"
+png = "0.17"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tauri-plugin-wdio = { version = "1.2.0", optional = true }
+tauri-plugin-wdio-webdriver = { version = "1.2.0", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSRunningApplication", "libc"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+ui-test = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
+# The macOS 27 linker can emit a misaligned LINKEDIT string pool when stripping
+# host proc-macro dylibs (also reproduced at deployment target 26.2). Keep their
+# debug data so rustc can load them; the shipped app's release profile is unchanged.
+[profile.release.build-override]
+strip = false

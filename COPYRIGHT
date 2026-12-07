@@ -1,0 +1,108 @@
+SheepStation - SheepShaver for Apple Silicon
+============================================
+
+SheepStation (internal development codename NewSheep) is the macOS Apple Silicon
+fork of macemu-jit (this repository).
+
+This project is free software, licensed under the GNU General Public License,
+version 2 or (at your option) any later version. The full license text is in
+the COPYING file in this directory. It is fully copyleft; no part of it is
+offered under different or more permissive terms.
+
+SheepStation builds on SheepShaver and the Kheperix PowerPC CPU core, both of which
+are GPLv2-or-later. This fork's AArch64 JIT is original code, but it is compiled
+and linked together with that GPL code into a single combined work, so the
+project as a whole - including the JIT and all additions made in this fork - is
+a combined/derivative work distributed under the same GPLv2-or-later terms.
+
+Copyright holders (non-exhaustive; the per-file headers and git history are the
+authoritative record):
+
+  * Christian Bauer, Marc Hellwig, and the macemu contributors
+      Original BasiliskII / SheepShaver (https://github.com/cebix/macemu)
+  * Gwenole Beauchesne
+      Kheperix PowerPC CPU core / kpx_cpu (interpreter + dynamic translation)
+  * kanjitalk755 and the community-upstream macemu contributors
+      (https://github.com/kanjitalk755/macemu)
+  * Rui Carmo and the macemu-jit contributors
+      ARM64 JIT bring-up, originally for Linux/ARM64
+      (https://github.com/rcarmo/macemu-jit)
+  * Ken Hawkins
+      macOS Apple Silicon (arm64) port, the AArch64 JIT for this fork, the
+      New World ROM support effort (Operation NewSheep), the Native SDL3
+      Console and SheepSSL bridge, and the SheepStation app (earlier alphas
+      named SiliconSheep)
+
+The SheepStation app (SheepStation/) is distributed under the same terms,
+GPL-2.0-or-later; SheepStation/COPYING is a copy of the COPYING file here.
+
+Lineage: cebix/macemu -> kanjitalk755/macemu -> rcarmo/macemu-jit -> SheepStation (NewSheep).
+The fork lineage and backport analysis are documented in
+docs/UPSTREAM-LINEAGE-SYNC.md.
+
+Notice of modification (GPL version 2, section 2(a))
+----------------------------------------------------
+
+Files in this distribution, including files inherited from the macemu,
+SheepShaver and macemu-jit projects listed above, were modified by Ken Hawkins
+from June 2026 to the present. The project's own development history from
+2026-06 onwards, which records the date and content of each individual change,
+is kept in the maintainer's private repository; published trees may carry it
+as a squashed import. CHANGELOG.md summarises the changes.
+
+Upstream work ported since June 2026
+------------------------------------
+
+Changes taken from GPL-2.0-or-later forks, each cited in CHANGELOG.md or
+docs/UPSTREAM-LINEAGE-SYNC.md:
+
+  * kanjitalk755/macemu: VDE networking (06d8bc02, Quentin Smith); Wayland
+    detection without GTK (91d58b12, Dave Vasilevsky); SDL3 texture-unlock
+    fix (e596e215, kanjitalk755); sheep_net fix for modern Linux kernels
+    (4ccfe1631, matthewcroughan).
+  * rcarmo/macemu-jit: the FPSCR/CR1 floating-point delegation audit adapted
+    from commits f4c218443, c76712abb and 2912bb378 (Rui Carmo).
+
+PocketShaver (carbjo/PocketShaver, GPL-2.0-or-later) supplied technique and
+test-scenario leads only: NQD BitBlt geometry from commit ab461cfa by Sierra
+Burkhart. No PocketShaver code was copied.
+
+Behavioral references only (no code copied)
+-------------------------------------------
+
+Parts of the machine layer were written by studying how other open-source
+PowerPC-Mac emulators behave, then implementing that behavior independently.
+These projects were consulted as behavioral references only; none of their
+code is incorporated here. With thanks, chiefly: DingusPPC (GPL-3.0), QEMU
+(GPLv2), PearPC (GPLv2) and the Dolphin Emulator (GPLv2-or-later). Protocol
+constants and hardware register values shared with them are facts about the
+hardware, not copied code. One earlier DingusPPC-derived file (an event
+scheduler) was replaced by an original, independent implementation precisely
+so this project stays GPLv2-or-later; its public interface names were also
+replaced with this project's own, so it shares no declarations with
+DingusPPC's TimerManager.
+
+Thanks also to dadanobel's Ptolemy and its Epicycle CPU core (GPLv2; a few
+files GPLv2-or-later). Epicycle was evaluated as a hypervisor-backed CPU on
+experimental branches; none of its code is on main or in any release.
+The measurements made around that evaluation shaped SheepStation's own JIT
+dispatch-thinning work. Record: docs/planning/EPICYCLE-DECISION.md.
+
+That is only the tip of the list. The fuller catalogue of emulators,
+reverse-engineering work, and Old/New World ROM documentation this project
+leaned on lives in docs/newworld-boot/glossary-and-sources.md ("Sources we
+leaned on") and the README's "Lineage, license, and acknowledgments" section.
+
+Test data
+---------
+
+The golden results file for the PowerPC Emulator Tester
+(ppc-testresults.dat.bz2), recorded by Gwenole Beauchesne on real PowerPC
+hardware and recovered from the Internet Archive, is held in the private
+development archive (khawkins98/NewSheep, access on request) at
+SheepShaver/src/kpx_cpu/src/test/, with its provenance record
+RESULTS-FILE-PROVENANCE.md. The public repository does not ship them; no build
+target reads them yet. Its md5 matches the one documented in test-powerpc.cpp.
+
+Each source file retains its own copyright and license header, and cites any
+upstream it studied in the file and the commit that introduced it.

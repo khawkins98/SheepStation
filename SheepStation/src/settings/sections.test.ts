@@ -1,0 +1,944 @@
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { VmProfile } from "../shared/ipc-types.ts";
+import { getPref, getPrefs } from "./prefs-cache.ts";
+import { renderSettingsSectionContent, sheepSslChoice, vdeHostStatusText, type SettingsRenderContext } from "./sections.ts";
+import { settingsHelpContent } from "./context-help.ts";
+import type { WritableVolumesStatus } from "../shared/writable-volumes.ts";
+
+vi.mock("./prefs-cache.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./prefs-cache.ts")>();
+  return { ...actual, getPref: vi.fn(actual.getPref), getPrefs: vi.fn(actual.getPrefs) };
+});
+
+const context: SettingsRenderContext = {
+  developerTools: false,
+  mediaCheck: null,
+  backups: new Map(),
+  debugEnvVars: () => ({}),
+  discLabelFor: (path) => path,
+  writableVolumes: null,
+};
+
+beforeAll(() => {
+  // The renderer is pure but its shared HTML escaper normally delegates to a browser text node.
+  // Supply that one DOM contract rather than switching the whole unit suite to a heavyweight DOM.
+  vi.stubGlobal("document", {
+    createElement: () => {
+      let text = "";
+      return {
+        set textContent(value: string) { text = value; },
+        get innerHTML() {
+          return text
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;");
+        },
+      };
+    },
+  });
+});
+
+const mediaRom: NonNullable<VmProfile["media_rom"]> = {
+  family: "v02.28", path: "/cache/rom", asset: "rom-newworld-922", sha256: "", md5: "",
+  source_path: "/media/startup", source_size: 1, source_mtime_ns: 1,
+  filesystem: "hfs", catalog_path: "System Folder:Mac OS ROM",
+};
+
+function profile(startupSoundName?: string): VmProfile {
+  return {
+    id: "test.sheepvm",
+    name: "Test Mac",
+    rom_path: "",
+    ram_mb: 256,
+    disk_paths: [],
+    cd_path: "",
+    screen: "win/800/600",
+    machine_target: "newworld",
+    ati_graphics: false,
+    startup_sound: startupSoundName ? "startup-sound-deadbeef.wav" : null,
+    startup_sound_name: startupSoundName ?? null,
+  };
+}
+
+describe("Audio settings", () => {
+  it("labels startup playback honestly and renders an unchanged existing Mac", () => {
+    const html = renderSettingsSectionContent(profile(), false, "sound", context);
+    expect(html).toContain("Host-timed, not hardware-emulated.");
+    expect(html).toContain("New Macs start with SheepStation's original bundled chime");
+    expect(html).toContain("existing Macs keep their prior choice");
+    expect(html).toContain("No Apple recording is included.");
+    expect(html).toContain('data-action="browse-startup-chimes"');
+    expect(html).toContain('data-action="watch-startup-chime-history"');
+    expect(html).toContain('data-action="read-startup-chime-history"');
+    expect(html).toContain('data-action="use-default-startup-sound"');
+    expect(html).toContain('data-action="clear-startup-sound"');
+    expect(html).toContain("Only use recordings you have the right to use");
+    expect(html).toContain("Choose File…");
+    expect(html).toContain("No Startup Chime");
+  });
+
+  it("escapes the selected display name and keeps all three choices reversible", () => {
+    const html = renderSettingsSectionContent(profile('<bong & "boom">.aiff'), false, "sound", context);
+    expect(html).toContain("&lt;bong &amp; &quot;boom&quot;&gt;.aiff");
+    expect(html).not.toContain('<bong & "boom">.aiff');
+    expect(html).toContain('data-action="clear-startup-sound"');
+    expect(html).toContain('data-action="use-default-startup-sound"');
+    expect(html).toContain('data-action="choose-startup-sound"');
+  });
+
+  it("locks the selector while the Mac is running", () => {
+    const html = renderSettingsSectionContent(profile("bong.wav"), true, "sound", context);
+    expect(html).toContain('disabled aria-describedby="sound-lock-note"');
+    expect(html).toContain("Shut down this Mac to change its sound configuration.");
+  });
+});
+
+describe("Guest Virtual Memory diagnostics", () => {
+  it("states what each of the three choices forwards at the next launch (#3451)", () => {
+    // #2503: the manifest owns the setting; Diagnostics reports the next launch.
+    const on = renderSettingsSectionContent({ ...profile(), guest_virtual_memory: true }, false, "debug", context);
+    expect(on).not.toContain('id="debug-guest-vm"');
+    expect(on).toContain("On: NS_M18_GUEST_VM_OFF=0");
+    expect(on).toContain("Mac Memory → Virtual Memory");
+    expect(on).toContain("No choice here turns Virtual Memory on inside Mac OS");
+    const off = renderSettingsSectionContent({ ...profile(), guest_virtual_memory: false }, false, "debug", context);
+    expect(off).toContain("Off: NS_M18_GUEST_VM_OFF=1");
+    const follow = renderSettingsSectionContent(profile(), false, "debug", context);
+    expect(follow).toContain("Follow Mac OS (default): no launch variable");
+    for (const html of [on, off, follow]) {
+      const block = html.slice(html.indexOf("Guest Virtual Memory"), html.indexOf("debug-NS_JIT_VERIFY"));
+      expect(block).not.toMatch(/experimental|not stable for normal use|do not expect a usable desktop/i);
+    }
+  });
+
+  it("distinguishes a forwarded request from observed VM-shadow publication", () => {
+    const requested = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: { runId: 1, requested: true, observed: false },
+    });
+    expect(requested).toContain("Not yet observed.");
+    expect(requested).toContain("not evidence that Virtual Memory is off");
+
+    // #3451: Follow Mac OS forwards nothing, but a guest-controlled default may still start VM.
+    const followDefault = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: { runId: 1, requested: false, observed: false, vmState: "guest-controlled" },
+    });
+    expect(followDefault).toContain("Not yet observed.");
+    expect(followDefault).not.toContain("Not requested");
+    const declined = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: { runId: 1, requested: false, observed: false, vmState: "hybrid" },
+    });
+    expect(declined).toContain("stays off for this run");
+    expect(declined).not.toContain("Not yet observed.");
+
+    const observed = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: {
+        runId: 1,
+        requested: true,
+        observed: true,
+        observation: "[XLATE] VM-SHADOW DECLINED",
+      },
+    });
+    expect(observed).toContain("Virtual Memory shadow publication observed.");
+    expect(observed).toContain("does not establish that Virtual Memory activation completed");
+
+    const policyFollow = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: { runId: 1, requested: false, observed: false, vmPolicy: "guest-controlled" },
+    });
+    expect(policyFollow).toContain("Startup policy: this Mac's own Virtual Memory setting decides");
+    expect(policyFollow).toContain("Not yet observed.");
+    expect(policyFollow).not.toContain("No Virtual Memory receipt yet");
+
+    const policyHybrid = renderSettingsSectionContent(profile(), true, "debug", {
+      ...context,
+      guestVmRuntimeStatus: { runId: 1, requested: false, observed: false, vmPolicy: "hybrid" },
+    });
+    expect(policyHybrid).toContain("Startup policy: Virtual Memory stays off");
+    expect(policyHybrid).not.toContain("No Virtual Memory receipt yet");
+  });
+
+  it("renders NS_JIT_PROFILE and the NS_USE_JIT=0 Virtual Memory Off warning in Diagnostics", () => {
+    const off = renderSettingsSectionContent(profile(), false, "debug", context);
+    expect(off).toContain('id="debug-NS_JIT_PROFILE"');
+    expect(off).toContain('<option value="" selected>Off</option>');
+    expect(off).toContain('<option value="1" >On — count per-block executions (NS_JIT_PROFILE=1)</option>');
+    expect(off).toContain("#3451 Follow Mac OS Virtual Memory default");
+    expect(off).toContain("[GUEST-IJIT] FATAL");
+    expect(off).toContain("Mac Memory → Virtual Memory");
+    expect(off).toContain("Off");
+
+    const on = renderSettingsSectionContent(profile(), false, "debug", {
+      ...context,
+      debugEnvVars: () => ({ NS_JIT_PROFILE: "1", NS_USE_JIT: "0" }),
+    });
+    expect(on).toContain('<option value="1" selected>On — count per-block executions (NS_JIT_PROFILE=1)</option>');
+    expect(on).toContain('<option value="0" selected>Force interpreter (NS_USE_JIT=0)</option>');
+  });
+
+  it("wires NS_INPUT_LOCKOUT as a live RPC toggle without legacy file-polling copy", () => {
+    const html = renderSettingsSectionContent(profile(), false, "debug", context);
+    expect(html).toContain('id="debug-NS_INPUT_LOCKOUT"');
+    expect(html).toContain('data-action="runtime-toggle"');
+    expect(html).toContain('data-rkey="input_lockout"');
+    expect(html).not.toContain("within ~5 seconds");
+    expect(html).toContain("changes apply immediately while this Mac is running, or on the next start.");
+  });
+});
+
+describe("Removable ATA disk settings", () => {
+  function installedProfile(): VmProfile {
+    return {
+      ...profile(),
+      storage_topology: "native-separate-v1",
+      system_disk: "/managed/system.dsk",
+      newworld_boot_role: "installed",
+    };
+  }
+
+  it("offers a managed import without claiming unsupported hardware", () => {
+    const html = renderSettingsSectionContent(installedProfile(), false, "storage", context);
+    expect(html).toContain("Removable Disk");
+    expect(html).toContain('data-action="import-removable-disk"');
+    // #2531: the plain label leads; the mechanism is still reachable, through contextual help.
+    expect(mechanismDetails(html)).toContain("writable ATA/APM HFS images");
+    expect(outsideFolds(html)).not.toMatch(/\bATA\b|\bAPM\b|\bHFS\b/);
+    // The fact, not the phrasing: an imported image becomes a verified copy this Mac owns.
+    expect(html).toContain("verified copy owned by this Mac");
+    expect(mechanismDetails(html)).toContain("USB storage, Zip hardware identity, and external floppy transport are not yet implemented");
+    expect(html).toContain('data-help="future-hardware"');
+    expect(html).toContain("Planned");
+    expect(html).not.toContain("Attach Floppy Image");
+    expect(html).not.toContain("Attach Zip Disk");
+    expect(html).not.toContain("Attach USB Storage");
+  });
+
+  it("distinguishes an imported image and disables Exchange-only transfer", () => {
+    const vm = installedProfile();
+    vm.exchange_disk = "/managed/removable.dsk";
+    vm.exchange_disk_kind = "imported-image";
+    const html = renderSettingsSectionContent(vm, false, "storage", context);
+    // The distinguishing FACT, not one phrasing of it: this image was imported and the copy
+    // belongs to this Mac. Pinning the exact sentence made the vocabulary sweep fail on a
+    // change that altered nothing real.
+    expect(html).toContain("Imported image");
+    expect(html).toMatch(/owned by this Mac|this Mac&#39;s copy/);
+    expect(html).toContain('data-action="import-exchange-file" data-id="test.sheepvm" disabled');
+    expect(html).toContain('data-action="export-exchange-file" data-id="test.sheepvm" disabled');
+  });
+
+  it("offers reconnect for a retained imported image", () => {
+    const vm = installedProfile();
+    vm.exchange_disk_kind = "imported-image";
+    const html = renderSettingsSectionContent(vm, false, "storage", context);
+    expect(html).toContain('data-action="reconnect-removable-disk"');
+    expect(html).toContain('data-action="import-removable-disk" data-id="test.sheepvm" disabled');
+  });
+});
+
+describe("Optical Drive settings", () => {
+  function installedProfile(): VmProfile {
+    return {
+      ...profile(),
+      storage_topology: "native-separate-v1",
+      system_disk: "/managed/system.dsk",
+      newworld_boot_role: "installed",
+    };
+  }
+
+  it("shows the disc's title, not its raw cache path", () => {
+    const vm = installedProfile();
+    vm.runtime_optical_media =
+      "/Users/x/Library/Application Support/SheepStation/staged/deadbeef.img";
+    const titled: SettingsRenderContext = {
+      ...context,
+      discLabelFor: (path) => (path === vm.runtime_optical_media ? "Glider PRO" : path),
+    };
+    const html = renderSettingsSectionContent(vm, false, "storage", titled);
+    expect(html).toContain("Glider PRO");
+    expect(html).not.toContain("deadbeef.img");
+  });
+
+  it("shows 'No disc' when nothing is inserted, without calling the lookup", () => {
+    const vm = installedProfile();
+    const discLabelFor = vi.fn((path: string) => path);
+    const html = renderSettingsSectionContent(vm, false, "storage", { ...context, discLabelFor });
+    expect(html).toContain("No disc");
+    expect(discLabelFor).not.toHaveBeenCalled();
+  });
+
+  it("includes Guest Tools in CD/DVD settings and hides the SheepSSL off-note when applicable", () => {
+    const vm = installedProfile();
+    const baseStatus = {
+      available: true,
+      unavailableReason: null,
+      volumeName: "SheepStation Guest Tools",
+      discVersion: 1,
+      updateAvailable: false,
+      seenDiscVersion: null,
+      updatedComponents: [],
+      holdingOlderDisc: false,
+      components: [{
+        id: "secure-web-certificate",
+        name: "Secure Web Certificate",
+        version: 1,
+        description: "Installs the certificate.",
+        folder: "Secure Web Certificate",
+        instructions: 'Open the folder and double-click "Install Certificate".',
+        guideUrl: "http://10.0.2.2:4430/",
+        applies: true,
+        note: "SheepSSL is off for this Mac.",
+      }],
+    };
+    const applicable = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      guestTools: baseStatus,
+    });
+    expect(applicable).toContain('id="guest-tools-group"');
+    expect(applicable).toContain('"Setup Guest Tools"');
+    expect(applicable).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+    expect(applicable).not.toContain("SheepSSL is off for this Mac.");
+
+    const off = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      guestTools: { ...baseStatus, components: [{ ...baseStatus.components[0], applies: false }] },
+    });
+    expect(off).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+    expect(off).toContain("SheepSSL is off for this Mac.");
+    expect(applicable).not.toContain('id="guest-tools-update"');
+
+    const olderDiscWithoutUpdate = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      guestTools: { ...baseStatus, updateAvailable: false, holdingOlderDisc: true },
+    });
+    expect(olderDiscWithoutUpdate).not.toContain('id="guest-tools-update"');
+    expect(olderDiscWithoutUpdate).not.toContain("older Guest Tools disc");
+
+    const updated = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      guestTools: {
+        ...baseStatus,
+        discVersion: 2,
+        updateAvailable: true,
+        seenDiscVersion: 1,
+        updatedComponents: ["secure-web-certificate"],
+        holdingOlderDisc: false,
+      },
+    });
+    expect(updated).toContain('id="guest-tools-update"');
+    expect(updated).toContain("Update available:");
+    expect(updated).toContain("Secure Web Certificate");
+  });
+});
+
+describe("Rage128Ps host renderer settings", () => {
+  it("offers capability-detected Metal with a durable CPU fallback", () => {
+    const vm = profile();
+    vm.ati_graphics = true;
+    const html = renderSettingsSectionContent(vm, false, "display", context);
+    expect(html).toContain("Host 3D Renderer");
+    expect(html).toContain("Automatic — Metal with CPU fallback");
+    expect(html).toContain("CPU only — compatibility");
+    expect(html).toContain('value="auto" selected');
+    expect(mechanismDetails(html)).toContain("Linux and hosts without Metal remain on CPU");
+    expect(mechanismDetails(html)).toContain("37.5% higher presentation cadence");
+    expect(mechanismDetails(html)).toContain("not a general game-FPS claim");
+  });
+
+  it("renders the persisted CPU override and locks it while running", () => {
+    const vm = profile();
+    vm.ati_graphics = true;
+    vm.host_3d_backend = "cpu";
+    const html = renderSettingsSectionContent(vm, true, "display", context);
+    expect(html).toContain('value="cpu" selected');
+    expect(html).toContain('id="setting-host-3d-backend" disabled');
+  });
+
+  it("does not offer a host renderer for the compatibility framebuffer", () => {
+    const html = renderSettingsSectionContent(profile(), false, "display", context);
+    expect(html).not.toContain("Host 3D Renderer");
+  });
+});
+
+describe("Work Disk and writable titles in Disks & CDs", () => {
+  function installedVm(): VmProfile {
+    return {
+      id: "vm-1",
+      name: "Test Mac",
+      rom_path: "/rom",
+      ram_mb: 256,
+      disk_paths: [],
+      cd_path: "",
+      screen: "win/800/600",
+      machine_target: "newworld",
+      ati_graphics: false,
+      storage_topology: "native-separate-v1",
+      system_disk: "/managed/system.dsk",
+      newworld_boot_role: "installed",
+    } as VmProfile;
+  }
+
+  function status(overrides: Partial<WritableVolumesStatus> = {}): WritableVolumesStatus {
+    return {
+      supported: true,
+      reason: null,
+      running: true,
+      measured: true,
+      driverOpen: true,
+      refnum: -95,
+      windowRefusals: 0,
+      armedAtLaunch: true,
+      hasWorkDisk: true,
+      workDiskDefaultMb: 250,
+      workDiskMinMb: 32,
+      workDiskMaxMb: 2000,
+      volumes: [
+        {
+          path: "/vm/volumes/work.dsk",
+          kind: "work-disk",
+          label: "Work Disk",
+          readOnly: false,
+          attachAtStart: true,
+          handedOver: false,
+          handoverDir: null,
+          bytes: 250 * 1024 * 1024,
+          present: true,
+          mountState: "mounted",
+          hostWindow: false,
+          drive: 3,
+          volumeName: "Work Disk",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("puts the Work Disk beside the system disk with its state and host access", () => {
+    const html = renderSettingsSectionContent(installedVm(), true, "storage", {
+      ...context,
+      writableVolumes: status(),
+    });
+    expect(html).toContain("Work Disk &amp; Software Disks");
+    expect(html).toContain("250 MB \u00b7 work disk \u00b7 on the Mac \u00b7 drop files here any time");
+    expect(html).toContain('data-action="drop-files-on-volume"');
+    expect(html).toContain('data-action="hand-over-volume"');
+    // One Work Disk per Mac: the create control is spent.
+    expect(html).toContain('data-action="create-work-disk" data-id="vm-1" disabled');
+    // Local writable disk image picker stays enabled whenever writable volumes are supported.
+    expect(html).toContain('data-action="attach-writable-disk-image" data-id="vm-1"');
+    expect(html).not.toContain('data-action="attach-writable-disk-image" data-id="vm-1" disabled');
+  });
+
+  it("offers Put Back, and nothing else, while a disk is handed over", () => {
+    const handed = status({
+      volumes: [
+        { ...status().volumes[0], handedOver: true, handoverDir: "/vm/handover/work", present: false },
+      ],
+    });
+    const html = renderSettingsSectionContent(installedVm(), true, "storage", {
+      ...context,
+      writableVolumes: handed,
+    });
+    expect(html).toContain("on this computer");
+    expect(html).toContain('data-action="put-volume-back"');
+    expect(html).not.toContain('data-action="hand-over-volume"');
+    // Removing a disk the user is still editing here would strand its files.
+    expect(html).toContain(
+      'data-action="forget-writable-volume" data-id="vm-1" data-volume="/vm/volumes/work.dsk" disabled',
+    );
+  });
+
+  it("names the row as a drop target so a dragged file lands on the right disk", () => {
+    const html = renderSettingsSectionContent(installedVm(), true, "storage", {
+      ...context,
+      writableVolumes: status(),
+    });
+    expect(html).toContain('data-volume-row="/vm/volumes/work.dsk"');
+  });
+
+  it("explains itself with the backend's own reason when the Mac cannot have one", () => {
+    const html = renderSettingsSectionContent(installedVm(), false, "storage", {
+      ...context,
+      writableVolumes: status({
+        supported: false,
+        reason: "Finish installing Mac OS on this Mac before adding a Work Disk.",
+        hasWorkDisk: false,
+        volumes: [],
+      }),
+    });
+    expect(html).toContain("Finish installing Mac OS on this Mac before adding a Work Disk.");
+    expect(html).toContain("No writable disks yet.");
+  });
+
+  it("says in advance that a busy Mac is an ordinary answer", () => {
+    const html = renderSettingsSectionContent(installedVm(), true, "storage", {
+      ...context,
+      writableVolumes: status(),
+    });
+    expect(html).toContain("close the file on the Mac and try again");
+  });
+});
+
+describe("a Mac started before its disks existed", () => {
+  it("says a restart is what it needs, rather than showing a disk that never arrives", () => {
+    const status: WritableVolumesStatus = {
+      supported: true,
+      reason: null,
+      running: true,
+      measured: true,
+      driverOpen: false,
+      refnum: 0,
+      windowRefusals: 0,
+      armedAtLaunch: false,
+      hasWorkDisk: true,
+      workDiskDefaultMb: 250,
+      workDiskMinMb: 32,
+      workDiskMaxMb: 2000,
+      volumes: [
+        {
+          path: "/vm/volumes/work.dsk",
+          kind: "work-disk",
+          label: "Work Disk",
+          readOnly: false,
+          attachAtStart: true,
+          handedOver: false,
+          handoverDir: null,
+          bytes: 250 * 1024 * 1024,
+          present: false,
+          mountState: "not-mounted",
+          hostWindow: false,
+          drive: 0,
+          volumeName: "Work Disk",
+        },
+      ],
+    };
+    const vm = {
+      id: "vm-1",
+      name: "Test Mac",
+      rom_path: "/rom",
+      ram_mb: 256,
+      disk_paths: [],
+      cd_path: "",
+      screen: "win/800/600",
+      machine_target: "newworld",
+      ati_graphics: false,
+      storage_topology: "native-separate-v1",
+      system_disk: "/managed/system.dsk",
+      newworld_boot_role: "installed",
+    } as VmProfile;
+    const html = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      writableVolumes: status,
+    });
+    expect(html).toContain("Restart this Mac to use these disks.");
+  });
+});
+
+/** Details stay reachable through either a control-bearing fold or contextual help. */
+function mechanismDetails(html: string): string {
+  const controls = [...html.matchAll(/<details[^>]*>([\s\S]*?)<\/details>/g)].map((match) => match[1]);
+  const help = [...html.matchAll(/data-help="([^"]+)"/g)].map((match) => settingsHelpContent(match[1])?.body || "");
+  return [...controls, ...help].join("\n");
+}
+
+/** What a newcomer reads before opening any fold. */
+function outsideFolds(html: string): string {
+  return html.replace(/<details[^>]*>[\s\S]*?<\/details>/g, "");
+}
+
+/**
+ * #2531: a default Mac OS 9.2.2 Mac shows plain consequences first, and every mechanism the
+ * screens used to lead with is still reachable as detail. These pin both halves.
+ */
+describe("Plain-language Configure for a 9.2.2 Mac", () => {
+  it("Disks & CDs leads with what happens, not the media mechanism", () => {
+    const html = renderSettingsSectionContent(profile(), false, "storage", context);
+    const visible = outsideFolds(html);
+    expect(visible).toContain("Choose a Mac OS disc for this Mac to start from.");
+    expect(visible).toContain("What Happens to Changes");
+    expect(visible).toContain('data-action="pick-newworld-media"');
+    for (const jargon of [/\bHFS\b/, /\bAPM\b/, /Protected source/i, /Attachment Model/, /source media is protected/]) {
+      expect(visible).not.toMatch(jargon);
+    }
+    const detail = mechanismDetails(html);
+    expect(detail).toContain("bootable HFS or Apple Partition Map (APM) disk images, and ISO CD images");
+    expect(detail).toContain("changes made inside Mac OS do not return to this source");
+  });
+
+  it("Disks & CDs still states the per-start validation once a source is chosen", () => {
+    const html = renderSettingsSectionContent({ ...profile(), disk_paths: ["/media/922.iso"] }, false, "storage", context);
+    expect(outsideFolds(html)).toContain("This Mac starts from a read-only copy of this disc.");
+    expect(mechanismDetails(html)).toContain("Each start validates this source and builds source-preserving runtime media.");
+  });
+
+  it("Display explains where Rage 128 screen sizes are chosen and folds the inert controls away", () => {
+    const html = renderSettingsSectionContent({ ...profile(), ati_graphics: true }, false, "display", context);
+    const visible = outsideFolds(html);
+    expect(visible).toContain("Control Panels → Monitors");
+    expect(visible).not.toContain("Startup Resolution");
+    expect(visible).not.toContain('id="setting-screen-preset"');
+    // Still rendered (so switching back restores the stored value), still disabled.
+    const folded = mechanismDetails(html);
+    expect(folded).toContain("Startup Resolution");
+    expect(html).toMatch(/id="setting-screen-preset"[^>]*disabled/);
+    expect(html).toMatch(/id="setting-video_mode_list"[^>]*disabled/);
+    expect(html).not.toMatch(/id="setting-dynamic_resize"[^>]*disabled/);
+    // Follow belongs to Ps itself, so it must be visible before the collapsed Default controls.
+    expect(html.indexOf('id="setting-dynamic_resize"')).toBeLessThan(html.indexOf('display-sizing-fold'));
+  });
+
+  it("Display keeps Startup Resolution in the open, enabled, for Default Display", () => {
+    const html = renderSettingsSectionContent(profile(), false, "display", context);
+    expect(outsideFolds(html)).toContain("Startup Resolution");
+    expect(html).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
+    expect(html).not.toContain("Default Display options");
+  });
+});
+
+describe("Network settings on a Mac OS 9.2.2 Mac", () => {
+  // #2670 B4 / #2790: AppleTalk starts on Ethernet at startup on Mac OS 9.2.2; NAT still cannot carry it between Macs.
+  it("describes the Ethernet card and its limits, and keeps the backend choices", () => {
+    const html = renderSettingsSectionContent({ ...profile(), media_rom: mediaRom, storage_topology: "native-separate-v1" }, false, "network", context);
+    expect(html).not.toContain("not available for Mac OS 9.2.2");
+    expect(html).not.toContain("freezes the Mac");
+    expect(html).not.toContain("does not start on Ethernet");
+    expect(html).toContain('id="setting-ethernet-adapter"');
+    expect(html).toContain('<option value="gmac" selected>');
+    expect(html).toContain('<option value="host-call"');
+    expect(html).toContain("AppleTalk starts on Ethernet at startup");
+    expect(html).toContain("cannot be reached from outside");
+    expect(html).toContain("#2670");
+    expect(html).toContain("#2790");
+    expect(html).toContain('id="setting-ether"');
+    expect(html).toContain('<option value="vde"');
+    expect(html).toContain('<option value="slirp"');
+  });
+
+  it("keeps GMAC recovery available when a saved adapter outlives its configuration", () => {
+    const vm = { ...profile(), storage_topology: "native-separate-v1", media_rom: { ...mediaRom, family: "v02.27" } };
+    expect(renderSettingsSectionContent(vm, false, "network", context)).not.toContain("setting-ethernet-adapter");
+    const prefs = vi.mocked(getPref);
+    const previous = prefs.getMockImplementation();
+    prefs.mockImplementation(key => key === "ethernet_adapter" ? "host-call" : "");
+    try {
+      const html = renderSettingsSectionContent(vm, false, "network", context);
+      expect(html).toContain('<option value="host-call" disabled selected>');
+      expect(html).toContain('<option value="gmac" >');
+    } finally {
+      if (previous) prefs.mockImplementation(previous);
+      else prefs.mockReset();
+    }
+  });
+
+  it.each([
+    ["vde", "/tmp/vde.ctl", true],
+    ["vde:/tmp/<local switch>", "/tmp/&lt;local switch&gt;", false],
+    ["vde:cmd://private", "custom VDE endpoint", false],
+  ])("shows setup for the selected VDE endpoint %s", (ether, endpoint, defaultCommand) => {
+    vi.mocked(getPref).withImplementation(key => key === "ether" ? ether : "", () => {
+      const html = renderSettingsSectionContent(profile(), false, "network", context);
+      expect(html).toContain('<option value="vde" selected>');
+      expect(html).toContain(endpoint);
+      expect(html).not.toContain("cmd://private");
+      expect(html.includes("vde_switch -s /tmp/vde.ctl --nostdin")).toBe(defaultCommand);
+    });
+  });
+
+  it.each(["slirp", ""])("omits VDE setup for connection %j", (ether) => {
+    vi.mocked(getPref).withImplementation(key => key === "ether" ? ether : "", () => {
+      expect(renderSettingsSectionContent(profile(), false, "network", context)).not.toContain('id="vde-setup"');
+    });
+  });
+
+  it("defers endpoint guidance for duplicate saved networking entries", () => {
+    const entries = ["vde:/tmp/first-switch", "vde:/tmp/last-switch"];
+    vi.mocked(getPref).withImplementation(key => key === "ether" ? entries[0] : "", () => {
+      vi.mocked(getPrefs).withImplementation(key => key === "ether" ? entries : [], () => {
+        const html = renderSettingsSectionContent(profile(), false, "network", context);
+        expect(html).toContain("multiple saved networking entries");
+        expect(html).not.toContain("vde-host-status");
+        expect(html).not.toContain("/tmp/first-switch");
+        expect(html).not.toContain("/tmp/last-switch");
+      });
+    });
+  });
+
+  it("distinguishes finding a socket file from finding a local helper", () => {
+    expect(vdeHostStatusText({ socketFound: true, helperFound: false }, true))
+      .toBe("Socket file found. SheepStation checks the connection at startup.");
+    expect(vdeHostStatusText({ socketFound: false, helperFound: true }, true))
+      .toContain("No socket file found at the configured path. The vde_switch command was found");
+    expect(vdeHostStatusText({ socketFound: false, helperFound: false }, false))
+      .toContain("The vde_switch command was not found. To run your own switch, one option is brew install vde.");
+  });
+
+  describe("SheepSSL secure web (#3725, #3757)", () => {
+    const vm = () => ({ ...profile(), media_rom: mediaRom, storage_topology: "native-separate-v1" });
+    const withPrefs = (prefs: Record<string, string>, run: () => void) => {
+      const mocked = vi.mocked(getPref);
+      const previous = mocked.getMockImplementation();
+      mocked.mockImplementation(key => prefs[key] ?? "");
+      try { run(); } finally {
+        if (previous) mocked.mockImplementation(previous);
+        else mocked.mockReset();
+      }
+    };
+    const select = (html: string) => html.match(/<select class="input" id="setting-sheepssl"[^>]*>/)?.[0] ?? "";
+    const built = { ...context, sheepsslEngine: true };
+
+    it("reads the stored choice, with no key as Automatic", () => {
+      expect(sheepSslChoice("")).toBe("auto");
+      expect(sheepSslChoice(undefined)).toBe("auto");
+      expect(sheepSslChoice("auto")).toBe("auto");
+      expect(sheepSslChoice("false")).toBe("auto"); // pre-#3757 backfill: never touched
+      expect(sheepSslChoice("on")).toBe("on");
+      expect(sheepSslChoice("true")).toBe("on");
+      expect(sheepSslChoice("off")).toBe("off");
+    });
+
+    it("defaults to Automatic and says what Automatic does now", () => {
+      withPrefs({ ether: "slirp" }, () => {
+        const off = renderSettingsSectionContent(vm(), false, "network", built);
+        expect(off).toContain("SheepSSL secure web (experimental)");
+        expect(select(off)).not.toContain("disabled");
+        expect(off).toContain('<option value="auto" selected>Automatic (default)</option>');
+        expect(off).toContain('<option value="on" >On</option>');
+        expect(off).toContain('<option value="off" >Off</option>');
+        expect(off).not.toContain('id="sheepssl-reason"');
+        expect(off).toContain("Automatic: currently off.");
+        expect(off).toContain("macOS checks each site’s certificate");
+        expect(off).toContain("Insert Guest Tools");
+        expect(off).toContain('"Setup Guest Tools"');
+        expect(off).toContain("<code>http://10.0.2.2:4430/</code>");
+        expect(off).toContain("(port 443) only");
+        expect(off).toContain("Automatic follows SheepStation’s default.");
+        expect(off).toContain("next time this Mac starts");
+        const on = renderSettingsSectionContent(vm(), false, "network", { ...built, sheepsslAutomaticOn: true });
+        expect(on).toContain("Automatic: currently on.");
+      });
+    });
+
+    it("shows an explicit choice without the Automatic line, and locks it while running", () => {
+      for (const choice of ["on", "off"]) {
+        withPrefs({ ether: "slirp", sheepssl: choice }, () => {
+          const stopped = renderSettingsSectionContent(vm(), false, "network", { ...built, sheepsslAutomaticOn: true });
+          expect(stopped).toMatch(new RegExp(`<option value="${choice}" selected>`));
+          expect(stopped).not.toContain("Automatic: currently");
+          const running = renderSettingsSectionContent(vm(), true, "network", built);
+          expect(running).toMatch(/<fieldset[^>]*disabled[^>]*>[\s\S]*id="setting-sheepssl"/);
+        });
+      }
+    });
+
+    it("is disabled with a reason, keeping the saved choice and adapter, off Internet (NAT)", () => {
+      for (const prefs of <Record<string, string>[]>[
+        { ether: "" }, { ether: "vde" }, { ether: "vde:/tmp/switch" }, { ether: "slirp", nonet: "true" },
+      ]) {
+        withPrefs({ ...prefs, sheepssl: "off", ethernet_adapter: "host-call" }, () => {
+          const html = renderSettingsSectionContent(vm(), false, "network", built);
+          expect(select(html), JSON.stringify(prefs)).toContain("disabled");
+          expect(html).toContain('<option value="off" selected>Off</option>');
+          expect(html).toContain("Available only with Internet (NAT) networking.");
+          expect(html).toContain("The saved choice (Off) is kept for when you switch back.");
+          expect(html).toMatch(/<option value="host-call"\s+selected>/);
+        });
+      }
+      withPrefs({ ether: "vde" }, () => {
+        const html = renderSettingsSectionContent(vm(), false, "network", { ...built, sheepsslAutomaticOn: true });
+        expect(html).toContain('<option value="auto" selected>');
+        expect(html).not.toContain("kept for when you switch back");
+        expect(html).toContain("Automatic: currently off.");
+      });
+    });
+
+    it("is unavailable on an engine built without SheepSSL, and waits for the engine check", () => {
+      withPrefs({ ether: "slirp" }, () => {
+        const without = renderSettingsSectionContent(vm(), false, "network", { ...context, sheepsslEngine: false, sheepsslAutomaticOn: true });
+        expect(select(without)).toContain("disabled");
+        expect(without).toContain("built without SheepSSL");
+        expect(without).toContain("Automatic: currently off.");
+        for (const unknown of [undefined, null]) {
+          const html = renderSettingsSectionContent(vm(), false, "network", { ...context, sheepsslEngine: unknown });
+          expect(select(html)).toContain("disabled");
+          expect(html).toContain("Checking whether this SheepShaver engine includes SheepSSL");
+          expect(html).not.toContain("Automatic: currently");
+        }
+      });
+    });
+
+    it("is offered on every Mac, since the bridge lives in Internet (NAT) itself", () => {
+      withPrefs({ ether: "slirp" }, () => {
+        const oldWorld = renderSettingsSectionContent({ ...profile(), machine_target: "oldworld" } as VmProfile,
+          false, "network", built);
+        expect(select(oldWorld)).not.toContain("disabled");
+      });
+    });
+  });
+
+  it("does not show the 9.2.2 note on an Old World Mac", () => {
+    const html = renderSettingsSectionContent({ ...profile(), machine_target: "oldworld" } as VmProfile, false, "network", context);
+    expect(html).not.toContain("network-922-note");
+    expect(html).not.toContain("setting-ethernet-adapter");
+    const classic = renderSettingsSectionContent({ ...profile(), system_architecture: "newclassic" }, false, "network", context);
+    expect(classic).not.toContain("setting-ethernet-adapter");
+  });
+});
+
+
+describe("structured hardware editors", () => {
+  it("keeps the running Advanced lock once and app-wide navigation outside it", () => {
+    const html = renderSettingsSectionContent(profile(), true, "advanced", { ...context, developerTools: true });
+    expect([...html.matchAll(/class="configuration-lock-note"/g)]).toHaveLength(1);
+    const lockedFields = [...html.matchAll(/<fieldset[^>]*disabled[^>]*>([\s\S]*?)<\/fieldset>/g)].map((match) => match[1]);
+    expect(lockedFields.join("")).toContain('id="setting-jitcache"');
+    expect(lockedFields.join("")).toContain('id="setting-ignoreillegal"');
+    for (const fields of lockedFields) {
+      expect(fields).not.toContain('data-action="open-app-settings"');
+      expect(fields).not.toContain('data-action="settings-help"');
+    }
+    expect(html).toContain('data-action="open-app-settings"');
+  });
+
+  it("keeps selected experimental display limitations in the main editor", () => {
+    const html = renderSettingsSectionContent({ ...profile(), r100_graphics: true }, false, "display", context);
+    expect(outsideFolds(html)).toContain("Experimental 2D only, no 3D");
+    expect(outsideFolds(html)).toContain("Requires ATY,Rage6ag");
+    expect(outsideFolds(html)).toContain("Repaints may be incomplete or the driver may wait");
+    expect(html).toContain('data-help="graphics-adapters"');
+  });
+
+  it("uses one stable help target per topic on each editor", () => {
+    for (const section of ["display", "advanced"]) {
+      const html = renderSettingsSectionContent({ ...profile(), ati_graphics: true }, true, section, { ...context, developerTools: true });
+      const ids = [...html.matchAll(/id="(settings-help-[^"]+)"/g)].map((match) => match[1]);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const key of [...html.matchAll(/data-help="([^"]+)"/g)].map((match) => match[1])) {
+        expect(settingsHelpContent(key)?.body).toBeTruthy();
+      }
+    }
+    expect(settingsHelpContent("__proto__")).toBeUndefined();
+  });
+});
+
+describe("preference availability by launch path", () => {
+  const expert = { ...context, developerTools: true };
+  const supported: VmProfile = { ...profile(), os_target: "macos922", media_rom: mediaRom };
+  const legacyControls = ["altivec", "gfxaccel", "seriala", "serialb"];
+
+  function editors(vm: VmProfile, running = false): string {
+    return ["display", "advanced"].map(section =>
+      renderSettingsSectionContent(vm, running, section, expert)).join("");
+  }
+
+  it.each([false, true])("omits inactive controls on the detected v02.28 ROM (running=%s)", (running) => {
+    const html = editors(supported, running);
+    for (const id of [...legacyControls, "bootdriver", "ignoresegv", "jit68k"]) {
+      expect(html).not.toContain(`id="setting-${id}"`);
+    }
+    expect(html).not.toContain("CD-ROM bootstrap (-62)");
+    expect(html).toContain("starts from its configured startup media");
+    expect(html).toContain("The Mac OS 9.2.2 ROM advertises AltiVec directly.");
+    expect(html).toContain("Host serial port mapping is unavailable");
+    expect(html).toContain('id="setting-keyboardtype"');
+    expect(html).toContain("The native Cuda keyboard uses a fixed type.");
+    expect(html).toContain('id="setting-ignoreillegal"');
+    expect(html).toContain('id="setting-graphics-adapter"');
+  });
+
+  it.each([
+    ["v02.27", { ...supported, media_rom: { ...mediaRom, family: "v02.27" } }],
+    ["unknown ROM", { ...supported, media_rom: null }],
+    ["override with cached v02.28", { ...supported, rom_override: "/roms/custom.rom" }],
+    ["New Classic", { ...supported, system_architecture: "newclassic" }],
+  ] satisfies [string, VmProfile][])("keeps advanced controls on %s", (_name, vm) => {
+    const html = editors(vm);
+    for (const id of [...legacyControls, "keyboardtype"]) {
+      expect(html).toContain(`id="setting-${id}"`);
+    }
+    expect(html).toContain("CD-ROM bootstrap (-62)");
+    expect(html).not.toContain('id="setting-ignoresegv"');
+    expect(html).not.toContain('id="setting-jit68k"');
+  });
+
+  it("keeps selectable Old World controls and their stored values", () => {
+    const stored: Record<string, string> = {
+      altivec: "false", gfxaccel: "false", seriala: "/dev/tty.test", serialb: "/dev/tty.other",
+      bootdriver: "-62", ignoresegv: "false", keyboardtype: "7", jit68k: "true",
+    };
+    const prefs = vi.mocked(getPref);
+    const previous = prefs.getMockImplementation();
+    prefs.mockImplementation(key => stored[key] ?? "");
+    try {
+      const html = editors({ ...supported, machine_target: "oldworld", media_rom: null });
+      for (const id of ["altivec", "gfxaccel", "ignoresegv"]) {
+        const select = html.match(new RegExp(`id="setting-${id}"[^>]*>([\\s\\S]*?)</select>`));
+        expect(select?.[1]).toContain('<option value="false" selected>');
+      }
+      expect(html).toContain('id="setting-seriala" value="/dev/tty.test"');
+      expect(html).toContain('id="setting-serialb" value="/dev/tty.other"');
+      expect(html).toContain('id="setting-keyboardtype" value="7"');
+      expect(html).toContain('id="setting-bootdriver"');
+      expect(html).toContain('<option value="-62" selected>CD-ROM');
+      expect(html).not.toContain('id="setting-jit68k"');
+    } finally {
+      prefs.mockImplementation(previous ?? (() => ""));
+    }
+  });
+});
+
+
+describe("graphics startup preference", () => {
+  it("offers ask-again while stopped and locks the hardware choice while running", () => {
+    const ask = renderSettingsSectionContent(profile(), false, "display", context);
+    expect(ask).toContain('<option value="ask" selected>Ask each time this Mac starts</option>');
+    const remembered = renderSettingsSectionContent({ ...profile(), graphics_choice_remembered: true }, false, "display", context);
+    expect(remembered).toContain('<option value="remember" selected>Remember the current adapter</option>');
+    const running = renderSettingsSectionContent(profile(), true, "display", context);
+    expect(running).toMatch(/id="setting-graphics-choice"[^>]*disabled/);
+    expect(running).toMatch(/id="setting-graphics-adapter"[^>]*disabled/);
+    expect(running).toContain("Resolution changes still ask for confirmation.");
+  });
+});
+
+describe("release chord and same-PID restart copy in sections", () => {
+  it("renders releaseChord(getPref('hotkey')) in Mouse & Keyboard auto-grab help", () => {
+    const defaultHtml = renderSettingsSectionContent(profile(), false, "input", context);
+    expect(defaultHtml).toContain("Ctrl+F5 releases while the window remains focused.");
+    expect(defaultHtml).not.toContain("Ctrl-F5");
+
+    vi.mocked(getPref).mockImplementation((key: string) => (key === "hotkey" ? "6" : ""));
+    try {
+      const customHtml = renderSettingsSectionContent(profile(), false, "input", context);
+      expect(customHtml).toContain("Opt+Cmd+F5 releases while the window remains focused.");
+    } finally {
+      vi.mocked(getPref).mockImplementation(() => "");
+    }
+  });
+
+  it("describes same-PID Restart rather than relaunching on installed combined disks", () => {
+    const legacyInstalled = {
+      ...profile(),
+      disk_paths: ["/legacy/combined.dsk"],
+      installed_partition: 7,
+      active_boot_partition: 7,
+    };
+    const html = renderSettingsSectionContent(legacyInstalled, false, "storage", context);
+    expect(html).toContain("restarts inside the same running Mac");
+    expect(html).not.toContain("reopens this Mac");
+  });
+
+  it("describes the Gestalt shim and New Classic vector-register status", () => {
+    const html = renderSettingsSectionContent({ ...profile(), system_architecture: "newclassic" }, false, "advanced", {
+      ...context,
+      developerTools: true,
+    });
+    expect(html).toContain("Advertises AltiVec to Mac OS when the ROM has no <code>'ppcf'</code> Gestalt selector.");
+    expect(html).toContain("New Classic saves and restores AltiVec vector registers across context switches, though complex apps remain experimental.");
+    expect(html).not.toContain("does not save vector registers");
+  });
+});

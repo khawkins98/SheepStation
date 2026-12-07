@@ -1,1 +1,1 @@
-../../BasiliskII/src/prefs.cpp
+../../shared/prefs.cpp

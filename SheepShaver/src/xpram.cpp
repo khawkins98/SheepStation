@@ -1,1 +1,1 @@
-../../BasiliskII/src/xpram.cpp
+../../shared/xpram.cpp

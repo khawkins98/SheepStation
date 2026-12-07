@@ -1,0 +1,48 @@
+# ATI-mode control arm (#681): identical to newworld-ati-hardcursor.prefs except
+# the mouse transport is pinned to ADB.
+#
+# WHY THIS EXISTS: the [MOTION] "guest cursor reached" figure has a DIFFERENT
+# SENSOR per configuration, and the ATI-off + usb combination has NO SENSOR AT
+# ALL (it prints "guest cursor NEVER OBSERVED"). So any ATI-on/ATI-off A/B must
+# run mousebus=adb on BOTH arms or the control has no observable. That mistake
+# cost a whole boot on 2026-08-05; this file is how it stops costing one.
+#
+# It is also the only arm that samples the OS cursor staging area on the ADB Talk
+# cadence (NS_M18_CURSOR_LOWMEM_TRACE), which is what discriminates "the guest
+# never moved the cursor" from "the guest moved it and our sensor is stale".
+#
+#
+# `hardcursor true` -- when the native ATI NDRV (ATY,Rage128Pk) loads, Mac OS 9
+# hands cursor management to the card and QuickDraw stops compositing a software
+# cursor into the framebuffer. The pointer's ONLY statement of position becomes
+# CUR_HORZ_VERT_POSN (MMIO 0x0264). See dev_ati_rage128_probe.cpp for how that
+# register is reconstructed, and why the guest's 16-bit half writes are the form
+# that matters.
+#
+# ⚠ hardcursor DISABLES MOUSE GRAB ENTIRELY (video_sdl3.cpp gates init_grab,
+# click-to-capture and the Ctrl-F5 hotkey on !hardcursor). So this is the
+# ABSOLUTE pointer path, not the captured/relative one -- which is exactly why a
+# VNC pointer sweep is a faithful driver for it rather than a harness shortcut.
+#
+# `mousebus adb` -- pinned rather than left at `auto`. Auto can resolve to USB
+# when USB hardware is available; naming ADB prevents a future policy change
+# from silently moving this diagnostic onto a different transport.
+#
+# Otherwise identical to newworld-native-product.prefs: optical media is attached
+# only through --optical, never the legacy prefs CD path.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+# Match the USB ATI arm: input transport must not also change Sound Manager
+# callback service or an A/B can manufacture an application-side wait.
+nosound false
+nogui true
+idlewait true
+fastappletalk true
+vncserver true
+machine newworld
+hardcursor true
+mousebus adb

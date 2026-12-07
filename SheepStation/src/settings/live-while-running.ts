@@ -1,0 +1,80 @@
+/**
+ * What a Mac lets you change while it is running.
+ *
+ * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
+ * accept or lock while running:
+ *   - `general`: Name and Notes are SheepStation metadata and apply live.
+ *   - `work-disk`, `optical`, `display`: allow live media or refresh-rate actions while
+ *     stopping/locking other edits.
+ *   - `debug`: sets environment variables read at the next start (`next-start`).
+ *   - `memory`, `compatibility`, `pram`, `system-disk`, `shared-folder`, `storage`, `input`,
+ *     `sound`, `network`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
+ */
+export type SectionKey =
+  | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
+  | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder";
+
+/**
+ * How much of a section is usable while its Mac runs.
+ *
+ * `next-start` is a distinct answer, not a shade of `needs-shutdown`: Diagnostics does NOT
+ * disable itself while running. Its controls are editable and take effect at the next start.
+ */
+export type RunningAvailability = "live" | "partly-live" | "next-start" | "needs-shutdown";
+
+const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
+  // Name and Notes are SheepStation metadata and apply immediately.
+  general: "live",
+  memory: "needs-shutdown",
+  compatibility: "needs-shutdown",
+  pram: "needs-shutdown",
+  "system-disk": "needs-shutdown",
+  "work-disk": "partly-live",
+  optical: "partly-live",
+  "shared-folder": "needs-shutdown",
+  storage: "needs-shutdown",
+  // Refresh Rate only.
+  display: "partly-live",
+  input: "needs-shutdown",
+  sound: "needs-shutdown",
+  network: "needs-shutdown",
+  advanced: "needs-shutdown",
+  // Environment variables read at the next start: editable now, effective later.
+  debug: "next-start",
+};
+
+export function runningAvailability(section: SectionKey): RunningAvailability {
+  return AVAILABILITY[section];
+}
+
+/**
+ * What a section's state means, in the words the settings pane uses.
+ *
+ * Null for a section with nothing to explain: a note saying "all of this works" is noise.
+ */
+export function availabilityNote(section: SectionKey): string | null {
+  switch (runningAvailability(section)) {
+    case "live":
+      return null;
+    case "partly-live":
+      return "Some of these need this Mac shut down first.";
+    case "next-start":
+      return "Changes here take effect the next time this Mac starts.";
+    case "needs-shutdown":
+      return "Shut this Mac down to change these.";
+  }
+}
+
+/**
+ * Which section the panel should show, given what the user last chose.
+ *
+ * Falls back to the first available section if `chosen` is absent (for example, `debug` when
+ * expert mode is off), or null when `reachable` is empty.
+ */
+export function sectionToShow(
+  chosen: string,
+  reachable: readonly SectionKey[],
+): SectionKey | null {
+  if (reachable.includes(chosen as SectionKey)) return chosen as SectionKey;
+  return reachable[0] ?? null;
+}

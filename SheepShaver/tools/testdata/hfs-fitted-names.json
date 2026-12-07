@@ -1,0 +1,139 @@
+{
+  "why": [
+    "ONE rule, two implementations, held together by this table.",
+    "",
+    "Shortening a filename to what classic Mac OS will take is implemented twice:",
+    "SheepStation/src-tauri/src/volumes.rs::hfs_fitted_name (Rust, because it also",
+    "renames the user's own files for the interactive drop and put-back paths) and",
+    "SheepShaver/tools/install-hfs-tree.py::_fitted_name (Python, because `sheep",
+    "stage` is a Python CLI the app shells out to). Neither can call the other's",
+    "copy without a process boundary the paths that need it cannot afford.",
+    "",
+    "So both test suites read THIS file. A change to either implementation that",
+    "changes an answer fails a gate in both languages, which is the only thing",
+    "standing between two copies of one rule and a silent divergence -- and a",
+    "divergence here is not cosmetic: it means the app shows the user one name and",
+    "the volume ends up carrying another.",
+    "",
+    "The encoding cases below also bind Rust's preview/preflight to Python's writer.",
+    "Unsupported characters are refused, never transliterated, and every refusal names",
+    "the exact characters that a user must replace.",
+    "",
+    "`taken` holds LOWERCASED names already used IN THE SAME GUEST FOLDER; HFS is",
+    "case-insensitive, so a match there means the second file would replace the",
+    "first."
+  ],
+  "fitted": [
+    {
+      "why": "A name that already fits is returned untouched.",
+      "name": "Readme.txt",
+      "taken": [],
+      "expect": "Readme.txt"
+    },
+    {
+      "why": "The boundary itself: 31 is legal and must not be mangled.",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "taken": [],
+      "expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "why": "One over the boundary loses exactly one character.",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "taken": [],
+      "expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "why": "The extension is kept; the stem is what gets cut.",
+      "name": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.txt",
+      "taken": [],
+      "expect": "AAAAAAAAAAAAAAAAAAAAAAAAAAA.txt"
+    },
+    {
+      "why": "The screenshot that stranded a Work Disk off the Mac (PR #1011).",
+      "name": "screen_shot_ 2026-06-10 at 14.08.06.jpg",
+      "taken": [],
+      "expect": "screen_shot_ 2026-06-10 at .jpg"
+    },
+    {
+      "why": "A leading dot is a whole name, not an extension.",
+      "name": ".zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "taken": [],
+      "expect": ".zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    },
+    {
+      "why": "A long tail after the last dot is part of the name, not a type suffix.",
+      "name": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.notanextension",
+      "taken": [],
+      "expect": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+      "why": "':' is the classic path separator and can never reach the volume.",
+      "name": "a:b",
+      "taken": [],
+      "expect": "a-b"
+    },
+    {
+      "why": "Surrounding whitespace is trimmed before anything else is decided.",
+      "name": "  spaced.txt  ",
+      "taken": [],
+      "expect": "spaced.txt"
+    },
+    {
+      "why": "THE DATA-LOSS ONE: a truncation collision takes a suffix instead of replacing the first file.",
+      "name": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.txt",
+      "taken": ["aaaaaaaaaaaaaaaaaaaaaaaaaaa.txt"],
+      "expect": "AAAAAAAAAAAAAAAAAAAAAAAAA 2.txt"
+    },
+    {
+      "why": "Collisions are judged case-INsensitively, because HFS is.",
+      "name": "Readme.txt",
+      "taken": ["readme.txt"],
+      "expect": "Readme 2.txt"
+    },
+    {
+      "why": "The suffix is counted INTO the 31 budget, never appended past it.",
+      "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "taken": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+      "expect": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2"
+    },
+    {
+      "why": "A third collision keeps counting.",
+      "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "taken": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2"],
+      "expect": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbb 3"
+    }
+  ],
+  "refused": [
+    {"why": "Nothing to name.", "name": "", "taken": []},
+    {"why": "Whitespace trims away to nothing.", "name": "   ", "taken": []},
+    {"why": "'.' is the folder itself.", "name": ".", "taken": []},
+    {"why": "'..' is the folder above.", "name": "..", "taken": []}
+  ],
+  "macroman": [
+    {
+      "why": "A composed Western accent is one representable MacRoman character.",
+      "name": "Café Résumé.txt",
+      "offending": []
+    },
+    {
+      "why": "CJK characters cannot be stored in MacRoman.",
+      "name": "資料.txt",
+      "offending": ["資", "料"]
+    },
+    {
+      "why": "Emoji outside the basic multilingual plane must be reported whole.",
+      "name": "Launch 🚀.txt",
+      "offending": ["🚀"]
+    },
+    {
+      "why": "A symbol absent from MacRoman is refused even though nearby punctuation fits.",
+      "name": "Adventure→Land",
+      "offending": ["→"]
+    },
+    {
+      "why": "Repeated unsupported characters are named once in first-seen order.",
+      "name": "😀資😀",
+      "offending": ["😀", "資"]
+    }
+  ]
+}

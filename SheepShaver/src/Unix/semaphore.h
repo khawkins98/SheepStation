@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/semaphore.h
+../../../shared/Unix/semaphore.h

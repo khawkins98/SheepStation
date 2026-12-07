@@ -1,0 +1,34 @@
+# SheepShaver E2E harness prefs — ISO BOOT (read-only). CHECKED INTO THE REPO.
+#
+# Boots a read-only CD-ROM ISO instead of a hard-disk image. This is the preferred test
+# medium: a read-only volume can never get dirty, so there are NO disk-repair prompts, NO
+# modal-dialog-on-boot false positives, and NO pristine-copy-per-run — the same ISO is booted
+# every time, fully reproducible. The harness renders this template per run, substituting the
+# system-specific {rom} and {cdrom} paths (resolved from NS_E2E_ROM / NS_E2E_ISO) and {vncport}.
+#
+# CD boot: `cdrom` points at the ISO, `nocdrom false` installs the CD driver, and
+# `bootdriver -62` (= CDROMRefNum, src/include/cdrom.h) boots from the CD instead of a HD.
+# No `disk` line — ISO-only boot. idlewait MUST be true: it installs the SynchIdleTime patch
+# that fires the [BOOT] idle signal the harness waits for.
+# `machine paravirtual` is the same default prefs_items.cpp already applies; stated explicitly
+# here (rather than left implicit) so run_uidump_live_shutdown.py's OldWorld guard (#1187) can
+# positively confirm it via the same discriminator ss-slot-boot.sh uses.
+machine paravirtual
+rom {rom}
+cdrom {cdrom}
+nocdrom false
+bootdriver -62
+ramsize 134217728
+screen win/800/600
+displaycolordepth 8
+nosound true
+# #3741/#561: host clipboard sharing OFF. The macOS pasteboard is external mutable state
+# shared with the person at the Mac and with other lanes; the emulator default is ON.
+noclipboard true
+nogui true
+idlewait true
+ignoreillegal true
+vncserver true
+vncport {vncport}
+cpuclock 500
+extfs /ss-e2e-no-host-fs

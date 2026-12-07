@@ -1,0 +1,18 @@
+# #1010 HLE .Disk gate. Same NewWorld diagnostic config ss-slot-boot builds by default,
+# plus an `extfs` root so the gate can exercise ExtFS file I/O either side of the install.
+#
+# The ExtFS root is the reason this template exists rather than the built-in default:
+# ExtFS labels its own drive-queue element with DiskRefNum while owning no unit table
+# entry, so it is the thing the supplementary .Disk install could have collided with.
+# {extfs_root} is substituted per run by run_hle_disk.py (sse2e.disk.render_prefs).
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+vncserver true
+machine newworld
+extfs {extfs_root}

@@ -1,0 +1,61 @@
+/*
+ *	utils_macosx.h - Mac OS X utility functions.
+ *
+ *  Copyright (C) 2011 Alexei Svitkine
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program; if not, write to the Free Software
+ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+#ifndef UTILS_MACOSX_H
+#define UTILS_MACOSX_H
+
+#ifdef USE_SDL
+#if SDL_VERSION_ATLEAST(2,0,0)
+void disable_SDL2_macosx_menu_bar_keyboard_shortcuts();
+bool is_fullscreen_osx(SDL_Window * window);
+#endif
+#if SDL_VERSION_ATLEAST(3,0,0)
+struct NSManagedChromeCallbacks {
+	void (*emit_menu_action)(const char *action);
+	bool (*emit_close_requested)(void);
+	void (*set_resolution_locked)(bool locked);
+};
+
+void ns_macosx_install_managed_chrome(SDL_Window *window, const NSManagedChromeCallbacks *callbacks);
+void ns_macosx_remove_managed_chrome(SDL_Window *window);
+void ns_macosx_update_managed_chrome(const char *json);
+void ns_macosx_chrome_set_cpu_percent(int cpu_pct);
+void ns_macosx_chrome_set_fullscreen(bool fullscreen);
+void ns_macosx_chrome_set_resolution_locked(bool locked);
+void ns_macosx_raise_window(SDL_Window *window);
+bool ns_macosx_has_managed_chrome(SDL_Window *window);
+bool ns_macosx_set_window_content_size(SDL_Window *window, int width, int height);
+#endif
+#endif
+
+void set_menu_bar_visible_osx(bool visible);
+
+void set_current_directory();
+
+bool MetalIsAvailable();
+
+void make_window_transparent(SDL_Window *window);
+void set_mouse_ignore(SDL_Window *window, int flag);
+
+void *ns_macosx_current_runloop(void);
+int ns_macosx_run_main_runloop_once(double seconds);
+void ns_macosx_stop_runloop(void *runloop);
+
+#endif

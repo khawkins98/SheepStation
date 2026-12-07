@@ -1,0 +1,20 @@
+# #974 exact matched Mac OS 9.1 / NanoKernel v02.21 compatibility pair.
+rom @asset:rom-newworld-91-v0221@
+cdrom @asset:iso-91@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld
+
+# USB never reaches SET_CONFIGURATION on this System (#480/#574), so mousebus=auto resolves
+# to a dead USB pointer -- and per #988 passive absolute motion never triggers the auto->ADB
+# fallback, which only a button or relative/captured motion does. Measured 2026-08-23: with
+# auto, the absolute path reports "guest cursor NEVER OBSERVED (0 valid samples)". Pin ADB,
+# which is the transport PR #991 validated for this pair.
+mousebus adb

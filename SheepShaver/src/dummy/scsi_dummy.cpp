@@ -1,1 +1,1 @@
-../../../BasiliskII/src/dummy/scsi_dummy.cpp
+../../../shared/dummy/scsi_dummy.cpp

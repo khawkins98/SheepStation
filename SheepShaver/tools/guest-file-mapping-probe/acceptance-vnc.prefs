@@ -1,0 +1,13 @@
+# Headless VNC surface for the #1151 private ATA system + exchange-disk journey.
+# The exchange owns device 1, so no optical medium may be attached here.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld

@@ -1,0 +1,82 @@
+#!/bin/sh
+# commit-msg hook: enforce plain-ASCII commit messages, a subject-length cap, no AI
+# attribution trailers, and GitHub closing keywords only in the deliberate line form.
+#
+# Rationale: commit subjects/bodies and PR titles must be plain ASCII - no em-dashes
+# (use '-'), smart quotes, arrows, or other Unicode - AND the subject (first line) must
+# be short enough not to wrap in GitHub's UI. See CONTRIBUTING.md "Commit messages and
+# PR titles".
+#
+# Install (one-time, per clone):  git config core.hooksPath .githooks
+#
+# Allowed bytes: TAB (0x09), LF (0x0a), CR (0x0d), and printable ASCII (0x20-0x7e).
+msgfile="$1"
+SUBJECT_MAX=72
+
+# --- Check 1: ASCII only (ignore comment lines git strips anyway) ---
+if grep -v '^#' "$msgfile" | perl -ne 'exit 1 if /[^\x09\x0a\x0d\x20-\x7e]/'; then
+	: # ASCII clean, fall through to the length check
+else
+	echo "commit-msg: ERROR - non-ASCII characters in the commit message." >&2
+	echo "  Offending lines (use plain ASCII; '-' not an em-dash):" >&2
+	grep -v '^#' "$msgfile" | perl -ne 'print "    line $.: $_" if /[^\x09\x0a\x0d\x20-\x7e]/' >&2
+	echo "  See CONTRIBUTING.md. (To install this hook: git config core.hooksPath .githooks)" >&2
+	exit 1
+fi
+
+# --- Check 2: subject (first non-blank, non-comment line) <= SUBJECT_MAX chars ---
+subject=$(grep -v '^#' "$msgfile" | grep -v '^[[:space:]]*$' | head -n 1)
+len=${#subject}
+if [ "$len" -gt "$SUBJECT_MAX" ]; then
+	echo "commit-msg: ERROR - subject is $len chars (limit $SUBJECT_MAX; it wraps in GitHub)." >&2
+	echo "  $subject" >&2
+	echo "  Shorten the subject; move detail to the body. See CONTRIBUTING.md." >&2
+	exit 1
+fi
+
+# --- Check 3: no AI attribution trailers or assistant session links ---
+#
+# These accumulate invisibly: an agent harness appends them to EVERY commit, so a single
+# session can add dozens. 204 of 400 commits carried them before this check existed, and by
+# then the only way to remove them from history was a rewrite -- which invalidates every
+# merged PR's SHAs and breaks every existing worktree and branch. Cheap to reject at write
+# time; expensive to undo later. Rejected here rather than documented, because a convention
+# a harness does not read is not enforcement.
+#
+# The AUTHOR of the work is the committer. Tooling used to produce it is not a co-author, and
+# a link to a private assistant session is meaningless to anyone reading the history later.
+if grep -v '^#' "$msgfile" | grep -qiE '^[[:space:]]*co-authored-by:[[:space:]]*(claude|ai assistant|copilot|chatgpt|gpt)'; then
+	echo "commit-msg: ERROR - AI co-author trailer in the commit message." >&2
+	echo "  Remove the 'Co-Authored-By: <assistant>' line. Tooling is not a co-author," >&2
+	echo "  and these cannot be removed from history later without a rewrite." >&2
+	echo "  See CONTRIBUTING.md 'Commit messages'." >&2
+	exit 1
+fi
+if grep -v '^#' "$msgfile" | grep -qiE 'claude\.ai/code|^[[:space:]]*claude-session:|generated with \[claude code\]'; then
+	echo "commit-msg: ERROR - assistant session link/footer in the commit message." >&2
+	echo "  Remove the session URL or 'Generated with ...' footer: it is private, expires," >&2
+	echo "  and means nothing to a future reader of the history." >&2
+	echo "  See CONTRIBUTING.md 'Commit messages'." >&2
+	exit 1
+fi
+
+# --- Check 4: GitHub closing keywords only in the deliberate line form (#2006) ---
+#
+# GitHub closes an issue for "close/fix/resolve #N" (and inflections) ANYWHERE in a commit
+# that reaches the default branch -- quoted, negated or in backticks. PR #1698's squash
+# message "close #1621 open question 3" closed #1621 by accident. The only allowed form is a
+# line that starts with the keyword and holds just the reference ("Fixes #123"). The rule
+# lives in tools/check_pr_body.py so the hook, PR-body lint and PR-title lint cannot drift.
+# If python3 or the checker is unavailable the check is SKIPPED with a warning, not passed.
+checker="$(git rev-parse --show-toplevel 2>/dev/null)/tools/check_pr_body.py"
+if command -v python3 >/dev/null 2>&1 && [ -f "$checker" ]; then
+	if ! out=$(python3 "$checker" --commit-msg-file "$msgfile" 2>&1); then
+		echo "commit-msg: ERROR - misplaced GitHub closing keyword in the commit message." >&2
+		printf '%s\n' "$out" | grep '^ERROR' | sed 's/^/  /' >&2
+		exit 1
+	fi
+else
+	echo "commit-msg: WARNING - closing-keyword check UNMEASURED (python3 or $checker missing)." >&2
+fi
+
+exit 0

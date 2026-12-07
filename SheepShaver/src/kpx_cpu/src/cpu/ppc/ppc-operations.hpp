@@ -21,7 +21,9 @@
 #ifndef PPC_OPERATIONS_H
 #define PPC_OPERATIONS_H
 
+#include <limits>
 #include <math.h>
+#include <string.h>
 #include "mathlib/mathlib.hpp"
 
 /**
@@ -46,23 +48,41 @@ struct op_##NAME {								\
 template< class TYPE >							\
 DEFINE_OP1(template_##NAME, TYPE, EXPR)
 
-#define DEFINE_OP2(NAME, TYPE, EXPR)			\
+// Scalar exception collection changes host rounding and reads the flags.
+// Keep that contract at the scalar arithmetic definitions and their casts.
+// Retain the existing contraction of scalar multiply-add expressions.
+#if defined(__clang__) && PPC_ENABLE_FPU_EXCEPTIONS
+#define PPC_SCALAR_FP_ENV \
+	_Pragma("STDC FENV_ACCESS ON") _Pragma("STDC FP_CONTRACT ON")
+#else
+#define PPC_SCALAR_FP_ENV
+#endif
+
+#define DEFINE_OP2_IMPL(NAME, TYPE, EXPR, FP_ENV)			\
 struct op_##NAME {								\
 	static inline TYPE apply(TYPE x, TYPE y) {	\
+		FP_ENV\
 		return EXPR;							\
 	}											\
 }
+
+#define DEFINE_OP2(NAME, TYPE, EXPR) DEFINE_OP2_IMPL(NAME, TYPE, EXPR, )
+#define DEFINE_SCALAR_FP_OP2(NAME, TYPE, EXPR) DEFINE_OP2_IMPL(NAME, TYPE, EXPR, PPC_SCALAR_FP_ENV)
 
 #define DEFINE_TEMPLATE_OP2(NAME, EXPR)			\
 template< class TYPE >							\
 DEFINE_OP2(template_##NAME, TYPE, EXPR)
 
-#define DEFINE_OP3(NAME, TYPE, EXPR)					\
+#define DEFINE_OP3_IMPL(NAME, TYPE, EXPR, FP_ENV)					\
 struct op_##NAME {										\
 	static inline TYPE apply(TYPE x, TYPE y, TYPE z) {	\
+		FP_ENV\
 		return EXPR;									\
 	}													\
 }
+
+#define DEFINE_OP3(NAME, TYPE, EXPR) DEFINE_OP3_IMPL(NAME, TYPE, EXPR, )
+#define DEFINE_SCALAR_FP_OP3(NAME, TYPE, EXPR) DEFINE_OP3_IMPL(NAME, TYPE, EXPR, PPC_SCALAR_FP_ENV)
 
 #define DEFINE_OP4(NAME, TYPE, EXPR)							\
 struct op_##NAME {												\
@@ -130,18 +150,80 @@ DEFINE_ALIAS_OP(xor_64, xor, uint64);
 
 DEFINE_OP1(fnop, double, x);
 DEFINE_OP1(fabs, double, fabs(x));
-DEFINE_OP2(fadd, double, x + y);
-DEFINE_OP2(fdiv, double, x / y);
-DEFINE_OP3(fmadd, double, mathlib_fmadd(x, y, z));
-DEFINE_OP3(fmsub, double, mathlib_fmsub(x, y, z));
-DEFINE_OP2(fmul, double, x * y);
+DEFINE_SCALAR_FP_OP2(fadd, double, x + y);
+DEFINE_SCALAR_FP_OP2(fdiv, double, x / y);
+DEFINE_SCALAR_FP_OP3(fmadd, double, mathlib_fmadd(x, y, z));
+DEFINE_SCALAR_FP_OP3(fmsub, double, mathlib_fmsub(x, y, z));
+DEFINE_SCALAR_FP_OP2(fmul, double, x * y);
 DEFINE_OP1(fnabs, double, -fabs(x));
 DEFINE_OP1(fneg, double, -x);
-DEFINE_OP3(fnmadd, double, -mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsub, double, -mathlib_fmsub(x, y, z));
-DEFINE_OP3(fnmadds, double, -(float)mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsubs, double, -(float)mathlib_fmsub(x, y, z));
-DEFINE_OP2(fsub, double, x - y);
+template<bool Subtract>
+static inline double ppc_negated_fused_double(double a, double c, double b)
+{
+	PPC_SCALAR_FP_ENV
+	if (isfinite(a) && isfinite(c) && isfinite(b)) {
+		// PEM fnmadd/fnmsub negate after rounding the double result.
+		// Materialize it first so a signed fused instruction on the host
+		// cannot reverse the effect of guest RN or the sign of an exact zero.
+		const volatile double rounded = fma(a, c, Subtract ? -b : b);
+		return -rounded;
+	}
+	return Subtract ? -mathlib_fmsub(a, c, b) : -mathlib_fmadd(a, c, b);
+}
+
+DEFINE_SCALAR_FP_OP3(fnmadd, double, (ppc_negated_fused_double<false>(x, y, z)));
+DEFINE_SCALAR_FP_OP3(fnmsub, double, (ppc_negated_fused_double<true>(x, y, z)));
+// Inspect the FPR bits to recognize exactly representable finite binary32
+// operands without raising a host FP exception by narrowing them.
+static inline bool ppc_exact_finite_binary32(double value)
+{
+	uint64 bits;
+	memcpy(&bits, &value, sizeof(bits));
+	bits &= (uint64(1) << 63) - 1;
+	if (bits == 0)
+		return true;
+	const int exponent = int(bits >> 52) - 1023;
+	if (exponent < -149 || exponent > 127)
+		return false;
+	// Binary64 has 29 extra fraction bits. Binary32 subnormals must
+	// also have zeros below the fixed 2^-149 place.
+	const int low_bits = exponent < -126 ? -97 - exponent : 29;
+	return (bits & ((uint64(1) << low_bits) - 1)) == 0;
+}
+
+template<bool Subtract, bool Negate>
+static inline double ppc_fused_single(double a, double c, double b)
+{
+	PPC_SCALAR_FP_ENV
+	float result;
+	if (ppc_exact_finite_binary32(a) && ppc_exact_finite_binary32(c) &&
+		ppc_exact_finite_binary32(b)) {
+		// PEM single fused arithmetic rounds the exact product and addend
+		// once. A binary64 intermediate can erase which side of a tie
+		// the exact sum was on before the binary32 rounding.
+		const float addend = static_cast<float>(b);
+		result = fmaf(static_cast<float>(a), static_cast<float>(c),
+					  Subtract ? -addend : addend);
+	} else {
+		// Preserve the prior NaN, infinity and out-of-domain input path.
+		result = static_cast<float>(Subtract ? mathlib_fmsub(a, c, b)
+											: mathlib_fmadd(a, c, b));
+	}
+	if (Negate) {
+		// The negative forms negate after rounding, even under directed RN.
+		// Materialize the rounded float so the compiler cannot fold the
+		// sign into the fused operation. This also preserves signed zero.
+		const volatile float rounded = result;
+		return -rounded;
+	}
+	return result;
+}
+
+DEFINE_SCALAR_FP_OP3(fmadds, double, (ppc_fused_single<false, false>(x, y, z)));
+DEFINE_SCALAR_FP_OP3(fmsubs, double, (ppc_fused_single<true, false>(x, y, z)));
+DEFINE_SCALAR_FP_OP3(fnmadds, double, (ppc_fused_single<false, true>(x, y, z)));
+DEFINE_SCALAR_FP_OP3(fnmsubs, double, (ppc_fused_single<true, true>(x, y, z)));
+DEFINE_SCALAR_FP_OP2(fsub, double, x - y);
 DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
 DEFINE_OP1(frim, double, floor(x));
 DEFINE_OP1(frin, double, round(x));
@@ -152,10 +234,78 @@ DEFINE_OP2(fadds, float, x + y);
 DEFINE_OP2(fsubs, float, x - y);
 DEFINE_OP1(exp2, float, exp2f(x));
 DEFINE_OP1(log2, float, log2f(x));
-DEFINE_OP1(fres, float, 1 / x);
-DEFINE_OP1(frsqrte, float, 1 / sqrt(x));
+static inline double ppc_reciprocal_estimate(double input)
+{
+	if (isnan(input)) {
+		// PEM §3.3.1.7 propagates the source payload. Quiet it without
+		// discarding binary64 payload bits in a binary32 conversion.
+		uint64 bits;
+		memcpy(&bits, &input, sizeof(bits));
+		bits |= uint64(1) << 51;
+		memcpy(&input, &bits, sizeof(input));
+		return input;
+	}
+	return static_cast<float>(1.0 / input);
+}
+
+DEFINE_OP1(fres, double, ppc_reciprocal_estimate(x));
+DEFINE_OP1(vrefp, float, 1 / x);
+DEFINE_OP1(vrsqrtefp, float, 1 / sqrt(x));
+static inline double ppc_reciprocal_sqrt_estimate(double input)
+{
+#if defined(__clang__)
+	// FPSCR observes host exceptions. Clang otherwise speculates the
+	// float conversion and signals range on inputs using the double path.
+#pragma STDC FENV_ACCESS ON
+#endif
+	const double estimate = 1.0 / sqrt(input);
+	// Legacy Book I guarantees a single-representable estimate when the
+	// input fits single precision. Keep wider inputs in binary64 so a
+	// valid positive operand cannot become zero before the division.
+	if (ppc_exact_finite_binary32(input) && input > 0.0)
+		return static_cast<float>(estimate);
+	return estimate;
+}
+
+DEFINE_OP1(frsqrte, double, ppc_reciprocal_sqrt_estimate(x));
+// ALTIVECPEM §3.2.5.1–3.2.5.3 select NaN sources in operand order, but a selected
+// signaling binary32 NaN is returned with only its quiet bit set.  Work on the
+// guest representation: a host FP operation may quiet or canonicalize it.
+static inline float quiet_selected_nan(float value)
+{
+	uint32 bits;
+	memcpy(&bits, &value, sizeof(bits));
+	if ((bits & 0x7f800000) == 0x7f800000 && (bits & 0x007fffff) != 0)
+		bits |= 0x00400000;
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
 DEFINE_OP1(frsim, float, floorf(x));
-DEFINE_OP1(frsin, float, roundf(x));
+// AltiVec vrfin uses IEEE round-to-nearest with halfway cases going to the
+// even integer, independently of the host rounding mode and VSCR[NJ].  C's
+// roundf is halfway-away, so using it made interpreter/JIT agreement bless a
+// non-architectural result.  Work on the magnitude so a result rounded to
+// zero retains the input sign. The AltiVec NaN rule also applies here:
+// quiet signaling inputs without losing their sign or other payload bits.
+struct op_frsin {
+	static inline float apply(float x)
+	{
+		if (!isfinite(x))
+			return quiet_selected_nan(x);
+		if (x == 0.0f)
+			return x;
+
+		const float magnitude = fabsf(x);
+		const float lower = floorf(magnitude);
+		const float fraction = magnitude - lower;
+		float rounded = lower;
+		if (fraction > 0.5f ||
+		    (fraction == 0.5f && fmodf(lower, 2.0f) != 0.0f))
+			rounded = lower + 1.0f;
+		return copysignf(rounded, x);
+	}
+};
 DEFINE_OP1(frsip, float, ceilf(x));
 DEFINE_OP1(frsiz, float, truncf(x));
 
@@ -165,6 +315,10 @@ template< class TYPE >
 struct op_vrl {
 	static inline TYPE apply(TYPE v, TYPE n) {
 		const int sh = n & ((8 * sizeof(TYPE)) - 1);
+		// AltiVec counts that mask to zero leave the lane unchanged.
+		// For a word, the expression below would otherwise shift by 32.
+		if (sh == 0)
+			return v;
 		return ((v << sh) | (v >> ((8 * sizeof(TYPE)) - sh)));
 	}
 };
@@ -194,12 +348,21 @@ struct op_mhraddsh {
 
 struct op_cvt_fp2si {
 	static inline int64 apply(uint32 a, float b) {
-		// Delegate saturation to upper level
-		if (mathlib_isinf(b))
-			return ((int64)(b < 0 ? 0x80000000 : 0x7fffffff)) << 32;
 		if (mathlib_isnan(b))
 			return 0;
-		return (int64)(b * (1U << a));
+		// AltiVec scales by a power of two before truncation. Binary64
+		// represents every finite binary32 value scaled by the 5-bit UIMM,
+		// so a large finite input cannot overflow in this intermediate.
+		const double scaled = static_cast<double>(b) * (1U << a);
+		constexpr int64 lower = std::numeric_limits<int64>::min();
+		constexpr double upper_limit = -static_cast<double>(lower);
+		// Return out-of-range sentinels before casting. The caller clamps
+		// them to the guest's signed or unsigned word and sets sticky SAT.
+		if (scaled >= upper_limit)
+			return std::numeric_limits<int64>::max();
+		if (scaled <= -upper_limit)
+			return lower;
+		return static_cast<int64>(scaled);
 	}
 };
 
@@ -220,11 +383,15 @@ struct op_max {
 template<>
 struct op_max<float> {
 	static inline float apply(float a, float b) {
-		// XXX The maximum of any value and a NaN is a QNaN
+		// A is selected before B. Quiet only the selected SNaN; preserve QNaN bits.
 		if (mathlib_isnan(a))
-			return a;
+			return quiet_selected_nan(a);
 		if (mathlib_isnan(b))
-			return b;
+			return quiet_selected_nan(b);
+		// AltiVec vmaxfp distinguishes signed zero: mixed +/- zero yields +0.
+		// A plain comparison treats the inputs equal and leaks operand B's sign.
+		if (a == 0.0f && b == 0.0f)
+			return signbit(a) ? b : a;
 		return a > b ? a : b;
 	}
 };
@@ -239,11 +406,15 @@ struct op_min {
 template<>
 struct op_min<float> {
 	static inline float apply(float a, float b) {
-		// XXX The minimum of any value and a NaN is a QNaN
+		// A is selected before B. Quiet only the selected SNaN; preserve QNaN bits.
 		if (mathlib_isnan(a))
-			return a;
+			return quiet_selected_nan(a);
 		if (mathlib_isnan(b))
-			return b;
+			return quiet_selected_nan(b);
+		// AltiVec vminfp distinguishes signed zero: mixed +/- zero yields -0.
+		// Do not use the ordinary equal-value tie rule: it loses that sign.
+		if (a == 0.0f && b == 0.0f)
+			return signbit(a) ? a : b;
 		return a < b ? a : b;
 	}
 };
@@ -294,7 +465,29 @@ struct op_cmpbfp {
 
 DEFINE_OP3(vsel, uint32, ((y & z) | (x & ~z)));
 DEFINE_OP3(vmaddfp, float, ((x * z) + y));
-DEFINE_OP3(vnmsubfp, float, -((x * z) - y));
+struct op_vnmsubfp {
+	static inline float apply(float a, float b, float c)
+	{
+		const float difference = fmaf(a, c, -b);
+		// Altivec PEM 6-109 rounds the difference, then inverts its sign.
+		// Negating the fused operands can yield +0 for exact cancellation
+		// instead of -0. Select the sign explicitly from the rounded zero.
+		if (difference == 0.0f) {
+			uint32 bits;
+			memcpy(&bits, &difference, sizeof(bits));
+			return (bits & 0x80000000) ? 0.0f : -0.0f;
+		}
+		// The decoder path handles input NaNs first. An invalid arithmetic
+		// result uses the architectural positive QNaN, with no inversion.
+		if (mathlib_isnan(difference)) {
+			const uint32 bits = 0x7fc00000;
+			float result;
+			memcpy(&result, &bits, sizeof(result));
+			return result;
+		}
+		return -difference;
+	}
+};
 DEFINE_OP3(mladduh, uint32, ((x * y) + z) & 0xffff);
 DEFINE_OP2(addcuw, uint32, ((uint64)x + (uint64)y) >> 32);
 DEFINE_OP2(subcuw, uint32, (~((int64)x - (int64)y) >> 32) & 1);

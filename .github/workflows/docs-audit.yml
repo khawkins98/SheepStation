@@ -1,0 +1,97 @@
+# Offline documentation-drift gate.
+#
+# WHY THIS EXISTS: "anything that can be checked offline should be checked automatically, or it
+# rots silently" (tool-tests.yml's own doctrine, quoted because this job serves it for docs).
+# The #392 Reku II pass found entry documents whose "first moves at any boot wall" instructions
+# pointed at paths that do not exist, a canonical reference recommending an env var that has never
+# been in source, and a glob that had resolved to zero files for 36 days. None of it was visible
+# without a gate.
+#
+# SCOPE IS DELIBERATELY NARROW. #392 also built an inventory-coverage gate; it was retired with
+# the pass that needed it. It policed an inventory nobody was going to maintain, and keeping it
+# green required a directory of bookkeeping TSVs to stay in the tree. These two checks are the
+# ones that found real defects and that stay true without anyone maintaining a ledger:
+#
+#   check_doc_links.py           every Markdown link resolves AS RENDERED (source-relative).
+#                                This is NOT docs_inventory.py's `repo-broken` classification,
+#                                which also accepts repo-root-form paths and is therefore blind
+#                                to a repo-root path sitting inside a relative link -- the exact
+#                                failure that nearly shipped 27 broken links green in #392.
+#   check_no_conflict_markers.py a set of merge-conflict markers once shipped in tracked docs.
+#
+# Both are stdlib-only: no brew packages, no emulator build, no proprietary assets. This is the
+# cheap tier and it must stay fast.
+#
+# CLAUDE.md is now a tracked symlink to AGENTS.md (2026-09-05) and needs no special handling --
+# it resolves to the same file the two gates above already audit. Before that date it was
+# gitignored and structurally invisible to any tracked-tree checkout; see the #392 close-out for
+# that history if you find a stale reference to it.
+name: Docs audit
+
+# Mirrors tool-tests.yml's cancellation policy (from "chore(ci): run ARM64 drift gates after
+# merge", d26ab2f3f): a superseded run is wasted work, and this job is fast enough that only the
+# newest commit's result is interesting.
+concurrency:
+  group: docs-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RESTORED (#1326): runs on the self-hosted Contabo x86_64 runner, so this no
+# longer spends hosted Actions minutes. See .github/workflows/README.md for
+# which of the eight workflows moved here and why the other four did not.
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "**/*.md"
+      - "AGENTS.md"
+      - "README.md"
+      - ".github/copilot-instructions.md"
+      - "tools/check_doc_links.py"
+      - "tools/check_no_conflict_markers.py"
+      - ".github/workflows/docs-audit.yml"
+  pull_request:
+    paths:
+      - "**/*.md"
+      - "AGENTS.md"
+      - "README.md"
+      - ".github/copilot-instructions.md"
+      - "tools/check_doc_links.py"
+      - "tools/check_no_conflict_markers.py"
+      - ".github/workflows/docs-audit.yml"
+
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  docs-audit:
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, contabo-short]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # docs_inventory.py is NOT run as a gate -- its inventory checks were retired with the pass
+      # that needed them. Its tests run here anyway so the tool cannot rot unnoticed: it is the
+      # instrument for the next consolidation pass, and 1,800 lines of unexercised code is the
+      # exact failure mode this job exists to prevent.
+      # 2026-09 process freeze: this job ran nine checks over the doc corpus. Seven of them
+      # policed documents rather than the emulator -- budgets, router tallies, ledger citations,
+      # a handbook ownership register -- and they went red on ordinary source edits, so they
+      # were skipped. They are archived under docs/archive/2026-09-freeze/tools/. What stays is
+      # the pair that checks facts a source edit cannot move.
+      - name: every Markdown link resolves as rendered
+        run: python3 tools/check_doc_links.py -v
+
+      - name: no merge-conflict markers in tracked text
+        run: python3 tools/check_no_conflict_markers.py

@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "scope": "fixed 640x480x32 newworld-e2e Finder scene",
+  "volatile_region": [480, 0, 640, 20],
+  "source_receipt": {
+    "git_head": "093598f49a5e29f94a218a09da1d5a5718be074d",
+    "run": "sdl2-finder-20260821-150703",
+    "verdict": "PASS"
+  },
+  "rejected_receipt": {
+    "git_head": "093598f49a5e29f94a218a09da1d5a5718be074d",
+    "run": "sdl2-finder-20260821-150517",
+    "verdict": "FAIL"
+  },
+  "independent_calibration_receipt": {
+    "git_head": "19baf42998f90555a4a67ef11ef05dd3f8cfc6e2",
+    "run": "sdl2-finder-20260821-161145",
+    "captures": 2,
+    "masked_edge_error": 0.0,
+    "verdict": "PASS"
+  },
+  "files": {
+    "canonical-finder.png": "289540bfb7af39c55efe6a405f48a7c3442c8a5ac4f7d6a73a45742185d57e6a",
+    "rejected-black-window.png": "59ca43b10106a589562db19b54bab1126897c104264ad3bc8562f8d8bf9174d6",
+    "receipt.txt": "79469bdb403b1a3474952a9aa7fcfa4db1c4cd4787f6afd38e75487d2b070e33",
+    "calibration-build-receipt.txt": "20a4b42f54c3b442e45950d3bc1c4a0b2d0c3954606166369ed28008120f62df",
+    "calibration-lifecycle.txt": "6b45bc25f619472c18376eb41678b22aab872e33f20ebfb473d6e5071bf5c348",
+    "calibration-timing.json": "d6795eb7d148ad6310df9c73311182329d173874e8b5243563b9859dc160ac58",
+    "calibration-wrapper.txt": "2f601d100b3ccd1bcbf80d25a692a66532aa84bd7fd0e93cd727770b1df6a0f9"
+  }
+}

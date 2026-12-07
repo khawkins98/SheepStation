@@ -1,0 +1,13 @@
+# #391 compatibility confirmation: exact v02.24 ROM extracted from Mac OS 9.2.1 media.
+rom @asset:rom-newworld-921@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld

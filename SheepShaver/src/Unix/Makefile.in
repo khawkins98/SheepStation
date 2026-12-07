@@ -4,6 +4,10 @@
 @SET_MAKE@
 SHELL = /bin/sh
 
+# Wait while a scored measurement holds the host (#2064); prints nothing when none
+# does.  Why, bounds, override and what it skips: ns-measurement-lease.mk.
+include ns-measurement-lease.mk
+
 prefix = @prefix@
 exec_prefix = @exec_prefix@
 bindir = @bindir@
@@ -18,13 +22,18 @@ CXX = @CXX@
 GCR = @GCR@
 CFLAGS = @CFLAGS@
 CXXFLAGS = @CXXFLAGS@
-CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../CrossPlatform -I../slirp
-DEFS = @DEFS@ -D_REENTRANT -DDATADIR=\"$(datadir)/$(APP)\"
+CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../CrossPlatform -I../slirp -I../sheepssl
+DEFS = @DEFS@ -D_REENTRANT -DDATADIR=\"$(datadir)/$(APP)\" -DNS_MMIO_BACKPATCH
 LDFLAGS = @LDFLAGS@
 LIBS = @LIBS@
 SYSSRCS = @SYSSRCS@
 CPUSRCS = @CPUSRCS@
-MONSRCS = @MONSRCS@
+IJIT_OWNER_SRCS = ../kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.cpp
+# NOTE: ns_m18_same_store_{observer,query}.cpp are supplied by @CPUSRCS@ (see
+# configure.ac's CPUSRCS line). Do NOT list them again here -- a second entry links
+# each TU twice and a clean `./configure` build dies with "ld: 4 duplicate symbols".
+# If they appear to be missing at link time, the generated Makefile is stale: rerun
+# configure (#1197), do not add them to a SRCS list.
 PERL = @PERL@
 USE_DYNGEN = @USE_DYNGEN@
 USE_DYNGEN_PRECOMPILED = @USE_DYNGEN_PRECOMPILED@
@@ -44,7 +53,12 @@ SLIRP_CFLAGS = @SLIRP_CFLAGS@
 SLIRP_SRCS = @SLIRP_SRCS@
 SLIRP_OBJS = $(SLIRP_SRCS:../slirp/%.c=obj/%.o)
 
-USE_BINCUE = @USE_BINCUE@
+# SheepSSL (#3725): the policy unit is always built (pure, no TLS library);
+# the bridge and its static GnuTLS stack only with configure --with-sheepssl.
+SHEEPSSL_POLICY_SRCS = @SHEEPSSL_POLICY_SRCS@
+SHEEPSSL_SRCS = @SHEEPSSL_SRCS@
+SHEEPSSL_CPPFLAGS = @SHEEPSSL_CPPFLAGS@
+LIBS += @SHEEPSSL_LIBS@
 
 STANDALONE_GUI = @STANDALONE_GUI@
 GUI_CFLAGS = @GUI_CFLAGS@
@@ -58,20 +72,70 @@ GRESOURCE_XML = ui/sheepshaver.gresource.xml
 
 XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../CrossPlatform/video_blit.cpp
 
-# Append disassembler to dyngen, if available
-ifneq (:no,$(MONSRCS):$(USE_DYNGEN))
-DYNGENSRCS += $(filter %i386-dis.c,$(MONSRCS))
-endif
-
 ## Files
 SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
-    ../rom_patches.cpp ../rsrc_patches.cpp ../emul_op.cpp ../name_registry.cpp \
+    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../ui_introspect.cpp ../disk_repair.cpp ../name_registry.cpp \
+    ../machine/machine_profile.cpp ../machine/pseudo_kernel.cpp ../machine/pk_device_tree.cpp ../machine/pk_diagnostics.cpp \
+    ../machine/nk_dr_boundary_state.cpp ../machine/nk_dr_boundary_observer.cpp \
+    ../machine/virt_clock.cpp ../machine/event_sched.cpp ../machine/guest_clock.cpp \
+    ../machine/exc_core.cpp ../machine/exc_inject.cpp ../machine/host_ext_input.cpp \
+    ../machine/mmio_bus.cpp ../machine/dev_scc8530.cpp ../machine/dev_via6522.cpp \
+    ../machine/core99_native_aperture.cpp \
+    nvram_native_bridge.cpp nvram_durable_flash.cpp nvram_bank_checkpoint.cpp nvram_store_unix.cpp \
+    nvram_native_wire.cpp nvram_launch_owner.cpp ../machine/nvram_firmware_format.cpp \
+    ../machine/nvram_image.cpp ../machine/nvram_micron_flash.cpp ../machine/nvram_firmware_transaction.cpp \
+    ../machine/dev_cuda.cpp ../machine/adb_stub.cpp ../machine/dev_openpic.cpp \
+    ../machine/newworld_machine.cpp \
+    ../machine/dev_ata.cpp \
+    ../machine/dev_atapi.cpp \
+    ../machine/dev_dbdma.cpp \
+    ../machine/dev_usb_ohci.cpp \
+    ../machine/dev_gmac.cpp \
+    ../machine/usb_mass_storage.cpp \
+    ../machine/dev_pci_config.cpp \
+    ../machine/dev_display.cpp \
+    ../machine/display_modes.cpp \
+    ../machine/ati_pm4_host_renderer.cpp \
+    ../machine/dev_ati_rage128_probe.cpp \
+    ../machine/a64_mmio_decode.cpp ../machine/mmio_machfault.cpp \
+    ../machine/trampoline_loader.cpp \
+    ../machine/fresh_placement_platform.cpp \
+    ../machine/trampoline_ofci_shim.cpp \
+    ../machine/trampoline_ofci_strict.cpp \
+    ../machine/trampoline_ofci_legacy_nvram.cpp \
+    ../machine/openfirmware_ci.cpp \
+	../machine/ofci_claim_epoch_observer.cpp \
+	../machine/nk_integrity_observer.cpp \
+    ../machine/trampoline_ofci_backends.cpp \
+    ../machine/nk_mmu_trace.cpp \
+    ../machine/nk_checkpoint.cpp \
+    ../machine/ns_interp_window.cpp \
+    ../machine/ns_trace_buffer.cpp \
+    ../machine/ns_bootstate.cpp \
+    ../machine/ns_exit_dumps.cpp \
+    ../machine/ns_detlog.cpp \
+    ../machine/ns_lowmem_write_obs.cpp \
+    ../machine/ns_fp_tbstore_watch.cpp \
+    ../machine/paged_mmu.cpp \
+    ../machine/guest_tlb.cpp \
+    ../machine/paged_mmu_live.cpp \
+    ../machine/guest_data_mmu.cpp \
+    ../machine/vm_data_realm.cpp \
+    ../machine/edp_redirect.cpp \
+    ../machine/namespace_admission.cpp \
+    ../machine/vm_page_census.cpp \
+    ../machine/vm_irp_aperture.cpp \
+    ../machine/vm_instruction_realm.cpp \
+    ../machine/vm_guest_buffer.cpp \
+    ../machine/hle_guest_span.cpp \
+    ../machine/guest_instruction_mmu.cpp \
     ../macos_util.cpp ../timer.cpp timer_unix.cpp ../xpram.cpp xpram_unix.cpp \
     ../adb.cpp ../sony.cpp ../disk.cpp ../cdrom.cpp ../scsi.cpp \
     ../gfxaccel.cpp ../video.cpp ../audio.cpp ../ether.cpp ../thunks.cpp \
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
-    about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp \
-    sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(MONSRCS) $(SLIRP_SRCS)
+    about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
+    sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) \
+    $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS)
 APP = SheepShaver
 APP_EXE = $(APP)$(EXEEXT)
 APP_APP = $(APP).app
@@ -94,6 +158,37 @@ endif
 
 all: $(PROGS)
 
+# Stale-build guard (#1197) -- fails loudly, does NOT try to fix itself.
+#
+# configure/config.status/config.h are all gitignored, generated-at-configure
+# artifacts; configure.ac/Makefile.in/m4/*.m4 are the tracked sources they
+# come from. `git checkout` to a different commit always rewrites the mtime
+# of every tracked file it actually changes but never touches an untracked
+# one, so after a cross-commit checkout the on-disk Makefile can keep
+# referencing a stale, wrong-commit source-file list/rule set with no build
+# error at all -- a real `git bisect` session went 141/143 stale object files
+# deep before that was noticed (issue #1197).
+#
+# A real autotools "Automatic Remaking" chain (aclocal -> autoheader ->
+# autoconf -> config.status -> Makefile, driven by GNU Make's own
+# remaking-makefiles restart) was tried and REJECTED here after it produced a
+# genuine infinite loop in testing: `automake`-generated Makefiles avoid this
+# exact failure mode with a `stamp-h1` indirection this hand-written
+# Makefile.in doesn't have, and getting that indirection exactly right is a
+# well-known hard problem, not a one-line fix. Rather than risk hanging every
+# future build with a subtly wrong version of that machinery, this is
+# deliberately just a loud, non-regenerating check: it names the problem and
+# tells you the one safe fix, and nothing here can ever loop, because nothing
+# here ever succeeds in producing a new Makefile for `make` to restart on.
+Makefile: Makefile.in configure.ac $(wildcard m4/*.m4)
+	@echo "FATAL: Makefile.in/configure.ac is newer than the configured Makefile." >&2
+	@echo "This means the build system is stale -- almost always a git checkout" >&2
+	@echo "crossed commits without re-running configure (#1197)." >&2
+	@echo "" >&2
+	@echo "Fix: rm -rf obj && NO_CONFIGURE=1 ./autogen.sh && ./configure <your flags>" >&2
+	@echo "     then cd ../.. && make build   (build lives in SheepShaver/, not here)" >&2
+	@exit 1
+
 OBJ_DIR = obj
 $(OBJ_DIR)::
 	@[ -d $(OBJ_DIR) ] || mkdir $(OBJ_DIR) > /dev/null 2>&1
@@ -109,9 +204,6 @@ define GUI_SRCS_LIST_TO_OBJS
 	$(basename $(notdir $(file))))))
 endef
 GUI_OBJS = $(GUI_SRCS_LIST_TO_OBJS)
-ifeq ($(USE_BINCUE),yes)
- GUI_OBJS += bincue.o
-endif
 
 define DYNGENSRCS_LIST_TO_OBJS
 	$(addprefix $(OBJ_DIR)/, $(addsuffix .dgo, $(foreach file, $(DYNGENSRCS), \
@@ -123,12 +215,25 @@ SRC_PATHS += $(sort $(foreach file, $(SRCS), $(dir $(file))))
 VPATH :=
 VPATH += $(addprefix :, $(subst  ,:, $(filter-out $($(subst, :, ,$(VPATH))), $(SRC_PATHS))))
 
+# Reproducible link (#1957).  With -g, Apple ld64 writes one N_OSO debug-map stab per
+# object file and stores that object's MODIFICATION TIME in it; LC_UUID is a hash of the
+# output and the ad-hoc code signature hashes every page, so one changed mtime changed
+# ~2,200 bytes and the sha256 of a clean rebuild of the same commit.  ZERO_AR_DATE=1 makes
+# ld64 write 0 instead.  atos and dsymutil were checked to still resolve file:line with a
+# zero OSO time.  The cost: they can no longer warn that an object was rebuilt after the
+# link, so keep a dSYM (`dsymutil SheepShaver`) beside any binary you archive.  What this
+# does NOT remove: N_OSO/N_SO still hold the checkout's absolute paths, so builds in two
+# different directories still differ in the symbol table; `tools/build-identity` hashes
+# what dyld loads instead (README-slots.md, "Build reproducibility").
+# The variable is ignored by GNU ld, so this is harmless off macOS.
+REPRO_LINK_ENV = ZERO_AR_DATE=1
+
 $(APP_EXE): $(OBJ_DIR) $(OBJS)
-	$(CXX) -o $@ $(LDFLAGS) $(OBJS) $(LIBS)
+	$(REPRO_LINK_ENV) $(CXX) -o $@ $(LDFLAGS) $(OBJS) $(LIBS)
 	$(BLESS) $(APP_EXE)
 
 $(GUI_APP_EXE): $(OBJ_DIR) $(GUI_OBJS)
-	$(CXX) -o $@ $(LDFLAGS) $(GUI_OBJS) $(GUI_LIBS) $(LIBS)
+	$(REPRO_LINK_ENV) $(CXX) -o $@ $(LDFLAGS) $(GUI_OBJS) $(GUI_LIBS) $(LIBS)
 
 $(APP)_app: $(APP) ../MacOSX/Info.plist ../MacOSX/$(APP).icns
 	rm -rf $(APP_APP)/Contents
@@ -182,6 +287,7 @@ uninstall:
 
 clean:
 	rm -f $(PROGS) $(OBJ_DIR)/* core* *.core *~ *.bak ui/*~ ui/*.bak ppc-execute-impl.cpp g_resource.cpp
+	rm -f $(OBJ_DIR)/*.d
 	rm -f dyngen {basic,ppc}-dyngen-ops*.hpp ppc_asm.out.s
 	rm -rf $(APP_APP) $(GUI_APP_APP)
 
@@ -196,18 +302,40 @@ depend dep:
 	# Manually process emitted obj targets to take out extra directory layers
 	makedepend $(CPPFLAGS) -pobj/ -Y. $(SRCS) -f- 2>/dev/null | sed 's#^obj/.*/\(.*\.o\):#obj/\1:#' >> Makefile
 
+# Header dependency tracking.
+#
+# Without this the object rules depend only on their .cpp, so editing a header
+# rebuilds nothing that includes it. A struct change then links objects compiled
+# against two different layouts, and the result is not a build error -- it is a
+# binary that runs and behaves wrongly. That cost five bogus "boot failure" runs
+# during #1126/#1128 before it was recognised, and the build-freshness guard
+# cannot catch it: the binary really is newer than every source, it is just
+# internally inconsistent. The indirect includes are what make it hard to spot by
+# hand (dev_cuda.h reaches ppc-cpu.cpp through dev_via6522.h).
+#
+# -MP emits phony targets for each header so a deleted or renamed header does not
+# leave a stale rule that stops the build. A full rebuild here is about seven
+# seconds with ccache, so correct dependencies cost nothing worth saving.
+DEPFLAGS = -MMD -MP
+
 $(OBJ_DIR)/SDLMain.o : SDLMain.m
-	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+# Only the bridge units see the GnuTLS prefix's headers (its gmp.h and
+# nettle/ must not shadow anything else), and they see them FIRST: user
+# CPPFLAGS such as -I/opt/homebrew/include would otherwise supply Homebrew's
+# GnuTLS headers for the pinned static library (#3758). sheepssl_gnutls.h
+# static_asserts the version as a backstop.
+$(OBJ_DIR)/sheepssl_%.o : CPPFLAGS := $(SHEEPSSL_CPPFLAGS) $(CPPFLAGS)
 $(OBJ_DIR)/%.o : ../slirp/%.c
-	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(SLIRP_CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(SLIRP_CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.c
-	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/DiskType.o : DiskType.m
-	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.cpp
-	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.mm
-	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.S
 	$(CPP) $(CPPFLAGS) -D__ASSEMBLY__ $< -o $*.out.s
 	$(AS) $(ASFLAGS) -o $@ $*.out.s
@@ -266,12 +394,32 @@ $(OBJ_DIR)/ppc-dyngen-ops.o: $(kpxsrcdir)/cpu/ppc/ppc-dyngen-ops.cpp basic-dynge
 $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-decode.o $(OBJ_DIR)/ppc-translate.o $(OBJ_DIR)/ppc-jit.o: basic-dyngen-ops.hpp ppc-dyngen-ops.hpp
 endif
 
+# ppc-jit.cpp includes the TraceDB implementation directly. Keep this rule
+# outside USE_DYNGEN so arm64 builds cannot silently relink a stale object.
+$(OBJ_DIR)/ppc-jit.o: $(kpxsrcdir)/cpu/jit/aarch64/arena_tracedb.h
+$(OBJ_DIR)/nk_dr_boundary_observer.o: ../include/nk_dr_boundary_observer.h \
+	../machine/nk_dr_stack_transition_table.inc
+$(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-jit.o: \
+	../include/nk_dr_boundary_observer.h
+
+# This makefile does not run dependency generation by default. Rebuild every
+# translation unit that consumes the PowerPC CPU/register layout together so an
+# appended architectural field cannot leave a stale object interpreting the
+# CPU instance at old offsets.
+PPC_CPU_LAYOUT_HEADERS = $(kpxsrcdir)/cpu/ppc/ppc-cpu.hpp \
+	$(kpxsrcdir)/cpu/ppc/ppc-registers.hpp
+$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o \
+$(OBJ_DIR)/ppc-decode.o $(OBJ_DIR)/ppc-execute.o \
+$(OBJ_DIR)/ppc-translate.o $(OBJ_DIR)/ppc-jit.o \
+$(OBJ_DIR)/ppc-dyngen-ops.o $(OBJ_DIR)/test-powerpc.o: \
+	$(PPC_CPU_LAYOUT_HEADERS)
+
 $(OBJ_DIR)/ppc-execute.o: ppc-execute-impl.cpp
 ppc-execute-impl.cpp: $(kpxsrcdir)/cpu/ppc/ppc-decode.cpp $(GENEXECPL) $(DYNGENDEPS)
-	$(CPP) $(CPPFLAGS) -DGENEXEC $< | $(PERL) $(GENEXECPL) > $@
+	$(CXX) -E $(CPPFLAGS) -DGENEXEC $< | $(PERL) $(GENEXECPL) > $@
 
 # PowerPC CPU tester
-TESTSRCS_ = mathlib/ieeefp.cpp mathlib/mathlib.cpp cpu/ppc/ppc-cpu.cpp cpu/ppc/ppc-decode.cpp cpu/ppc/ppc-execute.cpp cpu/ppc/ppc-translate.cpp test/test-powerpc.cpp $(MONSRCS) vm_alloc.cpp utils/utils-cpuinfo.cpp
+TESTSRCS_ = mathlib/ieeefp.cpp mathlib/mathlib.cpp cpu/ppc/ppc-cpu.cpp cpu/ppc/ppc-decode.cpp cpu/ppc/ppc-execute.cpp cpu/ppc/ppc-translate.cpp test/test-powerpc.cpp vm_alloc.cpp utils/utils-cpuinfo.cpp
 ifeq ($(USE_DYNGEN),yes)
 TESTSRCS_ += cpu/jit/jit-cache.cpp cpu/jit/basic-dyngen.cpp cpu/ppc/ppc-dyngen.cpp cpu/ppc/ppc-jit.cpp
 endif
@@ -287,10 +435,123 @@ $(OBJ_DIR)/test-powerpc.o: $(kpxsrcdir)/test/test-powerpc.cpp
 	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) -DEMU_KHEPERIX -c $< -o $@
 
 test-powerpc$(EXEEXT): $(TESTOBJS)
-	$(CXX) -o $@ $(LDFLAGS) $(TESTOBJS) $(LIBS)
+	$(REPRO_LINK_ENV) $(CXX) -o $@ $(LDFLAGS) $(TESTOBJS) $(LIBS)
 
 g_resource.cpp: $(GRESOURCE_SRCS) $(GRESOURCE_XML)
 	$(GCR) --generate-source $(GRESOURCE_XML) --target $@
 
 #-------------------------------------------------------------------------
 # DO NOT DELETE THIS LINE -- make depend depends on it.
+
+# Machine-layer header dependencies (M3b: nothing runs makedepend by default,
+# and these headers carry struct layouts whose offsets are baked into every
+# includer - a stale .o after a header change reads shifted garbage; see the
+# 4e544aff review / the powerdowns=6114308096 incident).
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/dev_via6522.o \
+$(OBJ_DIR)/dev_cuda.o $(OBJ_DIR)/adb_stub.o $(OBJ_DIR)/dev_openpic.o \
+$(OBJ_DIR)/dev_ata.o: \
+	../include/dev_cuda.h ../include/dev_via6522.h ../include/adb_stub.h \
+	../include/dev_scc8530.h ../include/mmio_bus.h ../include/event_sched.h \
+	../include/virt_clock.h ../include/guest_clock.h ../include/exc_core.h ../include/dev_openpic.h \
+	../include/dev_ata.h ../include/dev_atapi.h
+
+GUEST_DATA_MMU_HEADERS = ../include/guest_address.hpp \
+	../include/guest_data_mmu.hpp ../include/guest_data_mmu_live.hpp \
+	../include/core99_native_aperture.h ../include/core99_native_route.hpp \
+	../include/paged_mmu.h ../include/paged_mmu_live.h \
+	../include/mmio_bus.h ../machine/guest_data_mmu_backend.h
+GUEST_INSTRUCTION_MMU_HEADERS = ../include/guest_address.hpp \
+	../include/guest_instruction_mmu.hpp \
+	../include/guest_instruction_mmu_live.hpp \
+	../include/paged_mmu.h ../include/paged_mmu_live.h \
+	../include/mmio_bus.h ../machine/guest_instruction_mmu_backend.h
+$(OBJ_DIR)/guest_data_mmu.o: ../machine/guest_data_mmu.cpp \
+	$(GUEST_DATA_MMU_HEADERS)
+$(OBJ_DIR)/guest_instruction_mmu.o: ../machine/guest_instruction_mmu.cpp \
+	$(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/guest_data_mmu_live.o: ../kpx_cpu/guest_data_mmu_live.cpp \
+	../kpx_cpu/guest_data_mmu_live_platform.h $(GUEST_DATA_MMU_HEADERS) \
+	$(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/ns_m18_same_store_query.o: ../kpx_cpu/ns_m18_same_store_query.cpp \
+	../kpx_cpu/ns_m18_same_store_observer.h
+$(OBJ_DIR)/ns_m18_same_store_observer.o: ../kpx_cpu/ns_m18_same_store_observer.cpp \
+	../kpx_cpu/ns_m18_same_store_observer.h ../kpx_cpu/guest_data_mmu_live_platform.h
+$(OBJ_DIR)/guest_instruction_mmu_live.o: \
+	../kpx_cpu/guest_instruction_mmu_live.cpp \
+	../kpx_cpu/guest_data_mmu_live_platform.h \
+	$(GUEST_DATA_MMU_HEADERS) $(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/guest_instruction_jit_live.o: \
+	../kpx_cpu/guest_instruction_jit_live.cpp \
+	../kpx_cpu/guest_instruction_jit_live.h \
+	../kpx_cpu/guest_isi_live.h \
+	../kpx_cpu/guest_data_mmu_live_platform.h \
+	$(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/ijit_68k_owner_runtime.o: \
+	../kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.cpp \
+	../kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.h \
+	../kpx_cpu/src/cpu/ppc/ijit_68k_owner.h
+$(OBJ_DIR)/guest_dsi_live.o: ../kpx_cpu/guest_dsi_live.cpp \
+	../kpx_cpu/guest_dsi_live.h ../kpx_cpu/guest_data_mmu_live_platform.h \
+	../kpx_cpu/opcode_test_authority.h ../include/rom_patches.h \
+	../include/exc_core.h $(GUEST_DATA_MMU_HEADERS)
+$(OBJ_DIR)/guest_isi_live.o: ../kpx_cpu/guest_isi_live.cpp \
+	../kpx_cpu/guest_isi_live.h ../kpx_cpu/guest_data_mmu_live_platform.h \
+	../kpx_cpu/opcode_test_authority.h ../include/rom_patches.h \
+	../include/exc_core.h \
+	$(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/main_unix.o: ../kpx_cpu/guest_data_mmu_live_platform.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: ../include/ns_wp3.h ../include/ns_wp3_trap_latch.h
+# ppc-cpu.o is listed first, not last: test_guest_instruction_mmu_scope takes the first
+# rule whose target list ends in ppc-cpu.o as ppc-cpu's main dependency list.
+$(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/emul_op.o $(OBJ_DIR)/ppc-jit.o: ../include/ns_wp3_bridge.h
+$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: \
+	../include/exc_entry_plan.h ../include/exc_core.h
+$(OBJ_DIR)/ppc-cpu.o: ../kpx_cpu/guest_data_mmu_live_platform.h \
+	../kpx_cpu/guest_dsi_live.h ../kpx_cpu/guest_isi_live.h \
+	../kpx_cpu/guest_instruction_jit_live.h \
+	../include/paged_mmu.h ../include/ns_chrp_transition_receipt.h \
+	../include/ns_chrp_transition_observer.h $(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/ppc-execute.o $(OBJ_DIR)/ppc-jit.o: \
+	../kpx_cpu/guest_dsi_live.h $(GUEST_DATA_MMU_HEADERS)
+$(OBJ_DIR)/ppc-execute.o: ../kpx_cpu/guest_isi_live.h \
+	../include/ns_chrp_transition_observer.h $(GUEST_INSTRUCTION_MMU_HEADERS)
+$(OBJ_DIR)/ppc-jit.o: ../kpx_cpu/guest_instruction_jit_live.h
+$(OBJ_DIR)/sheepshaver_glue.o: ../kpx_cpu/opcode_test_authority.h \
+	../kpx_cpu/guest_data_mmu_live_platform.h ../kpx_cpu/guest_isi_live.h \
+	../include/ns_chrp_transition_observer.h $(GUEST_DATA_MMU_HEADERS) \
+	$(GUEST_INSTRUCTION_MMU_HEADERS)
+
+$(OBJ_DIR)/dev_atapi.o: ../machine/dev_atapi.cpp ../include/dev_atapi.h
+
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_atapi.o: ../include/dev_atapi.h
+
+$(OBJ_DIR)/dev_dbdma.o: ../machine/dev_dbdma.cpp ../include/dev_dbdma.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o: ../include/dev_pci_config.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o \
+$(OBJ_DIR)/openfirmware_ci.o $(OBJ_DIR)/dev_ati_rage128_probe.o: \
+	../include/dev_ati_rage128_probe.h
+$(OBJ_DIR)/openfirmware_ci.o: ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/dev_pci_config.h
+$(OBJ_DIR)/dev_ati_rage128_probe.o: ../machine/dev_ati_rage128_probe.cpp
+$(OBJ_DIR)/name_registry.o: ../VideoDriverStub.i
+$(OBJ_DIR)/video.o: ../include/video_ndrv_abi.h
+$(OBJ_DIR)/gfxaccel.o: ../include/nqd_geometry.h
+$(OBJ_DIR)/adb.o: ../../../shared/include/adb_button_queue.h \
+	../../../shared/include/mouse_button_queue.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o: \
+	../../../shared/include/mouse_button_queue.h
+
+# Pulled in last so the generated rules extend the ones above rather than
+# replacing them. Missing on a fresh tree, which is why this is -include.
+-include $(OBJ_DIR)/*.d
+
+$(OBJ_DIR)/core99_native_aperture.o: ../machine/core99_native_aperture.cpp ../include/core99_native_aperture.h
+$(OBJ_DIR)/nvram_native_bridge.o: ../include/nvram_native_bridge.h ../include/nvram_durable_flash.h ../include/core99_native_aperture.h
+$(OBJ_DIR)/nvram_durable_flash.o: ../include/nvram_durable_flash.h ../include/nvram_store.h ../include/nvram_micron_flash.h ../include/nvram_firmware_transaction.h ../include/rom_identity_digest.hpp
+$(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h ../include/rom_identity_digest.hpp
+$(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
+$(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
+$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h rpc_server.h
+$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../ui_introspect.h ../../../shared/Unix/rpc.h
+$(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
+$(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
+$(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h

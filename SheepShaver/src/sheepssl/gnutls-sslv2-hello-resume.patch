@@ -1,0 +1,15 @@
+--- a/lib/sslv2_compat.c
++++ b/lib/sslv2_compat.c
+@@ -184,6 +184,12 @@
+ 	 */
+ 	session->internals.auth_struct = _gnutls_kx_auth_struct(
+ 		session->security_parameters.cs->kx_algorithm);
++	/* As the SSL3/TLS hello path does: without these the session cannot
++	 * be packed, so it is never stored and never resumed. */
++	session->security_parameters.server_auth_type = _gnutls_map_kx_get_cred(
++		session->security_parameters.cs->kx_algorithm, 1);
++	session->security_parameters.client_auth_type = _gnutls_map_kx_get_cred(
++		session->security_parameters.cs->kx_algorithm, 0);
+ 	if (session->internals.auth_struct == NULL) {
+ 		_gnutls_handshake_log(
+ 			"HSK[%p]: SSL 2.0 Hello: Cannot find the appropriate handler for the KX algorithm\n",

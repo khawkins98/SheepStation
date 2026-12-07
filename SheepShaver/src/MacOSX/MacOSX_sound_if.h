@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/MacOSX_sound_if.h
+../../../shared/MacOSX/MacOSX_sound_if.h

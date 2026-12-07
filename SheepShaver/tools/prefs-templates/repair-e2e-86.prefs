@@ -1,0 +1,12 @@
+# Disk First Aid auto-confirm E2E -- OldWorld 8.6, scratch disk (disk is COPIED per-run).
+# Launch ONLY as: --profile oracle-86-cfm-watch --prefs <this file>
+# A bare --prefs faults the guest (#838); a bare invocation fails on ROM type (#839).
+machine paravirtual
+rom @asset:rom-oldworld@
+disk /tmp/e2e-dirty-repair.dsk
+ramsize 256M
+jitcachesize 256M
+screen win/800/600
+nosound true
+bootdriver 0
+nocdrom true

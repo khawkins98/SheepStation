@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/etherhelpertool.c
+../../../shared/MacOSX/etherhelpertool.c

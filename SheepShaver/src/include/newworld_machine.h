@@ -1,0 +1,374 @@
+/*
+ * NewWorld machine composition: owns the interrupt/input, storage, USB, and
+ * native display-control core, including storage host resources, reset/binding
+ * lifecycle, and the MMIO descriptors for those devices. Remaining ATI/PCI
+ * producers stay with the frontend until their later S2 extractions.
+ */
+
+#ifndef NEWWORLD_MACHINE_H
+#define NEWWORLD_MACHINE_H
+
+#include <atomic>
+
+#include "adb_stub.h"
+#include "dev_cuda.h"
+#include "dev_ata.h"
+#include "dev_atapi.h"
+#include "dev_dbdma.h"
+#include "dev_display.h"
+#include "dev_openpic.h"
+#include "dev_scc8530.h"
+#include "dev_via6522.h"
+#include "dev_usb_ohci.h"
+#include "usb_mass_storage.h"
+#include "mmio_bus.h"
+#include "../../../shared/include/usb_hid_mouse.h"
+
+typedef bool (*NewWorldMMIORegisterFn)(uint32_t base, uint32_t size,
+	MMIORegionKind kind, const MMIODevice *device);
+
+struct NewWorldCoreMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	void *macio_opaque;
+	uint64_t (*macio_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*macio_write)(void *opaque, uint32_t addr, unsigned size,
+	                    uint64_t value);
+	uint64_t (*openpic_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*openpic_write)(void *opaque, uint32_t addr, unsigned size,
+	                     uint64_t value);
+};
+
+struct NewWorldStorageMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*ata_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*ata_write)(void *opaque, uint32_t addr, unsigned size,
+	                 uint64_t value);
+	uint64_t (*dbdma_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*dbdma_write)(void *opaque, uint32_t addr, unsigned size,
+	                   uint64_t value);
+	uint64_t (*atapi_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*atapi_write)(void *opaque, uint32_t addr, unsigned size,
+	                   uint64_t value);
+};
+
+struct NewWorldStorageProfileSnapshot {
+	bool ata_primary_qualified;
+	bool ata_slave_qualified;
+	bool atapi_shared_qualified;
+	bool atapi_standalone_qualified;
+	AtaBackendProfileSnapshot ata_primary;
+	AtaBackendProfileSnapshot ata_slave;
+	AtapiBackendProfileSnapshot atapi_shared;
+	AtapiBackendProfileSnapshot atapi_standalone;
+	uint64_t generations[4];
+};
+
+struct NewWorldUSBConfig {
+	bool enabled;
+	bool hid_mouse_enabled;
+	bool mass_storage_enabled;
+	bool mass_storage_writable;
+	bool producer_trace_enabled;
+	bool hid_low_speed;
+	/* The qualified Mac OS 9 attach point is 30 of the frontend's 100 ms
+	 * ticks. Keep the unit explicit: this class owns readiness state, while the
+	 * scheduler remains a frontend service and decides when a tick occurs. */
+	uint32_t hid_attach_ticks;
+	uint32_t mass_storage_attach_ticks;
+	uint64_t (*now_ns)(void *opaque);
+	void *clock_opaque;
+	UsbOhciMemoryFn memory;
+	void *memory_opaque;
+};
+
+struct NewWorldUSBMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*read)(void *opaque, uint32_t addr, unsigned size);
+	void (*write)(void *opaque, uint32_t addr, unsigned size,
+	              uint64_t value);
+};
+
+struct NewWorldDisplayConfig {
+	bool enabled;
+};
+
+struct NewWorldProducerConfig {
+	EventScheduler *scheduler;
+	uint64_t (*now_ns)(void *opaque);
+	void *clock_opaque;
+	bool (*locked_call)(uint32_t addr, void (*fn)(void *), void *opaque);
+	/* Input routing and the 60-second claim watchdog remain frontend policy.
+	 * Run them immediately before the authentic OHCI frame tick, under the same
+	 * device lock, so moving timer ownership cannot reorder guest observation. */
+	void (*before_usb_frame)(void *opaque);
+	void *before_usb_frame_opaque;
+	void (*after_usb_frame)(void *opaque, bool report_sent);
+	void *after_usb_frame_opaque;
+};
+
+struct NewWorldRuntimeConfig {
+	/* ATI and PCI remain frontend-owned during #925 S2. These seams preserve
+	 * their measured position in the shared Restart order without teaching the
+	 * machine owner their device types; in plain terms, consolidation must not
+	 * quietly move an out-of-scope graphics or bus reset. */
+	void (*after_display_reset)(void *opaque);
+	void *after_display_reset_opaque;
+	void (*after_owned_reset)(void *opaque);
+	void *after_owned_reset_opaque;
+	void (*after_display_bind)(void *opaque);
+	void *after_display_bind_opaque;
+	NSDisplayIRQOutputFn display_irq;
+	void *display_irq_opaque;
+	UsbOhciIRQFn usb_irq;
+	void *usb_irq_opaque;
+};
+
+struct NewWorldCoreConfig {
+	bool openpic_enabled;
+	uint64_t (*via_now_ticks)(void *opaque);
+	void *via_clock_opaque;
+	uint32_t (*cuda_now_mac)(void *opaque);
+	void *cuda_clock_opaque;
+	/* The frontend owns guest-memory shadows and shared PCI wire state. This
+	 * callback is configured once, then invoked only by ResetCoreForRestart. */
+	void (*after_openpic_reset)(void *opaque);
+	void *after_openpic_reset_opaque;
+
+	EventScheduler *scheduler;
+	bool (*locked_call)(uint32_t addr, void (*fn)(void *), void *opaque);
+
+	CudaADBHandler cuda_adb;
+	void *cuda_adb_opaque;
+	CudaSystemControlHandler cuda_system_control;
+	void *cuda_system_control_opaque;
+	bool cuda_timer_delivery_enabled;
+	bool cuda_timer_delivery_passive;
+	CudaScheduleFn cuda_schedule;
+	void *cuda_schedule_opaque;
+	CudaLatchFn cuda_latch;
+	void *cuda_latch_opaque;
+	CudaIERReadyFn cuda_ier_ready;
+
+	OpenPICOutputFn openpic_output;
+	void *openpic_output_opaque;
+	void (*scc_irq_output)(void *opaque, int channel, bool asserted);
+	void *scc_irq_output_opaque;
+	void (*via_irq_output)(void *opaque, bool asserted);
+	void *via_irq_output_opaque;
+};
+
+struct NewWorldBackendInfo {
+	bool open;
+	bool read_only;
+	/* Capacity is expressed as explicit fixed-size units: ATA sectors are 512
+	 * bytes and ATAPI blocks are 2048 bytes. Carrying both values prevents a
+	 * diagnostic caller from silently treating unlike backend geometries alike. */
+	uint64_t unit_count;
+	uint32_t unit_bytes;
+};
+
+struct NewWorldStorageConfig {
+	bool ata_enabled;
+	bool ata_slave_removable;
+	bool shared_atapi_requested;
+	bool shared_atapi_slave;
+	bool shared_atapi_zip;
+	bool standalone_atapi_enabled;
+	uint32_t standalone_atapi_base;
+	bool dbdma_enabled;
+	bool dbdma_bind_enabled;
+	DbdmaMemoryFn dbdma_memory;
+	void *dbdma_memory_opaque;
+	DbdmaTransferFn dbdma_transfer;
+	void *dbdma_transfer_opaque;
+	bool irq_enabled;
+	AtaIRQOutputFn ata_irq_output;
+	void *ata_irq_output_opaque;
+	AtapiIRQOutputFn atapi_irq_output;
+	void *atapi_irq_output_opaque;
+	// #2524 packet DMA: device-side restart of the ATA DBDMA channel, and its
+	// descriptor interrupt. Both are re-bound on every ResetStorage.
+	void (*ata_dma_kick)(void *opaque);
+	void *ata_dma_kick_opaque;
+	DbdmaIRQFn dbdma_irq;
+	void *dbdma_irq_opaque;
+};
+
+class NewWorldMachine {
+public:
+	/* #1128: read-only VIA interrupt-state formatter handed to the Cuda stall
+	 * report. Static because CudaVIAStateFn is a plain function pointer. */
+	static size_t CudaVIAStateThunk(void *via_opaque, char *buf, size_t buflen);
+
+	NewWorldMachine();
+
+	/* ConfigureCore freezes topology and host services once and performs the
+	 * required cold reset. Reset clears every injected service, so BindCore
+	 * follows only after MMIO registration exists;
+	 * this prevents timer callbacks from entering an unregistered region during
+	 * cold construction or Restart. Cold/Restart reset
+	 * entry points differ only in PRAM retention and the restart-only frontend
+	 * shadow hook; neither accepts a second topology selector or callback bag. */
+	bool ConfigureCore(const NewWorldCoreConfig &config);
+	void ResetCoreCold();
+	void ResetCoreForRestart();
+	void BindCore();
+	/* Registration is deliberately split at the existing device boundaries.
+	 * This preserves the established bus order while later S2 slices move ATI
+	 * and PCI behind the composition object. Each phase is
+	 * one-shot: MMIOBus has no rollback, so retrying after a partial failure
+	 * would create duplicate regions and conceal the original construction bug. */
+	bool RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config);
+	bool ConfigureStorage(const NewWorldStorageConfig &config);
+	void ResetStorage();
+	bool RegisterStorageMMIO(const NewWorldStorageMMIOConfig &config);
+	bool ConfigureUSB(const NewWorldUSBConfig &config);
+	void ResetUSB();
+	void BindUSBIRQ(UsbOhciIRQFn fn, void *opaque);
+	bool RegisterUSBMMIO(const NewWorldUSBMMIOConfig &config);
+	/* Called with the OHCI region locked by the frontend scheduler. Attachment
+	 * waits for the real guest readiness signals; FrameTick returns whether a
+	 * HID report was consumed so closed-loop input can retire its old target. */
+	bool USBHotplugTick();
+	bool USBFrameTick();
+	bool ConfigureDisplay(const NewWorldDisplayConfig &config);
+	void ResetDisplay();
+	void BindDisplayIRQ(NSDisplayIRQOutputFn fn, void *opaque);
+	bool RegisterDisplayMMIO(NewWorldMMIORegisterFn register_region);
+	void DisplayVBLTick();
+	void QuiesceDisplay();
+	/* The scheduler remains a host service, but timer identities are machine
+	 * lifecycle state. Configure once after device topology, then use the same
+	 * idempotent Start/Stop pair for cold boot, Restart, shutdown, and atexit. */
+	bool ConfigureProducers(const NewWorldProducerConfig &config);
+	bool StartProducers();
+	void StopProducers();
+	/* Runtime configuration freezes the remaining frontend seams once. Reset,
+	 * Bind, Start, and Stop then form the one non-ATI lifecycle used by both
+	 * cold construction and guest Restart. Storage resources are deliberately
+	 * excluded from StopRuntime and survive until final StopStorage. */
+	bool ConfigureRuntime(const NewWorldRuntimeConfig &config);
+	void ResetRuntimeForRestart();
+	void BindRuntime();
+	bool StartRuntime();
+	void StopRuntime();
+
+	bool OpenAtaBackend(const char *path);
+	bool OpenAtaSlaveBackend(const char *path);
+	bool OpenSharedAtapiBackend(const char *path);
+	bool OpenSharedAtapiZipBackend(const char *path, bool writable);
+	bool OpenStandaloneAtapiBackend(const char *path);
+	bool OpenUSBMassStorageBackend(const char *path);
+	/* The caller opens incoming media before taking the ATA region lock. This
+	 * method adopts it under that lock and returns the retired backend for close
+	 * afterward, so neither host I/O nor close occurs while the lock is held. */
+	bool ExchangeSharedAtapiMedia(AtapiBackend *incoming, bool insert,
+	                              bool require_empty, AtapiBackend *retired,
+	                              bool *occupied, uint64_t *generation);
+	void StopStorage();
+
+	/* These mutable device references are temporary adapter seams for frontend
+	 * runtime diagnostics and input delivery (tracked by #925). Some device
+	 * structs contain borrowed backend descriptors; frontend code must not retain
+	 * or mutate those fields, and the source audit pins its current consumers. */
+	SCC8530 &scc() { return scc_; }
+	VIA6522 &via() { return via_; }
+	CudaDevice &cuda() { return cuda_; }
+	ADBStub &adb() { return adb_; }
+	OpenPICDevice &openpic() { return openpic_; }
+	UsbOhci &usb_ohci() { return usb_ohci_; }
+	UsbHidMouse &usb_hid_mouse() { return usb_hid_mouse_; }
+	UsbMassStorage &usb_mass_storage() { return usb_mass_storage_; }
+	NSDisplayDevice &display() { return display_; }
+	AtaDevice &ata() { return ata_; }
+	AtapiDevice &atapi() { return atapi_; }
+	DbdmaChannel &ata_dbdma() { return ata_dbdma_; }
+	NewWorldBackendInfo AtaBackendInfo() const;
+	NewWorldBackendInfo AtaSlaveBackendInfo() const;
+	NewWorldBackendInfo SharedAtapiBackendInfo() const;
+	NewWorldBackendInfo StandaloneAtapiBackendInfo() const;
+	/* Snapshot only backend-owned diagnostic counters. File handles stay private,
+	 * and an unarmed/non-file source remains explicitly unqualified. */
+	void CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const;
+	/* buffer must provide ATA_SECTOR_SIZE bytes. Keeping the read operation on
+	 * the owner avoids leaking a mutable host-file handle merely for APM probes. */
+	bool ReadAtaBackendSector(uint64_t lba, void *buffer) const;
+
+private:
+	struct ProducerCallbackContext {
+		NewWorldMachine *machine;
+		uint32_t generation;
+	};
+	NewWorldMachine(const NewWorldMachine &);
+	NewWorldMachine &operator=(const NewWorldMachine &);
+	void ResetConfiguredCore(bool preserve_cuda_pram, bool restart);
+	static void DisplayProducerLocked(void *opaque);
+	static void DisplayQuiesceLocked(void *opaque);
+	static void USBHotplugProducerLocked(void *opaque);
+	static void USBFrameProducerLocked(void *opaque);
+	static void USBProducerBarrierLocked(void *opaque);
+
+	SCC8530 scc_;
+	VIA6522 via_;
+	CudaDevice cuda_;
+	ADBStub adb_;
+	OpenPICDevice openpic_;
+	UsbOhci usb_ohci_;
+	UsbHidMouse usb_hid_mouse_;
+	UsbMassStorage usb_mass_storage_;
+	UsbMassStorageBackend usb_mass_storage_backend_;
+	NSDisplayDevice display_;
+	AtaDevice ata_;
+	AtapiDevice atapi_;
+	DbdmaChannel ata_dbdma_;
+	AtaBackend ata_backend_;
+	AtaBackend ata_slave_backend_;
+	AtapiBackend shared_atapi_backend_;
+	AtapiBackend standalone_atapi_backend_;
+	bool ata_backend_open_;
+	bool ata_slave_backend_open_;
+	bool shared_atapi_backend_open_;
+	bool standalone_atapi_backend_open_;
+	bool usb_mass_storage_backend_open_;
+	/* Identity epochs change whenever an owned backend slot adopts or retires a
+	 * handle. Counters can repeat after replacement; epochs prevent that ABA
+	 * from qualifying as one continuous phase. */
+	uint64_t storage_backend_generations_[4];
+	bool core_configured_;
+	bool core_openpic_enabled_;
+	NewWorldCoreConfig core_config_;
+	bool storage_configured_;
+	bool usb_configured_;
+	bool usb_mmio_registration_attempted_;
+	uint32_t usb_hid_ready_ticks_;
+	bool usb_hid_mouse_connected_;
+	uint32_t usb_mass_storage_ready_ticks_;
+	bool usb_mass_storage_connected_;
+	bool display_configured_;
+	bool display_configuration_set_;
+	bool display_mmio_registration_attempted_;
+	bool producers_configured_;
+	bool producers_running_;
+	std::atomic<uint32_t> producer_generation_;
+	NewWorldProducerConfig producer_config_;
+	bool runtime_configured_;
+	NewWorldRuntimeConfig runtime_config_;
+	uint32_t display_vbl_timer_;
+	uint32_t usb_hid_timer_;
+	uint32_t usb_frame_timer_;
+	bool core_mmio_registration_attempted_;
+	bool storage_mmio_registration_attempted_;
+	NewWorldStorageConfig storage_config_;
+	NewWorldUSBConfig usb_config_;
+	MMIODevice macio_mmio_;
+	MMIODevice scc_mmio_;
+	MMIODevice via_mmio_;
+	MMIODevice openpic_mmio_;
+	MMIODevice ata_mmio_;
+	MMIODevice ata_dbdma_mmio_;
+	MMIODevice atapi_mmio_;
+	MMIODevice usb_mmio_;
+	MMIODevice display_mmio_;
+};
+
+#endif

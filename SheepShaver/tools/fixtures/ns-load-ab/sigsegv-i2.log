@@ -1,0 +1,7 @@
+# excerpt of /Users/Shared/macemu/dumps/i-instruments-20260917/I2/boot.log -- only lines the ns-load-ab classifier reads, original order
+SIGSEGV
+  pc 0x10109352c
+  ea 0x440098000053
+[RATE-HEALTH] windows=147 span_s=149.076 blocks=79556244 overall_blocks_per_s=533661
+[RATE-HEALTH] cpu_per_wall mean=1.030 min=0.856 max=1.256 overall=1.030 (denominator=147 windows; RUSAGE_SELF, all threads)
+[DUMP-DONE] atexit dumps complete

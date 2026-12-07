@@ -1,0 +1,2 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  [0] ''                             document (   0,   0)-(   0,   0) CLICKABLE suspect <- FRONT

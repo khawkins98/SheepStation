@@ -1,0 +1,534 @@
+[
+  {
+    "name": "legacy empty",
+    "value": [],
+    "valid": true
+  },
+  {
+    "name": "schema2 empty",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [],
+      "incarnations": {}
+    },
+    "valid": true
+  },
+  {
+    "name": "legacy preserves profiles",
+    "value": [
+      {
+        "id": "own.sheepvm",
+        "machine_target": "newworld",
+        "media_rom": {
+          "family": "newworld-922"
+        },
+        "system_disk": "/private/own.sheepvm/Mac.dsk"
+      },
+      {
+        "id": "other.sheepvm",
+        "unknown_future_profile_field": {
+          "preserve": true
+        }
+      }
+    ],
+    "valid": true
+  },
+  {
+    "name": "schema2 preserves profiles",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        },
+        {
+          "id": "other.sheepvm",
+          "unknown_future_profile_field": {
+            "preserve": true
+          }
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "other.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "null",
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "string",
+    "value": "profiles",
+    "valid": false
+  },
+  {
+    "name": "number",
+    "value": 2,
+    "valid": false
+  },
+  {
+    "name": "object",
+    "value": {},
+    "valid": false
+  },
+  {
+    "name": "profiles-only",
+    "value": {
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "null profile",
+    "value": [
+      null
+    ],
+    "valid": false
+  },
+  {
+    "name": "array profile",
+    "value": [
+      []
+    ],
+    "valid": false
+  },
+  {
+    "name": "missing id",
+    "value": [
+      {}
+    ],
+    "valid": false
+  },
+  {
+    "name": "nonstring id",
+    "value": [
+      {
+        "id": 7
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "empty id",
+    "value": [
+      {
+        "id": ""
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "dot",
+    "value": [
+      {
+        "id": "."
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "dotdot",
+    "value": [
+      {
+        "id": ".."
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "slash",
+    "value": [
+      {
+        "id": "foreign/own.sheepvm"
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "backslash",
+    "value": [
+      {
+        "id": "foreign\\own.sheepvm"
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "nul",
+    "value": [
+      {
+        "id": "own\u0000.sheepvm"
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "oversize utf8",
+    "value": [
+      {
+        "id": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "duplicate legacy",
+    "value": [
+      {
+        "id": "own.sheepvm",
+        "machine_target": "newworld",
+        "media_rom": {
+          "family": "newworld-922"
+        },
+        "system_disk": "/private/own.sheepvm/Mac.dsk"
+      },
+      {
+        "id": "own.sheepvm",
+        "machine_target": "newworld",
+        "media_rom": {
+          "family": "newworld-922"
+        },
+        "system_disk": "/private/own.sheepvm/Mac.dsk"
+      }
+    ],
+    "valid": false
+  },
+  {
+    "name": "unknown schema",
+    "value": {
+      "schema": 3,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "boolean schema",
+    "value": {
+      "schema": true,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "short revision",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "uppercase revision",
+    "value": {
+      "schema": 2,
+      "revision": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "revision newline",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "profiles object",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": {},
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "incarnations null",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": null
+    },
+    "valid": false
+  },
+  {
+    "name": "incarnations array",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": []
+    },
+    "valid": false
+  },
+  {
+    "name": "missing incarnation",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {}
+    },
+    "valid": false
+  },
+  {
+    "name": "wrong incarnation key",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "foreign.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "extra incarnation",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "foreign.sheepvm": "cccccccccccccccccccccccccccccccc"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "bad incarnation token",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "not-a-token"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown envelope field",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "extra": true
+    },
+    "valid": false
+  },
+  {
+    "name": "missing envelope field",
+    "value": {
+      "schema": 2,
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate schema2",
+    "value": {
+      "schema": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profiles": [
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        },
+        {
+          "id": "own.sheepvm",
+          "machine_target": "newworld",
+          "media_rom": {
+            "family": "newworld-922"
+          },
+          "system_disk": "/private/own.sheepvm/Mac.dsk"
+        }
+      ],
+      "incarnations": {
+        "own.sheepvm": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "255 byte id",
+    "value": [
+      {
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    ],
+    "valid": true
+  }
+]

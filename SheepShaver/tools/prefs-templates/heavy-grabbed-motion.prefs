@@ -1,0 +1,15 @@
+# Measurement template for NS_INPUT_MOTION_TRACE (captured-mouse motion scaling).
+#
+# Identical to ss-slot-boot.sh's built-in newworld diagnostic prefs, plus
+# `init_grab true` so the emulator grabs the mouse at startup and the RELATIVE
+# motion path is exercised without needing a synthetic Ctrl-F5 keystroke.
+#
+# `hardcursor` must stay false/absent: grab_mouse() at init is skipped when it
+# is set (see driver_base ctor in shared/SDL/video_sdl3.cpp).
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+bootdriver -62
+ramsize 268435456
+nogui true
+machine newworld
+init_grab true

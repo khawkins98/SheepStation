@@ -22,7 +22,9 @@
  */
 
 
+#include <stdlib.h>
 #include "sysdeps.h"
+#include "../SDL/sdl3_managed_controls.h"
 
 // The _UINT64 define is needed to guard against a typedef mismatch with Snow Leopard headers.
 #define _UINT64
@@ -30,7 +32,7 @@
 #include <Cocoa/Cocoa.h>
 #include "VMSettingsController.h"
 
-#include <SDL.h>
+#include "my_sdl.h"
 
 @interface SheepShaverMain : NSObject
 {
@@ -110,6 +112,8 @@
 
 void prefs_init(void)
 {
+	if (ns_console_is_native_sdl3_env(getenv("NS_CONSOLE_MANAGED")))
+		return;
 	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 #if SDL_VERSION_ATLEAST(2,0,0)
 	for (NSMenuItem *sub_item in [NSApp mainMenu].itemArray[0].submenu.itemArray) {

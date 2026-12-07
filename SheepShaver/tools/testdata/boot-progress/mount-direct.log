@@ -1,0 +1,4 @@
+[S2B-LOADER] placed 2 PT_LOAD from '/fixture/MacOS.elf' (family=newworld entry=0x20f078 image-top=0x210000, bytes=4096)
+[DR68K] first instruction: r24=0x50000002 ppc_block=0x503244d4 — 68k DR emulator started
+[ATA-ACCEPT] boot-vcb=PASS ptr=00001000 sig=4244 drive=1 refnum=-1
+[NW-PROG sched]    dec_expiries=200  DONE  scheduler liveness: 5-6=long-park, >=40=baseline-healthy, >=200=milestone-done

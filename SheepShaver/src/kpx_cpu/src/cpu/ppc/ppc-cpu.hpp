@@ -34,6 +34,12 @@
 #endif
 #include "cpu/ppc/ppc-instructions.hpp"
 #include <vector>
+#ifdef SHEEPSHAVER
+#include "vector_unavailable.h"   /* #2211 pinned-site list only (exact_instruction) */
+#include "vec_unavailable_nk.h"
+
+struct ExcEntryPlan;
+#endif
 
 class powerpc_cpu
 #ifndef SHEEPSHAVER
@@ -245,11 +251,35 @@ private:
 
 	// Check special CPU flags
 	bool check_spcflags();
+	inline bool spcflags_needs_check() const;
 
 	// Current execute() nested level
 	int execute_depth;
 
 public:
+
+	// M3a Task 4: execute() nesting-depth accessor for the deliverability gate
+	// (depth == 1 means check_spcflags is running inside the outermost execute()).
+	// Trivial public getter only — no powerpc_registers change (no JIT offset impact).
+	int current_execute_depth() const { return execute_depth; }
+	// #2967 fixture hook (NS_TEST_JIT_FLUSH_WAKE only): run the real check_spcflags() as if at
+	// execute depth `depth`, so the offline fixture can drive the wake-bit clear rule.  No
+	// production caller; the depth is restored before returning.
+	bool test_check_spcflags_at_depth(int depth) {
+		const int saved = execute_depth; execute_depth = depth;
+		const bool r = check_spcflags();
+		execute_depth = saved; return r;
+	}
+	// #2975 fixture hook (NS_TEST_HOST_QUIT_DEPTH only): run `fn` as if `depth` execute()
+	// scopes were already open, so a nested entry it makes (execute_macos_code, execute_ppc)
+	// runs through the real execute() one level deeper and returns through its real depth
+	// decrement.  The offline harness cannot run an EmulOp that calls back into the guest,
+	// so this stands in for the outer level.  No production caller; the depth is restored.
+	template <class F> void test_run_at_depth(int depth, F fn) {
+		const int saved = execute_depth; execute_depth = depth;
+		fn();
+		execute_depth = saved;
+	}
 
 	// Initialization & finalization
 	void initialize();
@@ -285,9 +315,72 @@ public:
 	// Start emulation loop
 	void execute(uint32 entry);
 	void execute();
+#ifdef SHEEPSHAVER
+	// Fixture observation only: avoids the legacy sentinel-writing register scan.
+	const powerpc_registers *ns_test_native_ab_registers() const { return &regs(); }
+
+	// #1286 prototype, NS_VEC_GATE=1 (default off; vec_unavailable_nk.h).
+	// When armed, init_decoder_entry() points every gated AltiVec decode entry
+	// here and keeps the real handler in vec_gate_real[ii_index]. This one
+	// wrapper is the whole MSR[VEC] check: the decode-cache and do_interpret
+	// lanes call it through ii_table. Both A64 compile_one() callers compile
+	// gated words natively behind one MSR test per block; when the unit is off
+	// that test sends the word here through the inline interpreter bridge.
+	void execute_vec_gated(uint32 opcode);
+private:
+	// Aligned with ii_table (one entry per decode entry) and empty unless armed.
+	std::vector<execute_fn> vec_gate_real;
+public:
+#endif
+
+#ifdef SHEEPSHAVER
+	// NS_M18_COLDINIT_KDP_TRACE (default-OFF): interp-path cold-init KDP tracer.
+	// Spec docs/archive/2026-06/newsheep-dr68k/2026-06-17-m1-live-kdp-task0.md §7 sub-step 1.
+	void cikdp_trace_check(uint32 cur_pc);
+	// NS_M18_DECODE_TRACE (default-OFF): GENERAL decode-cache PC tracer with
+	// built-in always-on LIVENESS anchors (fail-loud). The NK cold-init runs in
+	// the PPC_DECODE_CACHE interpreter loop (bi->di[k].execute()), invisible to
+	// BOTH NS_PROBE_PC (JIT block-entry) AND the do_interpret cikdp hook — this
+	// is the only probe that sees it. See ppc-cpu.cpp for the full lesson +
+	// DIAGNOSTICS.md "probe blindness".
+	//   dtrace_block_has_target(): cheap per-block gate for the slow per-insn loop.
+	//   dtrace_probe_instr(): logs target fields / counts anchor hits at exact PC.
+	bool dtrace_block_has_target(uint32 start, int size);
+	void dtrace_probe_instr(uint32 cur_pc, bool isi_attempt = false);
+    void dtrace_exact_observation(uint32 cur_pc, unsigned unit, uint32 opcode);
+	// JIT block-entry containment hook: most NK code runs JIT-compiled, so the
+	// liveness anchors fire here, not via the decode-cache path. Without this the
+	// fail-loud summary would falsely warn DEAD when the instrument is fine.
+	void dtrace_block_entry_check(uint32 block_start_pc);
+	void dtrace_log_target(int idx, uint32 cur_pc, unsigned unit, uint32 fetched_opcode);
+	void dtrace_count_anchor(uint32 cur_pc, unsigned unit);
+#endif
+
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	// Inline interpreter-call bridge for the AArch64 JIT: decode+execute one
+	// PPC instruction via the interpreter handler (dyngen do_generic analogue).
+	// Public so the extern "C" shim in ppc-cpu.cpp can reach private decode().
+	void jit_interp_one(uint32 opcode, uint32 pc_val);
+    // Opt-in fixture observer, including interpreter bridges inside native code.
+    // A native return alone cannot prove that its PPC semantics stayed native.
+    uint64_t *pragmatic_bridge_counter_for_test = nullptr;
+    void set_pragmatic_bridge_counter_for_test(uint64_t *counter) {
+        pragmatic_bridge_counter_for_test = counter;
+    }
+	// Register this cpu as the target of the inline-interpreter-call bridge.
+	// execute() does this automatically; the NS_TEST_JIT harness drives the JIT
+	// without going through execute() and must call this first.
+	void jit_set_active();
+#endif
+
+	/* #1151 NS_M18_ATA_CALLER (read-only diagnostic).  Copies the architectural
+	 * GPR file plus LR/CTR/PC out for a host-side observer.  Changes no state;
+	 * public so the extern "C" shim below can reach the protected lr()/ctr(). */
+	void ns_m18_arch_snapshot(uint32 *gprs_out, uint32 *lr_out,
+	                          uint32 *ctr_out, uint32 *pc_out) const;
 
 	// Interrupts handling
-	void trigger_interrupt();
+	uint32 trigger_interrupt();
 	
 	// Set VALUE to register ID
 	void set_register(int id, any_register const & value);
@@ -295,13 +388,49 @@ public:
 	// Get register ID
 	any_register get_register(int id);
 
+	// SPRG0-3 direct accessor (public: host-side supervisor-environment setup, e.g. Trampoline
+	// emulation in init_emul_ppc). i in [0,3].
+	uint32 & sprg_reg(int i) { return regs().sprg[i]; }
+	uint32 & sdr1_reg() { return regs().sdr1; }
+	uint32 & bat_reg(int i) { return regs().bat[i]; }
+	uint32 & srr0_reg() { return regs().srr0; }
+	uint32 & srr1_reg() { return regs().srr1; }
+	uint32 & sr_reg(int i) { return regs().sr[i]; }   // Wave 0
+	uint32 & msr_reg() { return regs().msr; }          // Wave 0
+	/* Architectural MSR writes must also update the live MMU shadow. Keeping
+	 * that invariant here prevents exception entry from leaving later address
+	 * translation with stale IR/DR state. */
+	void set_msr_architectural(uint32 value, const char *caller = __builtin_FUNCTION());
+#ifdef SHEEPSHAVER
+	void apply_exception_entry(const ExcEntryPlan &plan, const char *srr_kind = nullptr,
+	                           const char *srr_site = nullptr);
+	/* #3117 WP4 step 4 (NS_WP4_PROGRAM_EXC, default off): enter the live NanoKernel
+	 * program vector for an illegal or privileged cause. False = not delivered; the
+	 * caller then runs its old lenient behaviour. See ns_wp4_program_exc.h. */
+	bool wp4_program_exception(uint32 opcode, int cause);
+	/* #3599: G3/750 has no AltiVec unit; AltiVec opcodes deliver 0x700 PROGRAM
+	 * illegal-instruction via the live NK vector without logging generic illegals. */
+	bool deliver_g3_altivec_program_exception(uint32 opcode);
+#endif
+	uint32 & dsisr_reg() { return regs().dsisr; }
+	uint32 & dar_reg() { return regs().dar; }
+
 	// Set syscall callback
 	void set_syscall_callback(syscall_fn fn) { execute_do_syscall = fn; }
 
 	// Caches invalidation
 	void invalidate_cache();
 	void invalidate_cache_range(uintptr start, uintptr end);
+	void invalidate_cache_range(uintptr start, uintptr end,
+	                           uint32 source_pc, uint32 source_kind);
 private:
+#ifdef SHEEPSHAVER
+	bool wp3_line_exact_irq_boundary() const;
+	enum class MsrIrqSite { mtmsr, rfi };
+	bool represent_msr_irq(uint32 old_msr, uint32 new_msr, MsrIrqSite site);
+	void present_exact_msr_irq();
+	bool wp3_exact_msr_poll_pending = false;
+#endif
 	struct { uintptr start, end; } cache_range;
 
 protected:
@@ -354,6 +483,10 @@ private:
 	// Block lookup table
 	typedef powerpc_block_info block_info;
 	block_cache< block_info, lazy_allocator > my_block_cache;
+#ifdef SHEEPSHAVER
+	/* #1621 S3 (NS_M18_XLATE): the decode cache's translation check (ppc-cpu.cpp). */
+	int ns_xlate_dcache_gate(block_info *bi, uint8 *mode, uint32 *pa);
+#endif
 
 #if PPC_DECODE_CACHE
 	// Decode Cache
@@ -433,6 +566,16 @@ private:
 	template< class Rc >
 	void execute_mffs(uint32 opcode);
 	void execute_mfmsr(uint32 opcode);
+	void execute_mtmsr(uint32 opcode);   // Wave 0: SR/MSR stored state
+	void execute_mtsr(uint32 opcode);
+	void execute_mtsrin(uint32 opcode);
+	void execute_mfsr(uint32 opcode);
+	void execute_mfsrin(uint32 opcode);
+	/* #1621 S3: TLB management.  Unarmed (NS_M18_XLATE unset) each one is exactly
+	 * execute_illegal(opcode), the route these opcodes took while undecoded. */
+	void execute_tlbie(uint32 opcode);
+	void execute_tlbia(uint32 opcode);
+	void execute_tlbsync(uint32 opcode);
 	template< class SPR >
 	void execute_mfspr(uint32 opcode);
 	template< class TBR >
@@ -446,7 +589,7 @@ private:
 	void execute_syscall(uint32 opcode);
 	template< bool OC >
 	void execute_fp_compare(uint32 opcode);
- 	template< class RA, class RB, bool LD, bool DB, bool UP >
+	template< class RA, class RB, bool LD, bool DB, bool UP, bool INTEGER_WORD = false >
 	void execute_fp_loadstore(uint32 opcode);
 	template< class RN, class Rc >
 	void execute_fp_int_convert(uint32 opcode);
@@ -455,7 +598,9 @@ private:
 	template< class RA, class RB >
 	void execute_icbi(uint32 opcode);
 	void execute_isync(uint32 opcode);
+	void execute_rfi(uint32 opcode);
 	void execute_invalidate_cache_range();
+	void execute_invalidate_cache_range(uint32 source_pc, uint32 source_kind);
 	static void call_execute_invalidate_cache_range(powerpc_cpu * cpu);
 	template< class RA, class RB >
 	void execute_dcbz(uint32 opcode);
@@ -467,6 +612,21 @@ private:
 	void execute_vector_store(uint32 opcode);
 	void execute_mfvscr(uint32 opcode);
 	void execute_mtvscr(uint32 opcode);
+	void execute_vaddfp(uint32 opcode);
+	void execute_vsubfp(uint32 opcode);
+	void execute_vmaddfp(uint32 opcode);
+	void execute_vnmsubfp(uint32 opcode);
+	void execute_vmaxfp(uint32 opcode);
+	void execute_vminfp(uint32 opcode);
+	void execute_vrefp(uint32 opcode);
+	void execute_vrsqrtefp(uint32 opcode);
+	void execute_vlogefp(uint32 opcode);
+	template< class OP, int C1 >
+	void execute_vector_fp_compare(uint32 opcode);
+	template< class OP >
+	void execute_vector_explog(uint32 opcode);
+	template< class OP >
+	void execute_vector_directional_round(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC, class Rc, int C1 >
 	void execute_vector_arith(uint32 opcode);
 	template< class OP, class VD, class VA, class VB, class VC >
@@ -504,15 +664,119 @@ private:
  *	Interrupts handling
  **/
 
-inline void powerpc_cpu::trigger_interrupt()
+inline uint32 powerpc_cpu::trigger_interrupt()
 {
 #if PPC_CHECK_INTERRUPTS
-	spcflags().set(SPCFLAG_CPU_TRIGGER_INTERRUPT);
+	return spcflags().set(SPCFLAG_CPU_TRIGGER_INTERRUPT);
+#else
+	return 0;
 #endif
 }
 
 #ifdef SHEEPSHAVER
 extern void HandleInterrupt(powerpc_registers *r);
+/* M3a Task 4: real DEC exception delivery hook (sheepshaver_glue.cpp).
+ * Called from check_spcflags' HANDLE arm on the newworld profile, BEFORE the
+ * legacy HandleInterrupt path. Returns true iff a pending DEC exception was
+ * delivered in place (live regs mutated; the dispatcher re-derives from pc()).
+ * Returns false when nothing is pending or delivery was deferred (EE off /
+ * execute_depth > 1) — the caller then falls through to the legacy path. */
+extern bool SheepExcDeliverPending(void);
+/* NS_M18 S3 (Operation NewSheep) T2: the host->NK EXT-injection shim
+ * (LOAD-BEARING). Called from check_spcflags' HANDLE arm on the newworld profile
+ * UNDER NkSupervisorEnabled() (default OFF), BEFORE the legacy
+ * SheepExcDeliverPending() path. Polls the KEPT host-IRQ pending flag, resolves
+ * the NK's real EXT vector from the live KDP table (KDP+0x374), and injects via
+ * ExcEnter(EXC_EXTERNAL) re-pointed at the NK vector (NOT g_exc_entry_table).
+ * Returns true iff an EXT was injected; false when nothing pending, deferred, or
+ * the vector is unresolved (install not run — EXPECTED pre-S2b). Inert at
+ * default OFF (never called paravirtual or gated-OFF newworld). */
+extern bool SheepExcDeliverExtInjection(void);
+extern bool SheepExcDeliverDecInjection(void);   // NS_M18 S3: DEC-only delivery (current SPRG3 + 0x24)
+/* #888: apply an ARM/FREEZE postmortem request while all architectural state
+ * belongs to the emulation thread. The callback only observes the supplied
+ * register image; it never changes guest state. */
+extern void SheepSfxCapsuleApplyPending(const powerpc_registers &regs);
+/* NS_M18 S3 (Operation NewSheep) master gate (defined in ppc-cpu.cpp). True iff
+ * NS_M18_NK_SUPERVISOR is set AND MachineProfileIsNewWorld(); resolved ONCE at
+ * boot (default OFF => false). Consumers OUTSIDE the CPU TU (sheepshaver_glue.cpp
+ * T3 retirement) call this; the pure machine/ modules (virt_clock/event_sched)
+ * stay gate-symbol-free (their standalone unit tests don't link ppc-cpu.o) and
+ * are yielded via setters the gated glue path flips. */
+extern bool NkSupervisorEnabled(void);
+/* NS_M18 S1 T2 gate: live paged-MMU active (NS_M18_PAGED_MMU ∧ NkSupervisorEnabled).
+ * Defined in ppc-cpu.cpp; consulted at the T3 interception sites + the T4 consult. */
+extern bool PagedMmuEnabled(void);
+/* M3a Task 4 telemetry: out[0]=delivered_dec, out[1]=deferred_ee, out[2]=deferred_depth.
+ * M6a W2: out[3]=deferred_native (DEC fence during MixedMode native excursions).
+ * NK-syscall-surface Task A: out[4]=delivered_sc (plan rev 2 P-M4).
+ * FE1F-service-surface Task A: out[5]=delivered_program (the 6th exc= field).
+ * Wave-2 W2-3: out[6]=delivered_ext (7th field, appended LAST; emitters print
+ * it only when SheepExcExtConfigured() so gated-off tuples stay byte-identical). */
+extern "C" void SheepExcStats(uint64_t out[7]);
+/* Wave-2 W2-3: the level-held EXC_EXTERNAL source (the OpenPIC output flag,
+ * single-copy-atomic — sheepshaver_glue.cpp owns it; main_unix's PIC output
+ * callback writes it via SheepExcExtSetPending + kicks the CPU thread on the
+ * assert edge, rev 2 F5). SheepExcExtPending: lock-free sample for the
+ * delivery hook + the EE-edge re-raise sites. SheepExcExtConfigured: gates
+ * the exc= tuple's 7th field (set once at PIC bring-up / harness knob). */
+extern "C" int SheepExcExtPending(void);
+/* #2067 NS_NESTED_STUCK_MS watchdog, defined in sheepshaver_glue.cpp
+ * (decision: ns_nested_stuck.h); powerpc_cpu::execute() records nested levels. */
+extern uint32_t ns_nested_stuck_ms;
+void ns_nested_stuck_enter(int new_depth, uint32 caller_pc, uint32 entry_pc, uint32 r24);
+extern "C" int SheepExcExtConfigured(void);
+extern "C" void SheepExcExtSetPending(int asserted);
+extern "C" void SheepExcExtConfigure(void);
+/* M7 Task A (interrupt-injection): the HOST interrupt source — a dedicated
+ * deliver-once-per-assert-edge typed receipt beside the PIC level (THIRD
+ * semantics; C1 level-held stays PIC-only). The device thread publishes a
+ * monotonic receipt and only the CPU thread may consume that exact generation
+ * after applying the architectural entry; host_ext_input.cpp owns the atomics.
+ * main_unix's SetInterruptFlag newworld arm asserts it (Assert returns 1 on a
+ * true 0->1 edge — the caller kicks on exactly those), ClearInterruptFlag
+ * retires it when InterruptFlags reaches 0, and the delivery hook consumes it
+ * at EXT delivery. Configure() also configures the EXT seam (7th exc= field).
+ * FormatStats returns 0 unless enabled — gated-off output byte-identical. */
+extern "C" int SheepExcHostIrqPending(void);
+// Source presence only. The tick retry and vector delivery have their own gates.
+bool ExcAsyncPending();
+extern "C" int SheepExcHostIrqEnabled(void);
+extern "C" int SheepExcHostIrqAssert(void);
+extern "C" void SheepExcHostIrqDeassert(void);
+extern "C" void SheepExcHostIrqConfigure(void);
+extern "C" int SheepExcHostIrqFormatStats(char *buf, int len);
+/* NK-syscall-surface Task A: the sc-side vector-stub shim (sheepshaver_glue.cpp).
+ * Called from execute_syscall's newworld arm when the syscall entry is RESOLVED,
+ * before the architectural transition is applied (the DEC-shim seam precedent —
+ * MACHINE-LAYER-PLAN §2d keeps powerpc_cpu honest). Architectural effect is
+ * exactly two SPR writes (SPRG1:=caller r1, SPRG2:=caller LR — the real 0xC00
+ * vector stub's postconditions, Q-S2); selector_r0 is telemetry only.
+ * resolved_entry (#1252): the ACTUAL vector this delivery used (the caller's
+ * ExcTransition.pc — g_exc_entry_table.syscall_entry under the legacy path,
+ * or the live KDP-resolved vector under NkSupervisorEnabled()); the shim only
+ * logs it, it does not re-resolve or consult g_exc_entry_table itself. */
+extern "C" void SheepExcSyscallShim(uint32 caller_r1, uint32 caller_lr, uint32 selector_r0,
+                                    uint32 resolved_entry);
+/* FE1F-service-surface Task A: the 0x700-side vector-stub shim (sheepshaver_glue.cpp)
+ * — the sc-shim's sibling. Called from execute_illegal's newworld trap arm when the
+ * program entry is RESOLVED, before the transition is applied. Architectural effect
+ * is exactly the same two SPR writes (SPRG1:=caller r1, SPRG2:=caller LR — the 0x700
+ * handler's save helper 0x50313d40 consumes both, [STATIC] raw==patched);
+ * trap_word/srr0 are telemetry (slot-id decode + the relocated Task-T slot-15
+ * exhaustion diagnostic). resolved_entry (#1252): the ACTUAL vector this delivery
+ * used (the caller's ExcTransition.pc), same caveat as the sc shim above — under
+ * NkSupervisorEnabled() this is the live KDP-resolved vector, NOT the NULLED
+ * g_exc_entry_table.program_entry field. */
+extern "C" void SheepExcProgramShim(uint32 caller_r1, uint32 caller_lr,
+                                    uint32 trap_word, uint32 srr0,
+                                    uint32 resolved_entry);
+extern "C" bool SheepExcProgramTrapLatched(uint32 caller_r1, uint32 trap_word,
+                                           uint32 srr0, uint32 sdr1,
+                                           uint32 *out_vec);
+/* NS_M18 S3-impl T4 (Operation NewSheep): the sc/program LIVE-vector resolvers
+ * (sheepshaver_glue.cpp) are declared in exc_core.h (the ExcTransition home), which
+ * ppc-execute.cpp includes alongside this header. */
 #endif
 
 #endif /* PPC_CPU_H */

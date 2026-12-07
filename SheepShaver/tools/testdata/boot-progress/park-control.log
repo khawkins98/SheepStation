@@ -1,0 +1,4 @@
+[S2B-LOADER] placed 2 PT_LOAD from '/fixture/MacOS.elf' (family=newworld entry=0x20f078 image-top=0x210000, bytes=4096)
+[DR68K] first instruction: r24=0x50000002 ppc_block=0x503244d4 — 68k DR emulator started
+[JIT 10.0s] HOT-PC pc=68067ed4 sampled 3 consecutive heartbeats (may be sampling artifact)
+[NW-PROG sched]    dec_expiries=80  OK  scheduler liveness: 5-6=long-park, >=40=baseline-healthy, >=200=milestone-done

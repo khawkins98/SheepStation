@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/ether_unix.cpp
+../../../shared/Unix/ether_unix.cpp

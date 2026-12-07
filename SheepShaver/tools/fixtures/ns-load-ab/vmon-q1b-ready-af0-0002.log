@@ -1,0 +1,40 @@
+# excerpt of /Users/Shared/macemu/dumps/i1760-census-20260923/Q1b/boot.log -- only lines the ns-load-ab classifier reads, original order
+[EXIT-RAMDUMP] ARMED file=/Users/Shared/macemu/dumps/i1760-census-20260923/Q1b-ram-at-exit.bin (no ring; written at exit)
+[SYSV] osVersion=0x0922 (9.2.2)
+[BOOT] idle frontApp='Finder' modal=0 win=0x6ba8f0 title='Desktop' menubar=20 ticks=28502 (475.0s)
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=29152 (485.9s)
+[TERM-DUMP] SIGTERM received - draining atexit dumps from safe context
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[EXIT-RAMDUMP] file=/Users/Shared/macemu/dumps/i1760-census-20260923/Q1b-ram-at-exit.bin RAMSize=10000000 wrote=268435456 unreadable=0 io_failed=0 image=268435456 COMPLETE (guest physical, NATMEM view)
+[RATE-HEALTH] windows=887 span_s=899.248 blocks=80334775 overall_blocks_per_s=89335
+[RATE-HEALTH] cpu_per_wall mean=1.023 min=0.342 max=1.092 overall=1.023 (denominator=887 windows; RUSAGE_SELF, all threads)
+[DUMP-DONE] atexit dumps complete

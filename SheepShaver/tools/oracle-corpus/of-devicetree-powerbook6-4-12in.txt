@@ -1,0 +1,582 @@
+=============================================================================
+Real-Apple Open Firmware capture — PowerBook G4 12" (aluminum), field capture
+=============================================================================
+
+WHAT: a hand-typed `ok`-prompt Open Firmware session on a genuine PowerBook6,4
+(12" PowerBook G4 aluminum), captured 2026-07-12 by me (issue #234 "Capture A"
+field card), in two passes. Transcribed from 9 screen photographs (2026-07-12,
+`Photos-2-001/` + `Photos-2-001(1)/` at capture time — photos not committed,
+proprietary/personal; this transcript is the durable artifact). Pass 1: tree
+shape (`ls`), `devalias`, `printenv`. Pass 2: `.properties` on root, /memory,
+/chosen, /openprom, /pci.
+
+WHY: issue #234 (real-Apple-OF reference for OF-CI RE) asked for exactly this
+capture — "OF prompt CAN give us the device tree (#212 OF-CI fidelity gold)
+and the physical memory map + OF footprint" — typed by hand, screen-photographed,
+no serial/automation available. This is a laptop (PMU, not Cuda), so it is
+NOT the primary PowerMac3,1-aligned reference (see #255: keep target and
+reference aligned — a Cuda-desktop target wants a Cuda-desktop reference).
+Value here is: (1) a second real, PMU-based NewWorld OF tree shape/devalias/
+NVRAM-env corroboration of general OF-CI conventions, corroborating the
+existing PowerBook5,6 sibling tier (`of-devicetree-realmac.json`); (2) an
+in-repo example of the *laptop* device-tree shape (via-pmu, backlight, ADB,
+battery, i2s/sound, vsp/veo video-scaler-output, sep thermal subsystem) that
+the #255 laptop-target discussion referenced as "needs device models we don't
+have" — this is now a concrete example of exactly what those laptop-specific
+nodes look like.
+
+MACHINE IDENTITY — MEASURED (2nd capture pass, same session): root
+`.properties` gives **model="PowerBook6,4"**, `compatible="PowerBook6,4",
+"MacRISC3", "Power Macintosh"`. This is the 12" PowerBook G4 aluminum line
+(1GHz/1.33GHz era). The node-fingerprint inference from the first pass
+(NVDA GPU, dual-ATA, AirPort Extreme, vsp/veo video-scaler-out) is now
+confirmed rather than guessed.
+
+COVERAGE — what was actually typed (per issue #234's Capture-A card):
+  dev /            ls (tree shape) + `.properties` (root props — CAPTURED,
+                   2nd pass, below)
+  ls               full device-tree shape dump — captured
+  dev /memory      `.properties` — CAPTURED, 2nd pass (DIMM geometry, the
+                   physical-RAM datum #234's 2nd comment wanted)
+  dev /chosen      `.properties` — CAPTURED, 2nd pass (ihandle set)
+  dev /openprom    `.properties` — CAPTURED, 2nd pass (OF3 identity)
+  dev /pci         `.properties` — CAPTURED, 2nd pass (UniNorth/AGP host
+                   bridge, the `pci` devalias = /pci@f2000000)
+  devalias         full alias table — captured
+  printenv         full NVRAM environment dump — captured
+
+GAPS vs the #234 Capture-A card: still open — per-node `.properties` on the
+mac-io/ata/via-pmu/nvram chain (i.e. everything *below* `/pci@f2000000` —
+`mac-io`, `via-pmu`, `ata-3`, `nvram`, etc.). Root/memory/chosen/openprom/pci
+are now a property-value tier (model/compatible/reg/ranges/etc, not just
+shape) but the deeper mac-io subtree is still shape-only (from the `ls` tree
+in the first capture). Given the tedium of typing `dev <path> .properties`
+per node by hand (my own observation, 2026-07-12) — see the SPEED-UP note
+below before doing any more of this by hand.
+
+SPEED-UP FOR FUTURE CAPTURES (2026-07-12): typing `.properties` per node at
+the `ok` prompt does not scale past a handful of nodes. Two real alternatives
+that avoid per-node typing entirely:
+1. **Boot the same machine into Mac OS X and run `ioreg -lw0 -p IODeviceTree
+   > devicetree.txt`** — this is the exact "no-typing path" issue #234's
+   original Capture-A comment already named. One command dumps EVERY node's
+   properties (IOKit-derived, one step removed from raw OF, same tier as
+   `of-devicetree-powermac31-sysinfo.json`). A 12" PowerBook G4 cannot boot
+   Mac OS 9 but boots Mac OS X natively — this is the fast path for this
+   exact machine. Transfer the file via USB drive/network share/email (no
+   AirDrop in this OS X era).
+2. **If a NetBSD/OpenBSD/Linux-PPC boot medium is available**, `ofctl -p`
+   (NetBSD, the same tool that produced `of-devicetree-powermac31-ofctl.json`
+   — a RAW OF property-cache dump, higher-fidelity than IOKit) or reading
+   `/proc/device-tree` recursively (Linux) is a single command with no
+   per-node typing, and is the raw-OF tier rather than IOKit-derived.
+Both beat hand-typing `dev <path> .properties` node-by-node at the `ok`
+prompt — reserve manual OF typing for the handful of top-level nodes (root,
+/memory, /chosen, /openprom — as done here) where a full-tree tool isn't
+worth booting into.
+
+OCR/TRANSCRIPTION CAVEATS: transcribed from photographs of an LCD (glare
+visible in several frames); a handful of tokens are ambiguous and flagged
+inline with [sic?]. Do not treat flagged tokens as confirmed values.
+
+=============================================================================
+`ls` — full device-tree shape (root, unindented; children indented by depth)
+=============================================================================
+
+ ok
+0 > dev /  ok
+0 > ls
+ff88c198: /cpus
+ff88c430:   /PowerPC,G4@0
+ff88c888:     /l2-cache
+ff88d7f8: /chosen
+ff88da00: /memory@0
+ff88dd08: /openprom
+ff88dea0:   /client-services
+ff88f1b8: /rom@ff800000
+ff88f3a0:   /boot-rom@fff00000
+ff88f5d0:   /macos
+ff88f6c8: /options
+ff88f7c0: /aliases
+ff8925d0: /packages
+ff8926a0:   /deblocker
+ff893028:   /disk-label
+ff893ae0:   /obp-tftp
+ff89e6e8:   /telnet
+ff89efd0:   /mac-parts
+ff8a0930:   /mac-files
+ff8a3ae0:   /hfs-plus-files
+ff8a8dc0:   /fat-files
+ff8abb98:   /iso-9660-files
+ff8ac9e8:   /bootinfo-loader
+ff8ae688:   /xcoff-loader
+ff8af198:   /pe-loader
+ff8afbd8:   /elf-loader
+ff8b1b60:   /usb-hid-class
+ff8b46c0:   /usb-ms-class
+ff8b73c8:   /usb-audio-class
+ff924f08: /sbp2-disk
+ff928758: /ata-disk
+ff92ad28: /atapi-disk
+ff92d1f0: /bootpath-search
+ff933c48: /terminal-emulator
+ff933d80: /firewire-disk-mode
+ff94a930: /pseudo-hid
+ff94aa20:   /keyboard
+ff94b170:   /mouse
+ff94b6f0:   /eject-key
+ff94bbc0: /pseudo-sound
+ff94bee0: /multiboot
+ff9604a0: /diagnostics
+ff960570: /nvram@fff04000
+ff961cc0: /uni-n@f8000000
+ff961eb0:   /hw-clock
+ff9630a0:   /i2c@f8001000
+ff963c60:     /fan@15c
+ff964188:     /vcc@22
+ff964318:     /remote1-temp@25
+ff9644c0:     /local-temp@26
+ff964660:     /remote2-temp@27
+ff9649a0:     /fan1@28
+ff965908:     /cereal@1c0                          [sic? possibly "serial"]
+ff966038: /pci@f0000000
+ff9c2430:   /uni-north-agp@b
+ff9c2778:     /NVDA,Parent@10
+ff9ef048:       /NVDA,Display-A@0
+ff9f27b0:       /i2c
+ff9efe80:       /NVDA,Display-B@1
+ff967238: /pci@f2000000
+ff969d60:   /mac-io@17
+ff96f960:     /interrupt-controller@40000
+ff96fc20:     /gpio@50
+ff96ffd8:       /modem-reset@1d
+ff970168:       /modem-power@1c
+ff9702f8:       /extint-gpio1@9
+ff970518:       /programmer-switch@11
+ff970720:       /cpu-vcore-select@6b
+ff9708d0:       /gpio4@1e
+ff970e08:       /gpio5@6f
+ff970fe0:       /gpio6@70
+ff9711b8:       /extint-gpio4@5c
+ff971408:       /gpio11@75
+ff971610:       /extint-gpio15@67
+ff971868:     /escc-legacy@12000
+ff971ac8:       /ch-a@12004
+ff971cb0:       /ch-b@12000
+ff971ec0:     /escc@13000
+ff972130:       /ch-a@13020
+ff972da8:       /ch-b@13000
+ff9739a0:     /i2s@10000
+ff973bb8:       /i2s-a@10000
+ff973ed0:         /sound
+ff9f2458:       /i2s-b@11000
+ff974fd8:     /timer@15000
+ff9751b8:     /via-pmu@16000
+ff975410:       /battery@0,0
+ff978c30:       /pmu-i2c
+ff979a38:       /rtc
+ff97a138:       /adb
+ff97a300:         /keyboard@2
+ff97b220:         /mouse@3
+ff97b5d8:         /eject-key
+ff97b7c0:       /power-mgt
+ff9f2e88:         /usb-power-mgt
+ff97bad0:     /battery@0
+ff97bda8:     /backlight@f300
+ff97bf20:     /i2c@18000
+ff97cb08:       /cereal@1c0                          [sic? possibly "serial"]
+ff97d238:       /deq@6a
+ff97d390:     /ata-3@20000
+ff9800e8:       /disk
+ff992360:   /pci80211@12
+ff992e90:   /usb@1a
+ff9f0d50:     /device@1
+ff9f0f00:       /keyboard@0
+ff9f1280:       /mouse@1
+ff99aa30:   /usb@1b
+ff9a2628:   /usb@1b,1
+ff9aa220:   /usb@1b,2
+ff9684a0: /pci@f4000000
+ff9aa7b0:   /ata-6@d
+ff9ada10:     /disk
+ff9ae0b0:   /firewire@e
+ff9bca68:   /ethernet@f
+ff9f30f8:     /ethernet-phy
+ff9696e0: /vsp@f9000000
+ff969a78:   /veo@f9080000
+ff969bc0:   /veo@f9180000
+ff98c090: /sep
+ff98c2b8:   /fans
+ff9f52b0:     /rear-main-enclosure@20
+ff98c478:   /clocks
+ff98c638:   /power-supplies
+ff9f4f18:     /cpu-core@10
+ff98c808:   /device-slots
+ff98c9d8:   /door-lock
+ff98cba0:   /temperatures
+ff9f4448:     /hdd-bottomside@0
+ff9f47e8:     /cpu-topside@1
+ff9f4b80:     /gpu-on-die@2
+ff9f57c0:     /battery@3
+ff98cd70:   /audible-alarm
+ff98cf40:   /thermostats
+ ok
+0 >
+
+=============================================================================
+`devalias` — full alias table
+=============================================================================
+
+0 > dev /memory  ok
+0 > ls
+ ok
+0 > dev /chosen  ok
+0 > dev /openprom  ok
+0 > devalias
+pci0            /pci@f0000000
+agp             /pci@f0000000
+pci1            /pci@f2000000
+pci2            /pci@f4000000
+uni-n           /uni-n
+ui2c            /uni-n/i2c
+ui2c-serial     /uni-n/i2c/cereal                    [sic? possibly "serial"]
+keyboard        /pseudo-hid/keyboard
+mouse           /pseudo-hid/mouse
+sound           /pseudo-sound
+eject-key       /pseudo-hid/eject-key
+nvram           /nvram
+enet            /pci@f4000000/ethernet
+fw              /pci@f4000000/firewire
+pci             /pci@f2000000
+usb0            /pci@f2000000/usb@1b,1
+usb1            /pci@f2000000/usb@1b
+usb-1a          /pci@f2000000/@18
+usb-1b          /pci@f2000000/@19
+usb-1c          /pci@f2000000/@1a
+usb-2a          /pci@f2000000/@1b
+usb-2b          /pci@f2000000/@1b,1
+usb-2c          /pci@f2000000/@1b,2
+fwx             /pci@f2000000/firewire
+enetx           /pci@f2000000/ethernet
+mac-io          /pci@f2000000/mac-io@17
+mpic            /pci@f2000000/mac-io@17/interrupt-controller
+hd              /pci@f4000000/ata-6@d/disk@0
+cd              /pci@f2000000/mac-io@17/ata-3@20000/disk@0
+zip             /pci@f2000000/mac-io@17/ata-3@20000/disk@1
+ide0            /pci@f2000000/mac-io@17/ata-3@20000/disk@0
+ide1            /pci@f2000000/mac-io@17/ata-3@20000/disk@1
+ultra0          /pci@f2000000/mac-io@17/ata-4@1f000/disk@0
+ultra1          /pci@f2000000/mac-io@17/ata-4@1f000/disk@1
+scca            /pci@f2000000/mac-io@17/escc/ch-a
+sccb            /pci@f2000000/mac-io@17/escc/ch-b
+ki2c            /pci@f2000000/mac-io@17/i2c
+ki2c-serial     /pci@f2000000/mac-io@17/i2c/cereal   [sic? possibly "serial"]
+via-pmu         /pci@f2000000/mac-io@17/via-pmu
+rtc             /pci@f2000000/mac-io@17/via-pmu/rtc
+pi2c            /pci@f2000000/mac-io@17/via-pmu/pmu-i2c
+wireless        /pci@f2000000/pci80211@12
+adb             /pci@f2000000/mac-io@17/via-pmu/adb
+adb-keyboard    /pci@f2000000/mac-io@17/via-pmu/adb/keyboard
+adb-mouse       /pci@f2000000/mac-io@17/via-pmu/adb/mouse
+adb-eject-key   /pci@f2000000/mac-io@17/via-pmu/adb/eject-key
+usb2            /pci@f2000000/usb@1a
+fan             /uni-n/i2c/fan
+veo0            /vsp@f9000000/veo@f9080000
+veo1            /vsp@f9000000/veo@f9180000
+first-boot      /pci@f4000000/ata-6@d/disk
+second-boot     /pci@f2000000/mac-io@17/ata-3@20000/disk
+last-boot       /pci@f4000000/ethernet
+screen          /pci@f0000000/NVDA,Parent@10/NVDA,Display-A@0
+ ok
+0 >
+
+=============================================================================
+`printenv` — NVRAM environment (two-column dump; column headings as shown
+on screen — "Partition: common" / "Signature: 0x70" — meaning of the two
+columns is AS PRINTED, not reinterpreted; likely current-value vs a second
+partition/backup copy, not independently confirmed)
+=============================================================================
+
+0 > printenv
+
+--------------- Partition: common -------- Signature: 0x70 ----------------
+little-endian?              false                    false
+real-mode?                  false                    false
+auto-boot?                  true                     true
+diag-switch?                false                    false
+fcode-debug?                false                    false
+oem-banner?                 false                    false
+oem-logo?                   false                    false
+use-nvramrc?                false                    false
+use-generic?                false                    false
+default-mac-address?        false                    false
+scroll-lock                 true                     true
+skip-netboot?                false                   false
+real-base                   -1                       -1
+real-size                   -1                       -1
+load-base                   0x800000                 0x800000
+virt-base                   -1                       -1
+virt-size                   -1                       -1
+logger-base                 0                         0
+pci-probe-mask               -1                      -1
+screen-#columns              100                     100
+screen-#rows                  40                      40
+selftest-#megs                 0                       0
+boot-volume                    3                       3
+boot-device      pci2/ata-6@D/@0:10,\\:tbxi           hd:,\\:tbxi   [sic? column split uncertain]
+boot-file
+boot-screen
+console-screen                screen                  screen
+diag-device                   enet                    enet
+diag-file
+input-device                 ,diags                   keyboard
+output-device                 screen                   keyboard        [sic? see raw photo — column alignment uncertain here]
+input-device-1                scca                    screen
+output-device-1               scca                    scca
+mouse-device                   scca                    mouse           [sic? see raw photo]
+oem-banner
+oem-logo
+nvramrc
+boot-command                 mac-boot                 mac-boot
+default-client-ip
+default-server-ip
+default-gateway-ip
+default-subnet-mask
+default-router-ip
+boot-script
+aapl,pci                    (Use PRINT-AAPL,PCI to view)
+ram-size                     0x30000000
+boot-args
+aapl,tdm-units
+ ok
+0 >
+
+=============================================================================
+
+=============================================================================
+`.properties` on root, /memory, /chosen, /openprom, /pci — 2nd capture pass
+(4 more photos, same session: 20260712_085317/085333/085420/085434.jpg)
+=============================================================================
+
+NOTE: photo framing left a gap between the tail of `/memory .properties`
+and the root `.properties` header that may not reflect actual OF output
+(camera reframe, not a confirmed blank OF line) — flagged inline. The long
+root property list below is otherwise one continuous `dev / .properties`
+dump (root legitimately carries this many properties on real Apple OF —
+model/compatible/serial-number near the top, device-tree meta props like
+name/copyright/device_type/clock-frequency further down).
+
+--- dev /memory .properties (tail end; the preceding `reg`/lines above
+    "device_type memory" were not captured in-frame) ---
+device_type              memory
+reg                      00000000  10000000
+                         10000000  20000000
+slot-names               00000003
+                         DIMM0/BUILT-IN
+                         DIMM1/J31
+available                00003000 2fbfd000
+dimm-info                8000ffff ffff0000 00000000 00000000 00007c00 00000000 0000007e 007d7f00 00000000 00000000 00000000 00000000 00000000 00000000
+                         00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+                         8008070d 0a024000 04607000 82100001 0e040c01 82200075 70000048 30482a40 75754545 00000000 003c4830 20550000 00000000 00000000
+                         00000000 00000000 00000000                                    [sic — several tokens uncertain, glare]
+                         7f7f7f0b 00000000 0d4d3253 35313236 34445348 38413046 2d364b00 00042000 00000000 00000000 00000000 00000000 00000000
+dimm-types               DDR SDRAM
+dimm-speeds              PC2700U-25330
+ram-layout-architecture  00000000
+ ok
+
+--- dev / .properties (root — one continuous dump) ---
+0 > dev / .properties
+model                    PowerBook6,4
+compatible               PowerBook6,4
+                         MacRISC3
+                         Power Macintosh
+serial-number            PLW                                [sic — value
+                         4H441BVCPLW                          likely one
+                                                               field split
+                                                               across the
+                                                               photographed
+                                                               gap; not
+                                                               confirmed]
+customer-sw-config       00001184
+pid#                     00000002
+scb#                     00000002
+display-config-info      08000027 00000000
+name                     device-tree
+copyright                Copyright 1983-2004 Apple Computer, Inc. All Rights Reserved
+device_type              bootrom
+system-id                0000000000000000
+#address-cells           00000001
+#size-cells               00000001
+clock-frequency          09eb18ef
+AAPL,add-fcode-file      ff865948
+graphic-options          00000008
+ ok
+
+--- dev /chosen .properties ---
+0 > dev /chosen .properties
+name                     chosen
+stdin                    ffbc8780
+stdout                   ffbc3c00
+memory                   ffbdd700
+mmu                      ffbdd640
+nvram                    ffbd8540
+pmu                      ffbd8400
+bootpath                 (empty)
+bootargs                 (empty)
+cpu                      ffbdd640
+platform                 ff98c090
+ ok
+
+--- dev /openprom .properties ---
+0 > dev /openprom .properties
+name                     openprom
+device_type              BootROM
+model                    OpenFirmware 3
+relative-addressing      (present, no value — boolean flag)
+supports-bootinfo        (present, no value — boolean flag)
+boot-syntax              00000001
+ ok
+
+--- dev /pci .properties (the `pci` devalias = /pci@f2000000, UniNorth's
+    PCI1/mac-io-side host bridge — NOT the AGP bridge at /pci@f0000000
+    despite `model AAPL,UniNorth`; UniNorth is a multi-function memory
+    controller and this node is its PCI1 personality) ---
+0 > dev /pci .properties
+device_type              pci
+name                     pci
+model                    AAPL,UniNorth
+compatible               uni-north
+reg                      f0000000 02000000                  [sic — PCI reg
+                                                               encoding, not
+                                                               a literal
+                                                               base address]
+#address-cells           00000003
+#size-cells               00000002
+#interrupt-cells          00000001
+clock-frequency          03f940aa
+built-in-names           00010800
+                         UNI-N
+                         AGP
+write-combining          (present, no value — boolean flag)
+ranges                   02000000 00000000 f1000000 f1000000 00000000 01000000
+                         01000000 00000000 00000000 f0000000 00000000 00800000
+                         02000000 00000000 90000000 90000000 00000000 10000000
+                         02000000 00000000 a0000000 a0000000 00000000 10000000
+bus-range                00000000 00000000
+interrupts               0000002d 00000001
+interrupt-parent         ff96f960
+interrupt-map            00008000 00000000 00000000 00000000 ff96f960 00000030 00000001
+interrupt-map-mask       0000f800 00000000 00000000 00000000
+ ok
+
+=============================================================================
+
+=============================================================================
+Cross-machine corroboration vs `docs/newworld-boot/OF-CI-FIDELITY.md`
+(2026-07-12, after the full-tree `ioreg -lw0 -p IODeviceTree` capture in the
+sibling file `of-devicetree-powerbook6-4-ioreg.txt`)
+=============================================================================
+
+CONTEXT: every real-hardware finding in OF-CI-FIDELITY.md up to this point
+was sourced from ONE machine — a PowerMac3,1 (`ofctl -p` dump, a NetBSD
+mailing-list find, + a corroborating IOKit/SysInfo dump of the same model).
+This PowerBook6,4 is a completely independent, unrelated real Apple machine
+(different model line, different OF build, different kernel/Darwin version)
+— agreement between it and the PowerMac3,1 dumps is strong evidence a value
+is genuine cross-machine Apple OF convention, not a PowerMac3,1 quirk or a
+dump-tool artifact. Disagreement would flag a value as machine-specific
+(expected — different chipset generation) rather than a fidelity bug.
+
+WHAT THIS CORROBORATES (all values below MEASURED in the ioreg dump, cited
+against the OF-CI-FIDELITY.md rows they confirm):
+
+1. **`mac-io` `compatible="Keylargo"` (capital K) — CONFIRMED on a 2nd real
+   machine.** OF-CI-FIDELITY.md's #212/#213 fix was sourced from a SINGLE
+   PowerMac3,1 dump, with the caveat "the ONLY exception in the whole
+   ~6257-line file, strong evidence it's a genuine hardware quirk, not the
+   tool's formatting." This PowerBook6,4's mac-io node independently serves
+   `compatible="Keylargo"` (capital K) too — the capitalization is now
+   confirmed genuine-Apple-OF convention across two unrelated machines, not
+   a single-dump artifact. (`model="AAPL,Keylargo"` also present.)
+
+2. **`/pci@f2000000` (and `/pci@f4000000`) `compatible="uni-north"` — CONFIRMED
+   on a 2nd real machine; formerly framed as supporting the #201 "LOUD"
+   finding — SUPERSEDED, see correction below, now a #212 fidelity item only.**
+   OF-CI-FIDELITY.md flagged this as "the strongest #201 lever the audit
+   surfaces": our OF-CI only serves `compatible="uni-north"` on the PCI host
+   bridge behind `NS_M18_OFCI_COMPAT` (DEFAULT-OFF), and the Parcelfile
+   prop-parcel matcher needs `device_type=pci AND compatible~=uni-north` to
+   attach `pef,prepare` — reasoned (never measured) to starve it when the
+   gate is off. **CORRECTION (2026-07-12, same day as this capture): #201
+   CLOSED via PR #251/#252 on an unrelated root cause — our own default-ON
+   `#80 NS_M18_HEAP_INIT` patch re-initializing the SysZone and orphaning
+   `accl`, nothing to do with OF-CI or the Parcelfile matcher.** The
+   uni-north cross-machine confirmation below is still real fidelity data —
+   `compatible="uni-north"` on BOTH this PowerBook6,4's PCI host bridges
+   (`/pci@f2000000` AND `/pci@f4000000`, model="AAPL,UniNorth" on both) is a
+   genuine 2-for-2 cross-machine measurement, a different machine/UniNorth
+   generation from the PowerMac3,1 source agreeing on the same convention —
+   but it's **#212 fidelity debt, not a #201 unblock**. Flipping
+   `NS_M18_OFCI_COMPAT` default-ON is still a reasonable faithful fix to make
+   someday (still recommend the A/B the doc calls for), it just isn't gating
+   anything #201-critical.
+
+3. **`nvram` `compatible="amd-0137","nvram,flash"` — CONFIRMED.** Matches
+   OF-CI-FIDELITY.md's REVIEW row #3 prediction (`nvram,flash`) from the
+   PowerMac3,1 dump almost exactly (this machine additionally has the
+   `amd-0137` flash-part-specific token first). Row #3's own note — "nvram is
+   matched by parent-name not compatible, so likely benign" — is unaffected;
+   this is a second data point for a LOW-priority faithful add, not a #201
+   lever.
+
+4. **`/pci@f2000000` `#address-cells=3`, mac-io `interrupt-controller`
+   `#interrupt-cells=2` — CONFIRMED, same as OF-CI-FIDELITY.md's REVIEW rows
+   #4/#5** (ours serves 2 and 1 respectively). Second machine agrees with the
+   PowerMac3,1 dump on both cell counts — these remain LOW #201-relevance
+   (the Parcelfile matcher keys on device_type/compatible, not cells) but are
+   now doubly-confirmed real fidelity debt if anyone picks up #212 again.
+
+5. **`ata-3` (mac-io child) `compatible="keylargo-ata"`** — this is the
+   *literal* Parcelfile matcher token OF-CI-FIDELITY.md's LOUD finding names
+   for the ATA driver-family path (distinct from the PCI-bridge `uni-north`
+   match above) — confirms the real string case/spelling on a 2nd machine.
+   New data point not previously in the corpus: the *separate*, faster ATA-6
+   controller on `/pci@f4000000` (a discrete "Kauai" ASIC, not a mac-io
+   child) instead serves `compatible="kauai-ata"` — a different string for a
+   different chip, worth knowing if the #212 track ever extends ATA-driver
+   matching to the ata-6/Kauai path.
+
+6. **Ethernet `compatible="gmac"`, escc `compatible="chrp,es0".."chrp,es5"`**
+   — both match tokens OF-CI-FIDELITY.md's provenance notes already cite from
+   the PowerMac3,1 dump; now cross-machine confirmed rather than
+   single-machine.
+
+NOT YET RECONCILED / new data with no existing OF-CI-FIDELITY.md row:
+`i2s`/`i2s-a`/`i2s-b` (`compatible="i2sbus"`, `"snapper"`, `"i2s-modem"`),
+`keylargo-timer`, `pmu` (`compatible="pmu"` on via-pmu itself, `"pmu-99"` on
+its `adb` child, `"via-pmu-99"` on `power-mgt` — three DIFFERENT pmu-family
+compatible strings depending on which sub-node), `backlight` (no
+`compatible` at all, just `device_type="backlight"` + a `backlight-control`
+string prop), and the `sep` thermal subsystem (`compatible="aapl,sep-1",
+"aapl,sep"`). None of these have an existing OF-CI-FIDELITY.md row to
+confirm/deny — they are laptop-only nodes (PMU/backlight/sep don't exist on
+the Cuda-desktop PowerMac3,1 target) so are out of scope for the #201/#212
+PowerMac3,1-target fidelity work per #255's "keep target and reference
+aligned," but are captured here for whenever laptop support is revisited.
+
+BOTTOM LINE FOR "IS THIS HELPFUL FOR WHAT WE'RE WORKING ON" (revised
+2026-07-12 same day, after #201 closed): it never unblocked #201 in the
+first place — #201's actual root (PR #251/#252) was our own `#80
+NS_M18_HEAP_INIT` patch, unrelated to OF-CI — and it isn't wired into
+`make of-audit` (wrong target machine per #255). What survives: a genuine
+2nd-machine confirmation of several #212 fidelity-debt items (uni-north
+compat on PCI bridges, mac-io Keylargo capitalization, nvram compatible,
+two REVIEW-row cell counts) that were previously single-PowerMac3,1-sourced.
+That's useful if #212 is ever reopened, and it's a good example of "get the
+independent measurement before trusting a hardware-value claim" — it just
+turned out to be evidence for a question (#201) that had already been
+answered a different way. Lesson for next time: check whether the issue a
+capture was motivated by is still open before writing up "this de-risks X."
+
+=============================================================================

@@ -1,0 +1,11 @@
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3638
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3651
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3662
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3662
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3667
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3667
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=3681
+[APP] frontApp='Drive Setup' modal=1 win=0xe8097b0 title='Drive Setup' ticks=3684
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3685
+[ATA] reads=2513551 writes=322448 identify=6 init_params=2 read=669 write=59 set_features=6/8 sec_rd=9205 sec_wr=947 bad_cmd=4 aborts=2 berr=0 order=EC@77>91@78>20@79:PASS geom=16/63 slave_sel=28 absent_slave_cmd=0 slave_cmd=742 identify=6 init_params=2 read=669 write=59 sec_rd=9205 sec_wr=947 status=0x50 cmd=0x00 irq=0 pending=0 raises=15120 lowers=15120 media_deferred=0 timing=0x00000000 reads=0
+[DUMP-DONE] atexit dumps complete

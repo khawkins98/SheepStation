@@ -1,0 +1,14 @@
+# Sound-enabled twin of newworld-e2e.prefs. Keep every lifecycle setting
+# identical so audio observations cannot be attributed to a display/input delta.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound false
+nogui true
+idlewait true
+vncserver true
+machine newworld

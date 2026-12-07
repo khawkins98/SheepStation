@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/color_scheme.h
+../../../shared/include/color_scheme.h

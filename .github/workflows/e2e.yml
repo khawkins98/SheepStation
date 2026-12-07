@@ -1,0 +1,83 @@
+# SheepShaver E2E harness — OldWorld 8.6 boot/shutdown smoke (make e2e-oldworld; the assets below
+# are the OldWorld harness slots, so not the 9.2.2 `make e2e`) + Speedometer benchmark.
+#
+# NOT auto-triggered: it needs a self-hosted macOS runner with a LOGGED-IN GUI session (SDL opens a
+# real window — there is no headless macOS / Xvfb equivalent) and the large ROM/disk assets, which
+# aren't in git. So this is `workflow_dispatch` (manual). The OFFLINE unit tests run anywhere (see
+# the `e2e-units` job) and are safe to wire into normal CI.
+#
+# Setup the self-hosted runner once: auto-login to a desktop session; install `python3`, the
+# Homebrew `sdl3`/`vde` deps; place the ROM + the small benchmark disk somewhere and point
+# NS_E2E_ROM / NS_E2E_DISK (repo or org secrets / a fetch script) at them.
+name: E2E (SheepShaver)
+
+# NOTE (#610): already dispatch-only; no automatic triggers to disable.
+# MUST stay workflow_dispatch-only (#3646): e2e-run uses the self-hosted Mac, which holds
+# proprietary media. tools/test_workflow_runner_safety.py fails on any other trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "smoke (make e2e-oldworld) or benchmark (make e2e-bench)"
+        type: choice
+        options: [smoke, benchmark]
+        default: smoke
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Offline unit tests — no emulator, no assets, no GUI. Safe on any runner.
+  e2e-units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.x" }
+      - name: Unit tests (observe/runner/disk/config/imagecmp)
+        run: |
+          cd SheepShaver/e2e
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pytest -q -n auto
+
+  # Full boot/run — requires a self-hosted, logged-in Mac. Manual only.
+  e2e-run:
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, macOS]
+    concurrency:
+      group: siliconsheep-golden-path
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure + build SheepShaver
+        run: |
+          cd SheepShaver/src/Unix
+          NO_CONFIGURE=1 ./autogen.sh
+          ./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
+                      --without-gtk --without-x --without-esd \
+                      CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib
+          cd ../.. && make build-ss
+      - name: e2e venv
+        run: cd SheepShaver/e2e && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+      - name: Fetch assets (ROM + disk/ISO) into the runner
+        run: ./scripts/fetch-e2e-assets.sh "$RUNNER_TEMP"   # provide this for your asset store
+      - name: Run E2E (${{ inputs.target }})
+        env:
+          NS_E2E_ROM:  ${{ runner.temp }}/rom.rom
+          NS_E2E_DISK: ${{ runner.temp }}/macos9_mini.dsk
+          NS_E2E_ISO:  ${{ runner.temp }}/macos86.iso
+        run: |
+          cd SheepShaver
+          if [ "${{ inputs.target }}" = "benchmark" ]; then make e2e-bench; else make e2e-oldworld; fi
+      - name: Upload artifacts (screenshots, logs, results)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ inputs.target }}-artifacts
+          path: SheepShaver/e2e/artifacts/

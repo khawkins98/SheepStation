@@ -1,0 +1,641 @@
+"""#3360: Compiled C++ behavioral + wiring tests for VideoResetForRestart()."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+VIDEO_CPP = REPO / "SheepShaver/src/video.cpp"
+VIDEO_H = REPO / "SheepShaver/src/include/video.h"
+RESIZE_H = REPO / "SheepShaver/src/include/display_resize_control.h"
+VIDEO_SDL3 = REPO / "shared/SDL/video_sdl3.cpp"
+MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
+EMUL_OP = REPO / "SheepShaver/src/emul_op.cpp"
+
+
+def _extract_fn(source: str, signature_prefix: str) -> str:
+    idx = source.find(signature_prefix)
+    assert idx != -1, f"missing {signature_prefix!r}"
+    brace = source.find("{", idx)
+    assert brace != -1, f"missing opening brace for {signature_prefix!r}"
+    depth = 0
+    for pos in range(brace, len(source)):
+        ch = source[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[idx:pos + 1]
+    raise AssertionError(f"unclosed function {signature_prefix!r}")
+
+
+@pytest.mark.host_integration
+def test_compiled_video_reset_for_restart_behavior(tmp_path):
+    """Compile and execute verbatim VideoResetForRestart(), VideoDisposePrivateData(), dm_set_display_mode_tvect(), and NSDisplayResizeControl."""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        pytest.skip("no host C++ compiler available")
+
+    video_src = VIDEO_CPP.read_text()
+    reset_fn = _extract_fn(video_src, "void VideoResetForRestart(void)")
+    ndrv_id_fn = _extract_fn(video_src, "void VideoSetATIResolutionNDRVIdentity(int16 refnum, uint32 tvector)")
+    dispose_fn = _extract_fn(video_src, "static void VideoDisposePrivateData(void)")
+    tvect_fn = _extract_fn(video_src, "static uint32 dm_set_display_mode_tvect(void)")
+
+    harness = f"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include "display_resize_control.h"
+
+typedef uint32_t uint32;
+typedef uint64_t uint64;
+typedef int16_t int16;
+static const int16 noErr = 0;
+static const long APPLE_W_640x480 = 0x82;
+static const long APPLE_8_BIT = 0x83;
+static const long APPLE_1024x768 = 0x85;
+static const long APPLE_32_BIT = 0x85;
+
+struct VideoDMProbeSnapshot {{
+    uint64 sequence;
+    uint32 active;
+    uint32 device;
+    uint32 requested_id;
+    uint32 requested_depth;
+    uint32 display_state;
+    uint32 stub;
+    uint32 seam;
+}};
+struct VideoATIResolutionProbeSnapshot {{
+    uint64 sequence;
+    uint32 active;
+    uint32 device;
+    uint32 refnum;
+    uint32 parameter_block;
+    uint32 previous_id;
+    uint32 ndrv_entries;
+    uint32 exact_identity_entries;
+}};
+struct VideoATIResolutionClientSummary {{
+    uint32 attempted;
+    uint32 complete;
+    uint32 modes;
+    uint32 calls;
+    uint32 joined_calls;
+}};
+
+enum {{
+    DM_DIAGNOSTIC_IDLE = 0,
+    DM_DIAGNOSTIC_ARMING = 1,
+    DM_DIAGNOSTIC_ARMED = 2,
+    DM_DIAGNOSTIC_CONSUMED = 3
+}};
+enum DMEndValidatedKind {{ DM_END_NONE, DM_END_PS, DM_END_DEFAULT }};
+struct DMEndOwner {{
+    uint32 handle = 0, record = 0;
+    int16 refnum = 0;
+    bool valid = false;
+}};
+
+struct VidLocals {{
+    uint32 gammaTable = 0;
+    uint32 regEntryID = 0;
+}};
+static VidLocals *private_data = nullptr;
+static int g_mac_sysfree_calls = 0;
+static void Mac_sysfree(uint32) {{ g_mac_sysfree_calls++; }}
+
+static int g_find_lib_calls = 0;
+static uint32 g_find_lib_next_tvect = 0;
+static uint32 FindLibSymbol(const char *, const char *) {{
+    g_find_lib_calls++;
+    return g_find_lib_next_tvect;
+}}
+static bool dm_symbol_is_routine_descriptor(const char *, uint32) {{ return false; }}
+
+static int g_platform_reset_calls = 0;
+extern "C" void VideoPlatformResetForRestart(void) {{ g_platform_reset_calls++; }}
+
+static long save_conf_id = APPLE_W_640x480;
+static long save_conf_mode = APPLE_8_BIT;
+
+static uint32 iocic_tvect = 0;
+static uint32 vslnewis_tvect = 0;
+static uint32 vsldisposeis_tvect = 0;
+static uint32 vsldois_tvect = 0;
+static uint32 nqdmisc_tvect = 0;
+static uint32 video_import_table = 0;
+static bool video_private_native = false;
+static bool video_closure_live = false;
+
+static std::atomic<uint32_t> dynamic_mode_request(0);
+static std::atomic<uint32_t> diagnostic_dm_state(DM_DIAGNOSTIC_IDLE);
+static std::atomic<uint32_t> diagnostic_dm_id(0);
+static std::atomic<uint32_t> diagnostic_dm_depth(0);
+static std::atomic<bool> diagnostic_ati_live(false);
+static bool native_dm_resize_call_active = false;
+static NSDisplayResizeControl display_resize_control;
+static uint32 dynamic_mode_last_switch_ticks = 0;
+
+static uint32 deferred_dm_proc_area = 0;
+static uint32 deferred_dm_display_state = 0;
+static uint32 deferred_dm_set_ticks = 0;
+static uint32 deferred_dm_caller_a5 = 0;
+static int16 deferred_dm_set_err = noErr;
+static bool deferred_dm_finishing = false;
+static uint32 deferred_dm_confirmed_sequence = 0;
+static uint64 deferred_dm_install_token = 0;
+static bool deferred_dm_short_candidate = false;
+
+static VideoDMProbeSnapshot dm_probe_snapshot = {{}};
+static VideoATIResolutionProbeSnapshot ati_resolution_probe_snapshot = {{}};
+static VideoATIResolutionClientSummary ati_resolution_client_summary = {{}};
+static uint32 ati_resolution_ndrv_tvector = 0;
+static int16 ati_resolution_ndrv_refnum = 0;
+static uint32 ati_resolution_ndrv_identity_matches = 0;
+
+bool ns_dm_end_call_active = false;
+bool ns_dm_end_irq_active = false;
+static DMEndValidatedKind validated_dm_set_kind = DM_END_NONE;
+static DMEndValidatedKind deferred_dm_end_kind = DM_END_NONE;
+static uint32 deferred_dm_begin_seam = 0;
+static DMEndOwner deferred_dm_owner;
+static bool end_irq_watchdog = false;
+static bool end_ext_watchdog = false;
+
+static uint32 dm_set_display_mode_cached_tvect = 0;
+static bool dm_set_display_mode_resolved = false;
+static int dm_present_cached = -1;
+static bool ati_resolution_chain_attempted = false;
+static bool ati_public_catalogue_attempted = false;
+
+{ndrv_id_fn}
+
+{tvect_fn}
+
+{dispose_fn}
+
+{reset_fn}
+
+int main() {{
+    // Gen-1: resolve dm_set_display_mode_tvect() and verify caching.
+    g_find_lib_next_tvect = 0x00111111u;
+    assert(dm_set_display_mode_tvect() == 0x00111111u);
+    assert(g_find_lib_calls == 1);
+    g_find_lib_next_tvect = 0x00999999u;
+    assert(dm_set_display_mode_tvect() == 0x00111111u);
+    assert(g_find_lib_calls == 1);
+
+    // Seed Gen-1 active ATI, Display Manager, deferred transaction, and resize state.
+    private_data = new VidLocals{{0x00115000u, 0x00115100u}};
+    iocic_tvect = 0x11111111u;
+    vslnewis_tvect = 0x22222222u;
+    vsldisposeis_tvect = 0x33333333u;
+    vsldois_tvect = 0x44444444u;
+    nqdmisc_tvect = 0x55555555u;
+    video_import_table = 0x00800100u;
+    video_private_native = true;
+    video_closure_live = true;
+
+    save_conf_id = APPLE_1024x768;
+    save_conf_mode = APPLE_32_BIT;
+    dm_present_cached = 1;
+    ati_resolution_chain_attempted = true;
+    ati_public_catalogue_attempted = true;
+
+    dynamic_mode_request.store((1024u << 16) | 768u);
+    diagnostic_ati_live.store(true);
+    diagnostic_dm_state.store(DM_DIAGNOSTIC_ARMED);
+    diagnostic_dm_id.store(0x85u);
+    diagnostic_dm_depth.store(0x85u);
+    native_dm_resize_call_active = true;
+    dynamic_mode_last_switch_ticks = 98765u;
+
+    deferred_dm_proc_area = 0x00123400u;
+    deferred_dm_display_state = 0x00123500u;
+    deferred_dm_set_ticks = 98700u;
+    deferred_dm_caller_a5 = 0x00abcdefu;
+    deferred_dm_set_err = -50;
+    deferred_dm_finishing = true;
+    deferred_dm_confirmed_sequence = 7u;
+    deferred_dm_install_token = 42u;
+    deferred_dm_short_candidate = true;
+
+    dm_probe_snapshot.sequence = 3u;
+    dm_probe_snapshot.active = 1u;
+    ati_resolution_probe_snapshot.sequence = 4u;
+    ati_resolution_probe_snapshot.active = 1u;
+    ati_resolution_client_summary.attempted = 2u;
+    VideoSetATIResolutionNDRVIdentity(-51, 0x00a10000u);
+    assert(ati_resolution_ndrv_identity_matches == 1u);
+    assert(ati_resolution_ndrv_refnum == -51);
+    assert(ati_resolution_ndrv_tvector == 0x00a10000u);
+
+    ns_dm_end_call_active = true;
+    ns_dm_end_irq_active = true;
+    validated_dm_set_kind = DM_END_PS;
+    deferred_dm_end_kind = DM_END_PS;
+    deferred_dm_begin_seam = 1u;
+    deferred_dm_owner.handle = 0x00200000u;
+    deferred_dm_owner.record = 0x00200100u;
+    deferred_dm_owner.refnum = -51;
+    deferred_dm_owner.valid = true;
+    end_irq_watchdog = true;
+    end_ext_watchdog = true;
+
+    // Put display_resize_control into an active DEFERRED phase with Gen-1 guest handles.
+    auto s1 = display_resize_control.request(1, 0, 1280, 800, 1000);
+    assert(s1.sequence == 1u && s1.phase == NS_RESIZE_PLANNING);
+    NSDisplayResizeState proposal;
+    proposal.mode = 0x85u;
+    proposal.depth = 0x85u;
+    proposal.current_mode = 0x83u;
+    proposal.current_depth = 0x85u;
+    proposal.device = 0x00200000u;
+    proposal.device_record = 0x00200100u;
+    proposal.refnum = -51;
+    proposal.choice_count = 1u;
+    proposal.choices[0] = NSDisplayResizeChoice(1280, 800, 0x85u, 0x85u, 32u);
+    assert(display_resize_control.planned(1, proposal, NS_RESIZE_READY));
+    auto s2 = display_resize_control.request(2, 1, 0, 0, 2000);
+    assert(s2.phase == NS_RESIZE_QUEUED);
+    assert(display_resize_control.begin(1, 3000));
+    display_resize_control.step(NS_RESIZE_DEFERRED, 4000);
+    assert(display_resize_control.snapshot().phase == NS_RESIZE_DEFERRED);
+
+    // Run same-PID Restart reset.
+    VideoResetForRestart();
+
+    assert(private_data == nullptr);
+    assert(g_mac_sysfree_calls == 0);
+    assert(g_platform_reset_calls == 1);
+    // Gen-2 kInitializeCommand calling VideoDisposePrivateData() must NOT call Mac_sysfree().
+    VideoDisposePrivateData();
+    assert(g_mac_sysfree_calls == 0);
+
+    assert(iocic_tvect == 0u);
+    assert(vslnewis_tvect == 0u);
+    assert(vsldisposeis_tvect == 0u);
+    assert(vsldois_tvect == 0u);
+    assert(nqdmisc_tvect == 0u);
+    assert(video_import_table == 0u);
+    assert(!video_private_native);
+    assert(!video_closure_live);
+
+    assert(save_conf_id == APPLE_W_640x480);
+    assert(save_conf_mode == APPLE_8_BIT);
+    assert(dm_present_cached == -1);
+    assert(!ati_resolution_chain_attempted);
+    assert(!ati_public_catalogue_attempted);
+
+    assert(dynamic_mode_request.load() == 0u);
+    assert(!diagnostic_ati_live.load());
+    assert(diagnostic_dm_state.load() == DM_DIAGNOSTIC_IDLE);
+    assert(diagnostic_dm_id.load() == 0u);
+    assert(diagnostic_dm_depth.load() == 0u);
+    assert(!native_dm_resize_call_active);
+    assert(dynamic_mode_last_switch_ticks == 0u);
+
+    assert(deferred_dm_proc_area == 0u);
+    assert(deferred_dm_display_state == 0u);
+    assert(deferred_dm_set_ticks == 0u);
+    assert(deferred_dm_caller_a5 == 0u);
+    assert(deferred_dm_set_err == noErr);
+    assert(!deferred_dm_finishing);
+    assert(deferred_dm_confirmed_sequence == 0u);
+    assert(deferred_dm_install_token == 0u);
+    assert(!deferred_dm_short_candidate);
+
+    assert(dm_probe_snapshot.sequence == 0u && dm_probe_snapshot.active == 0u);
+    assert(ati_resolution_probe_snapshot.sequence == 0u && ati_resolution_probe_snapshot.active == 0u);
+    assert(ati_resolution_client_summary.attempted == 0u);
+    assert(ati_resolution_ndrv_tvector == 0u);
+    assert(ati_resolution_ndrv_refnum == 0);
+    assert(ati_resolution_ndrv_identity_matches == 0u);
+
+    assert(!ns_dm_end_call_active);
+    assert(!ns_dm_end_irq_active);
+    assert(validated_dm_set_kind == DM_END_NONE);
+    assert(deferred_dm_end_kind == DM_END_NONE);
+    assert(deferred_dm_begin_seam == 0u);
+    assert(!deferred_dm_owner.valid && deferred_dm_owner.handle == 0u);
+    assert(!end_irq_watchdog && !end_ext_watchdog);
+
+    assert(dm_set_display_mode_cached_tvect == 0u);
+    assert(!dm_set_display_mode_resolved);
+
+    // Gen-2 dm_set_display_mode_tvect() re-resolves cleanly instead of returning Gen-1's address.
+    g_find_lib_next_tvect = 0x00222222u;
+    assert(dm_set_display_mode_tvect() == 0x00222222u);
+    assert(g_find_lib_calls == 2);
+
+    // Gen-2 ATI NDRV registration succeeds cleanly with matches == 1 (not ambiguous == 2).
+    VideoSetATIResolutionNDRVIdentity(-52, 0x00b20000u);
+    assert(ati_resolution_ndrv_identity_matches == 1u);
+    assert(ati_resolution_ndrv_refnum == -52);
+    assert(ati_resolution_ndrv_tvector == 0x00b20000u);
+
+    // display_resize_control is idle, guest fields cleared, sequence monotonic -> new Gen-2 ticket works.
+    auto after = display_resize_control.snapshot();
+    assert(after.phase == NS_RESIZE_IDLE);
+    assert(after.sequence == 1u);
+    assert(after.device == 0u && after.device_record == 0u && after.refnum == 0);
+    assert(after.choice_count == 0u);
+    auto gen2 = display_resize_control.request(1, 0, 1024, 768, 5000);
+    assert(gen2.sequence == 2u && gen2.phase == NS_RESIZE_PLANNING);
+    return 0;
+}}
+"""
+    src = tmp_path / "test_video_restart.cpp"
+    exe = tmp_path / "test_video_restart"
+    src.write_text(harness)
+    subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+         f"-I{RESIZE_H.parent}", str(src), "-o", str(exe)],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)
+
+
+@pytest.mark.host_integration
+def test_compiled_sdl3_platform_restart_restores_followed_surface_geometry(tmp_path):
+    """Compile and execute verbatim SDL3 VideoPlatformPause/Reset/ResumeForRestart(), verifying 640x480 -> 800x600 restoration."""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        pytest.skip("no host C++ compiler available")
+
+    sdl3_src = VIDEO_SDL3.read_text()
+    pause_fn = _extract_fn(sdl3_src, 'extern "C" void VideoPlatformPauseForRestart(void)')
+    reset_fn = _extract_fn(sdl3_src, 'extern "C" void VideoPlatformResetForRestart(void)')
+    resume_fn = _extract_fn(sdl3_src, 'extern "C" void VideoPlatformResumeAfterRestart(void)')
+    follow_fn = _extract_fn(sdl3_src, "static bool ati_follow_staging_on_renderer_locked(void)")
+
+    harness = f"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+struct SDL_Surface {{ int w, h; uint32_t format; }};
+struct SDL_Texture {{ int w, h; }};
+struct SDL_Renderer {{ int dummy; }};
+struct SDL_Rect {{ int x, y, w, h; }};
+struct SDL_Mutex {{ int locked = 0; }};
+struct VIDEO_MODE {{ uint32_t x, y; }};
+struct DriverStub {{ VIDEO_MODE mode; SDL_Surface *s = nullptr; }};
+#define VIDEO_MODE_X (mode.x)
+#define VIDEO_MODE_Y (mode.y)
+#define SDL_PIXELFORMAT_ARGB8888 1
+#define SDL_TEXTUREACCESS_STREAMING 1
+#define SDL_BLENDMODE_NONE 0
+#define SDL_SCALEMODE_NEAREST 0
+#define SHEEPSHAVER 1
+
+static bool redraw_thread_active = false;
+static volatile bool redraw_thread_cancel = false;
+static std::atomic<bool> thread_stop_req{{false}};
+static std::atomic<bool> thread_stop_ack{{false}};
+static bool s_restart_redraw_paused = false;
+static void Delay_usec(uint32_t) {{ thread_stop_ack.store(true, std::memory_order_release); }}
+
+static uint8_t g_buffer_copy_storage[64];
+static uint8_t *the_buffer_copy = g_buffer_copy_storage;
+static uint32_t the_buffer_size = sizeof(g_buffer_copy_storage);
+
+static bool s_ati_native_scanout_active = false;
+static bool s_ati_texture_resync_needed = false;
+static std::atomic<bool> s_ati_native_scanout_reset_requested{{false}};
+static std::atomic<int> s_ati_guest_width{{0}};
+static std::atomic<int> s_ati_guest_height{{0}};
+static std::atomic<int> s_ati_host_width{{0}};
+static std::atomic<int> s_ati_host_height{{0}};
+static bool last_cursor_visible = false;
+
+static DriverStub *drv = nullptr;
+static SDL_Surface *guest_surface = nullptr;
+static SDL_Surface *host_surface = nullptr;
+static SDL_Renderer g_renderer{{0}};
+static SDL_Renderer *sdl_renderer = &g_renderer;
+static SDL_Texture *sdl_texture = nullptr;
+static std::vector<SDL_Surface *> s_ati_retired_surfaces;
+static SDL_Mutex g_mutex;
+static SDL_Mutex *sdl_update_video_mutex = &g_mutex;
+static SDL_Rect sdl_update_video_rect{{0, 0, 0, 0}};
+static void SDL_LockMutex(SDL_Mutex *m) {{ m->locked++; }}
+static void SDL_UnlockMutex(SDL_Mutex *m) {{ m->locked--; }}
+static SDL_Surface *SDL_CreateSurface(int w, int h, uint32_t fmt) {{
+    return new SDL_Surface{{w, h, fmt}};
+}}
+static void SDL_DestroySurface(SDL_Surface *s) {{ delete s; }}
+static bool SDL_GetTextureSize(SDL_Texture *t, float *w, float *h) {{
+    *w = (float)t->w; *h = (float)t->h; return true;
+}}
+static SDL_Texture *SDL_CreateTexture(SDL_Renderer *, int, int, int w, int h) {{
+    return new SDL_Texture{{w, h}};
+}}
+static void SDL_DestroyTexture(SDL_Texture *t) {{ delete t; }}
+static void SDL_SetTextureBlendMode(SDL_Texture *, int) {{}}
+static void SDL_SetTextureScaleMode(SDL_Texture *, int) {{}}
+static bool PrefsFindBool(const char *) {{ return false; }}
+static const char *SDL_GetError(void) {{ return "stub"; }}
+static void apply_logical_presentation(int, int) {{}}
+static void ati_fit_window_to_staging_on_main(void *) {{}}
+static void SDL_RunOnMainThread(void (*)(void *), void *, bool) {{}}
+
+static bool frame_enabled = false;
+static int frame_invalidations = 0;
+static bool console_frame_enabled() {{ return frame_enabled; }}
+static void invalidate_console_frame() {{ ++frame_invalidations; }}
+
+{follow_fn}
+
+{pause_fn}
+
+{reset_fn}
+
+{resume_fn}
+
+int main() {{
+    // 1. Pause/resume with active redraw_thread.
+    redraw_thread_active = true;
+    VideoPlatformPauseForRestart();
+    assert(thread_stop_req && s_restart_redraw_paused);
+
+    // 2. Seed Gen-1 640x480 s_follow_guest surface + 640x480 sdl_texture + dirty the_buffer_copy on an 800x600 prefs screen.
+    memset(g_buffer_copy_storage, 0x5a, sizeof(g_buffer_copy_storage));
+    SDL_Surface *followed = new SDL_Surface{{640, 480, 0x1234u}};
+    sdl_texture = new SDL_Texture{{640, 480}};
+    DriverStub driver{{{{800u, 600u}}, followed}};
+    drv = &driver;
+    guest_surface = host_surface = followed;
+    s_ati_native_scanout_active = true;
+    s_ati_guest_width.store(640);
+    s_ati_guest_height.store(480);
+    s_ati_host_width.store(640);
+    s_ati_host_height.store(480);
+    last_cursor_visible = true;
+
+    VideoPlatformResetForRestart();
+
+    for (uint8_t b : g_buffer_copy_storage) assert(b == 0u);
+    assert(s_ati_native_scanout_reset_requested.load());
+    assert(!s_ati_native_scanout_active);
+    assert(s_ati_texture_resync_needed);
+    assert(s_ati_guest_width.load() == 0 && s_ati_guest_height.load() == 0);
+    assert(s_ati_host_width.load() == 0 && s_ati_host_height.load() == 0);
+    assert(!last_cursor_visible);
+    assert(g_mutex.locked == 0);
+    // Surface restored to VIDEO_MODE_X x VIDEO_MODE_Y (800x600) so static bbox cannot OOB-write.
+    assert(drv->s != followed && drv->s == guest_surface && drv->s == host_surface);
+    assert(drv->s->w == 800 && drv->s->h == 600 && drv->s->format == 0x1234u);
+    assert(sdl_update_video_rect.w == 800 && sdl_update_video_rect.h == 600);
+    assert(s_ati_retired_surfaces.size() == 1u && s_ati_retired_surfaces[0] == followed);
+
+    // 3. Renderer-side ati_follow_staging_on_renderer_locked() must still resync sdl_texture
+    //    from 640x480 -> 800x600 even though s_ati_native_scanout_active == false!
+    assert(ati_follow_staging_on_renderer_locked());
+    assert(sdl_texture->w == 800 && sdl_texture->h == 600);
+    assert(!s_ati_texture_resync_needed);
+    assert(s_ati_retired_surfaces.empty());
+
+    assert(frame_invalidations == 0);
+    frame_enabled = true;
+    VideoPlatformResetForRestart();
+    assert(frame_invalidations == 1);
+    assert(g_mutex.locked == 0);
+
+    VideoPlatformResumeAfterRestart();
+    assert(!thread_stop_req && !s_restart_redraw_paused);
+
+    delete drv->s;
+    delete sdl_texture;
+    return 0;
+}}
+"""
+    src = tmp_path / "test_sdl3_restart.cpp"
+    exe = tmp_path / "test_sdl3_restart"
+    src.write_text(harness)
+    subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)
+
+
+@pytest.mark.host_integration
+def test_compiled_sdl3_redraw_pause_fences_subframe_input(tmp_path):
+    """Keep the real redraw loop paused across multiple sub-frame polling windows."""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        pytest.skip("no host C++ compiler available")
+    redraw = _extract_fn(VIDEO_SDL3.read_text(), "static int redraw_func(void *arg)\n{")
+    harness = f"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+using int32 = int32_t;
+using int64 = int64_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+#define DEBUG 1
+#define D(x) x
+template <typename... Args> void bug(const char *, Args...) {{}}
+
+static constexpr int VIDEO_REFRESH_DELAY = 10000;
+static constexpr int VIDEO_REFRESH_HZ = 100;
+static std::atomic<bool> thread_stop_req{{false}}, thread_stop_ack{{false}};
+static bool redraw_thread_cancel = false;
+static uint64 fake_now = 0;
+static unsigned polls_before = 0, polls_after = 0, sleeps_after_ack = 0;
+static unsigned poll_receipts = 0;
+
+static uint64 GetTicks_usec() {{ return fake_now; }}
+static void Delay_usec(uint32 us) {{
+    fake_now += us;
+    if (fake_now == 2000)
+        thread_stop_req.store(true, std::memory_order_release);
+    if (thread_stop_ack.load(std::memory_order_acquire) && thread_stop_req)
+        ++sleeps_after_ack;
+    if (fake_now == 55000) {{
+        assert(thread_stop_ack && sleeps_after_ack >= 20);
+        thread_stop_req.store(false, std::memory_order_release);
+    }}
+}}
+static void handle_events() {{
+    // A poll already in progress may finish before the pause ACK.
+    if (thread_stop_ack) {{
+        assert(!thread_stop_req);
+        ++polls_after;
+    }} else {{
+        ++polls_before;
+    }}
+}}
+static void vrstat_note_poll() {{ ++poll_receipts; }}
+static void do_video_refresh() {{
+    assert(thread_stop_ack && !thread_stop_req);
+    redraw_thread_cancel = true;
+}}
+
+{redraw}
+
+int main() {{
+    assert(setenv("NS_INPUT_POLL_HZ", "1000", 1) == 0);
+    assert(redraw_func(nullptr) == 0);
+    assert(polls_before > 0 && polls_after > 0);
+    assert(poll_receipts == polls_before + polls_after);
+}}
+"""
+    src = tmp_path / "test_sdl3_redraw_pause.cpp"
+    exe = tmp_path / "test_sdl3_redraw_pause"
+    src.write_text(harness)
+    subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+         str(src), "-o", str(exe)],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)
+
+
+def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
+    """VideoPauseForRestart() must precede RAM wipe, VideoResetForRestart() must follow RAM wipe, never in EmulOpResetGuestServices()."""
+    video_h = VIDEO_H.read_text()
+    assert "extern void VideoPauseForRestart(void);" in video_h
+    assert "extern void VideoResetForRestart(void);" in video_h
+    assert "extern void VideoResumeAfterRestart(void);" in video_h
+
+    reset_machine = _extract_fn(MAIN_UNIX.read_text(), "static bool ns_newworld_reset_machine()")
+    pause_idx = reset_machine.find("VideoPauseForRestart();")
+    resume_idx = reset_machine.find("VideoResumeAfterRestart();")
+    ram_wipe_idx = reset_machine.find("memset(RAMBaseHost, 0, RAMSize);")
+    emu_wipe_idx = reset_machine.find("memset((void *)(uintptr_t)ns_m18_natmem_emu_base, 0, 0x4000);")
+    video_reset_idx = reset_machine.find("VideoResetForRestart();")
+    assert all(i != -1 for i in (pause_idx, resume_idx, ram_wipe_idx, emu_wipe_idx, video_reset_idx))
+    assert pause_idx < ram_wipe_idx, "VideoPauseForRestart() must run before RAMBaseHost wipe"
+    assert video_reset_idx > ram_wipe_idx, "VideoResetForRestart() must run after RAMBaseHost wipe"
+    assert video_reset_idx > emu_wipe_idx, "VideoResetForRestart() must run after NATMEM_EMU wipe"
+
+    emul_reset = _extract_fn(EMUL_OP.read_text(), "void EmulOpResetGuestServices(void)")
+    assert "VideoResetForRestart" not in emul_reset
+    assert "VideoPauseForRestart" not in emul_reset
+
+    sdl3_src = VIDEO_SDL3.read_text()
+    assert 'extern "C" void VideoPlatformPauseForRestart(void)' in sdl3_src
+    assert 'extern "C" void VideoPlatformResetForRestart(void)' in sdl3_src
+    assert 'extern "C" void VideoPlatformResumeAfterRestart(void)' in sdl3_src
+    tick_fn = _extract_fn(sdl3_src, "static bool ns_ati_native_scanout_tick(void)")
+    assert "s_ati_native_scanout_reset_requested.exchange(false" in tick_fn
+    assert "s_ati_native_scanout_active = false;" in tick_fn

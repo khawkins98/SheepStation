@@ -1,0 +1,25 @@
+# Interactive native-window variant: use this only when captured RELATIVE mouse
+# motion is the behaviour under test. It keeps the larger 1024x768 judging
+# surface and grabs immediately, so motion reaches that path without a manual
+# Ctrl-F5 first.
+#
+# `hardcursor` must stay absent/false. shared/SDL/video_sdl3.cpp deliberately
+# skips every grab path when it is true; combining it with `init_grab` would make
+# this template claim to test capture while silently running absolute input.
+#
+# Ctrl-F5 releases/re-grabs the mouse. This is not the product-default Console
+# surface and not an acceptance template; use `newworld-play.prefs` for the
+# ordinary hands-on configuration and pinned e2e templates for evidence.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/1024/768
+displaycolordepth 32
+nosound false
+nogui true
+idlewait true
+vncserver true
+machine newworld
+init_grab true

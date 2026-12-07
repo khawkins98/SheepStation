@@ -1,0 +1,40 @@
+name: PR title lint
+
+# Enforce plain-ASCII PR titles AND a length cap. The squash-merge uses the PR title as
+# the commit subject (see CONTRIBUTING.md), so this gates what lands in history - no
+# em-dashes/Unicode, and short enough not to wrap in GitHub's UI.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RESTORED (#1326): runs on the self-hosted Contabo x86_64 runner, so this no
+# longer spends hosted Actions minutes. See .github/workflows/README.md for
+# which of the eight workflows moved here and why the other four did not.
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  workflow_dispatch:
+  pull_request:
+    # A commit cannot change the PR title. Re-run only when title-bearing PR
+    # metadata can change, not on every pushed commit.
+    types: [opened, edited, reopened]
+
+
+permissions:
+  contents: read
+
+jobs:
+  title-lint:
+    # The `edited` activity also covers body edits. Start a runner only when the
+    # title itself changed; opened/reopened events are checked normally.
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: (github.event.action != 'edited' || github.event.changes.title != null) && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, contabo-short]
+    # Plain ASCII, 72-char cap, and closing-keyword rules (#2006) all live in
+    # tools/check_pr_body.py --title so local preflight and CI cannot drift.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint PR title (ASCII, 72-char cap, closing keywords)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: python3 tools/check_pr_body.py --title="$TITLE"

@@ -1,0 +1,191 @@
+# Demanding Mac OS 9 / PowerPC software — a stress-test catalog (with sources)
+
+> **Status:** 📗 Reference catalogue — stable, not actively curated ·
+> **Created:** 2026-06-06 · **Updated:** 2026-12-02
+>
+> This is a stable reference catalogue, not a tracked worklist. It lists period-correct PowerPC
+> Mac OS 9 software for the AltiVec/FP-under-real-software gap in [`TESTING.md`](../TESTING.md),
+> prioritizing AltiVec use, CPU-bound execution without special hardware, and availability.
+>
+> The capability matrix includes unavailable 3D/OpenGL, FireWire, and 9.2.x targets as frontier
+> markers. Record how far each gets — black screen → splash → menu → rendered frame → crash PC —
+> rather than a pass/fail verdict. See
+> [Capability matrix & stretch goals](#capability-matrix--stretch-goals-where-we-are-vs-where-we-could-go).
+> _Markers: ✅ done · 🟡 in progress · ⏸ deferred · ☐ todo. Sources are community abandonware archives;
+> software licensing is the user's call (same grey area as ROMs)._
+
+## How to use this
+
+Run each workload once with `NS_JIT_VERIFY=1`, the interpreter/JIT differential oracle, to catch
+VR/FPR codegen bugs the harness misses. Prioritize AltiVec titles and run them under the B1 profiler
+for hot-routine/HLE data.
+
+### Hard emulator caveats (gate everything)
+- **No 3D acceleration** (no RAVE/QuickDraw3D/OpenGL hardware) → OpenGL-only games are non-starters;
+  software-renderer games and *offline* 3D render are fine.
+- **No FireWire/DV capture** → video *capture* paths don't work, but *render/export from existing
+  clips* does (camera-free).
+- **No GPU video decode existed in this era** → all codec decode is CPU-bound, so all of it is valid.
+- Several apps **need serial numbers** (flagged); distributed-compute clients **want internet** (flagged).
+
+---
+
+## ★ Best AltiVec picks (start here — these actually exercise the vector emit paths)
+
+| Rank | Title / version | Why it's the pick | Download | Caveat |
+|---|---|---|---|---|
+| 1 | **AltiVec Fractal Carbon 1.3** (Dauger Research) | **Purpose-built AltiVec** Mandelbrot; **falls back to scalar on non-G4 → built-in A/B oracle.** No license, no network, no source media. The cleanest possible vector torture test. **Already installed + boot-validated** (renders live; CarbonLib 1.6 baked into the workload disk). | [daugerresearch.com/fractals/altivecfractalcarbon.shtml](https://daugerresearch.com/fractals/altivecfractalcarbon.shtml) | Needs a window (not headless); OS 8.5+/CarbonLib 1.2+. **Zero-friction.** |
+| 1b | **Power Fractal 1.4.1, Carbon CFM** (Dauger Research) | Fractal Carbon's heavier sibling — numerically-intensive parallel fractal that **self-reports GigaFlops**, giving an **absolute throughput metric with real-PowerPC-hardware anchors** (G4/450 ≈ 1.5 GFLOPS, DPG5/2GHz ≈ 13.5 GFLOPS single-machine). Uses AltiVec when present, **computes correctly on single-CPU / non-vector** → runs on our 1-core guest. So "our JIT achieves N GFLOPS vs a real G4/450's 1.5" becomes a concrete, citable number. The **Carbon CFM** build runs on **OS 8.5+ with CarbonLib 1.2+** (we have 1.6). | [daugerresearch.com/fractals/powerfractal.shtml](https://daugerresearch.com/fractals/powerfractal.shtml) (160 kB) | MPI/cluster features irrelevant single-node; just needs the single-machine compute. Same install path as Fractal Carbon (host-side onto the apps disk). |
+| 2 | **SoundJam MP Plus 2.5.x** / **iTunes 1.x** | **Confirmed AltiVec MP3 encode** ("Velocity Engine"); the app `TESTING.md` already names as the gold standard. Batch-encode = sustained vector DSP. | [Macintosh Garden](https://macintoshgarden.org/apps/soundjam) · [Macintosh Repository](https://www.macintoshrepository.org/2545-soundjam-mp) · [archive.org](https://archive.org/details/sound-jam-mp-plus-cd) | Needs a source audio file to encode. **Zero-friction otherwise.** iTunes 1.x inherited the same encoder. |
+| 3 | **Photoshop 5.5 + Adobe "AltiVecCore" plug-in** | The historically famous AltiVec **"bake-off"**: Gaussian Blur (+48%), Lighting Effects (+187%) on G4. Big-radius blur on a large image = the canonical AltiVec stress action. | Plug-in: [Adobe ftpID=1028](https://supportdownloads.adobe.com/detail.jsp?ftpID=1028) · PS 5.x: [Macintosh Repository](https://www.macintoshrepository.org/117-adobe-photoshop-5-0-x) | **Needs serial** + the **separate AltiVecCore plug-in installed**. ⚠️ **PS 6.0 removed AltiVec**; PS 7 has it but needs OS 9.1+. |
+| 4 | **Sorenson Video 3 encode** (via QuickTime 5.0.2 Pro / Cleaner 5) | **AltiVec video encode** — the heaviest sustained vector+FP workload of the era. | [Macintosh Repository – SV3](https://www.macintoshrepository.org/16443-sorenson-video-3) | QuickTime **Pro / Cleaner need a key**; needs a source `.mov`/`.dv` clip (no camera). |
+| 5 | **LightWave 3D 7b render** (NewTek) | **7b explicitly added AltiVec render** (Macworld: up to ~87% faster). Renders to file = unattended. | [Macintosh Repository](https://www.macintoshrepository.org) (search "LightWave 7") | Dongle/serial historically; check the abandonware build. Render is CPU-only. |
+| 6 | **distributed.net `dnetc` (classic Mac OS, AltiVec RC5)** | *The* OS 9 AltiVec distributed-compute icon — a hand-written AltiVec inner loop that runs flat-out indefinitely. Ideal infinite stress kernel. | ⚠️ **Hunt the archive** — the [official page](https://www.distributed.net/Download_clients) now serves only an OS X PPC build; the **classic OS 9 GUI client** must be found on archive.org / Mac Garden / Repository. | Wants internet to fetch/flush blocks (can buffer offline). **Highest value *if* the OS 9 binary is located.** |
+
+---
+
+## Scalar-FP backups (no AltiVec, but CPU-bound and easy to run)
+
+| Title / version | Why | Download | Caveat |
+|---|---|---|---|
+| **POV-Ray 3.5 / 3.6 (Mac PPC)** | The classic FP raytracer; ships `benchmark.pov`; deterministic, **renders to file unattended.** Cleanest scalar-FP torture. | [Macintosh Repository](https://www.macintoshrepository.org/550-pov-ray-3-x) | **Stock Mac build is NOT AltiVec** (AltiVec was unofficial MegaPOV patches). Pure scalar FP. |
+| **Mathematica 4.x** | Arbitrary-precision + dense linear algebra = brutal scalar FP; trivially scriptable to spin CPU. | [Macintosh Repository](https://www.macintoshrepository.org/705-mathematica-4) · [Macintosh Garden](https://macintoshgarden.org/apps/mathematica-4) | Needs activation/license. No AltiVec. |
+| **N2MP3 / LAME (Mac) MP3 encode** | LAME-based scalar MP3 encode — heavy integer/FP. | [RareWares](https://www.rarewares.org/rrw/n2mp3.php) · [lame.sourceforge.io](https://lame.sourceforge.io/) | Scalar (no committed classic-era AltiVec LAME). |
+| **GraphicConverter (4.x / 6.5 Classic)** | Batch-convert/filter large image sets = sustained scalar load. | [Macintosh Garden 6.5 Classic](https://macintoshgarden.org/apps/graphicconverter-65-classic) (free reg code on page) | Not AltiVec-marketed. |
+
+---
+
+## Media decode (all CPU-bound — no GPU decode existed)
+
+| Title | Why | Download | Caveat |
+|---|---|---|---|
+| **QuickTime 5/6** + **Sorenson Video 3** / **MPEG-1** / **3ivx-DivX** clips | Software codec decode = steady FP/integer load; SV3 and MPEG-4 ASP (3ivx) are the heaviest. QT6 added some AltiVec decode paths. | QuickTime 6 on [Macintosh Repository](https://www.macintoshrepository.org); 3ivx/DivX components on [Macintosh Garden](https://macintoshgarden.org) | Verify OS 9 (not OS X) QuickTime components. Cinepak is *light* (baseline). |
+
+## Video editing render (camera-free export = valid stress)
+
+| Title | Why | Download | Caveat |
+|---|---|---|---|
+| **iMovie 2** (OS 9) | Effect/transition render + **"Export to QuickTime" is pure CPU** — confirmed to work **without a DV camera**. Apple cited iMovie as an early AltiVec adopter (partial). | [Macintosh Repository / Garden](https://www.macintoshrepository.org) (search "iMovie 2") | *Capture* needs FireWire (skip); render/export is the test. |
+| **Final Cut Pro 1.2 / 2.0** (OS 9) | Timeline effects render-to-disk from existing clips = sustained FP/int (some AltiVec in 2.x). | [Macintosh Repository](https://www.macintoshrepository.org) ("Final Cut Pro 2") | **Needs serial**; capture needs FireWire (render path doesn't). |
+
+## Games (software-renderer only — additions to the existing Marathon/Quake1 set)
+
+| Title | Runs? | Why | Download |
+|---|---|---|---|
+| **Myth II: Soulblighter** | ✅ software renderer | large unit sim + terrain = CPU/FP, full-stack | [Macintosh Garden](https://macintoshgarden.org) ("Myth II") |
+| **Tomb Raider 1 / 2** (Aspyr) | ✅ software mode | affine texture + transform/lighting on CPU | [Macintosh Garden](https://macintoshgarden.org/games/tomb-raider) (TR3 reportedly crashes SheepShaver — use TR1/TR2) |
+| **Unreal Tournament (GOTY)** | ⚠️ verify | useful *only if* the Mac port ships the software renderer | [Macintosh Garden](https://macintoshgarden.org) |
+| **Quake III, Tony Hawk, Oni** | 🌑 stretch | OpenGL/3D-HW oriented — can't run *today* (no 3D accel), but kept as **stretch-goal frontier markers** — see [Capability matrix & stretch goals](#capability-matrix--stretch-goals-where-we-are-vs-where-we-could-go) | [Macintosh Garden](https://macintoshgarden.org) |
+
+## Benchmarks / diagnostics (repeatable scoring across JIT changes)
+
+| Title | Use | Download |
+|---|---|---|
+| **MacBench 5.0** (Ziff-Davis) | CPU/FP/memory micro-suite (use the **processor/FP** subtests) | [Macintosh Repository](https://www.macintoshrepository.org/2337-macbench-5-0) |
+| **Speedometer 4.0.2** | classic PPC CPU/FP benchmark (CPU/FP tests are the useful ones) | [Macintosh Repository](https://www.macintoshrepository.org/12926-speedometer-4-x) |
+| **Photoshop 5.5 + AltiVecCore — Gaussian Blur / Lighting Effects** | the canonical repeatable **AltiVec** measurement | see AltiVec picks #3 above |
+
+---
+
+## Accuracy hedges (don't over-claim)
+- **Official SETI@home = NO AltiVec** (architecture-agnostic; AltiVec SETI clients were OS X). Use only as a *scalar FP* load.
+- **Panic Audion 3.0.2 Classic = scalar PPC on both encode and playback** (`default` and `MP3 - PMLAME` encode paths observed under `NS_JIT_SKIP_OPC=4` and true scalar `NS_CPU_MODEL=g3` vs. G4 AltiVec under `NS_ALTIVEC_FALLBACK_CENSUS=1` emit bit-identical MP3 and decoded PCM bytes (`max_abs_diff=0`), with zero G3 AltiVec hits after boot ready (`delta ready->shutdown altivec_total=0`) and G4 opcode-4 hits coming only from Mac OS 9 libraries/NK; keep SoundJam MP Plus 2.5.x / iTunes 2.0.4 for app-code AltiVec MP3 encode coverage).
+- **POV-Ray stock Mac = NO AltiVec.** **Photoshop 6.0 = AltiVec removed** (5.5+plug-in and 7 have it).
+- **Confirmed AltiVec renderers:** LightWave 7b. **Unconfirmed for their OS 9 builds (don't assume):**
+  Cinema 4D, Carrara, Bryce, Strata, Infini-D.
+- **Could not pin a live OS 9 download:** classic-Mac `dnetc` AltiVec client, classic-Mac MATLAB,
+  classic Folding@home — flag for manual archive-hunting.
+- Archive URLs drift — if a direct link rots, search the site (Macintosh Garden / Repository / archive.org).
+
+## The three to actually try first (zero-friction)
+1. **AltiVec Fractal Carbon** — AltiVec, built-in scalar oracle, no license/network/media.
+2. **SoundJam MP** — AltiVec MP3 encode (just needs a source audio file).
+3. **POV-Ray 3.6** — scalar-FP, ships its own benchmark scene, renders unattended.
+
+## Capability matrix & stretch goals (where we are vs. where we could go)
+
+These unavailable titles are frontier markers. Record reach with the e2e exit, heartbeat
+(`jNK/jDR/jRAM`), HOT-PC/trace-ring crash PC, and `NS_JIT_VERIFY` divergence result.
+
+**Frontier legend (record the best reached, with date + build):**
+`🌑 won't launch` → `🌒 launches, immediate quit` → `🌓 splash/menu` → `🌔 runs, one frame/op` →
+`🌕 playable/usable` (graduates out of this section into the runnable tables above).
+
+| Aspirational target | Blocked by (today) | Current frontier — *measure & record* | What would unlock it |
+|---|---|---|---|
+| **Quake III Arena** | No synthetic guest-OpenGL bridge (the bounded host OpenGL PM4 sink still requires stock ATI PM4 input) | ⏸ **[#888](https://github.com/khawkins98/NewSheep/issues/888) deferred, not run:** synthetic API HLE is a separate future-mode decision, so an OpenGL-only result would not qualify the authentic PM4 route. | A distinct guest-3D bridge mode with its own engine identity, selector, disabled-route proof, and workload gates; or software GL. |
+| **Tony Hawk Pro Skater, Oni** | Same — HW-3D oriented | ❓ untested — likely 🌒 | Same 3D bridge. |
+| **Unreal Tournament (Mac)** | *Maybe* runnable — needs verification the Mac port ships a software renderer | ❓ untested — if software-render exists → could be 🌕 (graduates up); if OpenGL-only → 🌑 | Confirm the renderer; if software, it joins the runnable games. |
+| **iMovie / FCP — *capture* path** | No FireWire/DV hardware | 🌓 app runs, capture greyed/errors (render/export already works — see above) | A **virtual DV source** (feed a `.dv` clip as if from a camera). Niche; render path already covers the CPU stress. |
+| **9.2.x-only software** (latest QuickTime, newer apps) | Exact-ROM/media support boundary | One verified 9.2.1 baseline; additional exact identities are admitted | Recheck against [`newworld-boot/SUPPORTED-ROMS.md`](../newworld-boot/SUPPORTED-ROMS.md) and record the application boundary. |
+| **DVD Player / MPEG-2** | No DVD drive/decoder modeled | 🌑 | DVD device + MPEG-2 decode path. Low priority. |
+| **G5 / 64-bit-heavy AltiVec apps** | JIT 64-bit RA coherence gap (P1a) + no G5 machine profile; G5 ran OS 9 only in Classic anyway | 🌑 / N/A | The PPC64 path (P1a fix) — mostly moot for OS 9. |
+
+**Broader 3D reach:** host Metal/OpenGL renderers sit below the authentic Rage128Ps PM4 decoder;
+they do not provide guest OpenGL/RAVE. OpenGL-only titles remain 🌑/🌒. [#888](https://github.com/khawkins98/NewSheep/issues/888) defers that separate
+product mode pending its own identity, lifecycle, and workload evidence; do not use Quake III to
+grade the PM4 hybrid.
+
+Runnable AltiVec/FP titles measure correctness now; frontier rows measure reach over time. Update
+each run with `(date, build, how-far, crash-PC)`.
+
+## Measured Mac OS 9.2.2 workloads
+
+### Panic Audion 3.0.2 Classic (`#3536`)
+
+Automated scalar/CFM MP3 encoding workload built over `GuestSession` + `UiDriver` + `JourneyRunner` in `SheepShaver/e2e/run_audion_workload.py` (profile `newworld-e2e-v0228`, extracting and host-decoding the guest MP3 via HFS+ + `afinfo` / `afconvert`).
+
+- **Staged proprietary media (local `/Users/Shared/macemu/workloads/audion/`):**
+  - `Audion_3.0.2_9.sit.bin`: `2,283,648` B, `sha256=8e17da25a8e43372b074659392d12a050f61e9a3407e5aaa8d6e6a682e037264`
+  - `audion-302-disc.img`: `13,604,864` B, `sha256=81ba115fb81fd63227c0d5af9b37ec63ce28063f73557e2e19583c5c638faf20`
+  - `audion-fixture-30s.aiff`: `5,292,054` B, `sha256=ad32163b8c6d4881831ada077713611b8b763e1a4a9fec88e5bc9594874ee908`
+- **How to run:**
+  ```sh
+  SheepShaver/tools/ns-boot-lock.sh shared -- SheepShaver/e2e/.venv/bin/python \
+    SheepShaver/e2e/run_audion_workload.py --encoder default --altivec on
+  ```
+  - Pass `--cpu-model g3` (`NS_CPU_MODEL=g3`, requires `#3626` / `#3638`) for true scalar G3 execution on `v02.28` (`[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`); `--altivec off` alone only toggles OldWorld `'ppcf'` Gestalt injection.
+  - Pass `--skip-opc4` for the opcode-4 C++ interpreter differential oracle (`NS_JIT_SKIP_OPC=4`).
+  - Pass `--encoder pmlame` to select `Tools -> Console -> Encoders… -> MP3 - PMLAME`.
+  - Pass `--verify-playback` to relaunch Audion cleanly after encoding (avoiding Audion's upstream `Encoding Progress` `qd.thePort` dangling-port Error Type 3 bug, reproduced identically under QEMU `mac99`) and stream/score both `audion-fixture-30s.aiff` and the freshly encoded MP3 via `[AUDIO-OUT]`.
+- **Measured arms on `6c6a934ca` (2026-12-01, encode-only, after PR `#3572` `read_popup_live` unmapped CDEF containment):**
+  - **Default NEON JIT** (`--encoder default --altivec on`, `emu_pid=48396`, `start=1796098927`): `PASS (exit=0)`, `encode_wall_s=5.101s` (`298` ticks), MP3 `480,697` B (`sha256=8f273caea0f07c72cebdb075057c6ca3857b4ed680a4b5ffe7f20734c1904c16`), decoded WAV `5,303,296` B (`sha256=bde65e8115b3d46a4a4c75dc386c53b0f927eb3542a7c3704310dbdee0009528`), `dserr=clean`, `powerdown=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=175140` (`unknown_op4=0`, 12 OS-library `first_pc`s).
+  - **Default `--skip-opc4` oracle** (`--encoder default --skip-opc4`, `emu_pid=49673`, `start=1796099010`): `PASS (exit=0)`, `encode_wall_s=6.304s` (`373` ticks), bit-identical MP3 and decoded WAV SHA-256s, `dserr=clean`, `powerdown=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=3663745` (`33` distinct forms, `unknown_op4=0`, all `first_pc`s in OS libraries).
+  - **PMLAME NEON JIT** (`--encoder pmlame --altivec on`, `emu_pid=50995`, `start=1796099099`): `PASS (exit=0)`, `encode_wall_s=6.528s` (`383` ticks), MP3 `481,114` B (`sha256=be5cdd99ec139d0d7a68228d69ea55bc40e2ab348390bd60daf098d625516cc8`), decoded WAV `5,303,296` B (`sha256=3c082ca85e36b88f031aa2647d78c49944dec0dac859588ef9d852bb0f61ba1a`), `dserr=clean`, `powerdown=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=297011` (`unknown_op4=0`).
+- **Measured `--verify-playback` arms (`#3573`, `2026-12-02`, AWACS `completionRtn` `'NSAC'` refill/re-wrap + post-encode relaunch + `Control` menu boundary fix; retained under `/Users/Shared/macemu/dumps/awacs-mp3-final-*-20261202/`):**
+  - **Default NEON JIT** (`--verify-playback`, `emu_pid=68573`, `start=1796183504`): `PASS (exit=0)`, `encode_wall_s=7.474s` (`443` ticks), MP3 `480,697` B (`sha256=8480e1a892bc1308ba32c68467c85312391016ac3878ef294c5793809e59b34c`), WAV `5,303,296` B (`sha256=45cfc52a205456fb24e35d2585d864fd6f60760ae37b819348e9cef2c6081f1b`), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=817816`, `peak=26673`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 yielded=295 empty=0 completion_wrapped=5 completion_calls=298`, `dserr=clean`, `vm-on(guest-controlled, started)`, `[JIT-FASTPATH] state=LIVE`, `powerdown=True`.
+  - **Default `--skip-opc4` oracle** (`--verify-playback --skip-opc4`, `emu_pid=81497`, `start=1796183709`): `PASS (exit=0)`, `encode_wall_s=6.66s` (`393` ticks), MP3 `480,697` B (`sha256=8f273caea0f07c72cebdb075057c6ca3857b4ed680a4b5ffe7f20734c1904c16`), WAV `5,303,296` B (`sha256=bde65e8115b3d46a4a4c75dc386c53b0f927eb3542a7c3704310dbdee0009528`), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=812303`, `peak=26673`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 yielded=294 empty=0 completion_wrapped=5 completion_calls=297`, `dserr=clean`, `[JIT-FASTPATH] state=LIVE`, `powerdown=True`.
+  - **PMLAME NEON JIT** (`--encoder pmlame --verify-playback`, `emu_pid=94908`, `start=1796183896`): `PASS (exit=0)`, `encode_wall_s=7.072s` (`417` ticks), MP3 `481,114` B (`sha256=be5cdd99ec139d0d7a68228d69ea55bc40e2ab348390bd60daf098d625516cc8`), WAV `5,303,296` B (`sha256=3c082ca85e36b88f031aa2647d78c49944dec0dac859588ef9d852bb0f61ba1a`), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=814042`, `peak=26755`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 yielded=295 empty=0 completion_wrapped=5 completion_calls=298`, `dserr=clean`, `[JIT-FASTPATH] state=LIVE`, `powerdown=True`.
+- **Measured `#3536` Phase 2 G3 scalar (`--cpu-model g3`) vs. G4 AltiVec (`--cpu-model g4`) oracle on `a21afa50f0` (`2026-12-02`, `--verify-playback` + `SDL_AUDIODRIVER=disk`; binary `sha256=f34b7c976569e67be82f3637431389ec0ad0dd532e01332349b5ccdc1a9426ed`, `macho-loaded-v1:065cd07a371be89e56a0e83ade9e6d88a52048abcc31ba0d7b18764eafab0af7`; retained under `/Users/Shared/macemu/dumps/i3536-audion-oracle-20261202/`):**
+  - **Default G4 AltiVec (`--encoder default --cpu-model g4`):** `emu_pid=10904`, `start=1796213730`, `rundir=/tmp/ss-slots/slot1/runs/20261202-131530.10464`, `PASS (exit=0)`, `dserr=clean`, `powerdown=True`, `[JIT-FASTPATH] state=LIVE`, `[CPU-MODEL] model=g4 pvr=0x000c0000 of_node=/cpus/PowerPC,G4@0`, `[FORCE_AV] features=0x0000003b vectorBit(0x10)=SET`, `encode_wall_s=7.495s` (`443` ticks), MP3 `480,697` B (`sha256=8f273caea0f07c72cebdb075057c6ca3857b4ed680a4b5ffe7f20734c1904c16`), decoded WAV `5,303,296` B (`sha256=bde65e8115b3d46a4a4c75dc386c53b0f927eb3542a7c3704310dbdee0009528`, `wav_nonzero_frames=1,323,598`, top FFT peaks `[110, 164, 221, 277, 328]` Hz matching `audion-fixture-30s.aiff`), `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=414,244` (`unknown_op4=0`, 13 OS-library/NK forms), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770,902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=817,815`, `peak=26673`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 dropped=0 yielded=295 empty=0 completion_wrapped=5 completion_calls=298`, `[AUDIO-OUT] when=exit frames=7,584,768 out_nonsilent=1,598,851 bursts=3 audible_bursts=3 driver=sdl3`, `audio.pcm` `1,599,899` nonzero frames (`nonzero_rms=6643.77`).
+  - **Default G3 scalar (`--encoder default --cpu-model g3`):** `2/2` (`1/2` `arm2` passed `encode_aiff` at `6.967s`/`412` ticks before failing `verify_aiff_playback` with `[CUDA-STALL] transport wedged`; `2/2` `arm2b` `emu_pid=30846`, `start=1796213926`, `rundir=/tmp/ss-slots/slot0/runs/20261202-131846.30530` `PASS (exit=0)`), `dserr=clean`, `powerdown=True`, `[JIT-FASTPATH] state=LIVE`, `[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`, `[FORCE_AV] features=0x00000003 vectorBit(0x10)=clear`, `encode_wall_s=7.365s` (`429` ticks), **bit-identical** MP3 (`sha256=8f273caea0f07c72cebdb075057c6ca3857b4ed680a4b5ffe7f20734c1904c16`) and decoded WAV (`sha256=bde65e8115b3d46a4a4c75dc386c53b0f927eb3542a7c3704310dbdee0009528`, `max_abs_diff=0`, `rms_diff=0.0`), `[ALTIVEC-CENSUS]` `ready=2`/`shutdown=2`/`exit=2` (`delta ready->shutdown altivec_total=0`, `unknown_op4=0`; `[EXC] PROGRAM` #1/#2 only on NK `lvewx`/`stvewx` probe `00f113dc`/`00f113e4`), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770,902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=839,859`, `peak=26673`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 dropped=0 yielded=299 empty=0 completion_wrapped=5 completion_calls=302`, `[AUDIO-OUT] when=exit frames=7,550,976 out_nonsilent=1,620,895 peak=26757 bursts=3 audible_bursts=3 driver=sdl3`, `audio.pcm` `1,621,947` nonzero frames (`nonzero_rms=6657.12`).
+  - **PMLAME G4 AltiVec (`--encoder pmlame --cpu-model g4`):** `emu_pid=47211`, `start=1796214130`, `rundir=/tmp/ss-slots/slot0/runs/20261202-132210.46898`, `PASS (exit=0)`, `dserr=clean`, `powerdown=True`, `[JIT-FASTPATH] state=LIVE`, `[CPU-MODEL] model=g4 pvr=0x000c0000 of_node=/cpus/PowerPC,G4@0`, `[FORCE_AV] features=0x0000003b vectorBit(0x10)=SET`, `encode_wall_s=7.122s` (`418` ticks), MP3 `481,114` B (`sha256=be5cdd99ec139d0d7a68228d69ea55bc40e2ab348390bd60daf098d625516cc8`), decoded WAV `5,303,296` B (`sha256=3c082ca85e36b88f031aa2647d78c49944dec0dac859588ef9d852bb0f61ba1a`, `wav_nonzero_frames=1,323,020`, top FFT peaks `[110, 164, 221, 277, 328]` Hz), `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=536,768` (`unknown_op4=0`, 15 OS-library/NK forms), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770,902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=842,748`, `peak=26755`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 dropped=0 yielded=300 empty=0 completion_wrapped=5 completion_calls=303`, `[AUDIO-OUT] when=exit frames=9,388,032 out_nonsilent=1,623,784 peak=26757 bursts=3 audible_bursts=3 driver=sdl3`, `audio.pcm` `1,624,768` nonzero frames (`nonzero_rms=6661.09`).
+  - **PMLAME G3 scalar (`--encoder pmlame --cpu-model g3`):** `2/2` (`1/2` `arm4` `emu_pid=65313`, `start=1796214367` produced bit-identical MP3/WAV at `7.592s`/`448` ticks with `delta altivec_total=0`, `dserr=clean`, `powerdown=True`, and audible AIFF+MP3 playback `bursts=2` `out_nonsilent=2,371,353`, exiting `1` because AIFF burst 1 played all `1,322,101` frames past `play_end_line=6259`; `2/2` `arm4b` `emu_pid=90794`, `start=1796214677`, `rundir=/tmp/ss-slots/slot1/runs/20261202-133117.90531` `PASS (exit=0)`), `dserr=clean`, `powerdown=True`, `[JIT-FASTPATH] state=LIVE`, `[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`, `[FORCE_AV] features=0x00000003 vectorBit(0x10)=clear`, `encode_wall_s=7.692s` (`452` ticks), **bit-identical** MP3 (`sha256=be5cdd99ec139d0d7a68228d69ea55bc40e2ab348390bd60daf098d625516cc8`) and decoded WAV (`sha256=3c082ca85e36b88f031aa2647d78c49944dec0dac859588ef9d852bb0f61ba1a`, `max_abs_diff=0`, `rms_diff=0.0`), `[ALTIVEC-CENSUS]` `ready=2`/`shutdown=2`/`exit=2` (`delta ready->shutdown altivec_total=0`, `unknown_op4=0`), `aiff_audio_receipt=PASS` (`burst=1`, `src_frames=770,902`, `peak=26757`), `audio_receipt=PASS` (`burst=2`, `src_frames=838,389`, `peak=26755`), `[AUDIO-AWACS-REFILL] wrappers=1 wrapped=5 dropped=0 yielded=299 empty=0 completion_wrapped=5 completion_calls=302`, `[AUDIO-OUT] when=exit frames=9,509,888 out_nonsilent=1,619,425 peak=26757 bursts=3 audible_bursts=3 driver=sdl3`, `audio.pcm` `1,620,408` nonzero frames (`nonzero_rms=6662.49`).
+  - **Phase 2 conclusion:** SoundJam MP Plus 2.5.x / iTunes 2.0.4 (Mac OS 9) remain the target for app-code AltiVec MP3 encoding (`#3536` Phase 2 confirmed Panic Audion 3.0.2 Classic is scalar-only on both encode and playback; proceeding with iTunes 2.0.4 / SoundJam MP Plus 2.5.x next is warranted).
+
+### AltiVec Fractal Carbon 1.3 + CarbonLib 1.6 (`#3579`)
+
+Genuine application-code AltiVec + CarbonLib 1.6 + `RPC_METHOD_UI_SNAPSHOT` (`id=17`) + Wave 2c region OCR (`sse2e.ocr`) workload built over `sse2e/app_runner.py` in [`SheepShaver/e2e/run_fractal_carbon_workload.py`](../../SheepShaver/e2e/run_fractal_carbon_workload.py) (profile `newworld-e2e-v0228`, host-staging `altivecfractalcarbon.hqx` into a `FractalCarbon` ATAPI `.img` and upgrading `System Folder/Extensions/CarbonLib` on the private `disk-apps-922` clone to `1.6.0` before boot).
+
+- **Local assets verified:**
+  - `altivecfractalcarbon.hqx` -> `AltiVec Fractal Carbon 1.3` (`106,539` B, `sha256=ad1cb5b22eb8d9c2549e5b1d3f9d87fec1887285380c0148786316b7fcd0f6c5`; unpacked binary `503` opcode-4 words)
+  - `CarbonLib_1.6_extension.bin` -> `CarbonLib 1.6.0` (`INIT/cbon`, data fork `3,521,150` B `sha256=839c4b7a1c0796caf87834e23f880a692ff64c4fcb01fc34f8dace6d407bd7d6`, rsrc fork `602,351` B)
+- **How to run:**
+  ```sh
+  SheepShaver/tools/ns-boot-lock.sh shared -- SheepShaver/e2e/.venv/bin/python \
+    SheepShaver/e2e/run_fractal_carbon_workload.py --shared-slot
+  ```
+  - Pass `--skip-opc4` for the opcode-4 C++ interpreter oracle (`NS_JIT_SKIP_OPC=4`).
+  - Pass `--cpu-model g3` (`NS_CPU_MODEL=g3`, requires `#3599`) for the G3 scalar arm.
+- **Measured `v02.28` arms (`2026-12-02`, retained under `/Users/Shared/macemu/dumps/v0228-fractal-carbon-20261202/`):**
+  - **Arm 1 — Default G4 NEON JIT** (`emu_pid=52602`, `start=1796179128`): `PASS (exit=0)`, `Elapsed Time: 11.0 seconds - Achieving 1221.6 MegaFlops` (`render_wall_s=17.201s`), fractal canvas `(4, 42, 636, 440)` `sha256=bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098`, `rpcCensus` `COMPLETE` (`5` processes including `AltiVec Fractal Carbon` `64645046`), `aboutDialogText` `COMPLETE` (`Parallel Fractal Code Demonstration` / `by Dean Dauger` / `http://daugerresearch.com/`), Wave 2c OCR title & About `confirmed=True`, `[VM-STATE] vm-on(guest-controlled, started)`, `[JIT-FASTPATH] state=LIVE`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=438366101` (`explicit=438328598`, `unknown_op4=0`; app PCs `0f75d418` `vnmsubfp`, `0f75d464` `vcmpgtfp`, `0f75daf0` `vlogefp`).
+  - **Arm 2 — G4 `NS_JIT_SKIP_OPC=4` C++ interpreter oracle** (`emu_pid=54177`, `start=1796179196`): `PASS (exit=0)`, `Elapsed Time: 90.8 seconds - Achieving 148.6 MegaFlops` (`render_wall_s=97.139s`), **bit-identical fractal canvas** `sha256=bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` (**8.25x** guest-reported AltiVec NEON JIT speedup over opcode-4 interpreter), `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=2968897783` (`explicit=439013800`, `native_forced=2529814856`, `unknown_op4=0`; app PCs `0f75d0dc` `vmaddfp`, `0f75d418` `vnmsubfp`, `0f75d1f0` `vsubfp`, `0f75d2a4` `vcmpgtfp`).
+  - **Arm 3 — `--cpu-model g3` (`NS_CPU_MODEL=g3`, paired on `#3599` commit `1f4730c6`, `emu_pid=60730`, `start=1796179472`):** `PASS (exit=0)`, `Elapsed Time: 336.6 seconds - Achieving 42.3 MegaFlops` (`render_wall_s=236.329s`, **30.6x** guest-elapsed / **28.9x** MegaFlops speedup for G4 NEON JIT over G3 scalar), fractal canvas `sha256=1825b3eec542d5035ac498bf875f71a6435534e6bc5340f2e678a0483df0a86b` (visually equivalent Mandelbrot render via IEEE-754 double scalar FPU loop vs float32 `vlogefp`/`vnmsubfp` AltiVec smooth coloring), `[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`, `[EXC] PROGRAM delivered #1: srr0=00f113dc word=7c00488e -> entry=00f14b80`, `[FORCE_AV] features=0x00000003 vectorBit(0x10)=clear`, `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` `ready=2`/`shutdown=2`/`exit=2` (`delta=0`, `unknown_op4=0`), clean `POWERDOWN`.
+
+## Roadmap ties
+- **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild
+  validation path — run under `NS_JIT_VERIFY`.
+- **A5-V** (`NS_JIT_VERIFY`-under-E2E): these are the workloads to drive in that nightly gate.
+- **B1 profiler / HLE**: same workloads under the profiler surface hot AltiVec/FP routines (HLE candidates).
+- **Concurrency** (`SheepShaver/docs/CONCURRENCY-MODEL.md`): the multicore-fragile titles (Royal Flush,
+  The Dig, A-Train — see `TESTING.md`) are a *separate* list for the thread-safety empirical test.

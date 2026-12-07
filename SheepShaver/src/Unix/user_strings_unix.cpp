@@ -132,3 +132,54 @@ const char *GetString(int num)
 	}
 	return NULL;
 }
+
+
+/*
+ *  NewSheep engine marker (#2529).
+ *
+ *  SiliconSheep searches the emulator file's bytes for "NewSheep-Engine-Marker/" to tell a
+ *  NewSheep build from an upstream or unrelated SheepShaver before using it
+ *  (SheepStation/src-tauri/src/engine_identity.rs), and the release packager refuses to bundle
+ *  a binary without it (SheepStation/tools/package-release.py). Without a marker, an upstream
+ *  SheepShaver found first on PATH would be used silently and the managed Mac OS 9.2.2 path
+ *  would fail later at boot, with no hint that the engine was the cause.
+ *
+ *  The number after the slash is the marker contract version, not a build number: raise it only
+ *  if SiliconSheep must tell old NewSheep builds from new ones. `used` keeps the compiler from
+ *  dropping an unreferenced constant, and on Mach-O it also marks the symbol no-dead-strip, so
+ *  the linker keeps it too. It is a static marker only: it establishes "built from NewSheep
+ *  sources", not "current", "unmodified" or "same build" (that is binary_build_id, #1957).
+ */
+extern "C" __attribute__((used)) const char ns_newsheep_engine_marker[] =
+	"NewSheep-Engine-Marker/1";
+
+/*
+ *  SheepSSL capability marker (#3725).
+ *
+ *  SheepStation shows its per-Mac SheepSSL setting as unavailable when the engine was built
+ *  without configure --with-sheepssl, instead of saving a setting that the engine would ignore
+ *  (`[SHEEPSSL] state=off reason=not-built`). It finds this string the same static way it finds
+ *  the engine marker above (SheepStation/src-tauri/src/engine_identity.rs), so it never runs an
+ *  unknown binary to ask. ENABLE_SHEEPSSL comes from config.h and is defined exactly when
+ *  configure adds the bridge sources and the GnuTLS stack, so the marker cannot outlive them.
+ *  It establishes "the bridge was compiled in", not that it is enabled or works on this host.
+ *
+ *  The number after the last slash is the `sheepssl` pref contract: 2 = the tri-state
+ *  `on|off|auto` string pref (#3757), where unset or `auto` means the build's product default.
+ *
+ *  The second marker says what that default is, so Mac Settings can say "Automatic: currently
+ *  on/off" for a Mac left on Automatic. It is derived from SHEEPSSL_PRODUCT_DEFAULT_ON itself
+ *  (sheepssl.h), the one line the engine reads, so flipping the default flips this marker in the
+ *  same build and the app can never describe a different default than the engine applies.
+ */
+#ifdef ENABLE_SHEEPSSL
+#include "sheepssl.h"
+extern "C" __attribute__((used)) const char ns_sheepssl_capability_marker[] =
+	"NewSheep-Engine-Capability/sheepssl/2";
+extern "C" __attribute__((used)) const char ns_sheepssl_auto_marker[] =
+#if SHEEPSSL_PRODUCT_DEFAULT_ON
+	"NewSheep-Engine-SheepSSL-Auto/on";
+#else
+	"NewSheep-Engine-SheepSSL-Auto/off";
+#endif
+#endif

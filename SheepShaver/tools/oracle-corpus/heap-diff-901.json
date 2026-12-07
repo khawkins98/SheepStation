@@ -1,0 +1,100 @@
+{
+  "_doc": "QEMU-reference half of the HEAVY<->QEMU MemMgr/heap differential harness (spec: docs/archive/2026-07/planning/newsheep/2026-07-09-heavy-qemu-differential-harness-spec.md). Captured 2026-07-09, autonomous. Diff HEAVY's degenerate pre-mount SysZone against this to name WHY HEAVY's zone is degenerate/non-growable.",
+  "oracle": {
+    "emulator": "qemu-system-ppc 11.0.1, -M mac99 -m 512",
+    "rom": "2001-12-19 - Mac OS ROM 9.0.1.rom (NewWorld 9.0.1)",
+    "system_cd": "macos_921_ppc.iso (Mac OS 9.2.1)",
+    "ss_delta": "0xafc00000  (SS_addr = QEMU_virt - 0xafc00000 for ROM PCs)",
+    "caveats": [
+      "OF-INFIDEL: QEMU boots via OpenBIOS which pre-loads the System; post-mount RAM VAs and zone setup are NOT 1:1 with HEAVY's Trampoline boot. Pre-mount ROM-driven CFM PCs transfer under Rule 0; the zone SETUP itself is partly OF-influenced -> treat extent/placement as SHAPE not identity.",
+      "Low-mem globals read via VIRTUAL 'x' (not physical 'xp'): QEMU maps 68k low-mem at virtual 0 (newsheep_qemu_virtual_vs_physical_reads).",
+      "COHERENCE: reads of a RUNNING target flap (SysZone read 0x2800 then 0x0000 on consecutive live reads). ALL snapshots below were taken with the CPU HALTED (monitor 'stop', or gdbstub breakpoint halt).",
+      "68k landmark PCs (InitZone 0x50000674 etc.) are NOT breakable via the PPC gdbstub -- they execute inside the ROM's software 68k emulator; the PPC CPU never fetches 0xffc00674 as an instruction. Substitutes used: (a) monitor memory snapshot with CPU stopped, (b) gdbstub breakpoint on a pre-mount PPC ROM landmark (CFM connect worker 0xffce2544 = SS 0x500e2544)."
+    ]
+  },
+  "zone_header_offset_map": {
+    "_note": "Empirically confirmed on QEMU 9.0.1 SysZone @0x2800; matches s82 measurements.",
+    "+0x00": "bkLim (zone limit ptr)",
+    "+0x08": "allocPtr/hFstFree region",
+    "+0x0c": "zcbFree (free byte count)",
+    "+0x10": "gzProc (grow-zone proc; MixedMode UPP ptr or 0)",
+    "+0x20": "free-list head link (NIL=empty, valid-ptr=populated, self=malformed)"
+  },
+  "landmarks": [
+    {
+      "id": "premount-cfm-connect",
+      "pc_ss": "0x500e2544",
+      "pc_qemu": "0xffce2544",
+      "phase": "PRE-MOUNT (ROM CFM connect worker, first hit; the #101 pre-mount landmark). gdbstub Z1 breakpoint, CPU halted at hit.",
+      "reachable_by_heavy": true,
+      "syszone_ptr_0x2a6": "0x00002800",
+      "syszone_header": {
+        "bkLim_+0x00": "0x000c5c60",
+        "_bkLim_bytes": "~810 KB (limit - start)",
+        "+0x08": "0x00005c0c",
+        "zcbFree_+0x0c": "0x00001820",
+        "_zcbFree_bytes": "~6.0 KB free",
+        "gzProc_+0x10": "0x00000000",
+        "_gzProc": "NOT INSTALLED at this pre-mount landmark",
+        "free_head_+0x20": "0x00000000",
+        "_free_head": "NIL (empty list, walk terminates on a4==0) -- HEALTHY, not self-linked"
+      },
+      "lowmem": {
+        "TheZone_0x118": "0x00002800",
+        "ApplZone_0x2aa": "0x00002800",
+        "_ApplZone": "== SysZone: no separate ApplZone yet pre-mount",
+        "LineF_0x120": "0x00000000"
+      }
+    },
+    {
+      "id": "steadystate-postboot",
+      "pc_ss": "n/a (monitor snapshot, CPU stopped)",
+      "phase": "POST-MOUNT / steady state (~8s, NIP in System RAM 0x00463ae0). monitor 'stop' then read.",
+      "reachable_by_heavy": false,
+      "syszone_ptr_0x2a6": "0x00002800",
+      "syszone_header": {
+        "bkLim_+0x00": "0x0103e330",
+        "_bkLim_bytes": "~17.03 MB (GROWN from the ~810KB pre-mount extent)",
+        "+0x04": "0x00f3bd80",
+        "+0x08": "0x0000559c",
+        "zcbFree_+0x0c": "0x00038050",
+        "_zcbFree_bytes": "~230 KB free (of 17MB -> heavily populated)",
+        "gzProc_+0x10": "0x0045aeb0",
+        "_gzProc": "INSTALLED. 0x0045aeb0 is a MixedMode RoutineDescriptor (first word 0xaafe0700 = 0xAAFE RD magic); real routine ProcPtr/TVector at +0x14 = 0x0045ae10. RAM-resident at ~4.56MB (System/fragment region).",
+        "+0x14": "0x00800820",
+        "+0x18": "0x00002880",
+        "+0x1c": "0x00000300",
+        "free_head_+0x20": "0x1eec95e4",
+        "_free_head": "VALID distinct high-RAM ptr (~near MemTop 0x1eecf76e). Free-list walk 0x1eec95e4 -> 0x1eec9584 -> 0x1eda5ad0 -> NIL. NOT self-linked.",
+        "+0x24": "0x0004ad70"
+      },
+      "lowmem": {
+        "TheZone_0x118": "0x00002800",
+        "MemTop_0x10c": "0x1eecf76e",
+        "ApplZone_0x2aa": "0x1eda5ef0",
+        "_ApplZone": "separate high zone, created post-InitApplZone",
+        "UTableBase_0x11c": "0x00ae5110",
+        "LineF_0x120": "0x00000000",
+        "GZRootHnd_0x114": "0x1ee95af0",
+        "ApplLimit_0x130": "0x1ee95b10",
+        "Ticks_0x16a": "0x0000107d"
+      }
+    }
+  ],
+  "heavy_reference_for_diff": {
+    "_source": "s201_recycle_root_freetrig_measured.md / s82_zone_extent_tiny_freelist_loop.md (HEAVY 8-gate boot, atexit S82-ZONE dump, park 0x50035fd0).",
+    "syszone_ptr_0x2a6": "0x10000000  (RAMBase; QEMU=0x2800 -- both = bottom of usable RAM, SHAPE-equal)",
+    "bkLim": "0x10015890  (~88 KB; QEMU pre-mount ~810KB, grows to 17MB)",
+    "zcbFree": "0x00000830",
+    "gzProc": "0x00000000  (NOT installed; QEMU pre-mount ALSO 0 -- see analysis)",
+    "free_head_+0x20": "0x10000000  (SELF-LINK = zone base = MALFORMED; QEMU pre-mount = 0 NIL)",
+    "ApplZone_0x2aa": "0x10000000  (== SysZone pre-mount; QEMU pre-mount ALSO == SysZone)"
+  },
+  "first_divergence": {
+    "cell": "SysZone+0x20 (free-list head link)",
+    "phase": "PRE-MOUNT (reachable by HEAVY)",
+    "qemu": "0x00000000 (NIL, healthy empty list)",
+    "heavy": "0x10000000 (self-link to zone base -> MemMgr free-walk 0x50036256 never terminates / coalesce presents live region as free)",
+    "note": "This is the ONLY pre-mount MemMgr divergence that is both HEAVY-specific AND malformed. Extent (88KB vs 810KB) also differs but is OF-confounded and does not by itself clear the park (s201_zone_exhaustion_root: enlarging bkLim alone fails). gzProc=0 is SHARED pre-mount (not a divergence at this landmark)."
+  }
+}

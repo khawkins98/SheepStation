@@ -1,0 +1,3014 @@
+#!/usr/bin/env python3
+"""sheep — one entry point for setting up and launching SheepShaver (#355).
+
+    sheep doctor              am I ready? (and if not, exactly what to do) -- THE readiness
+                              report: build, assets, prefs, GUI session, and the e2e harness,
+                              each finding tagged with what it is needed FOR
+    sheep doctor --fix        the same, plus interactive remediation (= `make e2e-setup`, which
+                              is `sheep doctor --fix --require e2e`)
+    sheep setup               stage assets + write a working prefs file
+    sheep preflight [...]     validate a profile/media launch without starting it
+    sheep boot [--profile P] [--optical ISO] [--target DISK]  preflight, then boot; bare
+                              `sheep boot` boots the supported Mac OS 9.2.2 installer (iso-922)
+    sheep media ...           inspect, wrap, refresh, graft, or create media
+    sheep stage ...           turn software into mountable media
+    sheep profiles            what launch bundles exist, what each needs, grouped by
+                              support tier (supported 9.2.2 first, advanced/legacy after)
+    sheep baseline            measure the committed NewWorld baseline contract
+    sheep resolve NAME        print one asset's resolved path (for scripts/templates)
+    sheep reap [--all]        release stale slots
+    sheep runs [--watch]      which emulators are running now, whose, and their last log line
+                              (read-only; --tail SLOT follows one boot log)
+
+WHY THIS EXISTS: the emulator reached a settled Mac OS 9.2.1 Finder desktop on 2026-07-23,
+but the path to running it did not keep up. A fresh clone's first launch wrote an unbootable
+prefs file and died on an empty ROM path; reaching the 9.2.1 Finder meant hand-copying a
+671 MB disk and hand-typing an --env token, with nothing preflighted, so a missing asset
+burned the whole 150 s timeout before failing. This is the paving.
+
+WHAT IT IS NOT: a replacement for ss-slot-boot.sh. That script owns the slot protocol
+(leases, per-run provenance, [DUMP-DONE]-aware teardown, BOOT-VERDICT) and the .profile
+format, and it stays authoritative -- `sheep boot` shells out to it. Every existing
+`ss-slot-boot.sh --profile X` invocation keeps working exactly as before.
+"""
+
+from __future__ import annotations
+
+# Python version guard (#2571). sheeplib needs 3.11+ (`tomllib`), and `make doctor` -- the
+# documented first command -- runs this file with whatever `python3` is first on PATH. On a Mac
+# with only the Command Line Tools that is /usr/bin/python3 3.9, which used to die with a bare
+# `ModuleNotFoundError: No module named 'tomllib'` traceback instead of a remedy.
+# Keep this block parseable by old Pythons: no syntax newer than 3.6 above or inside it, and it
+# must run before any sheeplib import. It checks only the interpreter version; it does not
+# establish that the other tooling dependencies are present (doctor reports those itself).
+import sys
+
+if sys.version_info < (3, 11):
+    import shutil as _shutil
+    _found = ".".join(str(part) for part in tuple(sys.version_info)[:3])
+    sys.stderr.write(
+        "sheep: needs Python 3.11 or newer, found %s at %s (`python3` on PATH is %s); "
+        "fix: `brew install python@3.13` and put Homebrew's bin first on PATH "
+        "(see docs/GETTING-STARTED.md#toolchain)\n"
+        % (_found, sys.executable or "?", _shutil.which("python3") or "not found"))
+    sys.exit(1)
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sheeplib import assets as assets_mod  # noqa: E402
+from sheeplib import baseline as baseline_mod  # noqa: E402
+from sheeplib import catalog as catalog_mod  # noqa: E402
+from sheeplib import dumps as dumps_mod  # noqa: E402
+from sheeplib import golden_path as golden_path_mod  # noqa: E402
+from sheeplib import media as media_mod  # noqa: E402
+from sheeplib import preflight as preflight_mod  # noqa: E402
+from sheeplib import rom_media as rom_media_mod  # noqa: E402
+from sheeplib import profiles as profiles_mod  # noqa: E402
+from sheeplib import readiness as readiness_mod  # noqa: E402
+from sheeplib import readiness_e2e as readiness_e2e_mod  # noqa: E402
+from sheeplib import runs as runs_mod  # noqa: E402
+from sheeplib import software_stage as stage_mod  # noqa: E402
+
+TOOLS_DIR = Path(__file__).resolve().parent
+SHEEPSHAVER_DIR = TOOLS_DIR.parent
+REPO_ROOT = SHEEPSHAVER_DIR.parent
+UNIX_DIR = SHEEPSHAVER_DIR / "src" / "Unix"
+BINARY = Path(os.environ.get("NS_SLOT_BINARY", UNIX_DIR / "SheepShaver")).expanduser()
+SLOT_BOOT = TOOLS_DIR / "ss-slot-boot.sh"
+REAP = TOOLS_DIR / "ss-reap.sh"
+FINDERDISK_SHARED_EXAMPLE = Path("/Users/Shared/macemu/e2e_master.dsk")
+USER_PREFS = Path.home() / ".sheepshaver_prefs"
+
+TICK, CROSS, WARNSIGN = "ok  ", "FAIL", "warn"
+
+
+def c(status: str) -> str:
+    return {preflight_mod.OK: TICK, preflight_mod.FAIL: CROSS,
+            preflight_mod.WARN: WARNSIGN}.get(status, status)
+
+
+def emit(status: str, name: str, detail: str = "",
+         scope: str = preflight_mod.SCOPE_BOOT) -> None:
+    """One finding, tagged with what it is needed FOR.
+
+    The scope tag is on every line on purpose: a reader scanning the report can tell at a glance
+    which findings block the thing THEY want to do, and it is greppable (`sheep doctor | grep
+    '\\[e2e\\]'`)."""
+    print(f"  [{c(status)}] [{scope:4}] {name}" + (f" — {detail}" if detail else ""))
+
+
+def emit_check(ch) -> None:
+    emit(ch.status, ch.name, ch.detail, ch.scope)
+
+
+# ───────────────────────────────────────────────────────────────────────── doctor
+
+# Where a user without the maintainer's media learns which installer image to use (#3646).
+INSTALLER_MEDIA_DOC = "docs/INSTALLER-MEDIA.md"
+
+
+def is_supported_asset(res) -> bool:
+    """True for the assets `sheep doctor` gates on: supported tier and not optional.
+
+    No spec (a test double) counts as supported: gating is the conservative default.
+    """
+    spec = getattr(res, "spec", None)
+    return (getattr(spec, "tier", assets_mod.TIER_SUPPORTED) == assets_mod.TIER_SUPPORTED
+            and not getattr(spec, "optional", False))
+
+
+def missing_supported_media_note(results) -> str | None:
+    """One line naming the supported assets that were not found, and the page that says which.
+
+    WHY (technical): on a machine with no staged media -- every public checkout, since Mac OS media
+    is never distributed (#3646) -- the asset section otherwise printed a bare "not found" per
+    asset, and the remedy that cites INSTALLER-MEDIA.md appeared only in the blocker list at the
+    end. WHY (plain): a new user should learn at the first failing line which file to get and where
+    to read about it. Limits: names only assets that are absent; a present-but-wrong file keeps its
+    own WRONG FILE remedy. Returns None whenever every supported asset resolves, so a maintainer
+    host's report is unchanged.
+    """
+    missing: list[str] = []
+    for name, res in results.items():
+        if not is_supported_asset(res) or res.ok or res.found:
+            continue
+        spec = getattr(res, "spec", None)
+        derive = getattr(spec, "derive_from", "")
+        if derive:
+            missing.append(f"{name} (extracted automatically from {derive})")
+            continue
+        ways = []
+        if getattr(spec, "filename", ""):
+            ways.append(f"stage it as assets/{spec.filename}")
+        ways += [f"set ${var}" for var in getattr(spec, "env", ())]
+        missing.append(f"{name} ({' or '.join(ways)})" if ways else name)
+    if not missing:
+        return None
+    return (f"Supported Mac OS 9.2.2 media not found: {'; '.join(missing)}. "
+            f"{INSTALLER_MEDIA_DOC} names the accepted installer image and how to check one. "
+            "Mac OS media is not distributed with this repository; use a copy you own.")
+
+
+# THE single readiness entry point. It used to be two tools: this one, and `make e2e-setup`
+# (SheepShaver/e2e/doctor.py). Unifying the shared FACTS stopped them disagreeing, but a newcomer
+# still had to know both existed and which covered what. The real distinction was never "two
+# tools", it is DIAGNOSE (read-only, broad) vs SETUP (interactive, changes things) -- which is a
+# flag, not a second program. So: `sheep doctor` diagnoses, `sheep doctor --fix` also remediates,
+# and `make e2e-setup` is `sheep doctor --fix --require e2e`.
+#
+# check_configured / check_dylibs / check_gui_session are NOT defined here: they are shared facts
+# and live in sheeplib/readiness.py; the e2e-harness ones live in sheeplib/readiness_e2e.py.
+# e2e/tests/test_readiness_shared.py fails if this front end starts deriving one of them itself.
+
+SCOPE_E2E = readiness_e2e_mod.SCOPE
+SCOPE_GOLDEN = "golden"
+
+SCOPE_BUILD = preflight_mod.SCOPE_BUILD
+
+SCOPE_HELP = {
+    SCOPE_BUILD: "the tree itself — configured, built, dylibs present; gates in BOTH modes",
+    preflight_mod.SCOPE_BOOT: "blocks booting this tree at all — these decide the exit code",
+    SCOPE_E2E: ("blocks `make e2e` / `make e2e-bench` only — reported here, never fatal here; "
+                "`make e2e-setup` runs the same checks and DOES gate on them"),
+    SCOPE_GOLDEN: ("blocks the SheepStation golden path: NewWorld ROM, 9.2.2 ISO, configured "
+                   "fresh build, frontend, GUI, and destination storage"),
+    "ati": "optional Rage128Ps game-census variation — reported early, never gates other work",
+    dumps_mod.SCOPE_DEV: ("developer evidence folder (the dumps root, sheeplib/dumps.py) — "
+                          "reported with its source, never gates"),
+    "advanced": ("optional advanced/maintainer assets (other ROMs and Mac OS media, research and "
+                 "benchmark disks) — reported with how to get them, never gates"),
+}
+# #2532: assets.toml `tier`. Only tier="supported" assets (the universal 9.2.2 path) are [boot]
+# findings; the rest are [advanced] and never decide the exit code. Plain terms: a newcomer with
+# only the 9.2.2 installer must see READY, not 26 "blocking" research disks. A profile that needs
+# an advanced asset still refuses at `sheep boot --profile` time with the full remedy.
+SCOPE_ADVANCED = "advanced"
+
+# What each mode's exit code answers. `--require e2e` NARROWS rather than widens: `make e2e-setup`
+# must not fail on the pinned assets.toml manifest -- 11 proprietary boot assets the harness never
+# opens (it resolves its OWN slots via sse2e.config) -- which is what a widening gate did, telling
+# an e2e user to go extract a Mac OS ROM 9.0.1 from a Power Mac. What it DOES keep is [build]: a
+# harness on an unbuildable tree is genuinely not ready. Since #2527 `make e2e` boots 9.2.2, so
+# the e2e scope carries its own copies of exactly those two manifest assets
+# (readiness_e2e.PRODUCT_E2E_ASSETS) -- still not the other proprietary boot assets.
+GATING_SCOPES = {
+    preflight_mod.SCOPE_BOOT: {SCOPE_BUILD, preflight_mod.SCOPE_BOOT},
+    SCOPE_E2E: {SCOPE_BUILD, SCOPE_E2E},
+    SCOPE_GOLDEN: {SCOPE_BUILD, SCOPE_GOLDEN},
+}
+
+# WARN-level facts `make e2e` genuinely needs but that nothing may FAIL on: the measurements are
+# deliberately conservative (readiness.check_gui_session), and a libvncserver-less build still
+# boots. They cannot gate -- but the `--require e2e` verdict must not claim the harness will run
+# while one of them is degraded.
+E2E_SOFT_PREREQS = ("lib:libvncserver", "gui-session")
+
+
+def check_prefs() -> preflight_mod.Check:
+    """A first run with no prefs writes a defaults-only file with no rom and no disk
+    (prefs_unix.cpp), then dies on the empty ROM path (main_unix.cpp)."""
+    if not USER_PREFS.exists():
+        return preflight_mod.Check(
+            "prefs", preflight_mod.WARN, f"{USER_PREFS} does not exist",
+            "run `sheep setup` to write one (slot boots and `sheep boot` do NOT need it — "
+            "they generate isolated per-run prefs and never touch your config)")
+    lines = USER_PREFS.read_text(errors="replace").splitlines()
+    rom_paths = [ln[4:].strip() for ln in lines if ln.startswith("rom ")]
+    has_media = any(ln.startswith(("disk ", "cdrom ")) for ln in lines)
+
+    # NOTE this is deliberately a WARN, never a FAIL. `sheep boot --profile ...` generates
+    # isolated per-run prefs and never reads this file, so a broken ~/.sheepshaver_prefs must
+    # not make doctor claim "no boot can succeed" -- it only affects a direct ./SheepShaver
+    # launch. (Review caught doctor exiting 1 while the boot it advertises worked fine.)
+    if rom_paths and has_media:
+        missing_rom = [p for p in rom_paths if p and not Path(p).expanduser().exists()]
+        if missing_rom:
+            return preflight_mod.Check(
+                "prefs", preflight_mod.WARN,
+                f"{USER_PREFS} names a `rom` that does not exist: {missing_rom[0]}",
+                "a direct `./SheepShaver` launch will fail; `sheep boot --profile ...` is "
+                "unaffected (it generates its own per-run prefs). Fix the path or run `sheep setup`.")
+        return preflight_mod.Check("prefs", preflight_mod.OK,
+                                   f"{USER_PREFS} has rom + boot media, rom path exists")
+
+    missing = [k for k, present in (("rom", bool(rom_paths)), ("disk/cdrom", has_media))
+               if not present]
+    return preflight_mod.Check(
+        "prefs", preflight_mod.WARN, f"{USER_PREFS} has no {' and no '.join(missing)}",
+        "this is the silent first-run state: the emulator writes a defaults-only prefs file "
+        "that cannot boot. It affects a direct `./SheepShaver` launch only — "
+        "`sheep boot --profile ...` generates its own per-run prefs. Run `sheep setup`, or add "
+        "the lines by hand (README.md 'Prefs').")
+
+
+def check_frontend_toolchain() -> preflight_mod.Check:
+    """The assets-free tier is the only one a fresh clone can run; say whether it can."""
+    repo_root = Path(__file__).resolve().parents[2]
+    node_modules = repo_root / "SheepStation" / "node_modules"
+    if shutil.which("pnpm") is None:
+        return preflight_mod.Check(
+            "frontend-toolchain", preflight_mod.WARN, "pnpm is not on PATH",
+            "install Node 26 (`brew install node@26`, or nvm/fnm), then install corepack "
+            "(`npm install -g corepack` or `brew install corepack`) and run `corepack enable` "
+            "in SheepStation/ for the pinned pnpm (docs/GETTING-STARTED.md#toolchain)")
+    if not node_modules.is_dir():
+        return preflight_mod.Check(
+            "frontend-toolchain", preflight_mod.WARN,
+            f"dependencies are not installed: {node_modules} is missing",
+            "run `pnpm install` in SheepStation/ (needed by `make e2e-smoke` and the golden path)")
+    return preflight_mod.Check("frontend-toolchain", preflight_mod.OK,
+                               "pnpm present, SheepStation dependencies installed")
+
+
+# What each test tier needs to be runnable HERE. Named because the alternative -- 31 make targets
+# that all look equally important -- means a maintainer cannot tell which one to reach for, and a
+# fresh machine cannot tell which ones it is even capable of. (#830)
+#
+# Requirements are check names already produced above, so this table cannot drift from the checks:
+# a tier is runnable when none of its requirements FAILed.
+TEST_TIERS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("smoke",
+     "assets-free: typecheck, Rust suite, and the SheepStation surface tour (about a minute; "
+     "the first run also compiles the Rust backend, several minutes)",
+     ("frontend-toolchain",)),
+    # #3422: the 9.2.2 `make e2e*` lanes default to NATIVE_NVRAM=on, so without the release
+    # creator they can only report UNMEASURED. Naming it here is what turns that from a surprise
+    # after two boots into a line before the first. e2e-venv is deliberately NOT a requirement:
+    # every one of these targets creates the venv itself. The golden path does not list
+    # nvram-creator either: it builds and drives its own packaged app (`pnpm build:ui-test`),
+    # whose device comes from the app, not from `target/release/silicon-sheep`.
+    ("e2e",
+     "Mac OS 9.2.2 e2e lanes with native NVRAM on, the product default (`make e2e`, "
+     "e2e-installed-target, e2e-*-922, ...)",
+     ("configured", "binary", "e2e-product-asset:iso-922", "e2e-product-asset:rom-newworld-922",
+      "gui-session", "nvram-creator")),
+    ("golden path",
+     "Mac OS 9.2.2 + its v02.28 ROM through the SheepStation Console -- what a real user gets",
+     ("configured", "binary", "frontend-toolchain", "media-rom", "iso-922", "gui-session",
+      "golden-storage")),
+    ("variations",
+     "advanced: Old World 8.6, other Mac OS 9 / ROM revisions, workload benchmarks -- "
+     "softly deprecated, best effort, not the default",
+     ("configured", "binary", "rom-oldworld")),
+)
+
+# Tiers outside the supported 9.2.2 product path (#2570). When such a tier is unmet ONLY because
+# an [advanced]-scope asset is absent -- itself an optional WARN since #2532/#2541 -- the tier line
+# is an optional warning, not a FAIL: a 9.2.2-only machine used to end READY yet print
+# "[FAIL] [boot] variations -- needs rom-oldworld", contradicting GETTING-STARTED. A hard FAIL in
+# any requirement (no configure, no binary, a corrupt advanced asset) still prints FAIL. This set
+# does not make the tier runnable or certify anything about it; it only picks the marker.
+ADVANCED_TIERS = frozenset({"variations"})
+
+
+def report_test_tiers(checks: list) -> None:
+    """Say which tiers this machine can run, and what each one is missing.
+
+    The assets these need -- Apple ROMs, Mac OS media, other people's applications -- cannot be
+    redistributed, so which tiers are available is a property of the machine rather than of the
+    checkout. That is also why hosted CI can only ever run the assets-free tier.
+    """
+    by_name = {ch.name: ch for ch in checks}
+    print("\nTest tiers")
+    for tier, description, requirements in TEST_TIERS:
+        # An [advanced] asset is a WARN (#2532) so it cannot block doctor, but for the tier that
+        # needs it a missing one is still unmet, not "degraded".
+        failed = [name for name in requirements
+                  if name in by_name and (by_name[name].status == preflight_mod.FAIL or
+                                          (by_name[name].scope == SCOPE_ADVANCED and
+                                           by_name[name].status == preflight_mod.WARN))]
+        # A requirement this doctor run never measured is not a failure. golden-storage only runs
+        # under `--require golden`, so plain `sheep doctor` used to print "golden path -- needs
+        # golden-storage" on a machine with ample space, sending readers after a space problem
+        # that does not exist. Report it as unchecked; the tier is not certified runnable either.
+        unchecked = [name for name in requirements if name not in by_name]
+        hard_failed = [name for name in failed if by_name[name].status == preflight_mod.FAIL]
+        if failed and tier in ADVANCED_TIERS and not hard_failed:
+            emit(preflight_mod.WARN, tier,
+                 f"optional, not runnable here — needs {', '.join(failed)} (advanced asset; only "
+                 f"the advanced/OldWorld profiles use it). `sheep resolve {failed[0]}` shows where "
+                 f"it looks and how to obtain it", SCOPE_ADVANCED)
+        elif failed:
+            emit(preflight_mod.FAIL, tier, f"needs {', '.join(failed)}")
+        elif unchecked:
+            emit(preflight_mod.WARN, tier,
+                 f"{description} — but {', '.join(unchecked)} not checked by this run"
+                 + (" (`sheep doctor --require golden` measures it)" if tier == "golden path" else ""))
+        else:
+            degraded = [name for name in requirements
+                        if by_name[name].status == preflight_mod.WARN]
+            emit(preflight_mod.WARN if degraded else preflight_mod.OK, tier,
+                 description + (f" — but {', '.join(degraded)} is degraded" if degraded else ""))
+
+
+def _finderdisk_example_available() -> bool:
+    return readiness_e2e_mod.asset_problem(FINDERDISK_SHARED_EXAMPLE) is None
+
+
+def _with_finderdisk_hint(checks: list) -> list:
+    if os.environ.get("NS_E2E_FINDER_DISK") or not _finderdisk_example_available():
+        return checks
+    assets_link = readiness_e2e_mod.E2E_DIR / "assets" / "finder.dsk"
+    hint = (f"On this host, {FINDERDISK_SHARED_EXAMPLE} matches the finder.dsk example; "
+            f"set NS_E2E_FINDER_DISK={FINDERDISK_SHARED_EXAMPLE} or link it as {assets_link}.")
+    updated = []
+    for ch in checks:
+        if (ch.name == "e2e-asset:finderdisk"
+                and ch.status != preflight_mod.OK
+                and str(FINDERDISK_SHARED_EXAMPLE) not in ch.remedy):
+            remedy = f"{ch.remedy}\n{hint}" if ch.remedy else hint
+            ch = preflight_mod.Check(ch.name, ch.status, ch.detail, remedy, scope=ch.scope)
+        updated.append(ch)
+    return updated
+
+
+def fix_e2e_assets(checks: list) -> list:
+    """INTERACTIVE remediation for missing e2e-harness assets (`sheep doctor --fix`).
+
+    The one thing the old `make e2e-setup` could do that a read-only report cannot: find a ROM /
+    ISO / disk you already have and offer to symlink it into `SheepShaver/e2e/assets/`. It never
+    acts without an explicit answer, and with no tty it prints what it found and skips the prompt,
+    so a CI run cannot hang on it. Returns the re-checked e2e asset findings.
+    """
+    missing = [ch for ch in checks
+               if ch.name.startswith("e2e-asset:") and ch.status != preflight_mod.OK]
+    if not missing:
+        return []
+    slots = {kind: (env, name, glob) for kind, env, name, glob
+             in readiness_e2e_mod.asset_slots()}
+    # An opt-in slot with nothing to offer is not news -- printing a line for every one of them is
+    # the scope noise this whole change is about. A REQUIRED one still gets its remedy, and a
+    # header only appears when there is actually something to say.
+    todo = [(ch, slots.get(ch.name.split(":", 1)[1], ("", ch.name, "*"))) for ch in missing]
+    def _candidates_for(ch, slot):
+        cands = list(readiness_e2e_mod.asset_candidates(slot[2]))
+        if (ch.name == "e2e-asset:finderdisk"
+                and not os.environ.get("NS_E2E_FINDER_DISK")
+                and _finderdisk_example_available()
+                and FINDERDISK_SHARED_EXAMPLE not in cands):
+            cands.append(FINDERDISK_SHARED_EXAMPLE)
+        return cands
+    todo = [(ch, slot, _candidates_for(ch, slot)) for ch, slot in todo]
+    todo = [t for t in todo if t[2] or t[0].status == preflight_mod.FAIL]
+    if not todo:
+        return []
+    print("\nFix — e2e harness assets")
+    for ch, (env, name, _glob), cands in todo:
+        kind = ch.name.split(":", 1)[1]
+        if env and os.environ.get(env):
+            # Linking cannot help: $ENV wins the resolution, so the re-check would still FAIL --
+            # and we would have written to assets/ for nothing. Say what is actually wrong.
+            print(f"  {kind}: ${env} is set to {os.environ[env]} and wins over assets/{name}, so "
+                  f"linking one here cannot fix this check.")
+            print(f"    {ch.remedy}")
+            continue
+        if not cands:
+            print(f"  {kind}: nothing found to link. {ch.remedy}")
+            continue
+        print(f"  {kind}: found candidate(s) for assets/{name}:")
+        for i, cand in enumerate(cands):
+            print(f"    [{i}] {cand}")
+        if not sys.stdin.isatty():
+            print(f"    → not a terminal; skipping the prompt. Link one into assets/{name} "
+                  f"by hand, or set ${env}.")
+            continue
+        try:
+            ans = input(f"    Symlink which into assets/{name}? "
+                        f"[0-{len(cands) - 1}, or Enter to skip]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            # isatty() is True for a pty whose writer has closed (agent harnesses, `script`,
+            # Ctrl-D) -- the "no tty means skip" contract only ever covered redirects.
+            print("\n    no answer (end of input); skipped.")
+            continue
+        # NOT isdigit(): '²'.isdigit() is True and int() raises, while '٠'.isdigit() is
+        # True and int() returns 0 -- an Arabic-Indic zero would WRITE. ASCII decimals only.
+        if not (ans.isascii() and ans.isdecimal() and int(ans) < len(cands)):
+            print("    skipped.")
+            continue
+        try:
+            dst = readiness_e2e_mod.link_asset(kind, cands[int(ans)])
+        except (readiness_e2e_mod.AssetSlotOccupied, ValueError, OSError) as exc:
+            print(f"    NOT linked — {exc}")
+            continue
+        print(f"    linked {dst} -> {cands[int(ans)]}")
+    return readiness_e2e_mod.check_assets()
+
+
+def fix_nvram_creator(checks: list):
+    """INTERACTIVE build of the native NVRAM creator (`sheep doctor --fix`), or None.
+
+    Offered only when the check is not OK and both pnpm and cargo are on PATH: without them the
+    build cannot succeed and the check's remedy already says what to install. Never runs
+    without an explicit "y"; with no tty it prints the commands and skips, so CI cannot hang
+    (the same contract as fix_e2e_assets). `make e2e-setup` builds it non-interactively before
+    calling doctor, so there this prompt appears only when that build failed.
+    Returns the re-checked finding, or None when nothing was attempted.
+    """
+    current = next((ch for ch in checks if ch.name == "nvram-creator"), None)
+    if current is None or current.status == preflight_mod.OK:
+        return None
+    if readiness_e2e_mod.missing_creator_tools():
+        return None
+    commands = readiness_e2e_mod.CREATOR_BUILD_COMMANDS
+    print("\nFix — native NVRAM creator")
+    print(f"  {current.detail}")
+    print(f"  would run, from {REPO_ROOT}: " + " && ".join(commands))
+    if not sys.stdin.isatty():
+        print("    → not a terminal; skipping the prompt. Run those commands by hand.")
+        return None
+    try:
+        ans = input("    Build it now (pnpm install + a release cargo build, a few minutes)? "
+                    "[y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print("\n    no answer (end of input); skipped.")
+        return None
+    if ans != "y":
+        print("    skipped.")
+        return None
+    steps = ([("pnpm", "install", "--frozen-lockfile"), REPO_ROOT / "SheepStation"],
+             [("make", "-C", "SheepShaver", "nvram-creator"), REPO_ROOT])
+    for argv, cwd in steps:
+        sys.stdout.flush()
+        if subprocess.run(list(argv), cwd=cwd, check=False).returncode != 0:
+            print(f"    `{' '.join(argv)}` failed; see its output above.")
+            break
+    # Re-check rather than trust the exit codes: `make nvram-creator` is lenient by design and
+    # exits 0 after a failed build.
+    return readiness_e2e_mod.check_nvram_creator()
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    require = getattr(args, "require", preflight_mod.SCOPE_BOOT)
+    gating = GATING_SCOPES[require]
+
+    print("sheep doctor — am I ready?\n")
+    print("THE readiness report: build, every asset, prefs, GUI session, the e2e harness, and")
+    print("which test tier this machine can run. `make e2e-setup` is this same command with")
+    print("`--fix --require e2e`; there is no second doctor to remember.\n")
+    print("Every finding is tagged with what it is needed FOR:")
+    for scope, why in SCOPE_HELP.items():
+        print(f"  [{scope:4}] {why}")
+    if require == SCOPE_E2E:
+        print(f"\nRunning with --require {SCOPE_E2E}: the exit code answers 'can this machine run "
+              f"the e2e harness?' — [{SCOPE_BUILD}] and [{SCOPE_E2E}] findings gate; "
+              f"[{preflight_mod.SCOPE_BOOT}] ones are reported but do not.")
+    if getattr(args, "fix", False):
+        print("\nRunning with --fix: THIS RUN MAY MODIFY YOUR FILESYSTEM. It can create symlinks "
+              "under\nSheepShaver/e2e/assets/, and only ever after you answer a prompt. It never "
+              "replaces\nan existing real file or directory. When the native NVRAM creator is "
+              "missing or stale and\npnpm + cargo are present, it also offers to build it "
+              "(again only after you answer).")
+    print()
+
+    print("Build")
+    checks = [readiness_mod.check_configured(BINARY)]
+    checks += readiness_mod.check_binary(BINARY, require_fresh=True)
+    checks += readiness_mod.check_dylibs(BINARY)
+    checks.append(readiness_mod.check_sheepssl(BINARY))
+    checks.append(readiness_mod.check_compile_cache())
+    for ch in checks:
+        emit_check(ch)
+
+    print("\nAssets (pinned assets.toml manifest)")
+    try:
+        results = assets_mod.resolve_all(deep=args.deep)
+        if require == SCOPE_GOLDEN and not args.deep:
+            golden_path_mod.verify_installer_identity(results, assets_mod.resolve)
+    except assets_mod.ManifestError as exc:
+        print(f"  [{CROSS}] manifest — {exc}")
+        return 1
+    asset_checks: list[preflight_mod.Check] = []
+    for name, res in results.items():
+        supported = is_supported_asset(res)
+        scope = preflight_mod.SCOPE_BOOT if supported else SCOPE_ADVANCED
+        if res.ok:
+            suffix = "" if res.md5_checked else " (size only)"
+            asset_checks.append(preflight_mod.Check(
+                name, preflight_mod.OK, f"{res.path} [{res.source}]{suffix}", scope=scope))
+        elif supported:
+            detail = ("; ".join(res.problems) if res.found
+                      else f"not found (see {INSTALLER_MEDIA_DOC})")
+            asset_checks.append(preflight_mod.Check(name, preflight_mod.FAIL,
+                                                    detail, res.describe_remedy()))
+        elif res.found:
+            # Present but the wrong file is still worth the full remedy: someone staged it.
+            asset_checks.append(preflight_mod.Check(
+                name, preflight_mod.WARN, "optional, but WRONG FILE: " + "; ".join(res.problems),
+                res.describe_remedy(), scope=scope))
+        else:
+            why = "; ".join(res.problems) if res.problems else "not found"
+            asset_checks.append(preflight_mod.Check(
+                name, preflight_mod.WARN, f"optional — {why}",
+                f"only needed for the advanced profiles that name it; `sheep resolve {name}` "
+                f"shows where it looks and how to obtain it", scope=scope))
+    for ch in asset_checks:
+        emit_check(ch)
+    checks += asset_checks
+    media_note = missing_supported_media_note(results)
+    if media_note:
+        print(f"  -> {media_note}")
+    from sheeplib import rom_media
+    installer = results.get("iso-922")
+    try:
+        if installer is None or not installer.ok:
+            raise rom_media.RomMediaError("Select the supported universal 9.2.2 installer first.")
+        _, binding = rom_media.identify(installer.path)
+        derived = preflight_mod.Check("media-rom", preflight_mod.OK,
+            f"{binding['family']} from {binding['source_path']} [exact container identity]", scope=SCOPE_GOLDEN)
+    except rom_media.RomMediaError as exc:
+        derived = preflight_mod.Check("media-rom", preflight_mod.FAIL, str(exc),
+                                     "Stage a universal Mac OS 9.2.2 installer as assets/macos-922-universal.iso "
+                                     "at the repository root, or set NS_SHEEP_ISO_922=/path/to/it. "
+                                     "docs/INSTALLER-MEDIA.md names the accepted image; "
+                                     "`tools/rom-from-media.py --media IMAGE --info` shows which ROM an image "
+                                     "carries.", scope=SCOPE_GOLDEN)
+    emit_check(derived)
+    checks.append(derived)
+
+
+    print("\nATI game census (optional variation)")
+    ati_checks = readiness_mod.check_rage128ps_assets(deep=args.deep)
+    for ch in ati_checks:
+        emit_check(ch)
+    checks += ati_checks
+
+    print("\nConfig")
+    for ch in (check_prefs(), readiness_mod.check_gui_session(), check_frontend_toolchain(),
+               dumps_mod.doctor_check()):
+        emit_check(ch)
+        checks.append(ch)
+
+    if require == SCOPE_GOLDEN:
+        print("\nGolden desktop availability")
+        desktop = golden_path_mod.check_desktop()
+        emit_check(desktop)
+        checks.append(desktop)
+        print("\nGolden destination storage")
+        storage = golden_path_mod.check_storage(
+            golden_args=os.environ.get("NS_GOLDEN_ARGS", ""),
+            e2e_dir=REPO_ROOT / "SheepShaver" / "e2e",
+            vm_source=REPO_ROOT / "SheepStation" / "src-tauri" / "src" / "vm.rs")
+        emit_check(storage)
+        checks.append(storage)
+
+    # The e2e harness's own prerequisites: its venv, its assets/ slots (NOT the manifest above --
+    # different files, different question), and the optional hfsutils. Scope-tagged, so they are
+    # visible to everyone without making everyone's doctor exit 1.
+    print("\nE2E harness (`make e2e` needs the venv and the 9.2.2 product assets; the classic "
+          "e2e-asset slots are optional, for `make e2e-oldworld` / `make e2e-bench` only)")
+    e2e_checks = _with_finderdisk_hint(readiness_e2e_mod.all_checks())
+    for ch in e2e_checks:
+        emit_check(ch)
+    if getattr(args, "fix", False):
+        for fixed in _with_finderdisk_hint(fix_e2e_assets(e2e_checks)):
+            e2e_checks = [fixed if c.name == fixed.name else c for c in e2e_checks]
+        fixed = fix_nvram_creator(e2e_checks)
+        if fixed is not None:
+            emit_check(fixed)
+            e2e_checks = [fixed if c.name == fixed.name else c for c in e2e_checks]
+    checks += e2e_checks
+
+    report_test_tiers(checks)
+    # The full receipt report (freshness + artifact path) only where its artifact exists, i.e.
+    # the maintainer host; elsewhere one line, because the artifact path names nothing (#2532).
+    receipt = golden_path_mod.receipt_summary(REPO_ROOT)
+    if receipt is not None and not receipt[1]:
+        print(receipt[0])
+    else:
+        # Flush first: with stdout piped (make doctor | less, a log file) our buffered lines
+        # would otherwise land AFTER the child's, which put this banner at the very top (#2532).
+        sys.stdout.flush()
+        subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "golden_path_receipt.py"),
+                        "report", "--root", str(REPO_ROOT)], check=False)
+
+    blockers = (golden_path_mod.blockers(checks) if require == SCOPE_GOLDEN else
+                [ch for ch in checks
+                 if ch.status == preflight_mod.FAIL and ch.scope in gating])
+    deferred = [ch for ch in checks
+                if ch.status == preflight_mod.FAIL and ch.scope not in gating]
+    warns = [ch for ch in checks if ch.status == preflight_mod.WARN]
+    soft = [ch for ch in checks if ch.name in E2E_SOFT_PREREQS and ch.status != preflight_mod.OK]
+
+    def print_findings(findings: list) -> None:
+        for ch in findings:
+            print(f"── [{ch.scope}] {ch.name}")
+            for line in (ch.remedy or "(no remedy recorded)").splitlines():
+                print(f"   {line}")
+            print()
+
+    # The deferred block prints in EVERY outcome, including the failing one. It used to be skipped
+    # whenever anything blocked -- so on the commonest state, a fresh clone, an e2e failure was
+    # listed with no remedy at all, and the remedy is the part a user acts on.
+    def print_deferred() -> None:
+        if not deferred:
+            return
+        headline = ("Not ready for the SheepStation golden path" if require == SCOPE_GOLDEN else
+                    "Not ready to boot this tree" if require == SCOPE_E2E
+                    else "Not ready for the e2e harness")
+        tail = ("(these do not affect the exit code here, which answers 'can the e2e harness run'; "
+                "plain `sheep doctor` gates on them)" if require == SCOPE_E2E else
+                "(these do not affect the exit code here; `make e2e-setup` fixes and gates on them)")
+        names = ", ".join(f"{ch.name} [{ch.scope}]" for ch in deferred)
+        print(f"\n{headline} — {len(deferred)} problem(s): {names}")
+        print_findings(deferred)
+        print(tail)
+
+    # #2532: a [warn] line used to print no remedy anywhere (only FAILs were listed). One compact
+    # entry per warning, grouped so the optional advanced assets do not bury the rest.
+    if warns:
+        print("\nWhat the warnings mean (none of these block the verdict below)")
+        absent_advanced = sorted(ch.name for ch in warns if ch.scope == SCOPE_ADVANCED
+                                 and ch.detail.startswith("optional — not found"))
+        for ch in sorted(warns, key=lambda c: (c.scope == SCOPE_ADVANCED, c.scope, c.name)):
+            if ch.name in absent_advanced:
+                continue  # summarised below in one line
+            lines = (ch.remedy or "no action needed unless you want this feature").splitlines()
+            print(f"  [{ch.scope}] {ch.name}: {lines[0]}")
+            for line in lines[1:]:
+                print(f"      {line}")
+        if absent_advanced:
+            print(f"  [{SCOPE_ADVANCED}] {len(absent_advanced)} optional asset(s) not found "
+                  f"({', '.join(absent_advanced)}): only the advanced profiles that name one "
+                  f"need it; `sheep resolve NAME` shows where it looks and how to obtain it")
+
+    print()
+    if blockers:
+        if require == SCOPE_GOLDEN:
+            # The gate can distinguish missing prerequisites from a doctor crash only
+            # through this explicit status line; arbitrary nonzero exits must stay FAIL.
+            print("GOLDEN-READINESS: UNMEASURED")
+        print(f"NOT READY — {len(blockers)} blocking problem(s):\n")
+        print_findings(blockers)
+        print_deferred()
+        return 1
+    if require == SCOPE_E2E and soft:
+        # Honest: these cannot gate (they are WARNs by design), so "READY — the e2e harness" would
+        # be a claim the exit code has no evidence for. `make e2e` drives the emulator over VNC,
+        # inside a real Aqua session; without either it does not run.
+        degraded = ", ".join(f"{ch.name} ({ch.detail})" for ch in soft)
+        ready = ("READY to build and boot — but `make e2e` may NOT run here: " + degraded +
+                 "\n(both are warn-level by design, so they cannot fail this check; see the warn "
+                 "lines above)")
+    else:
+        ready = ("READY — boot and the e2e harness. Try: make e2e"
+                   if require == SCOPE_E2E else
+                   "READY — SheepStation golden path. Try: tools/gates.sh golden"
+                   if require == SCOPE_GOLDEN else
+                   # The supported Mac OS 9.2.2 path first (#2503); a bare `sheep boot`
+                   # attaches iso-922, which this READY has just certified as resolving.
+                   "READY. Try: sheep boot   (Mac OS 9.2.2; `sheep profiles` lists "
+                   "advanced recipes)")
+    if warns:
+        print(f"{ready}   ({len(warns)} warning(s) — see 'What the warnings mean' above)")
+    else:
+        print(ready)
+    # Reported loudly, but NOT fatal: these do not block the question this mode's exit code answers.
+    print_deferred()
+    if not args.deep:
+        if require == SCOPE_GOLDEN:
+            print("(iso-922 was md5-checked for the golden arm; unrelated large assets are "
+                  "size-only; `sheep doctor --deep` hashes them all)")
+        else:
+            print("(large assets were size-checked only; `sheep doctor --deep` hashes them all)")
+    return 0
+
+
+# ───────────────────────────────────────────────────────────────────────── setup
+
+# Where `sheep setup` looks for files of an asset's pinned size. Absent directories are skipped
+# without cost, so the maintainer's shared media directory can stay first on the list.
+SEARCH_DIRS = [Path("/Users/Shared/macemu"), Path.home() / "Downloads", Path.home() / "Documents"]
+# Bounds for that search (#2532). Media is normally staged at most a couple of levels below a
+# download or shared directory; the budget keeps a huge tree from making setup look hung.
+SEARCH_MAX_DEPTH = 3
+SEARCH_BUDGET_S = 30.0
+
+
+def setup_partition(results: dict) -> tuple[dict, dict]:
+    """Split unresolved assets into (supported-path, advanced) -- the doctor's own tiering.
+
+    Why (#2532): setup used to report every unresolved asset, so a newcomer with the one
+    supported-path asset staged read "25 asset(s) need attention" about Copland disks and
+    OldWorld ROMs they are told they do not need, and waited for a search for each of them."""
+    missing = {n: r for n, r in results.items() if not r.ok}
+    supported = {n: r for n, r in missing.items() if assets_mod.gates_supported_path(r.spec)}
+    advanced = {n: r for n, r in missing.items() if n not in supported}
+    return supported, advanced
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    interactive = sys.stdin.isatty() and not args.non_interactive
+    print("sheep setup — stage assets and write a working prefs file\n")
+
+    results = assets_mod.resolve_all()
+    supported_missing, advanced_missing = setup_partition(results)
+    # Advanced assets are searched for only on request. A wrong file someone staged is still
+    # reported in full: they meant to stage it, so it is not noise.
+    missing = dict(supported_missing)
+    missing.update({n: r for n, r in advanced_missing.items()
+                    if args.advanced or r.found})
+    skipped_advanced = sorted(n for n in advanced_missing if n not in missing)
+    if not supported_missing and advanced_missing:
+        print("The supported Mac OS 9.2.2 path's assets all resolve.")
+    if skipped_advanced:
+        print(f"{len(skipped_advanced)} optional advanced asset(s) are not staged and were not "
+              f"searched for: {', '.join(skipped_advanced)}.\n"
+              "They serve only the advanced profiles that name them. `sheep setup --advanced` "
+              "searches for them; `sheep resolve NAME` says how to get one.")
+    if not missing:
+        if not advanced_missing:
+            print("All declared assets already resolve. Nothing to stage.")
+    else:
+        print(f"\n{len(missing)} asset(s) need attention.\n")
+        assets_dir = assets_mod.REPO_ASSETS_DIR
+        candidates, truncated = assets_mod.find_size_candidates(
+            [r.spec for r in missing.values()], SEARCH_DIRS, max_depth=SEARCH_MAX_DEPTH,
+            budget_s=SEARCH_BUDGET_S, progress=lambda msg: print(f"  {msg}", flush=True))
+        searched = [str(d) for d in SEARCH_DIRS if d.is_dir()]
+        where = ", ".join(searched) if searched else "(none of the search directories exist)"
+        if truncated:
+            print(f"  search stopped after {SEARCH_BUDGET_S:.0f} s; candidates below may be "
+                  "incomplete. Set the asset's env var or stage it by hand instead.")
+        print()
+        for name, res in missing.items():
+            print(f"── {name}: {res.spec.role}")
+            if res.found:
+                print(f"   found the wrong file at {res.path}: {'; '.join(res.problems)}")
+            cands = candidates.get(name, [])
+            if not cands:
+                print(f"   no candidate of the expected size found in {where} "
+                      f"(searched {SEARCH_MAX_DEPTH} levels deep)")
+                for line in res.spec.acquire.strip().splitlines():
+                    print(f"   {line}")
+                print()
+                continue
+            if not interactive:
+                print(f"   {len(cands)} candidate(s) found; re-run interactively to link one:")
+                for p in cands:
+                    print(f"     {p}")
+                print()
+                continue
+            print("   candidates matching the expected size:")
+            for i, p in enumerate(cands, 1):
+                print(f"     {i}. {p}")
+            choice = input(f"   link one into {assets_dir}? [1-{len(cands)}/n] ").strip()
+            if not choice.isdigit() or not (1 <= int(choice) <= len(cands)):
+                print("   skipped.\n")
+                continue
+            src = cands[int(choice) - 1]
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            dst = assets_dir / res.spec.filename
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            dst.symlink_to(src)
+            print(f"   linked {dst} -> {src}\n")
+
+    # Prefs. The user's config is sacred: never silently overwrite it.
+    print("\nPrefs")
+    if USER_PREFS.exists() and not args.force:
+        ch = check_prefs()
+        if ch.status == preflight_mod.OK:
+            print(f"  {USER_PREFS} already looks bootable — leaving it alone.")
+        else:
+            print(f"  {USER_PREFS} exists but {ch.detail}.")
+            suggested = prefs_lines_for_86()
+            if suggested is None:
+                # Iterating None here used to crash when the OldWorld assets were not staged.
+                print("  Not touching it without --force (your config is yours). The OldWorld "
+                      "8.6 assets do not resolve, so there are no suggested lines; the "
+                      "supported Mac OS 9.2.2 path (`sheep boot`) does not read this file.")
+            else:
+                print("  Not touching it without --force (your config is yours). Suggested lines:")
+                for line in suggested:
+                    print(f"    {line}")
+        return 0
+
+    lines = prefs_lines_for_86()
+    if lines is None:
+        # Why not always exit 1: this file only serves the advanced OldWorld direct launch.
+        # A developer with just the supported 9.2.2 installer staged is ready (`sheep boot`
+        # never reads it), and failing `make setup` there stopped the README quickstart.
+        supported = assets_mod.resolve(SUPPORTED_DEFAULT_OPTICAL_ASSET)
+        print("  not writing prefs: the OldWorld 8.6 ROM and disk assets do not both resolve.")
+        print("  That file is only for a direct ./SheepShaver launch of the advanced OldWorld path.")
+        if supported.ok:
+            print("\nNow: tools/sheep boot     (supported Mac OS 9.2.2; generates its own prefs)")
+            return 0
+        print("  The supported Mac OS 9.2.2 path needs the universal installer "
+              f"({SUPPORTED_DEFAULT_OPTICAL_ASSET}); stage it (see Assets above), then re-run.")
+        return 1
+    if USER_PREFS.exists():
+        backup = USER_PREFS.with_suffix(USER_PREFS.suffix + ".sheep-backup")
+        shutil.copy2(USER_PREFS, backup)
+        print(f"  backed up existing prefs to {backup}")
+    USER_PREFS.write_text("\n".join(lines) + "\n")
+    print(f"  wrote {USER_PREFS}:")
+    for line in lines:
+        print(f"    {line}")
+    print("\nNow: cd SheepShaver/src/Unix && ./SheepShaver     (OldWorld 8.6, advanced)")
+    print("     tools/sheep boot                              (supported Mac OS 9.2.2)")
+    return 0
+
+
+def prefs_lines_for_86() -> list[str] | None:
+    """A minimal, known-good Mac OS 8.6 config from resolved assets.
+
+    8.6 on purpose: it is the path that boots to Finder from a plain prefs file with no gates
+    and no crafted disk, so it is what a direct `./SheepShaver` launch can use. It is the
+    softly deprecated OldWorld path, an ADVANCED option (BOOT-PAIRING-MATRIX policy). The
+    supported Mac OS 9.2.2 path runs through `sheep boot` (or SheepStation), which generates
+    its own isolated per-run prefs and never reads this file.
+    """
+    rom = assets_mod.resolve("rom-oldworld")
+    disk = assets_mod.resolve("disk-macos86")
+    if not (rom.ok and disk.ok):
+        return None
+    return [
+        "# Written by `sheep setup`. Mac OS 8.6 (OldWorld, paravirtual) for a direct ./SheepShaver",
+        "# launch: an advanced, softly deprecated path. The supported Mac OS 9.2.2 path does not use",
+        "# this file: `sheep boot` generates isolated per-run prefs. Pref reference: USER-HANDBOOK.md",
+        f"rom {rom.path}",
+        f"disk {disk.path}",
+        "ramsize 256M",
+        "screen win/1024/768",
+        "bootdriver 0",
+        "nocdrom true",
+        "nosound true",
+    ]
+
+
+# ───────────────────────────────────────────────────────────────────────── boot
+
+def prune_stale_ata_tmpdirs(retention_min: int = 60) -> int:
+    """Remove leaked per-run ATA copies older than the retention window.
+
+    build_boot_command() makes a writable copy of the boot disk in a `sheep-ata-*` temp dir
+    and removes it in a `finally`. That covers a normal exit, but NOT a SIGKILL -- and a
+    leaked copy can be a full-size disk image. They accumulated during development until the
+    volume hit 100% full, which surfaced as `cp: No space left on device` and, more
+    dangerously, could truncate a boot-disk copy into something that reads as guest
+    corruption.
+
+    Not immediate: a just-finished run's image may still be wanted for inspection, so only
+    dirs older than the window are touched.
+    """
+    if retention_min <= 0:
+        return 0
+    cutoff = time.time() - retention_min * 60
+    removed = 0
+    for d in Path(tempfile.gettempdir()).glob("sheep-ata-*"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+                removed += 1
+        except OSError:
+            pass          # racing another run's cleanup is fine; skip it
+    return removed
+
+
+def clone_or_copy(src: Path, dst: Path) -> str:
+    """APFS clonefile when possible (instant, no extra space), else a real copy.
+
+    A real copy needs the full size of `src`. Check first: a copy that runs out of space
+    leaves a TRUNCATED image, and a truncated boot disk presents as guest corruption --
+    indistinguishable from an emulation bug, and far more expensive to diagnose than this
+    check is to run.
+    """
+    proc = subprocess.run(["cp", "-c", str(src), str(dst)], capture_output=True, text=True)
+    if proc.returncode == 0:
+        return "clonefile"
+    need = src.stat().st_size
+    free = shutil.disk_usage(dst.parent).free
+    if free < need + (256 << 20):          # +256MB headroom for logs and the run dir
+        raise RuntimeError(
+            f"not enough space to copy {src.name}: need ~{need >> 20}MB plus headroom, "
+            f"{free >> 20}MB free on {dst.parent}. APFS clonefile was unavailable here, so "
+            f"this would be a real copy. Refusing rather than writing a truncated disk "
+            f"image (which would look like guest corruption)."
+        )
+    shutil.copy2(src, dst)
+    return "copy"
+
+
+def caller_medium_key(prof) -> str:
+    """The asset name a caller-supplied medium stands in for.
+
+    `--media` supplies THE boot medium, so it must REPLACE the profile's own ISO asset
+    rather than arrive under a second name.  This key used to be hardcoded `iso-921`,
+    which is only the 9.2.1 profiles' asset name: a profile declaring `iso-922` or
+    `iso-904` then resolved BOTH names — one file, two entries — and every downstream
+    "one medium only" guard counted that fabricated alias as a second medium and refused
+    to launch (#974).  Key it on the profile's own ISO asset instead, so one medium stays
+    one entry.
+
+    A profile declaring no ISO keeps the legacy `iso-921` key (the caller's medium is the
+    only ISO in play, and the name is what NS_SLOT_CDROM selection keys off).  A profile
+    declaring several is genuinely ambiguous; overriding one of them would hide that, so
+    the legacy key is used and the ambiguity guard below fires on the profile's own files.
+    """
+    profile_isos = [name for name in prof.assets if name.startswith("iso-")]
+    return profile_isos[0] if len(profile_isos) == 1 else "iso-921"
+
+
+def file_identity(path):
+    """Identify a medium by the FILE it is, not the string used to reach it.
+
+    Two asset names for one file is not an ambiguity, and the two names need not spell the
+    path the same way (symlink vs target, `~` vs absolute, a per-run copy reached through
+    a temp-dir symlink on macOS, where /tmp is itself a symlink to /private/tmp).
+    Compare (device, inode); fall back to the resolved path only if the file cannot be
+    stat'd, so an unreadable path degrades to the old string test rather than crashing.
+    """
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return ("path", str(Path(path).expanduser().resolve()))
+
+
+def resolved_iso_media(resolved) -> list[tuple[str, Path]]:
+    """The DISTINCT files the resolved `iso-*` assets point at, first name wins, in name
+    order.  One entry means one medium, however many names reached it."""
+    seen: dict = {}
+    for name in sorted(resolved):
+        if name.startswith("iso-"):
+            seen.setdefault(file_identity(resolved[name]), (name, resolved[name]))
+    return list(seen.values())
+
+
+ROM_KEYS = {"rom-newworld-921": "NS_SHEEP_ROM_NEWWORLD_921",
+            "rom-newworld": "NS_SHEEP_ROM_NEWWORLD",
+            "rom-newworld-922": "NS_SHEEP_ROM_NEWWORLD_922"}
+ROM_FAMILIES = {"v02.24": "v0224", "v02.27": "v0227", "v02.28": "v0228"}
+# Initial/copy/Restart selection consumes only exact admitted identities.
+# 9.2.2 with its own v02.28 ROM is supported; older families are best effort.
+# Keep this consumer set explicit before cache/copy, excluding research assets.
+ORDINARY_AUTOMATIC_ROM_ASSETS = frozenset({"rom-newworld-921", "rom-newworld", "rom-newworld-922"})
+
+
+# These select an engine, another writable medium, or storage placement. An ordinary
+# (profile-less) media boot refuses them, because they could silently change a typed source
+# role; explicit profiles retain every custom selector.
+ORDINARY_AUTHORITY_ENV_KEYS = (
+    "NS_SLOT_BINARY", "NS_M18_ASSET", "NS_M18_DISK_ISO",
+    "NS_M18_ATA_IMAGE", "NS_M18_ATA_SLAVE_IMAGE", "NS_M18_ATA_SLAVE_REMOVABLE",
+    "NS_M18_ATAPI_IMAGE", "NS_M18_ATAPI_DEVICE", "NS_M18_ATAPI_KIND",
+    "NS_M18_DEV_ATAPI", "NS_M18_ATAPI_BASE_OVERRIDE",
+    "NS_M18_USB_MASS_STORAGE_IMAGE", "NS_M18_OFCI_BOOTPATH",
+    "NS_SLOT_CDROM", "NS_SLOT_MEDIA_CDROM")
+
+# The recipe a profile-less launch used before 2026-10-17. Now only an explicit
+# `--profile heavy-finder` selects it; a profile-less launch with custom inputs is refused (#2939).
+HISTORICAL_DEFAULT_PROFILE = "heavy-finder"
+# The supported product medium a fully bare `sheep boot` attaches (#2503).
+SUPPORTED_DEFAULT_OPTICAL_ASSET = "iso-922"
+# The profile a bare `sheep boot` resolves to; named in refusal messages (#2939).
+SUPPORTED_PRODUCT_PROFILE = "newworld-native-product-v0228"
+
+
+def apply_implicit_default(args, command: str = "boot") -> int | None:
+    """Make a fully bare `sheep boot`/`preflight` take the supported Mac OS 9.2.2 path.
+
+    Why: universal Mac OS 9.2.2 with its own v02.28 ROM is the one supported product path
+    (BOOT-PAIRING-MATRIX soft-deprecation policy, #2503). A bare launch used to run the
+    `heavy-finder` 9.2.1 HEAVY diagnostic rig on the v02.27 9.0.1 ROM, so the first command a
+    new developer typed booted a research pairing no user media produces. Now a launch with no
+    profile, medium, ROM or custom input attaches the pinned, read-only `iso-922` installer
+    and lets select_boot_profile do the same exact-ROM extraction `--optical ISO` always did
+    (newworld-native-product-v0228). It adds no new boot path, only a default medium.
+
+    Deliberate limits, so a later edit cannot widen them by accident:
+    - An explicit --profile, or a typed --rom/--media/--optical/--system, is left to the
+      existing selection untouched.
+    - Custom inputs without a medium or profile (--env/--setenv, --target/--exchange alone,
+      non-ordinary passthrough, or ordinary-path authority/ROM env) are REFUSED (#2939). They
+      used to fall back to the historical heavy-finder 9.2.1 rig with one stderr note, and two
+      agents measured the wrong arm that way (a PASS on osVersion 0x0921). A diagnostic must
+      name its profile (AGENTS.md); `--profile heavy-finder` still selects that rig when it is
+      what you want. This only refuses; it does not establish what any named profile boots.
+    - A missing iso-922 is refused with its remedy rather than silently falling back: a
+      silent fallback would make the default depend on which assets happen to be staged.
+    This does not establish that the 9.2.2 boot succeeds on this host; it only chooses it.
+    Returns an exit code to stop with, or None to continue.
+    """
+    if getattr(args, "profile", None) is not None:
+        return None
+    custom_env = [key for key in os.environ
+                  if key in ORDINARY_AUTHORITY_ENV_KEYS or key.startswith("NS_SHEEP_ROM_")
+                  or key == "NS_SLOT_ROM"]
+    try:
+        ordinary_passthrough(getattr(args, "passthrough", None) or [])
+        custom_passthrough = False
+    except ValueError:
+        custom_passthrough = True
+    if any(getattr(args, name, None) for name in ("rom", "media", "optical", "system")):
+        # A typed medium or ROM goes through select_boot_profile's ordinary path.
+        return None
+    given = [f"--{name}" for name in ("target", "exchange") if getattr(args, name, None)]
+    if getattr(args, "env", None):
+        given.append("--env/--setenv")
+    if custom_passthrough:
+        given.append("emulator passthrough args")
+    given += [f"${key}" for key in sorted(custom_env)]
+    if given:
+        # An exported variable is easy to forget; say so and offer the other way out.
+        unset_hint = ("; or unset " + ", ".join(sorted(custom_env))
+                      if custom_env else "")
+        print(f"sheep: refusing `sheep {command}` with {', '.join(given)} and no --profile: it "
+              f"would silently run the historical {HISTORICAL_DEFAULT_PROFILE} 9.2.1/v02.27 rig, "
+              "not the supported Mac OS 9.2.2 path. Name the arm: "
+              f"`sheep {command} --profile {SUPPORTED_PRODUCT_PROFILE} --optical <iso-922 path> "
+              "<your options>` (supported 9.2.2, v02.28), or `--profile "
+              f"{HISTORICAL_DEFAULT_PROFILE}` if the 9.2.1 diagnostic rig is what you mean "
+              f"(`sheep profiles`){unset_hint}.", file=sys.stderr)
+        return 2
+    res = assets_mod.resolve(SUPPORTED_DEFAULT_OPTICAL_ASSET)
+    if not res.ok:
+        print(f"sheep: a bare `sheep {command}` boots the supported Mac OS 9.2.2 path from the "
+              f"universal installer ({SUPPORTED_DEFAULT_OPTICAL_ASSET}), which does not resolve:",
+              file=sys.stderr)
+        print(res.describe_remedy(), file=sys.stderr)
+        print("sheep: stage it (`sheep setup`), pass --optical/--system yourself, or name an "
+              "explicit recipe (`sheep profiles`; e.g. --profile heavy-finder for the 9.2.1 "
+              "diagnostic rig)", file=sys.stderr)
+        return 2
+    args.optical = str(res.path)
+    print(f"sheep: no --profile or medium: using the supported Mac OS 9.2.2 path "
+          f"({SUPPORTED_DEFAULT_OPTICAL_ASSET} read-only, its own v02.28 ROM). "
+          "Diagnostic recipes need an explicit --profile (`sheep profiles`).")
+    return None
+
+
+def require_nonempty_selectors(args):
+    for option in ("profile", "rom"):
+        if getattr(args, option, None) == "":
+            raise ValueError(f"--{option} was supplied empty; choose a value or omit the option")
+
+
+def ordinary_passthrough(tokens):
+    """Only slot admission and output-only wrapper options preserve selection."""
+    seen = set()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        key = "quiet" if token in ("-q", "--quiet") else token
+        # --test-boot (#3741) only marks a harness launch: ss-slot-boot.sh adds
+        # `noclipboard true` when the prefs omit it. It selects no ROM, prefs file or medium.
+        if key in seen or key not in ("quiet", "--slot", "--dry-run", "--test-boot"):
+            raise ValueError("ordinary media boot only forwards --slot N, --quiet, --dry-run and "
+                             "--test-boot; "
+                             "use explicit --profile for custom prefs/env/emulator options")
+        seen.add(key)
+        if key == "--slot":
+            index += 1
+            if index >= len(tokens) or tokens[index] not in tuple(str(n) for n in range(8)):
+                raise ValueError("ordinary --slot requires one value 0..7")
+        index += 1
+
+
+def select_boot_profile(args, prof, media_info, optical, system_info):
+    """An omitted profile plus selected media is an ordinary product launch.
+
+    Explicit recipes keep their ROM/prefs/observer authority. This is not a
+    universal ROM or partition selector: discovery must admit one supported
+    blessed volume, and native ATA still uses the product's physical path 6.
+    """
+    require_nonempty_selectors(args)
+    manual = getattr(args, "rom", None)
+    if getattr(args, "profile", None) is not None:
+        if manual:
+            raise ValueError("--rom cannot override an explicit --profile; use its pinned ROM selection")
+        return prof
+    source = (system_info[0] if system_info else optical[0] if optical else
+              media_info.path if media_info else None)
+    if source is None:
+        if manual:
+            raise ValueError("--rom needs selected --system, --optical or --media")
+        args.profile = prof.name
+        return prof
+    # Unknown forwarded options can replace prefs, env or the actual medium.
+    # Refuse them here instead of certifying a discovered ROM that is not loaded.
+    ordinary_passthrough(getattr(args, "passthrough", None) or [])
+    if getattr(args, "env", None):
+        raise ValueError("ordinary media boot does not accept --env; "
+                         "use an explicit --profile for a reproducible custom recipe")
+    if system_info and system_info[1].partition_index != 6:
+        raise ValueError("ordinary native system boot requires its single HFS partition at APM index 6; "
+                         "the selected ROM cannot establish a different guest bootpath")
+    unsupported = [key for key in os.environ if key.startswith("NS_SHEEP_ROM_")
+                   and key not in ROM_KEYS.values()]
+    if unsupported:
+        raise ValueError("unsupported ordinary ROM selector; use an explicit --profile: " + ", ".join(sorted(unsupported)))
+    choices = [(key, os.environ[key]) for key in ROM_KEYS.values() if key in os.environ]
+    if "NS_SLOT_ROM" in os.environ:
+        choices.append(("NS_SLOT_ROM", os.environ["NS_SLOT_ROM"]))
+    if len(choices) > 1 or (manual and choices):
+        raise ValueError("specify only one explicit NewWorld ROM choice")
+    if choices and not choices[0][1]:
+        raise ValueError("explicit NewWorld ROM choice is empty")
+    # Diagnostic observers remain available; see ORDINARY_AUTHORITY_ENV_KEYS for why
+    # these engine/medium/placement selectors are refused here.
+    if any(key in os.environ for key in ORDINARY_AUTHORITY_ENV_KEYS):
+        raise ValueError("ordinary media boot owns its engine, media placement, bootpath and ROM-contained Trampoline; "
+                         "use an explicit --profile for custom media/Trampoline inputs")
+    manual = manual or (choices[0][1] if choices else None)
+    # Extracting an admitted ROM does not qualify the disk adapter. Bare installed
+    # volumes need a separately qualified preparation path; refuse before ROM
+    # cache creation or derived-media allocation instead of silently synthesizing it.
+    if media_info and not manual and not (
+            media_info.is_cd or (media_info.ata_ready and media_info.partition_index == 6)):
+        raise ValueError("automatic --media requires a bootable physical CD or prepared ATA image "
+                         "with its selected HFS partition at APM index 6; bare/raw and other layouts "
+                         "are unqualified. Use a prepared ATA disk with --system/--media, or an "
+                         "explicit --profile or validated --rom for the historical compatibility recipe")
+    binding = (rom_media_mod.resolve_file(Path(manual)) if manual else
+               rom_media_mod.resolve(Path(source), allowed_assets=ORDINARY_AUTOMATIC_ROM_ASSETS))
+    if choices and choices[0][0] in ROM_KEYS.values() and ROM_KEYS[binding["asset"]] != choices[0][0]:
+        raise ValueError("explicit ROM environment key does not match its validated family")
+    if not manual and system_info and binding.get("partition_index") != system_info[1].partition_index:
+        raise ValueError("ROM discovery partition does not match selected native system partition")
+    topology = "native" if system_info or optical else "legacy"
+    args.profile = f"newworld-{topology}-product-{ROM_FAMILIES[binding['family']]}"
+    args.boot_rom = binding
+    args.boot_rom_source = None if manual else Path(source)
+    args.boot_rom_role = "manual" if manual else "system" if system_info else "optical" if optical else "media"
+    args.boot_media_preserve_ata6 = bool(
+        not manual and args.boot_rom_role == "media" and binding["asset"] in ORDINARY_AUTOMATIC_ROM_ASSETS
+        and media_info.ata_ready and media_info.partition_index == 6)
+    return profiles_mod.resolve_profile(args.profile)
+
+
+def boot_rom_environment(args):
+    binding = getattr(args, "boot_rom", None)
+    if not binding:
+        return {}
+    return {ROM_KEYS[binding["asset"]]: binding["path"]}
+
+
+def bind_actual_boot_rom(args, source):
+    """Bind discovery to the actual media path before the first child is launched."""
+    if not getattr(args, "boot_rom", None):
+        return
+    args.boot_rom_launch_source = Path(source).resolve()
+    if args.boot_rom_source is None:
+        args.boot_rom_actual = None  # Manual ROM file is not a boot-volume assertion.
+        return
+    actual = rom_media_mod.resolve(args.boot_rom_launch_source, allowed_assets=ORDINARY_AUTOMATIC_ROM_ASSETS)
+    if any(actual[key] != args.boot_rom[key] for key in ("asset", "family", "sha256")):
+        raise ValueError("actual launch media ROM differs from selected source; not booting")
+    if args.boot_rom_role != "media" and any(
+            actual.get(key) != args.boot_rom.get(key) for key in
+            ("source_device", "source_inode", "partition_index", "partition_offset_bytes", "partition_size_bytes")):
+        raise ValueError("selected native source identity or geometry changed before launch")
+    if args.boot_rom_role == "media" and actual["partition_index"] != 6:
+        raise ValueError("generated compatibility medium does not bind the product boot partition 6")
+    if getattr(args, "boot_media_preserve_ata6", False) and any(
+            actual.get(key) != args.boot_rom.get(key) for key in
+            ("source_size", "partition_index", "partition_offset_bytes", "partition_size_bytes")):
+        # A byte-preserving copy has a new inode, but it must retain the complete
+        # size and selected physical geometry; matching ROM bytes cannot certify it.
+        raise ValueError("prepared ATA6 copy changed source size or selected partition geometry before launch")
+    args.boot_rom_actual = actual
+
+
+def publish_boot_rom_command(args, cmd, child_env):
+    binding = getattr(args, "boot_rom", None)
+    if not binding:
+        return
+    raw = json.dumps({"schema": "standalone-media-rom/1", "role": args.boot_rom_role,
+                      "selection": binding, "actual_selection": args.boot_rom_actual,
+                      "launch_source": str(args.boot_rom_launch_source)},
+                     separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii")
+    if len(encoded) > 16384:
+        raise ValueError("standalone ROM provenance exceeds its 16 KiB launch-token bound")
+    # Replace only our structured token, never regenerate media or change caller args.
+    key = ROM_KEYS[binding["asset"]]
+    indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
+               and cmd[index].startswith("NS_SHEEP_BOOT_ROM_BINDING_B64=")]
+    rom_indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
+                   and any(cmd[index].startswith(candidate + "=") for candidate in ROM_KEYS.values())]
+    if len(indices) > 1 or len(rom_indices) > 1:
+        raise ValueError("duplicate standalone ROM/provenance declaration; not launching")
+    if any(cmd[index] != key + "=" + binding["path"] for index in rom_indices):
+        raise ValueError("opposing standalone ROM declaration; not launching")
+    for index in sorted(indices + rom_indices, reverse=True):
+        del cmd[index - 1:index + 1]
+    # Prefs/template resolution reads the inherited key. Declare that same key
+    # explicitly in the slot's ENV_ALL too, so launch/lease records do not depend
+    # on an observer inferring an unrecorded inherited process environment.
+    cmd += ["--setenv", key + "=" + binding["path"],
+            "--setenv", "NS_SHEEP_BOOT_ROM_BINDING_B64=" + encoded]
+    child_env.update(boot_rom_environment(args))
+
+
+def preflight_boot(prof, media_info, args):
+    """The authoritative profile/media check shared by interactive and GUI launches."""
+    medium_key = caller_medium_key(prof)
+    profile_isos = {name for name in prof.assets if name.startswith("iso-")}
+    # A caller-supplied medium that is NOT a CD replaces the profile's ISO outright: the
+    # profile's own ISO must not be resolved alongside it and quietly become the OF medium.
+    excluded = (profile_isos | {"iso-921"}) if media_info and not media_info.is_cd else set()
+    overrides = {medium_key: media_info.path} if media_info and media_info.is_cd else {}
+    binding = getattr(args, "boot_rom", None)
+    if binding:
+        overrides[binding["asset"]] = Path(binding["path"])
+    pf = preflight_mod.preflight_profile(prof, binary=BINARY, deep=args.deep,
+                                         require_fresh=not args.skip_build_check,
+                                         skip_ata_image=media_info is not None,
+                                         exclude_assets=excluded,
+                                         asset_overrides=overrides)
+    caller_env = getattr(args, "env", None) or []
+    if effective_env_value(prof, args, "NS_M18_DISK_SERVE") not in (None, "", "0"):
+        caller_of_medium = env_override(caller_env, "NS_M18_DISK_ISO")
+        explicit_of_medium = (caller_of_medium if caller_of_medium is not None else
+                              prof.env_map.get("NS_M18_DISK_ISO") or
+                              os.environ.get("NS_M18_DISK_ISO"))
+        supplied_medium = any((getattr(args, name, None)
+                               for name in ("media", "optical", "system")))
+        supplied_medium = supplied_medium or bool(
+            env_override(caller_env, "NS_M18_ATA_IMAGE"))
+        resolved_medium = (
+            bool(prof.ata_image and prof.ata_image in pf.resolved)
+            or any(name.startswith("iso-") for name in pf.resolved))
+        # Ambiguity is two different FILES, not two asset names — and this must agree
+        # exactly with build_boot_command's own guard, or preflight passes and the launch
+        # then dies on a RuntimeError instead of a diagnosable blocker.
+        distinct_media = resolved_iso_media(pf.resolved)
+        if len(distinct_media) > 1:
+            pf.add(preflight_mod.Check(
+                "boot-medium", preflight_mod.FAIL,
+                "NewWorld launch resolves multiple distinct ISO media: "
+                + ", ".join(f"{name}={path}" for name, path in distinct_media),
+                "declare one boot ISO or select the medium explicitly without ambiguous "
+                "iso-* assets"))
+        if caller_of_medium == "" or not (
+                explicit_of_medium or supplied_medium or resolved_medium):
+            # NS_M18_DISK_SERVE reads the selected System through an OF byte stream.
+            # Letting that backend invent the old 9.2.1 developer path can produce a
+            # convincing boot of the wrong OS, so an incomplete profile is a blocker.
+            pf.add(preflight_mod.Check(
+                "boot-medium", preflight_mod.FAIL,
+                "NewWorld disk serve has no boot medium",
+                "declare an ISO/disk asset (and ATA_IMAGE where appropriate), pass "
+                "--media/--optical/--system, or set NS_M18_DISK_ISO explicitly"))
+    for ch in pf.checks:
+        if ch.status != preflight_mod.OK or args.verbose:
+            emit(ch.status, ch.name, ch.detail)
+    if not pf.ok:
+        print(f"\nPREFLIGHT FAILED — not booting ({len(pf.blockers)} blocker(s)):\n",
+              file=sys.stderr)
+        for ch in pf.blockers:
+            print(f"── {ch.name}", file=sys.stderr)
+            for line in (ch.remedy or ch.detail).splitlines():
+                print(f"   {line}", file=sys.stderr)
+            print(file=sys.stderr)
+        print("This failed in seconds instead of burning the "
+              f"{prof.timeout}s timeout and then failing EXPECT.", file=sys.stderr)
+        return None
+    return pf
+
+
+def target_path(value: str | None) -> Path | None:
+    """Validate the optional guest-writable ATA slave without opening a boot.
+
+    The installer target is deliberately not parsed as boot media: it is normally
+    an empty sparse image, so requiring an HFS/APM signature would reject the
+    exact disk the guest installer is meant to initialise.  It must nevertheless
+    be a real, non-empty, sector-aligned file which this user can write.
+    """
+    if not value:
+        return None
+    path = Path(value).expanduser().resolve()
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ValueError(f"cannot stat target '{path}': {exc.strerror or exc}") from exc
+    if not path.is_file():
+        raise ValueError(f"target is not a regular file: {path}")
+    if size == 0 or size % 512:
+        raise ValueError(f"target must be a non-empty multiple of 512 bytes: {path}")
+    try:
+        with path.open("r+b"):
+            pass
+    except OSError as exc:
+        raise ValueError(f"target is not writable: {path} ({exc.strerror or exc})") from exc
+    return path
+
+
+def optical_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
+    """Resolve a native read-only optical image without wrapping or copying it.
+
+    The native ATAPI backend consumes 2,048-byte sectors directly.  A source accepted here
+    must therefore both classify as CD/APM media and have a byte length representable by that
+    transport.  ``--media`` remains the compatibility adapter for bare HFS/APM inputs.
+    """
+    if not value:
+        return None
+    try:
+        info = media_mod.inspect(value)
+    except media_mod.MediaError as exc:
+        raise ValueError(str(exc)) from exc
+    if not (info.is_cd or info.is_data_volume):
+        raise ValueError(
+            f"optical image is {info.kind}, not CD/APM or data media: {info.path}; "
+            "use --media for compatibility wrapping or --system for an ATA disk")
+    size = info.path.stat().st_size
+    if size == 0 or size % 2048:
+        raise ValueError(
+            f"optical image must be a non-empty multiple of 2,048 bytes: {info.path}")
+    return info.path, info
+
+
+def optical_startup_bootpath(prof, args, info: media_mod.MediaInfo,
+                             device0_is_disk: bool) -> str | None:
+    """Name the attached installer CD as the startup device, as a real Mac booting it would.
+
+    Why: StartLib's GetStartupDevice accepts only the Drive Queue entry that matches
+    /chosen/bootpath (docs/newworld-boot/GETSTARTUPDEVICE-BOOTPATH.md). The product
+    profiles pin the installed-disk path ``ata-disk@0:6``. On an installer boot device 0
+    is the ATAPI CD, so no entry matches and the 68k ROM retries its boot-volume search
+    until the 25-second give-up deadline (0x50003698, d7=1) and only then boots the CD:
+    the user sees a blinking ``?`` for about 25 s. Firmware that boots from a CD
+    publishes that CD's path, which QEMU mac99 does too (no ``?`` wait there). The
+    partition is the CD's own blessed APM entry, as in run_native_atapi_install.py.
+
+    Limits, deliberately narrow: only a bootable APM CD (blessed System Folder) on the
+    default device-0 ATAPI slot with no device-0 disk and no caller bootpath. A
+    --system boot, a wrapped --media image, a data-only disc, or NS_M18_ATAPI_DEVICE=1
+    keeps the profile path. This changes which drive the ROM accepts first; it does
+    not alter the medium, PRAM, or the ROM's own give-up path.
+    NS_SHEEP_OPTICAL_BOOTPATH=0 is the retained rollback control (policy #1955).
+    """
+    if os.environ.get("NS_SHEEP_OPTICAL_BOOTPATH") == "0":
+        return None
+    if device0_is_disk or env_override(getattr(args, "env", None), "NS_M18_OFCI_BOOTPATH"):
+        return None
+    if effective_env_value(prof, args, "NS_M18_ATAPI_DEVICE") not in (None, "", "0"):
+        return None
+    if not (info.is_cd and info.blessed_dir and info.partition_index):
+        return None
+    return f"/pci/mac-io/ata-3/atapi-disk@0:{info.partition_index}"
+
+
+def system_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
+    """Resolve a persistent device-0 disk and prove it has an ATA driver map."""
+    path = target_path(value)
+    if path is None:
+        return None
+    try:
+        info = media_mod.inspect(path)
+    except media_mod.MediaError as exc:
+        raise ValueError(f"system disk is not bootable ATA media: {exc}") from exc
+    if not info.ata_ready:
+        raise ValueError(
+            f"system disk is {info.kind}, not an ATA hard disk: {info.path} has no "
+            "Apple_Driver_ATA partition")
+    return path, info
+
+
+def exchange_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
+    """Resolve a persistent writable device-1 exchange disk.
+
+    Unlike ``--target``, an exchange disk must already be a formatted ATA/APM HFS
+    volume: the host-side stopped-VM import/export workflow needs to mount it before
+    the guest runs. Device 1 is also the native ATAPI slot, so callers may attach an
+    exchange disk or optical media, never both.
+    """
+    path = target_path(value)
+    if path is None:
+        return None
+    try:
+        info = media_mod.inspect(path)
+    except media_mod.MediaError as exc:
+        raise ValueError(f"exchange disk is not formatted ATA/HFS media: {exc}") from exc
+    if not info.exchange_ready or info.partition_locked is not False:
+        raise ValueError(
+            f"exchange disk must be a writable ATA/APM HFS volume: {info.path}")
+    return path, info
+
+
+def inspect_bootable_media(path: str) -> media_mod.MediaInfo:
+    """Resolve --media and refuse a non-bootable data volume.
+
+    ``--media`` is a boot-path entry point (it feeds OF's bootpath), so it must keep
+    refusing an apm-hfs-data disc even though ``media_mod.inspect`` now classifies one
+    instead of raising. Data volumes are optical-insert only, via ``--optical``.
+    """
+    info = media_mod.inspect(path)
+    if not info.is_bootable:
+        raise media_mod.MediaError(
+            f"{info.kind} is not bootable media: {info.path}; use --optical for a data volume")
+    return info
+
+
+# #1938: an --env VALUE that contains whitespace followed by another NAME= assignment.
+# WHY: the two launch front doors have OPPOSITE --env semantics. `ss-slot-boot.sh --env`
+# word-splits its value into several KEY=VALUE pairs; `sheep boot --env` is exactly ONE
+# KEY=VALUE per flag, relayed unsplit via --setenv (see build_boot_command). An agent who
+# carried the ss-slot-boot habit over (`--env "NS_DETLOG=a NS_DETLOG_BUDGET=8 ..."`) had
+# NS_DETLOG receive the whole string and every later variable silently never set, voiding a
+# pre-registered run. Plain terms: refuse the shape instead of running the wrong experiment.
+# DELIBERATE LIMIT: only whitespace + an UPPERCASE identifier + '=' is refused, so values
+# with ordinary spaces ("~/Library/Application Support/...", "Mac OS ROM 9.0.1.rom") still
+# pass. It does NOT detect a lowercase or `;`-joined second assignment, and it cannot tell a
+# genuine value that happens to contain " FOO=" from a mistake -- such a value is refused.
+# ss-slot-boot.sh --setenv applies the same regex for direct callers.
+_SMUGGLED_ASSIGNMENT = re.compile(r"\s+[A-Z][A-Z0-9_]*=")
+
+
+def smuggled_env_assignment(token: str) -> str | None:
+    """Return the first embedded ``NAME=`` in ``token``'s value, or None if it is clean."""
+    _, sep, value = token.partition("=")
+    if not sep:
+        return None
+    match = _SMUGGLED_ASSIGNMENT.search(value)
+    return match.group(0).strip() if match else None
+
+
+def refuse_multi_assignment_env(env_tokens: list[str] | None) -> bool:
+    """Print a refusal and return True if any --env token packs several assignments."""
+    for tok in env_tokens or []:
+        embedded = smuggled_env_assignment(tok)
+        if embedded is not None:
+            name = tok.partition("=")[0]
+            print(f"sheep: --env {tok!r} packs a second assignment ({embedded}...) into "
+                  f"{name}'s value.\n"
+                  "sheep: `sheep --env` takes exactly ONE KEY=VALUE per flag (unlike "
+                  "ss-slot-boot.sh --env, which word-splits); pass one --env per variable, "
+                  "e.g. --env A=1 --env B=2.", file=sys.stderr)
+            return True
+    return False
+
+
+def env_override(env_tokens: list[str] | None, name: str) -> str | None:
+    """Return the last explicit ``--env NAME=value`` override, if any."""
+    prefix = f"{name}="
+    values = [token[len(prefix):] for token in (env_tokens or [])
+              if token.startswith(prefix)]
+    return values[-1] if values else None
+
+
+def effective_env_value(profile: profiles_mod.ResolvedProfile,
+                        args: argparse.Namespace, name: str) -> str | None:
+    """Resolve one launch variable in the same later-wins order as the slot command."""
+    caller = env_override(getattr(args, "env", None), name)
+    if caller is not None:
+        return caller
+    if name in profile.env_map:
+        return profile.env_map[name]
+    return os.environ.get(name)
+
+
+def validate_manual_ata_override(
+        env_tokens: list[str] | None) -> media_mod.MediaInfo | None:
+    """Reject media whose on-disk driver class cannot run on the ATA transport.
+
+    ``--media`` is the normal compatibility adapter and deliberately accepts bare HFS
+    and APM CD images.  ``NS_M18_ATA_IMAGE`` is lower-level: it presents the supplied
+    bytes unchanged as an ATA hard disk.  Before #463 an APM CD image therefore entered
+    the ROM's boot-device scan with only Apple_Driver_ATAPI/Apple_Driver43_CD drivers,
+    held the ATA IRQ, and looked like an emulator livelock for the full timeout.
+
+    The last repeated env token wins, matching ss-slot-boot.sh's overlay semantics.
+    Byte-exact diagnostic inputs (notably /dev/fd/N) remain available through
+    the lower-level ss-slot-boot.sh research harness.
+    """
+    value = env_override(env_tokens, "NS_M18_ATA_IMAGE")
+    if value is None:
+        return None
+    if not value:
+        raise ValueError("NS_M18_ATA_IMAGE has an empty path")
+    try:
+        info = media_mod.inspect(value)
+    except media_mod.MediaError as exc:
+        raise ValueError(
+            f"cannot validate NS_M18_ATA_IMAGE: {exc}; deliberate byte-exact inputs "
+            "must use ss-slot-boot.sh directly") from exc
+    if not info.ata_ready:
+        raise ValueError(
+            f"NS_M18_ATA_IMAGE is {info.kind}, not an ATA hard disk: {info.path} has no "
+            "Apple_Driver_ATA partition. Use --media IMAGE for a transient one-volume "
+            "ATA wrapper, or rebuild an installer+target disk with `sheep media graft`; "
+            "use ss-slot-boot.sh directly only to reproduce the unsupported raw layout")
+    return info
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    try:
+        require_nonempty_selectors(args)
+    except ValueError as exc:
+        print(f"sheep: {exc}", file=sys.stderr)
+        return 2
+    # #1938: preflight must refuse what boot refuses, or READY would certify a bad --env.
+    if refuse_multi_assignment_env(args.env):
+        return 2
+    stop = apply_implicit_default(args, "preflight")
+    if stop is not None:
+        return stop
+    try:
+        # args.profile is None here only when a typed --rom/--media/--optical/--system is
+        # present; heavy-finder is then just the base recipe that select_boot_profile
+        # replaces, never a recipe that boots by itself.
+        prof = profiles_mod.resolve_profile(args.profile or HISTORICAL_DEFAULT_PROFILE)
+    except profiles_mod.ProfileError as exc:
+        print(f"sheep: {exc}", file=sys.stderr)
+        return 2
+    if args.media and getattr(args, "optical", None):
+        print("sheep: --media and --optical are mutually exclusive", file=sys.stderr)
+        return 2
+    media_info = None
+    if args.media:
+        try:
+            media_info = inspect_bootable_media(args.media)
+        except media_mod.MediaError as exc:
+            print(f"sheep: unusable --media: {exc}", file=sys.stderr)
+            return 2
+    try:
+        optical = optical_path(getattr(args, "optical", None))
+        target = target_path(getattr(args, "target", None))
+        system_info = system_path(getattr(args, "system", None))
+        system = system_info[0] if system_info else None
+        exchange_info = exchange_path(getattr(args, "exchange", None))
+        exchange = exchange_info[0] if exchange_info else None
+    except ValueError as exc:
+        print(f"sheep: unusable launch storage: {exc}", file=sys.stderr)
+        return 2
+    if target and system:
+        print("sheep: --target and --system are mutually exclusive", file=sys.stderr)
+        return 2
+    if target and exchange:
+        print("sheep: --target and --exchange are mutually exclusive", file=sys.stderr)
+        return 2
+    if exchange and not system:
+        print("sheep: --exchange requires --system", file=sys.stderr)
+        return 2
+    if optical and exchange:
+        print("sheep: --optical and --exchange are mutually exclusive (both use device 1)",
+              file=sys.stderr)
+        return 2
+    if args.media and system:
+        print("sheep: --media and --system are mutually exclusive", file=sys.stderr)
+        return 2
+    optical_resolved = optical[0] if optical else None
+    if optical_resolved and optical_resolved in (target, system):
+        print("sheep: optical media must differ from the writable disk", file=sys.stderr)
+        return 2
+    try:
+        prof = select_boot_profile(args, prof, media_info, optical, system_info)
+    except (ValueError, profiles_mod.ProfileError) as exc:
+        print(f"sheep: ROM selection refused: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"sheep preflight — profile {prof.name}")
+    if preflight_boot(prof, media_info, args) is None:
+        return 2
+    print("\nREADY — profile, assets, binary, and media are compatible.")
+    return 0
+
+
+def cmd_boot(args: argparse.Namespace) -> int:
+    try:
+        require_nonempty_selectors(args)
+    except ValueError as exc:
+        print(f"sheep: {exc}", file=sys.stderr)
+        return 2
+    # #1938: refuse before any profile/asset work, so nothing is cloned or leased for a
+    # launch whose env is already known to be wrong.
+    if refuse_multi_assignment_env(args.env):
+        return 2
+    stop = apply_implicit_default(args, "boot")
+    if stop is not None:
+        return stop
+    try:
+        # args.profile is None here only when a typed --rom/--media/--optical/--system is
+        # present; heavy-finder is then just the base recipe that select_boot_profile
+        # replaces, never a recipe that boots by itself.
+        prof = profiles_mod.resolve_profile(args.profile or HISTORICAL_DEFAULT_PROFILE)
+    except profiles_mod.ProfileError as exc:
+        print(f"sheep: {exc}", file=sys.stderr)
+        print(f"sheep: known profiles: {', '.join(profiles_mod.list_profiles())}", file=sys.stderr)
+        return 2
+
+    media_path = getattr(args, "media", None)
+    optical_value = getattr(args, "optical", None)
+    system_value = getattr(args, "system", None)
+    exchange_value = getattr(args, "exchange", None)
+    claim_disk = os.environ.get("NS_E2E_INSTALL_CLAIM_DISK")
+    if claim_disk is not None:
+        selected_disk = system_value or args.target
+        try:
+            if (not selected_disk or exchange_value
+                    or Path(selected_disk).resolve(strict=True) != Path(claim_disk)):
+                raise ValueError("managed boot selected a disk outside its installer claim")
+            existing_install_fds(dict(os.environ))
+        except (OSError, ValueError) as exc:
+            print(f"sheep: install claim refused: {exc}", file=sys.stderr)
+            return 2
+    caller_supplied_ata = any(
+        tok.startswith("NS_M18_ATA_IMAGE=") for tok in (args.env or []))
+    caller_supplied_slave = any(
+        tok.startswith("NS_M18_ATA_SLAVE_IMAGE=") for tok in (args.env or []))
+    caller_supplied_atapi = any(
+        tok.startswith("NS_M18_ATAPI_IMAGE=") for tok in (args.env or []))
+    if media_path and optical_value:
+        print("sheep: --media and --optical are mutually exclusive", file=sys.stderr)
+        return 2
+    if media_path and caller_supplied_ata:
+        print("sheep: --media and --env NS_M18_ATA_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if (args.target or exchange_value) and caller_supplied_slave:
+        print("sheep: --target/--exchange and --env NS_M18_ATA_SLAVE_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if optical_value and caller_supplied_atapi:
+        print("sheep: --optical and --env NS_M18_ATAPI_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if system_value and caller_supplied_ata:
+        print("sheep: --system and --env NS_M18_ATA_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if system_value and caller_supplied_atapi:
+        print("sheep: --system and --env NS_M18_ATAPI_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if optical_value and caller_supplied_ata:
+        print("sheep: --optical and --env NS_M18_ATA_IMAGE=... are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    if args.target and system_value:
+        print("sheep: --target and --system are mutually exclusive", file=sys.stderr)
+        return 2
+    if args.target and exchange_value:
+        print("sheep: --target and --exchange are mutually exclusive", file=sys.stderr)
+        return 2
+    if exchange_value and not system_value:
+        print("sheep: --exchange requires --system", file=sys.stderr)
+        return 2
+    if optical_value and exchange_value:
+        print("sheep: --optical and --exchange are mutually exclusive (both use device 1)",
+              file=sys.stderr)
+        return 2
+    if media_path and system_value:
+        print("sheep: --media and --system are mutually exclusive", file=sys.stderr)
+        return 2
+    try:
+        validate_manual_ata_override(args.env)
+    except ValueError as exc:
+        print(f"sheep: unsafe ATA override: {exc}", file=sys.stderr)
+        return 2
+    media_info = None
+    if media_path:
+        try:
+            media_info = inspect_bootable_media(media_path)
+        except media_mod.MediaError as exc:
+            print(f"sheep: unusable --media: {exc}", file=sys.stderr)
+            return 2
+    try:
+        optical = optical_path(optical_value)
+        target = target_path(args.target)
+        system_info = system_path(system_value)
+        system = system_info[0] if system_info else None
+        exchange_info = exchange_path(exchange_value)
+        exchange = exchange_info[0] if exchange_info else None
+    except ValueError as exc:
+        print(f"sheep: unusable launch storage: {exc}", file=sys.stderr)
+        return 2
+    if target and media_path and target == Path(media_path).expanduser().resolve():
+        print("sheep: --target must differ from --media", file=sys.stderr)
+        return 2
+    optical_resolved = optical[0] if optical else None
+    if optical_resolved and optical_resolved in (target, system):
+        print("sheep: optical media must differ from the writable disk", file=sys.stderr)
+        return 2
+
+    try:
+        prof = select_boot_profile(args, prof, media_info, optical, system_info)
+    except (ValueError, profiles_mod.ProfileError) as exc:
+        print(f"sheep: ROM selection refused: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"sheep boot — profile {prof.name}"
+          + (f" (inherits {' <- '.join(prof.inherits)})" if prof.inherits else ""))
+
+    pf = preflight_boot(prof, media_info, args)
+    if pf is None:
+        return 2
+
+    try:
+        cmd, child_env, tmpdir = build_boot_command(prof, pf, args)
+    except (ValueError, RuntimeError) as exc:
+        print(f"sheep: launch refused: {exc}", file=sys.stderr)
+        return 2
+
+    cmd = admitted_command(cmd, f"sheep boot --profile {prof.name}",
+                           getattr(args, "admission_wait", None))
+    try:
+        print(f"  running: {' '.join(cmd)}\n")
+        return run_child(cmd, child_env)
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def build_boot_command(prof, pf, args) -> tuple[list[str], dict[str, str], str | None]:
+    """Assemble the ss-slot-boot.sh invocation. Split out so tests can assert the argv.
+
+    Returns (argv, extra child env, tmpdir-to-clean-or-None).
+    """
+    cmd = [str(SLOT_BOOT), "--profile", args.profile]
+    child_env: dict[str, str] = boot_rom_environment(args)
+    tmpdir: str | None = None
+    disk_serve_medium: Path | None = None
+    ata_identity: str | None = None
+
+    def source_identity(kind: str, path: Path, logical_name: str = "") -> str:
+        """Cheap, stable launch identity for a writable per-run ATA copy's source.
+
+        Disk assets are hundreds of MiB and some are deliberately not byte-pinned, so a
+        launch-time path/size/mtime snapshot is honest provenance without adding another
+        full-image hash to every diagnostic boot. The logical asset name disambiguates
+        managed inputs whose disposable copies live under random temporary directories.
+        """
+        resolved = path.expanduser().resolve()
+        try:
+            stat = resolved.stat()
+            measured = f"size={stat.st_size}:mtime_ns={stat.st_mtime_ns}"
+        except OSError:
+            measured = "stat=unavailable"
+        named = f":asset={logical_name}" if logical_name else ""
+        return f"{kind}{named}:path={resolved}:{measured}"
+
+    # Tell the emulator where the Trampoline payload actually is.
+    #
+    # Resolving an asset and then NOT passing it is worse than not checking at all: the
+    # emulator falls back to its compiled-in TRAMP_ASSET_DEFAULT_PATH
+    # (/tmp/newsheep/dump-9.0.1/MacOS.elf, trampoline_loader.h:36), so preflight would certify
+    # one file while the boot read a different one -- and that default lives under /tmp, which
+    # macOS purges. Green checklist, [S2B-ASSET-MISSING] boot. (Caught in review; the original
+    # #355 verification passed only because both copies happened to exist with the same md5.)
+    # An explicit NS_M18_ASSET from the caller still wins.
+    elf = pf.resolved.get("trampoline-elf")
+    if elf is not None and not os.environ.get("NS_M18_ASSET"):
+        cmd += ["--setenv", f"NS_M18_ASSET={elf}"]
+
+    # Feed the resolved ROM / CD into the wrapper's built-in prefs. Those are `rom`/`cdrom`
+    # PREFS lines, not emulator env, so they cannot travel via --env; ss-slot-boot.sh reads
+    # these two variables when it generates its default template, defaulting to the same
+    # preferences selected before profile resolution. Without this, staging a ROM into
+    # repo-root assets/ produced a green doctor and a boot that still opened
+    # /Users/Shared/macemu -- i.e. it only ever worked on the one machine.
+    rom = pf.resolved.get("rom-newworld")
+    if rom is not None and not os.environ.get("NS_SLOT_ROM"):
+        child_env["NS_SLOT_ROM"] = str(rom)
+    # Distinct FILES, not names — the same predicate preflight_boot applies, so the two
+    # cannot disagree. (They did: preflight was taught to collapse a caller-media alias
+    # while this one still counted names, which turned a fixed blocker into a RuntimeError
+    # one call later.)
+    resolved_isos = resolved_iso_media(pf.resolved)
+    if len(resolved_isos) > 1:
+        raise RuntimeError(
+            "profile resolves multiple ISO boot media; refusing to select one: "
+            + ", ".join(f"{name}={path}" for name, path in resolved_isos))
+    if resolved_isos:
+        disk_serve_medium = resolved_isos[0][1]
+        if not os.environ.get("NS_SLOT_CDROM"):
+            child_env["NS_SLOT_CDROM"] = str(disk_serve_medium)
+
+    # The faithful-ATA boot disk must be a per-run WRITABLE copy: the emulator writes to it,
+    # and pointing it at the shared asset corrupts the asset. Nothing used to enforce this --
+    # the operator was expected to remember the `cp`, and a hand-copied /tmp/heavy-boot.dsk
+    # was then never cleaned up.
+    media_path = getattr(args, "media", None)
+    optical = optical_path(getattr(args, "optical", None))
+    system_info = system_path(getattr(args, "system", None))
+    system = system_info[0] if system_info else None
+    caller_supplied_ata = any(
+        tok.startswith("NS_M18_ATA_IMAGE=") for tok in (args.env or [])) or bool(system)
+    exchange_info = exchange_path(getattr(args, "exchange", None))
+    exchange = exchange_info[0] if exchange_info else None
+    if system:
+        print(f"  [{TICK}] system-disk — persistent ATA device 0 ({system.name}, "
+              f"{system.stat().st_size // 512} sectors; guest changes persist)")
+        cmd += ["--setenv", f"NS_M18_ATA_IMAGE={system}"]
+        ata_identity = source_identity("system", system)
+        disk_serve_medium = system
+        if not exchange:
+            # An installed Mac normally keeps an empty packet drive at device 1.
+            # A managed exchange disk deliberately owns that same physical slot,
+            # so the two roles are mutually exclusive rather than overlapping.
+            cmd += ["--setenv", "NS_M18_ATAPI_DEVICE=1"]
+        if not optical:
+            child_env["NS_SLOT_NO_CDROM"] = "1"
+    elif media_path:
+        tmpdir = tempfile.mkdtemp(prefix="sheep-media-")
+        src_name = Path(media_path).name
+        dst = Path(tmpdir) / f"{src_name}.ata.dsk"
+        try:
+            info, how = media_mod.clone_or_wrap_for_boot(
+                media_path, dst, preserve_ata6=getattr(args, "boot_media_preserve_ata6", False))
+        except Exception:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise
+        dst.chmod(0o644)
+        # Non-ATA sources are always wrapped locked; only an already-ATA source
+        # preserves its existing guest partition status in the disposable copy.
+        lock = ("locked HFS" if not info.ata_ready or info.partition_locked is not False
+                else "writable HFS")
+        print(f"  [{TICK}] media — {how}; {info.kind}, {lock}, "
+              f"source untouched ({info.volume})")
+        cmd += ["--setenv", f"NS_M18_ATA_IMAGE={dst}"]
+        ata_identity = source_identity("media", Path(media_path))
+        disk_serve_medium = dst
+        if info.is_cd:
+            child_env["NS_SLOT_CDROM"] = str(info.path)
+            # A GUI supplies its own prefs template, bypassing the wrapper's built-in
+            # NS_SLOT_CDROM line. Mark this as media-owned so the wrapper adds it only
+            # when the template does not already attach a CD.
+            child_env["NS_SLOT_MEDIA_CDROM"] = str(info.path)
+        else:
+            child_env["NS_SLOT_NO_CDROM"] = "1"
+    elif prof.ata_image and not caller_supplied_ata:
+        src = pf.resolved.get(prof.ata_image)
+        if src is None:
+            raise RuntimeError(f"ATA_IMAGE '{prof.ata_image}' passed preflight but did not resolve")
+        stale = prune_stale_ata_tmpdirs()
+        if stale:
+            print(f"  [{TICK}] pruned {stale} leaked per-run ATA copy dir(s) older than 60m")
+        tmpdir = tempfile.mkdtemp(prefix="sheep-ata-")
+        dst = Path(tmpdir) / src.name
+        how = clone_or_copy(src, dst)
+        dst.chmod(0o644)
+        print(f"  [{TICK}] ata-image — per-run writable {how} of {src.name}")
+        cmd += ["--setenv", f"NS_M18_ATA_IMAGE={dst}"]
+        ata_identity = source_identity("managed", src, prof.ata_image)
+        if disk_serve_medium is None:
+            disk_serve_medium = dst
+    elif caller_supplied_ata:
+        # Don't clone 671 MB we are about to override -- the caller's --env wins anyway.
+        # NOT "no copy made": ss-slot-boot.sh still makes the per-run COW clone when
+        # --clone-ata is passed, and prints its own line saying so two lines later. The
+        # old wording flatly contradicted that, at exactly the point where "was a clone
+        # made, and is it WRITABLE" is the trap that silently voids a VM-on arm (a
+        # read-only backend boots a guest with no ptch 420 in it). Say whose layer this is.
+        print(f"  [{TICK}] ata-image — using the NS_M18_ATA_IMAGE you supplied "
+              "(sheep copies nothing; ss-slot-boot.sh still clones per-run if --clone-ata)")
+        manual_ata = env_override(args.env, "NS_M18_ATA_IMAGE")
+        if manual_ata:
+            disk_serve_medium = Path(manual_ata).expanduser().resolve()
+            ata_identity = source_identity("caller", disk_serve_medium)
+        if not optical:
+            child_env["NS_SLOT_NO_CDROM"] = "1"
+
+    if optical:
+        optical_image, _ = optical
+        print(f"  [{TICK}] optical — native read-only ATAPI media ({optical_image.name}, "
+              f"{optical_image.stat().st_size // 2048} sectors)")
+        cmd += ["--setenv", f"NS_M18_ATAPI_IMAGE={optical_image}"]
+        if not system:
+            disk_serve_medium = optical_image
+        optical_bootpath = optical_startup_bootpath(
+            prof, args, optical[1], caller_supplied_ata or bool(media_path))
+        if optical_bootpath:
+            print(f"  [{TICK}] startup device — bootpath names the CD ({optical_bootpath}); "
+                  "NS_SHEEP_OPTICAL_BOOTPATH=0 restores the profile's ata-disk path")
+            cmd += ["--setenv", f"NS_M18_OFCI_BOOTPATH={optical_bootpath}"]
+
+    target = target_path(getattr(args, "target", None))
+    if target:
+        # Unlike boot media this is intentionally NOT copied: it is the durable
+        # blank destination the guest installer will partition/format/write.
+        print(f"  [{TICK}] ata-target — writable ATA device 1 ({target.name}, "
+              f"{target.stat().st_size // 512} sectors; guest changes persist)")
+        cmd += ["--setenv", f"NS_M18_ATA_SLAVE_IMAGE={target}"]
+    if exchange:
+        print(f"  [{TICK}] exchange-disk — managed writable ATA device 1 "
+              f"({exchange.name}, {exchange.stat().st_size // 512} sectors; "
+              "host access allowed only while stopped)")
+        cmd += ["--setenv", f"NS_M18_ATA_SLAVE_IMAGE={exchange}"]
+        # Keep the proven 512-byte ATA/APM data path, but identify this managed
+        # volume honestly as removable so guest eject does not pretend to eject
+        # the system's second fixed hard disk.
+        cmd += ["--setenv", "NS_M18_ATA_SLAVE_REMOVABLE=1"]
+
+    caller_disk_iso = env_override(getattr(args, "env", None), "NS_M18_DISK_ISO")
+    if caller_disk_iso == "":
+        raise RuntimeError("NS_M18_DISK_ISO has an empty path")
+    if (effective_env_value(prof, args, "NS_M18_DISK_SERVE") not in (None, "", "0")
+            and not effective_env_value(prof, args, "NS_M18_DISK_ISO")
+            and caller_disk_iso is None):
+        if disk_serve_medium is None:
+            # preflight_boot rejects this for normal launches. Keep argv assembly
+            # fail-loud too because tests and embedding callers invoke it directly.
+            raise RuntimeError("NewWorld disk serve has no explicit boot medium")
+        cmd += ["--setenv", f"NS_M18_DISK_ISO={disk_serve_medium}"]
+
+    if getattr(args, "gui", False):
+        cmd += ["--gui"]
+        if args.timeout is None:
+            args.timeout = 0
+    if getattr(args, "gui_with_vnc", False):
+        # #1701: window AND VNC. Deliberately does NOT zero the timeout the way --gui does --
+        # this mode exists so a MEASURED run (which has a timeout, and a capture client on
+        # 5900+slot) can also be watched, and an interactive-session default would change the
+        # very run it is meant to leave alone.
+        cmd += ["--gui-with-vnc"]
+    if args.timeout is not None:
+        cmd += ["--timeout", str(args.timeout)]
+    if getattr(args, "label", None):
+        cmd += ["--label", args.label]
+    for tok in args.env or []:
+        # ss-slot-boot.sh's own --env deliberately word-splits its value to accept
+        # multiple space-separated KEY=VALUE pairs in one flag; --setenv takes exactly
+        # one token unsplit. sheep's own --env already represents one KEY=VALUE per
+        # occurrence (this is that same token, forwarded), so --setenv is the correct,
+        # safe relay -- --env would silently corrupt any value containing a real space
+        # (e.g. a path under "~/Library/Application Support/...").
+        cmd += ["--setenv", tok]
+    if ata_identity is not None:
+        cmd += ["--ata-identity", ata_identity]
+    cmd += args.passthrough
+    if getattr(args, "boot_rom", None):
+        try:
+            bind_actual_boot_rom(args, disk_serve_medium)
+            publish_boot_rom_command(args, cmd, child_env)
+        except Exception:
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+            raise
+    return cmd, child_env, tmpdir
+
+
+
+def nvram_transition_fds(cmd: list[str]) -> tuple[int, ...]:
+    """Transport only a complete explicit scalar handoff; engine admits authority.
+
+    Never infer an FD from environment text. pass_fds is applied on EVERY child,
+    including a sequential Restart; unrelated subprocesses keep close_fds defaults.
+    """
+    import stat
+    values = {}
+    allowed = {"--nvram-id", "--nvram-context-sha256", "--nvram-store-dir",
+               "--nvram-transition-fd", "--nvram-create-transaction"}
+    index = 0
+    while index < len(cmd):
+        key = cmd[index]
+        if not key.startswith("--nvram-"):
+            index += 1
+            continue
+        if key not in allowed or key in values or index + 1 >= len(cmd):
+            raise ValueError("Invalid or duplicate NVRAM launch option")
+        values[key] = cmd[index + 1]
+        index += 2
+    if not values:
+        return ()
+    if not (allowed - {"--nvram-create-transaction"}) <= values.keys():
+        raise ValueError("Incomplete NVRAM launch handoff")
+    for key, length in [("--nvram-id", 32), ("--nvram-context-sha256", 64),
+                        ("--nvram-create-transaction", 32)]:
+        if key in values and not re.fullmatch(f"[0-9a-f]{{{length}}}", values[key]):
+            raise ValueError("Invalid NVRAM scalar identity")
+    raw_fd = values["--nvram-transition-fd"]
+    if not re.fullmatch(r"[1-9][0-9]{1,9}", raw_fd) or not 64 <= int(raw_fd) <= 2147483647:
+        raise ValueError("Invalid dedicated NVRAM descriptor")
+    fd = int(raw_fd)
+    directory = Path(values["--nvram-store-dir"])
+    if not directory.is_absolute() or directory.name != "nvram-state":
+        raise ValueError("NVRAM store directory does not name a bundle namespace")
+    held = os.fstat(fd)
+    named = os.stat(directory.parent / ".storage.lock", follow_symlinks=False)
+    if not stat.S_ISREG(held.st_mode) or not stat.S_ISREG(named.st_mode) or held.st_nlink != 1 or named.st_nlink != 1 or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino):
+        raise ValueError("NVRAM transition descriptor does not match the stable bundle lock")
+    # Parent stays CLOEXEC; Popen explicitly clears it only in the intended child.
+    os.set_inheritable(fd, False)
+    return (fd,)
+
+HOST_LEASE = TOOLS_DIR / "ns-host-lease"
+# Exit status of a `--admission-wait` boot whose admission wait ran out (#2979). Distinct from
+# ns-boot-lock's default refusal (3, which ss-slot-boot.sh and the emulator can also return).
+# SheepStation's boot_admission.rs mirrors it.
+ADMISSION_TIMEOUT_EXIT_CODE = 76
+
+
+def _nonnegative_seconds(value: str) -> int:
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError("must be whole seconds (0 or more)")
+    return int(value)
+
+
+def admitted_command(cmd: list[str], purpose: str,
+                     admission_wait: int | None = None) -> list[str]:
+    """Run a boot under a SHARED boot token (Ken's host-concurrency decision 2, 2026-11-08).
+
+    WHY (technical): `sheep boot` used to take no admission at all, so it could start
+    during an exclusive hold (golden path, `--exclusive` slot boot, timing cell) and was
+    not counted toward NS_BOOT_SHARED_MAX. Plain terms: a hand or app boot could land in
+    the middle of someone's benchmark. Now it waits while an exclusive hold exists and
+    counts toward the cap. Inside an existing admission (NS_BOOT_ADMITTED, or a child of
+    the exclusive lock's owner such as the golden journey) ns-boot-lock passes straight
+    through, so nested boots never wait on their own parent.
+
+    Opt-out: NS_SHEEP_BOOT_NO_TOKEN=1 launches with no token, for the maintainer's hand
+    launches. It is printed, because such a boot is invisible to every other admission.
+    WHAT THIS DOES NOT ESTABLISH: a quiet host (shared boots overlap), or admission for a
+    direct ss-slot-boot.sh call, which still takes no token.
+
+    `admission_wait` (`sheep boot --admission-wait S`, #2979) is for a supervising app: it bounds
+    the wait to S seconds instead of NS_HOST_WAIT (7200 s), asks for ns-boot-lock's
+    machine-readable [BOOT-ADMISSION] lines, and makes a timeout exit
+    ADMISSION_TIMEOUT_EXIT_CODE. WHY an explicit flag, not "am I packaged" detection: the app
+    knows it wants a short visible wait, and a CLI user, gate or e2e runner never passes it, so
+    their argv, wait and messages stay exactly as before. Inside an existing admission
+    (golden journey) ns-boot-lock still passes straight through; the bound never applies there.
+    """
+    if os.environ.get("NS_SHEEP_BOOT_NO_TOKEN") == "1":
+        print("sheep: NS_SHEEP_BOOT_NO_TOKEN=1 -- booting WITHOUT a shared boot token; "
+              "exclusive holds and the boot cap cannot see this boot")
+        return cmd
+    if admission_wait is None:
+        return [str(HOST_LEASE), "shared", "--purpose", purpose, "--", *cmd]
+    return [str(HOST_LEASE), "shared", "--purpose", purpose, "--wait", str(admission_wait),
+            "--refuse-rc", str(ADMISSION_TIMEOUT_EXIT_CODE), "--status-lines", "--", *cmd]
+
+
+def existing_install_fds(env: dict[str, str]) -> tuple[int, ...]:
+    """Carry the harness's open bundle/disk claims across the launcher relay."""
+    import stat
+
+    raw = env.pop("NS_E2E_INSTALL_CLAIM_FDS", None)
+    disk = env.pop("NS_E2E_INSTALL_CLAIM_DISK", None)
+    token = env.pop("NS_E2E_INSTALL_CLAIM_TOKEN", None)
+    if raw is None and disk is None and token is None:
+        return ()
+    if (raw is None or disk is None or token is None
+            or not re.fullmatch(r"[0-9]{1,9},[0-9]{1,9}", raw)
+            or not re.fullmatch(r"[0-9a-f]{32}", token)):
+        raise ValueError("invalid existing install claim handoff")
+    home, image = Path.cwd(), Path(disk)
+    fds = tuple(map(int, raw.split(",")))
+    if min(fds) < 3 or not image.is_relative_to(home) or image.resolve(strict=True) != image:
+        raise ValueError("existing install claim must name this bundle and its disk")
+    for fd, path, valid_type in zip(fds, (home, image), (stat.S_ISDIR, stat.S_ISREG)):
+        held = os.fstat(fd)
+        named = path.stat(follow_symlinks=False)
+        if (not valid_type(held.st_mode)
+                or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)
+                or (path == image and held.st_nlink != 1)):
+            raise ValueError("existing install claim descriptor does not match its path")
+        # Keep unrelated helpers from retaining the claim. Forward only these
+        # open-file descriptions to the slot controller and its emulator.
+        os.set_inheritable(fd, False)
+    env["NS_SLOT_INSTALL_CLAIM"] = token
+    return fds
+
+
+def run_child(cmd: list[str], extra_env: dict[str, str]) -> int:
+    """Run ss-slot-boot.sh so that IT owns signal handling.
+
+    subprocess.run() SIGKILLs the child on KeyboardInterrupt, which would skip the wrapper's
+    own `trap on_signal INT TERM` -- losing the [DUMP-DONE]-aware SIGTERM grace the atexit
+    diagnostics depend on, and leaving a stale lease. Instead: ignore SIGINT in this process so
+    Ctrl-C reaches the child's trap via the terminal's process group, and forward a SIGTERM
+    aimed at us so `finally` still cleans up the disk copy.
+    """
+    env = {**os.environ, **extra_env}
+    env.pop("NS_SLOT_INSTALL_CLAIM", None)
+    proc = subprocess.Popen(
+        cmd, env=env, pass_fds=nvram_transition_fds(cmd) + existing_install_fds(env))
+
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_hup = signal.getsignal(signal.SIGHUP) if hasattr(signal, 'SIGHUP') else None
+    prev_usr1 = signal.getsignal(signal.SIGUSR1) if hasattr(signal, 'SIGUSR1') else None
+
+    def forward_term(signum, _frame):
+        proc.terminate()          # let the wrapper run its own teardown
+
+    def forward_signal(signum, _frame):
+        if proc.poll() is None:
+            try:
+                os.kill(proc.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, forward_term)
+        if prev_hup is not None:
+            signal.signal(signal.SIGHUP, forward_signal)
+        if prev_usr1 is not None:
+            signal.signal(signal.SIGUSR1, forward_signal)
+        while True:
+            try:
+                return proc.wait()
+            except KeyboardInterrupt:      # belt and braces
+                continue
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        if prev_hup is not None:
+            signal.signal(signal.SIGHUP, prev_hup)
+        if prev_usr1 is not None:
+            signal.signal(signal.SIGUSR1, prev_usr1)
+
+
+# ───────────────────────────────────────────────────────────────── profiles/resolve/reap
+
+def cmd_profiles(args: argparse.Namespace) -> int:
+    names = profiles_mod.list_profiles()
+    if not names:
+        print("no profiles found", file=sys.stderr)
+        return 1
+    # Grouped by support tier so the supported Mac OS 9.2.2 recipes come first and every
+    # legacy/research recipe is visibly labelled advanced (#2503); profiles_mod.support_tier
+    # explains what a tier does and does not establish.
+    print("Start here: `sheep boot` with no profile boots the supported Mac OS 9.2.2 installer;\n"
+          "`sheep boot --optical ISO` / `--system DISK` pick the exact ROM from that medium.\n"
+          "The named profiles below are explicit recipes, mostly for tests and diagnostics.")
+    grouped: dict[str, list] = {key: [] for key, _ in profiles_mod.SUPPORT_TIERS}
+    unresolvable = []
+    for name in names:
+        try:
+            p = profiles_mod.resolve_profile(name)
+        except profiles_mod.ProfileError as exc:
+            unresolvable.append((name, exc))
+            continue
+        grouped[profiles_mod.support_tier(p)].append(p)
+    for key, heading in profiles_mod.SUPPORT_TIERS:
+        if grouped[key]:
+            print(f"\n== {heading}")
+        for p in grouped[key]:
+            _print_profile(p)
+    if unresolvable:
+        print("\n== Unresolvable")
+        for name, exc in unresolvable:
+            print(f"{name}\n    UNRESOLVABLE: {exc}")
+    return 0
+
+
+def _print_profile(p) -> None:
+    print(p.name)
+    if p.inherits:
+        print(f"    inherits    {' <- '.join(p.inherits)}")
+    print(f"    timeout     {p.timeout}s")
+    print(f"    gates       {len(p.env_map)} env var(s)")
+    if p.assets:
+        print(f"    assets      {' '.join(p.assets)}")
+    if p.ata_image:
+        print(f"    boot disk   {p.ata_image} (copied per-run by `sheep boot`)")
+    if p.expect:
+        print(f"    asserts     {p.expect}")
+    if not p.assets and not p.ata_image:
+        print("    assets      (none declared — `sheep boot` cannot preflight this one)")
+
+
+def cmd_rom_from_media(args):
+    from sheeplib import rom_media
+    try:
+        result = rom_media.resolve(Path(args.media), args.cache_dir, args.partition)
+    except rom_media.RomMediaError as exc:
+        print(f"sheep rom-from-media: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result) if args.json else result["path"])
+    return 0
+
+
+def cmd_rom_from_file(args):
+    from sheeplib import rom_media
+    try:
+        result = rom_media.resolve_file(Path(args.rom), args.cache_dir)
+    except rom_media.RomMediaError as exc:
+        print(f"sheep rom-from-file: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result) if args.json else result["path"])
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    try:
+        res = assets_mod.resolve(args.name, deep=args.deep)
+    except assets_mod.ManifestError as exc:
+        print(f"sheep: {exc}", file=sys.stderr)
+        return 2
+    if not res.found:
+        print(res.describe_remedy(), file=sys.stderr)
+        return 1
+    print(res.path)
+    if res.problems:
+        print("sheep: WARNING: " + "; ".join(res.problems), file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """Measure the committed #381 support envelope into portable JSON evidence."""
+    try:
+        contract = baseline_mod.load_contract(args.contract)
+        evidence = baseline_mod.generate_evidence(contract, binary_path=BINARY)
+    except (baseline_mod.BaselineError, assets_mod.ManifestError,
+            profiles_mod.ProfileError, OSError) as exc:
+        print(f"sheep baseline: {exc}", file=sys.stderr)
+        return 2
+
+    if args.output:
+        baseline_mod.write_evidence(args.output, evidence)
+    if args.json:
+        print(json.dumps(evidence, indent=2, sort_keys=True))
+    else:
+        profile = evidence["profile"]
+        host = evidence["host"]
+        source = evidence["source"]
+        build = evidence["build"]
+        print(f"baseline         {contract.id} ({contract.status})")
+        print(f"profile          {profile['name']}")
+        print(f"config sha256    {profile['configuration_sha256']}")
+        state = "dirty; source not reproducible" if source["worktree_dirty"] else "clean"
+        print(f"source commit    {source['git_head']} ({state})")
+        print(f"binary sha256    {build['sha256']}  {build['size']} bytes")
+        print(f"host             {host['system']}/{host['machine']}")
+        print("assets")
+        for name, identity in evidence["assets"].items():
+            if identity["present"]:
+                print(f"  {name:<18} {identity['sha256']}  {identity['size']} bytes")
+            else:
+                print(f"  {name:<18} {identity['source']} ({identity['identity']})")
+        print(f"media            {contract.source_media_asset} -> "
+              f"{contract.source_media_policy}")
+        if args.output:
+            print(f"evidence         {args.output}")
+    return 0
+
+
+def cmd_reap(args: argparse.Namespace) -> int:
+    cmd = [str(REAP)] + (["--all"] if args.all else []) + args.passthrough
+    return subprocess.run(cmd).returncode
+
+
+def _watch_interval(text: str) -> float:
+    # A floor, not a convenience: each redraw runs ps/lsof per emulator, and a 0 s loop would be
+    # invisible background load on a host where other agents take scored timing measurements.
+    value = float(text)
+    if value < 1.0:
+        raise argparse.ArgumentTypeError("--watch needs at least 1 second")
+    return value
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    root = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
+    if args.tail is not None:
+        log = runs_mod.boot_log_for_slot(root, args.tail)
+        if log is None or not log.exists():
+            print(f"sheep runs: slot{args.tail} has no boot log (see `sheep runs`)", file=sys.stderr)
+            return 2
+        ended = runs_mod.read_kv(root / f"slot{args.tail}" / "lease").get("exit_status")
+        if ended:
+            print(f"sheep runs: slot{args.tail}'s run has FINISHED (exit_status={ended}); "
+                  "this is its final log", file=sys.stderr)
+        # exec, so Ctrl-C ends the tail without a traceback and nothing of ours lingers.
+        os.execvp("tail", ["tail", "-n", "40", "-F", str(log)])
+    if args.json:
+        # One JSON object on one line: SheepStation's run_sheep_json reads the last line.
+        print(json.dumps(runs_mod.board_json(root, time.time()), sort_keys=True))
+        return 0
+    width = shutil.get_terminal_size((120, 24)).columns
+    def board() -> str:
+        return runs_mod.render(runs_mod.collect(root, width), width,
+                               runs_mod.ended_runs(root, time.time()))
+
+    if not args.watch:
+        sys.stdout.write(board())
+        return 0
+    while True:
+        text = board()
+        # Clear and home the cursor, then redraw: a live board, not a scrolling log.
+        sys.stdout.write("\033[2J\033[H" + time.strftime("%H:%M:%S  ") + text)
+        sys.stdout.flush()
+        time.sleep(args.watch)
+        width = shutil.get_terminal_size((120, 24)).columns
+
+
+# ───────────────────────────────────────────────────────────────────────── media
+
+def _print_media(info: media_mod.MediaInfo) -> None:
+    print(f"kind             {info.kind}")
+    print(f"source           {info.path}")
+    print(f"size             {info.size} bytes")
+    if info.partition_index is not None:
+        print(f"hfs partition    {info.partition_index}")
+    print(f"hfs blocks       {info.hfs_start}+{info.hfs_blocks} (512-byte)")
+    print(f"volume           {info.volume}")
+    print(f"blessed dir id   {info.blessed_dir}")
+    if info.partition_locked is not None:
+        print(f"guest writable   {'no (locked)' if info.partition_locked else 'yes'}")
+    print(f"ATA driver       {'yes' if info.ata_ready else 'no'}")
+    print(f"profile-ready    {'yes' if info.profile_ready else 'no — sheep will normalize it'}")
+
+
+def cmd_media_inspect(args: argparse.Namespace) -> int:
+    try:
+        info = media_mod.inspect(args.image)
+    except media_mod.MediaError as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"sheep media inspect: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({
+            "path": str(info.path),
+            "kind": info.kind,
+            "size": info.size,
+            "hfs_start": info.hfs_start,
+            "hfs_blocks": info.hfs_blocks,
+            "volume": info.volume,
+            "blessed_dir": info.blessed_dir,
+            "partition_index": info.partition_index,
+            "partition_locked": info.partition_locked,
+            "has_ata_driver": info.has_ata_driver,
+            "ata_ready": info.ata_ready,
+        }))
+    else:
+        _print_media(info)
+    return 0
+
+
+def cmd_media_wrap(args: argparse.Namespace) -> int:
+    try:
+        info, output = media_mod.wrap(
+            args.image, args.output, writable=args.writable, force=args.force)
+    except media_mod.MediaError as exc:
+        print(f"sheep media wrap: {exc}", file=sys.stderr)
+        return 2
+    mode = "writable" if args.writable else "locked"
+    print(f"wrapped {info.kind} volume '{info.volume}' as a {mode} ATA disk")
+    print(f"source untouched: {info.path}")
+    print(f"output:           {output}")
+    return 0
+
+
+def cmd_media_refresh_driver(args: argparse.Namespace) -> int:
+    # TODO(after 2027-02-10): remove --if-needed with SheepStation's launch-time migration.
+    # It was added only so pre-release development VMs could self-heal without creating a staged
+    # output on every later boot. PR #867 owns the removal context and evidence:
+    # https://github.com/khawkins98/NewSheep/pull/867
+    # Keep the explicit `media refresh-driver IMAGE -o OUTPUT` recovery tool unless its separate
+    # operator-facing use is deliberately retired too.
+    if args.if_needed:
+        try:
+            source_hash, target_hash, changed = media_mod.generated_driver_refresh_status(
+                args.image)
+        except media_mod.DriverNotManaged as exc:
+            facts = {"managed": False, "changed": False, "reason": str(exc)}
+            if args.json:
+                print(json.dumps(facts))
+            else:
+                print(f"ATA boot driver: not managed ({exc})")
+            return 3
+        except media_mod.MediaError as exc:
+            if args.json:
+                print(json.dumps({"error": str(exc)}))
+            else:
+                print(f"sheep media refresh-driver: {exc}", file=sys.stderr)
+            return 2
+        if not changed:
+            facts = {
+                "managed": True,
+                "source_driver_sha256": source_hash,
+                "target_driver_sha256": target_hash,
+                "changed": False,
+                "source_untouched": str(Path(args.image).expanduser().resolve()),
+                "output": None,
+            }
+            if args.json:
+                print(json.dumps(facts))
+            else:
+                print("ATA boot driver: already current")
+            return 0
+    try:
+        result = media_mod.refresh_generated_driver(
+            args.image, args.output, force=args.force)
+    except media_mod.MediaError as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"sheep media refresh-driver: {exc}", file=sys.stderr)
+        return 2
+    facts = {
+        "managed": True,
+        "source_driver_sha256": result.source_sha256,
+        "target_driver_sha256": result.target_sha256,
+        "changed": result.changed,
+        "source_untouched": str(Path(args.image).expanduser().resolve()),
+        "output": str(result.output),
+    }
+    if args.json:
+        print(json.dumps(facts))
+    else:
+        print("ATA boot driver: " + ("refreshed" if result.changed else "already current"))
+        print(f"source untouched: {facts['source_untouched']}")
+        print(f"output:           {result.output}")
+    return 0
+
+
+def _ofci_bootpath(partition: int) -> str:
+    return f"/pci/mac-io/ata-3/ata-disk@0:{partition}"
+
+
+def cmd_media_graft(args: argparse.Namespace) -> int:
+    # #445: --target may be an existing image/hardfile path, OR a size (e.g. "512M") to
+    # have one created and grafted in the same step -- no separate 'media create' call
+    # and no throwaway file for the caller to manage.
+    target_path: str | None = args.target
+    target_size: int | None = None
+    if not Path(args.target).expanduser().exists():
+        try:
+            target_size = media_mod.parse_size(args.target)
+        except media_mod.MediaError as exc:
+            msg = (f"sheep media graft: --target '{args.target}' is not an existing file, "
+                   f"and not usable as a size either: {exc}")
+            if args.json:
+                print(json.dumps({"error": msg}))
+            else:
+                print(msg, file=sys.stderr)
+            return 2
+        target_path = None
+
+    try:
+        info, source_idx, target_idx = media_mod.graft(
+            args.media, target_path, args.output,
+            target_size=target_size, target_name=args.target_name, force=args.force)
+    except media_mod.MediaError as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"sheep media graft: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({
+            "output": str(Path(args.output).expanduser().resolve()),
+            "source_volume": info.volume,
+            "source_partition": source_idx,
+            "target_partition": target_idx,
+            "source_bootpath": _ofci_bootpath(source_idx),
+            "target_bootpath": _ofci_bootpath(target_idx),
+        }))
+        return 0
+    print(f"grafted onto one ATA device: '{info.volume}' (installer, p{source_idx}, "
+          "locked -- write-protected so a CD-sourced System's xboo copy-protection can't "
+          f"bomb SysError $76 on mount, #317) + target (p{target_idx}, writable)")
+    print(f"output: {args.output}")
+    print()
+    print(f"  boot the installer:  --env NS_M18_ATA_IMAGE={args.output} "
+          f"--env 'NS_M18_OFCI_BOOTPATH={_ofci_bootpath(source_idx)}'")
+    print(f"  after install, boot the target instead:  --env NS_M18_ATA_IMAGE={args.output} "
+          f"--env 'NS_M18_OFCI_BOOTPATH={_ofci_bootpath(target_idx)}'")
+    return 0
+
+
+def cmd_media_create(args: argparse.Namespace) -> int:
+    try:
+        size = media_mod.parse_size(args.size)
+    except media_mod.MediaError as exc:
+        print(f"sheep media create: {exc}", file=sys.stderr)
+        return 2
+    disk_format, reason, volume_name = "blank", None, None
+    if args.preformat_from:
+        # #2640: try the pre-formatted disk built from the user's own installer. ANY failure falls
+        # back to today's blank disk, which Mac OS does not prompt to initialize: the user runs
+        # Drive Setup, as #2641's guidance says since #2647. So this path can only remove that
+        # manual step, never block creating the Mac.
+        from sheeplib import preformat
+        forced_blank, receipt = preformat.rollback_requested()
+        if receipt:
+            print(f"sheep media create: [PREFORMAT] {receipt}", file=sys.stderr)
+        if forced_blank:
+            reason = receipt
+        else:
+            # #2653: the volume is named after the Mac. The sanitiser always yields a legal
+            # name ("Macintosh HD" when nothing usable is left), so naming cannot cause a fallback.
+            name = preformat.volume_name_for(args.volume_name)
+            try:
+                output = preformat.build(Path(args.preformat_from), Path(args.output), size,
+                                         force=args.force, name=name)
+                disk_format, volume_name = "preformatted", name
+            except preformat.PreformatError as exc:
+                reason = str(exc)
+                print(f"sheep media create: [PREFORMAT] fallback to a blank disk: {reason}",
+                      file=sys.stderr)
+    if disk_format == "blank":
+        try:
+            output = media_mod.create_blank(args.output, size=size, force=args.force)
+        except media_mod.MediaError as exc:
+            print(f"sheep media create: {exc}", file=sys.stderr)
+            return 2
+    if args.json:
+        # volumeName is null for a blank disk: Drive Setup names that one, not us.
+        print(json.dumps({"path": str(output), "size": size, "format": disk_format,
+                          "fallbackReason": reason, "volumeName": volume_name}))
+        return 0
+    if disk_format == "preformatted":
+        print(f"created pre-formatted {size}-byte Mac OS system disk {volume_name!r}: {output}")
+        print("Its drivers and System stub were read from your installer; Mac OS will not ask "
+              "to initialise it.")
+        return 0
+    print(f"created sparse {size}-byte hardfile: {output}")
+    print("It is intentionally unformatted; attach it to SheepShaver and initialise it in Mac OS.")
+    return 0
+
+
+def cmd_media_preformat_check(args: argparse.Namespace) -> int:
+    """Say, before any disk exists, whether `media create --preformat-from` will pre-format.
+
+    Reads and verifies the installer's pinned resources only (no newfs_hfs), so a later build can
+    still fail and fall back; the caller must not treat "ready" as a promise (#2640).
+    """
+    from sheeplib import preformat
+    forced_blank, receipt = preformat.rollback_requested()
+    ready, reason = False, receipt
+    if not forced_blank:
+        try:
+            preformat.read_iso(Path(args.iso))
+            ready = True
+        except preformat.PreformatError as exc:
+            reason = str(exc)
+    if args.json:
+        print(json.dumps({"ready": ready, "reason": reason}))
+    else:
+        print("ready: the system disk will be pre-formatted" if ready
+              else f"not ready (a blank disk will be created): {reason}")
+    return 0
+
+
+DEFAULT_STAGE_CACHE = Path.home() / "Library" / "Application Support" / "SheepStation" / "staged"
+
+
+def _progress_reporter(enabled: bool):
+    """Return the JSON-lines progress sink used by GUI callers.
+
+    The prefix keeps this protocol distinct from human stderr. Totals remain null
+    when the producer did not supply one; consumers must fail closed rather than
+    manufacture a percentage from elapsed time or the safety cap.
+    """
+    if not enabled:
+        return None
+
+    def report(phase: str, *, completed=None, total=None) -> None:
+        print("SHEEP_PROGRESS " + json.dumps({
+            "version": 1, "phase": phase, "completed": completed, "total": total,
+        }, separators=(",", ":")), file=sys.stderr, flush=True)
+    return report
+
+
+def _install_progress_cancel_handler(enabled: bool) -> None:
+    if enabled:
+        # Rust cancels the operation's whole process group. Turning sheep's TERM
+        # into an exception lets the producers' existing finally/except cleanup
+        # remove their unique partial before this parent exits and is reaped.
+        signal.signal(signal.SIGTERM,
+                      lambda _signum, _frame: (_ for _ in ()).throw(OSError("cancelled")))
+
+
+def cmd_stage(args: argparse.Namespace) -> int:
+    """Turn any supported input into media the guest can mount."""
+    cache_dir = Path(args.cache_dir).expanduser() if args.cache_dir else DEFAULT_STAGE_CACHE
+    _install_progress_cancel_handler(args.progress_json)
+    # Filled with every {folder, from, to} the staging pipeline had to shorten to fit
+    # HFS's 31-character names. Part of the --json contract (SheepStation tells the
+    # user afterwards, so they can find the file under its new name), and printed for
+    # a terminal user below.
+    renamed: list = []
+    try:
+        path, cached = stage_mod.stage(Path(args.source).expanduser(),
+                                       cache_dir=cache_dir,
+                                       volume_name=args.volume_name,
+                                       renamed=renamed,
+                                       progress=_progress_reporter(args.progress_json))
+        info = media_mod.inspect(path)
+    except (stage_mod.StageError, media_mod.MediaError, ValueError, RuntimeError,
+            OSError, subprocess.CalledProcessError) as exc:
+        # The staging pipeline (install-hfs-tree.py, software_stage.py) raises
+        # a mix of exception types for routine, user-triggered problems --
+        # ValueError for an unsupported filename or archive entry, RuntimeError
+        # for a bad FinderInfo read, CalledProcessError for a failed hfsutils
+        # call (e.g. R3's volume-full), OSError for anything else host-side --
+        # none of which used to be caught here. An uncaught one printed a raw
+        # Python traceback to stderr, which SheepStation's toast rendered
+        # verbatim ("Could not insert software: Traceback (most recent call
+        # last)..."). Every routine trigger (a filename over 31 MacRoman
+        # bytes, a CJK/emoji name, a broken symlink, a full volume) is common
+        # enough on real archives that this must never surface as a
+        # traceback -- always a clear "sheep stage: <reason>" on exit 1.
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (exc.stderr or "").strip() or str(exc)
+        else:
+            detail = str(exc)
+        print(f"sheep stage: {detail}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps({"path": str(path), "volume": info.volume,
+                          "cached": cached, "kind": info.kind,
+                          "renamed": renamed}))
+    else:
+        print(f"staged '{info.volume}' -> {path} ({'cached' if cached else 'built'})")
+        if renamed:
+            print(f"{len(renamed)} name(s) were shortened to fit classic Mac OS's "
+                  "31-character limit. Classic software finds its files by name, so "
+                  "this can change how a title runs:")
+            for change in renamed:
+                where = f"{change['folder']}/" if change["folder"] else ""
+                print(f"  {where}{change['from']} -> {change['to']}")
+    return 0
+
+
+def cmd_catalog_list(args: argparse.Namespace) -> int:
+    """Print the seeded software catalogue (SheepStation's Software Library shells this)."""
+    try:
+        entries = catalog_mod.load()
+    except catalog_mod.CatalogError as exc:
+        print(f"sheep catalog list: {exc}", file=sys.stderr)
+        return 1
+
+    payload = [
+        {"id": e.id, "title": e.title, "source": e.source, "url": e.url, "notes": e.notes}
+        for e in entries
+    ]
+    if args.json:
+        print(json.dumps(payload))
+    else:
+        for e in entries:
+            print(f"{e.id}\t{e.title}\t{e.source}")
+    return 0
+
+
+def cmd_catalog_resolve(args: argparse.Namespace) -> int:
+    """Resolve one catalogue entry to a fetched local path or a link-out page."""
+    _install_progress_cancel_handler(args.progress_json)
+    try:
+        entries = catalog_mod.load()
+    except catalog_mod.CatalogError as exc:
+        print(f"sheep catalog resolve: {exc}", file=sys.stderr)
+        return 1
+
+    entry = next((e for e in entries if e.id == args.entry_id), None)
+    if entry is None:
+        print(f"sheep catalog resolve: unknown entry id {args.entry_id!r}", file=sys.stderr)
+        return 1
+
+    cache_dir = Path(args.cache_dir).expanduser() if args.cache_dir else DEFAULT_STAGE_CACHE
+    try:
+        result = catalog_mod.resolve(entry, cache_dir=cache_dir,
+                                     progress=_progress_reporter(args.progress_json))
+    except (catalog_mod.CatalogError, OSError) as exc:
+        # Same defect class R4 fixed for cmd_stage, here for a different
+        # subcommand: catalog.resolve() wraps its network/checksum failures
+        # in CatalogError, but cache_dir.mkdir() and the cache-hit
+        # _sha256_file() read are unguarded and can raise a bare OSError
+        # (e.g. a permission error on the cache directory) that used to
+        # reach the user as a raw Python traceback instead of a clean
+        # "sheep catalog resolve: <reason>".
+        print(f"sheep catalog resolve: {exc}", file=sys.stderr)
+        return 1
+
+    if isinstance(result, catalog_mod.Fetched):
+        payload = {"kind": "fetched", "path": str(result.path), "cached": result.cached}
+    else:
+        payload = {"kind": "linkout", "url": result.url, "reason": result.reason}
+
+    if args.json:
+        print(json.dumps(payload))
+    elif payload["kind"] == "fetched":
+        print(f"fetched -> {payload['path']} ({'cached' if payload['cached'] else 'downloaded'})")
+    else:
+        print(f"link out -> {payload['url']}\n{payload['reason']}")
+    return 0
+
+
+# ───────────────────────────────────────────────────────────────────────── main
+
+def _forward_in_argv_order(argv: list[str], positional: list[str],
+                           unknown: list[str]) -> list[str]:
+    """Re-emit forwarded tokens in the order the user actually typed them.
+
+    WHY: `parse_known_args` splits a forwarded flag-with-value across two buckets -- the
+    unrecognized FLAG lands in `unknown`, its VALUE in the positional catch-all. Concatenating
+    them (`passthrough + unknown`) therefore relayed `--label x` to ss-slot-boot.sh as
+    `x ... --label`: the value orphaned as a positional and the flag stranded at the end. The
+    wrapper then took `x` for its positional label slot and choked on the dangling `--label`,
+    so the boot died with a usage dump and NO run directory -- silently, since the exit path
+    prints help rather than the parse error. This hit every wrapped flag that takes a value
+    (--label, --slot, --prefs, --unset), which the boot help explicitly advertises as
+    forwardable ("a bare -q, --slot N etc. is forwarded too").
+
+    ALTERNATIVE CONSIDERED: declare every ss-slot-boot.sh flag on this parser. Rejected --
+    it duplicates the wrapper's interface and rots the moment the wrapper gains a flag, which
+    is exactly what the passthrough exists to avoid. (`--label` IS declared explicitly, because
+    it is common enough to deserve help text and a stable spelling.)
+
+    Tokens argparse consumed for sheep's own options are absent from both buckets and so are
+    never re-emitted. Anything we cannot locate in argv (e.g. after a stripped `--`) is
+    appended, preserving the old behaviour rather than dropping it.
+    """
+    remaining = list(positional) + list(unknown)
+    ordered: list[str] = []
+    for tok in argv:
+        if tok in remaining:
+            remaining.remove(tok)
+            ordered.append(tok)
+    ordered.extend(remaining)
+    return ordered
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="sheep", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    d = sub.add_parser("doctor", help="am I ready? (and if not, exactly what to do)")
+    d.add_argument("--deep", action="store_true", help="md5 every asset, including the big ones")
+    d.add_argument("--fix", action="store_true",
+                   help="also remediate interactively (offer to link e2e assets it finds) — MAY "
+                        "MODIFY THE FILESYSTEM; never acts without an answer, never replaces an "
+                        "existing real file, and skips the prompt with no tty")
+    d.add_argument("--require", choices=[preflight_mod.SCOPE_BOOT, SCOPE_E2E, SCOPE_GOLDEN],
+                   default=preflight_mod.SCOPE_BOOT,
+                   help="which question the exit code answers. Default 'boot' = build + can this "
+                        "tree boot; 'e2e' = build + the e2e harness's own prerequisites (what "
+                        "`make e2e-setup` uses), NOT the pinned boot assets the harness never opens")
+    d.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("setup", help="stage assets and write a working prefs file")
+    s.add_argument("--force", action="store_true",
+                   help="overwrite an existing ~/.sheepshaver_prefs (a backup is kept)")
+    s.add_argument("--non-interactive", action="store_true", help="report only, never prompt")
+    s.add_argument("--advanced", action="store_true",
+                   help="also search for the optional advanced/maintainer assets (other ROMs, "
+                        "older Mac OS media, research disks); by default only the supported "
+                        "Mac OS 9.2.2 path's assets are searched for")
+    s.set_defaults(func=cmd_setup)
+
+    b = sub.add_parser("boot", help="preflight, then boot through the slot protocol")
+    b.add_argument("--profile", default=None,
+                   help="explicit pinned recipe (`sheep profiles`). Omitted with media selects its supported ROM; "
+                        "omitted with no medium boots the supported Mac OS 9.2.2 installer (iso-922)")
+    b.add_argument("--rom", help="optional validated NewWorld ROM override for ordinary media boot")
+    b.add_argument("--media", metavar="IMAGE",
+                   help="boot a bare HFS, Mac OS ISO/APM CD, or ATA image without modifying it")
+    b.add_argument("--optical", metavar="ISO",
+                   help="attach verified CD/APM media directly through native read-only ATAPI")
+    b.add_argument("--target", metavar="DISK",
+                   help="attach a writable, sector-aligned ATA device-1 image for an installer")
+    b.add_argument("--system", metavar="DISK",
+                   help="boot a writable, sector-aligned persistent ATA device-0 system disk")
+    b.add_argument("--exchange", metavar="DISK",
+                   help="attach a formatted writable ATA/APM HFS exchange disk as device 1; "
+                        "requires --system and excludes --optical")
+    gui_surface = b.add_mutually_exclusive_group()
+    gui_surface.add_argument("--gui", action="store_true", help="launch with a visible SDL window instead of headless VNC")
+    gui_surface.add_argument("--gui-with-vnc", action="store_true",
+                             help="ask for a window WITHOUT dropping the VNC server (#1701), so a "
+                                  "capture client can still attach to the run you are watching. "
+                                  "Changes nothing else about the arm (no timeout or prefs delta). "
+                                  "Window+VNC coexistence is UNMEASURED -- see ss-slot-boot.sh --help.")
+    b.add_argument("--timeout", type=int, help="override the profile's timeout")
+    b.add_argument("--label", metavar="NAME",
+                   help="run label recorded in the slot run directory (relayed to "
+                        "ss-slot-boot.sh). Explicit here because forwarding it as an unknown "
+                        "flag used to silently reorder it -- see _forward_in_argv_order.")
+    b.add_argument("--env", action="append", metavar="K=V",
+                   help="extra emulator env var, ONE K=V per flag, not word-split like ss-slot-boot.sh "
+                        "--env (repeatable; overlays the profile)")
+    b.add_argument("--deep", action="store_true", help="md5 the big assets during preflight")
+    b.add_argument("--skip-build-check", action="store_true",
+                   help="do not fail on a stale binary (you are asserting you know)")
+    b.add_argument("--admission-wait", type=_nonnegative_seconds, metavar="SECONDS", default=None,
+                   help="for a supervising app (SheepStation): wait at most SECONDS for a shared "
+                        "boot token instead of NS_HOST_WAIT (7200 s), print machine-readable "
+                        "[BOOT-ADMISSION] lines, and exit %d if the wait runs out (#2979)"
+                        % ADMISSION_TIMEOUT_EXIT_CODE)
+    b.add_argument("-v", "--verbose", action="store_true", help="show passing preflight checks")
+    b.add_argument("passthrough", nargs="*",
+                   help="further args passed through to ss-slot-boot.sh (a bare -q, --slot N "
+                        "etc. is forwarded too; use -- to be explicit)")
+    b.set_defaults(func=cmd_boot)
+
+    pf = sub.add_parser("preflight", help="validate a profile/media launch without starting it")
+    pf.add_argument("--profile", default=None)
+    pf.add_argument("--rom", help="optional validated NewWorld ROM override for ordinary media boot")
+    pf.add_argument("--media", metavar="IMAGE")
+    pf.add_argument("--optical", metavar="ISO")
+    pf.add_argument("--target", metavar="DISK",
+                    help="validate a writable ATA device-1 installer target")
+    pf.add_argument("--system", metavar="DISK",
+                    help="validate a writable persistent ATA device-0 system disk")
+    pf.add_argument("--exchange", metavar="DISK",
+                    help="validate a formatted writable ATA/APM HFS exchange disk for device 1")
+    pf.add_argument("--env", action="append", metavar="K=V",
+                    help="extra emulator env var to validate (repeatable; overlays the profile)")
+    pf.add_argument("--deep", action="store_true")
+    pf.add_argument("--skip-build-check", action="store_true")
+    pf.add_argument("-v", "--verbose", action="store_true")
+    pf.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("profiles", help="what launch bundles exist and what each needs")
+    p.set_defaults(func=cmd_profiles)
+
+    r = sub.add_parser("resolve", help="print one asset's resolved path")
+    r.add_argument("name")
+    r.add_argument("--deep", action="store_true")
+    r.set_defaults(func=cmd_resolve)
+
+    rm = sub.add_parser("rom-from-media", help="read and cache the supported ROM from boot media")
+    rm.add_argument("--media", required=True)
+    rm.add_argument("--partition", type=int, help="selected APM boot partition index")
+    rm.add_argument("--cache-dir", type=Path)
+    rm.add_argument("--json", action="store_true")
+    rm.set_defaults(func=cmd_rom_from_media)
+
+    rf = sub.add_parser("rom-from-file", help="validate and cache an explicit supported NewWorld ROM")
+    rf.add_argument("--rom", required=True)
+    rf.add_argument("--cache-dir", type=Path)
+    rf.add_argument("--json", action="store_true")
+    rf.set_defaults(func=cmd_rom_from_file)
+
+    bl = sub.add_parser("baseline", help="measure the committed NewWorld baseline manifest")
+    bl.add_argument("--contract", type=Path, default=baseline_mod.DEFAULT_CONTRACT,
+                    help="baseline TOML (default: committed NewWorld 9.2.1 contract)")
+    bl.add_argument("--output", type=Path, help="write JSON evidence to this path")
+    bl.add_argument("--json", action="store_true", help="also print JSON evidence")
+    bl.set_defaults(func=cmd_baseline)
+
+    k = sub.add_parser("reap", help="release stale slots (wraps ss-reap.sh)")
+    k.add_argument("--all", action="store_true")
+    k.add_argument("passthrough", nargs="*")
+    k.set_defaults(func=cmd_reap)
+
+    rn = sub.add_parser("runs", help="which emulators are running now, whose, and their last "
+                                     "log line (read-only)")
+    rn.add_argument("--watch", nargs="?", type=_watch_interval, const=2.0, default=None,
+                    metavar="SECS", help="redraw every SECS seconds (default 2, minimum 1) "
+                                         "until Ctrl-C")
+    rn.add_argument("--tail", type=int, metavar="SLOT", help="follow one slot's boot log")
+    rn.add_argument("--json", action="store_true",
+                    help="print the board once as one JSON object (schema sheep-runs/1)")
+    rn.set_defaults(func=cmd_runs)
+
+    m = sub.add_parser(
+        "media", help="inspect, wrap, refresh, graft, or create classic-Mac media")
+    msub = m.add_subparsers(dest="media_cmd", required=True)
+    mi = msub.add_parser("inspect", help="identify a bootable HFS/APM image")
+    mi.add_argument("image")
+    mi.add_argument("--json", action="store_true", help="machine-readable media facts")
+    mi.set_defaults(func=cmd_media_inspect)
+    mw = msub.add_parser("wrap", help="persistently wrap HFS/ISO media for faithful ATA boot")
+    mw.add_argument("image", help="bare HFS or APM image containing bootable HFS")
+    mw.add_argument("--output", "-o", required=True)
+    mw.add_argument("--writable", action="store_true",
+                    help="mark the guest HFS partition writable (default: locked)")
+    mw.add_argument("--force", action="store_true", help="replace an existing output")
+    mw.set_defaults(func=cmd_media_wrap)
+    mr = msub.add_parser(
+        "refresh-driver",
+        help="copy media and refresh a known pre-#526 generated ATA boot driver")
+    mr.add_argument("image", help="generated APM ATA disk; never opened writable")
+    mr.add_argument("--output", "-o", required=True)
+    mr.add_argument("--force", action="store_true", help="replace an existing output")
+    mr.add_argument("--if-needed", action="store_true",
+                    help="do not create output when current; exit 3 for unmanaged drivers")
+    mr.add_argument("--json", action="store_true", help="machine-readable refresh result")
+    mr.set_defaults(func=cmd_media_refresh_driver)
+    mc = msub.add_parser("create", help="create a sparse blank hardfile for Mac OS to initialise")
+    mc.add_argument("output")
+    mc.add_argument("--size", default="256M", help="800K..32G (default: 256M)")
+    mc.add_argument("--force", action="store_true", help="replace an existing output")
+    mc.add_argument("--preformat-from", metavar="ISO",
+                    help="pre-format it as a Mac OS 9.2.2 system disk (2..32G) using drivers read "
+                         "from this universal 9.2.2 installer; falls back to blank on any failure "
+                         "(NS_PREFORMAT_SYSTEM_DISK=0 forces blank)")
+    mc.add_argument("--volume-name", metavar="NAME",
+                    help="with --preformat-from: name the volume after this (sanitised to a legal "
+                         "HFS name of at most 27 Mac Roman characters; default Macintosh HD)")
+    mc.add_argument("--json", action="store_true",
+                    help="machine-readable result: path, size, format, fallbackReason, volumeName")
+    mc.set_defaults(func=cmd_media_create)
+    mp = msub.add_parser("preformat-check",
+                         help="check whether an installer can pre-format a system disk (#2640)")
+    mp.add_argument("iso")
+    mp.add_argument("--json", action="store_true", help="machine-readable: ready, reason")
+    mp.set_defaults(func=cmd_media_preformat_check)
+    mg = msub.add_parser("graft", help="combine an install source + a target disk onto one "
+                          "bootable ATA device (installer + fresh-disk install flow, #446)")
+    mg.add_argument("media", help="install source: bare HFS, CD/ISO, or existing ATA disk")
+    mg.add_argument("--target", required=True,
+                     help="the writable install target: an existing hardfile/HFS image "
+                          "path, OR a size (e.g. 512M, 1G) to create a blank one in the "
+                          "same step -- #445's one-command on-ramp, no separate "
+                          "'media create' call needed")
+    mg.add_argument("--output", "-o", required=True)
+    mg.add_argument("--target-name", help="volume name to stamp on the grafted partition")
+    mg.add_argument("--force", action="store_true", help="replace an existing output")
+    mg.add_argument("--json", action="store_true",
+                     help="machine-readable output (for GUI/tooling callers)")
+    mg.set_defaults(func=cmd_media_graft)
+
+    st = sub.add_parser("stage",
+                        help="turn an archive, folder or volume into mountable media")
+    st.add_argument("source")
+    st.add_argument("--volume-name", help="volume name to stamp (default: the source name)")
+    st.add_argument("--cache-dir", help=f"cache location (default: {DEFAULT_STAGE_CACHE})")
+    st.add_argument("--json", action="store_true", help="machine-readable result")
+    st.add_argument("--progress-json", action="store_true",
+                    help="emit versioned JSON-lines progress on stderr")
+    st.set_defaults(func=cmd_stage)
+
+    c = sub.add_parser(
+        "catalog", help="browse the seeded software catalogue (SheepStation's Software Library)")
+    csub = c.add_subparsers(dest="catalog_cmd", required=True)
+    cl = csub.add_parser("list", help="list catalogue entries")
+    cl.add_argument("--json", action="store_true", help="machine-readable result")
+    cl.set_defaults(func=cmd_catalog_list)
+    cr = csub.add_parser("resolve", help="resolve one entry to a fetched path or a link-out page")
+    cr.add_argument("entry_id", metavar="ID")
+    cr.add_argument("--cache-dir", help=f"cache location (default: {DEFAULT_STAGE_CACHE})")
+    cr.add_argument("--json", action="store_true", help="machine-readable result")
+    cr.add_argument("--progress-json", action="store_true",
+                    help="emit versioned JSON-lines progress on stderr")
+    cr.set_defaults(func=cmd_catalog_resolve)
+
+    # parse_known_args so an unrecognized flag is FORWARDED to the wrapped script rather than
+    # dying with an argparse traceback -- `sheep boot -q` and `sheep reap --dry-run` are the
+    # obvious things to type, and a front door should not punish them. Only boot/reap forward;
+    # for the others an unknown flag is a genuine mistake worth reporting.
+    args, unknown = ap.parse_known_args(argv)
+    if unknown:
+        if args.cmd in ("boot", "reap"):
+            args.passthrough = _forward_in_argv_order(
+                argv if argv is not None else sys.argv[1:],
+                list(args.passthrough), unknown)
+        else:
+            ap.error("unrecognized arguments: " + " ".join(unknown))
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nsheep: interrupted", file=sys.stderr)
+        sys.exit(130)

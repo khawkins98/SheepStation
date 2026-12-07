@@ -1,0 +1,20 @@
+# newworld-ati-hardcursor-adb.prefs with the universal Mac OS 9.2.2 ROM (v02.28)
+# that matches the 9.2.2 system disk this ADB control arm boots (#2503), so it
+# pairs with e2e-ati-video's v02.28 USB arm. Every other line is identical to
+# the parent template; see it for why the transport is pinned to ADB.
+rom @asset:rom-newworld-922@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+# Match the USB ATI arm: input transport must not also change Sound Manager
+# callback service or an A/B can manufacture an application-side wait.
+nosound false
+nogui true
+idlewait true
+fastappletalk true
+vncserver true
+machine newworld
+hardcursor true
+mousebus adb

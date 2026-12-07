@@ -107,6 +107,7 @@ enum powerpc_instruction {
 	PPC_I(FSUBS),
 	PPC_I(ICBI),
 	PPC_I(ISYNC),
+	PPC_I(RFI),
 	PPC_I(LBZ),
 	PPC_I(LBZU),
 	PPC_I(LBZUX),
@@ -187,6 +188,7 @@ enum powerpc_instruction {
 	PPC_I(STFDU),
 	PPC_I(STFDUX),
 	PPC_I(STFDX),
+	PPC_I(STFIWX),
 	PPC_I(STFS),
 	PPC_I(STFSU),
 	PPC_I(STFSUX),
@@ -362,6 +364,16 @@ enum powerpc_instruction {
 	PPC_I(VUPKLSB),
 	PPC_I(VUPKLSH),
 	PPC_I(VXOR),
+	// Wave 0: SR/MSR stored-state ops (previously execute_illegal; alphabetical)
+	PPC_I(MFSR),
+	PPC_I(MFSRIN),
+	PPC_I(MTMSR),
+	PPC_I(MTSR),
+	PPC_I(MTSRIN),
+	// #1621 S3: TLB management (previously execute_illegal)
+	PPC_I(TLBIA),
+	PPC_I(TLBIE),
+	PPC_I(TLBSYNC),
 	PPC_I(MAX) // Total number of instruction types
 };
 

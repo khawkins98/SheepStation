@@ -1,0 +1,111 @@
+import { projectFileUrl } from "./project-links.ts";
+
+/**
+ * Turns a refused Mac OS 9.2.2 boot-media check into words a first-time user can act on.
+ *
+ * Technical: `preflight_newworld_media` surfaces `sheep rom-from-media` stderr verbatim
+ * (SheepShaver/tools/sheeplib/rom_media.py and rom-from-media.py), plus the host-capacity
+ * refusal from `check_native_system_capacity` in src-tauri/src/vm.rs. Those strings name MD5s,
+ * NanoKernel families ("v02.28"), HFS signatures and "blessed System Folder".
+ *
+ * Plain: someone who picked a Mac OS 8.6 CD, a game disc or a half-downloaded file was told
+ * "Unsupported or ambiguous NewWorld ROM (MD5 ...)" and nothing about what to choose instead.
+ *
+ * Same two-layer rule as shared/refusals.ts: a plain consequence plus guidance, and the exact
+ * mechanism kept underneath. **The mechanism is never dropped** -- it is what a bug report or a
+ * screenshot needs. This module does not decide admission; it only words a refusal the backend
+ * already made, so an unrecognised message still renders (generic headline, raw detail) rather
+ * than being hidden or reinterpreted.
+ */
+
+/** Public page that names the accepted installer image and how to check or image one. */
+export const INSTALLER_MEDIA_GUIDE_URL = projectFileUrl("docs/INSTALLER-MEDIA.md");
+
+export interface MediaRefusal {
+  /** What went wrong, in one sentence, with no implementation nouns. */
+  headline: string;
+  /** What to do next. */
+  guidance: string;
+  /** The backend's exact message, with the CLI prefix stripped. Never empty. */
+  mechanism: string;
+  /** True when the installer guide link is the useful next step. */
+  linkGuide: boolean;
+}
+
+const CLI_PREFIX = /^sheep\s+[a-z-]+(?:\s+[a-z-]+)?\s*:\s*/i;
+
+const WANT_922 =
+  "Choose the universal Mac OS 9.2.2 install CD image (.iso, .toast, .cdr or .dmg).";
+
+export function describeMediaRefusal(raw: unknown): MediaRefusal {
+  const mechanism = String(raw ?? "").replace(CLI_PREFIX, "").trim() || "No detail was reported.";
+
+  // rom_media._identity / identify: the disc boots, but its Mac OS ROM is not the one 9.2.2
+  // ships. In practice that is another Mac OS version, a machine-specific restore CD, or a
+  // modified 9.2.2 build (MacOS9Lives carries a later ROM; docs/INSTALLER-MEDIA.md).
+  if (/Unsupported or ambiguous NewWorld ROM|not yet qualified for/i.test(mechanism)) {
+    return {
+      headline: "This disc image is not the universal Mac OS 9.2.2 installer.",
+      guidance:
+        "Its Mac OS ROM is a different version, which usually means another Mac OS release "
+        + "(such as 8.6, 9.0.4 or 9.1), a CD made for one specific Mac model, or a modified "
+        + `9.2.2 build such as the 2013 "MacOS9Lives" edition. ${WANT_922}`,
+      mechanism,
+      linkGuide: true,
+    };
+  }
+
+  // rom_media._one and rom-from-media._find_rom: readable Mac volume, but nothing to start from.
+  if (/no blessed System Folder|tbxi|chrp|Only NewWorld media carries/i.test(mechanism)) {
+    return {
+      headline: "This disc image can't start a Mac by itself.",
+      guidance:
+        "It has no Mac OS System Folder that SheepStation can start, so it is probably an "
+        + "application or game disc. "
+        + `${WANT_922} You can insert other discs once Mac OS is installed.`,
+      mechanism,
+      linkGuide: true,
+    };
+  }
+
+  // A file that changed under the reader: usually still downloading or copying.
+  if (/media changed|changed during/i.test(mechanism)) {
+    return {
+      headline: "The file changed while SheepStation was checking it.",
+      guidance: "If it is still downloading or copying, wait until that finishes, then choose it again.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
+  // vm.rs check_native_system_capacity (new disk) and the import plan's capacity refusal.
+  if (/Free space before (?:creating this Mac|importing)/i.test(mechanism)) {
+    return {
+      headline: "There is not enough free space on this computer for a new Mac.",
+      guidance:
+        "Free up space on your startup disk (empty the Trash, or move large files elsewhere), "
+        + "then try again.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
+  // HFS/HFS+/partition-map read failures: not a Mac disc image, damaged, or a format we cannot read.
+  if (/Cannot read the boot media|HFS|partition map|whole-sector|Apple_HFS/i.test(mechanism)) {
+    return {
+      headline: "SheepStation couldn't read this file as a Mac OS install disc.",
+      guidance:
+        "It may be a different kind of file, an incomplete download, or a damaged image. "
+        + WANT_922,
+      mechanism,
+      linkGuide: true,
+    };
+  }
+
+  return {
+    headline: "SheepStation can't use this file to install Mac OS 9.2.2.",
+    guidance: WANT_922,
+    mechanism,
+    linkGuide: true,
+  };
+}

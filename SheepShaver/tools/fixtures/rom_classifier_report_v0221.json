@@ -1,0 +1,931 @@
+{
+  "schema_version": "issue436-slice1-v1",
+  "provenance": {
+    "file_path": "2000-11-03 - Mac OS ROM 6.1.rom",
+    "file_size_bytes": 2448470,
+    "input_kind": "rom-container",
+    "decoded_sha256": "30015cda600dcb387ff6a87a226885dafc3b2f22ee90e8958443c115a3b76cf7",
+    "container_hash": "5e9a959067e1261d19427f983dd10162"
+  },
+  "artifact_identity": {
+    "decoded_header_word": "0xe20aa0d0",
+    "adb_completion_offset": "0x0000a512",
+    "nanokernel": {
+      "status": "measured",
+      "version_word_offset_hex": "0x00310004",
+      "version_word_hex": "0x0221000b",
+      "version_label": "v02.21"
+    },
+    "trampoline": {
+      "status": "unique",
+      "candidate_count": 1,
+      "container_offset_hex": "0x00005000",
+      "entry_hex": "0x0020cf6c",
+      "file_size_bytes": 81112,
+      "fnv1a64": "b0b53807f71b1233",
+      "load_segments": [
+        {
+          "file_offset_hex": "0x00000100",
+          "vaddr_hex": "0x00200000",
+          "file_size_bytes": 57304,
+          "memory_size_bytes": 57304,
+          "flags": 5
+        },
+        {
+          "file_offset_hex": "0x0000e100",
+          "vaddr_hex": "0x00100000",
+          "file_size_bytes": 23512,
+          "memory_size_bytes": 94720,
+          "flags": 6
+        }
+      ],
+      "entry_stub_status": "recognized",
+      "launch_r2_hex": "0x001001e8",
+      "initial_r1_hex": "0x00105e08",
+      "ofci_shim_entry_hex": "0x0020e000"
+    }
+  },
+  "summary": {
+    "total_sites": 87,
+    "matched_sites": 87,
+    "category_a_exact": 63,
+    "category_b_derived": 24,
+    "category_c_drifted": 0,
+    "category_d_non_derivable": 0,
+    "global_errors": [],
+    "coverage_percent": 100.0,
+    "admission_status": "ADMITTED"
+  },
+  "site_details": [
+    {
+      "name": "cafpm-call-1",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x31f3b8",
+      "observed_offset_hex": "0x00312370",
+      "preimage_diff": "match",
+      "derivation": "diagnostic-signature+branch-relation",
+      "status": "matched"
+    },
+    {
+      "name": "cafpm-call-2",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003123f4",
+      "observed_offset_hex": "0x003123f4",
+      "preimage_diff": "match",
+      "derivation": "diagnostic-signature+branch-relation",
+      "status": "matched"
+    },
+    {
+      "name": "ppc68k-dispatch-tail",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00312558",
+      "observed_offset_hex": "0x00312558",
+      "preimage_diff": "match",
+      "derivation": "semantic-instruction-sequence+versioned-KDP-field",
+      "status": "matched"
+    },
+    {
+      "name": "adb-native-completion",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0098a2",
+      "observed_offset_hex": "0x0000a512",
+      "preimage_diff": "match",
+      "derivation": "unique-68k-signature",
+      "status": "matched"
+    },
+    {
+      "name": "adb-hle-callback-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd750",
+      "observed_offset_hex": "0x002fd750",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "check-load-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcf00",
+      "observed_offset_hex": "0x002fcf00",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "zero-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcf80",
+      "observed_offset_hex": "0x002fcf80",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "put-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcfc0",
+      "observed_offset_hex": "0x002fcfc0",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "get-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd000",
+      "observed_offset_hex": "0x002fd000",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "address-map-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd118",
+      "observed_offset_hex": "0x002fd118",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "time-manager-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd240",
+      "observed_offset_hex": "0x002fd240",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "irq-post-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd280",
+      "observed_offset_hex": "0x002fd280",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-elf",
+      "category": "b",
+      "address_space": "rom-container",
+      "expected_offset_hex": "0x00005000",
+      "observed_offset_hex": "0x00005000",
+      "preimage_diff": "match",
+      "derivation": "unique-container-ELF+versioned-component-schema",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-entry",
+      "category": "b",
+      "address_space": "guest-ram",
+      "expected_offset_hex": "0x0020cf6c",
+      "observed_offset_hex": "0x0020cf6c",
+      "preimage_diff": "match",
+      "derivation": "ELF-entry+validated-PIC-stub",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-data-segment",
+      "category": "b",
+      "address_space": "guest-ram",
+      "expected_offset_hex": "0x00100000",
+      "observed_offset_hex": "0x00100000",
+      "preimage_diff": "match",
+      "derivation": "ELF-PT_LOAD",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-exec-segment",
+      "category": "b",
+      "address_space": "guest-ram",
+      "expected_offset_hex": "0x00200000",
+      "observed_offset_hex": "0x00200000",
+      "preimage_diff": "match",
+      "derivation": "ELF-PT_LOAD",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-ofci-shim",
+      "category": "b",
+      "address_space": "guest-ram",
+      "expected_offset_hex": "0x0020e000",
+      "observed_offset_hex": "0x0020e000",
+      "preimage_diff": "match",
+      "derivation": "page-after-highest-PT_LOAD",
+      "status": "matched"
+    },
+    {
+      "name": "nk-virt2phys",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00313f20",
+      "observed_offset_hex": "0x00313f20",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nk-ppc-exception-mode",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x313d3c",
+      "observed_offset_hex": "0x00313ec4",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nk-save-fpu",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312f48",
+      "observed_offset_hex": "0x003139cc",
+      "preimage_diff": "match",
+      "derivation": "caller-target-relation+routine-schema",
+      "status": "matched"
+    },
+    {
+      "name": "nk-restore-fpu-caller",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312c70",
+      "observed_offset_hex": "0x00312a78",
+      "preimage_diff": "match",
+      "derivation": "caller-target-relation",
+      "status": "matched"
+    },
+    {
+      "name": "nk-68k-exception-mode",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312b44",
+      "observed_offset_hex": "0x0031295c",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nk-restore-fpu-trap",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00313918",
+      "observed_offset_hex": "0x00313918",
+      "preimage_diff": "match",
+      "derivation": "caller-target-relation+routine-schema",
+      "status": "matched"
+    },
+    {
+      "name": "nk-trap-return-tail",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003228a0",
+      "observed_offset_hex": "0x003228a0",
+      "preimage_diff": "match",
+      "derivation": "unique-bounded-tail-schema",
+      "status": "matched"
+    },
+    {
+      "name": "nk-ee-riser-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003150c4",
+      "observed_offset_hex": "0x003150c4",
+      "preimage_diff": "match",
+      "derivation": "unique-largest-branch-skipped-nop-run+no-direct-targets",
+      "status": "matched"
+    },
+    {
+      "name": "nk-irq-post-leg",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003238b8",
+      "observed_offset_hex": "0x003238b8",
+      "preimage_diff": "match",
+      "derivation": "unique-six-word-leg+validated-allocation",
+      "status": "matched"
+    },
+    {
+      "name": "nk-fe0a-selector-0a",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00317cc0",
+      "observed_offset_hex": "0x00317cc0",
+      "preimage_diff": "match",
+      "derivation": "selector-signature+branch-target-relation",
+      "status": "matched"
+    },
+    {
+      "name": "nk-fe0a-selector-0x11",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0031821c",
+      "observed_offset_hex": "0x0031821c",
+      "preimage_diff": "match",
+      "derivation": "selector-signature+branch-target-relation",
+      "status": "matched"
+    },
+    {
+      "name": "nk-fe0a-page-lookup",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003189b4",
+      "observed_offset_hex": "0x003189b4",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature+adjacent-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "nk-fe0a-kernel-write",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003183e8",
+      "observed_offset_hex": "0x003183e8",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-config-info",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0030d09c",
+      "observed_offset_hex": "0x0030d09c",
+      "preimage_diff": "match",
+      "derivation": "fixed-ConfigInfo-layout+profile-values",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sr-init",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00310654",
+      "observed_offset_hex": "0x00310654",
+      "preimage_diff": "match",
+      "derivation": "versioned-entry+unique-loop-body+profile-memory-geometry",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pvr-primary",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00310474",
+      "observed_offset_hex": "0x00310474",
+      "preimage_diff": "match",
+      "derivation": "unique-semantic-window+instruction-context",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sprg3-mq-dec",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0031129c",
+      "observed_offset_hex": "0x0031129c",
+      "preimage_diff": "match",
+      "derivation": "CPU-detect-branch+unique-handler-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-msr",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003112e4",
+      "observed_offset_hex": "0x003112e4",
+      "preimage_diff": "match",
+      "derivation": "CPU-handler-relation+production-first-match",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sprg3-secondary",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00311404",
+      "observed_offset_hex": "0x00311404",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pvr-secondary",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003116c0",
+      "observed_offset_hex": "0x003116c0",
+      "preimage_diff": "match",
+      "derivation": "production-first-two+versioned-cardinality+unique-r9-site",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sdr1-skip-anchor",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00311e70",
+      "observed_offset_hex": "0x00311e70",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pgtb-skip-anchor",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00311e90",
+      "observed_offset_hex": "0x00311e90",
+      "preimage_diff": "match",
+      "derivation": "unique-loop+versioned-tail",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-page-desc-skip-anchor",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00312064",
+      "observed_offset_hex": "0x00312064",
+      "preimage_diff": "match",
+      "derivation": "unique-page-descriptor-loop",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-cafpm-stub",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0030d600",
+      "observed_offset_hex": "0x0030d600",
+      "preimage_diff": "match",
+      "derivation": "fixed-free-reservation+CAFPM-caller-derived-target",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-page-desc-cap",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00312238",
+      "observed_offset_hex": "0x00312238",
+      "preimage_diff": "match",
+      "derivation": "unique-loop-clamp+profile-RAM-size",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sr-load2",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00314860",
+      "observed_offset_hex": "0x00314860",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+unique-segment-register-load-body",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pm-check",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00316058",
+      "observed_offset_hex": "0x00316058",
+      "preimage_diff": "match",
+      "derivation": "unique-body+exact-eight-SPR-pairs",
+      "status": "matched"
+    },
+    {
+      "name": "emul-entry-vector",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036e8c0",
+      "observed_offset_hex": "0x0036e8c0",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+exact-sixteen-slot-schema",
+      "status": "matched"
+    },
+    {
+      "name": "emul-opcode-bridge",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003ff200",
+      "observed_offset_hex": "0x003ff200",
+      "preimage_diff": "match",
+      "derivation": "fixed-emul-opcode-table+catalog-sized-DR-schema",
+      "status": "matched"
+    },
+    {
+      "name": "emul-start-routine",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036f900",
+      "observed_offset_hex": "0x0036f900",
+      "preimage_diff": "match",
+      "derivation": "fixed-reservation+exact-27-NOP-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "emul-mixed-mode-routine",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036fa00",
+      "observed_offset_hex": "0x0036fa00",
+      "preimage_diff": "match",
+      "derivation": "fixed-reservation+exact-27-NOP-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "emul-reset-routine",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036fb00",
+      "observed_offset_hex": "0x0036fb00",
+      "preimage_diff": "match",
+      "derivation": "fixed-reservation+exact-27-NOP-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "emul-fe0a-routine",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036fc00",
+      "observed_offset_hex": "0x0036fc00",
+      "preimage_diff": "match",
+      "derivation": "fixed-reservation+exact-27-NOP-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "emul-fe0f-routine",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0036fd00",
+      "observed_offset_hex": "0x0036fd00",
+      "preimage_diff": "match",
+      "derivation": "fixed-reservation+exact-27-NOP-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "emul-dr-interrupt-return",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x377840",
+      "observed_offset_hex": "0x00377840",
+      "preimage_diff": "match",
+      "derivation": "production-first-bclr+adjacent-return-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-default-profile",
+      "category": "b",
+      "address_space": "profile",
+      "expected_offset_hex": "0x00000000",
+      "observed_offset_hex": "0x00000000",
+      "preimage_diff": "match",
+      "derivation": "explicit-default-profile+admitted-NanoKernel-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-reset",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000000ba",
+      "observed_offset_hex": "0x000000ba",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+admitted-offset",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-universal-info",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000f9b4",
+      "observed_offset_hex": "0x0000f9b4",
+      "preimage_diff": "match",
+      "derivation": "production-first-signature+record-relative-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-via-init-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000b738",
+      "observed_offset_hex": "0x0000b738",
+      "preimage_diff": "match",
+      "derivation": "three-production-first-matches+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-run-diags",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000000c6",
+      "observed_offset_hex": "0x000000c6",
+      "preimage_diff": "match",
+      "derivation": "unique-early-two-long-branch-schema+second-call-boundary",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-nvram-policy",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00007a60",
+      "observed_offset_hex": "0x00007a60",
+      "preimage_diff": "match",
+      "derivation": "SANE-first-match+six-expected-absences",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-mem-top",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000011a",
+      "observed_offset_hex": "0x0000011a",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-relocation-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scc-init-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000017a",
+      "observed_offset_hex": "0x0000017a",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-ext-cache",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000001a4",
+      "observed_offset_hex": "0x000001a4",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+two-relative-targets+second-signature",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-expected-absence",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000000",
+      "observed_offset_hex": "0x00000000",
+      "preimage_diff": "match",
+      "derivation": "seven-whole-image-absences",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-jump-tables",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000051d0",
+      "observed_offset_hex": "0x000051d0",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+bounded-table-chain",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-sys-zone",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000006fa",
+      "observed_offset_hex": "0x000006fa",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+RAMBase-profile",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-boot-stack-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000634",
+      "observed_offset_hex": "0x00000634",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+default-off-intervention",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-newworld-conditionals",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000022",
+      "observed_offset_hex": "0x00000022",
+      "preimage_diff": "match",
+      "derivation": "explicit-ROMTYPE-NewWorld-control-flow",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-cuda-adb-init-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000a842",
+      "observed_offset_hex": "0x0000a842",
+      "preimage_diff": "match",
+      "derivation": "two-production-first-matches+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-time-task-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000250",
+      "observed_offset_hex": "0x00000250",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+two-bsr-negative-guard",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-hpchk",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x001777a4",
+      "observed_offset_hex": "0x001777a4",
+      "preimage_diff": "match",
+      "derivation": "resource-nlib-10+production-first-match",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-name-registry-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000002e8",
+      "observed_offset_hex": "0x000002e8",
+      "preimage_diff": "match",
+      "derivation": "ROMTYPE-NewWorld-skip+native-window-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scsi-manager",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0001a840",
+      "observed_offset_hex": "0x0001a840",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+catalog-pinned-EmulOps",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scsi-vars",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0001ac34",
+      "observed_offset_hex": "0x0001ac34",
+      "preimage_diff": "match",
+      "derivation": "two-production-first-matches",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-init-resources",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0006a58a",
+      "observed_offset_hex": "0x0006a58a",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+branch-byte-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-check-load",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0006b808",
+      "observed_offset_hex": "0x0006b808",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+catalog-pinned-stub",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-diagnostic-pokes-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000334",
+      "observed_offset_hex": "0x00000334",
+      "preimage_diff": "match",
+      "derivation": "explicit-profile-gates-off",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-sony-driver-policy",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000b7290",
+      "observed_offset_hex": "0x000b7290",
+      "preimage_diff": "match",
+      "derivation": "resource-map-double-DRVR-search+ndrv-absence",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-driver-install-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000009f6",
+      "observed_offset_hex": "0x000009f6",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+native-display-default",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-serial-policy",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000cee48",
+      "observed_offset_hex": "0x000cee48",
+      "preimage_diff": "match",
+      "derivation": "resource-map-SERD-absence+unique-nsrd-1",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-adb-op",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0002cebc",
+      "observed_offset_hex": "0x0002cebc",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+catalog-pinned-EmulOp",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-time-manager-traps",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000b6ff0",
+      "observed_offset_hex": "0x000b6ff0",
+      "preimage_diff": "match",
+      "derivation": "four-null-trap-entries+reserved-stub-space",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-egret-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000a51c",
+      "observed_offset_hex": "0x0000a51c",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-shutdown",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0002e226",
+      "observed_offset_hex": "0x0002e226",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+preceding-bsr.l",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-poweroff",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000fe08",
+      "observed_offset_hex": "0x0000fe08",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+catalog-pinned-EmulOp",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-via-interrupt-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0001088c",
+      "observed_offset_hex": "0x0001088c",
+      "preimage_diff": "match",
+      "derivation": "suppression-gate+via-int2-production-match",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scrap-traps",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000b6680",
+      "observed_offset_hex": "0x000b6680",
+      "preimage_diff": "match",
+      "derivation": "three-trap-entries+catalog-pinned-stubs",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-idle-time",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000c890",
+      "observed_offset_hex": "0x0000c890",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+moveq-minus-two-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-sound-policy",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000b7290",
+      "observed_offset_hex": "0x000b7290",
+      "preimage_diff": "match",
+      "derivation": "resource-map-thng-absence",
+      "status": "matched"
+    }
+  ]
+}

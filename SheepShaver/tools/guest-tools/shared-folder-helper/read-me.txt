@@ -1,0 +1,14 @@
+Shared Folder Helper
+
+This folder helps you open SheepStation's shared folder ("Unix") or put an alias to it where you can reach it quickly.
+
+HOW TO USE
+
+1. In SheepStation on your Mac, open Mac Settings -> Shared Folders and choose a host folder (while this Mac is stopped). Start the Mac again; the shared folder appears as a volume named "Unix".
+2. Double-click "Shared Folder Helper".
+3. If "Unix" is mounted, choose "Open Unix" to open it in the Finder, or choose "Make Alias..." to create a standard Finder alias on your Desktop or in Apple Menu Items.
+4. If an item named "Unix" already exists at the destination, Shared Folder Helper asks before replacing it.
+
+REMOVE
+
+Drag any "Unix" alias you created from your Desktop or System Folder:Apple Menu Items to the Trash. To disconnect the shared folder itself, clear Shared Folders in SheepStation's Mac Settings while this Mac is stopped.

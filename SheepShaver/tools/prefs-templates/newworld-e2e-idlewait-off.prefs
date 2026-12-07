@@ -1,0 +1,13 @@
+# NewWorld lifecycle control for mandatory post-startup services with host idle sleep disabled.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait false
+vncserver true
+machine newworld

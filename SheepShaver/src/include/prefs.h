@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/prefs.h
+../../../shared/include/prefs.h

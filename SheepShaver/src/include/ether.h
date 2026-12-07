@@ -27,6 +27,8 @@ typedef struct queue queue_t;
 typedef struct msgb mblk_t;
 
 extern uint8 InitStreamModule(void *theID);
+extern bool EtherGuestImportsEnabled(void);
+extern bool EtherInstallGuestImports(uint32 dispatch, uint32 enter, uint32 leave, uint32 guest_ok);
 extern void TerminateStreamModule(void);
 extern int ether_open(queue_t *rdq, void *dev, int flag, int sflag, void *creds);
 extern int ether_close(queue_t *rdq, int flag, void *creds);
@@ -36,6 +38,26 @@ extern int ether_rsrv(queue_t *q);
 // System specific and internal functions/data
 extern void EtherInit(void);
 extern void EtherExit(void);
+// Resolved backend class after EtherInit(); destinations are intentionally absent.
+extern const char *EtherBackendName(void);
+// Explicit host-transport generation boundary; unlike ether_reset(), this retires VDE ownership.
+extern void EtherResetHostTransport(void);
+// Pre-guest, harness-only VDE lifecycle probe; false on non-VDE builds/backends.
+extern bool EtherVdeReconnectProbe(uint32 timeout_ms);
+
+/* #2670 B3: raw-frame bridge for a modelled NIC (the NewWorld GMAC, NS_NW_GMAC).
+ * The NIC hands whole Ethernet frames (no FCS) to EtherHostSendFrame and receives
+ * host frames through the attached consumer, instead of the HLE ENET driver's
+ * EtherIRQ path. Only slirp and VDE are bridged; other backends report
+ * "unsupported" and drop. Attach before EtherInit() (the GMAC registers first).
+ * The consumer runs on a host thread and returns false to ask for the frame to be
+ * held and retried (receiver disabled or ring full), true once it is consumed. */
+typedef bool (*EtherFrameConsumer)(void *opaque, const uint8 *frame, size_t len);
+extern void EtherAttachFrameConsumer(EtherFrameConsumer fn, void *opaque);
+// Never blocks (callers hold an MMIO region lock). False = dropped and counted.
+extern bool EtherHostSendFrame(const uint8 *frame, size_t len);
+// Bridge counters plus any frame-sequence receipts not yet printed ([GMAC-NET]/[GMAC-FRAME]).
+extern void EtherBridgeReport(void);
 
 extern void ether_reset(void);
 extern void EtherIRQ(void);

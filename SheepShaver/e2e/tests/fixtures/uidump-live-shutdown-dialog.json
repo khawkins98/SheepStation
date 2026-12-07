@@ -1,0 +1,939 @@
+{
+  "schemaVersion": 1,
+  "backend": "A",
+  "nonce": "7d038347",
+  "ticks": 600,
+  "sysVersion": "8.6.0",
+  "coords": "global",
+  "text": "utf-8",
+  "screen": {
+    "width": 800,
+    "height": 600,
+    "depth": 32
+  },
+  "menuBar": {
+    "height": 20,
+    "menus": [
+      {
+        "id": 256,
+        "menuLeft": 10,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "role": "apple",
+        "title": "\uf8ff",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "About This Computer"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "\u0000\u0000Chooser"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "\u0000\u0000Control Panels"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "\u0000\u0000Sherlock"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "\u0000\u0000Startup Disk"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "\u0000\u0000\u25caDiagnostics"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "\u0000\u0000\u25caIndex (CD Contents)"
+          },
+          {
+            "index": 9,
+            "enabled": true,
+            "text": "\u0000\u0000\u25caMac OS 8.6"
+          },
+          {
+            "index": 10,
+            "enabled": true,
+            "text": "\u0000\u0000\u25caServers"
+          }
+        ]
+      },
+      {
+        "id": 257,
+        "menuLeft": 38,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "File",
+        "items": [
+          {
+            "index": 1,
+            "enabled": false,
+            "text": "New Folder",
+            "cmdKey": "N"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "Open",
+            "cmdKey": "O"
+          },
+          {
+            "index": 3,
+            "enabled": false,
+            "text": "Print",
+            "cmdKey": "P"
+          },
+          {
+            "index": 4,
+            "enabled": false,
+            "text": "Move To Trash"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Close Window",
+            "cmdKey": "W"
+          },
+          {
+            "index": 6,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Get Info",
+            "submenu": 3
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Label",
+            "submenu": 1
+          },
+          {
+            "index": 9,
+            "enabled": false,
+            "text": "Duplicate",
+            "cmdKey": "D"
+          },
+          {
+            "index": 10,
+            "enabled": true,
+            "text": "Make Alias",
+            "cmdKey": "M"
+          },
+          {
+            "index": 11,
+            "enabled": true,
+            "text": "Add To Favorites"
+          },
+          {
+            "index": 12,
+            "enabled": true,
+            "text": "Put Away",
+            "cmdKey": "Y"
+          },
+          {
+            "index": 13,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 14,
+            "enabled": true,
+            "text": "Find\u2026",
+            "cmdKey": "F"
+          },
+          {
+            "index": 15,
+            "enabled": false,
+            "text": "Show Original",
+            "cmdKey": "R"
+          },
+          {
+            "index": 16,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 17,
+            "enabled": true,
+            "text": "Page Setup\u2026"
+          },
+          {
+            "index": 18,
+            "enabled": true,
+            "text": "Print Window\u2026"
+          }
+        ]
+      },
+      {
+        "id": 258,
+        "menuLeft": 73,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "Edit",
+        "items": [
+          {
+            "index": 1,
+            "enabled": false,
+            "text": "Undo",
+            "cmdKey": "Z"
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": false,
+            "text": "Cut",
+            "cmdKey": "X"
+          },
+          {
+            "index": 4,
+            "enabled": false,
+            "text": "Copy",
+            "cmdKey": "C"
+          },
+          {
+            "index": 5,
+            "enabled": false,
+            "text": "Paste",
+            "cmdKey": "V"
+          },
+          {
+            "index": 6,
+            "enabled": false,
+            "text": "Clear"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Select All",
+            "cmdKey": "A"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Show Clipboard"
+          },
+          {
+            "index": 9,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 10,
+            "enabled": true,
+            "text": "Preferences\u2026"
+          }
+        ]
+      },
+      {
+        "id": 259,
+        "menuLeft": 110,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "View",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "as Icons"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "as Buttons"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "as List"
+          },
+          {
+            "index": 4,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "as Window"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "as Pop-up Window"
+          },
+          {
+            "index": 7,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Clean Up"
+          },
+          {
+            "index": 9,
+            "enabled": true,
+            "text": "Arrange",
+            "submenu": 2
+          },
+          {
+            "index": 10,
+            "enabled": false,
+            "text": "Reset Column Positions"
+          },
+          {
+            "index": 11,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 12,
+            "enabled": true,
+            "text": "View Options\u2026"
+          }
+        ]
+      },
+      {
+        "id": 260,
+        "menuLeft": 154,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "Special",
+        "items": [
+          {
+            "index": 1,
+            "enabled": false,
+            "text": "Empty Trash\u2026"
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Eject",
+            "cmdKey": "E"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "Erase Disk\u2026"
+          },
+          {
+            "index": 5,
+            "enabled": false,
+            "text": "-"
+          },
+          {
+            "index": 6,
+            "enabled": true,
+            "text": "Sleep"
+          },
+          {
+            "index": 7,
+            "enabled": true,
+            "text": "Restart"
+          },
+          {
+            "index": 8,
+            "enabled": true,
+            "text": "Shut Down "
+          }
+        ]
+      },
+      {
+        "id": -16490,
+        "menuLeft": 213,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "Help",
+        "items": [
+          {
+            "index": 1,
+            "enabled": true,
+            "text": "Help Center"
+          },
+          {
+            "index": 2,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 3,
+            "enabled": true,
+            "text": "Show/Hide Balloons"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Mac OS Help",
+            "cmdKey": "?"
+          }
+        ]
+      },
+      {
+        "id": -16489,
+        "menuLeft": 716,
+        "menuWidth": -1,
+        "menuHeight": -1,
+        "enabled": true,
+        "title": "\u0001\u0017\u00b6p\u001c",
+        "items": [
+          {
+            "index": 1,
+            "enabled": false,
+            "text": "Hide Finder"
+          },
+          {
+            "index": 2,
+            "enabled": false,
+            "text": "Hide Others"
+          },
+          {
+            "index": 3,
+            "enabled": false,
+            "text": "Show All"
+          },
+          {
+            "index": 4,
+            "enabled": true,
+            "text": "-"
+          },
+          {
+            "index": 5,
+            "enabled": true,
+            "text": "Finder"
+          }
+        ]
+      }
+    ]
+  },
+  "modalActive": false,
+  "frontWindowIsDialogRecord": true,
+  "windows": [
+    {
+      "index": 0,
+      "ptr": "0x107be260",
+      "title": "",
+      "windowClass": "dialog",
+      "modality": "modeless",
+      "wdefVariant": 16,
+      "isDialog": true,
+      "active": true,
+      "visible": true,
+      "collapsed": false,
+      "modalitySource": "wdefVariant",
+      "contentBounds": {
+        "left": 204,
+        "top": 121,
+        "right": 595,
+        "bottom": 212
+      },
+      "structBounds": {
+        "left": 198,
+        "top": 115,
+        "right": 602,
+        "bottom": 219
+      },
+      "refCon": 0,
+      "defaultItem": 1,
+      "items": [
+        {
+          "index": 1,
+          "type": "button",
+          "rect": {
+            "left": 502,
+            "top": 179,
+            "right": 582,
+            "bottom": 199
+          },
+          "enabled": true,
+          "default": true,
+          "text": "Shut Down",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 502,
+            "top": 179,
+            "right": 582,
+            "bottom": 199
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 502,
+              "top": 179,
+              "right": 582,
+              "bottom": 199
+            },
+            "enabled": true,
+            "text": "Shut Down"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 502,
+              "top": 179,
+              "right": 582,
+              "bottom": 199
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Shut Down"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 2,
+          "type": "button",
+          "rect": {
+            "left": 409,
+            "top": 179,
+            "right": 489,
+            "bottom": 199
+          },
+          "enabled": true,
+          "text": "Cancel",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 409,
+            "top": 179,
+            "right": 489,
+            "bottom": 199
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 409,
+              "top": 179,
+              "right": 489,
+              "bottom": 199
+            },
+            "enabled": true,
+            "text": "Cancel"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 409,
+              "top": 179,
+              "right": 489,
+              "bottom": 199
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Cancel"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 3,
+          "type": "button",
+          "rect": {
+            "left": 316,
+            "top": 179,
+            "right": 396,
+            "bottom": 199
+          },
+          "enabled": true,
+          "text": "Sleep",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 316,
+            "top": 179,
+            "right": 396,
+            "bottom": 199
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 316,
+              "top": 179,
+              "right": 396,
+              "bottom": 199
+            },
+            "enabled": true,
+            "text": "Sleep"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 316,
+              "top": 179,
+              "right": 396,
+              "bottom": 199
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Sleep"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 4,
+          "type": "button",
+          "rect": {
+            "left": 223,
+            "top": 179,
+            "right": 303,
+            "bottom": 199
+          },
+          "enabled": true,
+          "text": "Restart",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 223,
+            "top": 179,
+            "right": 303,
+            "bottom": 199
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 223,
+              "top": 179,
+              "right": 303,
+              "bottom": 199
+            },
+            "enabled": true,
+            "text": "Restart"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 223,
+              "top": 179,
+              "right": 303,
+              "bottom": 199
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Restart"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 5,
+          "type": "icon",
+          "rect": {
+            "left": 227,
+            "top": 134,
+            "right": 259,
+            "bottom": 166
+          },
+          "enabled": false,
+          "authored": {
+            "rect": {
+              "left": 227,
+              "top": 134,
+              "right": 259,
+              "bottom": 166
+            },
+            "enabled": false
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 6,
+          "type": "staticText",
+          "rect": {
+            "left": 282,
+            "top": 130,
+            "right": 582,
+            "bottom": 162
+          },
+          "enabled": false,
+          "text": "Are you sure you want to shut down your computer now?",
+          "authored": {
+            "rect": {
+              "left": 282,
+              "top": 130,
+              "right": 582,
+              "bottom": 162
+            },
+            "enabled": false,
+            "text": "Are you sure you want to shut down your computer now?"
+          },
+          "rectSource": "DITL",
+          "textSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "no-length-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "ptr": "0x107a6710",
+      "title": "Mac OS Internal Edition",
+      "windowClass": "document",
+      "modality": "none",
+      "wdefVariant": -1,
+      "isDialog": false,
+      "active": false,
+      "visible": true,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 13,
+        "top": 46,
+        "right": 417,
+        "bottom": 267
+      },
+      "structBounds": {
+        "left": 7,
+        "top": 24,
+        "right": 424,
+        "bottom": 274
+      },
+      "items": [
+        {
+          "index": 1,
+          "type": "control",
+          "rect": {
+            "left": 402,
+            "top": 66,
+            "right": 418,
+            "bottom": 253
+          },
+          "enabled": true,
+          "value": -4,
+          "hilite": 0,
+          "popup": {
+            "state": "unavailable",
+            "reason": "wild-menu-handle"
+          },
+          "rectSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 402,
+              "top": 66,
+              "right": 418,
+              "bottom": 253
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": -4,
+            "min": -4,
+            "max": 81,
+            "title": "",
+            "titleValid": true
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 2,
+          "type": "control",
+          "rect": {
+            "left": 12,
+            "top": 252,
+            "right": 403,
+            "bottom": 268
+          },
+          "enabled": true,
+          "value": -25,
+          "hilite": 0,
+          "popup": {
+            "state": "unavailable",
+            "reason": "wild-menu-handle"
+          },
+          "rectSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 12,
+              "top": 252,
+              "right": 403,
+              "bottom": 268
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": -25,
+            "min": -25,
+            "max": -25,
+            "title": "",
+            "titleValid": true
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 3,
+          "type": "control",
+          "rect": {
+            "left": 15,
+            "top": 48,
+            "right": 31,
+            "bottom": 64
+          },
+          "enabled": true,
+          "value": 0,
+          "hilite": 0,
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "rectSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 15,
+              "top": 48,
+              "right": 31,
+              "bottom": 64
+            },
+            "visible": false,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "",
+            "titleValid": true
+          },
+          "hidden": true,
+          "onScreen": true,
+          "actionable": false
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "ptr": "0x10702dd0",
+      "title": "Desktop",
+      "windowClass": "document",
+      "modality": "none",
+      "wdefVariant": -1,
+      "isDialog": false,
+      "active": false,
+      "visible": true,
+      "collapsed": false,
+      "contentBounds": {
+        "left": 0,
+        "top": 20,
+        "right": 800,
+        "bottom": 600
+      },
+      "structBounds": {
+        "left": 0,
+        "top": 0,
+        "right": 0,
+        "bottom": 0
+      },
+      "role": "desktop",
+      "items": []
+    }
+  ],
+  "frontWindowIndex": 0,
+  "_provenance": {
+    "source": "run_uidump_live_shutdown.py",
+    "guest": "Mac OS 8.6.0 (Mac OS 8.6 smoke ISO, read-only)",
+    "alert": "guest-authored 'Shut Down' confirmation dialog (host->guest SIGUSR1 -> ADB Power key -> real Shutdown Manager dialog; NS_E2E_SHUTDOWN_PAUSE_AT_MODAL=1 paused before the harness's own Return)",
+    "default_button": "Shut Down",
+    "default_button_live_state": "live",
+    "default_button_actionable": true,
+    "default_button_rect_source": "ControlRecord",
+    "default_button_text_source": "ControlRecord",
+    "content_fraction": 0.73625,
+    "ring_fraction": 0.24074074074074073,
+    "rescoping_note": "#1156 was originally scoped against a 9.2.1 Setup Assistant quit alert reached via a full native-ATAPI install (7+ attempts, never actually exercising the feature under test -- see docs/planning/newsheep/2026-08-27-1046-live-dialog-items-status.md #3b). Rescoped to the guest's own Shut Down dialog on 8.6, the same mechanism #1156 tried and shelved on 9.2.1 (#3a) where OP_IDLE_TIME never fired -- that gap is tracked separately as #1185 and is out of scope here. emul_op.cpp's own comment says this Power-key/dialog mechanism is verified on Mac OS 8.6 and 9.0.4 (not 9.2.1).",
+    "note": "MEASURED live #1046 fixture -- liveState/actionable populated from a real guest ControlRecord read, unlike the authored-only pre-#1046 fixtures."
+  }
+}

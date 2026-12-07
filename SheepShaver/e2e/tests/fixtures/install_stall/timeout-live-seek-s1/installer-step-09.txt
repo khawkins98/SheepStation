@@ -1,0 +1,12 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  [0] 'Apple Software Restore Status' dialog   ( 108, 106)-( 533, 374) CLICKABLE dialog <- FRONT
+      - staticText 'Reading from:' [unavailable:no-length-source]
+      - staticText 'Restoring files onto ' [unavailable:no-length-source]
+      - userItem   '' [unavailable:type-has-no-live-source]
+      - userItem   '' [unavailable:type-has-no-live-source]
+      - userItem   '' [unavailable:type-has-no-live-source]
+      - userItem   '' [unavailable:type-has-no-live-source]
+      - staticText 'status text' [unavailable:no-length-source]
+      - staticText 'target volume name' [unavailable:no-length-source]
+      - staticText 'source volume name' [unavailable:no-length-source]
+      - button     'Stop' [actionable]

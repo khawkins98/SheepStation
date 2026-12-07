@@ -1,0 +1,130 @@
+{
+  "_meta": {
+    "what": "QEMU mac99/OpenBIOS architectural-translation snapshot at the admitted v02.27 CHRP client entry PC 0x0020f078, captured via gdbstub + monitor while the vCPU is halted.",
+    "why": "#1078 asks for the exact QEMU/Open Firmware instruction-translation state at the client's first PPC instruction (MSR, BAT/SR/SDR1 route, permissions, resulting PA, and the 0x400 vector's owner) so a later launch-state producer can be red-teamed against a real, reproducible oracle instead of the single prose line already in DIAGNOSTICS.md ('MSR=0x00002030').",
+    "source": "SheepShaver/tools/qemu-rig.sh --gdbstub against the default SRC_ROM/SRC_ISO pairing (2026-08-27, worktree diag/1078-qemu-entry-oracle @ f10d98c806a7fc258c67e2d835a485e019a30d5c).",
+    "provenance": "MEASURED (not synthetic). Every field below is either a direct gdbstub/monitor register or memory read at the halted breakpoint, or is explicitly marked _derived with the arithmetic that produced it from those reads. Reproduce with the `reproduction` block.",
+    "spec": "https://github.com/khawkins98/NewSheep/issues/1078"
+  },
+  "capture": "qemu-chrp-entry",
+  "_schema": "ns_chrp_entry_oracle/1 — validated by SheepShaver/tools/test_oracle_tools.py:QemuChrpEntryOracleSchema",
+  "target": {
+    "entry_pc": "0x0020f078",
+    "nk_version_word_family": "v02.27",
+    "rom_source_container_md5": "66210b4f71df8a580eb175f52b9d0f88",
+    "rom_source_container_sha256": "281d53dcbb1037e4b0aac7592604877e1553708488c84f3f9f691986a396a9e8",
+    "rom_identity_note": "MD5 matches docs/newworld-boot/SUPPORTED-ROMS.md's v02.27 row exactly (Mac OS ROM 9.0.1, dated 2001-12-19). SHA-256 above is the raw container file; SUPPORTED-ROMS.md's SHA-256 is the post-decode ROM, so the two are not expected to match byte-for-byte.",
+    "system_iso_sha256": "279d29d84366c13ea3f3a808f82b306f109d85681d27c60a4c4c0109f87d00d0",
+    "system_iso_note": "Apple Mac OS 9.2.1/macos_921_ppc.iso, qemu-rig.sh's default SRC_ISO; ROM-swapped per the script's build_test_iso() (hfsutils + MacBinary 'tbxi'/'chrp' wrap)."
+  },
+  "host": {
+    "qemu_binary": "/opt/homebrew/bin/qemu-system-ppc",
+    "qemu_version": "QEMU emulator version 11.0.2",
+    "os": "Darwin 25.4.0 arm64 (macOS 26.4.1 build 25E253)"
+  },
+  "qemu_command": [
+    "qemu-system-ppc", "-M", "mac99", "-m", "512",
+    "-drive", "file=<built-test-iso>,format=raw,media=cdrom",
+    "-boot", "d",
+    "-display", "none",
+    "-monitor", "unix:<rundir>/mon.sock,server,nowait",
+    "-s"
+  ],
+  "cpu_state_at_breakpoint": {
+    "pc": "0x0020f078",
+    "msr": "0x00002030",
+    "msr_bits": {
+      "POW": 0, "ILE": 0, "EE": 0, "PR": 0, "FP": 1, "ME": 0,
+      "FE0": 0, "SE": 0, "BE": 0, "FE1": 0, "IP": 0, "IR": 1,
+      "DR": 1, "PM": 0, "RI": 0, "LE": 0
+    },
+    "msr_note": "IR=DR=1 (translation on for both instruction and data), PR=0 (supervisor), IP=0 (exception prefix is 0x000xxxxx, not 0xFFFxxxxx). Matches the single MSR=0x00002030 value already recorded in SheepShaver/docs/DIAGNOSTICS.md; this capture supplies the surrounding translation state that line lacked.",
+    "lr_at_breakpoint": "0xfff0817c",
+    "lr_note": "OpenBIOS's own caller address (0xfff... = high ROM), i.e. the client loader's call site into the CHRP image entry.",
+    "sdr1": "0x1fe00000",
+    "pvr": "0x000c0209",
+    "hid0": "0x00000000",
+    "ibat0u": "0x00000000", "ibat0l": "0x00000000",
+    "ibat1u": "0x00000000", "ibat1l": "0x00000000",
+    "ibat2u": "0x00000000", "ibat2l": "0x00000000",
+    "ibat3u": "0x00000000", "ibat3l": "0x00000000",
+    "dbat0u": "0x00000000", "dbat0l": "0x00000000",
+    "dbat1u": "0x00000000", "dbat1l": "0x00000000",
+    "dbat2u": "0x00000000", "dbat2l": "0x00000000",
+    "dbat3u": "0x00000000", "dbat3l": "0x00000000",
+    "bat_note": "All 8 IBAT/DBAT pairs read zero (read via gdbstub 'p' on the power-spr.xml regnums 157-172; QEMU's PPC gdbstub exposes these as real SPR registers). No BAT slot is programmed at this PC.",
+    "sprg0": "0x1fe00000",
+    "sprg3": "0x00000000",
+    "sprg_note": "Read via gdbstub 'p' on power-spr.xml regnums 149 (sprg0) and 152 (sprg3), same halted snapshot as the rest of this block (see `reproduction` step 4). Recorded because NewSheep's canonical ISI preflight (guest_isi_live.cpp:capture_preflight()) treats SPRG0/SPRG3 as carrying a NanoKernel-era KDP/exception-table pointer contract: it computes kdp=(SDR1&0xffff0000)-0x2000 and requires sprg0==kdp and sprg3>=kdp inside an admitted table-offset window. At THIS measured state, kdp=(0x1fe00000&0xffff0000)-0x2000=0x1fdfe000, so sprg0(0x1fe00000) != kdp (off by exactly 0x2000), and sprg3(0x00000000) < kdp -- either mismatch alone already fails that check. This is a statement about what NewSheep's CURRENT preflight logic expects and does not find here, not a claim about what SPRG0/SPRG3 architecturally should contain at this PC (OpenBIOS is not obligated to satisfy a NanoKernel-era convention this early); see the `translation.sr0_derived.source_derived_cross_check` note for what OpenBIOS's own source says these registers/SRs are for here instead.",
+    "srr0_srr1_dsisr_dar_caveat": "srr0=0xfff2c748 srr1=0x00002030 dsisr=0x42000000 dar=0x00106000 were also read, but these are OpenBIOS's OWN internal exception-handling scratch from earlier POST-time probing (observed identical at an unrelated pre-entry snapshot taken seconds earlier at NIP=0xfff171e0). They are NOT state produced by, or meaningful at, the client entry and are recorded here only so a future reader does not re-measure and misattribute them."
+  },
+  "entry_bytes": {
+    "ea": "0x0020f078",
+    "hex": "7d6802a648000009001001e87c4802a6",
+    "decoded": "mflr r11; bl 0x0020f084 (LK=1, target=pc+8); .long 0x001001e8 (inline TOC r2 literal); mflr r2",
+    "note": "Byte-identical to the entry bytes and TOC value already stated in DIAGNOSTICS.md/#1078 ('7d6802a6 48000009', 'TOC r2 = 0x001001e8'); independently re-measured here rather than copied."
+  },
+  "translation": {
+    "route": "hash_pte",
+    "route_basis": "All 8 IBAT/DBAT registers are zero (no BAT covers 0x0020f078), MSR IR/DR=1, and the entry PC IS successfully readable via both gdbstub 'm' and the QEMU monitor -- so translation is active and resolved through the hash table, not a BAT.",
+    "gva2gpa_0020f078": "0x0020f078",
+    "gva2gpa_note": "QEMU monitor 'gva2gpa 0x0020f078' independently confirms an EA==PA (identity/V=P) resolution for the entry page, cross-checking the HTAB walk below without relying on it.",
+    "htab": {
+      "sdr1": "0x1fe00000",
+      "htaborg": "0x1fe00000",
+      "htabmask": "0x00000000",
+      "size_bytes": 65536,
+      "n_ptegs": 1024,
+      "valid_ptes_in_table": 2025,
+      "matching_pte": {
+        "pteg_physical_address": "0x1fe083d0",
+        "upper_word": "0x80020000",
+        "lower_word": "0x0020f182",
+        "decoded": {
+          "V": 1, "VSID": "0x000400", "H": 0, "API": "0x00",
+          "RPN": "0x0020f", "R": 1, "C": 1, "WIMG": "0x0", "PP": 2
+        },
+        "resulting_pa": "0x0020f000 + (ea & 0xfff) = 0x0020f078",
+        "permissions_note": "PP=2, WIMG=0: ordinary cacheable read/write page (PP=2 does not restrict supervisor-mode access; MSR PR=0 here). Consistent with a plain code/data segment, not an I/O or guarded mapping.",
+        "hash_cross_check": "primary hash = VSID(0x400) XOR page_index(0x020f) = 0x060f; PTEG index = 0x060f & 0x3ff = 0x20f; PTEG byte offset = 0x20f*64 = 0x83c0; the matched PTE sits at +0x10 (slot 2 of 8) inside that exact PTEG, and H=0 (primary) in the PTE itself agrees. This is an independent arithmetic confirmation that VSID=0x400 is the real live value, not a scan coincidence (2025 valid PTEs existed in the table; only one matched the entry page's RPN)."
+      }
+    },
+    "sr0_derived": {
+      "vsid": "0x000400",
+      "method": "DERIVED from the unique matching HTAB PTE above (VSID field) and cross-validated by recomputing the primary hash and PTEG/slot address from that VSID -- NOT a direct register read.",
+      "unmeasured_fields": "SR0's T/Ks/Kp/N control bits (top 4 bits) are NOT recoverable this way and are UNMEASURED: PowerPC SR0-15 are accessed only via mtsr/mfsr, are not SPRs, and are exposed by neither QEMU's gdbstub (power-core/power-fpu/power-altivec/power-spr.xml -- confirmed by reading all four qXfer feature descriptors) nor any HMP monitor command ('info tlb' returns empty at this breakpoint on QEMU 11.0.2/mac99; there is no 'info sr' or equivalent). Do not assume T=Ks=Kp=N=0 for any future consumer; this gap is a known blind spot of this rig, not a measured zero.",
+      "source_derived_cross_check": {
+        "provenance": "SOURCE-DERIVED (Tier-2 spec/behavioral reference per CONTRIBUTING.md donor policy), NOT measured on this rig -- OpenBIOS is GPLv2 and only cited here for documentation, nothing is ported into NewSheep.",
+        "source": "github.com/qemu/openbios @ af97fd7af5e7c18f591a7b987291d3db4ffb28b5, arch/ppc/qemu/ofmem.c: `#define BIT(n) (1U << (31-(n)))` (line 26), `#define SEGR_USER BIT(2)` / `#define SEGR_BASE 0x0400` (lines 61-62), and setup_mmu()'s segment-register loop `sr_base = SEGR_USER | SEGR_BASE; for (i=0;i<16;i++) mtsrin(sr_base+i, i<<28);` (lines 514-551).",
+        "predicted_sr0": "0x20000400",
+        "predicted_sr0_decode": "BIT(2)=0x20000000 sets IBM bit 2 (Kp, using the standard T/Ks/Kp/N=bits0-3 SR layout) and SEGR_BASE=0x400 occupies the low 24 bits as VSID, so SR0 = Kp=1,T=Ks=N=0,VSID=0x000400.",
+        "agreement": "The predicted VSID (0x000400) is IDENTICAL to the VSID independently derived above from the live HTAB PTE scan -- two unrelated methods (a physical-memory hash-table walk on the live QEMU instance, and reading OpenBIOS's own source for the mac99 target) agree exactly. This raises confidence in VSID=0x400 well past the HTAB scan alone, but the T/Ks/Kp/N bits remain UNMEASURED on this rig; treat 'predicted_sr0' as what OpenBIOS's source says it does, not as a live register read."
+      }
+    }
+  },
+  "vector_0x400": {
+    "ea_translatable": false,
+    "ea_read_error": "gdbstub 'm400,20' -> E14 (\"Cannot access memory\"); monitor 'x /8wx 0x400' -> \"Cannot access memory\"; monitor 'gva2gpa 0x400' -> \"Unmapped\".",
+    "pa_content": "0x48002028 0x00000000 0x00000000 0x00000000 (first 16 bytes at physical 0x400, via 'xp /8wx 0x400')",
+    "pa_content_decoded": "0x48002028 = b 0x2428 (PC-relative unconditional branch, AA=0, LK=0) -- an OpenBIOS-owned real-mode ISI vector stub, not a Mac OS/NanoKernel structure.",
+    "pa_0x0_content": "0x60000000 0x60000000 0x4bfffffc 0x00000000 (nop; nop; b .-4; 0) -- the standard OF reset-vector placeholder at physical 0.",
+    "ea_translatable_caveat": "The 'ea_translatable=false' result is for a hypothetical CLIENT fetch/load of EA 0x400 under the CURRENT MSR (IR=DR=1) -- it is expected and architecturally unremarkable that this misses (nothing has mapped that page), not evidence of a rig bug. It does NOT describe how an actual instruction-storage-interrupt exception is delivered: real exception entry always forces MSR[IR]=MSR[DR]=0 first and fetches its vector at a PHYSICAL address, bypassing SR/BAT/hash translation entirely (this is standard PowerPC exception-entry architecture, not a NewSheep or OpenBIOS-specific behavior). So the vector delivery path that actually matters reads the 'pa_content' below directly, never the unmapped virtual EA.",
+    "ownership_conclusion": "Because exception delivery reads physical 0x400 directly (see ea_translatable_caveat), the fact that virtual EA 0x400 has NO hash PTE at the client entry PC is orthogonal to vector ownership -- ownership is decided entirely by 'pa_content'. That physical content (0x48002028, a PPC branch) belongs to OpenBIOS's own firmware-era vector table, not to any client/guest structure: no client/guest KDP or NanoKernel exception-vector structure has been published at physical 0x400 yet. This directly corroborates the #1078 assessment's 'canonical ISI preflight finds no current KDP/vector authority' -- the authority is genuinely absent at this PC, not merely unread by NewSheep."
+  },
+  "reproduction": {
+    "steps": [
+      "1. Verify assets: md5 '<assets-dir>/2001-12-19 - Mac OS ROM 9.0.1.rom' == 66210b4f71df8a580eb175f52b9d0f88 (v02.27 per docs/newworld-boot/SUPPORTED-ROMS.md).",
+      "2. CD_IMAGE=<private-path>.iso SheepShaver/tools/qemu-rig.sh --rundir <short-tmp-path> --gdbstub --ladder '' --timeout 240   # builds a fresh ROM-swapped ISO via qemu-rig.sh's own SRC_ROM/SRC_ISO defaults; keep --rundir short (<104 bytes) or QEMU's unix monitor socket bind fails. NOTE: supplying a CD_IMAGE path the script does not already own makes it treat the image as CALLER-SUPPLIED and print 'ORACLE-VERSION: ROM=from-cd ... ss_delta=unverified' in qemu.log even though the script still built it from its own default SRC_ROM/SRC_ISO -- that printed line is NOT the provenance authority here; step 1's independently-verified MD5 is. To get qemu-rig.sh's own stamp to read as pinned instead, omit CD_IMAGE and let it use its default cached path (/tmp/qemu-rig-cd_test_901.iso) -- but that path is a SHARED cache other agents may also write to, so re-verify the ROM inside it (or rebuild) before trusting a cross-agent capture.",
+      "3. python3 -c \"import sys; sys.path.insert(0,'SheepShaver/tools'); from gdbcli import GDB,read_pc; g=GDB(); g.set_bp(0x0020f078); g.cont_until(timeout=90); print(read_pc(g))\"   # halts exactly at the entry PC.",
+      "4. Read BAT/SDR1/etc: gdbstub 'p' with regnums 143 (sdr1), 156 (pvr), 157-172 (ibat0u..dbat3l) -- see power-spr.xml via 'qXfer:features:read:power-spr.xml:0,fff' for the authoritative regnum table on the running QEMU build (regnums are not a stable ABI across QEMU versions).",
+      "5. Cross-check translation: monitor 'gva2gpa 0x0020f078' and 'gva2gpa 0x400'.",
+      "6. Recover the PTE: monitor 'pmemsave 0x1fe00000 0x10000 \"<path>\"' (SDR1's HTABORG/64KB from this capture -- recompute HTABORG/size from a fresh SDR1 read if the value differs), then scan 8-byte entries for lower_word & 0xFFFFF000 == 0x0020f000 with the upper word's top bit set.",
+      "7. Read the vector: gdbstub 'm400,20' (expect E14) and monitor 'xp /8wx 0x400' (physical, always readable)."
+    ],
+    "caveats": [
+      "OpenBIOS is a behavioral/specification oracle for firmware semantics, not Apple's real Open Firmware; SheepShaver/tools/qemu-rig.sh's own header states this rig is valid from NK entry onward and does not claim OpenBIOS byte-reproduces Apple OF internals (SR/BAT/HTAB programming choices are OpenBIOS's own, not necessarily Apple's).",
+      "QEMU monitor commands with a filename argument (pmemsave, dump-guest-memory) require the filename to be double-quoted on this QEMU build (11.0.2) or the expression parser mis-tokenizes it as an arithmetic expression and fails with e.g. 'invalid char t in expression'.",
+      "This snapshot is a single halted instant; SDR1/HTAB contents are OpenBIOS-managed heap state and are not guaranteed byte-identical across QEMU/OpenBIOS versions or even across repeated boots of the same version (VSID/PTEG placement could differ run-to-run even if the route class -- hash, identity-mapped -- does not)."
+    ]
+  }
+}

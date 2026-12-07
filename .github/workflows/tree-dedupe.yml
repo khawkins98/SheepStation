@@ -1,0 +1,77 @@
+name: Tree dedupe
+
+# Reusable check for push-to-main runs: has this exact source tree already passed the calling
+# workflow on a pull request?
+#
+# WHY (technical): a PR that is up to date with main when it is squash-merged produces a main
+# commit whose tree is identical to the PR head's tree, and the PR's run tested that tree (its
+# merge ref equals its head when the head already contains the base).  Running the same suite
+# again on main re-tests the same bytes; with two heavy runners and several agents landing PRs,
+# those reruns were half of the queue.
+# WHY (plain): do not test the same files twice.
+# The comparison is on the git TREE, not the commit: a PR merged after main moved has a different
+# tree on main (it now contains the other changes), finds no match, and runs in full.  So merge
+# skew is still tested; only byte-identical trees are skipped.
+# What this does NOT establish: that the earlier run used the same runner image or tool versions,
+# or that a flaky test would pass again.  It fails OPEN: any error, or any event other than `push`,
+# reports skip=false and the caller runs its suite.
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: "File name of the calling workflow, e.g. tool-tests.yml"
+        required: true
+        type: string
+    outputs:
+      skip:
+        description: "'true' when an identical tree already passed the calling workflow on a PR"
+        value: ${{ jobs.check.outputs.skip }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    # A called workflow sees its caller's event context, so this guard reads the caller's event.
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, contabo-short]
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.dedupe.outputs.skip }}
+    steps:
+      - id: dedupe
+        uses: actions/github-script@v8
+        env:
+          DEDUPE_WORKFLOW: ${{ inputs.workflow }}
+        with:
+          script: |
+            core.setOutput('skip', 'false');
+            try {
+              if (context.eventName !== 'push') { core.info('not a push; nothing to dedupe'); return; }
+              const { owner, repo } = context.repo;
+              const tree = (await github.rest.git.getCommit({ owner, repo, commit_sha: context.sha })).data.tree.sha;
+              const runs = (await github.rest.actions.listWorkflowRuns({
+                owner, repo, workflow_id: process.env.DEDUPE_WORKFLOW,
+                event: 'pull_request', status: 'success', per_page: 50,
+              })).data.workflow_runs;
+              const seen = new Map();
+              for (const run of runs) {
+                if (!seen.has(run.head_sha)) {
+                  seen.set(run.head_sha,
+                    (await github.rest.git.getCommit({ owner, repo, commit_sha: run.head_sha })).data.tree.sha);
+                }
+                if (seen.get(run.head_sha) === tree) {
+                  core.setOutput('skip', 'true');
+                  core.notice(`tree ${tree.slice(0, 9)} already passed ${process.env.DEDUPE_WORKFLOW} in ${run.html_url}; skipping the rerun on main`);
+                  return;
+                }
+              }
+              core.info(`no successful pull_request run of ${process.env.DEDUPE_WORKFLOW} for tree ${tree.slice(0, 9)}; running`);
+            } catch (error) {
+              core.warning(`dedupe check failed open: ${error.message}`);
+            }

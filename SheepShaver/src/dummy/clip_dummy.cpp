@@ -1,1 +1,1 @@
-../../../BasiliskII/src/dummy/clip_dummy.cpp
+../../../shared/dummy/clip_dummy.cpp

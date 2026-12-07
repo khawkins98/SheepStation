@@ -1,0 +1,2873 @@
+/* ===================================================================
+   SheepStation — Design Tokens
+   Connectix Virtual PC-inspired Platinum chrome for a modern host utility.
+   =================================================================== */
+
+:root {
+  --ss-bg: #202020;
+  --ss-surface: #2d2d2d;
+  --ss-surface-hover: #383838;
+  --ss-surface-alt: #272727;
+  --ss-chrome: #333333;
+  --ss-selection: #151515;
+  --ss-selection-text: #ffffff;
+  --ss-assistant: #5c568a;
+  --ss-selection-ring: rgba(142, 164, 232, 0.55);
+  --ss-platinum-highlight: rgba(255, 255, 255, 0.16);
+  --ss-platinum-shadow: rgba(0, 0, 0, 0.34);
+  --ss-canvas-dot: rgba(255, 255, 255, 0.1);
+  --ss-border: rgba(255, 255, 255, 0.13);
+  --ss-shadow-surface:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 2px 14px rgba(0, 0, 0, 0.24);
+  --ss-shadow-control: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --ss-shadow-control-hover: 0 0 0 1px rgba(255, 255, 255, 0.2);
+
+  /* Text */
+  --ss-text: #e8e8e8;
+  --ss-text-muted: #aaaaaa;
+  --ss-text-dim: #aaaaaa;
+
+  --ss-accent: #6f9ce8;
+  --ss-accent-hover: #83acf0;
+  --ss-accent-dim: rgba(111, 156, 232, 0.14);
+  --ss-accent-solid: #3d66b3;
+  --ss-accent-solid-hover: #4b75c3;
+
+  /* Semantic */
+  --ss-success: #59b75b;
+  --ss-warning: #d5a748;
+  --ss-danger: #ff8585;
+
+  /* Restrained rounding: enough to separate host chrome from guest pixels. */
+  --ss-radius-lg: 4px;
+  --ss-radius: 3px;
+  --ss-radius-sm: 2px;
+
+  /* Compact utility spacing */
+  --ss-space-xs: 3px;
+  --ss-space-sm: 6px;
+  --ss-space-md: 12px;
+  --ss-space-lg: 18px;
+  --ss-space-xl: 24px;
+  --ss-space-2xl: 36px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --ss-bg: #d6d6d6;
+    --ss-surface: #f8f8f8;
+    --ss-surface-hover: #eeeeee;
+    --ss-surface-alt: #dddddd;
+    --ss-chrome: #d6d6d6;
+    --ss-selection: #191919;
+    --ss-selection-text: #ffffff;
+    --ss-assistant: #aaa0ee;
+    --ss-selection-ring: rgba(69, 80, 148, 0.32);
+    --ss-platinum-highlight: rgba(255, 255, 255, 0.9);
+    --ss-platinum-shadow: rgba(0, 0, 0, 0.34);
+    --ss-canvas-dot: rgba(0, 0, 0, 0.14);
+    --ss-border: rgba(0, 0, 0, 0.14);
+    --ss-shadow-surface:
+      0 0 0 0.5px rgba(0, 0, 0, 0.2),
+      0 2px 14px rgba(0, 0, 0, 0.15);
+    --ss-shadow-control:
+      0 0 0 1px rgba(0, 0, 0, 0.12),
+      0 1px 2px rgba(0, 0, 0, 0.05);
+    --ss-shadow-control-hover:
+      0 0 0 1px rgba(0, 0, 0, 0.2),
+      0 1px 3px rgba(0, 0, 0, 0.08);
+    --ss-text: #333333;
+    --ss-text-muted: #555555;
+    --ss-text-dim: #555555;
+    --ss-accent: #2457c5;
+    --ss-accent-hover: #1949ae;
+    --ss-accent-dim: rgba(36, 87, 197, 0.09);
+    --ss-accent-solid: #2457c5;
+    --ss-accent-solid-hover: #1949ae;
+    --ss-success: #256b29;
+    --ss-warning: #775315;
+    --ss-danger: #a82929;
+  }
+}
+
+/* ===================================================================
+   Reset & Base
+   =================================================================== */
+
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  background: var(--ss-bg);
+  color: var(--ss-text);
+  height: 100vh;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.34;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ===================================================================
+   Utilities
+   =================================================================== */
+
+.ss-text-muted { color: var(--ss-text-muted); font-size: 13px; margin-top: var(--ss-space-xs); text-wrap: pretty; }
+.ss-text-dim { color: var(--ss-text-dim); }
+.ss-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+
+/* ===================================================================
+   Titlebar
+   =================================================================== */
+
+.titlebar {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: drag;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ss-text-muted);
+  letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--ss-border);
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ===================================================================
+   Page Header
+   =================================================================== */
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--ss-space-lg) var(--ss-space-lg) var(--ss-space-md);
+}
+
+.header h1 { font-size: 22px; font-weight: 700; }
+
+/* ===================================================================
+   Buttons
+   =================================================================== */
+
+/* Shallow Platinum bevels echo Virtual PC. Retain modern hit targets and focus outlines. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--ss-radius);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition-property: background-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: ease-out;
+  font-family: inherit;
+  white-space: nowrap;
+  min-height: 40px;
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow),
+    var(--ss-shadow-control);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+/* A faded blue fill still reads as the primary call to action, so a disabled primary button draws
+   the eye to the one control that cannot be used -- worst on wizard steps where it is the only
+   coloured element. Drop the fill entirely, matching how the "coming soon" controls already
+   present themselves. */
+.btn-primary:disabled {
+  opacity: 1;
+  background: transparent;
+  color: var(--ss-text-muted);
+  box-shadow: inset 0 0 0 1px var(--ss-border);
+}
+
+.btn-primary {
+  background: var(--ss-accent-solid);
+  color: white;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ss-accent-solid), black 12%), 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.btn-primary:hover:not(:disabled) { background: var(--ss-accent-solid-hover); }
+
+.btn-secondary {
+  background: var(--ss-surface);
+  color: var(--ss-text);
+}
+.btn-secondary:hover:not(:disabled) { background: var(--ss-surface-hover); box-shadow: var(--ss-shadow-control-hover); }
+
+.btn-quiet {
+  min-height: 40px;
+  background: transparent;
+  color: var(--ss-text-muted);
+  box-shadow: none;
+}
+.btn-quiet:hover:not(:disabled) { background: var(--ss-surface-hover); color: var(--ss-text); }
+
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-lg { padding: 10px 24px; font-size: 15px; }
+
+.btn-danger-hover:hover { color: var(--ss-danger); border-color: var(--ss-danger); }
+
+.btn-link {
+  background: none;
+  border: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+
+/* ===================================================================
+   Control Center — VM List
+   =================================================================== */
+
+/* Master-detail layout */
+.cc-master-detail {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ss-chrome);
+  padding: 10px;
+  gap: 12px;
+}
+
+/* The inset list and adjacent action column echo Virtual PC's machine chooser.
+   Each keeps its own scroller so installation recovery remains reachable. */
+.assistant-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 30px;
+  flex-shrink: 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--ss-platinum-shadow);
+  background: var(--ss-chrome);
+  font-size: 12px;
+  font-weight: 600;
+}
+.assistant-title::before,
+.assistant-title::after {
+  content: "";
+  flex: 1;
+  height: 13px;
+  background: repeating-linear-gradient(to bottom,
+    var(--ss-platinum-shadow) 0 1px, var(--ss-platinum-highlight) 1px 2px, transparent 2px 3px);
+}
+.assistant-title span { text-align: center; }
+
+.cc-sidebar {
+  flex: 1 1 auto;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ss-platinum-shadow);
+  box-shadow: 0 0 0 1px var(--ss-selection-ring), inset 1px 1px 0 var(--ss-platinum-shadow);
+  background: var(--ss-surface);
+}
+
+.cc-sidebar__header {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-sm);
+  padding: 0 10px;
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-chrome);
+  color: var(--ss-text-muted);
+}
+.cc-sidebar__header strong { color: var(--ss-text); font-size: 13px; }
+.cc-sidebar__header span { font-variant-numeric: tabular-nums; }
+
+.panel-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 4px 18px 4px 9px;
+  background: var(--ss-surface-alt);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 100%, 0 100%);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow);
+}
+
+.cc-detail {
+  flex: 0 0 124px;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--ss-chrome);
+}
+
+.cc-detail__empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ss-text-dim);
+  font-size: 12px;
+}
+
+.cc-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+}
+
+/* New Mac leads the right-hand action column. Library utilities stay at its foot. */
+.cc-toolbar {
+  display: flex;
+  flex-shrink: 0;
+  padding: 0 2px 8px;
+}
+.cc-toolbar .btn { width: 100%; }
+.library-utilities {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 16px 2px 2px;
+}
+.library-utilities .btn { width: 100%; }
+.library-utilities__row { display: flex; gap: 6px; }
+.library-utilities__row .btn { flex: 1; min-width: 0; padding-inline: 4px; }
+.library-recovery { max-height: 140px; overflow-y: auto; padding: 8px; border-top: 1px solid var(--ss-border); }
+.library-recovery .setup-callout { margin: 0; }
+.library-recovery .btn { white-space: normal; }
+.cc-list > .empty-state { padding: 20px 14px; gap: 10px; min-height: 100%; }
+.cc-list > .empty-state h2 { font-size: 15px; margin: 0; }
+.cc-list > .empty-state p { margin: 0; font-size: 12px; }
+.cc-list > .empty-state a { color: var(--ss-accent); }
+.cc-toolbar__spacer { flex: 1 1 auto; }
+
+.cc-tool {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ss-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 12px;
+  transition: background-color 120ms, color 120ms, transform 120ms;
+}
+.cc-tool:hover { background: var(--ss-surface-hover); color: var(--ss-text); }
+.cc-tool:active { transform: scale(0.96); }
+.cc-tool--primary { color: var(--ss-accent); font-weight: 600; }
+.cc-tool__glyph {
+  min-height: 21px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+  font-size: 19px;
+  font-weight: 500;
+  line-height: 1;
+}
+.cc-tool__glyph--pixel img { outline: 0; }
+
+.vm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px;
+  border-bottom: 1px solid var(--ss-border);
+  border-radius: 0;
+  transition: background-color 120ms, box-shadow 120ms;
+}
+
+.vm-row:hover:not(.vm-row--selected) { background: var(--ss-surface-hover); cursor: pointer; }
+.vm-row--running { background: transparent; }
+.vm-row--running .vm-row__meta { color: var(--ss-success); }
+.vm-row--selected {
+  background: var(--ss-selection);
+  box-shadow: inset 0 0 0 1px var(--ss-selection-ring);
+}
+.vm-row--selected,
+.vm-row--selected .vm-row__meta,
+.vm-row.vm-row--selected .vm-row__state { color: var(--ss-selection-text); }
+
+.vm-row__thumb {
+  width: 64px;
+  height: 48px;
+  border-radius: var(--ss-radius);
+  overflow: hidden;
+  background: var(--ss-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  outline: 1px solid rgba(255, 255, 255, 0.1);
+  outline-offset: -1px;
+}
+
+@media (prefers-color-scheme: light) {
+  .vm-row__thumb { outline-color: rgba(0, 0, 0, 0.1); }
+}
+
+.vm-row__thumb-img { width: 100%; height: 100%; object-fit: cover; }
+.vm-row__thumb-symbol { width: 27px; height: 27px; opacity: 0.56; image-rendering: pixelated; outline: 0; }
+
+.vm-row__live-dot {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ss-success);
+  box-shadow: 0 0 0 2px var(--ss-surface-alt);
+}
+
+.vm-row__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vm-row__name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.vm-row__meta {
+  font-size: 11px;
+  color: var(--ss-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Footer + context menu icon buttons */
+.vm-row__btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: none;
+  border-radius: var(--ss-radius);
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ss-text-muted);
+  transition: background-color 100ms ease-out, color 100ms ease-out;
+  font-family: inherit;
+}
+
+.vm-row__btn:hover { background: var(--ss-surface); color: var(--ss-text); }
+
+.vm-row__btn--power-on { color: var(--ss-success); }
+
+/* Icon labels */
+.icon-label {
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+/* Menus are host chrome: quiet, elevated, and keyboard legible. */
+.context-menu {
+  position: fixed;
+  z-index: 999;
+  background: var(--ss-surface);
+  border: 0;
+  border-radius: var(--ss-radius);
+  padding: 4px;
+  box-shadow: var(--ss-shadow-surface);
+  min-width: 210px;
+}
+
+.context-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  min-height: 40px;
+  padding: 5px 14px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ss-text);
+  cursor: pointer;
+  border-radius: var(--ss-radius-sm);
+  transition: background-color 100ms ease-out, color 100ms ease-out;
+}
+
+.context-menu__item:hover { background: var(--ss-accent-dim); color: var(--ss-text); }
+.context-menu__item--danger { color: var(--ss-danger); }
+.context-menu__item--danger:hover { background: color-mix(in srgb, var(--ss-danger) 12%, transparent); color: var(--ss-danger); }
+
+.context-menu__sep {
+  height: 1px;
+  background: var(--ss-border);
+  margin: var(--ss-space-xs) 0;
+}
+
+/* FAQ / generic modal overlay */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.modal-panel {
+  background: var(--ss-surface);
+  border-radius: var(--ss-radius);
+  box-shadow: var(--ss-shadow-surface);
+  width: min(640px, 90vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+.modal-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--ss-space-md) var(--ss-space-lg);
+  border-bottom: 1px solid var(--ss-border);
+}
+.modal-panel__header h2 { margin: 0; font-size: 16px; }
+.modal-panel__close {
+  font-size: 16px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.modal-panel__body {
+  padding: var(--ss-space-lg);
+  overflow-y: auto;
+}
+/* The body carries tabindex="0" so a keyboard user can scroll it, which makes the
+   browser paint a focus ring on plain mouse clicks too -- it drew a blue rectangle
+   across the panel header. Keep the ring for keyboard focus only, and inset it so it
+   cannot overlap adjacent chrome (the sibling convention at .console-close-choice
+   uses a positive offset, which is what caused the overlap here). */
+/* Shared by every dialog built on openModal (modal-shell.ts). Their buttons and inputs reuse
+   .btn/.input, so the focus-visible rule further down already covers every control in them. */
+.modal-panel__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--ss-space-sm);
+  margin-top: var(--ss-space-lg);
+}
+/* Sits between the fields and the buttons so a rejection is read on the way to trying again,
+   rather than under the button that was just pressed. */
+.modal-panel__error {
+  margin: 0;
+  color: var(--ss-danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.modal-panel__error[hidden] { display: none; }
+
+/* The error dialog (shared/error-modal.ts).
+   The danger colour is spent on the edge, never on the words: the message reads in normal body
+   colour at a comfortable size, because these messages are long, are often the only copy of a
+   path or a command the user needs, and were previously red-on-pink at 13px. Both themes get
+   this for free -- every colour here is a token, and the only fixed one is the accent tint,
+   mixed against the surface so it lands correctly light or dark. */
+/* THE ONE THING ALLOWED ABOVE THE BUSY OVERLAY (z-index 1100). Several errors are reported from
+   INSIDE a storage operation, while that overlay is still up; at the dialog's ordinary 1000 they
+   would be drawn underneath it -- present, unreadable and unclickable until the operation ended.
+   The busy overlay blocks input so a second click cannot reach a button that is already working,
+   and an error report is not that: it has nothing to double-submit. */
+#error-modal { z-index: 1200; }
+.modal-panel--error { width: min(560px, 90vw); }
+.modal-panel--error .modal-panel__header {
+  border-bottom-color: var(--ss-danger);
+  background: color-mix(in srgb, var(--ss-danger) 10%, var(--ss-surface));
+  border-radius: var(--ss-radius) var(--ss-radius) 0 0;
+}
+.error-modal__message {
+  margin: 0;
+  color: var(--ss-text);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 62ch;
+  /* The app puts a zip path, a filename, a hash prefix or a Terminal command in these, so the
+     text has to keep its line breaks and be selectable to be of any use. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The rename offer's `old -> new` list. Monospaced, because the whole point is comparing two
+   filenames character by character, and scrollable so a hundred-file drop cannot push the
+   dialog's buttons off the bottom of the screen. */
+.name-change-list {
+  margin: var(--ss-space-md) 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  list-style: none;
+  max-height: 40vh;
+  overflow: auto;
+  background: var(--ss-bg);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.name-change-list li { overflow-wrap: anywhere; }
+
+/* Figures a copy plan is authorized against: a label/value pair per row, values right-aligned
+   and tabular so sizes can be compared down the column rather than read one at a time. These
+   used to be "Label: value" lines inside a confirm() message, where nothing lined up. */
+.plan-figures {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--ss-space-md);
+  margin: var(--ss-space-md) 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  background: var(--ss-bg);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.plan-figures dt { color: var(--ss-text-muted); }
+.plan-figures dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-panel__body:focus { outline: none; }
+.modal-panel__body:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: -2px;
+}
+.faq-panel__body h1 { font-size: 18px; margin: var(--ss-space-lg) 0 var(--ss-space-sm); }
+.faq-panel__body h2 { font-size: 15px; margin: var(--ss-space-lg) 0 var(--ss-space-sm); }
+.faq-panel__body h3 { font-size: 13px; margin: var(--ss-space-md) 0 var(--ss-space-xs); }
+.faq-panel__body p { margin: 0 0 var(--ss-space-sm); line-height: 1.5; }
+.faq-panel__body ul { margin: 0 0 var(--ss-space-sm); padding-left: 20px; }
+.faq-panel__body li { margin-bottom: 4px; }
+
+/* Software Library catalogue picker */
+.catalog-panel__credit {
+  margin: 0;
+  padding: var(--ss-space-xs) var(--ss-space-lg) 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ss-text-muted);
+}
+.catalog-panel__credit a { color: inherit; }
+/* The writable / read-only choice for a Library title (#1012). */
+.catalog-panel__mount {
+  padding: var(--ss-space-sm) var(--ss-space-lg) 0;
+  font-size: 13px;
+}
+.catalog-panel__mount label {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-xs);
+  font-weight: 500;
+}
+.catalog-panel__mount p { margin: 4px 0 0; font-size: 11px; line-height: 1.4; }
+.catalog-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ss-space-sm); }
+.catalog-list__item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+}
+.catalog-list__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.catalog-list__source { font-size: 11px; color: var(--ss-text-muted); }
+.catalog-list__notes { margin: 4px 0 0; font-size: 12px; line-height: 1.4; color: var(--ss-text-muted); }
+.catalog-linkout p { margin: 0 0 var(--ss-space-sm); line-height: 1.5; }
+.catalog-linkout__why { margin: 0 0 var(--ss-space-md); font-size: 12px; color: var(--ss-text-muted); }
+.catalog-linkout__why p { margin: var(--ss-space-xs) 0 0; }
+
+/* Console close is a lifecycle decision, not a generic yes/no warning. */
+.console-close-overlay {
+  padding: var(--ss-space-lg);
+  background: rgba(0, 0, 0, 0.48);
+  opacity: 1;
+  transition: opacity 120ms ease-out;
+}
+
+.console-close-overlay--leaving { opacity: 0; }
+
+.console-close-panel {
+  width: min(520px, calc(100vw - 36px));
+  max-height: calc(100vh - 36px);
+  padding: var(--ss-space-xl);
+  border-radius: var(--ss-radius-lg);
+  gap: var(--ss-space-lg);
+}
+
+.console-close-panel__copy { display: grid; gap: var(--ss-space-sm); }
+.console-close-panel__eyebrow {
+  color: var(--ss-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.console-close-panel__copy h2 { font-size: 20px; line-height: 1.2; text-wrap: balance; }
+.console-close-panel__copy p { color: var(--ss-text-muted); line-height: 1.5; text-wrap: pretty; }
+
+.console-close-panel__choices { display: grid; gap: var(--ss-space-sm); }
+.console-close-choice {
+  display: grid;
+  width: 100%;
+  min-height: 60px;
+  gap: var(--ss-space-xs);
+  padding: var(--ss-space-md);
+  border: 0;
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface-alt);
+  color: var(--ss-text);
+  box-shadow: var(--ss-shadow-control);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  transition-property: background-color, box-shadow, color, transform;
+  transition-duration: 120ms;
+  transition-timing-function: ease-out;
+}
+.console-close-choice strong { font-size: 13px; }
+.console-close-choice span { color: var(--ss-text-muted); line-height: 1.4; text-wrap: pretty; }
+.console-close-choice:hover { background: var(--ss-surface-hover); box-shadow: var(--ss-shadow-control-hover); }
+.console-close-choice:active { transform: scale(0.98); }
+.console-close-choice:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: 2px;
+}
+.console-close-choice--primary {
+  background: var(--ss-accent-dim);
+  box-shadow: inset 3px 0 0 var(--ss-accent), var(--ss-shadow-control);
+}
+.console-close-choice--primary:hover {
+  background: color-mix(in srgb, var(--ss-accent) 20%, transparent);
+}
+.console-close-choice--danger strong { color: var(--ss-danger); }
+.console-close-choice--danger:hover {
+  background: color-mix(in srgb, var(--ss-danger) 10%, var(--ss-surface));
+}
+.console-close-panel__footer { display: flex; justify-content: flex-end; }
+
+@media (prefers-reduced-motion: reduce) {
+  .console-close-overlay,
+  .console-close-choice { transition-duration: 0.01ms; }
+}
+
+/* Detail pane */
+.detail-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 18px;
+  padding: 8px 2px;
+  flex-shrink: 0;
+}
+.detail-header__info { min-width: 0; }
+.detail-header__title-row { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.detail-header__info h2 { font-size: 18px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.detail-header__meta { display: block; margin-top: 6px; font-size: 12px; color: var(--ss-text-muted); font-variant-numeric: tabular-nums; }
+.detail-header__actions { display: flex; flex-direction: column; gap: 8px; }
+.detail-header__actions .btn { width: 100%; min-height: 40px; padding: 6px 12px; font-size: 12px; }
+.detail-header__actions > .btn-primary { margin-top: 16px; }
+/* A drawn chevron, not a 9 px text glyph: the old "▾" rendered as a dot and the Actions button
+   did not read as a menu (dogfood item 1). Sized like a macOS pull-down button's indicator. */
+.menu-caret { display: inline-flex; align-items: center; margin-left: 6px; color: var(--ss-text); }
+.menu-caret svg { display: block; width: 10px; height: 6px; }
+
+.machine-family-badge {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.machine-family-badge--oldworld { background: #eee2cf; color: #664e2c; }
+.machine-family-badge--newworld { background: #e1edf1; color: #315f6d; }
+
+@media (prefers-color-scheme: dark) {
+  .machine-family-badge--oldworld { background: rgba(200, 170, 120, 0.16); color: #dfc397; }
+  .machine-family-badge--newworld { background: rgba(111, 156, 232, 0.14); color: #a9c5ee; }
+}
+
+/* Installation and recovery callouts remain in the selected Mac's action column. */
+.library-home {
+  flex: 0 0 auto;
+  padding: var(--ss-space-md);
+}
+.library-home__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ss-space-lg);
+  margin-bottom: var(--ss-space-md);
+}
+.library-home__heading > .btn { display: none; }
+.library-home__heading > div { min-width: 0; }
+.library-home__eyebrow,
+.configuration-header__eyebrow,
+.settings-sidebar__label,
+.configuration-pane-heading span {
+  display: block;
+  color: var(--ss-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.library-home__heading h3 { margin-top: 2px; font-size: 15px; font-weight: 600; text-wrap: balance; }
+.library-home__heading p { margin-top: 3px; color: var(--ss-text-muted); text-wrap: pretty; }
+
+.library-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 0;
+  background: var(--ss-border);
+  box-shadow: none;
+}
+.library-fact {
+  min-width: 0;
+  padding: 9px var(--ss-space-md);
+  background: var(--ss-surface-alt);
+}
+.library-fact--wide { grid-column: span 2; }
+.library-fact dt { color: var(--ss-text-muted); font-size: 10px; }
+.library-fact dd { min-width: 0; margin-top: 3px; }
+.library-fact strong,
+.library-fact span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-fact strong { color: var(--ss-text); font-size: 12px; font-weight: 600; }
+.library-fact span { margin-top: 2px; color: var(--ss-text-muted); font-size: 10px; }
+
+.library-inspector {
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--ss-surface-alt);
+  box-shadow:
+    0 0 0 1px var(--ss-platinum-shadow),
+    1px 1px 0 var(--ss-platinum-highlight);
+}
+
+@media (max-width: 680px) {
+
+  .library-home__heading > .btn { display: inline-flex; }
+  .library-home { padding: var(--ss-space-md); }
+  .library-home__heading { gap: var(--ss-space-sm); margin-bottom: var(--ss-space-md); }
+  .library-home__heading p { display: none; }
+}
+
+@media (max-width: 680px) {
+
+  .vm-row { padding-inline: var(--ss-space-sm); }
+  .vm-row__thumb { width: 48px; height: 36px; }
+
+  .detail-header__actions .btn { padding-inline: 8px; }
+
+}
+
+/* Inspector window */
+.inspector-window {
+  display: grid;
+  grid-template-columns: 144px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+}
+
+.inspector-toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-sm);
+  padding: var(--ss-space-xs) var(--ss-space-md);
+  border-bottom: 1px solid var(--ss-border);
+  flex-shrink: 0;
+}
+
+.inspector-toolbar__title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-right: var(--ss-space-md);
+}
+
+/* Keep section navigation independent of session actions; each column scrolls
+   on its own so a short window still exposes all nine sections. */
+.inspector-toolbar__tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--ss-border);
+}
+.inspector-toolbar .btn { flex-shrink: 0; }
+#inspector-rpc-status { min-width: 0; }
+
+.inspector-toolbar__tab {
+  padding: 8px 12px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  text-align: left;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--ss-text-muted);
+}
+
+.inspector-toolbar__tab--active {
+  color: var(--ss-text);
+  background: rgba(50, 80, 180, 0.12);
+  box-shadow: inset 3px 0 0 var(--ss-accent);
+}
+
+.inspector-panels {
+  min-width: 0;
+  overflow: auto;
+  padding: var(--ss-space-md);
+}
+
+.inspector-panel { min-height: 100%; }
+
+/* Inspector panels */
+.inspector-section { margin-bottom: var(--ss-space-md); }
+
+.inspector-heading {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: var(--ss-space-sm);
+  padding-bottom: var(--ss-space-xs);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.inspector-gauge-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--ss-space-sm);
+}
+
+.inspector-gauge {
+  background: var(--ss-surface-alt);
+  border: 0;
+  border-radius: var(--ss-radius);
+  padding: var(--ss-space-sm);
+  text-align: center;
+  box-shadow: var(--ss-shadow-control);
+}
+
+.inspector-gauge__label {
+  display: block;
+  font-size: 10px;
+  color: var(--ss-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.inspector-gauge__value {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: "SF Mono", Menlo, monospace;
+  margin-top: 2px;
+}
+
+.inspector-region-bar {
+  margin-top: var(--ss-space-sm);
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 11px;
+}
+
+.inspector-warning {
+  margin-top: var(--ss-space-sm);
+  padding: var(--ss-space-xs) var(--ss-space-sm);
+  background: rgba(204, 153, 51, 0.15);
+  border-radius: var(--ss-radius);
+  font-size: 11px;
+  color: var(--ss-warning);
+}
+
+.inspector-signal {
+  padding: 2px 0;
+  font-size: 11px;
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.inspector-signal__tag {
+  display: inline-block;
+  background: var(--ss-accent-dim);
+  color: var(--ss-accent);
+  padding: 1px 5px;
+  border-radius: var(--ss-radius-sm);
+  font-size: 10px;
+  font-weight: 600;
+  margin-right: var(--ss-space-xs);
+}
+
+.inspector-log {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  box-shadow: none;
+}
+
+.inspector-log-pre {
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: var(--ss-space-sm);
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Sparkline chart */
+.inspector-sparkline { margin-bottom: var(--ss-space-md); }
+
+.sparkline-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  background: var(--ss-surface-alt);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  padding: var(--ss-space-xs);
+  box-shadow: none;
+}
+
+.sparkline-bar {
+  background: var(--ss-accent);
+  border-radius: 1px;
+  min-height: 1px;
+  transition: height 0.1s;
+}
+
+.sparkline-bar:hover { background: var(--ss-accent-hover); }
+
+/* Event timeline timestamps */
+.inspector-signal__time {
+  display: inline-block;
+  width: 40px;
+  font-size: 10px;
+  font-family: "SF Mono", Menlo, monospace;
+  color: var(--ss-text-dim);
+  text-align: right;
+  margin-right: var(--ss-space-xs);
+}
+
+/* Register inspector */
+.register-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 3px;
+}
+
+.register-cell {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 6px;
+  background: var(--ss-surface-alt);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 10px;
+}
+
+.register-cell--changed {
+  background: rgba(204, 153, 51, 0.2);
+  border-color: var(--ss-warning);
+}
+
+.register-cell__name {
+  font-weight: 600;
+  color: var(--ss-text-muted);
+  margin-right: 4px;
+}
+
+.register-cell__value {
+  color: var(--ss-text);
+}
+
+/* Community links */
+.community-links {
+  align-self: stretch;
+  margin-top: var(--ss-space-md);
+  padding-top: var(--ss-space-sm);
+  border-top: 1px solid var(--ss-border);
+  text-align: left;
+}
+/* A two-column list rather than centred inline links: the previous centred flow wrapped to
+   ragged rows of 1, 2 and 1, which is the strongest "unstyled web page" signal on the surface a
+   new user sees first. */
+.community-links__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 2px var(--ss-space-md);
+  margin-top: var(--ss-space-sm);
+}
+.community-link {
+  display: block;
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--ss-accent);
+  text-decoration: none;
+  transition: color 120ms ease-out;
+}
+.community-link:hover { color: var(--ss-accent-hover); text-decoration: underline; }
+.empty-state__tip {
+  margin-top: var(--ss-space-sm);
+  font-size: 12px;
+  color: var(--ss-text-muted);
+}
+
+/* ===================================================================
+   Empty State
+   =================================================================== */
+
+/* The first surface a user ever sees, and the one that used to look like a different product:
+   a floating rounded card with a diffuse shadow and centred links, while every other surface in
+   the app uses inset Platinum edges, caps eyebrows and left-aligned panel grammar. Both an
+   end-user reviewer and a design reviewer independently picked this screen out as "from another
+   application", so it now carries the same devices as the Library it leads to. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* flex-start, not center: the card holds enough to exceed a short window, and centred overflow
+     clips the last row (the Help button) where scrolling cannot reveal it. */
+  justify-content: flex-start;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: calc(100% - 24px);
+  max-width: 600px;
+  margin: var(--ss-space-md) auto;
+  padding: var(--ss-space-lg) var(--ss-space-xl);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow),
+    var(--ss-shadow-control);
+  text-align: center;
+}
+
+.empty-icon { font-size: 40px; margin-bottom: var(--ss-space-xs); opacity: 0.8; }
+
+/* The same 10px caps eyebrow the Configuration and detail headers use. */
+.empty-state__eyebrow {
+  align-self: stretch;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ss-text-muted);
+  text-align: left;
+}
+.empty-state h2 { font-size: 20px; margin: var(--ss-space-xs) 0 var(--ss-space-sm); }
+.empty-state p {
+  color: var(--ss-text-muted);
+  margin-bottom: var(--ss-space-md);
+  max-width: 420px;
+  line-height: 1.5;
+}
+.empty-state__requirements {
+  font-size: 12px;
+  margin-top: var(--ss-space-sm);
+}
+.empty-state__detail {
+  align-self: stretch;
+  max-height: 140px;
+  overflow: auto;
+  margin: 0 0 var(--ss-space-lg);
+  padding: var(--ss-space-sm);
+  background: var(--ss-surface-alt);
+  border-radius: var(--ss-radius-sm);
+  font-size: 11px;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.empty-state__actions {
+  display: flex;
+  gap: var(--ss-space-sm);
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: var(--ss-space-md);
+}
+
+/* Says why a disabled control is disabled, next to the control. */
+.wizard-hint {
+  margin-top: var(--ss-space-md);
+  font-size: 12px;
+  color: var(--ss-text-muted);
+}
+.wizard-hint--lead { margin: 0 0 var(--ss-space-sm); }
+
+/* ===================================================================
+   Status Badges
+   =================================================================== */
+
+.status {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--ss-radius-sm);
+}
+.status.stopped { background: var(--ss-surface-alt); color: var(--ss-text-muted); }
+.status.running { background: rgba(76, 175, 80, 0.15); color: var(--ss-success); }
+
+.hot-reload-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: var(--ss-radius-sm);
+  vertical-align: middle;
+}
+.hot-reload-badge.instant { background: rgba(76, 175, 80, 0.15); color: var(--ss-success); }
+.hot-reload-badge.restart { background: rgba(255, 152, 0, 0.15); color: var(--ss-warning); }
+
+/* ===================================================================
+   Wizard
+   =================================================================== */
+
+.wizard {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  max-width: 600px;
+  margin: 12px auto;
+  width: calc(100% - 24px);
+  padding: 0 var(--ss-space-xl);
+  border: 1px solid var(--ss-platinum-shadow);
+  border-radius: 0;
+  background: var(--ss-surface);
+  box-shadow: var(--ss-shadow-surface);
+}
+
+.assistant-title { margin: 0 calc(-1 * var(--ss-space-xl)); }
+
+.wizard-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--ss-space-md) 0 var(--ss-space-sm);
+  margin: 0;
+  list-style: none;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.wizard-step-indicator {
+  display: flex;
+  align-items: center;
+  min-height: 28px; /* = a completed step's button, so the row does not shift between steps */
+  gap: 6px;
+  color: var(--ss-text-muted);
+  font-size: 13px;
+}
+
+.wizard-step-indicator.active { color: var(--ss-text); font-weight: 600; }
+.wizard-step-indicator.done { color: var(--ss-text-muted); }
+
+/* Completed steps are buttons that go back (wizard-chrome.ts). They look like the label they
+   replace until hovered, so the indicator still reads as progress first and navigation second. */
+.wizard-step-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 2px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wizard-step-link:hover:not(:disabled) { background: var(--ss-surface-hover); color: var(--ss-accent); }
+.wizard-step-link:hover:not(:disabled) .step-label { text-decoration: underline; }
+.wizard-step-link:disabled { cursor: default; }
+.wizard-step-link:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: 2px; }
+
+.step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--ss-surface);
+  border: 1px solid var(--ss-border);
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.wizard-step-indicator.active .step-num {
+  background: var(--ss-accent-solid);
+  color: white;
+  border-color: var(--ss-accent-solid);
+}
+
+.wizard-step-indicator.done .step-num {
+  background: var(--ss-accent-dim);
+  color: var(--ss-accent);
+  border-color: var(--ss-accent);
+}
+
+.step-connector {
+  width: 24px;
+  height: 2px;
+  background: var(--ss-border);
+  margin: 0 4px;
+  border-radius: 1px;
+}
+
+.step-label { display: none; }
+@media (min-width: 500px) { .step-label { display: inline; } }
+
+.wizard-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* A vertical scroller clips horizontally too, and .btn draws its border and the focus ring as
+     an OUTER box-shadow/outline. Flush with the edge, that cut off Cancel's left border and the
+     primary button's right border. 6 px of gutter, cancelled by the negative margin so the
+     content stays aligned with the stepper, leaves room for both (the .wizard has 24 px padding
+     to absorb it). */
+  padding: 0 6px;
+  margin: 0 -6px;
+}
+
+.wizard-welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--ss-space-2xl) 0;
+}
+
+.welcome-icon { font-size: 72px; margin-bottom: var(--ss-space-md); }
+.wizard-welcome h2 { font-size: 28px; font-weight: 700; margin-bottom: var(--ss-space-xs); }
+.wizard-welcome .subtitle { font-size: 16px; color: var(--ss-text-muted); margin-bottom: var(--ss-space-md); }
+.wizard-welcome .welcome-desc {
+  color: var(--ss-text-muted);
+  max-width: 420px;
+  margin-bottom: var(--ss-space-xl);
+  line-height: 1.6;
+}
+
+.wizard-section {
+  min-height: 100%;
+  padding: var(--ss-space-md) 0 0;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.wizard-section h2 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: -12px 0 18px;
+  padding: 10px 12px;
+  background: var(--ss-assistant);
+  border-bottom: 1px solid var(--ss-platinum-shadow);
+}
+.wizard-section h2 { text-wrap: balance; }
+.wizard-section > p { color: var(--ss-text-muted); margin-bottom: var(--ss-space-md); line-height: 1.5; }
+.wizard-section > p { text-wrap: pretty; }
+
+/* Cancel at the leading edge, Back + the default button grouped at the trailing edge (macOS
+   assistant layout; see wizard-chrome.ts). */
+.wizard-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--ss-space-md) 0;
+  border-top: 1px solid var(--ss-border);
+  margin-top: auto;
+  background: var(--ss-chrome);
+  margin-inline: 0;
+  padding-inline: 6px;
+}
+.wizard-nav__forward {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-sm);
+}
+.wizard-page-count { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ss-text-muted); }
+.assistant-question { margin: 24px 0 16px; font-size: 13px; }
+.assistant-methods { display: flex; flex-direction: column; gap: 12px; margin-bottom: 22px; }
+.assistant-method {
+  position: relative; display: flex; flex-direction: column; gap: 5px;
+  padding: 8px 10px 8px 30px; min-height: 56px; border: 0; border-radius: 0;
+  background: transparent; color: var(--ss-text); font: inherit; text-align: left; cursor: pointer;
+}
+.assistant-method::before { content: ""; position: absolute; left: 7px; top: 10px; width: 13px; height: 13px; border: 1px solid var(--ss-text-muted); border-radius: 50%; background: var(--ss-surface); }
+.assistant-method.selected::before { background: radial-gradient(circle, var(--ss-text) 0 3px, var(--ss-surface) 3.5px); }
+.assistant-method strong { font-size: 13px; }
+.assistant-method span { font-size: 11px; color: var(--ss-text-muted); line-height: 1.5; }
+.assistant-method:hover { background: var(--ss-surface-hover); }
+.assistant-method:focus-visible { outline: 2px solid var(--ss-accent-solid); outline-offset: 1px; }
+.assistant-method.target-card { width: 100%; box-shadow: none; }
+.assistant-choice { display: flex; justify-content: space-between; gap: 10px; }
+.assistant-name { display: flex; align-items: center; gap: 18px; margin: 24px 0; }
+.assistant-name > .form-group { flex: 1; margin: 0; }
+.assistant-name img { image-rendering: pixelated; }
+
+/* ===================================================================
+   Drop Zones
+   =================================================================== */
+
+/* An active target, not a disabled slab: own tinted fill (without one, WebKit's default grey
+   button fill showed through), an accent dashed border and a "Choose File…" pill (drop-zone.ts). */
+.drop-zone {
+  display: block;
+  width: 100%;
+  border: 2px dashed color-mix(in srgb, var(--ss-accent) 55%, transparent);
+  border-radius: var(--ss-radius-lg);
+  background: color-mix(in srgb, var(--ss-accent-dim) 45%, var(--ss-surface));
+  color: var(--ss-text);
+  font: inherit;
+  padding: var(--ss-space-lg);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 150ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+  margin-bottom: var(--ss-space-md);
+}
+
+.target-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ss-space-md);
+  margin-bottom: var(--ss-space-lg);
+}
+
+.target-card {
+  min-height: 176px;
+  padding: var(--ss-space-lg);
+  border: 0;
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-surface-alt);
+  color: var(--ss-text);
+  box-shadow: var(--ss-shadow-control);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-sm);
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out, transform 120ms ease-out;
+}
+
+/* #2503: one recommended card (Mac OS 9.2.2) above a full-width Advanced fold, rather than two
+   equal columns that read as "which OS do you want". */
+.target-picker--primary { grid-template-columns: 1fr; }
+.target-picker--primary .target-card { min-height: 0; }
+.target-advanced { margin-top: 0; }
+.target-advanced > p,
+.target-advanced > .generation-help { margin: var(--ss-space-md); }
+.target-advanced > .target-card {
+  margin: 0 var(--ss-space-md);
+  width: calc(100% - 2 * var(--ss-space-md));
+  background: var(--ss-surface);
+}
+.target-advanced > .target-card.selected { background: var(--ss-accent-dim); }
+.target-picker--primary .target-card__eyebrow { min-height: 0; }
+
+.target-card:hover { background: var(--ss-surface-hover); }
+.target-card:active { transform: scale(0.96); }
+.target-card.selected {
+  background: var(--ss-accent-dim);
+  box-shadow: inset 0 0 0 2px var(--ss-accent), 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.target-card strong { font-size: 16px; }
+/* The hardware generation, named on the card and explained by the disclosure beneath the pair.
+   Subordinate to the plain-English title, because it is context rather than the choice itself. */
+.target-card__generation {
+  margin-top: auto;
+  padding-top: var(--ss-space-sm);
+  border-top: 1px solid var(--ss-border);
+  font-size: 11px;
+  color: var(--ss-text-muted);
+}
+.target-card__generation strong { font-size: inherit; }
+.generation-help { margin-top: var(--ss-space-md); }
+/* Reserve two lines so the two cards' titles share a baseline whichever eyebrow wraps. */
+.target-card__eyebrow { min-height: 2.4em; }
+.target-card small { color: var(--ss-text); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
+.target-card__eyebrow,
+.managed-badge {
+  color: var(--ss-text);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.setup-callout {
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-surface-alt);
+  box-shadow: var(--ss-shadow-control);
+  padding: var(--ss-space-md);
+  margin-bottom: var(--ss-space-md);
+  overflow-wrap: anywhere;
+}
+.setup-callout.success { color: var(--ss-text); box-shadow: inset 0 0 0 1px var(--ss-success); }
+.setup-callout.error { color: var(--ss-text); box-shadow: inset 0 0 0 1px var(--ss-danger); }
+.setup-callout pre { margin-top: var(--ss-space-sm); white-space: pre-wrap; font: inherit; color: var(--ss-text); }
+/* Inline prose links had no colour rule, so they fell back to WebKit's #0000EE, which is
+   unreadable on the dark theme's surfaces. Scoped to the prose surfaces that carry links. */
+.setup-callout a, .empty-state__requirements a, .faq-panel__body a, .disclosure a { color: var(--ss-accent); }
+/* Boot Media status: a plain lead, then the backend's exact words muted beneath it. */
+.setup-callout .media-refusal__guidance { margin-top: var(--ss-space-xs); }
+.setup-callout .media-refusal__detail,
+.setup-callout .media-status__detail { display: block; margin-top: var(--ss-space-xs); color: var(--ss-text-muted); font-size: 12px; }
+.managed-badge { flex: 0 0 auto; }
+
+.managed-review {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-sm);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface-alt);
+  box-shadow: var(--ss-shadow-control);
+}
+
+@media (max-width: 560px) {
+  .target-picker { grid-template-columns: 1fr; }
+}
+
+.drop-zone:hover {
+  border-color: var(--ss-accent);
+  background: var(--ss-accent-dim);
+}
+/* Drag-over (tauri://drag-enter) is stronger than hover: solid border and a ring, so a file held
+   over the window clearly has somewhere to land. */
+.drop-zone.drag-over {
+  border-style: solid;
+  border-color: var(--ss-accent);
+  background: var(--ss-accent-dim);
+  box-shadow: 0 0 0 4px var(--ss-accent-dim);
+}
+.drop-zone.small { padding: var(--ss-space-md); }
+
+.drop-icon { font-size: 28px; margin-bottom: var(--ss-space-xs); }
+.drop-text { color: var(--ss-text); font-size: 13px; }
+.drop-affordance {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ss-space-sm);
+  margin-top: var(--ss-space-sm);
+  font-size: 12px;
+  color: var(--ss-text-muted);
+}
+.drop-choose {
+  padding: 3px 12px;
+  border-radius: var(--ss-radius);
+  background: var(--ss-accent-solid);
+  color: white;
+  font-weight: 500;
+}
+.drop-zone:hover .drop-choose { background: var(--ss-accent-solid-hover); }
+.file-chosen { color: var(--ss-text); font-weight: 500; }
+
+.rom-badge {
+  display: inline-block;
+  margin-top: var(--ss-space-sm);
+  padding: 4px 12px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rom-badge.verified { background: rgba(76, 175, 80, 0.15); color: var(--ss-success); }
+.rom-badge.accepted { background: rgba(255, 152, 0, 0.12); color: var(--ss-warning); }
+.rom-badge.error { background: rgba(244, 67, 54, 0.12); color: var(--ss-danger); }
+
+/* ===================================================================
+   Help Disclosure
+   =================================================================== */
+
+/* ===================================================================
+   Disk Mode / Size Picker
+   =================================================================== */
+
+/* A segmented control, not two buttons.
+   These pick between two mutually exclusive modes -- the same job as a tab -- but rendering the
+   active one as a filled primary button made it read as "the call to action" and its neighbour as
+   a lesser alternative, when neither is an action at all. macOS uses a segmented control for
+   exactly this, so: one bordered track, no gap, the selected segment filled. Parallels uses full
+   cards for its equivalent choice, which this wizard already does one step earlier -- so the
+   segmented control keeps the two levels of choice visually distinct rather than repeating it. */
+.disk-mode-toggle {
+  display: inline-flex;
+  margin-bottom: var(--ss-space-lg);
+  padding: 2px;
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface-alt);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-shadow),
+    inset -1px -1px 0 var(--ss-platinum-highlight);
+}
+.disk-mode-toggle .btn {
+  border-radius: calc(var(--ss-radius) - 1px);
+  box-shadow: none;
+  background: transparent;
+  color: var(--ss-text);
+  font-weight: 500;
+}
+.disk-mode-toggle .btn:hover { background: var(--ss-surface-hover); }
+.disk-mode-toggle .btn-primary {
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow);
+}
+.disk-mode-toggle .btn-primary:hover { background: var(--ss-surface); }
+
+.size-picker { display: flex; gap: var(--ss-space-sm); flex-wrap: wrap; }
+.size-btn {
+  padding: 10px 20px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+.size-btn:hover { border-color: var(--ss-accent); }
+.size-btn.active {
+  background: var(--ss-accent);
+  color: white;
+  border-color: var(--ss-accent);
+}
+
+/* Keep #456 visible as roadmap context without presenting dead controls as available actions. */
+.planned-capabilities { color: var(--ss-text-muted); }
+.planned-capabilities > summary > .planned-capabilities__badge { margin-left: auto; }
+.planned-capabilities__badge {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--ss-surface);
+  box-shadow: var(--ss-shadow-control);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* ===================================================================
+   Forms
+   =================================================================== */
+
+.form-group { margin-bottom: var(--ss-space-md); }
+/* .form-label looks like a label but labels no control (#2573): a heading over read-only facts or
+   a group of buttons. A <label> there tells assistive technology a field exists when none does. */
+.form-group label,
+.form-group .form-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 5px;
+  color: var(--ss-text);
+}
+.optional { font-weight: 400; color: var(--ss-text-muted); }
+/* Says what happens to a file the user selected, next to the control that selects it. */
+.file-safety { margin-top: var(--ss-space-sm); font-size: 12px; line-height: 1.5; }
+/* The same weight as .optional so it reads as a qualifier rather than an error, but in the
+   warning colour, because on the new-disk path this field is what puts an OS on the disk. */
+.required { font-weight: 400; color: var(--ss-warning); }
+
+/* Inputs keep a real outline for accessibility, without simulated inset depth. */
+.input, select.input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  font-family: inherit;
+  font-size: 12px;
+  box-shadow: none;
+  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+textarea.input { resize: vertical; min-height: 50px; }
+.input:focus { outline: none; border-color: var(--ss-accent); box-shadow: 0 0 0 2px var(--ss-accent-dim); }
+
+.input-inline {
+  padding: 4px 8px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.mouse-sensitivity-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px;
+  align-items: center;
+  gap: var(--ss-space-md);
+}
+.mouse-sensitivity-slider {
+  width: 100%;
+  min-height: 40px;
+  accent-color: var(--ss-accent);
+  cursor: pointer;
+}
+.mouse-sensitivity-value {
+  padding: 6px 8px;
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-surface-alt);
+  color: var(--ss-text);
+  box-shadow: inset 0 0 0 1px var(--ss-border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.configuration-lock-group:disabled .mouse-sensitivity-slider { cursor: default; }
+
+.file-input {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-sm);
+}
+.file-path {
+  flex: 1;
+  padding: 8px 12px;
+  background: var(--ss-surface-alt);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  font-size: 13px;
+  color: var(--ss-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "SF Mono", Menlo, monospace;
+}
+/* A writable volume row, and the drop target it becomes while a file is over it. */
+.writable-volume .file-path {
+  white-space: normal;
+  font-family: inherit;
+}
+.writable-volume--drop .file-path {
+  border-color: var(--ss-accent, #3b82f6);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ss-accent, #3b82f6) 35%, transparent);
+}
+.startup-sound-input {
+  flex-wrap: wrap;
+}
+.startup-sound-input .file-path {
+  flex-basis: 100%;
+}
+.startup-sound-input .btn {
+  min-height: 40px;
+}
+
+/* ===================================================================
+   Review Card (wizard step 4)
+   =================================================================== */
+
+.review-card { padding: 18px 8px; }
+.review-grid { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.review-item { display: grid; grid-template-columns: 105px minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.review-label { font-size: 11px; color: var(--ss-text-muted); font-weight: 500; }
+.review-value { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.review-item > .review-note { grid-column: 2; margin-top: 0; }
+
+/* ===================================================================
+   Settings Panel
+   =================================================================== */
+
+.settings { display: flex; flex-direction: column; flex: 1; }
+
+.configuration-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--ss-surface);
+}
+.configuration-missing { align-items: center; justify-content: center; padding: var(--ss-space-xl); }
+.configuration-missing > div { max-width: 420px; text-align: center; }
+.configuration-missing h1 { margin-top: var(--ss-space-sm); font-size: 20px; }
+.configuration-missing p { margin: var(--ss-space-sm) 0 var(--ss-space-lg); color: var(--ss-text-muted); }
+
+.configuration-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-lg);
+  flex: 0 0 auto;
+  min-height: 64px;
+  padding: 9px var(--ss-space-lg);
+  border-bottom: 1px solid var(--ss-border);
+  background-color: var(--ss-chrome);
+  background-image: repeating-linear-gradient(
+    0deg,
+    transparent 0,
+    transparent 2px,
+    var(--ss-platinum-highlight) 2px,
+    var(--ss-platinum-highlight) 3px
+  );
+}
+.configuration-header__identity { min-width: 0; }
+.configuration-header__title-row { display: flex; align-items: center; gap: var(--ss-space-sm); min-width: 0; }
+.configuration-header h1 {
+  min-width: 0;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  text-wrap: balance;
+  white-space: nowrap;
+}
+.configuration-header p { margin-top: 2px; color: var(--ss-text-muted); }
+.configuration-state {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 1px;
+  background: var(--ss-surface-alt);
+  color: var(--ss-text-muted);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow),
+    0 0 0 1px rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+  font-weight: 600;
+}
+.configuration-state--running { color: var(--ss-success); }
+
+.overview-identity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-lg);
+  padding: var(--ss-space-md);
+  margin-bottom: var(--ss-space-lg);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface-alt);
+  box-shadow: var(--ss-shadow-control);
+}
+.overview-identity > div { min-width: 0; }
+.overview-identity strong { display: block; margin-top: 2px; font-size: 14px; }
+.overview-identity p { margin-top: 2px; color: var(--ss-text-muted); text-wrap: pretty; }
+.overview-kicker,
+.overview-label {
+  display: block;
+  color: var(--ss-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.overview-section {
+  padding-bottom: var(--ss-space-lg);
+  margin-bottom: var(--ss-space-lg);
+  border-bottom: 1px solid var(--ss-border);
+}
+.overview-section__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+  margin-bottom: var(--ss-space-md);
+}
+.overview-section__heading h3 { font-size: 14px; font-weight: 600; text-wrap: balance; }
+.overview-section__heading p { margin-top: 2px; color: var(--ss-text-muted); text-wrap: pretty; }
+.overview-section__link { flex: 0 0 auto; margin-top: -8px; }
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ss-space-md);
+}
+.overview-grid .form-group { margin-bottom: 0; }
+
+.overview-media-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--ss-space-sm);
+  margin-bottom: var(--ss-space-md);
+}
+.overview-media-row__body { flex: 1; min-width: 0; }
+.overview-media-row .overview-label { margin-bottom: 5px; }
+.overview-media-row .file-path { display: block; width: 100%; }
+.overview-media-row small { display: block; margin-top: 4px; color: var(--ss-text-muted); }
+
+.overview-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--ss-border);
+  border-bottom: 1px solid var(--ss-border);
+}
+.overview-facts--single { grid-template-columns: 1fr; margin-top: var(--ss-space-md); }
+.overview-facts > div { min-width: 0; padding: var(--ss-space-sm) var(--ss-space-md); }
+.overview-facts > div + div { border-left: 1px solid var(--ss-border); }
+.overview-facts span { display: block; color: var(--ss-text-muted); font-size: 10px; }
+.overview-facts strong {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ss-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.overview-details { margin-top: 0; }
+
+@media (max-width: 720px) {
+  .overview-identity { align-items: flex-start; }
+  .overview-grid { grid-template-columns: 1fr; }
+  .overview-section__heading { flex-wrap: wrap; }
+  .overview-section__link { margin-left: auto; }
+  .overview-facts { grid-template-columns: 1fr; }
+  .overview-facts > div + div { border-top: 1px solid var(--ss-border); border-left: 0; }
+}
+
+@media (max-height: 480px) {
+  .overview-identity {
+    align-items: center;
+    padding: 6px 10px;
+    margin-bottom: 6px;
+  }
+  .overview-identity > div {
+    display: block;
+  }
+  .overview-identity .overview-kicker { display: none; }
+  .overview-identity strong { margin-top: 0; font-size: 12px; white-space: nowrap; }
+  .overview-identity p { display: none; }
+  .overview-identity .managed-badge { font-size: 9px; }
+  .overview-section__heading { align-items: center; margin-bottom: 5px; }
+  .overview-section__heading p { display: none; }
+  .overview-section__link { margin-top: 0; }
+  .overview-media-row { margin-bottom: 10px; }
+  .overview-media-row .overview-label { margin-bottom: 2px; }
+  .overview-media-row .file-path { padding: 5px 8px; }
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-md);
+  padding: var(--ss-space-md) var(--ss-space-lg);
+  border-bottom: 1px solid var(--ss-border);
+}
+.settings-header h2 { font-size: 18px; font-weight: 600; }
+
+.settings-running-banner {
+  background: rgba(204, 153, 51, 0.15);
+  border-bottom: 1px solid rgba(204, 153, 51, 0.3);
+  color: var(--ss-warning);
+  padding: 6px var(--ss-space-lg);
+  font-size: 11px;
+}
+
+.settings-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+
+.settings-sidebar {
+  width: 230px;
+  padding: 8px;
+  border-right: 1px solid var(--ss-border);
+  flex-shrink: 0;
+  overflow-y: auto;
+  background: var(--ss-surface-alt);
+}
+.settings-sidebar__label {
+  display: block;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  background: var(--ss-chrome);
+  border: 1px solid var(--ss-border);
+  color: var(--ss-text);
+}
+.settings-nav-item__text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.settings-nav-item__text small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--ss-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-nav-group + .settings-nav-group { margin-top: 10px; }
+.settings-nav-group__label {
+  display: block;
+  padding: 0 7px 3px;
+  color: var(--ss-text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings-nav-item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 40px;
+  text-align: left;
+  padding: 5px 7px;
+  border: none;
+  background: none;
+  border-radius: var(--ss-radius);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  margin-bottom: 0;
+  color: var(--ss-text-muted);
+  transition: background-color 0.1s, color 0.1s;
+}
+.settings-nav-item:hover { background: var(--ss-surface-hover); color: var(--ss-text); }
+.settings-nav-item.active {
+  background: var(--ss-selection);
+  color: var(--ss-selection-text);
+  box-shadow: inset 0 0 0 1px var(--ss-selection-ring);
+  font-weight: 600;
+}
+
+.settings-nav-item__icon {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ss-text-dim);
+  border-radius: 1px;
+  background: var(--ss-chrome);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow);
+  font-size: 14px;
+  line-height: 1;
+}
+.settings-nav-item.active .settings-nav-item__text small { color: var(--ss-selection-text); }
+.settings-nav-item.active .settings-nav-item__icon { color: var(--ss-accent); background: var(--ss-surface); }
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  padding: var(--ss-space-lg) var(--ss-space-xl) var(--ss-space-xl);
+  overflow-y: auto;
+}
+.configuration-pane-heading,
+.configuration-content { max-width: 560px; margin-inline: auto; }
+.configuration-pane-heading {
+  margin-bottom: var(--ss-space-md);
+  padding: 8px 10px 9px;
+  border-radius: 1px;
+  background-color: var(--ss-chrome);
+  background-image: repeating-linear-gradient(
+    0deg,
+    transparent 0,
+    transparent 2px,
+    var(--ss-platinum-highlight) 2px,
+    var(--ss-platinum-highlight) 3px
+  );
+  box-shadow:
+    0 0 0 1px var(--ss-platinum-shadow),
+    1px 1px 0 var(--ss-platinum-highlight);
+}
+.configuration-pane-heading h2 { font-size: 20px; font-weight: 600; text-wrap: balance; }
+.configuration-pane-heading p {
+  margin-top: 2px;
+  color: var(--ss-text-muted);
+  font-size: 12px;
+  text-wrap: pretty;
+}
+.configuration-content {
+  padding: 0;
+}
+/* Each labelled form group is one decision. Giving those decisions their own quiet surfaces makes
+   long hardware pages scannable without inventing tabs or hiding settings a user may need. */
+.configuration-content:not(.configuration-content--general) > .form-group,
+.configuration-content:not(.configuration-content--general) > .configuration-lock-group > .form-group {
+  margin-bottom: 10px;
+  padding: var(--ss-space-md);
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-surface-alt);
+  box-shadow: var(--ss-shadow-control);
+}
+.configuration-content:not(.configuration-content--general) > .form-group:last-child,
+.configuration-content:not(.configuration-content--general) > .configuration-lock-group > .form-group:last-child {
+  margin-bottom: 0;
+}
+.configuration-lock-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+.configuration-lock-note {
+  margin-bottom: var(--ss-space-lg);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-radius: var(--ss-radius);
+  background: color-mix(in srgb, var(--ss-warning) 10%, transparent);
+  color: var(--ss-warning);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ss-warning) 65%, transparent);
+  text-wrap: pretty;
+}
+.configuration-lock-group:disabled .configuration-lock-note { opacity: 1; }
+.configuration-inline-lock-note {
+  margin-top: calc(-1 * var(--ss-space-sm));
+  margin-bottom: var(--ss-space-md);
+  color: var(--ss-warning);
+  font-size: 11px;
+}
+
+@media (max-width: 680px) {
+  .configuration-header { min-height: 68px; padding: var(--ss-space-sm) var(--ss-space-md); }
+  .configuration-header h1 { font-size: 15px; }
+  .configuration-header p { display: none; }
+  .settings-sidebar { width: 152px; padding: var(--ss-space-sm); }
+  .settings-content { padding: var(--ss-space-md); }
+  .configuration-pane-heading { margin-bottom: var(--ss-space-md); }
+}
+
+.settings-status-row {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface-alt);
+  box-shadow: var(--ss-shadow-control);
+}
+.settings-status-row span { color: var(--ss-text-muted); text-align: right; text-wrap: pretty; }
+
+.general-details { margin-top: var(--ss-space-md); }
+.details-list { display: flex; flex-direction: column; gap: var(--ss-space-sm); }
+.details-list > div {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.4fr) minmax(0, 1fr);
+  gap: var(--ss-space-md);
+}
+.details-list dt { color: var(--ss-text-muted); }
+.details-list dd { margin: 0; overflow-wrap: anywhere; }
+.details-list__path { font-family: "SF Mono", Menlo, monospace; font-size: 11px; }
+
+/* ===================================================================
+   Expert Fold-out
+   =================================================================== */
+
+/* The one disclosure style (dogfood item 3); markup comes only from shared/disclosure.ts. A drawn
+   chevron that turns on open, the same mark as the Actions button's menu caret, and no box: the
+   old grey card and blue link looks are gone. Layout classes beside .disclosure set spacing only. */
+.disclosure { margin-top: var(--ss-space-md); }
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ss-text-muted);
+}
+.disclosure > summary::-webkit-details-marker { display: none; }
+.disclosure > summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px 2px;
+  border-right: 1.7px solid currentColor;
+  border-bottom: 1.7px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms;
+}
+.disclosure[open] > summary::before { margin-bottom: 4px; transform: rotate(45deg); }
+.disclosure > summary:hover,
+.disclosure[open] > summary { color: var(--ss-text); }
+.disclosure > p,
+.disclosure > ul {
+  color: var(--ss-text-muted);
+  font-size: 13px;
+  margin: var(--ss-space-sm) 0;
+  line-height: 1.5;
+}
+.disclosure > ul { padding-left: 20px; }
+
+.expert-content {
+  padding: var(--ss-space-md);
+}
+
+/* ===================================================================
+   Error Banner
+   =================================================================== */
+
+.error-banner {
+  background: rgba(244, 67, 54, 0.08);
+  border-bottom: 1px solid rgba(244, 67, 54, 0.2);
+  color: var(--ss-text);
+  padding: 10px var(--ss-space-lg);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: pre-wrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+}
+.error-banner__actions { display: inline-flex; gap: var(--ss-space-sm); flex: 0 0 auto; }
+/* #2529: an unidentified engine is a warning, not an error -- the app still uses it. */
+.error-banner.engine-warning {
+  background: rgba(255, 152, 0, 0.1);
+  border-bottom-color: var(--ss-warning);
+}
+.error-banner > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 680px) {
+  .error-banner { align-items: flex-start; flex-direction: column; }
+  .error-banner__actions { flex-wrap: wrap; }
+}
+
+/* ===================================================================
+   Toast Notifications
+   =================================================================== */
+
+#toast-container {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--ss-space-sm);
+  pointer-events: none;
+  max-width: 360px;
+}
+/* In the Console the stack sits at the top centre of the guest display -- the one region with no
+   app controls -- positioned from the display's rect by shared/toast.ts. It used to sit in the
+   bottom-right corner, over Insert Disc / Software Library / Eject Disc (#2660 dogfood). */
+#toast-container.toast-container--display {
+  bottom: auto;
+  right: auto;
+  align-items: center;
+  width: max-content;
+  transform: translateX(-50%);
+}
+
+/* A small opaque panel in the app's own surface colours, so it reads like the rest of the chrome
+   in both appearances and keeps body-text contrast (--ss-text on --ss-surface, well above WCAG AA)
+   whatever is under it -- the guest display is often busy or bright. The kind is a small accent
+   mark, not a fill: the old success toast was translucent green text on a green tint, hard to read
+   and loud. Every toast fades on its own and is `pointer-events: none`, so it never takes a click
+   meant for the control or guest under it; there is no dismiss control because nothing needs one
+   (errors are dialogs now, shared/error-modal.ts). */
+.toast {
+  --toast-accent: var(--ss-accent);
+  display: flex;
+  align-items: baseline;
+  gap: var(--ss-space-sm);
+  max-width: 100%;
+  padding: 8px var(--ss-space-md);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  box-shadow: var(--ss-shadow-surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+  animation: toast-in 0.18s ease-out;
+}
+.toast__accent {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--toast-accent);
+  /* Sits on the first line's x-height rather than the top of a wrapped block. */
+  transform: translateY(-1px);
+}
+.toast__message { flex: 1; min-width: 0; white-space: pre-wrap; text-wrap: pretty; }
+
+/* Covers the surface during a multi-minute disk copy. Blocking is deliberate: it is what stops a
+   second click reaching the button that is already working. z-index sits ABOVE .modal-overlay
+   (1000): a software-staging fetch/build can be kicked off from inside the catalogue modal, and
+   this must cover that modal's close button too, rather than let it sit there looking clickable
+   while doing nothing -- see stageAndInsert's doc comment. */
+.storage-busy {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.storage-busy__panel {
+  max-width: 380px;
+  padding: var(--ss-space-lg) var(--ss-space-xl);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  box-shadow:
+    inset 1px 1px 0 var(--ss-platinum-highlight),
+    inset -1px -1px 0 var(--ss-platinum-shadow),
+    0 8px 32px rgba(0, 0, 0, 0.28);
+  text-align: center;
+}
+.storage-busy__panel p { margin-top: var(--ss-space-sm); font-size: 12px; color: var(--ss-text-muted); }
+
+.toast-info { --toast-accent: var(--ss-accent); }
+.toast-success { --toast-accent: var(--ss-success); }
+/* There is no .toast-error: an error opens a dialog (shared/error-modal.ts). The rule that used
+   to be here painted the whole message in the danger colour on a pink tint -- red text on pink,
+   at 13px, with a faint glyph to dismiss it. Do not bring it back. */
+
+@keyframes toast-in {
+  from { transform: translateY(-4px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
+}
+
+/* ===================================================================
+   Focus & Accessibility
+   =================================================================== */
+
+.btn:focus-visible,
+.btn-link:focus-visible,
+.cc-tool:focus-visible,
+.drop-zone:focus-visible,
+.target-card:focus-visible,
+.settings-nav-item:focus-visible,
+.size-btn:focus-visible,
+.input:focus-visible,
+.disclosure > summary:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: 2px;
+}
+.mouse-sensitivity-slider:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: 2px;
+}
+
+/* ===================================================================
+   Scrollbar
+   =================================================================== */
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--ss-border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ss-text-muted); }
+
+/* ===================================================================
+   Mac Device Indicators & Running Panel Chrome
+   =================================================================== */
+
+/* A two-layer refusal occupies ONE grid cell; the layers stack inside it. */
+.console-statusbar__refusal { min-width: 0; }
+.console-statusbar__refusal p { margin: 0; }
+
+/* The mechanism half of a two-layer refusal: present, checkable, and visibly secondary to
+   the plain sentence above it. Never removed -- see shared/refusals.ts. */
+.console-statusbar__mechanism {
+  color: var(--ss-text-dim);
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.console-device-status {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-sm);
+  min-width: 0;
+}
+
+.console-device-statuses {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+
+.console-device-status__icon {
+  display: inline-flex;
+  flex: 0 0 20px;
+  width: 20px;
+  color: var(--ss-text-dim);
+  font-size: 14px;
+  line-height: 1;
+  text-align: center;
+}
+
+.console-device-status--active .console-device-status__icon {
+  color: var(--ss-accent);
+  filter: drop-shadow(0 0 4px var(--ss-accent));
+}
+
+.console-device-status__copy { display: flex; min-width: 0; flex-direction: column; }
+.console-device-status strong { font-size: 11px; }
+.console-device-status small {
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--ss-text-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-unavailable {
+  display: flex;
+  height: 100vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ss-space-sm);
+  padding: var(--ss-space-xl);
+  text-align: center;
+}
+
+@media (max-width: 820px) {
+  .console-statusbar__refusal { display: none; }
+  .console-device-statuses { gap: var(--ss-space-md); }
+  .console-device-status small { max-width: 140px; }
+}
+
+/* ---- Status-bar device menus -------------------------------------------------
+   The readouts were inert. Each is now the way into that device's own menu, which is
+   also where the reason lives when the device cannot be used -- delivered where the
+   question is asked, rather than in a paragraph elsewhere. See shared/device-menus.ts. */
+.console-device-status--menu {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+  min-height: 44px;
+  min-width: 116px;
+  padding: 5px 8px;
+  gap: 7px;
+}
+.console-device-status--menu:hover { background: var(--ss-surface); border-color: var(--ss-border); }
+.console-device-status--menu:focus-visible {
+  outline: 2px solid var(--ss-accent-solid);
+  outline-offset: 1px;
+}
+/* The activity word swaps Idle / Reading / Writing on a 250ms poll. Left to size itself it
+   reflowed the whole status bar left and right several times a second while a disk was busy.
+   Reserve the widest state so the row never moves. */
+.console-device-status [data-activity-label] {
+  display: inline-block;
+  min-width: 7ch;
+  text-align: left;
+}
+
+/* A lamp with no chevron is a Windows tray idiom; a Mac user will not try it. */
+.console-device-status__chevron { color: var(--ss-text-dim); font-size: 10px; margin-left: 2px; }
+
+/* Apple's own shape for this: a disabled leading row that says why the rest is grey
+   ("No Recent Items", "No networks found"). It is aria-disabled rather than absent, so
+   the reason is readable, but it is not a focus stop. */
+.context-menu__explanation {
+  padding: 6px 12px;
+  max-width: 320px;
+  color: var(--ss-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.context-menu__mechanism {
+  padding: 4px 12px 8px;
+  max-width: 320px;
+  color: var(--ss-text-dim);
+  font-size: 11px;
+  line-height: 1.4;
+  border-top: 1px solid var(--ss-border);
+  margin-top: 4px;
+}
+
+/* Settings belong to this Mac. Wide windows keep the guest alongside the form;
+   the narrow layout below uses the stage so navigation and fields stay usable. */
+.console-settings {
+  width: 0;
+  flex: 0 0 auto;
+  overflow: hidden;
+  background: var(--ss-surface);
+  box-shadow: -1px 0 0 var(--ss-border);
+}
+/* #2531: 620 px left the form pane ~490 px beside the 132 px section nav at the default
+   1100 px Console, so most fields wrapped below the fold. 720 px gives the pane ~590 px there;
+   below ~1060 px the 68vw term still governs, so narrower windows are unchanged. */
+.console-stage--settings-open .console-settings {
+  width: min(720px, 68vw);
+}
+@media (prefers-reduced-motion: reduce) { .console-settings { transition: none; } }
+
+.console-settings__shell {
+  width: min(720px, 68vw);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.console-settings__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 170px;
+  flex: 0 0 auto;
+  overflow-y: auto;
+  padding: 10px 6px;
+  background: var(--ss-surface-alt);
+  border-right: 1px solid var(--ss-border);
+}
+.console-settings__nav-heading {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--ss-border);
+  color: var(--ss-text-muted);
+  font-size: 11px;
+}
+.console-settings__tab {
+  appearance: none;
+  flex-shrink: 0;
+  min-height: 40px;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ss-text-muted);
+  padding: 8px 10px;
+  border-radius: 0;
+  cursor: pointer;
+}
+.console-settings__tab > span { display: block; }
+.console-settings__tab small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+.console-settings__tab:hover { background: var(--ss-surface); color: var(--ss-text); }
+.console-settings__tab.active {
+  background: var(--ss-selection);
+  border-color: var(--ss-selection-ring);
+  color: var(--ss-selection-text);
+  font-weight: 600;
+}
+.console-settings__tab:focus-visible { outline: 2px solid var(--ss-accent-solid); outline-offset: 1px; }
+
+/* Virtual PC's settings geometry: a stable item/value table and one editor beside it.
+   The Mac display has its own window and is never squeezed by this navigation. */
+.configuration-window { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px; background: var(--ss-chrome); }
+.configuration-window .console-settings__shell { width: 100%; height: auto; flex: 1; min-height: 0; }
+.configuration-window .console-settings__nav { width: 280px; padding: 0; gap: 0; border: 1px solid var(--ss-platinum-shadow); background: var(--ss-surface); }
+.configuration-window .console-settings__nav-heading { padding: 5px 8px; margin: 0; background: var(--ss-chrome); color: var(--ss-text); }
+.configuration-window .console-settings__tab { display: grid; grid-template-columns: 18px 108px minmax(0, 1fr); gap: 4px; align-items: center; min-height: 34px; padding: 4px 7px; color: var(--ss-text); }
+.configuration-window .console-settings__tab small { margin: 0; padding-left: 7px; border-left: 1px solid var(--ss-border); font-size: 10px; font-variant-numeric: tabular-nums; }
+.configuration-window .console-settings__tab.active { color: var(--ss-selection-text); }
+.configuration-window .settings-item-icon { text-align: center; }
+.configuration-window .settings-item-label { font-size: 11px; }
+.configuration-window .console-settings__pane { margin-left: 14px; background: var(--ss-chrome); }
+.configuration-window .console-settings__section-heading { padding: 5px 8px; margin-bottom: 12px; border: 1px solid var(--ss-platinum-shadow); box-shadow: inset 1px 1px 0 var(--ss-platinum-highlight); }
+.configuration-window .console-settings__section-heading h2 { font-size: 12px; }
+.configuration-window .console-settings__body { padding: 0 8px 12px; }
+.configuration-window .console-settings__body > p { margin-bottom: 18px; }
+.configuration-window .configuration-content .form-group { padding: 0; background: transparent; box-shadow: none; }
+.configuration-window .configuration-content { max-width: none; }
+.configuration-window__footer { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; }
+.configuration-window__footer span { font-size: 11px; color: var(--ss-text-muted); }
+.configuration-window__footer .btn { min-width: 88px; }
+.hardware-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* What this section's state means, said once at the top rather than as a badge on every
+   control. See settings/live-while-running.ts. */
+.console-settings__note {
+  margin: 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  font-size: 12px;
+  color: var(--ss-text-dim);
+  background: var(--ss-surface-alt);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.console-settings__body {
+  min-height: 0;
+  padding: 4px 18px 18px;
+}
+
+/* Workspace hierarchy: identify and start in the Library, operate above the guest,
+   manage devices below it. Keep the guest's own pixels free of decorative framing. */
+.library-count { padding: 2px 7px; border-radius: 10px; background: var(--ss-bg); font-size: 11px; }
+.vm-row__state { font-size: 11px; color: var(--ss-text-muted); font-variant-numeric: tabular-nums; }
+.vm-row--running .vm-row__state { color: var(--ss-success); }
+.console-media-shelf { display: flex; align-items: stretch; gap: 10px; overflow-x: auto; padding: 2px; }
+.console-media-actions { display: flex; align-items: stretch; flex: 0 0 auto; gap: 2px; border-left: 1px solid var(--ss-border); padding-left: 8px; }
+.console-statusbar__refusal, .console-statusbar > p { font-size: 11px; color: var(--ss-text-muted); text-align: left; padding: 0 8px; }
+.console-settings__workspace { display: flex; flex: 1; min-height: 0; }
+.console-settings__pane { flex: 1; min-width: 0; overflow-y: auto; }
+/* The second layer of the two-layer rule (shared/refusals.ts): the mechanism, kept but quieter. */
+.configuration-mechanism { font-size: 11px; }
+.console-settings__section-heading { padding: 18px 18px 10px; }
+.console-settings__section-heading h2 { font-size: 18px; font-weight: 600; text-wrap: balance; }
+
+@media (max-width: 820px) {
+  /* A narrow split makes both the guest and form unusable. Cover only the stage;
+     the session toolbar and device shelf stay reachable, and Close returns to the guest. */
+  .console-stage--settings-open .console-settings { position: absolute; inset: 0; width: 100%; z-index: 3; }
+  .console-settings__shell { width: 100%; }
+  .console-stage--settings-open .console-display,
+  .console-stage--settings-open .console-inspector { visibility: hidden; }
+}
+@media (max-width: 680px) {
+  .detail-header { padding: 8px 2px; gap: 14px; }
+
+  .detail-header__actions { gap: 6px; }
+  .detail-header__actions .btn { padding-inline: 10px; }
+  .console-device-statuses { gap: 2px; }
+  .console-device-status--menu { min-width: 108px; }
+  .console-device-status small { max-width: 112px; }
+}
+
+/* Recovery actions must wrap inside the compact action column. */
+.library-home .btn { max-width: 100%; white-space: normal; text-align: center; }
+
+/* ── Runs window (#2207): host-wide emulator runs, developer tools only ─────────────────── */
+.runs-window {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
+}
+.runs-toolbar {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ss-space-md);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-bottom: 1px solid var(--ss-border);
+}
+.runs-toolbar__title { font-weight: 600; }
+.runs-toolbar__status { margin-left: auto; font-size: 11px; }
+.runs-board { overflow-y: auto; padding: var(--ss-space-md); }
+.runs-footer {
+  padding: var(--ss-space-xs) var(--ss-space-md);
+  border-top: 1px solid var(--ss-border);
+  font-size: 11px;
+}
+.runs-section + .runs-section { margin-top: var(--ss-space-lg); }
+.runs-heading { font-size: 13px; margin: 0 0 var(--ss-space-sm); }
+.runs-count { color: var(--ss-text-muted); font-weight: normal; }
+.runs-note { font-size: 11px; margin: 0 0 var(--ss-space-sm); }
+.runs-list { list-style: none; margin: 0; padding: 0; }
+.runs-row {
+  padding: var(--ss-space-sm);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  margin-bottom: var(--ss-space-sm);
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.runs-row--ended { background: var(--ss-surface-alt); }
+.runs-row__head { display: flex; gap: var(--ss-space-md); align-items: baseline; }
+.runs-row__where { color: var(--ss-text-muted); min-width: 4.5em; }
+.runs-row__clock { color: var(--ss-text-muted); min-width: 9em; }
+.runs-row__title { color: var(--ss-text); font-weight: 600; }
+.runs-row__key { color: var(--ss-text-dim); display: inline-block; min-width: 3em; }
+.runs-row__af0, .runs-row__detail, .runs-row__log, .runs-row__path { margin-top: 2px; }
+.runs-row__path { font-size: 10px; }
+.runs-af0--bomb { color: var(--ss-danger); font-weight: 600; }
+.runs-af0--warn { color: var(--ss-warning); }
+.runs-badge--over {
+  color: var(--ss-danger);
+  border: 1px solid var(--ss-danger);
+  border-radius: var(--ss-radius);
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+/* A quiet, wrapping resource strip above the existing device controls. */
+.console-resources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 2px 8px 4px;
+  color: var(--ss-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.console-resources > div { display: flex; align-items: baseline; gap: 5px; }
+.console-resources dt { font-weight: 400; }
+.console-resources dd { margin: 0; color: var(--ss-text); }
+
+.review-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.9em;
+}
+
+.console-initialize-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(30, 30, 34, 0.94);
+  color: #fff;
+}
+.console-initialize-notice p { margin: 0; flex: 1; }
+
+/* Host feedback stays separate from the guest pixels and survives their redraw. */
+.console-resize-status {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 40px));
+  padding: var(--ss-space-lg);
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  box-shadow: var(--ss-shadow-surface), 0 12px 36px rgb(0 0 0 / 16%);
+  text-align: center;
+  pointer-events: none;
+}
+.console-resize-status p { margin: 8px 0 0; text-wrap: pretty; }
+.console-resize-status strong { display: block; text-wrap: balance; }
+.console-resize-status--planning { top: auto; bottom: 14px; transform: translateX(-50%); }
+.console-resize-confirm .btn { min-height: 40px; }
+
+/* Whole radio cards are clickable, with a visible keyboard focus target. */
+.graphics-start-options { border: 0; padding: 0; margin: 16px 0; display: grid; gap: 10px; }
+.graphics-start-option { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: var(--ss-radius-lg); background: var(--ss-surface); box-shadow: inset 0 0 0 1px var(--ss-border); cursor: pointer; }
+.graphics-start-option:has(input:checked) { background: var(--ss-accent-dim); box-shadow: inset 0 0 0 2px var(--ss-accent); }
+.graphics-start-option:focus-within { outline: 2px solid var(--ss-accent); outline-offset: 3px; }
+.graphics-start-option input { margin-top: 4px; flex: 0 0 auto; }
+.graphics-start-option strong, .graphics-start-option strong + span { display: block; }
+.graphics-start-option strong + span { margin-top: 4px; color: var(--ss-text-muted); line-height: 1.5; text-wrap: pretty; }
+.graphics-start-option__icon { min-width: 32px; padding: 6px 0; font-weight: 600; text-align: center; color: var(--ss-accent); }
+/* #2871 System architecture: the explanations under the select wrap inside the editor. */
+.system-architecture-choices { margin: 8px 0; min-width: 0; }
+.system-architecture-choices dt { font-weight: 600; margin-top: 8px; }
+.system-architecture-choices dt .managed-badge { margin-left: 6px; }
+.system-architecture-choices dd { margin: 2px 0 0; color: var(--ss-text-muted); line-height: 1.5; text-wrap: pretty; overflow-wrap: anywhere; }
+.system-architecture-reason { color: var(--ss-text); font-weight: 500; }
+/* #2871 New Classic snapshot: revert/delete sit under the explanation and wrap, so the long
+   revert label never widens the editor (the surface tour's horizontal-overflow check). */
+.newclassic-snapshot { margin-top: 10px; min-width: 0; }
+.newclassic-snapshot__summary { margin: 0 0 6px; color: var(--ss-text-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.newclassic-snapshot__actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.newclassic-snapshot__actions .btn { white-space: normal; max-width: 100%; text-align: start; }
+.graphics-start-remember { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+
+.resolution-preview { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 16px 0; }
+.resolution-preview__item { flex: 1; min-width: 0; display: grid; gap: 4px; text-align: center; font-variant-numeric: tabular-nums; }
+.resolution-preview__item span { color: var(--ss-text-muted); }
+.resolution-preview__stage { height: 120px; display: flex; align-items: center; justify-content: center; }
+.resolution-preview__screen { background: var(--ss-accent-dim); box-shadow: inset 0 0 0 2px var(--ss-accent); border-radius: var(--ss-radius-sm); }
+.resolution-preview__arrow { color: var(--ss-text-muted); font-size: 24px; }
+.console-resize-notice { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 32px)); padding: 16px; background: var(--ss-surface); color: var(--ss-text); border-radius: var(--ss-radius-lg); box-shadow: 0 8px 24px rgba(0,0,0,.2); z-index: 5; }
+.console-resize-notice p { margin: 8px 0 12px; text-wrap: pretty; }
+.console-resize-notice button { margin: 0 4px 4px 0; }
+
+/* #3013: a Shut Down that has not powered the Mac off. The note says what Force Stop costs. */
+.shutdown-stall-notice__note { display: block; margin-top: 4px; opacity: 0.85; font-weight: 400; }
+
+/* #3814: native SDL3 transport Library running-Mac control strip */
+.sdl3-running-panel { margin-top: 12px; padding: 12px; border-radius: var(--ss-radius-lg); background: var(--ss-surface); box-shadow: inset 0 0 0 1px var(--ss-border); display: grid; gap: 10px; }
+.sdl3-running-panel__meta { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.sdl3-running-panel__controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.sdl3-running-panel__controls .btn { font-size: 12px; min-height: 32px; padding: 4px 10px; }

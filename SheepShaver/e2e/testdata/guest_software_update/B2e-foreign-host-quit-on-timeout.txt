@@ -1,0 +1,97 @@
+[APP] frontApp='Finder' modal=0 win=0xad0460 title='Desktop' ticks=2098
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=2325 (38.8s)
+[APP] frontApp='Finder' modal=0 win=0x9675d0 title='AppleWorks 6' ticks=2930
+[APP] frontApp='FBC Indexing Scheduler' modal=0 win=0xec4d000 title='' ticks=2938
+[APP] frontApp='Finder' modal=0 win=0x9675d0 title='AppleWorks 6' ticks=2939
+[APP] frontApp='AirPort AP' modal=0 win=0xec4d000 title='' ticks=3586
+[APP] frontApp='Finder' modal=0 win=0x9675d0 title='AppleWorks 6' ticks=3586
+[APP] frontApp='Finder' modal=0 win=0x967800 title='Applications (Mac OS 9)' ticks=3598
+[APP] frontApp='Software Update Scheduler' modal=0 win=0xec4d000 title='' ticks=3617
+[APP] frontApp='Finder' modal=0 win=0x9678c0 title='untitled' ticks=3619
+[APP] frontApp='Folder Actions' modal=0 win=0xec4d000 title='' ticks=3630
+[APP] frontApp='Finder' modal=0 win=0x9678c0 title='untitled' ticks=3639
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=3672
+[APP] frontApp='Finder' modal=0 win=0x9678c0 title='untitled' ticks=3673
+[APP] frontApp='Application Switcher' modal=0 win=0xec4d000 title='' ticks=3679
+[APP] frontApp='Finder' modal=0 win=0x9678c0 title='untitled' ticks=3681
+[APP] frontApp='Software Update Scheduler' modal=0 win=0xec4d000 title='' ticks=3687
+[APP] frontApp='Finder' modal=0 win=0x9678c0 title='untitled' ticks=3687
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=3694
+[APP] frontApp='Finder' modal=0 win=0xad0460 title='Desktop' ticks=3696
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=3928
+[APP] frontApp='Folder Actions' modal=0 win=0xec4d000 title='' ticks=3930
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=3940
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=3942
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=3971
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=3972
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=3988
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=3991
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4001
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4002
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4031
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4032
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4048
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4051
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4061
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4062
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4091
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4092
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4108
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4111
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4121
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4122
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4151
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4152
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4168
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4171
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4181
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4182
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4211
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4212
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4228
+[APP] frontApp='Folder Actions' modal=0 win=0xec4d000 title='' ticks=4230
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4243
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4245
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4247
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4261
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4264
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4275
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4279
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4291
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4292
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4305
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4334
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4335
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4348
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4351
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4364
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4365
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4394
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4d000 title='' ticks=4395
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4408
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4d000 title='' ticks=4411
+[APP] frontApp='Finder' modal=0 win=0x10b8bd0 title='untitled' ticks=4416
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=4430
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='untitled' ticks=4817
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=4832
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='untitled' ticks=4847
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=4855
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='untitled' ticks=4855
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=5158
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='untitled' ticks=5158
+[APP] frontApp='SimpleText' modal=1 win=0xe4d24b0 title='' ticks=5427
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=5464
+[APP] frontApp='SimpleText' modal=1 win=0xe4d24b0 title='' ticks=5464
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='NSSTSmoke' ticks=5778
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=5792
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='NSSTSmoke' ticks=5801
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=5803
+[APP] frontApp='SimpleText' modal=0 win=0xe4d2300 title='NSSTSmoke' ticks=5803
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=6015
+[BOOT] host shutdown requested — ADB Power key down
+[POWER-RECEIPT] when=request kind=shutdown t=+0.0s phase=0 mods=none AF0=0000 verdict=none fw=010b8c80 app='Finder'
+[APP] frontApp='Finder' modal=1 win=0x10544c0 title='' ticks=6194
+[APP] frontApp='Finder' modal=0 win=0x10b8c80 title='Applications (Mac OS 9)' ticks=6234
+[BOOT] dialog cleared; awaiting guest OP_POWEROFF
+[POWER-RECEIPT] when=confirmed+20s kind=shutdown t=+0.0s phase=6 KeyMap=00 mods=none AF0=0000 verdict=none fw=0ec4d000 app='Software Update Engine'
+[HOST-QUIT] force request published; waiting for CPU unwind

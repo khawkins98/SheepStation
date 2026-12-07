@@ -1,0 +1,403 @@
+# assets.toml — the one declaration of every proprietary input a boot needs (#355).
+#
+# WHY THIS FILE EXISTS: asset paths used to be hardcoded absolute strings in at least four
+# places — ss-slot-boot.sh's built-in prefs heredoc, SheepShaver/Makefile's NW_ROM_PATH and
+# DISK_AUDIT_IMAGES, and every tools/prefs-templates/*.prefs — across three coexisting
+# conventions (repo-root assets/, /Users/Shared/macemu/, arbitrary prefs paths). A fresh
+# clone on another machine had no working default, and a missing asset surfaced as a
+# mid-boot failure (or, for the ATA image, a *warning* that burned the whole timeout).
+#
+# CONSUMED BY: tools/sheeplib/assets.py (the resolver) -> `sheep doctor` / `sheep boot`.
+# Boot profiles name these logical keys in their ASSETS= / ATA_IMAGE= lines, and
+# tools/prefs-templates/*.prefs reference them as `@asset:NAME@` placeholders, which
+# ss-slot-boot.sh expands when it renders a --prefs template (#361).
+#
+# RESOLUTION ORDER (first hit wins), per asset:
+#   1. an env var from this file's `env` list        — explicit override always wins
+#   2. repo-root assets/<filename>                   — the in-repo staging dir (git-ignored
+#                                                      binaries; see assets/README.md)
+#   3. ~/.config/sheep/assets.toml                   — per-machine [paths] name = "/abs/path"
+#   4. each entry in `legacy`                        — this machine's historical locations,
+#                                                      kept working so no existing recipe or
+#                                                      muscle memory breaks. `~` expands to the
+#                                                      current user's home, so a search default
+#                                                      here names no particular person (#2527)
+#   5. assets with `derive_from` only (#2527)        — a matching <sha256>.rom in the SheepStation
+#                                                      ROM cache (~/Library/Caches/SheepStation/
+#                                                      roms, or $NS_SHEEP_ROM_CACHE), else the ROM
+#                                                      is extracted from the `derive_from` asset
+#                                                      and cached there. `sheep doctor` prints the
+#                                                      source as [from ROM cache] or
+#                                                      [derived from iso-922].
+#
+# To keep media somewhere else, either set the asset's env var or add a line to
+# ~/.config/sheep/assets.toml:
+#     [paths]
+#     iso-922 = "/Volumes/Media/Mac OS 9.2.2 Universal.iso"
+# The same file's [dirs] table holds `dumps = "/path"`, the developer dumps root (#3646); it is
+# not an asset, and sheeplib/dumps.py (not this manifest) resolves it.
+# To rehearse a fresh clone's resolution on a machine that has staged copies, list asset names
+# in NS_SHEEP_ASSETS_IGNORE_STAGED (space/comma-separated): steps 2-4 are skipped for them, env
+# overrides still win. Nothing is moved or deleted.
+#
+# TIER (#2532): `tier = "supported"` marks the assets of the one supported Mac OS 9.2.2 path
+# (iso-922, rom-newworld-922); `sheep doctor` gates on those. Everything else defaults to
+# "advanced" -- other ROMs and media, research and maintainer disks -- and is reported as
+# optional, with how to get it, but never makes doctor say NOT READY.
+#
+# IDENTITY: `size` is checked whenever known (free). `md5` is checked automatically only for
+# assets at or below [defaults].md5_max_bytes — hashing a 671 MB ISO on every doctor run is
+# not free. `sheep doctor --deep` hashes everything regardless.
+#
+# NOTHING HERE IS COMMITTED AS A BINARY. Every asset below is Apple-copyrighted content
+# extracted from media you must legally own.
+
+version = 1
+
+[defaults]
+# 32 MiB: ROMs (~2.7 MB) and MacOS.elf (94 KB) are hashed by default; ISOs and disk images
+# (671 MB - 4 GB) are size-checked only unless --deep is given.
+md5_max_bytes = 33554432
+
+# ── ROMs ────────────────────────────────────────────────────────────────────────────────
+
+[assets.rom-newworld]
+role = "NewWorld Mac OS ROM 9.0.1 (2001) — the ROM every HEAVY/NewSheep boot runs"
+filename = "rom-newworld-9.0.1.rom"
+env = ["NS_SHEEP_ROM_NEWWORLD"]
+legacy = ["/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom"]
+size = 2763530
+md5 = "66210b4f71df8a580eb175f52b9d0f88"
+acquire = """
+Extract from a NewWorld Power Mac's Mac OS ROM file (System Folder -> 'Mac OS ROM',
+version 9.0.1, 2001-12-19). An unsupported ROM is caught before mutation/launch as
+[ROM-COMPAT-ADMISSION] REFUSED. See docs/planning/newsheep/ASSETS-AND-TOOLING.md."""
+
+[assets.rom-newworld-921]
+role = "NewWorld Mac OS ROM from Mac OS 9.2.1 media — admitted NanoKernel v02.24 family"
+filename = "rom-newworld-921-v02.24.rom"
+env = ["NS_SHEEP_ROM_NEWWORLD_921"]
+legacy = ["/Users/Shared/macemu/newworld-roms/2001-07-30 - Mac OS ROM 8.4.rom"]
+size = 2552522
+md5 = "f97d43821fea307578697a64b1705f8b"
+acquire = """
+Extract the `Mac OS ROM` file from Mac OS 9.2.1 media with
+`tools/rom-from-media.py`. The name reported inside this ROM is 8.4; its exact
+decoded NanoKernel schema is v02.24. #391 admits only this measured identity."""
+
+[assets.rom-newworld-922]
+role = "NewWorld Mac OS ROM from universal Mac OS 9.2.2 media — admitted NanoKernel v02.28 family"
+filename = "rom-newworld-922-v02.28.rom"
+env = ["NS_SHEEP_ROM_NEWWORLD_922"]
+legacy = ["/Users/Shared/macemu/newworld-roms/Mac OS ROM 9.2.2 Universal.rom"]
+size = 2782462
+md5 = "d69b40cf8fe0fa00c98c75dd41e888d4"
+# #2527: no file needs staging. Without one, the resolver reuses SheepStation's ROM cache or
+# extracts this exact identity from iso-922 (the same code `sheep rom-from-media` runs).
+derive_from = "iso-922"
+tier = "supported"
+acquire = """
+Nothing to do if iso-922 resolves: this ROM is extracted from the universal Mac OS 9.2.2
+installer automatically and cached (see `sheep doctor`). To pre-extract or stage it by hand,
+`sheep rom-from-media /path/to/9.2.2.iso` or `tools/rom-from-media.py`. #391 admits only
+this measured v02.28 identity and loads its matching 94,216-byte ROM-contained Trampoline."""
+
+[assets.rom-newworld-904-v0213]
+role = "Measured NewWorld ROM from Mac OS 9.0.4 media — NanoKernel v02.13 compatibility witness"
+filename = "rom-newworld-904-v02.13.rom"
+env = ["NS_SHEEP_ROM_NEWWORLD_904_V0213"]
+legacy = ["/Users/Shared/macemu/MacOS-ROM-9.0.4-G4-extracted.rom"]
+size = 2430604
+md5 = "97fae52ee255e1dc98d50ed77042804c"
+acquire = """
+Extract the `Mac OS ROM` file from the measured Mac OS 9.0.4 source media.
+The file must decode to SHA-256
+6aaa3be0f4783c70b2690e6621e54d4eef5e0068598bd27e32f1c466dca2fcbb
+and carry NanoKernel word 0x02130009. The shared decoded header is not an
+identity key. PR #438 landed this identity's exact 87/87 admission; the live
+compatibility status is tracked in issue #974 (#436 is closed)."""
+
+[assets.rom-newworld-91-v0221]
+role = "Measured NewWorld ROM from Mac OS 9.1 media \u2014 NanoKernel v02.21 compatibility witness"
+filename = "rom-newworld-91-v02.21.rom"
+env = ["NS_SHEEP_ROM_NEWWORLD_91_V0221"]
+legacy = ["/Users/Shared/macemu/newworld-roms/2000-11-03 - Mac OS ROM 6.1.rom"]
+size = 2448470
+md5 = "5e9a959067e1261d19427f983dd10162"
+acquire = """
+Extract the `Mac OS ROM` file from Mac OS 9.1 media you own (the retail install CD
+carries it; `sheep media wrap` handles the container losslessly). The file must decode
+to SHA-256
+30015cda600dcb387ff6a87a226885dafc3b2f22ee90e8958443c115a3b76cf7
+and carry NanoKernel word 0x0221000b. Registering an asset is NOT support: this ROM
+classifies 87/87 ADMITTED and is paired with its exact ROM-contained Trampoline manifest
+row. The matched Mac OS 9.1 System is iso-91; disk-ata-91 is its normalized ATA form.
+Status: issue #974."""
+
+[assets.rom-oldworld]
+role = "Mac OS ROM 1.1 (1998) — the paravirtual 8.6 path (internally NewWorld/CHRP)"
+filename = "rom-oldworld-1.1.rom"
+env = ["NS_SHEEP_ROM_OLDWORLD"]
+legacy = ["/Users/Shared/macemu/1998-07-21 - Mac OS ROM 1.1.rom"]
+size = 1900274
+md5 = "e0fc03faa589ee066c411b4603e0ac89"
+acquire = """
+Extract the Mac OS ROM 1.1 file used by the measured Mac OS 8.6 paravirtual path.
+Despite the historical asset name, rom-inspect classifies this decoded file as NewWorld;
+use rom-copland-tnt for the period-correct Power Mac 9500 experiment."""
+
+# Also the default ROM of `make test-rom` (tools/test-rom.sh, #1893): the ROM harness has no
+# decoder and needs exactly this kind of raw 4 MiB OldWorld image.
+[assets.rom-copland-tnt]
+role = "Power Mac 7200/7500/8500/9500 TNT ROM v1 — period-correct #995 Copland host"
+filename = "rom-copland-tnt-v1.rom"
+env = ["NS_SHEEP_ROM_COPLAND_TNT"]
+size = 4194304
+md5 = "dfebb8fdad4124e02608429d98bf349b"
+acquire = """
+A raw 4 MiB ROM dump from a Power Mac 7200/7500/8500/9500 you own. The internal
+ROM checksum is 0x96cd923d and rom-inspect must classify it as TNT."""
+
+[assets.system-753-install]
+role = "Apple System 7.5.3 full installer carrier — universal PCI-era #995 control source"
+filename = "system-753-install.dsk"
+env = ["NS_SHEEP_SYSTEM_753_INSTALL"]
+size = 67108864
+acquire = """
+Download Apple's nineteen English-North-American System 7.5.3 MacBinary parts, verify
+their published hashes, then place all nineteen decoded files (including Finder metadata
+and resource forks) on a classic-HFS carrier. This derived image is installation media,
+not a boot claim. See docs/planning/COPLAND-D11E4-SPIKE.md."""
+
+[assets.disk-copland-753]
+role = "Installed System 7.5.3 #995 positive-control disk for the copland-753-boot profile"
+filename = "copland-system-753-installed.dsk"
+env = ["NS_SHEEP_DISK_COPLAND_753"]
+size = 268435456
+acquire = """
+Derived, not sourced. Run the copland-753-install profile against a fresh disk-copland-spike,
+quit only after Apple's installer reports success, shut the guest down, then preserve the
+run-local target under this logical name. Record its hash in the #995 checkpoint."""
+
+# ── The Trampoline payload ──────────────────────────────────────────────────────────────
+
+[assets.trampoline-elf]
+role = "PowerPC MacOS image (Trampoline/NanoKernel payload) — extracted from the ROM since #357"
+# OPTIONAL since #357: the emulator extracts this parcel from the configured ROM when no file is
+# staged (verbatim at offset 20480 in the 9.0.1 ROM, identity-verified). Staging a file still works
+# and still wins — this entry exists so an explicitly staged or overridden copy is validated, not
+# because a user must obtain one. `sheep doctor` reports it as informational, never a blocker.
+optional = true
+filename = "MacOS.elf"
+# NS_M18_ASSET is the emulator's OWN override (trampoline_loader.h:37), so it must come
+# first: if it is set, that is genuinely the file the emulator will load.
+env = ["NS_M18_ASSET", "NS_SHEEP_TRAMPOLINE_ELF"]
+legacy = [
+    "/Users/Shared/macemu/newworld-roms/2001-12-19 - Mac OS ROM 9.0.1.rom.src/MacOS.elf",
+    "/tmp/newsheep/dump-9.0.1/MacOS.elf",
+]
+size = 94144
+md5 = "1300a95e1a243c582c6c7d619075075a"
+acquire = """
+You do NOT need to obtain this (#357): it is a parcel INSIDE the Mac OS ROM 9.0.1, and the
+emulator extracts it from the configured ROM when no file is staged (look for
+[S2B-ASSET-FROM-ROM]). Stage a file only to override — see assets/MacOS.elf.md.
+NOTE the second legacy path is under /tmp, which macOS purges; that purge cost a full day of
+mis-diagnosis in 2026-06 and is precisely why extraction now exists."""
+
+# ── Boot media ──────────────────────────────────────────────────────────────────────────
+
+[assets.iso-921]
+role = "Mac OS 9.2.1 installer ISO — the System the HEAVY boot and the QEMU oracle share (#160)"
+filename = "macos-921.iso"
+env = ["NS_SHEEP_ISO_921"]
+legacy = ["/Users/Shared/macemu/Apple Mac OS 9.2.1/macos_921_ppc.iso"]
+size = 671084544
+acquire = "A Mac OS 9.2.1 PPC installer CD image you own. Attached as `cdrom` in the HEAVY prefs."
+
+[assets.iso-904]
+role = "Mac OS 9.0.4 install media (apm-cd) — the System matched to the v02.13 ROM (#974 Stage A)"
+filename = "macos-904.toast"
+env = ["NS_SHEEP_ISO_904"]
+legacy = ["/Users/Shared/macemu/macos904.toast"]
+size = 679211008
+md5 = "b2baf42d81b5fb4f7e53649622861e39"
+acquire = """
+A Mac OS 9.0.4 PPC install CD image you own. `.toast` is not a barrier: `sheep media
+inspect` classifies by content and reports this one as apm-cd, blessed (dir id 6499),
+volume "Mac OS Internal Edition". The `Mac OS ROM` inside it decodes to SHA-256
+6aaa3be0f4783c70b2690e6621e54d4eef5e0068598bd27e32f1c466dca2fcbb — byte-identical to
+rom-newworld-904-v0213 — so this medium and that ROM are the pairing a real NewWorld Mac
+has. Attached as `cdrom` in the v02.13/9.0.4 prefs; disk-ata-904 is its wrapped ATA form."""
+
+[assets.iso-91]
+role = "Mac OS 9.1 install media (apm-cd) — the System matched to the v02.21 ROM (#974)"
+filename = "macos-91.toast"
+env = ["NS_SHEEP_ISO_91"]
+legacy = ["/Users/Shared/macemu/Mac OS 9.1.toast"]
+size = 585795584
+md5 = "9a994d3f7d9c947f3e144651f26defed"
+acquire = """
+Extract or image the Mac OS 9.1 retail install CD you own. `sheep media inspect`
+classifies this witness as a locked, blessed apm-cd volume named "Mac OS 9.1".
+Its System is the authentic match for rom-newworld-91-v0221; disk-ata-91 is the
+donor-free ATA normalization used by the faithful storage path."""
+
+[assets.disk-ata-91]
+role = "Bootable LOCKED ATA-wrapped form of iso-91 — the matched 9.1 boot volume for #974"
+filename = "boot-ata-91-locked.dsk"
+env = ["NS_SHEEP_ATA_DISK_91"]
+legacy = ["/Users/Shared/macemu/boot-ata-91-locked.dsk"]
+size = 585710080
+acquire = """
+Derived, not sourced. Normalize iso-91 into a profile-ready ATA image with
+  sheep media wrap /path/to/macos-91.toast -o boot-ata-91-locked.dsk
+The source has no ATA driver; wrap adds the DDM/APM and clean-room ATA driver.
+Keep it locked. `sheep boot` copies the asset per run and writes only to the copy."""
+
+[assets.disk-ata-921-classic-hfs]
+role = "#1151 park disk - the pinned Mac OS 9.2.1 classic-HFS ATA target for the VM-on investigation, and the QEMU oracle's QEMU_DISK_DERIVE source"
+filename = "target-921-classic-hfs.dsk"
+env = ["NS_SHEEP_ATA_DISK_921_CLASSIC_HFS"]
+legacy = ["/Users/Shared/macemu/target-921-classic-hfs.dsk"]
+size = 2147483648
+acquire = """
+Derived, not sourced, and its exact construction is NOT recorded in this repository - only its
+use is. Every #1151 result that names it was measured with `sheep boot --clone-ata`, i.e. against
+a COW clone, never the file itself; treat the original as read-only evidence. Its identity is
+load-bearing: results scoped to it (ROM v02.27 x VM-ON x this disk x 9.2.1) do not transfer to
+another medium, which is why it is registered here rather than left as a bare path.
+If it is lost, the #1151 measurements that cite it cannot be reproduced and must be re-scoped;
+reconstructing a 9.2.1 classic-HFS install would NOT restore the pinned identity.
+IRREPLACEABLE; the maintainer keeps a copy (sha256 06c2c258...) in the private asset store.
+What is known of its construction: docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md (#2527)."""
+
+[assets.disk-ata-904]
+role = "Bootable LOCKED ATA-wrapped form of iso-904 — the 9.0.4 boot volume for #974 Stage A"
+filename = "boot-ata-904-locked.dsk"
+env = ["NS_SHEEP_ATA_DISK_904"]
+legacy = ["/Users/Shared/macemu/boot-ata-904-locked.dsk"]
+acquire = """
+Derived, not sourced. Normalize iso-904 into a profile-ready ATA image with
+  sheep media wrap /path/to/macos904.toast -o boot-ata-904-locked.dsk
+`sheep media inspect` reports the raw .toast as "profile-ready no"; wrap adds the DDM/APM
+and the clean-room ATA boot driver. Stays LOCKED for the same reason disk-ata-921 does —
+the CD System's $76 ORIGINAL-MEDIA anti-copy gate keys off the write-protect state (#317).
+`sheep boot` copies this per-run and lets the emulator write to the COPY. No size/md5 is
+pinned: the wrap is reproducible from iso-904 but its output is not byte-pinned here."""
+
+[assets.iso-922]
+role = "Universal Mac OS 9.2.2 install media — v02.28 compatibility lifecycle source"
+filename = "macos-922-universal.iso"
+env = ["NS_SHEEP_ISO_922"]
+# Neutral search defaults (#2527): the shared media directory, then the archive's own file name
+# where a download usually lands. Elsewhere: $NS_SHEEP_ISO_922 or [paths] iso-922 in
+# ~/.config/sheep/assets.toml.
+legacy = [
+    "/Users/Shared/macemu/macos-922-universal.iso",
+    "~/Downloads/macos-922-uni/macos-922-uni.iso",
+    "~/Downloads/macos-922-uni.iso",
+]
+size = 607023104
+md5 = "2cfb856b1678336493301bec0a0ecdfa"
+tier = "supported"
+acquire = """
+The one asset the supported Mac OS 9.2.2 path needs: a universal Mac OS 9.2.2 installer
+image you own (607,023,104 bytes, md5 2cfb856b1678336493301bec0a0ecdfa). `sheep boot`,
+`make e2e`, the golden path and SheepStation all use it, and rom-newworld-922 is extracted
+from it automatically. docs/INSTALLER-MEDIA.md names the accepted image and how to check
+a candidate. Stage it as assets/macos-922-universal.iso at the repository root, or set
+NS_SHEEP_ISO_922=/path/to/it."""
+
+[assets.disk-ata-921]
+role = "Bootable LOCKED APM ATA disk — the faithful-ATA boot volume that reaches Finder (#314/#317)"
+filename = "boot-ata-921-locked.dsk"
+env = ["NS_SHEEP_ATA_DISK"]
+legacy = ["/Users/Shared/macemu/q314-bootable-ata-locked-20260723.dsk"]
+size = 671219712
+acquire = """
+Craft from a bootable bare-HFS image with
+`tools/craft-bootable-ata-disk.py --hfs BARE.dsk --out BOOT.dsk`; the generated
+clean-room ATA driver needs no proprietary driver donor. See
+docs/newworld-boot/HEAVY-BOOT-GUIDE.md and BOOT-MEDIA-FORMATS.md. Must stay LOCKED: the
+9.2.1 CD System's $76 ORIGINAL-MEDIA anti-copy gate keys off the write-protect state
+(#317). `sheep boot` copies this per-run and lets the emulator write to the COPY.
+The canonical file is the historical raw-splice craft (iso-921 + driver-donor-ata); the byte-exact
+recipe and its sha256 are in docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md."""
+
+[assets.driver-donor-ata]
+role = "HISTORICAL Apple_Driver_ATA prefix — retained only to reproduce the pre-#365 raw-splice experiment"
+filename = "driver-donor-ata-prefix.raw"
+env = ["NS_SHEEP_DRIVER_DONOR"]
+legacy = [
+    "/Users/Shared/macemu/driver-donor-ata-prefix.raw",
+    "/Users/Shared/macemu/q314-drive-setup-ata-donor-20260722.raw",
+    "/tmp/q314-drive-setup-ata-ro-20260722.raw",
+]
+size = 622592
+md5 = "64d9cc38b32922f8a0caa390c957e0a3"
+# OPTIONAL/HISTORICAL: neither boot nor donor-free `--hfs` crafting needs this.
+optional = true
+acquire = """
+No longer required. `craft-bootable-ata-disk.py --hfs` generates a DDM/APM and uses
+NewSheep's clean-room ATA driver. This 622592-byte prefix remains declared only so the
+historical `--driver-donor` / `--hfs-donor` compatibility mode and #359 observations can
+be reproduced. The earlier claim that its trailing bytes were install-time addresses is
+withdrawn; #365 established that they were inside the checksum-covered loaded image.
+See BOOT-MEDIA-FORMATS.md 'Historical driver-donor path'. Its own QEMU authoring is not recorded,
+so it cannot be rebuilt: see docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md."""
+
+[assets.disk-macos86]
+role = "Mac OS 8.6 HD image — the paravirtual boot used by oracle-86-cfm-watch and the 8.6 smoke path"
+filename = "macos86.dsk"
+env = ["NS_SHEEP_DISK_MACOS86"]
+legacy = ["/Users/Shared/macemu/macos86_fresh.dsk"]
+size = 4294967296
+acquire = """
+Install Mac OS 8.6 into a fresh disk image, or copy an existing one. The maintainer's
+macos86_fresh.dsk has no recorded build (IRREPLACEABLE); the maintainer keeps a copy (sha256
+f74fabe4...) in the private asset store. See
+docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md."""
+
+# ── Copland #995 System 7.5.3 staging target ───────────────────────────────────────
+
+[assets.disk-copland-spike]
+role = "Writable bare-HFS 256 MiB System 7.5 staging target for the Copland spike (#995)"
+filename = "copland-spike.dsk"
+env = ["NS_SHEEP_DISK_COPLAND_SPIKE"]
+size = 268435456
+acquire = """
+Create a fresh classic-HFS image: `tools/sheep media create OUTPUT --size 256M`, then
+`hformat -l "Copland Spike" OUTPUT` (Homebrew hfsutils). The slot wrapper copies this
+source for every run; never boot the source image directly. It is the System 7.5.3
+staging input for the copland-753-install profile."""
+
+[assets.disk-ata-921-photoshop]
+role = "VM-on measurement medium — the Mac OS 9.2.1 ATA volume every #1298/#1299/#1300 VM-on arm was measured on, and the boot disk of heavy-finder-v0227-vmon"
+filename = "photoshop701-clean-benchmark-v2.dsk"
+env = ["NS_SHEEP_ATA_DISK_921_PHOTOSHOP"]
+legacy = ["/Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk"]
+size = 2147483648
+acquire = """
+Derived, not sourced: a Mac OS 9.2.1 ATA volume with a clean Photoshop 7.0.1 benchmark
+workload installed. Its exact construction is not recorded in this repository — only its
+use is, and that use is load-bearing: the VM-ON-vs-VM-OFF outcomes in
+docs/newworld-boot/BOOT-PAIRING-MATRIX.md are medium-specific, so an arm run on a
+DIFFERENT 9.2.1 disk is not comparable to the recorded rows (memory:
+i1151_matched_arms_medium_confound). Keep it locked; `sheep boot` copies it per run and
+the emulator writes only to the copy. IRREPLACEABLE; the maintainer keeps a copy (sha256
+36044376...) in the private asset store. Its lineage, the scripted clean-master step and the
+9.2.1-vs-9.2.2 label question: docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md (#2527)."""
+
+# Optional installed fixture for the two apps-922 lanes, not installer media.
+# No byte identity is pinned: callers may supply their own suitable installed disk;
+# the live lanes still qualify the Sound panel / SimpleText behavior independently.
+[assets.disk-apps-922]
+role = "Installed Mac OS 9.2.2 productivity disk for Sound panel and SimpleText e2e"
+filename = "macos922-productivity-photoshop701-appleworks62.dsk"
+env = ["NS_E2E_APPS922_DISK", "NS_SHEEP_DISK_APPS_922"]
+legacy = ["/Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk"]
+acquire = """
+Supply an installed Mac OS 9.2.2 disk with volume 'untitled', Sound in System Folder/Control
+Panels and SimpleText in Applications (Mac OS 9). Set NS_E2E_APPS922_DISK or stage the
+filename in repo-root assets/. The lanes boot only a private clone, never this source."""

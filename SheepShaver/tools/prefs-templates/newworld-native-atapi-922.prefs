@@ -1,0 +1,13 @@
+# Native optical 9.2.2 acceptance: the ISO is attached only through
+# NS_M18_ATAPI_IMAGE, never through the legacy prefs CD path.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld

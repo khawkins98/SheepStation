@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/clip_macosx64.mm
+../../../shared/MacOSX/clip_macosx64.mm

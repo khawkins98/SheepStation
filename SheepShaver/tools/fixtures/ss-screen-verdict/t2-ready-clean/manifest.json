@@ -1,0 +1,232 @@
+{
+ "fixture_source": "/Users/Shared/macemu/dumps/i1691-ctct-20260919/T2/manifest.json",
+ "label": "ctct-T2",
+ "profile": "heavy-finder-v0227-vmon",
+ "screen_expect": "PARK_LIVE",
+ "frames": [
+  {
+   "file": "t030.png",
+   "sha256": "21be039ec42ec5e8513f4b8f426090fc88d88a23d000e6c298eae3d5983890e0",
+   "region_sha256": "e68e240641874bd318b095d5d2fdce207352bb8a6d2ba68b6f7e7a3b92543d59",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t090.png",
+   "sha256": "a60e695ad8f6ba2f97fa3a195d1072d1b6f2e7fb99fdb0e71f75be6561643b2b",
+   "region_sha256": "c3df303f08c1446e5e46a82db090d88bd03ee29811beadcf0c598faf6d2b041e",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t150.png",
+   "sha256": "f9511ddd07085b7f2d303bc3cf010d28cddff4d841ee96fb8969268236ff1df4",
+   "region_sha256": "4702c2214e8aa9e26d86d3b084eeb4b68dbaaf0511e823278b97e43928b68761",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t210.png",
+   "sha256": "32520a4fb29a9465f8d48443c08dca976f30f5e0cbca3f1f8eb13d07e4004cca",
+   "region_sha256": "d545ea18ec1e94790cf631150fd0b69928d5c8dab2902d31b380fa76fb66872d",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t270.png",
+   "sha256": "1c9437cd72b8a171ac5fa3b3f34ba45fbf6b5a13f7d27bd70160b9b26da8c56d",
+   "region_sha256": "40539a5a25184fae6659748a83c9c99f3dc6268826f0903f907a2ce5768efafb",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t330.png",
+   "sha256": "d8e5c89e76fa6a62f68d2f80508ed855e70163ba202ad63989ac826f2dd75569",
+   "region_sha256": "731ac6a5d4f565d0539047a99764d22dc9375424f78fd5dde62aee62bb1e6405",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t390.png",
+   "sha256": "3af90f0480d330103eaecf8e7206fc276ad8c8d231247193159a9d7113166aee",
+   "region_sha256": "88fdf5c78753e080d9c932e43172af8907ac08050da8dd81d0a517f4e47a89f4",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t450.png",
+   "sha256": "2bf18fc40c7b5fada6d52000d53a85148d85d7e96a45c444142a45556b39d32e",
+   "region_sha256": "345a9fb6fc9ce09ddca4bb2618edb35bd34a031101d350d06640f240582101b1",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t510.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t570.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t630.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t690.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t750.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t810.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t870.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  },
+  {
+   "file": "t895.png",
+   "sha256": "6357d5d794a943613b19224ab3f241bb8baeea053d58aba8c93ffd96b46c6ca0",
+   "region_sha256": "d461d10165bc20535d519c7e1ec542a398c22ff2001249c75be2e756e175c401",
+   "region_exclude_rects": [
+    [
+     96,
+     89,
+     448,
+     126
+    ]
+   ],
+   "region_hashed_pixel_fraction": 0.81625
+  }
+ ]
+}

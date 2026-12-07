@@ -1,0 +1,32 @@
+{
+  "schema": "native-installer-copy-timeline/1",
+  "events": [
+    {
+      "event": "phase-entry"
+    },
+    {
+      "event": "Start-advertised"
+    },
+    {
+      "event": "Start-action-submitted"
+    },
+    {
+      "event": "post-start-state-observed"
+    },
+    {
+      "event": "copy-completed"
+    },
+    {
+      "event": "terminal-success"
+    }
+  ],
+  "lastSemanticState": {
+    "state": {
+      "signature": "|Continue,Quit",
+      "buttons": [
+        "Continue",
+        "Quit"
+      ]
+    }
+  }
+}

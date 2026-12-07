@@ -1,0 +1,101 @@
+{
+  "schema": "newworld-512-pmdt-offline-design/1",
+  "status": "RETIRED offline design: the actual Trampoline expands a separate original NK; a measured 256 MiB CAFPM entry uses guest-generated maps, not this adapter. Retained as a byte-fit study; never install it as a runtime prerequisite.",
+  "rom_family": "v02.28",
+  "ram_bytes": 536870912,
+  "stub_rom_offset": "0x30d600",
+  "reservation_bytes": 136,
+  "call_word_index": 30,
+  "call_word": "MUST be derived from the sealed plan's validated CAFPM target",
+  "extra_scratch": [
+    "KDP+0x914..0x917",
+    "KDP+0x938..0x93f"
+  ],
+  "words": [
+    "7c0802a6",
+    "90010910",
+    "7c0902a6",
+    "90010914",
+    "3d000000",
+    "6108ffff",
+    "91010920",
+    "91010928",
+    "91010930",
+    "91010938",
+    "39200002",
+    "91210924",
+    "3d201000",
+    "61290002",
+    "91210934",
+    "39200200",
+    "9121092c",
+    "9121093c",
+    "39010920",
+    "91010080",
+    "39010930",
+    "91010088",
+    "39010938",
+    "39210088",
+    "3800000e",
+    "7c0903a6",
+    "95090008",
+    "4200fffc",
+    "80010914",
+    "7c0903a6",
+    null,
+    "80010910",
+    "7c0803a6",
+    "4e800020"
+  ],
+  "descriptor_design": [
+    {
+      "offset": "0x920",
+      "page_index": 0,
+      "page_count_minus_one": 65535,
+      "retired_unqualified_word_2": "0x00000002"
+    },
+    {
+      "offset": "0x928",
+      "page_index": 0,
+      "page_count_minus_one": 65535,
+      "retired_unqualified_word_2": "0x00000200"
+    },
+    {
+      "offset": "0x930",
+      "page_index": 0,
+      "page_count_minus_one": 65535,
+      "retired_unqualified_word_2": "0x10000002"
+    },
+    {
+      "offset": "0x938",
+      "page_index": 0,
+      "page_count_minus_one": 65535,
+      "retired_unqualified_word_2": "0x00000200"
+    }
+  ],
+  "segment_pointers": [
+    "0x920",
+    "0x930",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938",
+    "0x938"
+  ],
+  "limits": [
+    "No executable blob is emitted; the deliberately missing BL prevents accidental use.",
+    "This retired prototype was never installed; current runtime admission and UI changes are separately described in README.md.",
+    "Descriptor fit does not prove scratch ownership, bank topology, reserve agreement or guest boot.",
+    "CTR is restored before CAFPM; CR-setting instructions are absent. Other caller scratch inputs remain unqualified."
+  ],
+  "descriptor_correction": "WITHDRAWN: the second descriptor word encodes a rotated FreePageList pointer plus flags, not a physical RAM base. These retired words are only the original byte-fit proposal, not valid runtime geometry."
+}

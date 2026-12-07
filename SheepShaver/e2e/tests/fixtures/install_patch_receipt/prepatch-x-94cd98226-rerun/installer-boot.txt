@@ -1,0 +1,4 @@
+[SYSV] osVersion=0x0922 (9.2.2)
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3430
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=3471
+[APP] frontApp='Apple Software Restore' modal=0 win=0x0 title='' ticks=4756

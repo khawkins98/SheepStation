@@ -29,8 +29,9 @@
 #import "DiskType.h"
 
 #include <unistd.h>
+#include "ns_term_route.h"   // #2958: NsTermRouteChildScope around system()
 
-#include "SDL.h"
+#include "my_sdl.h"
 
 // NSInteger was added in 10.5 SDK.
 #if MAC_OS_X_VERSION_MIN_REQUIRED < 1050
@@ -312,7 +313,11 @@ static NSString *makeRelativeIfNecessary(NSString *path)
     if (size >= 0 && size <= 10000) {
       char cmd[1024];
       snprintf(cmd, sizeof(cmd), "dd if=/dev/zero \"of=%s\" bs=1024k count=%d", [[save filename] UTF8String], [diskSaveSizeField intValue]);
-      int ret = system(cmd);
+      int ret;
+      {
+        NsTermRouteChildScope term_scope;   // #2958: child must not inherit a blocked SIGTERM
+        ret = system(cmd);
+      }
       if (ret == 0) {
         DiskType *d = [[[DiskType alloc] init] autorelease];
         [d setPath:makeRelativeIfNecessary([save filename])];

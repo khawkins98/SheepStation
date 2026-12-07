@@ -1,0 +1,46 @@
+diff --git a/dist/cjs/index.js b/dist/cjs/index.js
+index 199d9ee179defe66f659ca67246db54a34e175ca..48ab46ee02a764f9301421dc9372d6f8d1209298 100644
+--- a/dist/cjs/index.js
++++ b/dist/cjs/index.js
+@@ -3934,14 +3934,16 @@ class TauriWorkerService {
+                 const mrBrowser = this.browser;
+                 for (const instanceName of mrBrowser.instances) {
+                     try {
+-                        await restoreAllMocks.call({ browser: mrBrowser.getInstance(instanceName) });
++                        const instance = mrBrowser.getInstance(instanceName);
++                        if (instance.sessionId)
++                            await restoreAllMocks.call({ browser: instance });
+                     }
+                     catch (instanceError) {
+                         log$1.warn(`Failed to restore mocks on instance ${instanceName}:`, instanceError);
+                     }
+                 }
+             }
+-            else if (this.browser) {
++            else if (this.browser?.sessionId) {
+                 await restoreAllMocks.call({ browser: this.browser });
+             }
+             mockStore.clear();
+diff --git a/dist/esm/index.js b/dist/esm/index.js
+index 96bcb93875968ed51ed17cc9ceeca59eacc20bf1..cedbf12ddbb248c5784e8fe0b3ec6176305d2f54 100644
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -3930,14 +3930,16 @@ class TauriWorkerService {
+                 const mrBrowser = this.browser;
+                 for (const instanceName of mrBrowser.instances) {
+                     try {
+-                        await restoreAllMocks.call({ browser: mrBrowser.getInstance(instanceName) });
++                        const instance = mrBrowser.getInstance(instanceName);
++                        if (instance.sessionId)
++                            await restoreAllMocks.call({ browser: instance });
+                     }
+                     catch (instanceError) {
+                         log$1.warn(`Failed to restore mocks on instance ${instanceName}:`, instanceError);
+                     }
+                 }
+             }
+-            else if (this.browser) {
++            else if (this.browser?.sessionId) {
+                 await restoreAllMocks.call({ browser: this.browser });
+             }
+             mockStore.clear();

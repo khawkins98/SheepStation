@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/my_sdl.h
+../../../shared/include/my_sdl.h

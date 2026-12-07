@@ -1,0 +1,18 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  [0] ''                             dialog   ( 124, 214)-( 514, 284) CLICKABLE dialog active <- FRONT
+      - button     'Cancel' [actionable]
+      - control    ''
+      - staticText '' [unavailable:no-length-source]
+      - userItem   '' [unavailable:type-has-no-live-source]
+      - staticText '' [unavailable:no-length-source]
+  [1] 'Install Macintosh Software'   document (  66, 108)-( 572, 406) CLICKABLE
+      - control    ''
+      - control    ''
+      - button     'Customize'
+      - button     'Options…'
+      - button     'Go Back'
+      - button     'Start'
+  [2] 'Help'                         document (   0,   0)-(   0,   0) blocked   hidden
+      - control    '' [HIDDEN]
+      - button     'Save…'
+      - button     'Print…'

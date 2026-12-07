@@ -1,0 +1,5 @@
+{
+  "schema": "native-installer-copy-stage/1",
+  "outcome": "copy-deadline-expired",
+  "error": "installer copy deadline expired (elapsed=2400.9s, timeout=2400.0s; guest still running)"
+}

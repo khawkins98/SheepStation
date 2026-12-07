@@ -1,0 +1,28 @@
+# heavy-finder-v0224 — the ONLY thing this template changes versus ss-slot-boot.sh's
+# BUILT-IN newworld prefs is the `rom` line. Every other line below is a verbatim copy of
+# the built-in block (ss-slot-boot.sh "Built-in default", ~line 890), so a
+# heavy-finder-v0224 vs heavy-finder-v0227 comparison has ONE variable: the ROM family.
+#
+# WHY A TEMPLATE IS REQUIRED AT ALL: `ASSETS=` does NOT select the ROM. `sheep boot` reads
+# NS_SLOT_ROM from the asset named literally `rom-newworld` (tools/sheep:1112), and the
+# wrapper's built-in prefs otherwise hardcodes the 9.0.1 path. A profile that only overrode
+# ASSETS= was measured on 2026-09-02 still reporting
+#   [S2B-ROM-ADMITTED] family=v02.27 ... ROM-file-md5=66210b4f71df8a580eb175f52b9d0f88
+# i.e. the 9.0.1 ROM. The prefs template is the only thing that actually selects the ROM.
+#
+# ⚠ DELIBERATELY NOT `newworld-v0224-921.prefs`. That template (written for the reverted
+# 2026-09-02 default flip and referenced by nothing) also adds vncserver/screen/
+# displaycolordepth/nosound/idlewait lines that the built-in block does not emit. Using it
+# would have made the v0224-vs-v0227 delta five settings wide instead of one.
+#
+# ⚠ A profile carrying PREFS= bypasses ss-slot-boot.sh's built-in block entirely, so `--gui`
+# loses that block's GUI extras (hardcursor / screen win/1024/768 / displaycolordepth 32 /
+# nosound false). Its other effects still apply (vnc keys stripped, TIMEOUT=0, EXPECT
+# cleared) and no vncserver is set here, so a window does open -- just degraded. Same
+# limitation as every other PREFS= profile (newworld-e2e*, heavy-ata-aim-addbus-v0213-904).
+rom @asset:rom-newworld-921@
+cdrom @asset:iso-921@
+bootdriver -62
+ramsize 268435456
+nogui true
+machine newworld

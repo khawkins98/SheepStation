@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/serial_defs.h
+../../../shared/include/serial_defs.h

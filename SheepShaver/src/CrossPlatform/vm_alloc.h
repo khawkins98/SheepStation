@@ -1,1 +1,1 @@
-../../../BasiliskII/src/CrossPlatform/vm_alloc.h
+../../../shared/CrossPlatform/vm_alloc.h

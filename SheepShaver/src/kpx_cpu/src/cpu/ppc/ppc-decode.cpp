@@ -23,6 +23,10 @@
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
+#ifdef SHEEPSHAVER
+#include "ns_cpu_model.h"
+extern uint32 PVR;
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -87,6 +91,9 @@
 #define EXECUTE_VECTOR_ARITH(OP, VD, VA, VB, VC) \
 &powerpc_cpu::execute_vector_arith<op_##OP, operand_vD_##VD, operand_vA_##VA, operand_vB_##VB, operand_vC_##VC, fake_bit_field< bool, false >, 0 >
 
+#define EXECUTE_VECTOR_DIRECTIONAL_ROUND(OP) \
+&powerpc_cpu::execute_vector_directional_round<op_##OP>
+
 #define EXECUTE_VECTOR_ARITH_MIXED(OP, VD, VA, VB, VC) \
 &powerpc_cpu::execute_vector_arith_mixed<op_##OP, operand_vD_##VD, operand_vA_##VA, operand_vB_##VB, operand_vC_##VC>
 
@@ -98,6 +105,9 @@
 
 #define EXECUTE_VECTOR_COMPARE(OP, VD, VA, VB, C1) \
 &powerpc_cpu::execute_vector_arith<op_##OP, operand_vD_##VD, operand_vA_##VA, operand_vB_##VB, operand_vC_NONE, vRC_BIT_G, C1>
+
+#define EXECUTE_VECTOR_FP_COMPARE(OP, C1) \
+&powerpc_cpu::execute_vector_fp_compare<op_##OP, C1>
 
 #define EXECUTE_VECTOR_PACK(VD, VA, VB) \
 &powerpc_cpu::execute_vector_pack<operand_vD_##VD, operand_vA_##VA, operand_vB_##VB>
@@ -411,7 +421,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  A_form, 63, 29, CFLOW_NORMAL
 	},
 	{ "fmadds",
-	  EXECUTE_FP_ARITH(float, fmadd, RD, RA, RC, RB, RC_BIT_G, true),
+	  EXECUTE_FP_ARITH(float, fmadds, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMADDS),
 	  A_form, 59, 29, CFLOW_NORMAL
 	},
@@ -426,7 +436,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  A_form, 63, 28, CFLOW_NORMAL
 	},
 	{ "fmsubs",
-	  EXECUTE_FP_ARITH(float, fmsub, RD, RA, RC, RB, RC_BIT_G, true),
+	  EXECUTE_FP_ARITH(float, fmsubs, RD, RA, RC, RB, RC_BIT_G, true),
 	  PPC_I(FMSUBS),
 	  A_form, 59, 28, CFLOW_NORMAL
 	},
@@ -509,6 +519,11 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  EXECUTE_0(isync),
 	  PPC_I(ISYNC),
 	  X_form, 19, 150, CFLOW_NORMAL
+	},
+	{ "rfi",
+	  EXECUTE_0(rfi),
+	  PPC_I(RFI),
+	  XL_form, 19, 50, CFLOW_BRANCH
 	},
 	{ "lbz",
 	  EXECUTE_LOADSTORE(nop, RA_or_0, D, true, 1, false, false),
@@ -725,6 +740,54 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  PPC_I(MFMSR),
 	  X_form, 31, 83, CFLOW_NORMAL
 	},
+	// Wave 0: SR/MSR stored-state ops (previously execute_illegal).
+	// xo numbers verified against in-tree ppc-dis.c.
+	{ "mtmsr",
+	  EXECUTE_0(mtmsr),
+	  PPC_I(MTMSR),
+	  X_form, 31, 146, CFLOW_NORMAL
+	},
+	{ "mtsr",
+	  EXECUTE_0(mtsr),
+	  PPC_I(MTSR),
+	  X_form, 31, 210, CFLOW_NORMAL
+	},
+	{ "mtsrin",
+	  EXECUTE_0(mtsrin),
+	  PPC_I(MTSRIN),
+	  X_form, 31, 242, CFLOW_NORMAL
+	},
+	{ "mfsr",
+	  EXECUTE_0(mfsr),
+	  PPC_I(MFSR),
+	  X_form, 31, 595, CFLOW_NORMAL
+	},
+	{ "mfsrin",
+	  EXECUTE_0(mfsrin),
+	  PPC_I(MFSRIN),
+	  X_form, 31, 659, CFLOW_NORMAL
+	},
+	/* #1621 S3: tlbie/tlbia/tlbsync, previously undecoded (design §3.3, Q8: the NK
+	 * issues tlbie at 7 sites and tlbsync at 6, all silently dropped as illegal).
+	 * CFLOW_TRAP is the "invalid" entry's flow, deliberately: with NS_M18_XLATE unset
+	 * each executor is exactly execute_illegal(opcode), so a decode-cache block must
+	 * also end where it ended before, or an unarmed run would not be byte-identical
+	 * in its block structure.  xo numbers: tlbie 306, tlbia 370, tlbsync 566 (PEM). */
+	{ "tlbie",
+	  EXECUTE_0(tlbie),
+	  PPC_I(TLBIE),
+	  X_form, 31, 306, CFLOW_TRAP
+	},
+	{ "tlbia",
+	  EXECUTE_0(tlbia),
+	  PPC_I(TLBIA),
+	  X_form, 31, 370, CFLOW_TRAP
+	},
+	{ "tlbsync",
+	  EXECUTE_0(tlbsync),
+	  PPC_I(TLBSYNC),
+	  X_form, 31, 566, CFLOW_TRAP
+	},
 	{ "mfspr",
 	  EXECUTE_1(mfspr, operand_SPR),
 	  PPC_I(MFSPR),
@@ -848,7 +911,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "sc",
 	  EXECUTE_0(syscall),
 	  PPC_I(SC),
-	  SC_form, 17, 0, CFLOW_NORMAL
+	  SC_form, 17, 0, CFLOW_TRAP    /* rev 2 F1: absolute-PC sc must end the decoded block */
 	},
 	{ "slw",
 	  EXECUTE_SHIFT(shll, RA, RS, RB, andi<0x3f>, CA_BIT_0, RC_BIT_G),
@@ -909,6 +972,11 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  EXECUTE_FP_LOADSTORE(RA_or_0, RB, false, true, false),
 	  PPC_I(STFDX),
 	  X_form, 31, 727, CFLOW_NORMAL
+	},
+	{ "stfiwx",
+	  &powerpc_cpu::execute_fp_loadstore<operand_RA_or_0, operand_RB, false, false, false, true>,
+	  PPC_I(STFIWX),
+	  X_form, 31, 983, CFLOW_NORMAL
 	},
 	{ "stfs",
 	  EXECUTE_FP_LOADSTORE(RA_or_0, D, false, false, false),
@@ -1081,7 +1149,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 384, CFLOW_NORMAL
 	},
 	{ "vaddfp",
-	  EXECUTE_VECTOR_ARITH(fadds, V4SF, V4SF, V4SF, NONE),
+	  &powerpc_cpu::execute_vaddfp,
 	  PPC_I(VADDFP),
 	  VX_form, 4, 10, CFLOW_NORMAL
 	},
@@ -1181,12 +1249,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 778, CFLOW_NORMAL
 	},
 	{ "vcmpbfp",
-	  EXECUTE_VECTOR_COMPARE(cmpbfp, V4SI, V4SF, V4SF, 0),
+	  EXECUTE_VECTOR_FP_COMPARE(cmpbfp, 0),
 	  PPC_I(VCMPBFP),
 	  VXR_form, 4, 966, CFLOW_NORMAL
 	},
 	{ "vcmpeqfp",
-	  EXECUTE_VECTOR_COMPARE(cmp_eq<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_VECTOR_FP_COMPARE(cmp_eq<float>, 1),
 	  PPC_I(VCMPEQFP),
 	  VXR_form, 4, 198, CFLOW_NORMAL
 	},
@@ -1206,12 +1274,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VXR_form, 4, 134, CFLOW_NORMAL
 	},
 	{ "vcmpgefp",
-	  EXECUTE_VECTOR_COMPARE(cmp_ge<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_VECTOR_FP_COMPARE(cmp_ge<float>, 1),
 	  PPC_I(VCMPGEFP),
 	  VXR_form, 4, 454, CFLOW_NORMAL
 	},
 	{ "vcmpgtfp",
-	  EXECUTE_VECTOR_COMPARE(cmp_gt<float>, V4SI, V4SF, V4SF, 1),
+	  EXECUTE_VECTOR_FP_COMPARE(cmp_gt<float>, 1),
 	  PPC_I(VCMPGTFP),
 	  VXR_form, 4, 710, CFLOW_NORMAL
 	},
@@ -1256,22 +1324,22 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 906, CFLOW_NORMAL
 	},
 	{ "vexptefp",
-	  EXECUTE_VECTOR_ARITH(exp2, V4SF, NONE, V4SF, NONE),
+	  &powerpc_cpu::execute_vector_explog<op_exp2>,
 	  PPC_I(VEXPTEFP),
 	  VX_form, 4, 394, CFLOW_NORMAL
 	},
 	{ "vlogefp",
-	  EXECUTE_VECTOR_ARITH(log2, V4SF, NONE, V4SF, NONE),
+	  &powerpc_cpu::execute_vlogefp,
 	  PPC_I(VLOGEFP),
 	  VX_form, 4, 458, CFLOW_NORMAL
 	},
 	{ "vmaddfp",
-	  EXECUTE_VECTOR_ARITH(vmaddfp, V4SF, V4SF, V4SF, V4SF),
+	  &powerpc_cpu::execute_vmaddfp,
 	  PPC_I(VMADDFP),
 	  VA_form, 4, 46, CFLOW_NORMAL
 	},
 	{ "vmaxfp",
-	  EXECUTE_VECTOR_ARITH(max<float>, V4SF, V4SF, V4SF, NONE),
+	  &powerpc_cpu::execute_vmaxfp,
 	  PPC_I(VMAXFP),
 	  VX_form, 4, 1034, CFLOW_NORMAL
 	},
@@ -1316,7 +1384,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VA_form, 4, 33, CFLOW_NORMAL
 	},
 	{ "vminfp",
-	  EXECUTE_VECTOR_ARITH(min<float>, V4SF, V4SF, V4SF, NONE),
+	  &powerpc_cpu::execute_vminfp,
 	  PPC_I(VMINFP),
 	  VX_form, 4, 1098, CFLOW_NORMAL
 	},
@@ -1456,7 +1524,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 72, CFLOW_NORMAL
 	},
 	{ "vnmsubfp",
-	  EXECUTE_VECTOR_ARITH(vnmsubfp, V4SF, V4SF, V4SF, V4SF),
+	  &powerpc_cpu::execute_vnmsubfp,
 	  PPC_I(VNMSUBFP),
 	  VA_form, 4, 47, CFLOW_NORMAL
 	},
@@ -1521,12 +1589,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 206, CFLOW_NORMAL
 	},
 	{ "vrefp",
-	  EXECUTE_VECTOR_ARITH(fres, V4SF, NONE, V4SF, NONE),
+	  &powerpc_cpu::execute_vrefp,
 	  PPC_I(VREFP),
 	  VX_form, 4, 266, CFLOW_NORMAL
 	},
 	{ "vrfim",
-	  EXECUTE_VECTOR_ARITH(frsim, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_VECTOR_DIRECTIONAL_ROUND(frsim),
 	  PPC_I(VRFIM),
 	  VX_form, 4, 714, CFLOW_NORMAL
 	},
@@ -1536,7 +1604,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 522, CFLOW_NORMAL
 	},
 	{ "vrfip",
-	  EXECUTE_VECTOR_ARITH(frsip, V4SF, NONE, V4SF, NONE),
+	  EXECUTE_VECTOR_DIRECTIONAL_ROUND(frsip),
 	  PPC_I(VRFIP),
 	  VX_form, 4, 650, CFLOW_NORMAL
 	},
@@ -1561,7 +1629,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 132, CFLOW_NORMAL
 	},
 	{ "vrsqrtefp",
-	  EXECUTE_VECTOR_ARITH(frsqrte, V4SF, NONE, V4SF, NONE),
+	  &powerpc_cpu::execute_vrsqrtefp,
 	  PPC_I(VRSQRTEFP),
 	  VX_form, 4, 330, CFLOW_NORMAL
 	},
@@ -1676,7 +1744,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 1408, CFLOW_NORMAL
 	},
 	{ "vsubfp",
-	  EXECUTE_VECTOR_ARITH(fsubs, V4SF, V4SF, V4SF, NONE),
+	  &powerpc_cpu::execute_vsubfp,
 	  PPC_I(VSUBFP),
 	  VX_form, 4, 74, CFLOW_NORMAL
 	},
@@ -1787,6 +1855,13 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	}
 };
 
+#ifdef SHEEPSHAVER
+/* Entries init_decoder_entry() routed through execute_vec_gated (#1286). The
+ * decoder is built once per CPU object; the arming receipt prints once. */
+static unsigned s_vec_gate_wrapped = 0;
+void ns_vec_gate_register_summary(void);   /* ppc-cpu.cpp */
+#endif
+
 void powerpc_cpu::init_decoder()
 {
 	const int ii_count = sizeof(powerpc_ii_table)/sizeof(powerpc_ii_table[0]);
@@ -1798,12 +1873,78 @@ void powerpc_cpu::init_decoder()
 		const instr_info_t * ii = &powerpc_ii_table[i];
 		init_decoder_entry(ii);
 	}
+#ifdef SHEEPSHAVER
+	/* #1286 NS_VEC_GATE: one arming receipt per process. `wrapped` is the
+	 * number of decode entries routed through execute_vec_gated(); 0 while
+	 * requested would mean the gate is armed but can check nothing. */
+	static bool s_vec_gate_reported = false;
+	if (!s_vec_gate_reported) {
+		s_vec_gate_reported = true;
+		if (ns_vec_gate::any_enabled()) {
+			const unsigned wrapped = s_vec_gate_wrapped;
+			ns_vec_gate_register_summary();
+			ns_vec_gate::Source vsrc = ns_vec_gate::Source::Default, fsrc = vsrc;
+			ns_vec_gate::requested(&vsrc);
+			ns_vec_gate::fp_requested(&fsrc);
+			if (ns_vec_gate::enabled())
+				fprintf(stderr, "[VEC-GATE] armed (%s): MSR[VEC] gates AltiVec decode entries; "
+				        "F20 enters the NK handler named by [SPRG3+0x3c] (#1286)\n",
+				        ns_vec_gate::source_name(vsrc));
+			if (ns_vec_gate::fp_enabled())
+				fprintf(stderr, "[FP-GATE] armed (%s): MSR[FP] gates FP decode entries; "
+				        "0x800 enters the NK handler named by [SPRG3+0x20] (#2053)\n",
+				        ns_vec_gate::source_name(fsrc));
+			fprintf(stderr, "[VEC-GATE] wrapped %u decode entries (vec=%d fp=%d); the A64 JIT "
+			        "compiles gated words natively behind one MSR test per block\n", wrapped,
+			        ns_vec_gate::enabled() ? 1 : 0, ns_vec_gate::fp_enabled() ? 1 : 0);
+		}
+		if (!ns_vec_gate::any_enabled()) {
+			ns_vec_gate::Source vsrc = ns_vec_gate::Source::Default;
+			ns_vec_gate::requested(&vsrc);
+			fprintf(stderr, "[VEC-GATE] off: NS_VEC_GATE/NS_FP_GATE opted out (%s)\n",
+			        ns_vec_gate::source_name(vsrc));
+		}
+		/* #2210: the "[VEC-GATE] REFUSED: NS_M18_VECTOR_LANE=1 is also armed" line
+		 * went with the retired research lane; armed_at_start() no longer has a
+		 * conflict input, so requested-but-not-enabled cannot occur here. */
+	}
+#endif
 }
 
 void powerpc_cpu::init_decoder_entry(const instr_info_t * ii)
 {
 	ii_table.push_back(*ii);
 	const ii_index_t ii_index = ii_table.size() - 1;
+#ifdef SHEEPSHAVER
+	const uint32 rep = (uint32(ii->opcode) << 26) |
+		(ii->opcode == 31 ? (uint32(ii->xo) << 1) : 0u);
+	/* #3599: G3/750 ((PVR >> 16) == 8) has no AltiVec unit (or dst/dstst/dss);
+	 * decode AltiVec entries as illegal + CFLOW_TRAP so blocks terminate at them
+	 * and route through execute_illegal() instead of executing or trapping F20. */
+	const bool g3_altivec_illegal =
+		ii->format != INVALID_form &&
+		ns_cpu_model_is_g3_pvr((uint32_t)PVR) &&
+		ns_cpu_model_is_altivec_opcode(rep);
+	if (g3_altivec_illegal) {
+		ii_table.back().execute = EXECUTE_0(illegal);
+		ii_table.back().cflow = CFLOW_TRAP;
+	}
+	/* #1286 NS_VEC_GATE (default off). Keep the real handler at the same index
+	 * and point a gated AltiVec entry at the MSR[VEC] wrapper. Doing it here,
+	 * once, means every lane that decodes through ii_table sees the gate; no
+	 * per-handler edits can miss a template instantiation. The representative
+	 * opcode carries only the primary opcode and, for 31, the X-form XO, which
+	 * is all is_gated() reads. NS_FP_GATE (#2053) routes FP entries through the
+	 * same wrapper, which picks the enable bit from the opcode. */
+	if (ns_vec_gate::any_enabled()) {
+		vec_gate_real.push_back(ii_table.back().execute);
+		assert(vec_gate_real.size() == ii_table.size());
+		if (!g3_altivec_illegal && ii->format != INVALID_form && ns_vec_gate::is_gated(rep)) {
+			ii_table.back().execute = execute_fn(&powerpc_cpu::execute_vec_gated);
+			++s_vec_gate_wrapped;
+		}
+	}
+#endif
 
 	assert((ii->format == INVALID_form && ii_index == 0) ||
 		   (ii->format != INVALID_form && ii_index != 0) );

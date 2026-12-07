@@ -1,0 +1,136 @@
+/**
+ * "Insert Guest Tools" (#3757): when it is offered, and what it says.
+ *
+ * Guest Tools is a general package of things installed into the guest; the SheepSSL certificate
+ * is its first component. So the item is not SheepSSL-gated: it is enabled when the Mac is
+ * running and its CD drive is empty. Each component says for itself whether it applies to this
+ * Mac (the backend's `guest_tools_status`), and the note under the item repeats that.
+ *
+ * Why only while running: a disc in the drive at startup makes the ROM try to boot it
+ * (docs/dev/SHEEPSSL-BRIDGE-SPIKE.md), so Guest Tools only ever goes in through the running
+ * Mac's optical-insert path, the one the Software Library uses. Why only with an empty drive:
+ * the item never ejects anything on its own. The backend (`guest_tools_insert_refusal` in
+ * main.rs) re-checks both with the same sentences.
+ */
+import { REFUSALS } from "./refusals.ts";
+import { opticalRefusalKey } from "./device-menus.ts";
+import type { VmProfile } from "./ipc-types.ts";
+
+/** Mirrors `guest_tools::ComponentStatus` (camelCase over IPC). */
+export interface GuestToolsComponent {
+  id: string;
+  name: string;
+  version: number;
+  description: string;
+  folder: string;
+  /** What the user does inside the Mac (from the manifest). */
+  instructions: string | null;
+  /** Optional help page for this component, opened inside the Mac. */
+  guideUrl: string | null;
+  /** null: no check, or one this app cannot evaluate. */
+  applies: boolean | null;
+  note: string | null;
+  wizardOrder?: number | null;
+  wizardDefault?: boolean | null;
+  wizardEntry?: string | null;
+  wizardMode?: "run" | "interactive" | null;
+}
+
+/** Mirrors `guest_tools::GuestToolsStatus`. */
+export interface GuestToolsStatus {
+  available: boolean;
+  unavailableReason: string | null;
+  volumeName: string;
+  discVersion: number;
+  components: GuestToolsComponent[];
+  updateAvailable: boolean;
+  seenDiscVersion: number | null;
+  updatedComponents: string[];
+  holdingOlderDisc: boolean;
+}
+
+export const GUEST_TOOLS_LABEL = "Insert Guest Tools";
+export const GUEST_TOOLS_UPDATE_LABEL = "Insert Guest Tools (Update Available)";
+export const GUEST_TOOLS_NOT_RUNNING = "Start this Mac first. Guest Tools goes in while Mac OS is running.";
+export const GUEST_TOOLS_TRAY_FULL = "Eject the current disc first.";
+export const GUEST_TOOLS_CHECKING = "Checking for the Guest Tools disc…";
+
+export interface GuestToolsReadiness {
+  enabled: boolean;
+  /** Short reason when disabled, else null. */
+  reason: string | null;
+}
+
+/**
+ * Whether "Insert Guest Tools" can be used now. Order matters: a drive that cannot take a disc
+ * at all says so first (its own refusal), then a missing bundle, then the two run-time states.
+ * `status` undefined means not checked yet.
+ */
+export function guestToolsReadiness(
+  vm: VmProfile,
+  running: boolean,
+  status: GuestToolsStatus | null | undefined,
+): GuestToolsReadiness {
+  const refusal = opticalRefusalKey(vm);
+  if (refusal) return { enabled: false, reason: REFUSALS[refusal].consequence };
+  if (status === undefined || status === null) return { enabled: false, reason: GUEST_TOOLS_CHECKING };
+  if (!status.available) {
+    return { enabled: false, reason: status.unavailableReason ?? "This build has no Guest Tools disc." };
+  }
+  if (!running) return { enabled: false, reason: GUEST_TOOLS_NOT_RUNNING };
+  if (vm.runtime_optical_media) return { enabled: false, reason: GUEST_TOOLS_TRAY_FULL };
+  return { enabled: true, reason: null };
+}
+
+export interface GuestToolsNote {
+  component: string;
+  text: string;
+  guideUrl: string | null;
+  notApplicable: boolean;
+}
+
+/**
+ * What to do once the disc is in, one entry per component, all from the manifest: adding a
+ * component adds its own note with no change here.
+ */
+export function guestToolsNotes(status: GuestToolsStatus | null | undefined): GuestToolsNote[] {
+  return (status?.components ?? []).map((component) => ({
+    component: component.name,
+    text: [component.instructions ?? component.description,
+      component.applies === false ? component.note : null].filter(Boolean).join(" "),
+    guideUrl: component.guideUrl,
+    notApplicable: component.applies === false,
+  }));
+}
+
+/**
+ * Toast copy shown after inserting the Guest Tools disc: points users to the top-level
+ * "Setup Guest Tools" wizard on the disc (and notes standalone tool folders).
+ */
+export function guestToolsInsertedMessage(status?: GuestToolsStatus | null): string {
+  const volumeName = status?.volumeName || "SheepStation Guest Tools";
+  return `Inserted Guest Tools -- look for "${volumeName}" on the Mac's desktop and double-click "Setup Guest Tools" (or open a tool's folder directly).`;
+}
+
+/**
+ * Human-readable update cue when `updateAvailable` is true, or null otherwise.
+ * Mentions updated components (when any changed) and whether an older Guest Tools disc
+ * is still sitting in the drive. When `updateAvailable` is false, `holdingOlderDisc` is
+ * ignored so a non-update disc difference (e.g. a host-input rebuild or an unseen Mac;
+ * Guest Tools v1 never shipped publicly) never leaks an actionable older-disc update cue.
+ */
+export function guestToolsUpdateCue(status: GuestToolsStatus | null | undefined): string | null {
+  if (!status || !status.available || !status.updateAvailable) return null;
+  const byId = new Map(status.components.map((c) => [c.id, c.name]));
+  const updatedNames = status.updatedComponents.map((id) => byId.get(id) ?? id);
+  const versionDetail = status.seenDiscVersion != null
+    ? `disc v${status.discVersion}, last inserted v${status.seenDiscVersion}`
+    : `disc v${status.discVersion}`;
+  const base = updatedNames.length > 0
+    ? `Newer Guest Tools available (${versionDetail}; updated: ${updatedNames.join(", ")}).`
+    : `Newer Guest Tools available (${versionDetail}).`;
+  const showHoldingOlderDisc = status.updateAvailable && status.holdingOlderDisc;
+  return showHoldingOlderDisc
+    ? `${base} An older Guest Tools disc is in the drive — eject it, then insert Guest Tools to update.`
+    : base;
+}

@@ -1,0 +1,44 @@
+manifest: "#1166 post-selector12 relocation-neutral semantic ladder"
+rig_note: >
+  Events are authenticated ptch420 payload-relative receipts after the post-selector13 anchor.
+  ATA command 856 is separate run-level admission evidence which this recorder cannot attest.
+  closed=1 requires ordered defer0/acquire/defer1/release/resume783a, not any +783a hit.
+  Absolute loaded-object and payload PCs are deliberately excluded.
+
+landmarks:
+  - name: selector12-helper-result
+    kind: E
+    event_id: selector12-helper-result
+    expect_order_after: null
+  - name: selector12-wrapper-rts-ready
+    kind: E
+    event_id: selector12-wrapper-rts-ready
+    expect_order_after: selector12-helper-result
+  - name: continuation-first-outside
+    kind: E
+    event_id: continuation-first-outside
+    expect_order_after: selector12-wrapper-rts-ready
+  - name: interrupt-service
+    kind: E
+    event_id: interrupt-service
+    expect_order_after: continuation-first-outside
+  - name: defer-selector0
+    kind: E
+    event_id: defer-selector0
+    expect_order_after: interrupt-service
+  - name: critical-acquire
+    kind: E
+    event_id: critical-acquire
+    expect_order_after: defer-selector0
+  - name: defer-selector1
+    kind: E
+    event_id: defer-selector1
+    expect_order_after: critical-acquire
+  - name: critical-release
+    kind: E
+    event_id: critical-release
+    expect_order_after: defer-selector1
+  - name: resume-783a
+    kind: E
+    event_id: resume-783a
+    expect_order_after: critical-release

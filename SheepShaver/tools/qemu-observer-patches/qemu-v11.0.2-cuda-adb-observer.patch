@@ -1,0 +1,110 @@
+From: NewSheep diagnostic tooling
+Subject: [PATCH] macio: expose causal ADB/CUDA trace identity
+
+Tier-3 diagnostic patch for QEMU v11.0.2, upstream commit
+e545d8bb9d63e9dd61542b88463183314cff9482. This patch is distributed under
+QEMU's GPL-2.0 terms. It adds trace data only and does not alter guest device
+state, packet contents, transfer scheduling, or handshake decisions.
+
+diff --git a/hw/input/adb-mouse.c b/hw/input/adb-mouse.c
+index 373ef3f..6a35ff3 100644
+--- a/hw/input/adb-mouse.c
++++ b/hw/input/adb-mouse.c
+@@ -229,7 +229,9 @@ static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
+             olen = 2;
+             break;
+         }
+-        trace_adb_device_mouse_readreg(reg, obuf[0], obuf[1]);
++        trace_adb_device_mouse_readreg(d->devaddr, d->handler, reg, olen,
++                                       olen > 0 ? obuf[0] : 0,
++                                       olen > 1 ? obuf[1] : 0);
+         break;
+     }
+     return olen;
+diff --git a/hw/input/trace-events b/hw/input/trace-events
+index 1484625..b228361 100644
+--- a/hw/input/trace-events
++++ b/hw/input/trace-events
+@@ -10,7 +10,7 @@ adb_device_kbd_request_change_addr_and_handler(int devaddr, int handler) "change
+ # adb-mouse.c
+ adb_device_mouse_flush(void) "flush"
+ adb_device_mouse_writereg(int reg, uint8_t val) "reg %d val 0x%2.2x"
+-adb_device_mouse_readreg(int reg, uint8_t val0, uint8_t val1) "reg %d obuf[0] 0x%2.2x obuf[1] 0x%2.2x"
++adb_device_mouse_readreg(int addr, int handler, int reg, int olen, uint8_t val0, uint8_t val1) "addr 0x%x handler 0x%x reg %d olen %d obuf[0] 0x%2.2x obuf[1] 0x%2.2x"
+ adb_device_mouse_request_change_addr(int devaddr) "change addr to 0x%x"
+ adb_device_mouse_request_change_addr_and_handler(int devaddr, int handler) "change addr and handler to 0x%x, 0x%x"
+ 
+diff --git a/hw/misc/macio/cuda.c b/hw/misc/macio/cuda.c
+index 312dde2..81fa6bc 100644
+--- a/hw/misc/macio/cuda.c
++++ b/hw/misc/macio/cuda.c
+@@ -136,13 +136,18 @@ static void cuda_update(CUDAState *s)
+             if (s->data_in_index < s->data_in_size) {
+                 /* data input */
+                 if ((ms->b & (TACK | TIP)) != (s->last_b & (TACK | TIP))) {
++                    int trace_index = s->data_in_index;
++
+                     ms->sr = s->data_in[s->data_in_index++];
+-                    trace_cuda_data_recv(ms->sr);
+                     /* indicate end of transfer */
+                     if (s->data_in_index >= s->data_in_size) {
+                         ms->b = (ms->b | TREQ);
+                         adb_autopoll_unblock(adb_bus);
+                     }
++                    trace_cuda_data_recv(s->trace_data_in_generation,
++                                         trace_index, s->data_in_size, ms->sr,
++                                         !(ms->b & TIP), !(ms->b & TACK),
++                                         !(ms->b & TREQ));
+                     cuda_delay_set_sr_int(s);
+                 }
+             }
+@@ -188,9 +193,13 @@ static void cuda_send_packet_to_host(CUDAState *s,
+ {
+     int i;
+ 
+-    trace_cuda_packet_send(len);
++    /* Diagnostic identity only; it does not participate in device behavior. */
++    s->trace_data_in_generation++;
++
++    trace_cuda_packet_send(s->trace_data_in_generation, len);
+     for (i = 0; i < len; i++) {
+-        trace_cuda_packet_send_data(i, data[i]);
++        trace_cuda_packet_send_data(s->trace_data_in_generation, i, len,
++                                    data[i]);
+     }
+ 
+     memcpy(s->data_in, data, len);
+diff --git a/hw/misc/macio/trace-events b/hw/misc/macio/trace-events
+index 055a407..d40f90c 100644
+--- a/hw/misc/macio/trace-events
++++ b/hw/misc/macio/trace-events
+@@ -3,12 +3,12 @@
+ # cuda.c
+ cuda_delay_set_sr_int(void) ""
+ cuda_data_send(uint8_t data) "send: 0x%02x"
+-cuda_data_recv(uint8_t data) "recv: 0x%02x"
++cuda_data_recv(uint64_t generation, int i, int len, uint8_t data, bool tip, bool tack, bool treq) "generation %"PRIu64" [%d/%d] 0x%02x TIP=%d TACK=%d TREQ=%d"
+ cuda_receive_packet_cmd(const char *cmd) "handling command %s"
+ cuda_packet_receive(int len) "length %d"
+ cuda_packet_receive_data(int i, const uint8_t data) "[%d] 0x%02x"
+-cuda_packet_send(int len) "length %d"
+-cuda_packet_send_data(int i, const uint8_t data) "[%d] 0x%02x"
++cuda_packet_send(uint64_t generation, int len) "generation %"PRIu64" length %d"
++cuda_packet_send_data(uint64_t generation, int i, int len, const uint8_t data) "generation %"PRIu64" [%d/%d] 0x%02x"
+ 
+ # macio.c
+ macio_timer_write(uint64_t addr, unsigned len, uint64_t val) "write addr 0x%"PRIx64 " len %d val 0x%"PRIx64
+diff --git a/include/hw/misc/macio/cuda.h b/include/hw/misc/macio/cuda.h
+index 8a6678c..ffc1b8c 100644
+--- a/include/hw/misc/macio/cuda.h
++++ b/include/hw/misc/macio/cuda.h
+@@ -95,6 +95,9 @@ struct CUDAState {
+     int data_in_index;
+     int data_out_index;
+ 
++    /* Observer-only identity for bytes belonging to one host-to-guest packet. */
++    uint64_t trace_data_in_generation;
++
+     qemu_irq irq;
+     uint8_t data_in[128];
+     uint8_t data_out[16];

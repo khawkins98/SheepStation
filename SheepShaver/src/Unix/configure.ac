@@ -45,11 +45,7 @@ AC_ARG_WITH(gtk,            [  --with-gtk              use GTK 2 or 3 for user i
    *)      	 WANT_GTK="no";;
    esac],
   [WANT_GTK="any"])
-AC_ARG_WITH(mon,            [  --with-mon              use mon as debugger [default=yes]], [WANT_MON=$withval], [WANT_MON=no])
 AC_ARG_WITH(dgcc,           [  --with-dgcc=COMPILER    use C++ COMPILER to compile synthetic opcodes or 'precompiled'], [DYNGEN_CC=$withval], [DYNGEN_CC=precompiled])
-
-AC_ARG_WITH(bincue,   
-  AS_HELP_STRING([--with-bincue], [Allow cdrom image files in bin/cue mode]))
 
 AC_ARG_WITH(libvhd,   
   AS_HELP_STRING([--with-libvhd], [Enable VHD disk images]))
@@ -61,7 +57,18 @@ AC_ARG_ENABLE(addressing,
   [case "$enableval" in
    real)        WANT_ADDRESSING_MODE="real";;
    direct)      WANT_ADDRESSING_MODE="direct";;
-   direct,0x*)  WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=`echo "$enableval" | sed -n '/direct,\(0[[xX]][[0-9A-Fa-f]]*\([[UuLl]]\{1,2\}\)\?\)$/s//\1/p'`;;
+   # Keep only a whole hexadecimal C integer literal. The previous BSD-sed
+   # expression failed to make its optional suffix portable, silently clearing
+   # a bare 0x... value on macOS (#1486). Validate before the literal reaches
+   # the configure probe's compiler command.
+   # Match the same C-hexadecimal prefix that the literal validator accepts.
+   # Without the uppercase arm, direct,0X... silently falls through and
+   # configure can fail later at an unrelated compiler probe (#1500).
+   direct,0[[xX]]*)
+                WANT_ADDRESSING_MODE="direct"; NATMEM_OFFSET=${enableval#direct,}
+                if ! printf '%sX\n' "$NATMEM_OFFSET" | awk 'NR == 1 && /^0[[xX]][[0-9A-Fa-f]]+(([[uU]]([[lL]]|ll|LL)?)|([[lL]]|ll|LL)[[uU]]?)?X$/ { ok=1 } END { exit !(NR == 1 && ok) }'; then
+                  AC_MSG_ERROR([invalid direct addressing offset: $NATMEM_OFFSET])
+                fi;;
    esac],
   [WANT_ADDRESSING_MODE="real"]
 )
@@ -72,8 +79,9 @@ AC_ARG_ENABLE(sdl-video,    [  --enable-sdl-video      use SDL for video graphic
 AC_ARG_ENABLE(sdl-audio,    [  --enable-sdl-audio      use SDL for audio [default=no]], [WANT_SDL_AUDIO=$enableval], [WANT_SDL_AUDIO=yes])
 AC_ARG_ENABLE(sdl-framework,    [  --enable-sdl-framework  use SDL framework [default=no]], [WANT_SDL_FRAMEWORK=$enableval], [WANT_SDL_FRAMEWORK=no])
 AC_ARG_ENABLE(sdl-framework-prefix,    [  --enable-sdl-framework-prefix=PFX    default=/Library/Frameworks], [SDL_FRAMEWORK="$enableval"], [SDL_FRAMEWORK=/Library/Frameworks])
-AC_ARG_WITH(sdl1,            [  --with-sdl1             use SDL 1.x, rather than SDL 2.x [default=no]], [WANT_SDL_VERSION_MAJOR=1], [])
-AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x, rather than SDL 2.x [default=no]], [WANT_SDL_VERSION_MAJOR=3], [])
+AC_ARG_WITH(sdl1,            [  --with-sdl1             use SDL 1.x [default=no]], [WANT_SDL_VERSION_MAJOR=1], [])
+AC_ARG_WITH(sdl2,            [  --with-sdl2             use SDL 2.x, rather than the default SDL 3.x [default=no]], [WANT_SDL_VERSION_MAJOR=2], [])
+AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x (this fork's default) [default=yes]], [WANT_SDL_VERSION_MAJOR=3], [])
 
 dnl Checks for programs.
 AC_PROG_CC_C99
@@ -108,39 +116,6 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
   AC_DEFINE(EMULATED_PPC, 1, [Define if using a PowerPC CPU emulator.])
 fi
 
-dnl We use mon if possible.
-MONSRCS=
-case "x$WANT_MON" in
-x/* | x.*)
-  mon_srcdir=$WANT_MON
-  WANT_MON=yes
-  ;;
-xyes)
-  mon_srcdir=../../../cxmon/src
-  ;;
-esac
-if [[ "x$WANT_MON" = "xyes" ]]; then
-  AC_MSG_CHECKING(for mon)
-  if grep mon_init $mon_srcdir/mon.h >/dev/null 2>/dev/null; then
-    AC_MSG_RESULT(yes)
-    AC_DEFINE(ENABLE_MON, 1, [Define if using "mon".])
-    MONSRCS="$mon_srcdir/mon.cpp $mon_srcdir/mon_6502.cpp $mon_srcdir/mon_z80.cpp $mon_srcdir/mon_cmd.cpp $mon_srcdir/mon_lowmem.cpp $mon_srcdir/mon_disass.cpp $mon_srcdir/mon_ppc.cpp $mon_srcdir/disass/floatformat.c $mon_srcdir/disass/i386-dis.c $mon_srcdir/disass/m68k-dis.c $mon_srcdir/disass/m68k-opc.c"
-    CXXFLAGS="$CXXFLAGS -I$mon_srcdir -I$mon_srcdir/disass"
-    AC_CHECK_LIB(ncurses, tgetent, ,
-      [AC_CHECK_LIB(termcap, tgetent, ,
-        [AC_CHECK_LIB(termlib, tgetent, ,
-          [AC_CHECK_LIB(terminfo, tgetent, ,
-            [AC_CHECK_LIB(Hcurses, tgetent, ,
-              [AC_CHECK_LIB(curses, tgetent)])])])])])
-    AC_CHECK_LIB(readline, readline)
-    AC_CHECK_HEADERS(readline.h history.h readline/readline.h readline/history.h)
-  else
-    AC_MSG_RESULT(no)
-    AC_MSG_WARN([Could not find mon, ignoring --with-mon.])
-    WANT_MON=no
-  fi
-fi
-AC_SUBST(MONSRCS)
 
 dnl Checks for libraries.
 AC_CHECK_LIB(posix4, sem_init)
@@ -191,6 +166,8 @@ if [[ "x$WANT_SDL" = "xyes" ]]; then
   if [[ "x$WANT_SDL_FRAMEWORK" = "xyes" ]]; then
     TEMP_WANT_SDL_VERSION_MAJOR=$WANT_SDL_VERSION_MAJOR
     if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x" ]]; then
+      dnl The SDL.framework path supports SDL 1/2 only; default it to 2.
+      dnl (The pkg-config path below defaults to SDL 3 on this fork.)
       TEMP_WANT_SDL_VERSION_MAJOR=2
     fi
     if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x2" ]]; then
@@ -211,7 +188,8 @@ if [[ "x$WANT_SDL" = "xyes" ]]; then
   if [[ "x$ac_cv_framework_SDL" = "xno" ]]; then
     TEMP_WANT_SDL_VERSION_MAJOR=$WANT_SDL_VERSION_MAJOR
     if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x" ]]; then
-      TEMP_WANT_SDL_VERSION_MAJOR=2
+      dnl This fork defaults to SDL 3.x; pass --with-sdl2 to opt back to SDL 2.x.
+      TEMP_WANT_SDL_VERSION_MAJOR=3
     fi
 
     dnl use PKG_PROG_PKG_CONFIG to declare PKG_CONFIG variables.  Otherwise,
@@ -308,19 +286,38 @@ if [[ "x$HAVE_PTHREADS" = "xyes" ]]; then
   AC_DEFINE(HAVE_PTHREADS, 1, [Define if pthreads are available.])
 fi
 
-# Optional VNC server support used by the Raspberry Pi SDL/KMS packages.
-# Keep this best-effort: the emulator still builds and runs without VNC when
-# libvncserver headers/libraries are unavailable.
-AC_CHECK_HEADER([rfb/rfb.h], [
-  AC_CHECK_LIB([vncserver], [rfbGetScreen], [
-    AC_DEFINE([HAVE_LIBVNCSERVER], [1], [Define if libvncserver is available.])
-    LIBS="$LIBS -lvncserver"
+AC_ARG_WITH(vnc,
+  AS_HELP_STRING([--with-vnc], [enable built-in LibVNCServer support [default=auto]]),
+  [WANT_VNC=$withval], [WANT_VNC=auto])
+
+# Optional VNC server support used by the Raspberry Pi SDL/KMS packages and
+# SheepStation's legacy noVNC Console. Keep auto best-effort; explicit
+# --with-vnc fails if libvncserver is missing, and --without-vnc skips
+# checking headers/libraries altogether (#3740, #3813).
+HAVE_VNC=no
+case "$WANT_VNC" in
+  yes|no|auto) ;;
+  *) AC_MSG_ERROR([invalid value for --with-vnc: $WANT_VNC (expected yes, no, or auto)]) ;;
+esac
+if [[ "x$WANT_VNC" != "xno" ]]; then
+  AC_CHECK_HEADER([rfb/rfb.h], [
+    AC_CHECK_LIB([vncserver], [rfbGetScreen], [
+      AC_DEFINE([HAVE_LIBVNCSERVER], [1], [Define if libvncserver is available.])
+      LIBS="$LIBS -lvncserver"
+      HAVE_VNC=yes
+    ], [
+      if [[ "x$WANT_VNC" = "xyes" ]]; then
+        AC_MSG_ERROR([--with-vnc requested but libvncserver was not found])
+      fi
+      AC_MSG_WARN([Could not find libvncserver, disabling VNC server support.])
+    ])
   ], [
-    AC_MSG_WARN([Could not find libvncserver, disabling VNC server support.])
+    if [[ "x$WANT_VNC" = "xyes" ]]; then
+      AC_MSG_ERROR([--with-vnc requested but libvncserver was not found])
+    fi
+    AC_MSG_WARN([Could not find libvncserver headers, disabling VNC server support.])
   ])
-], [
-  AC_MSG_WARN([Could not find libvncserver headers, disabling VNC server support.])
-])
+fi
 
 dnl We use FBDev DGA if possible.
 if [[ "x$WANT_FBDEV_DGA" = "xyes" ]]; then
@@ -661,6 +658,7 @@ AC_CHECK_FRAMEWORK(AudioUnit, [#include <AudioUnit/AudioUnit.h>])
 AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
 AC_CHECK_FRAMEWORK(AppKit, [])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(OpenGL, [#include <OpenGL/OpenGL.h>])
 
 dnl Select system-dependant sources.
 SERIALSRC=serial_unix.cpp
@@ -669,6 +667,7 @@ SCSISRC=../dummy/scsi_dummy.cpp
 AUDIOSRC=../dummy/audio_dummy.cpp
 PREFSSRC=../dummy/prefs_dummy.cpp
 EXTFSSRC=extfs_unix.cpp
+HOST3DSRC=../dummy/ati_pm4_host_platform_dummy.cpp
 EXTRASYSSRCS=
 case "$target_os" in
 linux*)
@@ -702,6 +701,19 @@ darwin*)
   if [[ "x$ac_cv_framework_IOKit" = "xyes" -a "x$ac_cv_framework_CoreFoundation" = "xyes" ]]; then
     EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/sys_darwin.cpp"
   fi
+  if [[ "x$ac_cv_framework_Metal" = "xyes" -o "x$ac_cv_framework_OpenGL" = "xyes" ]]; then
+    HOST3DSRC="../MacOSX/ati_pm4_host_platform_macos.mm"
+    if [[ "x$ac_cv_framework_Metal" = "xyes" ]]; then
+      HOST3DSRC="$HOST3DSRC ../MacOSX/ati_pm4_metal.mm"
+    else
+      HOST3DSRC="$HOST3DSRC ../MacOSX/ati_pm4_metal_dummy.cpp"
+    fi
+    if [[ "x$ac_cv_framework_OpenGL" = "xyes" ]]; then
+      HOST3DSRC="$HOST3DSRC ../MacOSX/ati_pm4_opengl.mm"
+    else
+      HOST3DSRC="$HOST3DSRC ../MacOSX/ati_pm4_opengl_dummy.cpp"
+    fi
+  fi
   if [[ "x$ac_cv_framework_Carbon" = "xyes" ]]; then
     EXTFSSRC=../MacOSX/extfs_macosx.cpp
     if [[ "x$ac_cv_framework_AppKit" = "xyes" -a "x$WANT_GTK" = "xno" ]]; then
@@ -732,19 +744,6 @@ irix*)
   ;;
 esac
 
-dnl BINCUE
-AS_IF([test  "x$with_bincue" = "xyes" ], [have_bincue=yes], [have_bincue=no])
-AS_IF([test  "x$have_bincue" = "xyes" ], [
-   if [[ "xOSX_CORE_AUDIO" = "xno"  -a "x$WANT_SDL_AUDIO"="xno" ]]; then
-       AC_MSG_ERROR([You need SDL or OSX Core Audio to use BINCUE support.])
-       AC_SUBST(USE_BINCUE, no)
-   else
-       CPPFLAGS="$CPPFLAGS -DBINCUE $OSX_CORE_AUDIO"
-       DEFINES="$DEFINES -DBINCUE"
-       AC_SUBST(USE_BINCUE, yes)
-   fi
-], [AC_SUBST(USE_BINCUE, no)])
-
 dnl LIBVHD
 AS_IF([test  "x$with_libvhd" = "xyes" ], [have_libvhd=yes], [have_libvhd=no])
 AS_IF([test  "x$have_libvhd" = "xyes" ], [
@@ -760,6 +759,11 @@ AS_IF([test  "x$have_libvhd" = "xyes" ], [
 	   AC_CHECK_LIB(vhd, vhd_close)
 ])
 
+
+AC_ARG_WITH(vdeplug,
+AS_HELP_STRING([--with-vdeplug], [Enable VDE virtual network support]),
+[],
+[with_vdeplug=yes])
 
 
 
@@ -782,13 +786,87 @@ if [[ -n "$CAN_SLIRP" ]]; then
 fi
 AC_SUBST(SLIRP_SRCS)
 
+dnl SheepSSL legacy-TLS bridge in slirp (#3719, #3725 step 2). Opt-in at build
+dnl time, and off at run time unless the `sheepssl` pref or NS_SHEEPSSL says
+dnl otherwise. Without this option nothing below is compiled or linked except
+dnl the pure policy unit (SHEEPSSL_POLICY_SRCS), which only lets a default build
+dnl print "state=off reason=not-built" when someone asks for SheepSSL.
+dnl
+dnl Licence (recorded in README.md and #3740): GnuTLS and libtasn1 are taken
+dnl under LGPL-2.1-or-later, gmp and nettle under their GPL-2.0-or-later
+dnl options, so a --with-sheepssl emulator stays GPL-2.0-or-later. Nothing here
+dnl may link OpenSSL (Apache-2.0 is GPLv2-incompatible).
+AC_ARG_WITH(sheepssl,
+  AS_HELP_STRING([--with-sheepssl@<:@=PREFIX@:>@],
+    [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=no@:>@]),
+  [WANT_SHEEPSSL=$withval], [WANT_SHEEPSSL=no])
+SHEEPSSL_POLICY_SRCS="../sheepssl/sheepssl_policy.cpp"
+SHEEPSSL_SRCS=""
+SHEEPSSL_CPPFLAGS=""
+SHEEPSSL_LIBS=""
+if [[ "x$WANT_SHEEPSSL" != "xno" ]]; then
+  case "$host_os" in
+  darwin*) ;;
+  *) AC_MSG_ERROR([--with-sheepssl needs macOS: the bridge's upstream side is Network.framework]) ;;
+  esac
+  if [[ -z "$CAN_SLIRP" ]]; then
+    AC_MSG_ERROR([--with-sheepssl needs the slirp backend, which this host cannot build])
+  fi
+  SHEEPSSL_DEPS_ROOT="${SHEEPSSL_DEPS_ROOT:-$HOME/Library/Caches/SheepStation/sheepssl-deps}"
+  if [[ "x$WANT_SHEEPSSL" = "xyes" ]]; then
+    SHEEPSSL_PREFIX="$SHEEPSSL_DEPS_ROOT/gnutls-3.8.14-p1"
+  else
+    SHEEPSSL_PREFIX="$WANT_SHEEPSSL"
+  fi
+  sheepssl_expected=`sh ../sheepssl/build-gnutls.sh --expected-stamp`
+  sheepssl_stamp="$SHEEPSSL_PREFIX/share/sheepssl-deps.stamp"
+  if [[ ! -f "$sheepssl_stamp" && "x$WANT_SHEEPSSL" = "xyes" ]]; then
+    AC_MSG_NOTICE([building the SheepSSL GnuTLS stack into $SHEEPSSL_PREFIX (log: config-sheepssl-deps.log)])
+    sh ../sheepssl/build-gnutls.sh "$SHEEPSSL_DEPS_ROOT/dl" "$SHEEPSSL_DEPS_ROOT/build" "$SHEEPSSL_PREFIX" \
+      > config-sheepssl-deps.log 2>&1 ||
+      AC_MSG_ERROR([building the SheepSSL GnuTLS stack failed; see config-sheepssl-deps.log])
+  fi
+  AC_MSG_CHECKING([for the SheepSSL GnuTLS stack in $SHEEPSSL_PREFIX])
+  if [[ ! -f "$sheepssl_stamp" ]] || [[ "`cat "$sheepssl_stamp"`" != "$sheepssl_expected" ]]; then
+    AC_MSG_RESULT([no])
+    AC_MSG_ERROR([$sheepssl_stamp is missing or is not "$sheepssl_expected"; build it with: sh ../sheepssl/build-gnutls.sh DL BUILD $SHEEPSSL_PREFIX])
+  fi
+  for sheepssl_lib in libgnutls.a libhogweed.a libnettle.a libtasn1.a libgmp.a; do
+    if [[ ! -f "$SHEEPSSL_PREFIX/lib/$sheepssl_lib" ]]; then
+      AC_MSG_RESULT([no])
+      AC_MSG_ERROR([$SHEEPSSL_PREFIX/lib/$sheepssl_lib is missing])
+    fi
+  done
+  AC_MSG_RESULT([yes])
+  AC_DEFINE(ENABLE_SHEEPSSL, 1, [Define to build the SheepSSL legacy-TLS bridge into slirp (#3725).])
+  SHEEPSSL_SRCS="../sheepssl/sheepssl_bridge.cpp ../sheepssl/sheepssl_pki.cpp ../sheepssl/sheepssl_upstream.cpp ../sheepssl/sheepssl_dnsmap.cpp ../sheepssl/sheepssl_css.cpp"
+  SHEEPSSL_CPPFLAGS="-I$SHEEPSSL_PREFIX/include"
+  dnl Archives by path, never -l: a Homebrew GnuTLS dylib (no SSL 3.0) must not win.
+  SHEEPSSL_LIBS="$SHEEPSSL_PREFIX/lib/libgnutls.a $SHEEPSSL_PREFIX/lib/libhogweed.a $SHEEPSSL_PREFIX/lib/libnettle.a $SHEEPSSL_PREFIX/lib/libtasn1.a $SHEEPSSL_PREFIX/lib/libgmp.a -liconv -framework Network -framework Security -framework CoreFoundation"
+  WANT_SHEEPSSL=yes
+fi
+AC_SUBST(SHEEPSSL_POLICY_SRCS)
+AC_SUBST(SHEEPSSL_SRCS)
+AC_SUBST(SHEEPSSL_CPPFLAGS)
+AC_SUBST(SHEEPSSL_LIBS)
+
+dnl Is libvdeplug available?
+have_vdeplug=no
+AS_IF([test "x$with_vdeplug" = "xyes"], [
+have_vdeplug=yes
+AC_CHECK_LIB(vdeplug, vde_close, [], [have_vdeplug=no])
+])
+
 dnl SDL overrides
 if [[ "x$WANT_SDL" = "xyes" ]]; then
   AC_DEFINE(USE_SDL, 1, [Define to enble SDL support.])
 fi
 if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
   AC_DEFINE(USE_SDL_VIDEO, 1, [Define to enable SDL video graphics support.])
-  VIDEOSRCS="../SDL/video_sdl.cpp ../SDL/video_sdl2.cpp ../SDL/video_sdl3.cpp ../SDL/evdev_input.cpp ../SDL/vnc_server.cpp"
+  VIDEOSRCS="../SDL/video_sdl.cpp ../SDL/video_sdl2.cpp ../SDL/video_sdl3.cpp ../SDL/evdev_input.cpp"
+  if test "x$HAVE_VNC" = "xyes"; then
+    VIDEOSRCS="$VIDEOSRCS ../SDL/vnc_server.cpp"
+  fi
   KEYCODES="../SDL/keycodes"
   if [[ "x$ac_cv_framework_Carbon" = "xyes" ]]; then
     AC_MSG_CHECKING([whether __LP64__ is defined])
@@ -806,7 +884,12 @@ if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
     EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/utils_macosx.mm"
     CPPFLAGS="$CPPFLAGS -I../MacOSX"
   else
-    EXTRASYSSRCS="$EXTRASYSSRCS ../dummy/clip_dummy.cpp"
+    if test "x$WANT_SDL_VERSION_MAJOR" = "x3"; then
+      EXTRASYSSRCS="$EXTRASYSSRCS ../SDL/clip_sdl3.cpp"
+      CPPFLAGS="$CPPFLAGS -I../MacOSX"
+    else
+      EXTRASYSSRCS="$EXTRASYSSRCS ../dummy/clip_dummy.cpp"
+    fi
   fi
 else
   VIDEOSRCS="video_x.cpp"
@@ -818,12 +901,6 @@ if [[ "x$WANT_SDL_AUDIO" = "xyes" ]]; then
   AUDIOSRC="../SDL/audio_sdl.cpp ../SDL/audio_sdl3.cpp"
 fi
 
-dnl BINCUE overrides
-
-if [[ "x$have_bincue" = "xyes" ]]; then
-  EXTRASYSSRCS="$EXTRASYSSRCS bincue.cpp"
-fi
-
 dnl libvhd overrides
 
 if [[ "x$have_libvhd" = "xyes" ]]; then
@@ -831,7 +908,7 @@ if [[ "x$have_libvhd" = "xyes" ]]; then
 fi
 
 
-SYSSRCS="$VIDEOSRCS $EXTFSSRC $PREFSSRC $SERIALSRC $ETHERSRC $SCSISRC $AUDIOSRC $SEMSRC $UISRCS $EXTRASYSSRCS"
+SYSSRCS="$VIDEOSRCS $EXTFSSRC $PREFSSRC $SERIALSRC $ETHERSRC $SCSISRC $AUDIOSRC $SEMSRC $UISRCS $HOST3DSRC $EXTRASYSSRCS"
 
 dnl Define a macro that translates a yesno-variable into a C macro definition
 dnl to be put into the config.h file
@@ -1315,9 +1392,24 @@ EOF
   fi
 fi
 
-case "$host" in
-  arm-apple-*)
+dnl macOS arm64 reports host_cpu as "arm" (arm-apple-darwin*) on some
+dnl config.guess versions and "aarch64" (aarch64-apple-darwin*) on newer
+dnl ones (see the identical host_cpu/host_os check above, "Enable JIT
+dnl compiler" -- this is the same triple-drift issue, here for the
+dnl unconditional NATMEM_OFFSET define). Matching only "arm-apple-*"
+dnl left NATMEM_OFFSET undefined -- and every unconditional user of it in
+dnl main_unix.cpp failing to compile -- on any host where config.guess
+dnl reports the aarch64 spelling (#1204).
+case "$host_cpu" in
+  aarch64)
     AC_DEFINE_UNQUOTED(NATMEM_OFFSET, 0x400000000000, [Define constant offset for Mac address translation])
+    ;;
+  arm)
+    case "$host_os" in
+      darwin*)
+        AC_DEFINE_UNQUOTED(NATMEM_OFFSET, 0x400000000000, [Define constant offset for Mac address translation])
+        ;;
+    esac
     ;;
 esac
 
@@ -1558,6 +1650,25 @@ if [[ "x$HAVE_GCC30" = "xyes" ]]; then
   CFLAGS="$SAVED_CFLAGS"
 fi
 
+dnl Check whether the compiler rejects K&R-style function definitions (C23 removed them).
+dnl If the test fails (e.g. clang with autoconf-baked -std=gnu23), add -std=gnu89 to
+dnl SLIRP_CFLAGS so the vendored slirp sources compile correctly.  A later -std= flag
+dnl overrides an earlier one, so this cancels out any -std=gnu23 injected into $(CC).
+AC_CACHE_CHECK([whether slirp needs -std=gnu89 for K&R definitions],
+  ac_cv_slirp_needs_gnu89, [
+  AC_LANG_PUSH(C)
+  AC_COMPILE_IFELSE(
+    [AC_LANG_SOURCE([int f(x) int x; { return x; }
+int main() { return f(0); }])],
+    [ac_cv_slirp_needs_gnu89=no],
+    [ac_cv_slirp_needs_gnu89=yes])
+  AC_LANG_POP(C)
+])
+if [[ "x$ac_cv_slirp_needs_gnu89" = "xyes" ]]; then
+  SLIRP_CFLAGS="$SLIRP_CFLAGS -std=gnu89"
+  AC_SUBST(SLIRP_CFLAGS)
+fi
+
 dnl Add -mdynamic-no-pic for MacOS X (XXX icc10 will support MacOS X)
 if [[ "x$HAVE_GCC30" = "xyes" -a "x$HAVE_ICC" = "xno" ]]; then
   SAVED_CFLAGS="$CFLAGS"
@@ -1587,7 +1698,17 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
 
   dnl Enable JIT compiler, if possible
   if [[ "x$WANT_JIT" = "xyes" ]]; then
-    if [[ "x$host_cpu" = "xaarch64" ]]; then
+    dnl macOS arm64 reports host_cpu as "arm" (arm-apple-darwin*) rather than
+    dnl "aarch64" (as Linux does), so check both names for the aarch64 JIT path.
+    dnl Bare "arm" is gated on Darwin to avoid matching 32-bit ARM Linux hosts.
+    dnl (Newer config.guess versions emit aarch64-apple-darwin* on macOS, which
+    dnl  the aarch64 arm above already handles.)
+    aarch64_host=no
+    case $host_cpu in
+      aarch64) aarch64_host=yes ;;
+      arm) case $host_os in darwin*) aarch64_host=yes ;; esac ;;
+    esac
+    if [[ "x$aarch64_host" = "xyes" ]]; then
       dnl This fork provides a direct AArch64 PPC JIT backend. It does not use
       dnl the classic dyngen path, so wire the backend source and compile-time
       dnl guard directly into normal SheepShaver builds.
@@ -1712,7 +1833,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
   else
     AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
   fi
-  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/ppc-dis.c"
+  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/ppc-dis.c ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/ns_m18_same_store_query.cpp ../kpx_cpu/ns_m18_same_store_observer.cpp"
 else
   WANT_JIT=no
 fi
@@ -1785,8 +1906,10 @@ echo SheepShaver configuration summary:
 echo
 echo SDL support ...................... : $SDL_SUPPORT
 echo SDL major-version ................ : $WANT_SDL_VERSION_MAJOR
-echo BINCUE support ................... : $have_bincue
 echo LIBVHD support ................... : $have_libvhd
+echo VDE support ...................... : $have_vdeplug
+echo VNC server support ............... : $HAVE_VNC
+echo SheepSSL HTTPS bridge ............ : $WANT_SHEEPSSL
 echo FBDev DGA support ................ : $WANT_FBDEV_DGA
 echo XFree86 DGA support .............. : $WANT_XF86_DGA
 echo XFree86 VidMode support .......... : $WANT_XF86_VIDMODE
@@ -1795,7 +1918,6 @@ echo Enable JIT compiler .............. : $WANT_JIT
 echo Enable video on SEGV signals ..... : $WANT_VOSF
 echo ESD sound support ................ : $WANT_ESD
 echo GTK user interface ............... : $WANT_GTK
-echo mon debugger support ............. : $WANT_MON
 echo Addressing mode .................. : $WANT_ADDRESSING_MODE
 echo Bad memory access recovery type .. : $sigsegv_recovery
 echo

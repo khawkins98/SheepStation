@@ -1,0 +1,37 @@
+# Interactive product-default template: use this for a hands-on NewWorld session
+# when the SheepStation Console's absolute-pointer behaviour is what matters.
+# It deliberately matches the defaults that SheepStation writes for a new Mac:
+#
+#   screen win/800/600  the product's initial guest mode
+#   hardcursor true     one host cursor over the Console's absolute RFB surface
+#   nosound false       system audio is part of the supported product experience
+#   dynamic_resize true Follow Window Size is on for a new NewWorld Mac
+#   video_mode_list full expose the modes that resize can actually request
+#   fastappletalk true  SLiRP cannot carry AppleTalk; skip its six dead waits
+#
+# There is no `init_grab`: shared/SDL/video_sdl3.cpp disables capture whenever
+# `hardcursor` is enabled. Listing both would imply that the ignored preference
+# was tested. For native-window relative motion and Ctrl-F5 capture/release, use
+# `newworld-native-grabbed.prefs`; that variant is intentionally not the default.
+#
+# This is an interactive template, not an acceptance recipe. Gates use their
+# pinned e2e templates so a convenient human setting cannot change evidence.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/800/600
+displaycolordepth 32
+nosound false
+nogui true
+idlewait true
+vncserver true
+machine newworld
+mousegrabscale 150
+hardcursor true
+dynamic_resize true
+video_mode_list full
+fastappletalk true
+ether slirp
+noclipboard false

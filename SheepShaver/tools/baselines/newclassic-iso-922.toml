@@ -1,0 +1,47 @@
+# #2851 New Classic witness contract: lets the `make e2e` runner (run_newworld.py --profile
+# newclassic-iso-922) score combination C (retail v02.28, NO NanoKernel, host PseudoKernel)
+# on the same universal 9.2.2 ISO as the product contract newworld-922-v0228. It is a
+# research-witness, not a release or compatibility baseline: nothing here is evidence about
+# the newworld profile, and `make e2e` itself still runs only newworld-e2e-v0228.
+# Differences from the product contract are the research arm's own: no ROM-COMPAT-CUTOVER
+# (newclassic does not run the sealed cutover plan), the medium is a per-run copy attached
+# through the .Disk HLE seam (profile ATA_IMAGE), and [PK-SYSV] is the in-band PK witness.
+schema_version = 1
+id = "newclassic-iso-922-apple-silicon"
+status = "research-witness"
+profile = "newclassic-iso-922"
+guest_os = "Mac OS 9.2.2"
+host_os = "Darwin"
+host_arch = "arm64"
+
+identity_assets = ["rom-newworld-922", "iso-922"]
+optional_assets = []
+source_media_asset = "iso-922"
+source_media_policy = "copy-per-run"
+source_media_immutable = true
+minimum_release_runs = 1
+require_clean_worktree = true
+blocked_by = [2851]
+
+[asset_sha256]
+rom-newworld-922 = "1cddc81677f7cfff75cc6a341452e62e83cc26bdadb3b9a81118689a5499e085"
+iso-922 = "ba65d1ec2d6a3892233fabb555ca4ede7ff02156e5c671117d5a5d5ed440189d"
+
+[expected]
+machine_profile = "newclassic"
+display = "Sheep NDRV on the host-built newclassic device tree"
+input = "ADB mouse/keyboard through SDL3 main-thread lifecycle"
+storage = ".Disk HLE seam over a per-run copy of iso-922"
+power = "authentic guest POWERDOWN through the PK Egret veneer"
+
+[lifecycle]
+markers = [
+  "[PK-SYSV]",
+  "[SYSV] osVersion=0x0922",
+  "[READY] desktop settled",
+  "[input] mouse capture=ON source=rpc",
+  "[input] mouse capture=OFF source=rpc",
+  "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.",
+  "[DUMP-DONE] atexit dumps complete",
+  "BOOT-VERDICT: PASS",
+]

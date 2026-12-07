@@ -1,0 +1,4059 @@
+{
+  "schema_version": 1,
+  "inventory_kind": "nk-dr-conservative-r1-writers",
+  "claim_limit": "Syntactic evidence only: a candidate neither proves reachable code nor identifies a stack bank, owner, address realm, or completed transition.",
+  "source_artifacts": {
+    "raw_decoded_rom": {
+      "kind": "raw-unpatched-decoded-rom",
+      "size_bytes": 4194304,
+      "md5": "7b1378be15d99ac1a15ab2fc22bcc56f",
+      "sha256": "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8",
+      "authority": "runtime-admission-source-bytes"
+    },
+    "post_plan_runtime_image": {
+      "kind": "post-patchrom-runtime-image",
+      "size_bytes": 4194304,
+      "md5": "d1a267a91993bf2c27fac1ca91ad5974",
+      "sha256": "d0093cd46c0bc5ec8cee62fb84fbfd4ef15e649d3b62fe03ea2be74cd58fcf13",
+      "derived_from_md5": "7b1378be15d99ac1a15ab2fc22bcc56f",
+      "authority": "post-plan-static-bytes-only"
+    }
+  },
+  "scan": {
+    "decoded_offset_start": "0x00360000",
+    "decoded_offset_end_exclusive": "0x00370000",
+    "relocated_pc_start": "0x68060000",
+    "instruction_width_bytes": 4,
+    "candidate_count": 53,
+    "candidate_tuples_sha256": "b1fd6fd33eb4849d3980d9857e3b1fe9d1a38bf4d25384f2d5061d21a176e462",
+    "companion_count": 24,
+    "companion_tuples_sha256": "879edb13707fb971073204c3660ad75de96bbd7971cac79950e132c00e6c1384",
+    "evidence_records_sha256": "a3f30b7dd55062ff64193f5abafe1804b230a3c16b3983887eda0629135b8e4e",
+    "selection_rule": "Every aligned PPC encoding in the bounded arena that can write r1 without consuming old r1; embedded data and unreachable words remain conservative candidates.",
+    "companion_rule": "Every aligned PPC encoding in the bounded arena that can store r1 through a non-r1 address; direct bank saves and dynamic string ranges remain evidence candidates, not ownership.",
+    "scan_image_phase": "post-patchrom-with-raw-provenance",
+    "raw_slice_sha256": "700c51c229965276858b307e5d9528907a0e4f497a608d79641e5ba958987b56",
+    "post_plan_slice_sha256": "3fa18a2846b0fd6fe0fd2188ee5966ed3dc0624751a20bc0baa6f14de308db8f",
+    "raw_candidate_count": 43,
+    "raw_candidate_tuples_sha256": "5c6e4b4c5f237d5380ce30d2215de76b7e49bf579028ed5109d3938abb74a368",
+    "raw_companion_count": 19,
+    "raw_companion_tuples_sha256": "1524294c231e11e4119119a0d5698e081a854321b9761315e26a0874ef31016a",
+    "raw_dependent_count": 88,
+    "raw_dependent_tuples_sha256": "413ee5297a6f73729e6aa281295a753cb083e9dc6336af918010fd57f9da8edb",
+    "dependent_count": 93,
+    "dependent_tuples_sha256": "f5d36b3ee7bd05c7b966c49ac96c0ef32edf47745c0dce54edefe7863d0fc409",
+    "dependent_rule": "Every aligned PPC encoding in the bounded arena that can write r1 while consuming old r1, including integer/floating update-addressing forms; rows remain conditional semantics, not reachability or ownership."
+  },
+  "candidates": [
+    {
+      "decoded_offset": "0x003633cc",
+      "pc": "0x680633cc",
+      "opcode_be": "7c812378",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4
+      ],
+      "successor": {
+        "pc": "0x680633d0",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.decoded-handler-a7-assignment",
+      "reason": "The exact A7-specialized decoded-handler form assigns opcode-named r4 to r1; the guest mnemonic and lifetime remain unclaimed.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003633ec",
+      "pc": "0x680633ec",
+      "opcode_be": "7c611b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x680633f0",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003657f8",
+      "pc": "0x680657f8",
+      "opcode_be": "7ce13b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7
+      ],
+      "successor": {
+        "pc": "0x680657fc",
+        "opcode_be": "48000888"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003658d0",
+      "pc": "0x680658d0",
+      "opcode_be": "38300004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        16
+      ],
+      "successor": {
+        "pc": "0x680658d4",
+        "opcode_be": "4bffd94c"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003658f0",
+      "pc": "0x680658f0",
+      "opcode_be": "38310004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        17
+      ],
+      "successor": {
+        "pc": "0x680658f4",
+        "opcode_be": "4bffd96c"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00365910",
+      "pc": "0x68065910",
+      "opcode_be": "38320004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        18
+      ],
+      "successor": {
+        "pc": "0x68065914",
+        "opcode_be": "4bffd98c"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00365930",
+      "pc": "0x68065930",
+      "opcode_be": "38330004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        19
+      ],
+      "successor": {
+        "pc": "0x68065934",
+        "opcode_be": "4bffd9ac"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00365950",
+      "pc": "0x68065950",
+      "opcode_be": "38340004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        20
+      ],
+      "successor": {
+        "pc": "0x68065954",
+        "opcode_be": "4bffd9cc"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00365970",
+      "pc": "0x68065970",
+      "opcode_be": "38350004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        21
+      ],
+      "successor": {
+        "pc": "0x68065974",
+        "opcode_be": "4bffd9ec"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The candidate A5 producer receipt was overwritten by exact foreign writer 0x680649b4 before any live helper continuation; no versioned return join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; the observer may count the bounded candidate route but must never transfer typed authority or push/pop NkDrBoundaryState."
+    },
+    {
+      "decoded_offset": "0x003661ec",
+      "pc": "0x680661ec",
+      "opcode_be": "38360004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        22
+      ],
+      "successor": {
+        "pc": "0x680661f0",
+        "opcode_be": "7c761b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "dependent-update.a6-generic-unlk",
+      "reason": "The exact v02.27 LINK/UNLK grammar proves that this addi transfers the already typed A6 cursor to r1; its exact successor proves completion. The generic saved-A6 source is not authenticated, so the restored A6 remains Unknown.",
+      "claim_limit": "Transfers only an existing typed A6 alias after the complete pinned grammar. Numeric equality cannot mint stack authority, restore typed A6 provenance, or push/pop NkDrBoundaryState."
+    },
+    {
+      "decoded_offset": "0x00368694",
+      "pc": "0x68068694",
+      "opcode_be": "7c233a14",
+      "encoding": "add",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7
+      ],
+      "successor": {
+        "pc": "0x68068698",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368788",
+      "pc": "0x68068788",
+      "opcode_be": "38230004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806878c",
+        "opcode_be": "4e800420"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003687c4",
+      "pc": "0x680687c4",
+      "opcode_be": "38230004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x680687c8",
+        "opcode_be": "4e800420"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368868",
+      "pc": "0x68068868",
+      "opcode_be": "38360004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        22
+      ],
+      "successor": {
+        "pc": "0x6806886c",
+        "opcode_be": "7c761b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "dependent-update.a6-optimized-unlk",
+      "reason": "The exact v02.27 optimized UNLK grammar binds the saved-A6 load to the exact top retained LINK record, transfers the already typed A6 cursor to r1, and restores only that record's prior typed A6 alias after the successful successor.",
+      "claim_limit": "Requires the complete pinned grammar and exact top LINK record; no deeper search or numeric authority is admitted, and this cursor transition never pushes or pops NkDrBoundaryState."
+    },
+    {
+      "decoded_offset": "0x003688c0",
+      "pc": "0x680688c0",
+      "opcode_be": "38360008",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        22
+      ],
+      "successor": {
+        "pc": "0x680688c4",
+        "opcode_be": "ab780000"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "activation-stack-replacement",
+      "reason": "The exact activation sequence replaces r1 between its versioned saved-target read and first-fetch seams.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003689a8",
+      "pc": "0x680689a8",
+      "opcode_be": "7c611b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x680689ac",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.movem-predecrement-a7-writeback",
+      "reason": "The exact MOVEM store-helper tail writes its final address cursor back to A7/r1 without selecting another saved stack bank.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368ae4",
+      "pc": "0x68068ae4",
+      "opcode_be": "38230004",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x68068ae8",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.movem-postincrement-a7-writeback",
+      "reason": "The exact MOVEM load-helper tail writes its postincremented address cursor back to A7/r1 without selecting another saved stack bank.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368bd0",
+      "pc": "0x68068bd0",
+      "opcode_be": "84230004",
+      "encoding": "lwzu",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x68068bd4",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368e08",
+      "pc": "0x68068e08",
+      "opcode_be": "ac230002",
+      "encoding": "lhau",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x68068e0c",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003697e0",
+      "pc": "0x680697e0",
+      "opcode_be": "54610032",
+      "encoding": "rlwinm",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x680697e4",
+        "opcode_be": "509d1b78"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x003698b0",
+      "pc": "0x680698b0",
+      "opcode_be": "7c232214",
+      "encoding": "add",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        4
+      ],
+      "successor": {
+        "pc": "0x680698b4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036a9bc",
+      "pc": "0x6806a9bc",
+      "opcode_be": "7c60842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        16
+      ],
+      "successor": {
+        "pc": "0x6806a9c0",
+        "opcode_be": "7c608d2a"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa1c",
+      "pc": "0x6806aa1c",
+      "opcode_be": "7c60842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        16
+      ],
+      "successor": {
+        "pc": "0x6806aa20",
+        "opcode_be": "7d074010"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa64",
+      "pc": "0x6806aa64",
+      "opcode_be": "7c67842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        16
+      ],
+      "successor": {
+        "pc": "0x6806aa68",
+        "opcode_be": "7c678d2a"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa84",
+      "pc": "0x6806aa84",
+      "opcode_be": "7c67842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        16
+      ],
+      "successor": {
+        "pc": "0x6806aa88",
+        "opcode_be": "7d074214"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aad0",
+      "pc": "0x6806aad0",
+      "opcode_be": "7c67842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        16
+      ],
+      "successor": {
+        "pc": "0x6806aad4",
+        "opcode_be": "7c678d2a"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036ab2c",
+      "pc": "0x6806ab2c",
+      "opcode_be": "7c60842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        16
+      ],
+      "successor": {
+        "pc": "0x6806ab30",
+        "opcode_be": "7c608d2a"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036ab70",
+      "pc": "0x6806ab70",
+      "opcode_be": "7c60842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        16
+      ],
+      "successor": {
+        "pc": "0x6806ab74",
+        "opcode_be": "7d074010"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036abd4",
+      "pc": "0x6806abd4",
+      "opcode_be": "7c67842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        16
+      ],
+      "successor": {
+        "pc": "0x6806abd8",
+        "opcode_be": "7c678d2a"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036abfc",
+      "pc": "0x6806abfc",
+      "opcode_be": "7c67842a",
+      "encoding": "lswx",
+      "write_shape": "string-load-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        16
+      ],
+      "successor": {
+        "pc": "0x6806ac00",
+        "opcode_be": "7d074214"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036c1f4",
+      "pc": "0x6806c1f4",
+      "opcode_be": "7c611b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806c1f8",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036c2f0",
+      "pc": "0x6806c2f0",
+      "opcode_be": "7c611b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806c2f4",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r1-replacement-unclassified",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036c4c0",
+      "pc": "0x6806c4c0",
+      "opcode_be": "7c3f382e",
+      "encoding": "lwzx",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        31,
+        7
+      ],
+      "successor": {
+        "pc": "0x6806c4c4",
+        "opcode_be": "4c9a0020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-bank-load",
+      "reason": "The exact generic selector sequence loads r1 from the r31 bank cell indexed by r7.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c7e4",
+      "pc": "0x6806c7e4",
+      "opcode_be": "7ce13b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7
+      ],
+      "successor": {
+        "pc": "0x6806c7e8",
+        "opcode_be": "4800002c"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-to-a7-path-unjoined",
+      "reason": "The decoded MOVEC path copies r7 to A7/r1, but its selected control-register entry and completed transition are not joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036c7f0",
+      "pc": "0x6806c7f0",
+      "opcode_be": "7ce13b78",
+      "encoding": "or",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7
+      ],
+      "successor": {
+        "pc": "0x6806c7f4",
+        "opcode_be": "48000020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-to-a7-path-unjoined",
+      "reason": "The decoded MOVEC path copies r7 to A7/r1, but its selected control-register entry and completed transition are not joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036d2a4",
+      "pc": "0x6806d2a4",
+      "opcode_be": "803f004c",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806d2a8",
+        "opcode_be": "60c61000"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "fixed-bank-load-isp",
+      "reason": "The exact fixed fast path loads r1 from the decoded ISP slot at r31+0x4c.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d7b4",
+      "pc": "0x6806d7b4",
+      "opcode_be": "803f004c",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806d7b8",
+        "opcode_be": "63390020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "exception-bank-load-isp",
+      "reason": "The existing versioned exception event loads r1 from the decoded ISP slot at r31+0x4c.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d7c4",
+      "pc": "0x6806d7c4",
+      "opcode_be": "803f0050",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806d7c8",
+        "opcode_be": "4d9f0021"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "exception-bank-load-msp",
+      "reason": "The conditional exception path loads r1 from the decoded MSP slot at r31+0x50.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e1a0",
+      "pc": "0x6806e1a0",
+      "opcode_be": "8023010c",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806e1a4",
+        "opcode_be": "807f0710"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "context.restore-r1-keyed-typed",
+      "reason": "The exact load and successor restore only the latest typed ledger previously committed for the same r3 ContextBlock key and matching numeric r1 guard.",
+      "claim_limit": "Only the exact e1a0/e1a4 compound may reinstate a saved typed snapshot; missing, stale, mismatched, or partial evidence invalidates live bank authority."
+    },
+    {
+      "decoded_offset": "0x0036e898",
+      "pc": "0x6806e898",
+      "opcode_be": "803f007c",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806e89c",
+        "opcode_be": "b9610000"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.native-exit-load-unjoined",
+      "reason": "The native-context load is decoded, but no authenticated cross-world transition lifetime exists.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036e8b0",
+      "pc": "0x6806e8b0",
+      "opcode_be": "38231000",
+      "encoding": "addi",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806e8b4",
+        "opcode_be": "48000051"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "cold-entry.init-stack-seed",
+      "reason": "The exact cold entry derives the temporary PPC initialization stack from r3 before calling InitEmulator; it does not establish the later 68k reset context.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e9b4",
+      "pc": "0x6806e9b4",
+      "opcode_be": "80380000",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806e9b8",
+        "opcode_be": "83180004"
+      },
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-stack-seed",
+      "reason": "The reset SSP load becomes semantic only after the exact cold-reset grammar reaches first handler dispatch.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "decoded_offset": "0x0036ea04",
+      "pc": "0x6806ea04",
+      "opcode_be": "3020456d",
+      "encoding": "addic",
+      "write_shape": "direct-gpr",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        0
+      ],
+      "successor": {
+        "pc": "0x6806ea08",
+        "opcode_be": "756c6174"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.embedded-data-aligned-word",
+      "reason": "The aligned word lies in embedded text; the conservative scan retains it because reachability is not inferred from bytes.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036f904",
+      "pc": "0x6806f904",
+      "opcode_be": "80202818",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806f908",
+        "opcode_be": "38210001"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036f910",
+      "pc": "0x6806f910",
+      "opcode_be": "80202804",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806f914",
+        "opcode_be": "90c10018"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fa04",
+      "pc": "0x6806fa04",
+      "opcode_be": "80202818",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fa08",
+        "opcode_be": "38210001"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fa10",
+      "pc": "0x6806fa10",
+      "opcode_be": "80202804",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fa14",
+        "opcode_be": "90c10018"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fb04",
+      "pc": "0x6806fb04",
+      "opcode_be": "80202818",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fb08",
+        "opcode_be": "38210001"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fb10",
+      "pc": "0x6806fb10",
+      "opcode_be": "80202804",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fb14",
+        "opcode_be": "90c10018"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fc04",
+      "pc": "0x6806fc04",
+      "opcode_be": "80202818",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fc08",
+        "opcode_be": "38210001"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fc10",
+      "pc": "0x6806fc10",
+      "opcode_be": "80202804",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fc14",
+        "opcode_be": "90c10018"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fd04",
+      "pc": "0x6806fd04",
+      "opcode_be": "80202818",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fd08",
+        "opcode_be": "38210001"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fd10",
+      "pc": "0x6806fd10",
+      "opcode_be": "80202804",
+      "encoding": "lwz",
+      "write_shape": "memory-load",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806fd14",
+        "opcode_be": "90c10018"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    }
+  ],
+  "companion_candidates": [
+    {
+      "decoded_offset": "0x00367bc4",
+      "pc": "0x68067bc4",
+      "opcode_be": "7ce01d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        3
+      ],
+      "successor": {
+        "pc": "0x68067bc8",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.direct-bank-cell-untriaged",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368994",
+      "pc": "0x68068994",
+      "opcode_be": "90230004",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x68068998",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "non-transition.movem-a7-register-store",
+      "reason": "The exact MOVEM register-store ladder writes the current A7/r1 value through its address cursor; it does not redefine active r1 or select a saved bank.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368a18",
+      "pc": "0x68068a18",
+      "opcode_be": "9423fffc",
+      "encoding": "stwu",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x68068a1c",
+        "opcode_be": "409effbc"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.direct-bank-cell-untriaged",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368c88",
+      "pc": "0x68068c88",
+      "opcode_be": "b0230002",
+      "encoding": "sth",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x68068c8c",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.direct-bank-cell-untriaged",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x00368ca4",
+      "pc": "0x68068ca4",
+      "opcode_be": "b423fffe",
+      "encoding": "sthu",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x68068ca8",
+        "opcode_be": "409e0008"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.direct-bank-cell-untriaged",
+      "reason": "The exact encoding can participate in stack/context state, but no versioned live semantic classification is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036a9c0",
+      "pc": "0x6806a9c0",
+      "opcode_be": "7c608d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806a9c4",
+        "opcode_be": "537d1b78"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa24",
+      "pc": "0x6806aa24",
+      "opcode_be": "7c608d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806aa28",
+        "opcode_be": "5504e8fe"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa68",
+      "pc": "0x6806aa68",
+      "opcode_be": "7c678d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806aa6c",
+        "opcode_be": "4bffff58"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aa8c",
+      "pc": "0x6806aa8c",
+      "opcode_be": "7c678d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806aa90",
+        "opcode_be": "5504e8fe"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036aad4",
+      "pc": "0x6806aad4",
+      "opcode_be": "7c678d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806aad8",
+        "opcode_be": "4bfffeec"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036ab30",
+      "pc": "0x6806ab30",
+      "opcode_be": "7c608d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806ab34",
+        "opcode_be": "38600020"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036ab78",
+      "pc": "0x6806ab78",
+      "opcode_be": "7c608d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806ab7c",
+        "opcode_be": "38600008"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036abd8",
+      "pc": "0x6806abd8",
+      "opcode_be": "7c678d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806abdc",
+        "opcode_be": "38e7ffe0"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036ac04",
+      "pc": "0x6806ac04",
+      "opcode_be": "7c678d2a",
+      "encoding": "stswx",
+      "write_shape": "string-r1-store-dynamic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        7,
+        17
+      ],
+      "successor": {
+        "pc": "0x6806ac08",
+        "opcode_be": "38e7fff8"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.dynamic-string-r1-coverage",
+      "reason": "The XER-sized string operation can include r1, but the exact runtime count and semantic transition are not authenticated.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036c4b8",
+      "pc": "0x6806c4b8",
+      "opcode_be": "7c3f312e",
+      "encoding": "stwx",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        31,
+        6
+      ],
+      "successor": {
+        "pc": "0x6806c4bc",
+        "opcode_be": "4d08cb82"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-bank-save",
+      "reason": "The exact generic selector sequence stores r1 to the r31 bank cell indexed by r6.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d29c",
+      "pc": "0x6806d29c",
+      "opcode_be": "903f0050",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806d2a0",
+        "opcode_be": "57390734"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "fixed-bank-save-msp",
+      "reason": "The exact fixed fast path stores r1 to the decoded MSP slot at r31+0x50.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d7b0",
+      "pc": "0x6806d7b0",
+      "opcode_be": "903f0048",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806d7b4",
+        "opcode_be": "803f004c"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "exception-bank-save-usp",
+      "reason": "The existing versioned exception event stores r1 to the decoded USP slot at r31+0x48.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e190",
+      "pc": "0x6806e190",
+      "opcode_be": "9023010c",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x6806e194",
+        "opcode_be": "98030000"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "context.save-r1-keyed-typed",
+      "reason": "The exact store and successor atomically snapshot the already typed current-bank ledger under the r3 ContextBlock key.",
+      "claim_limit": "Only the exact e190/e194 compound may create or supersede a bounded keyed receipt; numeric r1 and r3 never mint authority."
+    },
+    {
+      "decoded_offset": "0x0036e86c",
+      "pc": "0x6806e86c",
+      "opcode_be": "903f003c",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806e870",
+        "opcode_be": "3b18fffe"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.native-exit-save-unjoined",
+      "reason": "The DR-context save is decoded, but no authenticated cross-world transition lifetime exists.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036f90c",
+      "pc": "0x6806f90c",
+      "opcode_be": "90202818",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806f910",
+        "opcode_be": "80202804"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fa0c",
+      "pc": "0x6806fa0c",
+      "opcode_be": "90202818",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fa10",
+        "opcode_be": "80202804"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fb0c",
+      "pc": "0x6806fb0c",
+      "opcode_be": "90202818",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fb10",
+        "opcode_be": "80202804"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fc0c",
+      "pc": "0x6806fc0c",
+      "opcode_be": "90202818",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fc10",
+        "opcode_be": "80202804"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fd0c",
+      "pc": "0x6806fd0c",
+      "opcode_be": "90202818",
+      "encoding": "stw",
+      "write_shape": "direct-r1-store",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fd10",
+        "opcode_be": "80202804"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.r0-stub-untriaged",
+      "reason": "The repeated r0-based stub uses r1 transiently, but no live stack/context meaning or completion join is established.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    }
+  ],
+  "supplementary_adapters": [
+    {
+      "id": "generic-selector.sr-copy",
+      "decoded_offset": "0x0036c414",
+      "pc": "0x6806c414",
+      "opcode_be": "7c862378",
+      "operand_gprs": [
+        4
+      ],
+      "successor": {
+        "pc": "0x6806c418",
+        "opcode_be": "53264426"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-selector-source-old-sr",
+      "reason": "Copies the pre-update 68k SR from r4 into selector scratch r6.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "generic-selector.old-mode",
+      "decoded_offset": "0x0036c418",
+      "pc": "0x6806c418",
+      "opcode_be": "53264426",
+      "operand_gprs": [
+        6,
+        25
+      ],
+      "successor": {
+        "pc": "0x6806c41c",
+        "opcode_be": "7f843040"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-selector-source-old-mode",
+      "reason": "Combines the saved SR bits with r25 before the outgoing bank lookup.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "generic-selector.new-mode",
+      "decoded_offset": "0x0036c498",
+      "pc": "0x6806c498",
+      "opcode_be": "5327e7be",
+      "operand_gprs": [
+        7,
+        25
+      ],
+      "successor": {
+        "pc": "0x6806c49c",
+        "opcode_be": "5099c636"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-selector-source-new-mode",
+      "reason": "Selects the incoming mode-table index before the generic bank load.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "generic-selector.successor",
+      "decoded_offset": "0x0036c4c4",
+      "pc": "0x6806c4c4",
+      "opcode_be": "4c9a0020",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806c4c8",
+        "opcode_be": "4d6b5842"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-bank-successor-candidate",
+      "reason": "This is the exact word after the generic load; it is not completion without a live staged predecessor.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "move-usp.write",
+      "decoded_offset": "0x0036c6f4",
+      "pc": "0x6806c6f4",
+      "opcode_be": "909f0048",
+      "operand_gprs": [
+        4,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806c6f8",
+        "opcode_be": "4ca80020"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "move-usp-bank-write",
+      "reason": "Writes the opcode-named r4 value to the exact USP cell at r31+0x48.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "move-usp.write-successor",
+      "decoded_offset": "0x0036c6f8",
+      "pc": "0x6806c6f8",
+      "opcode_be": "4ca80020",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806c6fc",
+        "opcode_be": "48000a18"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "move-usp-write-successor-candidate",
+      "reason": "This is the exact sequential word after the USP write, not a standalone completion proof.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "move-usp.read",
+      "decoded_offset": "0x0036c70c",
+      "pc": "0x6806c70c",
+      "opcode_be": "809f0048",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806c710",
+        "opcode_be": "4e800420"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "move-usp-bank-read",
+      "reason": "Reads the exact USP cell at r31+0x48 into r4; destination prestate is not a source operand.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "move-usp.read-successor",
+      "decoded_offset": "0x0036c710",
+      "pc": "0x6806c710",
+      "opcode_be": "4e800420",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806c714",
+        "opcode_be": "57640578"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "move-usp-read-successor-candidate",
+      "reason": "This is the exact sequential word after the USP read, not a standalone completion proof.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "movec.indexed-read",
+      "decoded_offset": "0x0036c78c",
+      "pc": "0x6806c78c",
+      "opcode_be": "7cff302e",
+      "operand_gprs": [
+        31,
+        6
+      ],
+      "successor": {
+        "pc": "0x6806c790",
+        "opcode_be": "af780002"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-indexed-read-unjoined",
+      "reason": "The indexed read can address bank or non-bank control cells; live r6 is not authenticated here.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "movec.indexed-read-successor",
+      "decoded_offset": "0x0036c790",
+      "pc": "0x6806c790",
+      "opcode_be": "af780002",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806c794",
+        "opcode_be": "4d9e0420"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-read-successor-unjoined",
+      "reason": "The next word cannot complete an indexed bank read without a live pending predecessor and selector.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "movec.to-a7-0",
+      "decoded_offset": "0x0036c7e4",
+      "pc": "0x6806c7e4",
+      "opcode_be": "7ce13b78",
+      "operand_gprs": [
+        7
+      ],
+      "successor": {
+        "pc": "0x6806c7e8",
+        "opcode_be": "4800002c"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-to-a7-path-unjoined",
+      "reason": "The decoded MOVEC path copies r7 to A7/r1, but its selected control-register entry and completed transition are not joined.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "movec.to-a7-1",
+      "decoded_offset": "0x0036c7f0",
+      "pc": "0x6806c7f0",
+      "opcode_be": "7ce13b78",
+      "operand_gprs": [
+        7
+      ],
+      "successor": {
+        "pc": "0x6806c7f4",
+        "opcode_be": "48000020"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-to-a7-path-unjoined",
+      "reason": "The decoded MOVEC path copies r7 to A7/r1, but its selected control-register entry and completed transition are not joined.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "movec.indexed-write",
+      "decoded_offset": "0x0036c81c",
+      "pc": "0x6806c81c",
+      "opcode_be": "7cff312e",
+      "operand_gprs": [
+        7,
+        31,
+        6
+      ],
+      "successor": {
+        "pc": "0x6806c820",
+        "opcode_be": "4ca80020"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.movec-vbr-indexed-write",
+      "reason": "The exact indexed MOVEC write is non-stack only when live r6 selects the VBR cell at 0x54 and the exact successor completes.",
+      "claim_limit": "Only live r6=0x54 plus the exact sequential pair proves a VBR non-transition; all other selectors reject, and no written-value correctness, context, owner, realm, epoch, or typed stack authority is admitted."
+    },
+    {
+      "id": "movec.indexed-write-successor",
+      "decoded_offset": "0x0036c820",
+      "pc": "0x6806c820",
+      "opcode_be": "4ca80020",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806c824",
+        "opcode_be": "480008f0"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.movec-vbr-write-successor",
+      "reason": "The exact successor completes a non-stack MOVEC only when immediately joined to an indexed-write predecessor whose live r6 is 0x54.",
+      "claim_limit": "Only live r6=0x54 plus the exact sequential pair proves a VBR non-transition; all other selectors reject, and no written-value correctness, context, owner, realm, epoch, or typed stack authority is admitted."
+    },
+    {
+      "id": "movec.from-a7-0",
+      "decoded_offset": "0x0036c82c",
+      "pc": "0x6806c82c",
+      "opcode_be": "7c270b78",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c830",
+        "opcode_be": "4e800020"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-from-a7-path-unjoined",
+      "reason": "One decoded MOVEC path copies A7/r1 into r7, but its selected control-register entry is not joined.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "movec.from-a7-1",
+      "decoded_offset": "0x0036c838",
+      "pc": "0x6806c838",
+      "opcode_be": "7c270b78",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c83c",
+        "opcode_be": "4e800020"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-from-a7-path-unjoined",
+      "reason": "One decoded MOVEC path copies A7/r1 into r7, but its selected control-register entry is not joined.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "context.save-r1",
+      "decoded_offset": "0x0036e190",
+      "pc": "0x6806e190",
+      "opcode_be": "9023010c",
+      "operand_gprs": [
+        1,
+        3
+      ],
+      "successor": {
+        "pc": "0x6806e194",
+        "opcode_be": "98030000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "context.save-r1-keyed-typed",
+      "reason": "The exact store and successor atomically snapshot the already typed current-bank ledger under the r3 ContextBlock key.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "context.restore-r1",
+      "decoded_offset": "0x0036e1a0",
+      "pc": "0x6806e1a0",
+      "opcode_be": "8023010c",
+      "operand_gprs": [
+        3
+      ],
+      "successor": {
+        "pc": "0x6806e1a4",
+        "opcode_be": "807f0710"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "context.restore-r1-keyed-typed",
+      "reason": "The exact load and successor restore only the latest typed ledger previously committed for the same r3 ContextBlock key and matching numeric r1 guard.",
+      "claim_limit": "Authenticates only this exact adapter's static operand role. It does not prove reachability, sequential completion, selector value, bank owner, realm, or epoch."
+    },
+    {
+      "id": "native-exit.save-dr-r1",
+      "decoded_offset": "0x0036e86c",
+      "pc": "0x6806e86c",
+      "opcode_be": "903f003c",
+      "operand_gprs": [
+        1,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806e870",
+        "opcode_be": "3b18fffe"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.native-exit-save-unjoined",
+      "reason": "The DR-context save is decoded, but no authenticated cross-world transition lifetime exists.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "native-exit.load-native-r1",
+      "decoded_offset": "0x0036e898",
+      "pc": "0x6806e898",
+      "opcode_be": "803f007c",
+      "operand_gprs": [
+        31
+      ],
+      "successor": {
+        "pc": "0x6806e89c",
+        "opcode_be": "b9610000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.native-exit-load-unjoined",
+      "reason": "The native-context load is decoded, but no authenticated cross-world transition lifetime exists.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "reset.zero-vector-base",
+      "decoded_offset": "0x0036e9b0",
+      "pc": "0x6806e9b0",
+      "opcode_be": "3b000000",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806e9b4",
+        "opcode_be": "80380000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "The reset grammar begins by selecting absolute low memory; this anchor has no standalone context meaning.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.load-ssp",
+      "decoded_offset": "0x0036e9b4",
+      "pc": "0x6806e9b4",
+      "opcode_be": "80380000",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806e9b8",
+        "opcode_be": "83180004"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-stack-seed",
+      "reason": "The reset SSP load becomes semantic only after the exact cold-reset grammar reaches first handler dispatch.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.load-pc",
+      "decoded_offset": "0x0036e9b8",
+      "pc": "0x6806e9b8",
+      "opcode_be": "83180004",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806e9bc",
+        "opcode_be": "3b800000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-target-seed",
+      "reason": "The reset PC load becomes semantic only after the exact cold-reset grammar reaches first handler dispatch.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.clear-r28",
+      "decoded_offset": "0x0036e9bc",
+      "pc": "0x6806e9bc",
+      "opcode_be": "3b800000",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806e9c0",
+        "opcode_be": "939f0054"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.clear-vbr",
+      "decoded_offset": "0x0036e9c0",
+      "pc": "0x6806e9c0",
+      "opcode_be": "939f0054",
+      "operand_gprs": [
+        28,
+        31
+      ],
+      "successor": {
+        "pc": "0x6806e9c4",
+        "opcode_be": "3b200027"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.seed-sr",
+      "decoded_offset": "0x0036e9c4",
+      "pc": "0x6806e9c4",
+      "opcode_be": "3b200027",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806e9c8",
+        "opcode_be": "4d6b5a42"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.seed-supervisor",
+      "decoded_offset": "0x0036e9c8",
+      "pc": "0x6806e9c8",
+      "opcode_be": "4d6b5a42",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806e9cc",
+        "opcode_be": "3b400000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.clear-r26",
+      "decoded_offset": "0x0036e9cc",
+      "pc": "0x6806e9cc",
+      "opcode_be": "3b400000",
+      "operand_gprs": [],
+      "successor": {
+        "pc": "0x6806e9d0",
+        "opcode_be": "7c080120"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.restore-cr0",
+      "decoded_offset": "0x0036e9d0",
+      "pc": "0x6806e9d0",
+      "opcode_be": "7c080120",
+      "operand_gprs": [
+        0
+      ],
+      "successor": {
+        "pc": "0x6806e9d4",
+        "opcode_be": "7c0103a6"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.restore-xer",
+      "decoded_offset": "0x0036e9d4",
+      "pc": "0x6806e9d4",
+      "opcode_be": "7c0103a6",
+      "operand_gprs": [
+        0
+      ],
+      "successor": {
+        "pc": "0x6806e9d8",
+        "opcode_be": "ab780000"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.first-fetch",
+      "decoded_offset": "0x0036e9d8",
+      "pc": "0x6806e9d8",
+      "opcode_be": "ab780000",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806e9dc",
+        "opcode_be": "537d1b78"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.select-handler",
+      "decoded_offset": "0x0036e9dc",
+      "pc": "0x6806e9dc",
+      "opcode_be": "537d1b78",
+      "operand_gprs": [
+        27,
+        29
+      ],
+      "successor": {
+        "pc": "0x6806e9e0",
+        "opcode_be": "7fa903a6"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.arm-handler",
+      "decoded_offset": "0x0036e9e0",
+      "pc": "0x6806e9e0",
+      "opcode_be": "7fa903a6",
+      "operand_gprs": [
+        29
+      ],
+      "successor": {
+        "pc": "0x6806e9e4",
+        "opcode_be": "af780002"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "reset.prefetch",
+      "decoded_offset": "0x0036e9e4",
+      "pc": "0x6806e9e4",
+      "opcode_be": "af780002",
+      "operand_gprs": [
+        24
+      ],
+      "successor": {
+        "pc": "0x6806e9e8",
+        "opcode_be": "4e800420"
+      },
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "conditional-event",
+      "semantic_role": "conditional.reset-sequence-anchor",
+      "reason": "This exact cold-reset instruction is an ordering anchor only; no standalone context claim is admitted.",
+      "claim_limit": "Only the exact cold-reset sequence through first handler dispatch admits the SSP/PC loads; no numeric value, realm, owner, returnability, epoch, or typed stack authority is established by an individual row."
+    },
+    {
+      "id": "patched-veneer.6806f900",
+      "decoded_offset": "0x0036f900",
+      "pc": "0x6806f900",
+      "opcode_be": "7c2903a6",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806f904",
+        "opcode_be": "80202818"
+      },
+      "source_phase": "post-plan-only",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-entry",
+      "reason": "PatchROM installs this mtctr-r1 veneer; it is absent from raw v02.27 and has no stack/context lifetime.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "patched-veneer.6806fa00",
+      "decoded_offset": "0x0036fa00",
+      "pc": "0x6806fa00",
+      "opcode_be": "7c2903a6",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fa04",
+        "opcode_be": "80202818"
+      },
+      "source_phase": "post-plan-only",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-entry",
+      "reason": "PatchROM installs this mtctr-r1 veneer; it is absent from raw v02.27 and has no stack/context lifetime.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "patched-veneer.6806fb00",
+      "decoded_offset": "0x0036fb00",
+      "pc": "0x6806fb00",
+      "opcode_be": "7c2903a6",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fb04",
+        "opcode_be": "80202818"
+      },
+      "source_phase": "post-plan-only",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-entry",
+      "reason": "PatchROM installs this mtctr-r1 veneer; it is absent from raw v02.27 and has no stack/context lifetime.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "patched-veneer.6806fc00",
+      "decoded_offset": "0x0036fc00",
+      "pc": "0x6806fc00",
+      "opcode_be": "7c2903a6",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fc04",
+        "opcode_be": "80202818"
+      },
+      "source_phase": "post-plan-only",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-entry",
+      "reason": "PatchROM installs this mtctr-r1 veneer; it is absent from raw v02.27 and has no stack/context lifetime.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    },
+    {
+      "id": "patched-veneer.6806fd00",
+      "decoded_offset": "0x0036fd00",
+      "pc": "0x6806fd00",
+      "opcode_be": "7c2903a6",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fd04",
+        "opcode_be": "80202818"
+      },
+      "source_phase": "post-plan-only",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-entry",
+      "reason": "PatchROM installs this mtctr-r1 veneer; it is absent from raw v02.27 and has no stack/context lifetime.",
+      "claim_limit": "Static bytes are retained for completeness, but no live stack/context transition is admitted; execution must remain explicit-reject evidence."
+    }
+  ],
+  "supplementary_tables": [
+    {
+      "id": "generic-stack-selector",
+      "decoded_offset": "0x0036c510",
+      "pc": "0x6806c510",
+      "length_bytes": 4,
+      "bytes": "48484c50",
+      "sha256": "a0addb1341899bf56639533b3b7a93b72bb60145c6c0b8d10a6d529797667a90",
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "generic-stack-selector-bytes",
+      "reason": "The exact four-byte selector maps two user indices to 0x48, supervisor to 0x4c, and master to 0x50.",
+      "claim_limit": "Authenticates exact static selector bytes only; live SR indexing and bank ownership require a staged runtime join."
+    },
+    {
+      "id": "movec-control-index",
+      "decoded_offset": "0x0036c7b0",
+      "pc": "0x6806c7b0",
+      "length_bytes": 16,
+      "bytes": "585c600000000000485464504c000000",
+      "sha256": "34997423b6a69273382ff323f0a19a28ce95cf1923e52799031fb90a2e6205a0",
+      "source_phase": "raw-decoded-rom",
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.movec-control-index-unjoined",
+      "reason": "The exact MOVEC index table includes bank and non-bank control offsets; bytes alone cannot classify a bank transition.",
+      "claim_limit": "Authenticates only the exact 16 static table bytes; c7c0+ is distinct data, and no selected entry, control-register meaning, bank owner, or completion is admitted."
+    }
+  ],
+  "dependent_candidates": [
+    {
+      "decoded_offset": "0x00360b88",
+      "pc": "0x68060b88",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060b8c",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360b98",
+      "pc": "0x68060b98",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060b9c",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360ba8",
+      "pc": "0x68060ba8",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060bac",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360bb8",
+      "pc": "0x68060bb8",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060bbc",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360bc8",
+      "pc": "0x68060bc8",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060bcc",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360bd8",
+      "pc": "0x68060bd8",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68060bdc",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00360be8",
+      "pc": "0x68060be8",
+      "opcode_be": "7c212214",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        4
+      ],
+      "successor": {
+        "pc": "0x68060bec",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003613d0",
+      "pc": "0x680613d0",
+      "opcode_be": "b481fffe",
+      "encoding": "sthu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x680613d4",
+        "opcode_be": "7c840415"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003613f4",
+      "pc": "0x680613f4",
+      "opcode_be": "9481fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x680613f8",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003616b8",
+      "pc": "0x680616b8",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x680616bc",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003619a4",
+      "pc": "0x680619a4",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x680619a8",
+        "opcode_be": "537d1b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00361f78",
+      "pc": "0x68061f78",
+      "opcode_be": "9c81fffe",
+      "encoding": "stbu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x68061f7c",
+        "opcode_be": "7c840415"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00361fb8",
+      "pc": "0x68061fb8",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68061fbc",
+        "opcode_be": "7c840415"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003649f4",
+      "pc": "0x680649f4",
+      "opcode_be": "7c240a14",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x680649f8",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00364af4",
+      "pc": "0x68064af4",
+      "opcode_be": "7c240850",
+      "encoding": "subf",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x68064af8",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00365cd8",
+      "pc": "0x68065cd8",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68065cdc",
+        "opcode_be": "480007d4"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00365d34",
+      "pc": "0x68065d34",
+      "opcode_be": "84c1fffc",
+      "encoding": "lwzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68065d38",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00365d94",
+      "pc": "0x68065d94",
+      "opcode_be": "84c1fffc",
+      "encoding": "lwzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68065d98",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00365df8",
+      "pc": "0x68065df8",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68065dfc",
+        "opcode_be": "48000684"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003661b0",
+      "pc": "0x680661b0",
+      "opcode_be": "9461fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        1
+      ],
+      "successor": {
+        "pc": "0x680661b4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003661c0",
+      "pc": "0x680661c0",
+      "opcode_be": "96c1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        22,
+        1
+      ],
+      "successor": {
+        "pc": "0x680661c4",
+        "opcode_be": "509d1b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003661d0",
+      "pc": "0x680661d0",
+      "opcode_be": "7c21da14",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        27
+      ],
+      "successor": {
+        "pc": "0x680661d4",
+        "opcode_be": "af780002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00366200",
+      "pc": "0x68066200",
+      "opcode_be": "7c21da14",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        27
+      ],
+      "successor": {
+        "pc": "0x68066204",
+        "opcode_be": "509d1b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00366230",
+      "pc": "0x68066230",
+      "opcode_be": "7c212214",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        4
+      ],
+      "successor": {
+        "pc": "0x68066234",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367d24",
+      "pc": "0x68067d24",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x68067d28",
+        "opcode_be": "537d1b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367d74",
+      "pc": "0x68067d74",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x68067d78",
+        "opcode_be": "7f78daee"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367db8",
+      "pc": "0x68067db8",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68067dbc",
+        "opcode_be": "4d850420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367df4",
+      "pc": "0x68067df4",
+      "opcode_be": "7c21da14",
+      "encoding": "add",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1,
+        27
+      ],
+      "successor": {
+        "pc": "0x68067df8",
+        "opcode_be": "af780002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367dfc",
+      "pc": "0x68067dfc",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68067e00",
+        "opcode_be": "4d850420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367e28",
+      "pc": "0x68067e28",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x68067e2c",
+        "opcode_be": "3b030002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367e54",
+      "pc": "0x68067e54",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x68067e58",
+        "opcode_be": "ab640002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367e88",
+      "pc": "0x68067e88",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x68067e8c",
+        "opcode_be": "3b030002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00367ea0",
+      "pc": "0x68067ea0",
+      "opcode_be": "87010002",
+      "encoding": "lwzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68067ea4",
+        "opcode_be": "5486d884"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003684a8",
+      "pc": "0x680684a8",
+      "opcode_be": "9701fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        24,
+        1
+      ],
+      "successor": {
+        "pc": "0x680684ac",
+        "opcode_be": "3898fffe"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003686e8",
+      "pc": "0x680686e8",
+      "opcode_be": "9681fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        20,
+        1
+      ],
+      "successor": {
+        "pc": "0x680686ec",
+        "opcode_be": "409bffdc"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003686f0",
+      "pc": "0x680686f0",
+      "opcode_be": "9661fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        19,
+        1
+      ],
+      "successor": {
+        "pc": "0x680686f4",
+        "opcode_be": "409affd8"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003686f8",
+      "pc": "0x680686f8",
+      "opcode_be": "9641fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        18,
+        1
+      ],
+      "successor": {
+        "pc": "0x680686fc",
+        "opcode_be": "4097ffd4"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368700",
+      "pc": "0x68068700",
+      "opcode_be": "95e1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        15,
+        1
+      ],
+      "successor": {
+        "pc": "0x68068704",
+        "opcode_be": "4096ffd0"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368708",
+      "pc": "0x68068708",
+      "opcode_be": "95c1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        14,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806870c",
+        "opcode_be": "4095ffcc"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368710",
+      "pc": "0x68068710",
+      "opcode_be": "95a1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        13,
+        1
+      ],
+      "successor": {
+        "pc": "0x68068714",
+        "opcode_be": "4094ffc8"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368718",
+      "pc": "0x68068718",
+      "opcode_be": "9581fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        12,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806871c",
+        "opcode_be": "4ca80420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003689a0",
+      "pc": "0x680689a0",
+      "opcode_be": "3821fffc",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x680689a4",
+        "opcode_be": "48000019"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368e50",
+      "pc": "0x68068e50",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068e54",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368e70",
+      "pc": "0x68068e70",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068e74",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368e90",
+      "pc": "0x68068e90",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068e94",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368eb0",
+      "pc": "0x68068eb0",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068eb4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368ed0",
+      "pc": "0x68068ed0",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068ed4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368ef0",
+      "pc": "0x68068ef0",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068ef4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368f10",
+      "pc": "0x68068f10",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068f14",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368f30",
+      "pc": "0x68068f30",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068f34",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00368f4c",
+      "pc": "0x68068f4c",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68068f50",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036947c",
+      "pc": "0x6806947c",
+      "opcode_be": "94810004",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x68069480",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x003694a0",
+      "pc": "0x680694a0",
+      "opcode_be": "38210008",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x680694a4",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00369560",
+      "pc": "0x68069560",
+      "opcode_be": "9481fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x68069564",
+        "opcode_be": "4ca80020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00369608",
+      "pc": "0x68069608",
+      "opcode_be": "94a1ffe4",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        5,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806960c",
+        "opcode_be": "531da2d6"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00369688",
+      "pc": "0x68069688",
+      "opcode_be": "94a1ffe0",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        5,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806968c",
+        "opcode_be": "92010004"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00369710",
+      "pc": "0x68069710",
+      "opcode_be": "38210018",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x68069714",
+        "opcode_be": "4d850420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x00369758",
+      "pc": "0x68069758",
+      "opcode_be": "9481fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806975c",
+        "opcode_be": "4d850420"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036bdd4",
+      "pc": "0x6806bdd4",
+      "opcode_be": "8cc1fffe",
+      "encoding": "lbzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806bdd8",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036be34",
+      "pc": "0x6806be34",
+      "opcode_be": "8cc1fffe",
+      "encoding": "lbzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806be38",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036be98",
+      "pc": "0x6806be98",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806be9c",
+        "opcode_be": "4bffa604"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036bef4",
+      "pc": "0x6806bef4",
+      "opcode_be": "a4c1fffe",
+      "encoding": "lhzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806bef8",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036bf54",
+      "pc": "0x6806bf54",
+      "opcode_be": "a4c1fffe",
+      "encoding": "lhzu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806bf58",
+        "opcode_be": "7c230b78"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c3d8",
+      "pc": "0x6806c3d8",
+      "opcode_be": "3821fffe",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c3dc",
+        "opcode_be": "7ca803a6"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c518",
+      "pc": "0x6806c518",
+      "opcode_be": "38210002",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c51c",
+        "opcode_be": "a0830000"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c684",
+      "pc": "0x6806c684",
+      "opcode_be": "38210008",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c688",
+        "opcode_be": "4bfffd65"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c6ac",
+      "pc": "0x6806c6ac",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c6b0",
+        "opcode_be": "38210008"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c6b0",
+      "pc": "0x6806c6b0",
+      "opcode_be": "38210008",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c6b4",
+        "opcode_be": "4bfffd39"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036c878",
+      "pc": "0x6806c878",
+      "opcode_be": "3821fffe",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806c87c",
+        "opcode_be": "408b01fd"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036cce0",
+      "pc": "0x6806cce0",
+      "opcode_be": "9461fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806cce4",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d240",
+      "pc": "0x6806d240",
+      "opcode_be": "9461fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d244",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d290",
+      "pc": "0x6806d290",
+      "opcode_be": "b481fff8",
+      "encoding": "sthu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d294",
+        "opcode_be": "93010002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d36c",
+      "pc": "0x6806d36c",
+      "opcode_be": "3821ffac",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d370",
+        "opcode_be": "807f0140"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d438",
+      "pc": "0x6806d438",
+      "opcode_be": "9461fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d43c",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d4f4",
+      "pc": "0x6806d4f4",
+      "opcode_be": "3821ffac",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d4f8",
+        "opcode_be": "90610030"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d6d0",
+      "pc": "0x6806d6d0",
+      "opcode_be": "3821005c",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d6d4",
+        "opcode_be": "4bffed19"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036d7cc",
+      "pc": "0x6806d7cc",
+      "opcode_be": "b481fff8",
+      "encoding": "sthu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        4,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806d7d0",
+        "opcode_be": "93010002"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036de30",
+      "pc": "0x6806de30",
+      "opcode_be": "38210004",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806de34",
+        "opcode_be": "40920028"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036df50",
+      "pc": "0x6806df50",
+      "opcode_be": "94e1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806df54",
+        "opcode_be": "4bffee84"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e118",
+      "pc": "0x6806e118",
+      "opcode_be": "94e1fffc",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        7,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e11c",
+        "opcode_be": "4bff7f68"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e23c",
+      "pc": "0x6806e23c",
+      "opcode_be": "3821ff00",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e240",
+        "opcode_be": "419e0061"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e244",
+      "pc": "0x6806e244",
+      "opcode_be": "38210100",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e248",
+        "opcode_be": "5079052e"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.prior-unjoined-lifetime",
+      "reason": "The exact update consumes old r1 and writes the resulting cell back to r1, so it is a same-bank mutation even though the seam catalogue separately retains the call/trap lifetime reject.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e2b4",
+      "pc": "0x6806e2b4",
+      "opcode_be": "3821fcf0",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e2b8",
+        "opcode_be": "80ff006c"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e480",
+      "pc": "0x6806e480",
+      "opcode_be": "38210318",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e484",
+        "opcode_be": "7ca803a6"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e6cc",
+      "pc": "0x6806e6cc",
+      "opcode_be": "38210008",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e6d0",
+        "opcode_be": "4bffdfe0"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e7a8",
+      "pc": "0x6806e7a8",
+      "opcode_be": "9461fff8",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        3,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e7ac",
+        "opcode_be": "90a10004"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e8a8",
+      "pc": "0x6806e8a8",
+      "opcode_be": "30210054",
+      "encoding": "addic",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e8ac",
+        "opcode_be": "4e800020"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.old-r1-arithmetic",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036e908",
+      "pc": "0x6806e908",
+      "opcode_be": "9561ffac",
+      "encoding": "stwu",
+      "write_shape": "update-address-r1",
+      "source_phase": "raw-decoded-rom",
+      "operand_gprs": [
+        11,
+        1
+      ],
+      "successor": {
+        "pc": "0x6806e90c",
+        "opcode_be": "7d8802a6"
+      },
+      "evidence_disposition": "semantic-event",
+      "semantic_role": "same-bank.update-address-r1",
+      "reason": "The exact opcode consumes and replaces old r1 without selecting a different saved bank; runtime completion may record a same-bank A7 mutation but cannot infer owner, realm, or epoch.",
+      "claim_limit": "Authenticates only this exact evidence event and its named operands; it proves no completion, current bank owner, address realm, epoch, or typed stack authority."
+    },
+    {
+      "decoded_offset": "0x0036f908",
+      "pc": "0x6806f908",
+      "opcode_be": "38210001",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806f90c",
+        "opcode_be": "90202818"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-r1-update",
+      "reason": "PatchROM installs this exact r1 increment inside a veneer which temporarily repurposes r1; no 68k stack lifetime is joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fa08",
+      "pc": "0x6806fa08",
+      "opcode_be": "38210001",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fa0c",
+        "opcode_be": "90202818"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-r1-update",
+      "reason": "PatchROM installs this exact r1 increment inside a veneer which temporarily repurposes r1; no 68k stack lifetime is joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fb08",
+      "pc": "0x6806fb08",
+      "opcode_be": "38210001",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fb0c",
+        "opcode_be": "90202818"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-r1-update",
+      "reason": "PatchROM installs this exact r1 increment inside a veneer which temporarily repurposes r1; no 68k stack lifetime is joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fc08",
+      "pc": "0x6806fc08",
+      "opcode_be": "38210001",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fc0c",
+        "opcode_be": "90202818"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-r1-update",
+      "reason": "PatchROM installs this exact r1 increment inside a veneer which temporarily repurposes r1; no 68k stack lifetime is joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    },
+    {
+      "decoded_offset": "0x0036fd08",
+      "pc": "0x6806fd08",
+      "opcode_be": "38210001",
+      "encoding": "addi",
+      "write_shape": "old-r1-arithmetic",
+      "source_phase": "post-plan-only",
+      "operand_gprs": [
+        1
+      ],
+      "successor": {
+        "pc": "0x6806fd0c",
+        "opcode_be": "90202818"
+      },
+      "evidence_disposition": "explicit-reject",
+      "semantic_role": "reject.post-plan-veneer-r1-update",
+      "reason": "PatchROM installs this exact r1 increment inside a veneer which temporarily repurposes r1; no 68k stack lifetime is joined.",
+      "claim_limit": "No semantic transition or ownership claim is admitted; an observer may only count this exact conservative candidate and must fail closed."
+    }
+  ]
+}

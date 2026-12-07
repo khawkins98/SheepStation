@@ -1,0 +1,17 @@
+# Mac OS 8.6 HD boot -- for use with ss-slot-boot.sh (disk is COPIED per-run)
+# @asset:NAME@ resolves through SheepShaver/tools/assets.toml (#361), so this template
+# works on any machine. `sheep doctor` reports what resolves; `sheep resolve NAME` prints one.
+# Declare the machine explicitly (#481). Leaving it implicit let the slot wrapper's
+# preset NS_NW_TRAMPOLINE=1 select the NEWWORLD machine layer for an OldWorld ROM, which
+# then faulted on NewWorld-only geometry. State intent; do not rely on a default.
+machine paravirtual
+rom @asset:rom-oldworld@
+disk @asset:disk-macos86@
+ramsize 256M
+jitcachesize 256M
+screen win/800/600
+nosound true
+bootdriver 0
+nocdrom true
+vncserver true
+vncport 5999

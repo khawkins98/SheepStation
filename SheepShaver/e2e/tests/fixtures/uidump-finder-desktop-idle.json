@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "backend": "A",
+  "nonce": "deskidle",
+  "ticks": 987654,
+  "sysVersion": "9.2.2",
+  "coords": "global",
+  "text": "utf-8",
+  "screen": {"width": 800, "height": 600, "depth": 8},
+  "modalActive": false,
+  "frontWindowIndex": 0,
+  "menuBar": {"height": 20, "menus": [
+    {"id": -16385, "title": "", "role": "apple", "enabled": true, "items": []},
+    {"id": 130, "title": "File", "enabled": true, "items": []},
+    {"id": 131, "title": "Edit", "enabled": true, "items": []},
+    {"id": 132, "title": "View", "enabled": true, "items": []},
+    {"id": 133, "title": "Special", "enabled": true, "items": []}
+  ]},
+  "windows": [
+    {
+      "index": 0,
+      "ptr": "0x00123456",
+      "title": "Desktop",
+      "windowClass": "document",
+      "modality": "none",
+      "isDialog": false,
+      "active": true,
+      "visible": true,
+      "collapsed": false,
+      "role": "desktop",
+      "contentBounds": {"left": 0, "top": 20, "right": 800, "bottom": 600},
+      "structBounds": {"left": 0, "top": 20, "right": 800, "bottom": 600},
+      "items": []
+    }
+  ]
+}

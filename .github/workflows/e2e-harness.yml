@@ -1,0 +1,76 @@
+name: E2E harness units
+
+# The offline unit suite of the e2e harness (SheepShaver/e2e/tests,
+# no emulator, no assets, no GUI). WHY this exists: until 2026-10-02 no workflow ran it on a PR, so
+# harness changes merged on local runs alone (five PRs that day). e2e.yml's `e2e-units` job only
+# runs on manual dispatch, on a hosted runner, which this repo cannot use (hosted Actions jobs
+# fail before checkout). macOS-only cases (native HFS+ via hdiutil, real 9.2.2 assets) skip
+# themselves off Darwin; the comprehensive macOS gates also run the separate host lane.
+
+# A superseded run is wasted work (same policy as tool-tests.yml and machine-tests.yml).  This
+# workflow had no group, so every push to a PR left its older run in the queue.
+concurrency:
+  group: e2e-harness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - "SheepShaver/e2e/**"
+      - "SheepShaver/tools/sheeplib/**"
+      - "SheepShaver/tools/sheep"
+      - "SheepShaver/tools/native-hfsplus.py"
+      - "SheepShaver/mk/e2e.mk"
+      - ".github/workflows/e2e-harness.yml"
+      - "!**/*.md"
+  push:
+    branches: [main]
+    paths:
+      - "SheepShaver/e2e/**"
+      - "SheepShaver/tools/sheeplib/**"
+      - "SheepShaver/tools/sheep"
+      - "SheepShaver/tools/native-hfsplus.py"
+      - "SheepShaver/mk/e2e.mk"
+      - ".github/workflows/e2e-harness.yml"
+      - "!**/*.md"
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suite when this exact tree already passed it on a PR
+  # (tree-dedupe.yml states the rule and its limits).  Skipped on pull requests, so a PR pays
+  # no extra job; `!cancelled()` below lets the suite run when this job is skipped or fails.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: e2e-harness.yml
+
+  e2e-harness-units:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo-short]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # tomllib (assets.toml parsing) is stdlib from 3.11; matches tool-tests.yml.
+          python-version: "3.12"
+      - name: harness venv
+        run: |
+          cd SheepShaver/e2e
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - name: offline harness units (all cases)
+        run: |
+          cd SheepShaver/e2e
+          .venv/bin/python -m pytest -q -n auto

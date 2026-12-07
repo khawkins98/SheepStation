@@ -1,0 +1,519 @@
+{
+  "schemaVersion": 1,
+  "backend": "A",
+  "nonce": "9720ad13",
+  "ticks": 30685,
+  "screen": {
+    "width": 640,
+    "height": 480,
+    "depth": 32
+  },
+  "modalActive": false,
+  "frontWindowIsDialogRecord": true,
+  "frontWindowIndex": 0,
+  "windows": [
+    {
+      "index": 0,
+      "ptr": "0x0f1c6aa0",
+      "title": "",
+      "windowClass": "dialog",
+      "modality": "modeless",
+      "wdefVariant": 0,
+      "isDialog": true,
+      "active": true,
+      "visible": true,
+      "collapsed": false,
+      "modalitySource": "wdefVariant",
+      "contentBounds": {
+        "left": 144,
+        "top": 201,
+        "right": 488,
+        "bottom": 389
+      },
+      "structBounds": {
+        "left": 138,
+        "top": 195,
+        "right": 495,
+        "bottom": 396
+      },
+      "refCon": 1937007718,
+      "defaultItem": 1,
+      "items": [
+        {
+          "index": 1,
+          "type": "button",
+          "rect": {
+            "left": 396,
+            "top": 362,
+            "right": 476,
+            "bottom": 382
+          },
+          "enabled": true,
+          "default": true,
+          "text": "Save",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 396,
+            "top": 362,
+            "right": 476,
+            "bottom": 382
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 396,
+              "top": 362,
+              "right": 476,
+              "bottom": 382
+            },
+            "enabled": true,
+            "text": "Save"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 396,
+              "top": 362,
+              "right": 476,
+              "bottom": 382
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Save"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 2,
+          "type": "button",
+          "rect": {
+            "left": 396,
+            "top": 331,
+            "right": 476,
+            "bottom": 351
+          },
+          "enabled": true,
+          "text": "Cancel",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 396,
+            "top": 331,
+            "right": 476,
+            "bottom": 351
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 396,
+              "top": 331,
+              "right": 476,
+              "bottom": 351
+            },
+            "enabled": true,
+            "text": "Cancel"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 396,
+              "top": 331,
+              "right": 476,
+              "bottom": 351
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Cancel"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 3,
+          "type": "userItem",
+          "rect": {
+            "left": 144,
+            "top": 201,
+            "right": 144,
+            "bottom": 201
+          },
+          "enabled": false,
+          "authored": {
+            "rect": {
+              "left": 144,
+              "top": 201,
+              "right": 144,
+              "bottom": 201
+            },
+            "enabled": false
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": false,
+          "actionable": null
+        },
+        {
+          "index": 4,
+          "type": "userItem",
+          "rect": {
+            "left": 379,
+            "top": 209,
+            "right": 481,
+            "bottom": 225
+          },
+          "enabled": true,
+          "authored": {
+            "rect": {
+              "left": 379,
+              "top": 209,
+              "right": 481,
+              "bottom": 225
+            },
+            "enabled": true
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 5,
+          "type": "button",
+          "rect": {
+            "left": 396,
+            "top": 233,
+            "right": 476,
+            "bottom": 253
+          },
+          "enabled": true,
+          "text": "Eject",
+          "value": 0,
+          "hilite": 255,
+          "crect": {
+            "left": 396,
+            "top": 233,
+            "right": 476,
+            "bottom": 253
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 396,
+              "top": 233,
+              "right": 476,
+              "bottom": 253
+            },
+            "enabled": true,
+            "text": "Eject"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 396,
+              "top": 233,
+              "right": 476,
+              "bottom": 253
+            },
+            "visible": true,
+            "hilite": 255,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Eject"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        },
+        {
+          "index": 6,
+          "type": "button",
+          "rect": {
+            "left": 396,
+            "top": 261,
+            "right": 476,
+            "bottom": 281
+          },
+          "enabled": true,
+          "text": "Desktop",
+          "value": 0,
+          "hilite": 255,
+          "crect": {
+            "left": 396,
+            "top": 261,
+            "right": 476,
+            "bottom": 281
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "nil-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 396,
+              "top": 261,
+              "right": 476,
+              "bottom": 281
+            },
+            "enabled": true,
+            "text": "Desktop"
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 396,
+              "top": 261,
+              "right": 476,
+              "bottom": 281
+            },
+            "visible": true,
+            "hilite": 255,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "Desktop"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        },
+        {
+          "index": 7,
+          "type": "userItem",
+          "rect": {
+            "left": 156,
+            "top": 230,
+            "right": 374,
+            "bottom": 328
+          },
+          "enabled": true,
+          "authored": {
+            "rect": {
+              "left": 156,
+              "top": 230,
+              "right": 374,
+              "bottom": 328
+            },
+            "enabled": true
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 8,
+          "type": "userItem",
+          "rect": {
+            "left": 156,
+            "top": 207,
+            "right": 374,
+            "bottom": 226
+          },
+          "enabled": true,
+          "authored": {
+            "rect": {
+              "left": 156,
+              "top": 207,
+              "right": 374,
+              "bottom": 226
+            },
+            "enabled": true
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 9,
+          "type": "picture",
+          "rect": {
+            "left": 394,
+            "top": 320,
+            "right": 478,
+            "bottom": 321
+          },
+          "enabled": false,
+          "authored": {
+            "rect": {
+              "left": 394,
+              "top": 320,
+              "right": 478,
+              "bottom": 321
+            },
+            "enabled": false
+          },
+          "rectSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 10,
+          "type": "editText",
+          "rect": {
+            "left": 159,
+            "top": 358,
+            "right": 371,
+            "bottom": 374
+          },
+          "enabled": true,
+          "text": "  Power Macintosh Report",
+          "authored": {
+            "rect": {
+              "left": 159,
+              "top": 358,
+              "right": 371,
+              "bottom": 374
+            },
+            "enabled": true,
+            "text": ""
+          },
+          "rectSource": "DITL",
+          "textSource": "TERecord",
+          "liveState": "live",
+          "live": {
+            "source": "TERecord",
+            "text": "  Power Macintosh Report",
+            "focused": true,
+            "length": 24,
+            "complete": true
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 11,
+          "type": "staticText",
+          "rect": {
+            "left": 159,
+            "top": 337,
+            "right": 371,
+            "bottom": 353
+          },
+          "enabled": false,
+          "text": "Save as:",
+          "authored": {
+            "rect": {
+              "left": 159,
+              "top": 337,
+              "right": 371,
+              "bottom": 353
+            },
+            "enabled": false,
+            "text": "Save as:"
+          },
+          "rectSource": "DITL",
+          "textSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "no-length-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": null
+        },
+        {
+          "index": 12,
+          "type": "control",
+          "rect": {
+            "left": 396,
+            "top": 289,
+            "right": 476,
+            "bottom": 309
+          },
+          "enabled": true,
+          "text": "New",
+          "value": 0,
+          "hilite": 0,
+          "crect": {
+            "left": 396,
+            "top": 289,
+            "right": 476,
+            "bottom": 309
+          },
+          "popup": {
+            "state": "unavailable",
+            "reason": "wild-menu-handle"
+          },
+          "authored": {
+            "rect": {
+              "left": 396,
+              "top": 289,
+              "right": 476,
+              "bottom": 309
+            },
+            "enabled": true
+          },
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {
+            "source": "ControlRecord",
+            "rect": {
+              "left": 396,
+              "top": 289,
+              "right": 476,
+              "bottom": 309
+            },
+            "visible": true,
+            "hilite": 0,
+            "value": 0,
+            "min": 0,
+            "max": 1,
+            "title": "New"
+          },
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        }
+      ]
+    }
+  ],
+  "_provenance": {
+    "source": "issue2454 retained v02.28 VM-on Speedometer Save dialog, 2026-10-12",
+    "sourceSHA256": "517e6c97d4a2e55d034bee619cd5eba8206a30c15284f422953e679bb63bcff5",
+    "projection": "front window and UI envelope only; original live/authored fields retained"
+  }
+}

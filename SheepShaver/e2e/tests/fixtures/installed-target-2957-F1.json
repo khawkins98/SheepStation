@@ -1,0 +1,35 @@
+{
+  "_source": "derived from /Users/Shared/macemu/dumps/epicycle-v2-2886-20261107-f9dg2ajs/lead-20261113-cuda-tail/F1-fixed/ (installed-target-check.json + boot.log marker lines), 2026-11-13, #2957",
+  "recorded_verdict": "PASS",
+  "log_markers": [
+    "[VM-STATE] state=hybrid source=default (disk setting decides; ON is declined) (#1897)",
+    "[VM-STATE] decision=declined disk-asked-for-VM (#1897)",
+    "[SYSV] osVersion=0x0922 (9.2.2)",
+    "[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=4871 (81.2s)"
+  ],
+  "dserr": {
+    "status": "clean",
+    "transitions": [
+      "0000",
+      "ffff",
+      "0000"
+    ],
+    "code": null,
+    "onset_s": null
+  },
+  "modal": {
+    "awaiting_input": false,
+    "reason": "front-window-not-a-dialog",
+    "title": "Desktop"
+  },
+  "shutdown": {
+    "schema": "shutdown-wait/1",
+    "outcome": "exited",
+    "exitCode": 0,
+    "verdict": "EXITED",
+    "reason": "",
+    "elapsedS": 5.4,
+    "requestSeenInLog": true,
+    "confirmSeen": true
+  }
+}

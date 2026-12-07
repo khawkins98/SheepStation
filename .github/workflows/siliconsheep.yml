@@ -1,0 +1,73 @@
+name: SheepStation
+
+concurrency:
+  group: siliconsheep-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AUTOMATIC TRIGGERS DISABLED (2026-08-01, #610). Dispatch-only.
+#
+# Hosted Actions exhausted the monthly allowance in under a day after #412
+# reinstated them (~100 runs/day). This workflow is kept fully working and
+# manually runnable -- Actions -> this workflow -> "Run workflow", or
+# `gh workflow run "<name>" --ref <branch>` -- so the gates remain available
+# the moment the budget allows.
+#
+# The original triggers are preserved verbatim below. Re-enabling is an
+# uncomment. Read .github/workflows/README.md first: it records WHICH ones are
+# worth turning back on and why the answer is not "all of them".
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  workflow_dispatch:
+
+# ORIGINAL TRIGGERS (uncomment to restore):
+#on:
+#  push:
+#    branches: [main]
+#    paths:
+#      - "SheepStation/**"
+#      - "SheepShaver/tools/**"
+#      - ".github/workflows/siliconsheep.yml"
+#  pull_request:
+#    paths:
+#      - "SheepStation/**"
+#      - "SheepShaver/tools/**"
+#      - ".github/workflows/siliconsheep.yml"
+
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: SheepStation/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install frontend dependencies
+        working-directory: SheepStation
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck and build frontend
+        working-directory: SheepStation
+        run: pnpm typecheck && pnpm vite:build
+      # Frontend unit tests (vitest). Its offline counterpart is
+      # `make -C SheepShaver test-siliconsheep-unit`, which test-all-offline runs when
+      # node_modules happens to be installed.
+      - name: Test frontend units
+        working-directory: SheepStation
+        run: pnpm test:unit
+      - name: Test Rust backend
+        working-directory: SheepStation/src-tauri
+        run: cargo test --locked -- --test-threads=1
+      - name: Build SheepStation app bundle
+        working-directory: SheepStation
+        run: pnpm exec tauri build --bundles app

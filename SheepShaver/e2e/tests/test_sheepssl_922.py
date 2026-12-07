@@ -1,0 +1,666 @@
+"""SheepSSL qualification lane (#3757): parser, scorers, verdict and fixture; no guest boots.
+
+Log lines below copy the exact shapes of PR #3749's bridge at f2495cb41 (request lines log
+only method, site and first path segment, fe07a5d4c; the test-anchor witness), with hosts
+and tokens replaced by this file's. Each scorer test pairs the passing input with mutations
+that must not pass.
+"""
+from __future__ import annotations
+
+import json
+import socket
+import ssl
+from datetime import datetime, timezone
+from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
+
+import pytest
+
+import run_sheepssl_922 as lane
+import sheepssl_evidence as sx
+import sheepssl_fixture as fx
+
+TOKEN = "12345678"
+NAMES = fx.RunNames(TOKEN)
+OK = NAMES.host("ok")
+EXP = NAMES.host("expired")
+SEG = NAMES.segment()
+STATE_DIR = "/tmp/run-a/sheepssl-state-x"
+CA_SHA = "ab" * 32
+
+HEAD = [
+    f"[SHEEPSSL] test_anchors=loaded count=1 scope=.localhost sha256={CA_SHA} (TEST ONLY: NS_SHEEPSSL_TEST_ANCHORS)",
+    f"[SHEEPSSL] pki_ready ms=46 ca={STATE_DIR}/sheepssl-ca.pem tls=gnutls-3.8.14",
+    "[SHEEPSSL] state=on reason=pref source=pref backend=slirp ca_url=http://10.0.2.2:4430/sheepssl-ca.crt "
+    "max_conns=32 handshake_idle_s=300 stall_s=300",
+    "[SHEEPSSL] conn=2 attach route=ca dst=10.0.2.2:4430 names=- live=1",
+    '[SHEEPSSL] conn=2 plain_request="GET 10.0.2.2 /sheepssl-ca.crt" served=ca-der bytes=1014',
+]
+
+
+def positive_lines(cid=4, host=OK, logged=SEG + "/...", status="HTTP/1.0 200 OK", verdict="verified",
+                   bytes_to_guest=312):
+    up = (f"[SHEEPSSL] conn={cid} upstream=verified host={host} connect_ms=12" if verdict == "verified" else
+          f"[SHEEPSSL] conn={cid} upstream=failed host={host} reason={verdict} connect_ms=9 policy=page "
+          "upstream_bytes_to_guest=0")
+    return [
+        f"[SHEEPSSL] conn={cid} attach route=tls dst=127.0.0.1:443 names={host} live=1",
+        f"[SHEEPSSL] conn={cid} client_hello legacy_version=0x0300 sslv2_format=1 ciphers=RC4-MD5 "
+        "session_id_len=0 sni=0 supported_max=0x0000 scope=bridge",
+        f"[SHEEPSSL] conn={cid} leaf_names=1 issue_ms=0.74",
+        f"[SHEEPSSL] conn={cid} local_handshake=ok version=SSLv3 cipher=RC4-MD5 resumed=0 handshake_ms=16",
+        f'[SHEEPSSL] conn={cid} request="GET {host} {logged}" host={host} host_in_leaf=1 request_seq=1',
+        up,
+        *([f'[SHEEPSSL] conn={cid} outcome=relayed status="{status}" bytes_to_upstream=120 '
+           f"bytes_to_guest={bytes_to_guest} requests=1"] if verdict == "verified" else []),
+    ]
+
+
+def log(*lines):
+    return "\n".join(["boot noise", *HEAD, *lines, "[CUDA] tail"]) + "\n"
+
+
+FIXTURE_OK = [{"event": "request", "host": OK, "path": NAMES.path("ok"), "status": 200, "response_sent": True}]
+
+
+# ---------------------------------------------------------------- parser
+
+def test_first_segment_matches_the_bridge_log_rule():
+    assert sx.first_segment("/tok-12345678/ok?q=1") == "/tok-12345678"
+    assert sx.first_segment("/") == "/"
+    assert sx.first_segment("/a%2Fb/c") == "/a"
+    assert sx.first_segment("/abcdefghijklmnopqrst/x") == "/abcdefghijklmnop..."
+    assert len(SEG) - 1 <= sx.SEGMENT_MAX  # the token always survives the 16-char cut
+
+
+def test_parse_groups_lines_by_connection_and_reads_every_field():
+    ev = sx.parse(log(*positive_lines()))
+    assert ev.witness["state"] == "on" and ev.witness["reason"] == "pref"
+    ca = ev.conns[(1, 2)]
+    assert ca.route == "ca" and ca.plain == {"method": "GET", "path": "/sheepssl-ca.crt", "served": "ca-der"}
+    c = ev.conns[(1, 4)]
+    assert c.dst == "127.0.0.1:443" and c.names == [OK] and c.handshake_ok
+    assert (c.requests[0].segment, c.requests[0].host, c.requests[0].method) == (SEG, OK, "GET")
+    assert c.upstream == {"state": "verified", "host": OK, "reason": None, "bytes_to_guest": None}
+    assert c.outcome["status"] == "HTTP/1.0 200 OK" and c.outcome["bytes_to_guest"] == "312"
+    assert ev.test_anchors[0]["sha256"] == CA_SHA
+
+
+def test_parse_tolerates_older_and_full_url_formats():
+    ev = sx.parse("[SHEEPSSL] state=on reason=default source=default(auto) backend=slirp extra=1\n"
+                  '[SHEEPSSL] conn=7 request_line="GET /tok-1/p?q HTTP/1.0" host=example.com request_seq=1\n'
+                  '[SHEEPSSL] conn=8 request="GET /tok-2" query_len=0 host=example.com request_seq=1\n'
+                  '[SHEEPSSL] conn=9 plain_request="GET /sheepssl-ca.crt" query_len=0 served=ca-der\n')
+    assert ev.witness["source"] == "default(auto)"
+    assert ev.conns[(1, 7)].requests[0].segment == "/tok-1"
+    assert ev.conns[(1, 8)].requests[0].segment == "/tok-2"
+    assert ev.conns[(1, 9)].plain["path"] == "/sheepssl-ca.crt"
+
+
+def test_restart_starts_a_new_generation_so_reused_ids_never_merge():
+    ev = sx.parse(log(*positive_lines(cid=4), "[SHEEPSSL] restart generation=2 closed=0 still_live=0 "
+                      "waited_ms=0 dns_addresses_forgotten=1", *positive_lines(cid=4, host=EXP)))
+    assert set(ev.conns) >= {(1, 4), (2, 4)}
+    assert ev.conns[(2, 4)].requests[0].host == EXP
+
+
+# ---------------------------------------------------------------- state / identity / anchors
+
+def test_state_arm_on_off_and_wrong_binary():
+    assert sx.score_state(sx.parse(log()), expect_on=True).status == sx.VERIFIED
+    assert sx.score_state(sx.parse(log()), expect_on=False).status == sx.FAIL
+    off = "[SHEEPSSL] state=off reason=pref-off source=pref backend=slirp\n"
+    assert sx.score_state(sx.parse(off), expect_on=False).status == sx.VERIFIED
+    assert sx.score_state(sx.parse(off), expect_on=True).status == sx.FAIL
+    old_off = "[SHEEPSSL] state=off reason=pref-off source=none backend=slirp\n"
+    assert sx.score_state(sx.parse(old_off), expect_on=False).status == sx.VERIFIED
+    notbuilt = "[SHEEPSSL] state=off reason=not-built source=pref backend=slirp\n"
+    assert sx.score_state(sx.parse(notbuilt), expect_on=True).status == sx.UNMEASURED
+    assert sx.score_state(sx.parse(""), expect_on=True).status == sx.UNMEASURED
+    assert sx.score_state(sx.parse(off + "\n".join(positive_lines())), expect_on=False).status == sx.FAIL
+    assert sx.score_state(sx.parse(log() + HEAD[2] + "\n"), expect_on=True).status == sx.UNMEASURED
+    for line in ("[SHEEPSSL] state=off reason=default-off(auto) source=default(auto) backend=slirp\n",
+                 "[SHEEPSSL] state=off reason=env-off source=env backend=slirp\n"):
+        assert sx.score_state(sx.parse(line), expect_on=False).status == sx.UNMEASURED
+    env_on = log().replace("reason=pref source=pref", "reason=env source=env")
+    assert sx.score_state(sx.parse(env_on), expect_on=True).status == sx.UNMEASURED
+
+
+def test_run_identity_refuses_a_log_from_another_run():
+    assert sx.run_identity(sx.parse(log()), STATE_DIR) is None
+    assert sx.run_identity(sx.parse(log()), "/tmp/run-b/sheepssl-state-y") is not None
+    assert sx.run_identity(sx.parse(log()), STATE_DIR + "-x") is not None  # prefix, not substring
+    assert sx.run_identity(sx.parse(""), STATE_DIR) is not None
+
+
+def test_test_anchor_witness_is_required_and_bound_to_this_run():
+    assert sx.score_test_anchors(sx.parse(log()), CA_SHA).status == sx.VERIFIED
+    assert sx.score_test_anchors(sx.parse(log()), CA_SHA.upper()).status == sx.VERIFIED
+    assert sx.score_test_anchors(sx.parse(log()), "cd" * 32).status == sx.UNMEASURED   # another run's CA
+    assert sx.score_test_anchors(sx.parse(log()), None).status == sx.UNMEASURED
+    assert sx.score_test_anchors(sx.parse(log().replace(HEAD[0], "")), CA_SHA).status == sx.UNMEASURED
+    refused = "[SHEEPSSL] test_anchors=refused reason=unreadable (no anchors in use; ...)\n"
+    assert sx.score_test_anchors(sx.parse(refused), CA_SHA).status == sx.UNMEASURED
+    wide = sx.score_test_anchors(sx.parse(log().replace("scope=.localhost", "scope=*")), CA_SHA)
+    assert wide.status == sx.FAIL and wide.security
+
+
+# ---------------------------------------------------------------- CA install
+
+def test_ca_install_needs_the_served_der_and_a_completed_flow():
+    ev = sx.parse(log())
+    assert sx.score_ca_served(ev, {"completed": True}, browser="ie5").status == sx.VERIFIED
+    assert sx.score_ca_served(ev, {"completed": False, "stopped_at": "x"}, browser="ie5").status == sx.UNMEASURED
+    for bad in (HEAD[4].replace("served=ca-der", "served=index"),
+                HEAD[4].replace("/sheepssl-ca.crt", "/"), ""):
+        ev = sx.parse("\n".join([*HEAD[:4], bad]))
+        assert sx.score_ca_served(ev, {"completed": True}, browser="ie5").status == sx.UNMEASURED
+
+
+# ---------------------------------------------------------------- positive
+
+def pos(text, title=NAMES.title("ok"), rows=FIXTURE_OK, path=NAMES.path("ok"), source="local",
+        host=OK, expected=NAMES.title("ok")):
+    return sx.score_positive(sx.parse(text), name="positive", host=host, path=path,
+                             expected_title=expected, title=title, fixture_rows=rows, source=source)
+
+
+def test_positive_verified_only_with_every_witness():
+    good = log(*positive_lines())
+    assert pos(good).status == sx.VERIFIED
+    assert pos(good, title="Netscape: " + NAMES.title("ok")).status == sx.VERIFIED
+    assert pos(good, title=None).status == sx.UNMEASURED
+    assert pos(good, title="Example Domain").status == sx.UNMEASURED
+    assert pos(good, title=sx.ERROR_TITLE_TRUST).status == sx.FAIL
+    assert pos(good, rows=[]).status == sx.FAIL
+    assert pos(good, rows=[{**FIXTURE_OK[0], "response_sent": False}]).status == sx.FAIL
+    assert pos(log(*positive_lines(status="HTTP/1.0 404 Not Found"))).status == sx.FAIL
+    assert pos(log(*positive_lines(bytes_to_guest=0))).status == sx.FAIL
+    assert pos(log(*positive_lines(verdict="trust:rejected(-25318)"))).status == sx.FAIL
+    no_hs = [ln for ln in positive_lines() if "local_handshake" not in ln]
+    assert pos(log(*no_hs)).status == sx.FAIL
+    assert pos(log(*positive_lines(logged="/tok-87654321/..."))).status == sx.FAIL  # not this run's token
+    assert pos(log()).status == sx.UNMEASURED            # stimulus never reached the bridge
+    failed_hs = [positive_lines()[0], "[SHEEPSSL] conn=4 outcome=local-handshake-failed ssl_error=-110 detail=x"]
+    assert pos(log(*failed_hs)).status == sx.FAIL
+    assert pos(good + "[SHEEPSSL] log_budget_exhausted lines=4000 x\n").status == sx.UNMEASURED
+
+
+def test_public_positive_accepts_any_status_from_a_verified_upstream():
+    def public(text, title="Example Domain"):
+        return pos(text, title=title, rows=None, path=SEG + "/", source="public", host="example.com",
+                   expected="Example Domain")
+    lines = positive_lines(host="example.com", status="HTTP/1.1 404 Not Found")
+    assert public(log(*lines)).status == sx.VERIFIED
+    assert public(log(*positive_lines(host="example.com", verdict="io:-9816"))).status == sx.UNMEASURED
+    assert public(log(*positive_lines(host="example.com", logged="/"))).status == sx.FAIL
+    # A local arm still needs 2xx.
+    assert pos(log(*positive_lines(status="HTTP/1.1 404 Not Found"))).status == sx.FAIL
+
+
+# ---------------------------------------------------------------- trust failures
+
+def trust(text, title=sx.ERROR_TITLE_TRUST, rows=(), expected="trust:expired", host=EXP, source="local"):
+    return sx.score_trust_failure(sx.parse(text), name="expired", host=host, path=NAMES.path("expired"),
+                                  expected_reason=expected, title=title,
+                                  fixture_rows=None if rows is None else list(rows), source=source)
+
+
+def test_trust_failure_needs_exact_verdict_zero_bytes_and_error_page():
+    good = log(*positive_lines(host=EXP, verdict="trust:expired"))
+    assert trust(good).status == sx.VERIFIED
+    assert trust(good, title="Netscape: " + sx.ERROR_TITLE_TRUST).status == sx.VERIFIED
+    assert trust(good, title=None).status == sx.UNMEASURED
+    assert trust(good, title=NAMES.title("expired")).status == sx.FAIL
+    assert trust(good, expected="trust:wrong-name").status == sx.FAIL
+    reached = trust(good, rows=[{"event": "request", "host": EXP, "path": NAMES.path("expired")}])
+    assert reached.status == sx.FAIL and reached.security
+    leaked = trust(good.replace("upstream_bytes_to_guest=0", "upstream_bytes_to_guest=5"))
+    assert leaked.status == sx.FAIL and leaked.security
+    relayed = trust(log(*positive_lines(host=EXP)))
+    assert relayed.status == sx.FAIL and relayed.security
+    assert trust(log(*positive_lines(host=EXP, verdict="io:-9816"))).status == sx.UNMEASURED
+    assert trust(log()).status == sx.UNMEASURED
+
+
+def test_trust_failure_prefix_family_for_untrusted():
+    host = NAMES.host("untrusted")
+    text = log(*positive_lines(host=host, verdict="trust:rejected(-67843)"))
+    assert trust(text, expected="trust:rejected(", host=host).status == sx.VERIFIED
+    assert trust(text, expected="trust:rejected(-25318)", host=host).status == sx.FAIL
+
+
+# ---------------------------------------------------------------- plain / bridge off
+
+def test_plain_control_and_bridge_off():
+    rows = [{"event": "request", "path": NAMES.path("plain"), "status": 200, "response_sent": True}]
+    args = dict(host_port="10.0.2.2:50000", path=NAMES.path("plain"), expected_title=NAMES.title("plain"))
+    ev = sx.parse(log())
+    assert sx.score_plain(ev, fixture_rows=rows, title=NAMES.title("plain"), **args).status == sx.VERIFIED
+    assert sx.score_plain(ev, fixture_rows=[], title=NAMES.title("plain"), **args).status == sx.UNMEASURED
+    assert sx.score_plain(ev, fixture_rows=rows, title=None, **args).status == sx.UNMEASURED
+    touched = sx.parse(log("[SHEEPSSL] conn=9 attach route=tls dst=10.0.2.2:50000 names=- live=1"))
+    assert sx.score_plain(touched, fixture_rows=rows, title=NAMES.title("plain"), **args).status == sx.FAIL
+    off = sx.parse("[SHEEPSSL] state=off reason=pref-off source=pref backend=slirp\n")
+    assert sx.score_https_not_bridged(off, host=OK, attempted=True).status == sx.VERIFIED
+    assert sx.score_https_not_bridged(off, host=OK, attempted=False).status == sx.UNMEASURED
+    assert sx.score_https_not_bridged(ev, host=OK, attempted=True).status == sx.FAIL
+
+
+# ---------------------------------------------------------------- verdict
+
+def test_lane_verdict_refuses_missing_witnesses_and_fails_only_on_required_or_security():
+    v = sx.Arm("a", sx.VERIFIED)
+    assert sx.lane_verdict([v, sx.Arm("b", sx.VERIFIED)], []) == "PASS"
+    assert sx.lane_verdict([v, sx.Arm("b", sx.UNMEASURED)], []) == "UNMEASURED"
+    assert sx.lane_verdict([v, sx.Arm("b", sx.FAIL)], []) == "FAIL"
+    assert sx.lane_verdict([v, sx.Arm("b", sx.UNMEASURED, required=False)], []) == "PASS"
+    # A flaky optional public arm reports FAIL but cannot fail the lane...
+    assert sx.lane_verdict([v, sx.Arm("p", sx.FAIL, source="public", required=False)], []) == "PASS"
+    # ...unless it is a security finding.
+    assert sx.lane_verdict([v, sx.Arm("p", sx.FAIL, required=False, security=True)], []) == "FAIL"
+    assert sx.lane_verdict([v], ["log is not this run's"]) == "UNMEASURED"
+    assert sx.lane_verdict([], []) == "UNMEASURED"
+    assert sx.lane_verdict([sx.Arm("b", sx.UNMEASURED, required=False)], []) == "UNMEASURED"
+    line = sx.verdict_line("PASS", browser="navigator", bridge="on", trust="local-anchor",
+                           arms=[v, sx.Arm("p", sx.UNMEASURED, required=False)], artifacts="/x")
+    assert line.startswith("SHEEPSSL-922-VERDICT: PASS browser=navigator bridge=on trust=local-anchor ")
+    assert "arms=a:VERIFIED,p:UNMEASURED(info)" in line
+
+
+# ---------------------------------------------------------------- fixture
+
+def test_tokens_and_names():
+    assert fx.valid_token(fx.new_token())
+    for bad in ("01234567", "1234567", "123456789", "1234567a", "", None):
+        assert not fx.valid_token(bad)
+    with pytest.raises(ValueError):
+        fx.RunNames("1")
+    assert NAMES.host("ok") == f"ok-{TOKEN}.sheepssl.localhost"
+    assert NAMES.path("ok") == f"/tok-{TOKEN}/ok" and sx.first_segment(NAMES.path("ok")) == SEG
+    assert NAMES.arm_for_host(NAMES.host("expired").upper() + ":443") == "expired"
+    assert NAMES.arm_for_host(f"ok-87654321.{fx.DOMAIN}") is None
+    with pytest.raises(ValueError):
+        NAMES.host("plain")
+
+
+def test_loopback_predicate():
+    for addr in ("127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"):
+        assert fx.is_loopback(addr)
+    for addr in ("10.0.2.15", "192.168.1.2", "::ffff:10.0.0.1", "fe80::1", "garbage"):
+        assert not fx.is_loopback(addr)
+
+
+@pytest.fixture(scope="module")
+def pki(tmp_path_factory):
+    try:
+        return fx.Pki.create(tmp_path_factory.mktemp("pki"), NAMES)
+    except fx.FixtureUnavailable as exc:
+        pytest.skip(str(exc))
+
+
+def _get(port, host, path, ca):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile=str(ca))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname=host) as conn:
+            conn.sendall(f"GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+            data = b""
+            while chunk := conn.recv(4096):
+                data += chunk
+            return data
+
+
+def test_pki_private_modes_and_dates(pki):
+    assert (pki.root.stat().st_mode & 0o777) == 0o700
+    for _cert, key in pki.leaves.values():
+        assert (key.stat().st_mode & 0o777) == 0o600
+    rec = pki.receipt()
+    assert set(rec["leaves"]) == set(fx.LOCAL_ARMS) and len(rec["ca_sha256"]) == 64
+    assert "BEGIN" not in str(rec)  # receipts carry fingerprints only, never key or cert bytes
+    der = ssl.PEM_cert_to_DER_cert(pki.leaves["expired"][0].read_text())
+    assert b"200201000000Z" in der and datetime.now(timezone.utc).year > 2020
+
+
+def test_ca_sha256_is_what_the_engine_logs(pki):
+    # The engine logs SHA-256 over the first anchor's DER (sheepssl_upstream.cpp CC_SHA256).
+    import hashlib
+    der = ssl.PEM_cert_to_DER_cert(Path(pki.ca_pem).read_text())
+    assert pki.ca_sha256 == hashlib.sha256(der).hexdigest()
+
+
+def test_fixture_serves_each_leaf_by_sni_and_records_receipts(pki, tmp_path, monkeypatch):
+    receipts = tmp_path / "tls.jsonl"
+    srv = fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",), receipts=receipts)
+    serve = srv._serve
+    completed = Queue()
+
+    def serve_and_signal(raw, peer):
+        serve(raw, peer)
+        completed.put(None)
+
+    monkeypatch.setattr(srv, "_serve", serve_and_signal)
+    with srv:
+        srv.health(pki.ca_pem)
+        reply = _get(srv.port, OK, NAMES.path("ok"), pki.ca_pem)
+        assert reply.startswith(b"HTTP/1.0 200") and NAMES.title("ok").encode() in reply
+        assert _get(srv.port, OK, NAMES.path("expired"), pki.ca_pem).startswith(b"HTTP/1.0 404")
+        with pytest.raises(ssl.SSLCertVerificationError, match="expired"):
+            _get(srv.port, EXP, NAMES.path("expired"), pki.ca_pem)
+        with pytest.raises(ssl.SSLCertVerificationError, match="match|mismatch"):
+            _get(srv.port, NAMES.host("wronghost"), NAMES.path("wronghost"), pki.ca_pem)
+        with pytest.raises(ssl.SSLCertVerificationError, match="self.signed"):
+            _get(srv.port, NAMES.host("untrusted"), NAMES.path("untrusted"), pki.ca_pem)
+        with pytest.raises(ssl.SSLError):
+            _get(srv.port, "unknown.sheepssl.localhost", "/", pki.ca_pem)
+    # Teardown joins the listener, but clients may finish before the connection
+    # workers record their receipts. Wait for all seven workers before reading.
+    for _ in range(7):
+        completed.get(timeout=5)
+    rows = srv.rows()
+    reqs = sx.fixture_requests(rows, OK, NAMES.path("ok"))
+    assert len(reqs) == 1 and reqs[0]["response_sent"] and reqs[0]["status"] == 200
+    assert not sx.fixture_requests(rows, EXP)  # refused handshakes never reach HTTP
+    assert sum(row["event"] == "tls-failed" for row in rows) == 4
+    assert [json.loads(line) for line in receipts.read_text().splitlines()] == rows
+
+
+def test_fixture_refuses_non_loopback_peers_before_tls(pki):
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",), peer_allowed=lambda _a: False) as srv:
+        with pytest.raises((ssl.SSLError, OSError)):
+            _get(srv.port, OK, NAMES.path("ok"), pki.ca_pem)
+        rows = srv.rows()
+    assert [r["event"] for r in rows] == ["refused-peer"]
+
+
+def test_fixture_bind_failure_is_unavailable(pki):
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",)) as srv:
+        with pytest.raises(fx.FixtureUnavailable):
+            fx.TlsFixture(NAMES, pki, port=srv.port, addresses=("127.0.0.1",))
+
+
+def test_plain_fixture():
+    from urllib.request import urlopen
+    with fx.PlainFixture(NAMES) as plain:
+        with urlopen(f"http://127.0.0.1:{plain.port}{plain.path}", timeout=5) as resp:
+            assert resp.status == 200 and NAMES.title("plain").encode() in resp.read()
+    # Teardown joins the worker that records the response receipt.
+    rows = plain.rows()
+    assert rows[0]["path"] == NAMES.path("plain") and rows[0]["response_sent"]
+
+
+def test_find_openssl_refuses_libressl(monkeypatch, tmp_path):
+    fake = tmp_path / "openssl"
+    fake.write_text("#!/bin/sh\necho 'LibreSSL 3.3.6'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("NS_SHEEPSSL_E2E_OPENSSL", str(fake))
+    with pytest.raises(fx.FixtureUnavailable):
+        fx.find_openssl()
+    fake.write_text("#!/bin/sh\necho 'OpenSSL 3.3.0 9 Apr 2024'\n")
+    with pytest.raises(fx.FixtureUnavailable):
+        fx.find_openssl()
+    fake.write_text("#!/bin/sh\necho 'OpenSSL 3.5.1 1 Jul 2025'\n")
+    assert fx.find_openssl() == str(fake)
+
+
+# ---------------------------------------------------------------- runner (offline parts)
+
+def test_plan_local_arms_required_public_optional():
+    def by_name(plan):
+        return {n: (s, r) for n, s, r in plan}
+    on = by_name(lane.plan_arms("on", "on"))
+    for arm in ("plain-http", "positive", "expired", "wronghost", "untrusted"):
+        assert on[arm] == ("local", True)
+    for arm in lane.PUBLIC:
+        assert on[arm] == ("public", False)
+    assert not set(lane.PUBLIC) & set(by_name(lane.plan_arms("on", "off")))
+    assert set(by_name(lane.plan_arms("off", "on"))) == {"plain-http", "https-not-bridged"}
+    assert lane.trust_label("on") == "local-anchor" and lane.trust_label("off") == "n/a"
+
+
+def test_user_state_guard(tmp_path):
+    before = lane.tree_fingerprint(tmp_path / "absent")
+    assert before == {"exists": False}
+    assert lane.score_user_state(before, before).status == sx.VERIFIED
+    d = tmp_path / "sheepssl"
+    d.mkdir()
+    (d / "sheepssl-ca.pem").write_text("x")
+    assert lane.score_user_state(before, lane.tree_fingerprint(d)).status == sx.FAIL
+    snap = lane.tree_fingerprint(d)
+    (d / "leaf.key").write_text("y")
+    assert lane.score_user_state(snap, lane.tree_fingerprint(d)).status == sx.FAIL
+    assert lane.real_sheepssl_dir().parts[-2:] == ("SheepStation", "sheepssl")
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def rows(self):
+        return self._rows
+
+
+def _ctx(tls_rows, sha=CA_SHA):
+    plain = _Rows([{"event": "request", "path": NAMES.path("plain"), "status": 200, "response_sent": True}])
+    plain.port, plain.path, plain.title = 50000, NAMES.path("plain"), NAMES.title("plain")
+    return {"names": NAMES, "plain": plain, "tls": _Rows(tls_rows), "ca_flow": {"completed": True},
+            "ca_sha256": sha}
+
+
+def test_score_all_requires_anchors_and_scores_local_arms():
+    args = SimpleNamespace(bridge="on", browser="navigator")
+    text = log(*positive_lines(), *positive_lines(cid=5, host=NAMES.host("untrusted"),
+                                                   verdict="trust:rejected(-67843)"))
+    plan = lane.plan_arms("on", "off")
+    drives = {"plain-http": {"title": NAMES.title("plain")}, "positive": {"title": NAMES.title("ok")},
+              "untrusted": {"title": "Netscape: " + sx.ERROR_TITLE_TRUST}}
+    arms = {a.name: a for a in lane.score_all(text, _ctx(FIXTURE_OK), plan, drives, args)}
+    assert arms["test-anchors"].status == sx.VERIFIED and arms["test-anchors"].required
+    assert arms["positive"].status == sx.VERIFIED and arms["untrusted"].status == sx.VERIFIED
+    assert arms["plain-http"].status == sx.VERIFIED and arms["ca-install"].status == sx.VERIFIED
+    assert arms["expired"].status == sx.UNMEASURED      # not driven in this synthetic log
+    # Another run's CA, or no witness: the anchors arm refuses and so does the lane.
+    arms = {a.name: a for a in lane.score_all(text, _ctx(FIXTURE_OK, sha="cd" * 32), plan, drives, args)}
+    assert arms["test-anchors"].status == sx.UNMEASURED
+    # A local expired site that was relayed is a FAIL.
+    bad = log(*positive_lines(cid=6, host=EXP))
+    arms = {a.name: a for a in lane.score_all(bad, _ctx([]), plan, {}, args)}
+    assert arms["expired"].status == sx.FAIL
+
+
+def test_title_reader_skips_floating_palettes_but_never_a_modal():
+    from sse2e import uidump
+
+    def win(i, title, modality, visible=True):
+        rect = {"left": 0, "top": 0, "right": 10, "bottom": 10}
+        return {"index": i, "title": title, "modality": modality, "visible": visible,
+                "contentBounds": rect, "structBounds": rect}
+    page = win(2, "Netscape: " + NAMES.title("plain"), "none")
+    # Shape measured in live-nav-off2: an untitled modeless palette and an untitled window above the page.
+    snap = uidump.Snapshot({"windows": [win(0, "", "modeless"), win(1, "", "none"), page], "frontWindowIndex": 0})
+    assert lane.title_of(snap) == "Netscape: " + NAMES.title("plain")
+    modal = uidump.Snapshot({"windows": [win(0, "", "modal"), page], "frontWindowIndex": 0})
+    assert lane.title_of(modal) == ""                      # an alert covers the page: not the page
+    hidden = uidump.Snapshot({"windows": [win(0, "Netscape: x", "none", visible=False), page]})
+    assert lane.title_of(hidden) == "Netscape: " + NAMES.title("plain")
+    assert lane.title_of(None) is None
+
+
+def test_runner_pins_the_pref_and_wires_fast_path_receipts():
+    src = Path(lane.__file__).read_text()
+    assert '"--sheepssl", args.bridge' in src and '"--noclipboard", "true"' in src
+    assert '"--host_domain", "localhost"' in src and "NS_SHEEPSSL_DIR" in src
+    assert 'env["NS_SHEEPSSL_TEST_ANCHORS"]' in src and "NS_SHEEPSSL_LOG_URLS" not in src.split('"""', 2)[2]
+    assert "fast_path.receipts(" in src and lane.VERDICT_TAG == "SHEEPSSL-922-VERDICT:"
+
+
+def test_runner_slot_launch_includes_test_boot_flag(monkeypatch, tmp_path):
+    from sse2e import native_nvram, session
+    from sse2e.harness_boot import TEST_BOOT_ARG
+
+    commands = []
+
+    class RefusedRelay:
+        stdout = iter(())
+        pid = 17
+
+        def poll(self):
+            return 2
+
+    monkeypatch.setattr(session, "_shared_boot_admission",
+                        lambda allow_exclusive=False: {"mode": "shared", "token": "t", "owner_pid": 1, "purpose": "test"})
+    monkeypatch.setattr(session.subprocess, "Popen", lambda cmd, **_kw: commands.append(cmd) or RefusedRelay())
+    monkeypatch.setattr(session, "wait_for_lifecycle_lease",
+                        lambda *_a, **_kw: (_ for _ in ()).throw(session.LifecycleLeaseNotPublished("stop")))
+    runner = lane.SlotRunner(tmp_path / "system.dsk", tmp_path / "ui", 5,
+                             profile=lane.PROFILE, extra_env={"NS_SHEEPSSL_DIR": str(tmp_path / "ssl")},
+                             emulator_args=("--mousebus", "adb", "--noclipboard", "true",
+                                            "--sheepssl", "off", "--host_domain", "localhost"),
+                             timeout=lane.BOOT_TIMEOUT_S, slot_exclusive=False,
+                             functional_admission=False, native=native_nvram.launch_inputs("off"))
+    with pytest.raises(session.LifecycleLeaseNotPublished, match="stop"):
+        runner.start()
+    cmd = commands[0]
+    first_sep = cmd.index("--")
+    second_sep = cmd.index("--", first_sep + 1)
+    assert cmd[:3] == [str(session.SHEEP), "boot", "--profile"]
+    assert TEST_BOOT_ARG in cmd[first_sep + 1:second_sep]
+    assert cmd[second_sep + 1:] == ["--mousebus", "adb", "--noclipboard", "true",
+                                    "--sheepssl", "off", "--host_domain", "localhost"]
+
+
+def test_ie_ca_flow_handles_reused_dialog_ptr_and_visit_rules(monkeypatch, tmp_path):
+    from sse2e import modal_alert, uidump
+
+    def dlg(items, *, title="Detailed Cookie Alert"):
+        rect = {"left": 90, "top": 120, "right": 540, "bottom": 370}
+        return uidump.Snapshot({
+            "screen": {"width": 640, "height": 480},
+            "windows": [{
+                "index": 0, "ptr": "0x0eb14160", "title": title, "windowClass": "dialog",
+                "modality": "modeless", "isDialog": True, "visible": True, "active": True,
+                "contentBounds": rect, "structBounds": rect, "items": items,
+            }],
+            "frontWindowIndex": 0,
+        })
+
+    def btn(idx, text, x=460, enabled=True, hilite=0):
+        return {"index": idx, "type": "button", "rect": {"left": x, "top": 336, "right": x + 68, "bottom": 356},
+                "enabled": enabled, "hilite": hilite, "text": text, "actionable": enabled and hilite != 255}
+
+    def txt(idx, text):
+        return {"index": idx, "type": "staticText", "rect": {"left": 176, "top": 141, "right": 500, "bottom": 180},
+                "enabled": False, "text": text}
+
+    def chk(idx, text, checked):
+        return {"index": idx, "type": "checkbox", "rect": {"left": 177, "top": 270 + idx * 20, "right": 525, "bottom": 286 + idx * 20},
+                "enabled": True, "text": text, "value": 1 if checked else 0}
+
+    none_dlg = uidump.Snapshot({
+        "screen": {"width": 640, "height": 480},
+        "windows": [{"index": 0, "ptr": "0x0e984480", "title": "about:blank", "windowClass": "document",
+                     "modality": "none", "isDialog": False, "visible": True,
+                     "contentBounds": {"left": 1, "top": 21, "right": 559, "bottom": 458},
+                     "structBounds": {"left": 1, "top": 21, "right": 559, "bottom": 458}, "items": []}],
+        "frontWindowIndex": 0,
+    })
+    pages = [
+        dlg([txt(1, "You have been sent a Certificate Authority."), btn(2, "View Certificate Authority")]),
+        dlg([txt(1, "The Certificate Authority you received has the following values:"),
+             chk(2, "I have verified that the Certificate is not a forgery", False),
+             chk(3, "I trust the Issuer to verify Internet security", False),
+             btn(4, "Accept", enabled=False, hilite=255), btn(5, "Decline", x=379)]),
+        dlg([txt(1, "The Certificate Authority you received has the following values:"),
+             chk(2, "I have verified that the Certificate is not a forgery", True),
+             chk(3, "I trust the Issuer to verify Internet security", False),
+             btn(4, "Accept", enabled=False, hilite=255), btn(5, "Decline", x=379)]),
+        dlg([txt(1, "The Certificate Authority you received has the following values:"),
+             chk(2, "I have verified that the Certificate is not a forgery", True),
+             chk(3, "I trust the Issuer to verify Internet security", True),
+             btn(4, "Accept", enabled=True, hilite=0), btn(5, "Decline", x=379)]),
+        dlg([txt(1, "Please define a certificate password."), btn(2, "OK")]),
+        dlg([txt(1, "Confirm the certificate password by entering it again."), btn(2, "OK")]),
+        dlg([txt(1, "Adding a certificate. Please enter your certificate password."), btn(2, "OK")]),
+        dlg([txt(1, "The Certificate Authority has been added successfully."), btn(2, "OK")]),
+    ]
+    stage = {"i": 0}
+    clicks = []
+
+    class FakeVnc:
+        def held_click(self, x, y, **_kw):
+            clicks.append((x, y))
+            if stage["i"] < len(pages):
+                stage["i"] += 1
+
+    monkeypatch.setattr(lane, "front", lambda _r: pages[stage["i"]] if stage["i"] < len(pages) else none_dlg)
+    monkeypatch.setattr(lane.uidump, "sync_guest_geometry", lambda *_a: None)
+    monkeypatch.setattr(lane.nf, "capture_evidence", lambda *_a: True)
+    monkeypatch.setattr(lane.time, "sleep", lambda _s: None)
+    runner = SimpleNamespace(verify=lambda **_kw: None)
+    rec = lane.ie_ca_flow(runner, FakeVnc(), tmp_path)
+    assert rec["completed"] is True
+    assert rec["dismissed"] == [
+        "ie-ca-sent",
+        "tick:I have verified that the Certificate is not a forgery",
+        "tick:I trust the Issuer to verify Internet security",
+        "Accept",
+        "ie-pass-define",
+        "ie-pass-confirm",
+        "ie-pass-adding",
+        "ie-ca-added",
+    ]
+    assert len(clicks) == 8
+
+    notice = dlg([txt(1, "You are entering a page which is secure."), btn(2, "OK")], title="Security Notice")
+    pw = dlg([txt(1, "Establishing a secure connection. Please enter your certificate password."), btn(2, "OK")],
+             title="")
+    assert modal_alert.match_known(pw, lane.IE_VISIT_RULES)[0].name == "ie-pass-enter"
+    assert modal_alert.match_known(notice, lane.IE_VISIT_RULES)[0].name == "ie-security-notice"
+    nav_notice = dlg(
+        [
+            txt(1, "You have requested a secure document. The document and any information "
+                   "you send back are encrypted for privacy while in transit."),
+            btn(2, "OK"),
+            btn(3, "Don't Show Again", x=300),
+        ],
+        title="",
+    )
+    rule, _win, matched_btn = modal_alert.match_known(nav_notice, lane.VISIT_RULES["navigator"])
+    assert rule.name == "nav-security-notice"
+    assert matched_btn.text == "Don't Show Again"
+
+    inactive_notice = uidump.Snapshot({
+        "screen": {"width": 640, "height": 480},
+        "modalActive": True,
+        "windows": [{
+            "index": 0, "ptr": "0x0eb14200", "title": "Security Notice", "windowClass": "dialog",
+            "modality": "modal", "isDialog": True, "visible": True, "active": False,
+            "contentBounds": {"left": 90, "top": 120, "right": 540, "bottom": 300},
+            "structBounds": {"left": 90, "top": 120, "right": 540, "bottom": 300},
+            "items": [
+                {"index": 1, "type": "staticText",
+                 "rect": {"left": 176, "top": 141, "right": 500, "bottom": 180},
+                 "enabled": False, "text": "You are entering a page which is secure."},
+                {"index": 2, "type": "button",
+                 "rect": {"left": 410, "top": 220, "right": 478, "bottom": 240},
+                 "enabled": True, "hilite": 0, "text": "OK", "actionable": True},
+            ],
+        }],
+        "frontWindowIndex": 0,
+    })
+    visit_stage = {"n": 0}
+    visit_clicks = []
+
+    class VisitVnc:
+        def held_click(self, x, y, **_kw):
+            visit_clicks.append((x, y))
+            visit_stage["n"] += 1
+
+    monkeypatch.setattr(lane, "front", lambda _r: inactive_notice if visit_stage["n"] == 0 else none_dlg)
+    visit_runner = SimpleNamespace(dump_dir=tmp_path, verify=lambda **_kw: None)
+    visit_rec = {}
+    lane._dismiss_visit_modals(visit_runner, VisitVnc(), lane.VISIT_RULES["ie5"], visit_rec)
+    assert visit_rec["dismissed"] == ["ie-security-notice"]
+    assert len(visit_clicks) == 1
+    assert any("not clickable" in note for note in visit_rec["modal_notes"])

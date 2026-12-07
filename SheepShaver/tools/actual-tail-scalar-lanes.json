@@ -1,0 +1,16 @@
+{
+  "instrument": "NS_M18_ACTUAL_TAIL_SCALAR",
+  "boundary": "ppc_data_arena_shadow_read successful copied-buffer endpoint",
+  "source_owner": "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
+  "scope": "active SUBPAGE arena scalar reads overlapping current detached tail",
+  "context_owner": "execute_loadstore generic LD fallback after canonical transaction branch",
+  "context": ["decoder opcode argument", "raw r24", "raw r27"],
+  "context_unavailable_callers": ["vector elements1/2/4", "multiple/string", "FP", "reservation"],
+  "phase_key": ["successful publication generation", "MSR DR"],
+  "controls": "last two non-tail successful scalar rows per DR in the publication",
+  "capacity": 256,
+  "excluded": ["native JIT", "non-arena", "inactive publication", "HOST_ALIAS", "stores", "full-vector/bulk buffers"],
+  "unmeasured": ["architectural PA", "68k opcode identity", "branch-target producer", "live dispatcher coverage", "observer cost"],
+  "validation": "test_actual_tail_scalar.py extracts the actual adapter/read endpoint; pointer resolver and existing receipt dependencies are fixture replacements",
+  "dispatcher_audit": "Outside lane-visibility.json dispatcher-call derivation; endpoint source scope only, not an all-lane live census"
+}

@@ -1,0 +1,34 @@
+{
+ "B1-late-clean-poweroff": {
+  "timed_out": false,
+  "exit_code": 0
+ },
+ "B2a-sigsegv-exit": {
+  "timed_out": false,
+  "exit_code": -11
+ },
+ "B2b-exit-code-1": {
+  "timed_out": false,
+  "exit_code": 1
+ },
+ "B2c-af0-000a-timeout": {
+  "timed_out": true,
+  "exit_code": null
+ },
+ "B2d-sigsegv-on-timeout": {
+  "timed_out": true,
+  "exit_code": null
+ },
+ "B2e-foreign-host-quit-on-timeout": {
+  "timed_out": true,
+  "exit_code": null
+ },
+ "B2f-af0-live-error-on-timeout": {
+  "timed_out": true,
+  "exit_code": null
+ },
+ "B2g-no-af0-reading-on-timeout": {
+  "timed_out": true,
+  "exit_code": null
+ }
+}

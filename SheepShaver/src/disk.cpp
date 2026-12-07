@@ -1,1 +1,1 @@
-../../BasiliskII/src/disk.cpp
+../../shared/disk.cpp

@@ -40,6 +40,57 @@ static inline int16 IOCommandIsComplete(uint32 arg1, int16 arg2)
 }
 
 
+// Deferred Task queue helpers (DTQueue low-memory QHdr is at 0xd92).
+// A Deferred Task block stays owned by the guest until its 68k stub has read
+// serdtResult/serdtDCE into registers and cleared serdtActive immediately
+// before tail-jumping to JIODone. Checking queue membership alone is not
+// sufficient because the Deferred Task Manager dequeues the element before
+// calling dtAddr; checking serdtActive covers both queued and mid-stub states
+// while still allowing reentrant Prime/Close from JIODone's ioCompletion.
+static bool is_dt_active(uint32 dt)
+{
+	return dt != 0 && ReadMacInt16(dt + serdtActive) != 0;
+}
+
+static bool dequeue_dt(uint32 elem, uint32 list)
+{
+	if (elem == 0)
+		return false;
+	uint32 prev = 0;
+	uint32 cur = ReadMacInt32(list + qHead);
+	while (cur != 0) {
+		uint32 next = ReadMacInt32(cur + qLink);
+		if (cur == elem) {
+			if (prev == 0)
+				WriteMacInt32(list + qHead, next);
+			else
+				WriteMacInt32(prev + qLink, next);
+			if (ReadMacInt32(list + qTail) == elem)
+				WriteMacInt32(list + qTail, prev);
+			WriteMacInt32(elem + qLink, 0);
+			return true;
+		}
+		prev = cur;
+		cur = next;
+	}
+	return false;
+}
+
+static void cancel_queued_dt(uint32 dt)
+{
+	if (dt != 0 && dequeue_dt(dt, 0xd92))
+		WriteMacInt16(dt + serdtActive, 0);
+}
+
+static void enqueue_dt(uint32 dt, int16 result, uint32 dce)
+{
+	WriteMacInt32(dt + serdtResult, uint32(uint16(result)));
+	WriteMacInt32(dt + serdtDCE, dce);
+	WriteMacInt16(dt + serdtActive, 1);
+	Enqueue(dt, 0xd92);
+}
+
+
 /*
  *  Empty function (AIn/BIn Open/Close)
  */
@@ -74,37 +125,52 @@ int16 SerialOpen(uint32 pb, uint32 dce)
 	// Init variables
 	the_port->read_pending = the_port->write_pending = false;
 	the_port->read_done = the_port->write_done = false;
+	the_port->read_dce = the_port->write_dce = 0;
+	the_port->read_result = the_port->write_result = noErr;
 	the_port->cum_errors = 0;
 
-	// Open port
-	int16 res = the_port->open(ReadMacInt16(0x1fc + ((-(int16)ReadMacInt16(dce + dCtlRefNum)-6) & 2)));
-	if (res)
-		return res;
-
-	// Allocate Deferred Task structures
+	// Allocate before opening the backend. If allocation fails, there are no
+	// worker threads or subprocess to close; closing a just-opened pty backend
+	// could itself wait for the subprocess. Release the block on open failure.
 	if ((the_port->dt_store = Mac_sysalloc(SIZEOF_serdt * 2)) == 0)
 		return openErr;
+	int16 res = the_port->open(ReadMacInt16(0x1fc + ((-(int16)ReadMacInt16(dce + dCtlRefNum)-6) & 2)));
+	if (res) {
+		Mac_sysfree(the_port->dt_store);
+		the_port->dt_store = 0;
+		return res;
+	}
+
+	// Initialize Deferred Task structures
 	uint32 input_dt = the_port->input_dt = the_port->dt_store;
 	uint32 output_dt = the_port->output_dt = the_port->dt_store + SIZEOF_serdt;
 	D(bug(" input_dt %08lx, output_dt %08lx\n", input_dt, output_dt));
 
+	WriteMacInt32(input_dt + qLink, 0);
 	WriteMacInt16(input_dt + qType, dtQType);
 	WriteMacInt32(input_dt + dtAddr, input_dt + serdtCode);
 	WriteMacInt32(input_dt + dtParam, input_dt + serdtResult);
-															// Deferred function for signalling that Prime is complete (pointer to mydtResult in a1)
+	WriteMacInt16(input_dt + serdtActive, 0);
+															// Deferred function for signalling that Prime is complete (pointer to serdtResult in a1)
 	WriteMacInt16(input_dt + serdtCode, 0x2019);			// move.l	(a1)+,d0	(result)
-	WriteMacInt16(input_dt + serdtCode + 2, 0x2251);		// move.l	(a1),a1		(dce)
-	WriteMacInt32(input_dt + serdtCode + 4, 0x207808fc);	// move.l	JIODone,a0
-	WriteMacInt16(input_dt + serdtCode + 8, 0x4ed0);		// jmp		(a0)
+	WriteMacInt16(input_dt + serdtCode + 2, 0x2059);		// movea.l	(a1)+,a0	(dce)
+	WriteMacInt16(input_dt + serdtCode + 4, 0x4251);		// clr.w	(a1)		(serdtActive = 0 before JIODone)
+	WriteMacInt16(input_dt + serdtCode + 6, 0x2248);		// movea.l	a0,a1		(dce)
+	WriteMacInt32(input_dt + serdtCode + 8, 0x207808fc);	// movea.l	JIODone,a0
+	WriteMacInt16(input_dt + serdtCode + 12, 0x4ed0);		// jmp		(a0)
 
+	WriteMacInt32(output_dt + qLink, 0);
 	WriteMacInt16(output_dt + qType, dtQType);
 	WriteMacInt32(output_dt + dtAddr, output_dt + serdtCode);
 	WriteMacInt32(output_dt + dtParam, output_dt + serdtResult);
-															// Deferred function for signalling that Prime is complete (pointer to mydtResult in a1)
+	WriteMacInt16(output_dt + serdtActive, 0);
+															// Deferred function for signalling that Prime is complete (pointer to serdtResult in a1)
 	WriteMacInt16(output_dt + serdtCode, 0x2019);			// move.l	(a1)+,d0	(result)
-	WriteMacInt16(output_dt + serdtCode + 2, 0x2251);		// move.l	(a1),a1		(dce)
-	WriteMacInt32(output_dt + serdtCode + 4, 0x207808fc);	// move.l	JIODone,a0
-	WriteMacInt16(output_dt + serdtCode + 8, 0x4ed0);		// jmp		(a0)
+	WriteMacInt16(output_dt + serdtCode + 2, 0x2059);		// movea.l	(a1)+,a0	(dce)
+	WriteMacInt16(output_dt + serdtCode + 4, 0x4251);		// clr.w	(a1)		(serdtActive = 0 before JIODone)
+	WriteMacInt16(output_dt + serdtCode + 6, 0x2248);		// movea.l	a0,a1		(dce)
+	WriteMacInt32(output_dt + serdtCode + 8, 0x207808fc);	// movea.l	JIODone,a0
+	WriteMacInt16(output_dt + serdtCode + 12, 0x4ed0);		// jmp		(a0)
 
 	the_port->is_open = true;
 	return noErr;
@@ -124,7 +190,7 @@ int16 SerialPrimeIn(uint32 pb, uint32 dce)
 	if (!the_port->is_open)
 		res = notOpenErr;
 	else {
-		if (the_port->read_pending) {
+		if (the_port->read_pending || is_dt_active(the_port->input_dt)) {
 			printf("FATAL: SerialPrimeIn() called while request is pending\n");
 			res = readErr;
 		} else
@@ -157,7 +223,7 @@ int16 SerialPrimeOut(uint32 pb, uint32 dce)
 	if (!the_port->is_open)
 		res = notOpenErr;
 	else {
-		if (the_port->write_pending) {
+		if (the_port->write_pending || is_dt_active(the_port->output_dt)) {
 			printf("FATAL: SerialPrimeOut() called while request is pending\n");
 			res = writErr;
 		} else
@@ -192,11 +258,22 @@ int16 SerialControl(uint32 pb, uint32 dce)
 	D(bug("SerialControl %d, pb %08lx, dce %08lx\n", code, pb, dce));
 	int16 res;
 
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
+	int16 slot = -(int16)ReadMacInt16(dce + dCtlRefNum) - 6;
+	SERDPort *the_port = the_serd_port[slot >> 1];
+	bool is_out = (slot & 1) != 0;
 	if (!the_port->is_open)
 		res = notOpenErr;
 	else {
 		switch (code) {
+			case 1:			// KillIO
+				res = the_port->control(pb, dce, code);
+				// Remove any already-queued Deferred Task for the targeted
+				// driver (.AIn/.BIn vs .AOut/.BOut) from DTQueue (0xd92) so
+				// killed requests cannot fire JIODone later while leaving the
+				// sibling direction's queued completion intact.
+				if (the_port->dt_store)
+					cancel_queued_dt(is_out ? the_port->output_dt : the_port->input_dt);
+				break;
 			case kSERDSetPollWrite:
 				res = noErr;
 				break;
@@ -272,9 +349,24 @@ int16 SerialClose(uint32 pb, uint32 dce)
 	// Close port if open
 	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
 	if (the_port->is_open) {
-		Mac_sysfree(the_port->dt_store);
+		/* Stop and join the backend's worker threads before retiring DT state.
+		 * Clear is_open and pending flags before unlinking queued Deferred Tasks
+		 * so SerialInterrupt cannot enqueue them again, then unlink from DTQueue
+		 * (0xd92) so freeing dt_store never leaves dangling queue pointers.
+		 * Only free dt_store once neither DT stub is still active outside 0xd92
+		 * (between dequeue and stub parameter load). */
 		int16 res = the_port->close();
 		the_port->is_open = false;
+		the_port->read_pending = the_port->read_done = false;
+		the_port->write_pending = the_port->write_done = false;
+		if (the_port->dt_store) {
+			cancel_queued_dt(the_port->input_dt);
+			cancel_queued_dt(the_port->output_dt);
+			if (!is_dt_active(the_port->input_dt) && !is_dt_active(the_port->output_dt))
+				Mac_sysfree(the_port->dt_store);
+			the_port->dt_store = 0;
+		}
+		the_port->input_dt = the_port->output_dt = 0;
 		return res;
 	} else
 		return noErr;
@@ -289,27 +381,20 @@ void SerialInterrupt(void)
 {
 	D(bug("SerialIRQ\n"));
 
-	// Port 0
-	if (the_serd_port[0]->is_open) {
-		if (the_serd_port[0]->read_pending && the_serd_port[0]->read_done) {
-			Enqueue(the_serd_port[0]->input_dt, 0xd92);
-			the_serd_port[0]->read_pending = the_serd_port[0]->read_done = false;
-		}
-		if (the_serd_port[0]->write_pending && the_serd_port[0]->write_done) {
-			Enqueue(the_serd_port[0]->output_dt, 0xd92);
-			the_serd_port[0]->write_pending = the_serd_port[0]->write_done = false;
-		}
-	}
+	for (int i = 0; i < 2; i++) {
+		SERDPort *port = the_serd_port[i];
+		if (!port || !port->is_open)
+			continue;
 
-	// Port 1
-	if (the_serd_port[1]->is_open) {
-		if (the_serd_port[1]->read_pending && the_serd_port[1]->read_done) {
-			Enqueue(the_serd_port[1]->input_dt, 0xd92);
-			the_serd_port[1]->read_pending = the_serd_port[1]->read_done = false;
+		int16 result = 0;
+		uint32 dce = 0;
+		if (port->input_dt && !is_dt_active(port->input_dt)
+		    && port->take_completed_read(result, dce)) {
+			enqueue_dt(port->input_dt, result, dce);
 		}
-		if (the_serd_port[1]->write_pending && the_serd_port[1]->write_done) {
-			Enqueue(the_serd_port[1]->output_dt, 0xd92);
-			the_serd_port[1]->write_pending = the_serd_port[1]->write_done = false;
+		if (port->output_dt && !is_dt_active(port->output_dt)
+		    && port->take_completed_write(result, dce)) {
+			enqueue_dt(port->output_dt, result, dce);
 		}
 	}
 }

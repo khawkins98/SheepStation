@@ -1,0 +1,1058 @@
+[OFCI] finddevice path=/chosen
+[OFCI]   -> finddevice(/chosen) = ok
+[OFCI] getprop ph=2 prop=bootpath
+[OFCI]   -> getprop(ph=2,'bootpath') len=4 
+[OFCI] getprop ph=2 prop=stdout
+[OFCI]   -> getprop(ph=2,'stdout') len=4 
+[OFCI] getprop ph=2 prop=memory
+[OFCI]   -> getprop(ph=2,'memory') len=4 
+[OFCI] finddevice path=/
+[OFCI]   -> finddevice(/) = ok
+[OFCI] getprop ph=1 prop=AAPL,debug
+[OFCI]   -> getprop(ph=1,'AAPL,debug') len=-1 NOT-FOUND
+[OFCI] finddevice path=/options
+[OFCI]   -> finddevice(/options) = ok
+[OFCI] getprop ph=4 prop=aapl,debug
+[OFCI]   -> getprop(ph=4,'aapl,debug') len=-1 NOT-FOUND
+[OFCI] getprop ph=1 prop=AAPL,writable-ROM-aperture
+[OFCI]   -> getprop(ph=1,'AAPL,writable-ROM-aperture') len=-1 NOT-FOUND
+[OFCI] getproplen ph=1 prop=copyright
+[OFCI] write
+[OFCI] write
+[OFCI] canon
+[OFCI] finddevice path=
+[OFCI]   -> finddevice() = NOT-FOUND(-1)
+[OFCI] getprop ph=4294967295 prop=device_type
+[OFCI]   -> getprop(ph=4294967295,'device_type') len=-1 NOT-FOUND
+[OFCI] finddevice path=/rtas
+[OFCI]   -> finddevice(/rtas) = ok
+[OFCI] getprop ph=5 prop=rtas-size
+[OFCI]   -> getprop(ph=5,'rtas-size') len=-1 NOT-FOUND
+[OFCI] claim
+[OFCI] finddevice path=/chosen
+[OFCI]   -> finddevice(/chosen) = ok
+[OFCI] getprop ph=2 prop=mmu
+[OFCI]   -> getprop(ph=2,'mmu') len=4 
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] finddevice path=/cpus/@0
+[OFCI]   -> finddevice(/cpus/@0) = ok
+[OFCI] getproplen ph=7 prop=603-translation
+[OFCI] getprop ph=7 prop=cpu-version
+[OFCI]   -> getprop(ph=7,'cpu-version') len=4 
+[OFCI] getprop ph=7 prop=clock-frequency
+[OFCI]   -> getprop(ph=7,'clock-frequency') len=4 
+[OFCI] getprop ph=7 prop=bus-frequency
+[OFCI]   -> getprop(ph=7,'bus-frequency') len=4 
+[OFCI] getprop ph=7 prop=timebase-frequency
+[OFCI]   -> getprop(ph=7,'timebase-frequency') len=4 
+[OFCI] getprop ph=7 prop=d-cache-size
+[OFCI]   -> getprop(ph=7,'d-cache-size') len=4 
+[OFCI] getprop ph=7 prop=i-cache-size
+[OFCI]   -> getprop(ph=7,'i-cache-size') len=4 
+[OFCI] getprop ph=7 prop=reservation-granule-size
+[OFCI]   -> getprop(ph=7,'reservation-granule-size') len=4 
+[OFCI] getproplen ph=7 prop=cache-unified
+[OFCI] getprop ph=7 prop=d-cache-block-size
+[OFCI]   -> getprop(ph=7,'d-cache-block-size') len=4 
+[OFCI] getprop ph=7 prop=i-cache-block-size
+[OFCI]   -> getprop(ph=7,'i-cache-block-size') len=4 
+[OFCI] getprop ph=7 prop=d-cache-line-size
+[OFCI]   -> getprop(ph=7,'d-cache-line-size') len=4 
+[OFCI] getprop ph=7 prop=i-cache-line-size
+[OFCI]   -> getprop(ph=7,'i-cache-line-size') len=4 
+[OFCI] getprop ph=7 prop=d-cache-sets
+[OFCI]   -> getprop(ph=7,'d-cache-sets') len=4 
+[OFCI] getprop ph=7 prop=i-cache-sets
+[OFCI]   -> getprop(ph=7,'i-cache-sets') len=4 
+[OFCI] getprop ph=7 prop=tlb-size
+[OFCI]   -> getprop(ph=7,'tlb-size') len=4 
+[OFCI] getprop ph=7 prop=tlb-sets
+[OFCI]   -> getprop(ph=7,'tlb-sets') len=4 
+[OFCI] finddevice path=/cpus/@0/l2-cache
+[OFCI]   -> finddevice(/cpus/@0/l2-cache) = ok
+[OFCI] getprop ph=8 prop=d-cache-size
+[OFCI]   -> getprop(ph=8,'d-cache-size') len=4 
+[OFCI] getprop ph=8 prop=i-cache-size
+[OFCI]   -> getprop(ph=8,'i-cache-size') len=4 
+[OFCI] getprop ph=8 prop=d-cache-line-size
+[OFCI]   -> getprop(ph=8,'d-cache-line-size') len=4 
+[OFCI] getprop ph=8 prop=i-cache-line-size
+[OFCI]   -> getprop(ph=8,'i-cache-line-size') len=4 
+[OFCI] getprop ph=8 prop=d-cache-sets
+[OFCI]   -> getprop(ph=8,'d-cache-sets') len=4 
+[OFCI] getprop ph=8 prop=i-cache-sets
+[OFCI]   -> getprop(ph=8,'i-cache-sets') len=4 
+[OFCI] getproplen ph=8 prop=cache-unified
+[OFCI] finddevice path=/cpus/@0/l2-cache/l2-cache
+[OFCI]   -> finddevice(/cpus/@0/l2-cache/l2-cache) = NOT-FOUND(-1)
+[OFCI] finddevice path=/aliases
+[OFCI]   -> finddevice(/aliases) = ok
+[OFCI] getproplen ph=3 prop=keyboard
+[OFCI] finddevice path=/
+[OFCI]   -> finddevice(/) = ok
+[OFCI] getprop ph=1 prop=AAPL,cpu-id
+[OFCI]   -> getprop(ph=1,'AAPL,cpu-id') len=-1 NOT-FOUND
+[OFCI] instance-to-package
+[OFCI] getprop ph=12 prop=reg
+[OFCI]   -> getprop(ph=12,'reg') len=8 
+[OFCI] getprop ph=2 prop=mmu
+[OFCI]   -> getprop(ph=2,'mmu') len=4 
+[OFCI] instance-to-package
+[OFCI] getproplen ph=27 prop=flush-on-lock
+[OFCI] finddevice path=/rom/macos
+[OFCI]   -> finddevice(/rom/macos) = ok
+[OFCI] getprop ph=10 prop=AAPL,toolbox-parcels
+[OFCI]   -> getprop(ph=10,'AAPL,toolbox-parcels') len=8 
+[OFCI] claim
+[OFCI] getprop ph=2 prop=interrupt-controller
+[OFCI]   -> getprop(ph=2,'interrupt-controller') len=4 
+[OFCI] getprop ph=5 prop=compatible
+[OFCI]   -> getprop(ph=5,'compatible') len=-1 NOT-FOUND
+[OFCI] claim
+[OFCI] claim
+[OFCI] getprop ph=2 prop=nvram
+[OFCI]   -> getprop(ph=2,'nvram') len=4 
+[OFCI] instance-to-path
+[OFCI] open
+[OFCI] write
+[OFCI] getprop ph=2 prop=nvram
+[OFCI]   -> getprop(ph=2,'nvram') len=4 
+[OFCI] instance-to-path
+[OFCI] open
+[OFCI] finddevice path=/aliases
+[OFCI]   -> finddevice(/aliases) = ok
+[OFCI] getproplen ph=3 prop=screen
+[OFCI] peer
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] getprop ph=1 prop=compatible
+[OFCI]   -> getprop(ph=1,'compatible') len=45 
+[OFCI] getprop ph=1 prop=model
+[OFCI]   -> getprop(ph=1,'model') len=12 
+[OFCI] getprop ph=1 prop=device_type
+[OFCI]   -> getprop(ph=1,'device_type') len=8 
+[OFCI] parent
+[OFCI] nextprop ph=1 prop=
+[OFCI] getproplen ph=1 prop=name
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=1 prop=name
+[OFCI] getproplen ph=1 prop=device_type
+[OFCI] getprop ph=1 prop=device_type
+[OFCI]   -> getprop(ph=1,'device_type') len=8 
+[OFCI] nextprop ph=1 prop=device_type
+[OFCI] getproplen ph=1 prop=model
+[OFCI] getprop ph=1 prop=model
+[OFCI]   -> getprop(ph=1,'model') len=12 
+[OFCI] nextprop ph=1 prop=model
+[OFCI] getproplen ph=1 prop=compatible
+[OFCI] getprop ph=1 prop=compatible
+[OFCI]   -> getprop(ph=1,'compatible') len=45 
+[OFCI] nextprop ph=1 prop=compatible
+[OFCI] getproplen ph=1 prop=#address-cells
+[OFCI] getprop ph=1 prop=#address-cells
+[OFCI]   -> getprop(ph=1,'#address-cells') len=4 
+[OFCI] nextprop ph=1 prop=#address-cells
+[OFCI] getproplen ph=1 prop=#size-cells
+[OFCI] getprop ph=1 prop=#size-cells
+[OFCI]   -> getprop(ph=1,'#size-cells') len=4 
+[OFCI] nextprop ph=1 prop=#size-cells
+[OFCI] getproplen ph=1 prop=clock-frequency
+[OFCI] getprop ph=1 prop=clock-frequency
+[OFCI]   -> getprop(ph=1,'clock-frequency') len=4 
+[OFCI] nextprop ph=1 prop=clock-frequency
+[OFCI] child
+[OFCI] getprop ph=2 prop=name
+[OFCI]   -> getprop(ph=2,'name') len=7 
+[OFCI] getprop ph=2 prop=compatible
+[OFCI]   -> getprop(ph=2,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=2 prop=model
+[OFCI]   -> getprop(ph=2,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=2 prop=device_type
+[OFCI]   -> getprop(ph=2,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=2 prop=
+[OFCI] getproplen ph=2 prop=name
+[OFCI] getprop ph=2 prop=name
+[OFCI]   -> getprop(ph=2,'name') len=7 
+[OFCI] nextprop ph=2 prop=name
+[OFCI] getproplen ph=2 prop=bootpath
+[OFCI] getprop ph=2 prop=bootpath
+[OFCI]   -> getprop(ph=2,'bootpath') len=4 
+[OFCI] nextprop ph=2 prop=bootpath
+[OFCI] getproplen ph=2 prop=memory
+[OFCI] getprop ph=2 prop=memory
+[OFCI]   -> getprop(ph=2,'memory') len=4 
+[OFCI] nextprop ph=2 prop=memory
+[OFCI] getproplen ph=2 prop=mmu
+[OFCI] getprop ph=2 prop=mmu
+[OFCI]   -> getprop(ph=2,'mmu') len=4 
+[OFCI] nextprop ph=2 prop=mmu
+[OFCI] getproplen ph=2 prop=stdin
+[OFCI] getprop ph=2 prop=stdin
+[OFCI]   -> getprop(ph=2,'stdin') len=4 
+[OFCI] nextprop ph=2 prop=stdin
+[OFCI] getproplen ph=2 prop=stdout
+[OFCI] getprop ph=2 prop=stdout
+[OFCI]   -> getprop(ph=2,'stdout') len=4 
+[OFCI] nextprop ph=2 prop=stdout
+[OFCI] getproplen ph=2 prop=nvram
+[OFCI] getprop ph=2 prop=nvram
+[OFCI]   -> getprop(ph=2,'nvram') len=4 
+[OFCI] nextprop ph=2 prop=nvram
+[OFCI] getproplen ph=2 prop=interrupt-controller
+[OFCI] getprop ph=2 prop=interrupt-controller
+[OFCI]   -> getprop(ph=2,'interrupt-controller') len=4 
+[OFCI] nextprop ph=2 prop=interrupt-controller
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=3 prop=name
+[OFCI]   -> getprop(ph=3,'name') len=8 
+[OFCI] getprop ph=3 prop=compatible
+[OFCI]   -> getprop(ph=3,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=3 prop=model
+[OFCI]   -> getprop(ph=3,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=3 prop=device_type
+[OFCI]   -> getprop(ph=3,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=3 prop=
+[OFCI] getproplen ph=3 prop=name
+[OFCI] getprop ph=3 prop=name
+[OFCI]   -> getprop(ph=3,'name') len=8 
+[OFCI] nextprop ph=3 prop=name
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=4 prop=name
+[OFCI]   -> getprop(ph=4,'name') len=8 
+[OFCI] getprop ph=4 prop=compatible
+[OFCI]   -> getprop(ph=4,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=4 prop=model
+[OFCI]   -> getprop(ph=4,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=4 prop=device_type
+[OFCI]   -> getprop(ph=4,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=4 prop=
+[OFCI] getproplen ph=4 prop=name
+[OFCI] getprop ph=4 prop=name
+[OFCI]   -> getprop(ph=4,'name') len=8 
+[OFCI] nextprop ph=4 prop=name
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=5 prop=name
+[OFCI]   -> getprop(ph=5,'name') len=5 
+[OFCI] getprop ph=5 prop=compatible
+[OFCI]   -> getprop(ph=5,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=5 prop=model
+[OFCI]   -> getprop(ph=5,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=5 prop=device_type
+[OFCI]   -> getprop(ph=5,'device_type') len=5 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=5 prop=
+[OFCI] getproplen ph=5 prop=name
+[OFCI] getprop ph=5 prop=name
+[OFCI]   -> getprop(ph=5,'name') len=5 
+[OFCI] nextprop ph=5 prop=name
+[OFCI] getproplen ph=5 prop=device_type
+[OFCI] getprop ph=5 prop=device_type
+[OFCI]   -> getprop(ph=5,'device_type') len=5 
+[OFCI] nextprop ph=5 prop=device_type
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=6 prop=name
+[OFCI]   -> getprop(ph=6,'name') len=5 
+[OFCI] getprop ph=6 prop=compatible
+[OFCI]   -> getprop(ph=6,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=6 prop=model
+[OFCI]   -> getprop(ph=6,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=6 prop=device_type
+[OFCI]   -> getprop(ph=6,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=6 prop=
+[OFCI] getproplen ph=6 prop=name
+[OFCI] getprop ph=6 prop=name
+[OFCI]   -> getprop(ph=6,'name') len=5 
+[OFCI] nextprop ph=6 prop=name
+[OFCI] getproplen ph=6 prop=#address-cells
+[OFCI] getprop ph=6 prop=#address-cells
+[OFCI]   -> getprop(ph=6,'#address-cells') len=4 
+[OFCI] nextprop ph=6 prop=#address-cells
+[OFCI] child
+[OFCI] getprop ph=7 prop=name
+[OFCI]   -> getprop(ph=7,'name') len=11 
+[OFCI] getprop ph=7 prop=compatible
+[OFCI]   -> getprop(ph=7,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=7 prop=model
+[OFCI]   -> getprop(ph=7,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=7 prop=device_type
+[OFCI]   -> getprop(ph=7,'device_type') len=4 
+[OFCI] parent
+[OFCI] getprop ph=6 prop=name
+[OFCI]   -> getprop(ph=6,'name') len=5 
+[OFCI] nextprop ph=7 prop=
+[OFCI] getproplen ph=7 prop=name
+[OFCI] getprop ph=7 prop=name
+[OFCI]   -> getprop(ph=7,'name') len=11 
+[OFCI] nextprop ph=7 prop=name
+[OFCI] getproplen ph=7 prop=device_type
+[OFCI] getprop ph=7 prop=device_type
+[OFCI]   -> getprop(ph=7,'device_type') len=4 
+[OFCI] nextprop ph=7 prop=device_type
+[OFCI] getproplen ph=7 prop=reg
+[OFCI] getprop ph=7 prop=reg
+[OFCI]   -> getprop(ph=7,'reg') len=4 
+[OFCI] nextprop ph=7 prop=reg
+[OFCI] getproplen ph=7 prop=clock-frequency
+[OFCI] getprop ph=7 prop=clock-frequency
+[OFCI]   -> getprop(ph=7,'clock-frequency') len=4 
+[OFCI] nextprop ph=7 prop=clock-frequency
+[OFCI] getproplen ph=7 prop=bus-frequency
+[OFCI] getprop ph=7 prop=bus-frequency
+[OFCI]   -> getprop(ph=7,'bus-frequency') len=4 
+[OFCI] nextprop ph=7 prop=bus-frequency
+[OFCI] getproplen ph=7 prop=timebase-frequency
+[OFCI] getprop ph=7 prop=timebase-frequency
+[OFCI]   -> getprop(ph=7,'timebase-frequency') len=4 
+[OFCI] nextprop ph=7 prop=timebase-frequency
+[OFCI] getproplen ph=7 prop=cpu-version
+[OFCI] getprop ph=7 prop=cpu-version
+[OFCI]   -> getprop(ph=7,'cpu-version') len=4 
+[OFCI] nextprop ph=7 prop=cpu-version
+[OFCI] getproplen ph=7 prop=d-cache-size
+[OFCI] getprop ph=7 prop=d-cache-size
+[OFCI]   -> getprop(ph=7,'d-cache-size') len=4 
+[OFCI] nextprop ph=7 prop=d-cache-size
+[OFCI] getproplen ph=7 prop=d-cache-sets
+[OFCI] getprop ph=7 prop=d-cache-sets
+[OFCI]   -> getprop(ph=7,'d-cache-sets') len=4 
+[OFCI] nextprop ph=7 prop=d-cache-sets
+[OFCI] getproplen ph=7 prop=d-cache-block-size
+[OFCI] getprop ph=7 prop=d-cache-block-size
+[OFCI]   -> getprop(ph=7,'d-cache-block-size') len=4 
+[OFCI] nextprop ph=7 prop=d-cache-block-size
+[OFCI] getproplen ph=7 prop=d-cache-line-size
+[OFCI] getprop ph=7 prop=d-cache-line-size
+[OFCI]   -> getprop(ph=7,'d-cache-line-size') len=4 
+[OFCI] nextprop ph=7 prop=d-cache-line-size
+[OFCI] getproplen ph=7 prop=i-cache-size
+[OFCI] getprop ph=7 prop=i-cache-size
+[OFCI]   -> getprop(ph=7,'i-cache-size') len=4 
+[OFCI] nextprop ph=7 prop=i-cache-size
+[OFCI] getproplen ph=7 prop=i-cache-sets
+[OFCI] getprop ph=7 prop=i-cache-sets
+[OFCI]   -> getprop(ph=7,'i-cache-sets') len=4 
+[OFCI] nextprop ph=7 prop=i-cache-sets
+[OFCI] getproplen ph=7 prop=i-cache-block-size
+[OFCI] getprop ph=7 prop=i-cache-block-size
+[OFCI]   -> getprop(ph=7,'i-cache-block-size') len=4 
+[OFCI] nextprop ph=7 prop=i-cache-block-size
+[OFCI] getproplen ph=7 prop=i-cache-line-size
+[OFCI] getprop ph=7 prop=i-cache-line-size
+[OFCI]   -> getprop(ph=7,'i-cache-line-size') len=4 
+[OFCI] nextprop ph=7 prop=i-cache-line-size
+[OFCI] getproplen ph=7 prop=tlb-size
+[OFCI] getprop ph=7 prop=tlb-size
+[OFCI]   -> getprop(ph=7,'tlb-size') len=4 
+[OFCI] nextprop ph=7 prop=tlb-size
+[OFCI] getproplen ph=7 prop=tlb-sets
+[OFCI] getprop ph=7 prop=tlb-sets
+[OFCI]   -> getprop(ph=7,'tlb-sets') len=4 
+[OFCI] nextprop ph=7 prop=tlb-sets
+[OFCI] getproplen ph=7 prop=reservation-granule-size
+[OFCI] getprop ph=7 prop=reservation-granule-size
+[OFCI]   -> getprop(ph=7,'reservation-granule-size') len=4 
+[OFCI] nextprop ph=7 prop=reservation-granule-size
+[OFCI] child
+[OFCI] getprop ph=8 prop=name
+[OFCI]   -> getprop(ph=8,'name') len=9 
+[OFCI] getprop ph=8 prop=compatible
+[OFCI]   -> getprop(ph=8,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=8 prop=model
+[OFCI]   -> getprop(ph=8,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=8 prop=device_type
+[OFCI]   -> getprop(ph=8,'device_type') len=6 
+[OFCI] parent
+[OFCI] getprop ph=7 prop=name
+[OFCI]   -> getprop(ph=7,'name') len=11 
+[OFCI] nextprop ph=8 prop=
+[OFCI] getproplen ph=8 prop=name
+[OFCI] getprop ph=8 prop=name
+[OFCI]   -> getprop(ph=8,'name') len=9 
+[OFCI] nextprop ph=8 prop=name
+[OFCI] getproplen ph=8 prop=device_type
+[OFCI] getprop ph=8 prop=device_type
+[OFCI]   -> getprop(ph=8,'device_type') len=6 
+[OFCI] nextprop ph=8 prop=device_type
+[OFCI] getproplen ph=8 prop=cache-unified
+[OFCI] getprop ph=8 prop=cache-unified
+[OFCI]   -> getprop(ph=8,'cache-unified') len=4 
+[OFCI] nextprop ph=8 prop=cache-unified
+[OFCI] getproplen ph=8 prop=d-cache-size
+[OFCI] getprop ph=8 prop=d-cache-size
+[OFCI]   -> getprop(ph=8,'d-cache-size') len=4 
+[OFCI] nextprop ph=8 prop=d-cache-size
+[OFCI] getproplen ph=8 prop=i-cache-size
+[OFCI] getprop ph=8 prop=i-cache-size
+[OFCI]   -> getprop(ph=8,'i-cache-size') len=4 
+[OFCI] nextprop ph=8 prop=i-cache-size
+[OFCI] getproplen ph=8 prop=d-cache-line-size
+[OFCI] getprop ph=8 prop=d-cache-line-size
+[OFCI]   -> getprop(ph=8,'d-cache-line-size') len=4 
+[OFCI] nextprop ph=8 prop=d-cache-line-size
+[OFCI] getproplen ph=8 prop=i-cache-line-size
+[OFCI] getprop ph=8 prop=i-cache-line-size
+[OFCI]   -> getprop(ph=8,'i-cache-line-size') len=4 
+[OFCI] nextprop ph=8 prop=i-cache-line-size
+[OFCI] getproplen ph=8 prop=d-cache-sets
+[OFCI] getprop ph=8 prop=d-cache-sets
+[OFCI]   -> getprop(ph=8,'d-cache-sets') len=4 
+[OFCI] nextprop ph=8 prop=d-cache-sets
+[OFCI] getproplen ph=8 prop=i-cache-sets
+[OFCI] getprop ph=8 prop=i-cache-sets
+[OFCI]   -> getprop(ph=8,'i-cache-sets') len=4 
+[OFCI] nextprop ph=8 prop=i-cache-sets
+[OFCI] child
+[OFCI] peer
+[OFCI] peer
+[OFCI] peer
+[OFCI] getprop ph=9 prop=name
+[OFCI]   -> getprop(ph=9,'name') len=4 
+[OFCI] getprop ph=9 prop=compatible
+[OFCI]   -> getprop(ph=9,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=9 prop=model
+[OFCI]   -> getprop(ph=9,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=9 prop=device_type
+[OFCI]   -> getprop(ph=9,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=9 prop=
+[OFCI] getproplen ph=9 prop=name
+[OFCI] getprop ph=9 prop=name
+[OFCI]   -> getprop(ph=9,'name') len=4 
+[OFCI] nextprop ph=9 prop=name
+[OFCI] child
+[OFCI] getprop ph=10 prop=name
+[OFCI]   -> getprop(ph=10,'name') len=6 
+[OFCI] getprop ph=10 prop=compatible
+[OFCI]   -> getprop(ph=10,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=10 prop=model
+[OFCI]   -> getprop(ph=10,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=10 prop=device_type
+[OFCI]   -> getprop(ph=10,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=9 prop=name
+[OFCI]   -> getprop(ph=9,'name') len=4 
+[OFCI] nextprop ph=10 prop=
+[OFCI] getproplen ph=10 prop=name
+[OFCI] getprop ph=10 prop=name
+[OFCI]   -> getprop(ph=10,'name') len=6 
+[OFCI] nextprop ph=10 prop=name
+[OFCI] getproplen ph=10 prop=AAPL,toolbox-parcels
+[OFCI] getprop ph=10 prop=AAPL,toolbox-parcels
+[OFCI]   -> getprop(ph=10,'AAPL,toolbox-parcels') len=8 
+[OFCI] nextprop ph=10 prop=AAPL,toolbox-parcels
+[OFCI] child
+[OFCI] peer
+[OFCI] peer
+[OFCI] getprop ph=11 prop=name
+[OFCI]   -> getprop(ph=11,'name') len=9 
+[OFCI] getprop ph=11 prop=compatible
+[OFCI]   -> getprop(ph=11,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=11 prop=model
+[OFCI]   -> getprop(ph=11,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=11 prop=device_type
+[OFCI]   -> getprop(ph=11,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=11 prop=
+[OFCI] getproplen ph=11 prop=name
+[OFCI] getprop ph=11 prop=name
+[OFCI]   -> getprop(ph=11,'name') len=9 
+[OFCI] nextprop ph=11 prop=name
+[OFCI] getproplen ph=11 prop=supports-bootinfo
+[OFCI] nextprop ph=11 prop=supports-bootinfo
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=12 prop=name
+[OFCI]   -> getprop(ph=12,'name') len=7 
+[OFCI] getprop ph=12 prop=compatible
+[OFCI]   -> getprop(ph=12,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=12 prop=model
+[OFCI]   -> getprop(ph=12,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=12 prop=device_type
+[OFCI]   -> getprop(ph=12,'device_type') len=7 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=12 prop=
+[OFCI] getproplen ph=12 prop=name
+[OFCI] getprop ph=12 prop=name
+[OFCI]   -> getprop(ph=12,'name') len=7 
+[OFCI] nextprop ph=12 prop=name
+[OFCI] getproplen ph=12 prop=device_type
+[OFCI] getprop ph=12 prop=device_type
+[OFCI]   -> getprop(ph=12,'device_type') len=7 
+[OFCI] nextprop ph=12 prop=device_type
+[OFCI] getproplen ph=12 prop=reg
+[OFCI] getprop ph=12 prop=reg
+[OFCI]   -> getprop(ph=12,'reg') len=8 
+[OFCI] nextprop ph=12 prop=reg
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=13 prop=name
+[OFCI]   -> getprop(ph=13,'name') len=9 
+[OFCI] getprop ph=13 prop=compatible
+[OFCI]   -> getprop(ph=13,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=13 prop=model
+[OFCI]   -> getprop(ph=13,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=13 prop=device_type
+[OFCI]   -> getprop(ph=13,'device_type') len=4 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=13 prop=
+[OFCI] getproplen ph=13 prop=name
+[OFCI] getprop ph=13 prop=name
+[OFCI]   -> getprop(ph=13,'name') len=9 
+[OFCI] nextprop ph=13 prop=name
+[OFCI] getproplen ph=13 prop=device_type
+[OFCI] getprop ph=13 prop=device_type
+[OFCI]   -> getprop(ph=13,'device_type') len=4 
+[OFCI] nextprop ph=13 prop=device_type
+[OFCI] getproplen ph=13 prop=reg
+[OFCI] getprop ph=13 prop=reg
+[OFCI]   -> getprop(ph=13,'reg') len=8 
+[OFCI] nextprop ph=13 prop=reg
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=14 prop=name
+[OFCI]   -> getprop(ph=14,'name') len=4 
+[OFCI] getprop ph=14 prop=compatible
+[OFCI]   -> getprop(ph=14,'compatible') len=10 
+[OFCI] getprop ph=14 prop=model
+[OFCI]   -> getprop(ph=14,'model') len=14 
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=14 prop=
+[OFCI] getproplen ph=14 prop=name
+[OFCI] getprop ph=14 prop=name
+[OFCI]   -> getprop(ph=14,'name') len=4 
+[OFCI] nextprop ph=14 prop=name
+[OFCI] getproplen ph=14 prop=device_type
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] nextprop ph=14 prop=device_type
+[OFCI] getproplen ph=14 prop=compatible
+[OFCI] getprop ph=14 prop=compatible
+[OFCI]   -> getprop(ph=14,'compatible') len=10 
+[OFCI] nextprop ph=14 prop=compatible
+[OFCI] getproplen ph=14 prop=model
+[OFCI] getprop ph=14 prop=model
+[OFCI]   -> getprop(ph=14,'model') len=14 
+[OFCI] nextprop ph=14 prop=model
+[OFCI] getproplen ph=14 prop=#address-cells
+[OFCI] getprop ph=14 prop=#address-cells
+[OFCI]   -> getprop(ph=14,'#address-cells') len=4 
+[OFCI] nextprop ph=14 prop=#address-cells
+[OFCI] child
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] getprop ph=15 prop=compatible
+[OFCI]   -> getprop(ph=15,'compatible') len=9 
+[OFCI] getprop ph=15 prop=model
+[OFCI]   -> getprop(ph=15,'model') len=14 
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] parent
+[OFCI] getprop ph=14 prop=name
+[OFCI]   -> getprop(ph=14,'name') len=4 
+[OFCI] parent
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] getprop ph=15 prop=reg
+[OFCI]   -> getprop(ph=15,'reg') len=8 
+[OFCI] parent
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] getproplen ph=15 prop=assigned-addresses
+[OFCI] parent
+[OFCI] getprop ph=1 prop=device_type
+[OFCI]   -> getprop(ph=1,'device_type') len=8 
+[OFCI] getprop ph=1 prop=#address-cells
+[OFCI]   -> getprop(ph=1,'#address-cells') len=4 
+[OFCI] getprop ph=1 prop=#size-cells
+[OFCI]   -> getprop(ph=1,'#size-cells') len=4 
+[OFCI] getproplen ph=14 prop=ranges
+[OFCI] nextprop ph=15 prop=
+[OFCI] getproplen ph=15 prop=name
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] nextprop ph=15 prop=name
+[OFCI] getproplen ph=15 prop=device_type
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] nextprop ph=15 prop=device_type
+[OFCI] getproplen ph=15 prop=compatible
+[OFCI] getprop ph=15 prop=compatible
+[OFCI]   -> getprop(ph=15,'compatible') len=9 
+[OFCI] nextprop ph=15 prop=compatible
+[OFCI] getproplen ph=15 prop=model
+[OFCI] getprop ph=15 prop=model
+[OFCI]   -> getprop(ph=15,'model') len=14 
+[OFCI] nextprop ph=15 prop=model
+[OFCI] getproplen ph=15 prop=reg
+[OFCI] getprop ph=15 prop=reg
+[OFCI]   -> getprop(ph=15,'reg') len=8 
+[OFCI] nextprop ph=15 prop=reg
+[OFCI] getproplen ph=15 prop=#address-cells
+[OFCI] getprop ph=15 prop=#address-cells
+[OFCI]   -> getprop(ph=15,'#address-cells') len=4 
+[OFCI] nextprop ph=15 prop=#address-cells
+[OFCI] getproplen ph=15 prop=#size-cells
+[OFCI] getprop ph=15 prop=#size-cells
+[OFCI]   -> getprop(ph=15,'#size-cells') len=4 
+[OFCI] nextprop ph=15 prop=#size-cells
+[OFCI] child
+[OFCI] getprop ph=16 prop=name
+[OFCI]   -> getprop(ph=16,'name') len=21 
+[OFCI] getprop ph=16 prop=compatible
+[OFCI]   -> getprop(ph=16,'compatible') len=14 
+[OFCI] getprop ph=16 prop=model
+[OFCI]   -> getprop(ph=16,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=16 prop=device_type
+[OFCI]   -> getprop(ph=16,'device_type') len=9 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] getprop ph=15 prop=#address-cells
+[OFCI]   -> getprop(ph=15,'#address-cells') len=4 
+[OFCI] getprop ph=15 prop=#size-cells
+[OFCI]   -> getprop(ph=15,'#size-cells') len=4 
+[OFCI] getprop ph=16 prop=reg
+[OFCI]   -> getprop(ph=16,'reg') len=8 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] getprop ph=15 prop=#address-cells
+[OFCI]   -> getprop(ph=15,'#address-cells') len=4 
+[OFCI] getprop ph=15 prop=#size-cells
+[OFCI]   -> getprop(ph=15,'#size-cells') len=4 
+[OFCI] getproplen ph=16 prop=assigned-addresses
+[OFCI] parent
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] getproplen ph=15 prop=ranges
+[OFCI] getproplen ph=16 prop=interrupt-parent
+[OFCI] nextprop ph=16 prop=
+[OFCI] getproplen ph=16 prop=name
+[OFCI] getprop ph=16 prop=name
+[OFCI]   -> getprop(ph=16,'name') len=21 
+[OFCI] nextprop ph=16 prop=name
+[OFCI] getproplen ph=16 prop=device_type
+[OFCI] getprop ph=16 prop=device_type
+[OFCI]   -> getprop(ph=16,'device_type') len=9 
+[OFCI] nextprop ph=16 prop=device_type
+[OFCI] getproplen ph=16 prop=compatible
+[OFCI] getprop ph=16 prop=compatible
+[OFCI]   -> getprop(ph=16,'compatible') len=14 
+[OFCI] nextprop ph=16 prop=compatible
+[OFCI] getproplen ph=16 prop=reg
+[OFCI] getprop ph=16 prop=reg
+[OFCI]   -> getprop(ph=16,'reg') len=8 
+[OFCI] getproplen ph=16 prop=AAPL,address
+[OFCI] nextprop ph=16 prop=reg
+[OFCI] getproplen ph=16 prop=AAPL,address
+[OFCI] getprop ph=16 prop=AAPL,address
+[OFCI]   -> getprop(ph=16,'AAPL,address') len=4 
+[OFCI] nextprop ph=16 prop=AAPL,address
+[OFCI] getproplen ph=16 prop=interrupt-controller
+[OFCI] nextprop ph=16 prop=interrupt-controller
+[OFCI] getproplen ph=16 prop=#interrupt-cells
+[OFCI] getprop ph=16 prop=#interrupt-cells
+[OFCI]   -> getprop(ph=16,'#interrupt-cells') len=4 
+[OFCI] nextprop ph=16 prop=#interrupt-cells
+[OFCI] getproplen ph=16 prop=interrupt-map
+[OFCI] getprop ph=16 prop=interrupt-map
+[OFCI]   -> getprop(ph=16,'interrupt-map') len=72 
+[OFCI] nextprop ph=16 prop=interrupt-map
+[OFCI] getproplen ph=16 prop=interrupt-map-mask
+[OFCI] getprop ph=16 prop=interrupt-map-mask
+[OFCI]   -> getprop(ph=16,'interrupt-map-mask') len=12 
+[OFCI] nextprop ph=16 prop=interrupt-map-mask
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=17 prop=name
+[OFCI]   -> getprop(ph=17,'name') len=5 
+[OFCI] getprop ph=17 prop=compatible
+[OFCI]   -> getprop(ph=17,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=17 prop=model
+[OFCI]   -> getprop(ph=17,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=17 prop=device_type
+[OFCI]   -> getprop(ph=17,'device_type') len=5 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] nextprop ph=17 prop=
+[OFCI] getproplen ph=17 prop=name
+[OFCI] getprop ph=17 prop=name
+[OFCI]   -> getprop(ph=17,'name') len=5 
+[OFCI] nextprop ph=17 prop=name
+[OFCI] getproplen ph=17 prop=device_type
+[OFCI] getprop ph=17 prop=device_type
+[OFCI]   -> getprop(ph=17,'device_type') len=5 
+[OFCI] nextprop ph=17 prop=device_type
+[OFCI] getproplen ph=17 prop=reg
+[OFCI] getprop ph=17 prop=reg
+[OFCI]   -> getprop(ph=17,'reg') len=8 
+[OFCI] getproplen ph=17 prop=AAPL,address
+[OFCI] nextprop ph=17 prop=reg
+[OFCI] getproplen ph=17 prop=AAPL,interrupts
+[OFCI] getprop ph=17 prop=AAPL,interrupts
+[OFCI]   -> getprop(ph=17,'AAPL,interrupts') len=8 
+[OFCI] nextprop ph=17 prop=AAPL,interrupts
+[OFCI] getproplen ph=17 prop=interrupt-parent
+[OFCI] getprop ph=17 prop=interrupt-parent
+[OFCI]   -> getprop(ph=17,'interrupt-parent') len=4 
+[OFCI] nextprop ph=17 prop=interrupt-parent
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=18 prop=name
+[OFCI]   -> getprop(ph=18,'name') len=9 
+[OFCI] getprop ph=18 prop=compatible
+[OFCI]   -> getprop(ph=18,'compatible') len=5 
+[OFCI] getprop ph=18 prop=model
+[OFCI]   -> getprop(ph=18,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=18 prop=device_type
+[OFCI]   -> getprop(ph=18,'device_type') len=9 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] getprop ph=15 prop=#address-cells
+[OFCI]   -> getprop(ph=15,'#address-cells') len=4 
+[OFCI] getprop ph=15 prop=#size-cells
+[OFCI]   -> getprop(ph=15,'#size-cells') len=4 
+[OFCI] getprop ph=18 prop=reg
+[OFCI]   -> getprop(ph=18,'reg') len=8 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=device_type
+[OFCI]   -> getprop(ph=15,'device_type') len=7 
+[OFCI] getprop ph=15 prop=#address-cells
+[OFCI]   -> getprop(ph=15,'#address-cells') len=4 
+[OFCI] getprop ph=15 prop=#size-cells
+[OFCI]   -> getprop(ph=15,'#size-cells') len=4 
+[OFCI] getproplen ph=18 prop=assigned-addresses
+[OFCI] parent
+[OFCI] getprop ph=14 prop=device_type
+[OFCI]   -> getprop(ph=14,'device_type') len=4 
+[OFCI] getproplen ph=15 prop=ranges
+[OFCI] nextprop ph=18 prop=
+[OFCI] getproplen ph=18 prop=name
+[OFCI] getprop ph=18 prop=name
+[OFCI]   -> getprop(ph=18,'name') len=9 
+[OFCI] nextprop ph=18 prop=name
+[OFCI] getproplen ph=18 prop=device_type
+[OFCI] getprop ph=18 prop=device_type
+[OFCI]   -> getprop(ph=18,'device_type') len=9 
+[OFCI] nextprop ph=18 prop=device_type
+[OFCI] getproplen ph=18 prop=compatible
+[OFCI] getprop ph=18 prop=compatible
+[OFCI]   -> getprop(ph=18,'compatible') len=5 
+[OFCI] nextprop ph=18 prop=compatible
+[OFCI] getproplen ph=18 prop=reg
+[OFCI] getprop ph=18 prop=reg
+[OFCI]   -> getprop(ph=18,'reg') len=8 
+[OFCI] getproplen ph=18 prop=AAPL,address
+[OFCI] nextprop ph=18 prop=reg
+[OFCI] getproplen ph=18 prop=AAPL,interrupts
+[OFCI] getprop ph=18 prop=AAPL,interrupts
+[OFCI]   -> getprop(ph=18,'AAPL,interrupts') len=4 
+[OFCI] nextprop ph=18 prop=AAPL,interrupts
+[OFCI] getproplen ph=18 prop=interrupt-parent
+[OFCI] getprop ph=18 prop=interrupt-parent
+[OFCI]   -> getprop(ph=18,'interrupt-parent') len=4 
+[OFCI] nextprop ph=18 prop=interrupt-parent
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=19 prop=name
+[OFCI]   -> getprop(ph=19,'name') len=6 
+[OFCI] getprop ph=19 prop=compatible
+[OFCI]   -> getprop(ph=19,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=19 prop=model
+[OFCI]   -> getprop(ph=19,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=19 prop=device_type
+[OFCI]   -> getprop(ph=19,'device_type') len=6 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] nextprop ph=19 prop=
+[OFCI] getproplen ph=19 prop=name
+[OFCI] getprop ph=19 prop=name
+[OFCI]   -> getprop(ph=19,'name') len=6 
+[OFCI] nextprop ph=19 prop=name
+[OFCI] getproplen ph=19 prop=device_type
+[OFCI] getprop ph=19 prop=device_type
+[OFCI]   -> getprop(ph=19,'device_type') len=6 
+[OFCI] nextprop ph=19 prop=device_type
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=20 prop=name
+[OFCI]   -> getprop(ph=20,'name') len=6 
+[OFCI] getprop ph=20 prop=compatible
+[OFCI]   -> getprop(ph=20,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=20 prop=model
+[OFCI]   -> getprop(ph=20,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=20 prop=device_type
+[OFCI]   -> getprop(ph=20,'device_type') len=4 
+[OFCI] parent
+[OFCI] getprop ph=15 prop=name
+[OFCI]   -> getprop(ph=15,'name') len=7 
+[OFCI] nextprop ph=20 prop=
+[OFCI] getproplen ph=20 prop=name
+[OFCI] getprop ph=20 prop=name
+[OFCI]   -> getprop(ph=20,'name') len=6 
+[OFCI] nextprop ph=20 prop=name
+[OFCI] getproplen ph=20 prop=device_type
+[OFCI] getprop ph=20 prop=device_type
+[OFCI]   -> getprop(ph=20,'device_type') len=4 
+[OFCI] nextprop ph=20 prop=device_type
+[OFCI] getproplen ph=20 prop=AAPL,interrupts
+[OFCI] getprop ph=20 prop=AAPL,interrupts
+[OFCI]   -> getprop(ph=20,'AAPL,interrupts') len=8 
+[OFCI] nextprop ph=20 prop=AAPL,interrupts
+[OFCI] getproplen ph=20 prop=interrupt-parent
+[OFCI] getprop ph=20 prop=interrupt-parent
+[OFCI]   -> getprop(ph=20,'interrupt-parent') len=4 
+[OFCI] nextprop ph=20 prop=interrupt-parent
+[OFCI] getproplen ph=20 prop=vendor-id
+[OFCI] getprop ph=20 prop=vendor-id
+[OFCI]   -> getprop(ph=20,'vendor-id') len=4 
+[OFCI] nextprop ph=20 prop=vendor-id
+[OFCI] getproplen ph=20 prop=device-id
+[OFCI] getprop ph=20 prop=device-id
+[OFCI]   -> getprop(ph=20,'device-id') len=4 
+[OFCI] nextprop ph=20 prop=device-id
+[OFCI] getproplen ph=20 prop=class-code
+[OFCI] getprop ph=20 prop=class-code
+[OFCI]   -> getprop(ph=20,'class-code') len=4 
+[OFCI] nextprop ph=20 prop=class-code
+[OFCI] child
+[OFCI] getprop ph=21 prop=name
+[OFCI]   -> getprop(ph=21,'name') len=6 
+[OFCI] getprop ph=21 prop=compatible
+[OFCI]   -> getprop(ph=21,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=21 prop=model
+[OFCI]   -> getprop(ph=21,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=21 prop=device_type
+[OFCI]   -> getprop(ph=21,'device_type') len=6 
+[OFCI] parent
+[OFCI] getprop ph=20 prop=name
+[OFCI]   -> getprop(ph=20,'name') len=6 
+[OFCI] nextprop ph=21 prop=
+[OFCI] getproplen ph=21 prop=name
+[OFCI] getprop ph=21 prop=name
+[OFCI]   -> getprop(ph=21,'name') len=6 
+[OFCI] nextprop ph=21 prop=name
+[OFCI] getproplen ph=21 prop=device_type
+[OFCI] getprop ph=21 prop=device_type
+[OFCI]   -> getprop(ph=21,'device_type') len=6 
+[OFCI] nextprop ph=21 prop=device_type
+[OFCI] child
+[OFCI] peer
+[OFCI] peer
+[OFCI] peer
+[OFCI] peer
+[OFCI] getprop ph=22 prop=name
+[OFCI]   -> getprop(ph=22,'name') len=8 
+[OFCI] getprop ph=22 prop=compatible
+[OFCI]   -> getprop(ph=22,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=22 prop=model
+[OFCI]   -> getprop(ph=22,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=22 prop=device_type
+[OFCI]   -> getprop(ph=22,'device_type') len=8 
+[OFCI] package-to-path
+[OFCI] open
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=22 prop=
+[OFCI] getproplen ph=22 prop=name
+[OFCI] getprop ph=22 prop=name
+[OFCI]   -> getprop(ph=22,'name') len=8 
+[OFCI] nextprop ph=22 prop=name
+[OFCI] getproplen ph=22 prop=device_type
+[OFCI] getprop ph=22 prop=device_type
+[OFCI]   -> getprop(ph=22,'device_type') len=8 
+[OFCI] nextprop ph=22 prop=device_type
+[OFCI] getproplen ph=22 prop=display-type
+[OFCI] getprop ph=22 prop=display-type
+[OFCI]   -> getprop(ph=22,'display-type') len=4 
+[OFCI] nextprop ph=22 prop=display-type
+[OFCI] getproplen ph=22 prop=screen
+[OFCI] getprop ph=22 prop=screen
+[OFCI]   -> getprop(ph=22,'screen') len=4 
+[OFCI] nextprop ph=22 prop=screen
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=23 prop=name
+[OFCI]   -> getprop(ph=23,'name') len=9 
+[OFCI] getprop ph=23 prop=compatible
+[OFCI]   -> getprop(ph=23,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=23 prop=model
+[OFCI]   -> getprop(ph=23,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=23 prop=device_type
+[OFCI]   -> getprop(ph=23,'device_type') len=8 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=23 prop=
+[OFCI] getproplen ph=23 prop=name
+[OFCI] getprop ph=23 prop=name
+[OFCI]   -> getprop(ph=23,'name') len=9 
+[OFCI] nextprop ph=23 prop=name
+[OFCI] getproplen ph=23 prop=device_type
+[OFCI] getprop ph=23 prop=device_type
+[OFCI]   -> getprop(ph=23,'device_type') len=8 
+[OFCI] nextprop ph=23 prop=device_type
+[OFCI] getproplen ph=23 prop=AAPL,interrupts
+[OFCI] getprop ph=23 prop=AAPL,interrupts
+[OFCI]   -> getprop(ph=23,'AAPL,interrupts') len=4 
+[OFCI] nextprop ph=23 prop=AAPL,interrupts
+[OFCI] getproplen ph=23 prop=interrupt-parent
+[OFCI] getprop ph=23 prop=interrupt-parent
+[OFCI]   -> getprop(ph=23,'interrupt-parent') len=4 
+[OFCI] nextprop ph=23 prop=interrupt-parent
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=24 prop=name
+[OFCI]   -> getprop(ph=24,'name') len=8 
+[OFCI] getprop ph=24 prop=compatible
+[OFCI]   -> getprop(ph=24,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=24 prop=model
+[OFCI]   -> getprop(ph=24,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=24 prop=device_type
+[OFCI]   -> getprop(ph=24,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=24 prop=
+[OFCI] getproplen ph=24 prop=name
+[OFCI] getprop ph=24 prop=name
+[OFCI]   -> getprop(ph=24,'name') len=8 
+[OFCI] nextprop ph=24 prop=name
+[OFCI] child
+[OFCI] getprop ph=25 prop=name
+[OFCI]   -> getprop(ph=25,'name') len=5 
+[OFCI] getprop ph=25 prop=compatible
+[OFCI]   -> getprop(ph=25,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=25 prop=model
+[OFCI]   -> getprop(ph=25,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=25 prop=device_type
+[OFCI]   -> getprop(ph=25,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=24 prop=name
+[OFCI]   -> getprop(ph=24,'name') len=8 
+[OFCI] nextprop ph=25 prop=
+[OFCI] getproplen ph=25 prop=name
+[OFCI] getprop ph=25 prop=name
+[OFCI]   -> getprop(ph=25,'name') len=5 
+[OFCI] nextprop ph=25 prop=name
+[OFCI] child
+[OFCI] peer
+[OFCI] getprop ph=26 prop=name
+[OFCI]   -> getprop(ph=26,'name') len=5 
+[OFCI] getprop ph=26 prop=compatible
+[OFCI]   -> getprop(ph=26,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=26 prop=model
+[OFCI]   -> getprop(ph=26,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=26 prop=device_type
+[OFCI]   -> getprop(ph=26,'device_type') len=-1 NOT-FOUND
+[OFCI] parent
+[OFCI] getprop ph=24 prop=name
+[OFCI]   -> getprop(ph=24,'name') len=8 
+[OFCI] nextprop ph=26 prop=
+[OFCI] getproplen ph=26 prop=name
+[OFCI] getprop ph=26 prop=name
+[OFCI]   -> getprop(ph=26,'name') len=5 
+[OFCI] nextprop ph=26 prop=name
+[OFCI] child
+[OFCI] peer
+[OFCI] peer
+[OFCI] getprop ph=27 prop=name
+[OFCI]   -> getprop(ph=27,'name') len=4 
+[OFCI] getprop ph=27 prop=compatible
+[OFCI]   -> getprop(ph=27,'compatible') len=-1 NOT-FOUND
+[OFCI] getprop ph=27 prop=model
+[OFCI]   -> getprop(ph=27,'model') len=-1 NOT-FOUND
+[OFCI] getprop ph=27 prop=device_type
+[OFCI]   -> getprop(ph=27,'device_type') len=4 
+[OFCI] parent
+[OFCI] getprop ph=1 prop=name
+[OFCI]   -> getprop(ph=1,'name') len=12 
+[OFCI] nextprop ph=27 prop=
+[OFCI] getproplen ph=27 prop=name
+[OFCI] getprop ph=27 prop=name
+[OFCI]   -> getprop(ph=27,'name') len=4 
+[OFCI] nextprop ph=27 prop=name
+[OFCI] getproplen ph=27 prop=device_type
+[OFCI] getprop ph=27 prop=device_type
+[OFCI]   -> getprop(ph=27,'device_type') len=4 
+[OFCI] nextprop ph=27 prop=device_type
+[OFCI] child
+[OFCI] peer
+[OFCI] peer
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] claim
+[OFCI] finddevice path=/aliases
+[OFCI]   -> finddevice(/aliases) = ok
+[OFCI] getproplen ph=3 prop=screen
+[OFCI] finddevice path=/aliases
+[OFCI]   -> finddevice(/aliases) = ok
+[OFCI] getproplen ph=3 prop=keyboard
+[OFCI] open
+[OFCI] claim
+[OFCI] write
+[OFCI] exit
+[OFCI] quiesce

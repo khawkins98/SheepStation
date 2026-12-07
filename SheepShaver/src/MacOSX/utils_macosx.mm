@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/utils_macosx.mm
+../../../shared/MacOSX/utils_macosx.mm

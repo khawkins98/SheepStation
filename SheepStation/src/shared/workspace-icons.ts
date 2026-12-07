@@ -1,0 +1,37 @@
+/** Original, decorative host UI drawings; labels carry meaning. */
+export function workspaceIcon(item: string, size = 18): string {
+  const drawings: Record<string, string> = {
+    general: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+    memory: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4m5-4v4m5-4v4M7 3v3m5-3v3m5-3v3M7 18v3m5-3v3m5-3v3"/>',
+    "system-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
+    "work-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
+    optical: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="m6 6 2 2m8 8 2 2"/>',
+    "shared-folder": '<path d="M3 7V5h7l2 3h9v12H3ZM3 8h9"/>',
+    input: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h1m4 0h1m4 0h1M6 14h1m4 0h1m4 0h1M7 17h10"/>',
+    network: '<path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/>',
+    sound: '<path d="m3 9 5 0 5-4v14l-5-4H3Zm13-1a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
+    display: '<rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4M6 6h12v8H6Z"/>',
+    pram: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>',
+    storage: '<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5m3-3v6l4 2"/>',
+    compatibility: '<rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h3"/>',
+    advanced: '<path d="m14 4 6 6-3 3-6-6ZM4 20l7-7m-3-3-5 5 6 6 5-5"/>',
+    debug: '<path d="m8 5-5 7 5 7m8-14 5 7-5 7m-3-16-2 18"/>',
+    power: '<path d="M12 3v9M7 5a9 9 0 1 0 10 0"/>',
+    pointer: '<path d="m5 3 1 17 5-5 4 7 3-2-4-7 7-1Z"/>',
+    fit: '<rect x="5" y="5" width="14" height="14" rx="1"/><path d="M8 2H2v6m14-6h6v6M2 16v6h6m8 0h6v-6"/>',
+    fullscreen: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v1"/>',
+    settings: '<path d="M4 6h16M4 12h16M4 18h16"/><rect x="7" y="3" width="3" height="6" rx="1"/><rect x="14" y="9" width="3" height="6" rx="1"/><rect x="8" y="15" width="3" height="6" rx="1"/>',
+    activity: '<path d="M3 20h18M6 16V9m6 7V4m6 12v-5"/>',
+    software: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    eject: '<path d="m4 15 8-11 8 11ZM4 20h16"/>',
+    window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6 7h1m3 0h1"/>',
+    trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
+    rename: '<path d="m4 16 12-12 4 4L8 20H4Zm9-9 4 4M4 20h16"/>',
+    duplicate: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
+    check: '<path d="m4 12 5 5L20 6"/>',
+    bug: '<rect x="7" y="7" width="10" height="14" rx="5"/><path d="M9 7V4h6v3M3 10h4m10 0h4M3 15h4m10 0h4M5 21l3-3m8 0 3 3M12 11v7"/>',
+  };
+  return `<svg class="workspace-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawings[item] || drawings.general}</svg>`;
+}

@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "what": "MEASURED OpenBIOS (QEMU mac99) physical memory map + /memory 'available' free-range list, captured at three RAM sizes. The pre-client (before-Mac-OS-ROM) ground-truth memory map the ROM's Trampoline starts from.",
+    "why": "Reference oracle for Operation NewSheep #201/#194 hypothesis B (memory-map/claim placement). The existing of-devicetree-901.json recorded /memory 'available' with len=24 but value_hex=null (shape only). This fills the VALUES and decomposes the reserved regions, reconciled against OpenBIOS ofmem source. Doc: docs/archive/2026-07/planning/newsheep/2026-07-11-openbios-prepare-oracle.md",
+    "source": "qemu-system-ppc 11.0.1, OpenBIOS 1.1 [Sep 24 2024]. -M mac99 -m <N> -display none -serial stdio -prom-env auto-boot?=false -prom-env use-nvramrc?=true -prom-env 'nvramrc=... \" /memory\" find-device .properties ...'. Captured 2026-07-11. Console-input to OF is keyboard-bound when no screen exists, so the Forth was injected via nvramrc (evaluated at startup) rather than typed at the ok prompt.",
+    "truth_protocol": "reg + available cells are MEASURED (live OF .properties output). Region IDENTITIES (OF_CODE / hash / heap / OFMEM / low-4-pages) are CITED from openbios ofmem source and cross-checked to the measured gaps (exact byte agreement noted). The 8MB block at 0x04000000 is MEASURED but its identity is INFERRED (not in the fetched excerpt).",
+    "caveat_pre_client": "This is the map BEFORE any client (auto-boot?=false; 'of_startup returned!' = no boot image loaded/run). It is what the Mac OS ROM's Trampoline INHERITS. Once the ROM runs, its own claims (top-down, see doc) consume the high free pocket downward.",
+    "caveat_openbios_not_apple": "OpenBIOS ofmem is a REIMPLEMENTATION of OF memory management, not Apple's. The reservation POLICY (reserve low pages + top-of-RAM cluster + ROM copy; publish 'available'; claim top-down) is the faithful OF SHAPE; the exact top-cluster sizes are OpenBIOS-specific."
+  },
+  "openbios_ofmem_constants": {
+    "OF_CODE_START": "0xfff00000",
+    "OF_CODE_SIZE": "0x00100000",
+    "OFMEM_SIZE": "0x00180000",
+    "HASH_BITS_ppc32": 15,
+    "HASH_SIZE": "0x00010000",
+    "heap_reservation": "0x00028000",
+    "get_rom_base": "ramsize - OF_CODE_SIZE = R - 0x100000",
+    "get_hash_base": "SDR1-derived, 1MB-aligned; MEASURED = R - 0x200000",
+    "get_ram_top": "get_hash_base() - (32+64+64)*1024 - OFMEM_SIZE = R - 0x3a8000",
+    "get_heap_top": "get_hash_base() - (32+64+64)*1024 = R - 0x228000",
+    "low_reservation": "ofmem_init claims first 4 pages phys+virt = [0, 0x4000)",
+    "claim_policy_align_nonzero": "find_area(reverse=1): TOP-DOWN from get_ram_size() downward, skipping occupied ranges (ofmem_common.c)",
+    "claim_policy_align_zero": "fixed-address: claim exactly at virt iff both phys+virt ranges free and virt < ram_size"
+  },
+  "captures": {
+    "256M": {
+      "ram_size": "0x10000000",
+      "reg": {"base": "0x00000000", "size": "0x10000000"},
+      "available_measured": [
+        {"base": "0x00004000", "size": "0x03ffc000", "end": "0x04000000"},
+        {"base": "0x04800000", "size": "0x0b458000", "end": "0x0fc58000"},
+        {"base": "0x0fe10000", "size": "0x000f0000", "end": "0x0ff00000"}
+      ],
+      "reserved_derived": [
+        {"range": "[0x00000000,0x00004000)", "size": "0x4000",   "id": "low 4 pages (exception/vectors)", "provenance": "CITED ofmem_init; MEASURED-invariant"},
+        {"range": "[0x04000000,0x04800000)", "size": "0x800000", "id": "fixed 8MB reservation @64MB",      "provenance": "MEASURED; identity INFERRED (RAM-invariant, not in fetched excerpt)"},
+        {"range": "[0x0fc58000,0x0fe10000)", "size": "0x1b8000", "id": "top OF cluster: OFMEM(0x180000)+heap(0x28000)+hash(0x10000)", "provenance": "CITED get_ram_top..hash_base+HASH_SIZE; MEASURED-exact (0x1b8000)"},
+        {"range": "[0x0ff00000,0x10000000)", "size": "0x100000", "id": "OF_CODE ROM copy (top 1MB)",         "provenance": "CITED get_rom_base=R-0x100000; MEASURED-invariant"}
+      ],
+      "note_960kb_pocket": "[0x0fe10000,0x0ff00000) (960KB) is FREE between hash_base+HASH_SIZE and the ROM copy; it is the HIGHEST free pocket, so the first top-down anywhere-claim lands here."
+    },
+    "512M": {
+      "ram_size": "0x20000000",
+      "reg": {"base": "0x00000000", "size": "0x20000000"},
+      "available_measured": [
+        {"base": "0x00004000", "size": "0x03ffc000", "end": "0x04000000"},
+        {"base": "0x04800000", "size": "0x1b458000", "end": "0x1fc58000"},
+        {"base": "0x1fe10000", "size": "0x000f0000", "end": "0x1ff00000"}
+      ],
+      "note": "Confirms scaling: low [0,0x4000) + [0x04000000,0x04800000) 8MB block FIXED (RAM-invariant); top cluster/ROM ride at R-relative offsets 0x3a8000/0x1f0000/0x100000 exactly as at 256M."
+    },
+    "128M": {
+      "ram_size": "0x08000000",
+      "reg": {"base": "0x00000000", "size": "0x08000000"},
+      "available_measured": [
+        {"base": "0x00004000", "size": "0x03ffc000", "end": "0x04000000"},
+        {"base": "0x04800000", "size": "0x03458000", "end": "0x07c58000"},
+        {"base": "0x07e10000", "size": "0x000f0000", "end": "0x07f00000"}
+      ],
+      "note": "Confirms scaling to the smallest common size; same fixed low+8MB reservations, same R-relative top offsets."
+    }
+  },
+  "deltas_vs_our_ofci": {
+    "available_property": "OpenBIOS publishes /memory 'available' (measured above). Our OF-CI (openfirmware_ci.cpp) returns NOT-FOUND for it. of-audit MEASURED the 9.0.1 ROM getprops 'available' 0 times on our boot -> LOW direct impact, but see claim placement.",
+    "claim_placement": "OpenBIOS claim(align!=0) = TOP-DOWN from top-of-RAM (first the 960KB pocket at ~0x0fe10000, then downward from 0x0fc58000). Our OF-CI = BOTTOM-UP bump from claim_base (default 0x01000000=16MB, retargeted by of_ci_set_claim_arena). OPPOSITE direction + region. This is the load-bearing memory delta for hypothesis B.",
+    "top_and_low_reservations": "OpenBIOS reserves low 4 pages, an 8MB block @64MB, a 1.79MB top cluster, and the top 1MB ROM copy. Our OF-CI reserves NONE of these in 'available' (does not publish available) -- if any Mac-side sizing consults claim-returns or available, the free-RAM view diverges.",
+    "prior_tension": "ofci_value_fidelity_audit (memory) found the HEAVY ~88KB SysZone is sized by 68k MemTop, NOT by any OF value. That PARTIALLY REFUTES a naive 'wrong OF available starves the zone' story. Hypothesis B must test whether MemTop itself derives from an OF claim/available or purely from the ROM's own probe."
+  }
+}

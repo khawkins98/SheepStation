@@ -1,0 +1,263 @@
+/**
+ * Payload shapes for the Tauri command boundary.
+ *
+ * These mirror serde structs in src-tauri by hand: there is no codegen, so a change on either side
+ * has to be made on both. Collected here (#814) so that a future ts-rs/specta adoption has one file
+ * to target instead of a scattered set of declarations inside a 6,000-line module.
+ *
+ * Moved out of main.ts unchanged.
+ */
+
+export interface VmProfile {
+  id: string;
+  name: string;
+  rom_path: string;
+  /** Explicit override; absent means discover the selected boot volume. */
+  rom_override?: string | null;
+  media_rom?: {
+    path: string; family: string; asset: string; sha256: string; md5: string;
+    source_path: string; source_size: number; source_mtime_ns: number;
+    filesystem: string; catalog_path: string;
+    partition_index?: number | null;
+    partition_offset_bytes?: number | null;
+    partition_size_bytes?: number | null;
+  } | null;
+  ram_mb: number;
+  disk_paths: string[];
+  cd_path: string;
+  screen: string;
+  shared_disk_warning?: string | null;
+  os_version?: string | null;
+  os_target?: string | null;
+  machine_target: "oldworld" | "newworld";
+  /** Stable legacy key: true maps only to exact Ps, the supported ATI 3D command path. */
+  ati_graphics: boolean;
+  /** Skip only the fresh-start graphics question; absent means ask each start. */
+  graphics_choice_remembered?: boolean;
+  /** Separate experimental R100 choice; the legacy Ps key must never migrate to it. */
+  r100_graphics?: boolean;
+  /** One-time exact-Ps product-default migration marker. */
+  graphics_policy_version?: number;
+  /** Absent means capability-detected Automatic; "cpu" is the compatibility override. */
+  host_3d_backend?: "cpu" | null;
+  // Unset/null means "inherit the emulator's own default" (on). Only an explicit false
+  // opt-out is pushed into the launch env.
+  auto_confirm_repair?: boolean | null;
+  /**
+   * #2503/#3451: absent is Follow Mac OS (the default), true is On, false is Off. See
+   * settings/guest-vm-choice.ts for what each one writes at launch.
+   */
+  guest_virtual_memory?: boolean | null;
+  /** #2871: Settings → Advanced → System architecture. Absent is Coherent Memory, the default. */
+  system_architecture?: "newclassic" | null;
+  /** #2871: the APFS snapshot taken before the latest New Classic session. Absent when there is none. */
+  newclassic_snapshot?: { taken_at: string } | null;
+  /** #2681: native NVRAM device bound at creation (experimental). Absent on every other Mac. */
+  native_nvram_device?: string | null;
+  /** #2681: explicit Remember PRAM settings Off; the device and its store are retained. */
+  native_nvram_disabled?: boolean | null;
+  /** Bundle-local host-timed recording; absent means no startup chime. */
+  startup_sound?: string | null;
+  startup_sound_name?: string | null;
+  description?: string | null;
+  created_at?: string | null;
+  last_booted?: string | null;
+  last_modified?: string | null;
+  // Legacy combined-disk compatibility metadata. Native separate profiles use
+  // storage_topology, installer_media, system_disk, and newworld_boot_role instead.
+  installer_partition?: number | null;
+  installed_partition?: number | null;
+  active_boot_partition?: number | null;
+  storage_topology?: string | null;
+  installer_media?: string | null;
+  system_disk?: string | null;
+  runtime_optical_media?: string | null;
+  exchange_disk?: string | null;
+  exchange_disk_kind?: "managed-exchange" | "imported-image" | null;
+  exchange_disk_import?: {
+    source_path: string;
+    source_sha256: string;
+    logical_bytes: number;
+    allocated_bytes: number;
+    copy_method: string;
+    volume: string;
+    imported_at: string;
+  } | null;
+  /**
+   * Writable volumes presented through the HLE .Disk driver (#1012). Absent on every VM
+   * created before the feature; an empty list serialises away, so there is no migration.
+   * Live state (mounted / not / cannot-measure) is NOT here -- it comes from
+   * `get_writable_volumes`, because only the guest can answer it.
+   */
+  writable_volumes?: {
+    path: string;
+    kind: "work-disk" | "library";
+    label: string;
+    read_only: boolean;
+    attach_at_start: boolean;
+    handover_dir?: string | null;
+    retained_handover_dir?: string | null;
+    retained_baseline_sha256?: string | null;
+    source_path?: string | null;
+    source_sha256?: string | null;
+    bytes: number;
+  }[];
+  newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
+  newworld_boot_detail?: string | null;
+  system_disk_import?: {
+    source_path: string;
+    source_sha256: string;
+    logical_bytes: number;
+    allocated_bytes: number;
+    copy_method: string;
+    volume: string;
+    imported_at: string;
+  } | null;
+  /** #2640: how a Fresh Install's disk was made. Absent on imports and pre-#2640 Macs. */
+  system_disk_format?: "preformatted" | "blank" | null;
+  /** Logical size SheepStation created the Fresh Install system disk at; absent on imports and older Macs. */
+  system_disk_bytes?: number | null;
+  /** #3769: last Guest Tools disc and component versions inserted into this Mac. */
+  guest_tools_seen?: {
+    disc_version: number;
+    components: Record<string, number>;
+  } | null;
+  /** #3814/#3815: per-profile console transport field (legacy `"novnc"` migrates to `"sdl3"` on backend load). */
+  console_transport?: "sdl3" | null;
+}
+
+/** #2640: whether a Fresh Install from this installer will get a pre-formatted disk. */
+export interface SystemDiskPreformatCheck {
+  ready: boolean;
+  reason: string | null;
+}
+
+export interface VmConsoleTransport {
+  consoleTransport: "sdl3";
+}
+
+export interface WindowFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  position_valid: boolean;
+  fullscreen: boolean;
+}
+
+export type Sdl3ConsoleEvent =
+  | { event: "close_requested"; seq: number }
+  | { event: "resize_requested"; seq: number; width: number; height: number }
+  | { event: "files_dropped"; seq: number; paths: string[] }
+  | { event: "focus_changed"; seq: number; focused: boolean }
+  | { event: "menu_action"; seq: number; action: string };
+
+export interface Sdl3ConsoleEventEnvelope {
+  id: string;
+  event: Sdl3ConsoleEvent;
+}
+
+/** Per-supervised-run evidence for the Guest Virtual Memory setting. */
+export interface GuestVmRuntimeStatus {
+  /** Supervisor launch identity; a reply from another run is discarded by the frontend. */
+  runId: number;
+  /**
+   * An explicit `NS_M18_GUEST_VM_OFF=0` (On) was forwarded for this launch. False under Follow
+   * Mac OS too, where the emulator's default may still be guest-controlled (#3451); `vmState`
+   * is the authority once it arrives.
+   */
+  requested: boolean;
+  /** NewSheep emitted its existing VM-shadow publication receipt. */
+  observed: boolean;
+  observation?: string | null;
+  /**
+   * #1897: the emulator's `[VM-STATE] state=` name for this run (`guest-controlled`, `hybrid`,
+   * `switched-off` or the diagnostic `forced-zero`). The backend keeps only the name, so the
+   * #3451 `source=default(...)` forms read the same as the older ones. `forced-zero` is not
+   * "VM off" but the failed-VM state, with extensions disabled.
+   */
+  vmState?: string | null;
+  /**
+   * #3451: the emulator's startup `[VM-STATE] policy=` name (`guest-controlled` or `hybrid`),
+   * printed before the first guest instruction and before StartVM emits `state=`. Used to
+   * display pre-StartVM status cleanly instead of falling back to "Unknown".
+   */
+  vmPolicy?: string | null;
+}
+
+export interface BackupPlan {
+  diskName: string;
+  logicalBytes: number;
+  allocatedBytes: number;
+  availableBytes: number;
+  worstCaseAdditionalBytes: number;
+  safetyHeadroomBytes: number;
+  requiresLargeConfirmation: boolean;
+  canCompleteSafely: boolean;
+  retentionCount: number;
+}
+
+export interface ImportPlan {
+  diskName: string;
+  volume: string;
+  logicalBytes: number;
+  allocatedBytes: number;
+  availableBytes: number;
+  worstCaseAdditionalBytes: number;
+  safetyHeadroomBytes: number;
+  requiresLargeConfirmation: boolean;
+  canCompleteSafely: boolean;
+}
+
+export interface ExchangeDiskPlan {
+  logicalBytes: number;
+  availableBytes: number;
+  safetyHeadroomBytes: number;
+  canCompleteSafely: boolean;
+  diskName: string;
+  volume: string;
+}
+
+export interface DiskBackup {
+  id: string;
+  vmId: string;
+  createdAt: string;
+  diskFile: string;
+  logicalBytes: number;
+  allocatedBytes: number;
+  copyMethod: string;
+  reason: string;
+  cleanupWarning?: string | null;
+  newworldBootRole?: string | null;
+}
+
+export interface TargetSupport {
+  available: boolean;
+  romPath: string;
+  detail: string;
+}
+
+export interface EmulatorStatus {
+  found: boolean;
+  path: string;
+  detail: string;
+  /** Which rule chose the engine (#2529): `bundled`, `chosen`, `environment` or `discovered`. */
+  source?: string;
+  /** Whether this app carries its own engine, so the UI can offer to return to it. */
+  bundledAvailable?: boolean;
+  /** Whether the engine carries the NewSheep marker (#2529). */
+  identified?: boolean;
+  /** Plain-language warning when it does not. Shown, never enforced. */
+  warning?: string | null;
+  /** Whether the engine was built with the SheepSSL bridge (`--with-sheepssl`, #3725). */
+  sheepssl?: boolean;
+  /** Whether that engine turns SheepSSL on for a Mac left on Automatic (#3757). */
+  sheepsslAutomaticOn?: boolean;
+}
+
+export interface RomInfo {
+  valid: boolean;
+  name: string;
+  sha256: string;
+  status: string;
+}

@@ -1,0 +1,44 @@
+# NR-DEMAND capture - HEAVY 9.0.1 8-gate boot (NS_M18_NR_DEMAND), 2026-07-10.
+# READ-ONLY $abe9 NameRegistry demand-audit. Offline-replayable input to 'make env-audit'.
+# Regenerate: ss-slot-boot.sh --env '<8 gates> NS_M18_NR_DEMAND=/path/out.log'.
+[NR-DEMAND] $abe9 d0=0x0 @0x500014fa lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x0 @0x1006ff4a lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x7 @0x50001502 lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xb @0x5000152a lookup "pef,AAPL,MacOS,PowerPC,register" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xb @0x1006ff4a lookup "pef,AAPL,MacOS,PowerPC,register" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x8 @0x500015a4 lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x3 @0x500015ac lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x0 @0x500012f6 lookup "Devices:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x0 @0x1006ff4a lookup "Devices:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xc @0x50001306 lookup "Devices:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x3 @0x50001488 lookup "Devices:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x0 @0x500014fa lookup "ces:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x0 @0x1006ff4a lookup "ces:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x7 @0x50001502 lookup "ces:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xb @0x5000152a lookup "pef,AAPL,MacOS,PowerPC,prepare" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xb @0x1006ff4a lookup "pef,AAPL,MacOS,PowerPC,prepare" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x8 @0x500015a4 lookup "ces:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x3 @0x500015ac lookup "ces:device-tree:AAPL,CodeRegister" / Devices:device-tree: -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x0 @0x500012f6 lookup "Devices:device-tree:AAPL,CodePrepare" -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x0 @0x1006ff4a lookup "Devices:device-tree:AAPL,CodePrepare" -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xc @0x50001306 lookup "Devices:device-tree:AAPL,CodePrepare" -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x3 @0x50001488 lookup "Devices:device-tree:AAPL,CodePrepare" -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0x7 @0x50049282 lookup "(no string arg)" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xb @0x500492b4 lookup "name" / device-tree -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xb @0x1006ff4a lookup "name" / device-tree -> NOT-FOUND (device-tree empty: [Hnfo+0x04]=NIL)
+[NR-DEMAND] $abe9 d0=0xa @0x500492d6 lookup "EMPN" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xa @0x1006ff4a lookup "EMPN" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x8 @0x5004935a lookup "EMPN" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xfd @0x500029e8 lookup "radio" / network -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xfffffffd @0x1006ff4a lookup "radio" / network -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x0 @0x5000198e lookup "driver,AAPL,MacOS,PowerPC" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x0 @0x1006ff4a lookup "driver,AAPL,MacOS,PowerPC" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x7 @0x50001998 lookup "driver,AAPL,MacOS,PowerPC" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xa @0x500019b6 lookup "driver,AAPL,MacOS,PowerPC" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x17 @0x500019fe lookup "name" / driver,AAPL,MacOS,PowerPC -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x16 @0x50001a1e lookup "driver,AAPL,MacOS,PowerPC" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x16 @0x500605f4 lookup "compatible" / driver,AAPL,MacOS,PowerPC -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x16 @0x1006ff4a lookup "compatible" / driver,AAPL,MacOS,PowerPC -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0xa @0x500019b6 lookup "compatible" -> $abe9 serviced
+[NR-DEMAND] $abe9 d0=0x8 @0x50001be2 lookup "compatible" -> $abe9 serviced
+[NR-DEMAND] summary: 40 unique $abe9 NameRegistry demand(s), 17 NOT-FOUND. $abe9 dispatch [0x1da4]=SERVICED. NOT-FOUND rows are the missing ENVIRONMENT (the spec HEAVY must satisfy).

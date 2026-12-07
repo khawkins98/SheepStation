@@ -1,0 +1,25 @@
+# #974 Stage A — the MATCHED Mac OS 9.0.4 / NanoKernel v02.13 pair.
+#
+# Identical to newworld-v0213.prefs except the System: that template pairs the v02.13 ROM
+# with the 9.2.1 CD (a pairing no real machine or user's media can produce, which is what
+# #436 closed on). Here the ROM and the System both come from the same 9.0.4 media, whose
+# `Mac OS ROM` decodes to the byte-identical image behind rom-newworld-904-v0213.
+rom @asset:rom-newworld-904-v0213@
+cdrom @asset:iso-904@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld
+
+# USB never reaches SET_CONFIGURATION on this System (#480/#574), so mousebus=auto resolves
+# to a dead USB pointer -- and per #988 passive absolute motion never triggers the auto->ADB
+# fallback, which only a button or relative/captured motion does. Measured 2026-08-23: with
+# auto, the absolute path reports "guest cursor NEVER OBSERVED (0 valid samples)". Pin ADB,
+# which is the transport PR #991 validated for this pair.
+mousebus adb

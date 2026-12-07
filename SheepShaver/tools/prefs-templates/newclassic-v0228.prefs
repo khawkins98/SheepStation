@@ -1,0 +1,18 @@
+# New Classic (#2851, experimental, opt-in): retail v02.28 ROM with NO NanoKernel (host PseudoKernel,
+# machine/pseudo_kernel.cpp). The boot medium is attached through the .Disk HLE seam
+# (NS_II_BOOT_DISK_HLE + NS_M18_ATA_IMAGE from the profile), not the prefs CD path.
+# Selected through the system-architecture setting (#2871). Not the default path; nothing here is evidence about the newworld profile.
+# No sharing is configured for ordinary New Classic boots. An omitted extfs pref
+# inherits Unix extfs=/, exposing the host root; false matches the product default.
+extfs false
+rom @asset:rom-newworld-922@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+vncserver true
+architecture newclassic
+ignoresegv false

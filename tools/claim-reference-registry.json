@@ -1,0 +1,207 @@
+{
+  "scope": "tagged_references_only",
+  "untagged_prose": "UNMEASURED",
+  "ledger": "docs/dev/FALSIFICATION-LEDGER.md",
+  "claims": {
+    "1151-WILD-BLR": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp",
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1621-FLAT-SHARE-IS-A-DEFECT-RATE": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1300-WALK-FINISHES-WHERE-THE-ORACLE-TURNS-AROUND": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_postret_trail.h",
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1300-ISRESIDENT-ANSWERS-NOT-RESIDENT": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_return_values.h",
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1648-EXIT-RAMDUMP-SURVIVES-THE-FATAL-PATH": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1691-VMON-DESKTOP-SURVIVES-TO-THE-CAP": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "docs/newworld-boot/FINDER-VM-ON-RECIPE.md"
+      ]
+    },
+    "1695-GREP-R-DOES-NOT-FOLLOW-SYMLINKS": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "docs/dev/HOW-WE-WORK.md",
+        "docs/newworld-boot/FINDER-VM-ON-RECIPE.md",
+        "SheepShaver/src/machine/vm_guest_buffer.cpp",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md",
+        "docs/newworld-boot/addresses.tsv",
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_m18_addresses.inc"
+      ]
+    },
+    "1620-21-PAGE-INS-THEN-FIXED-STOP": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1620-VM-DATA-IRP-DIRECT-IS-RUNTIME-PRECEDENT": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1639-RUNDIAGS-IS-THE-M3-BAND-BASE": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1938-SIGSTOP-WEDGE-PARKS-IN-NK-MEMRETRY": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "docs/ARCHITECTURE.md"
+      ]
+    },
+    "1938-VIA-POSTEXPIRY-FIXES-THE-WEDGE": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "docs/ARCHITECTURE.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1937-ONSET-IS-THE-MACOS-27-UPGRADE": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1937-PLUS-4000-SINGLES-OUT-THE-VICTIMS": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1937-STACK-OVER-HEAP-RECORD": {
+      "status": "REFUTED",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1937-1621-FLAT-SERVING-IS-THE-LEAD-SUSPECT": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "2053-FP8-PERSISTED-IN-VF": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "2044-WRONG-PATTERN-IS-TRANSIENT": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1858-FFC00000-IS-UNMAPPED": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1608-HOST-LOAD-DOES-NOT-CHANGE-OUTCOMES": {
+      "status": "PARTLY_WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1882-WRITER-IS-WATCH-BLOCK-000B7174": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "1902-ROM-HARNESS-0760B0-IS-A-JIT-BRANCH-DEFECT": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md",
+        "docs/PPC-ARM64-JIT-LESSONS.md",
+        "SheepShaver/rom-harness/README.md",
+        "SheepShaver/docs/diagnostics/instruments.yaml",
+        "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+      ]
+    },
+    "1959-PAGE-LIST-OVERRUN-CLOBBERS-HEAP": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "2052-VMOFF-HAS-NO-FORGE-GAP": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "2079-GATES-COST-50PCT-VMON-READY": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "2681-PM-LIST-HEAD-IS-STACK": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    },
+    "WP1-MAIN-QEMU-DIVERGE-AT-ROM-70322": {
+      "status": "WITHDRAWN",
+      "required_references": [
+        "docs/dev/FALSIFICATION-LEDGER.md"
+      ]
+    }
+  },
+  "exempt_withdrawn": {
+    "1151-FE06-NONRETURN-DEPRIORITIZED": "Public export: every restating file is in the private archive (https://github.com/khawkins98/NewSheep at c2c6b8bad426123ff94b6f193ad6ae47a6be905f).",
+    "1170-QEMU-NK-COPY-SITES-ZERO": "Public export: every restating file is in the private archive (https://github.com/khawkins98/NewSheep at c2c6b8bad426123ff94b6f193ad6ae47a6be905f)."
+  }
+}

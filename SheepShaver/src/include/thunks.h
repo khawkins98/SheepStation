@@ -67,6 +67,15 @@ enum {
   NATIVE_NAMED_CHECK_LOAD_INVOC,
   NATIVE_GET_NAMED_RESOURCE,
   NATIVE_GET_1_NAMED_RESOURCE,
+  NATIVE_OF_CI_SHIM,   // NS_M18 S2b T2: guest-callable r5 OF-CI marshalling shim (append-only)
+  NATIVE_AUDIO_DISPATCH,
+  NATIVE_VM_HYBRID_BEFORE_ID,    // append-only; continue in the generated thunk
+  NATIVE_VM_HYBRID_BEFORE_INDEX,
+  NATIVE_VM_HYBRID_CHECK_LOAD,
+  NATIVE_AUDIO_REFILL,
+  NATIVE_ETHER_DISCOVERY_RETURN,  // #2853 trace-only leaf return
+  NATIVE_ETHER_INIT_RETURN,
+  NATIVE_ETHER_PCI_SERVICE,
   NATIVE_OP_MAX
 };
 
@@ -213,8 +222,14 @@ struct SheepVar32 : public SheepVar
 
 struct SheepString : public SheepVar
 {
-	SheepString(const char *str) : SheepVar(strlen(str) + 1)
-		{ if (str) strcpy(value(), str); else WriteMacInt8(addr(), 0); }
+	SheepString(const char *str) : SheepVar(str ? strlen(str) + 1 : 1)
+		{
+			// Construction writes a bounded string into this owned allocation.
+			// The extent follows the allocation rather than an unsized borrow;
+			// null input still owns one byte for the terminator.
+			if (str) Host2Mac_memcpy(addr(), str, strlen(str) + 1);
+			else WriteMacInt8(addr(), 0);
+		}
 	char *value() const
 		{ return (char *)Mac2HostAddr(addr()); }
 };

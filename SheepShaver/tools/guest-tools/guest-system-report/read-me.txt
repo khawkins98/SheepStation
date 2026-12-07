@@ -1,0 +1,17 @@
+Guest System Report
+
+This folder contains a read-only diagnostic tool for Mac OS 9 running in SheepStation.
+
+WHAT IT DOES
+
+When you run "Guest System Report", it asks for confirmation and then saves a plain SimpleText file named "SheepStation System Report.txt" on your Desktop. If that file already exists on the Desktop, it asks before replacing it.
+
+The report records:
+- Mac OS version and machine type
+- Virtual Memory status, physical RAM, and logical RAM
+- Main display resolution and color depth
+- Open Transport TCP/IP address, subnet mask, router, and DNS server (or "Unavailable" if Open Transport is not active)
+- Mounted volumes with free and total space
+- Time zone GMT offset and Daylight Saving Time status
+
+Nothing in your System Folder, preferences, or network settings is modified. To remove the report later, drag "SheepStation System Report.txt" from your Desktop to the Trash.

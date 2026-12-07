@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""apm-tool -- general APM disk workflow for NewSheep's faithful ATA path (#325).
+
+  apm-tool info DISK
+  apm-tool set-status DISK --part N (--writable | --locked)
+  apm-tool swap-order DISK --idx1 N --idx2 M
+  apm-tool graft --disk EXISTING-APM --hfs BARE-HFS --out OUT [--locked] [--name STR]
+
+`graft` adds a bare-HFS image as an additional (writable by default) Apple_HFS
+partition on an APM disk you already boot from -- no proprietary driver donor.
+The NewWorld disk model posts the normal media event for each recognized
+secondary partition, so grafted HFS volumes auto-mount at Finder (#332).
+See docs/newworld-boot/HEAVY-BOOT-GUIDE.md for the full boot + usage walkthrough.
+Design: docs/archive/2026-07/superpowers/specs/2026-07-23-apm-tool-design.md.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apm
+
+
+def _read(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+def cmd_info(a):
+    buf = _read(a.disk)
+    try:
+        ddr, parts = apm.parse(buf)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    print(f"{a.disk}: APM disk, {ddr+1} blocks, {len(parts)} partitions")
+    print(f"  {'#':>2} {'type':<22} {'start':>8} {'blocks':>8}  status    flags")
+    for p in parts:
+        flags = 'writable' if p.writable else 'locked'
+        if p.type == 'Apple_HFS':
+            vn = apm.hfs_volname(buf, p.start)
+            extra = []
+            if vn: extra.append(f"vol='{vn}'")
+            if apm.is_lk(buf, p.start): extra.append('LK-boot')
+            if apm.hfs_blessed(buf, p.start): extra.append(f"blessed={apm.hfs_blessed(buf,p.start)}")
+            flags += '  ' + ' '.join(extra)
+        print(f"  {p.idx:>2} {p.type:<22} {p.start:>8} {p.count:>8}  {p.status:#010x} {flags}")
+    return 0
+
+def cmd_set_status(a):
+    buf = _read(a.disk)
+    try:
+        _, parts = apm.parse(buf)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    if not any(p.idx == a.part for p in parts):
+        print(f"error: no partition at index {a.part}", file=sys.stderr); return 1
+    out = apm.set_part_status(buf, a.part, writable=a.writable)
+    with open(a.disk, 'wb') as f:
+        f.write(out)
+    print(f"{a.disk}: p{a.part} -> {'writable' if a.writable else 'locked'}")
+    return 0
+
+def cmd_swap_order(a):
+    buf = _read(a.disk)
+    try:
+        out = apm.swap_entries(buf, a.idx1, a.idx2,
+                                require_same_type=not a.allow_mismatched_types)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    with open(a.disk, 'wb') as f:
+        f.write(out)
+    print(f"{a.disk}: swapped p{a.idx1} <-> p{a.idx2}")
+    return 0
+
+def cmd_graft(a):
+    if os.path.exists(a.out) and not a.force:
+        print(f"error: {a.out} exists (use --force)", file=sys.stderr); return 1
+    disk = _read(a.disk)
+    hfs = _read(a.hfs)
+    try:
+        out, new_idx = apm.graft_hfs(disk, hfs, writable=not a.locked, name=a.name,
+                                      reuse_free=a.reuse_free)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    with open(a.out, 'wb') as f:
+        f.write(out)
+    _, parts = apm.parse(out)
+    g = next(p for p in parts if p.idx == new_idx)
+    print(f"{a.out}: grafted '{g.name}' as p{g.idx} "
+          f"({'writable' if g.writable else 'locked'}, {g.count} blocks @ {g.start})")
+    print("  note: the NewWorld boot recognizes this partition as a drive and auto-mounts "
+          "its HFS volume\n        through the normal disk-event path (#332). See "
+          "docs/newworld-boot/HEAVY-BOOT-GUIDE.md.", file=sys.stderr)
+    return 0
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='apm-tool', description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+
+    pi = sub.add_parser('info', help='list partitions + decoded status')
+    pi.add_argument('disk')
+    pi.set_defaults(fn=cmd_info)
+
+    ps = sub.add_parser('set-status', help='toggle a partition writable/locked in place')
+    ps.add_argument('disk')
+    ps.add_argument('--part', type=int, required=True)
+    g = ps.add_mutually_exclusive_group(required=True)
+    g.add_argument('--writable', action='store_true')
+    g.add_argument('--locked', dest='writable', action='store_false')
+    ps.set_defaults(fn=cmd_set_status)
+
+    pso = sub.add_parser('swap-order', help='swap two partition-map entries\' slots in place '
+                         '(records only; neither partition\'s data moves)')
+    pso.add_argument('disk')
+    pso.add_argument('--idx1', type=int, required=True)
+    pso.add_argument('--idx2', type=int, required=True)
+    pso.add_argument('--allow-mismatched-types', action='store_true',
+                     help='allow swapping entries of different pmParType (default: refused '
+                          '-- trading e.g. an Apple_HFS slot for an Apple_Driver_ATA slot is '
+                          'a real way to brick boot; only pass this if you know what you are '
+                          'doing)')
+    pso.set_defaults(fn=cmd_swap_order)
+
+    pg = sub.add_parser('graft', help='add a bare-HFS image as a writable data partition')
+    pg.add_argument('--disk', required=True, help='existing APM disk you boot from')
+    pg.add_argument('--hfs', required=True, help='bare-HFS image to graft')
+    pg.add_argument('--out', required=True)
+    pg.add_argument('--locked', action='store_true', help='graft locked (default: writable)')
+    pg.add_argument('--name', default=None, help='partition/volume name to stamp')
+    pg.add_argument('--reuse-free', action='store_true',
+                    help='reuse an existing Apple_Free map slot instead of requiring '
+                         'a new one (needed when the map region has no slack, e.g. '
+                         "sheep media wrap's synthetic container)")
+    pg.add_argument('--force', action='store_true')
+    pg.set_defaults(fn=cmd_graft)
+
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+if __name__ == '__main__':
+    sys.exit(main())

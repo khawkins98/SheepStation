@@ -31,6 +31,7 @@
 #include "serial.h"
 #include "ether.h"
 #include "macos_util.h"
+#include "rsrc_patches.h"
 
 // Generate PowerPC thunks for GetResource() replacements?
 #define POWERPC_GET_RESOURCE_THUNKS 1
@@ -46,6 +47,8 @@
 #define POWERPC_NATIVE_OP(FN, OP) \
 		(POWERPC_EMUL_OP | ((FN) << 12) | (((uint32)OP) << 6) | 2)
 
+static_assert(NATIVE_OP_MAX<=64,"NativeOp selector exceeds its six-bit field");
+
 /*
  *  Return the fake PowerPC opcode to handle specified native code
  */
@@ -55,6 +58,9 @@ uint32 NativeOpcode(int selector)
 {
 	uint32 opcode;
 	switch (selector) {
+	case NATIVE_VM_HYBRID_BEFORE_ID:
+	case NATIVE_VM_HYBRID_BEFORE_INDEX:
+	case NATIVE_VM_HYBRID_CHECK_LOAD:
 	case NATIVE_CHECK_LOAD_INVOC:
 	case NATIVE_NAMED_CHECK_LOAD_INVOC:
 	case NATIVE_NQD_SYNC_HOOK:
@@ -64,12 +70,17 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_NQD_BITBLT:
 	case NATIVE_NQD_INVRECT:
 	case NATIVE_NQD_FILLRECT:
+	case NATIVE_AUDIO_DISPATCH:
+	case NATIVE_AUDIO_REFILL:
 		opcode = POWERPC_NATIVE_OP(0, selector);
 		break;
   	case NATIVE_PATCH_NAME_REGISTRY:
   	case NATIVE_VIDEO_INSTALL_ACCEL:
   	case NATIVE_VIDEO_VBL:
   	case NATIVE_VIDEO_DO_DRIVER_IO:
+	case NATIVE_ETHER_PCI_SERVICE:
+	case NATIVE_ETHER_INIT_RETURN:
+	case NATIVE_ETHER_DISCOVERY_RETURN:
 	case NATIVE_ETHER_AO_GET_HWADDR:
 	case NATIVE_ETHER_AO_ADD_MULTI:
 	case NATIVE_ETHER_AO_DEL_MULTI:
@@ -96,6 +107,7 @@ uint32 NativeOpcode(int selector)
 	case NATIVE_GET_NAMED_RESOURCE:
 	case NATIVE_GET_1_NAMED_RESOURCE:
   	case NATIVE_MAKE_EXECUTABLE:
+	case NATIVE_OF_CI_SHIM:   // NS_M18 S2b T2: FN=1 so the routine returns via LR (bctrl caller)
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:
@@ -122,15 +134,19 @@ static uint32 get_1_named_resource_func;
 static void generate_powerpc_thunks(void)
 {
 	// check_load_invoc() thunk
-	uint32 check_load_invoc_opcode = NativeOpcode(NATIVE_CHECK_LOAD_INVOC);
+	const bool paired=NsVMHybridShortDeferRequested();
+ uint32 check_load_invoc_opcode = NativeOpcode(paired?NATIVE_VM_HYBRID_CHECK_LOAD:NATIVE_CHECK_LOAD_INVOC);
+ const uint32 before_id=NativeOpcode(NATIVE_VM_HYBRID_BEFORE_ID);
+ const uint32 before_index=NativeOpcode(NATIVE_VM_HYBRID_BEFORE_INDEX);
 	uint32 base;
 
-	static uint32 get_resource_template[] = {
+	uint32 get_resource_template[] = {
 		PL(0x7c0802a6),		// mflr    r0
 		PL(0x90010008),		// stw     r0,8(r1)
 		PL(0x9421ffbc),		// stwu    r1,-68(r1)
 		PL(0x90610038),		// stw     r3,56(r1)
 		PL(0x9081003c),		// stw     r4,60(r1)
+        PL(0x00000002),      // before old routine: host-only load attempt
 		PL(0x00000000),		// lwz     r0,XLM_GET_RESOURCE(r0)
 		PL(0x80402834),		// lwz     r2,XLM_RES_LIB_TOC(r0)
 		PL(0x7c0903a6),		// mtctr   r0
@@ -146,9 +162,9 @@ static void generate_powerpc_thunks(void)
 		PL(0x38210044),		// addi    r1,r1,68
 		PL(0x4e800020)		// blr
 	};
-	const uint32 get_resource_template_size = sizeof(get_resource_template);
+	uint32 get_resource_template_size = sizeof(get_resource_template);
 
-	int xlm_index = -1, check_load_invoc_index = -1;
+	int xlm_index = -1, check_load_invoc_index = -1, before_index_offset = -1;
 	for (int i = 0; i < get_resource_template_size/4; i++) {
 		uint32 opcode = ntohl(get_resource_template[i]);
 		switch (opcode) {
@@ -158,38 +174,57 @@ static void generate_powerpc_thunks(void)
 		case 0x00000001:
 			check_load_invoc_index = i;
 			break;
+        case 0x00000002:
+            before_index_offset=i;
+            break;
 		}
 	}
-	assert(xlm_index != -1 && check_load_invoc_index != -1);
+	assert(xlm_index != -1 && check_load_invoc_index != -1 && before_index_offset != -1);
+
+    // Default/rollback keeps the original guest instruction sequence and avoids
+    // the extra native callback on every Resource Manager invocation. The local
+    // template is rebuilt on each call; no static mutation survives re-init.
+    if(!paired) {
+        memmove(get_resource_template+before_index_offset,get_resource_template+before_index_offset+1,
+            get_resource_template_size-(before_index_offset+1)*sizeof(uint32));
+        get_resource_template_size-=sizeof(uint32);
+        if(xlm_index>before_index_offset) --xlm_index;
+        if(check_load_invoc_index>before_index_offset) --check_load_invoc_index;
+    }
 
 	// GetResource()
 	get_resource_func = base = SheepMem::Reserve(get_resource_template_size);
 	Host2Mac_memcpy(base, get_resource_template, get_resource_template_size);
 	WriteMacInt32(base + xlm_index * 4, 0x80000000 | XLM_GET_RESOURCE);
+    if(paired) WriteMacInt32(base + before_index_offset * 4, before_id);
 	WriteMacInt32(base + check_load_invoc_index * 4, check_load_invoc_opcode);
 
 	// Get1Resource()
 	get_1_resource_func = base = SheepMem::Reserve(get_resource_template_size);
 	Host2Mac_memcpy(base, get_resource_template, get_resource_template_size);
 	WriteMacInt32(base + xlm_index * 4, 0x80000000 | XLM_GET_1_RESOURCE);
+    if(paired) WriteMacInt32(base + before_index_offset * 4, before_id);
 	WriteMacInt32(base + check_load_invoc_index * 4, check_load_invoc_opcode);
 
 	// GetIndResource()
 	get_ind_resource_func = base = SheepMem::Reserve(get_resource_template_size);
 	Host2Mac_memcpy(base, get_resource_template, get_resource_template_size);
 	WriteMacInt32(base + xlm_index * 4, 0x80000000 | XLM_GET_IND_RESOURCE);
+    if(paired) WriteMacInt32(base + before_index_offset * 4, before_index);
 	WriteMacInt32(base + check_load_invoc_index * 4, check_load_invoc_opcode);
 
 	// Get1IndResource()
 	get_1_ind_resource_func = base = SheepMem::Reserve(get_resource_template_size);
 	Host2Mac_memcpy(base, get_resource_template, get_resource_template_size);
 	WriteMacInt32(base + xlm_index * 4, 0x80000000 | XLM_GET_1_IND_RESOURCE);
+    if(paired) WriteMacInt32(base + before_index_offset * 4, before_index);
 	WriteMacInt32(base + check_load_invoc_index * 4, check_load_invoc_opcode);
 
 	// RGetResource()
 	r_get_resource_func = base = SheepMem::Reserve(get_resource_template_size);
 	Host2Mac_memcpy(base, get_resource_template, get_resource_template_size);
 	WriteMacInt32(base + xlm_index * 4, 0x80000000 | XLM_R_GET_RESOURCE);
+    if(paired) WriteMacInt32(base + before_index_offset * 4, before_id);
 	WriteMacInt32(base + check_load_invoc_index * 4, check_load_invoc_opcode);
 
 	// named_check_load_invoc() thunk

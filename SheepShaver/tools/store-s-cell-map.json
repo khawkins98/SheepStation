@@ -1,0 +1,12 @@
+{
+  "_doc": "WS-B store-S cell map for reg-traj.py (#101 interning probe). Source: docs/planning/newsheep/2026-07-02-store-s-cell-map.md. All addrs 9.0.1-ROM/HEAVY-RAM (rig-identical per #160 DEFER; only VALUES differ).",
+  "cells": {
+    "0x1004d0dc": {"kind": "register", "name": "+0x1c-resolver-list-head", "name_off": "0x1e"},
+    "0x1004d0e4": {"kind": "register", "name": "+0x24-producer-list-head", "name_off": "0x1a"},
+    "0x1004d0f4": {"kind": "register", "name": "+0x34-locator-kind-head"},
+    "0x1004f1c8": {"kind": "prepare", "name": "NRLib-record+8"},
+    "0x1004e3e0": {"kind": "prepare", "name": "ProcessMgr-record+8"},
+    "0x1004ea58": {"kind": "prepare", "name": "3rd-record+8"},
+    "0x00001da4": {"kind": "prepare", "name": "$ABE9-NameRegistry-trap"}
+  }
+}

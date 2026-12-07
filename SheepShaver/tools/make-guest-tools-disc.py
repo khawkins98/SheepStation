@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+"""Build the SheepStation Guest Tools disc from its component manifest.
+
+  make -C SheepShaver guest-tools-disc     # this host's complete disc (development)
+  make-guest-tools-disc.py --release-bundle  # the release template + manifest the app ships
+
+  make-guest-tools-disc.py --out IMG [--manifest JSON] [--artifact ID=PATH ...]
+                           [--artifact-dir DIR | --launcher BIN | --without-launcher]
+                           [--state-dir DIR | --ca DER | --without-ca]
+  make-guest-tools-disc.py --template --bundle-dir DIR [--artifact ID=PATH ...]
+                           [--artifact-dir DIR]
+  (--release-bundle = --template --bundle-dir build/guest-tools/bundle, resolving
+   manifest artifacts from build/guest-tools/launcher unless overridden)
+
+Guest Tools is a general package of things installed into the guest (#3757). The manifest
+(tools/guest-tools/guest-tools.json, schema sheepstation-guest-tools/1) lists its components.
+Each component gets one folder on the disc, holding the files the manifest names; the disc's
+top-level Read Me is generated from the manifest. A file's bytes come from exactly one of:
+
+  source     a committed file beside the manifest (text files get classic Mac line endings)
+  artifact   a build product passed with --artifact ID=PATH, MacBinary (e.g. the Retro68
+             "Install Certificate" program, make guest-tools-launcher); never committed
+  host       generated per host from a named generator (HOST_GENERATORS below), because the
+             content differs on every computer (the SheepSSL CA). reserve_bytes is the most
+             it may take
+
+Adding a component is a manifest entry plus its files. A new *kind* of host-generated file is
+the only change that needs code: a generator here and the same generator in SheepStation's
+guest_tools.rs.
+
+Two modes:
+
+* Complete disc (default): host files are filled from this host now. Used for development and
+  the guest runs recorded in docs/dev/SHEEPSSL-BRIDGE-SPIKE.md.
+* Template (--template): host files are written as zero-filled placeholders of reserve_bytes
+  each. The release ships this template; SheepStation copies it into Application Support and
+  writes each host file into its own preallocated extent (guest_tools.rs), so users need
+  neither hfsutils nor Docker, and nothing is ever mounted. --bundle-dir also writes the
+  manifest copy and guest-tools-bundle.json (hashes and versions) that the app reads.
+
+hfsutils only (hformat, hmkdir, hcopy, hattrib, hls) writes the image as a file. Nothing is
+mounted by the kernel. hfsutils keeps its "current volume" in $HOME/.hcwd, so every call here
+runs with a private HOME and cannot disturb another hfsutils user on the host. The finished
+volume is wrapped in a driver-free Apple Partition Map (apm.wrap_hfs_data_only), the
+software-disc shape the Software Library stages: Mac OS 9's CD driver does not mount a bare
+HFS volume (VERIFIED, r3 in the design note: the Finder offered to initialize it).
+
+Why the certificate component cannot install the CA by itself: docs/dev/SHEEPSSL-BRIDGE-SPIKE.md,
+"Guest Tools CA install". The browsers' own dialog is the only path that cannot corrupt a
+profile.
+"""
+import argparse
+import hashlib
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apm  # noqa: E402
+from sheeplib import hfs  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_MANIFEST = HERE / "guest-tools" / "guest-tools.json"
+SCHEMA = "sheepstation-guest-tools/1"
+BUNDLE_SCHEMA = "sheepstation-guest-tools-bundle/1"
+TEMPLATE_NAME = "sheepstation-guest-tools-template.img"
+BUNDLE_RECORD = "guest-tools-bundle.json"
+# The Install Certificate program's runtime notice, shipped by package-release.py beside the
+# other notices. It is the only program on the disc today; a second one adds its notice here.
+LAUNCHER_NOTICE = HERE / "guest-tools-launcher" / "NOTICE.txt"
+BUNDLE_NOTICE = "launcher-NOTICE.txt"
+DEFAULT_BUNDLE_DIR = HERE.parent / "build" / "guest-tools" / "bundle"
+DEFAULT_LAUNCHER_DIR = HERE.parent / "build" / "guest-tools" / "launcher"
+DEFAULT_LAUNCHER = DEFAULT_LAUNCHER_DIR / "InstallCertificate.bin"
+TOP_READ_ME = "Read Me"
+WIZARD_INDEX = "Guest Tools Index"
+RESERVED_ROOT_NAMES = (TOP_READ_ME, WIZARD_INDEX)
+# The HFS volume plus headroom; 4 MiB keeps room for future small components. The image is a
+# whole number of 2,048-byte CD sectors, which `sheep preflight --optical` requires.
+IMAGE_BYTES = 4 * 1024 * 1024
+MAX_NAME = 31          # HFS file and folder names
+MAX_VOLUME_NAME = 27   # HFS volume names
+MAX_RESERVE = 64 * 1024
+HOST_GENERATORS = ("sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone")
+APPLICABILITY_CHECKS = ("sheepssl-on",)
+LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
+WIZARD_MODES = ("run", "interactive")
+WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
+WIZARD_SUMMARY_MAX = 120
+# Kept for the Makefile's --launcher flag: the certificate component's program.
+LAUNCHER_ARTIFACT = "install-certificate"
+ARTIFACT_FILENAMES = {
+    "install-certificate": "InstallCertificate.bin",
+    "set-time-zone": "SetTimeZone.bin",
+    "network-check": "NetworkCheck.bin",
+    "shared-folder-helper": "SharedFolderHelper.bin",
+    "guest-system-report": "GuestSystemReport.bin",
+    "setup-guest-tools": "SetupGuestTools.bin",
+    "open-start-page": "OpenStartPage.bin",
+}
+
+
+class ManifestError(ValueError):
+    pass
+
+
+def _check_name(label, name, limit=MAX_NAME):
+    if not isinstance(name, str) or not name:
+        raise ManifestError(f"{label}: name must be a non-empty string")
+    if ":" in name or any(ord(c) < 0x20 or ord(c) > 0x7E for c in name):
+        raise ManifestError(f"{label}: {name!r} must be printable ASCII without ':'")
+    if len(name) > limit:
+        raise ManifestError(f"{label}: {name!r} is longer than HFS's {limit} characters")
+
+
+def _check_code(label, code):
+    if not isinstance(code, str) or len(code.encode("mac_roman", "strict")) != 4:
+        raise ManifestError(f"{label}: type/creator {code!r} must be exactly 4 characters")
+
+
+def _check_wizard_field(label, value):
+    if any(ch in value for ch in ("|", "\r", "\n")):
+        raise ManifestError(f"{label}: {value!r} must not contain '|', '\\r' or '\\n'")
+
+
+def known_artifacts(m):
+    """All artifact IDs referenced by components and the optional top-level wizard."""
+    known = {f["artifact"] for c in m["components"] for f in c["files"] if "artifact" in f}
+    if m.get("wizard") is not None:
+        known.add(m["wizard"]["artifact"])
+    return known
+
+
+def validate_manifest(m):
+    """Validate the manifest; the same rules as guest_tools.rs (Manifest::validate)."""
+    if not isinstance(m, dict) or m.get("schema") != SCHEMA:
+        raise ManifestError(f"schema must be {SCHEMA!r}")
+    disc_version = m.get("disc_version")
+    if not isinstance(disc_version, int) or isinstance(disc_version, bool) or disc_version < 1:
+        raise ManifestError("disc_version must be an integer >= 1")
+    _check_name("volume_name", m.get("volume_name"), MAX_VOLUME_NAME)
+    ids, folders = set(), {name.lower() for name in RESERVED_ROOT_NAMES}
+    wizard = m.get("wizard")
+    if wizard is not None:
+        if not isinstance(wizard, dict):
+            raise ManifestError("wizard must be an object")
+        _check_name("wizard: name", wizard.get("name"))
+        if wizard["name"].lower() in folders:
+            raise ManifestError(f"wizard: name {wizard['name']!r} is already used")
+        folders.add(wizard["name"].lower())
+        art = wizard.get("artifact")
+        if not isinstance(art, str) or not art.strip():
+            raise ManifestError("wizard: artifact is required")
+        _check_code("wizard", wizard.get("type"))
+        _check_code("wizard", wizard.get("creator"))
+    comps = m.get("components")
+    if not isinstance(comps, list) or not comps:
+        raise ManifestError("components must be a non-empty list")
+    for c in comps:
+        cid = c.get("id")
+        if not isinstance(cid, str) or not cid or not all(ch.islower() or ch.isdigit() or ch == "-"
+                                                          for ch in cid):
+            raise ManifestError(f"component id {cid!r} must be lowercase letters, digits and '-'")
+        if cid in ids:
+            raise ManifestError(f"duplicate component id {cid!r}")
+        ids.add(cid)
+        for key in ("name", "description"):
+            if not isinstance(c.get(key), str) or not c[key].strip():
+                raise ManifestError(f"{cid}: {key} is required")
+        ver = c.get("version")
+        if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
+            raise ManifestError(f"{cid}: version must be an integer >= 1")
+        _check_name(f"{cid}: folder", c.get("folder"))
+        if c["folder"].lower() in folders:  # HFS compares names case-insensitively
+            raise ManifestError(f"{cid}: folder {c['folder']!r} is already used")
+        folders.add(c["folder"].lower())
+        for key in ("instructions", "guide_url"):
+            if key in c and (not isinstance(c[key], str) or not c[key].strip()):
+                raise ManifestError(f"{cid}: {key} must be a non-empty string when given")
+        check = c.get("applies_when")
+        if check is not None and check not in APPLICABILITY_CHECKS:
+            raise ManifestError(f"{cid}: unknown applies_when {check!r}")
+        if check is not None and not c.get("not_applicable_note"):
+            raise ManifestError(f"{cid}: applies_when needs a not_applicable_note")
+        files = c.get("files")
+        if not isinstance(files, list) or not files:
+            raise ManifestError(f"{cid}: files must be a non-empty list")
+        names = set()
+        for f in files:
+            _check_name(f"{cid}: file", f.get("name"))
+            if f["name"].lower() in names:
+                raise ManifestError(f"{cid}: duplicate file {f['name']!r}")
+            names.add(f["name"].lower())
+            _check_code(f"{cid}/{f['name']}", f.get("type"))
+            _check_code(f"{cid}/{f['name']}", f.get("creator"))
+            kinds = [k for k in ("source", "artifact", "host") if k in f]
+            if len(kinds) != 1:
+                raise ManifestError(f"{cid}/{f['name']}: exactly one of source, artifact, host")
+            if "source" in f:
+                src = Path(f["source"])
+                if src.is_absolute() or ".." in src.parts:
+                    raise ManifestError(f"{cid}/{f['name']}: source must stay beside the manifest")
+                if f.get("line_endings", "cr") not in LINE_ENDINGS and f.get("line_endings") != "binary":
+                    raise ManifestError(f"{cid}/{f['name']}: line_endings is cr, crlf or binary")
+            if "host" in f:
+                if f["host"] not in HOST_GENERATORS:
+                    raise ManifestError(f"{cid}/{f['name']}: unknown host generator {f['host']!r}")
+                r = f.get("reserve_bytes")
+                if not isinstance(r, int) or isinstance(r, bool) or not 0 < r <= MAX_RESERVE:
+                    raise ManifestError(f"{cid}/{f['name']}: reserve_bytes must be 1..{MAX_RESERVE}")
+        present_wizard = [k for k in WIZARD_FIELDS if c.get(k) is not None]
+        if present_wizard:
+            if len(present_wizard) != len(WIZARD_FIELDS):
+                missing_w = [k for k in WIZARD_FIELDS if k not in present_wizard]
+                raise ManifestError(
+                    f"{cid}: wizard metadata requires all 4 fields; missing {', '.join(missing_w)}"
+                )
+            order = c["wizard_order"]
+            if not isinstance(order, int) or isinstance(order, bool) or order < 1:
+                raise ManifestError(f"{cid}: wizard_order must be an integer >= 1")
+            if not isinstance(c["wizard_default"], bool):
+                raise ManifestError(f"{cid}: wizard_default must be a boolean")
+            entry = c["wizard_entry"]
+            if not isinstance(entry, str) or not any(f["name"] == entry for f in files):
+                raise ManifestError(f"{cid}: wizard_entry {entry!r} must match a file name")
+            if c["wizard_mode"] not in WIZARD_MODES:
+                raise ManifestError(f"{cid}: wizard_mode must be 'run' or 'interactive'")
+            _check_wizard_field(f"{cid}: name", c["name"])
+            _check_wizard_field(f"{cid}: folder", c["folder"])
+            _check_wizard_field(f"{cid}: wizard_entry", entry)
+    return m
+
+
+def load_manifest(path):
+    try:
+        return validate_manifest(json.loads(Path(path).read_text()))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"cannot read {path}: {exc}") from exc
+
+
+def default_state_dir():
+    """The bridge's state directory, chosen by its own rule (sheepssl_policy.cpp state_dir_for):
+    NS_SHEEPSSL_DIR, else the account's home from the password database (not $HOME)."""
+    env = os.environ.get("NS_SHEEPSSL_DIR")
+    if env:
+        return Path(env)
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    return Path(home) / "Library/Application Support/SheepStation/sheepssl"
+
+
+def _der_element(buf, off):
+    """(start, total length) of the DER element at off; definite lengths only."""
+    first = buf[off + 1]
+    if first < 0x80:
+        return off, 2 + first
+    n = first & 0x7F
+    return off, 2 + n + int.from_bytes(buf[off + 2:off + 2 + n], "big")
+
+
+def fingerprints(der):
+    """(IE5 fingerprint, Navigator fingerprint) exactly as each browser displays them.
+
+    Measured on 9.2.2 (design note, r5): IE5's "Fingerprint" is the SHA-1 of the
+    TBSCertificate (the signed part), not of the whole certificate; Navigator's "Certificate
+    Fingerprint" (More Info) is the MD5 of the whole DER certificate.
+    """
+    def colon(h):
+        return ":".join(h[i:i + 2] for i in range(0, len(h), 2)).upper()
+    inner = 4 if der[1] == 0x82 else (3 if der[1] == 0x81 else 2)
+    start, length = _der_element(der, inner)
+    tbs = der[start:start + length]
+    return colon(hashlib.sha1(tbs).hexdigest()), colon(hashlib.md5(der).hexdigest())
+
+
+def fingerprints_text(der):
+    """The "Fingerprints" file. Byte-for-byte the same as guest_tools.rs fingerprints_text."""
+    if not der:
+        return ("SheepStation certificate fingerprints\r\r"
+                "This disc was made before this computer had a SheepStation certificate. In "
+                "SheepStation, turn on SheepSSL for this Mac, start it, and insert Guest Tools "
+                "again.\r").encode("ascii")
+    sha1, md5 = fingerprints(der)
+    return ("SheepStation certificate fingerprints\r\r"
+            "Compare these with what the browser shows.\r\r"
+            "Internet Explorer (Fingerprint):\r  " + sha1 + "\r\r"
+            "Netscape (More Info, Certificate Fingerprint):\r  " + md5 + "\r").encode("ascii")
+
+
+def top_read_me(m):
+    """The disc's top-level Read Me, generated from the manifest so a new component needs no
+    text edit here."""
+    parts = [m["volume_name"] + "\r\r"]
+    wizard = m.get("wizard")
+    if wizard is not None:
+        parts.append(
+            f"This disc adds tools to this Mac. Double-click \"{wizard['name']}\" to choose "
+            "which tools to set up, or open any folder and read its Read Me to run a tool on "
+            "its own. Nothing on this disc changes the Mac until you run it.\r\r"
+        )
+    else:
+        parts.append(
+            "This disc adds tools to this Mac. Each folder holds one tool. Open the folder and "
+            "read its Read Me first; nothing on this disc changes the Mac until you run it.\r\r"
+        )
+    for c in m["components"]:
+        parts.append(f"{c['folder']} (version {c['version']})\r{c['description']}\r\r")
+    parts.append(f"Guest Tools disc version {m['disc_version']}. SheepStation makes this disc; "
+                 "to get the newest one, eject it and choose Insert Guest Tools again.\r")
+    return "".join(parts).encode("ascii")
+
+
+def _sanitize_summary(text, limit=WIZARD_SUMMARY_MAX):
+    cleaned = "".join(
+        " " if ch in ("|", "\r", "\n") or ord(ch) < 0x20 or ord(ch) > 0x7E else ch
+        for ch in text
+    )
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    cutoff = collapsed[:limit - 3]
+    space = cutoff.rfind(" ")
+    if space > limit // 2:
+        cutoff = cutoff[:space]
+    return cutoff.rstrip() + "..."
+
+
+def wizard_index(m):
+    """Generated root-level 'Guest Tools Index' for the setup wizard, sorted by (wizard_order, id)."""
+    wizard_comps = [c for c in m["components"] if c.get("wizard_entry") is not None]
+    wizard_comps.sort(key=lambda c: (c["wizard_order"], c["id"]))
+    lines = [
+        "SHEEPSTATION-WIZARD/1",
+        f"DISC_VERSION={m['disc_version']}",
+    ]
+    for c in wizard_comps:
+        applies = c.get("applies_when") or "-"
+        for label, val in (
+            ("id", c["id"]),
+            ("name", c["name"]),
+            ("folder", c["folder"]),
+            ("wizard_entry", c["wizard_entry"]),
+            ("applies_when", applies),
+        ):
+            _check_wizard_field(f"{c['id']}: {label}", val)
+        name_ascii = "".join(ch for ch in c["name"] if 0x20 <= ord(ch) <= 0x7E).strip()
+        summary = _sanitize_summary(c["description"])
+        lines.append(
+            f"ITEM|{c['wizard_order']}|{1 if c['wizard_default'] else 0}|{c['wizard_mode']}|"
+            f"{c['id']}|{name_ascii}|{c['folder']}|{c['wizard_entry']}|{applies}|{summary}"
+        )
+    return ("\r".join(lines) + "\r").encode("ascii")
+
+
+def sanitize_tz_name(raw):
+    cleaned = "".join(ch for ch in (raw or "") if 0x20 <= ord(ch) <= 0x7E).strip()
+    return cleaned or "UTC"
+
+
+def host_timezone():
+    lt = time.localtime()
+    return (int(lt.tm_gmtoff), lt.tm_isdst > 0, lt.tm_zone or "UTC")
+
+
+def timezone_text(gmt_offset_seconds, dst, tz_name):
+    """The host timezone file, byte-for-byte the same as guest_tools.rs timezone_text."""
+    tz = sanitize_tz_name(tz_name)
+    return (
+        f"SHEEPSTATION-TIMEZONE/1\r"
+        f"GMT_OFFSET_SECONDS={int(gmt_offset_seconds)}\r"
+        f"DST={1 if dst else 0}\r"
+        f"TZ_NAME={tz}\r"
+    ).encode("ascii")
+
+
+def ca_bytes(state_dir=None, ca=None):
+    """This host's CA, DER. Only the certificate file is read; never the key beside it."""
+    path = ca or ((state_dir or default_state_dir()) / "sheepssl-ca.der")
+    if not path.is_file():
+        return None, path
+    der = path.read_bytes()
+    if not der.startswith(b"\x30\x82"):
+        sys.exit(f"{path} is not a DER certificate")
+    return der, path
+
+
+def host_content(generator, der, timezone=None):
+    if generator == "sheepssl-ca-der":
+        return der or b""
+    if generator == "sheepssl-ca-fingerprints":
+        return fingerprints_text(der)
+    if generator == "host-timezone":
+        if timezone is None:
+            timezone = host_timezone()
+        return timezone_text(*timezone)
+    raise ManifestError(f"unknown host generator {generator!r}")
+
+
+def check_macbinary(data, ftype, creator, label):
+    # MacBinary: version 0 at byte 0, filename length 1..63, type/creator at 65..72.
+    if len(data) < 128 or data[0] != 0 or not 1 <= data[1] <= 63 \
+            or data[65:73] != (ftype + creator).encode("mac_roman"):
+        sys.exit(f"{label} is not a MacBinary {ftype}/{creator} file")
+
+
+def _macbinary_crc16(header_124):
+    """CRC-16/XMODEM over MacBinary II bytes 0..123 (what hcopy -m checks when version == 129)."""
+    crc = 0
+    for byte in header_124:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def apply_macbinary_icon_flags(data):
+    """Set MacBinary II Finder icon/bundle flags from a Retro68 binary's own resource fork.
+
+    Retro68's Rez emits fdFlags=0 on .bin outputs. Setting kHasCustomIcon (0x0400 -> byte 73 |= 0x04)
+    when ICN# (-16455) exists and kHasBundle (0x2000 -> byte 73 |= 0x20) when BNDL exists makes
+    Classic Mac Finder show each tool's custom icon without altering test fixtures lacking resources.
+    """
+    if len(data) < 128:
+        return data
+    dlen = int.from_bytes(data[83:87], "big")
+    rlen = int.from_bytes(data[87:91], "big")
+    rsrc_off = 128 + ((dlen + 127) // 128) * 128
+    if rlen < 16 or rsrc_off + rlen > len(data):
+        return data
+
+    map_off = int.from_bytes(data[rsrc_off + 4:rsrc_off + 8], "big")
+    map_len = int.from_bytes(data[rsrc_off + 12:rsrc_off + 16], "big")
+    if map_off < 16 or map_len < 30 or map_off + map_len > rlen:
+        return data
+
+    map_abs = rsrc_off + map_off
+    map_end = map_abs + map_len
+    type_list_rel = int.from_bytes(data[map_abs + 24:map_abs + 26], "big")
+    tlist = map_abs + type_list_rel
+    if type_list_rel < 28 or tlist + 2 > map_end:
+        return data
+
+    num_types = (int.from_bytes(data[tlist:tlist + 2], "big") + 1) & 0xFFFF
+    if tlist + 2 + num_types * 8 > map_end:
+        return data
+
+    has_bundle = False
+    has_custom_icon = False
+    for i in range(num_types):
+        entry = tlist + 2 + i * 8
+        rtype = data[entry:entry + 4]
+        count = int.from_bytes(data[entry + 4:entry + 6], "big") + 1
+        ref_rel = int.from_bytes(data[entry + 6:entry + 8], "big")
+        refs = tlist + ref_rel
+        if refs + count * 12 > map_end:
+            continue
+        if rtype == b"BNDL" and count >= 1:
+            has_bundle = True
+        elif rtype == b"ICN#":
+            for j in range(count):
+                res_id = int.from_bytes(data[refs + j * 12:refs + j * 12 + 2], "big", signed=True)
+                if res_id == -16455:
+                    has_custom_icon = True
+                    break
+
+    if not (has_bundle or has_custom_icon):
+        return data
+
+    hdr = bytearray(data[:128])
+    if has_custom_icon:
+        hdr[73] |= 0x04  # kHasCustomIcon (0x0400)
+    if has_bundle:
+        hdr[73] |= 0x20  # kHasBundle (0x2000)
+    hdr[122], hdr[123] = 129, 129  # MacBinary II so hcopy -m reads updated flags + CRC
+    hdr[124:126] = _macbinary_crc16(hdr[:124]).to_bytes(2, "big")
+    return bytes(hdr) + data[128:]
+
+
+def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
+    """[(folder, name, kind, payload, type, creator)] in manifest order; payload is bytes, or
+    for MacBinary artifacts the raw MacBinary (decoded by hcopy -m)."""
+    out = [("", TOP_READ_ME, "data", top_read_me(m), "TEXT", "ttxt")]
+    if any(c.get("wizard_entry") is not None for c in m["components"]):
+        out.append(("", WIZARD_INDEX, "data", wizard_index(m), "TEXT", "ttxt"))
+    wizard = m.get("wizard")
+    if wizard is not None:
+        wpath = artifacts.get(wizard["artifact"])
+        if wpath is None:
+            print(f"note: artifact {wizard['artifact']!r} not given; :{wizard['name']} "
+                  "is left off this disc")
+        else:
+            wdata = Path(wpath).read_bytes()
+            check_macbinary(wdata, wizard["type"], wizard["creator"], wpath)
+            wdata = apply_macbinary_icon_flags(wdata)
+            out.append(("", wizard["name"], "macbinary", wdata, wizard["type"], wizard["creator"]))
+    for c in m["components"]:
+        for f in c["files"]:
+            ftype, creator = f["type"], f["creator"]
+            if "source" in f:
+                raw = (manifest_dir / f["source"]).read_bytes()
+                ending = f.get("line_endings", "cr")
+                if ending != "binary":
+                    raw = raw.decode("ascii").replace("\r\n", "\n").replace(
+                        "\n", LINE_ENDINGS[ending]).encode("ascii")
+                out.append((c["folder"], f["name"], "data", raw, ftype, creator))
+            elif "artifact" in f:
+                path = artifacts.get(f["artifact"])
+                if path is None:
+                    print(f"note: artifact {f['artifact']!r} not given; {c['folder']}:{f['name']} "
+                          "is left off this disc")
+                    continue
+                data = Path(path).read_bytes()
+                check_macbinary(data, ftype, creator, path)
+                data = apply_macbinary_icon_flags(data)
+                out.append((c["folder"], f["name"], "macbinary", data, ftype, creator))
+            else:
+                if host_mode == "omit":
+                    continue
+                if host_mode == "template":
+                    data = bytes(f["reserve_bytes"])
+                else:
+                    data = host_content(f["host"], der, timezone=timezone)
+                    if len(data) > f["reserve_bytes"]:
+                        sys.exit(f"{f['name']}: {len(data)} bytes exceeds reserve_bytes "
+                                 f"{f['reserve_bytes']}")
+                out.append((c["folder"], f["name"], "data", data, ftype, creator))
+    return out
+
+
+def run(cmd, env):
+    subprocess.run(cmd, check=True, env=env, stdout=subprocess.DEVNULL)
+
+
+def verify_image(disc, m, planned, template):
+    """Read the finished image back with the read-only HFS reader and check every planned file
+    is at its path with its type/creator, and (template) that host placeholders have exactly
+    their reserve as one contiguous extent: the precondition guest_tools.rs relies on."""
+    import io
+    vol = hfs.HfsVolume(io.BytesIO(disc), base=apm_hfs_base(disc))
+    if vol.volname != m["volume_name"]:
+        sys.exit(f"self-check failed: volume name {vol.volname!r}")
+    files, _folders = vol.catalog_records()
+    by_path = {vol.path_of(r): r for r in files}
+    reserves = {(c["folder"], f["name"]): f.get("reserve_bytes")
+                for c in m["components"] for f in c["files"] if "host" in f}
+    for folder, name, kind, data, ftype, creator in planned:
+        key = (folder, name) if folder else (name,)
+        rec = by_path.get(key)
+        if rec is None or rec.ftype != ftype.encode("mac_roman") \
+                or rec.creator != creator.encode("mac_roman"):
+            sys.exit(f"self-check failed: {':'.join(key)} ({ftype}/{creator}) missing")
+        if key == (WIZARD_INDEX,) and not (rec.fd_flags & 0x4000):
+            sys.exit(f"self-check failed: {WIZARD_INDEX} must be hidden (kIsInvisible)")
+        if kind == "macbinary" and (rec.fd_flags >> 8) != data[73]:
+            sys.exit(f"self-check failed: {':'.join(key)} Finder flags 0x{rec.fd_flags:04x} "
+                     f"do not match MacBinary fdFlags_hi 0x{data[73]:02x}")
+        reserve = reserves.get((folder, name))
+        if template and reserve is not None:
+            if rec.dlen != reserve or len(rec.dext) != 1 \
+                    or rec.dext[0][1] * vol.al_blk_siz < reserve:
+                sys.exit(f"self-check failed: placeholder {folder}:{name} is not one extent "
+                         f"of {reserve} bytes")
+
+
+def apm_hfs_base(disc):
+    """Byte offset of the one Apple_HFS partition in an APM image."""
+    _count, parts = apm.parse(disc)
+    hfs_parts = [p for p in parts if p.type == "Apple_HFS"]
+    if len(hfs_parts) != 1:
+        sys.exit(f"self-check failed: {len(hfs_parts)} Apple_HFS partitions")
+    return hfs_parts[0].start * apm.BS
+
+
+def build(out, m, manifest_dir, artifacts, host_mode="fill", der=None, timezone=None):
+    # Validate manifest, source files, MacBinary headers, and host reserves before requiring
+    # hfsutils so input-validation paths fail closed identically even where hformat is absent.
+    planned = plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=timezone)
+    for tool in ("hformat", "hmkdir", "hcopy", "hattrib", "hls", "humount"):
+        if not shutil.which(tool):
+            sys.exit(f"{tool} not found: brew install hfsutils (see Brewfile)")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ns-guest-tools-") as tmp:
+        t = Path(tmp)
+        env = dict(os.environ, HOME=str(t))  # private $HOME/.hcwd (see module docstring)
+        img = t / "disc.img"
+        with open(img, "wb") as f:
+            f.truncate(IMAGE_BYTES)
+        run(["hformat", "-l", m["volume_name"], str(img)], env)
+        for c in m["components"]:
+            run(["hmkdir", ":" + c["folder"]], env)
+        for folder, name, kind, data, ftype, creator in planned:
+            dest = (":" + folder + ":" + name) if folder else (":" + name)
+            src = t / "src.bin"
+            src.write_bytes(data)
+            if kind == "macbinary":
+                # MacBinary carries both forks plus type/creator; hcopy -m decodes it.
+                run(["hcopy", "-m", str(src), dest], env)
+            else:
+                run(["hcopy", "-r", str(src), dest], env)
+                run(["hattrib", "-t", ftype, "-c", creator, dest], env)
+        if any(folder == "" and name == WIZARD_INDEX for folder, name, *_ in planned):
+            run(["hattrib", "+i", ":" + WIZARD_INDEX], env)
+        listing = subprocess.run(["hls", "-lR"], check=True, env=env, capture_output=True,
+                                 text=True).stdout
+        run(["humount"], env)
+        disc = apm.wrap_hfs_data_only(img.read_bytes(), name=m["volume_name"].encode("mac_roman"))
+        verify_image(disc, m, planned, host_mode == "template")
+        tmp_out = out.with_name(out.name + ".part")
+        tmp_out.write_bytes(disc)
+        os.replace(tmp_out, out)
+    print(f"wrote {out} ({len(disc)} bytes, APM + HFS volume {m['volume_name']!r}, "
+          f"disc version {m['disc_version']}, host files: {host_mode})")
+    print(listing.rstrip())
+    return disc, planned
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_bundle(bundle_dir, manifest_path, m, artifacts):
+    """Template + manifest + record, the directory package-release.py ships as
+    Contents/Resources/guest-tools and guest_tools.rs reads."""
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    missing = sorted(known_artifacts(m) - set(artifacts))
+    if missing:
+        sys.exit(f"a release bundle needs every artifact; missing: {', '.join(missing)}")
+    template = bundle_dir / TEMPLATE_NAME
+    disc, _ = build(template, m, manifest_path.parent, artifacts, host_mode="template")
+    manifest_bytes = manifest_path.read_bytes()
+    (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
+    shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
+    record = {
+        "schema": BUNDLE_SCHEMA,
+        "disc_version": m["disc_version"],
+        "components": {c["id"]: c["version"] for c in m["components"]},
+        "manifest_sha256": sha256_hex(manifest_bytes),
+        "template": TEMPLATE_NAME,
+        "template_sha256": sha256_hex(disc),
+        "artifacts": {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())},
+    }
+    (bundle_dir / BUNDLE_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    print(f"bundle {bundle_dir}: template sha256 {record['template_sha256']}")
+    return record
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    ap.add_argument("--out", type=Path, help="complete disc image (default mode)")
+    ap.add_argument("--template", action="store_true",
+                    help="host files become zero placeholders (release template)")
+    ap.add_argument("--release-bundle", action="store_true",
+                    help="the release bundle with default paths: --template --bundle-dir "
+                         f"{DEFAULT_BUNDLE_DIR} --artifact-dir {DEFAULT_LAUNCHER_DIR}")
+    ap.add_argument("--bundle-dir", type=Path,
+                    help="with --template: write template, manifest and bundle record here")
+    ap.add_argument("--artifact", action="append", default=[], metavar="ID=PATH",
+                    help="a build artifact named by the manifest (MacBinary)")
+    ap.add_argument("--artifact-dir", type=Path,
+                    help="directory holding built MacBinary artifacts named in ARTIFACT_FILENAMES")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--state-dir", type=Path,
+                     help="bridge state directory holding sheepssl-ca.der")
+    src.add_argument("--ca", type=Path, help="CA certificate, DER")
+    src.add_argument("--without-ca", action="store_true",
+                     help="leave host-generated files off; the launchers still fetch the CA "
+                          "from the running bridge")
+    lg = ap.add_mutually_exclusive_group()
+    lg.add_argument("--launcher", type=Path,
+                    help=f"same as --artifact {LAUNCHER_ARTIFACT}=PATH (make guest-tools-launcher)")
+    lg.add_argument("--without-launcher", action="store_true",
+                    help="build without the Install Certificate program")
+    a = ap.parse_args(argv)
+    if a.without_launcher and a.artifact_dir:
+        sys.exit("cannot combine --artifact-dir with --without-launcher")
+    artifact_dir = a.artifact_dir
+    if a.release_bundle:
+        a.template = True
+        a.bundle_dir = a.bundle_dir or DEFAULT_BUNDLE_DIR
+        if not a.launcher and not a.artifact and artifact_dir is None:
+            artifact_dir = DEFAULT_LAUNCHER_DIR
+    try:
+        m = load_manifest(a.manifest)
+    except ManifestError as exc:
+        sys.exit(f"manifest {a.manifest}: {exc}")
+    artifacts = {}
+    for spec in a.artifact:
+        key, sep, path = spec.partition("=")
+        if not sep or not path:
+            sys.exit(f"--artifact wants ID=PATH, got {spec!r}")
+        artifacts[key] = Path(path)
+    if a.launcher:
+        artifacts[LAUNCHER_ARTIFACT] = a.launcher
+    known = known_artifacts(m)
+    if artifact_dir is not None:
+        for key in sorted(known):
+            if key in artifacts:
+                continue
+            filename = ARTIFACT_FILENAMES.get(key)
+            if filename is None:
+                sys.exit(f"--artifact-dir {artifact_dir}: no default filename registered for "
+                         f"artifact {key!r}; pass --artifact {key}=PATH")
+            candidate = artifact_dir / filename
+            if not candidate.is_file():
+                sys.exit(f"missing artifact {key} at {candidate} "
+                         "(build with make -C SheepShaver guest-tools-launcher)")
+            artifacts[key] = candidate
+    for key, path in artifacts.items():
+        if key not in known:
+            sys.exit(f"--artifact {key}: the manifest names no such artifact")
+        if not path.is_file():
+            sys.exit(f"--artifact {key}: no file at {path}")
+    if a.template:
+        if not a.bundle_dir or a.out:
+            sys.exit("--template writes a release bundle: give --bundle-dir and not --out")
+        if a.bundle_dir.exists():
+            shutil.rmtree(a.bundle_dir)  # never ship a stale file from an earlier bundle
+        write_bundle(a.bundle_dir, a.manifest, m, artifacts)
+        return
+    if not a.out:
+        sys.exit("--out is required (or --template --bundle-dir)")
+    if not a.launcher and not a.without_launcher and LAUNCHER_ARTIFACT not in artifacts:
+        sys.exit("give --launcher BIN (make guest-tools-launcher) or --without-launcher")
+    host_mode, der = "fill", None
+    if a.without_ca:
+        host_mode = "omit"
+    else:
+        der, path = ca_bytes(a.state_dir, a.ca)
+        if der is None:
+            sys.exit(f"no CA at {path}. Start a Mac once with SheepSSL on (the bridge creates the "
+                     "CA), or pass --ca DER, or --without-ca.")
+    if a.without_launcher:
+        print("note: no Install Certificate program (--without-launcher); build it with "
+              "make -C SheepShaver guest-tools-launcher")
+    _, planned = build(a.out, m, a.manifest.parent, artifacts, host_mode, der)
+    if der:
+        print("CA sha1={} md5={}".format(*fingerprints(der)))
+
+
+if __name__ == "__main__":
+    main()

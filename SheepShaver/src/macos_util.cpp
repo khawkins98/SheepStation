@@ -240,6 +240,11 @@ uint32 FindLibSymbol(const char *lib_str, const char *sym_str)
 
 	D(bug("FindLibSymbol %s in %s...\n", sym.value()+1, lib.value()+1));
 
+	// #2853: sample the actual CFM call target before crossing into guest code.
+	const bool trace_allocb = getenv("NS_2853_ETHER_NDRV") && !strcmp(sym_str + 1, "allocb");
+	if (trace_allocb)
+		fprintf(stderr, "[ETHER-NDRV] lookup=allocb mode=%u emul-op=%u gsl-tv=%08x fs-tv=%08x\n",
+		        ReadMacInt32(XLM_RUN_MODE), MODE_EMUL_OP, gsl_tvect, fs_tvect);
 	if (ReadMacInt32(XLM_RUN_MODE) == MODE_EMUL_OP) {
 		M68kRegisters r;
 	
@@ -294,6 +299,12 @@ uint32 FindLibSymbol(const char *lib_str, const char *sym_str)
 
 	} else {
 
+		// Diagnostic C arm: let the genuine OT initializer report lookup failure.
+		if (trace_allocb && getenv("NS_2853_REFUSE_NULL_CFM") &&
+		    (!gsl_tvect || !fs_tvect)) {
+			fprintf(stderr, "[ETHER-NDRV] refusing unresolved CFM lookup\n");
+			return 0;
+		}
 		if (GetSharedLibrary == NULL || FindSymbol == NULL) {
 			printf("FATAL: FindLibSymbol() called too early\n");
 			return 0;

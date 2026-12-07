@@ -1,0 +1,939 @@
+{
+  "schema_version": "issue436-slice1-v1",
+  "provenance": {
+    "file_path": "rom.rom",
+    "file_size_bytes": 1900274,
+    "input_kind": "rom-container",
+    "decoded_sha256": "0239e5dec9909476f251f058d9ece6e4130d467c069b1e026ea668995e664d6b",
+    "container_hash": "e0fc03faa589ee066c411b4603e0ac89"
+  },
+  "artifact_identity": {
+    "decoded_header_word": "0xfd86d120",
+    "adb_completion_offset": "0x0000cfb2",
+    "nanokernel": {
+      "status": "unrecognized-label",
+      "version_word_offset_hex": "0x00310004",
+      "version_word_hex": "0x4c00012c",
+      "version_label": null
+    },
+    "trampoline": {
+      "status": "unique",
+      "candidate_count": 1,
+      "container_offset_hex": "0x00003000",
+      "entry_hex": "0x0020a1ac",
+      "file_size_bytes": 71120,
+      "fnv1a64": "6fd4aca6dc9acb33",
+      "load_segments": [
+        {
+          "file_offset_hex": "0x00000100",
+          "vaddr_hex": "0x00200000",
+          "file_size_bytes": 43760,
+          "memory_size_bytes": 43760,
+          "flags": 5
+        },
+        {
+          "file_offset_hex": "0x0000ac00",
+          "vaddr_hex": "0x00100000",
+          "file_size_bytes": 27088,
+          "memory_size_bytes": 93064,
+          "flags": 6
+        }
+      ],
+      "entry_stub_status": "recognized",
+      "launch_r2_hex": "0x001000e8",
+      "initial_r1_hex": "0x001069d8",
+      "ofci_shim_entry_hex": "0x0020b000"
+    }
+  },
+  "summary": {
+    "total_sites": 87,
+    "matched_sites": 42,
+    "category_a_exact": 35,
+    "category_b_derived": 7,
+    "category_c_drifted": 45,
+    "category_d_non_derivable": 0,
+    "global_errors": [
+      "[cafpm-call-pair] unique CAFPM diagnostic marker not found",
+      "[nk-suspend-exclusion] suspend mutation is present but not part of an admitted parcels schema",
+      "[nkboot-schema] NanoKernel family lacks the derived EE riser reservation schema",
+      "[nkboot-sr-load-exclusion] legacy SR/BAT-load mutation is present in a parcels plan",
+      "[nkboot-jump68k-exclusion] legacy PPC-to-68k mutation branch is present in a parcels plan",
+      "[nkboot-schema] the complete covered ROM/NanoKernel/Trampoline site vector does not form one measured version family",
+      "[private-apply] compatibility plan is incomplete"
+    ],
+    "coverage_percent": 48.28,
+    "admission_status": "UN-ADMITTED"
+  },
+  "site_details": [
+    {
+      "name": "cafpm-call-1",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "cafpm-call-2",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "ppc68k-dispatch-tail",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "adb-native-completion",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0098a2",
+      "observed_offset_hex": "0x0000cfb2",
+      "preimage_diff": "match",
+      "derivation": "unique-68k-signature",
+      "status": "matched"
+    },
+    {
+      "name": "adb-hle-callback-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd750",
+      "observed_offset_hex": "0x002fd750",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "check-load-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcf00",
+      "observed_offset_hex": "0x002fcf00",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "zero-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcf80",
+      "observed_offset_hex": "0x002fcf80",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "put-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fcfc0",
+      "observed_offset_hex": "0x002fcfc0",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "get-scrap-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd000",
+      "observed_offset_hex": "0x002fd000",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "address-map-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd118",
+      "observed_offset_hex": "0x002fd118",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "time-manager-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd240",
+      "observed_offset_hex": "0x002fd240",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "irq-post-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd280",
+      "observed_offset_hex": "0x002fd280",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "trampoline-elf",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "trampoline-entry",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "trampoline-data-segment",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "trampoline-exec-segment",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "trampoline-ofci-shim",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-virt2phys",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-ppc-exception-mode",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x313d3c",
+      "observed_offset_hex": "0x00313d3c",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nk-save-fpu",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312f48",
+      "observed_offset_hex": "0x00312f48",
+      "preimage_diff": "match",
+      "derivation": "caller-target-relation+routine-schema",
+      "status": "matched"
+    },
+    {
+      "name": "nk-restore-fpu-caller",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312c70",
+      "observed_offset_hex": "0x00312c70",
+      "preimage_diff": "match",
+      "derivation": "caller-target-relation",
+      "status": "matched"
+    },
+    {
+      "name": "nk-68k-exception-mode",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x312b44",
+      "observed_offset_hex": "0x00312b44",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nk-restore-fpu-trap",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-trap-return-tail",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-ee-riser-space",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-irq-post-leg",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-fe0a-selector-0a",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-fe0a-selector-0x11",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nk-fe0a-page-lookup",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00315174",
+      "observed_offset_hex": "0x00315174",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature+adjacent-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "nk-fe0a-kernel-write",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00314e04",
+      "observed_offset_hex": "0x00314e04",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-signature",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-config-info",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0030d09c",
+      "observed_offset_hex": "0x0030d09c",
+      "preimage_diff": "match",
+      "derivation": "fixed-ConfigInfo-layout+profile-values",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-sr-init",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-pvr-primary",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-sprg3-mq-dec",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00310d74",
+      "observed_offset_hex": "0x00310d74",
+      "preimage_diff": "match",
+      "derivation": "CPU-detect-branch+unique-handler-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-msr",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-sprg3-secondary",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00313ed4",
+      "observed_offset_hex": "0x00313ed4",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pvr-secondary",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-sdr1-skip-anchor",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00314048",
+      "observed_offset_hex": "0x00314048",
+      "preimage_diff": "match",
+      "derivation": "unique-instruction-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pgtb-skip-anchor",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-page-desc-skip-anchor",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00314228",
+      "observed_offset_hex": "0x00314228",
+      "preimage_diff": "match",
+      "derivation": "unique-page-descriptor-loop",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-cafpm-stub",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-page-desc-cap",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "nkboot-sr-load2",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x003121b4",
+      "observed_offset_hex": "0x003121b4",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+unique-segment-register-load-body",
+      "status": "matched"
+    },
+    {
+      "name": "nkboot-pm-check",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-entry-vector",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-opcode-bridge",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-start-routine",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-mixed-mode-routine",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-reset-routine",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-fe0a-routine",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-fe0f-routine",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "emul-dr-interrupt-return",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x377840",
+      "observed_offset_hex": "0x00377840",
+      "preimage_diff": "match",
+      "derivation": "production-first-bclr+adjacent-return-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-default-profile",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-reset",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-universal-info",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00015794",
+      "observed_offset_hex": "0x00015794",
+      "preimage_diff": "match",
+      "derivation": "production-first-signature+record-relative-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-via-init-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-run-diags",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-nvram-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-mem-top",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000016a",
+      "observed_offset_hex": "0x0000016a",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-relocation-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scc-init-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000001ce",
+      "observed_offset_hex": "0x000001ce",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-ext-cache",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000220",
+      "observed_offset_hex": "0x00000220",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+two-relative-targets+second-signature",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-expected-absence",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-jump-tables",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-sys-zone",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000081e",
+      "observed_offset_hex": "0x0000081e",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+RAMBase-profile",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-boot-stack-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000740",
+      "observed_offset_hex": "0x00000740",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+default-off-intervention",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-newworld-conditionals",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-cuda-adb-init-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000d412",
+      "observed_offset_hex": "0x0000d412",
+      "preimage_diff": "match",
+      "derivation": "two-production-first-matches+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-time-task-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-hpchk",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00179004",
+      "observed_offset_hex": "0x00179004",
+      "preimage_diff": "match",
+      "derivation": "resource-nlib-10+production-first-match",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-name-registry-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000035a",
+      "observed_offset_hex": "0x0000035a",
+      "preimage_diff": "match",
+      "derivation": "ROMTYPE-NewWorld-skip+native-window-sequence",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scsi-manager",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-scsi-vars",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00020994",
+      "observed_offset_hex": "0x00020994",
+      "preimage_diff": "match",
+      "derivation": "two-production-first-matches",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-init-resources",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00082828",
+      "observed_offset_hex": "0x00082828",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+branch-byte-preimage",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-check-load",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00083aa6",
+      "observed_offset_hex": "0x00083aa6",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+catalog-pinned-stub",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-diagnostic-pokes-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-sony-driver-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-driver-install-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00000c86",
+      "observed_offset_hex": "0x00000c86",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+native-display-default",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-serial-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-adb-op",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00036dec",
+      "observed_offset_hex": "0x00036dec",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+catalog-pinned-EmulOp",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-time-manager-traps",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    },
+    {
+      "name": "patch68k-egret-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x0000cfbc",
+      "observed_offset_hex": "0x0000cfbc",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+NewWorld-retirement",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-shutdown",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000384aa",
+      "observed_offset_hex": "0x000384aa",
+      "preimage_diff": "match",
+      "derivation": "production-first-match+preceding-bsr.l",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-poweroff",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00016148",
+      "observed_offset_hex": "0x00016148",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+catalog-pinned-EmulOp",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-via-interrupt-policy",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00016b5c",
+      "observed_offset_hex": "0x00016b5c",
+      "preimage_diff": "match",
+      "derivation": "suppression-gate+via-int2-production-match",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-scrap-traps",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x000d2380",
+      "observed_offset_hex": "0x000d2380",
+      "preimage_diff": "match",
+      "derivation": "three-trap-entries+catalog-pinned-stubs",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-idle-time",
+      "category": "b",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x00012f60",
+      "observed_offset_hex": "0x00012f60",
+      "preimage_diff": "match",
+      "derivation": "trap-table-image+moveq-minus-two-schema",
+      "status": "matched"
+    },
+    {
+      "name": "patch68k-sound-policy",
+      "category": "c",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "unmapped",
+      "observed_offset_hex": "unmapped",
+      "preimage_diff": "missing-site",
+      "derivation": "unmapped-in-plan",
+      "status": "missing"
+    }
+  ]
+}

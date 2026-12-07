@@ -1,0 +1,236 @@
+#!/bin/sh
+# SheepSSL offline unit test plus mutation controls (#3725 step 2).
+#
+#   sh SheepShaver/src/sheepssl/sheepssl-unit-test.sh      (or: make -C SheepShaver sheepssl-unit-test)
+#
+# 1. Builds sheepssl_test.cpp against the real policy and DNS-map sources and
+#    requires PASS.
+# 2. Builds it again against copies with one deliberate defect each, and
+#    requires every one to FAIL. A mutant that passes means the test no longer
+#    guards that behaviour.
+# 3. Checks that the slirp hooks are wired where the design says (hand-off
+#    before connect() in tcp_fconnect, DNS observation in both reply paths),
+#    each under ENABLE_SHEEPSSL so default builds compile none of them, and
+#    that the bridge calls the unit-tested request, Host, ClientHello-scope and
+#    receive-buffer decisions rather than copies of them.
+# No TLS library, network or assets are needed.
+set -eu
+export LC_ALL=C # slirp sources hold Latin-1 bytes
+HERE=$(cd "$(dirname "$0")" && pwd)
+SLIRP=$HERE/../slirp
+CXX=${CXX:-c++}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/sheepssl-unit.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+FLAGS="-std=c++14 -Wall -Wextra -Werror" # the emulator compiles at its default, gnu++14
+
+build() { # dir-with-policy-dnsmap-and-css out (also builds out.css, the #3756 CSS escape test)
+    "$CXX" $FLAGS -I"$1" -I"$HERE" -o "$2" "$HERE/sheepssl_test.cpp" "$1/sheepssl_policy.cpp" "$1/sheepssl_dnsmap.cpp" &&
+        "$CXX" $FLAGS -I"$1" -I"$HERE" -o "$2.css" "$HERE/sheepssl_css_test.cpp" "$1/sheepssl_css.cpp" "$1/sheepssl_policy.cpp"
+}
+run() { "$1" && "$1.css"; }
+
+build "$HERE" "$WORK/t"
+run "$WORK/t"
+
+# name|file|sed expression
+fails=0
+killed=0
+while IFS='|' read -r name file expr; do
+    [ -n "$name" ] || continue
+    m="$WORK/$name"
+    mkdir -p "$m"
+    cp "$HERE/sheepssl_policy.cpp" "$HERE/sheepssl_dnsmap.cpp" "$HERE/sheepssl_dnsmap.h" "$HERE/sheepssl_policy.h" \
+        "$HERE/sheepssl_css.cpp" "$HERE/sheepssl_css.h" "$m/"
+    sed -i.orig "$expr" "$m/$file"
+    if cmp -s "$m/$file" "$m/$file.orig"; then
+        echo "MUTANT $name: sed did not change $file (stale mutation)" >&2
+        fails=$((fails + 1))
+        continue
+    fi
+    # A mutant must compile: only a failing check counts as killing it.
+    if ! build "$m" "$m/t" 2>"$m/build.err"; then
+        echo "MUTANT $name: does not compile (invalid control)" >&2
+        fails=$((fails + 1))
+    elif run "$m/t" >"$m/out" 2>&1; then
+        echo "MUTANT $name: SURVIVED (test passed against a broken $file)" >&2
+        fails=$((fails + 1))
+    else
+        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
+        killed=$((killed + 1))
+    fi
+done <<'EOF'
+off-switch-ignored|sheepssl_policy.cpp|s/if (!enabled) return/if (false \&\& !enabled) return/
+alias-not-excluded|sheepssl_policy.cpp|s/if (alias) {/if (alias \&\& false) {/
+any-port-intercepted|sheepssl_policy.cpp|s/if (fport == htons(SHEEPSSL_TLS_PORT)) return SHEEPSSL_ROUTE_TLS;/return SHEEPSSL_ROUTE_TLS;/
+ca-on-any-alias|sheepssl_policy.cpp|s/(ntohl(faddr) \& 0xffu) == alias_lastbyte/(alias_lastbyte > 0)/
+ca-wrong-type|sheepssl_policy.cpp|s#application/x-x509-ca-cert#text/plain#
+backend-not-checked|sheepssl_policy.cpp|s/!backend [|][|] std::strcmp(backend, "slirp") != 0/!backend/
+dns-records-cname-target|sheepssl_dnsmap.cpp|s/record(ip, qname, now);/record(ip, owner, now);/
+dns-uncapped|sheepssl_dnsmap.h|s/kMaxAddresses = 1024/kMaxAddresses = 100000/
+dns-non-ldh-recorded|sheepssl_dnsmap.cpp|s/if (n.empty()) return false;/if (!n.empty()) return true;/
+host-fallback-any-name|sheepssl_policy.cpp|s/if (dns_names.size() == 1 \&\& /if (!dns_names.empty() \&\& /
+host-change-allowed|sheepssl_policy.cpp|s/    return host == first_host;/    return !host.empty() || first_host.empty();/
+content-length-ignored|sheepssl_policy.cpp|s/if (v.empty()) return true;/if (!v.empty() || v.empty()) return true;/
+content-length-non-digit|sheepssl_policy.cpp|s/if (c < '0' || c > '9') return false;/if (c < ' ' || c > '9') return false;/
+content-length-duplicate|sheepssl_policy.cpp|s/if (v.size() != 1) return false;/if (v.size() > 2) return false;/
+hello-modern-version-bridged|sheepssl_policy.cpp|s/return h.legacy_version < 0x0303 \&\& /return /
+hello-supported-versions-ignored|sheepssl_policy.cpp|s/v > h.max_supported) h.max_supported = v;/v > 0xffffu) h.max_supported = v;/
+hello-sni-ignored|sheepssl_policy.cpp|s/if (type == 0) h.has_sni = true;/if (type == 0) h.has_sni = false;/
+hello-unparsed-bridged|sheepssl_policy.cpp|s/if (!h.parsed) return false;/if (!h.parsed) return true;/
+drain-waits-for-empty-eof|sheepssl_policy.cpp|s/live = !eof;/live = !(eof \&\& out.empty());/
+log-query-by-default|sheepssl_policy.cpp|s/if (full) return "request_line=/if (full || !line.empty()) return "request_line=/
+log-later-segments-kept|sheepssl_policy.cpp|s/if (path\[k\] == '\/') { end = k; break; }/if (path[k] == '\/' \&\& k == 0) { end = k; break; }/
+log-percent-slash-kept|sheepssl_policy.cpp|s/path\[k + 1\] == '2' \&\&/path[k + 1] == 'X' \&\&/
+log-segment-uncapped|sheepssl_policy.cpp|s/if (seg.size() > kLogSegmentMax)/if (seg.size() > 100000)/
+log-query-kept|sheepssl_policy.cpp|s/std::string path = target.substr(0, target.find_first_of("?#"));/std::string path = target;/
+log-site-dropped|sheepssl_policy.cpp|s/(site.empty() ? "-" : log_safe(site, 100))/std::string(site.empty() ? "-" : "-")/
+hello-v2-any-version-bridged|sheepssl_policy.cpp|s/if (h.sslv2_format) return h.legacy_version < 0x0303;/if (h.sslv2_format) return h.legacy_version > 0;/
+anchors-suffix-without-dot|sheepssl_policy.cpp|s/kSuffix = ".localhost";/kSuffix = "localhost";/
+anchors-bare-localhost|sheepssl_policy.cpp|s/    static const std::string kSuffix = ".localhost";/    if (h == "localhost") { return true; } static const std::string kSuffix = ".localhost";/
+anchors-case-sensitive|sheepssl_policy.cpp|s/std::string h = lower_s(host);/std::string h = host;/
+anchors-trailing-dot-kept|sheepssl_policy.cpp|s/if (!h.empty() \&\& h.back() == '.') h.pop_back();//
+anchors-substring-anywhere|sheepssl_policy.cpp|s/if (h.compare(h.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0) return false;/if (h.find("localhost") == std::string::npos) return false;/
+anchors-empty-label|sheepssl_policy.cpp|s/front.find("..") != std::string::npos)/front.find("...") != std::string::npos)/
+pem-unterminated-accepted|sheepssl_policy.cpp|s/if (e == std::string::npos) { why = "unterminated"; out.clear(); return out; }/if (e == std::string::npos) break;/
+pem-bad-base64-accepted|sheepssl_policy.cpp|s/if (v < 0) return false;/if (v < 0) continue;/
+host-ldh-unchecked|sheepssl_policy.cpp|s/if (!host_name_ok(h)) return HostField::invalid;/if (h.empty()) return HostField::invalid;/
+host-underscore-allowed|sheepssl_policy.cpp|s/c == '-' || c == '.')) return false;/c == '-' || c == '_' || c == '.')) return false;/
+host-invalid-falls-back|sheepssl_policy.cpp|s/case HostField::invalid: return {};/case HostField::invalid: break;/
+host-port-unchecked|sheepssl_policy.cpp|s/if (c < '0' || c > '9') return HostField::invalid;/if (c < '0' || c > 'z') return HostField::invalid;/
+request-host-invalid-allowed|sheepssl_policy.cpp|s/if (parse_host(head, host) == HostField::invalid) return false;/parse_host(head, host);/
+anchors-scope-ldh-unchecked|sheepssl_policy.cpp|s/    if (!host_name_ok(h)) return false;//
+log-param-kept|sheepssl_policy.cpp|s/if (path\[k\] == ';' || path\[k\] == '=')/if (path[k] == 1)/
+switch-pref-before-env|sheepssl_policy.cpp|s/if (e == Choice::on || e == Choice::off) {/if (false \&\& (e == Choice::on || e == Choice::off)) {/
+switch-env-auto-defers-to-pref|sheepssl_policy.cpp|s/} else if (e == Choice::auto_) {/} else if (e == Choice::auto_ \&\& p != Choice::on \&\& p != Choice::off) {/
+switch-auto-misreads-default|sheepssl_policy.cpp|s/requested = product_default;/requested = !product_default;/
+switch-default-beats-pref|sheepssl_policy.cpp|s/requested = p == Choice::on;/requested = product_default;/
+switch-bool-alias-dropped|sheepssl_policy.cpp|s/ || s == "true"//
+retry-bad-host|sheepssl_policy.cpp|s/if (error == "io:bad-host") return false;//
+anchors-not-checked|sheepssl_policy.cpp|s/if (!anchors_loaded) return addr_be;/if (false \&\& !anchors_loaded) return addr_be;/
+non-localhost-remapped|sheepssl_policy.cpp|s/if (!test_anchor_scope(qname)) return addr_be;/if (false \&\& !test_anchor_scope(qname)) return addr_be;/
+non-loopback-remapped|sheepssl_policy.cpp|s/if (addr_be != htonl(0x7f000001u)) return addr_be;/if (false \&\& addr_be != htonl(0x7f000001u)) return addr_be;/
+css-off-switch-ignored|sheepssl_css.cpp|s/return c != Choice::off;/return c != Choice::off || true;/
+css-escape-short-form|sheepssl_css.cpp|s/"\\\\%06X"/"\\\\%X"/
+css-no-space-after-escape|sheepssl_css.cpp|s/is_css_ws(static_cast<unsigned char>(body\[next\]))) out += ' ';/is_css_ws(static_cast<unsigned char>(body[next]))) out += "";/
+css-space-not-only-for-whitespace|sheepssl_css.cpp|s/if (next < body.size() \&\& is_css_ws(/if (next < body.size() || is_css_ws(/
+css-escaping-backslash-doubled|sheepssl_css.cpp|s/^        pending_bs = false;$/        if (pending_bs) { out += '\\\\'; } pending_bs = false;/
+css-backslash-pairs-ignored|sheepssl_css.cpp|s/            if (pending_bs) {/            if (false) {/
+css-invalid-undeclared-rewritten|sheepssl_css.cpp|s/if (c.invalid \&\& !d.declared) {/if (false) {/
+css-bom-kept|sheepssl_css.cpp|s/size_t i = d.bom ? 3 : 0;/size_t i = 0;/
+css-cp1252-c1-table-ignored|sheepssl_css.cpp|s/cp = b >= 0xA0 ? b : kCp1252\[b - 0x80\];/cp = b >= 0xA0 ? b : kCp1252[0];/
+css-utf8-overlong-accepted|sheepssl_css.cpp|s/if (b == 0xE0) lo = 0xA0;//
+css-utf8-truncation-swallows-next|sheepssl_css.cpp|s/if (c < lo || c > hi) return {0xFFFD, j, true};/if (c < lo || c > hi) return {0xFFFD, j + 1, true};/
+css-ascii-rewritten|sheepssl_css.cpp|s/if (!high \&\& !d.bom) return false;/if (false) return false;/
+css-content-type-charset-ignored|sheepssl_css.cpp|s/const std::string cs = charset_param(content_type);/const std::string cs = charset_param(content_type).substr(0, 0);/
+css-at-charset-ignored|sheepssl_css.cpp|s/if (body.compare(0, sizeof kAt - 1, kAt) == 0) {/if (false) {/
+css-unknown-label-as-utf8|sheepssl_css.cpp|s/    return CssCharset::unsupported;$/    return CssCharset::utf8;/
+css-output-uncapped|sheepssl_css.cpp|s/if (out.size() > kCssOutMax) {/if (out.size() > 100 * kCssOutMax) {/
+css-any-type-rewritten|sheepssl_css.cpp|s/media_type(ct.front()) == "text\/css"/media_type(ct.front()) != "x"/
+css-any-status-rewritten|sheepssl_css.cpp|s/if (status == 200 \&\& ct.size() == 1/if (status > 0 \&\& ct.size() == 1/
+css-compressed-rewritten|sheepssl_css.cpp|s/else if (coded) skip = "compressed";/else if (coded \&\& false) skip = "compressed";/
+css-range-rewritten|sheepssl_css.cpp|s/else if (!values_of(head_, "content-range").empty()) skip = "range";//
+css-length-cap-ignored|sheepssl_css.cpp|s/else if (framing_ == "length" \&\& left_ > kCssBodyMax) skip = "too-large";//
+css-held-cap-ignored|sheepssl_css.cpp|s/if (css_ \&\& raw_.size() > kCssBodyMax) abandon_css(out, events, "too-large");//g
+css-chunk-cap-ignored|sheepssl_css.cpp|s/if (css_ \&\& (body_.size() > kCssBodyMax || raw_.size() > 2 \* kCssBodyMax))/if (false)/
+css-length-not-updated|sheepssl_css.cpp|s/h += "Content-Length: " + std::to_string(esc.size())/h += "Content-Length: " + std::to_string(b.size())/
+css-transfer-encoding-kept|sheepssl_css.cpp|s/if (n == "content-length" || n == "transfer-encoding" || n == "trailer") continue;/if (n == "content-length" || n == "trailer") continue;/
+css-head-response-has-body|sheepssl_css.cpp|s/const bool no_body = was_head || /const bool no_body = (was_head \&\& false) || /
+css-te-and-length-accepted|sheepssl_css.cpp|s/        if (has_cl) return give_up(out);//
+css-interim-pops-request|sheepssl_css.cpp|s/if (status >= 100 \&\& status < 200) {/if (status == 99) {/
+css-chunk-ext-misread|sheepssl_css.cpp|s/trim(l.substr(0, l.find(';')))/trim(l)/
+css-unsolicited-interpreted|sheepssl_css.cpp|s/if (pending_.empty()) return give_up(out);/if (pending_.empty()) pending_.push_back(false);/
+css-pending-unbounded|sheepssl_css.cpp|s/if (pending_.size() > kPendingMax) lost_ = true;//
+css-close-body-not-finished|sheepssl_css.cpp|s/        end_response(out, events); \/\/ EOF is this body's end/        abandon_css(out, events, "incomplete");/
+css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compare(path.size() - 4, 4, ".css") != 0) return head;//
+css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
+css-request-strip-none|sheepssl_css.cpp|s/            stripped = true;/            stripped = true; out += l;/
+EOF
+
+# Wiring of the slirp hooks (source contract).
+need() { # file pattern what
+    if ! grep -q -- "$2" "$1"; then echo "WIRING: missing $3 in $1" >&2; fails=$((fails + 1)); fi
+}
+need "$SLIRP/tcp_subr.c" 'sheepssl_attach(route, so->so_faddr.s_addr, so->so_fport)' "tcp_fconnect hand-off"
+need "$SLIRP/socket.c" 'sheepssl_dns_observe((const uint8_t \*)m->m_data' "sorecvfrom DNS observation"
+need "$SLIRP/socket.c" 'sheepssl_dns_observe((const uint8_t \*)response_packet' "resolve_dns_request DNS observation"
+need "$SLIRP/socket.c" 'sheepssl_test_dns_addr(decoded_name_str' "resolve_dns_request loopback test remap"
+# The tri-state pref (#3757): a string with NO registered default, so a saved
+# prefs file never turns "auto" into an explicit Off; the product default and
+# the only decide_switch call exist only in --with-sheepssl builds.
+need "$HERE/../prefs_items.cpp" '{"sheepssl", TYPE_STRING,' "sheepssl as a string pref"
+if grep -q 'PrefsAdd[A-Za-z]*("sheepssl"' "$HERE/../prefs_items.cpp"; then
+    echo "WIRING: sheepssl has a registered default (it would be saved as an explicit value)" >&2; fails=$((fails + 1))
+fi
+need "$HERE/sheepssl.h" '#define SHEEPSSL_PRODUCT_DEFAULT_ON 1' "SheepSSL product default on (#3757)"
+for spec in "$HERE/sheepssl.h:SHEEPSSL_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_switch("; do
+    f=${spec%%:*}; pat=${spec#*:}
+    grep -q -- "$pat" "$f" || { echo "WIRING: $pat missing from $f" >&2; fails=$((fails + 1)); continue; }
+    awk -v pat="$pat" '/^#ifdef ENABLE_SHEEPSSL/ {g++; next} /^#if/ {if (g) g++} /^#endif/ {if (g) g--} index($0, pat) && !g {bad=1} END {exit bad}' "$f" ||
+        { echo "WIRING: $pat in $f is outside #ifdef ENABLE_SHEEPSSL" >&2; fails=$((fails + 1)); }
+done
+# GnuTLS header pin (#3758): the pinned number is build-gnutls.sh's release,
+# and every unit reaches <gnutls/...> only after sheepssl_gnutls.h (directly or
+# through sheepssl_pki.h), so its static_assert always runs first. Makefile.in
+# must put the prefix includes ahead of the user's CPPFLAGS.
+gver=$(sed -n 's/^GNUTLS_VER=//p' "$HERE/build-gnutls.sh")
+gpin=$(printf '0x%02x%02x%02x' $(echo "$gver" | tr '.' ' '))
+need "$HERE/sheepssl_gnutls.h" "#define SHEEPSSL_GNUTLS_PINNED $gpin " "GnuTLS pin $gpin for $gver"
+need "$HERE/sheepssl_gnutls.h" 'static_assert(GNUTLS_VERSION_NUMBER == SHEEPSSL_GNUTLS_PINNED' "GnuTLS version static_assert"
+need "$HERE/../Unix/Makefile.in" 'sheepssl_%.o : CPPFLAGS := $(SHEEPSSL_CPPFLAGS) $(CPPFLAGS)' "prefix includes first"
+for f in "$HERE"/sheepssl_*.cpp "$HERE"/sheepssl_*.h; do
+    [ "$(basename "$f")" = sheepssl_gnutls.h ] && continue
+    awk '/#include "sheepssl_(gnutls|pki)\.h"/ {ok=1} /#include <gnutls\// && !ok {bad=1} END {exit bad}' "$f" ||
+        { echo "WIRING: $f includes a GnuTLS header before sheepssl_gnutls.h" >&2; fails=$((fails + 1)); }
+done
+# One canonical upstream name (#3749 re-review): connect() refuses a name that
+# is not host_name_ok() before any c_str() use, and the bridge refuses an
+# invalid Host with the bad-host page instead of falling back to DNS.
+need "$HERE/sheepssl_upstream.cpp" 'if (!host_name_ok(host) ||' "connect() canonical-name guard"
+# TEST ONLY trust anchors: applied only through test_anchors_for(), which is
+# gated by test_anchor_scope(), with "anchors only" set; the bridge refuses
+# rather than fails open; and nothing in the module may touch a keychain or
+# trust settings.
+need "$HERE/sheepssl_upstream.cpp" 'if (!test_anchor_scope(server_name)) return nullptr;' "anchor scope gate"
+need "$HERE/sheepssl_upstream.cpp" 'if (CFArrayRef anchors = test_anchors_for(server_name)) {' "anchors in the verify block"
+need "$HERE/sheepssl_upstream.cpp" 'SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess' "anchors-only flag"
+need "$HERE/sheepssl_bridge.cpp" 'format_test_anchors_refused(why)' "anchor refusal witness"
+if [ "$(grep -c 'SecTrustSetAnchorCertificates' "$HERE/sheepssl_upstream.cpp")" -ne 2 ]; then
+    echo "WIRING: SecTrustSetAnchorCertificates* used outside the one gated verify-block site" >&2; fails=$((fails + 1))
+fi
+if grep -n -E 'SecTrustSettings|SecKeychain|SecItemAdd|SecItemUpdate|SecCertificateAddToKeychain' "$HERE"/sheepssl_*.cpp "$HERE"/sheepssl_*.h; then
+    echo "WIRING: SheepSSL must never touch a keychain or trust settings" >&2; fails=$((fails + 1))
+fi
+# The bridge and upstream (macOS only, not built here) must call the tested
+# decisions, not private copies of them.
+need "$HERE/sheepssl_bridge.cpp" 'choose_upstream_host(first_head, c.names)' "Host choice via policy, from the whole head"
+need "$HERE/sheepssl_bridge.cpp" 'request_host_allowed(guest_host, it.bytes)' "per-request Host rule via policy"
+need "$HERE/sheepssl_bridge.cpp" 'hello_wants_bridge(peek_client_hello(c))' "ClientHello scope via policy"
+need "$HERE/sheepssl_bridge.cpp" 'request_log_fields(first_head, full_urls)' "request logging via policy"
+need "$HERE/sheepssl_bridge.cpp" 'should_retry_upstream_error(e)' "upstream retry decision via policy"
+need "$HERE/sheepssl_upstream.cpp" 'st_->buf.drain(out, live, resume)' "upstream drain via RxBuffer"
+# #3756 CSS escape: every upstream head goes through the tested request rule
+# and the response stream; every upstream byte through the tested framing.
+need "$HERE/sheepssl_bridge.cpp" 'css_on ? css_request_head(head, stripped) : head' "request heads via css_request_head"
+need "$HERE/sheepssl_bridge.cpp" 'css.feed(data.data(), data.size(), out, events)' "response bytes via CssResponseStream"
+need "$HERE/sheepssl_bridge.cpp" 'if (!more) css.finish(out, events)' "close-delimited sheets finished at EOF"
+need "$HERE/sheepssl_bridge.cpp" 'css_escape_enabled(getenv("NS_SHEEPSSL_CSS_ESCAPE"))' "NS_SHEEPSSL_CSS_ESCAPE off switch"
+if [ "$(grep -c 'up.send(' "$HERE/sheepssl_bridge.cpp")" -ne 2 ]; then
+    echo "WIRING: a request head reaches upstream without send_head (expected 2 up.send: bodies and send_head)" >&2
+    fails=$((fails + 1))
+fi
+if grep -q 'class RequestStream' "$HERE/sheepssl_bridge.cpp"; then echo "WIRING: bridge defines its own RequestStream" >&2; fails=$((fails + 1)); fi
+# The hand-off must come before tcp_fconnect's own socket(): after it, a real
+# connect() would already be in flight.
+awk '/^int tcp_fconnect/ {f=1} f && /sheepssl_attach/ {a=NR} f && /socket\(AF_INET,SOCK_STREAM,0\)/ {s=NR; exit} END {exit !(a && s && a < s)}' \
+    "$SLIRP/tcp_subr.c" || { echo "WIRING: hand-off is not before socket() in tcp_fconnect" >&2; fails=$((fails + 1)); }
+# Every hook is compiled only --with-sheepssl.
+for f in tcp_subr.c socket.c; do
+    awk '/#ifdef ENABLE_SHEEPSSL/ {g++} /#endif/ {if (g) g--} /sheepssl_(attach|dns_observe|route|test_dns_addr)\(/ && !g {bad=1} END {exit bad}' \
+        "$SLIRP/$f" || { echo "WIRING: a SheepSSL call in $f is outside #ifdef ENABLE_SHEEPSSL" >&2; fails=$((fails + 1)); }
+done
+
+if [ "$fails" -ne 0 ]; then
+    echo "sheepssl-unit-test: FAIL ($fails control(s))" >&2
+    exit 1
+fi
+echo "sheepssl-unit-test: PASS (unit test, $killed mutants killed, slirp wiring present)"

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "manifest_kind": "rac-scheduler-save-adapters",
+  "manifest_id": "newworld-rac-scheduler-save-v02.27",
+  "runtime_admission": {
+    "rom_family": "v02.27",
+    "decoded_rom_sha256": "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8",
+    "relocation_delta": "0x4f400000"
+  },
+  "external_manifest": "v02.27-nk-context-transfer.json",
+  "required_scoped_state": "one unique active RunAlternateContext child at step 5, with unchanged direct version and NanoKernel incarnation on one stable NK engine rail",
+  "claim_limit": "This compound may retain only the r8 value stored to the already authenticated child ContextBlock. It does not stage or commit BoundaryState, mint numeric authority, identify any other scheduler family, or authorize an RFI/direct restore by itself. Any address, opcode, operand, order, engine, key, version, incarnation, lifecycle, overlap, or replay drift rejects the scoped child.",
+  "events": [
+    {
+      "id": "nk.rac.scheduler-save-ewa-r1-read",
+      "static_pc": "0x503245a0",
+      "relocated_pc": "0x00f245a0",
+      "opcode_be": "810e0004",
+      "mnemonic": "lwz r8,4(r14)",
+      "operands": [14]
+    },
+    {
+      "id": "nk.rac.scheduler-save-cb-r1-store",
+      "static_pc": "0x503245a4",
+      "relocated_pc": "0x00f245a4",
+      "opcode_be": "9106010c",
+      "mnemonic": "stw r8,0x10c(r6)",
+      "operands": [6, 8]
+    },
+    {
+      "id": "nk.rac.scheduler-save-successor",
+      "static_pc": "0x503245a8",
+      "relocated_pc": "0x00f245a8",
+      "opcode_be": "90460114",
+      "mnemonic": "stw r2,0x114(r6)",
+      "operands": [6]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "rac-scheduler-save-r1",
+      "ordered_events": [
+        "nk.rac.scheduler-save-ewa-r1-read",
+        "nk.rac.scheduler-save-cb-r1-store",
+        "nk.rac.scheduler-save-successor"
+      ],
+      "effect": "after the exact post-store successor, seal one scoped value receipt containing the r8 stored by the immediately preceding instruction"
+    }
+  ],
+  "evidence": {
+    "static_bytes": "verified",
+    "live_writer": "verified",
+    "portable_oracle": "unavailable"
+  }
+}

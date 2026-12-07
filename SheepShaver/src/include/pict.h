@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/pict.h
+../../../shared/include/pict.h

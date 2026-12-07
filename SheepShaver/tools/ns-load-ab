@@ -1,0 +1,2733 @@
+#!/usr/bin/env python3
+"""ns-load-ab -- push-button host-load A/B harness (#1938 acceptance, #1608 stimulus).
+
+QUESTION IT ANSWERS.  Does a controlled host stressor, applied only during one arm, change the
+GUEST outcome of a named recipe?  #1938's acceptance is "host load stops changing guest
+outcomes"; this is the instrument that scores it.  It runs N interleaved arms of one profile
+under two or more load CONDITIONS and reports, per arm, only in-band guest observables.
+
+CONDITIONS (``--condition [NAME=]SPEC``, repeatable, first one is the baseline):
+  quiet                       no stressor (load is still recorded by ns-loadgate)
+  cpu:<n>|cpu:perf            n pure-spin worker processes (cpu:perf = performance cores),
+                              reaped by their own PIDs.  Option lead=<s> starts them <s>
+                              seconds BEFORE launch so load5 has risen; default: at launch.
+  sigstop:<stop_ms>/<run_ms>  duty-cycle SIGSTOP/SIGCONT of the EMULATOR pid only, resolved
+                              from the slot lease's emu_pid (never by name).  NOTE THE ORDER:
+                              STOP first.  #1608's "20/80" meant run 20 / stop 80, which is
+                              ``sigstop:80/20`` here; the plan prints the stopped fraction so
+                              the two can never be confused silently.  Options:
+                                after=start | after=delay:<s> | after=marker:<text> |
+                                after=marker:sel7 (the #1608 "first post-publish sel 7" line)
+                                window=<s>  stop throttling <s> after the trigger
+  Common options (comma-separated after the spec): timeout=<s> (per-cell wall timeout),
+  bite=<key><op><num> (void the arm unless the stimulus receipt shows it bit; keys are
+  gclk.<field> from a ``[GCLK] ... ratio=`` receipt, stim.<field> from the harness's own
+  stimulus record, load.during_max), clean=0|1 (see HOST HYGIENE; default 1 for quiet,
+  0 otherwise), and ``--cond-env NAME K=V`` adds env to one condition.
+
+WHAT IS SCORED (never wall time, never pixels, never log text for identity):
+  * ticks-at-READY: guest Ticks (0x16a) printed by the ``[READY] desktop settled ... ticks=``
+    line -- the primary per-arm number (#1981 acceptance design);
+  * milestones [SYSV] / [BOOT] idle / [READY] reached;
+  * host faults (a bare ``SIGSEGV``/``SIGBUS`` line, ``[GUEST-DATA-MMU] FATAL pc=``);
+  * DSErrCode [$AF0]: final value from the exit RAM dump (NS_EXIT_RAMDUMP, file offset = PA),
+    plus the ``[UI-AUTH] BYTES field=candidate_AF0`` sample transitions when NS_UI_AUTH armed
+    them (VM-on only).  0000->ffff is initialisation, not an error.
+  * exit reason, BOOT-VERDICT if the profile asserts one, a detlog path if NS_DETLOG armed.
+GUEST-TIME CAP (#2003, ``--guest-cap ticks:N`` or ``--guest-cap work:N``).  A wall timeout
+censors a slow-but-identical arm (#1608; #1883's 229-461 s spread on one binary), so the cap that
+ENDS an arm can instead be a guest point: the harness passes ``NS_GUEST_CAP`` to every arm and the
+emulator stops itself cleanly when guest Ticks at 0x16a (``ticks``) or the #1950 work counter
+(``work``, needs ``NS_VIRT_TICK=icount``, refused otherwise) reaches N, printing
+``[GUEST-CAP] REACHED``.  An arm the cap ends is SCORED at the milestone it had reached by then
+(a guest outcome at a fixed guest point, not a timeout).  The wall ``--timeout`` stays as the
+backstop, and an arm the WALL ends is still CENSORED / FATAL-HARNESS exactly as before.  Each
+arm records ``ended_by`` (ready-stop, guest-cap:ticks|work, host-fault, detlog-budget:records|work,
+wall-timeout, guest-exit) so the report says which cap ended it.  A ticks cap is only as
+load-independent as the clock driving Ticks (host-paced unless NS_GUEST_CLOCK / NS_VIRT_TICK
+pace it); a work cap is load-independent by construction but its unit is not equal work across
+lanes (ns_virt_tick.h).
+Guest-progress-rate witnesses (diagnostic, NOT scored): ticks-at-READY per harness-observed
+wall second, [RATE-HEALTH] blocks/s and cpu_per_wall, [VIRT-TICK] REPORT, [GCLK] receipt, and
+[TICK-HEALTH] tick lateness in both domains (#1938): ``tickhost.<field>`` is the host-clock
+(real-time) line and ``tickpaced.<field>`` the paced-clock one, both usable in ``bite=``.  Under
+an armed guest clock only tickhost is a real-time check; the paced line judges the clock by itself.
+
+RUN IDENTITY is the slot lease, bound with exact_lease_identity() from
+guest-file-mapping-probe/run_acceptance.py (HOW-WE-WORK) plus two liveness clauses: emu_pid is
+alive and the lease start is at or after this harness's own launch stamp.  A run that cannot be
+bound is FATAL-HARNESS, which is a non-scored outcome and never one of the guest nulls.
+
+HOST HYGIENE (#1938: a parallel agent's builds pushed quiet cells to load5 11-17.5).  A matrix
+with any clean=1 cell carries ``measurement=1`` in every arm's /tmp/ns-boot-lock owner file and
+holds /tmp/ns-measurement-lease (``--measurement-lease``) across the whole matrix, including gaps
+between arms.  An all-clean=0 outcome-only matrix keeps the boot lock but omits both measurement
+markers; its timing-band acceptance is UNMEASURED.  Independently, a COMPILER CENSUS samples host
+processes (clang/cc1/cc1plus/ld/ld64/ccache/make/gcc/g++, and ``-m unittest``/pytest runners)
+once before launch, every --census-interval seconds during the arm and once after, excluding
+this harness's own process tree.  In a clean cell a foreign one seen pre-launch or during the
+arm makes the arm VOID-CONTAMINATED -- non-scored, like FATAL-HARNESS; a clean cell whose
+census could not be read at all is FATAL-HARNESS.  The census is sampled: a compile that fits
+between two samples is not seen.
+
+VERDICTS.  Per condition pair: SAME-OUTCOME / DIFFERENT-OUTCOME / FATAL-HARNESS (plus CENSORED
+under --timeout-policy censored).  Per non-baseline cell: PASS / FAIL / UNMEASURED /
+FATAL-HARNESS against the baseline band of ticks-at-READY (band = baseline spread x2, minimum
++/-10% of the baseline median).  n is always printed; no rate is printed for n < 3.
+
+WHAT IT CANNOT TELL APART.  A DIFFERENT-OUTCOME whose baseline cell itself varies is flagged
+NOT-ATTRIBUTABLE.  A stressor that did not bite looks like a pass unless a bite= rule is set.
+Harness-observed wall offsets are diagnostic only.  The SIGSTOP stimulus also stops the
+emulator's host threads (tick, pump, audio), so it is not a model of CPU contention alone.
+
+SAFETY.  A stopped emulator left behind is a severe bug: every SIGSTOP path SIGCONTs in a
+finally block, an atexit hook and SIGTERM/SIGINT/SIGHUP handlers repeat it, and a separate
+guardian process SIGCONTs the lease-verified pid if this harness dies by any means (including
+SIGKILL), because it watches a pipe that only this process holds open.  Throttling always ends
+at least 15 s before the wrapper's own timeout so its SIGTERM is never held pending.
+
+Subcommands: ``run`` (default), ``throttle`` (standalone lease-keyed SIGSTOP stimulus, the
+#1608 throttle.py port), ``classify`` (score retained boot.logs offline).
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_SS = HERE.parent
+DEFAULT_BINARY = REPO_SS / "src" / "Unix" / "SheepShaver"
+# #2081 item 2: content-addressed, read-only copies of the binary a matrix was registered on.
+DEFAULT_BIN_STORE = Path(os.environ.get("NS_BIN_STORE", "/Users/Shared/macemu/bin-store"))
+DEFAULT_SHEEP = HERE / "sheep"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from sheeplib.dumps import dumps_root  # noqa: E402  (default --evidence parent, #3646)
+sys.path.insert(0, str(REPO_SS / "e2e"))
+from sse2e import vm_policy  # noqa: E402
+DEFAULT_LOADGATE = HERE / "ns-loadgate.sh"
+DEFAULT_SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
+DEFAULT_LOCK_ROOT = Path("/tmp/ns-boot-lock")
+# Same default and env override as ns-measurement-lease.sh, which is what builds/gates read.
+DEFAULT_MEASUREMENT_LEASE = Path(os.environ.get("NS_MEASUREMENT_LEASE", "/tmp/ns-measurement-lease"))
+MAX_SLOT = 7                     # ss-slot-boot.sh MAX_SLOT
+RTC_EPOCH_DEFAULT = "3061152000"  # the #1938 pin (docs/TESTING.md)
+SEL7_MARKER = "FIRST POST sel= 7 "  # #1608 throttle.py SEL7 alias: first post-publish VMMarkResident
+THROTTLE_END_MARGIN_S = 15.0     # throttling stops this long before the wrapper timeout
+VM_PIN_NAME, VM_PIN_VALUE = "NS_M18_GUEST_VM_OFF", "1"
+INSTALLER_ASSET_ENV = "NS_SHEEP_ISO_922"
+
+MILESTONES = ("NONE", "SYSV", "BOOT-IDLE", "READY")
+
+
+class Harness(Exception):
+    """A harness refusal.  Becomes FATAL-HARNESS; never a guest result."""
+
+
+# --------------------------------------------------------------------------------------------
+# Conditions and the plan
+# --------------------------------------------------------------------------------------------
+
+@dataclass
+class Condition:
+    name: str
+    kind: str                      # quiet | cpu | sigstop
+    spec: str
+    workers: int = 0
+    lead_s: float = 0.0
+    stop_ms: int = 0
+    run_ms: int = 0
+    after: str = "start"           # start | delay:<s> | marker:<text>
+    window_s: float | None = None
+    timeout_s: int | None = None
+    bite: str | None = None
+    env: dict = field(default_factory=dict)
+    # clean=1: a foreign compiler seen by the census (pre-launch or during) makes the arm
+    # VOID-CONTAMINATED.  None = the default, which is clean for quiet cells only: in a loaded
+    # cell the stressor already dominates, so a foreign compile is recorded but not voiding.
+    clean: bool | None = None
+
+    @property
+    def is_clean(self) -> bool:
+        return self.kind == "quiet" if self.clean is None else self.clean
+
+    def describe(self) -> str:
+        if self.kind == "quiet":
+            s = "no stressor"
+        elif self.kind == "cpu":
+            s = f"{self.workers} spin workers" + (f", started {self.lead_s:g}s before launch"
+                                                 if self.lead_s else ", started at launch")
+        else:
+            frac = self.stop_ms / (self.stop_ms + self.run_ms)
+            s = (f"SIGSTOP {self.stop_ms} ms / run {self.run_ms} ms (stopped {frac:.0%}) "
+                 f"on lease emu_pid, after={self.after}"
+                 + (f", window={self.window_s:g}s" if self.window_s else ", until end"))
+        if self.timeout_s:
+            s += f"; timeout={self.timeout_s}s"
+        if self.bite:
+            s += f"; bite rule {self.bite}"
+        s += "; clean (foreign compiler voids the arm)" if self.is_clean else ""
+        if self.env:
+            s += "; env " + " ".join(f"{k}={v}" for k, v in sorted(self.env.items()))
+        return s
+
+
+def perf_cores() -> int:
+    for key in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+        try:
+            out = subprocess.run(["sysctl", "-n", key], capture_output=True, text=True,
+                                 check=False).stdout.strip()
+            if out.isdigit() and int(out) > 0:
+                return int(out)
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+_BITE_RE = re.compile(r"^([a-z]+\.[A-Za-z0-9_]+)(<=|>=|<|>|==|!=)(-?[0-9.]+)$")
+
+
+def parse_condition(text: str) -> Condition:
+    """``[NAME=]KIND[:ARGS][,opt=val...]`` -> Condition.  Refuses anything it cannot read."""
+    name = None
+    body = text
+    m = re.match(r"^([A-Za-z][A-Za-z0-9_-]*)=(.*)$", text)
+    if m:
+        name, body = m.group(1), m.group(2)
+    parts = body.split(",")
+    head, opts = parts[0], parts[1:]
+    kind, _, arg = head.partition(":")
+    c = Condition(name=name or "", kind=kind, spec=text)
+    if kind == "quiet":
+        if arg:
+            raise ValueError(f"quiet takes no argument: {text!r}")
+    elif kind == "cpu":
+        if arg == "perf":
+            c.workers = perf_cores()
+        elif arg.isdigit() and int(arg) > 0:
+            c.workers = int(arg)
+        else:
+            raise ValueError(f"cpu needs a positive worker count or 'perf': {text!r}")
+    elif kind == "sigstop":
+        mm = re.fullmatch(r"(\d+)/(\d+)", arg)
+        if not mm or int(mm.group(1)) <= 0 or int(mm.group(2)) <= 0:
+            raise ValueError(f"sigstop needs <stop_ms>/<run_ms>, both > 0: {text!r}")
+        c.stop_ms, c.run_ms = int(mm.group(1)), int(mm.group(2))
+    else:
+        raise ValueError(f"unknown condition kind {kind!r} in {text!r}")
+    for opt in opts:
+        key, eq, val = opt.partition("=")
+        if not eq:
+            raise ValueError(f"option {opt!r} in {text!r} is not key=value")
+        if key == "timeout":
+            if not val.isdigit() or int(val) <= 0:
+                raise ValueError(f"timeout must be a positive integer: {text!r}")
+            c.timeout_s = int(val)
+        elif key == "bite":
+            if not _BITE_RE.match(val):
+                raise ValueError(f"bite rule must be <scope.key><op><number>: {val!r}")
+            c.bite = val
+        elif key == "clean":
+            if val not in ("0", "1"):
+                raise ValueError(f"clean must be 0 or 1: {text!r}")
+            c.clean = val == "1"
+        elif key == "lead" and kind == "cpu":
+            c.lead_s = float(val)
+        elif key == "after" and kind == "sigstop":
+            if val == "start":
+                c.after = "start"
+            elif val.startswith("delay:"):
+                float(val[6:])
+                c.after = val
+            elif val.startswith("marker:") and len(val) > 7:
+                c.after = "marker:" + (SEL7_MARKER if val[7:] == "sel7" else val[7:])
+            else:
+                raise ValueError(f"after= must be start, delay:<s> or marker:<text>: {val!r}")
+        elif key == "window" and kind == "sigstop":
+            c.window_s = float(val)
+            if c.window_s <= 0:
+                raise ValueError("window must be > 0")
+        else:
+            raise ValueError(f"option {key!r} is not valid for {kind}: {text!r}")
+    if not c.name:
+        c.name = {"quiet": "Q", "cpu": "L", "sigstop": "S"}[kind]
+    return c
+
+
+def parse_env_assignment(text: str) -> tuple[str, str]:
+    """ONE K=V (the sheep --env contract, #1973): refuse a value carrying a second assignment."""
+    key, eq, val = text.partition("=")
+    if not eq or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        raise ValueError(f"not a K=V assignment: {text!r}")
+    if re.search(r"\s[A-Za-z_][A-Za-z0-9_]*=", val):
+        raise ValueError(f"{text!r} carries a second assignment; pass one K=V per flag")
+    return key, val
+
+
+@dataclass
+class Arm:
+    index: int
+    rep: int
+    cond: str
+    label: str
+    timeout_s: int
+    env: dict
+    slot: int | None = None
+
+
+RECIPES = {
+    # VM-off Finder anchor: ROM 9.0.1 (v02.27) x VM off x the q314 COW clone sheep makes.
+    "vmoff-finder": {
+        "profile": "heavy-finder-v0227", "timeout": 300, "env": {},
+        "vm_arm": "forced-stub",
+        "arm": "ROM 9.0.1 (v02.27) x VM off x per-run clone of disk-ata-921 (q314)",
+    },
+    # FINDER-VM-ON-RECIPE.md section 1.3, minus the capture harness (no VNC client connects;
+    # scored from in-band log witnesses only, as that section requires).
+    "vmon-finder": {
+        "profile": "heavy-finder-v0227-vmon", "timeout": 900, "convergence": True,
+        "vm_arm": "guest-on",
+        "env": {k: v for k, v in (x.split("=", 1) for x in (
+            "NS_M18_INTERP_EMULOP_DEPTH1=1 NS_TERM_DUMP=1 NS_VM_SELECTOR_CENSUS=1 NS_UI_AUTH=1 "
+            "NS_M18_ARENA_PAST_RAM_FAULT=1 NS_M18_EDP_REDIRECT=1 "
+            "NS_M18_EDP_REDIRECT_ALLOW_IPL_MIRROR=1 NS_M18_DATA_TXN_HOST_APERTURE=1 "
+            "NS_FATAL_EXIT_DUMPS=1 NS_M18_ARENA_PAST_RAM_FAULT_FLOOR=bank0 "
+            "NS_MEMRETRY_TOKEN_ROUTE=1 NS_M18_APR_EXT_BOUND=logical "
+            "NS_M18_COMPOSITE_APERTURE_WRITES=1 NS_M18_HLE_GUEST_BUFFER_XLATE=1").split())},
+        "arm": "ROM 9.0.1 (v02.27) x VM on x per-run clone of photoshop701-clean-benchmark-v2",
+    },
+    "newworld-e2e-v0228": {
+        "profile": "newworld-e2e-v0228", "timeout": 240,
+        "env": {VM_PIN_NAME: VM_PIN_VALUE},
+        # Without --media, sheep would clone the profile's inherited disk-ata-921.
+        "media_asset": "iso-922",
+        "arm": "Mac OS 9.2.2 (v02.28) x Coherent hybrid VM-off x per-run iso-922 ATA wrapper",
+    },
+}
+
+
+def build_plan(conds: list[Condition], n: int, prefix: str, base_timeout: int,
+               base_env: dict, order: str = "interleaved") -> list[Arm]:
+    if n < 1:
+        raise ValueError("n must be >= 1")
+    names = [c.name for c in conds]
+    if len(set(names)) != len(names):
+        raise ValueError(f"condition names must be unique: {names}")
+    if len(conds) < 2:
+        raise ValueError("an A/B needs at least two conditions")
+    if order == "interleaved":
+        seq = [(r, c) for r in range(1, n + 1) for c in conds]
+    elif order == "blocked":
+        seq = [(r, c) for c in conds for r in range(1, n + 1)]
+    elif order == "abba":
+        seq = []
+        for r in range(1, n + 1):
+            seq += [(r, c) for c in (conds if r % 2 else list(reversed(conds)))]
+    else:
+        raise ValueError(f"unknown order {order!r}")
+    arms = []
+    for i, (r, c) in enumerate(seq):
+        env = dict(base_env)
+        env.update(c.env)
+        arms.append(Arm(index=i, rep=r, cond=c.name, label=f"{prefix}-{c.name}{r}",
+                        timeout_s=c.timeout_s or base_timeout, env=env))
+    return arms
+
+
+def host_hygiene_mode(conds: list[Condition], arms: list[Arm]) -> str:
+    """Protect the whole matrix if any planned arm needs a clean compiler census.
+
+    A build in the gap before a clean arm can overlap that arm, so deciding per arm
+    would silently defeat clean=1.  All-clean=0 still records compiler exposure but
+    does not ask other agents to stop building or imply a qualified timing result.
+    """
+    by_name = {c.name: c for c in conds}
+    return ("clean-cell-protected" if any(by_name[a.cond].is_clean for a in arms)
+            else "outcome-only")
+
+
+PIN_DROP = re.compile(r"^\s*(nosound|autorepair|ether|nonet|seriala|serialb)(\s|$)")
+
+# The ss-slot-boot.sh built-in newworld default, spelled out so the pins can be appended to it
+# (a --prefs template replaces the built-in wholesale).
+BUILTIN_PREFS = """\
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+bootdriver -62
+ramsize 268435456
+nogui true
+machine newworld
+"""
+
+
+def pinned_prefs(base_text: str) -> str:
+    """docs/TESTING.md pin set: nosound true, autorepair false, no ether/serial lines."""
+    # Comments and blanks are dropped: the template's provenance is recorded in plan.txt, and
+    # the generated prefs then carry only lines the emulator reads.
+    kept = [ln for ln in base_text.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#") and not PIN_DROP.match(ln)]
+    kept += ["nosound true", "autorepair false"]
+    return "\n".join(kept) + "\n"
+
+
+def profile_prefs_template(profile: str) -> Path | None:
+    """The PREFS= line of a profile, following INHERIT=, or None for the built-in default."""
+    seen = set()
+    name = profile
+    while name and name not in seen:
+        seen.add(name)
+        path = HERE / "boot-profiles" / f"{name}.profile"
+        if not path.is_file():
+            raise Harness(f"profile {name!r} not found at {path}")
+        prefs = inherit = None
+        for ln in path.read_text().splitlines():
+            if ln.startswith("PREFS="):
+                prefs = ln[6:].strip().strip("'\"")
+            elif ln.startswith("INHERIT="):
+                inherit = ln[8:].strip().strip("'\"")
+        if prefs:
+            p = Path(prefs)
+            return p if p.is_absolute() else REPO_SS.parent / p
+        name = inherit
+    return None
+
+
+def profile_sets_env(profile: str, name: str) -> bool:
+    """True when the profile or anything it INHERITs names `name` in ENV= or UNSET=."""
+    seen = set()
+    cur = profile
+    while cur and cur not in seen:
+        seen.add(cur)
+        path = HERE / "boot-profiles" / f"{cur}.profile"
+        if not path.is_file():
+            return False
+        inherit = None
+        for ln in path.read_text().splitlines():
+            if ln.startswith(("ENV=", "UNSET=")) and re.search(rf"\b{name}\b", ln):
+                return True
+            if ln.startswith("INHERIT="):
+                inherit = ln[8:].strip().strip("'\"")
+        cur = inherit
+    return False
+
+
+def pin_vm_policy(base_env: dict, conds, profile: str, vm_arm) -> bool:
+    """#3451: a load A/B is a timing lane, so it pins the explicit hybrid VM policy
+    (NS_M18_GUEST_VM_OFF=1). Since #3451 an unset value boots the 256 MiB exact-v02.28 Coherent
+    profiles VM-on, which would silently move a load comparison against older evidence.
+    Never overrides a declared VM arm (--vm-arm, which requires explicit route flags), an
+    explicit --env or condition value, or a profile that names the variable. Returns whether
+    it pinned."""
+    if vm_arm or VM_PIN_NAME in base_env or any(VM_PIN_NAME in c.env for c in conds):
+        return False
+    if profile_sets_env(profile, VM_PIN_NAME):
+        return False
+    base_env[VM_PIN_NAME] = VM_PIN_VALUE
+    return True
+
+
+def admit_vm_arm(expected: str, image: Path, profile: str, arms: list[Arm],
+                 sheep: Path = DEFAULT_SHEEP) -> dict:
+    """Bind a declared VM arm to the source medium and the launch route before a boot.
+
+    A profile name and its VM label are prose.  Read the guest-authored preference and
+    the slot wrapper's resolved profile instead: otherwise a VM-on-saved System with
+    the default StartVM stub can masquerade as a normal VM-off timing control (#1897).
+    This preflight does not prove what happened inside a subsequently launched guest.
+    """
+    resolved = subprocess.run([str(HERE / "ss-slot-boot.sh"), "--print-resolved",
+                               "--profile", profile], capture_output=True, text=True)
+    if resolved.returncode:
+        raise Harness(f"VM arm: cannot resolve profile {profile}: {resolved.stderr.strip()}")
+    fields = dict(line.split("=", 1) for line in resolved.stdout.splitlines() if "=" in line)
+    source = fields.get("ata_image", "")
+    if not source or source == "<unset>":
+        raise Harness("VM arm: resolved profile has no ATA source image")
+    source_path = Path(source)
+    if not source_path.is_absolute():
+        asset = subprocess.run([str(sheep), "resolve", source], capture_output=True, text=True)
+        if asset.returncode:
+            raise Harness(f"VM arm: cannot resolve ATA asset {source}: {asset.stderr.strip()}")
+        source_path = Path(asset.stdout.strip())
+    try:
+        if not image.is_file() or not source_path.is_file() or not image.samefile(source_path):
+            raise Harness(f"VM arm: --vm-image {image} is not profile ATA source {source_path}")
+    except OSError as exc:
+        raise Harness(f"VM arm: cannot identify source image: {exc}") from exc
+    pref = subprocess.run([sys.executable, str(HERE / "vm-pref-record.py"),
+                           str(image), "--json"], capture_output=True, text=True)
+    if pref.returncode != 0:
+        raise Harness(f"VM arm: guest preference unreadable or absent (exit {pref.returncode}): "
+                      f"{pref.stdout.strip()} {pref.stderr.strip()}")
+    try:
+        record = json.loads(pref.stdout)
+    except json.JSONDecodeError as exc:
+        raise Harness(f"VM arm: invalid preference receipt: {exc}") from exc
+    try:
+        raw_record = bytes.fromhex(record["vm_record"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Harness("VM arm: preference receipt lacks valid record bytes") from exc
+    if len(raw_record) != 38 or int.from_bytes(raw_record[2:4], "big") & ~3:
+        raise Harness("VM arm: preference record length or flag bits are ambiguous")
+    if (record.get("vm_on") is not (expected != "guest-off") or
+            bool(raw_record[3] & 1) is not record.get("vm_on")):
+        raise Harness(f"VM arm: {expected} disagrees with guest-authored 'vm  ' record: "
+                      f"{record.get('verdict', record)}")
+    profile_env = {}
+    for assignment in shlex.split(fields.get("env_defaults", "") + " " + fields.get("env", "")):
+        key, value = parse_env_assignment(assignment)
+        profile_env[key] = value
+    for arm in arms:
+        effective = dict(profile_env, **arm.env)
+        vm_off = effective.get("NS_M18_GUEST_VM_OFF")
+        offerr = effective.get("NS_M18_VM_OFF_VMOFFERR", "0")
+        if vm_off not in ("0", "1") or offerr not in ("0", "1"):
+            raise Harness(f"VM arm: {arm.label} needs explicit 0/1 VM route flags")
+        wanted = {"guest-on": ("0", "0"), "guest-off": ("0", "0"),
+                  "forced-stub": ("1", "0")}[expected]
+        if (vm_off, offerr) != wanted:
+            raise Harness(f"VM arm: {arm.label} route {(vm_off, offerr)} disagrees with "
+                          f"{expected}; expected {wanted}")
+    return {"mode": expected, "image": str(image.resolve()),
+            "record": record, "profile_ata_source": str(source_path.resolve()),
+            "route_flags": {"NS_M18_GUEST_VM_OFF": wanted[0],
+                            "NS_M18_VM_OFF_VMOFFERR": wanted[1]}}
+
+
+# --------------------------------------------------------------------------------------------
+# Boot lock (/tmp/ns-boot-lock, README-slots "owner file, and when a lock is dead")
+# --------------------------------------------------------------------------------------------
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def read_kv(path: Path) -> dict:
+    out = {}
+    try:
+        for ln in path.read_text(errors="replace").splitlines():
+            k, eq, v = ln.partition("=")
+            if eq:
+                out[k.strip()] = v
+    except OSError:
+        pass
+    return out
+
+
+class BootLock:
+    """Atomic-mkdir lock with a mandatory pid/started/purpose owner file.
+
+    Never steals a LIVE lock; reclaims a DEAD one only after the 60 s re-read, and an
+    UNATTRIBUTED one only when the directory is older than 16 minutes -- the README-slots
+    procedure, including the reclaim record.  Releases only a lock whose owner pid is ours.
+    """
+
+    def __init__(self, root: Path = DEFAULT_LOCK_ROOT, grace_s: float = 60.0,
+                 unattributed_age_s: float = 16 * 60, poll_s: float = 10.0, log=print,
+                 measurement: bool = False):
+        self.root = root
+        # measurement=1 asks builds/gates to wait (README-slots).  The matrix
+        # needs that protection only when at least one planned cell is clean=1.
+        self.measurement = measurement
+        self.grace_s = grace_s
+        self.unattributed_age_s = unattributed_age_s
+        self.poll_s = poll_s
+        self.log = log
+        self.held = False
+        self.reclaimed: dict | None = None
+
+    def classify(self) -> str:
+        owner = read_kv(self.root / "owner")
+        pid = owner.get("pid", "")
+        if pid.isdigit():
+            return "LIVE" if _pid_alive(int(pid)) else "DEAD"
+        try:
+            age = time.time() - self.root.stat().st_mtime
+        except FileNotFoundError:
+            return "GONE"
+        return "UNATTRIBUTED-OLD" if age > self.unattributed_age_s else "UNATTRIBUTED"
+
+    def _write_owner(self, purpose: str, expires: dt.datetime, rundir: str):
+        now = dt.datetime.now().astimezone()
+        lines = [f"pid={os.getpid()}", f"started={now.isoformat(timespec='seconds')}",
+                 f"purpose={purpose}", f"expires={expires.isoformat(timespec='seconds')}",
+                 "agent=ns-load-ab", f"rundir={rundir}"]
+        if self.measurement:
+            lines.append("measurement=1")
+        if self.reclaimed:
+            lines += [f"{k}={v}" for k, v in self.reclaimed.items()]
+        (self.root / "owner").write_text("\n".join(lines) + "\n")
+
+    def acquire(self, purpose: str, expires: dt.datetime, rundir: str, wait_cap_s: float):
+        t0 = time.monotonic()
+        announced = None
+        while True:
+            try:
+                os.mkdir(self.root)
+            except FileExistsError:
+                state = self.classify()
+                if state in ("DEAD", "UNATTRIBUTED-OLD"):
+                    self._reclaim(state)
+                    continue
+                if state == "GONE":
+                    continue
+                if announced != state:
+                    owner = read_kv(self.root / "owner")
+                    self.log(f"[ns-load-ab] boot lock held ({state}): pid={owner.get('pid')} "
+                             f"purpose={owner.get('purpose')!r} expires={owner.get('expires')}; waiting")
+                    announced = state
+                if time.monotonic() - t0 > wait_cap_s:
+                    raise Harness(f"boot lock not acquired within {wait_cap_s:.0f}s "
+                                  f"(held {state}); a live lock is never stolen")
+                time.sleep(self.poll_s)
+                continue
+            self._write_owner(purpose, expires, rundir)
+            # The lock has no queue: re-read to be sure the owner file we act on is ours.
+            if read_kv(self.root / "owner").get("pid") != str(os.getpid()):
+                raise Harness("boot lock owner file is not ours after mkdir")
+            self.held = True
+            return
+
+    def _reclaim(self, state: str):
+        before = (self.root / "owner").read_text(errors="replace") if (self.root / "owner").exists() else ""
+        time.sleep(self.grace_s)
+        after = (self.root / "owner").read_text(errors="replace") if (self.root / "owner").exists() else ""
+        if after != before or self.classify() not in ("DEAD", "UNATTRIBUTED-OLD"):
+            return  # it was not dead; back to waiting
+        kv = read_kv(self.root / "owner")
+        now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        self.reclaimed = {"reclaimed_from_pid": kv.get("pid", "none"),
+                          "reclaimed_started": kv.get("started", "unknown"),
+                          "reclaimed_at": now}
+        shutil.rmtree(self.root, ignore_errors=True)
+        with open(str(self.root) + ".reclaims", "a") as fh:
+            fh.write(f"{now} ns-load-ab pid={os.getpid()} reclaimed {state} lock: "
+                     + " ".join(f"{k}={v}" for k, v in kv.items()) + "\n")
+        self.log(f"[ns-load-ab] reclaimed {state} boot lock: {self.reclaimed}")
+
+    def release(self):
+        if not self.held:
+            return
+        if read_kv(self.root / "owner").get("pid") == str(os.getpid()):
+            shutil.rmtree(self.root, ignore_errors=True)
+        self.held = False
+
+
+class MatrixMeasurementLease:
+    """The matrix-scope ``measurement=1`` marker (default /tmp/ns-measurement-lease).
+
+    WHY A SECOND FILE.  The boot lock is released between arms so other agents' boots can
+    interleave; a build started in that gap would still run through the NEXT arm.  This file
+    lives for the whole matrix and blocks only builds/gates that call ns-measurement-lease.sh,
+    never boots.  It is advisory and cooperative, like the boot lock: it never overwrites a
+    marker whose pid is alive (another matrix holds it -- the boot lock still serialises the
+    arms), replaces a dead one, and removes only a file whose pid is ours.
+    """
+
+    def __init__(self, path: Path, log=print):
+        self.path = path
+        self.log = log
+        self.held = False
+        self.gate_holder = None
+
+    def hold_gates(self, purpose: str) -> None:
+        """Ken's decision 3 (2026-11-08): before measurement=1 is published, running gate runs
+        finish and no new one is admitted until release() or the 45-min cap (ns-host-lease
+        gate-hold). Publishing first would make a running gate's build wait on the marker
+        while this waits on that gate. A drain that does not finish within NS_HOST_WAIT is
+        logged and the matrix proceeds, as before this hold existed; the compiler census
+        still voids a contaminated clean cell."""
+        try:
+            out = subprocess.run([str(HERE / "ns-host-lease"), "gate-hold", "--owner-pid",
+                                  str(os.getpid()), "--purpose", purpose[:200]],
+                                 text=True, capture_output=True)
+        except OSError as exc:
+            self.log(f"[ns-load-ab] gate-hold unavailable ({exc}); gates are NOT held off")
+            return
+        m = re.search(r"GATE-HOLD holder_pid=(\d+) result=(\S+)", out.stdout)
+        if m:
+            self.gate_holder = int(m.group(1))
+        if out.returncode != 0:
+            self.log(f"[ns-load-ab] gate runs did not drain ({out.stderr.strip()}); "
+                     "proceeding -- the compiler census voids a contaminated clean cell")
+        else:
+            self.log(f"[ns-load-ab] {out.stderr.strip()}")
+
+    def acquire(self, purpose: str, expires: dt.datetime):
+        cur = read_kv(self.path)
+        pid = cur.get("pid", "")
+        if pid.isdigit() and int(pid) != os.getpid() and _pid_alive(int(pid)):
+            self.log(f"[ns-load-ab] matrix measurement lease already held by live pid {pid} "
+                     f"({cur.get('purpose')!r}); not overwriting it")
+            return
+        self.hold_gates(purpose)
+        now = dt.datetime.now().astimezone()
+        tmp = self.path.with_name(self.path.name + f".{os.getpid()}.tmp")
+        tmp.write_text("\n".join([
+            f"pid={os.getpid()}", f"started={now.isoformat(timespec='seconds')}",
+            f"purpose={purpose}", f"expires={expires.isoformat(timespec='seconds')}",
+            "agent=ns-load-ab", "measurement=1"]) + "\n")
+        os.replace(tmp, self.path)
+        self.held = True
+
+    def release(self):
+        if self.held and read_kv(self.path).get("pid") == str(os.getpid()):
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+        self.held = False
+        if self.gate_holder is not None:
+            try:
+                os.kill(self.gate_holder, signal.SIGTERM)   # gates resume now, not at our exit
+            except ProcessLookupError:
+                pass
+            self.gate_holder = None
+
+
+# --------------------------------------------------------------------------------------------
+# Compiler census (#1938 host hygiene)
+# --------------------------------------------------------------------------------------------
+#
+# WHY.  On 2026-09-24 (#1938 arm-1 RESULT comment, VERIFIED) a parallel agent's builds/gates
+# ran during a pre-registered matrix and pushed its quiet cells to load5 11-17.5.  load5 cannot
+# witness that in a loaded cell -- the stressor IS the load -- so the census names the
+# contaminant directly: compiler/linker/test-runner processes from ANOTHER process tree.
+#
+# WHAT IT DOES NOT ESTABLISH.  It is sampled (every --census-interval seconds, plus one sample
+# before launch and one after).  A compile that starts and ends between two samples is not
+# seen, so a clean census means "no foreign compiler at N samples", never "no compile ran".
+# It classifies by process name and argv; a renamed compiler or an unlisted heavy workload
+# (a video encode, a browser) is not a compiler to it -- ns-loadgate's load record is the
+# witness for load in general.
+
+CENSUS_NAMES = {
+    "clang": "clang", "clang++": "clang", "cc": "cc", "c++": "c++", "gcc": "gcc",
+    "g++": "g++", "cc1": "cc1", "cc1plus": "cc1plus", "cc1obj": "cc1obj", "ld": "ld",
+    "ld64": "ld64", "ld-classic": "ld64", "ccache": "ccache", "make": "make", "gmake": "make",
+}
+# A test runner is recognised by argv, because its process name is just "Python".
+_TEST_RUNNER_RE = re.compile(r"(?:^|\s)-m\s+(unittest|pytest)(?:\s|$)|(?:^|[\s/])(pytest|py\.test)(?:\s|$)")
+
+
+def census_name(ucomm: str, args: str) -> str | None:
+    """The census class of one process, or None.  ucomm is ps's accounting name (no path)."""
+    base = os.path.basename(ucomm.strip())
+    if base in CENSUS_NAMES:
+        return CENSUS_NAMES[base]
+    argv0 = os.path.basename(args.split(" ", 1)[0]) if args else ""
+    if argv0 in CENSUS_NAMES:
+        return CENSUS_NAMES[argv0]
+    m = _TEST_RUNNER_RE.search(args or "")
+    if m:
+        return "unittest" if m.group(1) == "unittest" else "pytest"
+    return None
+
+
+def parse_ps(comm_text: str, args_text: str) -> dict[int, dict]:
+    """Join ``ps -axo pid=,ppid=,ucomm=`` with ``ps -axo pid=,args=`` by pid.
+
+    Two calls because both ucomm and args can contain spaces, so neither can share a line
+    with the other.  A pid present in only one snapshot (it started or ended between them)
+    keeps what is known; a malformed line is skipped, never guessed.
+    """
+    rows: dict[int, dict] = {}
+    for ln in comm_text.splitlines():
+        parts = ln.strip().split(None, 2)
+        if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        rows[int(parts[0])] = {"pid": int(parts[0]), "ppid": int(parts[1]),
+                               "ucomm": parts[2] if len(parts) > 2 else "", "args": ""}
+    for ln in args_text.splitlines():
+        parts = ln.strip().split(None, 1)
+        if not parts or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid in rows:
+            rows[pid]["args"] = parts[1] if len(parts) > 1 else ""
+    return rows
+
+
+def own_tree(rows: dict[int, dict], self_pid: int) -> set[int]:
+    """self_pid, its ancestors and all its descendants: the harness's own process tree.
+
+    Ancestors count as own because a harness started from make or a test runner must not
+    void itself; descendants are sheep, the wrapper, the emulator, spin workers, loadgate.
+    """
+    own = {self_pid}
+    pid = self_pid
+    seen = set()
+    while pid in rows and pid not in seen:
+        seen.add(pid)
+        pid = rows[pid]["ppid"]
+        if pid <= 0:
+            break
+        own.add(pid)
+    children: dict[int, list[int]] = {}
+    for r in rows.values():
+        children.setdefault(r["ppid"], []).append(r["pid"])
+    stack = [self_pid]
+    while stack:
+        for c in children.get(stack.pop(), []):
+            if c not in own:
+                own.add(c)
+                stack.append(c)
+    return own
+
+
+def classify_census(rows: dict[int, dict], self_pid: int) -> dict:
+    """Count compiler/linker/test-runner processes, split into foreign and own-tree."""
+    own = own_tree(rows, self_pid)
+    foreign, own_n, by_name = [], 0, {}
+    for r in sorted(rows.values(), key=lambda x: x["pid"]):
+        name = census_name(r["ucomm"], r["args"])
+        if not name:
+            continue
+        if r["pid"] in own:
+            own_n += 1
+            continue
+        by_name[name] = by_name.get(name, 0) + 1
+        foreign.append({"pid": r["pid"], "name": name, "args": r["args"][:160]})
+    return {"foreign": len(foreign), "own": own_n, "by_name": by_name,
+            "examples": foreign[:8]}
+
+
+def ps_snapshot() -> tuple[str, str] | None:
+    a = subprocess.run(["ps", "-axo", "pid=,ppid=,ucomm="], capture_output=True, text=True,
+                       check=False)
+    b = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True,
+                       check=False)
+    if a.returncode or b.returncode or not a.stdout.strip():
+        return None
+    return a.stdout, b.stdout
+
+
+class CompilerCensus:
+    """Samples the census before launch, every interval during the arm, and after it."""
+
+    VOIDING_PHASES = ("pre", "during")   # post is recorded, not voiding: a compile first seen
+                                         # after the guest ended may have started after it
+
+    def __init__(self, interval_s: float, self_pid: int | None = None, snap=ps_snapshot):
+        self.interval_s = max(0.2, float(interval_s))
+        self.self_pid = self_pid or os.getpid()
+        self.snap = snap
+        self.samples: list[dict] = []
+        self.halt = threading.Event()
+        self.thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def sample(self, phase: str):
+        t = round(time.time(), 1)
+        try:
+            got = self.snap()
+        except OSError:
+            got = None
+        if got is None:
+            rec = {"t": t, "phase": phase, "ok": False}
+        else:
+            rec = dict(classify_census(parse_ps(*got), self.self_pid), t=t, phase=phase, ok=True)
+        with self._lock:
+            self.samples.append(rec)
+
+    def _run(self):
+        while not self.halt.wait(self.interval_s):
+            self.sample("during")
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, name="compiler-census", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.halt.set()
+        if self.thread:
+            self.thread.join(timeout=10)
+
+    def record(self) -> dict:
+        with self._lock:
+            samples = list(self.samples)
+        return census_summary(samples, self.interval_s)
+
+
+def census_summary(samples: list[dict], interval_s: float) -> dict:
+    out = {"interval_s": interval_s, "samples": {}, "unreadable": {}, "foreign_max": {},
+           "foreign_names": [], "first_foreign": None}
+    names = set()
+    for ph in ("pre", "during", "post"):
+        ss = [s for s in samples if s["phase"] == ph]
+        ok = [s for s in ss if s.get("ok")]
+        out["samples"][ph] = len(ok)
+        out["unreadable"][ph] = len(ss) - len(ok)
+        out["foreign_max"][ph] = max((s["foreign"] for s in ok), default=None)
+        for s in ok:
+            names.update(s["by_name"])
+            if s["foreign"] and out["first_foreign"] is None and ph in CompilerCensus.VOIDING_PHASES:
+                out["first_foreign"] = {"phase": ph, "t": s["t"], "by_name": s["by_name"],
+                                        "examples": s["examples"]}
+    out["foreign_names"] = sorted(names)
+    out["contaminated"] = out["first_foreign"] is not None
+    out["measured"] = sum(out["samples"][p] for p in CompilerCensus.VOIDING_PHASES) > 0
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# Stressors
+# --------------------------------------------------------------------------------------------
+
+# A pure spin that exits by itself if its parent disappears or its deadline passes, so a
+# harness that dies cannot leave spinners behind even before stop() reaps them.
+SPIN_SRC = r"""
+import os, sys, time
+parent, deadline = int(sys.argv[1]), float(sys.argv[2])
+while True:
+    for _ in range(2000000):
+        pass
+    if os.getppid() != parent or time.time() > deadline:
+        sys.exit(0)
+"""
+
+
+class CpuStressor:
+    def __init__(self, workers: int, max_lifetime_s: float, python: str = sys.executable):
+        self.workers = workers
+        self.max_lifetime_s = max_lifetime_s
+        self.python = python
+        self.procs: list[subprocess.Popen] = []
+        self.started_at: float | None = None
+        self.stopped_at: float | None = None
+
+    def start(self):
+        deadline = time.time() + self.max_lifetime_s
+        for _ in range(self.workers):
+            self.procs.append(subprocess.Popen(
+                [self.python, "-c", SPIN_SRC, str(os.getpid()), f"{deadline:.3f}"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        self.started_at = time.time()
+
+    @property
+    def pids(self) -> list[int]:
+        return [p.pid for p in self.procs]
+
+    def stop(self):
+        """Kill exactly the workers this object started, by their own PIDs, and reap them."""
+        for p in self.procs:
+            if p.poll() is None:
+                try:
+                    p.kill()
+                except ProcessLookupError:
+                    pass
+        for p in self.procs:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        if self.started_at and self.stopped_at is None:
+            self.stopped_at = time.time()
+
+    def record(self) -> dict:
+        return {"kind": "cpu", "workers": self.workers, "pids": self.pids,
+                "alive_after_stop": [p.pid for p in self.procs if p.poll() is None],
+                "started_at": self.started_at, "stopped_at": self.stopped_at}
+
+
+def process_state(pid: int) -> str:
+    """ps STAT letter(s) for pid, or '' if absent.  'T' = stopped."""
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                         text=True, check=False).stdout.strip()
+    return out
+
+
+# The guardian holds the READ end of a pipe whose only WRITE end lives in the harness.  When
+# the harness exits for any reason -- including SIGKILL, which runs no handler -- the kernel
+# closes that write end, the read returns EOF and the guardian SIGCONTs the target.  It checks
+# the lease still names the same emu_pid first, so a recycled PID is never signalled.
+GUARD_SRC = r"""
+import os, signal, sys
+pid, lease, start = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    while os.read(0, 4096):
+        pass
+except OSError:
+    pass
+def lease_names_pid():
+    if lease == "-":
+        return True
+    try:
+        kv = dict(l.split("=", 1) for l in open(lease).read().splitlines() if "=" in l)
+    except OSError:
+        return False
+    return kv.get("emu_pid") == str(pid) and kv.get("start") == start
+if lease_names_pid():
+    try:
+        os.kill(pid, signal.SIGCONT)
+    except ProcessLookupError:
+        pass
+"""
+
+
+class SigcontGuardian:
+    def __init__(self, pid: int, lease_path: str, lease_start: str, python: str = sys.executable):
+        r, w = os.pipe()
+        self.proc = subprocess.Popen([python, "-c", GUARD_SRC, str(pid), lease_path, lease_start],
+                                     stdin=r, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True,
+                                     pass_fds=())
+        os.close(r)
+        self.w = w
+
+    def disarm(self):
+        """Normal close: the guardian SIGCONTs once more (harmless) and exits."""
+        if self.w is not None:
+            os.close(self.w)
+            self.w = None
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+class SigstopThrottler:
+    """Duty-cycle SIGSTOP/SIGCONT on ONE pid, in a thread; SIGCONT is always the last word.
+
+    ``identity_ok()`` is called before every SIGSTOP; a False return ends throttling (the lease
+    rolled over, the process exited).  ``trigger()`` returns True once throttling may begin.
+    ``hard_end`` (monotonic) caps the whole stimulus.
+    """
+
+    _registry: set = set()
+    _lock = threading.Lock()
+
+    def __init__(self, pid: int, stop_ms: int, run_ms: int, identity_ok, trigger,
+                 hard_end: float, window_s: float | None = None, poll_s: float = 0.25,
+                 log=None):
+        self.pid = pid
+        self.stop_s = stop_ms / 1000.0
+        self.run_s = run_ms / 1000.0
+        self.identity_ok = identity_ok
+        self.trigger = trigger
+        self.hard_end = hard_end
+        self.window_s = window_s
+        self.poll_s = poll_s
+        self.log = log or (lambda *_: None)
+        self.halt = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.cycles = 0
+        self.stopped_total = 0.0
+        self.trigger_at: float | None = None
+        self.throttle_end: float | None = None
+        self.end_reason = "not-started"
+        self.error: str | None = None
+        self._is_stopped = False
+
+    def _cont(self):
+        try:
+            os.kill(self.pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+        self._is_stopped = False
+
+    def start(self):
+        with SigstopThrottler._lock:
+            SigstopThrottler._registry.add(self)
+        self.thread = threading.Thread(target=self._run, name=f"sigstop-{self.pid}", daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        try:
+            while not self.halt.is_set():
+                if time.monotonic() >= self.hard_end:
+                    self.end_reason = "trigger-never-seen"
+                    return
+                if self.trigger():
+                    break
+                self.halt.wait(self.poll_s)
+            if self.halt.is_set():
+                self.end_reason = "halted-before-trigger"
+                return
+            self.trigger_at = time.monotonic()
+            end = self.hard_end
+            if self.window_s:
+                end = min(end, self.trigger_at + self.window_s)
+            self.log(f"sigstop armed pid={self.pid} stop={self.stop_s*1000:.0f}ms "
+                     f"run={self.run_s*1000:.0f}ms for <= {end - self.trigger_at:.1f}s")
+            self.end_reason = "window-or-cap"
+            while time.monotonic() < end:
+                if self.halt.wait(self.run_s):
+                    self.end_reason = "halted"
+                    break
+                if not self.identity_ok():
+                    self.end_reason = "identity-lost"
+                    break
+                try:
+                    os.kill(self.pid, signal.SIGSTOP)
+                except ProcessLookupError:
+                    self.end_reason = "target-exited"
+                    break
+                self._is_stopped = True
+                a = time.monotonic()
+                try:
+                    self.halt.wait(self.stop_s)
+                finally:
+                    self._cont()
+                self.stopped_total += time.monotonic() - a
+                self.cycles += 1
+                if self.halt.is_set():
+                    self.end_reason = "halted"
+                    break
+        except Exception as exc:  # recorded; the finally still SIGCONTs
+            self.error = repr(exc)
+            self.end_reason = "error"
+        finally:
+            self._cont()
+            self.throttle_end = time.monotonic()
+
+    def stop(self):
+        self.halt.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        self._cont()
+        with SigstopThrottler._lock:
+            SigstopThrottler._registry.discard(self)
+
+    @classmethod
+    def cont_all(cls):
+        with cls._lock:
+            live = list(cls._registry)
+        for t in live:
+            t.halt.set()
+            t._cont()
+
+    def record(self) -> dict:
+        span = ((self.throttle_end or time.monotonic()) - self.trigger_at) if self.trigger_at else 0.0
+        return {"kind": "sigstop", "pid": self.pid, "stop_ms": round(self.stop_s * 1000),
+                "run_ms": round(self.run_s * 1000), "cycles": self.cycles,
+                "stopped_s": round(self.stopped_total, 3), "throttled_span_s": round(span, 3),
+                "stopped_fraction": round(self.stopped_total / span, 3) if span > 0 else 0.0,
+                "triggered": self.trigger_at is not None, "end_reason": self.end_reason,
+                "error": self.error}
+
+
+def _emergency_cont(*_):
+    SigstopThrottler.cont_all()
+
+
+atexit.register(_emergency_cont)
+
+
+# --------------------------------------------------------------------------------------------
+# Lease identity
+# --------------------------------------------------------------------------------------------
+
+def load_identity_checker():
+    """exact_lease_identity() from run_acceptance.py -- the tree's checker (HOW-WE-WORK).
+
+    Loaded lazily and injectable, the way ss-determinism-diff loads it: the module imports the
+    e2e stack (PIL, vncdotool), which offline unit tests must not require.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "ns_run_acceptance", HERE / "guest-file-mapping-probe" / "run_acceptance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.exact_lease_identity
+
+
+def process_exe(pid: int) -> str:
+    cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
+                         text=True, check=False).stdout.strip()
+    if not cmd:
+        return ""
+    try:
+        return shlex.split(cmd)[0]
+    except ValueError:
+        return cmd.split(" ")[0]
+
+
+def process_ppid(pid: int) -> int | None:
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True,
+                         text=True, check=False).stdout.strip()
+    return int(out) if out.isdigit() else None
+
+
+@dataclass
+class Identity:
+    slot: int
+    lease_path: str
+    rundir: str
+    emu_pid: int
+    wrapper_pid: int
+    start: int
+    token: str
+
+
+def bind_lease(slots_root: Path, slot: int, label: str, stamp: int, checker, binary: Path,
+               check_binary: bool = True) -> Identity | None:
+    """One attempt: None if the lease is not (yet) ours; Harness if it is ours but unbindable."""
+    lease_path = slots_root / f"slot{slot}" / "lease"
+    kv = read_kv(lease_path)
+    if kv.get("label") != label or not (kv.get("start") or "").isdigit():
+        return None
+    if int(kv["start"]) < stamp:
+        return None  # a previous run of this label/slot; ours has not published yet
+    if not (kv.get("emu_pid") or "").isdigit():
+        return None  # the wrapper publishes emu_pid after launch
+    rundir = Path(kv.get("rundir", ""))
+    try:
+        emu_pid, token = checker(rundir)
+    except Exception as exc:
+        raise Harness(f"slot{slot}: {exc}") from exc
+    if not _pid_alive(emu_pid):
+        raise Harness(f"slot{slot}: lease emu_pid {emu_pid} is not alive")
+    if check_binary:
+        exe = process_exe(emu_pid)
+        if not exe or Path(exe).resolve() != binary.resolve():
+            raise Harness(f"slot{slot}: emu_pid {emu_pid} runs {exe!r}, not {binary}")
+    wrapper = int(kv["wrapper_pid"]) if (kv.get("wrapper_pid") or "").isdigit() else -1
+    return Identity(slot=slot, lease_path=str(lease_path), rundir=str(rundir), emu_pid=emu_pid,
+                    wrapper_pid=wrapper, start=int(kv["start"]), token=token)
+
+
+def lease_still_names(ident: Identity) -> bool:
+    kv = read_kv(Path(ident.lease_path))
+    return (kv.get("emu_pid") == str(ident.emu_pid) and kv.get("start") == str(ident.start)
+            and kv.get("rundir") == ident.rundir and _pid_alive(ident.emu_pid))
+
+
+# --------------------------------------------------------------------------------------------
+# Boot-log observables and the classifier
+# --------------------------------------------------------------------------------------------
+
+READY_RE = re.compile(r"^\[READY\] desktop settled .*?\bticks=(\d+)")
+BOOT_IDLE_RE = re.compile(r"^\[BOOT\] idle frontApp='([^']*)'.*?\bticks=(\d+)")
+SYSV_RE = re.compile(r"^\[SYSV\] osVersion=(0x[0-9a-fA-F]+)")
+AF0_RE = re.compile(r"^\[UI-AUTH\] BYTES field=candidate_AF0 address=00000af0 length=2 "
+                    r"status=1 domain=\d+ hex=([0-9a-f]{4})")
+GDMMU_FATAL_RE = re.compile(r"^\[GUEST-DATA-MMU\] FATAL pc=")
+OTHER_FATAL_RE = re.compile(r"^\[([A-Z0-9_-]+)\] FATAL\b")
+CONFIG_FATAL_TAGS = {"RTC-EPOCH", "VIRT-TICK", "DETLOG", "GCLK", "GUEST-CAP"}
+RATE_RE = re.compile(r"^\[RATE-HEALTH\] windows=(\d+) span_s=([0-9.]+) blocks=(\d+) "
+                     r"overall_blocks_per_s=(\d+)")
+CPU_WALL_RE = re.compile(r"^\[RATE-HEALTH\] cpu_per_wall .*?overall=([0-9.]+)")
+VTICK_RE = re.compile(r"^\[VIRT-TICK\] REPORT (.*)$")
+# #1938: [TICK-HEALTH] lateness per domain.  domain=host is measured against the HOST clock in
+# every NS_GUEST_CLOCK mode; domain=paced against the clock the tick was scheduled in.  Last
+# line wins (the exit report follows any periodic ones).  Absent on binaries before #1938.
+TICK_DOMAIN_RE = re.compile(r"^\[TICK-HEALTH\] domain=(host|paced) (.*)$")
+DETLOG_RE = re.compile(r"^\[DETLOG\] WROTE (\S+) end=(\S+)")
+DETLOG_BUDGET_RE = re.compile(r"^\[DETLOG\] BUDGET reached(?: kind=(\w+))?")
+GCAP_ARMED_RE = re.compile(r"^\[GUEST-CAP\] ARMED kind=(\w+) cap=(\d+)")
+GCAP_REACHED_RE = re.compile(r"^\[GUEST-CAP\] REACHED ([^;]*)")   # fields end at the ';'
+GCAP_REPORT_RE = re.compile(r"^\[GUEST-CAP\] REPORT (.*)$")
+GUEST_CAP_KINDS = ("ticks", "work")
+
+
+def effective_virt_tick(env):
+    """NS_VIRT_TICK as the emulator will see it after NS_TIME_MODE expands (ns_time_mode.h).
+
+    WHY: the deterministic preset fills NS_VIRT_TICK=icount inside the emulator, only when the
+    variable is unset or empty.  Checking the raw env refused `--time-mode deterministic
+    --guest-cap work:N`, the supported spelling of a work-capped run (#2036).  Mirrors the
+    preset's fill rule only; it does not establish that the arm ARMS (the [VIRT-TICK] ARMED
+    receipt does), and an explicit override such as NS_VIRT_TICK=off still wins here as there.
+    """
+    v = env.get("NS_VIRT_TICK") or ""
+    if not v and env.get("NS_TIME_MODE") == "deterministic":
+        return "icount"
+    return v
+
+
+def parse_guest_cap(text: str) -> tuple[str, int]:
+    """``ticks:N`` | ``work:N`` -> (kind, N).  The same grammar ns_guest_cap.h accepts for
+    NS_GUEST_CAP (kind required, N a positive integer); anything else is refused here, before
+    any boot, rather than reaching the emulator as a FATAL."""
+    kind, sep, num = text.partition(":")
+    if not sep or kind not in GUEST_CAP_KINDS or not num.isdigit() or int(num) <= 0:
+        raise ValueError(f"--guest-cap must be ticks:<n> or work:<n> with n > 0: {text!r}")
+    return kind, int(num)
+KV_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*)=(\S+)")
+
+
+def _kv(text: str) -> dict:
+    return {k: v for k, v in KV_RE.findall(text)}
+
+
+def parse_boot_log(text: str) -> dict:
+    obs = {"sysv": None, "boot_idle": None, "ready_ticks": None, "ready_line": None,
+           "fault": None, "fault_detail": None, "config_fatal": None,
+           "rtc_epoch_armed": False, "af0_samples": [], "rate_health": None,
+           "cpu_per_wall": None, "virt_tick_armed": False, "virt_tick_report": None,
+           "tick_host": None, "tick_paced": None,
+           "gclk": None, "gclk_ready": None, "gclk_work": None, "gclk_work_ready": None,
+           "detlog": None, "detlog_budget": False, "detlog_budget_kind": None,
+           "guest_cap_armed": None, "guest_cap_reached": None, "guest_cap_report": None,
+           "term_dump": False,
+           "dump_done": False, "exit_ramdump": None, "boot_verdict": None}
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if obs["sysv"] is None and (m := SYSV_RE.match(ln)):
+            obs["sysv"] = m.group(1)
+        elif obs["boot_idle"] is None and (m := BOOT_IDLE_RE.match(ln)):
+            obs["boot_idle"] = {"front": m.group(1), "ticks": int(m.group(2))}
+        elif obs["ready_ticks"] is None and (m := READY_RE.match(ln)):
+            obs["ready_ticks"] = int(m.group(1))
+            obs["ready_line"] = ln.strip()
+        elif ln in ("SIGSEGV", "SIGBUS") and obs["fault"] is None:
+            ea = lines[i + 2].strip() if i + 2 < len(lines) and lines[i + 2].strip().startswith("ea ") else ""
+            obs["fault"], obs["fault_detail"] = ln, ea
+        elif GDMMU_FATAL_RE.match(ln) and obs["fault"] is None:
+            obs["fault"], obs["fault_detail"] = "GUEST-DATA-MMU-FATAL", ln[:160]
+        elif (m := OTHER_FATAL_RE.match(ln)):
+            if m.group(1) in CONFIG_FATAL_TAGS:
+                obs["config_fatal"] = obs["config_fatal"] or ln[:200]
+            elif obs["fault"] is None and m.group(1) != "GUEST-DATA-MMU":
+                obs["fault"], obs["fault_detail"] = f"FATAL:{m.group(1)}", ln[:160]
+        elif ln.startswith("[RTC-EPOCH] ARMED"):
+            obs["rtc_epoch_armed"] = True
+        elif (m := AF0_RE.match(ln)):
+            obs["af0_samples"].append(m.group(1))
+        elif (m := RATE_RE.match(ln)):
+            obs["rate_health"] = {"windows": int(m.group(1)), "span_s": float(m.group(2)),
+                                  "blocks": int(m.group(3)),
+                                  "overall_blocks_per_s": int(m.group(4))}
+        elif (m := CPU_WALL_RE.match(ln)):
+            obs["cpu_per_wall"] = float(m.group(1))
+        elif ln.startswith("[VIRT-TICK] ARMED"):
+            obs["virt_tick_armed"] = True
+        elif (m := VTICK_RE.match(ln)):
+            obs["virt_tick_report"] = _kv(m.group(1))
+        elif (m := TICK_DOMAIN_RE.match(ln)):
+            obs["tick_host" if m.group(1) == "host" else "tick_paced"] = _kv(m.group(2))
+        elif ln.startswith("[GCLK]") and "ratio=" in ln:
+            kv = _kv(ln)
+            if kv.get("when") == "READY":  # #1981 round 2 milestone receipt: AT [READY]
+                obs["gclk_ready"] = kv
+            obs["gclk"] = kv               # last receipt wins (the exit summary, if any)
+        elif ln.startswith("[GCLK] mode="):
+            # #1981 round 2 lane/work line (printed when the lanes count): units, per-lane
+            # weights, ceiling shadow hits.  Same last-wins / at-READY split as above.
+            kv = _kv(ln)
+            if kv.get("when") == "READY":
+                obs["gclk_work_ready"] = kv
+            obs["gclk_work"] = kv
+        elif (m := DETLOG_RE.match(ln)):
+            obs["detlog"] = {"path": m.group(1), "end": m.group(2)}
+        elif (m := DETLOG_BUDGET_RE.match(ln)):
+            obs["detlog_budget"] = True
+            # A pre-#2003 binary prints no kind= and had only the record budget.
+            obs["detlog_budget_kind"] = m.group(1) or "records"
+        elif (m := GCAP_ARMED_RE.match(ln)):
+            obs["guest_cap_armed"] = {"kind": m.group(1), "cap": int(m.group(2))}
+        elif (m := GCAP_REACHED_RE.match(ln)):
+            obs["guest_cap_reached"] = obs["guest_cap_reached"] or _kv(m.group(1))
+        elif (m := GCAP_REPORT_RE.match(ln)):
+            obs["guest_cap_report"] = _kv(m.group(1))
+        elif ln.startswith("[TERM-DUMP] SIGTERM received"):
+            obs["term_dump"] = True
+        elif ln.startswith("[DUMP-DONE]"):
+            obs["dump_done"] = True
+        elif ln.startswith("[EXIT-RAMDUMP] file=") and "COMPLETE" in ln:
+            obs["exit_ramdump"] = _kv(ln).get("file")
+    return obs
+
+
+def af0_transitions(samples: list[str]) -> list[str]:
+    out = []
+    for s in samples:
+        if not out or out[-1] != s:
+            out.append(s)
+    return out
+
+
+def read_af0_from_ramdump(path: Path) -> str | None:
+    """[$AF0] from an NS_EXIT_RAMDUMP image (file offset = guest PA), big-endian hex."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0xAF0)
+            b = fh.read(2)
+    except OSError:
+        return None
+    return b.hex() if len(b) == 2 else None
+
+
+WRAPPER_RE = re.compile(r"^SLOT=(\d+) RUNDIR=(\S+) EXIT=(-?\d+) TIMED_OUT=([01])", re.M)
+BOOT_VERDICT_RE = re.compile(r"^BOOT-VERDICT: (\S+)", re.M)
+
+
+def parse_wrapper_out(text: str) -> dict | None:
+    m = WRAPPER_RE.search(text)
+    if not m:
+        return None
+    bv = BOOT_VERDICT_RE.search(text)
+    return {"slot": int(m.group(1)), "rundir": m.group(2), "exit": int(m.group(3)),
+            "timed_out": m.group(4) == "1", "boot_verdict": bv.group(1) if bv else None}
+
+
+def milestone(obs: dict) -> str:
+    if obs.get("ready_ticks") is not None:
+        return "READY"
+    if obs.get("boot_idle"):
+        return "BOOT-IDLE"
+    if obs.get("sysv"):
+        return "SYSV"
+    return "NONE"
+
+
+def af0_final(obs: dict, dump_value: str | None) -> tuple[str | None, str]:
+    if dump_value is not None:
+        return dump_value, "exit-ramdump"
+    if obs.get("af0_samples"):
+        return obs["af0_samples"][-1], "ui-auth-last-sample"
+    return None, "UNMEASURED"
+
+
+def dserr_of(af0: str | None) -> str | None:
+    """A DSErrCode that means an error: anything but 0000 and ffff (initialisation)."""
+    if af0 is None or af0 in ("0000", "ffff"):
+        return None
+    return af0
+
+
+def eval_bite(rule: str, receipt: dict) -> bool | None:
+    """True/False, or None when the receipt lacks the key (the rule cannot be evaluated)."""
+    m = _BITE_RE.match(rule)
+    key, op, num = m.group(1), m.group(2), float(m.group(3))
+    raw = receipt.get(key)
+    if raw is None:
+        return None
+    try:
+        val = float(str(raw).rstrip("x%"))
+    except ValueError:
+        return None
+    return {"<": val < num, "<=": val <= num, ">": val > num, ">=": val >= num,
+            "==": val == num, "!=": val != num}[op]
+
+
+def classify_arm(obs: dict, *, wrapper: dict | None, harness_errors: list[str],
+                 stim: dict | None, cond: Condition | None, af0_dump: str | None,
+                 harness_stopped: bool, timeout_policy: str = "fatal-harness",
+                 expect_env: dict | None = None, launch_env: dict | None = None,
+                 load_during_max: float | None = None, census: dict | None = None,
+                 guest_cap: tuple[str, int] | None = None) -> dict:
+    """Turn one arm's observables into an outcome record.  Pure: unit-tested on real logs."""
+    errors = list(harness_errors)
+    if wrapper is None and not errors:
+        errors.append("wrapper result line (SLOT= RUNDIR= EXIT= TIMED_OUT=) missing")
+    if obs.get("config_fatal"):
+        errors.append(f"config refused: {obs['config_fatal']}")
+    if expect_env and launch_env is not None:
+        for k, v in expect_env.items():
+            if launch_env.get(k) != v:
+                errors.append(f"env {k}={v} did not reach the launch record "
+                              f"(got {launch_env.get(k)!r})")
+    if expect_env and expect_env.get("NS_RTC_EPOCH") and not obs.get("rtc_epoch_armed"):
+        errors.append("NS_RTC_EPOCH pinned but no [RTC-EPOCH] ARMED line")
+    ms = milestone(obs)
+    af0, af0_src = af0_final(obs, af0_dump)
+    dserr = dserr_of(af0)
+    fault = obs.get("fault")
+    if wrapper and wrapper.get("exit", 0) > 128 and not fault and not harness_stopped:
+        fault = f"SIGNAL-{wrapper['exit'] - 128}"
+    # Stimulus receipts: a stressor that was never applied is not this condition's arm.
+    receipt = {}
+    if stim:
+        for k, v in stim.items():
+            if isinstance(v, (int, float, bool)):
+                receipt[f"stim.{k}"] = v
+        if stim.get("kind") == "sigstop" and not stim.get("triggered"):
+            errors.append(f"sigstop stimulus never applied ({stim.get('end_reason')})")
+        elif stim.get("kind") == "sigstop" and stim.get("cycles", 0) == 0:
+            errors.append("sigstop stimulus triggered but completed 0 cycles")
+        if stim.get("kind") == "cpu" and stim.get("alive_after_stop"):
+            errors.append(f"cpu workers survived stop: {stim['alive_after_stop']}")
+    for k, v in (obs.get("gclk") or {}).items():
+        receipt[f"gclk.{k}"] = v
+    for src, pfx in (("gclk_ready", "gclk_ready"), ("gclk_work", "gclk_work"),
+                     ("gclk_work_ready", "gclk_work_ready")):
+        for k, v in (obs.get(src) or {}).items():
+            receipt[f"{pfx}.{k}"] = v
+    for src, pfx in (("tick_host", "tickhost"), ("tick_paced", "tickpaced")):
+        for k, v in (obs.get(src) or {}).items():
+            receipt[f"{pfx}.{k}"] = v
+    if load_during_max is not None:
+        receipt["load.during_max"] = load_during_max
+    bite = None
+    if cond is not None and cond.bite:
+        bite = eval_bite(cond.bite, receipt)
+        if bite is None:
+            errors.append(f"bite rule {cond.bite} cannot be evaluated: receipt lacks the key")
+        elif bite is False:
+            errors.append(f"stimulus did not bite: {cond.bite} is false")
+    # #2003: the guest-time cap.  Requested but not armed in-band means the arm did not run the
+    # cap it claims (an old binary, or the env never arrived): not comparable, never scored.
+    capped = obs.get("guest_cap_reached")
+    if guest_cap is not None:
+        armed = obs.get("guest_cap_armed")
+        if not armed:
+            errors.append(f"--guest-cap {guest_cap[0]}:{guest_cap[1]} requested but no "
+                          "[GUEST-CAP] ARMED line (binary predates #2003, or the env did not "
+                          "reach the emulator)")
+        elif (armed["kind"], armed["cap"]) != tuple(guest_cap):
+            errors.append(f"[GUEST-CAP] ARMED kind={armed['kind']} cap={armed['cap']} is not "
+                          f"the requested {guest_cap[0]}:{guest_cap[1]}")
+    # A cap stop is the emulator ending itself at a guest point, so it is never a wall timeout
+    # even if the wrapper's watchdog raced it.
+    timed_out = (bool(wrapper and wrapper.get("timed_out")) and not harness_stopped
+                 and not capped)
+    censored = timed_out and not fault and not dserr and ms != "READY"
+    if censored and timeout_policy == "fatal-harness":
+        errors.append(f"wall timeout reached at milestone {ms} with no terminal guest outcome "
+                      "(TIMEOUT-CENSORED; a timeout is never a score)")
+    if harness_stopped:
+        exit_reason = "harness-stop-after-ready"
+        ended_by = "ready-stop"
+    elif fault:
+        exit_reason = f"host-fault:{fault}"
+        ended_by = "host-fault"
+    elif capped:
+        kind = capped.get("kind", "?")
+        at = capped.get("ticks16a") if kind == "ticks" else capped.get("work")
+        exit_reason = f"guest-cap:{kind}@{at}"
+        ended_by = f"guest-cap:{kind}"
+    elif obs.get("detlog_budget"):
+        exit_reason = f"detlog-budget:{obs.get('detlog_budget_kind') or 'records'}"
+        ended_by = exit_reason
+    elif timed_out:
+        exit_reason = "wrapper-timeout"
+        ended_by = "wall-timeout"
+    elif wrapper:
+        exit_reason = f"exit:{wrapper.get('exit')}"
+        ended_by = "guest-exit"
+    else:
+        exit_reason = "unknown"
+        ended_by = "unknown"
+    # Host hygiene.  Contamination is a VOID, not a harness failure and not a guest result:
+    # the arm ran as planned, but not in the regime its cell names.  A clean cell whose census
+    # could not be read at all has no witness for that regime, which IS a harness failure.
+    void = []
+    census_note = None
+    if census is not None and census.get("contaminated"):
+        ff = census["first_foreign"]
+        ex = (ff.get("examples") or [{}])[0]
+        census_note = (f"foreign compiler/test process(es) {ff['by_name']} first seen {ff['phase']}"
+                       + (f" (e.g. pid {ex['pid']} {ex['args'][:60]!r})" if ex else ""))
+    if cond is not None and cond.is_clean:
+        if census is None or not census.get("measured"):
+            errors.append("compiler census UNMEASURED in a clean cell (no readable pre-launch or "
+                          "during sample)")
+        elif census_note:
+            void.append(census_note)
+    key = f"{ms}|fault={fault or '-'}|dserr={dserr or '-'}"
+    status = ("FATAL-HARNESS" if errors else "VOID-CONTAMINATED" if void
+              else "CENSORED" if censored else "SCORED")
+    return {"status": status, "errors": errors, "void": void, "census_note": census_note,
+            "milestone": ms, "fault": fault,
+            "fault_detail": obs.get("fault_detail"), "af0_final": af0, "af0_source": af0_src,
+            "af0_transitions": af0_transitions(obs.get("af0_samples") or []),
+            "dserr": dserr, "ticks_at_ready": obs.get("ready_ticks"),
+            "ready_line": obs.get("ready_line"), "sysv": obs.get("sysv"),
+            "boot_verdict": (wrapper or {}).get("boot_verdict"), "exit_reason": exit_reason,
+            "ended_by": ended_by, "guest_cap": list(guest_cap) if guest_cap else None,
+            "guest_cap_reached": capped, "guest_cap_report": obs.get("guest_cap_report"),
+            "censored": censored, "outcome_key": key, "bite": bite,
+            "stimulus_receipt": {k: v for k, v in receipt.items()},
+            "gclk": obs.get("gclk"), "gclk_ready": obs.get("gclk_ready"),
+            "gclk_work": obs.get("gclk_work"), "gclk_work_ready": obs.get("gclk_work_ready"),
+            "virt_tick_report": obs.get("virt_tick_report"),
+            "tick_host": obs.get("tick_host"), "tick_paced": obs.get("tick_paced"),
+            "rate_health": obs.get("rate_health"), "cpu_per_wall": obs.get("cpu_per_wall"),
+            "detlog": obs.get("detlog")}
+
+
+# --------------------------------------------------------------------------------------------
+# Comparison
+# --------------------------------------------------------------------------------------------
+
+# Outcomes that are never scored: a harness refusal, and an arm that ran outside its cell's
+# regime (host hygiene).  Both are excluded from every comparison and every band.
+NON_SCORED = ("FATAL-HARNESS", "VOID-CONTAMINATED")
+
+
+def compare_pair(a_name: str, a_arms: list[dict], b_name: str, b_arms: list[dict]) -> dict:
+    sa = [x for x in a_arms if x["status"] not in NON_SCORED]
+    sb = [x for x in b_arms if x["status"] not in NON_SCORED]
+    raw = {a_name: [x["outcome_key"] + ("" if x["status"] == "SCORED" else f" [{x['status']}]")
+                    for x in a_arms],
+           b_name: [x["outcome_key"] + ("" if x["status"] == "SCORED" else f" [{x['status']}]")
+                    for x in b_arms]}
+    res = {"pair": f"{a_name} vs {b_name}", "n": {a_name: len(sa), b_name: len(sb)},
+           "n_fatal_harness": {a_name: sum(x["status"] == "FATAL-HARNESS" for x in a_arms),
+                               b_name: sum(x["status"] == "FATAL-HARNESS" for x in b_arms)},
+           "n_void_contaminated": {a_name: sum(x["status"] == "VOID-CONTAMINATED" for x in a_arms),
+                                   b_name: sum(x["status"] == "VOID-CONTAMINATED" for x in b_arms)},
+           "raw": raw, "notes": []}
+    nvoid = sum(x["status"] == "VOID-CONTAMINATED" for x in a_arms + b_arms)
+    if nvoid:
+        res["notes"].append(f"{nvoid} VOID-CONTAMINATED arm(s) excluded (foreign compiler in a "
+                            "clean cell)")
+    if not sa or not sb:
+        empty = [x for arms, sc in ((a_arms, sa), (b_arms, sb)) if not sc for x in arms]
+        # Name contamination only when it is the WHOLE reason; any harness failure wins.
+        res["verdict"] = ("VOID-CONTAMINATED" if empty and all(
+            x["status"] == "VOID-CONTAMINATED" for x in empty) else "FATAL-HARNESS")
+        res["notes"].append("a condition has no scored arm")
+        return res
+    decided_a = {x["outcome_key"] for x in sa if not x["censored"]}
+    decided_b = {x["outcome_key"] for x in sb if not x["censored"]}
+    within = []
+    for nm, keys in ((a_name, decided_a), (b_name, decided_b)):
+        if len(keys) > 1:
+            within.append(nm)
+    if decided_a and decided_b and decided_a != decided_b:
+        res["verdict"] = "DIFFERENT-OUTCOME"
+    elif any(x["censored"] for x in sa + sb) or not decided_a or not decided_b:
+        res["verdict"] = "CENSORED"
+    elif within:
+        res["verdict"] = "DIFFERENT-OUTCOME"
+    else:
+        res["verdict"] = "SAME-OUTCOME"
+    if within:
+        res["notes"].append("NOT-ATTRIBUTABLE: outcomes differ WITHIN " + ", ".join(within))
+    if min(len(sa), len(sb)) < 3:
+        res["notes"].append(f"n<3 (n={len(sa)}/{len(sb)}): outcomes only, no rate")
+    unm = [x for x in sa + sb if x["af0_final"] is None]
+    if unm:
+        res["notes"].append(f"$AF0 UNMEASURED on {len(unm)} arm(s); compared on the rest")
+    return res
+
+
+def band_of(values: list[int]) -> dict:
+    med = statistics.median(values)
+    spread = max(values) - min(values)
+    half = max(spread, 0.10 * med)          # band width = spread x2, never narrower than +/-10%
+    return {"median": med, "spread": spread, "lo": med - half, "hi": med + half,
+            "rule": "median +/- max(spread, 10% of median)"}
+
+
+def cell_verdicts(conds: list[Condition], by_cond: dict) -> dict:
+    """#1981 acceptance cells: all arms [READY], no DSErrCode, ticks in the baseline band."""
+    base = conds[0].name
+    q = [x for x in by_cond[base] if x["status"] == "SCORED"]
+    out = {"baseline": base, "band": None, "cells": {}}
+    q_ok = [x for x in q if x["milestone"] == "READY" and x["ticks_at_ready"] is not None]
+    if q and len(q_ok) == len(q):
+        out["band"] = band_of([x["ticks_at_ready"] for x in q_ok])
+    for c in conds:
+        arms = by_cond[c.name]
+        cell = {"n": len(arms), "values": [x["ticks_at_ready"] for x in arms],
+                "af0": [x["af0_final"] for x in arms], "reasons": []}
+        if any(x["status"] == "FATAL-HARNESS" for x in arms) or not arms:
+            cell["verdict"] = "FATAL-HARNESS"
+            cell["reasons"].append("one or more arms FATAL-HARNESS (not scored)")
+        elif any(x["status"] == "VOID-CONTAMINATED" for x in arms):
+            cell["verdict"] = "VOID-CONTAMINATED"
+            cell["reasons"] += [f"{x.get('label')}: VOID-CONTAMINATED "
+                                f"({'; '.join(x.get('void') or [])})"
+                                for x in arms if x["status"] == "VOID-CONTAMINATED"]
+        elif any(x["status"] == "CENSORED" for x in arms):
+            cell["verdict"] = "UNMEASURED"
+            cell["reasons"].append("censored arm(s)")
+        elif out["band"] is None:
+            cell["verdict"] = "UNMEASURED"
+            cell["reasons"].append("no baseline band (a baseline arm missed [READY] or was not scored)")
+        else:
+            bad = []
+            for x in arms:
+                if x["milestone"] != "READY":
+                    bad.append(f"{x.get('label')}: no [READY] ({x['outcome_key']})")
+                elif x["af0_final"] is None:
+                    cell["reasons"].append(f"{x.get('label')}: $AF0 UNMEASURED")
+                elif dserr_of(x["af0_final"]) is not None:
+                    # "No DSErrCode", not "== ffff": the first live VM-off [READY] arm
+                    # (2026-09-24, Q1) ended with $AF0 = 0000 in its exit dump, so an
+                    # ffff-only rule would fail every healthy arm.
+                    bad.append(f"{x.get('label')}: $AF0={x['af0_final']}")
+                elif not (out["band"]["lo"] <= x["ticks_at_ready"] <= out["band"]["hi"]):
+                    bad.append(f"{x.get('label')}: ticks {x['ticks_at_ready']} outside band")
+            if bad:
+                cell["verdict"] = "FAIL"
+                cell["reasons"] += bad
+            elif cell["reasons"]:
+                cell["verdict"] = "UNMEASURED"
+            else:
+                cell["verdict"] = "PASS"
+        out["cells"][c.name] = cell
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# Running one arm
+# --------------------------------------------------------------------------------------------
+
+class LogTail:
+    """Incremental reader that timestamps the first sighting of each marker (diagnostic)."""
+
+    MARKS = {"SYSV": re.compile(r"^\[SYSV\]"), "BOOT-IDLE": re.compile(r"^\[BOOT\] idle"),
+             "READY": re.compile(r"^\[READY\]"), "FAULT": re.compile(r"^(SIGSEGV|SIGBUS)$|^\[GUEST-DATA-MMU\] FATAL pc=")}
+
+    def __init__(self, path: Path, t0: float):
+        self.path = path
+        self.t0 = t0
+        self.pos = 0
+        self.buf = b""
+        self.seen: dict[str, float] = {}
+        self.extra: list[str] = []
+        self.extra_seen: dict[str, float] = {}
+
+    def watch(self, text: str):
+        self.extra.append(text)
+
+    def poll(self):
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.pos)
+                chunk = fh.read()
+                self.pos = fh.tell()
+        except OSError:
+            return
+        data = self.buf + chunk
+        *lines, self.buf = data.split(b"\n")
+        now = time.time() - self.t0
+        for raw in lines:
+            ln = raw.decode("utf-8", "replace")
+            for name, rx in self.MARKS.items():
+                if name not in self.seen and rx.search(ln):
+                    self.seen[name] = round(now, 1)
+            for t in self.extra:
+                if t not in self.extra_seen and t in ln:
+                    self.extra_seen[t] = round(now, 1)
+
+
+def sh(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+
+
+def free_slot(slots_root: Path, used: set[int]) -> int | None:
+    free = [s for s in range(MAX_SLOT + 1) if not (slots_root / f"slot{s}" / "lock").exists()]
+    fresh = [s for s in free if s not in used]
+    return (fresh or free or [None])[0]
+
+
+def parse_launch_env(launch_text: str) -> dict:
+    """The launch record's env= line: space-joined K=V, values may contain spaces."""
+    line = next((ln[4:] for ln in launch_text.splitlines() if ln.startswith("env=")), "")
+    out = {}
+    # A key starts a new assignment; split before every ' KEY=' token.
+    for piece in re.split(r" (?=[A-Za-z_][A-Za-z0-9_]*=)", line):
+        k, eq, v = piece.partition("=")
+        if eq:
+            out[k] = v
+    return out
+
+
+def installer_arm_errors(text: str, obs: dict, launch: dict, launch_env: dict, prefs: str,
+                         profile: str, media: Path) -> list[str]:
+    # The installer can skip StartVM (#3459). Require the finalized VM policy and
+    # reject any conflicting StartVM state or publication when the guest does run it.
+    errors = []
+    lines = text.splitlines()
+    arch = [_kv(line.partition(" -- ")[0]) for line in lines
+            if line.startswith("[ARCHITECTURE] architecture=")]
+    expected_arch = {"architecture": "coherent", "rom": "v02.28", "vm": "off"}
+    if len(arch) != 1 or any(arch[0].get(k) != v for k, v in expected_arch.items()):
+        errors.append("expected finalized [ARCHITECTURE] coherent v02.28 vm=off")
+    if obs["sysv"] != "0x0922":
+        errors.append(f"expected [SYSV] osVersion=0x0922 (got {obs['sysv']!r})")
+    vm = vm_policy.read(text)
+    if vm.policy != vm_policy.HYBRID or vm.policy_source != f"{VM_PIN_NAME}={VM_PIN_VALUE}":
+        errors.append(f"expected [VM-STATE] policy=hybrid source={VM_PIN_NAME}={VM_PIN_VALUE}")
+    if any(state != vm_policy.HYBRID for state, _ in vm.states) or vm.vm_started:
+        errors.append("guest VM receipts contradict the installer recipe's hybrid VM-off arm")
+    if "authentic guest RESET acknowledged" in text:
+        errors.append("guest reset during single-boot installer arm")
+
+    # The source record binds the wrapper to the resolved ISO. The ATA receipt
+    # binds that launch's disposable image to the emulator that actually opened it.
+    source = launch.get("ata_identity", "").rpartition(":size=")[0]
+    ata = launch_env.get("NS_M18_ATA_IMAGE")
+    if (launch.get("profile") != profile or source != f"media:path={media}" or not ata
+            or launch_env.get("NS_M18_DISK_ISO") != ata
+            or not any(line.startswith(f"[ATA] backend: {ata} (") for line in lines)):
+        errors.append("missing or mismatched installer profile, ATA source or backend receipt")
+    if [line for line in prefs.splitlines() if line.startswith("cdrom ")] != [f"cdrom {media}"]:
+        errors.append("installer CD prefs do not name the verified ISO snapshot")
+    return errors
+
+
+class Runner:
+    def __init__(self, args, conds: list[Condition], arms: list[Arm], evidence: Path,
+                 checker=None, log=print):
+        self.a = args
+        self.conds = {c.name: c for c in conds}
+        self.cond_list = conds
+        self.arms = arms
+        self.host_hygiene_mode = host_hygiene_mode(conds, arms)
+        self.evidence = evidence
+        self.checker = checker
+        self.log = log
+        self.media = getattr(args, "recipe_media", None)
+        self.used_slots: set[int] = set()
+        self.results: list[dict] = []
+        self.current_sheep: subprocess.Popen | None = None
+
+    # -- loadgate ------------------------------------------------------------------------
+    def loadgate(self, *args) -> subprocess.CompletedProcess:
+        return sh(["sh", str(self.a.loadgate), *args])
+
+    def run(self) -> list[dict]:
+        for arm in self.arms:
+            self.log(f"[ns-load-ab] arm {arm.index + 1}/{len(self.arms)} {arm.label} "
+                     f"({self.conds[arm.cond].describe()})")
+            res = self.run_arm(arm)
+            self.results.append(res)
+            self.log(f"[ns-load-ab]   -> {res['outcome']['status']} {res['outcome']['outcome_key']} "
+                     f"ticks@READY={res['outcome']['ticks_at_ready']} af0={res['outcome']['af0_final']} "
+                     + "; ".join(res['outcome']['errors'] + res['outcome'].get('void', [])))
+            (self.evidence / "matrix-progress.json").write_text(json.dumps(self.results, indent=1))
+        return self.results
+
+    def run_arm(self, arm: Arm) -> dict:
+        if self.media is None:
+            return self._run_arm(arm)
+        # The relay can be terminated before its wrapper cleanup is installed.
+        # Keep its temporary files under the arm's own cleanup scope.
+        with tempfile.TemporaryDirectory(prefix="ns-load-ab-arm-") as scratch:
+            return self._run_arm(arm, scratch)
+
+    def _run_arm(self, arm: Arm, scratch: str | None = None) -> dict:
+        cond = self.conds[arm.cond]
+        if scratch is not None:
+            # Repeated labels must never reopen a prior arm's RAM dump or other evidence.
+            self.evidence.mkdir(parents=True, exist_ok=True)
+            adir = Path(tempfile.mkdtemp(prefix=f"arm-{arm.index + 1:02d}-", dir=self.evidence))
+        else:
+            adir = self.evidence / arm.label
+            adir.mkdir(parents=True, exist_ok=True)
+        lg = adir / "loadgate.log"
+        errors: list[str] = []
+        stim_rec: dict | None = None
+        ident: Identity | None = None
+        wrapper = None
+        harness_stopped = False
+        cpu: CpuStressor | None = None
+        throttle: SigstopThrottler | None = None
+        guardian: SigcontGuardian | None = None
+        monitor: subprocess.Popen | None = None
+        tail: LogTail | None = None
+        out_fh = None
+        lock = BootLock(self.a.lock_root, log=self.log,
+                        measurement=self.host_hygiene_mode == "clean-cell-protected")
+        census = CompilerCensus(getattr(self.a, "census_interval", None) or self.a.load_interval,
+                                snap=getattr(self.a, "census_ps", None) or ps_snapshot)
+        env = dict(arm.env)
+        ram = adir / "ram-at-exit.bin"
+        if not self.a.no_exit_ramdump:
+            env["NS_EXIT_RAMDUMP"] = str(ram)
+        child_env = None
+        if scratch is not None:
+            # The slot prefs' CD placeholder and sheep's ATA wrapper must resolve
+            # to the same snapshot, including when a ROM must be derived from it.
+            child_env = {**os.environ, "TMPDIR": scratch, INSTALLER_ASSET_ENV: str(self.media)}
+            child_env.pop("NS_EXIT_RAMDUMP", None)
+            if self.a.no_exit_ramdump:
+                env.pop("NS_EXIT_RAMDUMP", None)
+        wall = {}
+        try:
+            lead = cond.lead_s if cond.kind == "cpu" else 0.0
+            expires = dt.datetime.now().astimezone() + dt.timedelta(
+                seconds=lead + arm.timeout_s + 180)
+            lock.acquire(f"ns-load-ab {arm.label} cond={cond.name} ({cond.spec}) profile="
+                         f"{self.a.profile} timeout={arm.timeout_s}s --exclusive",
+                         expires, str(adir), self.a.lock_wait)
+            slot = free_slot(self.a.slots_root, self.used_slots)
+            if slot is None:
+                raise Harness("no free slot in 0..7")
+            arm.slot = slot
+            self.used_slots.add(slot)
+            self.loadgate("sample", "--phase", "pre", "--log", str(lg))
+            monitor = subprocess.Popen(["sh", str(self.a.loadgate), "monitor", "--log", str(lg),
+                                        "--interval", str(self.a.load_interval)],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if cond.kind == "cpu":
+                cpu = CpuStressor(cond.workers, lead + arm.timeout_s + 120)
+                cpu.start()
+                if lead:
+                    self.log(f"[ns-load-ab]   cpu lead: {cond.workers} workers spinning "
+                             f"{lead:g}s before launch")
+                    time.sleep(lead)
+            argv = [str(self.a.sheep), "boot", "--profile", self.a.profile,
+                    "--timeout", str(arm.timeout_s), "--label", arm.label]
+            if self.media is not None:
+                argv += ["--media", str(self.media)]
+            for k, v in env.items():
+                argv += ["--env", f"{k}={v}"]
+            argv += ["--", "--exclusive", "--slot", str(slot), "--prefs", str(self.a.prefs_file)]
+            if not getattr(self.a, "no_bin_store", True):
+                # #2081: launch the registered snapshot, not whatever the checkout holds now.
+                argv += ["--binary", str(self.a.binary)]
+            (adir / "command.txt").write_text(shlex.join(argv) + "\n")
+            # After any cpu lead, so the pre sample describes the host the guest launches into.
+            census.sample("pre")
+            census.start()
+            stamp = int(time.time())
+            out_fh = open(adir / "launcher.out", "w")
+            self.current_sheep = proc = subprocess.Popen(
+                argv, stdout=out_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True, env=child_env)
+            t_launch = time.time()
+            # Bind the run to its lease (never to stdout).
+            deadline = time.monotonic() + self.a.launch_wait
+            while ident is None:
+                if proc.poll() is not None:
+                    raise Harness("sheep boot exited before its lease named an emulator")
+                if time.monotonic() > deadline:
+                    raise Harness(f"no lease for label {arm.label} in slot{slot} within "
+                                  f"{self.a.launch_wait}s")
+                ident = bind_lease(self.a.slots_root, slot, arm.label, stamp, self.checker,
+                                   self.a.binary, check_binary=not self.a.no_binary_check)
+                if ident is None:
+                    time.sleep(0.05)
+            (adir / "identity.json").write_text(json.dumps(asdict(ident), indent=1))
+            t0 = float(ident.start)
+            tail = LogTail(Path(ident.rundir) / "boot.log", t0)
+            hard_end = time.monotonic() + max(0.0, (t0 + arm.timeout_s - THROTTLE_END_MARGIN_S)
+                                              - time.time())
+            if cond.kind == "sigstop":
+                guardian = SigcontGuardian(ident.emu_pid, ident.lease_path, str(ident.start))
+                trig = self._trigger(cond, tail, t0)
+                throttle = SigstopThrottler(
+                    ident.emu_pid, cond.stop_ms, cond.run_ms,
+                    identity_ok=lambda: lease_still_names(ident), trigger=trig,
+                    hard_end=hard_end, window_s=cond.window_s,
+                    log=lambda m: self.log(f"[ns-load-ab]   {m}"))
+                throttle.start()
+            # Watch the run.  Stop after [READY] + settle, by exact lease-verified emu_pid.
+            ready_at = None
+            while proc.poll() is None:
+                tail.poll()
+                if "READY" in tail.seen and ready_at is None:
+                    ready_at = time.monotonic()
+                if (ready_at is not None and self.a.stop_after_ready > 0
+                        and time.monotonic() - ready_at >= self.a.stop_after_ready
+                        and not harness_stopped):
+                    if throttle:
+                        throttle.stop()
+                    if lease_still_names(ident):
+                        os.kill(ident.emu_pid, signal.SIGTERM)
+                        harness_stopped = True
+                        self.log(f"[ns-load-ab]   [READY] + {self.a.stop_after_ready}s: "
+                                 f"SIGTERM to lease emu_pid {ident.emu_pid}")
+                watch_cap = getattr(self.a, "watch_cap_s", None) or (
+                    arm.timeout_s + self.a.launch_wait + 300)
+                if time.time() - t_launch > watch_cap:
+                    raise Harness(f"wrapper did not return within {watch_cap:.0f}s")
+                time.sleep(0.5)
+            tail.poll()
+        except Harness as exc:
+            errors.append(str(exc))
+        except KeyboardInterrupt:
+            errors.append("interrupted")
+            raise
+        finally:
+            if throttle:
+                throttle.stop()
+                stim_rec = throttle.record()
+            if guardian:
+                guardian.disarm()
+            if cpu:
+                cpu.stop()
+                stim_rec = cpu.record()
+            if self.current_sheep and self.current_sheep.poll() is None:
+                # Our own relay only: its session holds sheep, the wrapper and the emulator.
+                try:
+                    os.killpg(self.current_sheep.pid, signal.SIGTERM)
+                    self.current_sheep.wait(timeout=60)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    pass
+            self.current_sheep = None
+            census.stop()
+            if census.samples:          # only an arm that reached launch has a window to census
+                census.sample("post")
+            if out_fh is not None:
+                out_fh.close()
+            if monitor:
+                monitor.kill()
+                monitor.wait()
+            rep = self.loadgate("report", "--phase", "during", "--log", str(lg))
+            (adir / "loadgate-report.txt").write_text(rep.stdout)
+            lock.release()
+        # ---- collect ------------------------------------------------------------------
+        load_line = next((ln for ln in (adir / "loadgate-report.txt").read_text().splitlines()
+                          if ln.startswith("[LOADGATE] verdict=")), "")
+        load_kv = _kv(load_line)
+        try:
+            load_max = float(load_kv.get("max", "nan"))
+        except ValueError:
+            load_max = None
+        if load_max != load_max:
+            load_max = None
+        wtext = (adir / "launcher.out").read_text(errors="replace") if (adir / "launcher.out").exists() else ""
+        wrapper = parse_wrapper_out(wtext)
+        launch_env = None
+        launch = {}
+        prefs = ""
+        text = ""
+        if ident is not None:
+            rd = Path(ident.rundir)
+            if wrapper and wrapper["rundir"] != ident.rundir:
+                errors.append(f"wrapper RUNDIR {wrapper['rundir']} != lease rundir {ident.rundir}")
+            kv = read_kv(Path(ident.lease_path))
+            if kv.get("rundir") != ident.rundir or kv.get("emu_pid") != str(ident.emu_pid):
+                errors.append("slot lease rolled over before collection")
+            if Path(ident.lease_path).exists():
+                shutil.copy2(ident.lease_path, adir / "lease")
+            for name in ("boot.log", "launch", "prefs", "host-conditions", "verdict"):
+                if (rd / name).exists():
+                    shutil.copy2(rd / name, adir / name)
+            for crash in rd.glob("crash-report-*.ips"):
+                shutil.copy2(crash, adir / crash.name)
+            # Only score evidence copied from this lease's run, even if --evidence is reused.
+            if (rd / "boot.log").exists():
+                text = (adir / "boot.log").read_text(errors="replace")
+            if (rd / "launch").exists():
+                if self.media is not None:
+                    launch = read_kv(adir / "launch")
+                launch_env = parse_launch_env((adir / "launch").read_text(errors="replace"))
+            if self.media is not None and (rd / "prefs").exists():
+                prefs = (adir / "prefs").read_text(errors="replace")
+        elif not errors:
+            errors.append("no lease identity")
+        obs = parse_boot_log(text)
+        if self.media is not None:
+            errors.extend(installer_arm_errors(text, obs, launch, launch_env or {}, prefs,
+                                               self.a.profile, self.media))
+        if obs.get("detlog") and ident is not None:
+            src = Path(obs["detlog"]["path"])
+            if src.exists():
+                shutil.copy2(src, adir / "detlog.bin")
+        af0_dump = None
+        owned_dump = (scratch is None or
+                      (not self.a.no_exit_ramdump
+                       and (launch_env or {}).get("NS_EXIT_RAMDUMP") == str(ram)))
+        if owned_dump and ram.exists():
+            af0_dump = read_af0_from_ramdump(ram)
+            h = hashlib.sha256()
+            with open(ram, "rb") as fh:
+                low = fh.read(0x10000)
+                h.update(low)
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            (adir / "ram-at-exit.lowmem-0000-ffff.bin").write_bytes(low)
+            (adir / "ram-at-exit.sha256").write_text(f"{h.hexdigest()}  ram-at-exit.bin\n")
+            if not self.a.keep_ramdump:
+                ram.unlink()
+        census_rec = census.record()
+        (adir / "compiler-census.json").write_text(json.dumps(
+            {"summary": census_rec, "samples": census.samples}, indent=1))
+        expect_env = env if scratch is not None else arm.env
+        outcome = classify_arm(obs, wrapper=wrapper, harness_errors=errors, stim=stim_rec,
+                               cond=cond, af0_dump=af0_dump, harness_stopped=harness_stopped,
+                               timeout_policy=self.a.timeout_policy, expect_env=expect_env,
+                               launch_env=launch_env, load_during_max=load_max,
+                               census=census_rec,
+                               guest_cap=getattr(self.a, "guest_cap_parsed", None))
+        outcome["label"] = arm.label
+        if tail is not None:
+            wall = dict(tail.seen)
+        rate = None
+        if outcome["ticks_at_ready"] and wall.get("READY"):
+            rate = round(outcome["ticks_at_ready"] / wall["READY"], 2)
+        return {"arm": asdict(arm), "condition": cond.name, "identity": asdict(ident) if ident else None,
+                "wrapper": wrapper, "outcome": outcome, "stimulus": stim_rec,
+                "compiler_census": census_rec,
+                "loadgate": load_line, "launch_env_ata_image": (launch_env or {}).get("NS_M18_ATA_IMAGE"),
+                "wall_offsets_s_diagnostic": wall, "ticks_per_wall_s_at_ready_diagnostic": rate,
+                "evidence": str(adir)}
+
+    def _trigger(self, cond: Condition, tail: LogTail, t0: float):
+        return make_trigger(cond, tail, t0)
+
+
+def make_trigger(cond: Condition, tail: LogTail, t0: float):
+    """start: at once; delay:<s>: s after the lease start; marker:<text>: first sighting.
+
+    The marker read is a progress read of this run's own boot.log (the lease names the
+    file); it is never used to decide WHICH run this is.
+    """
+    if cond.after == "start":
+        return lambda: True
+    if cond.after.startswith("delay:"):
+        d = float(cond.after[6:])
+        return lambda: time.time() - t0 >= d
+    text = cond.after[7:]
+    tail.watch(text)
+
+    def seen():
+        tail.poll()
+        return text in tail.extra_seen
+    return seen
+
+
+def media_distinct(results: list[dict]) -> list[str]:
+    seen: dict[str, str] = {}
+    errs = []
+    for r in results:
+        img = r.get("launch_env_ata_image")
+        if not img:
+            continue
+        if img in seen:
+            errs.append(f"{r['arm']['label']} and {seen[img]} share NS_M18_ATA_IMAGE {img}")
+        seen[img] = r["arm"]["label"]
+    return errs
+
+
+# --------------------------------------------------------------------------------------------
+# Reporting
+# --------------------------------------------------------------------------------------------
+
+def render_plan(meta: dict, conds: list[Condition], arms: list[Arm], prefs_text: str) -> str:
+    hygiene = meta.get("host_hygiene_mode", "clean-cell-protected")
+    lease_line = (
+        "  host hygiene: clean-cell-protected; every boot owner and the whole-matrix lease "
+        "carry measurement=1 (builds/gates wait)"
+        if hygiene == "clean-cell-protected" else
+        "  host hygiene: outcome-only (all cells clean=0); boot owner and matrix omit "
+        "measurement=1 (builds/gates may run); timing-band acceptance UNMEASURED")
+    lines = [f"ns-load-ab plan: {meta['recipe_arm']}",
+             f"  profile={meta['profile']} n={meta['n']} order={meta['order']} "
+             f"timeout-policy={meta['timeout_policy']} stop-after-ready={meta['stop_after_ready']}s "
+             f"guest-cap={meta.get('guest_cap') or 'none (wall timeout only)'}",
+             f"  binary={meta['binary']}", f"  evidence={meta['evidence']}",
+             "  every arm: /tmp/ns-boot-lock (owner file) + --exclusive + own --slot + fresh "
+             "per-run media clone + TESTING.md pins + ns-loadgate sample/monitor/report "
+             "(recorded, not gating) + lease-bound identity",
+             lease_line,
+             "  compiler census pre/during/post; foreign compiler in a clean cell = "
+             "VOID-CONTAMINATED", "  conditions:"]
+    if meta.get("vm_arm_admission"):
+        vm = meta["vm_arm_admission"]
+        lines.insert(4, f"  VM admission={vm['mode']} source={vm['image']} "
+                        f"record={vm['record']['vm_record']} route={vm['route_flags']}")
+    for c in conds:
+        lines.append(f"    {c.name:<6} {c.spec:<28} {c.describe()}")
+    lines.append("  arms (in run order):")
+    for a in arms:
+        extra = " ".join(f"{k}={v}" for k, v in sorted(a.env.items()))
+        lines.append(f"    {a.index + 1:>2}. {a.label:<34} cond={a.cond:<6} timeout={a.timeout_s}s "
+                     f"env: {extra}")
+    lines.append("  pinned prefs:")
+    lines += ["    " + ln for ln in prefs_text.splitlines()]
+    return "\n".join(lines)
+
+
+def render_report(meta: dict, results: list[dict], pairs: list[dict], cells: dict) -> str:
+    hygiene = meta.get("host_hygiene_mode", "clean-cell-protected")
+    L = [f"ns-load-ab REPORT -- {meta['recipe_arm']}",
+         f"  binary sha256={meta.get('binary_sha256', '?')[:16]} git={meta.get('git_head', '?')[:12]} "
+         f"profile={meta['profile']}  (harness validation / measurement; a claim needs its own "
+         "pre-registration)",
+         f"  host hygiene={hygiene} measurement lease="
+         f"{'whole matrix' if hygiene == 'clean-cell-protected' else 'none; builds/gates may run'}",
+         "",
+         "  arm                               cond   status         milestone  ticks@READY  "
+         "$AF0(src)            fault  exit                        stimulus                      load"]
+    for r in results:
+        o = r["outcome"]
+        st = r.get("stimulus") or {}
+        if st.get("kind") == "sigstop":
+            s = (f"sigstop cyc={st['cycles']} stopped={st['stopped_s']}s frac={st['stopped_fraction']}")
+        elif st.get("kind") == "cpu":
+            s = f"cpu x{st['workers']}"
+        else:
+            s = "-"
+        lv = _kv(r.get("loadgate") or "")
+        load = f"{lv.get('verdict', '?')} max={lv.get('max', '?')}"
+        af0 = f"{o['af0_final'] or 'UNMEAS'}({o['af0_source'][:9]})"
+        L.append(f"  {r['arm']['label']:<34} {r['condition']:<6} {o['status']:<14} "
+                 f"{o['milestone']:<10} {str(o['ticks_at_ready']):<12} {af0:<20} "
+                 f"{(o['fault'] or '-'):<6} {o['exit_reason']:<27} {s:<29} {load}")
+        L.append(f"      ended_by={o.get('ended_by', '-')}"
+                 + (f" guest-cap={o['guest_cap'][0]}:{o['guest_cap'][1]}" if o.get("guest_cap") else "")
+                 + (" reached=" + " ".join(f"{k}={v}" for k, v in o["guest_cap_reached"].items())
+                    if o.get("guest_cap_reached") else ""))
+        for e in o["errors"]:
+            L.append(f"      ! {e}")
+        for v in o.get("void") or []:
+            L.append(f"      ! VOID-CONTAMINATED: {v}")
+        cz = r.get("compiler_census")
+        if cz:
+            fm = cz["foreign_max"]
+            L.append(f"      compiler census (foreign, max per phase; samples): pre={fm['pre']} "
+                     f"during={fm['during']} post={fm['post']}; n={cz['samples']['pre']}/"
+                     f"{cz['samples']['during']}/{cz['samples']['post']} every {cz['interval_s']:g}s"
+                     + (f"; names={','.join(cz['foreign_names'])}" if cz["foreign_names"] else "")
+                     + (" -- sampled: a compile between samples is not seen" if not cz["contaminated"] else ""))
+            if o.get("census_note") and not o.get("void"):
+                L.append(f"      note (cell not clean=1; recorded, not voiding): {o['census_note']}")
+        if o["af0_transitions"]:
+            L.append(f"      UI-AUTH candidate_AF0 transitions: {' -> '.join(o['af0_transitions'])}")
+        diag = []
+        if r.get("ticks_per_wall_s_at_ready_diagnostic"):
+            diag.append(f"ticks/wall-s@READY={r['ticks_per_wall_s_at_ready_diagnostic']}")
+        if o.get("rate_health"):
+            diag.append(f"blocks/s={o['rate_health']['overall_blocks_per_s']}")
+        if o.get("cpu_per_wall") is not None:
+            diag.append(f"cpu_per_wall={o['cpu_per_wall']}")
+        for src, tag in (("tick_host", "TICK host"), ("tick_paced", "TICK paced")):
+            t = o.get(src)
+            if t:
+                diag.append(f"{tag} clock={t.get('clock')} late_mean_us={t.get('late_mean_us')} "
+                            f"late_max_us={t.get('late_max_us')} "
+                            f"late_over_16ms={t.get('late_over_16ms')}/{t.get('wake_ups')}")
+        if o.get("virt_tick_report"):
+            v = o["virt_tick_report"]
+            diag.append(f"VIRT-TICK delivered={v.get('delivered')} warps={v.get('warps')}")
+        if o.get("gclk"):
+            diag.append("GCLK " + " ".join(f"{k}={v}" for k, v in o["gclk"].items()))
+        if o.get("gclk_ready"):
+            g = o["gclk_ready"]
+            diag.append(f"GCLK@READY guest_s={g.get('guest_s')} wall_s={g.get('wall_s')} "
+                        f"cpu_s={g.get('cpu_s')} nap_s={g.get('nap_s')} ratio={g.get('ratio')}")
+        if o.get("gclk_work_ready"):
+            w = o["gclk_work_ready"]
+            diag.append(f"GCLK-WORK@READY mode={w.get('mode')} units={w.get('units')} "
+                        f"work_s={w.get('work_s')} ceiling_hits={w.get('ceiling_hits')} "
+                        f"lead_max_ms={w.get('lead_max_ms')} lanes={w.get('lanes')}")
+        if r.get("wall_offsets_s_diagnostic"):
+            diag.append("wall(s) " + " ".join(f"{k}={v}" for k, v in r["wall_offsets_s_diagnostic"].items()))
+        if o.get("detlog"):
+            diag.append(f"detlog {o['detlog']['path']} end={o['detlog']['end']}")
+        if diag:
+            L.append("      diagnostic (not scored): " + "; ".join(diag))
+    L.append("")
+    L.append("  Outcome pairs (key = milestone|fault|dserr; raw per-arm keys shown):")
+    for p in pairs:
+        L.append(f"    {p['pair']:<14} {p['verdict']:<18} n={p['n']} fatal-harness={p['n_fatal_harness']}"
+                 + (f" void-contaminated={p['n_void_contaminated']}"
+                    if any((p.get("n_void_contaminated") or {}).values()) else ""))
+        for k, v in p["raw"].items():
+            L.append(f"        {k}: {v}")
+        for nt in p["notes"]:
+            L.append(f"        note: {nt}")
+    L.append("")
+    b = cells.get("band")
+    if hygiene == "outcome-only":
+        L.append("  Acceptance cells: UNMEASURED (outcome-only matrix; timing band not scored):")
+    else:
+        L.append("  Acceptance cells (all arms [READY], no DSErrCode in $AF0, ticks-at-READY in the "
+                 f"{cells['baseline']} band):")
+    if hygiene == "outcome-only":
+        L.append("    band: UNMEASURED (builds/gates were not held)")
+    elif b:
+        L.append(f"    band: median {b['median']} spread {b['spread']} -> [{b['lo']:.1f}, {b['hi']:.1f}] "
+                 f"({b['rule']})")
+    else:
+        L.append("    band: NONE (baseline did not produce one)")
+    for nm, c in cells["cells"].items():
+        L.append(f"    {nm:<6} {c['verdict']:<14} n={c['n']} ticks={c['values']} af0={c['af0']}")
+        for rsn in c["reasons"]:
+            L.append(f"        {rsn}")
+    return "\n".join(L)
+
+
+# --------------------------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------------------------
+
+def git_head() -> str:
+    r = sh(["git", "-C", str(REPO_SS), "rev-parse", "HEAD"])
+    return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def snapshot_binary(src: Path, store: Path) -> tuple[Path, str]:
+    """Copy `src` to `store/<sha256>/<name>` (read-only) once, and return (copy, sha256).
+
+    WHY (#2081 item 2): arms used to launch whatever binary sat at the checkout path when
+    each arm started, so a rebuild or worktree deletion mid-matrix silently changed the
+    binary under later arms while `binary_sha256` still named the first one (measured
+    2026-09-25/26: `wtvec` rebuilt mid-A/B, `wtharness` removed after pre-registration).
+    Plain terms: every arm of a matrix now runs the exact bytes that were registered.
+    An existing entry is re-hashed before reuse, and a mismatch refuses rather than runs.
+    Not established: dylib identity -- this pins the executable, not what dyld loads
+    (`binary_build_id` covers that, #1957)."""
+    digest = sha256_file(src)
+    if not digest:
+        raise Harness(f"cannot hash binary {src}")
+    dest = store / digest / src.name
+    if dest.exists():
+        if sha256_file(dest) != digest:
+            raise Harness(f"bin-store entry {dest} no longer matches its sha256 name")
+        return dest, digest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".{src.name}.{os.getpid()}.tmp"
+    shutil.copy2(src, tmp)
+    if sha256_file(tmp) != digest:
+        tmp.unlink(missing_ok=True)
+        raise Harness(f"binary {src} changed while it was being copied to the bin-store")
+    os.chmod(tmp, 0o555)
+    os.replace(tmp, dest)
+    return dest, digest
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return "unreadable"
+    return h.hexdigest()
+
+
+def snapshot_installer(sheep: Path, asset: str, scratch: Path) -> tuple[Path, Path]:
+    resolved = sh([str(sheep), "resolve", asset])
+    if resolved.returncode or not resolved.stdout.strip():
+        raise Harness(f"cannot resolve {asset}: {resolved.stderr.strip()}")
+    source = Path(resolved.stdout.strip()).resolve()
+    snapshot = scratch / f"{asset}.iso"
+    shutil.copyfile(source, snapshot)
+    snapshot.chmod(0o400)
+    # Hash the copy against the asset registry. Hashing the source before copying
+    # would admit replacement or in-place edits during preparation.
+    verified = sh([str(sheep), "resolve", asset, "--deep"],
+                  env={**os.environ, INSTALLER_ASSET_ENV: str(snapshot)})
+    if verified.returncode or verified.stdout.strip() != str(snapshot):
+        raise Harness(f"cannot verify private {asset} snapshot: {verified.stderr.strip()}")
+    return source, snapshot
+
+
+def on_matrix_signal(signum, _frame):
+    SigstopThrottler.cont_all()
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def cmd_run(args) -> int:
+    recipe = RECIPES.get(args.recipe) if args.recipe else None
+    if args.recipe and recipe is None:
+        print(f"unknown recipe {args.recipe!r}; known: {', '.join(RECIPES)}", file=sys.stderr)
+        return 2
+    media_asset = (recipe or {}).get("media_asset")
+    if media_asset:
+        if args.profile and args.profile != recipe["profile"]:
+            print(f"ns-load-ab: {args.recipe} requires --profile {recipe['profile']}",
+                  file=sys.stderr)
+            return 2
+        if args.vm_arm or args.vm_image:
+            print(f"ns-load-ab: {args.recipe} pins hybrid VM policy on installer media. "
+                  "--vm-arm and --vm-image apply to authored ATA sources.", file=sys.stderr)
+            return 2
+    args.profile = args.profile or (recipe or {}).get("profile")
+    if not args.profile:
+        print("need --recipe or --profile", file=sys.stderr)
+        return 2
+    base_timeout = args.timeout or (recipe or {}).get("timeout") or 300
+    if base_timeout > 360 and not args.convergence_rung:
+        print(f"timeout {base_timeout}s exceeds the 6-minute boot cap; a longer run is a "
+              "CONVERGENCE RUN and needs --convergence-rung naming the rung it converts "
+              "(HOW-WE-WORK Boots)", file=sys.stderr)
+        return 2
+    try:
+        conds = [parse_condition(c) for c in args.condition]
+        for name, kv in args.cond_env or []:
+            k, v = parse_env_assignment(kv)
+            match = [c for c in conds if c.name == name]
+            if not match:
+                raise ValueError(f"--cond-env names unknown condition {name!r}")
+            match[0].env[k] = v
+        for c in conds:
+            if c.timeout_s and c.timeout_s > 360 and not args.convergence_rung:
+                raise ValueError(f"condition {c.name} timeout {c.timeout_s}s > 360s needs "
+                                 "--convergence-rung")
+        base_env = dict((recipe or {}).get("env", {}))
+        base_env["NS_RTC_EPOCH"] = args.rtc_epoch
+        for kv in args.env or []:
+            k, v = parse_env_assignment(kv)
+            base_env[k] = v
+        if args.time_mode:
+            # #2036: one preset instead of five switches; the emulator expands it (ns_time_mode.h).
+            if base_env.get("NS_TIME_MODE", args.time_mode) != args.time_mode:
+                raise ValueError(f"--time-mode {args.time_mode} contradicts --env "
+                                 f"NS_TIME_MODE={base_env['NS_TIME_MODE']}")
+            base_env["NS_TIME_MODE"] = args.time_mode
+        args.guest_cap_parsed = None
+        if args.guest_cap:
+            args.guest_cap_parsed = parse_guest_cap(args.guest_cap)
+            if "NS_GUEST_CAP" in base_env or any("NS_GUEST_CAP" in c.env for c in conds):
+                raise ValueError("pass the cap as --guest-cap, not as --env NS_GUEST_CAP")
+            if args.guest_cap_parsed[0] == "work":
+                # The emulator refuses too ([GUEST-CAP] FATAL); refusing here costs no boot.
+                for c in conds:
+                    if effective_virt_tick(dict(base_env, **c.env)) != "icount":
+                        raise ValueError(f"--guest-cap work:N needs NS_VIRT_TICK=icount in every "
+                                         f"arm (the work counter counts only then); condition "
+                                         f"{c.name} lacks it")
+            base_env["NS_GUEST_CAP"] = args.guest_cap
+        for forbidden in ("HOME", "NS_AUTO_CONFIRM_REPAIR"):
+            if forbidden in base_env or any(forbidden in c.env for c in conds):
+                raise ValueError(f"{forbidden} breaks the TESTING.md pin set; do not pass it")
+        pin_vm_policy(base_env, conds, args.profile, args.vm_arm)
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        prefix = args.label_prefix or f"loadab-{stamp}"
+        arms = build_plan(conds, args.n, prefix, base_timeout, base_env, args.order)
+        if media_asset:
+            # A recipe arm owns its installer source and boot path. Reject secondary
+            # media too, since an ATA slave can be writable and shared across arms.
+            media_overrides = {"NS_M18_ATA_IMAGE", "NS_M18_ATA_SLAVE_IMAGE", "NS_M18_ATAPI_IMAGE",
+                               "NS_M18_USB_MASS_STORAGE_IMAGE", "NS_M18_DISK_ISO",
+                               "NS_M18_OFCI_BOOTPATH"}
+            inherited_overrides = media_overrides.intersection(os.environ)
+            for arm in arms:
+                if arm.env[VM_PIN_NAME] != VM_PIN_VALUE:
+                    raise ValueError(f"{arm.label}: {args.recipe} requires "
+                                     f"{VM_PIN_NAME}={VM_PIN_VALUE}")
+                conflicting = inherited_overrides | media_overrides.intersection(arm.env)
+                if INSTALLER_ASSET_ENV in arm.env:
+                    conflicting.add(INSTALLER_ASSET_ENV)
+                if conflicting:
+                    raise ValueError(f"{arm.label}: {args.recipe} owns the boot medium. "
+                                     f"Conflicting selectors: {', '.join(sorted(conflicting))}")
+    except ValueError as exc:
+        print(f"ns-load-ab: {exc}", file=sys.stderr)
+        return 2
+    # Resolved, not created here: the run path mkdirs `evidence` itself, a --dry-run does not.
+    evidence = Path(args.evidence) if args.evidence else dumps_root() / prefix
+    if media_asset:
+        evidence = evidence.resolve()
+    tmpl = profile_prefs_template(args.profile)
+    base_prefs = tmpl.read_text() if tmpl else BUILTIN_PREFS
+    prefs_text = pinned_prefs(base_prefs)
+    vm_receipt = None
+    if bool(args.vm_arm) != bool(args.vm_image):
+        print("ns-load-ab: --vm-arm and --vm-image must be supplied together", file=sys.stderr)
+        return 2
+    if args.vm_arm and recipe and args.vm_arm != recipe["vm_arm"]:
+        print(f"ns-load-ab: FATAL-HARNESS recipe {args.recipe} declares "
+              f"{recipe['vm_arm']}, not {args.vm_arm}", file=sys.stderr)
+        return 2
+    if args.vm_arm:
+        try:
+            vm_receipt = admit_vm_arm(args.vm_arm, args.vm_image, args.profile, arms, args.sheep)
+        except Harness as exc:
+            print(f"ns-load-ab: FATAL-HARNESS {exc}", file=sys.stderr)
+            return 2
+    meta = {"recipe": args.recipe, "recipe_arm": (recipe or {}).get("arm", f"profile {args.profile}"),
+            "profile": args.profile, "n": args.n, "order": args.order,
+            "timeout_policy": args.timeout_policy, "stop_after_ready": args.stop_after_ready,
+            "guest_cap": args.guest_cap,
+            "host_hygiene_mode": host_hygiene_mode(conds, arms),
+            "binary": str(args.binary), "evidence": str(evidence),
+            "prefs_base": str(tmpl) if tmpl else "ss-slot-boot built-in (spelled out)",
+            "convergence_rung": args.convergence_rung, "vm_arm_admission": vm_receipt}
+    print(render_plan(meta, conds, arms, prefs_text))
+    if args.dry_run:
+        return 0
+    args.recipe_media = None
+    if not media_asset:
+        return run_matrix(args, meta, conds, arms, evidence, prefs_text, prefix)
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    previous = {s: signal.getsignal(s) for s in signals}
+    try:
+        for s in signals:
+            signal.signal(s, on_matrix_signal)
+        with tempfile.TemporaryDirectory(prefix="ns-load-ab-media-") as scratch:
+            try:
+                source, args.recipe_media = snapshot_installer(
+                    args.sheep, media_asset, Path(scratch).resolve())
+            except (Harness, OSError) as exc:
+                print(f"ns-load-ab: FATAL-HARNESS {exc}", file=sys.stderr)
+                return 2
+            meta["media"] = str(source)
+            meta["media_snapshot"] = str(args.recipe_media)
+            return run_matrix(args, meta, conds, arms, evidence, prefs_text, prefix)
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+
+
+def run_matrix(args, meta: dict, conds: list[Condition], arms: list[Arm],
+               evidence: Path, prefs_text: str, prefix: str) -> int:
+    evidence.mkdir(parents=True, exist_ok=True)
+    args.prefs_file = evidence / "pinned.prefs"
+    args.prefs_file.write_text(prefs_text)
+    if not args.no_bin_store:
+        try:
+            stored, _digest = snapshot_binary(args.binary, args.bin_store)
+        except Harness as exc:
+            print(f"ns-load-ab: FATAL-HARNESS {exc}", file=sys.stderr)
+            return 2
+        meta["binary_source"] = str(args.binary)
+        meta["binary"] = str(stored)
+        args.binary = stored
+    meta.update({"binary_sha256": sha256_file(args.binary), "git_head": git_head(),
+                 "perf_cores": perf_cores(), "started": dt.datetime.now().astimezone().isoformat(),
+                 "argv": sys.argv})
+    (evidence / "plan.txt").write_text(render_plan(meta, conds, arms, prefs_text) + "\n")
+
+    if args.recipe_media is None:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, on_matrix_signal)
+    checker = load_identity_checker()
+    runner = Runner(args, conds, arms, evidence, checker=checker)
+    # Upper bound for the advisory expires=: every arm's lead + timeout + collection margin.
+    worst = sum((c.lead_s if c.kind == "cpu" else 0) + a.timeout_s + 240
+                for a in arms for c in conds if c.name == a.cond)
+    matrix_lease = None
+    if meta["host_hygiene_mode"] == "clean-cell-protected":
+        matrix_lease = MatrixMeasurementLease(args.measurement_lease)
+        matrix_lease.acquire(f"ns-load-ab matrix {prefix} ({len(arms)} arms, profile={args.profile}); "
+                             f"evidence={evidence}",
+                             dt.datetime.now().astimezone() + dt.timedelta(seconds=worst))
+    try:
+        results = runner.run()
+    finally:
+        SigstopThrottler.cont_all()
+        if matrix_lease is not None:
+            matrix_lease.release()
+    for e in media_distinct(results):
+        for r in results:
+            if r["arm"]["label"] in e:
+                r["outcome"]["errors"].append(f"media not distinct: {e}")
+                r["outcome"]["status"] = "FATAL-HARNESS"
+    pairs, cells = score_matrix(conds, results, meta["host_hygiene_mode"], meta["order"])
+    detdiffs = []
+    if any(r["outcome"].get("detlog") for r in results):
+        firsts = {}
+        for r in results:
+            if r["outcome"].get("detlog") and r["identity"] and r["condition"] not in firsts:
+                firsts[r["condition"]] = r["identity"]["rundir"]
+        names = list(firsts)
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                d = sh([sys.executable, str(HERE / "ss-determinism-diff"), firsts[names[i]],
+                        firsts[names[j]]])
+                vline = next((ln for ln in (d.stdout + d.stderr).splitlines() if "VERDICT" in ln),
+                             f"(no VERDICT line; exit {d.returncode})")
+                (evidence / f"detdiff-{names[i]}-{names[j]}.txt").write_text(d.stdout + d.stderr)
+                detdiffs.append({"pair": f"{names[i]} vs {names[j]}", "verdict": vline})
+    out = {"meta": meta, "conditions": [asdict(c) for c in conds], "arms": results,
+           "pairs": pairs, "cells": cells, "detdiffs": detdiffs}
+    (evidence / "matrix.json").write_text(json.dumps(out, indent=1, default=str))
+    report = render_report(meta, results, pairs, cells)
+    if detdiffs:
+        report += "\n\n  ss-determinism-diff (first arm of each condition):\n" + "\n".join(
+            f"    {d['pair']}: {d['verdict']}" for d in detdiffs)
+    (evidence / "REPORT.txt").write_text(report + "\n")
+    print(report)
+    return 0
+
+
+def cmd_throttle(args) -> int:
+    """Standalone #1608 stimulus: SIGSTOP/SIGCONT the emulator named by a live slot lease."""
+    checker = load_identity_checker() if not args.no_identity_checker else (
+        lambda rd: (int(read_kv(Path(rd).parents[1] / "lease")["emu_pid"]), "unchecked"))
+    ident = None
+    t_find = time.monotonic()
+    stamp = int(time.time()) - args.lease_age_max
+    while ident is None and time.monotonic() - t_find < args.find_wait:
+        for s in range(MAX_SLOT + 1):
+            try:
+                ident = bind_lease(args.slots_root, s, args.label, stamp, checker, args.binary)
+            except Harness as exc:
+                print(f"[throttle] REFUSE: {exc}", file=sys.stderr)
+                return 3
+            if ident:
+                break
+        time.sleep(0.2)
+    if ident is None:
+        print(f"[throttle] REFUSE: no live lease with label {args.label!r}", file=sys.stderr)
+        return 2
+    cond = parse_condition(f"sigstop:{args.stop_ms}/{args.run_ms},after={args.after}"
+                           + (f",window={args.window}" if args.window else ""))
+    t0 = float(ident.start)
+    tail = LogTail(Path(ident.rundir) / "boot.log", t0)
+    trig = make_trigger(cond, tail, t0)
+    hard_end = time.monotonic() + max(0.0, t0 + args.max_s - time.time())
+    guardian = SigcontGuardian(ident.emu_pid, ident.lease_path, str(ident.start))
+    thr = SigstopThrottler(ident.emu_pid, cond.stop_ms, cond.run_ms,
+                           identity_ok=lambda: lease_still_names(ident), trigger=trig,
+                           hard_end=hard_end, window_s=cond.window_s,
+                           log=lambda m: print(f"[throttle] {m}", flush=True))
+    signal.signal(signal.SIGTERM, lambda *_: thr.halt.set())
+    signal.signal(signal.SIGINT, lambda *_: thr.halt.set())
+    print(f"[throttle] bound slot{ident.slot} emu_pid={ident.emu_pid} rundir={ident.rundir}",
+          flush=True)
+    thr.start()
+    try:
+        while thr.thread.is_alive():
+            thr.thread.join(timeout=0.5)
+    finally:
+        thr.stop()
+        guardian.disarm()
+    print("[throttle] done " + json.dumps(thr.record()), flush=True)
+    return 0
+
+
+def score_matrix(conds: list[Condition], results: list[dict],
+                 host_hygiene_mode: str = "clean-cell-protected",
+                 order: str = "interleaved") -> tuple[list[dict], dict]:
+    by_cond = {c.name: [dict(r["outcome"], label=r["arm"]["label"]) for r in results
+                        if r["condition"] == c.name] for c in conds}
+    pairs = [compare_pair(conds[i].name, by_cond[conds[i].name], conds[j].name,
+                          by_cond[conds[j].name])
+             for i in range(len(conds)) for j in range(i + 1, len(conds))]
+    if host_hygiene_mode == "outcome-only":
+        # Guest outcome keys remain scored, but a clean-host timing band is not
+        # established when cooperative builds may run through the matrix.
+        cells = {"baseline": conds[0].name, "band": None, "cells": {}}
+        for c in conds:
+            arms = by_cond[c.name]
+            cells["cells"][c.name] = {
+                "n": len(arms), "values": [x["ticks_at_ready"] for x in arms],
+                "af0": [x["af0_final"] for x in arms], "verdict": "UNMEASURED",
+                "reasons": ["outcome-only matrix: timing-band acceptance was not scored"]}
+        return pairs, cells
+    if host_hygiene_mode != "clean-cell-protected":
+        raise ValueError(f"unknown host hygiene mode {host_hygiene_mode!r}")
+    cells = cell_verdicts(conds, by_cond)
+    if order == "blocked":
+        # #2081 item 3. WHY: a timing band compares conditions, and a blocked order runs all
+        # of one condition before the next, so host drift over the matrix lands entirely on
+        # one side. The retracted "~660 s vs ~430 s" VM-on cost was exactly such a
+        # non-interleaved comparison; the interleaved n=1 was 418.7 vs 411.9 s. Plain terms:
+        # only interleaved or abba matrices may print a timing verdict. Outcome keys are
+        # still compared (`pairs`), and FATAL-HARNESS / VOID verdicts stand as they were.
+        # Not established: that interleaving alone makes a delta significant.
+        for cell in cells["cells"].values():
+            if cell["verdict"] not in ("FATAL-HARNESS", "VOID-CONTAMINATED"):
+                cell["verdict"] = "UNMEASURED"
+                cell["reasons"].append("blocked order: arms were not interleaved, so the "
+                                       "timing band is not comparable (#2081)")
+    return pairs, cells
+
+
+def cmd_rescore(args) -> int:
+    """Re-run the comparison on a retained matrix.json (per-arm outcomes are not re-derived)."""
+    ev = Path(args.evidence)
+    data = json.loads((ev / "matrix.json").read_text())
+    conds = [Condition(**c) for c in data["conditions"]]
+    # Old retained matrices predate this mode field and held a measurement
+    # lease regardless of clean=0, so preserve their original scoring policy.
+    pairs, cells = score_matrix(conds, data["arms"],
+                                data["meta"].get("host_hygiene_mode", "clean-cell-protected"),
+                                data["meta"].get("order", "interleaved"))
+    report = render_report(data["meta"], data["arms"], pairs, cells)
+    (ev / "REPORT.rescored.txt").write_text(report + "\n")
+    print(report)
+    return 0
+
+
+def cmd_classify(args) -> int:
+    for p in args.logs:
+        obs = parse_boot_log(Path(p).read_text(errors="replace"))
+        o = classify_arm(obs, wrapper={"exit": 0, "timed_out": False}, harness_errors=[],
+                         stim=None, cond=None, af0_dump=None, harness_stopped=False)
+        print(f"{p}: {o['outcome_key']} ended_by={o['ended_by']} ticks@READY={o['ticks_at_ready']} "
+              f"af0={o['af0_final']}({o['af0_source']}) transitions={o['af0_transitions']}")
+    return 0
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in ("run", "throttle", "classify", "rescore", "-h", "--help"):
+        argv = ["run"] + argv
+    ap = argparse.ArgumentParser(prog="ns-load-ab", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="run a load A/B matrix (default)")
+    r.add_argument("--recipe", choices=sorted(RECIPES))
+    r.add_argument("--profile")
+    r.add_argument("--vm-arm", choices=("guest-on", "guest-off", "forced-stub"),
+                   help="require this guest-authored VM state and effective StartVM route")
+    r.add_argument("--vm-image", type=Path,
+                   help="read-only ATA source image for --vm-arm; must match the profile")
+    r.add_argument("--condition", action="append", required=True, metavar="[NAME=]SPEC")
+    r.add_argument("--cond-env", action="append", nargs=2, metavar=("NAME", "K=V"))
+    r.add_argument("--env", action="append", metavar="K=V", help="ONE K=V per flag, all arms")
+    r.add_argument("--time-mode", choices=("deterministic", "host", "clamp"),
+                   help="NS_TIME_MODE preset for all arms (#2036; expanded by the emulator)")
+    r.add_argument("-n", "--n", type=int, default=2)
+    r.add_argument("--order", choices=("interleaved", "blocked", "abba"), default="interleaved")
+    r.add_argument("--timeout", type=int, help="per-arm wall timeout (default: recipe); with "
+                   "--guest-cap it is the backstop, and a wall stop is still censored")
+    r.add_argument("--guest-cap", metavar="ticks:N|work:N",
+                   help="#2003: end each arm at a guest-time point (NS_GUEST_CAP); work needs "
+                        "NS_VIRT_TICK=icount")
+    r.add_argument("--convergence-rung", help="required for any timeout > 360 s")
+    r.add_argument("--timeout-policy", choices=("fatal-harness", "censored"),
+                   default="fatal-harness")
+    r.add_argument("--stop-after-ready", type=float, default=45.0,
+                   help="SIGTERM the lease emu_pid this long after [READY] (0 = never)")
+    r.add_argument("--rtc-epoch", default=RTC_EPOCH_DEFAULT)
+    r.add_argument("--label-prefix")
+    r.add_argument("--evidence")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--no-exit-ramdump", action="store_true")
+    r.add_argument("--keep-ramdump", action="store_true")
+    r.add_argument("--lock-wait", type=float, default=3600.0)
+    r.add_argument("--launch-wait", type=float, default=1900.0)
+    r.add_argument("--load-interval", type=int, default=10)
+    r.add_argument("--census-interval", type=float,
+                   help="compiler-census sample period in seconds (default: --load-interval)")
+    r.add_argument("--measurement-lease", type=Path, default=DEFAULT_MEASUREMENT_LEASE,
+                   help="matrix-scope measurement=1 marker when any cell is clean=1 "
+                        "(default: %(default)s)")
+    r.add_argument("--no-binary-check", action="store_true", help=argparse.SUPPRESS)
+    r.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    r.add_argument("--bin-store", type=Path, default=DEFAULT_BIN_STORE,
+                   help="content-addressed store for the registered binary (#2081; NS_BIN_STORE)")
+    r.add_argument("--no-bin-store", action="store_true",
+                   help="launch the checkout binary in place (pre-#2081 behaviour; for fixtures)")
+    r.add_argument("--sheep", type=Path, default=DEFAULT_SHEEP)
+    r.add_argument("--loadgate", type=Path, default=DEFAULT_LOADGATE)
+    r.add_argument("--slots-root", type=Path, default=DEFAULT_SLOTS_ROOT)
+    r.add_argument("--lock-root", type=Path, default=DEFAULT_LOCK_ROOT)
+    t = sub.add_parser("throttle", help="standalone lease-keyed SIGSTOP stimulus (#1608)")
+    t.add_argument("--label", required=True)
+    t.add_argument("--stop-ms", type=int, required=True)
+    t.add_argument("--run-ms", type=int, required=True)
+    t.add_argument("--after", default="start", help="start | delay:<s> | marker:<text> | marker:sel7")
+    t.add_argument("--window", type=float)
+    t.add_argument("--max-s", type=float, required=True, help="never throttle past lease start + this")
+    t.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    t.add_argument("--slots-root", type=Path, default=DEFAULT_SLOTS_ROOT)
+    t.add_argument("--find-wait", type=float, default=180.0)
+    t.add_argument("--lease-age-max", type=int, default=600)
+    t.add_argument("--no-identity-checker", action="store_true", help=argparse.SUPPRESS)
+    c = sub.add_parser("classify", help="score retained boot.logs offline")
+    c.add_argument("logs", nargs="+")
+    rs = sub.add_parser("rescore", help="re-run pair/cell verdicts on a retained matrix.json")
+    rs.add_argument("evidence")
+    args = ap.parse_args(argv)
+    if args.cmd == "rescore":
+        return cmd_rescore(args)
+    if args.cmd == "throttle":
+        return cmd_throttle(args)
+    if args.cmd == "classify":
+        return cmd_classify(args)
+    return cmd_run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

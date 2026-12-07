@@ -1,0 +1,14 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  [0] ''                             dialog   ( 137, 188)-( 501, 310) CLICKABLE dialog active <- FRONT
+      - button     'Quit' [actionable]
+      - button     'Continue' [actionable]
+      - button     '' [actionable]
+      - button     '' [actionable]
+      - button     '' [actionable]
+      - staticText '' [unavailable:no-length-source]
+      - icon       '' [unavailable:type-has-no-live-source]
+  [1] 'Install Macintosh Software'   document (   0,   0)-(   0,   0) blocked   hidden
+  [2] 'Help'                         document (   0,   0)-(   0,   0) blocked   hidden
+      - control    '' [HIDDEN]
+      - button     'Save…'
+      - button     'Print…'

@@ -1,1 +1,1 @@
-../../../../BasiliskII/src/Unix/Darwin/testlmem.sh
+../../../../shared/Unix/Darwin/testlmem.sh

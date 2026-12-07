@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "workloads": [
+    {
+      "id": "pinball-smoke",
+      "category": "game",
+      "status": "qualified-correctness",
+      "guest_architecture": "powerpc-native",
+      "entrypoint": {
+        "make_target": "e2e-newworld-workload",
+        "script": "e2e/run_newworld_workload.py",
+        "environment": {"WORKLOAD": "pinball-smoke"}
+      },
+      "media": [
+        {
+          "description": "Mac OS 9.2.2 boot disk with the private applications disk attached",
+          "source": "NS_E2E_NEWWORLD_BOOT or /Users/Shared/macemu/macos922-bench-ata.dsk; NS_E2E_APPSDISK or /Users/Shared/macemu/e2e-apps.dsk",
+          "license": "private-demo",
+          "redistributable": false
+        }
+      ],
+      "scored_boundary": "Fixed launch-to-gameplay input interval; throughput is diagnostic because the hot loop polls the guest 60 Hz clock.",
+      "completion_evidence": [
+        "UIDUMP names the Pinball front window",
+        "bounded gameplay input completes with stable phase-profile generation and no overflow",
+        "activity framebuffer pHash remains within the repeated-run threshold",
+        "Finder owns quit, followed by authentic POWERDOWN and exit 0"
+      ],
+      "timeout_seconds": 360
+    },
+    {
+      "id": "photoshop701-unsharp",
+      "category": "image-processing",
+      "status": "blocked",
+      "tracker": "#1898",
+      "guest_architecture": "powerpc-native",
+      "entrypoint": {
+        "make_target": "e2e-newworld-photoshop-vmoff",
+        "script": "e2e/run_photoshop_smoke.py",
+        "environment": {"NS_E2E_PHOTOSHOP_USE": "1", "NS_E2E_PHOTOSHOP_FILTER": "1"}
+      },
+      "media": [
+        {
+          "description": "Private installed Photoshop 7.0.1 Mac OS 9.2.2 disk",
+          "source": "NS_E2E_PHOTOSHOP_DISK or /Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk",
+          "license": "private-commercial",
+          "redistributable": false
+        }
+      ],
+      "scored_boundary": "Unsharp Mask confirmation until the real Progress window disappears on a generated 4096x4096 TIFF.",
+      "completion_evidence": [
+        "OCR verifies Amount 50, Radius 1.0, and Threshold 0 before confirmation",
+        "the Progress window appears and disappears",
+        "the visible output differs materially from the generated input",
+        "the document is discarded, Finder resumes, authentic POWERDOWN completes, and exit is 0"
+      ],
+      "timeout_seconds": 360
+    },
+    {
+      "id": "appleworks62-change-all",
+      "category": "productivity",
+      "status": "qualified-timing",
+      "guest_architecture": "powerpc-native",
+      "entrypoint": {
+        "make_target": "e2e-newworld-appleworks",
+        "script": "e2e/run_appleworks_smoke.py",
+        "environment": {}
+      },
+      "media": [
+        {
+          "description": "Private Mac OS 9.2.2 productivity disk with AppleWorks 6.2 installed",
+          "source": "NS_E2E_APPLEWORKS_DISK or /Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk",
+          "license": "private-commercial",
+          "redistributable": false
+        }
+      ],
+      "scored_boundary": "AppleWorks Change All confirmation until the result dialog becomes visible.",
+      "completion_evidence": [
+        "OCR proves exactly 40,960 replacements",
+        "same-binary A/B requires under 5 percent per-arm CV and clear before/during/after host contention snapshots",
+        "the document is discarded, Finder resumes, authentic POWERDOWN completes, and exit is 0"
+      ],
+      "timeout_seconds": 360
+    }
+  ]
+}

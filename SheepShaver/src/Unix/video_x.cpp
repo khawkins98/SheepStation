@@ -520,7 +520,7 @@ static bool open_window(int width, int height)
 	int aligned_height = (height + 15) & ~15;
 
 	// Set absolute mouse mode
-	ADBSetRelMouseMode(false);
+	HostMouseSetRelMode(false);
 
 	// Create window
 	XSetWindowAttributes wattr;
@@ -737,7 +737,7 @@ static bool open_fbdev_dga(int width, int height)
 	}
 
 	// Set absolute mouse mode
-	ADBSetRelMouseMode(false);
+	HostMouseSetRelMode(false);
 
 	// Create window
 	XSetWindowAttributes wattr;
@@ -819,7 +819,7 @@ static bool open_xf86_dga(int width, int height)
 
 #ifdef ENABLE_XF86_DGA
 	// Set relative mouse mode
-	ADBSetRelMouseMode(true);
+	HostMouseSetRelMode(true);
 
 	// Create window
 	XSetWindowAttributes wattr;
@@ -2060,7 +2060,7 @@ static void handle_events(void)
 			case ButtonPress: {
 				unsigned int button = ((XButtonEvent *)&event)->button;
 				if (button < 4)
-					ADBMouseDown(button - 1);
+					HostMouseDown(button - 1);
 				else if (button < 6) {	// Wheel mouse
 					if (mouse_wheel_mode == 0) {
 						int key = (button == 5) ? 0x79 : 0x74;	// Page up/down
@@ -2079,19 +2079,19 @@ static void handle_events(void)
 			case ButtonRelease: {
 				unsigned int button = ((XButtonEvent *)&event)->button;
 				if (button < 4)
-					ADBMouseUp(button - 1);
+					HostMouseUp(button - 1);
 				break;
 			}
 
 			// Mouse entered window
 			case EnterNotify:
 				if (event.xcrossing.mode != NotifyGrab && event.xcrossing.mode != NotifyUngrab)
-					ADBMouseMoved(event.xmotion.x, event.xmotion.y);
+					HostMouseMoved(event.xmotion.x, event.xmotion.y);
 				break;
 
 			// Mouse moved
 			case MotionNotify:
-				ADBMouseMoved(event.xmotion.x, event.xmotion.y);
+				HostMouseMoved(event.xmotion.x, event.xmotion.y);
 				break;
 
 			// Keyboard

@@ -1,0 +1,12 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  [0] 'Install Macintosh Software'   document (  66, 108)-( 572, 406) CLICKABLE active <- FRONT
+      - control    ''
+      - control    '' [actionable]
+      - button     'Customize' [actionable]
+      - button     'Options…' [actionable]
+      - button     'Go Back' [actionable]
+      - button     'Start' [actionable]
+  [1] 'Help'                         document (   0,   0)-(   0,   0) blocked   hidden
+      - control    '' [HIDDEN]
+      - button     'Save…'
+      - button     'Print…'

@@ -1,0 +1,21 @@
+{
+  "source": "https://developer.apple.com/library/archive/technotes/tn/tn2011.html",
+  "date": "2001-01-25",
+  "opaque_ids": ["BackingFileID", "FileViewID"],
+  "option_bits_aliases": ["MappingPrivileges", "FileViewAccess", "FileViewOptions"],
+  "constants": {
+    "kCanReadMappedFile": "0x00000001",
+    "kFileViewAccessReadBit": "0",
+    "kFileViewAccessExecuteBit": "2",
+    "kFileViewAccessReadOnly": "0x00000005",
+    "kMapEntireFork": "-1",
+    "kNilOptions": "0",
+    "gestaltFileMappingAttr": "'flmp'"
+  },
+  "functions": [
+    "FSpOpenMappedFile",
+    "MapFileView",
+    "UnmapFileView",
+    "CloseMappedFile"
+  ]
+}

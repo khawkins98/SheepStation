@@ -1,0 +1,1560 @@
+{
+  "schema_version": 1,
+  "manifest_kind": "nk-dr-oracle-fixture",
+  "fixture_id": "newworld-nk-dr-v02.27-portable-relations",
+  "manifest_id": "newworld-nk-dr-v02.27",
+  "scenarios": [
+    {
+      "id": "dr-fetch-dispatch",
+      "evidence_refs": ["research-1006"],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "fetch",
+          "event_id": "dr.fetch.halfword",
+          "transaction": "fetch-0",
+          "ordinal": 0,
+          "attributes": {
+            "object_ref": "stream-word-0"
+          }
+        },
+        {
+          "alias": "dispatch",
+          "event_id": "dr.dispatch.branch",
+          "transaction": "fetch-0",
+          "ordinal": 1,
+          "attributes": {
+            "object_ref": "stream-word-0"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": ["fetch", "dispatch"]
+        },
+        {
+          "kind": "same_transaction",
+          "events": ["fetch", "dispatch"]
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "fetch",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "dispatch",
+            "attribute": "object_ref"
+          }
+        }
+      ],
+      "claim_limit": "This is one exercised DR fetch/dispatch form, not complete fetch-form coverage."
+    },
+    {
+      "id": "ordinary-jsr-balanced",
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "research-1084-ordinary-jsr",
+        "research-1086-startinit-bsr"
+      ],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "producer",
+          "event_id": "rom.ordinary-call.producer",
+          "transaction": "ordinary-call-0",
+          "ordinal": 0,
+          "attributes": {
+            "object_ref": "call-target-0",
+            "continuation_ref": "ordinary-return-0",
+            "source_signature_be": "2050d0e800024e90486effee"
+          }
+        },
+        {
+          "alias": "producer-effect",
+          "event_id": "dr.call.producer-effect",
+          "transaction": "ordinary-call-0",
+          "ordinal": 1,
+          "attributes": {"continuation_ref": "ordinary-return-0"}
+        },
+        {
+          "alias": "target-word-0",
+          "event_id": "dr.call.target-word-0",
+          "transaction": "ordinary-call-0",
+          "ordinal": 2,
+          "attributes": {
+            "object_ref": "call-target-0",
+            "word_offset": 0
+          }
+        },
+        {
+          "alias": "target-high-insert",
+          "event_id": "dr.call.target-high-insert",
+          "transaction": "ordinary-call-0",
+          "ordinal": 3,
+          "attributes": {"object_ref": "call-target-0"}
+        },
+        {
+          "alias": "target-low-insert",
+          "event_id": "dr.call.target-low-insert",
+          "transaction": "ordinary-call-0",
+          "ordinal": 4,
+          "attributes": {"object_ref": "call-target-0"}
+        },
+        {
+          "alias": "target-ctr-install",
+          "event_id": "dr.call.target-ctr-install",
+          "transaction": "ordinary-call-0",
+          "ordinal": 5,
+          "attributes": {"object_ref": "call-target-0"}
+        },
+        {
+          "alias": "target-lr-install",
+          "event_id": "dr.call.target-lr-install",
+          "transaction": "ordinary-call-0",
+          "ordinal": 6,
+          "attributes": {"object_ref": "call-target-0"}
+        },
+        {
+          "alias": "target-word-1",
+          "event_id": "dr.call.target-word-1",
+          "transaction": "ordinary-call-0",
+          "ordinal": 7,
+          "attributes": {
+            "object_ref": "call-target-0",
+            "word_offset": 2
+          }
+        },
+        {
+          "alias": "return-push",
+          "event_id": "dr.call.return-push",
+          "transaction": "ordinary-call-0",
+          "ordinal": 8,
+          "attributes": {
+            "stored_ref": "ordinary-return-0"
+          }
+        },
+        {
+          "alias": "push-successor",
+          "event_id": "dr.call.push-successor",
+          "transaction": "ordinary-call-0",
+          "ordinal": 9,
+          "attributes": {"continuation_ref": "ordinary-return-0"}
+        },
+        {
+          "alias": "rts-target-read",
+          "event_id": "dr.startinit-bsr.rts-target-read",
+          "transaction": "ordinary-call-0",
+          "ordinal": 10,
+          "attributes": {"continuation_ref": "ordinary-return-0"}
+        },
+        {
+          "alias": "rts-successor",
+          "event_id": "dr.startinit-bsr.rts-successor",
+          "transaction": "ordinary-call-0",
+          "ordinal": 11,
+          "attributes": {"continuation_ref": "ordinary-return-0"}
+        },
+        {
+          "alias": "resumed-continuation",
+          "event_id": "rom.ordinary-call.continuation",
+          "transaction": "ordinary-call-0",
+          "ordinal": 12,
+          "attributes": {"continuation_ref": "ordinary-return-0"}
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "producer",
+            "producer-effect",
+            "target-word-0",
+            "target-high-insert",
+            "target-low-insert",
+            "target-ctr-install",
+            "target-lr-install",
+            "target-word-1",
+            "return-push",
+            "push-successor",
+            "rts-target-read",
+            "rts-successor",
+            "resumed-continuation"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "producer",
+            "producer-effect",
+            "target-word-0",
+            "target-high-insert",
+            "target-low-insert",
+            "target-ctr-install",
+            "target-lr-install",
+            "target-word-1",
+            "return-push",
+            "push-successor",
+            "rts-target-read",
+            "rts-successor",
+            "resumed-continuation"
+          ]
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "producer",
+          "attribute": "source_signature_be",
+          "value": "2050d0e800024e90486effee"
+        },
+        {
+          "kind": "integer_delta",
+          "base": "target-word-0",
+          "next": "target-word-1",
+          "attribute": "word_offset",
+          "delta": 2
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "producer",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "target-word-0",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "target-word-0",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "target-word-1",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "producer",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "return-push",
+            "attribute": "stored_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "producer", "attribute": "continuation_ref"},
+          "right": {"event": "producer-effect", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "target-word-0", "attribute": "object_ref"},
+          "right": {"event": "target-high-insert", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "target-high-insert", "attribute": "object_ref"},
+          "right": {"event": "target-low-insert", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "target-low-insert", "attribute": "object_ref"},
+          "right": {"event": "target-ctr-install", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "target-ctr-install", "attribute": "object_ref"},
+          "right": {"event": "target-lr-install", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "target-lr-install", "attribute": "object_ref"},
+          "right": {"event": "target-word-1", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "return-push", "attribute": "stored_ref"},
+          "right": {"event": "push-successor", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "push-successor", "attribute": "continuation_ref"},
+          "right": {"event": "rts-target-read", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "rts-target-read", "attribute": "continuation_ref"},
+          "right": {"event": "rts-successor", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "rts-successor", "attribute": "continuation_ref"},
+          "right": {"event": "resumed-continuation", "attribute": "continuation_ref"}
+        }
+      ],
+      "claim_limit": "Only the exact measured 0x50066592 JSR compound is joined through its matching RTS and resumed continuation. This NewSheep scenario does not select target or stack backing, admit other dynamic calls, or claim independent QEMU confirmation."
+    },
+    {
+      "id": "exception-entry-rte",
+      "evidence_refs": [
+        "rfc-1035",
+        "research-1006",
+        "research-1084-banked-exception-entry",
+        "research-1084-inherited-exception-entry"
+      ],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "bank-save",
+          "event_id": "dr.exception.bank-save",
+          "transaction": "exception-0",
+          "ordinal": 0,
+          "attributes": {}
+        },
+        {
+          "alias": "bank-load",
+          "event_id": "dr.exception.bank-load",
+          "transaction": "exception-0",
+          "ordinal": 1,
+          "attributes": {}
+        },
+        {
+          "alias": "frame-start",
+          "event_id": "dr.exception.frame-start",
+          "transaction": "exception-0",
+          "ordinal": 2,
+          "attributes": {
+            "object_ref": "exception-frame-0"
+          }
+        },
+        {
+          "alias": "saved-pc-store",
+          "event_id": "dr.exception.saved-pc-store",
+          "transaction": "exception-0",
+          "ordinal": 3,
+          "attributes": {"object_ref": "exception-frame-0"}
+        },
+        {
+          "alias": "vector-select",
+          "event_id": "dr.exception.vector-select",
+          "transaction": "exception-0",
+          "ordinal": 4,
+          "attributes": {}
+        },
+        {
+          "alias": "handler-target-load",
+          "event_id": "dr.exception.handler-target-load",
+          "transaction": "exception-0",
+          "ordinal": 5,
+          "attributes": {"object_ref": "exception-handler-0"}
+        },
+        {
+          "alias": "frame-vector-store",
+          "event_id": "dr.exception.frame-vector-store",
+          "transaction": "exception-0",
+          "ordinal": 6,
+          "attributes": {"object_ref": "exception-frame-0"}
+        },
+        {
+          "alias": "handler-first-fetch",
+          "event_id": "dr.exception.handler-first-fetch",
+          "transaction": "exception-0",
+          "ordinal": 7,
+          "attributes": {"object_ref": "exception-handler-0"}
+        },
+        {
+          "alias": "entry-successor",
+          "event_id": "dr.exception.entry-successor",
+          "transaction": "exception-0",
+          "ordinal": 8,
+          "attributes": {"object_ref": "exception-handler-0"}
+        },
+        {
+          "alias": "saved-target-read",
+          "event_id": "dr.rte.saved-target-read",
+          "transaction": "exception-0",
+          "ordinal": 9,
+          "attributes": {
+            "object_ref": "exception-frame-0",
+            "continuation_ref": "root-resume-0"
+          }
+        },
+        {
+          "alias": "rte-helper-call", "event_id": "dr.rte.helper-call",
+          "transaction": "exception-0", "ordinal": 10, "attributes": {}
+        },
+        {
+          "alias": "rte-frame-add4", "event_id": "dr.rte.frame-add4",
+          "transaction": "exception-0", "ordinal": 11, "attributes": {}
+        },
+        {
+          "alias": "rte-frame-add8", "event_id": "dr.rte.frame-add8",
+          "transaction": "exception-0", "ordinal": 12, "attributes": {}
+        },
+        {
+          "alias": "rte-sr-call", "event_id": "dr.rte.sr-call",
+          "transaction": "exception-0", "ordinal": 13, "attributes": {}
+        },
+        {
+          "alias": "rte-sr-load", "event_id": "dr.rte.sr-load",
+          "transaction": "exception-0", "ordinal": 14, "attributes": {}
+        },
+        {
+          "alias": "rte-sr-decode", "event_id": "dr.rte.sr-decode",
+          "transaction": "exception-0", "ordinal": 15, "attributes": {}
+        },
+        {
+          "alias": "rte-sr-ctr-install", "event_id": "dr.rte.sr-ctr-install",
+          "transaction": "exception-0", "ordinal": 16, "attributes": {}
+        },
+        {
+          "alias": "rte-sr-no-change", "event_id": "dr.rte.sr-no-change",
+          "transaction": "exception-0", "ordinal": 17, "attributes": {}
+        },
+        {
+          "alias": "resumed-first-fetch",
+          "event_id": "dr.rte.resumed-first-fetch",
+          "transaction": "exception-0",
+          "ordinal": 18,
+          "attributes": {
+            "continuation_ref": "root-resume-0"
+          }
+        },
+        {
+          "alias": "rte-entry-successor", "event_id": "dr.rte.entry-successor",
+          "transaction": "exception-0", "ordinal": 19,
+          "attributes": {"continuation_ref": "root-resume-0"}
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "bank-save",
+            "bank-load",
+            "frame-start",
+            "saved-pc-store",
+            "vector-select",
+            "handler-target-load",
+            "frame-vector-store",
+            "handler-first-fetch",
+            "entry-successor",
+            "saved-target-read",
+            "rte-helper-call", "rte-frame-add4", "rte-frame-add8",
+            "rte-sr-call", "rte-sr-load", "rte-sr-decode",
+            "rte-sr-ctr-install", "rte-sr-no-change",
+            "resumed-first-fetch", "rte-entry-successor"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "bank-save",
+            "bank-load",
+            "frame-start",
+            "saved-pc-store",
+            "vector-select",
+            "handler-target-load",
+            "frame-vector-store",
+            "handler-first-fetch",
+            "entry-successor",
+            "saved-target-read",
+            "rte-helper-call", "rte-frame-add4", "rte-frame-add8",
+            "rte-sr-call", "rte-sr-load", "rte-sr-decode",
+            "rte-sr-ctr-install", "rte-sr-no-change",
+            "resumed-first-fetch", "rte-entry-successor"
+          ]
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "frame-start",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "saved-pc-store",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "frame-start",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "frame-vector-store",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "handler-target-load",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "handler-first-fetch",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "handler-first-fetch",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "entry-successor",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "frame-start",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "saved-target-read",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "saved-target-read",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "resumed-first-fetch",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "resumed-first-fetch", "attribute": "continuation_ref"},
+          "right": {"event": "rte-entry-successor", "attribute": "continuation_ref"}
+        }
+      ],
+      "claim_limit": "The saved-PC producer is admitted only inside the exact fully banked entry sequence and commits through its d7d4 successor. The retained RTE rows are prior observation composition, not a producer/consumer join or authority to retire this frame; unbanked entries remain outside the scenario."
+    },
+    {
+      "id": "inner-handler-call-return",
+      "evidence_refs": ["rom901-disassembly", "research-1006"],
+      "external_parent_transactions": ["exception-0"],
+      "events": [
+        {
+          "alias": "inner-producer",
+          "event_id": "rom.inner-call.producer",
+          "transaction": "inner-call-0",
+          "ordinal": 0,
+          "attributes": {
+            "object_ref": "inner-target-0",
+            "continuation_ref": "inner-return-0",
+            "parent_transaction": "exception-0",
+            "source_signature_be": "206b000c4e904cdf1f3e4e75"
+          }
+        },
+        {
+          "alias": "inner-target-word-0",
+          "event_id": "dr.call.target-word-0",
+          "transaction": "inner-call-0",
+          "ordinal": 1,
+          "attributes": {
+            "object_ref": "inner-target-0",
+            "word_offset": 0,
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "inner-target-word-1",
+          "event_id": "dr.call.target-word-1",
+          "transaction": "inner-call-0",
+          "ordinal": 2,
+          "attributes": {
+            "object_ref": "inner-target-0",
+            "word_offset": 2,
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "inner-return-push",
+          "event_id": "dr.call.return-push",
+          "transaction": "inner-call-0",
+          "ordinal": 3,
+          "attributes": {
+            "stored_ref": "inner-return-0",
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "inner-target-prefix",
+          "event_id": "rom.inner-call.target-prefix",
+          "transaction": "inner-call-0",
+          "ordinal": 4,
+          "attributes": {
+            "object_ref": "inner-target-0",
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "activation-target-read",
+          "event_id": "dr.activation.saved-target-read",
+          "transaction": "inner-call-0",
+          "ordinal": 5,
+          "attributes": {
+            "continuation_ref": "inner-return-0",
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "activation-stack-replacement",
+          "event_id": "dr.activation.stack-replacement",
+          "transaction": "inner-call-0",
+          "ordinal": 6,
+          "attributes": {
+            "object_ref": "inner-activation-0",
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "activation-first-fetch",
+          "event_id": "dr.activation.resumed-first-fetch",
+          "transaction": "inner-call-0",
+          "ordinal": 7,
+          "attributes": {
+            "continuation_ref": "inner-return-0",
+            "parent_transaction": "exception-0"
+          }
+        },
+        {
+          "alias": "activation-fetch-successor",
+          "event_id": "dr.activation.first-fetch-successor",
+          "transaction": "inner-call-0",
+          "ordinal": 8,
+          "attributes": {
+            "continuation_ref": "inner-return-0",
+            "object_ref": "inner-activation-0",
+            "parent_transaction": "exception-0"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "inner-producer",
+            "inner-target-word-0",
+            "inner-target-word-1",
+            "inner-return-push",
+            "inner-target-prefix",
+            "activation-target-read",
+            "activation-stack-replacement",
+            "activation-first-fetch",
+            "activation-fetch-successor"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "inner-producer",
+            "inner-target-word-0",
+            "inner-target-word-1",
+            "inner-return-push",
+            "inner-target-prefix",
+            "activation-target-read",
+            "activation-stack-replacement",
+            "activation-first-fetch",
+            "activation-fetch-successor"
+          ]
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-producer",
+          "attribute": "source_signature_be",
+          "value": "206b000c4e904cdf1f3e4e75"
+        },
+        {
+          "kind": "integer_delta",
+          "base": "inner-target-word-0",
+          "next": "inner-target-word-1",
+          "attribute": "word_offset",
+          "delta": 2
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-producer",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "inner-target-word-0",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-target-word-0",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "inner-target-word-1",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-target-word-1",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "inner-target-prefix",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-producer",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "inner-return-push",
+            "attribute": "stored_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-return-push",
+            "attribute": "stored_ref"
+          },
+          "right": {
+            "event": "activation-first-fetch",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-return-push",
+            "attribute": "stored_ref"
+          },
+          "right": {
+            "event": "activation-target-read",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "activation-target-read",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "activation-first-fetch",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "activation-first-fetch",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "activation-fetch-successor",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "activation-stack-replacement",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "activation-fetch-successor",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-producer",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-target-word-0",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-target-word-1",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-return-push",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-target-prefix",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "activation-target-read",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "activation-stack-replacement",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "activation-first-fetch",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "activation-fetch-successor",
+          "attribute": "parent_transaction",
+          "value": "exception-0"
+        }
+      ],
+      "claim_limit": "This synthetic fixture authenticates the complete ordering for one exact inner-call population, including stack replacement and the first-fetch successor. Production admission and fresh live population remain pending; it grants no arbitrary depth, target-PC, numeric-stack, or activation-record authority."
+    },
+    {
+      "id": "nested-exception-lifo",
+      "evidence_refs": ["rfc-1035", "research-1006"],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "outer-frame",
+          "event_id": "dr.exception.frame-start",
+          "transaction": "outer-exception-0",
+          "ordinal": 0,
+          "attributes": {
+            "object_ref": "outer-frame-0",
+            "parent_transaction": "root-0"
+          }
+        },
+        {
+          "alias": "outer-handler",
+          "event_id": "dr.exception.handler-first-fetch",
+          "transaction": "outer-exception-0",
+          "ordinal": 1,
+          "attributes": {
+            "parent_transaction": "root-0"
+          }
+        },
+        {
+          "alias": "inner-frame",
+          "event_id": "dr.exception.frame-start",
+          "transaction": "inner-exception-0",
+          "ordinal": 2,
+          "attributes": {
+            "object_ref": "inner-frame-0",
+            "parent_transaction": "outer-exception-0"
+          }
+        },
+        {
+          "alias": "inner-handler",
+          "event_id": "dr.exception.handler-first-fetch",
+          "transaction": "inner-exception-0",
+          "ordinal": 3,
+          "attributes": {
+            "parent_transaction": "outer-exception-0"
+          }
+        },
+        {
+          "alias": "inner-saved-target",
+          "event_id": "dr.rte.saved-target-read",
+          "transaction": "inner-exception-0",
+          "ordinal": 4,
+          "attributes": {
+            "object_ref": "inner-frame-0",
+            "continuation_ref": "inner-resume-0",
+            "parent_transaction": "outer-exception-0"
+          }
+        },
+        {
+          "alias": "inner-resumed-fetch",
+          "event_id": "dr.rte.resumed-first-fetch",
+          "transaction": "inner-exception-0",
+          "ordinal": 5,
+          "attributes": {
+            "continuation_ref": "inner-resume-0",
+            "parent_transaction": "outer-exception-0"
+          }
+        },
+        {
+          "alias": "outer-saved-target",
+          "event_id": "dr.rte.saved-target-read",
+          "transaction": "outer-exception-0",
+          "ordinal": 6,
+          "attributes": {
+            "object_ref": "outer-frame-0",
+            "continuation_ref": "outer-resume-0",
+            "parent_transaction": "root-0"
+          }
+        },
+        {
+          "alias": "outer-resumed-fetch",
+          "event_id": "dr.rte.resumed-first-fetch",
+          "transaction": "outer-exception-0",
+          "ordinal": 7,
+          "attributes": {
+            "continuation_ref": "outer-resume-0",
+            "parent_transaction": "root-0"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "outer-frame",
+            "outer-handler",
+            "inner-frame",
+            "inner-handler",
+            "inner-saved-target",
+            "inner-resumed-fetch",
+            "outer-saved-target",
+            "outer-resumed-fetch"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "outer-frame",
+            "outer-handler",
+            "outer-saved-target",
+            "outer-resumed-fetch"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "inner-frame",
+            "inner-handler",
+            "inner-saved-target",
+            "inner-resumed-fetch"
+          ]
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "outer-frame",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "outer-saved-target",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-frame",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "inner-saved-target",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "inner-saved-target",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "inner-resumed-fetch",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "outer-saved-target",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "outer-resumed-fetch",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "outer-frame",
+          "attribute": "parent_transaction",
+          "value": "root-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "outer-handler",
+          "attribute": "parent_transaction",
+          "value": "root-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-frame",
+          "attribute": "parent_transaction",
+          "value": "outer-exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-handler",
+          "attribute": "parent_transaction",
+          "value": "outer-exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-saved-target",
+          "attribute": "parent_transaction",
+          "value": "outer-exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "inner-resumed-fetch",
+          "attribute": "parent_transaction",
+          "value": "outer-exception-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "outer-saved-target",
+          "attribute": "parent_transaction",
+          "value": "root-0"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "outer-resumed-fetch",
+          "attribute": "parent_transaction",
+          "value": "root-0"
+        }
+      ],
+      "claim_limit": "This is the executable nested-LIFO contract composed from captured NewSheep semantics and the RFC; it is not independent hardware confirmation."
+    },
+    {
+      "id": "mixedmode-portable-call",
+      "evidence_refs": [
+        "rom901-disassembly",
+        "qemu-mixedmode-htab",
+        "qemu-balanced-call-return"
+      ],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "mixedmode-producer",
+          "event_id": "rom.mixedmode.producer",
+          "transaction": "mixedmode-call-0",
+          "ordinal": 0,
+          "attributes": {
+            "object_ref": "mixedmode-target-0",
+            "continuation_ref": "mixedmode-return-0",
+            "source_signature_be": "43f328242011671252a900082f29000420404e904cdf0801"
+          }
+        },
+        {
+          "alias": "mixedmode-target-word-0",
+          "event_id": "dr.call.target-word-0",
+          "transaction": "mixedmode-call-0",
+          "ordinal": 1,
+          "attributes": {
+            "object_ref": "mixedmode-target-0",
+            "operand_offset": 0,
+            "resolved_offset": 0,
+            "translation_delta": 16384,
+            "word_be": "aafe",
+            "access_semantics": "translated-effective",
+            "translation_identity": false
+          }
+        },
+        {
+          "alias": "mixedmode-target-word-1",
+          "event_id": "dr.call.target-word-1",
+          "transaction": "mixedmode-call-0",
+          "ordinal": 2,
+          "attributes": {
+            "object_ref": "mixedmode-target-0",
+            "operand_offset": 2,
+            "resolved_offset": 2,
+            "translation_delta": 16384,
+            "word_be": "0700",
+            "access_semantics": "translated-effective",
+            "translation_identity": false
+          }
+        },
+        {
+          "alias": "mixedmode-return-push",
+          "event_id": "dr.call.return-push",
+          "transaction": "mixedmode-call-0",
+          "ordinal": 3,
+          "attributes": {
+            "stored_ref": "mixedmode-return-0",
+            "access_semantics": "translated-effective",
+            "translation_identity": false
+          }
+        },
+        {
+          "alias": "mixedmode-continuation",
+          "event_id": "rom.mixedmode.continuation",
+          "transaction": "mixedmode-call-0",
+          "ordinal": 4,
+          "attributes": {
+            "continuation_ref": "mixedmode-return-0"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "mixedmode-producer",
+            "mixedmode-target-word-0",
+            "mixedmode-target-word-1",
+            "mixedmode-return-push",
+            "mixedmode-continuation"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "mixedmode-producer",
+            "mixedmode-target-word-0",
+            "mixedmode-target-word-1",
+            "mixedmode-return-push",
+            "mixedmode-continuation"
+          ]
+        },
+        {
+          "kind": "integer_delta",
+          "base": "mixedmode-target-word-0",
+          "next": "mixedmode-target-word-1",
+          "attribute": "operand_offset",
+          "delta": 2
+        },
+        {
+          "kind": "integer_delta",
+          "base": "mixedmode-target-word-0",
+          "next": "mixedmode-target-word-1",
+          "attribute": "resolved_offset",
+          "delta": 2
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "mixedmode-producer",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "mixedmode-target-word-0",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "mixedmode-target-word-0",
+            "attribute": "object_ref"
+          },
+          "right": {
+            "event": "mixedmode-target-word-1",
+            "attribute": "object_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "mixedmode-producer",
+            "attribute": "continuation_ref"
+          },
+          "right": {
+            "event": "mixedmode-return-push",
+            "attribute": "stored_ref"
+          }
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {
+            "event": "mixedmode-return-push",
+            "attribute": "stored_ref"
+          },
+          "right": {
+            "event": "mixedmode-continuation",
+            "attribute": "continuation_ref"
+          }
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-producer",
+          "attribute": "source_signature_be",
+          "value": "43f328242011671252a900082f29000420404e904cdf0801"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-0",
+          "attribute": "word_be",
+          "value": "aafe"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-1",
+          "attribute": "word_be",
+          "value": "0700"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-0",
+          "attribute": "access_semantics",
+          "value": "translated-effective"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-1",
+          "attribute": "access_semantics",
+          "value": "translated-effective"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-1",
+          "attribute": "translation_identity",
+          "value": false
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-0",
+          "attribute": "translation_delta",
+          "value": 16384
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-1",
+          "attribute": "translation_delta",
+          "value": 16384
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-target-word-0",
+          "attribute": "translation_identity",
+          "value": false
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-return-push",
+          "attribute": "access_semantics",
+          "value": "translated-effective"
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "mixedmode-return-push",
+          "attribute": "translation_identity",
+          "value": false
+        }
+      ],
+      "claim_limit": "QEMU proves the two target translations share the measured +0x4000 delta and that e28 is translated/nonidentity; it does not make +0x4000 universal or transfer NewSheep numeric addresses, pointer encoding, or PageArray ownership."
+    },
+    {
+      "id": "startinit-bsr-relocated-return",
+      "evidence_refs": [
+        "rom901-runtime-source",
+        "rom901-disassembly",
+        "research-1086-startinit-bsr"
+      ],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "bsr-producer",
+          "event_id": "rom.startinit-bsr.producer",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 0,
+          "attributes": {
+            "continuation_ref": "startinit-continuation-0",
+            "source_signature_be": "61000508610002d2"
+          }
+        },
+        {
+          "alias": "return-push",
+          "event_id": "dr.startinit-bsr.return-push",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 1,
+          "attributes": {"stored_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "push-successor",
+          "event_id": "dr.startinit-bsr.push-successor",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 2,
+          "attributes": {"continuation_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "relocation-load",
+          "event_id": "dr.startinit-bsr.relocation-load",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 3,
+          "attributes": {"continuation_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "relocation-store",
+          "event_id": "dr.startinit-bsr.relocation-store",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 4,
+          "attributes": {"stored_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "rts-target-read",
+          "event_id": "dr.startinit-bsr.rts-target-read",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 5,
+          "attributes": {"continuation_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "rts-successor",
+          "event_id": "dr.startinit-bsr.rts-successor",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 6,
+          "attributes": {"continuation_ref": "startinit-continuation-0"}
+        },
+        {
+          "alias": "resumed-continuation",
+          "event_id": "rom.startinit-bsr.continuation",
+          "transaction": "startinit-bsr-0",
+          "ordinal": 7,
+          "attributes": {"continuation_ref": "startinit-continuation-0"}
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": [
+            "bsr-producer", "return-push", "push-successor",
+            "relocation-load", "relocation-store", "rts-target-read",
+            "rts-successor", "resumed-continuation"
+          ]
+        },
+        {
+          "kind": "same_transaction",
+          "events": [
+            "bsr-producer", "return-push", "push-successor",
+            "relocation-load", "relocation-store", "rts-target-read",
+            "rts-successor", "resumed-continuation"
+          ]
+        },
+        {
+          "kind": "attribute_equals",
+          "event": "bsr-producer",
+          "attribute": "source_signature_be",
+          "value": "61000508610002d2"
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "bsr-producer", "attribute": "continuation_ref"},
+          "right": {"event": "return-push", "attribute": "stored_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "return-push", "attribute": "stored_ref"},
+          "right": {"event": "push-successor", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "push-successor", "attribute": "continuation_ref"},
+          "right": {"event": "relocation-load", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "relocation-load", "attribute": "continuation_ref"},
+          "right": {"event": "relocation-store", "attribute": "stored_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "relocation-store", "attribute": "stored_ref"},
+          "right": {"event": "rts-target-read", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "rts-target-read", "attribute": "continuation_ref"},
+          "right": {"event": "rts-successor", "attribute": "continuation_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "rts-successor", "attribute": "continuation_ref"},
+          "right": {"event": "resumed-continuation", "attribute": "continuation_ref"}
+        }
+      ],
+      "claim_limit": "NewSheep live evidence authenticates only this exact StartInit BSR push, bounded relocation, and matching RTS lifecycle. QEMU has no exact joined instance of these relocated PCs; no numeric cell, address realm, stack owner, translation, or access authority is portable or admitted here."
+    },
+    {
+      "id": "fe01-native-return-shadow",
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"],
+      "external_parent_transactions": [],
+      "events": [
+        {"alias":"fe01-add8","event_id":"dr.fe01.frame-add8","transaction":"fe01-return-0","ordinal":0,"attributes":{}},
+        {"alias":"fe01-branch","event_id":"dr.fe01.shared-tail-branch","transaction":"fe01-return-0","ordinal":1,"attributes":{}},
+        {"alias":"tail-add8","event_id":"dr.rte.frame-add8","transaction":"fe01-return-0","ordinal":2,"attributes":{}},
+        {"alias":"tail-sr-call","event_id":"dr.rte.sr-call","transaction":"fe01-return-0","ordinal":3,"attributes":{}},
+        {"alias":"tail-sr-load","event_id":"dr.rte.sr-load","transaction":"fe01-return-0","ordinal":4,"attributes":{}},
+        {"alias":"tail-sr-decode","event_id":"dr.rte.sr-decode","transaction":"fe01-return-0","ordinal":5,"attributes":{}},
+        {"alias":"tail-sr-ctr","event_id":"dr.rte.sr-ctr-install","transaction":"fe01-return-0","ordinal":6,"attributes":{}},
+        {"alias":"tail-no-change","event_id":"dr.rte.sr-no-change","transaction":"fe01-return-0","ordinal":7,"attributes":{}},
+        {"alias":"tail-fetch","event_id":"dr.rte.resumed-first-fetch","transaction":"fe01-return-0","ordinal":8,"attributes":{"continuation_ref":"fe01-resume-0"}},
+        {"alias":"tail-successor","event_id":"dr.rte.entry-successor","transaction":"fe01-return-0","ordinal":9,"attributes":{"continuation_ref":"fe01-resume-0"}}
+      ],
+      "relationships": [
+        {"kind":"ordered","events":["fe01-add8","fe01-branch","tail-add8","tail-sr-call","tail-sr-load","tail-sr-decode","tail-sr-ctr","tail-no-change","tail-fetch","tail-successor"]},
+        {"kind":"same_transaction","events":["fe01-add8","fe01-branch","tail-add8","tail-sr-call","tail-sr-load","tail-sr-decode","tail-sr-ctr","tail-no-change","tail-fetch","tail-successor"]},
+        {"kind":"attribute_equal","left":{"event":"tail-fetch","attribute":"continuation_ref"},"right":{"event":"tail-successor","attribute":"continuation_ref"}}
+      ],
+      "claim_limit": "This exact FE01 prelude and shared tail are evidence-only. Numeric frame and target values classify the shadow census and never authorize a BoundaryState pop."
+    },
+    {
+      "id": "aline-continuation-rts-shadow",
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry", "research-1086-startinit-bsr"],
+      "external_parent_transactions": [],
+      "events": [
+        {"alias":"cursor-read","event_id":"dr.aline.continuation-cursor-read","transaction":"aline-retire-0","ordinal":0,"attributes":{}},
+        {"alias":"slot-store","event_id":"dr.aline.continuation-slot-store","transaction":"aline-retire-0","ordinal":1,"attributes":{"stored_ref":"aline-continuation-0"}},
+        {"alias":"slot-successor","event_id":"dr.aline.continuation-slot-successor","transaction":"aline-retire-0","ordinal":2,"attributes":{}},
+        {"alias":"rts-read","event_id":"dr.startinit-bsr.rts-target-read","transaction":"aline-retire-0","ordinal":3,"attributes":{}},
+        {"alias":"rts-successor","event_id":"dr.startinit-bsr.rts-successor","transaction":"aline-retire-0","ordinal":4,"attributes":{}},
+        {"alias":"first-fetch","event_id":"dr.aline.rts-first-fetch","transaction":"aline-retire-0","ordinal":5,"attributes":{"continuation_ref":"aline-continuation-0"}},
+        {"alias":"fetch-successor","event_id":"dr.aline.rts-fetch-successor","transaction":"aline-retire-0","ordinal":6,"attributes":{}},
+        {"alias":"frame-add4","event_id":"dr.aline.rts-frame-add4","transaction":"aline-retire-0","ordinal":7,"attributes":{}},
+        {"alias":"tail-successor","event_id":"dr.aline.rts-tail-successor","transaction":"aline-retire-0","ordinal":8,"attributes":{}}
+      ],
+      "relationships": [
+        {"kind":"ordered","events":["cursor-read","slot-store","slot-successor","rts-read","rts-successor","first-fetch","fetch-successor","frame-add4","tail-successor"]},
+        {"kind":"same_transaction","events":["cursor-read","slot-store","slot-successor","rts-read","rts-successor","first-fetch","fetch-successor","frame-add4","tail-successor"]},
+        {"kind":"attribute_equal","left":{"event":"slot-store","attribute":"stored_ref"},"right":{"event":"first-fetch","attribute":"continuation_ref"}}
+      ],
+      "claim_limit": "This fixture authenticates only the exact evidence-only continuation-slot and RTS-tail relation. It grants no stack authority and performs no BoundaryState pop."
+    },
+    {
+      "id": "rte-format0-shadow",
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"],
+      "external_parent_transactions": [],
+      "events": [
+        {"alias":"format-word","event_id":"dr.rte.format-word-read","transaction":"rte-format0-0","ordinal":0,"attributes":{"object_ref":"format-zero-0"}},
+        {"alias":"table-base","event_id":"dr.rte.format-table-base","transaction":"rte-format0-0","ordinal":1,"attributes":{}},
+        {"alias":"table-select","event_id":"dr.rte.format-table-select","transaction":"rte-format0-0","ordinal":2,"attributes":{"object_ref":"format-zero-0"}},
+        {"alias":"helper-load","event_id":"dr.rte.format-helper-load","transaction":"rte-format0-0","ordinal":3,"attributes":{}},
+        {"alias":"sr-word","event_id":"dr.rte.sr-word-read","transaction":"rte-format0-0","ordinal":4,"attributes":{}},
+        {"alias":"helper-install","event_id":"dr.rte.helper-install","transaction":"rte-format0-0","ordinal":5,"attributes":{}},
+        {"alias":"saved-target","event_id":"dr.rte.saved-target-read","transaction":"rte-format0-0","ordinal":6,"attributes":{"continuation_ref":"format0-resume-0"}},
+        {"alias":"helper-call","event_id":"dr.rte.helper-call","transaction":"rte-format0-0","ordinal":7,"attributes":{}},
+        {"alias":"frame-add8","event_id":"dr.rte.frame-add8","transaction":"rte-format0-0","ordinal":8,"attributes":{}},
+        {"alias":"sr-call","event_id":"dr.rte.sr-call","transaction":"rte-format0-0","ordinal":9,"attributes":{}},
+        {"alias":"sr-load","event_id":"dr.rte.sr-load","transaction":"rte-format0-0","ordinal":10,"attributes":{}},
+        {"alias":"sr-decode","event_id":"dr.rte.sr-decode","transaction":"rte-format0-0","ordinal":11,"attributes":{}},
+        {"alias":"sr-ctr","event_id":"dr.rte.sr-ctr-install","transaction":"rte-format0-0","ordinal":12,"attributes":{}},
+        {"alias":"sr-no-change","event_id":"dr.rte.sr-no-change","transaction":"rte-format0-0","ordinal":13,"attributes":{}},
+        {"alias":"fetch","event_id":"dr.rte.resumed-first-fetch","transaction":"rte-format0-0","ordinal":14,"attributes":{"continuation_ref":"format0-resume-0"}},
+        {"alias":"successor","event_id":"dr.rte.entry-successor","transaction":"rte-format0-0","ordinal":15,"attributes":{"continuation_ref":"format0-resume-0"}}
+      ],
+      "relationships": [
+        {"kind":"ordered","events":["format-word","table-base","table-select","helper-load","sr-word","helper-install","saved-target","helper-call","frame-add8","sr-call","sr-load","sr-decode","sr-ctr","sr-no-change","fetch","successor"]},
+        {"kind":"same_transaction","events":["format-word","table-base","table-select","helper-load","sr-word","helper-install","saved-target","helper-call","frame-add8","sr-call","sr-load","sr-decode","sr-ctr","sr-no-change","fetch","successor"]},
+        {"kind":"attribute_equal","left":{"event":"format-word","attribute":"object_ref"},"right":{"event":"table-select","attribute":"object_ref"}},
+        {"kind":"attribute_equal","left":{"event":"saved-target","attribute":"continuation_ref"},"right":{"event":"fetch","attribute":"continuation_ref"}},
+        {"kind":"attribute_equal","left":{"event":"fetch","attribute":"continuation_ref"},"right":{"event":"successor","attribute":"continuation_ref"}}
+      ],
+      "claim_limit": "This exact format-zero eight-byte route is evidence-only. It excludes c6ac and requires the no-change SR tail; 0e7d remains unadmitted and numeric frame values grant no authority."
+    },
+    {
+      "id": "contextblock-r1-save-restore",
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1084-contextblock-r1"
+      ],
+      "external_parent_transactions": [],
+      "events": [
+        {
+          "alias": "save-r1",
+          "event_id": "context.save-r1",
+          "transaction": "context-save-0",
+          "ordinal": 0,
+          "attributes": {"object_ref": "contextblock-0"}
+        },
+        {
+          "alias": "save-successor",
+          "event_id": "context.save-r1-successor",
+          "transaction": "context-save-0",
+          "ordinal": 1,
+          "attributes": {"object_ref": "contextblock-0"}
+        },
+        {
+          "alias": "restore-r1",
+          "event_id": "context.restore-r1",
+          "transaction": "context-restore-0",
+          "ordinal": 2,
+          "attributes": {"object_ref": "contextblock-0"}
+        },
+        {
+          "alias": "restore-successor",
+          "event_id": "context.restore-r1-successor",
+          "transaction": "context-restore-0",
+          "ordinal": 3,
+          "attributes": {"object_ref": "contextblock-0"}
+        }
+      ],
+      "relationships": [
+        {
+          "kind": "ordered",
+          "events": ["save-r1", "save-successor", "restore-r1", "restore-successor"]
+        },
+        {
+          "kind": "same_transaction",
+          "events": ["save-r1", "save-successor"]
+        },
+        {
+          "kind": "same_transaction",
+          "events": ["restore-r1", "restore-successor"]
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "save-r1", "attribute": "object_ref"},
+          "right": {"event": "save-successor", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "save-r1", "attribute": "object_ref"},
+          "right": {"event": "restore-r1", "attribute": "object_ref"}
+        },
+        {
+          "kind": "attribute_equal",
+          "left": {"event": "restore-r1", "attribute": "object_ref"},
+          "right": {"event": "restore-successor", "attribute": "object_ref"}
+        }
+      ],
+      "claim_limit": "The exact keyed compounds correlate one already typed ContextBlock receipt. Numeric r1 and r3 are guards only and grant no stack or address authority."
+    }
+  ],
+  "claim_limits": [
+    "Scenario aliases and object references are symbolic; no run-local EA, PA, GPA, stack, heap, PageArray, or host-pointer value is an oracle expectation.",
+    "NewSheep-captured scenarios authenticate observed relationships but are not independent hardware confirmation.",
+    "A passing fixture validates catalogue consistency and cannot authorize a runtime route."
+  ]
+}

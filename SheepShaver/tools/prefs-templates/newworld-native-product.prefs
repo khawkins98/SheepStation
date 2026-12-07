@@ -1,0 +1,20 @@
+# Product native-storage prefs: optical media is attached only through --optical,
+# never through the legacy prefs CD path.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+fastappletalk true
+# #2670 B4: networking is on for the managed 9.2.2 product. slirp is user-mode NAT: outbound
+# TCP/UDP from the guest (DHCP gives 10.0.2.15, router 10.0.2.2, DNS 10.0.2.3), no inbound, no
+# host privileges. It cannot carry AppleTalk, hence fastappletalk above. The card itself comes
+# from the profile (NS_NW_GMAC=1); remove this line for a card with no host connection.
+ether slirp
+vncserver true
+machine newworld
+

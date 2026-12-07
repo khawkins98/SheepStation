@@ -1,0 +1,39 @@
+{
+  "_meta": {
+    "what": "Real-Apple-hardware device data from OUR EXACT TARGET MACHINE (PowerMac3,1) -- a secondary, machine-EXACT reference for the OF-diff harness, complementing of-devicetree-realmac.json (a MacRISC3 sibling, not an exact match).",
+    "why": "of-devicetree-realmac.json is a real Apple OF3 dump but from a DIFFERENT machine (PowerBook5,6, MacRISC3) -- every machine-identity value there is 'expected-differ', not authoritative for OUR machine. This corpus is a genuine PowerMac3,1 ('Sawtooth', Power Mac G4 AGP Graphics) -- the model/compatible/chip-identity values here are EXACT-MATCH targets, not just structurally-informative.",
+    "provenance": "Magnicomp SysInfo example output, real PowerMac3,1 hardware, PowerPC 7400 @ 350MHz, running Mac OS X 10.2.5, dated 2003-07-10. Fetched 2026-07-11 from http://www.magnicomp.com/sysinfo/examples/macosx-10.2-power/all_tree_msglevel_all.text (~6257 lines). Issue #213.",
+    "CAVEAT_not_raw_OF": "This is Mac OS X 10.2.5's IOKit/`ioreg`-derived report (via the Magnicomp SysInfo commercial tool's own formatter), NOT a raw pre-boot Open Firmware `dump-device-tree` Forth transcript. IOKit mirrors most OF device-tree properties verbatim (reg/compatible/#address-cells/#size-cells/ranges are standard OF property names IOKit preserves), so this is good corroborating evidence and a real upgrade over a different-machine reference -- but treat it as ONE STEP removed from the literal boot-time OF tree, not certainty-grade for every property the way a true `ok` prompt dump would be. No raw OF transcript for this exact machine was found online as of 2026-07-11 (searched extensively; see issue #213 comments).",
+    "format": "same schema as of-devicetree-realmac.json / of-devicetree-901.json; machine_specific:true marks cells whose value is expected to differ per our emulator CONFIG (clock speeds default to 100MHz/25MHz vs this machine's real 350MHz -- a deliberate emulator default, not a fidelity bug). Values NOT marked machine_specific are EXACT-MATCH targets for our PowerMac3,1 identity.",
+    "_coverage": "model/compatible (root machine identity), /cpus CPU identity (cpu-version WITH revision), mac-io node identity (compatible + cell counts), uni-n/pci node identity (compatible + cell counts). Does NOT cover /aliases, /chosen, /openprom, /options, l2-cache sizes, or exact mac-io child reg/interrupt encodings -- the SysInfo report's own formatting does not surface these (either genuinely absent from IOKit's view, or not something the tool chose to print); see the source's #212/#213 discussion for what this does and doesn't settle.",
+    "supersedes_note": "The root `compatible` list here (PowerMac3,1, MacRISC2, MacRISC, Power Macintosh -- 4 tokens) CORRECTED a stale 3-token value (missing MacRISC2) previously served by openfirmware_ci.cpp, sourced only from IEEE-1275 general-spec inference + a QEMU/OpenBIOS packed-tree capture (docs/newworld-boot/PACKED-DEVICE-TREE-FORMAT.md, itself OF-infidel for this exact string). Fixed alongside this corpus addition, #213."
+  },
+  "nodes": {
+    "/": {
+      "props": {
+        "model": {"value_hex": null, "len": 12, "text": "PowerMac3,1", "note": "EXACT MATCH -- this IS our target machine, not a sibling."},
+        "compatible": {"value_hex": null, "text": "PowerMac3,1\\0MacRISC2\\0MacRISC\\0Power Macintosh\\0", "note": "EXACT MATCH. 4 tokens -- CORRECTS the previously-served 3-token list (was missing MacRISC2). Real dump literal: 'Compatible: PowerMac3,1, MacRISC2, MacRISC, Power Macintosh'."}
+      }
+    },
+    "/cpus/PowerPC,G4@0": {
+      "props": {
+        "cpu-version": {"value_hex": "000c0206", "len": 4, "machine_specific": true, "note": "PVR 0x000c0206 = 7400 rev 2.6 on THIS sample unit. Ours serves 0x000c0000 (no revision) -- real hardware carries a specific silicon revision; ours is a generic/unspecified 7400. Not a bug to chase (revision is unit-specific), but notable: real Apple firmware DOES populate the revision nibbles."},
+        "clock-frequency": {"value_hex": null, "machine_specific": true, "note": "350MHz on this sample unit (a 400/450MHz-class Sawtooth SKU would differ). Our default is 100MHz (config-selectable) -- expected-differ, not comparable value-for-value."}
+      }
+    },
+    "/pci@f2000000/mac-io@c": {
+      "props": {
+        "compatible": {"value_hex": null, "text": "Keylargo", "note": "Real dump: 'Compatible: Keylargo' on the KeyLargo Mac I/O bus-bridge node. Ours serves compatible=\"keylargo\" (lowercase) on the Core99 mac-io carrier via the #201 per-node compatible fix (Parcelfile-driven). Case difference noted but not yet corrected pending confirmation this SysInfo capitalization reflects the true OF string case (the tool may itself be title-casing for display) -- see #213 follow-up."},
+        "#address-cells": {"value_hex": "00000001", "len": 4, "note": "CORROBORATES the #211/#212 mac-io #address-cells=1 fix (NS_M18_OFCI_MACIO_CELLS) -- independently confirmed against real hardware."},
+        "#size-cells": {"value_hex": "00000001", "len": 4, "note": "CORROBORATES the #211/#212 mac-io #size-cells=1 fix -- independently confirmed against real hardware."}
+      }
+    },
+    "/uni-n@f8000000": {
+      "props": {
+        "compatible": {"value_hex": null, "text": "uni-north", "note": "Real dump: 'Compatible: uni-north' on the memory-controller node. CORROBORATES the compatible=\"uni-north\" value our #201 per-node compatible fix already serves on /pci (Parcelfile a=uni-north b=pci)."},
+        "#address-cells": {"value_hex": "00000001", "len": 4},
+        "#size-cells": {"value_hex": "00000001", "len": 4}
+      }
+    }
+  }
+}

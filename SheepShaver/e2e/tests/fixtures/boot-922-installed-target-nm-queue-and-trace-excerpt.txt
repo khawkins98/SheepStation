@@ -1,0 +1,82 @@
+[NM-TRACE] armed: _NMInstall/_NMRemove receipts via OS trap cells [0x578]/[0x57c] at the DR dispatch hook (read-only)
+[NM-TRACE] remove rec=001cab48 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd2d0 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd2d0 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd300 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd300 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=001fd280 qtype=8 alert=0
+[NM-TRACE] remove rec=001fd280 qtype=8
+[NM-TRACE] install rec=00ab84d0 qtype=8 alert=0
+[NM-TRACE] install rec=00ab8600 qtype=8 alert=0
+[NM-TRACE] remove rec=00ab8600 qtype=8
+[NM-TRACE] remove rec=00ab84d0 qtype=8
+[NM-TRACE] remove rec=00b78230 qtype=0
+[NM-TRACE] install rec=00ae7c80 qtype=8 alert=0
+[NM-TRACE] install rec=00b81420 qtype=8 alert=0
+[NM-TRACE] remove rec=00b81420 qtype=8
+[NM-TRACE] remove rec=00ae7c80 qtype=8
+[NM-TRACE] remove rec=00b78230 qtype=0
+[NM-TRACE] install rec=00b783a0 qtype=8 alert=0
+[NM-TRACE] remove rec=00b783a0 qtype=8
+[NM-TRACE] install rec=00b783a0 qtype=8 alert=0
+[NM-TRACE] remove rec=00b783a0 qtype=8
+[NM-TRACE] install rec=00b77d80 qtype=8 alert=0
+[NM-TRACE] remove rec=00b77d80 qtype=8
+[NM-TRACE] install rec=00b77d80 qtype=8 alert=0
+[NM-TRACE] remove rec=00b77d80 qtype=8
+[NM-TRACE] install rec=00b77b60 qtype=8 alert=0
+[NM-TRACE] remove rec=00b77b60 qtype=8
+[NM-TRACE] install rec=00b77b60 qtype=8 alert=0
+[NM-TRACE] remove rec=00b77b60 qtype=8
+[NM-TRACE] install rec=001c8580 qtype=8 alert=0
+[NM-TRACE] install rec=00da6230 qtype=15168 alert=1 str=7fa6eb78 text=<unreadable>
+[NM-TRACE] install rec=001fdf10 qtype=8 alert=0
+[NM-TRACE] install rec=00984610 qtype=8 alert=0
+[NM-TRACE] install rec=009844f0 qtype=8 alert=0
+[NM-TRACE] install rec=0098439e qtype=8 alert=0
+[NM-TRACE] remove rec=00a2f048 qtype=8
+[NM-TRACE] remove rec=012f43e8 qtype=0
+[NM-QUEUE] armed: Notification Manager queue (header pointer at [0x0b60]) read at guest idle and at the host shutdown request (read-only; no dispatch observer)
+[NM-QUEUE] identity=verified handler=0020be90 routine=0020bd94 hdr=00085700
+[NM-QUEUE] seen rec=001c8580 qtype=8 alert=0
+[NM-QUEUE] seen rec=00da6230 qtype=8 alert=0
+[NM-QUEUE] seen rec=001fdf10 qtype=8 alert=0
+[NM-QUEUE] seen rec=00984610 qtype=8 alert=0
+[NM-QUEUE] seen rec=009844f0 qtype=8 alert=0
+[NM-QUEUE] seen rec=0098439e qtype=8 alert=0
+[NM-TRACE] remove rec=001c8580 qtype=8
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=3262 (54.4s)
+[NM-QUEUE] gone rec=001c8580
+[NM-TRACE] remove rec=00da6230 qtype=15168
+[NM-QUEUE] gone rec=00da6230
+[NM-TRACE] remove rec=001fdf10 qtype=8
+[NM-TRACE] install rec=003dd4f0 qtype=8 alert=0
+[NM-TRACE] install rec=0ed5ede0 qtype=14369 alert=1 str=90010008 text=<unreadable>
+[NM-TRACE] remove rec=0ed5ede0 qtype=14369
+[NM-QUEUE] seen rec=003dd4f0 qtype=8 alert=0
+[NM-QUEUE] gone rec=001fdf10
+[NM-TRACE] remove rec=00984610 qtype=8
+[NM-QUEUE] gone rec=00984610
+[NM-TRACE] remove rec=009844f0 qtype=8
+[NM-QUEUE] gone rec=009844f0
+[NM-TRACE] remove rec=0098439e qtype=8
+[NM-QUEUE] gone rec=0098439e
+[NM-TRACE] remove rec=003dd4f0 qtype=8
+[NM-QUEUE] gone rec=003dd4f0
+[NM-QUEUE] request polls=4325 records=0 alerts=0 seen=7
+[BOOT] host shutdown requested — ADB Power key down
+[NM-QUEUE] summary polls=4578 seen=7 alerts=0 malformed=0 requests=1
+[NM-TRACE] summary installs=27 alerts=2 removes=32 refused=0
+[JIT-FASTPATH] when=exit state=OFF probe_hits=0 probe_miss_mask=338447224 mask_miss_pct=100.0 held_now=NM_TRACE held_while_off=NM_TRACE off_checks=16: a dispatch observer is armed, so every JIT block returns to the C dispatcher and the inline jump cache cannot hit; the guest runs slower than the product does.  Do not use this run as a speed baseline.  Bit names: ns_dispatch_observe.h; see SheepSha

@@ -1,0 +1,22 @@
+# VISUAL-EVIDENCE lane (#1151): the heavy-finder-v0227 PARK arm, plus a VNC server.
+#
+# This is a ONE-LINE delta from the prefs ss-slot-boot.sh generates for a
+# `sheep boot --profile heavy-finder-v0227 --env NS_M18_ATA_IMAGE=...` park run
+# (verified byte-for-byte against /tmp/ss-slots/slot0/runs/20260903-212341.16827/prefs,
+# a foreign park run of the same profile): the ONLY added key is `vncserver true`.
+#
+# Deliberately NOT added: `screen`, `displaycolordepth`, `nosound`, `idlewait`.
+# The park arm already renders 640x480x32 through the machine scanout ([M11-FB],
+# [OFCI] /display: ... 640x480 depth=32), so pinning them would be redundant and
+# would introduce a second delta. `nocdrom true` mirrors what `sheep boot` sets
+# via NS_SLOT_NO_CDROM when the caller supplies NS_M18_ATA_IMAGE.
+#
+# The wrapper rewrites `vncport` to the per-slot 5900+N, so concurrent slots do
+# not collide. Do not add a vncport line here.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+nogui true
+vncserver true
+machine newworld

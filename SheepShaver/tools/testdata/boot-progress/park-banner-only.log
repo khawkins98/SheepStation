@@ -1,0 +1,6 @@
+[S2B-LOADER] placed 2 PT_LOAD from '/fixture/MacOS.elf' (family=newworld entry=0x20f078 image-top=0x210000, bytes=4096)
+[DR68K] first instruction: r24=0x50000002 ppc_block=0x503244d4 — 68k DR emulator started
+[CFM-CANARY address=0x68067ed4]
+[SYSV] osVersion=0x0922 (9.2.2)
+[READY] desktop settled frontApp='Other' menubar=0 modal=0 ticks=240 (4.0s)
+[NW-PROG sched]    dec_expiries=349  DONE  scheduler liveness: 5-6=long-park, >=40=baseline-healthy, >=200=milestone-done

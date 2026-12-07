@@ -1,0 +1,11 @@
+# Proprietary / required assets — drop your local files here.
+#
+# This folder TRACKS documentation (*.md) but NEVER the proprietary binaries
+# themselves. The asset files are Apple-copyrighted ROM/OS content extracted
+# from media you must own — they must never be committed.
+#
+# Rule: ignore everything, then re-allow the docs.
+*
+!.gitignore
+!README.md
+!*.md

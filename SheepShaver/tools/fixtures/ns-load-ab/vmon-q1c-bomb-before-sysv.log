@@ -1,0 +1,16 @@
+# excerpt of /Users/Shared/macemu/dumps/i1760-census-20260923/Q1c/boot.log -- only lines the ns-load-ab classifier reads, original order
+[EXIT-RAMDUMP] ARMED file=/Users/Shared/macemu/dumps/i1760-census-20260923/Q1c-ram-at-exit.bin (no ring; written at exit)
+[TERM-DUMP] SIGTERM received - draining atexit dumps from safe context
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0002
+[EXIT-RAMDUMP] file=/Users/Shared/macemu/dumps/i1760-census-20260923/Q1c-ram-at-exit.bin RAMSize=10000000 wrote=268435456 unreadable=0 io_failed=0 image=268435456 COMPLETE (guest physical, NATMEM view)
+[RATE-HEALTH] windows=886 span_s=898.473 blocks=81524000 overall_blocks_per_s=90736
+[RATE-HEALTH] cpu_per_wall mean=1.021 min=0.549 max=1.216 overall=1.021 (denominator=886 windows; RUSAGE_SELF, all threads)
+[DUMP-DONE] atexit dumps complete

@@ -1,0 +1,37 @@
+SheepStation Guest Tools helper programs (PowerPC, Mac OS 9)
+
+These programs are on the SheepStation Guest Tools disc:
+- Setup Guest Tools
+- Install Certificate
+- Set Time Zone
+- Network Check
+- Shared Folder Helper
+- Guest System Report
+- Open Start Page
+
+Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
+same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68
+(https://github.com/autc04/Retro68) in the container image
+
+  ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b
+
+The linker includes these runtime pieces from that toolchain in each program (read from the
+link map of this build: archive members, nothing else is linked statically):
+
+- Retro68 libretrocrt (ppcstart, malloc, syscalls, qdglobals, consolehooks).
+  Copyright Wolfgang Thaller and Retro68 contributors. GNU General Public License version 3
+  or later, with the additional permission of the GCC Runtime Library Exception, version 3.1,
+  under Section 7 of GPL version 3 (as stated in each libretro source file).
+- GCC libgcc (__main, _ctors). Copyright Free Software Foundation. GNU General Public
+  License version 3 or later with the GCC Runtime Library Exception, version 3.1.
+- newlib libc (memcpy, memset, strlen, strncpy, atexit, exit, errno, impure). Copyright The
+  Regents of the University of California, Red Hat, Inc. and others; BSD-style licences, see
+  newlib's COPYING.NEWLIB.
+- Import stubs for InterfaceLib and AppearanceLib, generated from Retro68's Multiversal
+  Interfaces. These contain no code; the functions are Mac OS's own, in the guest's ROM and
+  System Folder.
+
+The GCC Runtime Library Exception lets a program compiled with GCC carry these runtime pieces
+under the program's own licence terms. The full texts are in the GCC and newlib sources:
+https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html and
+https://sourceware.org/newlib/COPYING.NEWLIB.

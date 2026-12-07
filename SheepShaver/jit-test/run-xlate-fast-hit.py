@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""#3174 WP6: the translated-access fast hit path (NS_JIT_XLATE_FAST_HIT). Asset-free, no boot.
+
+1. Source pins for what the fixture cannot drive: every writer of the JIT data-TLB mirror goes
+   through ns_xlate_jit_tlb_put (tag and ftag from one (ea, msr)), the only other write is the
+   whole-table clear, and the default is one constant.
+2. The private NS_TEST_JIT_XLATE_FAST_HIT fixture: 52 access forms (seven of them compare/access/
+   branch blocks, so CR0 and the branch outcome are checked across a hit and a miss) (every integer width, update,
+   indexed, r0-as-zero, base-equals-destination, byte-reversed, FP, multiple, vector, dcbz and
+   reservation forms) through hit, fill-then-hit, DR=0, aperture, both privilege flips, another
+   page in the slot, a slot whose fast tag disagrees, a stale entry after each of seven flush
+   routes, page straddle, misalignment, read-only store and a store onto the running block's page.
+   Each case runs with the fast path and with the overlay it replaces and must give the same
+   registers and memory, and the expected miss/fill/slow-exit counts in both arms.
+3. Mutation controls: the fast path rebuilt without each of its checks must turn the fixture red
+   (a FAIL line in the named case, or the process dying inside it: a wild host access).  The
+   flag-clobbering mutant is asserted GREEN as a tripwire (no guest flags live across an access
+   today), and the absolute table-address fallback must pass the whole fixture.
+4. The switch: unset arms the fast path (default), NS_JIT_XLATE_FAST_HIT=0 arms the overlay.
+No guest, ROM or media; says nothing about speed.
+"""
+import argparse, os, re, subprocess, tempfile
+from pathlib import Path
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--binary', type=Path, required=True)
+p.add_argument('--output', type=Path)
+p.add_argument('--wp3-arena-census', action='store_true',
+               help='also exercise the tripwire-only arena observer on hit and miss paths')
+a = p.parse_args()
+binary = a.binary.resolve()
+here = Path(__file__).resolve().parent
+out = a.output or Path(tempfile.mkdtemp(prefix='xlate-fast-hit-'))
+out.mkdir(parents=True, exist_ok=True)
+prefs = out / 'private.prefs'
+prefs.write_text('nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n')
+home = out / 'home'
+home.mkdir(exist_ok=True)
+clean = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
+clean.update(HOME=str(home), NS_USE_JIT='0', NS_TEST_DUMP='1')
+FIXTURE = {'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1', 'NS_TEST_JIT_XLATE_FAST_HIT': '1'}
+
+
+def strip_comments(text):
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return re.sub(r'//[^\n]*', '', text)
+
+
+src = here.parent / 'src'
+exe = strip_comments((src / 'kpx_cpu/src/cpu/ppc/ppc-execute.cpp').read_text())
+hdr = strip_comments((src / 'include/guest_xlate.h').read_text())
+jit = strip_comments((src / 'kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp').read_text())
+
+# 1. source pins
+# (a) the writer: tag and ftag written together, from the same ea and msr, into the slot ea indexes.
+put = re.search(r'static inline void ns_xlate_jit_tlb_put\(unsigned table, uint32_t ea, uint32_t msr, '
+                r'uint64_t base\)\s*\{(.*?)\n\}', hdr, re.S)
+assert put, 'ns_xlate_jit_tlb_put missing'
+body = put.group(1)
+for needle in ('[(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)]', 'e->base = base;',
+               'e->tag = (ea & 0xfffff000u)', 'e->ftag = ns_xlate_jit_ftag(ea, msr);'):
+    assert needle in body, ('writer lost', needle)
+ftag = re.search(r'static inline uint32_t ns_xlate_jit_ftag\(uint32_t ea, uint32_t msr\)\s*\{\s*'
+                 r'return \(ea & 0xfffff000u\) \| 0xffeu \| \(\(msr >> 14\) & 1u\);\s*\}', hdr)
+assert ftag, 'ftag encoding changed: the emitter comparator (ORR #0xfff, BFXIL #14,#1) must change with it'
+# (b) no other writer: every assignment to an entry field outside the helper, in any source file.
+writers = []
+for path in (src / 'kpx_cpu').rglob('*.cpp'):
+    text = strip_comments(path.read_text(errors='replace'))
+    for m in re.finditer(r'ns_xlate_jit_tlb\s*\[[^\]]*\]\s*\[[^\]]*\]\s*\.\s*(tag|ftag|base)\s*=(?!=)', text):
+        writers.append((path.name, m.group(0)))
+    if 'memset(ns_xlate_jit_tlb' in text:
+        assert path.name in ('ppc-execute.cpp',), ('unexpected whole-table writer', path.name)
+assert not writers, ('a mirror entry is written outside ns_xlate_jit_tlb_put', writers)
+assert exe.count('ns_xlate_jit_tlb_put(') >= 3, 'ns_xlate_jit_miss no longer fills through the writer'
+# (c) the single default and the latch
+assert re.search(r'#define NS_XLATE_FAST_HIT_DEFAULT 1\b', jit), 'default constant moved or changed'
+assert 'getenv("NS_JIT_XLATE_FAST_HIT")' in jit and jit.count('getenv("NS_JIT_XLATE_FAST_HIT")') == 1
+# (d) both emitters share one refusal and one emission latch
+eb = jit[jit.index('static void emit_shadow_base('):]
+eb = eb[:eb.index('\n}\n')]
+assert re.search(r'const bool fast_hit = s_xl_jit_emit && !ns_xl_overlay_forced_slow\(ea_reg, width\) &&\s*'
+                 r'ns_xl_fast_hit_enabled\(\);', eb), 'fast-hit admission changed'
+print('xlate-fast-hit source pins: PASS (one writer, ftag encoding, single default, shared admission)')
+
+
+def run(extra):
+    try:
+        q = subprocess.run([str(binary), '--config', str(prefs)], env={**clean, **FIXTURE, **extra},
+                           capture_output=True, text=True, timeout=600)
+        return q.returncode, q.stdout + q.stderr
+    except subprocess.TimeoutExpired as e:
+        o = (e.stdout or b'') + (e.stderr or b'')
+        return 'timeout', o.decode(errors='replace') if isinstance(o, bytes) else o
+
+
+def died_in(text):
+    running = [l.split('case=', 1)[1] for l in text.splitlines() if 'SELFTEST] RUNNING case=' in l]
+    done = {l.split('case=', 1)[1] for l in text.splitlines() if 'SELFTEST] DONE case=' in l}
+    open_cases = [c for c in running if c not in done]
+    return open_cases[-1] if open_cases else None
+
+
+# 2. fixture, default switch value inside the fixture is set per arm; the process default is checked in 4
+rc, text = run({})
+(out / 'fixture.log').write_text(text)
+assert died_in(text) is None, ('fixture died', died_in(text))
+assert rc == 0, (rc, text[-3000:])
+m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text)
+assert m and m.group(1) == m.group(2) and m.group(3) == '0', (m and m.group(0), text[-3000:])
+assert '[JIT-XLFH-SELFTEST] PASS\n' in text
+if a.wp3_arena_census:
+    wp3_rc, wp3_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1'})
+    (out / 'wp3-arena-fixture.log').write_text(wp3_text)
+    wp3 = re.search(r'\[JIT-WP3-ARENA-SELFTEST\] checks=(\d+) failures=(\d+)', wp3_text)
+    assert wp3_rc == 0 and wp3 and int(wp3.group(1)) >= 16 and wp3.group(2) == '0', (wp3_rc, wp3_text[-3000:])
+    assert '[JIT-WP3-ARENA-BOUNDARY] checks=700 failures=0\n' in wp3_text, 'emitted boundary/flags/register controls failed'
+    assert '[JIT-WP3-ARENA-DIFF] checks=16 failures=0\n' in wp3_text, 'observer on/off translated-path differential failed'
+    assert '[JIT-WP3-CANONICAL] checks=14 failures=0 mutant=0\n' in wp3_text, 'canonical direct observer differential failed'
+    assert '[JIT-XLFH-SELFTEST] PASS\n' in wp3_text, 'architectural fast/slow controls failed with observer armed'
+    print(f'WP3 arena observer fixture: PASS ({wp3.group(1)} executed checks)')
+    drop_rc, drop_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1',
+                              'NS_TEST_JIT_WP3_ARENA_DROP': '1'})
+    (out / 'wp3-arena-drop.log').write_text(drop_text)
+    drop = re.search(r'\[JIT-WP3-ARENA-BOUNDARY\] checks=700 failures=(\d+)', drop_text)
+    assert drop_rc == 0 and drop and int(drop.group(1)) > 0 and '[JIT-XLFH-SELFTEST] FAIL\n' in drop_text, 'missing-observer mutant escaped or crashed'
+    print('WP3 arena missing-observer negative control: PASS')
+    rc, text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1',
+                    'NS_TEST_JIT_WP3_CANONICAL_DROP': '1'})
+    (out / 'wp3-canonical-drop.log').write_text(text)
+    assert rc == 0 and '[JIT-WP3-CANONICAL] checks=14 failures=14 mutant=1\n' in text and \
+        '[JIT-XLFH-SELFTEST] FAIL\n' in text, 'canonical missing-observer mutant escaped or crashed'
+    print('WP3 canonical missing-observer negative control: PASS')
+FORMS = ('lbz lhz lha lwz lwz-d lbzu lhzu lhau lwzu lwzx lwzx-rD=rA lwzx-r0 lwzux lbzx lhzx lhax lhbrx '
+         'lwbrx lfs lfd lfdu lfdx lmw lvx lwarx stb sth stw stbu sthu stwu stwu-rS=rA stwx stwx-r0 stwux '
+         'sthbrx stwbrx stfs stfd stfdu stfdx stmw stvx dcbz stwcx. cmp+lwz+beq-taken cmp+lwz+beq-not '
+         'cmp+lbz+beq-taken cmp+lfd+beq-not cmp+stw+beq-taken cmp+stw+beq-not cmp+sth+beq-not').split()
+CC_FORMS = [f for f in FORMS if f.startswith('cmp+')]
+for f in FORMS:
+    for c in ('hit', 'fill', 'dr0', 'aperture', 'pr-0to1', 'pr-1to0', 'other-page', 'tag-only',
+              'stale-mtsr', 'stale-mtsdr1', 'stale-bat', 'stale-host-bat', 'stale-tlbie', 'stale-tlbia',
+              'stale-mmio-registry', 'stale-edp-route', 'stale-edp-keep'):
+        assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
+for f in ('lhz', 'lwz', 'lwzx', 'lwbrx', 'lfd', 'sth', 'stw', 'stwbrx', 'stfd', 'stwu'):
+    for c in ('straddle', 'unaligned'):
+        assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
+# live guest flags across the access: both branch outcomes, hit and miss-then-fill, straddle (slow exit)
+for f in CC_FORMS:
+    for c in ('hit', 'fill', 'dr0', 'aperture', 'straddle', 'unaligned'):
+        if c in ('straddle', 'unaligned') and f.startswith('cmp+lbz'):
+            continue
+        assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
+for f in ('stb', 'stw', 'stfd', 'stmw', 'stvx', 'dcbz'):
+    for c in ('readonly', 'code-page'):
+        assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
+fh = re.search(r'\[JIT-XLFH-SELFTEST\] sites fast=(\d+) adrp=(\d+) abs_table=(\d+) '
+               r'bytes_per_site=([\d.]+) overlay=(\d+) overlay_bytes_per_site=([\d.]+)', text)
+assert fh and int(fh.group(1)) > 0 and int(fh.group(5)) > 0, 'site summary missing'
+# every fast site reached its table through ADRP; the absolute fallback is exercised in section 3b
+assert fh.group(2) == fh.group(1) and fh.group(3) == '0', ('table addressing', fh.groups())
+print(f'xlate-fast-hit fixture: PASS ({m.group(1)} cases, {len(FORMS)} forms; fast sites {fh.group(1)} '
+      f'adrp={fh.group(2)} abs={fh.group(3)} bytes/site {fh.group(4)} vs overlay {fh.group(6)})')
+
+# 3. mutation controls: (mutant, a case that must be red)
+MUTANTS = (('dr', 'dr0'), ('straddle', 'straddle'), ('pr', 'pr-1to0'), ('tag', 'other-page'),
+           ('aperture', 'aperture'), ('table', 'readonly'))
+for name, case in MUTANTS:
+    rc, text = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': name})
+    (out / f'mutant-{name}.log').write_text(text)
+    assert f'[JIT-XLFH-SELFTEST] mutant={name} ' in text, (name, text[-2000:])
+    red = [l for l in text.splitlines() if l.startswith('[JIT-XLFH-SELFTEST] FAIL case=') and f'/{case} ' in l]
+    dead = died_in(text)
+    assert red or (dead and f'/{case} ' in dead + ' '), (name, case, rc, dead, text[-2000:])
+    how = f'{len(red)} FAIL lines in */{case}' if red else f'process died in {dead}'
+    print(f'xlate-fast-hit mutant {name}: RED as required ({how})')
+
+# 3a. the flags mutant: a hit path whose tag compare is a flag-setting CMP + B.NE.  It is expected
+#     GREEN today, and that is asserted as a tripwire, not a control: this JIT holds no guest flag in
+#     host NZCV across a data access (lazy CR0 is disabled, ppc-jit.cpp lazy_update_cr0 is eager;
+#     stwcx. converts its compare with CSET before its store), so the compare/access/branch cases
+#     read CR0 from the register file whatever the hit path does to NZCV.  If this turns red, guest
+#     flags have become live across accesses; the fast path then still preserves them (it writes no
+#     flags), but this mutant must become a required-red control in the cmp+* cases.
+rc, text = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': 'flags'})
+(out / 'mutant-flags.log').write_text(text)
+m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=\d+', text)
+assert '[JIT-XLFH-SELFTEST] mutant=flags ' in text and rc == 0 and m and m.group(3) == '0', \
+    ('flags mutant went red: guest flags are now live across a data access; make it a required-red control',
+     m and m.group(0), [l for l in text.splitlines() if 'SELFTEST] FAIL case=' in l][:5])
+print(f'xlate-fast-hit mutant flags: GREEN as expected today ({m.group(1)} cases; no guest flags live '
+      f'in NZCV across an access)')
+
+# 3b. the absolute table-address fallback (not a mutant: the same fixture must pass with it forced)
+rc, text = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': 'abs'})
+(out / 'force-abs.log').write_text(text)
+m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=\d+', text)
+assert rc == 0 and m and m.group(1) == m.group(2) and m.group(3) == '0', (rc, m and m.group(0), text[-2000:])
+fa = re.search(r'\[JIT-XLFH-SELFTEST\] sites fast=(\d+) adrp=(\d+) abs_table=(\d+)', text)
+assert fa and int(fa.group(3)) > 0 and int(fa.group(2)) + int(fa.group(3)) == int(fa.group(1)), fa and fa.groups()
+print(f'xlate-fast-hit absolute table fallback: PASS ({m.group(1)} cases, abs_table={fa.group(3)} adrp={fa.group(2)})')
+
+# 4. the switch as production resolves it: unset = fast path, 0 = overlay, anything else = fast path
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_FAST_HIT': '0'}, '0'), ({'NS_JIT_XLATE_FAST_HIT': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XLATE] fast hit armed={want} (NS_JIT_XLATE_FAST_HIT, #3174 WP6; {src_word})' in t, (env, t[-2000:])
+    assert f'[JIT-XLFH-SELFTEST] process switch={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+print('xlate-fast-hit switch: PASS (unset -> 1, NS_JIT_XLATE_FAST_HIT=0 -> overlay, =1 -> 1)')
+
+# 5. #3174 compact DR=0 keep target (NS_JIT_DR0_KEEP_COMPACT, default on; =0 opts out)
+for env, want in (({}, '1'), ({'NS_JIT_DR0_KEEP_COMPACT': '0'}, '0'), ({'NS_JIT_DR0_KEEP_COMPACT': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[DR0-KEEP-COMPACT] armed={want} (NS_JIT_DR0_KEEP_COMPACT, #3174; {src_word})' in t, (env, t[-2000:])
+    assert f'dr0_keep={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+dr0_on = re.search(r'\[JIT-XLFH-SELFTEST\] dr0_keep armed=(\d+) sites=(\d+)', (out / 'fixture.log').read_text())
+assert dr0_on and dr0_on.group(1) == '1' and int(dr0_on.group(2)) > 0, (dr0_on and dr0_on.groups())
+rc_off, text_off = run({'NS_JIT_DR0_KEEP_COMPACT': '0'})
+(out / 'dr0-keep-off.log').write_text(text_off)
+m_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_off)
+dr0_off = re.search(r'\[JIT-XLFH-SELFTEST\] dr0_keep armed=(\d+) sites=(\d+)', text_off)
+assert rc_off == 0 and m_off and m_off.group(1) == m_off.group(2) and m_off.group(3) == '0', (rc_off, m_off and m_off.group(0))
+assert dr0_off and dr0_off.group(1) == '0' and dr0_off.group(2) == '0', (dr0_off and dr0_off.groups())
+print(f'xlate-fast-hit dr0-keep-compact: PASS (default armed=1 sites={dr0_on.group(2)}, =0 armed=0 sites=0, {m_off.group(1)} cases)')
+
+# 6. #3174 Direction 2 Stage 1: block-level W12 MSR hoist (NS_JIT_MSR_HOIST, default on; =0 opts out)
+for env, want in (({}, '1'), ({'NS_JIT_MSR_HOIST': '0'}, '0'), ({'NS_JIT_MSR_HOIST': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-MSR-HOIST] armed={want} (NS_JIT_MSR_HOIST, #3174; {src_word})' in t, (env, t[-2000:])
+    assert f'msr_hoist={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+fx_text = (out / 'fixture.log').read_text()
+mh_on = re.search(r'\[JIT-XLFH-SELFTEST\] msr_hoist armed=(\d+) blocks=(\d+) sites=(\d+) reloads=(\d+)', fx_text)
+assert mh_on and mh_on.group(1) == '1' and int(mh_on.group(2)) > 0 and int(mh_on.group(3)) >= 2 and int(mh_on.group(4)) > 0, (mh_on and mh_on.groups())
+for c in ('msr-hoist/abi-poison', 'msr-hoist/chain-dr-flip', 'msr-hoist/chain-pr-flip', 'msr-hoist/mid-block-reload', 'msr-hoist/early-return-clear', 'b-imm26/range', 'emulop-bridge/r24-dirty-preserve', 'multi-fast/lmw-ra-in-range', 'multi-fast/stmw-cached-uncached'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_mh_off, text_mh_off = run({'NS_JIT_MSR_HOIST': '0'})
+(out / 'msr-hoist-off.log').write_text(text_mh_off)
+m_mh_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_mh_off)
+mh_off = re.search(r'\[JIT-XLFH-SELFTEST\] msr_hoist armed=(\d+) blocks=(\d+) sites=(\d+) reloads=(\d+)', text_mh_off)
+assert rc_mh_off == 0 and m_mh_off and m_mh_off.group(1) == m_mh_off.group(2) and m_mh_off.group(3) == '0', (rc_mh_off, text_mh_off[-2000:])
+assert mh_off and mh_off.group(1) == '0' and mh_off.group(2) == '0' and mh_off.group(3) == '0' and mh_off.group(4) == '0', (mh_off and mh_off.groups())
+for mname, want_fail in (('msr_drop', 'msr-hoist/abi-poison'), ('msr_prechain', 'msr-hoist/chain-dr-flip')):
+    rc_m, text_m = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': mname})
+    (out / f'mutant-{mname}.log').write_text(text_m)
+    assert f'[JIT-XLFH-SELFTEST] msr_hoist_mutant={mname} ' in text_m, (mname, text_m[-2000:])
+    assert f'[JIT-XLFH-SELFTEST] FAIL case={want_fail}' in text_m and '[JIT-XLFH-SELFTEST] FAIL\n' in text_m, (mname, want_fail, text_m[-2000:])
+    print(f'xlate-fast-hit msr-hoist mutant {mname}: RED as required ({want_fail})')
+print(f'xlate-fast-hit msr-hoist: PASS (default armed=1 blocks={mh_on.group(2)} sites={mh_on.group(3)}, =0 armed=0 blocks=0 sites=0, {m_mh_off.group(1)} cases)')
+
+# 7. #3492 Candidate 1: single-base XLATE fast path for lmw/stmw (NS_JIT_MULTI_XLATE_FAST, default on; =0 opts out)
+for env, want in (({}, '1'), ({'NS_JIT_MULTI_XLATE_FAST': '0'}, '0'), ({'NS_JIT_MULTI_XLATE_FAST': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-MULTI-FAST] armed={want} (NS_JIT_MULTI_XLATE_FAST, #3492; {src_word})' in t, (env, t[-2000:])
+    assert f'multi_fast={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+mf_on = re.search(r'\[JIT-XLFH-SELFTEST\] multi_fast armed=(\d+) lmw=(\d+) stmw=(\d+) words_saved=(\d+) refused=(\d+)', fx_text)
+assert mf_on and mf_on.group(1) == '1' and int(mf_on.group(2)) > 0 and int(mf_on.group(3)) > 0 and int(mf_on.group(4)) > 0, (mf_on and mf_on.groups())
+rc_mf_off, text_mf_off = run({'NS_JIT_MULTI_XLATE_FAST': '0'})
+(out / 'multi-fast-off.log').write_text(text_mf_off)
+m_mf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_mf_off)
+mf_off = re.search(r'\[JIT-XLFH-SELFTEST\] multi_fast armed=(\d+) lmw=(\d+) stmw=(\d+) words_saved=(\d+) refused=(\d+)', text_mf_off)
+assert rc_mf_off == 0 and m_mf_off and m_mf_off.group(1) == m_mf_off.group(2) and m_mf_off.group(3) == '0', (rc_mf_off, text_mf_off[-2000:])
+assert mf_off and mf_off.group(1) == '0', (mf_off and mf_off.groups())
+print(f'xlate-fast-hit multi-fast: PASS (default armed=1 lmw={mf_on.group(2)} stmw={mf_on.group(3)} words_saved={mf_on.group(4)}, =0 armed=0, {m_mf_off.group(1)} cases)')
+
+# 8. #3493 Track 1 Step 3B: compile-time contiguous sequential-base XLATE coalescing (NS_JIT_SEQ_SPAN_COALESCE)
+for env, want in (({}, '1'), ({'NS_JIT_SEQ_SPAN_COALESCE': '0'}, '0'), ({'NS_JIT_SEQ_SPAN_COALESCE': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-SEQ-COALESCE] armed={want} (NS_JIT_SEQ_SPAN_COALESCE, #3493 Step 3B; {src_word})' in t, (env, t[-2000:])
+    assert f'seq_coalesce={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+sq_on = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) refused=(\d+)', fx_text)
+assert sq_on and sq_on.group(1) == '1' and int(sq_on.group(2)) > 0 and int(sq_on.group(3)) > 0 and int(sq_on.group(4)) > 0, (sq_on and sq_on.groups())
+for c in (
+    'seq-coalesce/pattern1-and-straddle',
+    'seq-coalesce/pattern2-blockmove',
+    'seq-coalesce/store-after-load-ro',
+    'seq-coalesce/keep-nzcv-restore',
+    'seq-coalesce/keep-k1-slow',
+    'seq-coalesce/mmio-site-pc',
+    'seq-coalesce/observer-parity',
+):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_sq_off, text_sq_off = run({'NS_JIT_SEQ_SPAN_COALESCE': '0'})
+(out / 'seq-coalesce-off.log').write_text(text_sq_off)
+sq_off = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) refused=(\d+)', text_sq_off)
+assert rc_sq_off == 0 and '[JIT-XLFH-SELFTEST] PASS' in text_sq_off, (rc_sq_off, text_sq_off[-2000:])
+assert sq_off and sq_off.group(1) == '0', (sq_off and sq_off.groups())
+for mname, want_fail in (
+    ('seq_coalesce_drop_span_page', 'seq-coalesce/pattern1-and-straddle'),
+    ('seq_coalesce_store_after_load', 'seq-coalesce/store-after-load-ro'),
+    ('seq_coalesce_keep_nzcv_restore', 'seq-coalesce/keep-nzcv-restore'),
+):
+    rc_m, text_m = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': mname})
+    (out / f'mutant-{mname}.log').write_text(text_m)
+    assert f'[JIT-XLFH-SELFTEST] seq_coalesce_mutant={mname} ' in text_m, (mname, text_m[-2000:])
+    assert f'[JIT-XLFH-SELFTEST] FAIL case={want_fail}' in text_m and '[JIT-XLFH-SELFTEST] FAIL\n' in text_m, (mname, want_fail, text_m[-2000:])
+    print(f'xlate-fast-hit seq-coalesce mutant {mname}: RED as required ({want_fail})')
+print(f'xlate-fast-hit seq-coalesce: PASS (default armed=1 runs={sq_on.group(2)} ops_saved={sq_on.group(3)} update_pairs={sq_on.group(4)}, =0 armed=0)')
+print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

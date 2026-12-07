@@ -1,0 +1,18 @@
+# VNC-enabled variant of the wrapper's default heavy template — for capturing a
+# framebuffer screenshot via VNC (w7 Finder-desktop victory-lap task, #324).
+# v2: 'screen win/800/600' added (matches the user's own known-working
+# ~/.sheepshaver_prefs VNC recipe) and 'nogui true' dropped — a bare
+# vncserver=true with no 'screen' line never actually got the SDL redraw
+# thread to call VNCServerUpdate() with a real surface (v1 attempt: prefs
+# had vncserver true + vncport but NO listening socket ever appeared —
+# vnc_ensure_server()/rfbInitServer() is only reached lazily from inside
+# VNCServerUpdate, which needs an actual video surface/update to fire).
+# @asset:NAME@ resolves through SheepShaver/tools/assets.toml (#361), so this template
+# works on any machine. `sheep doctor` reports what resolves; `sheep resolve NAME` prints one.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+bootdriver -62
+ramsize 268435456
+machine newworld
+screen win/800/600
+vncserver true

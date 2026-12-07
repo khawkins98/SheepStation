@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/prefs_editor.h
+../../../shared/include/prefs_editor.h

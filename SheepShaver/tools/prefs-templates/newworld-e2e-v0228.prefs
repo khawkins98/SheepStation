@@ -1,0 +1,17 @@
+# #391 compatibility confirmation: exact v02.28 ROM extracted from universal 9.2.2 media.
+rom @asset:rom-newworld-922@
+cdrom @asset:iso-922@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld
+# The v02.28 profile supplies the product GMAC card; use its normal NAT backend.
+ether slirp
+# Pin legacy NewWorld E2E boots off until lanes explicitly opt in to SheepSSL (#3757).
+sheepssl off

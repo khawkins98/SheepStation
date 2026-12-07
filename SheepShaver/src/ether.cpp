@@ -31,6 +31,10 @@
 #include "ether.h"
 #include "ether_defs.h"
 #include "macos_util.h"
+#include "machine_profile.h"
+#include "openfirmware_ci.h"
+#include "pseudo_kernel.h"
+#include "thunks.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -152,6 +156,20 @@ static DLPIStreamInit dlpi_stream_init(&dlpi_stream_list);
 
 // Are we open?
 bool ether_driver_opened = false;
+
+/* Open Transport can spend seconds waiting above DLPI after a provider that
+ * cannot actually carry its protocol was nevertheless acknowledged.  Keep this
+ * observer at the guest-visible request boundary: packet traces alone cannot
+ * show a bind which was accepted but never produced traffic. */
+static bool ether_dlpi_trace_enabled(void)
+{
+	static int enabled = -1;
+	if (enabled < 0) {
+		const char *value = getenv("NS_ETHER_DLPI_TRACE");
+		enabled = value && *value && strcmp(value, "0") != 0;
+	}
+	return enabled;
+}
 
 // Our ethernet hardware address
 static uint8 hardware_address[6] = {0, 0, 0, 0, 0, 0};
@@ -322,6 +340,8 @@ static uint8 InitStreamModuleImpl(void *theID)
 
 	// Import functions from OTKernelLib
 	allocb_tvect = FindLibSymbol("\013OTKernelLib", "\006allocb");
+	if (getenv("NS_2853_ETHER_NDRV"))
+		fprintf(stderr, "[ETHER-NDRV] lookup-return=allocb tv=%08x\n", allocb_tvect);
 	D(bug("allocb TVECT at %08lx\n", allocb_tvect));
 	if (allocb_tvect == 0)
 		return false;
@@ -409,6 +429,31 @@ static uint8 InitStreamModuleImpl(void *theID)
 	return true;
 }
 
+bool EtherGuestImportsEnabled(void)
+{
+	static const bool enabled =
+		of_ci_ethernet_guest_imports() || PkEthernetEnabled();
+	return enabled;
+}
+
+#ifdef USE_ETHER_FULL_DRIVER
+bool EtherInstallGuestImports(uint32 dispatch, uint32 enter, uint32 leave, uint32 guest_ok)
+{
+	// The full PEF owns DLPI and resolves its own OT dependencies. Only the
+	// IRQ bracket and dispatch cross back from host to guest on this path.
+	const bool ready = guest_ok == 1 && dispatch && enter && leave;
+	fprintf(stderr, "[ETHER-NDRV] guest-resolved=%u dispatch=%08x enter=%08x leave=%08x host-init=%u\n",
+	        guest_ok, dispatch, enter, leave, ready);
+	if (ready) {
+		ether_dispatch_packet_tvect = dispatch;
+		otenterint_tvect = enter;
+		otleaveint_tvect = leave;
+	}
+	ether_driver_opened = ready;
+	return ready;
+}
+#endif
+
 uint8 InitStreamModule(void *theID)
 {
 	// Common initialization code
@@ -428,6 +473,9 @@ uint8 InitStreamModule(void *theID)
 	if (ether_dispatch_packet_tvect == 0)
 		net_open = false;
 #endif
+	if (ether_dlpi_trace_enabled())
+		fprintf(stderr, "[ETHER-DLPI] ticks=%u op=init result=%u\n",
+		        ReadMacInt32(0x16a), net_open ? 1 : 0);
 
 	return net_open;
 }
@@ -970,6 +1018,36 @@ static void transmit_packet(mblk_t *mp)
 	// Fill in ethernet source address
 	OTCopy48BitAddress(hardware_address, enetHeader->fSourceAddr); 
 
+	/* Open Transport starts providers asynchronously, so a several-second idle
+	 * interval cannot be attributed from its eventual SetSignal() alone.  This
+	 * default-off trace records the packets that can actually justify such a
+	 * protocol wait (for example AARP probes), at the last common point before a
+	 * platform back end may accept or discard them.  Ticks is guest time: pairing
+	 * it with the bounded frame prefix distinguishes a deliberate retry cadence
+	 * from slow host CPU/disk work.  Keep the cap small because this path also
+	 * carries ordinary post-boot network traffic. */
+	static int tx_trace = -1;
+	static uint32 tx_trace_count = 0;
+	if (tx_trace < 0) {
+		const char *value = getenv("NS_ETHER_TX_TRACE");
+		tx_trace = value && *value && strcmp(value, "0") != 0;
+	}
+	if (tx_trace && tx_trace_count < 64) {
+		const uint32 length = msgdsize(mp);
+		fprintf(stderr, "[ETHER-TX] n=%u ticks=%u len=%u prefix=",
+		        ++tx_trace_count, ReadMacInt32(0x16a), length);
+		uint32 emitted = 0;
+		for (mblk_t *block = mp; block && emitted < 32; block = block->b_cont) {
+			const uint8 *p = block->b_rptr;
+			const uint8 *end = block->b_wptr;
+			while (p < end && emitted < 32) {
+				fprintf(stderr, "%02x", *p++);
+				emitted++;
+			}
+		}
+		fprintf(stderr, "\n");
+	}
+
 	// Tell add-on to transmit packet
 	AO_transmit_packet(Host2MacAddr((uint8 *)mp));
 	freemsg(mp);
@@ -1349,6 +1427,11 @@ static void DLPI_bind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 	dl_bind_req_t *req = (dl_bind_req_t *)(void *)mp->b_rptr;
 	uint32 sap = req->dl_sap;
 	D(bug("  DLPI_bind(%p,%p) SAP %04x\n", the_stream, mp, sap));
+	if (ether_dlpi_trace_enabled())
+		fprintf(stderr,
+		        "[ETHER-DLPI] ticks=%u op=bind sap=%08x service=%u maxCon=%u\n",
+		        ReadMacInt32(0x16a), sap, (uint32)req->dl_service_mode,
+		        (uint32)req->dl_max_conind);
 
 	// Stream must be unbound
 	if (the_stream->dlpi_state != DL_UNBOUND) {
@@ -1462,6 +1545,14 @@ static void DLPI_subs_bind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 	uint16 theSap = ntohs(*((uint16 *)sap));
 	int32 error = 0;
 	D(bug("  DLPI_subs_bind(%p,%p) SAP %02x%02x%02x%02x%02x\n", the_stream, mp, sap[0], sap[1], sap[2], sap[3], sap[4]));
+	if (ether_dlpi_trace_enabled()) {
+		fprintf(stderr,
+		        "[ETHER-DLPI] ticks=%u op=subs-bind class=%u len=%d bytes=",
+		        ReadMacInt32(0x16a), (uint32)req->dl_subs_bind_class, length);
+		for (int32 i = 0; i < length && i < 8; i++)
+			fprintf(stderr, "%02x", sap[i]);
+		fprintf(stderr, "\n");
+	}
 
 	// Stream must be idle
 	if (the_stream->dlpi_state != DL_IDLE) {
@@ -1717,7 +1808,8 @@ static uint32 ether_packet = 0;			// Ethernet packet (cached allocation)
 static uint32 n_ether_packets = 0;		// Number of ethernet packets allocated so far (should be at most 1)
 
 void EtherResetCachedAllocation() {
-    ether_packet = 0;
+	if (!MachineProfileIsNewClassic())
+		ether_packet = 0;
 }
 
 EthernetPacket::EthernetPacket()
@@ -1725,7 +1817,15 @@ EthernetPacket::EthernetPacket()
 	++n_ether_packets;
 	if (ether_packet && n_ether_packets == 1)
 		packet = ether_packet;
-	else {
+	else if (MachineProfileIsNewClassic()) {
+		/* #3739: New Classic skips OP_NAME_REGISTRY (InitCallUniversalProc),
+		 * so nps_tvect (NewPtrSys) is 0. Stage RX frames in flat-mapped
+		 * SheepMem instead of branching through TVector 0. */
+		if (ether_packet == 0)
+			ether_packet = SheepMem::ReserveProc(1516);
+		packet = (n_ether_packets == 1) ? ether_packet : SheepMem::Reserve(1516);
+		Mac_memset(packet, 0, 1516);
+	} else {
 		packet = Mac_sysalloc(1516);
 		assert(packet != 0);
 		Mac_memset(packet, 0, 1516);
@@ -1737,8 +1837,12 @@ EthernetPacket::EthernetPacket()
 EthernetPacket::~EthernetPacket()
 {
 	--n_ether_packets;
-	if (packet != ether_packet)
-		Mac_sysfree(packet);
+	if (packet != ether_packet) {
+		if (MachineProfileIsNewClassic())
+			SheepMem::Release(1516);
+		else
+			Mac_sysfree(packet);
+	}
 	if (n_ether_packets > 0) {
 		bug("WARNING: Nested allocation of ethernet packets!\n");
 	}

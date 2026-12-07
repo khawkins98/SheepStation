@@ -796,6 +796,12 @@ powerpc_cpu::compile_block(uint32 entry_point)
 				dg.gen_load_T0_VRSAVE();
 				break;
 #ifdef SHEEPSHAVER
+			case powerpc_registers::SPR_DSISR:
+			case powerpc_registers::SPR_DAR:
+				/* These fault registers live outside the legacy dyngen-addressed
+				 * prefix. Use the canonical handler instead of the historical
+				 * unknown-SPR zero so JIT and interpreter see the same state. */
+				goto do_generic;
 			case powerpc_registers::SPR_SDR1:
 				dg.gen_mov_32_T0_im(0xdead001f);
 				break;

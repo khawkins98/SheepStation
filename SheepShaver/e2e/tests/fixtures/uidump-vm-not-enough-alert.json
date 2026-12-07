@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "backend": "A",
+  "nonce": "vmalert1",
+  "ticks": 1234567,
+  "sysVersion": "9.2.2",
+  "coords": "global",
+  "text": "utf-8",
+  "screen": {"width": 800, "height": 600, "depth": 8},
+  "modalActive": false,
+  "frontWindowIndex": 0,
+  "windows": [
+    {
+      "index": 0,
+      "ptr": "0x00abe340",
+      "title": "",
+      "windowClass": "dialog",
+      "modality": "modeless",
+      "isDialog": true,
+      "active": true,
+      "visible": true,
+      "collapsed": false,
+      "contentBounds": {"left": 120, "top": 100, "right": 480, "bottom": 260},
+      "structBounds": {"left": 120, "top": 100, "right": 480, "bottom": 260},
+      "refCon": 0,
+      "defaultItem": 1,
+      "items": [
+        {
+          "index": 1,
+          "type": "button",
+          "rect": {"left": 400, "top": 226, "right": 460, "bottom": 246},
+          "text": "OK",
+          "enabled": true,
+          "default": true,
+          "value": 0,
+          "hilite": 0,
+          "authored": {"rect": {"left": 400, "top": 226, "right": 460, "bottom": 246}, "enabled": true, "text": "OK"},
+          "rectSource": "ControlRecord",
+          "textSource": "ControlRecord",
+          "liveState": "live",
+          "live": {"source": "ControlRecord", "rect": {"left": 400, "top": 226, "right": 460, "bottom": 246}, "visible": true, "hilite": 0, "value": 0, "min": 0, "max": 1, "title": "OK"},
+          "hidden": false,
+          "onScreen": true,
+          "actionable": true
+        },
+        {
+          "index": 2,
+          "type": "icon",
+          "rect": {"left": 130, "top": 110, "right": 162, "bottom": 142},
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        },
+        {
+          "index": 3,
+          "type": "staticText",
+          "rect": {"left": 176, "top": 110, "right": 470, "bottom": 210},
+          "text": "There is not enough Virtual Memory to continue booting with extensions enabled. Extensions have been disabled for this boot. Use the Memory control panel to make more Virtual Memory available.",
+          "enabled": true,
+          "authored": {"rect": {"left": 176, "top": 110, "right": 470, "bottom": 210}, "enabled": true, "text": "There is not enough Virtual Memory to continue booting with extensions enabled. Extensions have been disabled for this boot. Use the Memory control panel to make more Virtual Memory available."},
+          "rectSource": "DITL",
+          "textSource": "DITL",
+          "liveState": "unavailable",
+          "liveReason": "type-has-no-live-source",
+          "hidden": false,
+          "onScreen": true,
+          "actionable": false
+        }
+      ]
+    }
+  ]
+}

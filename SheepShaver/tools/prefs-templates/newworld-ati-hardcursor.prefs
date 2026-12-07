@@ -1,0 +1,39 @@
+# The standard ATI-mode input/display path (#331, #681): native ATI scanout with
+# the HARDWARE CURSOR and the USB mouse transport. This is the configuration the
+# project is standardizing on, so it is the one the ATI regression gate boots.
+#
+# `hardcursor true` -- when the native ATI NDRV (ATY,Rage128Pk) loads, Mac OS 9
+# hands cursor management to the card and QuickDraw stops compositing a software
+# cursor into the framebuffer. The pointer's ONLY statement of position becomes
+# CUR_HORZ_VERT_POSN (MMIO 0x0264). See dev_ati_rage128_probe.cpp for how that
+# register is reconstructed, and why the guest's 16-bit half writes are the form
+# that matters.
+#
+# ⚠ hardcursor DISABLES MOUSE GRAB ENTIRELY (video_sdl3.cpp gates init_grab,
+# click-to-capture and the Ctrl-F5 hotkey on !hardcursor). So this is the
+# ABSOLUTE pointer path, not the captured/relative one -- which is exactly why a
+# VNC pointer sweep is a faithful driver for it rather than a harness shortcut.
+#
+# `mousebus usb` -- pinned rather than left at `auto`. Auto resolves to usb when
+# USB hardware is available, so today it lands in the same place; naming it means
+# a future change to the auto policy cannot silently move this gate onto the ADB
+# transport and quietly change what it certifies.
+#
+# Otherwise identical to newworld-native-product.prefs: optical media is attached
+# only through --optical, never the legacy prefs CD path.
+rom @asset:rom-newworld@
+nocdrom true
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+# Sound Manager callbacks are part of real graphics/game lifecycles; disabling
+# them can leave an application waiting on work unrelated to its render path.
+nosound false
+nogui true
+idlewait true
+fastappletalk true
+vncserver true
+machine newworld
+hardcursor true
+mousebus usb

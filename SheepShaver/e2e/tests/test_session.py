@@ -1,0 +1,747 @@
+"""Offline tests for ``sse2e.session``, layer hygiene, and runner shims (#3537)."""
+from __future__ import annotations
+
+import ast
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from sse2e import guest_software_update, hilite, native_nvram, rpc, session, siliconsheep, uidump
+
+E2E_DIR = Path(__file__).resolve().parents[1]
+SSE2E_DIR = E2E_DIR / "sse2e"
+
+
+def _imported_top_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module.split(".")[0])
+    return found
+
+
+def test_sse2e_has_zero_up_imports_into_runners():
+    """No file under sse2e/ may import any run_* CLI runner module (#3537)."""
+    offenders: dict[str, list[str]] = {}
+    for path in sorted(SSE2E_DIR.rglob("*.py")):
+        up = sorted(name for name in _imported_top_modules(path) if name.startswith("run_"))
+        if up:
+            offenders[str(path.relative_to(E2E_DIR))] = up
+    assert offenders == {}
+
+
+def test_benchmark_and_photoshop_smoke_have_no_circular_import():
+    """Neither run_newworld_benchmark nor run_photoshop_smoke imports the other."""
+    bench_imports = _imported_top_modules(E2E_DIR / "run_newworld_benchmark.py")
+    smoke_imports = _imported_top_modules(E2E_DIR / "run_photoshop_smoke.py")
+    assert "run_photoshop_smoke" not in bench_imports
+    assert "run_newworld_benchmark" not in smoke_imports
+
+
+def test_stale_up_import_and_exit75_comments_removed():
+    native_src = (SSE2E_DIR / "native_nvram.py").read_text(encoding="utf-8")
+    nvram_app_src = (SSE2E_DIR / "nvram_app.py").read_text(encoding="utf-8")
+    assert "nvram_lane imports run_newworld" not in native_src
+    assert "exit-75 Restart" not in nvram_app_src
+
+
+def test_backwards_compatible_runner_shims_and_monkeypatch_forwarding(monkeypatch):
+    import run_golden_path
+    import run_hilite_persistence
+    import run_newworld
+    import run_newworld_benchmark
+    import run_photoshop_smoke
+    import run_siliconsheep_import
+
+    for name in (
+        "HostExclusiveLease",
+        "HostExclusiveError",
+        "LifecycleLeaseGuard",
+        "LifecycleLeaseIdentity",
+        "LifecycleLeaseError",
+        "LifecycleLeaseNotPublished",
+        "LifecycleLeaseExited",
+        "OutputReader",
+        "lifecycle_lease_identity",
+        "wait_for_lifecycle_lease",
+        "revalidate_lifecycle_lease",
+        "stop_unbound_relay",
+        "final_artifact_refusal",
+    ):
+        assert getattr(run_newworld, name) is getattr(session, name)
+
+    for name in (
+        "SlotRunner",
+        "LeaseBoundClient",
+        "wait_for_port",
+        "classify_lease_refusal",
+        "format_slot_outcome",
+        "slot_teardown_settle_s",
+        "file_sha256",
+        "git_revision",
+        "validate_launch_provenance",
+        "build_media",
+    ):
+        assert getattr(run_newworld_benchmark, name) is getattr(session, name)
+
+    assert run_photoshop_smoke.BootAdmissionError is session.BootAdmissionError
+    assert run_photoshop_smoke._shared_boot_admission is session._shared_boot_admission
+    assert run_hilite_persistence.Run is hilite.Run
+    assert run_hilite_persistence.drive is hilite.drive
+    assert run_hilite_persistence.judge is hilite.judge
+    assert run_siliconsheep_import.create_request is siliconsheep.create_request
+    assert callable(run_golden_path._launch_home)
+
+    monkeypatch.setattr(run_newworld_benchmark, "wait_for_port", lambda port, timeout=1.0: True)
+    assert session.wait_for_port(5900, timeout=0.01) is True
+
+    monkeypatch.setattr(run_hilite_persistence, "free_gib", lambda _p: 42.5)
+    assert hilite.free_gib(Path(".")) == 42.5
+
+
+def test_clone_disk_uses_apfs_clone_and_enforces_headroom(tmp_path, monkeypatch):
+    src = tmp_path / "src.dsk"
+    src.write_bytes(b"disk-image")
+    dst = tmp_path / "out" / "clone.dsk"
+
+    with pytest.raises(session.CloneRefused, match="onto itself"):
+        session.clone_disk(src, src)
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_cp_ok(cmd, **_kw):
+        seen_cmds.append(cmd)
+        Path(cmd[3]).write_bytes(Path(cmd[2]).read_bytes())
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(session.subprocess, "run", fake_cp_ok)
+    cloned = session.clone_disk(src, dst)
+    assert cloned == dst
+    assert dst.read_bytes() == b"disk-image"
+    assert seen_cmds == [["cp", "-c", str(src), str(dst)]]
+
+    dst2 = tmp_path / "out" / "clone2.dsk"
+    monkeypatch.setattr(
+        session.subprocess,
+        "run",
+        lambda cmd, **_kw: SimpleNamespace(returncode=1, stdout="", stderr="cross-volume"),
+    )
+    with pytest.raises(session.CloneRefused, match="cross-volume"):
+        session.clone_disk(src, dst2, allow_full_copy=False)
+
+    monkeypatch.setattr(
+        session.shutil,
+        "disk_usage",
+        lambda _p: SimpleNamespace(total=100, used=90, free=5),
+    )
+    with pytest.raises(session.CloneRefused, match="no APFS clone possible"):
+        session.clone_disk(src, dst2, allow_full_copy=True, headroom_bytes=1024)
+
+
+def test_apply_su_schedule_and_su_tokens(tmp_path, monkeypatch):
+    src = tmp_path / "src.dsk"
+    media = tmp_path / "clone.dsk"
+    src.write_bytes(b"src")
+    media.write_bytes(b"clone")
+
+    result_as_installed: dict[str, object] = {}
+    assert session.apply_su_schedule("as-installed", src, media, result_as_installed) is None
+    assert result_as_installed["guest_su_schedule"] == "as-installed"
+    assert session.su_schedule_token(result_as_installed) == "su_schedule=as-installed"
+
+    monkeypatch.setattr(
+        guest_software_update,
+        "apply_off",
+        lambda m, source=None: {
+            "status": "edited",
+            "mode": "off",
+            "source": str(source),
+            "target": str(m),
+        },
+    )
+    monkeypatch.setattr(
+        guest_software_update,
+        "summary_token",
+        lambda edit: f"su_schedule={edit['status']}",
+    )
+
+    result_off: dict[str, object] = {}
+    edit = session.apply_su_schedule("off", src, media, result_off)
+    assert edit is not None and edit["status"] == "edited"
+    assert session.su_tokens(result_off) == "su_schedule=edited guest_su=unread"
+    result_off["guest_su"] = guest_software_update.Report(
+        ready=True,
+        requested=True,
+        dialog_cleared=True,
+        engine_before_request=0,
+        engine_after_request=1,
+    ).to_dict()
+    assert session.su_tokens(result_off) == "su_schedule=edited guest_su=running(engine=0+1 ui=0)"
+    assert session.su_tokens(result_off, include_guest_su=False) == "su_schedule=edited"
+
+    with pytest.raises(ValueError, match="unknown guest SU schedule mode"):
+        session.apply_su_schedule("never", src, media, {})
+
+
+def test_lifecycle_lease_identity_and_guard(tmp_path, monkeypatch):
+    slot_dir = tmp_path / "slot1"
+    run_dir = slot_dir / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    lease = slot_dir / "lease"
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+
+    with pytest.raises(session.LifecycleLeaseNotPublished):
+        fake_proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+        session.wait_for_lifecycle_lease(
+            fake_proc,
+            invocation_start=100,
+            expected_binary=binary,
+            expected_label="test-slot",
+            timeout=0.0,
+            slots_root=tmp_path,
+        )
+
+    lease.write_text(
+        f"rundir={run_dir}\n"
+        "emu_pid=1111\n"
+        "start=101\n"
+        "wrapper_pid=2222\n"
+        "label=test-slot\n"
+        f"binary={binary}\n"
+    )
+    procs = {
+        os.getpid(): {"pid": os.getpid(), "ppid": 1, "stat": "S", "cpu": "0:00.10", "command": "python"},
+        1111: {"pid": 1111, "ppid": 2222, "stat": "S", "cpu": "0:01.00", "command": str(binary)},
+        2222: {"pid": 2222, "ppid": os.getpid(), "stat": "S", "cpu": "0:00.10", "command": "ss-slot-boot.sh"},
+    }
+    monkeypatch.setattr(session, "_host_processes", lambda: procs)
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda pid: pid in procs))
+    ident = session.lifecycle_lease_identity(
+        lease,
+        invocation_pid=os.getpid(),
+        invocation_start=100,
+        expected_binary=binary,
+        expected_label="test-slot",
+        processes=procs,
+    )
+    assert ident.emulator_pid == 1111
+    assert ident.start == 101
+    assert ident.rundir_text == str(run_dir.resolve())
+
+    guard = session.LifecycleLeaseGuard(ident, os.getpid(), 100, binary, "test-slot")
+    monkeypatch.setattr(session, "revalidate_lifecycle_lease", lambda _id, **_kw: ident)
+    guard.verify(require_live=True)
+
+    def raise_exited(_id, **_kw):
+        raise session.LifecycleLeaseExited("emulator exited")
+
+    monkeypatch.setattr(session, "revalidate_lifecycle_lease", raise_exited)
+    with pytest.raises(session.LifecycleLeaseExited):
+        guard.verify(require_live=True)
+
+
+def test_host_exclusive_lease_refuses_when_boot_lock_active(tmp_path, monkeypatch):
+    lease_root = tmp_path / "exclusive"
+
+    monkeypatch.setattr(session, "ns_boot_lock_blocks_exclusive", lambda: True)
+    with pytest.raises(TimeoutError, match="ns-boot-lock"):
+        with session.HostExclusiveLease(
+            idle_seconds=0.0, max_other_cpu=50.0, wait_seconds=0.0, root=lease_root
+        ):
+            pass
+
+    monkeypatch.setattr(session, "ns_boot_lock_blocks_exclusive", lambda: False)
+    monkeypatch.setattr(session, "_host_processes", lambda: {})
+    with session.HostExclusiveLease(
+        idle_seconds=0.0, max_other_cpu=50.0, wait_seconds=0.0, root=lease_root, admit_busy=True
+    ) as held:
+        assert held.token
+        assert (lease_root / "lock").exists()
+    assert not (lease_root / "lock").exists()
+
+
+def test_snapshot_transports_and_lease_bound_client(tmp_path, monkeypatch):
+    dump_dir = tmp_path / "ui"
+    dump_dir.mkdir()
+    sample_raw = {"sysVersion": "9.2.2", "ticks": 123, "frontWindow": None}
+
+    monkeypatch.setattr(
+        uidump, "snapshot", lambda d, timeout=5.0: uidump.Snapshot({**sample_raw, "dir": str(d)})
+    )
+    fp_transport = session.FilePollSnapshotTransport(dump_dir)
+    fp_snap = fp_transport.snapshot(timeout=2.0)
+    assert fp_snap.raw["sysVersion"] == "9.2.2"
+    assert isinstance(fp_transport, session.SnapshotTransport)
+
+    seen_methods: list[int] = []
+
+    class FakeRpcClient:
+        def invoke_get_string(self, method_id: int) -> str:
+            seen_methods.append(method_id)
+            return json.dumps(sample_raw)
+
+        def close(self) -> None:
+            pass
+
+    rpc_transport = session.RpcMailboxSnapshotTransport(FakeRpcClient())
+    rpc_snap = rpc_transport.snapshot()
+    assert seen_methods == [session.METHOD_UI_SNAPSHOT]
+    assert rpc_snap.raw["ticks"] == 123
+
+    empty_rpc = session.RpcMailboxSnapshotTransport(
+        SimpleNamespace(invoke_get_string=lambda _mid: "")
+    )
+    with pytest.raises(rpc.RpcError, match="empty UI snapshot"):
+        empty_rpc.snapshot()
+
+    # LeaseBoundClient gates attribute calls via runner.action() -> verify(require_live=True).
+    verify_calls: list[bool] = []
+    live = {"ok": True}
+
+    class FakeRunner:
+        def verify(self, *, require_live: bool = True) -> None:
+            verify_calls.append(require_live)
+            if not live["ok"]:
+                raise session.LifecycleLeaseExited("stopped")
+
+        def action(self, callback):
+            self.verify(require_live=True)
+            out = callback()
+            self.verify(require_live=True)
+            return out
+
+    bound = session.LeaseBoundClient(FakeRunner(), SimpleNamespace(ping=lambda x: f"pong:{x}"))
+    assert bound.ping(7) == "pong:7"
+    assert verify_calls == [True, True]
+    live["ok"] = False
+    with pytest.raises(session.LifecycleLeaseExited):
+        bound.ping(8)
+
+
+def test_guest_session_lifecycle_attach_restart_and_shutdown(tmp_path, monkeypatch):
+    media = tmp_path / "os922.dsk"
+    media.write_bytes(b"disk")
+    dump_dir = tmp_path / "ui"
+    dump_dir.mkdir()
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    boot_log = run_dir / "boot.log"
+    sock_path = tmp_path / "c20.sock"
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+
+    gen0_log = (
+        "[SYSV] osVersion=0x0922\n"
+        f"[RPC] C2.0 server listening at {sock_path}\n"
+        "[READY] desktop settled\n"
+    )
+    boot_log.write_text(gen0_log)
+
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir.resolve(),
+        rundir_text=str(run_dir.resolve()),
+        label="session-test",
+        emulator_pid=43210,
+        wrapper_pid=43200,
+        start=777,
+        binary=binary,
+    )
+    polls = iter([None, 0])
+
+    class FakeSlotRunner:
+        def __init__(self, media_arg, dump_arg, slot_arg, **_kw):
+            self.media_arg = media_arg
+            self.dump_arg = dump_arg
+            self.slot_arg = slot_arg
+            self.run_dir = run_dir
+            self.boot_log = boot_log
+            self.guard = SimpleNamespace(identity=identity)
+            self.proc = SimpleNamespace(poll=lambda: next(polls, 0))
+            self.started = False
+            self.terminated = False
+            self.shutdown_requested = False
+
+        def start(self) -> None:
+            self.started = True
+
+        def verify(self, *, require_live: bool = True) -> None:
+            assert require_live in (True, False)
+
+        def action(self, cb):
+            return cb()
+
+        def is_running(self) -> bool:
+            return True
+
+        def log_text(self) -> str:
+            return self.boot_log.read_text(encoding="utf-8")
+
+        def vnc_port(self) -> int:
+            return 5917
+
+        def guarded_client(self, client):
+            return session.LeaseBoundClient(self, client)
+
+        def request_shutdown(self) -> None:
+            self.shutdown_requested = True
+
+        def wait(self, _timeout: float) -> int:
+            return 0
+
+        def slot_outcome(self) -> dict[str, object]:
+            return {"status": "ok", "rc": 0}
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    monkeypatch.setattr(session, "_shared_boot_admission", lambda allow_exclusive=False: {"mode": "shared"})
+    monkeypatch.setattr(session, "wait_for_port", lambda port, timeout=15.0: port == 5917)
+    monkeypatch.setattr(native_nvram, "witness", lambda log, mode: {"mode": mode, "admitted": True})
+    monkeypatch.setattr(native_nvram, "store_witness", lambda _native: {"valid": True})
+
+    fake_vnc = SimpleNamespace(closed=False, key=lambda k: k, close=lambda: None)
+    fake_rpc = SimpleNamespace(
+        invoke_get_string=lambda mid: json.dumps({"sysVersion": "9.2.2", "mid": mid}),
+        close=lambda: None,
+    )
+
+    sess = session.GuestSession(
+        media,
+        dump_dir,
+        slot=3,
+        admission_mode="shared",
+        native=native_nvram.LaunchInputs(mode="on", bundle=tmp_path / "vm.sheepvm"),
+        runner_factory=FakeSlotRunner,
+        vnc_factory=lambda port: SimpleNamespace(port=port, raw=fake_vnc, close=lambda: None),
+        rpc_factory=lambda endpoint, timeout: SimpleNamespace(
+            endpoint=endpoint,
+            timeout=timeout,
+            invoke_get_string=fake_rpc.invoke_get_string,
+            close=fake_rpc.close,
+        ),
+    )
+
+    with sess:
+        assert sess.lease_identity == identity
+        assert sess.resolve_vnc_port() == 5917
+
+        vnc_client = sess.attach_vnc()
+        assert vnc_client.port == 5917
+
+        rpc_client = sess.attach_rpc()
+        assert rpc_client.endpoint == sock_path
+
+        sess.snapshot_transport = session.RpcMailboxSnapshotTransport(rpc_client)
+        snap = sess.snapshot()
+        assert snap.raw["mid"] == session.METHOD_UI_SNAPSHOT
+
+        # Same-PID Restart: append Reset/Unwind + gen1 Ready markers without changing PID/start/port.
+        boot_log.write_text(
+            gen0_log
+            + f"{session.RESET_ACK_MARKER}\n"
+            + f"{session.CUDA_UNWIND_MARKER}\n"
+            + f"{session.NVRAM_RESTART_RETAINED_MARKER}\n"
+            + "[SYSV] osVersion=0x0922\n"
+            + f"{session.READY_MARKER}\n"
+        )
+        epoch = sess.await_same_pid_restart(unwind_timeout=1.0, ready_timeout=1.0)
+        assert epoch.epoch == 1
+        assert epoch.emu_pid == 43210
+        assert epoch.start == 777
+        assert epoch.vnc_port == 5917
+        assert epoch.native_retained is True
+        assert sess.epoch == 1
+
+        # Shutdown completes cleanly via shutdown_wait.
+        boot_log.write_text(boot_log.read_text() + f"{session.POWERDOWN_ACK_MARKER}\n")
+        monkeypatch.setattr(
+            session.shutdown_wait,
+            "wait_for_shutdown",
+            lambda **_kw: SimpleNamespace(to_dict=lambda: {"reason": "exited", "exit_code": 0}),
+        )
+        summary = sess.shutdown(timeout=10.0)
+        assert summary["exit_code"] == 0
+        assert summary["powerdown"] is True
+        assert summary["epoch"] == 1
+        assert summary["lease"]["emu_pid"] == 43210
+
+    assert sess.runner.terminated is True
+
+
+def test_guest_session_enter_and_start_release_exclusive_lease_on_failure(tmp_path, monkeypatch):
+    media = tmp_path / "m.dsk"
+    media.write_bytes(b"disk")
+    lease_root = tmp_path / "excl"
+    monkeypatch.setattr(session, "ns_boot_lock_blocks_exclusive", lambda: False)
+    monkeypatch.setattr(session, "_host_processes", lambda: {})
+
+    runners: list[SimpleNamespace] = []
+
+    def failing_runner(*_a, **_kw):
+        state = SimpleNamespace(terminated=False)
+
+        def start():
+            raise session.LifecycleLeaseNotPublished("boom")
+
+        def terminate():
+            state.terminated = True
+
+        state.start = start
+        state.terminate = terminate
+        runners.append(state)
+        return state
+
+    # 1. Context-manager __enter__() failure must close the runner and release HostExclusiveLease.
+    lease1 = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=50.0,
+        wait_seconds=1.0,
+        root=lease_root,
+        admit_busy=True,
+    )
+    sess1 = session.GuestSession(
+        media,
+        tmp_path / "ui1",
+        admission_mode="exclusive",
+        host_exclusive_lease=lease1,
+        runner_factory=failing_runner,
+    )
+    with pytest.raises(session.LifecycleLeaseNotPublished, match="boom"):
+        with sess1:
+            pass
+    assert not (lease_root / "lock").exists()
+    assert lease1._monitor is not None and not lease1._monitor.is_alive()
+    assert runners[0].terminated is True
+    assert sess1.admission is None
+
+    # 2. Direct start() failure (even after an earlier admit()) must release HostExclusiveLease.
+    lease2 = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=50.0,
+        wait_seconds=1.0,
+        root=lease_root,
+        admit_busy=True,
+    )
+    sess2 = session.GuestSession(
+        media,
+        tmp_path / "ui2",
+        admission_mode="exclusive",
+        host_exclusive_lease=lease2,
+        runner_factory=failing_runner,
+    )
+    sess2.admit()
+    assert (lease_root / "lock").exists()
+    with pytest.raises(session.LifecycleLeaseNotPublished, match="boom"):
+        sess2.start()
+    assert not (lease_root / "lock").exists()
+    assert lease2._monitor is not None and not lease2._monitor.is_alive()
+    assert runners[1].terminated is True
+    assert sess2.admission is None
+
+
+def test_guest_session_close_releases_exclusive_lease_when_terminate_raises(tmp_path, monkeypatch):
+    media = tmp_path / "m.dsk"
+    media.write_bytes(b"disk")
+    lease_root = tmp_path / "excl"
+    monkeypatch.setattr(session, "ns_boot_lock_blocks_exclusive", lambda: False)
+    monkeypatch.setattr(session, "_host_processes", lambda: {})
+
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir,
+        rundir_text=str(run_dir),
+        label="close-test",
+        emulator_pid=1234,
+        wrapper_pid=1230,
+        start=100,
+        binary=binary,
+    )
+
+    def broken_terminate():
+        raise RuntimeError("terminate failed")
+
+    runner = SimpleNamespace(
+        start=lambda: None,
+        terminate=broken_terminate,
+        guard=SimpleNamespace(identity=identity),
+    )
+    lease = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=50.0,
+        wait_seconds=1.0,
+        root=lease_root,
+        admit_busy=True,
+    )
+    sess = session.GuestSession(
+        media,
+        tmp_path / "ui",
+        admission_mode="exclusive",
+        host_exclusive_lease=lease,
+        runner_factory=lambda *_a, **_kw: runner,
+    )
+    with pytest.raises(RuntimeError, match="terminate failed"):
+        with sess:
+            assert (lease_root / "lock").exists()
+    assert not (lease_root / "lock").exists()
+    assert lease._monitor is not None and not lease._monitor.is_alive()
+    assert sess.admission is None
+
+
+def test_slot_runner_start_cleans_up_unbound_relay_on_failure(tmp_path, monkeypatch):
+    events: list[str] = []
+
+    class RunningUnboundRelay:
+        pid = 9999
+        stdout = iter(())
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            events.append("terminate")
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            events.append(f"wait:{timeout}")
+            return self.returncode
+
+        def kill(self):
+            pytest.fail("no SIGKILL without a bound lease")
+
+    monkeypatch.setattr(session.subprocess, "Popen", lambda *_a, **_kw: RunningUnboundRelay())
+    monkeypatch.setattr(
+        session,
+        "wait_for_lifecycle_lease",
+        lambda *_a, **_kw: (_ for _ in ()).throw(session.LifecycleLeaseNotPublished("missing")),
+    )
+    runner = session.SlotRunner(tmp_path / "disk.dsk", tmp_path / "ui", slot=3)
+    with pytest.raises(session.LifecycleLeaseNotPublished, match="missing"):
+        runner.start()
+    assert events == ["terminate", "wait:15.0"]
+    assert runner.proc is not None and runner.proc.poll() == -15
+
+
+def test_guest_session_attach_vnc_and_rpc_cleanup_on_verify_error_and_reattach(tmp_path, monkeypatch):
+    media = tmp_path / "m.dsk"
+    media.write_bytes(b"disk")
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    sock_path = tmp_path / "c20.sock"
+    boot_log = run_dir / "boot.log"
+    boot_log.write_text(f"[RPC] C2.0 server listening at {sock_path}\n")
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir,
+        rundir_text=str(run_dir),
+        label="attach-test",
+        emulator_pid=5678,
+        wrapper_pid=5670,
+        start=200,
+        binary=binary,
+    )
+
+    fail_post_verify = {"vnc": False, "rpc": False}
+
+    class VerifyFailingRunner:
+        def __init__(self, *_a, **_kw):
+            self.run_dir = run_dir
+            self.guard = SimpleNamespace(identity=identity)
+
+        def start(self):
+            pass
+
+        def terminate(self):
+            pass
+
+        def vnc_port(self):
+            return 5920
+
+        def log_text(self):
+            return boot_log.read_text(encoding="utf-8")
+
+        def verify(self, *, require_live=True):
+            assert require_live in (True, False)
+
+        def action(self, cb):
+            out = cb()
+            if fail_post_verify["vnc"] or fail_post_verify["rpc"]:
+                raise session.LifecycleLeaseExited("lease exited after connect")
+            return out
+
+        def guarded_client(self, client):
+            return session.LeaseBoundClient(self, client)
+
+    monkeypatch.setattr(session, "wait_for_port", lambda _port, timeout=15.0: True)
+
+    vnc_clients: list[SimpleNamespace] = []
+    rpc_clients: list[SimpleNamespace] = []
+
+    def make_vnc(port):
+        client = SimpleNamespace(port=port, closed=False)
+        client.close = lambda: setattr(client, "closed", True)
+        vnc_clients.append(client)
+        return client
+
+    def make_rpc(endpoint, timeout):
+        client = SimpleNamespace(endpoint=endpoint, timeout=timeout, closed=False)
+        client.close = lambda: setattr(client, "closed", True)
+        rpc_clients.append(client)
+        return client
+
+    sess = session.GuestSession(
+        media,
+        tmp_path / "ui",
+        admission_mode="direct",
+        runner_factory=VerifyFailingRunner,
+        vnc_factory=make_vnc,
+        rpc_factory=make_rpc,
+    )
+    with sess:
+        # 1. Post-connect verify() failure closes newly opened raw VNC & RPC clients.
+        fail_post_verify["vnc"] = True
+        with pytest.raises(session.LifecycleLeaseExited):
+            sess.attach_vnc()
+        assert len(vnc_clients) == 1 and vnc_clients[0].closed is True
+        assert sess._vnc_client is None
+        fail_post_verify["vnc"] = False
+
+        fail_post_verify["rpc"] = True
+        with pytest.raises(session.LifecycleLeaseExited):
+            sess.attach_rpc()
+        assert len(rpc_clients) == 1 and rpc_clients[0].closed is True
+        assert sess._rpc_client is None
+        fail_post_verify["rpc"] = False
+
+        # 2. Successful attach followed by re-attach closes the prior bound client first.
+        first_vnc = sess.attach_vnc()
+        assert len(vnc_clients) == 2 and vnc_clients[1].closed is False
+        second_vnc = sess.attach_vnc()
+        assert first_vnc is not second_vnc
+        assert vnc_clients[1].closed is True
+        assert vnc_clients[2].closed is False
+
+        first_rpc = sess.attach_rpc()
+        assert len(rpc_clients) == 2 and rpc_clients[1].closed is False
+        second_rpc = sess.attach_rpc()
+        assert first_rpc is not second_rpc
+        assert rpc_clients[1].closed is True
+        assert rpc_clients[2].closed is False
+
+    assert vnc_clients[2].closed is True
+    assert rpc_clients[2].closed is True

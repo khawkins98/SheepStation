@@ -1,0 +1,13 @@
+Network Check
+
+This folder checks whether this Mac's TCP/IP settings and SheepStation's secure web bridge (10.0.2.2:4430) are working, and gives you a shortcut to open the TCP/IP control panel.
+
+HOW TO USE
+
+1. Double-click "Network Check".
+2. It shows your current IP address, subnet mask, default router, DNS server, and whether http://10.0.2.2:4430/ answered.
+3. If your IP address is missing or wrong (for example on an imported disk), click "Open TCP/IP" to open System Folder:Control Panels:TCP/IP, set Connect via to Ethernet, and set Configure to Using DHCP Server.
+
+REMOVE
+
+Network Check changes nothing on your Mac and installs no files. Eject the SheepStation Guest Tools disc when you are done.

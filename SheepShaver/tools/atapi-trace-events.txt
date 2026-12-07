@@ -1,0 +1,8 @@
+ide_atapi_cmd_packet
+ide_atapi_cmd_read
+ide_atapi_cmd
+ide_atapi_cmd_error
+ide_bus_exec_cmd
+ide_ioport_write
+ide_ioport_read
+ide_data_readw

@@ -17,9 +17,6 @@ AC_ARG_WITH(gtk,          [  --with-gtk              use GTK user interface [def
 AC_ARG_ENABLE(vosf,         [  --enable-vosf           enable video on SEGV signals [default=no]], [WANT_VOSF=$enableval], [WANT_VOSF=no])
 AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x, rather than SDL 2.x [default=no]], [WANT_SDL_VERSION_MAJOR=3], [WANT_SDL_VERSION_MAJOR=2])
 
-AC_ARG_WITH(bincue,   
-  AS_HELP_STRING([--with-bincue], [Allow cdrom image files in bin/cue mode]))
-
 dnl Checks for programs.
 AC_PROG_CC
 AC_PROG_CPP
@@ -206,19 +203,6 @@ cygwin)
 	;;
 esac
 
-dnl BINCUE
-AS_IF([test  "x$with_bincue" = "xyes" ], [have_bincue=yes], [have_bincue=no])
-AS_IF([test  "x$have_bincue" = "xyes" ], [
-   DEFINES="$DEFINES -DBINCUE"
-   CPPFLAGS="$CPPFLAGS -DBINCUE"
-   AC_SUBST(USE_BINCUE, yes)
-], [AC_SUBST(USE_BINCUE, no)])
-
-dnl BINCUE overrides
-if [[ "x$have_bincue" = "xyes" ]]; then
-  EXTRASRCS="$EXTRASRCS bincue.cpp"
-fi
-
 dnl CPU emulator sources
 CPUSRCS="\
     ../kpx_cpu/src/mathlib/ieeefp.cpp \
@@ -322,7 +306,6 @@ echo
 echo SDL major-version ................ : $WANT_SDL_VERSION_MAJOR
 echo Enable JIT compiler .............. : $WANT_JIT
 echo GTK user interface ............... : $WANT_GTK
-echo BINCUE support ................... : $have_bincue
 echo Enable VOSF ...................... : $WANT_VOSF
 echo
 echo "Configuration done. Now type \"make\"."

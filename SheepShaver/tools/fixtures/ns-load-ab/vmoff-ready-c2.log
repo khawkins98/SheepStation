@@ -1,0 +1,10 @@
+# excerpt of /Users/Shared/macemu/dumps/i1938-detdiff-20260923/C2/boot.log -- only lines the ns-load-ab classifier reads, original order
+[RTC-EPOCH] ARMED NS_RTC_EPOCH=3061152000 (0xb6757900 Mac seconds) replaces the host time(NULL) guest RTC seed; rate still follows the guest clock
+[SYSV] osVersion=0x0921 (9.2.1)
+[BOOT] idle frontApp='Finder' modal=0 win=0x833ea0 title='Desktop' menubar=20 ticks=7114 (118.6s)
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=7244 (120.7s)
+[DETLOG] BUDGET reached at cpu_record=800000 ord legacy-jit=253876578 cached-interp=13932693 ijit=0 interp-insn=221206; requesting clean stop
+[DETLOG] WROTE /tmp/ss-slots/slot9/runs/20260923-212033.5709/detlog.bin end=BUDGET cpu_stored=800000 cpu_seen=800000 cpu_dropped=0 cpu_after_stop=0 host_stored=462 host_dropped=0
+[RATE-HEALTH] windows=138 span_s=139.949 blocks=267809272 overall_blocks_per_s=1913624
+[RATE-HEALTH] cpu_per_wall mean=0.894 min=0.044 max=1.036 overall=0.894 (denominator=138 windows; RUSAGE_SELF, all threads)
+[DUMP-DONE] atexit dumps complete

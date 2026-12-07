@@ -1,0 +1,84 @@
+{
+  "_meta": {
+    "what": "QEMU/OpenBIOS Open Firmware device-tree reference corpus for the OF-diff harness.",
+    "why": "Supply-side reference for tools/of-diff.py FAITHFULNESS scoring: what a real-OF-shaped boot carries at each node, so we can diff our OF-CI served values against it. Spec: docs/archive/2026-07/planning/newsheep/2026-07-09-of-diff-harness-spec.md (PR #211, issue #194).",
+    "source": "qemu-system-ppc -M mac99 (OpenBIOS 1.1, Sep 24 2024) -prom-env 'auto-boot?=false' -> OF 'ok' prompt -> `dev <path> .properties` + `show-devs`. Captured 2026-07-09.",
+    "machine_model": "PowerMac3,1 (OpenBIOS reports this exact model+compatible for -M mac99 -- the same machine we emulate).",
+    "CAVEAT_openbios_not_apple": "OpenBIOS is OF-INFIDEL for Apple bindings. It reproduces the real-OF SHAPE (node paths, property NAME set, cell encoding) faithfully, but (a) OMITS all Apple AAPL,* properties, (b) reports QEMU's emulated device layout (escc@13000 not @12000; ata-3@20000 + @21000; usb@d; QEMU,VGA), and (c) reports QEMU's emulated CPU (cpu-version=0xc0209). Treat per-node `openbios_not_apple:true` as 'this value/node is OpenBIOS-specific, NOT the Apple-authoritative reference' -- prefer of-devicetree-realmac.json for those, and IEEE-1275/Apple bindings for AAPL,* names. A faithfulness 'gap' vs an openbios_not_apple cell may be OpenBIOS being wrong, not us.",
+    "format": "{node_path: {props: {name: {value_hex, len}}, openbios_not_apple?: bool, note?: str}}. value_hex is big-endian bytes as OF returns them (integer props shown MSB-first; here recorded as the OF-printed cell hex, zero-padded to len*2 where a byte blob)."
+  },
+  "nodes": {
+    "/": {
+      "props": {
+        "name": {"value_hex": "6465766963652d7472656500", "len": 12, "text": "device-tree"},
+        "#address-cells": {"value_hex": "00000001", "len": 4},
+        "#size-cells": {"value_hex": "00000001", "len": 4},
+        "clock-frequency": {"value_hex": "05f5e100", "len": 4, "note": "100 MHz -- matches ours"},
+        "model": {"value_hex": "506f776572204d6163332c3100", "len": 13, "text": "PowerMac3,1"},
+        "compatible": {"value_hex": null, "len": 42, "text": "PowerMac3,1\\0MacRISC\\0MacRISC2\\0Power Macintosh\\0", "note": "OpenBIOS list has 4 entries; ours is single 'MacRISC'."},
+        "device_type": {"value_hex": "626f6f74726f6d00", "len": 8, "text": "bootrom"},
+        "system-id": {"value_hex": null, "len": 14, "text": "0000000000000", "openbios_not_apple": true}
+      }
+    },
+    "/cpus": {
+      "props": {
+        "name": {"value_hex": "6370757300", "len": 5, "text": "cpus"}
+      },
+      "note": "OpenBIOS /cpus has NO #address-cells (we serve one). Harmless superset on our side."
+    },
+    "/cpus/PowerPC,G4@0": {
+      "props": {
+        "name": {"value_hex": "506f77657250432c473400", "len": 11, "text": "PowerPC,G4"},
+        "device_type": {"value_hex": "63707500", "len": 4, "text": "cpu"},
+        "cpu-version": {"value_hex": "000c0209", "len": 4, "openbios_not_apple": true, "note": "QEMU emulated PVR 0xc0209 (7400 rev). Ours = host PVR global (default 0x000c0000). Machine-specific; not a fidelity bug -- mirror our own emulated CPU."},
+        "d-cache-size": {"value_hex": "00008000", "len": 4, "note": "32KiB -- matches ours"},
+        "i-cache-size": {"value_hex": "00008000", "len": 4, "note": "32KiB -- matches ours"},
+        "d-cache-sets": {"value_hex": "00000080", "len": 4, "note": "128 -- matches ours"},
+        "i-cache-sets": {"value_hex": "00000080", "len": 4, "note": "128 -- matches ours"},
+        "d-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "32 -- matches ours"},
+        "i-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "32 -- matches ours"},
+        "tlb-sets": {"value_hex": "00000040", "len": 4, "note": "64 -- matches ours"},
+        "tlb-size": {"value_hex": "00000080", "len": 4, "note": "128 -- matches ours"},
+        "timebase-frequency": {"value_hex": "017d7840", "len": 4, "note": "25 MHz -- matches our TimebaseSpeed default"},
+        "clock-frequency": {"value_hex": "35a4e900", "len": 4, "openbios_not_apple": true, "note": "QEMU CPU clock ~900MHz; ours = CPUClockSpeed (100MHz default). Machine-specific."},
+        "bus-frequency": {"value_hex": "05f5e100", "len": 4, "note": "100 MHz -- matches ours"},
+        "state": {"value_hex": "72756e6e696e6700", "len": 8, "text": "running", "note": "OpenBIOS marks CPU 'running'; we do not serve 'state'. Cosmetic; low boot-impact."},
+        "reservation-granule-size": {"value_hex": "00000020", "len": 4, "note": "32 -- matches ours"},
+        "reg": {"value_hex": "00000000", "len": 4, "note": "cpu# 0 -- matches ours"}
+      },
+      "note": "OpenBIOS does NOT carry i/d-cache-line-size (we serve them = block-size = 0x20). IEEE-1275 permits line-size == block-size on the 7400; our superset is faithful. OpenBIOS lacks reservation-granularity too (neither serves it)."
+    },
+    "/chosen": {
+      "props": {
+        "name": {"value_hex": "63686f73656e00", "len": 7, "text": "chosen"},
+        "stdin": {"value_hex": "0fc5ab70", "len": 4, "openbios_not_apple": true, "note": "ihandle -- value is QEMU-address-specific; we serve our own ihandle 3."},
+        "stdout": {"value_hex": "0fc5aa64", "len": 4, "openbios_not_apple": true},
+        "nvram": {"value_hex": "0fc5a6b8", "len": 4, "openbios_not_apple": true, "note": "We do NOT serve /chosen nvram ihandle (ROM getprops it, ph=2 NOT-FOUND). SHAPE gap."},
+        "mmu": {"value_hex": "0fc5a750", "len": 4, "openbios_not_apple": true},
+        "rtc": {"value_hex": "0fc5a8f8", "len": 4, "openbios_not_apple": true, "note": "We do NOT serve /chosen rtc ihandle."},
+        "memory": {"value_hex": "0fc5a95c", "len": 4, "openbios_not_apple": true}
+      }
+    },
+    "/memory@0": {
+      "props": {
+        "name": {"value_hex": "6d656d6f727900", "len": 7, "text": "memory"},
+        "device_type": {"value_hex": "6d656d6f727900", "len": 7, "text": "memory"},
+        "reg": {"value_hex": "0000000010000000", "len": 8, "note": "base 0 size 0x10000000 (256MB). Ours = base 0x10000000 + RAMSize (emulator RAM layout, FIX_MEMTOP lineage). Base differs by design; size cell is the live RAMSize."},
+        "available": {"value_hex": null, "len": 24, "openbios_not_apple": true, "note": "OpenBIOS carries /memory available (free ranges). We do NOT -- but the audit MEASURED the ROM never getprops 'available' on our boot (0 hits), so this is not a consumed gap."}
+      }
+    }
+  },
+  "device_paths_openbios": [
+    "/", "/aliases", "/openprom", "/openprom/client-services", "/options", "/chosen",
+    "/builtin", "/builtin/console", "/packages", "/cpus", "/cpus/PowerPC,G4@0",
+    "/memory@0", "/rom@ff800000", "/nvram@fff04000", "/pci@f2000000",
+    "/pci@f2000000/mac-io@c", "/pci@f2000000/mac-io@c/via-cuda@16000",
+    "/pci@f2000000/mac-io@c/via-cuda@16000/adb", "/pci@f2000000/mac-io@c/via-cuda@16000/rtc",
+    "/pci@f2000000/mac-io@c/via-cuda@16000/power-mgt", "/pci@f2000000/mac-io@c/escc@13000",
+    "/pci@f2000000/mac-io@c/escc-legacy@12000", "/pci@f2000000/mac-io@c/ata-3@20000",
+    "/pci@f2000000/mac-io@c/ata-3@21000", "/pci@f2000000/mac-io@c/ata-3@21000/cdrom@0",
+    "/pci@f2000000/mac-io@c/interrupt-controller@40000", "/pci@f2000000/usb@d",
+    "/pci@f2000000/QEMU,VGA@e", "/pci@f2000000/ethernet@f", "/uni-n@f8000000"
+  ],
+  "_device_paths_note": "OpenBIOS device layout differs from ours (escc@13000 vs our escc@12000; ata-3@20000 AND @21000; usb@d, QEMU,VGA, ethernet@f, uni-n memory-controller). These are QEMU-specific -- do NOT treat missing OpenBIOS-only nodes as our faithfulness gaps unless the ROM demand (NS_OFCI_TRACE) actually finddevice/getprops them."
+}

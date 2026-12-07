@@ -1,0 +1,9 @@
+[INSTALL-PSN-FIX] policy enabled=1 source=default hook=aarch64-compile guard=exact-17-words lanes=legacy-jit (NS_NW_INSTALLER_PSN_FIX=0 disables)
+[SYSV] osVersion=0x0922 (9.2.2)
+[INSTALL-PSN-FIX] summary boundary=ready enabled=1 compile_probes=104787 applied=0 already_patched=0 refused_unfetchable=0 refused_target_state=0 refused_write_view=0 status=signature-not-seen
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3489
+[INSTALL-PSN-FIX] applied pc=0eafd3c4 frame=0ee5d3c4 translated=1 old_bne=40820020 old_beq=41820014 new=60000000 invalidated=[0eafd3cc,0eafd3dc) (Mac OS Install PSLaunchFile publishes the launched PSN on every loop exit)
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=3535
+[APP] frontApp='Apple Software Restore' modal=0 win=0x0 title='' ticks=5255
+[INSTALL-PSN-FIX] already-patched pc=0eafd3c4 (recompile of a patched copy; count at summary)
+[INSTALL-PSN-FIX] summary boundary=exit enabled=1 compile_probes=1060132 applied=1 already_patched=3 refused_unfetchable=0 refused_target_state=0 refused_write_view=0 status=applied

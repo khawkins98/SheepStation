@@ -1,0 +1,60 @@
+[NM-TRACE] armed: _NMInstall/_NMRemove receipts via OS trap cells [0x578]/[0x57c] at the DR dispatch hook (read-only)
+[NM-TRACE] install rec=000e2060 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef178 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1f0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1f0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef220 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef220 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=009578a0 qtype=8 alert=0
+[NM-TRACE] install rec=00958700 qtype=8 alert=0
+[NM-TRACE] remove rec=00958700 qtype=8
+[NM-TRACE] remove rec=009578a0 qtype=8
+[NM-TRACE] remove rec=0097a2d8 qtype=0
+[NM-TRACE] install rec=0097aa70 qtype=8 alert=0
+[NM-TRACE] install rec=0097b100 qtype=8 alert=0
+[NM-TRACE] remove rec=0097b100 qtype=8
+[NM-TRACE] remove rec=0097aa70 qtype=8
+[NM-TRACE] remove rec=0097a978 qtype=0
+[NM-TRACE] install rec=00b6c75c qtype=8 alert=1 len=120 text="An error occurred while trying to start up your AppleTalk connection.  The built-in LocalTalk port will be used instead."
+[NM-TRACE] install rec=0097fe60 qtype=8 alert=0
+[NM-TRACE] remove rec=0097fe60 qtype=8
+[NM-TRACE] install rec=0097fe50 qtype=8 alert=0
+[NM-TRACE] remove rec=0097fe50 qtype=8
+[NM-TRACE] install rec=0097f830 qtype=8 alert=0
+[NM-TRACE] remove rec=0097f830 qtype=8
+[NM-TRACE] install rec=0097f830 qtype=8 alert=0
+[NM-TRACE] remove rec=0097f830 qtype=8
+[NM-TRACE] install rec=0097f610 qtype=8 alert=0
+[NM-TRACE] remove rec=0097f610 qtype=8
+[NM-TRACE] install rec=0097f610 qtype=8 alert=0
+[NM-TRACE] remove rec=0097f610 qtype=8
+[NM-TRACE] install rec=003298a0 qtype=8 alert=0
+[NM-TRACE] install rec=00a7e530 qtype=8 alert=0
+[NM-TRACE] install rec=00c05220 qtype=8 alert=0
+[NM-TRACE] remove rec=0094bdd8 qtype=8
+[NM-TRACE] remove rec=00c4cce8 qtype=8
+[APP] frontApp='Finder' modal=0 win=0x83c3a0 title='Desktop' ticks=786
+[NM-TRACE] remove rec=000e2060 qtype=8
+[NM-TRACE] remove rec=003298a0 qtype=8
+[NM-TRACE] remove rec=00a7e530 qtype=8
+[NM-TRACE] remove rec=00c05220 qtype=8
+[APP] frontApp='Finder' modal=0 win=0x9e0190 title='Mac OS 9.2.2' ticks=799
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=906 (15.1s)
+[BOOT] host shutdown requested — ADB Power key down
+[APP] frontApp='Finder' modal=1 win=0x9e03e0 title='' ticks=1084
+[APP] frontApp='Finder' modal=0 win=0x9e0190 title='Mac OS 9.2.2' ticks=1125
+[NM-TRACE] summary installs=24 alerts=1 removes=28 refused=0

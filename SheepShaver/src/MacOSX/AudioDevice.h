@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/AudioDevice.h
+../../../shared/MacOSX/AudioDevice.h

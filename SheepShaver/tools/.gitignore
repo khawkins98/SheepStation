@@ -1,0 +1,6 @@
+# L3 trace-DB HEAVY captures are BUILD-VOLATILE artifacts -- never commit them
+# (they reflect a specific SheepShaver build; recapture per build).
+*.stlog
+heavy*.tracedb.jsonl
+*.heavy.tracedb.jsonl
+/hb-test

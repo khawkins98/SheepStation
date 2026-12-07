@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/strlcpy.c
+../../../shared/Unix/strlcpy.c

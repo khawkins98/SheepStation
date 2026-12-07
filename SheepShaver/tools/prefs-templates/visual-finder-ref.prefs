@@ -1,0 +1,17 @@
+# VISUAL-EVIDENCE lane (#1151): the heavy-finder FINDER-REACHING reference arm,
+# plus a VNC server. Sibling of visual-park-v0227.prefs; the two differ ONLY in
+# the CD lines, so the park images can be compared against a known-good
+# progression captured through an otherwise identical path.
+#
+# `cdrom`/`nocdrom false` mirror what ss-slot-boot.sh's built-in template does for
+# a plain `sheep boot --profile heavy-finder` (NS_SLOT_CDROM = the profile's
+# resolved iso-921). `vncserver true` is the added key; the wrapper rewrites
+# vncport to the per-slot 5900+N, so do not add a vncport line here.
+rom @asset:rom-newworld@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+nogui true
+vncserver true
+machine newworld

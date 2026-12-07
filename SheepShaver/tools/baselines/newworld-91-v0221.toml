@@ -1,0 +1,41 @@
+# #974 exact matched Mac OS 9.1 / NanoKernel v02.21 compatibility confirmation.
+schema_version = 1
+id = "newworld-91-v0221-apple-silicon"
+status = "compatibility-confirmation"
+profile = "newworld-e2e-v0221"
+guest_os = "Mac OS 9.1"
+host_os = "Darwin"
+host_arch = "arm64"
+
+identity_assets = ["rom-newworld-91-v0221", "iso-91"]
+optional_assets = []
+source_media_asset = "iso-91"
+source_media_policy = "transient-locked-ata-wrapper"
+source_media_immutable = true
+minimum_release_runs = 1
+require_clean_worktree = true
+# Promoted from research-witness under #974 (2026-08-29): no blockers remain and the full lifecycle
+# passed 6/6 clean authentic shutdowns on a fresh post-#1150 build (boot -> Finder -> POWERDOWN).
+
+[asset_sha256]
+rom-newworld-91-v0221 = "c29a225cc44916a541d11b42d1a60d5db33ab022e3cf1692e86fc833dc0d15bc"
+iso-91 = "cc366dd19dc15dd547f157e761be641a385b93d5e907f116ff339094bbb2f954"
+
+[expected]
+machine_profile = "newworld"
+display = "generated NDRV on /pci@f2000000/video@e"
+input = "ADB mouse/keyboard through SDL3 main-thread lifecycle"
+storage = "KeyLargo ATA with transient locked wrapper of iso-91"
+power = "authentic guest Cuda POWERDOWN"
+
+[lifecycle]
+markers = [
+  "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1811, runtime publications=9, legacy-mutators=skipped, identity=e20aa0d0, adb=502fd750/5000a512, ticks-r24=5000c7a2, exc=1:503150c4-503150e0/503228ac-503228f0, sony=00000000",
+  "[SYSV] osVersion=0x0910",
+  "[READY] desktop settled",
+  "[input] mouse capture=ON source=rpc",
+  "[input] mouse capture=OFF source=rpc",
+  "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.",
+  "[DUMP-DONE] atexit dumps complete",
+  "BOOT-VERDICT: PASS",
+]

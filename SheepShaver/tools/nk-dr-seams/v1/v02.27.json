@@ -1,0 +1,1853 @@
+{
+  "schema_version": 1,
+  "manifest_kind": "nk-dr-seam-adapters",
+  "manifest_id": "newworld-nk-dr-v02.27",
+  "adapter_version": 1,
+  "runtime_admission": {
+    "rom_family": "v02.27",
+    "source_container_md5": "66210b4f71df8a580eb175f52b9d0f88",
+    "decoded_rom_sha256": "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8",
+    "decoded_header_checksum": "0xec86128e",
+    "trampoline_size_bytes": 94144,
+    "trampoline_fnv1a64": "d48d6ab1eca34849",
+    "post_plan_mirror_fnv1a64": "915b36b3018c77f5"
+  },
+  "adapter_layout": {
+    "dr_relocation_delta": "0x17d00000"
+  },
+  "evidence_artifact": {
+    "kind": "decoded-rom-disassembly",
+    "md5": "d1a267a91993bf2c27fac1ca91ad5974",
+    "sha256": "d0093cd46c0bc5ec8cee62fb84fbfd4ef15e649d3b62fe03ea2be74cd58fcf13",
+    "authority": "disassembly-evidence-only"
+  },
+  "evidence_sources": [
+    {
+      "id": "rfc-1035",
+      "scope": "architecture-rfc",
+      "reference": "docs/planning/newsheep/2026-08-21-681-nk-dr-integration-boundary.md",
+      "sha256": null,
+      "limit": "Defines semantic ownership and the migration boundary; it does not authenticate runtime operands."
+    },
+    {
+      "id": "research-1006",
+      "scope": "newsheep-captured",
+      "reference": "research/681-sacrifice-launch@70914de6041ed29e5ee49a1ed6f113f260bb6ad3:docs/planning/newsheep/2026-08-20-681-pre-vm-data-translation-treatment.md",
+      "sha256": null,
+      "limit": "Authenticates captured NewSheep tuples only; run-local addresses and PageArray ownership are not portable."
+    },
+    {
+      "id": "research-1086-startinit-bsr",
+      "scope": "newsheep-captured",
+      "reference": "docs/planning/newsheep/2026-08-22-1086-two-68k-engines.md",
+      "sha256": null,
+      "limit": "Authenticates only the bounded StartInit BSR push, five-step relocation, and matching RTS lifecycle observed in NewSheep; it grants no stack, address-realm, translation, or access authority."
+    },
+    {
+      "id": "research-1084-ordinary-jsr",
+      "scope": "newsheep-captured",
+      "reference": "docs/planning/newsheep/2026-08-22-1086-two-68k-engines.md",
+      "sha256": null,
+      "limit": "Authenticates only the exact 0x50066592 ordinary JSR compound and its measured matching RTS lifecycle in NewSheep; other dynamic calls and generic returns remain unjoined."
+    },
+    {
+      "id": "research-1084-banked-exception-entry",
+      "scope": "newsheep-captured",
+      "reference": "docs/planning/newsheep/2026-08-22-1086-two-68k-engines.md",
+      "sha256": null,
+      "limit": "Authenticates only the fully banked exception-entry sequence and saved-PC producer observed in NewSheep; it does not admit unbanked entry or authorize RTE retirement."
+    },
+    {
+      "id": "research-1084-inherited-exception-entry",
+      "scope": "newsheep-captured",
+      "reference": "docs/planning/newsheep/2026-08-22-1086-two-68k-engines.md",
+      "sha256": null,
+      "limit": "Authenticates d7cc exception entry from an already typed current-bank ledger only while its epoch, owner, generation, StackRef, RAC context, and BoundaryState snapshot remain exact; numeric r1 grants no authority."
+    },
+    {
+      "id": "research-1084-contextblock-r1",
+      "scope": "newsheep-captured",
+      "reference": "docs/planning/newsheep/2026-08-22-1086-two-68k-engines.md",
+      "sha256": null,
+      "limit": "Authenticates only the exact e190/e194 ContextBlock r1 save and e1a0/e1a4 restore compounds. Numeric r1 and r3 are guards, never authority."
+    },
+    {
+      "id": "research-1036-activation-owner",
+      "scope": "newsheep-captured",
+      "reference": "docs/HANDOFF.md",
+      "sha256": null,
+      "limit": "Authenticates the exact two PC-relative JSR source/continuation variants and their shared activation target observed in NewSheep. It does not make another source, continuation, target, parent, context, stack bank, or engine authoritative."
+    },
+    {
+      "id": "rom901-runtime-source",
+      "scope": "static-hashed",
+      "reference": "retained rom901_inventory.bin raw admitted decoded ROM",
+      "sha256": "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8",
+      "limit": "Authenticates exact source bytes from the admitted v02.27 decoded ROM only; it does not prove execution or a runtime owner."
+    },
+    {
+      "id": "rom901-disassembly",
+      "scope": "static-hashed",
+      "reference": "retained rom901.bin decoded-ROM disassembly",
+      "sha256": "d0093cd46c0bc5ec8cee62fb84fbfd4ef15e649d3b62fe03ea2be74cd58fcf13",
+      "limit": "Authenticates listed instruction bytes only and does not replace runtime ROM admission."
+    },
+    {
+      "id": "qemu-mixedmode-htab",
+      "scope": "qemu-portable",
+      "reference": "retained qemu-e10-htab qemu.log",
+      "sha256": "3877df710e2bd0b61bf5a946b7a29d6a59fb989c1170e6be7b953f7e280b7444",
+      "limit": "Proves portable translated operand roles and relationships, not NewSheep addresses or host integration."
+    },
+    {
+      "id": "qemu-balanced-call-return",
+      "scope": "qemu-portable",
+      "reference": "retained pr1006-qemu-wrapper-a7.txt",
+      "sha256": "50deb7895a9c43fcd2f780ac597fba6145342c4bd13c3a16bc2e7f779a3cebc3",
+      "limit": "Proves balanced portable producer and return chronology, not NewSheep stack representation."
+    }
+  ],
+  "events": [
+    {
+      "id": "dr.fetch.halfword",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067ce4",
+        "opcode_be": "ab780000"
+      },
+      "semantic_role": "dr68k-fetch",
+      "mnemonic": "lha r27,0(r24)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "research-1084-inherited-exception-entry"
+      ]
+    },
+    {
+      "id": "dr.dispatch.branch",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067d00",
+        "opcode_be": "4ca80020"
+      },
+      "semantic_role": "dr68k-dispatch",
+      "mnemonic": "bgelr cr2",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "rom.ordinary-call.producer",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x50066592",
+        "opcode_be": "4e90"
+      },
+      "semantic_role": "call-producer",
+      "mnemonic": "jsr (a0)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.call.target-word-0",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e10",
+        "opcode_be": "ab630000"
+      },
+      "semantic_role": "call-target-word",
+      "mnemonic": "lha r27,0(r3)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "verified"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "qemu-mixedmode-htab"
+      ]
+    },
+    {
+      "id": "dr.call.target-word-1",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e24",
+        "opcode_be": "ab630002"
+      },
+      "semantic_role": "call-target-word",
+      "mnemonic": "lha r27,2(r3)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "verified"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "qemu-mixedmode-htab"
+      ]
+    },
+    {
+      "id": "dr.call.return-push",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e28",
+        "opcode_be": "9701fffc"
+      },
+      "semantic_role": "return-push",
+      "mnemonic": "stwu r24,-4(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "verified"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "qemu-mixedmode-htab"
+      ]
+    },
+    {
+      "id": "dr.call.producer-effect",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e0c",
+        "opcode_be": "3b180002"
+      },
+      "semantic_role": "call-producer-effect",
+      "mnemonic": "addi r24,r24,2",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "dr.call.target-high-insert",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e14",
+        "opcode_be": "507da2d6"
+      },
+      "semantic_role": "call-target-high-insert",
+      "mnemonic": "rlwimi r29,r3,20,11,11",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "dr.call.target-low-insert",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e18",
+        "opcode_be": "537d1b78"
+      },
+      "semantic_role": "call-target-low-insert",
+      "mnemonic": "rlwimi r29,r27,3,13,28",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "dr.call.target-ctr-install",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e1c",
+        "opcode_be": "7ee903a6"
+      },
+      "semantic_role": "call-target-ctr-install",
+      "mnemonic": "mtctr r23",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "dr.call.target-lr-install",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e20",
+        "opcode_be": "7fa803a6"
+      },
+      "semantic_role": "call-target-lr-install",
+      "mnemonic": "mtlr r29",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "dr.call.push-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067e2c",
+        "opcode_be": "3b030002"
+      },
+      "semantic_role": "call-push-successor",
+      "mnemonic": "addi r24,r3,2",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "rom.ordinary-call.continuation",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x50066594",
+        "opcode_be": "486effee"
+      },
+      "semantic_role": "ordinary-call-continuation",
+      "mnemonic": "pea -18(a6)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-ordinary-jsr"]
+    },
+    {
+      "id": "context.save-r1",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806e190",
+        "opcode_be": "9023010c"
+      },
+      "semantic_role": "context-r1-save",
+      "mnemonic": "stw r1,0x10c(r3)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-contextblock-r1"]
+    },
+    {
+      "id": "context.save-r1-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806e194",
+        "opcode_be": "98030000"
+      },
+      "semantic_role": "context-r1-save-successor",
+      "mnemonic": "stb r0,0(r3)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-contextblock-r1"]
+    },
+    {
+      "id": "context.restore-r1",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806e1a0",
+        "opcode_be": "8023010c"
+      },
+      "semantic_role": "context-r1-restore",
+      "mnemonic": "lwz r1,0x10c(r3)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-contextblock-r1"]
+    },
+    {
+      "id": "context.restore-r1-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806e1a4",
+        "opcode_be": "807f0710"
+      },
+      "semantic_role": "context-r1-restore-successor",
+      "mnemonic": "lwz r3,0x710(r31)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-contextblock-r1"]
+    },
+    {
+      "id": "dr.exception.bank-save",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7b0",
+        "opcode_be": "903f0048"
+      },
+      "semantic_role": "exception-bank-save",
+      "mnemonic": "stw r1,0x48(r31)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.exception.bank-load",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7b4",
+        "opcode_be": "803f004c"
+      },
+      "semantic_role": "exception-bank-load",
+      "mnemonic": "lwz r1,0x4c(r31)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.exception.frame-start",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7cc",
+        "opcode_be": "b481fff8"
+      },
+      "semantic_role": "exception-frame-start",
+      "mnemonic": "sthu r4,-8(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.exception.saved-pc-store",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7d0",
+        "opcode_be": "93010002"
+      },
+      "semantic_role": "exception-saved-pc-store",
+      "mnemonic": "stw r24,2(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1084-banked-exception-entry"
+      ]
+    },
+    {
+      "id": "dr.exception.vector-select",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7d4",
+        "opcode_be": "54c7053a"
+      },
+      "semantic_role": "exception-vector-select",
+      "mnemonic": "rlwinm r7,r6,0,20,29",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.exception.handler-target-load",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7d8",
+        "opcode_be": "7f1c382e"
+      },
+      "semantic_role": "exception-handler-target-load",
+      "mnemonic": "lwzx r24,r28,r7",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-banked-exception-entry"]
+    },
+    {
+      "id": "dr.exception.frame-vector-store",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7dc",
+        "opcode_be": "b0c10006"
+      },
+      "semantic_role": "exception-frame-vector-store",
+      "mnemonic": "sth r6,6(r1)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-banked-exception-entry"]
+    },
+    {
+      "id": "dr.exception.handler-first-fetch",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7e0",
+        "opcode_be": "ab780000"
+      },
+      "semantic_role": "exception-handler-first-fetch",
+      "mnemonic": "lha r27,0(r24)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.exception.entry-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806d7e4",
+        "opcode_be": "7f001120"
+      },
+      "semantic_role": "exception-entry-successor",
+      "mnemonic": "mtcrf 1,r24",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-banked-exception-entry"]
+    },
+    {
+      "id": "dr.rte.format-word-read",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c68c","opcode_be":"a0810006"},
+      "semantic_role": "rte-format-word-read", "mnemonic": "lhz r4,6(r1)",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.format-table-base",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c690","opcode_be":"7fe5fb78"},
+      "semantic_role": "rte-format-table-base", "mnemonic": "mr r5,r31",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.format-table-select",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c694","opcode_be":"5085b6ba"},
+      "semantic_role": "rte-format-table-select", "mnemonic": "rlwimi r5,r4,22,26,29",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.format-helper-load",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c698","opcode_be":"80a50830"},
+      "semantic_role": "rte-format-helper-load", "mnemonic": "lwz r5,0x830(r5)",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-word-read",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c69c","opcode_be":"a0810000"},
+      "semantic_role": "rte-sr-word-read", "mnemonic": "lhz r4,0(r1)",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.helper-install",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6a0","opcode_be":"7ca803a6"},
+      "semantic_role": "rte-helper-install", "mnemonic": "mtlr r5",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.saved-target-read",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806c6a4",
+        "opcode_be": "80610002"
+      },
+      "semantic_role": "rte-target-read",
+      "mnemonic": "lwz r3,2(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "research-1084-inherited-exception-entry"
+      ]
+    },
+    {
+      "id": "dr.rte.resumed-first-fetch",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x6806c6b8",
+        "opcode_be": "ab630000"
+      },
+      "semantic_role": "rte-first-fetch",
+      "mnemonic": "lha r27,0(r3)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "research-1084-inherited-exception-entry"
+      ]
+    },
+    {
+      "id": "dr.rte.helper-call",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6a8","opcode_be":"4e800021"},
+      "semantic_role": "rte-helper-call", "mnemonic": "blrl",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.frame-add4",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6ac","opcode_be":"38210004"},
+      "semantic_role": "rte-frame-add4", "mnemonic": "addi r1,r1,4",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.frame-add8",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6b0","opcode_be":"38210008"},
+      "semantic_role": "rte-frame-add8", "mnemonic": "addi r1,r1,8",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-call",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6b4","opcode_be":"4bfffd39"},
+      "semantic_role": "rte-sr-call", "mnemonic": "bl 0x6806c3ec",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-load",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c3ec","opcode_be":"80ff0818"},
+      "semantic_role": "rte-sr-load", "mnemonic": "lwz r7,0x818(r31)",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-decode",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c3f0","opcode_be":"5486d884"},
+      "semantic_role": "rte-sr-decode", "mnemonic": "rlwinm r6,r4,27,2,2",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-ctr-install",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c3f4","opcode_be":"7ce903a6"},
+      "semantic_role": "rte-sr-ctr-install", "mnemonic": "mtctr r7",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.sr-no-change",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c490","opcode_be":"4d9e0020"},
+      "semantic_role": "rte-sr-no-change", "mnemonic": "beqlr cr7",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.rte.entry-successor",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806c6bc","opcode_be":"7c781b78"},
+      "semantic_role": "rte-entry-successor", "mnemonic": "mr r24,r3",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.fe01.frame-add8",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806e6cc","opcode_be":"38210008"},
+      "semantic_role": "fe01-frame-add8", "mnemonic": "addi r1,r1,8",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.fe01.shared-tail-branch",
+      "adapter_key": {"execution_world":"ppc","code_space":"dr-relocated","pc":"0x6806e6d0","opcode_be":"48000040"},
+      "semantic_role": "fe01-shared-tail-branch", "mnemonic": "b 0x6806c6b0",
+      "evidence": {"static":"verified","live_join":"verified","portable_oracle":"unavailable"},
+      "evidence_refs": ["rom901-disassembly","research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "rom.inner-call.producer",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x50008b30",
+        "opcode_be": "4e90"
+      },
+      "semantic_role": "nested-call-producer",
+      "mnemonic": "jsr (a0)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "rom.inner-call.target-prefix",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x50092060",
+        "opcode_be": "4e56ffe8"
+      },
+      "semantic_role": "nested-call-target-prefix",
+      "mnemonic": "linkw a6,#-24",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.activation.saved-target-read",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680688bc",
+        "opcode_be": "83160004"
+      },
+      "semantic_role": "activation-target-read",
+      "mnemonic": "lwz r24,4(r22)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.activation.stack-replacement",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680688c0",
+        "opcode_be": "38360008"
+      },
+      "semantic_role": "activation-stack-replacement",
+      "mnemonic": "addi r1,r22,8",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.activation.resumed-first-fetch",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680688c4",
+        "opcode_be": "ab780000"
+      },
+      "semantic_role": "activation-first-fetch",
+      "mnemonic": "lha r27,0(r24)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "dr.activation.first-fetch-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680688c8",
+        "opcode_be": "531da2d6"
+      },
+      "semantic_role": "activation-first-fetch-successor",
+      "mnemonic": "rlwimi r29,r24,20,11,11",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006"
+      ]
+    },
+    {
+      "id": "rom.mixedmode.producer",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x5000e4f0",
+        "opcode_be": "4e90"
+      },
+      "semantic_role": "mixedmode-call-producer",
+      "mnemonic": "jsr (a0)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "verified"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "qemu-mixedmode-htab"
+      ]
+    },
+    {
+      "id": "rom.mixedmode.continuation",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x5000e4f2",
+        "opcode_be": "4cdf0801"
+      },
+      "semantic_role": "mixedmode-continuation",
+      "mnemonic": "moveml sp@+,d0/a3",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "verified"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1006",
+        "qemu-balanced-call-return"
+      ]
+    },
+    {
+      "id": "rom.activation-pc-jsr.source-a",
+      "adapter_key": {"execution_world": "m68k", "code_space": "newsheep-rom-runtime", "pc": "0x5004219c", "opcode_be": "4ebaff22"},
+      "semantic_role": "activation-pc-relative-jsr-source",
+      "mnemonic": "jsr.w 0x500420c0",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-runtime-source", "research-1036-activation-owner"]
+    },
+    {
+      "id": "rom.activation-pc-jsr.continuation-a",
+      "adapter_key": {"execution_world": "m68k", "code_space": "newsheep-rom-runtime", "pc": "0x500421a0", "opcode_be": "1e00"},
+      "semantic_role": "activation-pc-relative-jsr-continuation",
+      "mnemonic": "continuation word 0x1e00",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-runtime-source", "research-1036-activation-owner"]
+    },
+    {
+      "id": "rom.activation-pc-jsr.source-b",
+      "adapter_key": {"execution_world": "m68k", "code_space": "newsheep-rom-runtime", "pc": "0x50042a2a", "opcode_be": "4ebaf694"},
+      "semantic_role": "activation-pc-relative-jsr-source",
+      "mnemonic": "jsr.w 0x500420c0",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-runtime-source", "research-1036-activation-owner"]
+    },
+    {
+      "id": "rom.activation-pc-jsr.continuation-b",
+      "adapter_key": {"execution_world": "m68k", "code_space": "newsheep-rom-runtime", "pc": "0x50042a2e", "opcode_be": "4a00"},
+      "semantic_role": "activation-pc-relative-jsr-continuation",
+      "mnemonic": "continuation word 0x4a00",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-runtime-source", "research-1036-activation-owner"]
+    },
+    {
+      "id": "rom.activation-pc-jsr.target-prefix",
+      "adapter_key": {"execution_world": "m68k", "code_space": "newsheep-rom-runtime", "pc": "0x500420c0", "opcode_be": "4e56000048e70700"},
+      "semantic_role": "activation-pc-relative-jsr-target-prefix",
+      "mnemonic": "linkw a6,#0; moveml",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-runtime-source", "research-1036-activation-owner"]
+    },
+    {
+      "id": "dr.activation-pc-jsr.cursor-update",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x68067d70", "opcode_be": "3b180002"},
+      "semantic_role": "activation-pc-relative-jsr-cursor-update",
+      "mnemonic": "addi r24,r24,2",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1036-activation-owner"]
+    },
+    {
+      "id": "rom.startinit-bsr.producer",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x5000011a",
+        "opcode_be": "61000508"
+      },
+      "semantic_role": "startinit-bsr-producer",
+      "mnemonic": "bsr.w 0x50000624",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-runtime-source",
+        "research-1086-startinit-bsr"
+      ]
+    },
+    {
+      "id": "rom.startinit-bsr.continuation",
+      "adapter_key": {
+        "execution_world": "m68k",
+        "code_space": "newsheep-rom-runtime",
+        "pc": "0x5000011e",
+        "opcode_be": "610002d2"
+      },
+      "semantic_role": "startinit-bsr-continuation",
+      "mnemonic": "bsr.w 0x500003f2",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-runtime-source",
+        "research-1086-startinit-bsr"
+      ]
+    },
+    {
+      "id": "dr.startinit-bsr.return-push",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067d74",
+        "opcode_be": "9701fffc"
+      },
+      "semantic_role": "startinit-bsr-return-push",
+      "mnemonic": "stwu r24,-4(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1086-startinit-bsr"
+      ]
+    },
+    {
+      "id": "dr.startinit-bsr.push-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x68067d78",
+        "opcode_be": "7f78daee"
+      },
+      "semantic_role": "startinit-bsr-push-successor",
+      "mnemonic": "lhaux r27,r24,r27",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": [
+        "rom901-disassembly",
+        "research-1086-startinit-bsr"
+      ]
+    },
+    {
+      "id": "dr.startinit-bsr.relocation-load",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680972f8",
+        "opcode_be": "80210000"
+      },
+      "semantic_role": "startinit-bsr-relocation-load",
+      "mnemonic": "lwz r1,0(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": ["rom901-disassembly", "research-1086-startinit-bsr"]
+    },
+    {
+      "id": "dr.startinit-bsr.relocation-store",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680613f4",
+        "opcode_be": "9481fffc"
+      },
+      "semantic_role": "startinit-bsr-relocation-store",
+      "mnemonic": "stwu r4,-4(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": ["rom901-disassembly", "research-1086-startinit-bsr"]
+    },
+    {
+      "id": "dr.aline.continuation-cursor-read",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x680616cc", "opcode_be": "acd80002"},
+      "semantic_role": "aline-continuation-cursor-read", "mnemonic": "lhau r6,2(r24)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.continuation-slot-store",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x680616d0", "opcode_be": "7c81d92e"},
+      "semantic_role": "aline-continuation-slot-store", "mnemonic": "stwx r4,r1,r27",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.continuation-slot-successor",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x680616d4", "opcode_be": "50dd1b78"},
+      "semantic_role": "aline-continuation-slot-successor", "mnemonic": "rlwimi r29,r6,3,13,28",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.rts-first-fetch",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x68067da0", "opcode_be": "ab780000"},
+      "semantic_role": "aline-rts-first-fetch", "mnemonic": "lha r27,0(r24)",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.rts-fetch-successor",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x68067da4", "opcode_be": "531da2d6"},
+      "semantic_role": "aline-rts-fetch-successor", "mnemonic": "rlwimi r29,r24,20,11,11",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.rts-frame-add4",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x68067db8", "opcode_be": "38210004"},
+      "semantic_role": "aline-rts-frame-add4", "mnemonic": "addi r1,r1,4",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.aline.rts-tail-successor",
+      "adapter_key": {"execution_world": "ppc", "code_space": "dr-relocated", "pc": "0x68067dbc", "opcode_be": "4d850420"},
+      "semantic_role": "aline-rts-tail-successor", "mnemonic": "bgtctr cr1",
+      "evidence": {"static": "verified", "live_join": "verified", "portable_oracle": "unavailable"},
+      "evidence_refs": ["rom901-disassembly", "research-1084-inherited-exception-entry"]
+    },
+    {
+      "id": "dr.startinit-bsr.rts-target-read",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680a73a8",
+        "opcode_be": "83010000"
+      },
+      "semantic_role": "startinit-bsr-rts-target-read",
+      "mnemonic": "lwz r24,0(r1)",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": ["rom901-disassembly", "research-1086-startinit-bsr"]
+    },
+    {
+      "id": "dr.startinit-bsr.rts-successor",
+      "adapter_key": {
+        "execution_world": "ppc",
+        "code_space": "dr-relocated",
+        "pc": "0x680a73ac",
+        "opcode_be": "4bfc09f4"
+      },
+      "semantic_role": "startinit-bsr-rts-successor",
+      "mnemonic": "b 0x68067da0",
+      "evidence": {
+        "static": "verified",
+        "live_join": "verified",
+        "portable_oracle": "unavailable"
+      },
+      "evidence_refs": ["rom901-disassembly", "research-1086-startinit-bsr"]
+    }
+  ],
+  "families": [
+    {
+      "id": "dr-fetch-dispatch",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.fetch.halfword",
+        "dr.dispatch.branch"
+      ],
+      "context_requirements": [
+        "Exact runtime admission and adapter tuple.",
+        "A later boundary must supply the 68k stream object and transaction."
+      ],
+      "claim_limit": "This authenticates one measured fetch form, not every DR instruction-fetch form."
+    },
+    {
+      "id": "ordinary-jsr",
+      "status": "conditional-admit",
+      "event_ids": [
+        "rom.ordinary-call.producer",
+        "dr.call.producer-effect",
+        "dr.call.target-word-0",
+        "dr.call.target-high-insert",
+        "dr.call.target-low-insert",
+        "dr.call.target-ctr-install",
+        "dr.call.target-lr-install",
+        "dr.call.target-word-1",
+        "dr.call.return-push",
+        "dr.call.push-successor",
+        "dr.startinit-bsr.rts-target-read",
+        "dr.startinit-bsr.rts-successor",
+        "rom.ordinary-call.continuation"
+      ],
+      "context_requirements": [
+        "The exact producer, complete target-construction compound, committed return push, matching RTS, and resumed continuation must share one authenticated transaction.",
+        "Producer and push effects commit only through their exact successors; target and stack witnesses remain independent.",
+        "The shared RTS adapters grant no authority to other dynamic call populations or generic returns."
+      ],
+      "claim_limit": "Only the measured 0x50066592 JSR lifecycle is balanced here. The adapter PCs do not select target or stack ownership, and no other dynamic JSR borrows this admission."
+    },
+    {
+      "id": "exception-bank-frame",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.exception.bank-save",
+        "dr.exception.bank-load",
+        "dr.exception.frame-start",
+        "dr.exception.saved-pc-store",
+        "dr.exception.vector-select",
+        "dr.exception.handler-target-load",
+        "dr.exception.frame-vector-store",
+        "dr.exception.handler-first-fetch",
+        "dr.exception.entry-successor"
+      ],
+      "context_requirements": [
+        "The fully banked save/load, frame update, saved-PC store, vector, and handler belong to one staged exception-entry transaction.",
+        "The saved-PC store continues through the exact handler-target load, frame-vector store, first fetch, and 0x6806d7e4 commit successor inside that transaction.",
+        "Unresolved stack ownership rejects before mutation."
+      ],
+      "claim_limit": "This family admits only the fully banked measured entry; direct d7cc entry requires the separate inherited-current-bank relation, RTE retirement remains outside this family, and the captured stack population grants no physical fallback."
+    },
+    {
+      "id": "exception-inherited-current-bank",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.exception.frame-start",
+        "dr.exception.saved-pc-store",
+        "dr.exception.vector-select",
+        "dr.exception.handler-target-load",
+        "dr.exception.frame-vector-store",
+        "dr.exception.handler-first-fetch",
+        "dr.exception.entry-successor"
+      ],
+      "context_requirements": [
+        "At the pre-operation d7cc frame start, the stack epoch and current typed bank reference, owner, and generation must already be known and BoundaryState must be initialized.",
+        "When a RAC typed context is bound, its active key must equal the typed key; epoch, bank authority, RAC incarnation/key, and BoundaryState depth/generation/top are snapshotted and must remain exact through d7e4.",
+        "The exact saved-PC, vector, handler-fetch, successor, one-pending, retry, and same-engine requirements remain identical to the specialized bank-transfer route."
+      ],
+      "claim_limit": "This relation inherits only previously authenticated typed current-bank authority. Numeric r1 equality cannot mint, restore, or upgrade a StackRef, and malformed or drifting sequences invalidate globally."
+    },
+    {
+      "id": "rte-format0-shadow",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.rte.format-word-read", "dr.rte.format-table-base",
+        "dr.rte.format-table-select", "dr.rte.format-helper-load",
+        "dr.rte.sr-word-read", "dr.rte.helper-install",
+        "dr.rte.saved-target-read", "dr.rte.helper-call",
+        "dr.rte.frame-add8", "dr.rte.sr-call", "dr.rte.sr-load",
+        "dr.rte.sr-decode", "dr.rte.sr-ctr-install",
+        "dr.rte.sr-no-change", "dr.rte.resumed-first-fetch",
+        "dr.rte.entry-successor"
+      ],
+      "context_requirements": [
+        "The exact c68c through c6a0 prelude must select format nibble zero from the authenticated frame word.",
+        "The helper returns directly from c6a8 to c6b0: c6ac is forbidden and the exact add8 successor proves r1 advances from frame base by eight.",
+        "Only the newest frame in the same ContextBlock key/incarnation may be consumed from the shadow; foreign-context frames remain in physical order.",
+        "The exact no-change SR tail, saved target, and context must close through c6bc."
+      ],
+      "claim_limit": "Evidence-only format-0 shadow retirement. Numeric r1 and format values classify the route but grant no StackRef or BoundaryState authority; the 0e7d route lacking the authenticated no-change SR tail remains rejected."
+    },
+    {
+      "id": "rte",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.rte.saved-target-read",
+        "dr.rte.helper-call",
+        "dr.rte.frame-add4",
+        "dr.rte.frame-add8",
+        "dr.rte.sr-call",
+        "dr.rte.sr-load",
+        "dr.rte.sr-decode",
+        "dr.rte.sr-ctr-install",
+        "dr.rte.sr-no-change",
+        "dr.rte.resumed-first-fetch",
+        "dr.rte.entry-successor"
+      ],
+      "context_requirements": [
+        "The saved target must belong to the matching top exception frame.",
+        "The parent frame restores only after the first resumed fetch succeeds."
+      ],
+      "claim_limit": "This exact full route is evidence-only: numeric frame and target equality classify the shadow LIFO but grant no authority and perform no BoundaryState pop."
+    },
+    {
+      "id": "fe01-native-return-shadow",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.fe01.frame-add8",
+        "dr.fe01.shared-tail-branch",
+        "dr.rte.frame-add8",
+        "dr.rte.sr-call",
+        "dr.rte.sr-load",
+        "dr.rte.sr-decode",
+        "dr.rte.sr-ctr-install",
+        "dr.rte.sr-no-change",
+        "dr.rte.resumed-first-fetch",
+        "dr.rte.entry-successor"
+      ],
+      "context_requirements": [
+        "The e6cc frame increment and adjacent e6d0 branch must precede the exact shared tail beginning at c6b0.",
+        "The first fetch target must equal the measured shadow frame saved PC and the context key/incarnation must remain unchanged through c6bc."
+      ],
+      "claim_limit": "The FE01/native return route is evidence-only. Numeric candidates classify top, deeper, or absent shadow frames and never authorize a BoundaryState pop."
+    },
+    {
+      "id": "aline-continuation-rts-shadow",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.aline.continuation-cursor-read",
+        "dr.aline.continuation-slot-store",
+        "dr.aline.continuation-slot-successor",
+        "dr.startinit-bsr.rts-target-read",
+        "dr.startinit-bsr.rts-successor",
+        "dr.aline.rts-first-fetch",
+        "dr.aline.rts-fetch-successor",
+        "dr.aline.rts-frame-add4",
+        "dr.aline.rts-tail-successor"
+      ],
+      "context_requirements": [
+        "The cursor must be exactly 0x5000dfc0 or 0x5000dfe0 and the indexed store must place saved-PC+2 in the corresponding exact top-frame continuation cell.",
+        "The exact RTS load, restored target, first-fetch compound, frame add, and tail successor must retain the same top shadow frame and ContextBlock incarnation."
+      ],
+      "claim_limit": "This relation is evidence-only: it consumes one exact shadow lifetime and grants no StackRef authority or BoundaryState pop. Dfc6, RTD/RTR, absent/deeper receipts, and malformed compounds remain outside it."
+    },
+    {
+      "id": "inner-handler-call",
+      "status": "conditional-admit",
+      "event_ids": [
+        "rom.inner-call.producer",
+        "rom.inner-call.target-prefix",
+        "dr.call.target-word-0",
+        "dr.call.target-word-1",
+        "dr.call.return-push"
+      ],
+      "context_requirements": [
+        "The nested call is owned by the exact parent exception transaction.",
+        "The generic call adapters cannot borrow authority from another depth."
+      ],
+      "claim_limit": "Static target bytes and a repeated PC are not a nesting contract."
+    },
+    {
+      "id": "activation-inner-return",
+      "status": "conditional-admit",
+      "event_ids": [
+        "dr.activation.saved-target-read",
+        "dr.activation.stack-replacement",
+        "dr.activation.resumed-first-fetch",
+        "dr.activation.first-fetch-successor"
+      ],
+      "context_requirements": [
+        "The activation record must belong to the current inner call.",
+        "The stack replacement must retain that exact activation record and typed owner; numeric r22 or r1 equality is only a continuity check.",
+        "The inner call retires only at the exact successor proving that the first resumed fetch succeeded."
+      ],
+      "claim_limit": "The complete relation is a synthetic fixture backed by retained static/live observations; production admission and fresh live population remain pending. A separately decoded activation arm, numeric frame match, or fetch without its exact successor stays unmatched and rejected."
+    },
+    {
+      "id": "activation-pc-relative-jsr-owner",
+      "status": "conditional-admit",
+      "event_ids": [
+        "rom.activation-pc-jsr.source-a",
+        "rom.activation-pc-jsr.continuation-a",
+        "rom.activation-pc-jsr.source-b",
+        "rom.activation-pc-jsr.continuation-b",
+        "rom.activation-pc-jsr.target-prefix",
+        "dr.activation-pc-jsr.cursor-update",
+        "dr.startinit-bsr.return-push",
+        "dr.startinit-bsr.push-successor",
+        "dr.activation.saved-target-read",
+        "dr.activation.stack-replacement",
+        "dr.activation.resumed-first-fetch",
+        "dr.activation.first-fetch-successor"
+      ],
+      "context_requirements": [
+        "Source leader 0x5004219c pairs only with continuation 0x500421a0, and source leader 0x50042a2a pairs only with continuation 0x50042a2e; both resolve statically to target leader 0x500420c0 and expose target cursor 0x500420c2.",
+        "The DR observes each source at its prefetch cursor, leader plus two, at 0x68067d70. A cursor is not an instruction leader and cannot borrow another source signature.",
+        "The exact top Exception68k parent, context incarnation, typed ISP owner, generation, StackRef, valid private epoch, engine, push successor, LINK, and activation suffix must remain one transaction.",
+        "The exact normalized edge is unavailable in the portable QEMU fixture, so no portable-oracle relation is claimed."
+      ],
+      "claim_limit": "Only the two listed PC-relative JSR source/cursor/continuation variants may create activation-owner authority. Unknown or cross-paired variants, partial DR compounds, stale epochs, and changed parent, context, bank, or engine remain evidence-only and fail closed."
+    },
+    {
+      "id": "mixedmode-producer-call",
+      "status": "conditional-admit",
+      "event_ids": [
+        "rom.mixedmode.producer",
+        "rom.mixedmode.continuation",
+        "dr.call.target-word-0",
+        "dr.call.target-word-1",
+        "dr.call.return-push"
+      ],
+      "context_requirements": [
+        "The producer and three generic call operations share one transaction.",
+        "QEMU establishes translated operand semantics; NewSheep must supply current witnesses."
+      ],
+      "claim_limit": "No QEMU or NewSheep run-local target, stack, page, or host address is portable."
+    },
+    {
+      "id": "startinit-bsr-relocated-return",
+      "status": "conditional-admit",
+      "event_ids": [
+        "rom.startinit-bsr.producer",
+        "dr.startinit-bsr.return-push",
+        "dr.startinit-bsr.push-successor",
+        "dr.startinit-bsr.relocation-load",
+        "dr.startinit-bsr.relocation-store",
+        "dr.startinit-bsr.rts-target-read",
+        "dr.startinit-bsr.rts-successor",
+        "rom.startinit-bsr.continuation"
+      ],
+      "context_requirements": [
+        "The exact BSR producer, committed push, bounded five-step relocation, RTS read, and resumed continuation must share one authenticated lifecycle.",
+        "The push and RTS compounds commit only through their exact immediate successors; a partial or mismatched compound rejects.",
+        "Relocation correlation does not equate raw cells or grant stack, address-realm, translation, or access authority."
+      ],
+      "claim_limit": "Only the measured StartInit BSR.W at 0x5000011a and its exact relocated return to 0x5000011e are admitted; generic BSR, relocation, and RTS occurrences remain unmatched and rejected."
+    },
+    {
+      "id": "contextblock-r1-save-restore",
+      "status": "conditional-admit",
+      "event_ids": [
+        "context.save-r1",
+        "context.save-r1-successor",
+        "context.restore-r1",
+        "context.restore-r1-successor"
+      ],
+      "context_requirements": [
+        "The exact e190 store stages an exact-current-top ContextSwitch save and commits only at e194, then snapshots the complete already typed current-bank ledger and committed BoundaryState generation under the exact r3 ContextBlock key.",
+        "The exact e1a0 load stages an exact-current-top ContextSwitch restore and commits only at e1a4 when r3 still equals the key, post-load r1 equals the saved numeric guard, and the keyed receipt version has not changed.",
+        "Receipts are bounded, reusable, and latest-version per key; partial, missing, stale, cross-engine, capacity, and mismatched compounds fail closed."
+      ],
+      "claim_limit": "Only e190/e194 and e1a0/e1a4 are admitted as preserve-frame ContextSwitch transactions. Numeric r1/r3 never mint authority or frame identity, and all broader ContextBlock save/restore families remain explicitly rejected."
+    }
+  ],
+  "explicit_rejects": [
+    {
+      "id": "reject-rtd-rtr",
+      "family": "rtd-rtr",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68067de0",
+            "opcode_be": "a8d80000"
+          },
+          "mnemonic": "lha r6,0(r24)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68067ea0",
+            "opcode_be": "87010002"
+          },
+          "mnemonic": "lwzu r24,2(r1)"
+        }
+      ],
+      "reason": "Decoded return forms have no complete producer, stack, and resumed-fetch ownership join.",
+      "missing_proof": "Static source authentication plus live and portable return transaction evidence."
+    },
+    {
+      "id": "reject-context-save-restore",
+      "family": "context-save-restore",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e14c",
+            "opcode_be": "9305003c"
+          },
+          "mnemonic": "primary save: stw r24,0x3c(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e150",
+            "opcode_be": "90050040"
+          },
+          "mnemonic": "primary-save successor: stw r0,0x40(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e154",
+            "opcode_be": "91050000"
+          },
+          "mnemonic": "common save-tail join: stw r8,0(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e198",
+            "opcode_be": "3c800020"
+          },
+          "mnemonic": "post-r1-save native-call prelude: lis r4,0x20"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e19c",
+            "opcode_be": "408a0729"
+          },
+          "mnemonic": "conditional linked native call with LR return 0x6806e1a0: bnel cr2,0x6806e8c4"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e8c4",
+            "opcode_be": "0fff0001"
+          },
+          "mnemonic": "real-Trampoline live arena identity: twui r31,1 (KCall#1 RunAlternateContext)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e1f0",
+            "opcode_be": "40960018"
+          },
+          "mnemonic": "terminal-versus-redispatch split: bne cr5,0x6806e208"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e25c",
+            "opcode_be": "9305003c"
+          },
+          "mnemonic": "redispatch save: stw r24,0x3c(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e260",
+            "opcode_be": "90850040"
+          },
+          "mnemonic": "redispatch-save successor: stw r4,0x40(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e274",
+            "opcode_be": "4bfffee0"
+          },
+          "mnemonic": "redispatch join branch: b 0x6806e154"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e1f4",
+            "opcode_be": "8305003c"
+          },
+          "mnemonic": "terminal target read: lwz r24,0x3c(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e1f8",
+            "opcode_be": "57390566"
+          },
+          "mnemonic": "terminal-target-read successor: rlwinm r25,r25,0,21,19"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e200",
+            "opcode_be": "ab780000"
+          },
+          "mnemonic": "terminal resumed first fetch: lha r27,0(r24)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e204",
+            "opcode_be": "4bffebd4"
+          },
+          "mnemonic": "terminal first-fetch successor: b 0x6806cdd8"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e228",
+            "opcode_be": "8305003c"
+          },
+          "mnemonic": "redispatch target read (not retirement): lwz r24,0x3c(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e22c",
+            "opcode_be": "4fde9342"
+          },
+          "mnemonic": "redispatch-target-read successor: crorc cr7eq,cr7eq,cr4eq"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e240",
+            "opcode_be": "419e0061"
+          },
+          "mnemonic": "optional redispatch helper call: beql cr7,0x6806e2a0"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e244",
+            "opcode_be": "38210100"
+          },
+          "mnemonic": "redispatch helper return: addi r1,r1,0x100"
+        }
+      ],
+      "reason": "Static v02.27 control flow proves a primary e14c save, the admitted e190/e194 r1-save compound, and the e19c linked native call with return at e1a0. The real-Trampoline arena preserves 6806e8c4 as 0fff0001, the exact slot-1 twui/KCall#1 RunAlternateContext producer; the live 20260824-093658 run independently records PROGRAM srr0=6806e8c4 word=0fff0001 and 879893 visits, followed by the e1a0 return rail, with no visits to either mirror branch target. The separate patch_68k_emul postimage has 4800113c at static 5036e8c4 and its copied mirror 5046e8c4, branching to the corresponding fa00 stub. A distinct supported forge profile can retarget only the mirror: the W2 rev 3.1 slot-1 block in SheepShaver/src/rom_patches.cpp, which is bypassed when the real Trampoline owns entry-vector synthesis, uses verify-zero/verify-expected guards before rewriting 5046e8c4 to 4bfbb4bc and branching to 50429d80. Its exact patched sequence is 50429d80:7c2903a6, 50429d84:80202804, 50429d88:3c0068ff, 50429d8c:6000f000, 50429d90:9001065c, 50429d94:7c2902a6, 50429d98:48045c68; its final branch reaches the original 5046fa00 stub at opcode 7c2903a6 before the native return continues at e1a0. The static/mirror alternatives remain cited here rather than forged into dr-relocated adapter keys. These source and live citations distinguish three supported coordinates; they do not claim that a patched route is the immutable-ROM identity or grant any route runtime authority. The terminal path retires only through e1f4/e200/e204. The e228 load is not a terminal restore: it enters a zero-or-more redispatch cycle through optional helper e240, e25c/e260, and e274 back to the common save tail at e154. These exact relations remain evidence-only because native code may rewrite the saved target and no live receipt owns the complete excursion.",
+      "missing_proof": "A sealed live producer generation must bind the primary save, each redispatch cycle, exact native call/return, nesting and context identity, and the terminal e200 fetch completed by e204. E25c may update only an already active excursion and e228 may never retire one; neither numeric r5+0x3c nor loaded r24 grants authority. The normalized portable-oracle relation is unavailable."
+    },
+    {
+      "id": "reject-fe01-native-return",
+      "family": "fe01-native-return",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806dedc",
+            "opcode_be": "83050008"
+          },
+          "mnemonic": "lwz r24,8(r5)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806dee8",
+            "opcode_be": "ab780000"
+          },
+          "mnemonic": "lha r27,0(r24)"
+        }
+      ],
+      "reason": "The return-PC reload is decoded but its context owner and balanced lifetime are incomplete.",
+      "missing_proof": "Producer-backed context identity, return consumer, and resumed-fetch join."
+    },
+    {
+      "id": "reject-fc10-fc11-restore",
+      "family": "fc10-fc11-restore",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680fe088",
+            "opcode_be": "83010014"
+          },
+          "mnemonic": "lwz r24,0x14(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680696e0",
+            "opcode_be": "ab780000"
+          },
+          "mnemonic": "lha r27,0(r24)"
+        }
+      ],
+      "reason": "The loaded-System glue address is nonportable and restoration ownership is incomplete.",
+      "missing_proof": "Portable semantic producer plus a live owner-bound restore and first-fetch transaction."
+    },
+    {
+      "id": "reject-other-pc-replacement",
+      "family": "other-pc-replacement",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68069874",
+            "opcode_be": "83030000"
+          },
+          "mnemonic": "lwz r24,0(r3)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806987c",
+            "opcode_be": "ab780000"
+          },
+          "mnemonic": "lha r27,0(r24)"
+        }
+      ],
+      "reason": "A decoded PC replacement has no sufficiently proven semantic owner.",
+      "missing_proof": "Exact producer, owner lifetime, stack or context relation, and resumed first fetch."
+    },
+    {
+      "id": "reject-unlisted-call-push-forms",
+      "family": "unlisted-call-push-forms",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68067d24",
+            "opcode_be": "9701fffc"
+          },
+          "mnemonic": "stwu r24,-4(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68067e54",
+            "opcode_be": "9701fffc"
+          },
+          "mnemonic": "stwu r24,-4(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68067e88",
+            "opcode_be": "9701fffc"
+          },
+          "mnemonic": "stwu r24,-4(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680684a8",
+            "opcode_be": "9701fffc"
+          },
+          "mnemonic": "stwu r24,-4(r1)"
+        }
+      ],
+      "reason": "The DR pushes a 68k return address at six sites; the ordinary-jsr and exact StartInit BSR families list 0x68067e28 and 0x68067d74. The other four remain unlisted and rejected. Recording them explicitly names why generic return consumers cannot borrow authority from either admitted call population.",
+      "missing_proof": "Per-site static authentication of the 68k call form each push serves, plus a live producer/consumer join for each, before any of them may join the ordinary-jsr family or form families of their own."
+    },
+    {
+      "id": "reject-atrap-push-forms",
+      "family": "atrap-push-forms",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68069758",
+            "opcode_be": "9481fffc"
+          },
+          "mnemonic": "stwu r4,-4(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68069560",
+            "opcode_be": "9481fffc"
+          },
+          "mnemonic": "stwu r4,-4(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68069634",
+            "opcode_be": "90810018"
+          },
+          "mnemonic": "stw r4,0x18(r1)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680696b8",
+            "opcode_be": "9081001c"
+          },
+          "mnemonic": "stw r4,0x1c(r1)"
+        }
+      ],
+      "reason": "A-line traps push a 68k return address through r4 rather than r24 (mr r4,r24 then a store to the stack), so a push detector keyed on r24 sees none of the 4096 Axxx opcodes -- while each of those calls still returns through an ordinary RTS that IS observed. That asymmetry is a candidate explanation for the join's unmatched-return fraction. The sites are recorded but not admitted: which of them are genuinely PC-fed call pushes is not yet established for all four.",
+      "missing_proof": "Per-site proof that the stored r4 is the 68k return address (a producer-backed mr r4,r24 dominating the store), plus a live join showing the pushes account for the previously unmatched returns."
+    },
+    {
+      "id": "reject-dr-common-edp-init-observation",
+      "family": "dr-common-edp-init-observation",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806e92c",
+            "opcode_be": "907f0194"
+          },
+          "mnemonic": "stw r3,0x194(r31)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6806dbec",
+            "opcode_be": "909f0b00"
+          },
+          "mnemonic": "stw r4,0xb00(r31)"
+        }
+      ],
+      "reason": "These exact v02.27 stores initialize the EDP self relation and relocated DR/template base. The cells are present in the measured interpreter-only run, so reaching them is common EDP initialization evidence and must not be called recompiler/cache-allocator activation. The hook precedes the guest store and therefore proves neither write completion nor current memory contents.",
+      "missing_proof": "None of this family's evidence can establish cache allocation. A separate exact allocator producer must execute and form a complete current b08/b0c/b20 relation before cache calibration can proceed."
+    },
+    {
+      "id": "reject-dr-cache-allocator-observation",
+      "family": "dr-cache-allocator-observation",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680781d8",
+            "opcode_be": "909f0b08"
+          },
+          "mnemonic": "stw r4,0xb08(r31)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68078248",
+            "opcode_be": "909f0b0c"
+          },
+          "mnemonic": "stw r4,0xb0c(r31)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68077a98",
+            "opcode_be": "907f0b20"
+          },
+          "mnemonic": "stw r3,0xb20(r31)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x6807013c",
+            "opcode_be": "909f0b2c"
+          },
+          "mnemonic": "stw r4,0xb2c(r31)"
+        },
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x68077d8c",
+            "opcode_be": "93df0b20"
+          },
+          "mnemonic": "stw r30,0xb20(r31)"
+        }
+      ],
+      "reason": "These exact v02.27 allocator stores publish cache base, hard end, reset/committed allocation frontier, and compiled-entry cursor. They are listed so a default-off observer can report whether an allocator instruction was reached and whether its pre-store operands were zero, incomplete, invalid, or ordered. The hook precedes the guest store, so it does not prove write completion or current memory contents; zero hook hits alone do not prove the engine unarmed. The values are evidence only: neither a PC nor a coherent numeric tuple grants address-realm, route, or cache-ownership authority.",
+      "missing_proof": "Committed-store closure plus a sealed live ownership witness that revalidates common EDP identity and the complete current allocator relation at the point of use. Until then these stores may calibrate allocator-path liveness but may not classify low RAM or admit content-signature hooks."
+    },
+    {
+      "id": "reject-dr-cache-linker",
+      "family": "dr-cache-linker",
+      "known_adapters": [
+        {
+          "adapter_key": {
+            "execution_world": "ppc",
+            "code_space": "dr-relocated",
+            "pc": "0x680778c0",
+            "opcode_be": "90c3fffc"
+          },
+          "mnemonic": "stw r6,-4(r3)"
+        }
+      ],
+      "reason": "The dynamic recompiler's lazy call-site linker. On the first execution of a translated call it takes the return address from LR into r3, patches a branch displacement, stores it at the actual call site r3-4, then publishes with dcbst/sync/icbi/sync/isync. Each event therefore names one rewritten site obtained from a fixed ROM PC. Repeated addresses and the observed min/max envelope remain sparse event evidence, not allocator bounds: holes may contain unrelated low-RAM PowerPC and unobserved cache bytes may lie outside the envelope.",
+      "missing_proof": "A live join from each exact r3-4 event to the separately producer-owned current allocation relation. The event does not establish allocation completeness, cache execution, or a call/return endpoint."
+    }
+  ],
+  "default_policy": {
+    "unmatched_adapter": "reject",
+    "context_mismatch": "reject",
+    "result": "semantic-event-only"
+  },
+  "claim_limits": [
+    "A PC and opcode identify only a versioned semantic adapter; they never choose an address realm or route.",
+    "Heap, stack, PageArray, EA, PA, GPA, and host-pointer values from either emulator are run-local and nonportable.",
+    "A QEMU semantic relationship does not transfer NewSheep backing ownership.",
+    "NewSheep PML/CPU parity and PageArray observations share one emulator implementation and are not independent hardware confirmation.",
+    "QEMU plugin SR zero values were unavailable sentinels, not observed segment-register contents.",
+    "The #1006 trajectory result remained UNDETERMINED and established no Finder, Sacrifice, READY, or guest-powerdown result.",
+    "Every unlisted adapter and every listed adapter with a context mismatch rejects."
+  ]
+}

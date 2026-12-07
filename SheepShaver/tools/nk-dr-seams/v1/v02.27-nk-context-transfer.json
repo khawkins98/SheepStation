@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "manifest_kind": "nk-context-transfer-adapters",
+  "manifest_id": "newworld-nk-context-transfer-v02.27",
+  "runtime_admission": {
+    "rom_family": "v02.27",
+    "decoded_rom_sha256": "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8",
+    "relocation_delta": "0x4f400000"
+  },
+  "claim_limit": "Only an already authenticated singleton typed context may commit a preserve-frame ContextSwitch transaction, snapshot its resulting bank/owner authority, and later restore it through another preserve-frame transaction. Numeric r1, r6, and r8 are guards and never establish StackRef, bank, owner, epoch, frame identity, or translation authority.",
+  "scoped_child_lineage": {
+    "external_manifest": "v02.27.json",
+    "ordered_external_events": [
+      "context.save-r1",
+      "context.save-r1-successor",
+      "mixed-context conditional linked native call 0x6806e19c",
+      "mixed-context exact slot-1 KCall 0x6806e8c4",
+      "context.restore-r1",
+      "context.restore-r1-successor"
+    ],
+    "ordered_nk_relationships": [
+      "runalternatecontext-save-r1",
+      "runalternatecontext-restore-r1",
+      "runalternatecontext-save-r1",
+      "runalternatecontext-restore-r1"
+    ],
+    "effect": "A single exact RAC transaction may retain the direct K receipt as a scoped child, bind canonical P only at the first authenticated NK save, restore and resave K through PreserveFrame commits, restore unchanged P, then consume K at the exact direct restore successor.",
+    "claim_limit": "K is bounded child-lineage authority only: it never enters the canonical NK receipt table, never replaces the canonical typed P key, never grants general exception authority, and any overlap, order, key, value, engine, incarnation, frame, generation, or active-slot mismatch rejects the child. Numeric values never mint authority.",
+    "evidence": {
+      "static": "verified",
+      "live_join": "verified",
+      "portable_oracle": "unavailable"
+    },
+    "live_join_ref": "timescale-1 Heavy-Finder run 20260824-113855.21315: 3343 terminal envelopes and 3343 scoped child restores/saves, parent restores, and direct consumes"
+  },
+  "events": [
+    {
+      "id": "nk.context.save-ewa-r1-read",
+      "static_pc": "0x50312b68",
+      "relocated_pc": "0x00f12b68",
+      "opcode_be": "81010004",
+      "mnemonic": "lwz r8,4(r1)",
+      "operands": [1]
+    },
+    {
+      "id": "nk.context.save-cb-r1-store",
+      "static_pc": "0x50312b6c",
+      "relocated_pc": "0x00f12b6c",
+      "opcode_be": "9106010c",
+      "mnemonic": "stw r8,0x10c(r6)",
+      "operands": [6, 8]
+    },
+    {
+      "id": "nk.context.save-successor",
+      "static_pc": "0x50312b70",
+      "relocated_pc": "0x00f12b70",
+      "opcode_be": "90460114",
+      "mnemonic": "stw r2,0x114(r6)",
+      "operands": [6]
+    },
+    {
+      "id": "nk.context.restore-cb-r1-read",
+      "static_pc": "0x50312c38",
+      "relocated_pc": "0x00f12c38",
+      "opcode_be": "8106010c",
+      "mnemonic": "lwz r8,0x10c(r6)",
+      "operands": [6]
+    },
+    {
+      "id": "nk.context.restore-ewa-r1-store",
+      "static_pc": "0x50312c40",
+      "relocated_pc": "0x00f12c40",
+      "opcode_be": "91010004",
+      "mnemonic": "stw r8,4(r1)",
+      "operands": [1, 8]
+    },
+    {
+      "id": "nk.context.restore-successor",
+      "static_pc": "0x50312c44",
+      "relocated_pc": "0x00f12c44",
+      "opcode_be": "839d0210",
+      "mnemonic": "lwz r28,0x210(r29)",
+      "operands": []
+    }
+  ],
+  "relationships": [
+    {
+      "id": "runalternatecontext-save-r1",
+      "ordered_events": [
+        "nk.context.save-ewa-r1-read",
+        "nk.context.save-cb-r1-store",
+        "nk.context.save-successor"
+      ],
+      "effect": "commit an exact-top ContextSwitch save after the store successor, snapshot the committed generation, then suspend"
+    },
+    {
+      "id": "runalternatecontext-restore-r1",
+      "ordered_events": [
+        "nk.context.restore-cb-r1-read",
+        "nk.context.restore-ewa-r1-store",
+        "nk.context.restore-successor"
+      ],
+      "effect": "restore the latest same-key typed snapshot and commit an exact-top ContextSwitch restore after the final successor"
+    }
+  ]
+}

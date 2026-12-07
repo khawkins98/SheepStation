@@ -1,0 +1,26 @@
+{
+  "schema": "native-installer-copy-timeline/1",
+  "events": [
+    {
+      "event": "phase-entry"
+    },
+    {
+      "event": "Start-advertised"
+    },
+    {
+      "event": "Start-action-submitted"
+    },
+    {
+      "event": "post-start-state-observed"
+    },
+    {
+      "event": "terminal-failure"
+    }
+  ],
+  "lastSemanticState": {
+    "state": {
+      "signature": "|",
+      "buttons": []
+    }
+  }
+}

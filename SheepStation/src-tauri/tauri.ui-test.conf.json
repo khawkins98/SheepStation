@@ -1,0 +1,19 @@
+{
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "ui-test-webdriver",
+          "description": "Test-feature-only WebDriver commands for the isolated UI acceptance build",
+          "windows": ["main", "setup-assistant", "app-settings", "configuration-*", "console-*", "inspector", "inspector-*", "runs", "help"],
+          "permissions": [
+            "wdio:default",
+            "wdio-webdriver:default"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,698 @@
+/*
+ *  machine_profile.cpp - Machine Layer profile selection
+ *  See docs/planning/MACHINE-LAYER-PLAN.md (M0) and include/machine_profile.h.
+ */
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+
+#include "machine_profile.h"
+#include "newworld_nk_layout.h"
+#include "newworld_ram_capacity.h"
+
+#ifndef MACHINE_PROFILE_STANDALONE_TEST
+#include "sysdeps.h"
+#include "prefs.h"
+#endif
+
+static MachineConfig g_config = {
+	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false
+};
+#ifndef MACHINE_PROFILE_STANDALONE_TEST
+static bool g_config_initialized = false;
+#endif
+
+// Keep this literal catalog machine-readable: test_graduated_gate_consistency.py
+// cross-checks it against every production reader and the published inventory.
+static const char *const k_graduated_gates[] = {
+	"NS_CUDA_SR_TIMER",
+	// #1650/#1909: back ExtFS's drive-queue refNum -63 with a live .Disk at unit 62.
+	// NS_LOWMEM_ZERO_CANONICAL depends on it (see the reader in sheepshaver_glue.cpp).
+	"NS_EXTFS_DISK_UNIT62",
+	// #1151 performance chain, graduated together (see the block comment above
+	// each reader): NS_GDM_SPAN_ONCE / NS_MMIO_SPAN_FAST / NS_MMIO_SPAN_HULL
+	// are the span predicates, NS_IJIT_CACHE is strictly downstream of them.
+	// docs/newworld-boot/I1151-GATES-COMBINED.md validated the FOUR AS ONE
+	// configuration; do not graduate or revert one without the others.
+	"NS_GDM_SPAN_ONCE",
+	"NS_IJIT_CACHE",
+	// #1166: joined scalar FAST arms use the same certified live-session words;
+	// this gate changes block shape, with NS_IJIT_JOIN_SCALAR=0 as the escape.
+	"NS_IJIT_JOIN_SCALAR",
+	"NS_JIT_MMIO_SITE_BINARY_SEARCH",
+	"NS_JIT_MMIO_SITE_DIRECT",
+	// #1858: guest $0 holds the hardware word 0xFFC10000 (requires NS_EXTFS_DISK_UNIT62).
+	"NS_LOWMEM_ZERO_CANONICAL",
+	"NS_M18_ADB_HLE_BRIDGE",
+	"NS_M18_CFGINFO_MIRROR",
+	"NS_M18_DEV_USB",
+	"NS_M18_DISPLAY_DEVICE",
+	"NS_M18_DTBASE_PROPAGATE",
+	"NS_M18_LIVE_KDP",
+	"NS_M18_MMCB_MAP",
+	"NS_M18_NK_KDP_LIVE",
+	"NS_M18_NK_MEM_CARVE",
+	"NS_M18_NK_SUPERVISOR",
+	"NS_M18_NW_DISK_AUTOMOUNT",
+	"NS_M18_NW_NO_CLASSIC_VIAINT",
+	"NS_M18_OFCI_AAPL_INTERRUPTS",
+	"NS_M18_OFCI_ADB",
+	"NS_M18_OFCI_CHOSEN_IHANDLES",
+	"NS_M18_OFCI_COMPAT",
+	"NS_M18_OFCI_CPU_PROPS",
+	"NS_M18_OFCI_IC_CELLS2",
+	"NS_M18_OFCI_IC_PHANDLE",
+	"NS_M18_OFCI_INTERRUPTS",
+	"NS_M18_OFCI_MACHINE_ID",
+	"NS_M18_OFCI_MACIO_ADDR",
+	"NS_M18_OFCI_MACIO_CELLS",
+	"NS_M18_PAGED_MMU",
+	"NS_M18_POWERMGR_PARCEL",
+	"NS_M18_TRAMPOLINE",
+	"NS_M18_USB_HID_MOUSE",
+	"NS_MMIO_SPAN_FAST",
+	"NS_MMIO_SPAN_HULL",
+	"NS_NW_DEC_PUBLISHED",
+	"NS_NW_DR_R0_INVARIANT",
+	"NS_NW_EE_RISER",
+	"NS_NW_FE1F_SURFACE",
+	"NS_NW_HOST_IRQ",
+	"NS_NW_MM_POOL",
+	"NS_NW_MM_SWITCH",
+	"NS_NW_SC_SURFACE",
+	"NS_NW_TM_TRAPS",
+	// Ps selection drawing is bound only at the supported renderer consumer.
+	// Register here so the latched machine policy can enable it; an unknown
+	// name fails closed and would silently drop Finder's selection outlines.
+	"NS_RAGE128_MONO_INVERT32",
+};
+static_assert(sizeof(k_graduated_gates) / sizeof(k_graduated_gates[0]) <= 64,
+              "MachineConfig graduated_gate_bits capacity exceeded");
+
+static bool parse_one(const char *s, MachineProfile *out)
+{
+	if (s == NULL)
+		return false;
+	if (strcmp(s, "paravirtual") == 0) { *out = MACHINE_PARAVIRTUAL; return true; }
+	if (strcmp(s, "newworld") == 0)    { *out = MACHINE_NEWWORLD;    return true; }
+	if (strcmp(s, "newclassic") == 0) { *out = MACHINE_NEWCLASSIC; return true; }
+	return false;
+}
+
+const char *MachineProfileName(MachineProfile profile)
+{
+	switch (profile) {
+	case MACHINE_NEWWORLD:    return "newworld";
+	case MACHINE_NEWCLASSIC: return "newclassic";
+	default:                  return "paravirtual";
+	}
+}
+
+MachineProfile MachineProfileParse(const char *pref, const char *env_machine,
+                                   bool legacy_nw_trampoline, const char **warning)
+{
+	*warning = NULL;
+	MachineProfile p;
+
+	// 1. NS_MACHINE env: explicit, wins over everything.
+	if (env_machine != NULL && *env_machine != '\0') {
+		if (parse_one(env_machine, &p))
+			return p;
+		*warning = "NS_MACHINE has an unknown value (expected paravirtual|newworld|newclassic) - ignored";
+		// fall through to the next source
+	}
+
+	// 2. The "machine" pref (registered in Task 2 with default "paravirtual").
+	//
+	// ORDERING FIX (#481): this used to come AFTER the deprecated NS_NW_TRAMPOLINE alias,
+	// so the alias silently outranked an explicit declaration. That was not academic --
+	// ss-slot-boot.sh PRESETS NS_NW_TRAMPOLINE=1 for every boot, so any profile that
+	// declared an OldWorld machine still ran the NEWWORLD machine layer, and an OldWorld
+	// ROM boot then faulted on NewWorld-only geometry (0x68ff4xxx). An explicit statement
+	// of intent must beat a deprecated alias, not lose to it.
+	if (pref != NULL && *pref != '\0') {
+		if (parse_one(pref, &p)) {
+			if (legacy_nw_trampoline && p != MACHINE_NEWWORLD)
+				*warning = "NS_NW_TRAMPOLINE=1 disagrees with the explicit 'machine' pref - "
+				           "the pref wins (NS_NW_TRAMPOLINE is deprecated; unset it)";
+			return p;
+		}
+		*warning = "machine pref has an unknown value (expected paravirtual|newworld|newclassic) - using paravirtual";
+	}
+
+	// 3. Legacy NS_NW_TRAMPOLINE: deprecated alias for the newworld profile. Consulted
+	// when neither higher-priority source names a recognized profile, so old recipes survive.
+	if (legacy_nw_trampoline) {
+		*warning = "NS_NW_TRAMPOLINE is deprecated - use NS_MACHINE=newworld or the 'machine' pref";
+		return MACHINE_NEWWORLD;
+	}
+
+	// 4. Default.
+	return MACHINE_PARAVIRTUAL;
+}
+
+bool MachineEnvValueIsOff(const char *v)
+{
+	static const char *const k_off[] = { "0", "off", "false", "no" };
+	if (v == NULL)
+		return false;
+	for (unsigned i = 0; i < sizeof(k_off) / sizeof(k_off[0]); i++)
+		if (strcasecmp(v, k_off[i]) == 0)
+			return true;
+	return false;
+}
+
+bool MachineEnvFlag(const char *name)
+{
+	const char *v = getenv(name);
+	return v != NULL && *v != '\0' && strcmp(v, "0") != 0;
+}
+
+// A reviewed NewWorld-default frontier gate. An explicit env wins (non-"0" = on,
+// "0" = off, so per-gate A/B still works); otherwise the gate defaults ON for the
+// NewWorld profile. Paravirtual is never defaulted on, so the working 8.6 boot is
+// untouched. The default lives in one reader instead of being reimplemented per site.
+// NS_M18_HEAVY_68K=0 remains the documented LIGHT contingency.
+bool MachineFrontierGateForProfile(MachineProfile profile,
+                                   const char *env_value)
+{
+	// Explicit env wins.  "0", "off", "false" and "no" (any case) are the off spellings,
+	// the same set for every default-on switch (the graduated selectors, the lazy-switch
+	// gates and NS_GUEST_CLOCK's host opt-out), so `=off` can never silently arm one.
+	if (env_value != NULL && *env_value != '\0')
+		return !MachineEnvValueIsOff(env_value);
+	return profile == MACHINE_NEWWORLD;          // default ON for NewWorld
+}
+
+bool MachineFrontierGate(const char *name)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	// Standalone OF fixtures deliberately mutate their synthetic environment
+	// between cases; production never takes this branch.
+	return MachineFrontierGateForProfile(CurrentMachineProfile(), getenv(name));
+#else
+	return MachineConfigGraduatedGateEnabled(g_config, name);
+#endif
+}
+
+unsigned MachineGraduatedGateCount(void)
+{
+	return (unsigned)(sizeof(k_graduated_gates) / sizeof(k_graduated_gates[0]));
+}
+
+const char *MachineGraduatedGateName(unsigned index)
+{
+	return index < MachineGraduatedGateCount() ? k_graduated_gates[index] : NULL;
+}
+
+bool MachineGraduatedGateKnown(const char *name)
+{
+	if (name == NULL)
+		return false;
+	for (unsigned i = 0; i < MachineGraduatedGateCount(); i++)
+		if (strcmp(name, k_graduated_gates[i]) == 0)
+			return true;
+	return false;
+}
+
+bool MachineConfigGraduatedGateEnabled(const MachineConfig &config,
+                                       const char *name)
+{
+	if (name == NULL)
+		return false;
+	for (unsigned i = 0; i < MachineGraduatedGateCount(); i++)
+		if (strcmp(name, k_graduated_gates[i]) == 0)
+			return (config.graduated_gate_bits & (UINT64_C(1) << i)) != 0;
+	return false;
+}
+
+bool MachineHeavy68kEnabledForProfile(MachineProfile profile,
+                                      const char *heavy_env_value,
+                                      const char *legacy_light_env_value)
+{
+	// Pre-frontier launch recipes used LIGHT_68K=0 to force HEAVY. Preserve that
+	// precedence in the single policy accessor so substrate setup and downstream
+	// dispatch cannot disagree when old and new selectors are both present.
+	if (profile == MACHINE_NEWWORLD && legacy_light_env_value != NULL &&
+	    strcmp(legacy_light_env_value, "0") == 0)
+		return true;
+	return MachineFrontierGateForProfile(profile, heavy_env_value);
+}
+
+bool MachineHeavy68kEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineHeavy68kEnabledForProfile(
+	        CurrentMachineProfile(), getenv("NS_M18_HEAVY_68K"),
+	        getenv("NS_M18_LIGHT_68K"));
+#else
+	return g_config.heavy_68k;
+#endif
+}
+
+bool MachineNativeDisplayEnabled(void)
+{
+	return MachineFrontierGate("NS_M18_DISPLAY_DEVICE");
+}
+
+bool MachineAtiDisplayProbeEnabled(void)
+{
+	/*
+	 * Keep this default-off selector explicit rather than adding it to the
+	 * graduated NewWorld-default catalog.  Its consumers are confined to the
+	 * Core99 tree and NewWorld PCI wiring, so the raw flag is also testable by
+	 * the standalone OF-CI fixture without manufacturing process profile state.
+	 */
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineEnvFlag("NS_M18_DEV_ATI");
+#else
+	return g_config.ati_display_probe;
+#endif
+}
+
+bool MachineAtiAperturesEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineAtiDisplayProbeEnabled() &&
+	       MachineEnvFlag("NS_M18_ATI_APERTURES");
+#else
+	return g_config.ati_apertures;
+#endif
+}
+
+bool MachineAtiAgpTopologyEnabled(void)
+{
+	/* Round 32 proves native ATI and OHCI cannot both own the one
+	 * DriverServices handler behind NewSheep's source-0x1d wire-OR. Keep the
+	 * replacement topology indivisible and default-off: an OF-only reparent or
+	 * IRQ-only reroute would describe hardware the config model does not expose. */
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNativeDisplayEnabled() &&
+	       MachineAtiDisplayProbeEnabled() &&
+	       MachineEnvFlag("NS_M18_ATI_AGP_TOPOLOGY");
+#else
+	return g_config.ati_agp_topology;
+#endif
+}
+
+bool MachineAtiR100IdentityEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineEnvFlag("NS_EXPERIMENTAL_ATI_R100_IDENTITY");
+#else
+	return g_config.ati_r100_identity;
+#endif
+}
+
+bool MachineAtiRage128PsIdentityEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineEnvFlag("NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY");
+#else
+	return g_config.ati_rage128ps_identity;
+#endif
+}
+
+NewWorldMemoryBounds NewWorldMemoryBoundsForReserve(uint32_t ram_base,
+                                                    uint32_t ram_size,
+                                                    uint32_t reserve_bytes)
+{
+	const uint32_t reserve = ram_size < reserve_bytes ? ram_size : reserve_bytes;
+	NewWorldMemoryBounds bounds;
+	bounds.physical_top = ram_base + ram_size;
+	bounds.usable_size = ram_size - reserve;
+	bounds.usable_top = ram_base + bounds.usable_size;
+	return bounds;
+}
+
+NewWorldBootMemoryPlan NewWorldBootMemoryPlanFor(uint32_t ram_base, uint32_t ram_size)
+{
+	NewWorldBootMemoryPlan plan = {};
+	if (ram_base != 0 || !NewWorldRamQualifiedCapacity(ram_size))
+		return plan;
+	const NewWorldNkLayout layout = NewWorldV0228QualifiedKernelLayoutFor(ram_size);
+	if (!layout.valid || layout.usable_bytes > ram_size)
+		return plan;
+	plan.valid = true;
+	plan.capacity = ram_size;
+	// The real Trampoline's own PageMap is authoritative under Coherent
+	// Memory. A guessed nondefault packed alias would be a second, competing map.
+	// Keep the existing 256 MiB alias/bytes unchanged for its legacy consumers.
+	plan.legacy_logical_alias_required = ram_size == 0x10000000u;
+	// Every admitted size uses the same captured topology and NK arithmetic.
+	// A model for an unadmitted bank table is not product admission.
+	plan.nk_reserve_bytes = ram_size - layout.usable_bytes;
+	return plan;
+}
+
+uint32_t NewWorldNkReserveBytesFor(uint32_t ram_base, uint32_t ram_size,
+                                   bool nk_consistent)
+{
+	/* The exact boot plan owns the top. The v02.28 algorithm and captured
+	 * Trampoline banks determine each admitted size's reserve, not a per-size
+	 * literal. 256/512 live top parity is retained; smaller-size live parity is
+	 * a separate acceptance gate. Unknown layouts retain the legacy fallback
+	 * instead of extrapolating banks or scaling a reserve. */
+	const NewWorldBootMemoryPlan plan = NewWorldBootMemoryPlanFor(ram_base, ram_size);
+	if (nk_consistent && plan.valid)
+		return plan.nk_reserve_bytes;
+	return NEWWORLD_NK_RESERVE_BYTES;
+}
+
+bool NewWorldNkConsistentTopEnabled(void)
+{
+	/* Latched once: BootGlobs (main.cpp), the ROM patch, the sealed plan and the glue
+	 * all ask, at different times, and a mid-run answer change would hand the 68k side
+	 * and the forge NKSystemInfo two different tops.
+	 * DEFAULT ON since the #1665 A/B (v02.28 x VM off x 9.2.2 ISO, n=2+2, one binary:
+	 * every run READY and authentic POWERDOWN with $AF0=0000; the only differences were
+	 * BufPtr 0x1dd000 lower and the band [0x0fa23000,0x0fc00000) empty at exit).
+	 * "0" is the retained rollback control and restores the fixed 4 MiB byte for byte;
+	 * "1" or unset arms; any other value is refused with a receipt and keeps the default.
+	 * WHY: the 68k side was told about 1.86 MiB the NK never maps.  We serve DR=1 flat, so
+	 * the band worked here, but a real MMU would fault on it, and any lane that translates
+	 * through the NK map (VM-on routes, GetPhysical-driven DMA) would not agree with it.
+	 * NOT established: VM-on arms, other RAM sizes, or that any past failure came from it. */
+	static int cached = -1;
+	if (cached < 0) {
+		const char *v = getenv("NS_NW_NK_CONSISTENT_TOP");
+		const bool set = v != NULL && *v != '\0';
+		const bool on = set && strcmp(v, "1") == 0;
+		const bool off = set && strcmp(v, "0") == 0;
+		cached = off ? 0 : 1;
+		if (set && !on && !off)
+			fprintf(stderr, "[NK-CONSISTENT-TOP] REFUSED NS_NW_NK_CONSISTENT_TOP=%s "
+			        "(only 1 or 0); default kept\n", v);
+		fprintf(stderr, "[NK-CONSISTENT-TOP] mode=%s source=%s (#1665; 1 publishes the "
+		        "modeled NK usable top for the admitted capacity, 0 keeps the fixed "
+		        "4 MiB reserve)\n", cached ? "nk-consistent" : "fixed-4MiB",
+		        (on || off) ? "env" : "default");
+		fflush(stderr);
+	}
+	return cached == 1;
+}
+
+uint32_t NewWorldNkReserveBytes(uint32_t ram_base, uint32_t ram_size)
+{
+	const bool want = NewWorldNkConsistentTopEnabled();
+	const uint32_t reserve = NewWorldNkReserveBytesFor(ram_base, ram_size, want);
+	static bool s_not_applied_printed = false;
+	if (want && reserve == NEWWORLD_NK_RESERVE_BYTES && !s_not_applied_printed) {
+		s_not_applied_printed = true;
+		fprintf(stderr, "[NK-CONSISTENT-TOP] NOT applied: no measured NK top for "
+		        "ram_base=%08x ram_size=%08x; fixed 4 MiB reserve kept\n",
+		        ram_base, ram_size);
+		fflush(stderr);
+	}
+	return reserve;
+}
+
+NewWorldMemoryBounds NewWorldMemoryBoundsFor(uint32_t ram_base,
+                                             uint32_t ram_size,
+                                             bool reserve_nk_memory)
+{
+	return NewWorldMemoryBoundsForReserve(ram_base, ram_size,
+		reserve_nk_memory ? NewWorldNkReserveBytes(ram_base, ram_size) : 0u);
+}
+
+bool NewWorld512ProducerProbeRequested(void)
+{
+	const char *value = getenv("NS_NW_RAM512_PRODUCER_ONLY");
+	return value && strcmp(value, "1") == 0;
+}
+
+
+bool NewWorldRamProducerProbeRequested(void)
+{
+    const char *value = getenv("NS_NW_RAM_PRODUCER_ONLY");
+    return (value && strcmp(value, "1") == 0) || NewWorld512ProducerProbeRequested();
+}
+
+bool NewWorldRamProducerProbeAllowedFor(uint32_t ram_base, uint32_t ram_size)
+{
+    // The legacy flag must not silently acquire new capacity semantics, even
+    // when combined with the generic switch. This is observation-only admission.
+    return NewWorldRamProducerProbeRequested() && ram_base == 0 &&
+        NewWorldRamProducerCapacity(ram_size) &&
+        (!NewWorld512ProducerProbeRequested() || ram_size == 0x20000000u);
+}
+
+NewWorldPhysicalGeometry NewWorldPhysicalGeometryFor(uint32_t ram_base,
+                                                      uint32_t ram_size)
+{
+	NewWorldPhysicalGeometry geometry = {};
+	/* This is the measured Core99 256 MiB layout.  Fail closed for other
+	 * configurations instead of silently inventing a bank table. */
+	if (ram_base != 0 || ram_size != 0x10000000u)
+		return geometry;
+	geometry.valid = true;
+	geometry.physical_size = 0x10000000u;
+	geometry.usable_size = 0x0fc00000u;
+	geometry.logical_size = 0x0fc00000u;
+	geometry.bank_count = 2;
+	geometry.banks[0] = { 0x00000000u, 0x00000000u, 0x00f00000u };
+	geometry.banks[1] = { 0x01000000u, 0x00f00000u, 0x0ed00000u };
+	geometry.nk_hole_start = 0x00f00000u;
+	geometry.nk_hole_size = 0x00100000u;
+	geometry.nk_reserve_start = 0x0fd00000u;
+	geometry.nk_reserve_size = 0x00300000u;
+	return geometry;
+}
+
+bool NewWorldExperimental128AliasProbeGeometryFor(
+	const char *probe_value, uint32_t ram_base, uint32_t ram_size,
+	NewWorldPhysicalGeometry *geometry)
+{
+	/* This is intentionally not a case in NewWorldPhysicalGeometryFor(): the
+	 * probe has one literal opt-in and one exact tuple because its candidate is
+	 * a measurement hypothesis, not a machine-model fact. Keeping it separate
+	 * prevents a future caller from obtaining 128 MiB support by omission. */
+	if (!geometry || !probe_value || strcmp(probe_value, "1") != 0 ||
+	    ram_base != 0 || ram_size != 0x08000000u)
+		return false;
+
+	NewWorldPhysicalGeometry candidate = {};
+	candidate.valid = true;
+	candidate.physical_size = 0x08000000u;
+	candidate.usable_size = 0x07c00000u;
+	candidate.logical_size = 0x07c00000u;
+	candidate.bank_count = 2;
+	candidate.banks[0] = { 0x00000000u, 0x00000000u, 0x00f00000u };
+	candidate.banks[1] = { 0x01000000u, 0x00f00000u, 0x06d00000u };
+	candidate.nk_hole_start = 0x00f00000u;
+	candidate.nk_hole_size = 0x00100000u;
+	candidate.nk_reserve_start = 0x07d00000u;
+	candidate.nk_reserve_size = 0x00300000u;
+	*geometry = candidate;
+	return true;
+}
+
+static bool NewWorldRangeConvert(const NewWorldPhysicalGeometry &geometry,
+                                 uint32_t address, uint32_t size,
+                                 bool logical_to_physical, uint32_t *converted)
+{
+	if (!geometry.valid || !converted || size == 0)
+		return false;
+	const uint64_t end = uint64_t(address) + size;
+	if (end > 0x100000000ULL)
+		return false;
+	for (uint32_t i = 0; i < geometry.bank_count; ++i) {
+		const NewWorldPhysicalBank &bank = geometry.banks[i];
+		const uint32_t source = logical_to_physical
+			? bank.logical_start : bank.physical_start;
+		if (address >= source && end <= uint64_t(source) + bank.size) {
+			*converted = (logical_to_physical
+				? bank.physical_start : bank.logical_start) + (address - source);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool NewWorldLogicalToPhysical(const NewWorldPhysicalGeometry &geometry,
+                               uint32_t logical, uint32_t size,
+                               uint32_t *physical)
+{
+	return NewWorldRangeConvert(geometry, logical, size, true, physical);
+}
+
+bool NewWorldPhysicalToLogical(const NewWorldPhysicalGeometry &geometry,
+                               uint32_t physical, uint32_t size,
+                               uint32_t *logical)
+{
+	return NewWorldRangeConvert(geometry, physical, size, false, logical);
+}
+
+bool NewWorldSystemInfoPrefixValidFor(uint32_t ram_size,
+                                      uint32_t physical_size,
+                                      uint32_t usable_size,
+                                      uint32_t logical_size)
+{
+	const uint32_t page_mask = 0x0fffu;
+	return ram_size != 0 && physical_size != 0 && usable_size != 0 &&
+	       logical_size != 0 && physical_size <= ram_size &&
+	       usable_size <= physical_size && logical_size <= usable_size &&
+	       ((physical_size | usable_size | logical_size) & page_mask) == 0;
+}
+
+NewWorldLegacyMemorySizes NewWorldLegacyMemorySizesFor(
+        uint32_t ram_base, uint32_t ram_size, bool reserve_nk_memory,
+        uint32_t logical_top, uint32_t physical_top)
+{
+	NewWorldLegacyMemorySizes sizes = { false, 0, 0 };
+	const NewWorldMemoryBounds bounds =
+	        NewWorldMemoryBoundsFor(ram_base, ram_size, reserve_nk_memory);
+	if (physical_top != bounds.usable_top || logical_top < ram_base ||
+	    logical_top > physical_top)
+		return sizes;
+	sizes.valid = true;
+	sizes.logical_size = logical_top - ram_base;
+	sizes.physical_size = physical_top - ram_base;
+	return sizes;
+}
+
+bool MachineUsesMMIOBusParse(MachineProfile p, const char *env_mmio_bus)
+{
+	return p == MACHINE_NEWWORLD ||
+	       (env_mmio_bus && *env_mmio_bus != '\0' && strcmp(env_mmio_bus, "0") != 0);
+}
+
+bool MachineUsesMMIOBus(void) { return g_config.uses_mmio_bus; }
+
+static const char *lookup_env(const MachineConfigInputs &inputs, const char *name)
+{
+	return inputs.env_lookup ? inputs.env_lookup(name, inputs.env_opaque) : NULL;
+}
+
+static bool input_flag(const MachineConfigInputs &inputs, const char *name)
+{
+	const char *value = lookup_env(inputs, name);
+	return value != NULL && *value != '\0' && strcmp(value, "0") != 0;
+}
+
+MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
+                                   const char **warning)
+{
+	MachineConfig config = {
+		MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false
+	};
+	config.profile = MachineProfileParse(
+	        inputs.machine_pref, lookup_env(inputs, "NS_MACHINE"),
+	        input_flag(inputs, "NS_NW_TRAMPOLINE"), warning);
+	/* #2851: the system-architecture setting (#2871, ns_architecture.h) names New Classic as
+	 * `newclassic`; New Classic IS a machine profile (no NanoKernel, Trampoline or device
+	 * models), so that value selects MACHINE_NEWCLASSIC here, whatever the `machine` pref
+	 * says. WHY (plain): SiliconSheep and users set one setting, `architecture`, and get the
+	 * whole machine it names. Only the exact value `newclassic` (NS_ARCHITECTURE first, then
+	 * the pref, the same order ns_architecture_choose uses) does this; coherent/routed and
+	 * unknown values leave the profile choice exactly as before. NOT established: that the
+	 * launch also supplies New Classic's boot disk (the newclassic-* profiles arm the .Disk
+	 * seam); without one the guest has nothing to boot. */
+	{
+		const char *a = lookup_env(inputs, "NS_ARCHITECTURE");
+		if (a == NULL || *a == '\0')
+			a = inputs.architecture_pref;
+		if (a != NULL && strcmp(a, "newclassic") == 0)
+			config.profile = MACHINE_NEWCLASSIC;
+	}
+	config.uses_mmio_bus = MachineUsesMMIOBusParse(
+	        config.profile, lookup_env(inputs, "NS_MMIO_BUS"));
+	config.heavy_68k = MachineHeavy68kEnabledForProfile(
+	        config.profile, lookup_env(inputs, "NS_M18_HEAVY_68K"),
+	        lookup_env(inputs, "NS_M18_LIGHT_68K"));
+
+	for (unsigned i = 0; i < MachineGraduatedGateCount(); i++) {
+		if (MachineFrontierGateForProfile(
+		        config.profile, lookup_env(inputs, k_graduated_gates[i])))
+			config.graduated_gate_bits |= UINT64_C(1) << i;
+	}
+	// #1858/#1909 dependency, resolved HERE so every reader and the CONFIG-FP fingerprint
+	// see the effective value: the $0 hardware word is only safe while ExtFS's unit 62 is
+	// backed, because the Shut Down .EDisk walk reads through [$0] for an empty unit and
+	// crashed 3/3 with the hardware word there (PR #2062).  Plain terms: a fingerprint
+	// that says "on" must mean the rewrite actually runs.
+	for (unsigned i = 0; i < MachineGraduatedGateCount(); i++) {
+		if (strcmp(k_graduated_gates[i], "NS_LOWMEM_ZERO_CANONICAL") == 0 &&
+		    !MachineConfigGraduatedGateEnabled(config, "NS_EXTFS_DISK_UNIT62"))
+			config.graduated_gate_bits &= ~(UINT64_C(1) << i);
+	}
+	config.ati_display_probe = input_flag(inputs, "NS_M18_DEV_ATI");
+	config.ati_apertures = config.ati_display_probe &&
+	        input_flag(inputs, "NS_M18_ATI_APERTURES");
+	config.ati_agp_topology =
+	        MachineConfigGraduatedGateEnabled(
+	                config, "NS_M18_DISPLAY_DEVICE") &&
+	        config.ati_display_probe &&
+	        input_flag(inputs, "NS_M18_ATI_AGP_TOPOLOGY");
+	config.ati_r100_identity =
+	        input_flag(inputs, "NS_EXPERIMENTAL_ATI_R100_IDENTITY");
+	config.ati_rage128ps_identity =
+	        input_flag(inputs, "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY");
+	return config;
+}
+
+#ifndef MACHINE_PROFILE_STANDALONE_TEST
+static const char *process_env_lookup(const char *name, void *)
+{
+	return getenv(name);
+}
+
+void MachineConfigInit(void)
+{
+	if (g_config_initialized)
+		return;
+	const char *warning = NULL;
+	MachineConfigInputs inputs = {
+		PrefsFindString("machine"), process_env_lookup, NULL, PrefsFindString("architecture")
+	};
+	g_config = MachineConfigResolve(inputs, &warning);
+	g_config_initialized = true;
+	if (warning)
+		fprintf(stderr, "[MACHINE] WARNING: %s\n", warning);
+	fprintf(stderr, "[MACHINE] profile=%s mmio_bus=%s\n",
+	        MachineProfileName(g_config.profile),
+	        g_config.uses_mmio_bus ? "yes" : "no");
+	if (g_config.profile == MACHINE_NEWCLASSIC) {
+		/* #2851: New Classic owns its [ARCHITECTURE] receipt (main_unix.cpp's finalize is
+		 * NewWorld-only). source names which setting selected it. */
+		const char *ae = getenv("NS_ARCHITECTURE"), *ap = PrefsFindString("architecture");
+		const char *src = (ae && !strcmp(ae, "newclassic")) ? "env"
+		                : (!(ae && *ae) && ap && !strcmp(ap, "newclassic")) ? "pref" : "machine";
+		fprintf(stderr, "[ARCHITECTURE] architecture=newclassic source=%s -- New Classic "
+		        "(experimental, #2851): host PseudoKernel, no NanoKernel; coherent/routed memory "
+		        "do not apply\n", src);
+	}
+	if (g_config.profile == MACHINE_NEWCLASSIC)
+		fprintf(stderr, "[MACHINE] newclassic (New Classic, experimental, #2851): no NanoKernel, "
+		        "host PseudoKernel serves the emulator trap table and sc; "
+		        "sealed cutover bypassed; ignoresegv FORCED OFF (pref=%s)\n",
+		        PrefsFindBool("ignoresegv") ? "true" : "false");
+	// HEAVY is the DEFAULT trajectory for NewWorld; LIGHT is a forge dead-end held only as an A/B
+	// contingency. The frontier gates read their default via MachineFrontierGate() (no env mutation).
+	if (g_config.profile == MACHINE_NEWWORLD)
+		fprintf(stderr, "[MACHINE] NewWorld: HEAVY/LLE frontier DEFAULT-ON "
+		        "(per-gate NS_M18_<gate>=0 for A/B; NS_M18_HEAVY_68K=0 = the LIGHT contingency)\n");
+}
+#endif
+
+const MachineConfig &CurrentMachineConfig(void)
+{
+	return g_config;
+}
+
+MachineProfile CurrentMachineProfile(void)
+{
+	return g_config.profile;
+}
+
+bool MachineProfileIsNewWorld(void)
+{
+	return g_config.profile == MACHINE_NEWWORLD;
+}
+
+bool MachineProfileIsNewClassic(void)
+{
+	return g_config.profile == MACHINE_NEWCLASSIC;
+}

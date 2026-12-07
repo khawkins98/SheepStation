@@ -43,6 +43,8 @@
 #include "sys.h"
 #include "macos_util.h"
 #include "rom_patches.h"
+#include "machine_profile.h"
+#include "pseudo_kernel.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
 #include "sigsegv.h"
@@ -65,6 +67,77 @@ static void sheepshaver_write_byte(uintptr adr, uint32 b)
 }
 #endif
 
+
+void InitializeBootGlobs()
+{
+	// Create BootGlobs at top of Mac memory.
+	// #324 H-mem carve (NS_M18_NK_MEM_CARVE) — GRADUATED TO DEFAULT-ON FOR NEWWORLD (#338).
+	// It is now a MachineFrontierGate: an explicit env still wins (incl. "0" = opt out, so the
+	// per-gate A/B in the #324 recon still works), otherwise it defaults ON for the NewWorld
+	// profile ONLY. That NewWorld scoping is load-bearing here and is why this reader is used
+	// rather than a raw getenv: BootGlobs creation is on the SHARED path, and an unconditional
+	// default-ON would silently cost the paravirtual/8.6 boot 4 MB of usable RAM. Note also that
+	// `ROMType` is NOT yet valid at this point — PatchROM() (which assigns it) runs later in
+	// InitAll — so ROMType is not an available guard here; MachineConfigInit() has already run
+	// (main_unix.cpp), so the profile is.
+	// #324 H-mem carve: the 68k RAM sizer computes
+	// MemTop [$108] = a4 + 0x1c where a4 = BootGlobsAddr (the ROM-patched run_diags lea
+	// in rom_patches.cpp reads the SAME base). With MemTop = RAMBase+RAMSize (full), the
+	// blue System's usable RAM includes the live NK top-of-RAM pool (~0x1fd8xxxx) and a
+	// deep-boot buffer alloc lands ON a live NK timer node -> the #324 SIGSEGV. Lowering
+	// BootGlobsAddr by the NK reserve drops MemTop (and the a4-derived BufPtr $10c) below
+	// the NK pool. MUST stay in lockstep with the rom_patches.cpp run_diags lea and the
+	// glue NKSystemInfo carve: all read NewWorldNkReserveBytes() (the live NK's own top
+	// at 256 MiB by default, #1665; the fixed 4 MB elsewhere or with NS_NW_NK_CONSISTENT_TOP=0). See sheepshaver_glue.cpp NKSystemInfo block +
+	// recon §9. Paravirtual and an explicit NS_M18_NK_MEM_CARVE=0 keep the old
+	// byte-identical path (no usable-memory reservation).
+	const NewWorldMemoryBounds memory_bounds = NewWorldMemoryBoundsFor(
+		RAMBase, RAMSize, MachineFrontierGate("NS_M18_NK_MEM_CARVE"));
+	const uint32 boot_top = memory_bounds.usable_top;   // = MemTop
+	BootGlobsAddr = boot_top - 0x1c;
+	WriteMacInt32(BootGlobsAddr - 5 * 4, boot_top);				// MemTop
+	WriteMacInt32(BootGlobsAddr + 0 * 4, RAMBase);				// First RAM bank
+	WriteMacInt32(BootGlobsAddr + 1 * 4, RAMSize);
+	WriteMacInt32(BootGlobsAddr + 2 * 4, (uint32)-1);			// End of bank table
+}
+
+/*
+ *  Clear and seed SheepShaver's private low-memory bridge [0..0x3000) and XLM_* cells.
+ *  Called by InitAll() on cold boot and ns_newworld_reset_machine() after whole-RAM clear.
+ */
+void InitializeLowMemory()
+{
+	D(bug("Initializing Low Memory...\n"));
+	Mac_memset(0, 0, 0x3000);
+	WriteMacInt32(XLM_SIGNATURE, FOURCC('B','a','a','h'));			// Signature to detect SheepShaver
+	WriteMacInt32(XLM_KERNEL_DATA, KernelDataAddr);					// For trap replacement routines
+	WriteMacInt32(XLM_PVR, PVR);									// Theoretical PVR
+	WriteMacInt32(XLM_BUS_CLOCK, BusClockSpeed);					// For DriverServicesLib patch
+	WriteMacInt16(XLM_EXEC_RETURN_OPCODE, M68K_EXEC_RETURN);		// For Execute68k() (RTS from the executed 68k code will jump here and end 68k mode)
+	WriteMacInt32(XLM_ZERO_PAGE, SheepMem::ZeroPage());				// Pointer to read-only page with all bits set to 0
+#if !EMULATED_PPC
+#ifdef SYSTEM_CLOBBERS_R2
+	WriteMacInt32(XLM_TOC, (uint32)TOC);							// TOC pointer of emulator
+#endif
+#ifdef SYSTEM_CLOBBERS_R13
+	WriteMacInt32(XLM_R13, (uint32)R13);							// TLS register
+#endif
+#endif
+
+	WriteMacInt32(XLM_ETHER_AO_GET_HWADDR, NativeFunction(NATIVE_ETHER_AO_GET_HWADDR));	// Low level ethernet driver functions
+	WriteMacInt32(XLM_ETHER_AO_ADD_MULTI, NativeFunction(NATIVE_ETHER_AO_ADD_MULTI));
+	WriteMacInt32(XLM_ETHER_AO_DEL_MULTI, NativeFunction(NATIVE_ETHER_AO_DEL_MULTI));
+	WriteMacInt32(XLM_ETHER_AO_SEND_PACKET, NativeFunction(NATIVE_ETHER_AO_SEND_PACKET));
+
+	WriteMacInt32(XLM_ETHER_INIT, NativeFunction(NATIVE_ETHER_INIT));	// DLPI ethernet driver functions
+	WriteMacInt32(XLM_ETHER_TERM, NativeFunction(NATIVE_ETHER_TERM));
+	WriteMacInt32(XLM_ETHER_OPEN, NativeFunction(NATIVE_ETHER_OPEN));
+	WriteMacInt32(XLM_ETHER_CLOSE, NativeFunction(NATIVE_ETHER_CLOSE));
+	WriteMacInt32(XLM_ETHER_WPUT, NativeFunction(NATIVE_ETHER_WPUT));
+	WriteMacInt32(XLM_ETHER_RSRV, NativeFunction(NATIVE_ETHER_RSRV));
+	WriteMacInt32(XLM_VIDEO_DOIO, NativeFunction(NATIVE_VIDEO_DO_DRIVER_IO));
+	D(bug("Low Memory initialized\n"));
+}
 
 /*
  *  Initialize everything, returns false on error
@@ -114,13 +187,9 @@ bool InitAll(const char *vmdir)
 	XPRAM[0x137a] = i16 >> 8;
 	XPRAM[0x137b] = i16 & 0xff;
 
-	// Create BootGlobs at top of Mac memory
+	// The cold launch also clears the final page of RAM.
 	memset(RAMBaseHost + RAMSize - 4096, 0, 4096);
-	BootGlobsAddr = RAMBase + RAMSize - 0x1c;
-	WriteMacInt32(BootGlobsAddr - 5 * 4, RAMBase + RAMSize);	// MemTop
-	WriteMacInt32(BootGlobsAddr + 0 * 4, RAMBase);				// First RAM bank
-	WriteMacInt32(BootGlobsAddr + 1 * 4, RAMSize);
-	WriteMacInt32(BootGlobsAddr + 2 * 4, (uint32)-1);			// End of bank table
+	InitializeBootGlobs();
 
 	// Init thunks
 	if (!ThunksInit())
@@ -159,13 +228,20 @@ bool InitAll(const char *vmdir)
 
 	// Install ROM patches
 	if (!PatchROM()) {
-		ErrorAlert(GetString(STR_UNSUPPORTED_ROM_TYPE_ERR));
+		if (!RomCompatLaunchRefused())
+			ErrorAlert(GetString(STR_UNSUPPORTED_ROM_TYPE_ERR));
 		return false;
 	}
 
 	// Initialize Kernel Data
 	Mac_memset(KERNEL_DATA_BASE, 0, sizeof(KernelData));
-	if (ROMType == ROMTYPE_NEWWORLD) {
+	/* #2847 PK-0: newclassic authors the kernel pages itself (PkBuildKernelState
+	 * below, every word receipted). The legacy forge here serves SheepShaver's
+	 * patched NanoKernel, which newclassic never runs, so it is skipped rather
+	 * than left as unreceipted words in pages the PseudoKernel owns. */
+	if (MachineProfileIsNewClassic()) {
+		/* nothing: see PkBuildKernelState() */
+	} else if (ROMType == ROMTYPE_NEWWORLD) {
 		uint32 of_dev_tree = SheepMem::Reserve(4 * sizeof(uint32));
 		Mac_memset(of_dev_tree, 0, 4 * sizeof(uint32));
 		uint32 vector_lookup_tbl = SheepMem::Reserve(128);
@@ -223,36 +299,12 @@ bool InitAll(const char *vmdir)
 	}
 
 	// Initialize extra low memory
-	D(bug("Initializing Low Memory...\n"));
-	Mac_memset(0, 0, 0x3000);
-	WriteMacInt32(XLM_SIGNATURE, FOURCC('B','a','a','h'));			// Signature to detect SheepShaver
-	WriteMacInt32(XLM_KERNEL_DATA, KernelDataAddr);					// For trap replacement routines
-	WriteMacInt32(XLM_PVR, PVR);									// Theoretical PVR
-	WriteMacInt32(XLM_BUS_CLOCK, BusClockSpeed);					// For DriverServicesLib patch
-	WriteMacInt16(XLM_EXEC_RETURN_OPCODE, M68K_EXEC_RETURN);		// For Execute68k() (RTS from the executed 68k code will jump here and end 68k mode)
-	WriteMacInt32(XLM_ZERO_PAGE, SheepMem::ZeroPage());				// Pointer to read-only page with all bits set to 0
-#if !EMULATED_PPC
-#ifdef SYSTEM_CLOBBERS_R2
-	WriteMacInt32(XLM_TOC, (uint32)TOC);							// TOC pointer of emulator
-#endif
-#ifdef SYSTEM_CLOBBERS_R13
-	WriteMacInt32(XLM_R13, (uint32)R13);							// TLS register
-#endif
-#endif
+	InitializeLowMemory();
 
-	WriteMacInt32(XLM_ETHER_AO_GET_HWADDR, NativeFunction(NATIVE_ETHER_AO_GET_HWADDR));	// Low level ethernet driver functions
-	WriteMacInt32(XLM_ETHER_AO_ADD_MULTI, NativeFunction(NATIVE_ETHER_AO_ADD_MULTI));
-	WriteMacInt32(XLM_ETHER_AO_DEL_MULTI, NativeFunction(NATIVE_ETHER_AO_DEL_MULTI));
-	WriteMacInt32(XLM_ETHER_AO_SEND_PACKET, NativeFunction(NATIVE_ETHER_AO_SEND_PACKET));
-
-	WriteMacInt32(XLM_ETHER_INIT, NativeFunction(NATIVE_ETHER_INIT));	// DLPI ethernet driver functions
-	WriteMacInt32(XLM_ETHER_TERM, NativeFunction(NATIVE_ETHER_TERM));
-	WriteMacInt32(XLM_ETHER_OPEN, NativeFunction(NATIVE_ETHER_OPEN));
-	WriteMacInt32(XLM_ETHER_CLOSE, NativeFunction(NATIVE_ETHER_CLOSE));
-	WriteMacInt32(XLM_ETHER_WPUT, NativeFunction(NATIVE_ETHER_WPUT));
-	WriteMacInt32(XLM_ETHER_RSRV, NativeFunction(NATIVE_ETHER_RSRV));
-	WriteMacInt32(XLM_VIDEO_DOIO, NativeFunction(NATIVE_VIDEO_DO_DRIVER_IO));
-	D(bug("Low Memory initialized\n"));
+	// #2847 PK-0: after the low-memory init, which zeroes 0..0x3000 that the
+	// PseudoKernel's MacLowMemInit pairs must survive.
+	if (MachineProfileIsNewClassic() && !PkBuildKernelState())
+		return false;
 
 #if ENABLE_MON
 	// Initialize mon
@@ -262,6 +314,51 @@ bool InitAll(const char *vmdir)
 #endif
 
 	return true;
+}
+
+/*
+ * NewWorld copies its NanoKernel/vector working set across physical low
+ * memory after InitAll() initializes SheepShaver's private XLM words. Native
+ * guest drivers consume two immutable bridge inputs from that reserved area:
+ * the emulator TOC (native-PPC hosts only) and the VideoDoDriverIO thunk.
+ * Re-publish only those inputs; no Mac OS global or driver result is authored.
+ */
+void RepublishNativeDriverBridge(void)
+{
+#if EMULATED_PPC
+	const uint32 toc = 0;
+#else
+	const uint32 toc = (uint32)TOC;
+#endif
+	const uint32 doio = NativeFunction(NATIVE_VIDEO_DO_DRIVER_IO);
+	const uint32 old_toc = ReadMacInt32(XLM_TOC);
+	const uint32 old_doio = ReadMacInt32(XLM_VIDEO_DOIO);
+	WriteMacInt32(XLM_TOC, toc);
+	WriteMacInt32(XLM_VIDEO_DOIO, doio);
+	fprintf(stderr,
+	        "[NATIVE-DRIVER-BRIDGE] republished immutable XLM words after "
+	        "NewWorld low-memory copy: TOC %08x->%08x DoDriverIO %08x->%08x "
+	        "code=%08x/%08x\n",
+	        (unsigned)old_toc, (unsigned)toc,
+	        (unsigned)old_doio, (unsigned)doio,
+	        (unsigned)ReadMacInt32(doio),
+	        (unsigned)ReadMacInt32(doio + 4));
+	/* #1366 E1 cross-check (EXPERIMENTAL SCAFFOLDING).  openfirmware_ci.cpp
+	 * patches a literal EmulOp word into the video NDRV because it cannot
+	 * include thunks.h.  This site can, so it is where the literal is proved
+	 * against the live thunk table: if the two ever disagree, the inlined
+	 * escape would call a DIFFERENT native op and the experiment would report
+	 * a clean-looking wrong answer. */
+	const char *inline_escape = getenv("NS_VIDEO_INLINE_ESCAPE");
+	if (inline_escape && strcmp(inline_escape, "1") == 0) {
+		const uint32 want = 0x180010c2;
+		const uint32 live = NativeOpcode(NATIVE_VIDEO_DO_DRIVER_IO);
+		fprintf(stderr, "[VIDEO-INLINE-ESCAPE] CROSS-CHECK live NativeOpcode="
+		        "%08x patched=%08x -> %s\n", (unsigned)live, (unsigned)want,
+		        live == want ? "MATCH" : "MISMATCH -- the inlined word calls a "
+		        "DIFFERENT native op; every number from this run is void");
+		fflush(stderr);
+	}
 }
 
 void CDROMOpenDone() {

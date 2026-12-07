@@ -1,0 +1,71 @@
+{
+  "productName": "SheepStation",
+  "mainBinaryName": "SheepStation",
+  "version": "0.1.0",
+  "identifier": "com.allaboutken.sheepstation",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm vite:dev",
+    "beforeBuildCommand": "pnpm vite:build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "SheepStation",
+        "width": 560,
+        "height": 440,
+        "resizable": true,
+        "minWidth": 520,
+        "minHeight": 320
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../../SheepShaver/tools/ether-ndrv/ethernet-pci.pef": "launcher/SheepShaver/tools/ether-ndrv/ethernet-pci.pef",
+      "../../SheepShaver/tools/sheep": "launcher/SheepShaver/tools/sheep",
+      "../../SheepShaver/tools/ss-screen-verdict.py": "launcher/SheepShaver/tools/ss-screen-verdict.py",
+      "../../SheepShaver/tools/ss-slot-boot.sh": "launcher/SheepShaver/tools/ss-slot-boot.sh",
+      "../../SheepShaver/tools/ss-reap.sh": "launcher/SheepShaver/tools/ss-reap.sh",
+      "../../SheepShaver/tools/boot-signature.sh": "launcher/SheepShaver/tools/boot-signature.sh",
+      "../../SheepShaver/tools/build-identity": "launcher/SheepShaver/tools/build-identity",
+      "../../SheepShaver/tools/ns-host-lease": "launcher/SheepShaver/tools/ns-host-lease",
+      "../../SheepShaver/tools/ns-boot-lock.sh": "launcher/SheepShaver/tools/ns-boot-lock.sh",
+      "../../SheepShaver/tools/ns_lease_reclaim.py": "launcher/SheepShaver/tools/ns_lease_reclaim.py",
+      "../../SheepShaver/tools/ss-media-release.py": "launcher/SheepShaver/tools/ss-media-release.py",
+      "../../SheepShaver/tools/ss-arming-receipts.py": "launcher/SheepShaver/tools/ss-arming-receipts.py",
+      "../../SheepShaver/tools/chrp-transition-custody.py": "launcher/SheepShaver/tools/chrp-transition-custody.py",
+      "../../SheepShaver/e2e/sse2e/shutdown_wait.py": "launcher/SheepShaver/e2e/sse2e/shutdown_wait.py",
+      "../../SheepShaver/e2e/sse2e/guest_software_update.py": "launcher/SheepShaver/e2e/sse2e/guest_software_update.py",
+      "../../SheepShaver/tools/assets.toml": "launcher/SheepShaver/tools/assets.toml",
+      "../../SheepShaver/tools/apm.py": "launcher/SheepShaver/tools/apm.py",
+      "../../SheepShaver/tools/apm-tool": "launcher/SheepShaver/tools/apm-tool",
+      "../../SheepShaver/tools/ata_driver.py": "launcher/SheepShaver/tools/ata_driver.py",
+      "../../SheepShaver/tools/ns_hfs_disk_receipt.py": "launcher/SheepShaver/tools/ns_hfs_disk_receipt.py",
+      "../../SheepShaver/tools/native-hfsplus.py": "launcher/SheepShaver/tools/native-hfsplus.py",
+      "../../SheepShaver/tools/sheeplib/*.py": "launcher/SheepShaver/tools/sheeplib/",
+      "../../SheepShaver/tools/sheeplib/*.json": "launcher/SheepShaver/tools/sheeplib/",
+      "../../SheepShaver/tools/boot-profiles/*.profile": "launcher/SheepShaver/tools/boot-profiles/",
+      "../../SheepShaver/tools/prefs-templates/*.prefs": "launcher/SheepShaver/tools/prefs-templates/",
+      "../../docs/FAQ.md": "docs/FAQ.md"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "shell": {
+      "open": true
+    }
+  }
+}

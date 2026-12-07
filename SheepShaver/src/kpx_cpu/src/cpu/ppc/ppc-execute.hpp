@@ -195,10 +195,16 @@ DEFINE_HELPER(do_execute_divide, (uint32 RA, uint32 RB))
  *		FP load/store
  **/
 
-// C.6 Floating-Point Load Instructions
+// PEM D.6 Floating-Point Load Instructions
 static inline uint64 fp_load_single_convert(uint32 v)
 {
-	// XXX we currently use the native floating-point capabilities
+	// Widen Infinity and NaN encodings as data. A host FP conversion
+	// would quiet a signaling NaN before any guest arithmetic runs.
+	if ((v & 0x7f800000) == 0x7f800000)
+		return (uint64(v >> 31) << 63) | UVAL64(0x7ff0000000000000) |
+			   (uint64(v & 0x007fffff) << 29);
+
+	// Every finite binary32 encoding widens exactly.
 	any_register x;
 	x.i = v;
 	x.d = (double)x.f;
@@ -216,12 +222,11 @@ static inline uint32 fp_store_single_convert(uint64 v)
 		return (uint32)(((v >> 32) & 0xc0000000) | ((v >> 29) & 0x3fffffff));
 	}
 
-	// Handle denormalization (874 <= frS[1 - 11] <= 896
-	// XXX we currently use the native floating-point capabilities
-	any_register x;
-	x.j = v;
-	x.f = (float)x.d;
-	return x.i;
+	// PEM D.7 shifts out the excess bits without rounding. The leading
+	// significand bit becomes explicit before the single subnormal shift.
+	const uint32 sign = uint32(v >> 32) & 0x80000000;
+	const uint32 fraction = (uint32(v >> 29) & 0x007fffff) | 0x00800000;
+	return sign | (fraction >> (897 - exp));
 }
 
 /**
@@ -343,6 +348,24 @@ struct fp_divide_exception_condition {
 
 template<> struct fp_exception_condition<op_fdiv> : fp_divide_exception_condition<double> { };
 
+template<>
+struct fp_exception_condition<op_fres> {
+	static inline uint32 apply(double input) {
+		return is_SNaN(input) ? FPSCR_VXSNAN_field::mask() : 0;
+	}
+};
+
+template<>
+struct fp_exception_condition<op_frsqrte> {
+	static inline uint32 apply(double input) {
+		if (is_NaN(input))
+			return fp_exception_condition<op_fres>::apply(input);
+		// Negative zero raises ZX in the arithmetic, like positive zero.
+		return input < 0 ? FPSCR_VXSQRT_field::mask() : 0;
+	}
+};
+
+
 template< class FP, bool negate >
 struct fp_fma_exception_condition {
 	static inline uint32 apply(FP a, FP b, FP c) {
@@ -374,6 +397,8 @@ struct fp_fma_exception_condition {
 
 template<> struct fp_exception_condition<op_fmadd> : fp_fma_exception_condition<double, false> { };
 template<> struct fp_exception_condition<op_fmsub> : fp_fma_exception_condition<double, true> { };
+template<> struct fp_exception_condition<op_fmadds> : fp_exception_condition<op_fmadd> { };
+template<> struct fp_exception_condition<op_fmsubs> : fp_exception_condition<op_fmsub> { };
 template<> struct fp_exception_condition<op_fnmadd> : fp_fma_exception_condition<double, false> { };
 template<> struct fp_exception_condition<op_fnmsub> : fp_fma_exception_condition<double, true> { };
 

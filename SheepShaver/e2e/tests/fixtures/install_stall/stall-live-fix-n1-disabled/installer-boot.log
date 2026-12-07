@@ -1,0 +1,18 @@
+[UI-AUTH] AF0-LIVE t_ms=0 phase=0 from=none to=0000
+[INSTALL-PSN-FIX] policy enabled=0 source=env hook=aarch64-compile guard=exact-17-words lanes=legacy-jit (NS_NW_INSTALLER_PSN_FIX=0 disables)
+[UI-AUTH] AF0-LIVE t_ms=1546 phase=0 from=0000 to=ffff
+[UI-AUTH] AF0-LIVE t_ms=9297 phase=0 from=ffff to=0000
+[INSTALL-PSN-FIX] summary boundary=ready enabled=0 compile_probes=0 applied=0 already_patched=0 refused_unfetchable=0 refused_target_state=0 refused_write_view=0 status=disabled
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3476
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3489
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=3500
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3500
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=3513
+[APP] frontApp='Drive Setup' modal=1 win=0xe8097b0 title='Drive Setup' ticks=3515
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=3516
+[UI-AUTH] AF0-LIVE HOLD t_ms=69327 phase=0 value=0000 samples=717
+[UI-AUTH] AF0-LIVE HOLD t_ms=129336 phase=0 value=0000 samples=690
+[UI-AUTH] AF0-LIVE HOLD t_ms=189351 phase=0 value=0000 samples=692
+[ATA] reads=2495767 writes=289103 identify=6 init_params=2 read=669 write=59 set_features=6/8 sec_rd=9205 sec_wr=947 bad_cmd=4 aborts=2 berr=0 order=EC@77>91@78>20@79:PASS geom=16/63 slave_sel=27 absent_slave_cmd=0 slave_cmd=742 identify=6 init_params=2 read=669 write=59 sec_rd=9205 sec_wr=947 status=0x50 cmd=0x00 irq=0 pending=0 raises=12897 lowers=12897 media_deferred=0 timing=0x00000000 reads=0
+[INSTALL-PSN-FIX] summary boundary=exit enabled=0 compile_probes=0 applied=0 already_patched=0 refused_unfetchable=0 refused_target_state=0 refused_write_view=0 status=disabled
+[DUMP-DONE] atexit dumps complete

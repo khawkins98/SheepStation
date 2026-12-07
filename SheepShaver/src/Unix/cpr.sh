@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/cpr.sh
+../../../shared/Unix/cpr.sh

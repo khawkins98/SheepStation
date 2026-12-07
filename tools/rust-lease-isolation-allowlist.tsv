@@ -1,0 +1,9 @@
+# Reviewed exceptions for tools/check_rust_lease_isolation.py: non-#[ignore]d SheepStation
+# tests that call TransitionLease::acquire and still run in the parallel cargo-test harness.
+# Columns (TAB-separated): file under SheepStation/src-tauri/src, test name, exact count of
+# acquirer call sites in its body, and why it cannot hit the fork-copied-OFD EAGAIN (#2739).
+# Shrink-only by intent: a new lease test belongs in an isolated worker, not here. The lint
+# fails a stale entry or a changed site count, so adding an acquisition forces re-triage.
+nvram_ownership.rs	lock_symlinks_hardlinks_and_replaced_inode_refuse	3	Negative control of lock-path validation. The symlink and hard-link acquires fail before flock (O_NOFOLLOW open, nlink check), so they take no lock. The single successful acquire is on a freshly created inode in a private temp dir and is never released and reacquired.
+nvram_ownership.rs	inherited_child_probe	1	Child-only probe: returns at once unless NS_TEST_LEASE_FD is set, which only its isolated parent scenario sets when it spawns this test alone with --exact. Its one acquire is the negative control that the inherited lease still excludes (is_err).
+nvram_ownership.rs	crashing_parent_probe	1	Child-only probe: returns at once unless NS_TEST_LEASE_PARENT is set by process_exit_does_not_release_live_grandchild_lease, which spawns it alone with --exact. Its single acquire is on that scenario's private directory and the probe exits without releasing it.

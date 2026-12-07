@@ -1,0 +1,6 @@
+schema_version=1
+git_head=19baf42998f90555a4a67ef11ef05dd3f8cfc6e2
+tracked_worktree=clean
+configure=--enable-sdl-video --enable-sdl-audio --enable-jit --with-sdl2 --without-gtk --without-x --without-esd --with-vdeplug CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib
+binary_sha256=f01dd327f5f283b5761944f88706c77b0d5cf62d46aa74ff8a86885ad410bacf
+binary_size=4421048

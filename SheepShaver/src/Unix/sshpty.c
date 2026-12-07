@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/sshpty.c
+../../../shared/Unix/sshpty.c

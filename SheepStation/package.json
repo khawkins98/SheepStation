@@ -1,0 +1,63 @@
+{
+  "name": "silicon-sheep",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A modern launcher and VM manager for SheepShaver (Mac OS 8/9 emulation)",
+  "license": "GPL-2.0-or-later",
+  "scripts": {
+    "dev": "./tools/measurement-command.sh tauri dev",
+    "build": "./tools/measurement-command.sh tauri build",
+    "build:release": "./tools/build-release.sh",
+    "build:ui-test": "./test/webview/build-ui-test.sh",
+    "build:ui-test:app": "./test/webview/build-ui-test.sh --bundles app",
+    "preview": "vite preview",
+    "vite:dev": "./tools/measurement-command.sh vite",
+    "vite:build": "./tools/measurement-command.sh vite build",
+    "check:production-seams": "./test/check-production-seams.sh",
+    "check:vocabulary": "./test/check-vocabulary.sh",
+    "typecheck": "./tools/measurement-command.sh tsc --noEmit",
+    "test": "cd src-tauri && ../tools/measurement-command.sh cargo test -- --test-threads=1",
+    "test:private-storage": "./test/private-storage.sh",
+    "test:unit": "vitest run",
+    "check": "pnpm test:measurement-lease && pnpm test:package-release && pnpm typecheck && pnpm vite:build && pnpm check:production-seams && pnpm check:vocabulary && pnpm check:native-dialogs && pnpm check:webview-specs && pnpm check:lease-isolation && pnpm test:unit && pnpm test",
+    "check:native-dialogs": "./test/check-native-dialogs.sh",
+    "check:lease-isolation": "python3 ../tools/check_rust_lease_isolation.py",
+    "check:webview-specs": "python3 test/check-webview-specs.py && test/webview/check-lifecycle-contracts.sh",
+    "test:webview": "./test/webview/run-all.sh",
+    "test:measurement-lease": "python3 test/measurement-lease.py",
+    "test:package-release": "python3 test/test_package_release.py"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2",
+    "@tauri-apps/plugin-shell": "^2.3.5",
+    "html2canvas": "^1.4.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@wdio/cli": "9.33.1",
+    "@wdio/globals": "9.33.1",
+    "@wdio/local-runner": "9.33.1",
+    "@wdio/mocha-framework": "9.33.1",
+    "@wdio/tauri-plugin": "1.2.0",
+    "@wdio/tauri-service": "1.2.0",
+    "@wdio/types": "9.33.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.16",
+    "vitest": "^4.1.10",
+    "webdriverio": "9.33.1"
+  },
+  "packageManager": "pnpm@10.12.1+sha512.f0dda8580f0ee9481c5c79a1d927b9164f2c478e90992ad268bbb2465a736984391d6333d2c327913578b2804af33474ca554ba29c04a8b13060a717675ae3ac",
+  "pnpm": {
+    "overrides": {
+      "@wdio/globals": "9.33.1",
+      "@wdio/native-utils": "2.5.0"
+    },
+    "patchedDependencies": {
+      "@wdio/tauri-service@1.2.0": "patches/@wdio__tauri-service@1.2.0.patch"
+    }
+  }
+}

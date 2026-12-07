@@ -1,0 +1,289 @@
+# Offline tests for the `sheep` launch substrate + the APM disk tooling (#355).
+#
+# WHY THIS EXISTS: SheepStation drifted 247 commits without anyone noticing, precisely
+# because no CI job ever built it. tools/test_apm_tool.py had the same problem from the
+# other direction -- it existed but was wired into nothing, so nobody ran it. Anything
+# that can be checked offline should be checked automatically, or it rots silently.
+#
+# Everything here is stdlib-only and needs NO emulator binary, NO GUI session, and NO
+# proprietary assets:
+#   - ss-slot-boot.sh --print-resolved is a pure config query (it explicitly does not
+#     require the binary), so the real committed boot profiles get resolved in CI. That
+#     makes this a drift guard: a profile with a missing parent, an inheritance cycle, or
+#     an asset name absent from assets.toml fails the build.
+#   - the asset resolver is exercised against temp files, never real assets.
+name: Tool tests
+
+# Mirrors the cancellation policy that `chore(ci): run ARM64 drift gates after merge` (d26ab2f3f)
+# gave the other path-filtered workflows: a superseded run is wasted work, and these tests are fast
+# enough that only the newest commit's result is interesting.
+concurrency:
+  group: tool-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RESTORED (#1326): runs on the self-hosted Contabo x86_64 runner, so this no
+# longer spends hosted Actions minutes. See .github/workflows/README.md for
+# which of the eight workflows moved here and why the other four did not.
+# ─────────────────────────────────────────────────────────────────────────────
+# DOCUMENTATION-ONLY CHANGES (EXCEPT THE POKE LEDGER) DO NOT RUN THIS JOB
+# (the most expensive of the four restored gates: its `test-tools-ci` step alone
+# measured 880 s on main at 79d8ab369, roughly half of it the 27 full configure
+# runs in test_configure_addressing, which #1594 made concurrent and which now
+# lives in configure-addressing.yml; the earlier "~145 s" figure here predated
+# that module (#1501). Read the job's own timing rather than this comment before
+# quoting a budget). The `paths` list is an allowlist, so docs/ was already
+# outside it -- but NINE committed Markdown files lived inside these trees when this
+# was written (SheepShaver/tools/boot-profiles/README.md, drift-gates/README.md,
+# guest-file-mapping-probe/README.md, nk-dr-seams/README.md, oracle-corpus/README.md,
+# qemu-observer-patches/README.md, vm-shadow-alias-poc/README.md, the ppc-testresults
+# provenance record (now held only in the private archive), and
+# shared/Unix/Linux/NetDriver/README.md), and editing any one of them used to run
+# the whole suite. The trailing `!**/*.md` closes exactly that hole.
+#
+# WHY THIS IS SAFE, and why it is deliberately not cleverer. GitHub applies these
+# patterns to each changed file with last-match-wins, and runs the workflow if at
+# least one file still matches. So the ONLY run this can skip is one in which
+# every single changed path is Markdown outside the executable poke ledger.
+# A PR that touches one .py and one .md
+# still runs. There is no diff parsing, no filter action, and no job that reports
+# green having scanned nothing -- the run simply does not exist, which is the
+# honest state for "no code changed".
+on:
+  workflow_dispatch:
+    inputs:
+      tool-workers:
+        description: 'Module workers (1 preserves shared-interpreter serial coverage)'
+        type: choice
+        options: ['1', '2', '4']
+        default: '4'
+  # Nightly shared-interpreter serial sweep (mirrors tool-workers=1); PRs and main pushes
+  # run with 4-worker fanout for faster feedback. Placed before push: so test_env_catalogue_parity's
+  # push/pull_request block slicing keeps inspecting only path-filtered event blocks.
+  schedule:
+    - cron: '17 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - "SheepShaver/tools/**"
+      - "SheepShaver/src/**"
+      - "shared/**"
+      - "SheepShaver/Makefile"
+      - "SheepShaver/mk/*.mk"
+      # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
+      # launcher's run-time file references; a change to the list alone must re-run it.
+      - "SheepStation/src-tauri/tauri.conf.json"
+      - "SheepShaver/jit-test/pragmatic*.py"
+      - "SheepShaver/jit-test/test_pragmatic_controls.py"
+      - "SheepShaver/jit-test/run-cpu-lifetime.py"
+      - "SheepShaver/jit-test/conformance_pool.py"
+      - "SheepShaver/jit-test/run-merge-unpack-alias.py"
+      - "SheepShaver/jit-test/gen-altivec-vectors.py"
+      - "tools/gates.sh"
+      # The worker controls which modules execute and how failures propagate.
+      - "tools/unittest_fanout.py"
+      - "tools/test_unittest_fanout.py"
+      # Inventory consumes every workflow's trigger declaration.
+      - ".github/workflows/*.yml"
+      - ".github/workflows/*.yaml"
+      - "!**/*.md"
+      # This Markdown file is executable lint input, including retired rows.
+      - "docs/planning/newsheep/POKE-LEDGER.md"
+      # Active address checker consumes both data and generated manual blocks.
+      - "tools/check_addresses_tsv.py"
+      - "tools/test_check_addresses_tsv.py"
+      # Same reason, for the HANDOFF freshness tripwire: without these two the
+      # checker's own test would not run on a PR that changes only the checker (#1746).
+      - "tools/check_handoff_freshness.py"
+      - "tools/test_handoff_freshness.py"
+      - "docs/newworld-boot/addresses.tsv"
+      - "docs/newworld-boot/ADDRESS-CODEX.md"
+      # Owning catalogue and generated view are executable parity inputs.
+      - "tools/env_inventory.py"
+      - "SheepShaver/docs/diagnostics/instruments.yaml"
+      - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+  pull_request:
+    paths:
+      - "SheepShaver/tools/**"
+      # src/ and shared/ are here on purpose: the profile tests encode a coupling to the C++
+      # gate resolvers (which explicit value equals "unset"), so a change there must re-run them.
+      - "SheepShaver/src/**"
+      - "shared/**"
+      # Standalone host-cpp leaves run fast PR checks in source-contracts.yml instead; keep
+      # main push coverage unfiltered above, and re-include NOTICE.txt because
+      # test_make_guest_tools_disc reads it via make-guest-tools-disc.py.
+      - "!SheepShaver/src/sheepssl/**"
+      - "!SheepShaver/src/Unix/vde_reconnect_test.cpp"
+      - "!shared/Unix/vde_reconnect.h"
+      - "!SheepShaver/tools/guest-tools-launcher/**"
+      - "SheepShaver/tools/guest-tools-launcher/NOTICE.txt"
+      - "SheepShaver/Makefile"
+      - "SheepShaver/mk/*.mk"
+      # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
+      # launcher's run-time file references; a change to the list alone must re-run it.
+      - "SheepStation/src-tauri/tauri.conf.json"
+      - "SheepShaver/jit-test/pragmatic*.py"
+      - "SheepShaver/jit-test/test_pragmatic_controls.py"
+      - "SheepShaver/jit-test/run-cpu-lifetime.py"
+      - "SheepShaver/jit-test/conformance_pool.py"
+      - "SheepShaver/jit-test/run-merge-unpack-alias.py"
+      - "SheepShaver/jit-test/gen-altivec-vectors.py"
+      - "tools/gates.sh"
+      # The worker controls which modules execute and how failures propagate.
+      - "tools/unittest_fanout.py"
+      - "tools/test_unittest_fanout.py"
+      # Inventory consumes every workflow's trigger declaration.
+      - ".github/workflows/*.yml"
+      - ".github/workflows/*.yaml"
+      - "!**/*.md"
+      # This Markdown file is executable lint input, including retired rows.
+      - "docs/planning/newsheep/POKE-LEDGER.md"
+      # Active address checker consumes both data and generated manual blocks.
+      - "tools/check_addresses_tsv.py"
+      - "tools/test_check_addresses_tsv.py"
+      # Same reason, for the HANDOFF freshness tripwire: without these two the
+      # checker's own test would not run on a PR that changes only the checker (#1746).
+      - "tools/check_handoff_freshness.py"
+      - "tools/test_handoff_freshness.py"
+      - "docs/newworld-boot/addresses.tsv"
+      - "docs/newworld-boot/ADDRESS-CODEX.md"
+      # Owning catalogue and generated view are executable parity inputs.
+      - "tools/env_inventory.py"
+      - "SheepShaver/docs/diagnostics/instruments.yaml"
+      - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suite when this exact tree already passed it on a PR
+  # (tree-dedupe.yml states the rule and its limits).  Skipped on pull requests, so a PR pays
+  # no extra job; `!cancelled()` below lets the suite run when this job is skipped or fails.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: tool-tests.yml
+
+  tool-units:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # tomllib (assets.toml parsing) is stdlib from 3.11.
+          python-version: "3.12"
+      - name: diagnostic index matches its owning catalogue (fast fail)
+        # Why first: test_env_catalogue_parity inside the test-tools-ci aggregate
+        # checks the same parity, but only after ~15 minutes on a shared Contabo
+        # runner. #2134 ran 1,586 tests for 936.8 s before failing on exactly
+        # this, and #2121/#2135 hit it too (#2130). This stdlib-only check
+        # takes well under a second. It does not replace the aggregate test,
+        # which stays in place below; it only makes the common failure fast.
+        run: python3 tools/env_inventory.py check-generated
+      - name: fanout runner preserves coverage and failures (fast fail)
+        run: python3 -m unittest discover -s tools -p 'test_unittest_fanout.py' -v
+      # The self-hosted runner has this preinstalled (unprivileged, no sudo)
+      # so this is a no-op there; hosted runners still need it fresh.
+      - name: install clean-room ATA driver assembler
+        run: command -v m68k-linux-gnu-as >/dev/null || (sudo apt-get update && sudo apt-get install -y binutils-m68k-linux-gnu)
+      - name: install Pillow (pinned to the version the UI fixtures were validated on)
+        # The classic-UI fixture tests decode drawn frames, and the screendump
+        # recorder decodes captures, so Pillow is a hard dependency of those
+        # suites -- without it they would error at import/call time rather than
+        # skip. Pinned exactly rather than to a range: these tests assert on
+        # decoded pixel bytes and their hashes, so a different Pillow could
+        # change what "the same picture" hashes to and turn a real regression
+        # into noise (or hide one). 12.2.0 is the version the local 102-test run
+        # passed against, and a cp312 manylinux wheel exists for this runner.
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: "pillow==12.2.0"
+          python3 -c "import PIL; print('PIL.__version__ =', PIL.__version__)"
+          python3 -c "import PIL, sys; sys.exit(0 if PIL.__version__ == '12.2.0' else 1)"
+      - name: install numpy for the exit-RAM corruption scanner
+        # ss-ram-corruption-scan.py vectorises its scans over 256 MiB guest RAM dumps, so numpy
+        # is a hard dependency of it and of test_ss_ram_corruption_scan. That test imports numpy
+        # at module load, so a runner without it ERRORS rather than skipping. Binary wheel only.
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: "numpy>=1.26,<3"
+          python3 -c "import numpy; print('numpy.__version__ =', numpy.__version__)"
+      - name: install lifecycle parser imports
+        # test_sdl2_finder_handoff.py invokes run_newworld.py itself to ask
+        # argparse which --artifact-dir abbreviations it accepts.  The runner
+        # imports these e2e dependencies before parsing, so provision the
+        # minimal declared imports rather than mistaking an import failure for
+        # an unrecognized option or replacing the production probe with a stub.
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check "vncdotool==1.3.0" "imagehash>=4.3"
+          python3 -c "import imagehash, vncdotool; print('lifecycle parser imports available')"
+      - name: Poke defaults and retired-row regression controls
+        run: |
+          python3 SheepShaver/tools/drift-gates/test_gate3_poke_lint.py
+          make -C SheepShaver gate-poke-lint
+      - name: QEMU UI campaign scaffold (ResourceWarning promoted to error)
+        # Deliberately BEFORE the aggregate below. The aggregate carried
+        # #1328's red until it was adjudicated, so a step placed after it would
+        # never have run. Keep the ordering: the next red in that lane must not
+        # be able to hide this suite, and masking the aggregate with
+        # if:always() or continue-on-error is never the fix.
+        run: make -C SheepShaver test-tools-ci-strict
+
+      - name: sheep substrate + apm-tool unit tests
+        # THE MODULE LIST LIVES IN SheepShaver/Makefile (target test-tools-ci),
+        # not here (#1326). This file used to carry a hand-written copy, and the
+        # copy drifted in both directions: test_jit_chain_site_safety was RED
+        # from 4919cd5ba with no job that could run it, and eleven modules were
+        # named here and in no Makefile target, so CI could not be reproduced on
+        # a dev machine. One list cannot drift from itself.
+        #
+        # NO KNOWN REDS. test_c5_ptch_observer's five were adjudicated in #1328
+        # (all verdict (a): the seams moved in branch-local commit 5908b9b89
+        # and this module's assertions were the only ones not updated with
+        # them) and its assertions now name the successor seams, each
+        # mutation-proved. Nothing here is masked.
+        # PRs and main pushes use 4-worker fanout + stateless sharding of the slowest
+        # I/O-bound modules for faster feedback. The nightly schedule (17 3 * * *) and
+        # manual dispatch tool-workers=1 preserve full shared-interpreter serial coverage:
+        # isolated modules/shards cannot detect cross-test state leaks.
+        # Manual dispatch can select 1 (serial), 2, or 4 workers.
+        env:
+          # The aggregate changes directory to SheepShaver/tools before using
+          # this prefix. Keep the ordinary make route for inventory parity.
+          TOOL_UNITTEST_RUNNER: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || inputs.tool-workers == '4') && 'python3 ../../tools/unittest_fanout.py -j 4 --serial test_boot_signature_provenance --shard test_ns_boot_lock:4,test_qemu_rig_probe_policy:4,test_gates_task_portable:4,test_slot_boot_dry_run:2,test_slot_crash_report_retention:2 --' || (github.event_name != 'schedule' && inputs.tool-workers == '2' && 'python3 ../../tools/unittest_fanout.py -j 2 --serial test_boot_signature_provenance --' || '') }}
+        run: make -C SheepShaver test-tools-ci
+
+      - name: tools test inventory distinguishes automatic and manual routes
+        # The guard for the drift above: fails when a module exists that no
+        # Makefile target names, or that has no code-triggered workflow, unless
+        # recorded in the shrink-only backlog. Manual-only routes print CI-GAP.
+        run: make -C SheepShaver test-tool-runner-inventory
+
+      - name: every committed profile resolves and declares known assets
+        working-directory: SheepShaver/tools
+        run: |
+          set -euo pipefail
+          for p in boot-profiles/*.profile; do
+            name=$(basename "$p" .profile)
+            [ "$name" = "_template" ] && continue
+            echo "── $name"
+            ./ss-slot-boot.sh --print-resolved --profile "$name"
+          done
+      - name: sheep CLI is importable and self-describing
+        working-directory: SheepShaver/tools
+        run: |
+          ./sheep --help
+          ./sheep profiles

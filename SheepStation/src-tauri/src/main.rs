@@ -1,0 +1,14043 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod emulator_locator;
+mod engine_identity;
+mod prefs;
+mod rpc_client;
+mod console_frame;
+mod vm;
+mod nvram_ownership;
+mod nvram_cli;
+mod nvram_reset;
+mod manifest_store;
+mod full_state;
+mod native_target;
+mod python_runtime;
+mod volumes;
+mod vde_setup;
+mod system_architecture;
+mod ram_policy;
+mod boot_admission;
+mod shutdown_watch;
+mod newclassic_snapshot;
+mod software_update;
+mod bug_report;
+mod guest_tools;
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Condvar, Mutex};
+use tauri::{Emitter, Manager, State};
+use vm::{CreateVmRequest, VmProfile};
+use boot_admission::LaunchQueueState;
+
+/// The public source repository, the one place the backend names it (#3651).
+///
+/// WHY (technical): the frontend twin is `PROJECT_REPO_URL` in `src/shared/project-links.ts`;
+/// keep the two identical. The private development repository (`khawkins98/NewSheep`) is not
+/// reachable by public users, so nothing the app writes or shows may name it.
+/// WHY (plain): a bug report that tells the user where to file it must name a page they can open.
+///
+/// Limit: the public repository is created at the cutover (#3646). Until then this URL 404s,
+/// including for the maintainer.
+const PROJECT_REPO_URL: &str = "https://github.com/khawkins98/sheepstation";
+
+const NEWWORLD_PRODUCT_PROFILE: &str = "newworld-product";
+const NEWWORLD_NATIVE_PRODUCT_PROFILE: &str = "newworld-native-product";
+const ATI_GRAPHICS_ENV: &[&str] = &[
+    "NS_M18_DEV_ATI",
+    "NS_M18_ATI_APERTURES",
+    "NS_M18_ATI_AGP_TOPOLOGY",
+    "NS_M18_ATI_PM4_2D",
+];
+const ATI_PM4_TRACE_ENV: &str = "NS_M18_ATI_PM4_TRACE";
+const RAGE128PS_IDENTITY_ENV: &str = "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY";
+const RAGE128PS_FINDER_HOSTDATA_ENV: &str = "NS_M18_RAGE128PS_FINDER_HOSTDATA";
+const RAGE128PS_NDRV_ENV: &str = "NS_EXPERIMENTAL_ATI_RAGE128PS_NDRV";
+const RAGE128PS_LOWER_UPLOAD_ENV: &str = "NS_M18_RAGE128PS_LOWER_UPLOAD";
+const RAGE128PS_LARGE_UPLOAD_ENV: &str = "NS_M18_RAGE128PS_LARGE_UPLOAD";
+const RAGE128PS_GEOM_STAGES_ENV: &str = "NS_M18_RAGE128PS_GEOM_STAGES";
+const RAGE128PS_HOST_3D_BACKEND_ENV: &str = "NS_M18_RAGE128PS_3D_BACKEND";
+const RAGE128PS_HOST_3D_DEFER_ENV: &str = "NS_M18_RAGE128PS_3D_DEFER";
+const R100_IDENTITY_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_IDENTITY";
+const R100_NDRV_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_NDRV";
+
+fn apply_newworld_graphics_env(
+    rage128_enabled: bool,
+    r100_enabled: bool,
+    env_vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    // Preserve the user-supplied proprietary driver path before clearing stale adapter state.
+    // R100 must fail explicitly, not boot a Rage 128 while the product still labels it R100.
+    let r100_ndrv = env_vars.get(R100_NDRV_ENV).cloned();
+    // The saved product choice owns the complete device and 2D command path verified by the ATI
+    // gate. Removing every flag when disabled prevents a stale debug overlay from making the UI
+    // say "compatible" while booting a partial ATI machine that the gate never exercised.
+    for key in ATI_GRAPHICS_ENV {
+        env_vars.remove(*key);
+    }
+    // PM4 execution already binds the parser it needs. The separate TRACE flag
+    // is a read-only investigation observer and must not hitchhike on a normal
+    // adapter choice; focused gates can still add it after product resolution.
+    env_vars.remove(ATI_PM4_TRACE_ENV);
+    env_vars.remove(RAGE128PS_IDENTITY_ENV);
+    env_vars.remove(RAGE128PS_FINDER_HOSTDATA_ENV);
+    // Product launches use guest-installed ATI software. The host NDRV and geometry ledger are
+    // oracle-only inputs; scrubbing them prevents a stale diagnostic from changing a normal run.
+    env_vars.remove(RAGE128PS_NDRV_ENV);
+    env_vars.remove(RAGE128PS_LOWER_UPLOAD_ENV);
+    env_vars.remove(RAGE128PS_LARGE_UPLOAD_ENV);
+    env_vars.remove(RAGE128PS_GEOM_STAGES_ENV);
+    env_vars.remove(R100_IDENTITY_ENV);
+    env_vars.remove(R100_NDRV_ENV);
+    if rage128_enabled && r100_enabled {
+        return Err(
+            "Invalid graphics profile: Rage 128 and Radeon R100 cannot both be enabled."
+                .to_string(),
+        );
+    }
+    if !rage128_enabled && !r100_enabled {
+        // Product profiles now default to exact Ps. Explicit Default Display
+        // must therefore publish 0 overlays; merely removing stale caller
+        // values would let the profile default win behind the saved UI choice.
+        for key in ATI_GRAPHICS_ENV {
+            env_vars.insert((*key).to_string(), "0".to_string());
+        }
+        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
+        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
+        env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
+        return Ok(());
+    }
+    for key in ATI_GRAPHICS_ENV {
+        env_vars.insert((*key).to_string(), "1".to_string());
+    }
+    // Keep the serialized booleans and public setting values stable, but author an exact identity.
+    // Otherwise an old `ati_graphics: true` profile can silently fall back to a different Rage 128
+    // board while the product promises the supported 1002:5046 / ATY,Rage128Ps configuration.
+    if rage128_enabled {
+        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "1".to_string());
+        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "1".to_string());
+        env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
+        // The causally verified split upload is owned by the Ps identity in the emulator.
+        // Do not inject broader experiments: lower and non-split large families have not earned
+        // the same frame-level result. The scrub above still removes stale saved opt-ins.
+    }
+    if r100_enabled {
+        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
+        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
+        env_vars.insert(R100_IDENTITY_ENV.to_string(), "1".to_string());
+        let path = r100_ndrv.ok_or_else(|| {
+            "Radeon R100 requires an extracted ATY,Rage6ag NDRV. Set NS_EXPERIMENTAL_ATI_R100_NDRV in Diagnostics before launch.".to_string()
+        })?;
+        if !Path::new(&path).is_file() {
+            return Err(format!(
+                "Radeon R100 NDRV was not found at {path}. Set NS_EXPERIMENTAL_ATI_R100_NDRV to an extracted ATY,Rage6ag PEF."
+            ));
+        }
+        env_vars.insert(R100_NDRV_ENV.to_string(), path);
+    }
+    Ok(())
+}
+const ETHERNET_ADAPTER_ENV: [&str; 3] =
+    ["NS_2853_ETHER_NDRV", "NS_2853_GUEST_IMPORTS", "NS_2853_PCI_PEF"];
+/// SheepSSL (#3725, #3757): the per-Mac emulator pref, read by `EtherInit` at start-up. The app
+/// stores three choices (`vm::apply_sheepssl_choice`): Automatic = no key, so the engine's own
+/// default applies; On = `sheepssl on`; Off = `sheepssl off`. The bridge runs only with slirp.
+const SHEEPSSL_PREF: &str = vm::SHEEPSSL_PREF;
+/// The emulator's environment override for `SHEEPSSL_PREF`. It outranks the pref, so the app
+/// scrubs it from every launch: the Mac's own setting is the app's only switch, and an inherited
+/// or stale debug value must not make the setting say Off while the bridge runs (or the reverse).
+/// Direct and CLI launches keep the variable.
+const SHEEPSSL_ENV: &str = "NS_SHEEPSSL";
+const SHEEPSSL_NEEDS_NAT: &str = "SheepSSL works only with Internet (NAT) networking.";
+const SHEEPSSL_NOT_BUILT: &str =
+    "This SheepShaver engine was built without SheepSSL, so the setting would do nothing.";
+
+/// Whether these prefs give the emulator the slirp backend SheepSSL lives in. Mirrors the
+/// engine's own decision (`sheepssl::decide_switch`: `nonet` or a non-slirp backend => off), so
+/// the app never offers a switch the engine would refuse. It does NOT look at
+/// `ethernet_adapter`: GMAC and host-call Ethernet both sit on the same slirp backend.
+fn sheepssl_network_allowed(prefs: &prefs::PrefsFile) -> bool {
+    prefs.get("ether") == Some("slirp") && prefs.get_bool("nonet") != Some(true)
+}
+
+/// SheepSSL capability and Automatic default from the engine this app would launch
+/// (`engine_identity.rs`). No engine found, or an unreadable one, counts as absent/off.
+fn sheepssl_engine_support() -> engine_identity::SheepSslSupport {
+    emulator_locator::locate_detailed()
+        .map(|located| engine_identity::scan(&located.path).1)
+        .unwrap_or_default()
+}
+
+/// Whether the engine this app would launch was built with SheepSSL (`engine_identity.rs`).
+/// No engine found, or an unreadable one, counts as no: the setting must not claim to work.
+fn sheepssl_engine_built() -> bool {
+    sheepssl_engine_support().contract.is_some()
+}
+
+/// Refuse an explicit On where it would silently do nothing. Automatic and Off are always
+/// accepted: Off must stay reachable (an e2e lane pins it, and a saved On must be clearable after
+/// a Mac leaves Internet (NAT)), and Automatic only defers to the engine, which applies the same
+/// NAT and build conditions itself at start-up.
+fn check_sheepssl_enable(
+    value: &str,
+    prefs: &prefs::PrefsFile,
+    engine_built: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if value != "on" {
+        return Ok(());
+    }
+    if !sheepssl_network_allowed(prefs) {
+        return Err(SHEEPSSL_NEEDS_NAT.into());
+    }
+    if !engine_built() {
+        return Err(SHEEPSSL_NOT_BUILT.into());
+    }
+    Ok(())
+}
+const ETHERNET_PCI_SHA256: &str =
+    "a51e61133ccd21340e2c5bdfe4e487d3b9a4ed31599f790bbda374979be9788d";
+
+fn host_call_supported(profile: &vm::VmProfile, family: Option<&str>, automatic: bool) -> bool {
+    profile.is_native_separate_newworld()
+        && system_architecture::effective(profile) == system_architecture::COHERENT
+        && native_target::NativeTarget::declared(profile.os_target.as_deref()) == Ok(native_target::NativeTarget::MacOs922)
+        && automatic && family == Some("v02.28")
+}
+
+const HOST_CALL_REFUSAL: &str = "Host-call Ethernet requires a Coherent Mac OS 9.2.2 Mac with separate storage and automatic ROM v02.28. Select Apple GMAC in Networking.";
+
+// The adapter owns these three inputs as a unit. The backend (ether) is independent.
+fn apply_ethernet_adapter(
+    choice: Option<&str>,
+    supported: bool,
+    sheep: &Path,
+    vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    for key in ETHERNET_ADAPTER_ENV {
+        vars.remove(key);
+    }
+    if choice != Some("host-call") {
+        return Ok(());
+    }
+    if !supported {
+        return Err(HOST_CALL_REFUSAL.into());
+    }
+    if vars.get("NS_NW_GMAC").is_some_and(|value| value == "0") {
+        return Err("Host-call Ethernet requires the GMAC PCI device. Remove the NS_NW_GMAC override or select Apple GMAC in Networking.".into());
+    }
+    let driver = sheep.with_file_name("ether-ndrv").join("ethernet-pci.pef");
+    // The PCI service and guest wrappers share an ABI. A valid PEF header alone
+    // also accepts the older full-driver experiment, which uses different vectors.
+    if !driver.metadata().is_ok_and(|m| m.is_file() && m.len() == 12964)
+        || vm::disk_sha256(&driver).as_deref() != Ok(ETHERNET_PCI_SHA256)
+    {
+        return Err(format!("Host-call Ethernet driver missing, unreadable, or damaged at {}. Select Apple GMAC in Networking or reinstall SheepStation.", driver.display()));
+    }
+    vars.insert("NS_2853_ETHER_NDRV".into(), "1".into());
+    vars.insert("NS_2853_GUEST_IMPORTS".into(), "1".into());
+    vars.insert("NS_2853_PCI_PEF".into(), driver.to_string_lossy().into_owned());
+    Ok(())
+}
+
+fn apply_host_3d_backend_env(
+    rage128_enabled: bool,
+    backend: Option<&str>,
+    env_vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    // The persisted product choice owns this selector. Scrubbing an incoming diagnostic value
+    // prevents the Configuration UI from saying Automatic while a stale launch overlay forces CPU.
+    env_vars.remove(RAGE128PS_HOST_3D_BACKEND_ENV);
+    // Automatic also owns the graduated queue default. A stale diagnostic
+    // rollback must not leave the UI claiming automatic acceleration while
+    // silently selecting synchronous Metal.
+    env_vars.remove(RAGE128PS_HOST_3D_DEFER_ENV);
+    if !rage128_enabled {
+        return Ok(());
+    }
+    match backend {
+        None | Some("auto") => Ok(()),
+        Some("cpu") => {
+            env_vars.insert(RAGE128PS_HOST_3D_BACKEND_ENV.to_string(), "cpu".to_string());
+            Ok(())
+        }
+        Some(value) => Err(format!(
+            "Invalid host 3D renderer '{value}'; expected 'auto' or 'cpu'."
+        )),
+    }
+}
+
+const ROM_SELECTION_KEYS: &[&str] = &[
+    "NS_SHEEP_ROM_NEWWORLD_921", "NS_SHEEP_ROM_NEWWORLD", "NS_SHEEP_ROM_NEWWORLD_922",
+];
+
+fn selected_product_profile(native: bool, vars: Option<&HashMap<String, String>>) -> Result<&'static str, String> {
+    let selected: Vec<_> = ROM_SELECTION_KEYS.iter().enumerate()
+        .filter(|(_, key)| vars.is_some_and(|v| v.get(**key).is_some_and(|p| !p.is_empty())))
+        .collect();
+    if selected.len() > 1 {
+        return Err("Specify only one NewWorld ROM override.".into());
+    }
+    // Unselected contracts remain available to old explicit diagnostic helpers;
+    // ordinary product launch always resolves one identity before building a command.
+    Ok(match (native, selected.first().map(|(index, _)| *index)) {
+        (true, Some(0)) => "newworld-native-product-v0224",
+        (true, Some(1)) => "newworld-native-product-v0227",
+        (true, Some(2)) => "newworld-native-product-v0228",
+        (false, Some(0)) => "newworld-legacy-product-v0224",
+        (false, Some(1)) => "newworld-legacy-product-v0227",
+        (false, Some(2)) => "newworld-legacy-product-v0228",
+        (true, _) => NEWWORLD_NATIVE_PRODUCT_PROFILE,
+        (false, _) => NEWWORLD_PRODUCT_PROFILE,
+    })
+}
+
+fn publish_rom_environment(command: &mut Command, vars: Option<&HashMap<String, String>>) {
+    // Preflight/slot asset resolution happens before emulator --setenv processing.
+    // Both must read the same validated ROM rather than a global registry fallback.
+    for key in ROM_SELECTION_KEYS {
+        if let Some(path) = vars.and_then(|v| v.get(*key)) {
+            command.env(key, path);
+        } else {
+            command.env_remove(key);
+        }
+    }
+}
+
+fn validate_newworld_env_vars(env_vars: Option<&HashMap<String, String>>) -> Result<(), String> {
+    const LAUNCHER_OWNED: &[&str] = &[
+        "HOME",
+        "NS_SLOT_BINARY",
+        "NS_SLOT_PRESERVE_VNC_PORT",
+        "NS_SLOT_BOOTLOG_LINK",
+        "NS_SLOT_STREAM_BOOTLOG",
+        "NS_SLOT_ROM",
+        "NS_SLOT_CDROM",
+        "NS_SLOT_MEDIA_CDROM",
+        "NS_SLOT_NO_CDROM",
+        "NS_M18_ATA_IMAGE",
+        "NS_M18_ATA_SLAVE_IMAGE",
+        "NS_M18_ATA_SLAVE_REMOVABLE",
+        "NS_M18_ATA_SECONDARY_IMAGE",
+        "NS_M18_ATAPI_IMAGE",
+        "NS_M18_ATAPI_DEVICE",
+        "NS_RPC_DISCOVERY_FILE",
+        "NS_SILICONSHEEP_CONSOLE",
+        "NS_CONSOLE_MANAGED",
+        "NS_SDL_HIDE_WINDOW",
+        "NS_VNC_MACOS_MODIFIERS",
+        "NS_CONSOLE_TRANSPORT",
+        "NS_CONSOLE_OWNER_PID",
+        "NS_M18_ASSET",
+        // Owned only in the persistent (installer/target) boot path (#446/#457), but
+        // reserved universally to avoid ambiguity with a --setenv passthrough override.
+        "NS_M18_OFCI_BOOTPATH",
+        // #2681: the native NVRAM switch is the launcher's typed policy, set only for a
+        // Mac created with the opt-in. A debug env value could otherwise turn the wire on
+        // for a legacy Mac (the engine would refuse for missing options) or select the
+        // unqualified erased-genesis diagnostic for a native one.
+        "NS_NVRAM_NATIVE_WIRE",
+        "NS_NVRAM_NATIVE_WIRE_GENESIS",
+    ];
+
+    if let Some(vars) = env_vars {
+        for key in vars.keys() {
+            if key.is_empty() || key.contains('=') || key.chars().any(char::is_whitespace) {
+                return Err(format!("Invalid environment variable name: '{}'", key));
+            }
+            if key.starts_with("NS_SHEEP_ROM_") && !ROM_SELECTION_KEYS.contains(&key.as_str()) {
+                return Err(format!("Unsupported NewWorld ROM selection variable: {}", key));
+            }
+            if LAUNCHER_OWNED.contains(&key.as_str()) {
+                return Err(format!(
+                    "Environment variable '{}' is owned by the NewWorld launcher",
+                    key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_newworld_preflight_command(
+    sheep: &str,
+    emulator: &str,
+    media: &str,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<Command, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let mut command = Command::new(sheep);
+    command.args(["preflight", "--profile", selected_product_profile(false, env_vars)?, "--media", media]);
+    publish_rom_environment(&mut command, env_vars);
+    if let Some(vars) = env_vars {
+        for (key, value) in vars {
+            if !value.is_empty() {
+                command.env(key, value);
+            }
+        }
+    }
+    command.env("NS_SLOT_BINARY", emulator);
+    Ok(command)
+}
+
+fn apply_console_transport_to_sheep_command(
+    command: &mut Command,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) {
+    match transport {
+        vm::ConsoleTransport::Sdl3 => {
+            command
+                .arg("--setenv")
+                .arg("NS_CONSOLE_MANAGED=1")
+                .arg("--setenv")
+                .arg(format!("NS_CONSOLE_OWNER_PID={}", std::process::id()))
+                .arg("--setenv")
+                .arg("NS_SDL_HIDE_WINDOW=0");
+            if !window_title.is_empty() {
+                command
+                    .arg("--setenv")
+                    .arg(format!("NS_WINDOW_TITLE={window_title}"));
+            }
+        }
+    }
+}
+
+fn scrub_console_transport_env(command: &mut Command) {
+    for key in [
+        "NS_CONSOLE_OWNER_PID",
+        "NS_CONSOLE_MANAGED",
+        "NS_SILICONSHEEP_CONSOLE",
+        "NS_SDL_HIDE_WINDOW",
+        "NS_WINDOW_TITLE",
+        "NS_CONSOLE_TRANSPORT",
+    ] {
+        command.env_remove(key);
+    }
+}
+
+fn build_direct_emulator_command(
+    emulator: &Path,
+    vm_dir: &Path,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) -> Command {
+    let mut c = Command::new(emulator);
+    c.arg(vm_dir.to_str().unwrap_or(".")).current_dir(vm_dir);
+    scrub_console_transport_env(&mut c);
+    c.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+    match transport {
+        vm::ConsoleTransport::Sdl3 => {
+            c.env("NS_CONSOLE_MANAGED", "1")
+                .env("NS_SDL_HIDE_WINDOW", "0");
+            if !window_title.is_empty() {
+                c.env("NS_WINDOW_TITLE", window_title);
+            }
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+fn build_newworld_boot_command(
+    sheep: &str,
+    emulator: &str,
+    media: &str,
+    vm_dir: &Path,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<Command, String> {
+    build_newworld_boot_command_with_transport(
+        sheep,
+        emulator,
+        media,
+        vm_dir,
+        env_vars,
+        vm::ConsoleTransport::Sdl3,
+        "",
+    )
+}
+
+fn build_newworld_boot_command_with_transport(
+    sheep: &str,
+    emulator: &str,
+    media: &str,
+    vm_dir: &Path,
+    env_vars: Option<&HashMap<String, String>>,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) -> Result<Command, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let mut command = Command::new(sheep);
+    command
+        .args(["boot", "--profile", selected_product_profile(false, env_vars)?, "--media", media])
+        // #1065: legacy combined storage remains ATA device 0; this only provisions the
+        // empty packet drive at device 1 so a later RPC can insert media without rebooting.
+        .args(["--env", "NS_M18_ATAPI_DEVICE=1"])
+        .args(["--timeout", "0"])
+        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
+        .args(boot_admission::sheep_boot_admission_args())
+        .args(["--", "--setenv"])
+        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
+        .arg("--setenv")
+        .arg(format!(
+            "NS_RPC_DISCOVERY_FILE={}",
+            vm_dir.join("rpc_socket").to_string_lossy()
+        ));
+    apply_console_transport_to_sheep_command(&mut command, transport, window_title);
+    command
+        .arg("--prefs")
+        .arg(vm_dir.join("prefs"))
+        .args(["--label", "siliconsheep"])
+        .current_dir(vm_dir)
+        .env("NS_SLOT_BINARY", emulator)
+        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
+        .env("NS_SLOT_STREAM_BOOTLOG", "1");
+    if let Some(vars) = env_vars {
+        for (key, value) in vars {
+            if !value.is_empty() {
+                command.arg("--setenv").arg(format!("{}={}", key, value));
+            }
+        }
+    }
+    publish_rom_environment(&mut command, env_vars);
+    Ok(command)
+}
+
+fn build_native_newworld_command(
+    action: &str,
+    sheep: &str,
+    emulator: &str,
+    optical: Option<&str>,
+    target: Option<&str>,
+    system: Option<&str>,
+    exchange: Option<&str>,
+    vm_dir: Option<&Path>,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<Command, String> {
+    build_native_newworld_command_with_transport(
+        action,
+        sheep,
+        emulator,
+        optical,
+        target,
+        system,
+        exchange,
+        vm_dir,
+        env_vars,
+        vm::ConsoleTransport::Sdl3,
+        "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_native_newworld_command_with_transport(
+    action: &str,
+    sheep: &str,
+    emulator: &str,
+    optical: Option<&str>,
+    target: Option<&str>,
+    system: Option<&str>,
+    exchange: Option<&str>,
+    vm_dir: Option<&Path>,
+    env_vars: Option<&HashMap<String, String>>,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) -> Result<Command, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let mut command = Command::new(sheep);
+    command.args([action, "--profile", selected_product_profile(true, env_vars)?]);
+    publish_rom_environment(&mut command, env_vars);
+    if let Some(path) = optical {
+        command.args(["--optical", path]);
+    }
+    if let Some(path) = target {
+        command.args(["--target", path]);
+    }
+    if let Some(path) = system {
+        command.args(["--system", path]);
+    }
+    if let Some(path) = exchange {
+        command.args(["--exchange", path]);
+    }
+    command.env("NS_SLOT_BINARY", emulator);
+    if action == "boot" {
+        let vm_dir = vm_dir.ok_or("Native boot requires a Mac's folder")?;
+        command
+            .args(["--timeout", "0"])
+            // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
+            .args(boot_admission::sheep_boot_admission_args())
+            .args(["--", "--setenv"])
+            .arg(format!("HOME={}", vm_dir.to_string_lossy()))
+            .arg("--setenv")
+            .arg(format!(
+                "NS_RPC_DISCOVERY_FILE={}",
+                vm_dir.join("rpc_socket").to_string_lossy()
+            ));
+        apply_console_transport_to_sheep_command(&mut command, transport, window_title);
+        command
+            .arg("--prefs")
+            .arg(vm_dir.join("prefs"))
+            .args(["--label", "siliconsheep"])
+            .current_dir(vm_dir)
+            .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
+            .env("NS_SLOT_STREAM_BOOTLOG", "1");
+        if let Some(vars) = env_vars {
+            for (key, value) in vars {
+                if !value.is_empty() {
+                    command.arg("--setenv").arg(format!("{}={}", key, value));
+                }
+            }
+        }
+    } else if let Some(vars) = env_vars {
+        for (key, value) in vars {
+            if !value.is_empty() {
+                command.env(key, value);
+            }
+        }
+    }
+    Ok(command)
+}
+
+fn ofci_bootpath(partition: u32) -> String {
+    format!("/pci/mac-io/ata-3/ata-disk@0:{}", partition)
+}
+
+fn legacy_generated_driver_refresh_media(profile: &VmProfile) -> Option<&str> {
+    // TODO(after 2027-02-10): remove this predicate, refresh_legacy_generated_driver(), its call
+    // in spawn_vm(), and their tests. The stale driver existed only in pre-release development
+    // VMs, so six months of dogfood migration is enough; PR #867 records the exact identities,
+    // safety boundary, and evidence (NewSheep PR #867, in the private pre-cutover history).
+    // Keep the current ATA driver and ordinary boot path -- only this launch-time cleanup expires.
+    // Only the historical graft workflow embedded NewSheep's generated ATA driver in a
+    // VM-owned disk. Plain-media VMs own no writable disk, and native-separate VMs may carry a
+    // user-supplied driver; widening this predicate would turn an exact migration into a guess.
+    (profile.machine_target == "newworld"
+        && !profile.is_native_separate_newworld()
+        && profile.active_boot_partition.is_some())
+    .then(|| profile.disk_paths.first().map(String::as_str))
+    .flatten()
+}
+
+fn refresh_legacy_generated_driver(profile: &VmProfile, sheep: &str) -> Result<(), String> {
+    let Some(media) = legacy_generated_driver_refresh_media(profile) else {
+        return Ok(());
+    };
+    let media_path = Path::new(media);
+    let parent = media_path.parent().ok_or_else(|| {
+        format!(
+            "Legacy combined disk has no parent: {}",
+            media_path.display()
+        )
+    })?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staged = parent.join(format!(
+        ".{}.driver-refresh-{}-{}",
+        media_path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        nonce
+    ));
+    let output = Command::new(sheep)
+        .args(["media", "refresh-driver", media, "--output"])
+        .arg(&staged)
+        .args(["--if-needed", "--json"])
+        .output()
+        .map_err(|e| format!("Could not inspect the legacy ATA boot driver: {}", e))?;
+
+    // Exit 3 is an explicit "not a managed NewSheep driver" result. Preserve such media exactly
+    // and boot it as before; proprietary or locally modified drivers are not ours to rewrite.
+    if output.status.code() == Some(3) {
+        let _ = std::fs::remove_file(&staged);
+        return Ok(());
+    }
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&staged);
+        let detail = if output.stderr.is_empty() {
+            String::from_utf8_lossy(&output.stdout)
+        } else {
+            String::from_utf8_lossy(&output.stderr)
+        };
+        return Err(format!(
+            "Could not safely refresh the legacy ATA boot driver: {}",
+            detail.trim()
+        ));
+    }
+    let facts: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("Could not read the ATA driver refresh result: {}", e)
+    })?;
+    if facts.get("changed").and_then(|value| value.as_bool()) != Some(true) {
+        let _ = std::fs::remove_file(&staged);
+        return Ok(());
+    }
+    // The media tool has already verified and fsynced the staged image. A same-directory rename
+    // publishes it atomically, so a crash cannot expose a half-written driver or HFS partition.
+    std::fs::rename(&staged, media_path).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("Could not publish the refreshed ATA boot driver: {}", e)
+    })?;
+    let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+    Ok(())
+}
+
+/// Boot command for a VM created with an installer + target disk (#446/#457): points
+/// NS_M18_ATA_IMAGE directly at the persistent combined disk instead of using `--media`,
+/// which always makes a disposable per-run copy (see sheep media.wrap/clone_or_wrap_for_boot)
+/// -- a VM the user has installed onto needs its writes to actually persist across boots.
+fn build_newworld_persistent_boot_command(
+    sheep: &str,
+    emulator: &str,
+    ata_image: &str,
+    optical: Option<&str>,
+    partition: u32,
+    vm_dir: &Path,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<Command, String> {
+    build_newworld_persistent_boot_command_with_transport(
+        sheep,
+        emulator,
+        ata_image,
+        optical,
+        partition,
+        vm_dir,
+        env_vars,
+        vm::ConsoleTransport::Sdl3,
+        "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_newworld_persistent_boot_command_with_transport(
+    sheep: &str,
+    emulator: &str,
+    ata_image: &str,
+    optical: Option<&str>,
+    partition: u32,
+    vm_dir: &Path,
+    env_vars: Option<&HashMap<String, String>>,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) -> Result<Command, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let mut command = Command::new(sheep);
+    command
+        .args(["boot", "--profile", selected_product_profile(false, env_vars)?])
+        .args(["--env", &format!("NS_M18_ATA_IMAGE={}", ata_image)])
+        .args([
+            "--env",
+            &format!("NS_M18_OFCI_BOOTPATH={}", ofci_bootpath(partition)),
+        ])
+        .args(["--env", "NS_M18_DEV_ATA=1"])
+        // The combined image keeps its exact device-0 path and partition boot identity.
+        // Device 1 is the existing packet model, shared with native-separate launches.
+        .args(["--env", "NS_M18_ATAPI_DEVICE=1"]);
+    if let Some(path) = optical {
+        command.args(["--env", &format!("NS_M18_ATAPI_IMAGE={}", path)]);
+    }
+    command
+        .args(["--timeout", "0"])
+        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
+        .args(boot_admission::sheep_boot_admission_args())
+        .args(["--", "--setenv"])
+        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
+        .arg("--setenv")
+        .arg(format!(
+            "NS_RPC_DISCOVERY_FILE={}",
+            vm_dir.join("rpc_socket").to_string_lossy()
+        ));
+    apply_console_transport_to_sheep_command(&mut command, transport, window_title);
+    command
+        .arg("--prefs")
+        .arg(vm_dir.join("prefs"))
+        .args(["--label", "siliconsheep"])
+        .current_dir(vm_dir)
+        .env("NS_SLOT_BINARY", emulator)
+        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
+        .env("NS_SLOT_STREAM_BOOTLOG", "1");
+    if let Some(vars) = env_vars {
+        for (key, value) in vars {
+            if !value.is_empty() {
+                command.arg("--setenv").arg(format!("{}={}", key, value));
+            }
+        }
+    }
+    publish_rom_environment(&mut command, env_vars);
+    Ok(command)
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+pub struct VmLiveStats {
+    pub timestamp: String,
+    pub blocks: String,
+    pub rate: String,
+    pub compiled: String,
+    pub jnk: String,
+    pub jdr: String,
+    pub jram: String,
+    pub j2i: String,
+    pub rss: String,
+    pub cpu: String,
+    pub warnings: String,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+pub struct VmSignal {
+    pub kind: String,
+    pub payload: String,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+pub struct VmInspectorState {
+    pub stats: VmLiveStats,
+    pub signals: Vec<VmSignal>,
+    pub log_tail: Vec<String>,
+    vde_launch: Option<vde_setup::LaunchReport>,
+    /// #2979: set when the last launch stopped because its boot-admission wait ran out, with the
+    /// launcher's last reason and bound. Kept here, not on the RunningVm, because the Library and
+    /// Console learn of the stop only after the reap has removed that entry. Reset at launch.
+    pub admission_timeout: Option<LaunchQueueState>,
+}
+
+#[derive(Clone)]
+struct ThumbnailStopSignal {
+    stopped: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl ThumbnailStopSignal {
+    fn new() -> Self {
+        Self {
+            stopped: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new((Mutex::new(false), Condvar::new())),
+        }
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.wake;
+        if let Ok(mut flag) = lock.lock() {
+            *flag = true;
+            cvar.notify_all();
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn wait_timeout(&self, duration: std::time::Duration) -> bool {
+        if self.is_stopped() {
+            return true;
+        }
+        let (lock, cvar) = &*self.wake;
+        let Ok(guard) = lock.lock() else {
+            return self.is_stopped();
+        };
+        if *guard {
+            return true;
+        }
+        let _ = cvar.wait_timeout(guard, duration);
+        self.is_stopped()
+    }
+}
+
+struct RunningVm {
+    child: Child,
+    // SheepStation owns this host-timed process alongside the emulator so stop, Restart, and
+    // process-exit all cancel/reap it. Letting an independent player outlive the VM is especially
+    // confusing when a failed boot returns to the Library but its chime keeps playing.
+    startup_sound: Option<HostStartupSound>,
+    console_transport: vm::ConsoleTransport,
+    // When this Mac was started, as milliseconds since the Unix epoch.
+    //
+    // The supervisor owns this rather than the frontend because every window is a separate
+    // WebView with its own module state: the Console's Start wrote the timestamp into the
+    // Console's memory while the Library, the only place that displays elapsed time, had no
+    // entry -- so the readout silently never appeared. It was also lost whenever the Library was
+    // reopened for an already-running Mac. One supervisor, three windows, one answer.
+    launched_at_ms: u64,
+    // A supervisor generation is deliberately distinct from launched_at_ms: wall-clock values
+    // can repeat within a millisecond or move backwards, while stale status replies must never
+    // be accepted as evidence for a later process.
+    run_id: Arc<AtomicU64>,
+    rpc: Option<rpc_client::RpcClient>,
+    /// The RPC client is currently lent out to a long call (#1012).
+    ///
+    /// `rpc: None` normally means "not connected yet", and `ensure_rpc` answers it by
+    /// connecting. That is the wrong answer while the client is merely borrowed: the
+    /// emulator's `rpc_unix` accepts ONE client at a time, so a second socket would sit
+    /// unread in the listen backlog and every call on it would hang. This distinguishes
+    /// the two, so a concurrent caller is refused immediately instead of quietly building
+    /// a connection that can never work.
+    rpc_borrowed: bool,
+    managed_by_sheep: bool,
+    rom_selection: Option<vm::MediaRom>,
+    // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
+    // second SheepStation/acceptance process from trying host-side exchange or backup work.
+    _storage_lock: vm::StorageLock,
+    // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
+    // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
+    env_vars: Option<HashMap<String, String>>,
+    guest_vm_runtime_status: Arc<Mutex<GuestVmRuntimeStatus>>,
+    launch_queue: Arc<Mutex<LaunchQueueState>>,
+    /// #3013: this run's pending Shut Down and what the guest was seen running since. A new
+    /// RunningVm starts with a fresh one (and same-PID Restart resets it in-place), so it never
+    /// outlives the run generation it describes.
+    shutdown_watch: Arc<Mutex<shutdown_watch::ShutdownWatch>>,
+    thumbnail_stop: ThumbnailStopSignal,
+    reader_thread: Option<std::thread::JoinHandle<()>>,
+    event_thread: Option<std::thread::JoinHandle<()>>,
+    thumbnail_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for RunningVm {
+    fn drop(&mut self) {
+        self.thumbnail_stop.stop();
+    }
+}
+
+struct HostStartupSound {
+    child: Option<Child>,
+}
+
+impl HostStartupSound {
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // kill may report InvalidInput when afplay ended between try_wait and kill. Waiting is
+            // still required: a completed child remains a zombie until its owner reaps it.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn reap_if_finished(&mut self) {
+        let finished = self
+            .child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok())
+            .flatten()
+            .is_some();
+        if finished {
+            self.child = None;
+        }
+    }
+}
+
+impl Drop for HostStartupSound {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_host_startup_sound(profile: &VmProfile, vm_dir: &Path) -> Option<HostStartupSound> {
+    let sound_path = vm::startup_sound_path(profile)?;
+    let sound_enabled = prefs::load_prefs(&vm_dir.join("prefs"))
+        .ok()
+        .and_then(|file| file.get_bool("nosound"))
+        != Some(true);
+    if !sound_enabled {
+        return None;
+    }
+
+    // afplay is part of macOS and accepts both RIFF/WAVE and AIFF/AIFC. Using it here keeps this
+    // explicitly launcher-owned and independent of SheepShaver's SDL device: the direct-boot
+    // emulator has no hardware BootROM execution point from which an authentic bong could arise.
+    match Command::new("/usr/bin/afplay")
+        .arg(&sound_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => Some(HostStartupSound { child: Some(child) }),
+        Err(error) => {
+            eprintln!(
+                "[STARTUP-SOUND] could not play '{}': {}",
+                sound_path.display(),
+                error
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_host_startup_sound(_profile: &VmProfile, _vm_dir: &Path) -> Option<HostStartupSound> {
+    None
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VmConsoleTransport {
+    console_transport: String,
+}
+
+/// Live, per-launch evidence for SheepStation's experimental Guest Virtual Memory setting.
+/// `requested` is the exact launch configuration; `observed` is set only when the emulator emits
+/// its existing VM-shadow publication receipt. A running process or forwarded flags alone never
+/// prove that the guest completed Virtual Memory activation.
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestVmRuntimeStatus {
+    run_id: u64,
+    requested: bool,
+    observed: bool,
+    observation: Option<String>,
+    /// #1897: the emulator's `[VM-STATE] state=<name>` receipt for this run, verbatim name.
+    /// `forced-zero` is the diagnostic stub ($B78 = 0): it looks like "VM off" but boots like a
+    /// Mac whose VM failed, with extensions disabled. The UI must say so rather than "off".
+    vm_state: Option<String>,
+    /// #3451: the emulator's startup `[VM-STATE] policy=<name>` receipt (`guest-controlled` or
+    /// `hybrid`), printed once at `ns_architecture_finalize()` before the first guest instruction.
+    /// Kept across same-PID restarts so Gen-2 pre-StartVM does not revert to "Unknown".
+    vm_policy: Option<String>,
+}
+
+/// True for the emulator's flush-thrash advisory (`[JIT-CACHE] warning: ...`, #2601).
+/// Anchored at the start of the line so a guest string or path that merely contains the
+/// text cannot raise the notice.
+fn is_jit_cache_thrash_warning(line: &str) -> bool {
+    line.starts_with("[JIT-CACHE] warning:")
+}
+
+fn parse_vm_state_token(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("[VM-STATE] {key}=");
+    let rest = line.split(&prefix).nth(1)?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// #1897 / #3451: record which Virtual Memory policy and state the emulator reports for this run.
+/// Takes only the token right after `policy=` or `state=`, so bracketed or trailing `source=` /
+/// `default_here=` text (which may contain `=`, `:` or spaces) cannot leak into the UI name.
+fn observe_vm_state(status: &mut GuestVmRuntimeStatus, line: &str) {
+    if let Some(policy) = parse_vm_state_token(line, "policy") {
+        status.vm_policy = Some(policy);
+    }
+    if let Some(state) = parse_vm_state_token(line, "state") {
+        status.vm_state = Some(state);
+    }
+}
+
+const VM_SHADOW_COHERENT_RECEIPT: &str = "[XLATE] VM-SHADOW DECLINED";
+
+/// Return the canonical VM-shadow publication receipt carried by `line`, if any.
+///
+/// Technical: under Coherent Memory (#2871; Routed Memory retired in Phase C) the
+/// software TLB serves the guest's own page tables directly, so the StartVM publication
+/// seam declines any host shadow and prints `[XLATE] VM-SHADOW DECLINED`.
+/// Plain terms: this line means Mac OS reached its Virtual Memory startup handoff.
+fn vm_shadow_publication_receipt(line: &str) -> Option<&'static str> {
+    if line.contains(VM_SHADOW_COHERENT_RECEIPT) {
+        Some(VM_SHADOW_COHERENT_RECEIPT)
+    } else {
+        None
+    }
+}
+
+fn observe_vm_shadow_publication(status: &mut GuestVmRuntimeStatus, line: &str) {
+    // This receipt proves publication only. A later provider failure/refusal must not be recast
+    // as activation/completion, but it cannot erase the fact that publication was observed.
+    if let Some(receipt) = vm_shadow_publication_receipt(line) {
+        status.observed = true;
+        status.observation = Some(receipt.to_string());
+    }
+}
+
+/// #2210: Virtual Memory is explicitly requested by `NS_M18_GUEST_VM_OFF=0` alone. #3451: false
+/// does not mean "VM off" -- under Follow Mac OS nothing is forwarded and the emulator's default
+/// may still be guest-controlled; the `[VM-STATE]` receipt is the authority. The second key of the
+/// old pair, `NS_M18_VECTOR_LANE=0`, disabled a research lane that was already default-off and
+/// has since been deleted from the emulator, so it no longer carries any meaning.
+/// Known display difference: on a New Classic launch apply_guest_vm_env does not run, so a
+/// stale webview overlay carrying only `NS_M18_GUEST_VM_OFF=0` now reports `requested=true`
+/// (before #2210 a half pair reported false). This affects the runtime status display only;
+/// left as is (red-team note on #3378) rather than special-casing New Classic here.
+fn guest_vm_requested(env_vars: Option<&HashMap<String, String>>) -> bool {
+    env_vars.is_some_and(|vars| vars.get("NS_M18_GUEST_VM_OFF").is_some_and(|value| value == "0"))
+}
+
+fn allocate_supervisor_run_id(next_run_id: &AtomicU64) -> u64 {
+    next_run_id.fetch_add(1, Ordering::Relaxed)
+}
+
+const SAMEPID_RESTART_RECEIPT: &str = "[RESTART] machine reset/rebind complete";
+
+/// Technical: #3360 / #3411 / #3507: on an authentic same-PID NewWorld guest Restart,
+/// the emulator process preserves its PID, host leases (`StorageLock`), and `VncReservation`, resetting
+/// memory and device registers in-process and logging `[RESTART] machine reset/rebind complete`.
+/// Advancing `run_id` here mirrors supervisor process relaunch without dropping process custody:
+/// - allocates a new monotonic supervisor `run_id` from the supervisor-wide `next_run_id`,
+/// - stores into per-VM `run_id` with `Release` ordering paired with caller `Acquire`,
+/// - leaves process `launched_at_ms` intact to reflect unbroken supervisor process custody/lifetime,
+/// - resets `GuestVmRuntimeStatus` (`observed = false`) for the incoming generation,
+/// - clears pending `ShutdownWatch`,
+/// - emits dedicated `vm-samepid-restarted` so frontend listeners update launch-times and un-fence
+///   `restartPending` without tearing down or reconnecting the running Mac session.
+/// Plain terms: lets SheepStation track a guest restart that happened inside the same emulator process,
+/// allowing status, activity, and target validation to refresh for the new generation without
+/// getting stuck on the prior boot.
+///
+/// Limits: resets pre-commit `NativeTargetWitness` state (`native_target_witness`) cleanly for
+/// the new generation, without revoking an already-committed Installed manifest transition.
+fn observe_samepid_restart(
+    line: &str,
+    run_id: &AtomicU64,
+    next_run_id: &AtomicU64,
+    status: &Mutex<GuestVmRuntimeStatus>,
+    watch: &Mutex<shutdown_watch::ShutdownWatch>,
+    native_target_witness: &mut native_target::NativeTargetWitness,
+    app: Option<&tauri::AppHandle>,
+    vm_id: &str,
+) -> bool {
+    if !line.starts_with(SAMEPID_RESTART_RECEIPT) {
+        return false;
+    }
+    native_target_witness.reset();
+    let new_run_id = allocate_supervisor_run_id(next_run_id);
+    run_id.store(new_run_id, Ordering::Release);
+    if let Ok(mut st) = status.lock() {
+        st.run_id = new_run_id;
+        st.observed = false;
+        st.observation = None;
+        st.vm_state = None;
+        // Keep `st.vm_policy`: `ns_architecture_finalize()` resolves the process policy once at
+        // startup and `ns_s1_restart_reset()` preserves it without re-printing `[VM-STATE] policy=`.
+    }
+    if let Ok(mut w) = watch.lock() {
+        *w = shutdown_watch::ShutdownWatch::default();
+    }
+    if let Some(app) = app {
+        let _ = app.emit("vm-samepid-restarted", serde_json::json!({ "id": vm_id, "runId": new_run_id }));
+    } else {
+        // #3360 Stage 2 Item 2: in --acceptance launch CLI mode (where app is None),
+        // emit the matching event to stdout so packaged E2E runners observe the in-process restart.
+        acceptance_emit(serde_json::json!({
+            "event": "vm-samepid-restarted",
+            "id": vm_id,
+            "runId": new_run_id,
+        }));
+    }
+    true
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetSupport {
+    available: bool,
+    rom_path: String,
+    detail: String,
+}
+
+struct AppState {
+    running: Mutex<HashMap<String, RunningVm>>,
+    inspector: Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    next_run_id: Arc<AtomicU64>,
+    /// #3013: Macs whose Software Update offer got "Not Now" in THIS app process. Kept in memory
+    /// on purpose: the next launch asks again; only Don't Ask Again is written to the bundle.
+    su_offer_deferred: Mutex<HashSet<String>>,
+    /// Running `(vm_id, run_id)` pairs whose `attach_at_start` writable disks have converged.
+    writable_converged: Mutex<HashMap<String, u64>>,
+    /// Most recently focused or launched SDL3-managed Mac for host menu bar fallback routing.
+    last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
+}
+
+/// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
+/// off. Read-only on each disk, under that Mac's storage lease.
+#[tauri::command]
+fn software_update_offers(state: State<AppState>) -> Vec<software_update::ScheduleOffer> {
+    let (running, reaped_threads): (HashSet<String>, Vec<std::thread::JoinHandle<()>>) = {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+        (running.keys().cloned().collect(), threads)
+    };
+    join_reaped_threads(reaped_threads);
+    let deferred = state.su_offer_deferred.lock().map(|d| d.clone()).unwrap_or_default();
+    software_update::offers(&running, &deferred)
+}
+
+#[tauri::command]
+fn apply_software_update_offer(id: String, state: State<AppState>) -> Result<software_update::ScheduleReceipt, String> {
+    // Held for the whole edit: a Start of this Mac cannot slip in between the running check and
+    // the lease (launch needs this map too), and the lease refuses one that already holds it.
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    software_update::apply_offer(&id, running.contains_key(&id))
+}
+
+#[tauri::command]
+fn defer_software_update_offer(id: String, state: State<AppState>) -> Result<(), String> {
+    state.su_offer_deferred.lock().map_err(|e| e.to_string())?.insert(id);
+    Ok(())
+}
+
+#[tauri::command]
+fn decline_software_update_offer(id: String) -> Result<software_update::ScheduleReceipt, String> {
+    software_update::decline_offer(&id)
+}
+
+#[tauri::command]
+fn list_vms() -> Vec<VmProfile> {
+    vm::list_profiles()
+}
+
+/// Why the library is empty, when it is empty for a bad reason.
+///
+/// `list_vms` cannot carry this: an empty Vec is the correct answer both for a new install and for
+/// a library whose manifest could not be parsed, and the frontend must tell those apart. Showing
+/// "No Virtual Machines" over a damaged manifest invites the user to create one, which is the
+/// action that used to overwrite it.
+#[tauri::command]
+fn library_load_error() -> Option<String> {
+    vm::manifest_unreadable_reason()
+}
+
+#[tauri::command]
+fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
+    if request.machine_target == "newworld" {
+        let native = vm::resolved_newworld_storage_topology(&request)?
+            == Some(vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1);
+        let source = if native && request.target_disk_mode == "existing" {
+            &request.target_disk_path
+        } else {
+            &request.disk_path
+        };
+        let env;
+        if request.rom_override.is_empty() {
+            let binding = resolve_media_rom(source)?;
+            env = media_rom_env(&binding)?;
+            request.rom_path = binding.path.clone();
+            request.media_rom = Some(binding);
+        } else {
+            let binding = resolve_rom_file(&request.rom_override)?;
+            request.rom_path = binding.path.clone();
+            env = media_rom_env(&binding)?;
+        }
+        if native {
+            if request.target_disk_mode == "existing" {
+                run_native_newworld_preflight(None, None, Some(source), None, Some(&env))?;
+            } else {
+                run_native_newworld_preflight(Some(source), None, None, None, Some(&env))?;
+            }
+        } else {
+            run_newworld_preflight(source, Some(&env))?;
+        }
+    }
+    vm::create_profile(&request)
+}
+
+#[tauri::command]
+fn delete_vm(id: String, state: State<AppState>) -> Result<(), String> {
+    delete_vm_when_stopped(&id, &state.running)
+}
+
+fn delete_vm_when_stopped(
+    id: &str,
+    running_vms: &Mutex<HashMap<String, RunningVm>>,
+) -> Result<(), String> {
+    let running = running_vms.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(id) {
+        return Err("Shut down this Mac before deleting it.".to_string());
+    }
+    // Keep launch excluded while the bundle is staged, the manifest is committed, and the staged
+    // files are removed. Otherwise a launch could race between the stopped check and deletion.
+    let result = vm::delete_profile(id);
+    drop(running);
+    result
+}
+
+#[tauri::command]
+fn duplicate_vm(id: String, new_name: String) -> Result<VmProfile, String> {
+    vm::duplicate_profile(&id, &new_name)
+}
+
+#[tauri::command]
+fn mark_vm_installed(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    // Defense-in-depth alongside the frontend's own isRunning check: flipping the boot
+    // target while the installer is still running would make the NEXT launch boot a
+    // possibly-empty/half-installed target instead of the installer (#446/#457).
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before marking it as installed.".to_string());
+    }
+    // Keep the lifecycle lock through backup, partition-map mutation, and manifest commit. A
+    // launch must not start SheepShaver on this disk between the stopped check and the swap.
+    // APFS clonefile makes the normal backup path fast; a fallback copy may delay status polling,
+    // but blocking lifecycle changes is safer than rewriting a live guest disk.
+    let result = mark_vm_installed_stopped(&id);
+    drop(running);
+    result
+}
+
+fn mark_vm_installed_stopped(id: &str) -> Result<VmProfile, String> {
+    let profile = vm::get_profile(id)?;
+    if profile.machine_target == "newworld" && profile.is_native_separate_newworld() {
+        resolve_profile_rom(&profile, Some(profile.system_disk.as_deref().ok_or("No installation target disk")?))?;
+    }
+    vm::mark_vm_installed(id)
+}
+
+#[tauri::command]
+fn boot_native_installer_again(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its startup device.".to_string());
+    }
+    let profile = vm::get_profile(&id)?;
+    let optical = profile
+        .installer_media
+        .as_deref()
+        .ok_or("This Mac no longer has an installer ISO selected.")?;
+    let selected_rom = if profile.machine_target == "newworld" {
+        Some(media_rom_env(&resolve_profile_rom(&profile, Some(optical))?)?)
+    } else {
+        None
+    };
+    run_native_newworld_preflight(Some(optical), None, None, None, selected_rom.as_ref())
+        .map_err(|detail| format!("Installer ISO is unavailable or incompatible:\n{}", detail))?;
+    let result = vm::return_to_native_installer(&id);
+    drop(running);
+    result
+}
+
+#[tauri::command]
+fn locate_native_installer(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its installer ISO.".to_string());
+    }
+    let profile = vm::get_profile(&id)?;
+    let selected_rom = if profile.machine_target == "newworld" {
+        Some(media_rom_env(&resolve_profile_rom(&profile, Some(&path))?)?)
+    } else {
+        None
+    };
+    run_native_newworld_preflight(Some(&path), None, None, None, selected_rom.as_ref())
+        .map_err(|detail| format!("Installer ISO is unavailable or incompatible:\n{}", detail))?;
+    let result = vm::set_native_installer_media(&id, path);
+    drop(running);
+    result
+}
+
+#[tauri::command]
+fn verify_rom(path: String) -> Result<vm::RomInfo, String> {
+    vm::verify_rom(&path)
+}
+
+#[tauri::command]
+fn set_newworld_rom_override(id: String, path: Option<String>, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its ROM selection.".into());
+    }
+    set_newworld_rom_override_stopped(&id, path.as_deref())
+}
+
+fn set_newworld_rom_override_stopped(id: &str, path: Option<&str>) -> Result<VmProfile, String> {
+    let _storage = vm::lock_storage(id)?;
+    let mut profile = vm::get_profile(id)?;
+    if profile.machine_target != "newworld" {
+        return Err("ROM source selection is available only for NewWorld Macs.".into());
+    }
+    profile.rom_override = path.filter(|p| !p.is_empty()).map(String::from);
+    // Validate before committing the choice. Returning to automatic cannot strand
+    // the Mac with a missing boot-volume ROM; users keep their previous selection on error.
+    let binding = resolve_profile_rom(&profile, None)?;
+    ram_policy::validate(&profile, i64::from(profile.ram_mb) * ram_policy::MIB, Some(&binding.family))?;
+    vm::update_metadata(id, |saved| {
+        saved.rom_override = profile.rom_override.clone();
+        saved.rom_path = binding.path.clone();
+        saved.media_rom = if saved.rom_override.is_none() { Some(binding.clone()) } else { None };
+    })?;
+    vm::get_profile(id)
+}
+
+#[tauri::command]
+fn get_target_support(target: String) -> Result<TargetSupport, String> {
+    if target == "oldworld" {
+        return Ok(TargetSupport {
+            available: true,
+            rom_path: String::new(),
+            detail: "Choose an OldWorld Power Macintosh ROM.".to_string(),
+        });
+    }
+    if target != "newworld" {
+        return Err("Unknown target system".to_string());
+    }
+    if let Err(detail) = find_emulator_binary() {
+        return Ok(TargetSupport {
+            available: false,
+            rom_path: String::new(),
+            detail,
+        });
+    }
+
+    let sheep = find_sheep_cli().ok_or(
+        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
+            .to_string(),
+    )?;
+    let _ = sheep;
+    Ok(TargetSupport {
+        available: true,
+        rom_path: String::new(),
+        detail: "Choose universal Mac OS 9.2.2 media. Its own ROM will be read and checked before setup.".to_string(),
+    })
+}
+
+fn resolve_rom_command(mut command: Command) -> Result<vm::MediaRom, String> {
+    let output = command.output()
+        .map_err(|e| format!("Could not inspect the selected ROM: {}", e))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let binding: vm::MediaRom = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Invalid ROM discovery result: {}", e))?;
+    media_rom_env(&binding)?;
+    Ok(binding)
+}
+
+fn resolve_media_rom(path: &str) -> Result<vm::MediaRom, String> {
+    resolve_media_rom_partition(path, None)
+}
+
+fn resolve_media_rom_partition(path: &str, partition: Option<u32>) -> Result<vm::MediaRom, String> {
+    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
+    let mut command = Command::new(sheep);
+    command.args(["rom-from-media", "--media", path, "--json"]);
+    if let Some(index) = partition {
+        command.args(["--partition", &index.to_string()]);
+    }
+    let binding = resolve_rom_command(command)?;
+    validate_discovered_partition(&binding, partition)?;
+    Ok(binding)
+}
+
+fn validate_discovered_partition(binding: &vm::MediaRom, requested: Option<u32>) -> Result<(), String> {
+    // New discovery must publish its actual span. Optional fields exist for old
+    // persisted records/manual files, not as an escape from a new selection.
+    media_rom_env(binding)?;
+    if binding.filesystem == "rom-file" || binding.partition_offset_bytes.is_none()
+        || binding.partition_size_bytes.is_none()
+        || requested.is_some_and(|index| binding.partition_index != Some(index)) {
+        return Err("ROM discovery did not record the selected partition provenance.".into());
+    }
+    Ok(())
+}
+
+fn resolve_rom_file(path: &str) -> Result<vm::MediaRom, String> {
+    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
+    let mut command = Command::new(sheep);
+    command.args(["rom-from-file", "--rom", path, "--json"]);
+    resolve_rom_command(command)
+}
+
+fn media_rom_source(profile: &VmProfile) -> Result<&str, String> {
+    if !profile.is_native_separate_newworld() {
+        return profile.disk_paths.first().map(String::as_str)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| "This Mac has no selected boot media for ROM discovery.".into());
+    }
+    let source = match profile.newworld_boot_role.as_deref() {
+        Some(vm::NEWWORLD_BOOT_INSTALLER) => profile.installer_media.as_deref(),
+        Some(vm::NEWWORLD_BOOT_TARGET_PENDING | vm::NEWWORLD_BOOT_TARGET_FAILED | vm::NEWWORLD_BOOT_INSTALLED)
+            => profile.system_disk.as_deref(),
+        _ => return Err("Unknown boot role; cannot select this Mac's ROM source".into()),
+    };
+    source.filter(|p| !p.is_empty())
+        .ok_or_else(|| "This Mac has no ROM source for its selected boot role".into())
+}
+
+fn explicit_rom_override<'a>(profile: &'a VmProfile, vars: Option<&'a HashMap<String, String>>) -> Result<Option<&'a str>, String> {
+    selected_product_profile(profile.is_native_separate_newworld(), vars)?;
+    // A caller-supplied diagnostic override has precedence over the saved choice.
+    for key in ROM_SELECTION_KEYS {
+        if let Some(path) = vars.and_then(|v| v.get(*key)).filter(|p| !p.is_empty()) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(profile.rom_override.as_deref().filter(|p| !p.is_empty()))
+}
+
+fn resolve_profile_rom(profile: &VmProfile, source: Option<&str>) -> Result<vm::MediaRom, String> {
+    if let Some(path) = explicit_rom_override(profile, None)? {
+        resolve_rom_file(path)
+    } else {
+        let partition = if source.is_none() && !profile.is_native_separate_newworld() {
+            profile.active_boot_partition
+        } else { None };
+        resolve_media_rom_partition(match source { Some(path) => path, None => media_rom_source(profile)? }, partition)
+    }
+}
+
+fn media_rom_env(binding: &vm::MediaRom) -> Result<HashMap<String, String>, String> {
+    // Historical/manual records have no partition geometry. A newly recorded
+    // span must be complete and bounded; partial provenance cannot identify the
+    // extracted source bytes. These checks do not establish guest boot selection.
+    match (binding.partition_index, binding.partition_offset_bytes, binding.partition_size_bytes) {
+        (None, None, None) => {},
+        (index, Some(offset), Some(size)) if binding.filesystem != "rom-file"
+            && offset % 512 == 0 && size % 512 == 0
+            && match index {
+                Some(index) => (1..=4096).contains(&index) && offset > 0,
+                None => offset == 0 && size == binding.source_size,
+            }
+            && size > 0 && offset <= binding.source_size && size <= binding.source_size - offset => {},
+        _ => return Err("The selected ROM has incomplete or invalid partition provenance.".into()),
+    }
+
+    let key = match (binding.asset.as_str(), binding.family.as_str()) {
+        ("rom-newworld-921", "v02.24") => ROM_SELECTION_KEYS[0],
+        ("rom-newworld", "v02.27") => ROM_SELECTION_KEYS[1],
+        ("rom-newworld-922", "v02.28") => ROM_SELECTION_KEYS[2],
+        _ => return Err("The selected ROM has no supported product identity contract.".into()),
+    };
+    Ok(HashMap::from([(key.to_string(), binding.path.clone())]))
+}
+
+fn run_newworld_preflight(
+    media: &str,
+    env_vars: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(), String> {
+    let sheep = find_sheep_cli()
+        .ok_or("SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.")?;
+    let emulator = find_emulator_binary()?;
+    let mut command = build_newworld_preflight_command(&sheep, &emulator, media, env_vars)?;
+    let check = command
+        .output()
+        .map_err(|e| format!("Failed to run NewWorld preflight: {}", e))?;
+    if check.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    Err(format!("{}{}", stdout, stderr).trim().to_string())
+}
+
+fn run_newclassic_preflight(
+    sheep: &str,
+    emulator: &str,
+    system: &str,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    let mut command =
+        system_architecture::build_newclassic_preflight_command(sheep, emulator, system, env_vars);
+    publish_rom_environment(&mut command, env_vars);
+    let check = command
+        .output()
+        .map_err(|e| format!("Failed to run New Classic preflight: {}", e))?;
+    if check.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    Err(format!("{}{}", stdout, stderr).trim().to_string())
+}
+
+fn run_native_newworld_preflight(
+    optical: Option<&str>,
+    target: Option<&str>,
+    system: Option<&str>,
+    exchange: Option<&str>,
+    env_vars: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    let sheep = find_sheep_cli().ok_or(
+        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
+    )?;
+    let emulator = find_emulator_binary()?;
+    let mut command = build_native_newworld_command(
+        "preflight",
+        &sheep,
+        &emulator,
+        optical,
+        target,
+        system,
+        exchange,
+        None,
+        env_vars,
+    )?;
+    let check = command
+        .output()
+        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
+    if check.status.success() {
+        return Ok(());
+    }
+    let detail = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    )
+    .trim()
+    .to_string();
+    Err(detail)
+}
+
+#[tauri::command]
+fn preflight_newworld_media(
+    path: String,
+    rom_override: Option<String>,
+    system_disk_gib: Option<u32>,
+) -> Result<String, String> {
+    // Resolve the size first: an unoffered size is refused before any media work.
+    let system_disk_bytes = vm::native_system_disk_bytes_for(system_disk_gib)?;
+    let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
+        Some(rom) => resolve_rom_file(rom)?,
+        None => resolve_media_rom(&path)?,
+    };
+    run_native_newworld_preflight(
+        Some(&path),
+        None,
+        None,
+        None,
+        Some(&media_rom_env(&binding)?),
+    )?;
+    let capacity = vm::native_system_capacity_summary(system_disk_bytes)?;
+    Ok(format!(
+        "Selected supported {} ROM. Native read-only media and emulator are ready. {}",
+        binding.family, capacity
+    ))
+}
+
+#[tauri::command]
+fn check_system_disk_preformat(path: String) -> vm::SystemDiskPreformatCheck {
+    vm::check_system_disk_preformat(&path)
+}
+
+#[tauri::command]
+fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) -> Result<vm::ImportPlan, String> {
+    let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
+        Some(rom) => resolve_rom_file(rom)?,
+        None => resolve_media_rom(&path)?,
+    };
+    run_native_newworld_preflight(
+        None,
+        None,
+        Some(&path),
+        None,
+        Some(&media_rom_env(&binding)?),
+    )?;
+    vm::import_plan(&path)
+}
+
+fn optical_rpc_status(response: &str) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_str(response)
+        .map_err(|e| format!("Emulator returned invalid optical status: {}", e))?;
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(())
+    } else {
+        Err(value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("The emulator refused the optical-media change")
+            .to_string())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StagedMedia {
+    path: String,
+    volume: String,
+    cached: bool,
+    kind: String,
+    /// What `sheep stage` had to shorten to fit HFS's 31-character filenames.
+    ///
+    /// The Library path shortens instead of offering (the user did not author the
+    /// names inside a downloaded archive and cannot reach into it to change them),
+    /// so this is how the shortening reaches them at all -- the frontend says it
+    /// after the Get, including the caveat that a classic application finds its
+    /// files by name and may not survive one being renamed.
+    ///
+    /// `#[serde(default)]` so an older `sheep` beside a newer app still parses:
+    /// nothing renamed is the honest reading of a producer that cannot report it,
+    /// and it is not worth failing an otherwise complete stage over.
+    #[serde(default)]
+    renamed: Vec<volumes::NameChange>,
+}
+
+/// Run a `sheep ... --json` subcommand and parse the result as `T`.
+///
+/// This is the one place that finds the `sheep` CLI, runs it, and parses its JSON
+/// stdout -- three call sites (`stage_software`, `list_catalog`,
+/// `resolve_catalog_entry`) used to each carry their own copy of this block, along
+/// with their own copy of the "SheepStation launcher runtime not found" error message.
+/// The parse is deliberately tolerant: it takes the last non-empty stdout line
+/// rather than the whole buffer, so a producer that still emits incidental
+/// human-readable progress ahead of its JSON line (today none do, on purpose --
+/// `sheep stage --json` routes its progress to stderr precisely so this doesn't
+/// happen -- but a future subcommand might slip) fails softly instead of every
+/// caller re-inventing its own tolerance, or worse, none.
+/// Parse `stdout` as `T`, taking its last non-empty line rather than the whole
+/// buffer -- split out from `run_sheep_json` so the tolerant-parse behavior can be
+/// unit tested against a fixture without spawning the real `sheep` CLI.
+fn parse_last_json_line<T: serde::de::DeserializeOwned>(
+    stdout: &str,
+    command_desc: &str,
+) -> Result<T, String> {
+    let last_line = stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| format!("{command_desc} produced no output"))?;
+    serde_json::from_str(last_line)
+        .map_err(|e| format!("could not read {command_desc} output: {e}"))
+}
+
+fn run_sheep_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, String> {
+    let sheep = find_sheep_cli().ok_or(
+        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
+            .to_string(),
+    )?;
+    let command_desc = format!("sheep {}", args.join(" "));
+    let output = std::process::Command::new(&sheep)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run {command_desc}: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_last_json_line(&stdout, &command_desc)
+}
+
+#[derive(Default)]
+struct StageOperations(Mutex<HashMap<String, StageOperation>>);
+
+struct StageOperation {
+    pgid: Option<i32>,
+    cancelled: bool,
+    next_child_allowed: bool,
+}
+
+fn begin_stage_operation(operations: &StageOperations, operation_id: &str) -> Result<(), String> {
+    if operation_id.is_empty() {
+        return Err("software operation id is empty".to_string());
+    }
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    if active.contains_key(operation_id) {
+        return Err("software operation id is already active".to_string());
+    }
+    // The lease outlives either child. In particular, the cancelled tombstone remains while the
+    // frontend crosses fetch -> prepare, so a click in that gap cannot be mistaken for "not found"
+    // and then allow preparation to start behind a disabled Cancelling overlay.
+    active.insert(operation_id.to_string(), StageOperation {
+        pgid: None, cancelled: false, next_child_allowed: true,
+    });
+    Ok(())
+}
+
+fn finish_stage_operation(operations: &StageOperations, operation_id: &str) -> Result<(), String> {
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    match active.get(operation_id) {
+        Some(StageOperation { pgid: Some(_), .. }) => {
+            return Err("cannot finish a software operation while its child is active".to_string());
+        }
+        Some(_) => {}
+        None => return Err("software operation id is not active".to_string()),
+    }
+    active.remove(operation_id);
+    Ok(())
+}
+
+fn claim_stage_child(operations: &StageOperations, operation_id: &str, pgid: i32) -> Result<bool, String> {
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    let operation = active.get_mut(operation_id)
+        .ok_or("software operation id is not active")?;
+    if operation.cancelled { return Ok(false); }
+    if !operation.next_child_allowed {
+        return Err("software operation no longer accepts a staging child".to_string());
+    }
+    if operation.pgid.is_some() {
+        return Err("software operation already owns a child".to_string());
+    }
+    operation.pgid = Some(pgid);
+    Ok(true)
+}
+
+fn close_stage_cancellation(operations: &StageOperations, operation_id: &str) -> Result<bool, String> {
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    let operation = active.get_mut(operation_id)
+        .ok_or("software operation id is not active")?;
+    if operation.pgid.is_some() {
+        return Err("cannot close software cancellation while its child is active".to_string());
+    }
+    // This is the atomic prepare-complete boundary. If Cancel won the lock, the caller must not
+    // begin attachment; otherwise no future child exists and pgid=None must mean non-cancellable.
+    // Keeping those meanings explicit prevents reporting accepted while a copy/insert continues.
+    if operation.cancelled { return Ok(false); }
+    operation.next_child_allowed = false;
+    Ok(true)
+}
+
+fn release_stage_child(operations: &StageOperations, operation_id: &str, pgid: i32) -> Result<(), String> {
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    let operation = active.get_mut(operation_id)
+        .ok_or("software operation ownership disappeared before child completion")?;
+    if operation.pgid != Some(pgid) {
+        return Err("software operation child ownership changed before reap".to_string());
+    }
+    operation.pgid = None;
+    Ok(())
+}
+
+fn request_stage_cancellation<F>(
+    operations: &StageOperations,
+    operation_id: &str,
+    signal_group: F,
+) -> Result<bool, String>
+where
+    F: FnOnce(i32) -> Result<(), String>,
+{
+    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
+    let Some(operation) = active.get_mut(operation_id) else { return Ok(false) };
+    match operation.pgid {
+        Some(pgid) => signal_group(pgid).map(|()| {
+            operation.cancelled = true;
+            true
+        }),
+        // Accepted only while another staging child can still be claimed. After preparation the
+        // remaining attachment/insertion has no cancellation owner, so it must return false.
+        None if operation.next_child_allowed => {
+            operation.cancelled = true;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+fn begin_software_operation(operation_id: String, operations: State<StageOperations>) -> Result<(), String> {
+    begin_stage_operation(&operations, &operation_id)
+}
+
+#[tauri::command]
+fn finish_software_operation(operation_id: String, operations: State<StageOperations>) -> Result<(), String> {
+    finish_stage_operation(&operations, &operation_id)
+}
+
+#[tauri::command]
+fn close_software_cancellation(operation_id: String, operations: State<StageOperations>) -> Result<bool, String> {
+    close_stage_cancellation(&operations, &operation_id)
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct StageProgress {
+    version: u8,
+    phase: String,
+    completed: Option<u64>,
+    total: Option<u64>,
+}
+
+fn parse_stage_progress(line: &str) -> Option<StageProgress> {
+    let json = line.strip_prefix("SHEEP_PROGRESS ")?;
+    let progress: StageProgress = serde_json::from_str(json).ok()?;
+    // Unknown versions and impossible counters fail closed as indeterminate.
+    // Passing them through would let a malformed producer manufacture >100% UI.
+    if progress.version != 1 || progress.total == Some(0)
+        || matches!((progress.completed, progress.total), (Some(done), Some(total)) if done > total)
+    {
+        return None;
+    }
+    Some(progress)
+}
+
+fn run_sheep_operation<T: serde::de::DeserializeOwned>(
+    window: tauri::WebviewWindow,
+    operations: State<StageOperations>,
+    operation_id: String,
+    args: Vec<String>,
+) -> Result<T, String> {
+    use std::os::unix::process::CommandExt;
+
+    let sheep = find_sheep_cli().ok_or(
+        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
+            .to_string(),
+    )?;
+    let command_desc = format!("sheep {}", args.join(" "));
+    let mut command = Command::new(&sheep);
+    command.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The operation owns a fresh process group. Cancelling that exact group reaches
+    // sheep and an active unar or native-hfsplus child without touching another stage or Mac.
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|e| format!("could not run {command_desc}: {e}"))?;
+    let pgid = child.id() as i32;
+    match claim_stage_child(&operations, &operation_id, pgid) {
+        Ok(true) => {}
+        Ok(false) => {
+            unsafe { libc::kill(-pgid, libc::SIGTERM); }
+            let _ = child.wait();
+            return Err("__SHEEP_CANCELLED__".to_string());
+        }
+        Err(error) => {
+            unsafe { libc::kill(-pgid, libc::SIGTERM); }
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
+
+    let stdout = child.stdout.take().ok_or("could not capture sheep stdout")?;
+    let stderr = child.stderr.take().ok_or("could not capture sheep stderr")?;
+    let event_id = operation_id.clone();
+    let event_window = window.clone();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut human = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(progress) = parse_stage_progress(&line) {
+                let event_name = format!("software-progress-{event_id}");
+                let _ = event_window.emit_to(event_window.label(),
+                    &event_name, progress);
+            } else {
+                human.push(line);
+            }
+        }
+        human.join("\n")
+    });
+    let stdout_reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stdout).read_to_string(&mut text);
+        text
+    });
+    let status = child.wait().map_err(|e| format!("could not reap {command_desc}: {e}"))?;
+    // Stop publishing the PGID immediately after reap. Reader joins and JSON parsing can take
+    // place during a cancellation click; retaining a dead PGID there could target a later group
+    // that reused the number even though this operation no longer owns a process.
+    release_stage_child(&operations, &operation_id, pgid)?;
+    let stderr = stderr_reader.join().unwrap_or_else(|_| "could not read sheep stderr".into());
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let cancelled = operations.0.lock().map_err(|e| e.to_string())?
+        .get(&operation_id)
+        .ok_or("software operation ownership disappeared before result parsing")?
+        .cancelled;
+    if cancelled {
+        return Err("__SHEEP_CANCELLED__".to_string());
+    }
+    if !status.success() {
+        return Err(stderr.trim().to_string());
+    }
+    parse_last_json_line(&stdout, &command_desc)
+}
+
+#[tauri::command]
+fn cancel_software_operation(operation_id: String, operations: State<StageOperations>) -> Result<bool, String> {
+    #[cfg(feature = "ui-test")]
+    match operation_id.as_str() {
+        "ui-false" => return Ok(false),
+        "ui-error" => return Err("injected cancellation refusal".to_string()),
+        _ => {}
+    }
+    request_stage_cancellation(&operations, &operation_id, |pgid| {
+        // Negative pid targets only this operation-owned process group. The command thread
+        // remains the sole waiter, guaranteeing exactly one reap.
+        let result = unsafe { libc::kill(-pgid, libc::SIGTERM) };
+        if result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(format!("could not cancel software operation: {}", std::io::Error::last_os_error()))
+        }
+    })
+}
+
+#[tauri::command]
+fn stage_software(window: tauri::WebviewWindow, operations: State<StageOperations>,
+                  operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
+    // `volume_name`, when given, is forwarded as `sheep stage --volume-name` so the disc
+    // that lands on the guest's desktop is stamped with the same name the app displays
+    // (the catalogue entry's title, or the dropped/picked file's name) instead of always
+    // falling back to the content-hash cache filename -- see shared/disc-titles.ts on the
+    // JS side, which is the single place that decides what name a title resolves to.
+    run_sheep_operation(window, operations, operation_id,
+        stage_software_args(path, volume_name, &staged_cache_dir()))
+}
+
+/// `sheep stage` arguments. #3712: always name the cache this app reports and clears
+/// (`staged_cache_dir()`). For a normal launch that is exactly `sheep`'s own default,
+/// `~/Library/Application Support/SheepStation/staged`, so nothing changes for users. Under the
+/// `--ui-acceptance --library` override it follows the isolated library, so a UI-test Insert no
+/// longer leaves a 600 MB staged ISO in the maintainer's real Application Support folder.
+fn stage_software_args(path: String, volume_name: Option<String>, cache_dir: &Path) -> Vec<String> {
+    let mut args = vec!["stage".into(), path, "--json".into(), "--progress-json".into(),
+                        "--cache-dir".into(), cache_dir.to_string_lossy().into_owned()];
+    if let Some(name) = volume_name { args.extend(["--volume-name".into(), name]); }
+    args
+}
+
+/// `sheep catalog resolve` arguments; same cache rule as `stage_software_args` (#3712).
+fn catalog_resolve_args(id: String, cache_dir: &Path) -> Vec<String> {
+    vec!["catalog".into(), "resolve".into(), id, "--json".into(), "--progress-json".into(),
+         "--cache-dir".into(), cache_dir.to_string_lossy().into_owned()]
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CatalogEntry {
+    id: String,
+    title: String,
+    source: String,
+    url: String,
+    notes: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum CatalogResolution {
+    Fetched { path: String, cached: bool },
+    Linkout { url: String, reason: String },
+}
+
+#[tauri::command]
+fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
+    run_sheep_json(&["catalog", "list", "--json"])
+}
+
+/// #2207: the host-wide board of emulator runs (`sheep runs --json`, schema sheep-runs/1),
+/// for the developer-only Runs window. Passed through as JSON rather than re-modelled here,
+/// so the app shows exactly the rows and the $AF0 wording the terminal board does -- one
+/// interpretation, owned by sheeplib/runs.py.
+///
+/// Developer tools only, enforced here and not just by hiding the button: the board lists
+/// every agent's processes, command lines and paths on this host. Async + spawn_blocking
+/// because a sync command runs on the main thread, and the window polls every few seconds.
+#[tauri::command]
+async fn list_host_runs() -> Result<serde_json::Value, String> {
+    if !get_developer_tools() {
+        return Err("The Runs window needs Expert mode (App Settings).".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(|| run_sheep_json::<serde_json::Value>(&["runs", "--json"]))
+        .await
+        .map_err(|e| format!("could not list runs: {e}"))?
+}
+
+#[tauri::command]
+fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<StageOperations>,
+                         operation_id: String, id: String) -> Result<CatalogResolution, String> {
+    run_sheep_operation(window, operations, operation_id,
+        catalog_resolve_args(id, &staged_cache_dir()))
+}
+
+#[tauri::command]
+fn insert_runtime_optical(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<VmProfile, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        // WHY reuse instead of reconnecting: rpc_unix owns one accepted client
+        // at a time, and the Console's live-stats channel already occupies it.
+        // A second socket can connect into the listen backlog but will never be
+        // dispatched while that persistent supervisor connection is healthy.
+        ensure_rpc(&mut running, &id)?;
+        let current = running.get_mut(&id).unwrap();
+        insert_runtime_optical_impl(&id, &path, Some(current.rpc.as_mut().unwrap()), current.rom_selection.as_ref())
+    } else {
+        insert_runtime_optical_impl(&id, &path, None, None)
+    }
+}
+
+fn insert_runtime_optical_impl(
+    id: &str,
+    path: &str,
+    mut rpc: Option<&mut rpc_client::RpcClient>,
+    live_rom: Option<&vm::MediaRom>,
+) -> Result<VmProfile, String> {
+    let profile = vm::get_profile(&id)?;
+    if let Some(reason) = profile.optical_device_topology_reason() {
+        return Err(reason);
+    }
+    if !profile.is_installed_newworld() {
+        return Err(
+            "Insert Disc is available after the managed NewWorld system has been verified"
+                .to_string(),
+        );
+    }
+    // Native and combined topologies share the packet drive, but their device-0 ownership is
+    // deliberately different. Validate against the existing backing image without migrating or
+    // rewriting it: changing that identity would invalidate the combined partition-role record.
+    let system = if profile.is_native_separate_newworld() {
+        profile.system_disk.as_deref()
+    } else {
+        profile.disk_paths.first().map(String::as_str)
+    }
+    .ok_or("This Mac has no managed system disk")?;
+    if profile.exchange_disk.is_some() {
+        return Err(
+            // Reported live as raw text: it named three implementation concepts and called
+            // the disk "Exchange Disk" while the window beside it called the same disk
+            // "Removable Disk". Wording matches src/shared/refusals.ts, so the status bar,
+            // the Optical Drive menu and this error all say one sentence.
+            "The removable disk is in the drive. Disconnect it while this Mac is stopped, and you \
+             can put a disc in instead."
+                .to_string(),
+        );
+    }
+    // Inserting a data CD does not change the boot ROM. A live guest may be writing
+    // its system disk, so preflight must use its launch-bound immutable cache entry.
+    // Never rediscover a ROM from a live writable volume or from the inserted CD.
+    let binding = match live_rom {
+        Some(binding) => resolve_rom_file(&binding.path)?,
+        None if rpc.is_some() => return Err("Live optical preflight requires this run's ROM selection.".into()),
+        None => resolve_profile_rom(&profile, None)?,
+    };
+    let selected_rom = Some(media_rom_env(&binding)?);
+    run_native_newworld_preflight(Some(&path), None, Some(system), None, selected_rom.as_ref())
+        .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail))?;
+    if let Some(client) = rpc.as_deref_mut() {
+        let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
+        optical_rpc_status(&response)?;
+    }
+    match vm::set_runtime_optical_media(&id, Some(path.to_string())) {
+        Ok(updated) => Ok(updated),
+        Err(error) if rpc.is_some() => {
+            let rollback = rollback_runtime_optical_guest(
+                rpc.as_deref_mut().unwrap(),
+                profile.runtime_optical_media.as_deref(),
+            );
+            Err(format!(
+                "Could not save the inserted-disc state: {}. {}",
+                error,
+                rollback.unwrap_or_else(|detail| format!(
+                    "Live-drive rollback also failed: {}",
+                    detail
+                ))
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// ------------------------------------------------------------------ Guest Tools (#3757)
+
+/// Refusals for "Insert Guest Tools", worded for the user. src/shared/guest-tools.ts says the
+/// same sentences before the click; these are the backend's own check, so a stale UI cannot
+/// insert into a stopped Mac or over a disc.
+const GUEST_TOOLS_NOT_RUNNING: &str =
+    "Start this Mac first. Guest Tools goes in while Mac OS is running.";
+const GUEST_TOOLS_TRAY_FULL: &str = "Eject the current disc first.";
+
+/// Why Guest Tools cannot go in now, or None. Deliberately bounded: it never ejects anything and
+/// never attaches the disc for the next start. A disc present at startup makes the ROM try to
+/// boot it (docs/dev/SHEEPSSL-BRIDGE-SPIKE.md, "How the app should attach it"), so the only path
+/// is the running Mac's optical-insert RPC.
+fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+    if !running {
+        return Some(GUEST_TOOLS_NOT_RUNNING.into());
+    }
+    if profile.runtime_optical_media.is_some() {
+        return Some(GUEST_TOOLS_TRAY_FULL.into());
+    }
+    if profile.exchange_disk.is_some() {
+        return Some(
+            "The removable disk is in the drive. Disconnect it while this Mac is stopped, and you \
+             can put a disc in instead."
+                .into(),
+        );
+    }
+    None
+}
+
+/// Guest Tools discs live beside the staged-software cache, under the same library root, so a
+/// `--ui-acceptance --library` run keeps them out of the real Application Support folder.
+fn guest_tools_disc_dir() -> std::path::PathBuf {
+    vm::vm_library_path()
+        .parent()
+        .map(|parent| parent.join("guest-tools"))
+        .unwrap_or_else(|| std::path::PathBuf::from("guest-tools"))
+}
+
+/// Whether `path` is one of this app's Guest Tools discs (see `spawn_vm`).
+fn is_guest_tools_disc(path: &Path) -> bool {
+    guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
+}
+
+fn load_guest_tools_bundle() -> Result<guest_tools::Bundle, String> {
+    let dir = guest_tools::locate_bundle_dir()
+        .ok_or("This SheepStation build does not include the Guest Tools disc.")?;
+    guest_tools::Bundle::load(&dir)
+}
+
+/// The per-Mac facts the components' applicability checks read. SheepSSL counts as on only
+/// where the engine would run it: Internet (NAT), an engine carrying the SheepSSL capability
+/// marker, and either an explicit On pref or Automatic (`unset`/`auto`) when the engine carries
+/// `NewSheep-Engine-SheepSSL-Auto/on`.
+fn guest_tools_mac_facts_for(
+    pf: &prefs::PrefsFile,
+    support: engine_identity::SheepSslSupport,
+) -> guest_tools::MacFacts {
+    let network_ok = sheepssl_network_allowed(pf);
+    let pref = pf.get(SHEEPSSL_PREF);
+    guest_tools::MacFacts {
+        sheepssl_on: guest_tools::sheepssl_effective(
+            pref,
+            network_ok,
+            support.contract.is_some(),
+            support.automatic_on,
+        ),
+    }
+}
+
+fn guest_tools_mac_facts(id: &str) -> guest_tools::MacFacts {
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let Ok(pf) = prefs::load_prefs(&prefs_path) else {
+        return guest_tools::MacFacts::default();
+    };
+    guest_tools_mac_facts_for(&pf, sheepssl_engine_support())
+}
+
+#[tauri::command]
+fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
+    let bundle = load_guest_tools_bundle();
+    let profile = vm::get_profile(&id).ok();
+    let seen = profile.as_ref().and_then(|p| p.guest_tools_seen.as_ref());
+    let holding_older = guest_tools::holding_older_disc(
+        profile.as_ref().and_then(|p| p.runtime_optical_media.as_deref()),
+        &guest_tools_disc_dir(),
+        bundle.as_ref().ok(),
+    );
+    guest_tools::status(
+        bundle.as_ref().map_err(String::clone),
+        guest_tools_mac_facts(&id),
+        seen,
+        holding_older,
+    )
+}
+
+/// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
+/// the same runtime optical-insert path the Software Library uses.
+#[tauri::command]
+fn insert_guest_tools(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let profile = vm::get_profile(&id)?;
+    if let Some(reason) = guest_tools_insert_refusal(running.contains_key(&id), &profile) {
+        return Err(reason);
+    }
+    let disc = prepare_guest_tools_disc()?;
+    ensure_rpc(&mut running, &id)?;
+    let current = running.get_mut(&id).unwrap();
+    insert_runtime_optical_impl(
+        &id,
+        &disc.path.to_string_lossy(),
+        Some(current.rpc.as_mut().unwrap()),
+        current.rom_selection.as_ref(),
+    )?;
+    vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
+}
+
+/// Build or reuse this host's disc from the shipped bundle (shared by the command and the
+/// `--acceptance insert-guest-tools` seam, so a live lane measures the same code).
+fn prepare_guest_tools_disc() -> Result<guest_tools::EnsuredDisc, String> {
+    let bundle = load_guest_tools_bundle()?;
+    let inputs = guest_tools::HostInputs::read(guest_tools::sheepssl_state_dir().as_deref());
+    guest_tools::ensure_disc(&bundle, &guest_tools_disc_dir(), &inputs, &staged_images_in_use())
+}
+
+#[tauri::command]
+fn eject_runtime_optical(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        ensure_rpc(&mut running, &id)?;
+        let client = running.get_mut(&id).unwrap().rpc.as_mut().unwrap();
+        eject_runtime_optical_impl(&id, Some(client))
+    } else {
+        eject_runtime_optical_impl(&id, None)
+    }
+}
+
+fn rollback_runtime_optical_guest(
+    client: &mut rpc_client::RpcClient,
+    previous: Option<&str>,
+) -> Result<String, String> {
+    let response = match previous {
+        Some(path) => client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, path)?,
+        None => client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?,
+    };
+    optical_rpc_status(&response)?;
+    Ok("The live drive was restored to its previous state".to_string())
+}
+
+fn eject_runtime_optical_impl(
+    id: &str,
+    mut rpc: Option<&mut rpc_client::RpcClient>,
+) -> Result<VmProfile, String> {
+    let profile = vm::get_profile(&id)?;
+    if profile.runtime_optical_media.is_none() {
+        return Ok(profile);
+    }
+    if let Some(client) = rpc.as_deref_mut() {
+        let response = client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?;
+        optical_rpc_status(&response)?;
+    }
+    match vm::set_runtime_optical_media(&id, None) {
+        Ok(updated) => Ok(updated),
+        Err(error) if rpc.is_some() => {
+            let rollback = rollback_runtime_optical_guest(
+                rpc.as_deref_mut().unwrap(),
+                profile.runtime_optical_media.as_deref(),
+            );
+            Err(format!(
+                "Could not save the ejected-disc state: {}. {}",
+                error,
+                rollback.unwrap_or_else(|detail| format!(
+                    "Live-drive rollback also failed: {}",
+                    detail
+                ))
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// ------------------------------------------------------------------ writable volumes (#1012)
+
+/// Read timeout for the four volume verbs that enter the guest.
+///
+/// Each blocks up to 15 s at the emulator's end waiting for the Process Manager idle seam
+/// (the mechanism itself costs 24-67 ms there; the rest is slack for a busy guest), and
+/// the emulator answers `timeout` itself when the seam does not run in time. So this must
+/// OUTLAST that deadline -- cutting it shorter would abandon the reply mid-frame and turn
+/// a clean `timeout` outcome into a desynchronised socket.
+const VOLUME_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Read timeout for `VOLUME_LIST`, which does NOT enter the guest.
+///
+/// It is a read of the emulator's own drive list plus a bounded VCB queue walk, so it
+/// answers while the guest is busy and has no idle-seam deadline to wait out. This is the
+/// call the Disks pane polls, so it gets a timeout proportionate to what it actually does.
+const VOLUME_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run one call on this Mac's RPC client WITHOUT holding the supervisor's state lock.
+///
+/// The lock is taken twice, briefly: once to lend the client out and once to give it back.
+/// Holding it across the call itself would freeze every other window's VM-state call for
+/// as long as the guest took to answer -- up to twenty seconds for a volume verb, which is
+/// a bug in its own right and ten times what the optical path ever holds.
+///
+/// A call that fails does NOT return the client: the reply may have been abandoned
+/// mid-frame, and this socket is the supervisor's single persistent connection, shared
+/// with the Console's live-stats channel. Dropping it makes the next `ensure_rpc`
+/// reconnect cleanly rather than reading one call's leftovers as the next call's answer.
+fn with_borrowed_rpc<T>(
+    state: &AppState,
+    id: &str,
+    call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let mut client = {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        if !running.contains_key(id) {
+            return Ok(None);
+        }
+        ensure_rpc(&mut running, id)?;
+        let vm = running.get_mut(id).unwrap();
+        vm.rpc_borrowed = true;
+        match vm.rpc.take() {
+            Some(client) => client,
+            None => {
+                vm.rpc_borrowed = false;
+                return Ok(None);
+            }
+        }
+    };
+
+    let result = call(&mut client);
+
+    if let Ok(mut running) = state.running.lock() {
+        if let Some(vm) = running.get_mut(id) {
+            vm.rpc_borrowed = false;
+            if result.is_ok() {
+                vm.rpc = Some(client);
+            }
+        }
+    }
+    result.map(Some)
+}
+
+/// One writable volume as the UI sees it: the manifest's record joined to what the
+/// running emulator reports about it. Facts only -- how a row reads, and what the host
+/// may currently do with the disk, is derived in `src/shared/writable-volumes.ts`, which
+/// can be unit tested without a VM.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WritableVolumeView {
+    path: String,
+    kind: String,
+    label: String,
+    read_only: bool,
+    attach_at_start: bool,
+    handed_over: bool,
+    handover_dir: Option<String>,
+    retained_handover_dir: Option<String>,
+    bytes: u64,
+    /// True once the emulator has a drive for this image.
+    present: bool,
+    /// "mounted" / "not-mounted" / "cannot-measure", or "unknown" when the Mac is not
+    /// running and nothing was measured at all. ATTACHING IS NOT MOUNTING: this is the
+    /// guest's own answer, never an inference from a successful attach.
+    mount_state: String,
+    host_window: bool,
+    drive: i32,
+    volume_name: String,
+    session_only: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WritableVolumesStatus {
+    supported: bool,
+    /// Why not, when `supported` is false. A sentence, ready to show.
+    reason: Option<String>,
+    running: bool,
+    /// The emulator answered `VOLUME_LIST`. False means the Mac is not running, or its
+    /// `.Disk` driver is not open yet -- not that anything failed.
+    measured: bool,
+    driver_open: bool,
+    /// The unit the driver installed at. Reported for the Inspector only: measured -96
+    /// on one profile and -95 on another, so NOTHING may key off it.
+    refnum: i32,
+    window_refusals: u64,
+    /// This Mac was launched with its `.Disk` driver armed.
+    ///
+    /// A Mac that was already running when its first writable volume was created cannot
+    /// take one: the driver is installed from the launch environment, so nothing can be
+    /// attached until it restarts. Without this the pane would show a disk that simply
+    /// never arrives, with no reason given anywhere.
+    armed_at_launch: bool,
+    has_work_disk: bool,
+    /// The sizes the Work Disk prompt offers, so the UI and the validator that will
+    /// refuse the answer cannot disagree about them.
+    work_disk_default_mb: u64,
+    work_disk_min_mb: u64,
+    work_disk_max_mb: u64,
+    volumes: Vec<WritableVolumeView>,
+}
+
+/// Ask the running emulator for its volume list, or `None` when the Mac is not running.
+///
+/// `VOLUME_LIST` does not enter the guest, so it still answers while the guest is busy.
+fn live_volume_listing(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<volumes::VolumeListing>, String> {
+    // An unavailable or borrowed socket is "not measured yet", not a failure, and the
+    // caller says exactly that rather than claiming anything about the disks.
+    let reply = match with_borrowed_rpc(state, id, |client| {
+        client.with_read_timeout(VOLUME_LIST_TIMEOUT, |client| {
+            client.invoke_get_string(rpc_client::METHOD_VOLUME_LIST)
+        })
+    }) {
+        Ok(Some(reply)) => reply,
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    volumes::parse_listing(&reply).map(Some)
+}
+
+/// Run one volume verb against the running emulator.
+///
+/// Returns `None` when the Mac is not running: there is no guest to unmount, no window
+/// to open, and nothing to refuse -- the caller decides what that means for its action.
+fn volume_verb(
+    state: &AppState,
+    id: &str,
+    method: i32,
+    path: &str,
+    read_only: Option<bool>,
+) -> Result<Option<volumes::VolumeStatus>, String> {
+    let reply = with_borrowed_rpc(state, id, |client| {
+        client.with_read_timeout(VOLUME_RPC_TIMEOUT, |client| match read_only {
+            Some(read_only) => {
+                client.invoke_string_int32(method, path, if read_only { 1 } else { 0 })
+            }
+            None => client.invoke_string(method, path),
+        })
+    })?;
+    match reply {
+        Some(reply) => volumes::parse_status(&reply).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn get_writable_volumes_for_state(
+    id: &str,
+    state: &AppState,
+) -> Result<WritableVolumesStatus, String> {
+    let profile = vm::get_profile(id)?;
+    let reason = vm::writable_volumes_reason(&profile);
+    let (running, armed_at_launch) = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        match running.get(id) {
+            Some(vm) => (
+                true,
+                vm.env_vars.as_ref().is_some_and(|vars| {
+                    // Either signal arms the driver: an image to present, or the explicit
+                    // opt-in used when every volume was handed over at launch.
+                    vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
+                        || vars
+                            .get("NS_M18_DISK_CLASSIC")
+                            .is_some_and(|value| value != "0")
+                }),
+            ),
+            None => (false, false),
+        }
+    };
+    let mut listing = if running {
+        live_volume_listing(state, id).unwrap_or(None)
+    } else {
+        None
+    };
+    // Converge rather than run a fixed sequence. Only one volume rides in on the launch
+    // env; the rest are presented here, once the emulator says its `.Disk` driver is
+    // open, and this poll is what the Disks pane already runs. A volume that is refused
+    // (Mac OS busy, driver not ready) is simply still missing at the next poll, so the
+    // attempt repeats without anything having to remember where it got to. One per poll,
+    // because each call can block on the guest's idle seam.
+    if let Some(current) = listing.as_ref() {
+        if current.driver_open {
+            let vm_dir = vm::vm_dir_for(id);
+            let mut attach_error: Option<String> = None;
+            if route_pending_volume_poll(&vm_dir, &profile, current, |record| {
+                attach_recorded_volume(state, id, record).map(|_| ()).map_err(|error| {
+                    attach_error = Some(format!(
+                        "[WARN] pending writable volume attach failed for {} ({}): {}",
+                        id, record.path, error
+                    ));
+                    error
+                })
+            }) {
+                listing = live_volume_listing(state, id).unwrap_or(listing);
+            } else {
+                let diag = attach_error.or_else(|| {
+                    profile.writable_volumes.iter().find_map(|record| {
+                        let installed = current.volumes.iter().any(|e| e.path == record.path && e.installed);
+                        if !installed
+                            && record.attach_at_start
+                            && !record.session_only
+                            && !record.is_handed_over()
+                            && !volume_attachable_at_launch(&vm_dir, record)
+                        {
+                            Some(format!(
+                                "[WARN] pending volume skipped for {} ({}): uncertain={} recovery={}",
+                                id,
+                                record.path,
+                                record.host_ownership_uncertain,
+                                volumes::has_native_recovery_state(&vm_dir, Path::new(&record.path)),
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some(warning) = diag {
+                    if let Ok(mut states) = state.inspector.lock() {
+                        let entry = states.entry(id.into()).or_default();
+                        if entry.signals.last().map(|s| s.payload.as_str()) != Some(warning.as_str()) {
+                            eprintln!("{warning}");
+                            entry.signals.push(VmSignal {
+                                kind: "WARN".into(),
+                                payload: warning,
+                            });
+                            if entry.signals.len() > 100 {
+                                entry.signals.remove(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let volumes: Vec<WritableVolumeView> = profile
+        .writable_volumes
+        .iter()
+        .map(|record| {
+            let live = listing.as_ref().and_then(|listing| {
+                listing
+                    .volumes
+                    .iter()
+                    .find(|entry| entry.path == record.path)
+            });
+            WritableVolumeView {
+                path: record.path.clone(),
+                kind: record.kind.clone(),
+                label: record.label.clone(),
+                read_only: record.read_only,
+                attach_at_start: record.attach_at_start,
+                handed_over: record.is_handed_over(),
+                handover_dir: record.handover_dir.clone(),
+                retained_handover_dir: record.retained_handover_dir.clone(),
+                bytes: record.bytes,
+                present: live.map(|entry| entry.installed).unwrap_or(false),
+                mount_state: live
+                    .map(|entry| entry.mount_state.clone())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                host_window: live.map(|entry| entry.host_window).unwrap_or(false),
+                drive: live.map(|entry| entry.drive).unwrap_or(0),
+                volume_name: live
+                    .map(|entry| entry.volume_name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| record.label.clone()),
+                session_only: record.session_only,
+            }
+        })
+        .collect();
+    Ok(WritableVolumesStatus {
+        supported: reason.is_none(),
+        reason,
+        running,
+        measured: listing.is_some(),
+        driver_open: listing.as_ref().map(|l| l.driver_open).unwrap_or(false),
+        refnum: listing.as_ref().map(|l| l.refnum).unwrap_or(0),
+        window_refusals: listing.as_ref().map(|l| l.window_refusals).unwrap_or(0),
+        armed_at_launch,
+        has_work_disk: profile
+            .writable_volumes
+            .iter()
+            .any(|volume| volume.kind == vm::WRITABLE_VOLUME_WORK_DISK),
+        work_disk_default_mb: vm::WORK_DISK_DEFAULT_MB,
+        work_disk_min_mb: vm::WORK_DISK_MIN_MB,
+        work_disk_max_mb: vm::WORK_DISK_MAX_MB,
+        volumes,
+    })
+}
+
+#[tauri::command]
+fn get_writable_volumes(
+    id: String,
+    state: State<AppState>,
+) -> Result<WritableVolumesStatus, String> {
+    get_writable_volumes_for_state(&id, &state)
+}
+
+fn vm_volume_op_mutex(id: &str) -> std::sync::Arc<Mutex<()>> {
+    use std::sync::OnceLock;
+    static OPS: OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = OPS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = vm::vm_dir_for(id);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+/// Borrow the running Mac's `.storage.lock` lease while supervised in-process, or lock it cleanly when stopped.
+fn with_vm_storage_lease<T>(
+    state: &AppState,
+    id: &str,
+    f: impl FnOnce(&vm::StorageLock) -> Result<T, String>,
+) -> Result<T, String> {
+    let op_mutex = vm_volume_op_mutex(id);
+    let _op_guard = op_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    let running_lease = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running.get(id).map(|vm| vm._storage_lock.clone())
+    };
+    let lease = match running_lease {
+        Some(lease) => lease,
+        None => vm::lock_storage(id)?,
+    };
+    f(&lease)
+}
+
+#[tauri::command]
+fn create_work_disk(
+    id: String,
+    name: String,
+    size_mb: u64,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(&state, &id, |storage_lock| {
+        let profile = vm::create_work_disk_with_lock(&id, &name, size_mb, storage_lock)?;
+        let record = profile
+            .writable_volumes
+            .iter()
+            .find(|volume| volume.kind == vm::WRITABLE_VOLUME_WORK_DISK)
+            .ok_or("The Work Disk was created but not recorded")?
+            .clone();
+        attach_recorded_volume(&state, &id, &record)
+    })
+}
+
+#[tauri::command]
+fn resolve_writable_volume_path(
+    id: String,
+    source_path: String,
+    label: String,
+) -> Result<String, String> {
+    vm::resolve_writable_volume_destination(&id, &source_path, &label)
+}
+
+fn attach_copied_writable_image(
+    state: &AppState,
+    id: &str,
+    source_path: &str,
+    kind: &str,
+    label: &str,
+    read_only: bool,
+    session_only: bool,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(state, id, |storage_lock| {
+        let (_, record) = vm::materialize_writable_image_with_lock(
+            id,
+            source_path,
+            kind,
+            label,
+            read_only,
+            session_only,
+            storage_lock,
+        )?;
+        let attached = attach_recorded_volume(state, id, &record);
+        if session_only {
+            let still_running = state
+                .running
+                .lock()
+                .map(|running| running.contains_key(id))
+                .unwrap_or(false);
+            if !still_running {
+                let _ = vm::prune_session_only_volumes_with_lock(id, storage_lock);
+            }
+        }
+        attached
+    })
+}
+
+#[tauri::command]
+fn attach_library_volume(
+    id: String,
+    source_path: String,
+    label: String,
+    read_only: bool,
+    session_only: Option<bool>,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    attach_copied_writable_image(
+        &state,
+        &id,
+        &source_path,
+        vm::WRITABLE_VOLUME_LIBRARY,
+        &label,
+        read_only,
+        session_only.unwrap_or(false),
+    )
+}
+
+fn attach_local_writable_volume_for_state(
+    id: &str,
+    source_path: &str,
+    label: &str,
+    read_only: bool,
+    session_only: bool,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    attach_copied_writable_image(
+        state,
+        id,
+        source_path,
+        vm::WRITABLE_VOLUME_LOCAL,
+        label,
+        read_only,
+        session_only,
+    )
+}
+
+#[tauri::command]
+fn attach_local_writable_volume(
+    id: String,
+    source_path: String,
+    label: String,
+    read_only: bool,
+    session_only: bool,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    attach_local_writable_volume_for_state(
+        &id,
+        &source_path,
+        &label,
+        read_only,
+        session_only,
+        &state,
+    )
+}
+
+/// Present an already-recorded volume to the guest.
+///
+/// ATTACH DOES NOT MEAN MOUNTED. The reply comes back as soon as the drive exists and
+/// the `diskEvt` is posted; the File Manager mounts on its own schedule, and the UI
+/// learns that it did by polling `get_writable_volumes` for `mountState`.
+fn attach_recorded_volume(
+    state: &AppState,
+    id: &str,
+    record: &vm::WritableVolume,
+) -> Result<volumes::VolumeActionResult, String> {
+    volumes::verify_native_hfsplus(Path::new(&record.path))?;
+    match volume_verb(
+        state,
+        id,
+        rpc_client::METHOD_VOLUME_ATTACH,
+        &record.path,
+        Some(record.read_only),
+    )? {
+        Some(status) => Ok(status.into()),
+        None => Ok(volumes::VolumeActionResult::offline(&record.path)),
+    }
+}
+
+fn prepare_explicit_volume_attach(
+    id: &str,
+    mut record: vm::WritableVolume,
+    reconcile: impl FnOnce(&std::path::Path) -> Result<bool, String>,
+    persist: impl Fn(&str, &vm::WritableVolume) -> Result<(), String>,
+) -> Result<vm::WritableVolume, String> {
+    if reconcile(std::path::Path::new(&record.path))? {
+        record.host_ownership_uncertain = false;
+        persist(id, &record)?;
+    }
+    if record.host_ownership_uncertain {
+        return Err("This disk is quarantined because macOS did not confirm its last detach. Quit SheepStation, detach the image in Disk Utility, then reconnect it; it will not be exposed to two writers.".to_string());
+    }
+    Ok(record)
+}
+
+#[tauri::command]
+fn attach_writable_volume(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(&id)?;
+    let record = vm::find_writable_volume(&profile, &path)?;
+    let vm_dir = vm::vm_dir_for(&id);
+    let mut record = prepare_explicit_volume_attach(
+        &id,
+        record,
+        |image| volumes::reconcile_native_recovery(&vm_dir, image),
+        |id, record| vm::replace_writable_volume(id, record).map(|_| ()),
+    )?;
+    if record.is_handed_over() {
+        return Err(
+            "This disk is open on this computer. Put it back before presenting it to the Mac."
+                .to_string(),
+        );
+    }
+    if !record.attach_at_start {
+        record.attach_at_start = true;
+        vm::replace_writable_volume(&id, &record)?;
+    }
+    attach_recorded_volume(&state, &id, &record)
+}
+
+fn detach_writable_volume_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(id)?;
+    let mut record = vm::find_writable_volume(&profile, path)?;
+    let result: volumes::VolumeActionResult =
+        match volume_verb(state, id, rpc_client::METHOD_VOLUME_DETACH, path, None)? {
+            Some(status) => status.into(),
+            None => volumes::VolumeActionResult::offline(path),
+        };
+    // A busy refusal leaves the volume exactly where it was, so the manifest must not
+    // record an intent the Mac declined.
+    if result.ok {
+        record.attach_at_start = false;
+        vm::replace_writable_volume(id, &record)?;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn detach_writable_volume(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    detach_writable_volume_for_state(&id, &path, &state)
+}
+
+#[tauri::command]
+fn forget_writable_volume(
+    id: String,
+    path: String,
+    delete_image: bool,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(&state, &id, |storage_lock| {
+        let record = vm::find_writable_volume(&vm::get_profile(&id)?, &path)?;
+        if record.has_retained_recovery() {
+            return Err(format!(
+                "'{}' still has saved host changes. Retry them or explicitly discard them before removing this disk.",
+                record.label
+            ));
+        }
+        let detached = detach_writable_volume_for_state(&id, &path, &state)?;
+        if detached.busy || !detached.ok {
+            return Ok(detached);
+        }
+        vm::forget_writable_volume_with_lock(&id, &path, delete_image, storage_lock)?;
+        Ok(detached)
+    })
+}
+
+#[tauri::command]
+fn discard_retained_handover(id: String, path: String) -> Result<(), String> {
+    vm::discard_retained_handover(&id, &path).map(|_| ())
+}
+
+/// One host write at a time per Mac.
+///
+/// Two native mounts against one HFS+ volume would interleave catalog and bitmap updates
+/// with nothing serialising them, which is the same class of damage the coherence window
+/// exists to prevent -- just between two host writers instead of host and guest.
+fn with_volume_host_access_lease<T>(
+    state: &AppState,
+    id: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    with_vm_storage_lease(state, id, |_| f()).map_err(|err| {
+        if err.contains("Another storage transition is active") {
+            "Another operation is already using this Mac's disks. Wait for it to finish and try again."
+                .to_string()
+        } else {
+            err
+        }
+    })
+}
+
+fn quarantine_volume(id: &str, path: &str) -> Result<(), String> {
+    let mut profile = vm::get_profile(id)?;
+    let mut quarantined = vm::find_writable_volume(&profile, path)?;
+    quarantined.host_ownership_uncertain = true;
+    quarantined.attach_at_start = false;
+    // Persist the nonrecursive safety state before attempting cleanup. A detach may keep
+    // failing, but that is exactly when restart must continue withholding the image; trying
+    // reconciliation first used to recurse here and lose the actionable quarantine update.
+    profile = vm::replace_writable_volume(id, &quarantined)?;
+
+    for record in &mut profile.writable_volumes {
+        match volumes::reconcile_native_recovery(
+            &vm::vm_dir_for(id),
+            std::path::Path::new(&record.path),
+        ) {
+            Ok(true) => {
+                record.host_ownership_uncertain = false;
+                vm::replace_writable_volume(id, record)?;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                return Err(format!(
+                    "SheepStation withheld '{}' while reconciling interrupted native ownership: {}",
+                    record.label, error
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a native host operation before any caller may close its guest window.
+///
+/// The operation and cleanup are separate because a copy/export/delete error describes user
+/// work, while a cleanup error says macOS may still own the device. Cleanup must win when both
+/// fail, and callers may proceed to WINDOW_CLOSE only after this returns `Ok`. The callback is
+/// also the deterministic application seam for faults that must not be induced on real disks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeVolumeFlow {
+    QuickDrop,
+    HandOver,
+    PutBackDelete,
+    PutBackCopy,
+}
+
+fn run_native_volume_command_phase<T>(
+    flow: NativeVolumeFlow,
+    id: &str,
+    path: &str,
+    operation: Result<T, String>,
+    cleanup: Result<(), String>,
+    quarantine: impl FnOnce(&str, &str) -> Result<(), String>,
+    close_window: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    let uncertain = cleanup.err().or_else(|| {
+        operation
+            .as_ref()
+            .err()
+            .filter(|error| error.contains("ownership is uncertain"))
+            .cloned()
+    });
+    if let Some(error) = uncertain {
+        return match quarantine(id, path) {
+            Ok(()) => Err(error),
+            Err(save) => Err(format!(
+                "{} The retained native recovery identity will withhold this image at launch, but its profile quarantine could not be recorded ({}). Detach the image in Disk Utility before reconnecting it.",
+                error, save
+            )),
+        };
+    }
+    match (flow, operation) {
+        // Hand Over deliberately keeps a successful window open while the host owns the
+        // folder. An ordinary export failure returns the unchanged disk instead. Ownership
+        // uncertainty returned above is the sole case that may not reach this callback.
+        (NativeVolumeFlow::HandOver, Ok(value)) => Ok(value),
+        (NativeVolumeFlow::HandOver, Err(error)) => {
+            close_window()?;
+            Err(error)
+        }
+        // Put Back's delete pass must detach before the copy pass can take a fresh native
+        // mount. Closing here would expose the half-applied plan to the guest.
+        (NativeVolumeFlow::PutBackDelete, result) => result,
+        // Quick Drop gives the disk straight back even when the copy itself fails: confirmed
+        // cleanup means macOS no longer owns it, and retaining the window would strand an
+        // ordinary failed drop off the Mac. Ownership uncertainty returned above is the only
+        // Quick Drop outcome that may suppress WINDOW_CLOSE.
+        (NativeVolumeFlow::QuickDrop, result) => {
+            close_window()?;
+            result
+        }
+        // Put Back Copy may retain its already-handed-over window after an ordinary copy error
+        // so the user can fix the host folder and retry. It closes only after the copy succeeds;
+        // widening Quick Drop to this retry policy would incorrectly strand its disk.
+        (NativeVolumeFlow::PutBackCopy, result) => {
+            let value = result?;
+            close_window()?;
+            Ok(value)
+        }
+    }
+}
+
+/// The host write, in one place: open the coherence window, write, close it.
+///
+/// The window is `PBUnmountVol` -> host write -> re-present, measured at 0.213 s
+/// end to end. Writing without it is not a smaller version of this: from a clean
+/// volume, one 4 KB guest file after an unwindowed host write measured 141 structural
+/// violations, with every guest call returning err=0 throughout.
+///
+/// `write` runs with the guest denied block access to the volume, and owns one private
+/// native mount. The exact device must detach before the guest can regain the disk.
+fn with_host_write_window<T>(
+    state: &State<AppState>,
+    id: &str,
+    path: &str,
+    write: impl FnOnce() -> Result<T, String>,
+) -> Result<Result<T, volumes::VolumeActionResult>, String> {
+    let opened = volume_verb(state, id, rpc_client::METHOD_VOLUME_WINDOW_OPEN, path, None)?;
+    if let Some(status) = opened.as_ref() {
+        if !status.ok {
+            // refused-busy above all: an open file on the volume. Ordinary and
+            // expected -- the Finder's Desktop Manager writes to these volumes at
+            // moments the user cannot predict. Nothing was written, and nothing is
+            // retried into a forced unmount.
+            return Ok(Err(status.clone().into()));
+        }
+    }
+    // install_tree_onto_volume includes its exact-device detach. Resolve that ownership
+    // result before this function reaches the only WINDOW_CLOSE call below.
+    let closed_status = std::cell::RefCell::new(None);
+    let outcome = run_native_volume_command_phase(
+        NativeVolumeFlow::QuickDrop,
+        id,
+        path,
+        write(),
+        Ok(()),
+        quarantine_volume,
+        || {
+            let closed = volume_verb(
+                state,
+                id,
+                rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                path,
+                None,
+            )?;
+            *closed_status.borrow_mut() = closed;
+            Ok(())
+        },
+    )?;
+    match closed_status.into_inner() {
+        Some(status)
+            if !status.ok && !matches!(status.outcome.as_str(), volumes::OUTCOME_ALREADY) =>
+        {
+            Ok(Err(status.into()))
+        }
+        _ => Ok(Ok(outcome)),
+    }
+}
+
+/// Quick drop: put host files on a volume and give it straight back to the Mac.
+///
+/// ONE WINDOW PER DROP, not per file. A watcher that synced on every change would
+/// unmount and re-present the volume every few hundred milliseconds -- visible on the
+/// Mac's desktop, and colliding constantly with the busy refusal. Batching is not a
+/// simplification here, it is the design.
+fn ensure_drop_allowed(record: &vm::WritableVolume) -> Result<(), String> {
+    if record.read_only {
+        return Err(format!(
+            "'{}' is presented to the Mac as a read-only disk, so nothing can be put on it. Reconnect it as writable first.",
+            record.label
+        ));
+    }
+    if record.is_handed_over() {
+        return Err(format!(
+            "'{}' is open on this computer. Add the files to its folder instead.",
+            record.label
+        ));
+    }
+    if record.has_retained_recovery() {
+        return Err(format!(
+            "'{}' has saved host changes. Retry or discard those changes before adding files; the disk was not changed.",
+            record.label
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn drop_files_on_volume(
+    id: String,
+    path: String,
+    files: Vec<String>,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(&id)?;
+    let record = vm::find_writable_volume(&profile, &path)?;
+    ensure_drop_allowed(&record)?;
+    if files.is_empty() {
+        return Err("Choose at least one file to copy.".to_string());
+    }
+    volumes::require_host_hfs_tools()?;
+    with_volume_host_access_lease(&state, &id, || {
+        // The manifest may have entered retained recovery while this direct command waited for
+        // the storage lock. Recheck at the mutation boundary, independent of UI button state.
+        ensure_drop_allowed(&vm::find_writable_volume(&vm::get_profile(&id)?, &path)?)?;
+    // The whole drop is staged into one folder first, WITH resource forks, and then
+    // handed to the native HFS+ copier in a single pass. That is what makes a classic Mac
+    // application survive the trip: `ditto --rsrc --extattr` preserves
+    // the resource fork plus Finder type/creator. A data-fork-only copy can look
+    // successful while destroying a classic application whose code lives in that fork.
+    let staging = vm::vm_dir_for(&id).join(format!(
+        ".volume-drop-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| format!("Could not prepare the files for copying: {}", e))?;
+
+    let stage = (|| -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        // De-duplicated ACROSS the drop, not one name at a time. Two files whose long
+        // names truncate to the same thing are one file on an HFS volume, and the second
+        // copy silently replaces the first -- so the whole set shares one `taken` set.
+        // `preview_drop_name_changes` runs the same helper over the same order, which is
+        // what makes the offer the user accepted match what is then written.
+        let mut taken = std::collections::BTreeSet::new();
+        for file in &files {
+            let source = std::path::PathBuf::from(file);
+            if source.is_dir() {
+                return Err(format!(
+                    "'{}' is a folder. Drop the files inside it, or use \u{201c}Open on This Mac\u{201d} to work with the whole disk.",
+                    source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone())
+                ));
+            }
+            if !source.is_file() {
+                return Err(format!("'{}' is not a file.", file));
+            }
+            let name = source
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or("That file's name cannot be read.")?;
+            // HFS+ retains the host identity up to its 255-code-unit limit. Mac OS 9
+            // may display a derived 31-byte name (#1044), but shortening the stored
+            // name here would make a host roundtrip lossy. Case collisions still
+            // cannot coexist on the case-insensitive product volume.
+            let guest_name = name.to_string();
+            if guest_name.contains(':') || guest_name.contains('\0') {
+                return Err(format!(
+                    "'{}' contains a character HFS+ cannot store.",
+                    name
+                ));
+            }
+            if !taken.insert(guest_name.to_lowercase()) {
+                return Err(format!(
+                    "'{}' collides case-insensitively with another file in this drop.",
+                    name
+                ));
+            }
+            volumes::stage_file_with_forks(&source, &staging.join(&guest_name))?;
+            names.push(guest_name);
+        }
+        Ok(names)
+    })();
+    let names = match stage {
+        Ok(names) => names,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+
+    let image = path.clone();
+    let staging_for_write = staging.clone();
+    let written = with_host_write_window(&state, &id, &path, move || {
+        volumes::install_tree_onto_volume(&staging_for_write, std::path::Path::new(&image))?;
+        Ok(names)
+    });
+    let _ = std::fs::remove_dir_all(&staging);
+    let written = written?;
+    match written {
+        Err(refusal) => Ok(refusal),
+        Ok(written) => {
+            let mut result = volumes::VolumeActionResult::offline(&path);
+            result.volume_name = record.label.clone();
+            result.message = match written.len() {
+                1 => format!("'{}' is on {} now.", written[0], record.label),
+                n => format!("{} items are on {} now.", n, record.label),
+            };
+            result.files = written;
+            Ok(result)
+        }
+    }
+    })
+}
+
+/// What a drop would have to rename before the Mac would take it.
+///
+/// Pure name arithmetic over the dropped paths, so it needs no disk, no HFS tools and no
+/// coherence window: it can be asked the moment the files are chosen, which is the whole
+/// point -- the answer arrives while the user is still thinking about this drop rather
+/// than at put-back time, an hour later, with the disk stranded off the Mac.
+#[tauri::command]
+fn preview_drop_name_changes(files: Vec<String>) -> Result<Vec<volumes::NameChange>, String> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|file| {
+            std::path::Path::new(file)
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file.clone())
+        })
+        .collect();
+    // Long names are retained on HFS+; Mac OS 9's derived display name is #1044.
+    volumes::plan_hfsplus_name_changes_for_names(&names)
+}
+
+/// What a put-back would have to rename before the Mac would take the folder.
+///
+/// Read-only. It does not touch the volume, the coherence window or the disk image, so a
+/// user who cancels the offer is left exactly where they were, with the disk still open
+/// on this computer and every file still under the name they gave it.
+#[tauri::command]
+fn preview_put_back_name_changes(
+    id: String,
+    path: String,
+) -> Result<Vec<volumes::NameChange>, String> {
+    let profile = vm::get_profile(&id)?;
+    let record = vm::find_writable_volume(&profile, &path)?;
+    let folder = match record.handover_dir.as_deref() {
+        Some(folder) => std::path::PathBuf::from(folder),
+        // Not an error: nothing is handed over, so nothing needs renaming.
+        None => return Ok(Vec::new()),
+    };
+    volumes::plan_hfsplus_name_changes(&folder)
+}
+
+/// Rename the hand-over folder's contents to names classic Mac OS can hold.
+///
+/// Called ONLY after the user has seen the list and said yes. It renames on the HOST
+/// side, before the put-back runs, so the ordinary put-back path stays exactly as it
+/// was -- and so the file the user then looks for in the Finder is under the name the
+/// dialog showed them, not a third one invented deeper in the pipeline.
+///
+/// Nothing here can collide with what the hand-over exported: every name that came off
+/// the volume already fits, so only host-added files are ever renamed and the manifest
+/// the put-back diffs against stays valid.
+#[tauri::command]
+fn apply_put_back_name_changes(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<Vec<volumes::NameChange>, String> {
+    let profile = vm::get_profile(&id)?;
+    let record = vm::find_writable_volume(&profile, &path)?;
+    let folder = match record.handover_dir.as_deref() {
+        Some(folder) => std::path::PathBuf::from(folder),
+        None => return Ok(Vec::new()),
+    };
+    with_volume_host_access_lease(&state, &id, || {
+        let needed = volumes::plan_hfsplus_name_changes(&folder)?;
+        if needed.is_empty() {
+            Ok(Vec::new())
+        } else {
+            volumes::apply_selected_name_changes(&folder, &needed)
+        }
+    })
+}
+
+/// Hand the disk to this computer: take it off the Mac and open its contents in a
+/// host folder.
+///
+/// While handed over the volume is NOT on the Mac. That is honest to the mechanism
+/// rather than a limitation worked around: the coherence window is exactly "the guest
+/// does not have this volume", and holding it open for as long as the user is editing
+/// is the same thing a physical disk does when you carry it to the other machine.
+fn ensure_volume_handover_allowed(record: &vm::WritableVolume) -> Result<(), String> {
+    if record.session_only {
+        return Err(
+            "This disk is attached for this session only and cannot be opened on this computer."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hand_over_volume(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(&id)?;
+    let mut record = vm::find_writable_volume(&profile, &path)?;
+    ensure_volume_handover_allowed(&record)?;
+    if record.is_handed_over() {
+        let mut result = volumes::VolumeActionResult::offline(&path);
+        result.outcome = volumes::OUTCOME_ALREADY.to_string();
+        result.folder = record.handover_dir.clone();
+        return Ok(result);
+    }
+    if let Some(folder) = record.retained_handover_dir.as_deref() {
+        return Err(format!(
+            "'{}' has saved host changes in '{}'. Retry or remove those saved changes before opening the disk here again.",
+            record.label, folder
+        ));
+    }
+    volumes::require_host_hfs_tools()?;
+    with_volume_host_access_lease(&state, &id, || {
+    let folder = vm::vm_dir_for(&id)
+        .join("handover")
+        .join(vm::handover_folder_name(&record));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("Could not make a folder for this disk: {}", e))?;
+
+    // The window OPENS here and stays open until the disk is put back.
+    let opened = volume_verb(
+        &state,
+        &id,
+        rpc_client::METHOD_VOLUME_WINDOW_OPEN,
+        &path,
+        None,
+    )?;
+    if let Some(status) = opened.as_ref() {
+        if !status.ok {
+            let _ = std::fs::remove_dir_all(&folder);
+            return Ok(status.clone().into());
+        }
+    }
+    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let exported = (|| -> Result<(Vec<volumes::HandoverEntry>, Vec<String>), String> {
+        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        let mut entries = Vec::new();
+        let mut skipped = Vec::new();
+        volumes::hfs_export_tree(home.path(), ":", &folder, 0, &mut entries, "", &mut skipped)?;
+        Ok((entries, skipped))
+    })();
+    let detached = volumes::hfs_unmount(home.path());
+    drop(home);
+
+    let exported = run_native_volume_command_phase(
+        NativeVolumeFlow::HandOver,
+        &id,
+        &path,
+        exported,
+        detached,
+        quarantine_volume,
+        || {
+            let _ = volume_verb(
+                &state,
+                &id,
+                rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                &path,
+                None,
+            );
+            Ok(())
+        },
+    );
+    let (entries, skipped) = match exported {
+        Ok(value) => value,
+        Err(error) => {
+            // An attach/cleanup uncertainty owns the coherence window. Ordinary export
+            // errors may put the disk back; uncertain host ownership categorically may not.
+            if error.contains("ownership is uncertain") {
+                let _ = std::fs::remove_dir_all(&folder);
+                return Err(error);
+            }
+            let _ = std::fs::remove_dir_all(&folder);
+            let _ = std::fs::remove_file(volumes::handover_manifest_path(&folder));
+            return Err(error);
+        }
+    };
+    let manifest = volumes::handover_manifest_path(&folder);
+    std::fs::write(
+        &manifest,
+        serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Could not record what this disk holds: {}", e))?;
+
+    record.handover_dir = Some(folder.to_string_lossy().into_owned());
+    record.attach_at_start = false;
+    persist_handover_record(&id,&record,&folder,|| {
+        match volume_verb(&state,&id,rpc_client::METHOD_VOLUME_WINDOW_CLOSE,&path,None)? {
+            Some(status) if !status.ok => Err(status.sentence()),
+            _ => Ok(()),
+        }
+    })?;
+
+    let mut result = volumes::VolumeActionResult::offline(&path);
+    result.volume_name = record.label.clone();
+    result.folder = Some(folder.to_string_lossy().into_owned());
+    result.message = if skipped.is_empty() {
+        format!(
+            "'{}' is on this computer now. It is not on the Mac until you put it back.",
+            record.label
+        )
+    } else {
+        format!(
+            "'{}' is on this computer now. Left on the disk: {}.",
+            record.label,
+            skipped.join(", ")
+        )
+    };
+    Ok(result)
+    })
+}
+
+// Keep the typed publication result until cleanup policy is decided. A visible
+// manifest may already name this folder: deleting it would lose referenced data.
+fn persist_handover_record(
+    id: &str,
+    record: &vm::WritableVolume,
+    folder: &Path,
+    close: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let cleanup = crate::nvram_ownership::PreparedPath::capture(folder);
+    let sidecar = volumes::handover_manifest_path(folder);
+    let sidecar_cleanup = crate::nvram_ownership::PreparedPath::capture(&sidecar);
+    match vm::replace_writable_volume_checked(id,record){
+        Ok(_)=>Ok(()),
+        Err(error) if error.preserve_preparation()=>Err(format!("{}. Exported contents and the host ownership window are preserved at {}; settle the library publication before another transition.",error,folder.display())),
+        Err(error)=>{
+            if let Err(close_error)=close(){return Err(format!("Could not record the hand-over ({error}) or confirm the disk's return ({close_error}). Exported contents remain at {}.",folder.display()));}
+            if !cleanup.as_ref().is_some_and(|w| w.unchanged()) || !sidecar_cleanup.as_ref().is_some_and(|w| w.unchanged()) {
+                return Err(format!("Could not record the hand-over ({error}); export identity changed, so all named contents are preserved at {}.", folder.display()));
+            }
+            std::fs::remove_dir_all(folder).map_err(|cleanup|format!("Could not record the hand-over ({error}); disk return succeeded but exported contents remain at {}: {cleanup}",folder.display()))?;
+            let manifest=volumes::handover_manifest_path(folder);
+            if let Err(cleanup)=std::fs::remove_file(&manifest){if cleanup.kind()!=std::io::ErrorKind::NotFound{return Err(format!("Could not record the hand-over ({error}); the disk returned, but its export record remains at {}: {cleanup}",manifest.display()));}}
+            Err(format!("Could not record the hand-over ({error}). The disk returned and the private export preparation was removed."))
+        }
+    }
+}
+
+/// Put the disk back on the Mac: write the host folder's contents back and close the
+/// coherence window.
+#[tauri::command]
+fn put_volume_back(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(&id)?;
+    let mut record = vm::find_writable_volume(&profile, &path)?;
+    let folder = match record.handover_dir.as_deref() {
+        Some(folder) => std::path::PathBuf::from(folder),
+        None => return Err(format!("'{}' is already on the Mac.", record.label)),
+    };
+    volumes::require_host_hfs_tools()?;
+    with_volume_host_access_lease(&state, &id, || {
+    // Recheck under the host lock: the read-only preview and the click are separated by
+    // user time, so Finder may add a name between them. This must precede even planning
+    // removals; otherwise a late Python encoding refusal can follow real HFS deletions.
+    let name_preflight = match volumes::plan_hfsplus_name_changes(&folder) {
+        Err(error) => Some(error),
+        Ok(changes) if !changes.is_empty() => Some(
+            "The filenames changed after the rename preview. Check them again before putting the disk back; nothing was written."
+                .to_string(),
+        ),
+        Ok(_) => None,
+    };
+    if let Some(name_error) = name_preflight {
+        return recover_refused_put_back(
+            &mut record,
+            &path,
+            &folder,
+            &name_error,
+            &vm::disk_sha256(std::path::Path::new(&path))?,
+            || {
+                volume_verb(
+                    &state,
+                    &id,
+                    rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                    &path,
+                    None,
+                )
+            },
+            |updated| vm::replace_writable_volume_checked(&id, updated).map(|_| ()),
+        );
+    }
+    let manifest = volumes::handover_manifest_path(&folder);
+    let exported: Vec<volumes::HandoverEntry> = std::fs::read(&manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let present = volumes::scan_handover_folder(&folder)?;
+    let plan = volumes::plan_put_back(&exported, &present);
+
+    // Freeze the accepted inventory before touching HFS. This makes a changed link or
+    // special object a clean refusal, rather than discovering it after deletions have
+    // already made the guest volume only partly match the preview.
+    let staging = if plan.copy_files.is_empty() && plan.create_directories.is_empty() {
+        None
+    } else {
+        let staging = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".put-back-staging"))?;
+        volumes::stage_handover_inventory(&folder, &present, staging.path())?;
+        Some(staging)
+    };
+
+    // Two passes, and they cannot be merged. Remove absent items on one exclusive native
+    // mount, detach it, then let the metadata-preserving tree copy own a fresh mount.
+    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let removed = (|| -> Result<(), String> {
+        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        // Removals first, so a folder replaced by a file of the same name works.
+        for relative in &plan.delete_files {
+            volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
+        }
+        for relative in &plan.delete_directories {
+            volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
+        }
+        Ok(())
+    })();
+    let detached = volumes::hfs_unmount(home.path());
+    drop(home);
+
+    if detached.is_err() {
+        return run_native_volume_command_phase(
+            NativeVolumeFlow::PutBackDelete,
+            &id,
+            &path,
+            removed,
+            detached,
+            quarantine_volume,
+            || Ok(()),
+        )
+        .map(|_| unreachable!("uncertain cleanup became successful"));
+    }
+
+    let applied = removed.and_then(|_| {
+        let Some(staging) = staging.as_ref() else {
+            return Ok(Vec::new());
+        };
+        volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(&path))?;
+        Ok(plan.copy_files.clone())
+    });
+
+    let closed_status = std::cell::RefCell::new(None);
+    let applied = run_native_volume_command_phase(
+        NativeVolumeFlow::PutBackCopy,
+        &id,
+        &path,
+        applied,
+        Ok(()),
+        quarantine_volume,
+        || {
+            let closed = volume_verb(
+                &state,
+                &id,
+                rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                &path,
+                None,
+            )?;
+            *closed_status.borrow_mut() = closed;
+            Ok(())
+        },
+    )?;
+    let written = applied;
+
+    record.handover_dir = None;
+    record.attach_at_start = true;
+    vm::replace_writable_volume(&id, &record)?;
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_file(&manifest);
+
+    let mut result: volumes::VolumeActionResult = match closed_status.into_inner() {
+        Some(status) => status.into(),
+        None => volumes::VolumeActionResult::offline(&path),
+    };
+    if result.ok {
+        result.message = format!(
+            "'{}' is back on the Mac ({} items written, {} removed).",
+            record.label,
+            written.len(),
+            plan.delete_files.len() + plan.delete_directories.len()
+        );
+    }
+    result.volume_name = record.label.clone();
+    result.files = written;
+    Ok(result)
+    })
+}
+
+fn recover_refused_put_back<Close, Persist>(
+    record: &mut vm::WritableVolume,
+    path: &str,
+    folder: &std::path::Path,
+    name_error: &str,
+    baseline: &str,
+    close: Close,
+    persist: Persist,
+) -> Result<volumes::VolumeActionResult, String>
+where
+    Close: FnOnce() -> Result<Option<volumes::VolumeStatus>, String>,
+    Persist: FnOnce(&vm::WritableVolume) -> Result<(), crate::manifest_store::CommitError>,
+{
+    // Commit the fail-closed, guest-owned recovery record before re-presentation. If this
+    // write fails the close is never attempted, so restart still sees truthful host ownership.
+    // If close is uncertain, restart attaches the unchanged image and retained state blocks
+    // every destructive path until the user resolves it explicitly.
+    let prior = record.clone();
+    record.handover_dir = None;
+    record.retained_handover_dir = Some(folder.to_string_lossy().into_owned());
+    record.retained_baseline_sha256 = Some(baseline.to_string());
+    record.attach_at_start = true;
+    if let Err(error) = persist(record) {
+        // The visible record may already be the retained-recovery generation.
+        // Keep local state aligned with it and retain the host folder/window.
+        if !error.is_visible(){*record = prior;}
+        return Err(error.into());
+    }
+    let closed = match close() {
+        Ok(closed) => closed,
+        Err(error) => {
+            let mut result = volumes::VolumeActionResult::offline(path);
+            result.ok = false;
+            result.outcome = volumes::OUTCOME_NAME_REFUSED_REPRESENT_FAILED.to_string();
+            result.folder = Some(folder.to_string_lossy().into_owned());
+            result.message = format!(
+                "{} Re-presentation could not be confirmed: {} The saved changes remain retryable and the unchanged disk will be offered again at the next start.",
+                name_error, error
+            );
+            return Ok(result);
+        }
+    };
+    if let Some(status) = closed {
+        if !status.ok && !matches!(status.outcome.as_str(), volumes::OUTCOME_ALREADY) {
+            let mut result: volumes::VolumeActionResult = status.into();
+            result.outcome = volumes::OUTCOME_NAME_REFUSED_REPRESENT_FAILED.to_string();
+            result.folder = Some(folder.to_string_lossy().into_owned());
+            result.message = format!(
+                "{} Re-presentation was refused: {} The saved changes remain retryable and the unchanged disk will be offered again at the next start.",
+                name_error, result.message
+            );
+            return Ok(result);
+        }
+    }
+    let mut result = volumes::VolumeActionResult::offline(path);
+    result.ok = false;
+    result.outcome = volumes::OUTCOME_NAME_REFUSED.to_string();
+    result.volume_name = record.label.clone();
+    result.folder = record.retained_handover_dir.clone();
+    result.message = format!(
+        "{} The unchanged disk is back on the Mac. Your host changes are preserved in '{}'; rename the unsupported characters there, then choose Retry Saved Changes.",
+        name_error,
+        folder.display()
+    );
+    Ok(result)
+}
+
+/// Retry host changes retained after a name refusal safely returned the unchanged disk.
+/// A fresh window is required because `retained_handover_dir` is an artifact, not an
+/// ownership claim: until OPEN succeeds the disk remains wholly guest-owned.
+fn verify_retained_baseline(
+    record: &vm::WritableVolume,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let expected = record.retained_baseline_sha256.as_deref().ok_or_else(|| {
+        format!(
+            "'{}' has saved changes from an older profile without an exact disk baseline. Discard them explicitly or preserve the folder manually; retry was refused.",
+            record.label
+        )
+    })?;
+    let current = vm::disk_sha256(path)?;
+    if current != expected {
+        return Err(
+            "The disk changed after the saved folder was created. Retry was refused before any disk mutation; preserve or discard the saved changes explicitly."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn retry_retained_put_back(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(&id)?;
+    let mut record = vm::find_writable_volume(&profile, &path)?;
+    let folder = record
+        .retained_handover_dir
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| format!("'{}' has no saved host changes to retry.", record.label))?;
+    volumes::require_host_hfs_tools()?;
+    with_volume_host_access_lease(&state, &id, || {
+    // Recovery writes the same HFS+ volume as the initial put-back. Reusing
+    // the legacy 31-character offer here rejects a previously accepted long
+    // name and hides later coherence refusals before they can be checked.
+    let changes = volumes::plan_hfsplus_name_changes(&folder)?;
+    if !changes.is_empty() {
+        return Err("Some saved filenames still contain reserved characters. Open the saved folder, rename them, and retry; the disk remains unchanged on the Mac.".to_string());
+    }
+
+    if let Some(status) = volume_verb(
+        &state,
+        &id,
+        rpc_client::METHOD_VOLUME_WINDOW_OPEN,
+        &path,
+        None,
+    )? {
+        if !status.ok {
+            return Ok(status.into());
+        }
+    }
+
+    let baseline_check = verify_retained_baseline(&record, std::path::Path::new(&path));
+    if baseline_check.is_err() {
+        let closed = volume_verb(
+            &state,
+            &id,
+            rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+            &path,
+            None,
+        );
+        return match (baseline_check.unwrap_err(), closed) {
+            (error, Ok(_)) => Err(error),
+            (error, Err(close_error)) => Err(format!(
+                "{} Re-presentation also could not be confirmed: {}",
+                error, close_error
+            )),
+        };
+    }
+
+    let manifest = volumes::handover_manifest_path(&folder);
+    let exported: Vec<volumes::HandoverEntry> = std::fs::read(&manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let present = volumes::scan_handover_folder(&folder)?;
+    let plan = volumes::plan_put_back(&exported, &present);
+    // Retry gets a fresh coherence window, but it must keep the same immutable-inventory
+    // boundary as ordinary Put Back. A host swap after the name check must be refused before
+    // the first HFS deletion, not discovered by the writer against a partly changed image.
+    let staging = if plan.copy_files.is_empty() && plan.create_directories.is_empty() {
+        None
+    } else {
+        let staging = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".put-back-staging"))?;
+        volumes::stage_handover_inventory(&folder, &present, staging.path())?;
+        Some(staging)
+    };
+    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let removed = (|| -> Result<(), String> {
+        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        for relative in &plan.delete_files {
+            volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
+        }
+        for relative in &plan.delete_directories {
+            volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
+        }
+        Ok(())
+    })();
+    let detached = volumes::hfs_unmount(home.path());
+    drop(home);
+    run_native_volume_command_phase(
+        NativeVolumeFlow::PutBackDelete,
+        &id,
+        &path,
+        removed,
+        detached,
+        quarantine_volume,
+        || Ok(()),
+    )?;
+
+    let applied = (|| -> Result<Vec<String>, String> {
+        if let Some(staging) = staging.as_ref() {
+            volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(&path))?;
+        }
+        Ok(plan.copy_files)
+    })();
+    let closed_status = std::cell::RefCell::new(None);
+    let written = run_native_volume_command_phase(
+        NativeVolumeFlow::PutBackCopy,
+        &id,
+        &path,
+        applied,
+        Ok(()),
+        quarantine_volume,
+        || {
+            *closed_status.borrow_mut() = volume_verb(
+                &state,
+                &id,
+                rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                &path,
+                None,
+            )?;
+            Ok(())
+        },
+    )?;
+    if let Some(status) = closed_status.into_inner() {
+        if !status.ok && !matches!(status.outcome.as_str(), volumes::OUTCOME_ALREADY) {
+            return Ok(status.into());
+        }
+    }
+    record.retained_handover_dir = None;
+    record.retained_baseline_sha256 = None;
+    record.attach_at_start = true;
+    vm::replace_writable_volume(&id, &record)?;
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut result = volumes::VolumeActionResult::offline(&path);
+    result.volume_name = record.label;
+    result.files = written;
+    result.message =
+        "The saved changes are on the disk, and the disk is back on the Mac.".to_string();
+    Ok(result)
+    })
+}
+
+#[tauri::command]
+fn reveal_volume_folder(folder: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(&folder);
+    if !path.is_dir() {
+        return Err("That folder is no longer there.".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(&path)
+            .status()
+            .map_err(|e| format!("Could not open the folder: {}", e))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Opening a folder is currently supported on macOS only.".to_string())
+}
+
+#[tauri::command]
+fn set_newworld_media(id: String, path: String, state: State<AppState>) -> Result<(), String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before replacing its boot media.".into());
+    }
+    let profile = vm::get_profile(&id)?;
+    if profile.machine_target != "newworld" {
+        return Err("This command is only valid for a New World Mac".to_string());
+    }
+
+    // Fail before an expensive preflight and, more importantly, before changing any manifest
+    // state. Installer/installed VMs point at their durable combined disk, not replaceable source
+    // media; its partition-role fields cannot describe an arbitrary replacement file.
+    if profile.has_persistent_newworld_disk() {
+        return Err(
+            "This Mac owns a writable install disk; replacing source media would disconnect its installed system. Use Backup Disk or create another Mac instead."
+                .to_string(),
+        );
+    }
+    run_newworld_preflight(&path, Some(&media_rom_env(&resolve_profile_rom(&profile, Some(&path))?)?))?;
+    vm::set_newworld_media_source(&id, path)
+}
+
+#[tauri::command]
+fn get_vm_prefs(id: String) -> Result<Vec<prefs::PrefEntry>, String> {
+    let vm_dir = vm::vm_dir_for(&id);
+    let prefs_path = vm_dir.join("prefs");
+    let pf = prefs::load_prefs(&prefs_path)?;
+    Ok(pf.entries)
+}
+
+#[tauri::command]
+fn get_vde_host_status(id: String, displayed: String) -> Result<Option<vde_setup::HostStatus>, String> {
+    let pf = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+    Ok(vde_setup::checked_host_status(&pf.get_all("ether"), &displayed))
+}
+
+#[tauri::command]
+fn add_vm_disk(
+    id: String,
+    path: String,
+    is_cdrom: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before attaching disks or CDs.".into());
+    }
+    let _storage = vm::lock_storage(&id)?;
+    if vm::get_profile(&id)?.machine_target == "newworld" {
+        return Err(
+            "NewWorld storage is managed as one immutable boot-media source. Use Replace Media."
+                .to_string(),
+        );
+    }
+    let vm_dir = vm::vm_dir_for(&id);
+    let prefs_path = vm_dir.join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    vm::require_reference_not_foreign(&id, std::path::Path::new(&path))?;
+    let key = if is_cdrom { "cdrom" } else { "disk" };
+    pf.add(key, &path);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(&id)
+}
+
+#[tauri::command]
+fn resize_disk(
+    id: String,
+    path: String,
+    size_gb: f64,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before resizing its disk.".into());
+    }
+    vm::resize_declared_disk(&id, std::path::Path::new(&path), size_gb)
+}
+
+/// Current size of a disk image, so the resize prompt can state what it is growing from.
+#[tauri::command]
+fn disk_size_gb(path: String) -> Result<f64, String> {
+    let bytes = std::fs::metadata(&path)
+        .map_err(|e| format!("Could not read {}: {}", path, e))?
+        .len();
+    Ok(bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+#[tauri::command]
+fn remove_vm_disk(id: String, index: usize, state: State<AppState>) -> Result<(), String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before removing a disk.".into());
+    }
+    let _storage = vm::lock_storage(&id)?;
+    if vm::get_profile(&id)?.machine_target == "newworld" {
+        return Err(
+            "NewWorld storage is managed as one immutable boot-media source. Use Replace Media."
+                .to_string(),
+        );
+    }
+    let vm_dir = vm::vm_dir_for(&id);
+    let prefs_path = vm_dir.join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    let disks: Vec<_> = pf
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.key == "disk")
+        .map(|(i, _)| i)
+        .collect();
+    if index < disks.len() {
+        pf.entries.remove(disks[index]);
+        prefs::save_prefs(&prefs_path, &pf)?;
+        vm::sync_profile_from_prefs(&id)?;
+    }
+    Ok(())
+}
+
+/// A user-confirmed reset or retry. The running-map reservation closes the
+/// check/launch race; the reset owner independently takes the actual bundle lease.
+#[tauri::command]
+fn reset_native_nvram(id: String, state: State<AppState>) -> Result<nvram_reset::ResetResult, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before resetting PRAM.".into());
+    }
+    reset_stopped_native_nvram(&id)
+}
+fn format_interrupted_nvram_reset_error(detail: &str) -> String {
+    format!(
+        "A PRAM reset was interrupted. This Mac's previous settings are preserved. \
+        Retry Reset PRAM... in this Mac's Mac Settings -> PRAM to resume it. \
+        If it still cannot finish, keep this Mac's files for inspection.\n\nDetails: {detail}"
+    )
+}
+
+fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, String> {
+    // Validate the exact library profile before constructing a bundle path.
+    vm::get_profile(id)?;
+    let outcome = match nvram_reset::pending_nonce(id)? {
+        Some(nonce) => nvram_reset::resume(id, &nonce),
+        None => nvram_reset::start(id),
+    };
+    outcome.map_err(|detail| {
+        if nvram_reset::pending_nonce(id).ok().flatten().is_some() {
+            format_interrupted_nvram_reset_error(&detail)
+        } else { detail }
+    })
+}
+
+// Both Display settings and the pre-start choice use the same stopped/storage
+// admission. Persist adapter and Remember together while the launch map is held;
+// a choice never hot-swaps an active PCI topology or skips resolution consent.
+fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: &AppState) -> Result<(), String> {
+    let (rage128, r100) = match value {
+        "default" => (false, false),
+        "rage128" => (true, false),
+        "r100" => (false, true),
+        _ => {
+            return Err("Graphics adapter must be 'default', 'rage128', or 'r100'.".to_string())
+        }
+    };
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(id) {
+        return Err("Shut down this Mac before changing its graphics adapter.".to_string());
+    }
+    let _storage = vm::lock_storage(id)?;
+    let profile = vm::get_profile(id)?;
+    if (rage128 || r100) && profile.machine_target != "newworld" {
+        return Err("Native ATI graphics is available only for NewWorld Macs.".to_string());
+    }
+    if r100 {
+        let prefs_path = vm::vm_dir_for(id).join("prefs");
+        let mut pf = prefs::load_prefs(&prefs_path)?;
+        // R100 has no qualified live mode contract. Rage128Ps uses its
+        // own public catalogue and keeps the user's Follow preference.
+        if pf.get("dynamic_resize") == Some("true") {
+            pf.set("dynamic_resize", "false");
+            prefs::save_prefs(&prefs_path, &pf)?;
+        }
+    }
+    return vm::update_metadata(id, |vm| {
+        vm.ati_graphics = rage128;
+        vm.r100_graphics = r100;
+        vm.graphics_policy_version = 1;
+        if let Some(remember) = remember { vm.graphics_choice_remembered = remember; }
+    });
+}
+
+#[tauri::command]
+fn choose_start_graphics(id: String, adapter: String, remember: bool, state: State<AppState>) -> Result<(), String> {
+    apply_graphics_adapter(&id, &adapter, Some(remember), &state)
+}
+
+#[tauri::command]
+fn update_vm_setting(
+    id: String,
+    key: String,
+    value: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    update_vm_setting_for_state(&id, &key, &value, &state)
+}
+
+fn update_vm_setting_for_state(
+    id: &str,
+    key: &str,
+    value: &str,
+    state: &AppState,
+) -> Result<(), String> {
+    if key == "extfs" {
+        return Err(
+            "Use the Shared Folder control so the host directory can be checked safely."
+                .to_string(),
+        );
+    }
+    if key == "name" {
+        return vm::rename_profile(id, value);
+    }
+    if key == "description" {
+        return vm::update_metadata(id, |vm| vm.description = Some(value.to_string()));
+    }
+    if key == "graphics_adapter" {
+        return apply_graphics_adapter(id, value, None, state);
+    }
+    if key == "graphics_choice_remembered" {
+        let remember = match value {
+            "true" => true, "false" => false,
+            _ => return Err("Remember graphics choice must be true or false.".into()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) { return Err("Shut down this Mac before changing its startup graphics choice.".into()); }
+        let _storage = vm::lock_storage(id)?;
+        return vm::update_metadata(id, |vm| vm.graphics_choice_remembered = remember);
+    }
+    if key == "native_nvram" {
+        let on = match value {
+            "on" => true,
+            "off" => false,
+            _ => return Err("Remember PRAM settings must be 'on' or 'off'.".to_string()),
+        };
+        // Hold the running map for the whole transition so no launch can start between the
+        // stopped check and the manifest/store change (lock_storage also refuses a live lease).
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing Remember PRAM settings.".to_string());
+        }
+        vm::set_native_nvram(id, on)?;
+        drop(running);
+        return Ok(());
+    }
+    if key == "system_architecture" {
+        // #2871: manifest-owned like Virtual Memory; read at launch, so locked while running.
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing its system architecture.".to_string());
+        }
+        let parsed = system_architecture::parse_setting(value)?;
+        let result = vm::set_system_architecture(id, parsed);
+        drop(running);
+        return result;
+    }
+    if key == "guest_virtual_memory" {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing Virtual Memory.".to_string());
+        }
+        let result = set_guest_virtual_memory(id, value);
+        drop(running);
+        return result;
+    }
+    if key == "host_3d_backend" {
+        let backend = match value {
+            "auto" => None,
+            "cpu" => Some("cpu".to_string()),
+            _ => return Err("Host 3D renderer must be 'auto' or 'cpu'.".to_string()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing its host 3D renderer.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        let profile = vm::get_profile(id)?;
+        if profile.machine_target != "newworld" || !profile.ati_graphics {
+            return Err(
+                "Host 3D rendering is available only for the ATI Rage 128 Pro Ps adapter."
+                    .to_string(),
+            );
+        }
+        return vm::update_metadata(id, |vm| vm.host_3d_backend = backend.clone());
+    }
+    if key == "ati_graphics" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("ATI graphics must be 'true' or 'false'.".to_string()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing ATI graphics.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        let profile = vm::get_profile(id)?;
+        if profile.machine_target != "newworld" {
+            return Err("ATI Rage 128 graphics is available only for NewWorld Macs.".to_string());
+        }
+        // Store hardware intent in the manifest rather than an emulator preference: the shared
+        // NewWorld launcher consumes three environment inputs as one indivisible machine shape.
+        // Legacy callers only knew the Rage 128 boolean; keep that contract unambiguous.
+        return vm::update_metadata(id, |vm| {
+            vm.ati_graphics = enabled;
+            vm.r100_graphics = false;
+            vm.graphics_policy_version = 1;
+        });
+    }
+    if key == "auto_confirm_repair" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("Auto-confirm disk repair must be 'true' or 'false'.".to_string()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing disk repair confirmation.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        // Manifest-owned like ati_graphics, not a prefs key: the emulator reads this from its
+        // own launch env (NS_AUTO_CONFIRM_REPAIR), not from the prefs file, and only at launch.
+        return vm::update_metadata(id, |vm| vm.auto_confirm_repair = Some(enabled));
+    }
+    validate_vm_setting_value(key, value)?;
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if key != "frameskip" && running.contains_key(id) {
+        return Err(format!("Shut down this Mac before changing {}.", key));
+    }
+    // A live frameskip edit is already covered by the retained running lease;
+    // every stopped prefs write acquires custody before touching its first byte.
+    let _storage = if running.contains_key(id) {
+        None
+    } else {
+        Some(vm::lock_storage(id)?)
+    };
+    let bundle = vm::vm_dir_for(id);
+    crate::manifest_store::require_settled(bundle.parent().ok_or("Missing library parent")?)?;
+    vm::require_no_policy_marker(&vm::vm_dir_for(id))?;
+    let profile = vm::get_profile(id)?;
+    if key == "ethernet_adapter" && value == "host-call"
+        && !host_call_supported(
+            &profile,
+            profile.media_rom.as_ref().map(|rom| rom.family.as_str()),
+            profile.rom_override.as_deref().unwrap_or("").is_empty(),
+        )
+    {
+        return Err(HOST_CALL_REFUSAL.into());
+    }
+    validate_display_setting_combination(
+        key,
+        value,
+        profile.r100_graphics,
+        None,
+    )?;
+    if profile.machine_target == "newworld" && vm::is_newworld_profile_owned_pref(key) {
+        return Err(format!(
+            "'{}' is owned by the NewWorld launch profile and cannot be edited directly",
+            key
+        ));
+    }
+    let vm_dir = vm::vm_dir_for(id);
+    let prefs_path = vm_dir.join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    if key == SHEEPSSL_PREF {
+        check_sheepssl_enable(value, &pf, sheepssl_engine_built)?;
+    }
+    if key == "ramsize" && profile.machine_target == "newworld" {
+        let mut proposed = prefs::PrefsFile::parse("");
+        proposed.set("ramsize", value);
+        let bytes = proposed.get_int("ramsize").ok_or("Invalid Mac memory size")?;
+        ram_policy::validate_saved(&profile, bytes)?;
+    }
+    apply_vm_setting_policy(&mut pf, &profile.machine_target, key, value);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)
+}
+
+#[tauri::command]
+fn set_startup_sound(
+    id: String,
+    path: Option<String>,
+    state: State<AppState>,
+) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|error| error.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its startup sound.".to_string());
+    }
+    drop(running);
+    vm::set_startup_sound(&id, path.as_deref())
+}
+
+#[tauri::command]
+fn use_default_startup_sound(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|error| error.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its startup sound.".to_string());
+    }
+    drop(running);
+    vm::use_default_startup_sound(&id)
+}
+
+/// Store a SheepSSL choice (`auto`, `on` or `off`) for a shut-down Mac: the acceptance seam's
+/// writer. It applies the same validation, enable check and prefs policy as Mac Settings, under
+/// the Mac's storage lock (which refuses a Mac with a live launch lease).
+fn set_sheepssl_stopped(id: &str, choice: &str) -> Result<VmProfile, String> {
+    validate_vm_setting_value(SHEEPSSL_PREF, choice)?;
+    let _storage = vm::lock_storage(id)?;
+    let profile = vm::get_profile(id)?;
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    check_sheepssl_enable(choice, &pf, sheepssl_engine_built)?;
+    apply_vm_setting_policy(&mut pf, &profile.machine_target, SHEEPSSL_PREF, choice);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    vm::get_profile(id)
+}
+
+fn apply_vm_setting_policy(
+    pf: &mut prefs::PrefsFile,
+    machine_target: &str,
+    key: &str,
+    value: &str,
+) {
+    if key == SHEEPSSL_PREF {
+        vm::apply_sheepssl_choice(pf, value);
+        return;
+    }
+    if key == "ramsize" { pf.remove_all(key); }
+    pf.set(key, value);
+    if machine_target == "newworld"
+        && key == "ether"
+        && (value == "vde" || value.starts_with("vde:"))
+    {
+        // A new NAT profile starts in Fast mode because NAT cannot expose an
+        // AppleTalk router. VDE can, so changing backends must also restore
+        // Apple's discovery window; otherwise one innocent network change
+        // would leave AppleTalk silently unreliable. The user may explicitly
+        // choose Fast again afterwards if that VDE network does not use it.
+        pf.set("fastappletalk", "false");
+    }
+}
+
+const EXTFS_MAX_PATH_BYTES: usize = 1024;
+const EXTFS_GUEST_CHILD_HEADROOM: usize = 64;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedFolderSetting {
+    connected: bool,
+    path: Option<String>,
+}
+
+fn preflight_shared_folder(path: &Path) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+
+    let canonical = path.canonicalize().map_err(|e| {
+        format!(
+            "Shared folder '{}' is missing or inaccessible: {}",
+            path.display(),
+            e
+        )
+    })?;
+    if !canonical.is_dir() {
+        return Err(format!(
+            "Shared folder '{}' is not a directory.",
+            canonical.display()
+        ));
+    }
+    if canonical.as_os_str().as_bytes().len() + EXTFS_GUEST_CHILD_HEADROOM >= EXTFS_MAX_PATH_BYTES {
+        return Err(format!(
+            "Shared folder path is too long for Mac OS file exchange ({} bytes; keep at least {} bytes below the {}-byte ExtFS limit).",
+            canonical.as_os_str().as_bytes().len(),
+            EXTFS_GUEST_CHILD_HEADROOM,
+            EXTFS_MAX_PATH_BYTES,
+        ));
+    }
+    std::fs::read_dir(&canonical).map_err(|e| {
+        format!(
+            "Shared folder '{}' cannot be read: {}",
+            canonical.display(),
+            e
+        )
+    })?;
+
+    let probe_name = format!(
+        ".siliconsheep-write-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let probe = canonical.join(probe_name);
+    let probe_result = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .map_err(|e| {
+                format!(
+                    "Shared folder '{}' is not writable: {}",
+                    canonical.display(),
+                    e
+                )
+            })?;
+        file.write_all(b"SheepStation shared-folder preflight\n")
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("Could not verify shared-folder writes: {}", e))?;
+        Ok(())
+    })();
+    let cleanup_result = if probe.exists() {
+        std::fs::remove_file(&probe).map_err(|e| {
+            format!(
+                "Shared-folder write probe could not be removed '{}': {}",
+                probe.display(),
+                e
+            )
+        })
+    } else {
+        Ok(())
+    };
+    probe_result?;
+    cleanup_result?;
+    Ok(canonical)
+}
+
+fn set_shared_folder_impl(id: &str, path: Option<&Path>) -> Result<SharedFolderSetting, String> {
+    let _storage = vm::lock_storage(id)?;
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    let canonical = match path {
+        Some(path) => Some(preflight_shared_folder(path)?),
+        None => None,
+    };
+    pf.remove("extfs");
+    if let Some(path) = canonical.as_ref() {
+        pf.set("extfs", &path.to_string_lossy());
+    } else {
+        // SheepShaver's Unix platform default is extfs=/ when this preference is
+        // absent.  Persist an explicit false so Disconnect cannot silently expose
+        // the host root again on the next launch.
+        pf.set("extfs", "false");
+    }
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    Ok(SharedFolderSetting {
+        connected: canonical.is_some(),
+        path: canonical.map(|path| path.to_string_lossy().into_owned()),
+    })
+}
+
+fn ensure_shared_folder_change_allowed(running: bool) -> Result<(), String> {
+    if running {
+        Err("Shut down this Mac before changing its shared folder.".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn set_shared_folder(
+    id: String,
+    path: Option<String>,
+    state: State<AppState>,
+) -> Result<SharedFolderSetting, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_shared_folder_change_allowed(running.contains_key(&id))?;
+    set_shared_folder_impl(&id, path.as_deref().map(Path::new))
+}
+
+fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
+    match key {
+        SHEEPSSL_PREF => vm::parse_sheepssl_choice(value).map(|_| ()),
+        "ethernet_adapter" => match value {
+            "gmac" | "host-call" => Ok(()),
+            _ => Err("Unknown Ethernet adapter.".into()),
+        },
+        "mousegrabscale" => {
+            let percent = value
+                .parse::<u16>()
+                .map_err(|_| "Captured mouse speed must be a whole-number percentage.".to_string())?;
+            if !(25..=400).contains(&percent) {
+                return Err("Captured mouse speed must be between 25% and 400%.".to_string());
+            }
+            Ok(())
+        }
+        "altivec" => match value {
+            "true" | "false" => Ok(()),
+            _ => Err("AltiVec setting must be 'true' or 'false'.".to_string()),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn validate_display_setting_combination(
+    key: &str,
+    value: &str,
+    r100_graphics: bool,
+    _current_dynamic_resize: Option<&str>,
+) -> Result<(), String> {
+    if key == "dynamic_resize" && value == "true" && r100_graphics {
+        return Err("Follow Window Size is unavailable with the experimental Radeon R100 adapter; select Rage 128 Pro or Default Display.".to_string());
+    }
+    Ok(())
+}
+
+/// The Virtual Memory launch variable, taken from the manifest (#2503, #3451).
+///
+/// The manifest's `guest_virtual_memory` owns it, so any value arriving in the caller's launch
+/// variables is scrubbed first -- the same rule as the graphics and host-3D selectors above.
+/// Without the scrub a stale overlay from the old webview store could boot Virtual Memory On
+/// while Mac Settings says Off, and vice versa. The three stored meanings map to the emulator's
+/// `NS_M18_GUEST_VM_OFF` contract (SheepShaver reads it; #3451 item A owns the default):
+/// - `None`, Follow Mac OS: write nothing, so the emulator's scoped default applies
+///   (guest-controlled on exact v02.28 NewWorld + Coherent at 128/256/512 MiB, hybrid elsewhere).
+/// - `Some(true)`, On: `NS_M18_GUEST_VM_OFF=0` (guest-controlled, explicit).
+/// - `Some(false)`, Off: `NS_M18_GUEST_VM_OFF=1` (hybrid, explicit opt-out). The emulator treats
+///   every value other than `0` as off, before and after #3451, so `1` cannot be misread.
+/// Callers pass `None` for an Old World or New Classic launch so neither ever carries a value.
+/// `NS_M18_VECTOR_LANE` was the second key of the old pair; #2210 deleted that lane, so the key
+/// is no longer written but IS still scrubbed, so a stale overlay cannot carry it into a launch.
+fn apply_guest_vm_env(choice: Option<bool>, env_vars: &mut std::collections::HashMap<String, String>) {
+    env_vars.remove("NS_M18_GUEST_VM_OFF");
+    env_vars.remove("NS_M18_VECTOR_LANE"); // retired #2210; scrub stale overlays only
+    match choice {
+        Some(true) => {
+            env_vars.insert("NS_M18_GUEST_VM_OFF".to_string(), "0".to_string());
+        }
+        Some(false) => {
+            env_vars.insert("NS_M18_GUEST_VM_OFF".to_string(), "1".to_string());
+        }
+        None => {}
+    }
+}
+
+/// Parse a Virtual Memory value from the Settings UI or the acceptance CLI into its stored form
+/// (#3451): `auto` is Follow Mac OS (absence), `on` is `Some(true)`, `off` is `Some(false)`.
+fn parse_guest_virtual_memory(value: &str) -> Result<Option<bool>, String> {
+    match value {
+        "auto" => Ok(None),
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        _ => Err("Virtual Memory must be 'auto', 'on' or 'off'.".to_string()),
+    }
+}
+
+/// Persist the Virtual Memory setting. The running check lives in the command (it needs the
+/// supervisor state); this half is the manifest rule, separated so it is testable.
+fn set_guest_virtual_memory(id: &str, value: &str) -> Result<(), String> {
+    vm::set_guest_virtual_memory(id, parse_guest_virtual_memory(value)?)
+}
+
+/// Push the manifest's `auto_confirm_repair` choice into the emulator launch environment.
+///
+/// `None` (unset pre-existing Mac) leaves the key absent so the emulator's `autorepair` pref /
+/// default decides. Both `Some(true)` and `Some(false)` emit `NS_AUTO_CONFIRM_REPAIR` explicitly
+/// (`"1"` vs `"0"`): leaving `Some(true)` unset would let an inherited `autorepair false` line in
+/// `prefs` (`SheepShaver/src/disk_repair.cpp`) silently override the user's manifest choice.
+fn apply_auto_confirm_repair_env(
+    auto_confirm_repair: Option<bool>,
+    env_vars: &mut std::collections::HashMap<String, String>,
+) {
+    match auto_confirm_repair {
+        Some(true) => {
+            env_vars.insert("NS_AUTO_CONFIRM_REPAIR".to_string(), "1".to_string());
+        }
+        Some(false) => {
+            env_vars.insert("NS_AUTO_CONFIRM_REPAIR".to_string(), "0".to_string());
+        }
+        None => {}
+    }
+}
+
+/// Hand the HLE `.Disk` driver its first volume, for a Mac that owns writable volumes.
+///
+/// ONE mechanism, not two. `NS_M18_DISK_CLASSIC` defaults ON in the emulator (#1012), and
+/// what actually causes an install is the IMAGE: a boot with no image installs nothing, so
+/// simply naming a volume here is the whole of "arm this Mac". Nothing sets the flag on
+/// the ordinary path, and a Mac with no writable volumes contributes no environment at all
+/// -- exactly as before the default flipped.
+///
+/// The driver installs at the Process Manager idle seam, and everything after the first
+/// volume is attached over RPC -- so ONE volume goes in through the launch environment (the
+/// driver has to be open before anything can be attached, and the first volume riding along
+/// costs nothing) and the rest arrive at runtime.
+///
+/// A volume handed over to the host is deliberately NOT presented: while handed over it is
+/// not on the Mac. When that leaves nothing to present but the Mac still owns volumes, the
+/// flag IS set explicitly -- that is the emulator's opt-in for installing the driver empty,
+/// and without it a "Put Back" mid-session would have no driver to put the disk back into.
+fn apply_writable_volumes_env(
+    id: &str,
+    profile: &VmProfile,
+    env_vars: &mut std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    apply_writable_volumes_env_with_verifier(id, profile, env_vars, |image| {
+        volumes::verify_native_hfsplus(image)
+    })
+}
+
+fn apply_writable_volumes_env_with_verifier(
+    id: &str,
+    profile: &VmProfile,
+    env_vars: &mut std::collections::HashMap<String, String>,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    // Only arm `.Disk` (Option 1A) on installed, persistent NewWorld Macs. Uninstalled
+    // installer media (e.g. iso-922) has UT[62]==0 and aborts Shut Down if armed.
+    if vm::writable_volumes_reason(profile).is_some() {
+        return Ok(());
+    }
+    let vm_dir = vm::vm_dir_for(id);
+    if let Some(volume) = first_launch_writable_volume(&vm_dir, profile) {
+        // A persisted record names mutable host bytes, not an admission receipt. Recheck the
+        // exact selected image before publishing any launch variable so post-record tampering
+        // cannot reach the guest and a failed check leaves no partial image/RO environment.
+        if !env_vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE") {
+            verify(Path::new(&volume.path))?;
+        }
+        env_vars
+            .entry("NS_M18_DISK_CLASSIC_IMAGE".to_string())
+            .or_insert_with(|| volume.path.clone());
+        if volume.read_only {
+            env_vars
+                .entry("NS_M18_DISK_CLASSIC_RO".to_string())
+                .or_insert_with(|| "1".to_string());
+        }
+    }
+    // Option 1A: explicitly arm `.Disk` at launch on every eligible NewWorld Mac so unit
+    // -95/-96 claims a clean high slot above ExtFS (-63) whether empty or Work-Disk backed.
+    env_vars
+        .entry("NS_M18_DISK_CLASSIC".to_string())
+        .or_insert_with(|| "1".to_string());
+    Ok(())
+}
+
+fn first_launch_writable_volume<'a>(
+    vm_dir: &Path,
+    profile: &'a VmProfile,
+) -> Option<&'a vm::WritableVolume> {
+    let attachable: Vec<&vm::WritableVolume> = profile
+        .writable_volumes
+        .iter()
+        .filter(|volume| volume_attachable_at_launch(vm_dir, volume))
+        .collect();
+    // Prefer the Work Disk: it is the volume the user expects to always be there.
+    attachable
+        .iter()
+        .copied()
+        .find(|volume| volume.kind == vm::WRITABLE_VOLUME_WORK_DISK)
+        .or_else(|| attachable.first().copied())
+}
+
+fn volume_attachable_at_launch(vm_dir: &Path, volume: &vm::WritableVolume) -> bool {
+    volume.attach_at_start
+        && !volume.session_only
+        && !volume.is_handed_over()
+        && !volume.host_ownership_uncertain
+        && !volumes::has_native_recovery_state(vm_dir, Path::new(&volume.path))
+}
+
+fn require_exchange_disk_attachable_at_launch(vm_dir: &Path, exchange: &Path) -> Result<(), String> {
+    if volumes::has_native_recovery_state(vm_dir, exchange)
+        || volumes::has_native_recovery_state(vm_dir, &vm_dir.join(".exchange.dsk.importing"))
+    {
+        return Err(
+            "This Mac's Exchange Disk is quarantined because an interrupted host transfer did not confirm its last detach. Retry an Exchange file import or export while this Mac is stopped (or quit SheepStation and detach the image in Disk Utility) before starting this Mac."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Select one missing volume through the same ownership interlock used at launch.
+/// Polling is a second presentation route, so a quarantine bit or crash-retained native
+/// state must make the record ineligible even when the driver is open and no safe disk exists.
+fn pending_volume_for_poll<'a>(
+    vm_dir: &Path,
+    profile: &'a VmProfile,
+    current: &volumes::VolumeListing,
+) -> Option<&'a vm::WritableVolume> {
+    if !current.driver_open {
+        return None;
+    }
+    // Wait for the launch-env volume (NS_M18_DISK_CLASSIC_IMAGE) to finish its asynchronous
+    // Control(65)/PostEvent guest mount before runtime RPC PBMountVol attaches a 2nd drive.
+    if let Some(first) = first_launch_writable_volume(vm_dir, profile) {
+        if current.volumes.iter().any(|entry| {
+            entry.path == first.path
+                && entry.installed
+                && entry.mount_state != volumes::MOUNT_STATE_MOUNTED
+        }) {
+            return None;
+        }
+    }
+    profile.writable_volumes.iter().find(|record| {
+        volume_attachable_at_launch(vm_dir, record)
+            && !current
+                .volumes
+                .iter()
+                .any(|entry| entry.path == record.path && entry.installed)
+    })
+}
+
+fn route_pending_volume_poll(
+    vm_dir: &Path,
+    profile: &VmProfile,
+    current: &volumes::VolumeListing,
+    mut attach: impl FnMut(&vm::WritableVolume) -> Result<(), String>,
+) -> bool {
+    pending_volume_for_poll(vm_dir, profile, current).is_some_and(|record| attach(record).is_ok())
+}
+
+// Optional metadata callbacks cannot return their failure to the invoking UI.
+// Keep the actual failed publication visible in the existing Inspector warning
+// lane and log instead of silently treating a callback's save as completed.
+fn record_background_manifest_result<T>(
+    id: &str,
+    operation: &str,
+    result: Result<T, String>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    log: Option<&mut std::fs::File>,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            let warning = format!("[WARN] Library update for {id} ({operation}) failed: {error}");
+            eprintln!("{warning}");
+            if let Some(file) = log {
+                use std::io::Write;
+                let _ = writeln!(file, "{warning}");
+            }
+            if let Ok(mut states) = inspector.lock() {
+                let state = states.entry(id.into()).or_default();
+                state.signals.push(VmSignal {
+                    kind: "WARN".into(),
+                    payload: warning.clone(),
+                });
+                if state.signals.len() > 100 {
+                    state.signals.remove(0);
+                }
+                state.log_tail.push(warning);
+                if state.log_tail.len() > 200 {
+                    state.log_tail.remove(0);
+                }
+            }
+            None
+        }
+    }
+}
+
+
+/// The user-facing sentence for a launch the native-NVRAM admission refused (#2681).
+///
+/// A bound, enabled Mac can retain its current PRAM by turning Remember PRAM settings off,
+/// or archive it and select a fresh device with Reset PRAM. Each action still applies its
+/// own custody guards: naming the choices does not promise every refusal can be repaired.
+/// Keep the internal detail for support. Off and unbound Macs retain the original text,
+/// because these native-On remedies do not apply to them.
+fn native_nvram_refusal_message(profile: &VmProfile, detail: &str) -> String {
+    if profile.native_nvram_device.is_some() && !profile.native_nvram_disabled {
+        format!("{NATIVE_NVRAM_REFUSAL_HEADLINE} {NATIVE_NVRAM_REFUSAL_REMEDY}\n\nDetails: {detail}")
+    } else {
+        detail.to_string()
+    }
+}
+const NATIVE_NVRAM_REFUSAL_HEADLINE: &str =
+    "This Mac's saved PRAM settings can't be used right now (they are missing, damaged or belong to another Mac).";
+const NATIVE_NVRAM_REFUSAL_REMEDY: &str =
+    "In Mac Settings -> PRAM, turn off Remember PRAM settings to start with standard settings and keep your saved PRAM. Or choose Reset PRAM... to archive the old settings and start fresh.";
+/// Engine-side refusal marker (nvram_native_wire.cpp `refuse`). Printed whatever the
+/// diagnostics switch says, so the app can name the remedy when the emulator stops early.
+const NATIVE_NVRAM_ENGINE_REFUSED: &str = "[NVRAM-NATIVE-WIRE] REFUSED";
+
+/// A native-NVRAM launch is admitted only on native separate 9.2.2 storage (#2681, #3360).
+///
+/// Technical: #3411 qualified native NVRAM bank checkpointing across same-process Restart
+/// via `native_wire_reset_for_restart()`, and #3360 Stage 3 retired the legacy exit-75
+/// relaunch path.
+///
+/// This does not certify the installer-boot role, which S3-S5 did not measure; the engine's
+/// own admission still applies there.
+fn require_native_nvram_launch_shape(
+    profile: &VmProfile,
+    _env_vars: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    if !profile.is_native_separate_newworld() {
+        return Err("Cannot start this native-NVRAM Mac: native NVRAM needs New World separate storage.".into());
+    }
+    Ok(())
+}
+
+/// Append the typed native-NVRAM handoff to the native `sheep boot` command.
+///
+/// Technical: the command is `sheep boot ... -- <ss-slot-boot.sh options>`; this appends
+/// the wire switch as a slot `--setenv`, then the slot's own `--` so the `--nvram-*`
+/// scalars become the emulator's argv (EXTRA_ARGS). The descriptor is a dedicated FD>=64
+/// duplicate of THIS Mac's held storage lease (`inherit_for_command`), which `sheep`
+/// forwards with pass_fds on every child and ss-slot-boot.sh closes in its helpers.
+/// Same-PID Restart keeps that single process and its retained lease, so ownership is continuous.
+/// Plain terms: the running emulator holds the Mac's storage lock itself, so no other
+/// SheepStation operation can touch the NVRAM store while it is in use.
+fn append_native_nvram_handoff(
+    cmd: &mut Command,
+    native: &nvram_ownership::NativeLaunch,
+    lease: &vm::StorageLock,
+) -> Result<(), String> {
+    let fd = lease
+        .inherit_for_command(cmd)
+        .map_err(|e| format!("Cannot hand this Mac's NVRAM lock to the emulator: {e}"))?;
+    cmd.arg("--setenv")
+        .arg("NS_NVRAM_NATIVE_WIRE=1")
+        .arg("--")
+        .args(native.engine_args(fd));
+    Ok(())
+}
+
+fn spawn_vm(
+    id: &str,
+    env_vars: Option<std::collections::HashMap<String, String>>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    other_running: &HashMap<String, RunningVm>,
+    app: Option<tauri::AppHandle>,
+    next_run_id: &Arc<AtomicU64>,
+) -> Result<RunningVm, String> {
+    let storage_lock = vm::lock_storage(id)?;
+    storage_lock.owns_bundle(&vm::vm_dir_for(id)).map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
+    // Resolve interrupted setting edits and scrub any stale session-only disks left by a
+    // crash or Force Stop before reading launch profile state or attaching volumes.
+    software_update::recover_before_start(id, &storage_lock)?;
+    let mut profile = vm::prune_session_only_volumes_with_lock(id, &storage_lock)?;
+    // #3757: a Guest Tools disc left in the drive at Shut Down is forgotten, not attached at the
+    // next start. With a disc present at startup the ROM tries to boot it (measured on #3755, r3),
+    // and Guest Tools is only ever meant to go in while Mac OS runs. Bounded to discs inside the
+    // app's own Guest Tools folder: any other remembered disc keeps today's persist-across-starts.
+    if profile
+        .runtime_optical_media
+        .as_deref()
+        .is_some_and(|path| is_guest_tools_disc(Path::new(path)))
+    {
+        profile = vm::set_runtime_optical_media(id, None)?;
+    }
+    // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
+    // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
+    // created with the native-NVRAM opt-in must present its own canonical device and
+    // launches only with the typed handoff appended below. Clone/restore guards are
+    // unchanged and still refuse every native Mac.
+    let native_nvram = nvram_ownership::admit_profile_launch(
+        &vm::vm_dir_for(id),
+        profile.native_nvram_device.as_deref(),
+        profile.native_nvram_disabled,
+    )
+    .map_err(|detail| native_nvram_refusal_message(&profile, &detail))?;
+    // #2871/#2851: the per-Mac system architecture. New Classic is re-checked here (not only in
+    // Settings) so a stale window or a hand-edited manifest cannot start an ineligible Mac.
+    let newclassic = system_architecture::effective(&profile) == system_architecture::NEWCLASSIC;
+    if newclassic {
+        if let Some(reason) = system_architecture::newclassic_unavailable_reason(&profile) {
+            return Err(format!("Cannot start in New Classic: {reason}"));
+        }
+    }
+    // New Classic has no Open Firmware, so there is no NVRAM device to hand the PRAM store to;
+    // its host PseudoKernel answers PRAM itself (#2851). The admission above still ran, so a
+    // damaged store refuses exactly as before; the store is simply not attached and stays
+    // byte-for-byte as it was for the next Coherent launch.
+    let native_nvram = if newclassic { None } else { native_nvram };
+    if native_nvram.is_some() {
+        require_native_nvram_launch_shape(&profile, env_vars.as_ref())?;
+    }
+    vm::require_profile_references_local(&profile)?;
+    let native_system_target = if profile.is_native_separate_newworld() {
+        Some(native_target::NativeTarget::declared(profile.os_target.as_deref())?)
+    } else {
+        None
+    };
+    let mut resolved_env_vars = env_vars.unwrap_or_default();
+    // SheepSSL is the Mac's `sheepssl` pref only; see SHEEPSSL_ENV.
+    resolved_env_vars.remove(SHEEPSSL_ENV);
+    let mut rom_selection = None;
+    if profile.machine_target == "newworld" {
+        validate_newworld_env_vars(Some(&resolved_env_vars))?;
+        let explicit = explicit_rom_override(&profile, Some(&resolved_env_vars))?;
+        let automatic = explicit.is_none();
+        let binding = if let Some(path) = explicit {
+            resolve_rom_file(path)?
+        } else {
+            resolve_profile_rom(&profile, None)?
+        };
+        // Resolve the actual boot ROM before accepting a nondefault RAM size: cached Settings
+        // metadata cannot certify a changed disk. Also refuse disagreeing prefs.
+        let pf = prefs::load_prefs(&vm::vm_dir_for(id).join("prefs"))?;
+        ram_policy::validate_launch(&profile, &pf, Some(&binding.family), automatic)?;
+        let adapter = pf.get("ethernet_adapter");
+        let sheep = find_sheep_cli().ok_or("SheepStation launcher is missing")?;
+        apply_ethernet_adapter(adapter, host_call_supported(&profile, Some(&binding.family), automatic), Path::new(&sheep), &mut resolved_env_vars)?;
+        for key in ROM_SELECTION_KEYS { resolved_env_vars.remove(*key); }
+        resolved_env_vars.extend(media_rom_env(&binding)?);
+        // A historical rom_path alone was generated by the product profile, not
+        // an explicit override. Migration binds automatic Macs to their boot volume.
+        if automatic {
+            profile = vm::update_media_rom(id, binding.clone())?;
+        }
+        if native_nvram.is_some() && binding.family != "v02.28" {
+            return Err(format!(
+                "Cannot start this native-NVRAM Mac: native NVRAM requires the universal Mac OS 9.2.2 ROM (v02.28), but this launch selected {}.",
+                binding.family
+            ));
+        }
+        if newclassic {
+            if let Some(refusal) = system_architecture::newclassic_rom_refusal(&binding.family) {
+                return Err(refusal);
+            }
+        }
+        rom_selection = Some((binding, automatic));
+    } else {
+        for key in ETHERNET_ADAPTER_ENV { resolved_env_vars.remove(key); }
+    }
+    system_architecture::scrub_env(&mut resolved_env_vars);
+    // New Classic has no ATI card, guest Virtual Memory or extra ATA/.Disk volumes (#2851
+    // PK-14), so the launch inputs for them are not forwarded: an ATI or VM switch would ask a
+    // machine without those device models to configure them.
+    apply_auto_confirm_repair_env(profile.auto_confirm_repair, &mut resolved_env_vars);
+    if !newclassic {
+        apply_newworld_graphics_env(
+            profile.machine_target == "newworld" && profile.ati_graphics,
+            profile.machine_target == "newworld" && profile.r100_graphics,
+            &mut resolved_env_vars,
+        )?;
+        apply_host_3d_backend_env(
+            profile.machine_target == "newworld" && profile.ati_graphics,
+            profile.host_3d_backend.as_deref(),
+            &mut resolved_env_vars,
+        )?;
+        apply_guest_vm_env(
+            (profile.machine_target == "newworld").then_some(profile.guest_virtual_memory).flatten(),
+            &mut resolved_env_vars,
+        );
+        apply_writable_volumes_env(id, &profile, &mut resolved_env_vars)?;
+    }
+    let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
+    let launched_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0);
+    // `fetch_add` is supervisor-local and monotonic for its lifetime. It is an identity, not
+    // display time: each successful launch attempt receives a new generation even when two
+    // processes start in one clock tick.
+    let initial_run_id = allocate_supervisor_run_id(next_run_id);
+    let run_id = Arc::new(AtomicU64::new(initial_run_id));
+    let run_id_for_reader = Arc::clone(&run_id);
+    let next_run_id_for_reader = Arc::clone(next_run_id);
+    let guest_vm_runtime_status = Arc::new(Mutex::new(GuestVmRuntimeStatus {
+        run_id: initial_run_id,
+        requested: guest_vm_requested(env_vars.as_ref()),
+        ..GuestVmRuntimeStatus::default()
+    }));
+    vm::sync_profile_display_title(&profile)?;
+    for (other_id, _) in other_running.iter() {
+        if other_id == id {
+            continue;
+        }
+        if let Ok(other) = vm::get_profile(other_id) {
+            // A NewWorld VM with no installer/target disk (active_boot_partition unset)
+            // boots from a plain source image: each `sheep boot --media` run gets its own
+            // disposable wrapper/copy, so sharing the same source file is safe. Once a VM has
+            // an installer target (#446/#457), it boots the SAME persistent disk directly
+            // (no copy) -- exactly as writable/shared-risk as an OldWorld disk.
+            let is_disposable_newworld_source = profile.machine_target == "newworld"
+                && !profile.has_persistent_newworld_disk()
+                && profile.active_boot_partition.is_none();
+            for disk in &profile.disk_paths {
+                if !is_disposable_newworld_source && other.disk_paths.contains(disk) {
+                    return Err(format!(
+                        "Cannot start: disk '{}' is in use by '{}'",
+                        disk.split('/').last().unwrap_or(disk),
+                        other.name
+                    ));
+                }
+            }
+        }
+    }
+    let vm_dir = vm::vm_dir_for(id);
+    let console_transport = vm::effective_console_transport(&profile);
+    let initial_window_title = if let Some(os) = profile.os_version.as_deref() {
+        format!("{} — {}", os, profile.name)
+    } else {
+        profile.name.clone()
+    };
+
+    let managed_by_sheep = profile.machine_target == "newworld";
+    let mut cmd = if managed_by_sheep {
+        let sheep = find_sheep_cli()
+            .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
+        let emulator = find_emulator_binary()?;
+        refresh_legacy_generated_driver(&profile, &sheep)?;
+        vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
+        if let Some((binding, _)) = &rom_selection {
+            let path = vm_dir.join("prefs");
+            let mut pf = prefs::load_prefs(&path)?;
+            pf.set("rom", &binding.path);
+            prefs::save_prefs(&path, &pf)?;
+        }
+
+        if newclassic {
+            let system = profile
+                .system_disk
+                .as_deref()
+                .ok_or("This New World Mac is missing its standalone system disk")?;
+            run_newclassic_preflight(&sheep, &emulator, system, env_vars.as_ref())
+                .map_err(|detail| format!("New Classic preflight failed:\n{}", detail))?;
+            // #2871 middle path: New Classic writes the Mac's real disk, so the session starts
+            // only after an APFS clone of it exists (after the preflight, so a refused preflight
+            // never replaces the previous snapshot). Coherent never reaches here.
+            if newclassic_snapshot::required_for_launch(system_architecture::effective(&profile)) {
+                vm::take_newclassic_snapshot(&profile)
+                    .map_err(|detail| format!("Cannot start in New Classic: {detail}"))?;
+            }
+            let mut command = system_architecture::build_newclassic_boot_command_with_transport(
+                &sheep, &emulator, system, &vm_dir, env_vars.as_ref(),
+                console_transport, &initial_window_title,
+            );
+            publish_rom_environment(&mut command, env_vars.as_ref());
+            command
+        } else if profile.is_native_separate_newworld() {
+            let system = profile
+                .system_disk
+                .as_deref()
+                .ok_or("This New World Mac is missing its standalone system disk")?;
+            let role = profile
+                .newworld_boot_role
+                .as_deref()
+                .unwrap_or(vm::NEWWORLD_BOOT_INSTALLER);
+            if role == vm::NEWWORLD_BOOT_INSTALLER {
+                let optical = profile
+                    .installer_media
+                    .as_deref()
+                    .ok_or("This New World Mac is missing its installer ISO")?;
+                run_native_newworld_preflight(
+                    Some(optical),
+                    Some(system),
+                    None,
+                    None,
+                    env_vars.as_ref(),
+                )
+                .map_err(|detail| format!("Native NewWorld preflight failed:\n{}", detail))?;
+                build_native_newworld_command_with_transport(
+                    "boot",
+                    &sheep,
+                    &emulator,
+                    Some(optical),
+                    Some(system),
+                    None,
+                    None,
+                    Some(&vm_dir),
+                    env_vars.as_ref(),
+                    console_transport,
+                    &initial_window_title,
+                )?
+            } else {
+                let optical = profile.runtime_optical_media.as_deref();
+                let exchange = profile.exchange_disk.as_deref();
+                if let Some(exchange_path) = exchange {
+                    require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
+                }
+                run_native_newworld_preflight(
+                    optical,
+                    None,
+                    Some(system),
+                    exchange,
+                    env_vars.as_ref(),
+                )
+                .map_err(|detail| format!("Native NewWorld preflight failed:\n{}", detail))?;
+                build_native_newworld_command_with_transport(
+                    "boot",
+                    &sheep,
+                    &emulator,
+                    optical,
+                    None,
+                    Some(system),
+                    exchange,
+                    Some(&vm_dir),
+                    env_vars.as_ref(),
+                    console_transport,
+                    &initial_window_title,
+                )?
+            }
+        } else {
+            let media = profile.disk_paths.first().ok_or(
+                "This New World Mac has no boot media. Choose a bootable HFS, APM, or Mac OS ISO image.",
+            )?;
+            // Fail synchronously with the shared launcher's actionable remedies. The GUI does
+            // not duplicate media classification, asset resolution, or profile validation.
+            run_newworld_preflight(media, env_vars.as_ref())
+                .map_err(|detail| format!("NewWorld preflight failed:\n{}", detail))?;
+            if let Some(partition) = profile.active_boot_partition {
+                if let Some(optical) = profile.runtime_optical_media.as_deref() {
+                    run_native_newworld_preflight(
+                        Some(optical),
+                        None,
+                        Some(media),
+                        None,
+                        env_vars.as_ref(),
+                    )
+                    .map_err(|detail| {
+                        format!("Combined-disk runtime optical preflight failed:\n{}", detail)
+                    })?;
+                }
+                build_newworld_persistent_boot_command_with_transport(
+                    &sheep,
+                    &emulator,
+                    media,
+                    profile.runtime_optical_media.as_deref(),
+                    partition,
+                    &vm_dir,
+                    env_vars.as_ref(),
+                    console_transport,
+                    &initial_window_title,
+                )?
+            } else {
+                build_newworld_boot_command_with_transport(
+                    &sheep,
+                    &emulator,
+                    media,
+                    &vm_dir,
+                    env_vars.as_ref(),
+                    console_transport,
+                    &initial_window_title,
+                )?
+            }
+        }
+    } else {
+        let prefs_path = vm_dir.join("prefs");
+        if let Ok(mut pf) = prefs::load_prefs(&prefs_path) {
+            vm::apply_console_transport_prefs(&mut pf, console_transport);
+            prefs::save_prefs(&prefs_path, &pf)?;
+        }
+        let emu_path = find_emulator_binary()?;
+        build_direct_emulator_command(
+            Path::new(&emu_path),
+            &vm_dir,
+            console_transport,
+            &initial_window_title,
+        )
+    };
+    if managed_by_sheep {
+        scrub_console_transport_env(&mut cmd);
+    }
+    if let Some(native) = &native_nvram {
+        append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
+    }
+    let launch_notes: Vec<String> = Vec::new();
+    cmd.stderr(Stdio::piped());
+
+    // Managed launches pass the selected adapter via --setenv. Drop inherited
+    // process values here for both the wrapper and direct OldWorld launches.
+    for key in ETHERNET_ADAPTER_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.env_remove(SHEEPSSL_ENV);
+    if !managed_by_sheep {
+        if let Some(ref vars) = env_vars {
+            for (k, v) in vars {
+                if !v.is_empty() && k != "NS_CONSOLE_OWNER_PID" {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+    }
+
+    // All fallible validation precedes spawn. After success this function must
+    // return a supervised RunningVm; any future post-spawn error path must first
+    // stop/wait its exact child, so a failed restart never drops a live reservation.
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch SheepShaver: {}", e))?;
+    // A fresh run owns both notices. Clear them before its stderr reader starts.
+    if let Ok(mut states) = inspector.lock() {
+        let state = states.entry(id.to_string()).or_default();
+        state.admission_timeout = None;
+        state.vde_launch = Some(vde_setup::LaunchReport::new(initial_run_id));
+    }
+    if let Some(app) = &app {
+        // An open Console must invalidate older IPC replies even when its running
+        // poll sees this Mac continuously running across two distinct launches.
+        let _ = app.emit("vm-process-started", serde_json::json!({ "id": id, "launchId": initial_run_id }));
+    }
+
+    // Publish only after spawn: a preflight refusal must not replace the receipt
+    // for a previous generation. Failure stays supervised, but external callers
+    // cannot use missing/stale provenance to authorize a live media operation.
+    if let Some((binding, automatic)) = &rom_selection {
+        if let Err(error) = publish_rom_launch_receipt(&vm_dir, child.id(), launched_at_ms, initial_run_id, *automatic, binding) {
+            eprintln!("[WARN] ROM launch provenance unavailable: {}", error);
+        }
+    }
+
+    // Spawn a thread to parse stderr for boot signals, OS version, and inspector stats
+    let stderr = child.stderr.take();
+    let vm_id = id.to_string();
+    let vm_dir_clone = vm_dir.clone();
+    let wrapper_owns_last_run = managed_by_sheep;
+    let validating_native_target = profile.is_native_separate_newworld()
+        && matches!(
+            profile.newworld_boot_role.as_deref(),
+            Some(vm::NEWWORLD_BOOT_TARGET_PENDING) | Some(vm::NEWWORLD_BOOT_TARGET_FAILED)
+        );
+    let inspector = Arc::clone(inspector);
+    let guest_vm_runtime_status_for_reader = Arc::clone(&guest_vm_runtime_status);
+    let launch_queue = Arc::new(Mutex::new(LaunchQueueState::default()));
+    let launch_queue_for_reader = Arc::clone(&launch_queue);
+    let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
+    let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
+    let app_handle = app;
+    let app_for_sdl3_launch = app_handle.clone();
+    let reader_thread = if let Some(stderr) = stderr {
+        Some(std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            let mut native_target_witness = native_target::NativeTargetWitness::new(
+                native_system_target.unwrap_or(native_target::NativeTarget::MacOs922));
+            let mut native_target_committed = false;
+
+            // Timestamped log: logs/<timestamp>.log, plus symlink last_run.log → latest
+            let logs_dir = vm_dir_clone.join("logs");
+            std::fs::create_dir_all(&logs_dir).ok();
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let log_name = format!("{}.log", ts);
+            let log_path = logs_dir.join(&log_name);
+            let mut log_file = std::fs::File::create(&log_path).ok();
+            // Launch-admission notes (#2766 port change) lead this run's own log.
+            if let Some(ref mut f) = log_file {
+                use std::io::Write;
+                for note in &launch_notes {
+                    writeln!(f, "{}", note).ok();
+                }
+            }
+
+            // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
+            // owns `last_run.log` and points it at the authoritative slot boot.log.
+            if !wrapper_owns_last_run {
+                let symlink_path = vm_dir_clone.join("last_run.log");
+                std::fs::remove_file(&symlink_path).ok();
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&log_path, &symlink_path).ok();
+            }
+
+            // Prune old logs (keep last 10)
+            if let Ok(entries) = std::fs::read_dir(&logs_dir) {
+                let mut logs: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+                logs.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+                for old in logs.into_iter().skip(10) {
+                    std::fs::remove_file(old.path()).ok();
+                }
+            }
+            for line in reader.lines() {
+                if let Ok(line) = line {
+                    // Write to log file in the .sheepvm bundle
+                    if let Some(ref mut f) = log_file {
+                        use std::io::Write;
+                        writeln!(f, "{}", line).ok();
+                    }
+                    // Detect OS version from guest Gestalt read
+                    // Format: [SYSV] osVersion=0x0860 (8.6.0)
+                    if line.contains("[SYSV] osVersion=") {
+                        if let Some(ver_str) = line.split('(').nth(1) {
+                            let ver = ver_str.trim_end_matches(')').trim();
+                            if !ver.is_empty() {
+                                let os_name = format!("Mac OS {}", ver);
+                                record_background_manifest_result(&vm_id, "record OS version", vm::update_os_version(&vm_id, &os_name), &inspector, log_file.as_mut());
+                            }
+                        }
+                    }
+                    if line.starts_with(NATIVE_NVRAM_ENGINE_REFUSED) {
+                        // The engine refused the device after spawn (e.g. a Store the app's
+                        // cheap checks cannot judge). Surface the same remedy as admission.
+                        let warning = format!("[WARN] {NATIVE_NVRAM_REFUSAL_HEADLINE} {NATIVE_NVRAM_REFUSAL_REMEDY} ({line})");
+                        if let Ok(mut states) = inspector.lock() {
+                            let state = states.entry(vm_id.clone()).or_default();
+                            state.signals.push(VmSignal { kind: "WARN".into(), payload: warning });
+                            if state.signals.len() > 100 {
+                                state.signals.remove(0);
+                            }
+                        }
+                    }
+                    if validating_native_target && !native_target_committed {
+                        // Observe conflicting SYSV only in the pre-commit validation
+                        // window. Once Installed, this witness stops; it does not
+                        // certify lifetime OS consistency or revoke an earlier commit.
+                        if native_target_witness.observe(&line) {
+                            if record_background_manifest_result(&vm_id, "confirm installed target", vm::confirm_native_target_boot(&vm_id), &inspector, log_file.as_mut()).is_some() {
+                                native_target_committed = true;
+                                // Library and Settings still refresh from the manifest. The
+                                // running Console can update readiness without detaching its display.
+                                if let Some(app) = app_handle.as_ref() {
+                                    let _ = app.emit(
+                                        "vm-updated",
+                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed" }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    // #3013: existing emulator lines (request, dialog cleared, [APP] and
+                    // [POWER-RECEIPT] samples) feed the Shut Down watch. It ignores samples until a
+                    // Shut Down is pending, so a run nobody asks to stop pays one substring scan.
+                    if let Ok(mut watch) = shutdown_watch_for_reader.lock() {
+                        watch.observe(&line, now_unix_ms());
+                    }
+                    // Queued behind another emulator run (dogfood item 5) and, since #2979, the
+                    // launcher's [BOOT-ADMISSION] reports: why it waits, for how long at most, and
+                    // whether the wait ran out. boot_admission::next_launch_queue owns the rules.
+                    let queue_update = launch_queue_for_reader
+                        .lock()
+                        .ok()
+                        .and_then(|q| {
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            boot_admission::next_launch_queue(&q, &line, now_ms)
+                        });
+                    if let Some(update) = queue_update {
+                        if let Ok(mut q) = launch_queue_for_reader.lock() {
+                            *q = update.clone();
+                        }
+                        if let Some(app) = app_handle.as_ref() {
+                            let _ = app.emit(
+                                "launch-queue",
+                                serde_json::json!({
+                                    "id": vm_id.clone(),
+                                    "waiting": update.waiting,
+                                    "purpose": update.purpose,
+                                    "reason": update.reason,
+                                    "boundS": update.bound_s,
+                                    "max": update.max,
+                                    "timedOut": update.timed_out,
+                                    "waitingSinceMs": update.waiting_since_ms,
+                                }),
+                            );
+                        }
+                    }
+                    // #2601: the emulator prints this once when code-cache flushes repeat. The
+                    // app only relays it as a plain-language notice (the wording lives in the
+                    // frontend); it neither changes the setting nor claims a bigger cache helps.
+                    if is_jit_cache_thrash_warning(&line) {
+                        if let Some(app) = app_handle.as_ref() {
+                            let _ = app.emit(
+                                "jit-cache-warning",
+                                serde_json::json!({ "id": vm_id.clone() }),
+                            );
+                        }
+                    }
+                    // Detect boot-ready signal
+                    if line.contains("[BOOT]") && line.contains("frontApp='Finder'") {
+                        record_background_manifest_result(&vm_id, "record boot time", vm::update_last_booted(&vm_id), &inspector, log_file.as_mut());
+                    }
+
+                    observe_samepid_restart(
+                        &line,
+                        &run_id_for_reader,
+                        &next_run_id_for_reader,
+                        &guest_vm_runtime_status_for_reader,
+                        &shutdown_watch_for_reader,
+                        &mut native_target_witness,
+                        app_handle.as_ref(),
+                        &vm_id,
+                    );
+
+                    // Existing emulator receipt, not an app inference: this is printed only
+                    // when the guest's StartVM path reaches the VM shadow publication seam
+                    // (`[XLATE] VM-SHADOW DECLINED` on Coherent Memory, #2871). Keep the full
+                    // line in the log; the UI gets a fixed name so publication is not misread
+                    // as VM activation/completion or a promise of a later healthy desktop.
+                    if vm_shadow_publication_receipt(&line).is_some() {
+                        if let Ok(mut status) = guest_vm_runtime_status_for_reader.lock() {
+                            observe_vm_shadow_publication(&mut status, &line);
+                        }
+                    }
+                    if line.contains("[VM-STATE] state=") || line.contains("[VM-STATE] policy=") {
+                        if let Ok(mut status) = guest_vm_runtime_status_for_reader.lock() {
+                            observe_vm_state(&mut status, &line);
+                        }
+                    }
+
+                    // Inspector: parse heartbeat + signals into live state
+                    if let Ok(mut map) = inspector.lock() {
+                        let state = map.entry(vm_id.clone()).or_default();
+
+                        if let Some(report) = &mut state.vde_launch {
+                            if report.launch_id == initial_run_id {
+                                report.observe(run_id_for_reader.load(Ordering::Relaxed), &line);
+                            }
+                        }
+
+                        // Keep last 200 log lines
+                        state.log_tail.push(line.clone());
+                        if state.log_tail.len() > 200 {
+                            state.log_tail.remove(0);
+                        }
+
+                        // Parse [HB] heartbeat
+                        if line.starts_with("[HB ") {
+                            let mut stats = VmLiveStats::default();
+                            // [HB 10.0s] blocks=1.2M (0.5M/s) comp=847 | jNK=... | rss=... cpu=...
+                            if let Some(ts) = line.get(4..line.find(']').unwrap_or(4)) {
+                                stats.timestamp = ts.trim().to_string();
+                            }
+                            for part in line.split_whitespace() {
+                                if let Some(v) = part.strip_prefix("blocks=") {
+                                    stats.blocks = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("comp=") {
+                                    stats.compiled = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("jNK=") {
+                                    stats.jnk = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("jDR=") {
+                                    stats.jdr = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("jRAM=") {
+                                    stats.jram = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("j2i=") {
+                                    stats.j2i = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("rss=") {
+                                    stats.rss = v.to_string();
+                                }
+                                if let Some(v) = part.strip_prefix("cpu=") {
+                                    stats.cpu = v.to_string();
+                                }
+                            }
+                            if let Some(r) = line.find("M/s)") {
+                                if let Some(s) = line[..r].rfind('(') {
+                                    stats.rate = line[s + 1..r].to_string() + "M/s";
+                                }
+                            }
+                            if let Some(w) = line.find("[WARN:").or(line.find("[SUSPECT:")) {
+                                stats.warnings = line[w..].to_string();
+                            }
+                            state.stats = stats;
+                        }
+
+                        // Parse signals: [BOOT], [SYSV], [APP], [READY], [STALL], [WARN]
+                        // [WARN] carries user-actionable notices the guest cannot show us
+                        // itself -- e.g. #574's "USB mouse requested but the guest never
+                        // configured it", where the pointer is simply dead and the only
+                        // other evidence is a counter printed at exit. It was named in this
+                        // comment but missing from the list, so it never reached the UI.
+                        for tag in &[
+                            "[BOOT]", "[SYSV]", "[APP]", "[READY]", "[STALL]", "[WARN]", "[JIT",
+                        ] {
+                            if line.contains(tag) {
+                                state.signals.push(VmSignal {
+                                    kind: tag.trim_matches(&['[', ']'] as &[char]).to_string(),
+                                    payload: line.clone(),
+                                });
+                                if state.signals.len() > 100 {
+                                    state.signals.remove(0);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    let thumbnail_stop = ThumbnailStopSignal::new();
+    let (event_thread, thumbnail_thread) = if console_transport == vm::ConsoleTransport::Sdl3 {
+        if let Some(app_for_sdl3) = app_for_sdl3_launch {
+            let ev_thread = spawn_sdl3_event_thread(
+                id.to_string(),
+                vm_dir.clone(),
+                thumbnail_stop.clone(),
+                app_for_sdl3.clone(),
+            );
+            let thumb_thread = spawn_sdl3_thumbnail_thread(
+                id.to_string(),
+                vm_dir.clone(),
+                Arc::clone(&run_id),
+                thumbnail_stop.clone(),
+                app_for_sdl3,
+            );
+            (Some(ev_thread), Some(thumb_thread))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let startup_sound = start_host_startup_sound(&profile, &vm_dir);
+    Ok(RunningVm {
+        child,
+        startup_sound,
+        console_transport,
+        launched_at_ms,
+        run_id,
+        rpc: None,
+        rpc_borrowed: false,
+        managed_by_sheep,
+        rom_selection: rom_selection.map(|(binding, _)| binding),
+        _storage_lock: storage_lock,
+        env_vars,
+        guest_vm_runtime_status,
+        launch_queue,
+        shutdown_watch,
+        thumbnail_stop,
+        reader_thread,
+        event_thread,
+        thumbnail_thread,
+    })
+}
+
+/// Refuse a second launch for a VM that already has a supervised process.
+///
+/// Extracted from `launch_vm` so the decision is reachable from a test: a
+/// `RunningVm` owns a `Child` and a `StorageLock`, so the real map cannot be
+/// built in a unit test without spawning an emulator. Generic over the value
+/// type for that reason -- only the presence of the key decides.
+fn duplicate_launch_rejection<T>(
+    running: &std::collections::HashMap<String, T>,
+    id: &str,
+) -> Option<String> {
+    if running.contains_key(id) {
+        Some(format!("'{}' is already running", id))
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+fn launch_vm(
+    id: String,
+    env_vars: Option<std::collections::HashMap<String, String>>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
+        return Err(rejection);
+    }
+    if vm::get_profile(&id)?.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED)
+    {
+        vm::retry_native_target_boot(&id)?;
+    }
+    let rv = match spawn_vm(
+        &id,
+        env_vars,
+        &state.inspector,
+        &running,
+        Some(app),
+        &state.next_run_id,
+    ) {
+        Ok(rv) => rv,
+        Err(detail) => {
+            if let Err(save_error) = vm::fail_native_target_boot(
+                &id,
+                &format!("Target validation could not start: {}", detail),
+            ) {
+                return Err(format!("{detail}. Target validation metadata could not be recorded: {save_error}"));
+            }
+            return Err(detail);
+        }
+    };
+    if rv.console_transport == vm::ConsoleTransport::Sdl3 {
+        if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
+            *focused = Some(id.clone());
+        }
+    }
+    running.insert(id, rv);
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RomLaunchReceipt {
+    supervisor_run_id: u64,
+    automatic: bool,
+    launcher_pid: u32,
+    launcher_uid: u32,
+    launcher_birth: String,
+    launched_at_ms: u64,
+    selection: vm::MediaRom,
+}
+
+fn process_birth_identity(pid: u32) -> Result<String, String> {
+    let output = Command::new("ps").env("TZ", "UTC")
+        .args(["-p", &pid.to_string(), "-o", "lstart="]).output()
+        .map_err(|e| format!("Cannot inspect launch process: {}", e))?;
+    let birth = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || birth.is_empty() {
+        return Err("The ROM selection's launch process is no longer live.".into());
+    }
+    Ok(birth)
+}
+
+fn publish_rom_launch_receipt(directory: &Path, launcher_pid: u32, launched_at_ms: u64,
+    supervisor_run_id: u64, automatic: bool, binding: &vm::MediaRom) -> Result<(), String> {
+    let receipt = RomLaunchReceipt { supervisor_run_id, automatic, launcher_pid, launcher_uid: unsafe { libc::geteuid() },
+        launcher_birth: process_birth_identity(launcher_pid)?, launched_at_ms, selection: binding.clone() };
+    let temporary = directory.join(format!(".rom-source-{}-{}.json", launcher_pid, supervisor_run_id));
+    let result = (|| {
+        std::fs::write(&temporary, serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(&temporary, directory.join("rom-source.json")).map_err(|e| e.to_string())
+    })();
+    let _ = std::fs::remove_file(temporary);
+    result
+}
+
+fn exact_rom_lease(lease: &str, home: &str, receipt: &RomLaunchReceipt, peer_pid: u32)
+    -> Result<(u32, u32, String), String> {
+    // Every identity field must occur exactly once; a partial or duplicate lease
+    // is a harness refusal, never evidence for a guessed run or ROM generation.
+    let field = |key: &str| -> Result<&str, String> {
+        let prefix = format!("{}=", key);
+        let values: Vec<_> = lease.lines().filter_map(|line| line.strip_prefix(&prefix)).collect();
+        if values.len() != 1 || values[0].is_empty() { return Err(format!("Lease lacks exact {}", key)); }
+        Ok(values[0])
+    };
+    let wrapper: u32 = field("wrapper_pid")?.parse().map_err(|_| "Invalid lease wrapper PID")?;
+    let emulator: u32 = field("emu_pid")?.parse().map_err(|_| "Invalid lease emulator PID")?;
+    let start: u64 = field("start")?.parse().map_err(|_| "Invalid lease start")?;
+    let emulator_start: u64 = field("emu_start")?.parse().map_err(|_| "Invalid emulator start")?;
+    let rundir = field("rundir")?;
+    field("binary")?;
+    if !rom_selection_matches_env(field("env")?, &receipt.selection) {
+        return Err("ROM receipt does not match the launched ROM asset/path.".into());
+    }
+    if emulator_processes_from_lease(lease, home) != Some((wrapper, emulator))
+        || emulator != peer_pid || start < receipt.launched_at_ms / 1000
+        || emulator_start < start || !Path::new(rundir).is_absolute()
+        || field("label")? != "siliconsheep" {
+        return Err("Live lease does not match this ROM launch and RPC peer.".into());
+    }
+    Ok((wrapper, emulator, rundir.into()))
+}
+
+fn rom_lease_launch_matches(lease: &str, launch: &str) -> bool {
+    ["dry_run", "label", "binary", "env"].iter().all(|key| {
+        let prefix = format!("{}=", key);
+        let left: Vec<_> = lease.lines().filter_map(|line| line.strip_prefix(&prefix)).collect();
+        let right: Vec<_> = launch.lines().filter_map(|line| line.strip_prefix(&prefix)).collect();
+        left.len() == 1 && left == right && (*key != "dry_run" || left[0] == "0")
+    })
+}
+
+fn validate_live_rom_receipt_selection(receipt: &RomLaunchReceipt) -> Result<(), String> {
+    media_rom_env(&receipt.selection)?;
+    if receipt.automatic {
+        validate_discovered_partition(&receipt.selection, None).map_err(|_| {
+            "This automatic launch has no complete partition provenance. Restart this Mac to rediscover its boot media before inserting a disc.".to_string()
+        })?;
+    }
+    // Manual launches remain bound by exact ROM/cache/lease identity. Historical
+    // manual receipts have no media geometry; never derive it from their ROM hash.
+    Ok(())
+}
+
+fn external_live_rom(id: &str, client: &rpc_client::RpcClient) -> Result<vm::MediaRom, String> {
+    let directory = vm::vm_dir_for(id);
+    let bytes = std::fs::read(directory.join("rom-source.json"))
+        .map_err(|e| format!("Cannot read this launch's ROM selection: {}", e))?;
+    let receipt: RomLaunchReceipt = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Unbound ROM launch receipt: {}", e))?;
+    validate_live_rom_receipt_selection(&receipt)?;
+    if receipt.launcher_birth != process_birth_identity(receipt.launcher_pid)? {
+        return Err("ROM selection belongs to a different launch process generation.".into());
+    }
+    if receipt.launcher_uid != unsafe { libc::geteuid() } || client.peer_uid()? != receipt.launcher_uid {
+        return Err("ROM launch and RPC server have different process owners.".into());
+    }
+    let peer = client.peer_pid()?;
+    let slots = std::env::var("NS_SLOTS_ROOT").unwrap_or_else(|_| "/tmp/ss-slots".into());
+    let mut matches = Vec::new();
+    for entry in std::fs::read_dir(slots).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path().join("lease");
+        let Ok(lease) = std::fs::read_to_string(&path) else { continue };
+        let Ok((wrapper, emulator, rundir)) = exact_rom_lease(&lease, &directory.to_string_lossy(), &receipt, peer) else { continue };
+        if !process_is_descendant_of(wrapper, receipt.launcher_pid)
+            || !process_is_descendant_of(emulator, wrapper)
+            || !lease_emulator_identity_matches(&lease, emulator)
+            || !Path::new(&rundir).is_dir()
+            || std::fs::read_to_string(&path).ok().as_deref() != Some(&lease) { continue; }
+        let expected_runs = entry.path().join("runs");
+        if Path::new(&rundir).parent().and_then(|parent| std::fs::canonicalize(parent).ok())
+            != std::fs::canonicalize(expected_runs).ok() { continue; }
+        let launch_path = Path::new(&rundir).join("launch");
+        let Ok(launch) = std::fs::read_to_string(&launch_path) else { continue };
+        if !rom_lease_launch_matches(&lease, &launch) { continue; }
+        matches.push((lease, path, launch, launch_path));
+    }
+    if matches.len() != 1 { return Err("Cannot bind ROM selection to one exact live lease/RPC run.".into()); }
+    let binding = resolve_rom_file(&receipt.selection.path)?;
+    if binding.sha256 != receipt.selection.sha256 || binding.asset != receipt.selection.asset
+        || binding.family != receipt.selection.family {
+        return Err("The launch ROM cache content changed.".into());
+    }
+    // Recheck after cache inspection; Restart or lease replacement must refuse
+    // rather than preflight a disc under another guest's ROM selection.
+    if process_birth_identity(receipt.launcher_pid)? != receipt.launcher_birth
+        || client.peer_pid()? != peer
+        || std::fs::read_to_string(&matches[0].1).ok().as_deref() != Some(&matches[0].0)
+        || std::fs::read_to_string(&matches[0].3).ok().as_deref() != Some(&matches[0].2)
+        || std::fs::read(directory.join("rom-source.json")).ok().as_deref() != Some(bytes.as_slice()) {
+        return Err("The live ROM launch changed during optical preflight.".into());
+    }
+    // Cache inspection proves ROM content, never a source partition. Preserve
+    // the launch's literal selection after the exact live-generation rechecks.
+    Ok(receipt.selection)
+}
+
+fn exact_env_assignments(env: &str) -> Vec<(&str, &str)> {
+    // Slot values are not quoted, so spaces in HOME are part of the path.
+    // Split only at NAME= assignment boundaries, matching the golden owner parser.
+    let mut assignments = Vec::new();
+    for (start, _) in env.char_indices().filter(|(index, _)| *index == 0 || env.as_bytes()[index - 1] == b' ') {
+        let tail = &env[start..];
+        let Some(equals) = tail.find('=') else { continue };
+        let name = &tail[..equals];
+        if name.is_empty() || !name.as_bytes()[0].is_ascii_alphabetic() && name.as_bytes()[0] != b'_'
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { continue; }
+        assignments.push((start, start + equals + 1, name));
+    }
+    assignments.iter().enumerate().map(|(index, (_, value, name))| {
+        (*name, env[*value..assignments.get(index + 1).map_or(env.len(), |next| next.0)].trim())
+    }).collect()
+}
+
+fn exact_env_home(env: &str) -> Option<&str> {
+    let homes: Vec<_> = exact_env_assignments(env).into_iter()
+        .filter_map(|(key, value)| (key == "HOME").then_some(value)).collect();
+    if homes.len() == 1 && Path::new(homes[0]).is_absolute() { Some(homes[0]) } else { None }
+}
+
+fn rom_selection_matches_env(env: &str, binding: &vm::MediaRom) -> bool {
+    let Ok(expected) = media_rom_env(binding) else { return false };
+    let selected: Vec<_> = exact_env_assignments(env).into_iter()
+        .filter(|(key, _)| key.starts_with("NS_SHEEP_ROM_")).collect();
+    // The receipt must select the exact asset/path actually supplied to this
+    // guest. A different supported cached ROM cannot authorize its preflight.
+    selected.len() == 1 && expected.get(selected[0].0).is_some_and(|path| path == selected[0].1)
+}
+
+fn emulator_processes_from_lease(lease: &str, vm_home: &str) -> Option<(u32, u32)> {
+    if !lease.lines().any(|line| line == "label=siliconsheep") { return None; }
+    let envs: Vec<_> = lease.lines().filter_map(|line| line.strip_prefix("env=")).collect();
+    if envs.len() != 1 || exact_env_home(envs[0]) != Some(vm_home) { return None; }
+    let wrapper_pid = lease
+        .lines()
+        .find_map(|line| line.strip_prefix("wrapper_pid="))
+        .and_then(|value| value.parse::<u32>().ok())?;
+    let emulator_pid = lease
+        .lines()
+        .find_map(|line| line.strip_prefix("emu_pid="))
+        .and_then(|value| value.parse::<u32>().ok())?;
+    Some((wrapper_pid, emulator_pid))
+}
+
+#[cfg(unix)]
+fn process_is_descendant_of(mut pid: u32, ancestor: u32) -> bool {
+    // WHY walk the live process tree instead of equating PIDs: SheepStation
+    // owns the `sheep` CLI child, which intentionally remains between the app
+    // and ss-slot-boot so it can preflight, forward signals, and apply launch/runtime
+    // policy. The slot lease therefore publishes the wrapper grandchild, not
+    // RunningVm.child itself. Requiring ancestry retains the stale/PID-reuse
+    // safety boundary without rejecting every valid managed product launch.
+    for _ in 0..32 {
+        if pid == ancestor {
+            return true;
+        }
+        let Ok(output) = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "ppid="])
+            .output()
+        else {
+            return false;
+        };
+        let Ok(parent) = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u32>()
+        else {
+            return false;
+        };
+        if parent == 0 || parent == pid {
+            return false;
+        }
+        pid = parent;
+    }
+    false
+}
+
+#[cfg(unix)]
+fn lease_emulator_identity_matches(lease: &str, pid: u32) -> bool {
+    let Some(expected) = lease.lines().find_map(|line| line.strip_prefix("binary=")) else {
+        return false;
+    };
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+    else {
+        return false;
+    };
+    let actual = String::from_utf8_lossy(&output.stdout);
+    let actual = std::path::Path::new(actual.trim());
+    let expected = std::path::Path::new(expected);
+    // WHY bind to the lease's canonical executable path, not a fixed basename:
+    // managed launches can use renamed builds. A matching name cannot establish
+    // identity, and requiring "SheepShaver" rejects an otherwise exact launch.
+    // Refuse failed ps lookups and non-absolute paths so an empty/stale result
+    // cannot resolve to this app's working directory. This is a path check, not
+    // a binary-content or PID-birth attestation; the caller also checks liveness
+    // and both links of the supervised process ancestry before sending signals.
+    if !output.status.success() || !actual.is_absolute() || !expected.is_absolute() {
+        return false;
+    }
+    match (
+        std::fs::canonicalize(actual),
+        std::fs::canonicalize(expected),
+    ) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => false,
+    }
+}
+
+fn managed_emulator_pid(id: &str, wrapper_pid: u32) -> Result<u32, String> {
+    let vm_home = vm::vm_dir_for(id).to_string_lossy().into_owned();
+    let slots_root = std::env::var("NS_SLOTS_ROOT").unwrap_or_else(|_| "/tmp/ss-slots".into());
+    let entries = std::fs::read_dir(&slots_root)
+        .map_err(|e| format!("Could not inspect the New World launch slots: {}", e))?;
+    for entry in entries.flatten() {
+        let lease_path = entry.path().join("lease");
+        let Ok(lease) = std::fs::read_to_string(lease_path) else {
+            continue;
+        };
+        if let Some((lease_wrapper_pid, pid)) = emulator_processes_from_lease(&lease, &vm_home) {
+            #[cfg(unix)]
+            {
+                let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                if !alive
+                    || !process_is_descendant_of(lease_wrapper_pid, wrapper_pid)
+                    || !process_is_descendant_of(pid, lease_wrapper_pid)
+                    || !lease_emulator_identity_matches(&lease, pid)
+                {
+                    continue;
+                }
+            }
+            return Ok(pid);
+        }
+    }
+    Err("The New World Mac is running, but its guest window is not ready yet.".into())
+}
+
+#[tauri::command]
+fn hide_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
+    // Use the existing SDL main-thread visibility request, not a window close:
+    // hiding the fallback must leave the guest and Console transport running.
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_int32(rpc_client::METHOD_WINDOW_VISIBLE, 0)?;
+    Ok(())
+}
+
+fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t)
+            .ok_or("The Mac window is still opening. Try again in a moment.")?;
+        // ActivateAllWindows alone can still be silently declined by macOS's
+        // focus-stealing prevention pre-14 (the call "succeeds" but nothing visibly
+        // happens -- exactly the "it says running but there's no way to raise it"
+        // symptom). ActivateIgnoringOtherApps addresses that on macOS <14; Apple made
+        // it a no-op on 14+ (activation there is unconditional by default), so this is
+        // a harmless, deprecated-but-still-meaningful flag on older systems, not dead
+        // weight.
+        #[allow(deprecated)]
+        let options = NSApplicationActivationOptions::ActivateAllWindows
+            | NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+        if app.activateWithOptions(options) {
+            Ok(())
+        } else {
+            Err("macOS could not bring this Mac's window forward.".into())
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn show_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
+    // SDL3 console mode uses METHOD_RAISE_WINDOW so Wayland activation tokens
+    // and AppKit key focus both route through one path.
+    let rpc = vm.rpc.as_mut().unwrap();
+    rpc.raise_window(None)?;
+    let pid = if vm.managed_by_sheep {
+        managed_emulator_pid(&id, vm.child.id())?
+    } else {
+        vm.child.id()
+    };
+    drop(running);
+
+    activate_macos_process_pid(pid)
+}
+
+#[tauri::command]
+fn sync_vm_sdl3_chrome(id: String, state_json: String, state: State<AppState>) -> Result<(), String> {
+    match with_borrowed_rpc(&state, &id, |client| client.sync_chrome(&state_json))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn raise_vm_window(
+    id: String,
+    activation_token: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let pid = {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        ensure_rpc(&mut running, &id)?;
+        let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
+        vm.rpc
+            .as_mut()
+            .unwrap()
+            .raise_window(activation_token.as_deref())?;
+        if vm.managed_by_sheep {
+            managed_emulator_pid(&id, vm.child.id())?
+        } else {
+            vm.child.id()
+        }
+    };
+    activate_macos_process_pid(pid)
+}
+
+fn spawn_sdl3_event_thread(
+    vm_id: String,
+    vm_dir: std::path::PathBuf,
+    stop_signal: ThumbnailStopSignal,
+    app: tauri::AppHandle,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        use tauri::{Emitter, Manager};
+        let mut client = None;
+        for _ in 0..600 {
+            if stop_signal.is_stopped() {
+                return;
+            }
+            if let Ok(c) = rpc_client::RpcClient::connect_from_vm(&vm_dir) {
+                client = Some(c);
+                break;
+            }
+            if stop_signal.wait_timeout(std::time::Duration::from_millis(100)) {
+                return;
+            }
+        }
+        let Some(mut client) = client else {
+            return;
+        };
+        if client.subscribe_events().is_err() {
+            return;
+        }
+        client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+        while !stop_signal.is_stopped() {
+            match client.read_event_or_timeout() {
+                Ok(Some(event)) => {
+                    if matches!(
+                        event,
+                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. }
+                    ) {
+                        if let Some(app_state) = app.try_state::<AppState>() {
+                            if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
+                                *guard = Some(vm_id.clone());
+                            }
+                        }
+                    }
+                    let payload = serde_json::json!({ "id": &vm_id, "event": &event });
+                    if let Some(main_win) = app.get_webview_window("main") {
+                        let _ = main_win.emit("sdl3-console-event", payload);
+                    } else {
+                        let _ = app.emit("sdl3-console-event", payload);
+                    }
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+fn capture_sdl3_console_screenshot_from_vm_dir(
+    vm_dir: &Path,
+    session: u32,
+) -> Result<Vec<u8>, String> {
+    let mut rpc = Some(rpc_client::RpcClient::connect_from_vm(vm_dir)?);
+    let peer = rpc
+        .as_ref()
+        .ok_or_else(|| "RPC connection missing".to_string())?
+        .peer_pid()?;
+    let mut channel = console_frame::Channel::new().map_err(|e| e.to_string())?;
+    let snapshot = match channel.request(peer, session, |path| {
+        console_frame::negotiate(&mut rpc, session, path)
+    })? {
+        console_frame::Snapshot::Pending => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            channel.request(peer, session, |path| {
+                console_frame::negotiate(&mut rpc, session, path)
+            })?
+        }
+        other => other,
+    };
+    let frame = match snapshot {
+        console_frame::Snapshot::Ready(frame) => frame,
+        console_frame::Snapshot::Pending => {
+            return Err("This Mac's display frame is still initializing.".to_string());
+        }
+        console_frame::Snapshot::Unavailable => {
+            return Err("This Mac's display frame is not available yet.".to_string());
+        }
+    };
+    let png_bytes = console_frame::capture_frame_to_png(&frame)?;
+    console_frame::write_screenshot_atomic(vm_dir, &png_bytes)?;
+    Ok(png_bytes)
+}
+
+fn spawn_sdl3_thumbnail_thread(
+    vm_id: String,
+    vm_dir: std::path::PathBuf,
+    run_id: Arc<AtomicU64>,
+    stop_signal: ThumbnailStopSignal,
+    app: tauri::AppHandle,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        use tauri::{Emitter, Manager};
+        if stop_signal.wait_timeout(std::time::Duration::from_secs(2)) {
+            return;
+        }
+        while !stop_signal.is_stopped() {
+            let session = u32::try_from(run_id.load(Ordering::Acquire))
+                .unwrap_or(1)
+                .max(1);
+            if capture_sdl3_console_screenshot_from_vm_dir(&vm_dir, session).is_ok() {
+                let payload = serde_json::json!({ "id": &vm_id });
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.emit("vm-screenshot-updated", payload);
+                } else {
+                    let _ = app.emit("vm-screenshot-updated", payload);
+                }
+            }
+            if stop_signal.wait_timeout(std::time::Duration::from_secs(10)) {
+                break;
+            }
+        }
+    })
+}
+
+#[tauri::command]
+fn capture_vm_console_screenshot(id: String, state: State<AppState>) -> Result<String, String> {
+    let session = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let vm = running.get(&id).ok_or("That Mac is not running")?;
+        if vm.console_transport != vm::ConsoleTransport::Sdl3 {
+            return Err("Native console frame capture requires SDL3 console transport.".to_string());
+        }
+        u32::try_from(vm.run_id.load(Ordering::Acquire))
+            .unwrap_or(1)
+            .max(1)
+    };
+    let png_bytes = capture_sdl3_console_screenshot_from_vm_dir(&vm::vm_dir_for(&id), session)?;
+    Ok(format!("data:image/png;base64,{}", base64_encode(&png_bytes)))
+}
+
+#[tauri::command]
+fn set_vm_window_title(id: String, title: String, state: State<AppState>) -> Result<(), String> {
+    match with_borrowed_rpc(&state, &id, |client| client.set_window_title(&title))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_host_audio_quiet(id: String, quiet: bool, state: State<AppState>) -> Result<(), String> {
+    match with_borrowed_rpc(&state, &id, |client| client.set_host_audio_quiet(quiet))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_vm_window_frame(
+    id: String,
+    state: State<AppState>,
+) -> Result<rpc_client::WindowFrame, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.get_window_frame())? {
+        Some(frame) => Ok(frame),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_window_frame(
+    id: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    set_pos: bool,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    if width <= 0 || height <= 0 {
+        return Err("Invalid window dimensions".to_string());
+    }
+    match with_borrowed_rpc(&state, &id, |client| {
+        client.set_window_frame(x, y, width, height, set_pos)
+    })? {
+        Some(()) => {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            } else {
+                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            }
+            Ok(())
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_fullscreen(
+    id: String,
+    want: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    match with_borrowed_rpc(&state, &id, |client| client.set_fullscreen(want))? {
+        Some(()) => {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            } else {
+                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            }
+            Ok(())
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_vm_screenshot(id: String) -> Result<Option<String>, String> {
+    let vm_dir = vm::vm_dir_for(&id);
+    let screenshot_path = vm_dir.join("screenshot.png");
+    if screenshot_path.exists() {
+        use std::fs;
+        let data = fs::read(&screenshot_path).map_err(|e| e.to_string())?;
+        let b64 = base64_encode(&data);
+        Ok(Some(format!("data:image/png;base64,{}", b64)))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn get_vm_console_transport(
+    id: String,
+    state: State<AppState>,
+) -> Result<VmConsoleTransport, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    let vm = running.get(&id).ok_or("That Mac is not running")?;
+    Ok(VmConsoleTransport {
+        console_transport: vm.console_transport.as_str().to_string(),
+    })
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        result.push(CHARS[((n >> 18) & 63) as usize] as char);
+        result.push(CHARS[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(CHARS[((n >> 6) & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(CHARS[(n & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+/// Ensure the RPC client is connected for a running VM (lazy connect)
+fn ensure_rpc(running: &mut HashMap<String, RunningVm>, id: &str) -> Result<(), String> {
+    let vm = running.get_mut(id).ok_or("That Mac is not running")?;
+    if vm.rpc.is_some() {
+        return Ok(());
+    }
+    if vm.rpc_borrowed {
+        // Borrowed, not absent. Connecting a second socket here would produce a client
+        // the emulator never reads from -- see RunningVm::rpc_borrowed.
+        return Err("This Mac is busy with a disk operation. Try again in a moment.".to_string());
+    }
+    let vm_dir = vm::vm_dir_for(id);
+    match rpc_client::RpcClient::connect_from_vm(&vm_dir) {
+        Ok(client) => {
+            vm.rpc = Some(client);
+            Ok(())
+        }
+        Err(e) => Err(format!("RPC not available yet: {}", e)),
+    }
+}
+
+#[tauri::command]
+fn rpc_set_input_lockout(id: String, enabled: bool, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc.as_mut().unwrap().invoke_int32(
+        rpc_client::METHOD_INPUT_LOCKOUT,
+        if enabled { 1 } else { 0 },
+    )
+}
+
+#[tauri::command]
+fn rpc_set_mouse_grab(id: String, enabled: bool, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_int32(rpc_client::METHOD_MOUSE_GRAB, if enabled { 1 } else { 0 })
+}
+
+#[tauri::command]
+fn rpc_set_frameskip(id: String, value: i32, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_int32(rpc_client::METHOD_FRAMESKIP, value)
+}
+
+#[tauri::command]
+fn rpc_get_stats(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_STATS)
+}
+
+#[tauri::command]
+fn rpc_display_resize(id: String, action: i32, ticket: u32, width: i32, height: i32,
+                      state: State<AppState>) -> Result<String, String> {
+    if !(0..=4).contains(&action) || ((action == 1 || action == 4) &&
+        (!(320..=8192).contains(&width) || !(240..=8192).contains(&height))) {
+        return Err("Invalid display resize request".into());
+    }
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    let result = vm.rpc.as_mut().unwrap().display_resize(action, ticket, width, height);
+    // A partial reply cannot be reused by the shared stats/Console connection.
+    if result.is_err() { vm.rpc = None; }
+    result
+}
+
+#[tauri::command]
+fn rpc_dump_registers(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_DUMP_REGISTERS)
+}
+
+#[tauri::command]
+fn rpc_read_memory(
+    id: String,
+    addr: u32,
+    len: u32,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    let bytes = vm
+        .rpc
+        .as_mut()
+        .unwrap()
+        .invoke_read_memory(addr, len.min(4096))?;
+
+    // Format as hex dump with ASCII sidebar (classic debugger layout)
+    let mut result = String::new();
+    for (i, chunk) in bytes.chunks(16).enumerate() {
+        let offset = i * 16;
+        result.push_str(&format!("{:08x}  ", addr as usize + offset));
+        for (j, b) in chunk.iter().enumerate() {
+            result.push_str(&format!("{:02x} ", b));
+            if j == 7 {
+                result.push(' ');
+            }
+        }
+        for _ in chunk.len()..16 {
+            result.push_str("   ");
+        }
+        result.push_str(" |");
+        for b in chunk {
+            result.push(if *b >= 0x20 && *b < 0x7f {
+                *b as char
+            } else {
+                '.'
+            });
+        }
+        result.push_str("|\n");
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn read_file_contents(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("Cannot read file: {}", e))
+}
+
+#[tauri::command]
+fn save_profile_session(session: String) -> Result<String, String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let filename = format!("session-{}.sheepshaver-profile", ts);
+    let path = std::env::temp_dir().join(&filename);
+    std::fs::write(&path, &session).map_err(|e| format!("Save failed: {}", e))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn rpc_get_profile(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_PROFILE)
+}
+
+#[tauri::command]
+fn rpc_get_fallbacks(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_FALLBACKS)
+}
+
+#[tauri::command]
+fn rpc_get_opcode_mix(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_OPCODE_MIX)
+}
+
+#[tauri::command]
+fn rpc_get_heatmap(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_HEATMAP)
+}
+
+#[tauri::command]
+fn rpc_get_timing(id: String, state: State<AppState>) -> Result<String, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc
+        .as_mut()
+        .unwrap()
+        .invoke_get_string(rpc_client::METHOD_GET_TIMING)
+}
+
+fn rpc_ui_snapshot_for_state(id: &str, state: &AppState) -> Result<String, String> {
+    // Borrow the persistent RPC client so state.running is unlocked during the
+    // blocking UDS round-trip (the emulator mailbox wait can take up to 1s).
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_get_string(rpc_client::METHOD_UI_SNAPSHOT)
+    })? {
+        Some(snapshot) => Ok(snapshot),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn rpc_ui_snapshot(id: String, state: State<AppState>) -> Result<String, String> {
+    rpc_ui_snapshot_for_state(&id, &state)
+}
+
+#[tauri::command]
+fn get_vm_inspector(id: String, state: State<AppState>) -> Result<VmInspectorState, String> {
+    let map = state.inspector.lock().map_err(|e| e.to_string())?;
+    Ok(map.get(&id).cloned().unwrap_or_default())
+}
+
+#[tauri::command]
+fn get_vde_launch_report(id: String, state: State<AppState>) -> Result<Option<vde_setup::LaunchReport>, String> {
+    let map = state.inspector.lock().map_err(|e| e.to_string())?;
+    Ok(map.get(&id).and_then(|vm| vm.vde_launch.clone()))
+}
+
+#[tauri::command]
+fn generate_bug_report(
+    id: String,
+    ui_screenshot_b64: Option<String>,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let vm_dir = vm::vm_dir_for(&id);
+    // Capture a fresh live SDL3 console screenshot before packaging when running in SDL3 mode,
+    // so the report includes the current guest screen without depending on the 10s thumbnail timer.
+    let sdl3_session = state
+        .running
+        .lock()
+        .ok()
+        .and_then(|running| {
+            running.get(&id).and_then(|vm| {
+                (vm.console_transport == vm::ConsoleTransport::Sdl3).then(|| {
+                    u32::try_from(vm.run_id.load(Ordering::Acquire))
+                        .unwrap_or(1)
+                        .max(1)
+                })
+            })
+        });
+    if let Some(session) = sdl3_session {
+        let _ = capture_sdl3_console_screenshot_from_vm_dir(&vm_dir, session);
+    }
+    let profile = serde_json::to_value(vm::get_profile(&id)?).map_err(|e| e.to_string())?;
+    let inspector = state.inspector.lock().ok()
+        .and_then(|map| map.get(&id).map(serde_json::to_value))
+        .transpose().map_err(|e| e.to_string())?;
+    let ui_screenshot = ui_screenshot_b64.as_deref()
+        .and_then(|value| value.strip_prefix("data:image/png;base64,"))
+        .and_then(|value| base64_decode(value).ok());
+
+    let mut env_info = String::new();
+    env_info.push_str(&format!(
+        "SheepStation version: {}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    env_info.push_str(&format!("Report issues at: {}/issues\n", PROJECT_REPO_URL));
+    env_info.push_str(&format!("OS: {}\n", std::env::consts::OS));
+    env_info.push_str(&format!("Arch: {}\n", std::env::consts::ARCH));
+    if let Ok(output) = std::process::Command::new("sw_vers").output() {
+        env_info.push_str(&format!(
+            "macOS: {}",
+            String::from_utf8_lossy(&output.stdout)
+        ));
+    }
+    let emulator = find_emulator_binary().ok();
+    let home = dirs::home_dir();
+    let report = bug_report::Report {
+        vm_dir: &vm_dir,
+        home: home.as_deref(),
+        profile,
+        inspector,
+        environment: &env_info,
+        emulator: emulator.as_deref(),
+        ui_screenshot: ui_screenshot.as_deref(),
+    };
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let zip_path = vm_dir.join(format!("bug-report-{ts}.zip"));
+    let zip_file = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&zip_path).map_err(|e| e.to_string())?;
+    if let Err(error) = report.write_zip(zip_file) {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(error.to_string());
+    }
+    Ok(zip_path.to_string_lossy().to_string())
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    const TABLE: [u8; 128] = {
+        let mut t = [255u8; 128];
+        let chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut i = 0;
+        while i < 64 {
+            t[chars[i] as usize] = i as u8;
+            i += 1;
+        }
+        t
+    };
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|&b| b != b'\n' && b != b'\r' && b != b' ')
+        .collect();
+    for chunk in bytes.chunks(4) {
+        if chunk.len() < 2 {
+            break;
+        }
+        let a = TABLE.get(chunk[0] as usize).copied().unwrap_or(0);
+        let b = TABLE.get(chunk[1] as usize).copied().unwrap_or(0);
+        out.push((a << 2) | (b >> 4));
+        if chunk.len() > 2 && chunk[2] != b'=' {
+            let c = TABLE.get(chunk[2] as usize).copied().unwrap_or(0);
+            out.push((b << 4) | (c >> 2));
+            if chunk.len() > 3 && chunk[3] != b'=' {
+                let d = TABLE.get(chunk[3] as usize).copied().unwrap_or(0);
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn send_vm_signal(pid: u32, signal: i32, action: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(pid as libc::pid_t, signal) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Could not {}: {}",
+                action,
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, signal);
+        Err(format!("Cannot {} on this platform", action))
+    }
+}
+
+#[tauri::command]
+fn request_guest_shutdown(id: String, state: State<AppState>) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let vm = running.get_mut(&id).ok_or("That Mac is not running")?;
+    let pid = if vm.managed_by_sheep {
+        // WHY resolve the leased emulator instead of accepting a signal at the
+        // sheep wrapper: a live wrapper may still be queued before it has
+        // launched the guest. Requiring the published emulator proves there is
+        // a real SIGUSR1 consumer; SheepShaver then injects the ADB Power key
+        // and lets Classic Mac OS own its dialog, flushes, and final PowerOff.
+        // Force stop is the separate SIGTERM-to-wrapper path below.
+        managed_emulator_pid(&id, vm.child.id())?
+    } else {
+        vm.child.id()
+    };
+    if let Some(sound) = vm.startup_sound.as_mut() {
+        sound.stop();
+    }
+    #[cfg(unix)]
+    let sent = send_vm_signal(pid, libc::SIGUSR1, "request guest shutdown");
+    #[cfg(not(unix))]
+    let sent = send_vm_signal(pid, 0, "request guest shutdown");
+    // #3013: start the wait only once the request really went out; a refused signal must not
+    // later claim "Mac OS has not shut down yet" about a request that never reached it.
+    if sent.is_ok() {
+        if let Ok(mut watch) = vm.shutdown_watch.lock() {
+            watch.request(now_unix_ms());
+        }
+    }
+    sent
+}
+
+/// Wall-clock ms since the Unix epoch, the same clock the frontend's `Date.now()` reads.
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// #3013: the current run's pending Shut Down, if any. `None` when the Mac is not running or no
+/// Shut Down has been requested in this run. The frontend decides from `requestedAtMs` and
+/// `stallAfterMs` when to call it not finished; this never stops the Mac.
+#[tauri::command]
+fn get_shutdown_watch(
+    id: String,
+    state: State<AppState>,
+) -> Result<Option<shutdown_watch::ShutdownWatchView>, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    let Some(vm) = running.get(&id) else {
+        return Ok(None);
+    };
+    vm.shutdown_watch
+        .lock()
+        .map(|watch| watch.view())
+        .map_err(|e| e.to_string())
+}
+
+/// Only managed New World Macs outside New Classic (`MachineProfileIsNewWorld()` in C++)
+/// restart in-process on `SIGHUP` / `CUDA_CMD_RESET_SYSTEM`; Old World and New Classic stop
+/// cleanly (`power_off_requested = true`, exit 0) instead of restarting (`main_unix.cpp`).
+fn guest_restart_refusal(managed_by_sheep: bool, architecture: &str) -> Result<(), String> {
+    if !managed_by_sheep {
+        return Err(
+            "Restart is only supported for New World Macs. Use Shut Down on an Old World Mac."
+                .into(),
+        );
+    }
+    if architecture == system_architecture::NEWCLASSIC {
+        return Err("Restart is not supported in New Classic mode. Use Shut Down instead.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn request_guest_restart(id: String, state: State<AppState>) -> Result<u64, String> {
+    request_guest_restart_for_state(&id, &state)
+}
+
+fn request_guest_restart_for_state(id: &str, state: &AppState) -> Result<u64, String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let vm = running.get_mut(id).ok_or("That Mac is not running")?;
+    let profile = vm::get_profile(id)?;
+    let architecture = system_architecture::effective(&profile);
+    guest_restart_refusal(vm.managed_by_sheep, architecture)?;
+    // Return the identity from this same supervised entry. The frontend must fence it before its
+    // next status poll; relying on a separate launch-times poll would leave a stale-reply gap.
+    let run_id = vm.run_id.load(Ordering::Acquire);
+    // WHY use the same exact-consumer check as shutdown: accepting SIGHUP at a queued
+    // wrapper would report success before any guest existed. SheepShaver turns SIGHUP into
+    // an authentic CUDA RESET inside the same emulator process (#3360).
+    let pid = managed_emulator_pid(id, vm.child.id())?;
+    if let Some(sound) = vm.startup_sound.as_mut() {
+        sound.stop();
+    }
+    #[cfg(unix)]
+    send_vm_signal(pid, libc::SIGHUP, "request guest restart")?;
+    #[cfg(not(unix))]
+    send_vm_signal(pid, 0, "request guest restart")?;
+    Ok(run_id)
+}
+
+fn force_stop_vm_for_state(id: &str, state: &AppState) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let vm = running.get_mut(id).ok_or("That Mac is not running")?;
+    if let Some(sound) = vm.startup_sound.as_mut() {
+        sound.stop();
+    }
+    // Managed NewWorld runs must terminate through the wrapper so its dump and
+    // slot-lease cleanup still complete. Direct OldWorld runs own their child.
+    #[cfg(unix)]
+    return send_vm_signal(vm.child.id(), libc::SIGTERM, "force stop this Mac");
+    #[cfg(not(unix))]
+    send_vm_signal(vm.child.id(), 0, "force stop this Mac")
+}
+
+#[tauri::command]
+fn force_stop_vm(id: String, state: State<AppState>) -> Result<(), String> {
+    force_stop_vm_for_state(&id, &state)
+}
+
+#[tauri::command]
+fn get_running_vms(state: State<AppState>) -> Vec<String> {
+    let (candidates, reaped_threads): (Vec<(String, u64)>, Vec<std::thread::JoinHandle<()>>) = {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+        (
+            running
+                .iter()
+                .map(|(id, vm)| (id.clone(), vm.run_id.load(Ordering::Acquire)))
+                .collect(),
+            threads,
+        )
+    };
+    join_reaped_threads(reaped_threads);
+    converge_pending_volumes_if_needed(&candidates, &state);
+    candidates.into_iter().map(|(id, _)| id).collect()
+}
+
+fn converge_pending_volumes_if_needed(candidates: &[(String, u64)], state: &AppState) {
+    let to_check: Vec<(String, u64)> = {
+        let done = state
+            .writable_converged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        candidates
+            .iter()
+            .filter(|(id, run_id)| done.get(id).copied() != Some(*run_id))
+            .cloned()
+            .collect()
+    };
+    for (id, run_id) in to_check {
+        let Ok(profile) = vm::get_profile(&id) else {
+            continue;
+        };
+        let vm_dir = vm::vm_dir_for(&id);
+        let attachable_paths: Vec<String> = profile
+            .writable_volumes
+            .iter()
+            .filter(|volume| volume_attachable_at_launch(&vm_dir, volume))
+            .map(|volume| volume.path.clone())
+            .collect();
+        if attachable_paths.is_empty() {
+            if let Ok(mut done) = state.writable_converged.lock() {
+                done.insert(id, run_id);
+            }
+            continue;
+        }
+        if let Ok(status) = get_writable_volumes_for_state(&id, state) {
+            if status.running
+                && status.driver_open
+                && attachable_paths.iter().all(|path| {
+                    status
+                        .volumes
+                        .iter()
+                        .any(|volume| &volume.path == path && volume.present)
+                })
+            {
+                if let Ok(mut done) = state.writable_converged.lock() {
+                    done.insert(id, run_id);
+                }
+            }
+        }
+    }
+}
+
+/// The display time and unique supervisor generation of each supervised Mac, keyed by VM id.
+///
+/// Separate from `get_running_vms` so its shape stays a plain list of ids: every window polls that
+/// one, and only the Library displays elapsed time.
+#[tauri::command]
+fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> {
+    let (times, reaped_threads) = {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+        let times = running
+            .iter()
+            .map(|(id, vm)| {
+                (
+                    id.clone(),
+                    VmLaunchInfo {
+                        launched_at_ms: vm.launched_at_ms,
+                        run_id: vm.run_id.load(Ordering::Acquire),
+                    },
+                )
+            })
+            .collect();
+        (times, threads)
+    };
+    join_reaped_threads(reaped_threads);
+    times
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VmLaunchInfo {
+    launched_at_ms: u64,
+    run_id: u64,
+}
+
+/// Status belongs only to the currently supervised run. A stopped run's receipt remains in its
+/// log, rather than being allowed to describe a later restart.
+#[tauri::command]
+fn get_guest_vm_runtime_status(
+    id: String,
+    state: State<AppState>,
+) -> Result<Option<GuestVmRuntimeStatus>, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    let Some(vm) = running.get(&id) else {
+        return Ok(None);
+    };
+    vm.guest_vm_runtime_status
+        .lock()
+        .map(|status| Some(status.clone()))
+        .map_err(|e| e.to_string())
+}
+
+/// The launch-queue state of the currently supervised run, for a Console that opened after the
+/// `launch-queue` event fired. `None` when the Mac is not running.
+#[tauri::command]
+fn get_launch_queue_state(
+    id: String,
+    state: State<AppState>,
+) -> Result<Option<LaunchQueueState>, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    let Some(vm) = running.get(&id) else {
+        return Ok(None);
+    };
+    vm.launch_queue
+        .lock()
+        .map(|q| Some(q.clone()))
+        .map_err(|e| e.to_string())
+}
+
+/// #2979: the launcher's last report when this Mac's last launch stopped because its
+/// boot-admission wait ran out, else `None`. Read by the Library and Console when they see the
+/// Mac stop, so the refusal gets its own message instead of a plain "stopped".
+#[tauri::command]
+fn get_launch_admission_timeout(id: String, state: State<AppState>) -> Option<LaunchQueueState> {
+    state.inspector.lock().ok()?.get(&id)?.admission_timeout.clone()
+}
+
+#[derive(Debug)]
+enum VmLifecycleEvent {
+    Stopped { id: String, code: Option<i32>, admission_timed_out: bool },
+}
+
+/// Reap completed wrappers and publish Stopped lifecycle events (#3360: guest Restart
+/// runs in-process inside the same emulator PID; the #460 exit-75 relaunch path is retired).
+/// Kept state-independent so the packaged acceptance CLI can exercise this production seam
+/// without macOS Accessibility permission.
+fn join_reaped_threads(handles: Vec<std::thread::JoinHandle<()>>) {
+    for handle in handles {
+        let _ = handle.join();
+    }
+}
+
+fn refresh_running_vms(
+    running: &mut HashMap<String, RunningVm>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+) -> Vec<VmLifecycleEvent> {
+    let (events, threads) = refresh_running_vms_collecting(running, inspector);
+    join_reaped_threads(threads);
+    events
+}
+
+fn refresh_running_vms_collecting(
+    running: &mut HashMap<String, RunningVm>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+) -> (Vec<VmLifecycleEvent>, Vec<std::thread::JoinHandle<()>>) {
+    let mut dead: Vec<String> = Vec::new();
+    let mut events = Vec::new();
+    let mut reaped_threads = Vec::new();
+    for (id, r) in running.iter_mut() {
+        if let Some(sound) = r.startup_sound.as_mut() {
+            sound.reap_if_finished();
+        }
+        match r.child.try_wait() {
+            Ok(Some(status)) => {
+                r.thumbnail_stop.stop();
+                if let Some(reader) = r.reader_thread.take() {
+                    reaped_threads.push(reader);
+                }
+                if let Some(ev_thread) = r.event_thread.take() {
+                    reaped_threads.push(ev_thread);
+                }
+                if let Some(thumb) = r.thumbnail_thread.take() {
+                    reaped_threads.push(thumb);
+                }
+                let detail = format!(
+                    "Target validation stopped before {} reached a settled Finder desktop (exit {:?}).",
+                    vm::get_profile(id).ok().and_then(|profile|
+                        native_target::NativeTarget::declared(profile.os_target.as_deref()).ok())
+                        .map(|target| target.name()).unwrap_or("the declared Mac OS target"),
+                    status.code()
+                );
+                record_background_manifest_result(id, "record failed target", vm::fail_native_target_boot(id, &detail), inspector, None);
+                // #2979 / #3512: a launch that ended before admission never started a guest, and
+                // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
+                // (e.g. StartRuntime failure during Restart). Record it for Library and Console.
+                let log_tail = inspector
+                    .lock()
+                    .ok()
+                    .and_then(|states| states.get(id).map(|s| s.log_tail.clone()))
+                    .unwrap_or_default();
+                let admission_timeout = r.launch_queue.lock().ok().and_then(|q| {
+                    boot_admission::exit_report(&q, status.code(), r.managed_by_sheep, &log_tail)
+                });
+                let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
+                if let Ok(mut states) = inspector.lock() {
+                    states.entry(id.clone()).or_default().admission_timeout = admission_timeout;
+                }
+                events.push(VmLifecycleEvent::Stopped {
+                    id: id.clone(),
+                    code: status.code(),
+                    admission_timed_out,
+                });
+                dead.push(id.clone());
+            }
+            Err(error) => {
+                // Failed inspection is unknown ownership, not process exit.
+                // Preserve the entry and its lease; never publish Stopped here.
+                eprintln!("[LIFECYCLE] ownership unknown for '{}': {}", id, error);
+            }
+            Ok(None) => {}
+        }
+    }
+    let mut removed = Vec::new();
+    for id in &dead {
+        if let Some(rv) = running.remove(id) {
+            removed.push((id.clone(), rv));
+        }
+    }
+    // Prune session-only disks while still holding the reaped child's bundle storage lock,
+    // before dropping RunningVm releases `.storage.lock`.
+    for (id, rv) in &removed {
+        record_background_manifest_result(
+            id,
+            "prune session-only disks",
+            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock),
+            inspector,
+            None,
+        );
+    }
+    drop(removed);
+    // #3013: a journey Mac's Software Update schedule is turned off at a STOP, after the entry
+    // (and with it the run's storage lease) is gone, so the step takes the lease itself and the
+    // Mac cannot be relaunched mid-edit.
+    // Failures are recorded in the Mac's receipt and here; they never block the stop itself.
+    for event in &events {
+        let VmLifecycleEvent::Stopped { id, .. } = event;
+        match software_update::after_stop(id) {
+            Ok(Some(receipt)) => eprintln!(
+                "[SU-SCHEDULE] '{}': {} ({})", id, receipt.state,
+                receipt.before_schedule.as_deref().or(receipt.detail.as_deref()).unwrap_or("-")),
+            Ok(None) => {}
+            Err(detail) => eprintln!("[SU-SCHEDULE] '{}': not applied at this stop: {}", id, detail),
+        }
+    }
+    (events, reaped_threads)
+}
+
+fn acceptance_arg(args: &[String], name: &str) -> Result<String, String> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].clone())
+        .ok_or_else(|| format!("missing required {}", name))
+}
+
+fn acceptance_env(args: &[String]) -> Result<HashMap<String, String>, String> {
+    let mut vars = HashMap::new();
+    for (index, arg) in args.iter().enumerate() {
+        if arg != "--env" {
+            continue;
+        }
+        let assignment = args
+            .get(index + 1)
+            .ok_or("--env requires KEY=VALUE".to_string())?;
+        let (key, value) = assignment
+            .split_once('=')
+            .ok_or("--env requires KEY=VALUE".to_string())?;
+        vars.insert(key.to_string(), value.to_string());
+    }
+    Ok(vars)
+}
+
+fn acceptance_emit(payload: serde_json::Value) {
+    use std::io::Write;
+    println!("{}", payload);
+    std::io::stdout().flush().ok();
+}
+
+/// Explicit non-GUI surface for #475's packaged lifecycle gate. It calls the same production
+/// create/launch/restart/mark-installed functions as Tauri commands, but keeps all VM state under
+/// a caller-supplied isolated library. Guest interaction remains VNC + authentic ADB.
+fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
+    let command = args.first().ok_or(
+        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
+    )?;
+    let library =
+        vm::set_acceptance_vm_library(Path::new(&acceptance_arg(args, "--library")?).into())?;
+
+    match command.as_str() {
+        "create" => {
+            let request_path = acceptance_arg(args, "--request")?;
+            let request: CreateVmRequest = serde_json::from_slice(
+                &std::fs::read(&request_path)
+                    .map_err(|e| format!("Could not read create request: {}", e))?,
+            )
+            .map_err(|e| format!("Could not parse create request: {}", e))?;
+            let profile = create_vm(request)?;
+            acceptance_emit(serde_json::json!({
+                "event": "created",
+                "library": library,
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        // #3013 part 3: the existing-Mac offer's production seams (the WebView calls the same
+        // functions through its commands). "Not Now" persists nothing, so it needs no seam.
+        "su-offers" => {
+            let offers = software_update::offers(&HashSet::new(), &HashSet::new());
+            acceptance_emit(serde_json::json!({"event": "suOffers", "offers": offers}));
+            Ok(0)
+        }
+        "su-apply" => {
+            let receipt = software_update::apply_offer(&acceptance_arg(args, "--id")?, false)?;
+            acceptance_emit(serde_json::json!({"event": "suApplied", "receipt": receipt}));
+            Ok(0)
+        }
+        "su-decline" => {
+            let receipt = software_update::decline_offer(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "suDeclined", "receipt": receipt}));
+            Ok(0)
+        }
+        "profile" => {
+            let profile = vm::get_profile(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "profile", "profile": profile}));
+            Ok(0)
+        }
+        // #2681: the Settings switch's production seam, for packaged/live acceptance.
+        "set-native-nvram" => {
+            let id = acceptance_arg(args, "--id")?;
+            let on = match acceptance_arg(args, "--state")?.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("--state must be on or off".into()),
+            };
+            let profile = vm::set_native_nvram(&id, on)?;
+            acceptance_emit(serde_json::json!({
+                "event": "nativeNvramSet", "profile": profile,
+                "status": vm::native_nvram_status(&profile),
+            }));
+            Ok(0)
+        }
+        // Same stopped reset boundary as the Configure action. This is the
+        // packaged acceptance seam, not an alternate metadata/Store producer.
+        "reset-native-nvram" => {
+            let id = acceptance_arg(args, "--id")?;
+            let result = reset_stopped_native_nvram(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "nativeNvramReset", "reset": result, "profile": vm::get_profile(&id)?,
+            }));
+            Ok(0)
+        }
+        // #2871: the Settings → Advanced "System architecture" seam, for packaged acceptance.
+        "set-system-architecture" => {
+            let id = acceptance_arg(args, "--id")?;
+            let parsed = system_architecture::parse_setting(&acceptance_arg(args, "--architecture")?)?;
+            vm::set_system_architecture(&id, parsed)?;
+            let profile = vm::get_profile(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "systemArchitectureSet",
+                "architecture": system_architecture::effective(&profile),
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        // #2871: the Settings → Advanced snapshot actions, for packaged acceptance.
+        "revert-newclassic-snapshot" => {
+            let profile = vm::revert_newclassic_snapshot(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "newClassicSnapshotReverted", "profile": profile}));
+            Ok(0)
+        }
+        "delete-newclassic-snapshot" => {
+            let profile = vm::delete_newclassic_snapshot(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "newClassicSnapshotDeleted", "profile": profile}));
+            Ok(0)
+        }
+        // #3757: app-launched e2e lanes pin SheepSSL here. NS_SHEEPSSL overlays are scrubbed
+        // from every app launch, so the Mac's own prefs are the only way to pin it.
+        "set-sheepssl" => {
+            let id = acceptance_arg(args, "--id")?;
+            let choice = acceptance_arg(args, "--choice")?;
+            let profile = set_sheepssl_stopped(&id, &choice)?;
+            let prefs = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+            acceptance_emit(serde_json::json!({
+                "event": "sheepsslSet",
+                "choice": choice,
+                "pref": prefs.get(SHEEPSSL_PREF),
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        "set-graphics-adapter" => {
+            let id = acceptance_arg(args, "--id")?;
+            let adapter = acceptance_arg(args, "--adapter")?;
+            if adapter != "default" {
+                return Err("acceptance graphics adapter currently supports only 'default'".into());
+            }
+            // #1148's lightweight VM lane must use the same persisted product choice as the
+            // Configuration UI. Launch-time zero overlays are intentionally scrubbed and rebuilt
+            // from this manifest, so relying on them would label an ATI boot as a default display.
+            vm::update_metadata(&id, |profile| {
+                profile.ati_graphics = false;
+                profile.r100_graphics = false;
+                profile.graphics_policy_version = 1;
+            })?;
+            let profile = vm::get_profile(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "graphicsAdapterSet", "adapter": adapter, "profile": profile
+            }));
+            Ok(0)
+        }
+        "set-rom" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = args.windows(2).find(|p| p[0] == "--path").map(|p| p[1].as_str());
+            let profile = set_newworld_rom_override_stopped(&id, path)?;
+            acceptance_emit(serde_json::json!({"event": "romSelectionSet", "profile": profile}));
+            Ok(0)
+        }
+        "plan-import" => {
+            let path = acceptance_arg(args, "--path")?;
+            let plan = preflight_newworld_system_disk(path, None)?;
+            acceptance_emit(serde_json::json!({"event": "importPlan", "plan": plan}));
+            Ok(0)
+        }
+        "mark-installed" => {
+            let profile = mark_vm_installed_stopped(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "markedInstalled", "profile": profile}));
+            Ok(0)
+        }
+        "set-shared-folder" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let setting = set_shared_folder_impl(&id, Some(Path::new(&path)))?;
+            acceptance_emit(serde_json::json!({
+                "event": "sharedFolderSet", "setting": setting,
+            }));
+            Ok(0)
+        }
+        "disconnect-shared-folder" => {
+            let id = acceptance_arg(args, "--id")?;
+            let setting = set_shared_folder_impl(&id, None)?;
+            acceptance_emit(serde_json::json!({
+                "event": "sharedFolderDisconnected", "setting": setting,
+            }));
+            Ok(0)
+        }
+        "plan-backup" => {
+            let plan = vm::backup_plan(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "backupPlan", "plan": plan}));
+            Ok(0)
+        }
+        "backup" => {
+            let backup = vm::create_disk_backup(&acceptance_arg(args, "--id")?, true)?;
+            acceptance_emit(serde_json::json!({"event": "backedUp", "backup": backup}));
+            Ok(0)
+        }
+        "list-backups" => {
+            let backups = vm::list_disk_backups(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({"event": "backups", "backups": backups}));
+            Ok(0)
+        }
+        "restore" => {
+            let id = acceptance_arg(args, "--id")?;
+            let backup_id = acceptance_arg(args, "--backup-id")?;
+            let detail = vm::restore_disk_backup(&id, &backup_id)?;
+            let profile = vm::get_profile(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "restored", "detail": detail, "profile": profile,
+            }));
+            Ok(0)
+        }
+        // The Work Disk create, driven through the SHIPPED binary rather than a test that
+        // calls `vm::create_work_disk` in-process. The size ceiling is the reason this
+        // exists: a volume past the old 2000 MB cap has to be measured end to end -- made
+        // by the packaged app, mounted by Mac OS, written to, and structurally checked --
+        // and a gate that reached the create any other way would not be measuring the app.
+        "create-work-disk" => {
+            let profile = vm::create_work_disk(
+                &acceptance_arg(args, "--id")?,
+                &acceptance_arg(args, "--name")?,
+                acceptance_arg(args, "--size-mb")?
+                    .parse::<u64>()
+                    .map_err(|_| "--size-mb must be a whole number of megabytes".to_string())?,
+            )?;
+            acceptance_emit(serde_json::json!({
+                "event": "workDiskCreated", "profile": profile,
+            }));
+            Ok(0)
+        }
+        "create-exchange" => {
+            let profile = vm::create_managed_exchange_disk(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(serde_json::json!({
+                "event": "exchangeCreated", "profile": profile,
+            }));
+            Ok(0)
+        }
+        "plan-removable-import" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let plan = vm::removable_disk_import_plan(&id, &path)?;
+            acceptance_emit(serde_json::json!({"event": "removableImportPlan", "plan": plan}));
+            Ok(0)
+        }
+        "import-removable" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let profile = vm::import_removable_disk_image(&id, &path, true)?;
+            acceptance_emit(serde_json::json!({"event": "removableImported", "profile": profile}));
+            Ok(0)
+        }
+        "reconnect-removable" => {
+            let profile = vm::reconnect_imported_removable_disk(&acceptance_arg(args, "--id")?)?;
+            acceptance_emit(
+                serde_json::json!({"event": "removableReconnected", "profile": profile}),
+            );
+            Ok(0)
+        }
+        "disconnect-exchange" => {
+            let profile = vm::set_managed_exchange_disk(&acceptance_arg(args, "--id")?, None)?;
+            acceptance_emit(serde_json::json!({
+                "event": "exchangeDisconnected", "profile": profile,
+            }));
+            Ok(0)
+        }
+        "import-exchange" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let transfer = vm::import_exchange_file(&id, Path::new(&path))?;
+            acceptance_emit(serde_json::json!({
+                "event": "exchangeImported", "transfer": transfer,
+            }));
+            Ok(0)
+        }
+        "export-exchange" => {
+            let id = acceptance_arg(args, "--id")?;
+            let guest_name = acceptance_arg(args, "--guest-name")?;
+            let destination = acceptance_arg(args, "--destination")?;
+            let transfer = vm::export_exchange_file(&id, &guest_name, Path::new(&destination))?;
+            acceptance_emit(serde_json::json!({
+                "event": "exchangeExported", "transfer": transfer,
+            }));
+            Ok(0)
+        }
+        "insert-optical" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
+            let selection = external_live_rom(&id, &client)?;
+            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection))?;
+            acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
+            Ok(0)
+        }
+        // #3757: Insert Guest Tools against a Mac another `--acceptance launch` is running. A
+        // connected RPC socket is this seam's "running"; the tray check is the command's own.
+        "insert-guest-tools" => {
+            let id = acceptance_arg(args, "--id")?;
+            let profile = vm::get_profile(&id)?;
+            let client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id));
+            if let Some(reason) = guest_tools_insert_refusal(client.is_ok(), &profile) {
+                return Err(reason);
+            }
+            let mut client = client?;
+            let disc = prepare_guest_tools_disc()?;
+            let selection = external_live_rom(&id, &client)?;
+            let path = disc.path.to_string_lossy().into_owned();
+            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection))?;
+            let profile = vm::set_guest_tools_seen(
+                &id,
+                guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
+            )?;
+            acceptance_emit(serde_json::json!({
+                "event": "guestToolsInserted", "profile": profile, "disc": path,
+                "rebuilt": disc.rebuilt, "stamp": disc.stamp,
+            }));
+            Ok(0)
+        }
+        "eject-optical" => {
+            let id = acceptance_arg(args, "--id")?;
+            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
+            let profile = eject_runtime_optical_impl(&id, Some(&mut client))?;
+            acceptance_emit(serde_json::json!({"event": "opticalEjected", "profile": profile}));
+            Ok(0)
+        }
+        // ONE real path through THIS client, against a live guest (#1012).
+        //
+        // Every writable-volume gate drives `sse2e/volumes.py`, so the emulator's CONTRACT
+        // is measured while the client the packaged app actually uses is covered only by
+        // unit tests against a socket pair. That is the exact structure by which #1003
+        // shipped a feature dead in the `.app` behind 689 green tests: the gates invoked
+        // `sheep` from the worktree, never the artifact a user runs.
+        //
+        // This walks every framing shape the feature has -- string+int32 (attach), plain
+        // string (window open/close, detach) and no-argument (list) -- through
+        // `rpc_client.rs` itself. A length or tag mistake desynchronises the connection
+        // rather than failing one call, so a later verb reading the previous verb's bytes
+        // is precisely what this is here to catch.
+        "volume-probe" => {
+            let id = acceptance_arg(args, "--id")?;
+            let path = acceptance_arg(args, "--path")?;
+            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
+            let step = |label: &str, reply: Result<String, String>| -> Result<(), String> {
+                let reply = reply?;
+                let status = volumes::parse_status(&reply)?;
+                acceptance_emit(serde_json::json!({
+                    "event": "volumeStep", "step": label,
+                    "ok": status.ok, "outcome": status.outcome, "drive": status.drive,
+                    "osErr": status.os_err, "volumeName": status.volume_name,
+                    "elapsedMs": status.elapsed_ms, "busy": status.busy(),
+                    "message": status.sentence(),
+                }));
+                Ok(())
+            };
+            step(
+                "attach",
+                client.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+                    c.invoke_string_int32(rpc_client::METHOD_VOLUME_ATTACH, &path, 0)
+                }),
+            )?;
+
+            // Between two framed calls, so a desynchronised stream shows up here as a
+            // listing that cannot be parsed or does not contain the path just attached.
+            let listing_reply = client.with_read_timeout(VOLUME_LIST_TIMEOUT, |c| {
+                c.invoke_get_string(rpc_client::METHOD_VOLUME_LIST)
+            })?;
+            let listing = volumes::parse_listing(&listing_reply)?;
+            acceptance_emit(serde_json::json!({
+                "event": "volumeList", "driverOpen": listing.driver_open,
+                "refnum": listing.refnum, "count": listing.count,
+                "windowRefusals": listing.window_refusals,
+                "found": listing.volumes.iter().any(|v| v.path == path),
+                "mountState": listing.volumes.iter().find(|v| v.path == path)
+                    .map(|v| v.mount_state.clone()).unwrap_or_default(),
+            }));
+
+            step(
+                "window-open",
+                client.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+                    c.invoke_string(rpc_client::METHOD_VOLUME_WINDOW_OPEN, &path)
+                }),
+            )?;
+            step(
+                "window-close",
+                client.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+                    c.invoke_string(rpc_client::METHOD_VOLUME_WINDOW_CLOSE, &path)
+                }),
+            )?;
+            step(
+                "detach",
+                client.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+                    c.invoke_string(rpc_client::METHOD_VOLUME_DETACH, &path)
+                }),
+            )?;
+            acceptance_emit(serde_json::json!({"event": "volumeProbeComplete"}));
+            Ok(0)
+        }
+        "launch" => {
+            let id = acceptance_arg(args, "--id")?;
+            let env_vars = acceptance_env(args)?;
+            let inspector = Arc::new(Mutex::new(HashMap::new()));
+            let mut running = HashMap::new();
+            let next_run_id = Arc::new(AtomicU64::new(1));
+            let rv = spawn_vm(&id, Some(env_vars), &inspector, &running, None, &next_run_id)?;
+            running.insert(id.clone(), rv);
+            acceptance_emit(serde_json::json!({
+                "event": "launched", "id": id, "library": library,
+            }));
+
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                for event in refresh_running_vms(&mut running, &inspector) {
+                    match event {
+                        VmLifecycleEvent::Stopped { id, code, admission_timed_out } => {
+                            // #3013: the journey step already ran inside refresh_running_vms;
+                            // report its receipt state so the packaged lanes can check it.
+                            let schedule = software_update::load_receipt(&vm::vm_dir_for(&id))
+                                .ok().flatten().map(|r| r.state);
+                            acceptance_emit(serde_json::json!({
+                                "event": "stopped", "id": id, "code": code,
+                                "admissionTimedOut": admission_timed_out,
+                                "softwareUpdateSchedule": schedule,
+                            }));
+                            return Ok(if code == Some(0) { 0 } else { 3 });
+                        }
+                    }
+                }
+            }
+        }
+        _ => Err(format!("unknown acceptance command '{}'", command)),
+    }
+}
+
+#[tauri::command]
+fn import_from_prefs(prefs_path: String, name: String) -> Result<vm::VmProfile, String> {
+    vm::import_from_prefs_file(&prefs_path, &name)
+}
+
+fn find_emulator_binary() -> Result<String, String> {
+    emulator_locator::locate().map(|path| path.to_string_lossy().to_string())
+}
+
+fn find_faq_md() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../Resources/docs/FAQ.md"));
+            candidates.push(dir.join("../../../../docs/FAQ.md"));
+        }
+    }
+    candidates.push(PathBuf::from("docs/FAQ.md"));
+    candidates.push(PathBuf::from("../docs/FAQ.md"));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[tauri::command]
+fn get_faq() -> Result<String, String> {
+    let path = find_faq_md().ok_or("FAQ content is not available in this build.")?;
+    std::fs::read_to_string(&path).map_err(|e| format!("Could not read FAQ: {}", e))
+}
+
+fn checkout_sheep_cli_candidate() -> Option<std::path::PathBuf> {
+    // Release applications must not depend on a mutable build-machine checkout. Tests and
+    // development builds may use it as a last resort when launched outside the source tree.
+    #[cfg(any(test, debug_assertions))]
+    return Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../SheepShaver/tools/sheep"));
+    #[cfg(not(any(test, debug_assertions)))]
+    None
+}
+
+pub(crate) fn find_sheep_cli() -> Option<String> {
+    find_sheep_cli_in(
+        std::env::var("NS_SHEEP_CLI").ok().map(std::path::PathBuf::from),
+        std::env::current_exe().ok(),
+        std::env::current_dir().ok(),
+        checkout_sheep_cli_candidate(),
+    )
+}
+
+fn find_sheep_cli_in(
+    explicit: Option<std::path::PathBuf>,
+    executable: Option<std::path::PathBuf>,
+    cwd: Option<std::path::PathBuf>,
+    checkout: Option<std::path::PathBuf>,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Some(explicit) = explicit {
+        candidates.push(explicit);
+    }
+    if let Some(exe) = executable {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../Resources/launcher/SheepShaver/tools/sheep"));
+            candidates.push(dir.join("../../../../SheepShaver/tools/sheep"));
+            candidates.push(dir.join("sheep"));
+        }
+    }
+    if let Some(cwd) = cwd {
+        candidates.push(cwd.join("SheepShaver/tools/sheep"));
+        candidates.push(cwd.join("../SheepShaver/tools/sheep"));
+    }
+    // Preserve the runtime checkout's precedence even in development builds: the build tree
+    // can contain a different launcher version. This fallback only supplies a missing runtime.
+    candidates.extend(checkout);
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.canonicalize().unwrap_or(p).to_string_lossy().to_string())
+}
+
+/// The status line for a located engine, in the user's terms: which engine is in use and why.
+fn emulator_status_for(located: emulator_locator::Located, bundled_available: bool) -> EmulatorStatus {
+    use emulator_locator::EngineSource;
+    let detail = match located.source {
+        EngineSource::Bundled => "Using the SheepShaver engine built into SheepStation.",
+        EngineSource::Chosen if bundled_available => {
+            "Using the SheepShaver you chose instead of the built-in engine."
+        }
+        EngineSource::Chosen => "Using the SheepShaver you chose.",
+        EngineSource::Environment => "Using the SheepShaver named by $NS_SLOT_BINARY.",
+        EngineSource::Discovered => "SheepShaver is ready.",
+    };
+    // Identify on every status read rather than caching: the user can rebuild or replace the
+    // file between reads, and the read is one pass over an ~8 MB file. Only status reporting
+    // pays for it; `find_emulator_binary` (every launch) does not. A warning never blocks: the
+    // #2529 decision allows another NewSheep build, including one older than the marker.
+    let (identity, sheepssl_support) = engine_identity::scan(&located.path);
+    let identified = matches!(identity, engine_identity::EngineIdentity::NewSheep { .. });
+    let offer_back = bundled_available && located.source == EngineSource::Chosen;
+    EmulatorStatus {
+        found: true,
+        path: located.path.to_string_lossy().to_string(),
+        detail: detail.to_string(),
+        source: located.source.as_str().to_string(),
+        bundled_available,
+        identified,
+        warning: engine_identity::warning_for(&identity, offer_back),
+        sheepssl: sheepssl_support.contract.is_some(),
+        sheepssl_automatic_on: sheepssl_support.automatic_on,
+    }
+}
+
+fn current_emulator_status() -> EmulatorStatus {
+    let bundled_available = emulator_locator::bundled().is_some();
+    match emulator_locator::locate_detailed() {
+        Ok(located) => emulator_status_for(located, bundled_available),
+        Err(detail) => EmulatorStatus {
+            found: false,
+            path: String::new(),
+            detail,
+            source: String::new(),
+            bundled_available,
+            identified: false,
+            warning: None,
+            sheepssl: false,
+            sheepssl_automatic_on: false,
+        },
+    }
+}
+
+#[tauri::command]
+fn check_emulator_status() -> Result<EmulatorStatus, String> {
+    Ok(current_emulator_status())
+}
+
+#[tauri::command]
+fn set_emulator_binary_path(path: String) -> Result<EmulatorStatus, String> {
+    let path = emulator_locator::save(std::path::Path::new(&path))?;
+    Ok(emulator_status_for(
+        emulator_locator::Located { path, source: emulator_locator::EngineSource::Chosen },
+        emulator_locator::bundled().is_some(),
+    ))
+}
+
+/// Forget a saved **Choose SheepShaver…** override and return to the engine inside the app
+/// (#2529). Offered only when a bundled engine exists, so it can never strand the user.
+#[tauri::command]
+fn use_bundled_emulator() -> Result<EmulatorStatus, String> {
+    if emulator_locator::bundled().is_none() {
+        return Err("This copy of SheepStation has no built-in SheepShaver engine.".to_string());
+    }
+    emulator_locator::forget()?;
+    Ok(current_emulator_status())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmulatorStatus {
+    found: bool,
+    path: String,
+    detail: String,
+    /// `bundled`, `chosen`, `environment` or `discovered`; empty when nothing was found.
+    source: String,
+    /// Whether this app carries its own engine, so the UI can offer to return to it.
+    bundled_available: bool,
+    /// Whether the engine carries the NewSheep marker (`engine_identity.rs`).
+    identified: bool,
+    /// Plain-language warning when it does not; shown, never enforced.
+    warning: Option<String>,
+    /// Whether the engine was built with the SheepSSL bridge (`--with-sheepssl`, #3725). Mac
+    /// Settings shows the per-Mac SheepSSL setting as unavailable when false.
+    sheepssl: bool,
+    /// Whether this engine turns SheepSSL on for a Mac left on Automatic (the engine's
+    /// `NewSheep-Engine-SheepSSL-Auto/on` marker, #3757). Mac Settings says "Automatic:
+    /// currently on/off" from it.
+    sheepssl_automatic_on: bool,
+}
+
+/// When the bundled engine sits inside `SheepStation Machine.app/Contents/MacOS/SheepShaver`,
+/// return the enclosing `.app` bundle so `xattr` clears/checks the helper bundle and its
+/// `Contents/Frameworks/*.dylib` closure rather than only the Mach-O executable.
+fn quarantine_target(path: &Path) -> &Path {
+    if let Some(macos_dir) = path.parent().filter(|p| p.file_name().is_some_and(|n| n == "MacOS")) {
+        if let Some(contents_dir) = macos_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "Contents")) {
+            if let Some(bundle_dir) = contents_dir.parent().filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "SheepStation Machine.app")
+            }) {
+                return bundle_dir;
+            }
+        }
+    }
+    path
+}
+
+#[tauri::command]
+fn clear_quarantine() -> Result<String, String> {
+    let emu = find_emulator_binary()?;
+    let target = quarantine_target(Path::new(&emu));
+    let output = std::process::Command::new("xattr")
+        .arg("-cr")
+        .arg(target)
+        .output()
+        .map_err(|e| format!("Failed to run xattr: {}", e))?;
+    if output.status.success() {
+        Ok(format!("Cleared quarantine on {}", target.display()))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("xattr failed: {}", stderr))
+    }
+}
+
+#[tauri::command]
+fn check_quarantine() -> Result<bool, String> {
+    let emu = match find_emulator_binary() {
+        Ok(path) => path,
+        Err(_) => return Ok(false),
+    };
+    let target = quarantine_target(Path::new(&emu));
+    let output = std::process::Command::new("xattr")
+        .arg("-r")
+        .arg(target)
+        .output()
+        .map_err(|e| format!("xattr check failed: {}", e))?;
+    let attrs = String::from_utf8_lossy(&output.stdout);
+    Ok(attrs.contains("com.apple.quarantine"))
+}
+
+#[tauri::command]
+fn open_vm_logs_folder(id: String) -> Result<(), String> {
+    let logs_dir = vm::vm_dir_for(&id).join("logs");
+    std::fs::create_dir_all(&logs_dir).ok();
+    std::process::Command::new("open")
+        .arg(&logs_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open Finder: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_vm_in_finder(id: String) -> Result<(), String> {
+    let vm_dir = vm::vm_dir_for(&id);
+    if !vm_dir.exists() {
+        return Err("This Mac's folder was not found".to_string());
+    }
+    std::process::Command::new("open")
+        .arg(&vm_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open Finder: {}", e))?;
+    Ok(())
+}
+
+/// Whether the developer-facing surfaces are shown.
+///
+/// App-wide rather than per-VM, and owned by the backend rather than a window: every Tauri window
+/// gets its own copy of frontend module state, so a value one window wrote would be invisible to
+/// the others (the same seam that hid the Library's elapsed-time readout, #814).
+fn developer_tools_path() -> std::path::PathBuf {
+    // Beside the VM library rather than at a fixed path, so the acceptance and ui-test lanes --
+    // which are given an isolated library precisely so they cannot touch the user's -- do not
+    // write app settings into the user's real configuration. In ordinary use the library is
+    // <data>/SheepStation/VMs, so this resolves to the same <data>/SheepStation as before.
+    vm::vm_library_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("developer-tools")
+}
+
+#[tauri::command]
+fn get_developer_tools() -> bool {
+    std::fs::read_to_string(developer_tools_path())
+        .map(|value| value.trim() == "1")
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_developer_tools(enabled: bool) -> Result<(), String> {
+    let path = developer_tools_path();
+    let parent = path
+        .parent()
+        .ok_or("Cannot determine the SheepStation configuration directory")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create the configuration directory: {}", e))?;
+    std::fs::write(&path, if enabled { "1\n" } else { "0\n" })
+        .map_err(|e| format!("Could not save the developer tools setting: {}", e))?;
+    Ok(())
+}
+
+/// Open the VM library folder itself, for a user whose library cannot be read.
+/// Where this app keeps its Macs, so App Settings can show it without an error first.
+///
+/// The path was previously only reachable through `reveal_vm_library`, which opens Finder --
+/// there was no way to simply LOOK at it. Returns the path whether or not it exists yet; a
+/// library that has not been created is a fact worth showing, not an error.
+/// Where staged software images accumulate, and how much room they take.
+///
+/// The cache is content-addressed and had no UI of any kind: no way to see it, no way to clear
+/// it, and no eviction. Reported at 12 GB on a maintainer's machine (#1007 item 3).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StagedCacheStatus {
+    path: String,
+    exists: bool,
+    entries: usize,
+    bytes: u64,
+    /// Entries a Mac currently has in its drive, which clearing must not touch.
+    in_use: usize,
+}
+
+/// Cache files currently named by some Mac's runtime optical media.
+///
+/// The load-bearing safety rule for clearing. A staged image is not merely a download -- it can
+/// BE the disc a Mac has in its drive, because `runtime_optical_media` points straight into this
+/// directory. Deleting one would leave that Mac holding a path to nothing, and the failure would
+/// surface later as a broken disc rather than as anything to do with a cache.
+fn staged_images_in_use() -> std::collections::HashSet<std::path::PathBuf> {
+    vm::list_profiles()
+        .into_iter()
+        .filter_map(|profile| profile.runtime_optical_media)
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+fn staged_cache_dir() -> std::path::PathBuf {
+    vm::vm_library_path()
+        .parent()
+        .map(|parent| parent.join("staged"))
+        .unwrap_or_else(|| std::path::PathBuf::from("staged"))
+}
+
+#[tauri::command]
+fn staged_cache_status() -> Result<StagedCacheStatus, String> {
+    let dir = staged_cache_dir();
+    let in_use = staged_images_in_use();
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    let mut held = 0usize;
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        for entry in read.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            entries += 1;
+            bytes += meta.len();
+            if in_use.contains(&entry.path()) {
+                held += 1;
+            }
+        }
+    }
+    Ok(StagedCacheStatus {
+        exists: dir.exists(),
+        path: dir.to_string_lossy().to_string(),
+        entries,
+        bytes,
+        in_use: held,
+    })
+}
+
+/// Whether one cached file may be deleted, given what the Macs are currently holding.
+///
+/// Pure, and separated from the walk deliberately: this is the only rule in the cache work that
+/// can LOSE something a user cares about. A staged image can BE the disc a Mac has in its
+/// drive, so deleting the wrong one surfaces later as a broken disc with nothing pointing back
+/// at a cache. A rule like that should be provable without a filesystem, and it is tested below.
+fn staged_entry_is_deletable(
+    path: &std::path::Path,
+    in_use: &std::collections::HashSet<std::path::PathBuf>,
+) -> bool {
+    if in_use.contains(path) {
+        return false;
+    }
+    // A rename sidecar shares its image's key, so it goes when the image goes and STAYS when
+    // the image stays -- otherwise a held disc loses the record of what its files were called
+    // before Mac OS shortened them, and nothing would report that it had gone.
+    if let Some(stem) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".renames.json"))
+    {
+        return !in_use
+            .iter()
+            .any(|used| used.file_stem().and_then(|s| s.to_str()) == Some(stem));
+    }
+    true
+}
+
+/// Delete cached images, keeping any a Mac currently has in its drive.
+///
+/// Returns what remains, because "kept some" is a result the user needs to see rather than a
+/// silent partial success.
+#[tauri::command]
+fn clear_staged_cache() -> Result<StagedCacheStatus, String> {
+    let dir = staged_cache_dir();
+    let in_use = staged_images_in_use();
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        for entry in read.flatten() {
+            let path = entry.path();
+            if !entry.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                continue;
+            }
+            if staged_entry_is_deletable(&path, &in_use) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    staged_cache_status()
+}
+
+#[tauri::command]
+fn reveal_staged_cache() -> Result<(), String> {
+    let dir = staged_cache_dir();
+    if !dir.exists() {
+        return Err("Nothing has been downloaded yet, so there is no folder to open.".to_string());
+    }
+    std::process::Command::new("open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Could not open that folder: {}", e))?;
+    Ok(())
+}
+
+/// The size of a new installation target, so the UI states it rather than restating it.
+///
+/// It was written into three sentences of wizard copy and four lines of the README, all of
+/// which had to be found and changed together when the number moved -- the same "stated in two
+/// places" problem the rest of this work has been removing.
+#[tauri::command]
+fn native_system_disk_bytes() -> u64 {
+    vm::NATIVE_SYSTEM_DISK_BYTES
+}
+
+/// The Fresh Install sizes the wizard may offer, in GiB. Read from the backend so the menu and
+/// the create-time validation cannot disagree about which sizes exist.
+#[tauri::command]
+fn native_system_disk_choices() -> Vec<u32> {
+    vm::NATIVE_SYSTEM_DISK_GIB_CHOICES.to_vec()
+}
+
+/// Host free-space check for one chosen size, the same rule `create_vm` applies before it makes
+/// the disk. Lets the wizard refuse a size the Library cannot hold before the user gets to Create.
+#[tauri::command]
+fn check_native_system_disk_capacity(gib: u32) -> Result<String, String> {
+    vm::native_system_capacity_summary(vm::native_system_disk_bytes_for(Some(gib))?)
+}
+
+#[tauri::command]
+fn library_location() -> Result<LibraryLocation, String> {
+    let path = vm::vm_library_path();
+    Ok(LibraryLocation {
+        exists: path.exists(),
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryLocation {
+    exists: bool,
+    path: String,
+}
+
+#[tauri::command]
+fn reveal_vm_library() -> Result<(), String> {
+    let library = vm::vm_library_path();
+    if !library.exists() {
+        return Err(format!(
+            "The folder holding your Macs does not exist yet: {}",
+            library.display()
+        ));
+    }
+    std::process::Command::new("open")
+        .arg(&library)
+        .spawn()
+        .map_err(|e| format!("Could not open the folder holding your Macs: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_exchange_disk_plan(
+    id: String,
+    state: State<AppState>,
+) -> Result<vm::ExchangeDiskPlan, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before changing its Exchange Disk.".into());
+    }
+    vm::exchange_disk_plan(&id)
+}
+
+#[tauri::command]
+fn create_exchange_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before creating its Exchange Disk.".into());
+    }
+    vm::create_managed_exchange_disk(&id)
+}
+
+#[tauri::command]
+fn get_removable_disk_import_plan(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<vm::ImportPlan, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before importing removable media.".into());
+    }
+    vm::removable_disk_import_plan(&id, &path)
+}
+
+#[tauri::command]
+fn import_removable_disk(
+    id: String,
+    path: String,
+    confirmed_full_copy: bool,
+    state: State<AppState>,
+) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before importing removable media.".into());
+    }
+    vm::import_removable_disk_image(&id, &path, confirmed_full_copy)
+}
+
+#[tauri::command]
+fn reconnect_removable_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before reconnecting removable media.".into());
+    }
+    vm::reconnect_imported_removable_disk(&id)
+}
+
+#[tauri::command]
+fn disconnect_exchange_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before disconnecting its removable disk.".into());
+    }
+    vm::set_managed_exchange_disk(&id, None)
+}
+
+#[tauri::command]
+fn import_exchange_file(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<vm::ExchangeTransfer, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before importing to its Exchange Disk.".into());
+    }
+    vm::import_exchange_file(&id, Path::new(&path))
+}
+
+#[tauri::command]
+fn export_exchange_file(
+    id: String,
+    guest_name: String,
+    destination: String,
+    state: State<AppState>,
+) -> Result<vm::ExchangeTransfer, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before exporting from its Exchange Disk.".into());
+    }
+    vm::export_exchange_file(&id, &guest_name, Path::new(&destination))
+}
+
+#[tauri::command]
+fn get_vm_backup_plan(id: String, state: State<AppState>) -> Result<vm::BackupPlan, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before backing up its disks.".into());
+    }
+    vm::backup_plan(&id)
+}
+
+#[tauri::command]
+fn list_vm_backups(id: String) -> Result<Vec<vm::DiskBackup>, String> {
+    vm::list_disk_backups(&id)
+}
+
+#[tauri::command]
+fn backup_vm_disk(
+    id: String,
+    confirmed_full_copy: bool,
+    state: State<AppState>,
+) -> Result<vm::DiskBackup, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before backing up its disk.".into());
+    }
+    vm::create_disk_backup(&id, confirmed_full_copy)
+}
+
+/// #2871: Settings → Advanced "Revert to before last New Classic session".
+#[tauri::command]
+fn revert_newclassic_snapshot(id: String, state: State<AppState>) -> Result<vm::VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before reverting its disk.".into());
+    }
+    vm::revert_newclassic_snapshot(&id)
+}
+
+/// #2871: Settings → Advanced "Delete snapshot".
+#[tauri::command]
+fn delete_newclassic_snapshot(id: String, state: State<AppState>) -> Result<vm::VmProfile, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before deleting its snapshot.".into());
+    }
+    vm::delete_newclassic_snapshot(&id)
+}
+
+#[tauri::command]
+fn restore_vm_backup(
+    id: String,
+    backup_id: String,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Shut down this Mac before restoring its disk.".into());
+    }
+    vm::restore_disk_backup(&id, &backup_id)
+}
+
+#[cfg(test)]
+mod main_tests {
+
+    #[test]
+    fn library_command_handoff_survives_cold_window_startup() {
+        for command in ["app.settings", "file.import", "file.newmac", "help.faq"] {
+            assert_eq!(super::library_window_url(Some(command)), format!("index.html?library-menu={command}"));
+        }
+        for command in [None, Some("mac.delete"), Some("app.quit"), Some("help.faq&mac.delete=1")] {
+            assert_eq!(super::library_window_url(command), "index.html");
+        }
+    }
+
+    #[test]
+    fn frontend_menu_routes_include_view_and_devices_but_exclude_backend_and_explanations() {
+        for id in ["file.newmac", "mac.start", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
+            assert!(super::frontend_menu_command(id), "dropped frontend command: {id}");
+        }
+        for id in ["app.quit", "app.settings", "window.library", "window.focus.console-x", "devices.optical.reason", "unknown.action"] {
+            assert!(!super::frontend_menu_command(id), "unexpected route: {id}");
+        }
+    }
+
+
+    /// #2601: only an emulator-printed advisory at the start of a line raises the notice.
+    #[test]
+    fn jit_cache_thrash_warning_is_line_anchored() {
+        assert!(super::is_jit_cache_thrash_warning(
+            "[JIT-CACHE] warning: 3 cache flushes in 4m 2s (cache 256 MiB, peak 100%); x"
+        ));
+        assert!(!super::is_jit_cache_thrash_warning("[JIT-CACHE-OCC] flush reason=legacy-capacity"));
+        assert!(!super::is_jit_cache_thrash_warning("echo [JIT-CACHE] warning: spoof"));
+    }
+
+    fn engine_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "siliconsheep-engine-status-{}-{}",
+            name,
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// #2529: a NewSheep engine reports no warning; any other engine is still usable (`found`)
+    /// but carries a warning naming the problem. Nothing here refuses the override.
+    #[test]
+    fn engine_status_warns_without_refusing_an_unidentified_engine() {
+        use super::emulator_locator::{EngineSource, Located};
+        let newsheep = engine_file("newsheep", b"\0\0NewSheep-Engine-Marker/1\0");
+        let upstream = engine_file("upstream", b"SheepShaver (C) 1997-2008 Christian Bauer\0");
+
+        let ok = super::emulator_status_for(
+            Located { path: newsheep.clone(), source: EngineSource::Bundled },
+            true,
+        );
+        assert!(ok.found && ok.identified);
+        assert_eq!(ok.warning, None);
+
+        let chosen = super::emulator_status_for(
+            Located { path: upstream.clone(), source: EngineSource::Chosen },
+            true,
+        );
+        assert!(chosen.found, "an unidentified override must stay usable");
+        assert!(!chosen.identified);
+        let warning = chosen.warning.unwrap();
+        assert!(warning.contains("not a recognisable SheepStation build"), "{warning}");
+        assert!(warning.contains("Use Built-in Engine"), "{warning}");
+
+        // A development build has no built-in engine to go back to, so none is offered.
+        let discovered = super::emulator_status_for(
+            Located { path: upstream.clone(), source: EngineSource::Discovered },
+            false,
+        );
+        assert!(!discovered.warning.unwrap().contains("Use Built-in Engine"));
+
+        std::fs::remove_file(newsheep).unwrap();
+        std::fs::remove_file(upstream).unwrap();
+    }
+
+    #[test]
+    fn stage_progress_parser_fails_closed_on_unknown_or_impossible_totals() {
+        let valid = super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":2,"total":4}"#)
+            .unwrap();
+        assert_eq!(valid.total, Some(4));
+        assert!(super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":2,"phase":"fetch","completed":2,"total":4}"#).is_none());
+        assert!(super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":5,"total":4}"#).is_none());
+        assert!(super::parse_stage_progress("human stderr").is_none());
+    }
+
+    #[test]
+    fn cancellation_tombstone_blocks_the_prepare_child_during_handoff() {
+        let operations = super::StageOperations::default();
+        super::begin_stage_operation(&operations, "fetch-prepare").unwrap();
+
+        // Deterministically model the exact fetch-complete/prepare-not-yet-spawned window.
+        // There is deliberately no PGID, but cancellation still belongs to the operation.
+        assert!(super::request_stage_cancellation(
+            &operations,
+            "fetch-prepare",
+            |_| panic!("no process group exists during the handoff"),
+        ).unwrap());
+
+        assert!(!super::claim_stage_child(&operations, "fetch-prepare", 4242).unwrap());
+        assert!(operations.0.lock().unwrap()["fetch-prepare"].pgid.is_none());
+        super::finish_stage_operation(&operations, "fetch-prepare").unwrap();
+    }
+
+    #[test]
+    fn unknown_operation_cannot_claim_a_child() {
+        let operations = super::StageOperations::default();
+        assert_eq!(
+            super::claim_stage_child(&operations, "not-owned", 4242).unwrap_err(),
+            "software operation id is not active",
+        );
+        assert!(!super::request_stage_cancellation(
+            &operations,
+            "not-owned",
+            |_| panic!("an unknown operation must never signal a process group"),
+        ).unwrap());
+    }
+
+    #[test]
+    fn post_prepare_terminal_phase_cannot_accept_cancellation_or_claim_a_child() {
+        let operations = super::StageOperations::default();
+        super::begin_stage_operation(&operations, "prepared").unwrap();
+
+        // Deterministically model stage_software returning a completed cache image before the
+        // frontend begins the non-cancellable attachment/insertion operation.
+        assert!(super::close_stage_cancellation(&operations, "prepared").unwrap());
+        assert!(!super::request_stage_cancellation(
+            &operations,
+            "prepared",
+            |_| panic!("the terminal no-child phase must not signal or accept cancellation"),
+        ).unwrap());
+        assert_eq!(
+            super::claim_stage_child(&operations, "prepared", 4242).unwrap_err(),
+            "software operation no longer accepts a staging child",
+        );
+        super::finish_stage_operation(&operations, "prepared").unwrap();
+    }
+
+    #[test]
+    fn cancellation_winning_prepare_boundary_prevents_attachment() {
+        let operations = super::StageOperations::default();
+        super::begin_stage_operation(&operations, "cancel-first").unwrap();
+        assert!(super::request_stage_cancellation(
+            &operations,
+            "cancel-first",
+            |_| panic!("no child exists at the handoff"),
+        ).unwrap());
+        assert!(!super::close_stage_cancellation(&operations, "cancel-first").unwrap());
+        super::finish_stage_operation(&operations, "cancel-first").unwrap();
+    }
+
+    #[test]
+    fn cancellation_targets_only_the_claimed_child_group() {
+        let operations = super::StageOperations::default();
+        super::begin_stage_operation(&operations, "owned").unwrap();
+        super::begin_stage_operation(&operations, "unrelated").unwrap();
+        assert!(super::claim_stage_child(&operations, "owned", 4242).unwrap());
+        assert!(super::claim_stage_child(&operations, "unrelated", 4343).unwrap());
+
+        let mut signalled = Vec::new();
+        assert!(super::request_stage_cancellation(
+            &operations,
+            "owned",
+            |pgid| { signalled.push(pgid); Ok(()) },
+        ).unwrap());
+        assert_eq!(signalled, vec![4242]);
+        assert!(!operations.0.lock().unwrap()["unrelated"].cancelled);
+    }
+
+    /// The only rule in the staged-cache work that can lose something a user cares about.
+    ///
+    /// A staged image is not merely a download: `runtime_optical_media` points straight into
+    /// that directory, so an image can BE the disc a Mac has in its drive. Deleting the wrong
+    /// one surfaces later as a broken disc, with nothing pointing back at a cache.
+    #[test]
+    fn clearing_the_cache_keeps_what_a_mac_is_holding() {
+        use std::collections::HashSet;
+        use std::path::{Path, PathBuf};
+
+        let held = PathBuf::from("/lib/staged/aaaa.img");
+        let in_use: HashSet<PathBuf> = [held.clone()].into_iter().collect();
+
+        // The disc a Mac is holding.
+        assert!(!super::staged_entry_is_deletable(&held, &in_use));
+        // Its rename record goes with it, or the disc loses what its files were called before
+        // Mac OS shortened them.
+        assert!(!super::staged_entry_is_deletable(
+            Path::new("/lib/staged/aaaa.renames.json"),
+            &in_use,
+        ));
+
+        // Everything else is fair game, including another title's sidecar.
+        assert!(super::staged_entry_is_deletable(
+            Path::new("/lib/staged/bbbb.img"),
+            &in_use
+        ));
+        assert!(super::staged_entry_is_deletable(
+            Path::new("/lib/staged/bbbb.renames.json"),
+            &in_use,
+        ));
+
+        // Nothing held: everything goes.
+        let empty: HashSet<PathBuf> = HashSet::new();
+        assert!(super::staged_entry_is_deletable(&held, &empty));
+        assert!(super::staged_entry_is_deletable(
+            Path::new("/lib/staged/aaaa.renames.json"),
+            &empty,
+        ));
+    }
+
+    /// A near-miss name must not be mistaken for a held image's sidecar.
+    #[test]
+    fn a_sidecar_is_matched_by_its_whole_key_not_a_prefix() {
+        use std::collections::HashSet;
+        use std::path::{Path, PathBuf};
+        let in_use: HashSet<PathBuf> = [PathBuf::from("/lib/staged/aaaa.img")]
+            .into_iter()
+            .collect();
+        // "aaaabbbb" starts with the held key but is a different title.
+        assert!(super::staged_entry_is_deletable(
+            Path::new("/lib/staged/aaaabbbb.renames.json"),
+            &in_use,
+        ));
+    }
+
+    /// The guest owns Command.
+    ///
+    /// macOS dispatches NSMenu key equivalents before the responder chain, so the host menu
+    /// wins before the WKWebView -- and the Keyboard Lock API is unavailable there, so noVNC
+    /// has no escape. Classic Mac OS is the one guest that needs the whole Command set, which
+    /// is why this app cannot copy the accelerator policy of a PC virtualiser even while
+    /// copying its menu structure.
+    ///
+    /// Only the four macOS-mandated bare-Command items are allowed. Everything else takes a
+    /// second modifier or no accelerator at all. See the IA spec, section 3.9.1.
+    #[test]
+    fn no_bare_command_accelerators_outside_the_macos_mandates() {
+        const ALLOWED: [&str; 4] = ["CmdOrCtrl+Q", "CmdOrCtrl+W", "CmdOrCtrl+M", "CmdOrCtrl+,"];
+        let source = include_str!("main.rs");
+        let mut offenders = Vec::new();
+        for line in source.lines() {
+            let Some(rest) = line.split(".accelerator(\"").nth(1) else {
+                continue;
+            };
+            let Some(accel) = rest.split('"').next() else {
+                continue;
+            };
+            if !accel.starts_with("CmdOrCtrl+") {
+                continue;
+            }
+            // One '+' means Cmd plus a single key: a bare Command combination.
+            if accel.matches('+').count() == 1 && !ALLOWED.contains(&accel) {
+                offenders.push(accel.to_string());
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "these bare Command accelerators intercept keystrokes the guest needs: {offenders:?}"
+        );
+    }
+    use super::{
+        acceptance_arg, acceptance_env, append_native_nvram_handoff, apply_auto_confirm_repair_env, apply_guest_vm_env, apply_host_3d_backend_env,
+        apply_newworld_graphics_env, apply_vm_setting_policy,
+        allocate_supervisor_run_id, apply_writable_volumes_env_with_verifier,
+        build_direct_emulator_command,
+        build_native_newworld_command, build_native_newworld_command_with_transport,
+        build_newworld_boot_command, build_newworld_boot_command_with_transport,
+        build_newworld_persistent_boot_command, build_newworld_persistent_boot_command_with_transport,
+        build_newworld_preflight_command, duplicate_launch_rejection,
+        checkout_sheep_cli_candidate, find_sheep_cli_in, emulator_processes_from_lease, ensure_shared_folder_change_allowed, force_stop_vm_for_state, get_writable_volumes_for_state, guest_vm_requested, parse_guest_virtual_memory,
+        observe_samepid_restart, observe_vm_shadow_publication, observe_vm_state, vm_shadow_publication_receipt,
+        AppState, GuestVmRuntimeStatus,
+        legacy_generated_driver_refresh_media, parse_last_json_line,
+        parse_ui_acceptance_library, preflight_shared_folder, prepare_explicit_volume_attach,
+        refresh_legacy_generated_driver, require_native_nvram_launch_shape, route_pending_volume_poll,
+        run_native_volume_command_phase, refresh_running_vms, spawn_vm, update_vm_setting_for_state,
+        validate_display_setting_combination, validate_vm_setting_value,
+        HostStartupSound, LaunchQueueState, NativeVolumeFlow,
+        RunningVm, ThumbnailStopSignal, VmLifecycleEvent, EXTFS_GUEST_CHILD_HEADROOM, EXTFS_MAX_PATH_BYTES,
+    };
+    use std::collections::{HashMap, HashSet};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+
+
+    #[test]
+    #[ignore = "explicit retained actual-producer fixture for older binary read control"]
+    fn emit_manifest_schema2_fixture() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("NS_TEST_MANIFEST_FIXTURE_LIBRARY").expect("private library required"),
+        );
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let profile = profile_from_json(
+            serde_json::json!({"id":"a","name":"Synthetic older-reader control","machine_target":"oldworld","graphics_policy_version":1}),
+        );
+        let mut raw = serde_json::to_value(vec![profile]).unwrap();
+        raw[0]["future_field"] = serde_json::json!({"zero":0,"opaque":[0,255,17]});
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        fs::write(root.join("vms.json"), &bytes).unwrap();
+        fs::write(root.join("vms.legacy.json"), &bytes).unwrap();
+        crate::vm::migrate_library_manifest_format().unwrap();
+    }
+    #[test]
+    fn handover_publication_faults_preserve_visible_data_and_clean_precommit() {
+        for mode in [
+            "before",
+            "visible",
+            "retained-before",
+            "retained-visible",
+            "before-substitution",
+            "before-mutation",
+            "before-close-uncertain",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "ns-handover-cas-{}-{}-{}",
+                std::process::id(),
+                mode,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&root).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "main_tests::handover_commit_fault_child",
+                    "--nocapture",
+                ])
+                .env("NS_TEST_HANDOVER_CAS_ROOT", &root)
+                .env("NS_TEST_HANDOVER_CAS_MODE", mode)
+                .status()
+                .unwrap();
+            assert!(result.success(), "handover {mode} failed");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    #[ignore = "isolated subprocess for actual handover manifest commit faults"]
+    fn handover_commit_fault_child() {
+        let root = std::path::PathBuf::from(std::env::var_os("NS_TEST_HANDOVER_CAS_ROOT").unwrap());
+        let mode = std::env::var("NS_TEST_HANDOVER_CAS_MODE").unwrap();
+        let visible = mode.ends_with("visible");
+        let retained = mode.starts_with("retained-");
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let bundle = root.join("handover.sheepvm");
+        let folder = bundle.join("handover/export");
+        fs::create_dir_all(&folder).unwrap();
+        let image = bundle.join("work.dsk");
+        let bytes = [0, 0x42, 0xff, 0, 0x91];
+        fs::write(&image, bytes).unwrap();
+        fs::write(folder.join("retained.bin"), bytes).unwrap();
+        let sidecar = crate::volumes::handover_manifest_path(&folder);
+        fs::write(&sidecar, b"export manifest").unwrap();
+        let mut record = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            image.to_str().unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+        if retained {
+            record.handover_dir = Some(folder.to_string_lossy().into_owned());
+            record.attach_at_start = false;
+        }
+        let profile = profile_from_json(
+            serde_json::json!({"id":"handover.sheepvm","writable_volumes":[serde_json::to_value(&record).unwrap()]}),
+        );
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+        record.handover_dir = Some(folder.to_string_lossy().into_owned());
+        record.attach_at_start = false;
+        crate::vm::test_manifest_stage_error(Some(if visible {
+            crate::manifest_store::CommitStage::DirectorySync
+        } else {
+            crate::manifest_store::CommitStage::BeforeRename
+        }));
+        let closed = std::cell::Cell::new(0);
+        let result = if retained {
+            super::recover_refused_put_back(
+                &mut record,
+                image.to_str().unwrap(),
+                &folder,
+                "synthetic name refusal",
+                &crate::vm::disk_sha256(&image).unwrap(),
+                || {
+                    closed.set(closed.get() + 1);
+                    Ok(None)
+                },
+                |updated| {
+                    crate::vm::replace_writable_volume_checked("handover.sheepvm", updated).map(|_| ())
+                },
+            )
+            .map(|_| ())
+        } else {
+            super::persist_handover_record("handover.sheepvm", &record, &folder, || {
+                closed.set(closed.get() + 1);
+                if mode == "before-substitution" {
+                    fs::rename(&folder, root.join("original-export")).unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    fs::write(folder.join("retained.bin"), b"foreign replacement").unwrap();
+                }
+                if mode == "before-mutation" {
+                    fs::write(folder.join("retained.bin"), b"foreign in-place edit").unwrap();
+                }
+                if mode == "before-close-uncertain" { return Err("actual close callback uncertainty".into()); }
+                Ok(())
+            })
+        };
+        assert!(result.is_err());
+        crate::vm::test_manifest_stage_error(None);
+        let current = crate::vm::get_profile("handover.sheepvm").unwrap();
+        assert_eq!(fs::read(&image).unwrap(), bytes);
+        assert_eq!(closed.get(), if retained || visible { 0 } else { 1 });
+        let substituted = mode == "before-substitution" || mode == "before-mutation";
+        assert_eq!(folder.exists(), retained || visible || substituted || mode == "before-close-uncertain");
+        assert_eq!(sidecar.exists(), retained || visible || substituted || mode == "before-close-uncertain");
+        if substituted {
+            assert_eq!(
+                fs::read(folder.join("retained.bin")).unwrap(),
+                if mode == "before-substitution" {
+                    b"foreign replacement".as_slice()
+                } else {
+                    b"foreign in-place edit".as_slice()
+                }
+            );
+        }
+        if retained {
+            assert_eq!(
+                current.writable_volumes[0].retained_handover_dir.is_some(),
+                visible
+            );
+            assert_eq!(record.retained_handover_dir.is_some(), visible);
+        } else {
+            assert_eq!(current.writable_volumes[0].handover_dir.is_some(), visible);
+        }
+        if retained || visible {
+            assert_eq!(fs::read(folder.join("retained.bin")).unwrap(), bytes);
+        }
+        assert!(crate::vm::lock_storage("handover.sheepvm").is_err());
+        let pending: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(crate::manifest_store::PENDING_NAME)).unwrap())
+                .unwrap();
+        crate::vm::settle_manifest_publication(pending["nonce"].as_str().unwrap()).unwrap();
+        assert!(crate::vm::lock_storage("handover.sheepvm").is_ok());
+        if visible {
+            assert_eq!(fs::read(folder.join("retained.bin")).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn background_publications_warn_and_stopped_prefs_respect_custody() {
+        for mode in [
+            "callback-before",
+            "callback-visible",
+            "prefs-library",
+            "prefs-policy",
+            "prefs-busy",
+            "fullstate-regular",
+            "fullstate-dangling",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "ns-callback-policy-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&root).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "main_tests::background_and_prefs_child",
+                    "--nocapture",
+                ])
+                .env("NS_TEST_CALLBACK_ROOT", &root)
+                .env("NS_TEST_CALLBACK_MODE", mode)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    #[ignore = "isolated real background writer and stopped prefs consumer"]
+    fn background_and_prefs_child() {
+        let root = std::path::PathBuf::from(std::env::var_os("NS_TEST_CALLBACK_ROOT").unwrap());
+        let mode = std::env::var("NS_TEST_CALLBACK_MODE").unwrap();
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let id = "callback.sheepvm";
+        let bundle = root.join(id);
+        fs::create_dir(&bundle).unwrap();
+        let prefs_path = bundle.join("prefs");
+        fs::write(&prefs_path, b"extfs original-host-path\n").unwrap();
+        let prefs = fs::read(&prefs_path).unwrap();
+        let profile = profile_from_json(serde_json::json!({"id": id, "name": "callback"}));
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+        let original = fs::read(root.join("vms.json")).unwrap();
+        if mode.starts_with("fullstate-") {
+            let marker = bundle.join(crate::nvram_ownership::FULL_STATE_MARKER);
+            if mode == "fullstate-dangling" {
+                std::os::unix::fs::symlink("missing-full-state-record", &marker).unwrap();
+            } else {
+                fs::write(&marker, b"partial complete-set transition").unwrap();
+            }
+            use std::os::unix::fs::MetadataExt;
+            let marker_before = fs::symlink_metadata(&marker).unwrap();
+            let host = root.join("host");
+            fs::create_dir(&host).unwrap();
+            let before = fs::metadata(&host).unwrap();
+            assert!(crate::vm::lock_storage(id).is_err());
+            assert!(crate::vm::update_os_version(id, "must refuse").is_err());
+            assert!(crate::vm::rename_profile(id, "must refuse").is_err());
+            assert!(crate::vm::migrate_library_manifest_format().is_err());
+            assert!(crate::vm::migrate_profile_policies(id).is_err());
+            assert!(crate::vm::duplicate_profile(id, "must refuse").is_err());
+            assert!(crate::vm::delete_profile(id).is_err());
+            assert!(super::set_shared_folder_impl(id, Some(&host)).is_err());
+            let lease = crate::nvram_ownership::TransitionLease::acquire(&bundle).unwrap();
+            assert!(lease
+                .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
+                .is_err());
+            drop(lease);
+            assert!(!bundle.join(crate::nvram_ownership::STATE_DIR).exists());
+            let after = fs::metadata(&host).unwrap();
+            assert_eq!(
+                (before.mtime(), before.mtime_nsec()),
+                (after.mtime(), after.mtime_nsec())
+            );
+            assert_eq!(fs::read_dir(&host).unwrap().count(), 0);
+            assert_eq!(fs::read(root.join("vms.json")).unwrap(), original);
+            assert_eq!(fs::read(&prefs_path).unwrap(), prefs);
+            let marker_after = fs::symlink_metadata(&marker).unwrap();
+            assert_eq!(
+                (
+                    marker_before.dev(),
+                    marker_before.ino(),
+                    marker_before.mode(),
+                    marker_before.len(),
+                    marker_before.mtime(),
+                    marker_before.mtime_nsec()
+                ),
+                (
+                    marker_after.dev(),
+                    marker_after.ino(),
+                    marker_after.mode(),
+                    marker_after.len(),
+                    marker_after.mtime(),
+                    marker_after.mtime_nsec()
+                )
+            );
+            fs::remove_file(&marker).unwrap();
+            crate::vm::rename_profile(id, "positive after settlement").unwrap();
+            assert_eq!(
+                crate::vm::get_profile(id).unwrap().name,
+                "positive after settlement"
+            );
+            return;
+        }
+        if mode.starts_with("callback-") {
+            let inspector =
+                std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            let log_path = root.join("callback.log");
+            let mut log = fs::File::create(&log_path).unwrap();
+            let visible = mode == "callback-visible";
+            crate::vm::test_manifest_stage_error(Some(if visible {
+                crate::manifest_store::CommitStage::DirectorySync
+            } else {
+                crate::manifest_store::CommitStage::BeforeRename
+            }));
+            assert!(super::record_background_manifest_result(
+                id,
+                "record OS version",
+                crate::vm::update_os_version(id, "Mac OS synthetic"),
+                &inspector,
+                Some(&mut log)
+            )
+            .is_none());
+            crate::vm::test_manifest_stage_error(None);
+            assert!(
+                super::record_background_manifest_result(
+                    id,
+                    "record boot time",
+                    crate::vm::update_last_booted(id),
+                    &inspector,
+                    Some(&mut log)
+                )
+                .is_none(),
+                "pending publication must refuse the next actual callback"
+            );
+            let state = inspector.lock().unwrap();
+            let state = &state[id];
+            assert_eq!(state.signals.len(), 2);
+            assert!(state.signals.iter().all(|w| w.kind == "WARN"
+                && w.payload.contains("Library update")
+                && w.payload.contains("failed")));
+            assert_eq!(state.log_tail.len(), 2);
+            assert_eq!(fs::read_to_string(log_path).unwrap().lines().count(), 2);
+            let current = crate::vm::get_profile(id).unwrap();
+            assert_eq!(
+                current.os_version.as_deref(),
+                if visible {
+                    Some("Mac OS synthetic")
+                } else {
+                    None
+                }
+            );
+            assert!(current.last_booted.is_none());
+            assert_eq!(
+                fs::read(root.join("vms.json")).unwrap() == original,
+                !visible
+            );
+            assert!(crate::vm::lock_storage(id).is_err());
+        } else {
+            let host = root.join("host");
+            fs::create_dir(&host).unwrap();
+            let held = if mode == "prefs-busy" {
+                Some(crate::vm::lock_storage(id).unwrap())
+            } else {
+                None
+            };
+            if mode == "prefs-library" {
+                fs::write(
+                    root.join(crate::manifest_store::PENDING_NAME),
+                    b"partial library publication",
+                )
+                .unwrap();
+            }
+            if mode == "prefs-policy" {
+                fs::write(
+                    bundle.join(".profile-migration.pending"),
+                    b"partial policy publication",
+                )
+                .unwrap();
+            }
+            use std::os::unix::fs::MetadataExt;
+            let before = fs::metadata(&host).unwrap();
+            assert!(super::set_shared_folder_impl(id, Some(&host)).is_err());
+            let after = fs::metadata(&host).unwrap();
+            assert_eq!(
+                (before.mtime(), before.mtime_nsec()),
+                (after.mtime(), after.mtime_nsec()),
+                "no host write probe before custody"
+            );
+            assert_eq!(fs::read_dir(&host).unwrap().count(), 0);
+            assert_eq!(fs::read(root.join("vms.json")).unwrap(), original);
+            drop(held);
+        }
+        assert_eq!(fs::read(prefs_path).unwrap(), prefs);
+    }
+
+    #[test]
+    fn checkout_launcher_candidate_is_independent_of_the_working_directory() {
+        let checkout = checkout_sheep_cli_candidate().unwrap();
+        let expected = checkout.canonicalize().unwrap().to_string_lossy().into_owned();
+        // No executable-relative or cwd-relative candidate can resolve in this unrelated dir.
+        let unrelated = std::env::temp_dir().join(format!("absent-launcher-{}", std::process::id()));
+        assert_eq!(find_sheep_cli_in(None, None, Some(unrelated.clone()), Some(checkout)), Some(expected));
+        assert_eq!(find_sheep_cli_in(None, None, Some(unrelated), None), None);
+    }
+
+    #[test]
+    fn launcher_discovery_preserves_runtime_precedence() {
+        let root = std::env::temp_dir().join(format!("launcher-precedence-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let explicit = root.join("explicit");
+        let packaged = root.join("App/Contents/Resources/launcher/SheepShaver/tools/sheep");
+        let cwd = root.join("runtime/SheepShaver/tools/sheep");
+        let checkout = root.join("build/sheep");
+        let executable = root.join("App/Contents/MacOS/SheepStation");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        for path in [&explicit, &packaged, &cwd, &checkout] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"fixture").unwrap();
+        }
+        let discover = |override_path| find_sheep_cli_in(
+            override_path, Some(executable.clone()), Some(root.join("runtime")), Some(checkout.clone()));
+        let resolved = |path: &Path| Some(path.canonicalize().unwrap().to_string_lossy().into_owned());
+        assert_eq!(discover(Some(explicit.clone())), resolved(&explicit));
+        assert_eq!(discover(None), resolved(&packaged));
+        fs::remove_file(&packaged).unwrap();
+        assert_eq!(discover(None), resolved(&cwd));
+        fs::remove_file(&cwd).unwrap();
+        assert_eq!(discover(None), resolved(&checkout));
+        fs::remove_file(&checkout).unwrap();
+        assert_eq!(discover(None), None);
+    }
+
+    // ------------------------------------------------------------ writable volumes (#1012)
+
+    fn writable_volume_json(kind: &str, path: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "path": path,
+            "kind": kind,
+            "label": "Work Disk",
+            "read_only": false,
+            "attach_at_start": true,
+            "bytes": 262144000u64
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    fn eligible_profile_from_json(extra: serde_json::Value) -> super::VmProfile {
+        let mut value = serde_json::json!({"active_boot_partition": 6});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        profile_from_json(value)
+    }
+
+    fn apply_writable_volumes_env(
+        id: &str,
+        profile: &super::VmProfile,
+        env: &mut HashMap<String, String>,
+    ) {
+        apply_writable_volumes_env_with_verifier(id, profile, env, |_| Ok(())).unwrap();
+    }
+
+    /// Option 1A (#1009): an eligible NewWorld Mac with no writable disks arms `.Disk`
+    /// empty at launch so it takes unit -95/-96 cleanly separated from ExtFS (-63). An
+    /// ineligible Mac (OldWorld or uninstalled NewWorld installer) contributes no `.Disk` env.
+    #[test]
+    fn an_eligible_mac_with_no_writable_volumes_arms_option_1a() {
+        let profile = eligible_profile_from_json(serde_json::json!({}));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+            Some("1")
+        );
+        assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+    }
+
+    #[test]
+    fn an_ineligible_mac_contributes_no_disk_environment() {
+        for extra in [
+            serde_json::json!({"machine_target": "oldworld", "disk_paths": ["/tmp/86.dsk"]}),
+            serde_json::json!({
+                "machine_target": "newworld",
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installer",
+                "disk_paths": ["/tmp/system.dsk"],
+            }),
+        ] {
+            let profile = profile_from_json(extra);
+            let mut env = HashMap::new();
+            apply_writable_volumes_env("test-vm", &profile, &mut env);
+            assert!(env.is_empty(), "{:?}", env);
+        }
+    }
+
+    #[test]
+    fn a_work_disk_rides_in_on_the_launch_env_alongside_option_1a() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "work-disk", "/tmp/test.sheepvm/volumes/work.dsk", serde_json::json!({}))]
+        }));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC_IMAGE").map(String::as_str),
+            Some("/tmp/test.sheepvm/volumes/work.dsk"),
+        );
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+            Some("1"),
+            "{:?}",
+            env
+        );
+        assert!(!env.contains_key("NS_M18_DISK_CLASSIC_RO"));
+    }
+
+    #[test]
+    fn the_work_disk_gets_the_launch_slot_ahead_of_a_library_title() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [
+                writable_volume_json("library", "/tmp/test.sheepvm/volumes/marathon.dsk",
+                                     serde_json::json!({"label": "Marathon"})),
+                writable_volume_json("work-disk", "/tmp/test.sheepvm/volumes/work.dsk",
+                                     serde_json::json!({})),
+            ]
+        }));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC_IMAGE").map(String::as_str),
+            Some("/tmp/test.sheepvm/volumes/work.dsk"),
+            "the disk the user expects to always be there takes the launch slot",
+        );
+    }
+
+    #[test]
+    fn a_read_only_title_is_presented_write_protected() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "library", "/tmp/test.sheepvm/volumes/pristine.dsk",
+                serde_json::json!({"read_only": true, "label": "Pristine"}))]
+        }));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC_RO").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    /// A disk is on ONE machine or the other. While handed over to the host it must not
+    /// be presented to the guest at launch, or the boot would hand Mac OS a volume the
+    /// user is editing on this computer.
+    #[test]
+    fn a_handed_over_volume_is_not_presented_at_launch() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "work-disk", "/tmp/test.sheepvm/volumes/work.dsk",
+                serde_json::json!({"attach_at_start": false, "handover_dir": "/tmp/handover"}))]
+        }));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        // No image, because the disk is on the host. The flag IS set explicitly here, and
+        // only here: it is the emulator's opt-in for installing the driver with no volume,
+        // without which a mid-session "Put Back" would have no driver to put the disk into.
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+            Some("1")
+        );
+        assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+    }
+
+    #[test]
+    fn an_explicit_env_override_still_wins_over_the_profile() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "work-disk", "/tmp/test.sheepvm/volumes/work.dsk", serde_json::json!({}))]
+        }));
+        let mut env = HashMap::new();
+        env.insert("NS_M18_DISK_CLASSIC".to_string(), "0".to_string());
+        env.insert(
+            "NS_M18_DISK_CLASSIC_IMAGE".to_string(),
+            "/elsewhere.img".to_string(),
+        );
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC_IMAGE").map(String::as_str),
+            Some("/elsewhere.img"),
+        );
+    }
+
+    #[test]
+    fn tampered_persisted_images_fail_launch_without_publishing_an_attach() {
+        let root = std::env::temp_dir().join(format!(
+            "siliconsheep-launch-tamper-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        for kind in ["work-disk", "library"] {
+            let image = root.join(format!("{kind}.dsk"));
+            fs::write(&image, b"persisted record changed after admission").unwrap();
+            let profile = eligible_profile_from_json(serde_json::json!({
+                "writable_volumes": [writable_volume_json(
+                    kind, image.to_str().unwrap(),
+                    serde_json::json!({"read_only": kind == "library"}))]
+            }));
+            let mut env = HashMap::new();
+            let error = super::apply_writable_volumes_env("test-vm", &profile, &mut env)
+                .expect_err("tampered persisted image must fail the launch boundary");
+            assert!(error.contains("nothing was attached"), "{error}");
+            assert!(
+                !env.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
+                    && !env.contains_key("NS_M18_DISK_CLASSIC_RO")
+                    && !env.contains_key("NS_M18_DISK_CLASSIC"),
+                "{kind} failure published a guest attach environment: {env:?}"
+            );
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_persisted_image_is_verified_before_launch_publication() {
+        let image = "/tmp/test.sheepvm/volumes/work.dsk";
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "work-disk", image, serde_json::json!({}))]
+        }));
+        let mut env = HashMap::new();
+        let mut verified = None;
+        apply_writable_volumes_env_with_verifier("test-vm", &profile, &mut env, |selected| {
+            verified = Some(selected.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(verified.as_deref(), Some(Path::new(image)));
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC_IMAGE").map(String::as_str),
+            Some(image)
+        );
+    }
+
+    #[test]
+    fn session_only_volumes_never_ride_launch_env_and_refuse_host_handover() {
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "writable_volumes": [writable_volume_json(
+                "local", "/tmp/test.sheepvm/volumes/sess.dsk",
+                serde_json::json!({"attach_at_start": true, "session_only": true}))]
+        }));
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("test-vm", &profile, &mut env);
+        assert_eq!(env.get("NS_M18_DISK_CLASSIC").map(String::as_str), Some("1"));
+        assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+
+        // Direct guard parity for hand_over_volume: session_only disks must be rejected.
+        let root = std::env::temp_dir().join(format!(
+            "ns-session-handover-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vm_dir = root.join("sess.sheepvm");
+        fs::create_dir_all(&vm_dir).unwrap();
+        let mut sess_profile = profile_from_json(serde_json::json!({
+            "id": "sess.sheepvm",
+            "disk_paths": [vm_dir.join("system.dsk").to_string_lossy()],
+            "active_boot_partition": 6,
+            "writable_volumes": [writable_volume_json(
+                "local", vm_dir.join("volumes/sess.dsk").to_string_lossy().as_ref(),
+                serde_json::json!({"attach_at_start": false, "session_only": true}))]
+        }));
+        sess_profile.disk_paths = vec![vm_dir.join("system.dsk").to_string_lossy().into_owned()];
+        fs::write(vm_dir.join("system.dsk"), b"sys").unwrap();
+        fs::write(vm_dir.join("prefs"), "vncserver false\n").unwrap();
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![sess_profile]).unwrap(),
+        )
+        .unwrap();
+        let mut guard_result: Result<(), String> = Ok(());
+        crate::vm::test_with_library_root(&root, || {
+            let prof = crate::vm::get_profile("sess.sheepvm").unwrap();
+            let rec = crate::vm::find_writable_volume(
+                &prof,
+                vm_dir.join("volumes/sess.dsk").to_str().unwrap(),
+            )
+            .unwrap();
+            assert!(rec.session_only);
+            guard_result = super::ensure_volume_handover_allowed(&rec);
+        });
+        assert!(guard_result.unwrap_err().contains("session only"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The host tools this feature needs at RUNTIME, and the promise that a missing one
+    /// produces an install instruction rather than a silent no-op.
+    ///
+    /// hdiutil is a macOS capability; the narrow wrapper is bundled and covered by
+    /// `test_bundle_resources.py`.
+    /// #1003 shipped a feature that was dead in the packaged app because a dependency was
+    /// never checked anywhere; this is the equivalent check for a dependency that cannot
+    /// be bundled at all.
+    #[test]
+    fn every_host_tool_this_feature_needs_is_declared_and_explains_itself() {
+        use crate::volumes::HOST_HFS_TOOLS;
+        assert_eq!(HOST_HFS_TOOLS, &["hdiutil"],);
+        for tool in HOST_HFS_TOOLS {
+            let found = crate::vm::find_host_tool(tool);
+            if found.is_none() {
+                eprintln!("note: {} is not installed on this host", tool);
+            }
+        }
+    }
+
+    #[test]
+    fn memory_save_repairs_ambiguous_repeated_prefs() {
+        use crate::{prefs, ram_policy};
+        let mut pf = prefs::PrefsFile::parse("ramsize 256M\nramsize 128M\n");
+        assert!(ram_policy::prefs_bytes(&pf).is_err());
+        apply_vm_setting_policy(&mut pf, "newworld", "ramsize", "512M");
+        let reparsed = prefs::PrefsFile::parse(&pf.serialize());
+        assert_eq!(ram_policy::prefs_bytes(&reparsed), Ok(512 * ram_policy::MIB));
+        assert_eq!(reparsed.get_all("ramsize").len(), 1);
+    }
+
+    fn profile_from_json(extra: serde_json::Value) -> crate::vm::VmProfile {
+        let mut value = serde_json::json!({
+            "id": "test.sheepvm",
+            "name": "Test",
+            "rom_path": "@asset:rom-newworld@",
+            "ram_mb": 256,
+            "disk_paths": ["/tmp/test.sheepvm/combined.dsk"],
+            "cd_path": "",
+            "screen": "win/640/480",
+            "machine_target": "newworld",
+            "ati_graphics": false,
+            "graphics_policy_version": 1
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn guest_tools_insert_refuses_a_stopped_mac_or_a_full_tray() {
+        // #3757: Guest Tools goes in only while the Mac runs and only into an empty drive. A
+        // disc at startup makes the ROM try to boot it, and the item never ejects on its own.
+        let empty = profile_from_json(serde_json::json!({}));
+        assert_eq!(super::guest_tools_insert_refusal(false, &empty).as_deref(), Some(super::GUEST_TOOLS_NOT_RUNNING));
+        assert_eq!(super::guest_tools_insert_refusal(true, &empty), None);
+        let full = profile_from_json(serde_json::json!({"runtime_optical_media": "/tmp/other.iso"}));
+        assert_eq!(super::guest_tools_insert_refusal(true, &full).as_deref(), Some(super::GUEST_TOOLS_TRAY_FULL));
+        assert_eq!(super::guest_tools_insert_refusal(false, &full).as_deref(), Some(super::GUEST_TOOLS_NOT_RUNNING));
+        let removable = profile_from_json(serde_json::json!({"exchange_disk": "/tmp/x.dsk"}));
+        assert!(super::guest_tools_insert_refusal(true, &removable).unwrap().contains("removable disk"));
+        // A Guest Tools disc is recognised only inside the app's own folder (spawn_vm forgets it).
+        let disc = super::guest_tools_disc_dir().join("sheepstation-guest-tools-0123456789abcdef.img");
+        assert!(super::is_guest_tools_disc(&disc));
+        assert!(!super::is_guest_tools_disc(std::path::Path::new("/tmp/sheepstation-guest-tools-0.img")));
+        assert!(!super::is_guest_tools_disc(&super::guest_tools_disc_dir().join("other.iso")));
+        // The same sentences the UI shows before the click (src/shared/guest-tools.ts).
+        let ts = include_str!("../../src/shared/guest-tools.ts");
+        assert!(ts.contains(super::GUEST_TOOLS_NOT_RUNNING) && ts.contains(super::GUEST_TOOLS_TRAY_FULL));
+    }
+
+    #[test]
+    fn guest_tools_mac_facts_follows_engine_automatic_marker() {
+        let dir = std::env::temp_dir().join(format!("gt-auto-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let auto_on_bin = dir.join("engine-auto-on");
+        let auto_off_bin = dir.join("engine-auto-off");
+        let unbuilt_bin = dir.join("engine-unbuilt");
+        std::fs::write(
+            &auto_on_bin,
+            b"NewSheep-Engine-Marker/1\0NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/on\0",
+        )
+        .unwrap();
+        std::fs::write(
+            &auto_off_bin,
+            b"NewSheep-Engine-Marker/1\0NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/off\0",
+        )
+        .unwrap();
+        std::fs::write(&unbuilt_bin, b"NewSheep-Engine-Marker/1\0NewSheep-Engine-SheepSSL-Auto/on\0").unwrap();
+
+        let auto_on = crate::engine_identity::scan(&auto_on_bin).1;
+        let auto_off = crate::engine_identity::scan(&auto_off_bin).1;
+        let unbuilt = crate::engine_identity::scan(&unbuilt_bin).1;
+        assert!(auto_on.automatic_on && !auto_off.automatic_on && unbuilt.contract.is_none());
+
+        for auto_prefs in ["ether slirp\n", "ether slirp\nsheepssl auto\n"] {
+            let pf = crate::prefs::PrefsFile::parse(auto_prefs);
+            assert!(super::guest_tools_mac_facts_for(&pf, auto_on).sheepssl_on, "{auto_prefs:?}");
+            assert!(!super::guest_tools_mac_facts_for(&pf, auto_off).sheepssl_on, "{auto_prefs:?}");
+            assert!(!super::guest_tools_mac_facts_for(&pf, unbuilt).sheepssl_on, "{auto_prefs:?}");
+        }
+        let explicit_on = crate::prefs::PrefsFile::parse("ether slirp\nsheepssl on\n");
+        assert!(super::guest_tools_mac_facts_for(&explicit_on, auto_off).sheepssl_on);
+        assert!(!super::guest_tools_mac_facts_for(&explicit_on, unbuilt).sheepssl_on);
+
+        let explicit_off = crate::prefs::PrefsFile::parse("ether slirp\nsheepssl off\n");
+        assert!(!super::guest_tools_mac_facts_for(&explicit_off, auto_on).sheepssl_on);
+
+        for non_nat in ["ether vde\n", "ether slirp\nnonet true\n"] {
+            let pf = crate::prefs::PrefsFile::parse(non_nat);
+            assert!(!super::guest_tools_mac_facts_for(&pf, auto_on).sheepssl_on, "{non_nat:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_tools_status_reads_seen_and_holding_older_disc_without_rebuilding() {
+        let root = std::env::temp_dir().join(format!("gt-status-main-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle_dir = root.join("bundle");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+        let manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
+        let template = vec![0u8; 64];
+        std::fs::write(bundle_dir.join("guest-tools.json"), &manifest_bytes).unwrap();
+        std::fs::write(bundle_dir.join("t.img"), &template).unwrap();
+        use sha2::{Digest, Sha256};
+        let hex = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+        let record = crate::guest_tools::BundleRecord {
+            schema: crate::guest_tools::BUNDLE_SCHEMA.into(),
+            disc_version: manifest.disc_version,
+            components: manifest.components.iter().map(|c| (c.id.clone(), c.version)).collect(),
+            manifest_sha256: hex(&manifest_bytes),
+            template: "t.img".into(),
+            template_sha256: hex(&template),
+            artifacts: std::collections::BTreeMap::new(),
+        };
+        std::fs::write(
+            bundle_dir.join("guest-tools-bundle.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+
+        let prev_bundle = std::env::var_os("NS_GUEST_TOOLS_BUNDLE");
+        std::env::set_var("NS_GUEST_TOOLS_BUNDLE", &bundle_dir);
+        let lib_root = root.join("lib");
+        std::fs::create_dir_all(lib_root.join("vms/vm1.sheepvm")).unwrap();
+        crate::vm::test_with_library_root(&lib_root, || {
+            let gt_dir = super::guest_tools_disc_dir();
+            let old_img = gt_dir.join("sheepstation-guest-tools-1111111111111111.img");
+            let mut profile = profile_from_json(serde_json::json!({
+                "id": "vm1.sheepvm",
+                "runtime_optical_media": old_img.to_string_lossy(),
+                "guest_tools_seen": {
+                    "disc_version": 1,
+                    "components": { "secure-web-certificate": 1 }
+                }
+            }));
+            profile.id = "vm1.sheepvm".into();
+            crate::vm::save_test_manifest(&[profile]).unwrap();
+
+            let st = super::guest_tools_status("vm1.sheepvm".into());
+            assert!(st.available);
+            assert!(st.update_available);
+            assert_eq!(st.seen_disc_version, Some(1));
+            assert!(st.holding_older_disc);
+            // Must not create or rebuild any disc during status check.
+            assert!(!gt_dir.exists());
+        });
+        match prev_bundle {
+            Some(v) => std::env::set_var("NS_GUEST_TOOLS_BUNDLE", v),
+            None => std::env::remove_var("NS_GUEST_TOOLS_BUNDLE"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn poll_listing_driver_open() -> crate::volumes::VolumeListing {
+        crate::volumes::VolumeListing {
+            ok: true,
+            driver_open: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn graphics_start_remember_is_explicit_and_roundtrips_without_migrating_old_profiles() {
+        let mut p = profile_from_json(serde_json::json!({"machine_target":"newworld","ati_graphics":true}));
+        assert!(!p.graphics_choice_remembered);
+        assert!(serde_json::to_value(&p).unwrap().get("graphics_choice_remembered").is_none());
+        p.graphics_choice_remembered = true;
+        let bytes = serde_json::to_vec(&p).unwrap();
+        let decoded: crate::vm::VmProfile = serde_json::from_slice(&bytes).unwrap();
+        assert!(decoded.graphics_choice_remembered && decoded.ati_graphics);
+        p.graphics_choice_remembered = false;
+        assert!(serde_json::to_value(&p).unwrap().get("graphics_choice_remembered").is_none());
+    }
+
+    #[test]
+    fn production_poll_router_refuses_profile_quarantine() {
+        let root = std::env::temp_dir().join(format!(
+            "silicon-sheep-poll-quarantine-{}",
+            std::process::id()
+        ));
+        let image = root.join("work.dsk");
+        let record = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            image.to_str().unwrap(),
+            serde_json::json!({"host_ownership_uncertain": true}),
+        ))
+        .unwrap();
+        let profile = profile_from_json(serde_json::json!({
+            "writable_volumes": [serde_json::to_value(record).unwrap()]
+        }));
+        let mut attaches = 0;
+        assert!(!route_pending_volume_poll(
+            &root,
+            &profile,
+            &poll_listing_driver_open(),
+            |_| {
+                attaches += 1;
+                Ok(())
+            }
+        ));
+        assert_eq!(attaches, 0);
+    }
+
+    #[test]
+    fn production_poll_router_refuses_retained_state_after_restart_or_crash() {
+        let root = std::env::temp_dir().join(format!(
+            "silicon-sheep-poll-recovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let image = root.join("work.dsk");
+        let home = root.join(".volume-hfs-home-crash");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(&image, b"retained image identity").unwrap();
+        fs::write(
+            home.join("mount.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "image": image,
+                "device": "/dev/disk-test-crash",
+                "mountpoint": home.join("volume"),
+                "phase": "attaching"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let record = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            image.to_str().unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+        let profile = profile_from_json(serde_json::json!({
+            "writable_volumes": [serde_json::to_value(record).unwrap()]
+        }));
+        let listing = poll_listing_driver_open();
+        assert!(
+            listing.driver_open,
+            "the no-safe-volume mode must still have an open driver"
+        );
+        let mut attaches = 0;
+        assert!(!route_pending_volume_poll(
+            &root,
+            &profile,
+            &listing,
+            |_| {
+                attaches += 1;
+                Ok(())
+            }
+        ));
+        assert_eq!(attaches, 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn production_poll_router_waits_for_boot_volume_mount_before_next_attach() {
+        let root = std::env::temp_dir().join(format!(
+            "silicon-sheep-poll-boot-wait-{}",
+            std::process::id()
+        ));
+        let work_path = root.join("work.dsk");
+        let extra_path = root.join("extra.dsk");
+        let work = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            work_path.to_str().unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+        let extra = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "local",
+            extra_path.to_str().unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+        let profile = profile_from_json(serde_json::json!({
+            "writable_volumes": [
+                serde_json::to_value(work).unwrap(),
+                serde_json::to_value(extra).unwrap(),
+            ]
+        }));
+        let mut pending_listing = poll_listing_driver_open();
+        pending_listing.volumes.push(crate::volumes::VolumeEntry {
+            path: work_path.to_string_lossy().into_owned(),
+            drive: 1,
+            installed: true,
+            mount_state: crate::volumes::MOUNT_STATE_NOT_MOUNTED.to_string(),
+            ..Default::default()
+        });
+        let mut attached_paths = Vec::new();
+        assert!(!route_pending_volume_poll(
+            &root,
+            &profile,
+            &pending_listing,
+            |record| {
+                attached_paths.push(record.path.clone());
+                Ok(())
+            }
+        ));
+        assert!(attached_paths.is_empty());
+
+        pending_listing.volumes[0].mount_state = crate::volumes::MOUNT_STATE_MOUNTED.to_string();
+        assert!(route_pending_volume_poll(
+            &root,
+            &profile,
+            &pending_listing,
+            |record| {
+                attached_paths.push(record.path.clone());
+                Ok(())
+            }
+        ));
+        assert_eq!(attached_paths, vec![extra_path.to_string_lossy().into_owned()]);
+    }
+
+    /// Exercise the production command-phase router, including its real WINDOW_CLOSE decision.
+    /// Each row combines the application's copy/export/delete/profile fault with uncertain
+    /// cleanup. PutBackCopy is separate from its delete pass because each owns a distinct native
+    /// mount, and either one must withhold the guest window when cleanup is unconfirmed.
+    #[test]
+    fn native_cleanup_uncertainty_dominates_every_volume_command_fault() {
+        let cases = [
+            (
+                NativeVolumeFlow::QuickDrop,
+                "quick-drop copy",
+                "missing device token; ownership is uncertain",
+                false,
+            ),
+            (
+                NativeVolumeFlow::HandOver,
+                "hand-over export",
+                "state write failed; ownership is uncertain",
+                false,
+            ),
+            (
+                NativeVolumeFlow::PutBackDelete,
+                "put-back delete",
+                "exact-device detach failed; ownership is uncertain",
+                false,
+            ),
+            (
+                NativeVolumeFlow::PutBackCopy,
+                "put-back copy",
+                "copy detach failed; ownership is uncertain",
+                false,
+            ),
+            // A failed profile write cannot erase the helper's retained exact identity.
+            (
+                NativeVolumeFlow::HandOver,
+                "hand-over profile write",
+                "exact-device detach failed; ownership is uncertain",
+                true,
+            ),
+        ];
+        for (flow, ordinary, cleanup, profile_write_fails) in cases {
+            let mut quarantines = 0;
+            let mut volume_window_close = 0;
+            let result = run_native_volume_command_phase::<()>(
+                flow,
+                "test.sheepvm",
+                "/vm/work.dsk",
+                Err(ordinary.to_string()),
+                Err(cleanup.to_string()),
+                |_, _| {
+                    quarantines += 1;
+                    if profile_write_fails {
+                        Err("profile write fault".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {
+                    volume_window_close += 1;
+                    Ok(())
+                },
+            );
+            let error = result.unwrap_err();
+            assert!(error.contains(cleanup), "{error}");
+            assert_eq!(quarantines, 1, "{ordinary}");
+            assert_eq!(volume_window_close, 0, "{ordinary}");
+            if profile_write_fails {
+                assert!(
+                    error.contains("retained native recovery identity"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn application_command_phases_make_the_actual_clean_close_decisions() {
+        for (flow, expected_closes) in [
+            (NativeVolumeFlow::QuickDrop, 1),
+            (NativeVolumeFlow::HandOver, 0),
+            (NativeVolumeFlow::PutBackDelete, 0),
+            (NativeVolumeFlow::PutBackCopy, 1),
+        ] {
+            let mut closes = 0;
+            run_native_volume_command_phase(
+                flow,
+                "test.sheepvm",
+                "/vm/work.dsk",
+                Ok(()),
+                Ok(()),
+                |_, _| panic!("clean ownership must not quarantine"),
+                || {
+                    closes += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(closes, expected_closes, "{flow:?}");
+        }
+    }
+
+    /// Ordinary operation errors are safe to distinguish only after native cleanup is confirmed.
+    /// Quick Drop returns its disk immediately, Hand Over returns its unchanged disk, Put Back's
+    /// delete pass stays between mounts, and Put Back Copy retains the handed-over window for retry.
+    #[test]
+    fn application_command_phases_make_the_actual_clean_ordinary_error_decisions() {
+        for (flow, expected_closes) in [
+            (NativeVolumeFlow::QuickDrop, 1),
+            (NativeVolumeFlow::HandOver, 1),
+            (NativeVolumeFlow::PutBackDelete, 0),
+            (NativeVolumeFlow::PutBackCopy, 0),
+        ] {
+            let mut quarantines = 0;
+            let mut closes = 0;
+            let error = run_native_volume_command_phase::<()>(
+                flow,
+                "test.sheepvm",
+                "/vm/work.dsk",
+                Err(format!("{flow:?} ordinary operation fault")),
+                Ok(()),
+                |_, _| {
+                    quarantines += 1;
+                    Ok(())
+                },
+                || {
+                    closes += 1;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains("ordinary operation fault"), "{error}");
+            assert_eq!(quarantines, 0, "{flow:?}");
+            assert_eq!(closes, expected_closes, "{flow:?}");
+        }
+    }
+
+    /// Explicit reattach is the sole operation allowed to retire quarantine. The ordering here
+    /// is the application contract: exact-device reconciliation, durable profile clear, attach.
+    #[test]
+    fn explicit_reattach_reconciles_exact_device_before_presenting_it() {
+        use std::cell::RefCell;
+        let events = RefCell::new(Vec::new());
+        let mut record = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            "/vm/work.dsk",
+            serde_json::json!({"host_ownership_uncertain": true}),
+        ))
+        .unwrap();
+        record = prepare_explicit_volume_attach(
+            "test.sheepvm",
+            record,
+            |_| {
+                events.borrow_mut().push("exact-device-detach");
+                Ok(true)
+            },
+            |_, saved| {
+                assert!(!saved.host_ownership_uncertain);
+                events.borrow_mut().push("profile-clear");
+                Ok(())
+            },
+        )
+        .unwrap();
+        events.borrow_mut().push("volume-attach");
+        assert!(!record.host_ownership_uncertain);
+        assert_eq!(
+            events.into_inner(),
+            ["exact-device-detach", "profile-clear", "volume-attach"]
+        );
+    }
+
+    #[test]
+    fn retained_exact_device_withholds_the_volume_across_application_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "silicon-sheep-app-restart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let vm_root = root.join("restart.sheepvm");
+        let image = vm_root.join("work.dsk");
+        let home = vm_root.join(".volume-hfs-home-restart");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(&image, b"image").unwrap();
+        fs::write(
+            home.join("mount.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "image": image,
+                "device": "/dev/disk-test-exact",
+                "mountpoint": home.join("volume")
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let record = serde_json::from_value::<crate::vm::WritableVolume>(writable_volume_json(
+            "work-disk",
+            image.to_str().unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+        let profile = eligible_profile_from_json(serde_json::json!({
+            "id": "restart.sheepvm",
+            "writable_volumes": [serde_json::to_value(&record).unwrap()]
+        }));
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec_pretty(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        // Start a new test-process instance, point its acceptance library at the retained
+        // on-disk profile, and let the real launch environment loader decide. This is a process
+        // boundary: no record or predicate result from this parent can survive into the child.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "main_tests::retained_exact_device_restart_child",
+                "--nocapture",
+            ])
+            .env("NS_TEST_RESTART_LIBRARY", &root)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "fresh application process rejected durable withholding"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "spawned only by retained_exact_device_withholds_the_volume_across_application_restart"]
+    fn retained_exact_device_restart_child() {
+        let root = std::env::var_os("NS_TEST_RESTART_LIBRARY")
+            .map(std::path::PathBuf::from)
+            .expect("restart child requires isolated durable library");
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let profile = crate::vm::get_profile("restart.sheepvm").unwrap();
+        let mut env = HashMap::new();
+        apply_writable_volumes_env("restart.sheepvm", &profile, &mut env);
+        assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"), "{env:?}");
+        assert_eq!(
+            env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn parse_last_json_line_skips_leading_progress_noise() {
+        // The exact shape the Critical bug produced: install-hfs-tree.py's preflight
+        // and per-file "copied N/M" progress lines ahead of the single JSON result
+        // line. The old `serde_json::from_slice(&output.stdout)` over the whole
+        // buffer failed on this fixture with "expected value at line 1 column 1";
+        // the helper must instead find and parse just the JSON line.
+        let stdout = "preflight: 3 directories, 68 files, 512000 data bytes, 4096 resource bytes\n\
+                       # hmount\nvolume.hfs mounted\ncopied 1/68: readme.txt\n\
+                       copied 68/68: last.bin\n\
+                       {\"path\":\"/tmp/x.img\",\"volume\":\"Payload\",\"cached\":false,\"kind\":\"apm-hfs-data\"}\n";
+        let parsed: super::StagedMedia = parse_last_json_line(stdout, "sheep stage").unwrap();
+        assert_eq!(parsed.path, "/tmp/x.img");
+        assert_eq!(parsed.volume, "Payload");
+        assert!(!parsed.cached);
+        assert_eq!(parsed.kind, "apm-hfs-data");
+    }
+
+    #[test]
+    fn parse_last_json_line_tolerates_trailing_blank_lines() {
+        let stdout =
+            "{\"path\":\"/tmp/y.img\",\"volume\":\"Vol\",\"cached\":true,\"kind\":\"media\"}\n\n\n";
+        let parsed: super::StagedMedia = parse_last_json_line(stdout, "sheep stage").unwrap();
+        assert!(parsed.cached);
+    }
+
+    #[test]
+    fn parse_last_json_line_errors_on_empty_output() {
+        let result: Result<super::StagedMedia, String> =
+            parse_last_json_line("\n  \n", "sheep stage");
+        match result {
+            Ok(_) => panic!("expected an error for empty output"),
+            Err(message) => assert!(message.contains("produced no output")),
+        }
+    }
+
+    #[test]
+    fn media_rom_follows_boot_role_not_inserted_optical_media() {
+        let mut profile = profile_from_json(serde_json::json!({
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installer",
+            "installer_media": "/source/install.iso",
+            "system_disk": "/managed/system.dsk",
+            "runtime_optical_media": "/other/data.iso"
+        }));
+        assert_eq!(
+            super::media_rom_source(&profile).unwrap(),
+            "/source/install.iso"
+        );
+        for role in ["target-pending", "target-failed", "installed"] {
+            profile.newworld_boot_role = Some(role.to_string());
+            assert_eq!(
+                super::media_rom_source(&profile).unwrap(),
+                "/managed/system.dsk"
+            );
+        }
+        profile.system_disk = None;
+        assert!(super::media_rom_source(&profile).is_err());
+        profile.newworld_boot_role = Some("unknown".to_string());
+        assert!(super::media_rom_source(&profile).is_err());
+    }
+
+    #[test]
+    fn rom_override_precedence_is_explicit_and_never_uses_historical_rom_path() {
+        let mut profile = profile_from_json(serde_json::json!({"rom_path": "/old/global.rom"}));
+        assert_eq!(super::explicit_rom_override(&profile, None).unwrap(), None);
+        profile.rom_override = Some("/chosen.rom".into());
+        assert_eq!(super::explicit_rom_override(&profile, None).unwrap(), Some("/chosen.rom"));
+        let vars = HashMap::from([("NS_SHEEP_ROM_NEWWORLD_922".into(), "/caller.rom".into())]);
+        assert_eq!(super::explicit_rom_override(&profile, Some(&vars)).unwrap(), Some("/caller.rom"));
+        let mut mixed = vars.clone();
+        mixed.insert("NS_SHEEP_ROM_NEWWORLD".into(), "/other.rom".into());
+        assert!(super::explicit_rom_override(&profile, Some(&mixed)).is_err());
+        // The original caller input is unchanged; Restart retains it rather than generated selection.
+        assert_eq!(vars.len(), 1);
+    }
+
+    #[test]
+    fn legacy_rom_source_is_selected_disk_not_inserted_cd() {
+        let profile = profile_from_json(serde_json::json!({
+            "disk_paths": ["/combined.dsk"], "active_boot_partition": 7,
+            "runtime_optical_media": "/other.iso"
+        }));
+        assert_eq!(super::media_rom_source(&profile).unwrap(), "/combined.dsk");
+    }
+
+    #[test]
+    fn media_rom_command_uses_matching_profile_and_preflight_environment() {
+        let vars = std::collections::HashMap::from([(
+            "NS_SHEEP_ROM_NEWWORLD_922".to_string(),
+            "/cache with spaces/rom.rom".to_string(),
+        )]);
+        let command = super::build_native_newworld_command(
+            "preflight",
+            "/tools/sheep",
+            "/tools/SheepShaver",
+            Some("/install.iso"),
+            None,
+            None,
+            None,
+            None,
+            Some(&vars),
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &args[..3],
+            &["preflight", "--profile", "newworld-native-product-v0228"]
+        );
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "NS_SHEEP_ROM_NEWWORLD_922"
+                && value == Some(std::ffi::OsStr::new("/cache with spaces/rom.rom"))));
+    }
+
+    #[test]
+    fn hosted_startup_sound_is_stopped_and_reaped_with_its_vm_owner() {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut sound = HostStartupSound { child: Some(child) };
+        sound.stop();
+        assert!(sound.child.is_none());
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1);
+    }
+
+    #[test]
+    fn only_legacy_persistent_media_is_eligible_for_generated_driver_refresh() {
+        let legacy = profile_from_json(serde_json::json!({"active_boot_partition": 6}));
+        assert_eq!(
+            legacy_generated_driver_refresh_media(&legacy),
+            Some("/tmp/test.sheepvm/combined.dsk")
+        );
+
+        let plain = profile_from_json(serde_json::json!({}));
+        assert_eq!(legacy_generated_driver_refresh_media(&plain), None);
+
+        let native = profile_from_json(serde_json::json!({
+            "active_boot_partition": 6,
+            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1
+        }));
+        assert_eq!(legacy_generated_driver_refresh_media(&native), None);
+    }
+
+    #[test]
+    fn legacy_driver_refresh_publishes_the_verified_stage_at_the_same_path() {
+        let root = std::env::temp_dir().join(format!(
+            "siliconsheep-driver-refresh-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let disk = root.join("combined.dsk");
+        fs::write(&disk, b"old-media").unwrap();
+        let sheep = root.join("sheep");
+        crate::vm::write_test_script(
+            &sheep,
+            "cp \"$3\" \"$5\"\nprintf '\\nrefreshed' >> \"$5\"\nprintf '{\"changed\":true}\\n'",
+        );
+        let profile = profile_from_json(serde_json::json!({
+            "disk_paths": [disk.to_string_lossy()],
+            "active_boot_partition": 6
+        }));
+
+        refresh_legacy_generated_driver(&profile, sheep.to_str().unwrap()).unwrap();
+
+        assert_eq!(fs::read(&disk).unwrap(), b"old-media\nrefreshed");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn supported_rom_contract_is_independent_of_storage_topology() {
+        for (key, family) in [("NS_SHEEP_ROM_NEWWORLD_921", "v0224"),
+                              ("NS_SHEEP_ROM_NEWWORLD", "v0227"),
+                              ("NS_SHEEP_ROM_NEWWORLD_922", "v0228")] {
+            let vars = HashMap::from([(key.to_string(), "/chosen ROM.rom".to_string())]);
+            let native = build_native_newworld_command("preflight", "/sheep", "/emu", Some("/disc.iso"), None, None, None, None, Some(&vars)).unwrap();
+            let legacy = build_newworld_preflight_command("/sheep", "/emu", "/disc.iso", Some(&vars)).unwrap();
+            let persistent = build_newworld_persistent_boot_command("/sheep", "/emu", "/disk.dsk", None, 7, Path::new("/vm"), Some(&vars)).unwrap();
+            for (command, prefix) in [(&native, "newworld-native-product-"), (&legacy, "newworld-legacy-product-"), (&persistent, "newworld-legacy-product-")] {
+                let args: Vec<_> = command.get_args().map(|x| x.to_string_lossy().into_owned()).collect();
+                assert_eq!(args[2], format!("{}{}", prefix, family));
+                assert!(command.get_envs().any(|(k,v)| k == key && v == Some(std::ffi::OsStr::new("/chosen ROM.rom"))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_launch_is_refused_for_the_vm_that_is_already_supervised() {
+        // The library never offers Start for a running VM, so this guard is the
+        // only thing standing between a double-invoke and a second emulator
+        // holding the same disk. It had no test of any kind (#570).
+        let mut running: HashMap<String, ()> = HashMap::new();
+        running.insert("my-mac-bfc793c8.sheepvm".to_string(), ());
+
+        assert_eq!(
+            duplicate_launch_rejection(&running, "my-mac-bfc793c8.sheepvm"),
+            Some("'my-mac-bfc793c8.sheepvm' is already running".to_string()),
+        );
+        // A different VM must still start while the first one runs -- refusing
+        // by anything coarser than the exact id would break two-VM operation,
+        // which the Console explicitly supports.
+        assert_eq!(
+            duplicate_launch_rejection(&running, "my-mac-other.sheepvm"),
+            None
+        );
+        // Substring or prefix matching would reject these too.
+        assert_eq!(duplicate_launch_rejection(&running, "my-mac"), None);
+        assert_eq!(
+            duplicate_launch_rejection(&running, "my-mac-bfc793c8.sheepvm.backup"),
+            None,
+        );
+        assert_eq!(
+            duplicate_launch_rejection(&HashMap::<String, ()>::new(), "anything"),
+            None
+        );
+    }
+
+    #[test]
+    fn ati_product_choice_owns_the_complete_optional_topology_and_legacy_ps_migration() {
+        let mut vars = HashMap::from([
+            ("NS_JIT_VERIFY".to_string(), "1".to_string()),
+            ("NS_M18_DEV_ATI".to_string(), "stale".to_string()),
+            ("NS_M18_ATI_APERTURES".to_string(), "stale".to_string()),
+            ("NS_M18_ATI_AGP_TOPOLOGY".to_string(), "stale".to_string()),
+            ("NS_M18_ATI_PM4_TRACE".to_string(), "stale".to_string()),
+            ("NS_M18_ATI_PM4_2D".to_string(), "stale".to_string()),
+            (super::RAGE128PS_NDRV_ENV.to_string(), "stale".to_string()),
+            (
+                super::RAGE128PS_LOWER_UPLOAD_ENV.to_string(),
+                "stale".to_string(),
+            ),
+            (
+                super::RAGE128PS_LARGE_UPLOAD_ENV.to_string(),
+                "stale".to_string(),
+            ),
+            (
+                super::RAGE128PS_GEOM_STAGES_ENV.to_string(),
+                "stale".to_string(),
+            ),
+            (
+                super::RAGE128PS_IDENTITY_ENV.to_string(),
+                "stale".to_string(),
+            ),
+            (super::R100_IDENTITY_ENV.to_string(), "stale".to_string()),
+        ]);
+
+        apply_newworld_graphics_env(false, false, &mut vars).unwrap();
+        assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
+        assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
+        for key in super::ATI_GRAPHICS_ENV {
+            assert_eq!(vars.get(*key).map(String::as_str), Some("0"));
+        }
+        assert_eq!(
+            vars.get(super::RAGE128PS_IDENTITY_ENV).map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            vars.get(super::RAGE128PS_FINDER_HOSTDATA_ENV)
+                .map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            vars.get(super::R100_IDENTITY_ENV).map(String::as_str),
+            Some("0")
+        );
+
+        apply_newworld_graphics_env(true, false, &mut vars).unwrap();
+        assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
+        for key in super::ATI_GRAPHICS_ENV {
+            assert_eq!(vars.get(*key).map(String::as_str), Some("1"));
+        }
+        assert_eq!(
+            vars.get(super::RAGE128PS_IDENTITY_ENV).map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            vars.get(super::RAGE128PS_FINDER_HOSTDATA_ENV)
+                .map(String::as_str),
+            Some("1")
+        );
+        // `ati_graphics=true` predates adapter names and still maps to exact Ps. Upload behavior
+        // belongs to that machine identity now; stale experiment flags must not redefine it.
+        assert!(!vars.contains_key(super::RAGE128PS_LOWER_UPLOAD_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_LARGE_UPLOAD_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_NDRV_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_GEOM_STAGES_ENV));
+        assert_eq!(
+            vars.get(super::R100_IDENTITY_ENV).map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
+
+        let ndrv = std::env::current_exe().unwrap();
+        vars.insert(super::R100_NDRV_ENV.to_string(), ndrv.display().to_string());
+        apply_newworld_graphics_env(false, true, &mut vars).unwrap();
+        assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
+        for key in super::ATI_GRAPHICS_ENV {
+            assert_eq!(vars.get(*key).map(String::as_str), Some("1"));
+        }
+        assert_eq!(
+            vars.get(super::R100_IDENTITY_ENV).map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            vars.get(super::RAGE128PS_IDENTITY_ENV).map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            vars.get(super::RAGE128PS_FINDER_HOSTDATA_ENV)
+                .map(String::as_str),
+            Some("0")
+        );
+        assert!(!vars.contains_key(super::RAGE128PS_LOWER_UPLOAD_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_LARGE_UPLOAD_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_NDRV_ENV));
+        assert!(!vars.contains_key(super::RAGE128PS_GEOM_STAGES_ENV));
+        assert_eq!(
+            vars.get(super::R100_NDRV_ENV).map(String::as_str),
+            Some(ndrv.to_string_lossy().as_ref())
+        );
+
+        vars.remove(super::R100_NDRV_ENV);
+        let error = apply_newworld_graphics_env(false, true, &mut vars).unwrap_err();
+        assert!(error.contains("ATY,Rage6ag"));
+    }
+
+    #[test]
+    fn host_3d_product_choice_defaults_to_auto_and_owns_the_cpu_override() {
+        let key = super::RAGE128PS_HOST_3D_BACKEND_ENV;
+        let defer_key = super::RAGE128PS_HOST_3D_DEFER_ENV;
+        let mut vars = HashMap::from([
+            (key.to_string(), "metal".to_string()),
+            (defer_key.to_string(), "0".to_string()),
+        ]);
+
+        apply_host_3d_backend_env(true, None, &mut vars).unwrap();
+        assert!(
+            !vars.contains_key(key),
+            "Automatic is represented by emulator defaulting"
+        );
+        assert!(
+            !vars.contains_key(defer_key),
+            "Automatic owns the graduated queue default"
+        );
+
+        apply_host_3d_backend_env(true, Some("cpu"), &mut vars).unwrap();
+        assert_eq!(vars.get(key).map(String::as_str), Some("cpu"));
+
+        apply_host_3d_backend_env(false, Some("cpu"), &mut vars).unwrap();
+        assert!(
+            !vars.contains_key(key),
+            "non-Ps adapters cannot inherit the renderer override"
+        );
+
+        assert!(apply_host_3d_backend_env(true, Some("opengl"), &mut vars).is_err());
+    }
+
+    #[test]
+    fn graphics_route_report_preserves_policy_and_liveness_evidence() {
+        use crate::bug_report::graphics_route_report;
+        let log = concat!(
+            "noise\n",
+            "CONFIG-FP: gates=x timescale=1 host3d=auto/metal/metal\n",
+            "[ATI-HOST-3D] requested=auto platform=metal resolved=metal; fallback\n",
+            "[ATI-PRIM-SINK] host={requested:auto,resolved:metal,handled:7}\n",
+        );
+        let report = graphics_route_report(log);
+        assert!(report.contains("host3d=auto/metal/metal"));
+        assert!(report.contains("requested=auto platform=metal resolved=metal"));
+        assert!(report.contains("handled:7"));
+        assert!(!report.contains("UNMEASURED"));
+        assert!(graphics_route_report("old log\n")
+            .contains("UNMEASURED: last_run.log has no CONFIG-FP"));
+    }
+
+    #[test]
+    fn auto_confirm_repair_emits_explicit_override_for_manifest_choices() {
+        // Unset (every pre-existing Mac) leaves the key absent so the emulator's own
+        // `autorepair` pref / default decides.
+        let mut vars = HashMap::new();
+        apply_auto_confirm_repair_env(None, &mut vars);
+        assert!(vars.is_empty());
+
+        // Explicit Some(true) pushes NS_AUTO_CONFIRM_REPAIR=1 even on a fresh map so an
+        // inherited `autorepair false` pref line cannot silently override manifest intent.
+        apply_auto_confirm_repair_env(Some(true), &mut vars);
+        assert_eq!(
+            vars.get("NS_AUTO_CONFIRM_REPAIR").map(String::as_str),
+            Some("1")
+        );
+
+        // Explicit Some(false) pushes NS_AUTO_CONFIRM_REPAIR=0.
+        apply_auto_confirm_repair_env(Some(false), &mut vars);
+        assert_eq!(
+            vars.get("NS_AUTO_CONFIRM_REPAIR").map(String::as_str),
+            Some("0")
+        );
+
+        // Switching back to Some(true) overwrites an earlier 0 value with 1.
+        apply_auto_confirm_repair_env(Some(true), &mut vars);
+        assert_eq!(
+            vars.get("NS_AUTO_CONFIRM_REPAIR").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_isolated_worker",
+        );
+    }
+    #[test]
+    #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+    fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_isolated_worker() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-update-setting-custody-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let id = "custody.sheepvm";
+        let bundle = root.join(id);
+        fs::create_dir_all(&bundle).unwrap();
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let profile = profile_from_json(serde_json::json!({
+            "id": id,
+            "name": "Custody",
+            "machine_target": "newworld",
+            "ati_graphics": true,
+        }));
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        let state = AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+        };
+
+        // External storage lock (e.g. running emulator or concurrent transition) rejects both
+        // manifest-backed settings before mutating vms.json.
+        let held = crate::vm::lock_storage(id).unwrap();
+        assert!(update_vm_setting_for_state(id, "host_3d_backend", "cpu", &state).is_err());
+        assert!(update_vm_setting_for_state(id, "auto_confirm_repair", "false", &state).is_err());
+        let after_busy = crate::vm::get_profile(id).unwrap();
+        assert_eq!(after_busy.host_3d_backend, None);
+        assert_eq!(after_busy.auto_confirm_repair, None);
+        drop(held);
+
+        // Once released, stopped updates succeed.
+        update_vm_setting_for_state(id, "host_3d_backend", "cpu", &state).unwrap();
+        update_vm_setting_for_state(id, "auto_confirm_repair", "false", &state).unwrap();
+        let after_update = crate::vm::get_profile(id).unwrap();
+        assert_eq!(after_update.host_3d_backend.as_deref(), Some("cpu"));
+        assert_eq!(after_update.auto_confirm_repair, Some(false));
+        update_vm_setting_for_state(id, "auto_confirm_repair", "true", &state).unwrap();
+        assert_eq!(crate::vm::get_profile(id).unwrap().auto_confirm_repair, Some(true));
+
+        // Running VM map + StorageLock custody also rejects both updates.
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let lease = crate::vm::lock_storage(id).unwrap();
+        state.running.lock().unwrap().insert(
+            id.to_string(),
+            RunningVm {
+                child,
+                startup_sound: None,
+                console_transport: crate::vm::ConsoleTransport::Sdl3,
+                launched_at_ms: 0,
+                run_id: Arc::new(AtomicU64::new(1)),
+                rpc: None,
+                rpc_borrowed: false,
+                managed_by_sheep: false,
+                rom_selection: None,
+                _storage_lock: lease,
+                env_vars: None,
+                guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                thumbnail_stop: ThumbnailStopSignal::new(),
+                reader_thread: None,
+                event_thread: None,
+                thumbnail_thread: None,
+            },
+        );
+        assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
+            .unwrap_err()
+            .contains("Shut down this Mac"));
+        assert!(update_vm_setting_for_state(id, "auto_confirm_repair", "false", &state)
+            .unwrap_err()
+            .contains("Shut down this Mac"));
+        let still_unchanged = crate::vm::get_profile(id).unwrap();
+        assert_eq!(still_unchanged.host_3d_backend.as_deref(), Some("cpu"));
+        assert_eq!(still_unchanged.auto_confirm_repair, Some(true));
+
+        let mut rv = state.running.lock().unwrap().remove(id).unwrap();
+        let _ = rv.child.wait();
+        drop(rv);
+        let _ = fs::remove_dir_all(&root);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn rage128_can_follow_but_r100_stays_fixed() {
+        assert!(
+            validate_display_setting_combination("ati_graphics", "true", false, Some("true"),)
+                .is_ok()
+        );
+        assert!(
+            validate_display_setting_combination("dynamic_resize", "true", true, None,).is_err()
+        );
+        assert!(
+            validate_display_setting_combination("ati_graphics", "true", false, Some("false"),)
+                .is_ok()
+        );
+        assert!(
+            validate_display_setting_combination("dynamic_resize", "true", false, None,).is_ok()
+        );
+    }
+
+    #[test]
+    fn sheepssl_setting_stores_three_choices_and_automatic_is_no_key() {
+        for value in ["auto", "on", "off"] {
+            assert!(super::validate_vm_setting_value("sheepssl", value).is_ok(), "{value}");
+        }
+        for value in ["", "true", "false", "ON", "on\nnonet true", "off extra", "default"] {
+            assert!(super::validate_vm_setting_value("sheepssl", value).is_err(), "{value:?}");
+        }
+        let mut prefs = crate::prefs::PrefsFile::parse(
+            "ether slirp\nethernet_adapter host-call\nnoclipboard true\nsheepssl on\nsheepssl off\n",
+        );
+        for (value, stored) in [("on", Some("on")), ("auto", None), ("off", Some("off")), ("auto", None), ("on", Some("on"))] {
+            apply_vm_setting_policy(&mut prefs, "newworld", "sheepssl", value);
+            let saved = crate::prefs::PrefsFile::parse(&prefs.serialize());
+            assert_eq!(saved.get_all("sheepssl"), stored.into_iter().collect::<Vec<_>>(), "{value}");
+            assert!(!prefs.serialize().contains("sheepssl auto"));
+            assert_eq!(saved.get("noclipboard"), Some("true"));
+            assert_eq!(saved.get("ether"), Some("slirp"));
+            assert_eq!(saved.get("ethernet_adapter"), Some("host-call"));
+        }
+    }
+
+    #[test]
+    fn sheepssl_explicit_on_needs_internet_nat_and_a_sheepssl_engine() {
+        let check = |text: &str, value: &str, built: bool| {
+            super::check_sheepssl_enable(value, &crate::prefs::PrefsFile::parse(text), || built)
+        };
+        assert!(check("ether slirp\n", "on", true).is_ok());
+        for adapter in ["gmac", "host-call"] {
+            assert!(check(&format!("ether slirp\nethernet_adapter {adapter}\n"), "on", true).is_ok());
+        }
+        // None (explicit empty), VDE, absent networking, and networking disabled with `nonet`.
+        for text in ["ether \n", "ether vde\n", "ether vde:/tmp/switch\n", "", "ether slirp\nnonet true\n"] {
+            assert_eq!(check(text, "on", true), Err(super::SHEEPSSL_NEEDS_NAT.into()), "{text:?}");
+            // Off (the e2e pin) and Automatic stay possible, so a saved On is never stranded.
+            assert!(check(text, "off", false).is_ok(), "{text:?}");
+            assert!(check(text, "auto", false).is_ok(), "{text:?}");
+        }
+        assert_eq!(check("ether slirp\n", "on", false), Err(super::SHEEPSSL_NOT_BUILT.into()));
+        // The engine is only scanned when the answer matters.
+        let probed = std::cell::Cell::new(false);
+        let pf = crate::prefs::PrefsFile::parse("ether vde\n");
+        assert!(super::check_sheepssl_enable("off", &pf, || { probed.set(true); true }).is_ok());
+        assert!(super::check_sheepssl_enable("on", &pf, || { probed.set(true); true }).is_err());
+        assert!(!probed.get());
+    }
+
+    #[test]
+    fn leaving_internet_nat_keeps_a_saved_sheepssl_and_the_adapter() {
+        for choice in ["on", "off"] {
+            let mut prefs = crate::prefs::PrefsFile::parse(&format!(
+                "ether slirp\nethernet_adapter host-call\nfastappletalk true\nsheepssl {choice}\n"
+            ));
+            for ether in ["vde", "", "vde:/tmp/switch", "slirp"] {
+                apply_vm_setting_policy(&mut prefs, "newworld", "ether", ether);
+                prefs = crate::prefs::PrefsFile::parse(&prefs.serialize());
+                assert_eq!(prefs.get("sheepssl"), Some(choice), "ether {ether:?}");
+                assert_eq!(prefs.get("ethernet_adapter"), Some("host-call"), "ether {ether:?}");
+                assert_eq!(super::sheepssl_network_allowed(&prefs), ether == "slirp", "ether {ether:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ethernet_adapter_roundtrip_preserves_the_connection() {
+        let sheep = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/sheep");
+        let mut prefs = crate::prefs::PrefsFile::parse("ether vde:/private/switch\nfastappletalk false\n");
+        let mut vars = std::collections::HashMap::new();
+        super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+        assert!(vars.is_empty());
+        apply_vm_setting_policy(&mut prefs, "newworld", "ethernet_adapter", "host-call");
+        super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+        assert_eq!(vars["NS_2853_ETHER_NDRV"], "1");
+        assert_eq!(vars["NS_2853_GUEST_IMPORTS"], "1");
+        assert!(std::path::Path::new(&vars["NS_2853_PCI_PEF"]).is_file());
+        apply_vm_setting_policy(&mut prefs, "newworld", "ethernet_adapter", "gmac");
+        super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+        assert!(vars.is_empty());
+        assert_eq!(prefs.get("ether"), Some("vde:/private/switch"));
+        assert_eq!(prefs.get("fastappletalk"), Some("false"));
+    }
+
+    #[test]
+    fn ethernet_adapter_admission_checks_profile_and_resolved_rom() {
+        let mut profile = profile_from_json(serde_json::json!({"storage_topology":"native-separate-v1"}));
+        assert!(super::host_call_supported(&profile, Some("v02.28"), true));
+        assert!(!super::host_call_supported(&profile, Some("v02.27"), true));
+        assert!(!super::host_call_supported(&profile, None, true));
+        assert!(!super::host_call_supported(&profile, Some("v02.28"), false));
+        profile.os_target = Some("macos921".into());
+        assert!(!super::host_call_supported(&profile, Some("v02.28"), true));
+        profile.os_target = None;
+        profile.system_architecture = Some("newclassic".into());
+        assert!(!super::host_call_supported(&profile, Some("v02.28"), true));
+        profile.system_architecture = None;
+        profile.storage_topology = None;
+        assert!(!super::host_call_supported(&profile, Some("v02.28"), true));
+    }
+
+    #[test]
+    fn ethernet_adapter_refuses_incomplete_launch_without_setting_driver_flags() {
+        let root = std::env::temp_dir().join(format!("ethernet-adapter-{}", std::process::id()));
+        let sheep = root.join("sheep");
+        let dir = root.join("ether-ndrv");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vars = super::ETHERNET_ADAPTER_ENV.map(|k| (k.to_string(), "stale".into())).into();
+        let choose = |supported, vars: &mut _| super::apply_ethernet_adapter(Some("host-call"), supported, &sheep, vars);
+        assert!(choose(false, &mut vars).unwrap_err().contains("Coherent"));
+        assert!(vars.is_empty());
+        vars.insert("NS_NW_GMAC".into(), "0".into());
+        assert!(choose(true, &mut vars).unwrap_err().contains("PCI device"));
+        vars.clear();
+        assert!(choose(true, &mut vars).unwrap_err().contains("reinstall"));
+        let mut damaged = vec![0; 12964];
+        damaged[..12].copy_from_slice(b"Joy!peffpwpc");
+        std::fs::write(dir.join("ethernet-pci.pef"), damaged).unwrap();
+        assert!(choose(true, &mut vars).unwrap_err().contains("reinstall"));
+        assert!(vars.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quarantine_target_resolves_helper_app_bundle_and_keeps_plain_binaries() {
+        let helper_bin = Path::new(
+            "/Applications/SheepStation.app/Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver",
+        );
+        assert_eq!(
+            super::quarantine_target(helper_bin),
+            Path::new("/Applications/SheepStation.app/Contents/Helpers/SheepStation Machine.app"),
+        );
+
+        let plain_bin = Path::new("/Users/dev/macemu/SheepShaver/src/Unix/SheepShaver");
+        assert_eq!(super::quarantine_target(plain_bin), plain_bin);
+
+        let legacy_bundled = Path::new("/Applications/SheepStation.app/Contents/MacOS/SheepShaver");
+        assert_eq!(super::quarantine_target(legacy_bundled), legacy_bundled);
+    }
+
+    #[test]
+    fn newworld_vde_selection_restores_compatible_appletalk_discovery() {
+        let mut pf =
+            crate::prefs::PrefsFile::parse("machine newworld\nether slirp\nfastappletalk true\n");
+
+        apply_vm_setting_policy(&mut pf, "newworld", "ether", "vde");
+
+        assert_eq!(pf.get("ether"), Some("vde"));
+        assert_eq!(pf.get("fastappletalk"), Some("false"));
+
+        apply_vm_setting_policy(&mut pf, "newworld", "fastappletalk", "true");
+        assert_eq!(pf.get("fastappletalk"), Some("true"));
+    }
+
+    #[test]
+    fn acceptance_cli_requires_explicit_values_and_parses_repeated_env() {
+        let args = vec![
+            "launch".to_string(),
+            "--library".to_string(),
+            "/tmp/isolated".to_string(),
+            "--env".to_string(),
+            "NS_UI_DUMP_DIR=/tmp/ui".to_string(),
+            "--env".to_string(),
+            "NS_INPUT_LOCKOUT=1".to_string(),
+        ];
+        assert_eq!(acceptance_arg(&args, "--library").unwrap(), "/tmp/isolated");
+        assert!(acceptance_arg(&args, "--id").is_err());
+        let env = acceptance_env(&args).unwrap();
+        assert_eq!(
+            env.get("NS_UI_DUMP_DIR").map(String::as_str),
+            Some("/tmp/ui")
+        );
+        assert_eq!(env.get("NS_INPUT_LOCKOUT").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn newworld_commands_pin_the_product_launch_contract() {
+        let mut overlays = HashMap::new();
+        overlays.insert("NS_JIT_VERIFY".to_string(), "1".to_string());
+
+        let preflight = build_newworld_preflight_command(
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            "/tmp/source.iso",
+            Some(&overlays),
+        )
+        .unwrap();
+        let preflight_args: Vec<_> = preflight
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            preflight_args,
+            [
+                "preflight",
+                "--profile",
+                "newworld-product",
+                "--media",
+                "/tmp/source.iso"
+            ]
+        );
+        assert!(preflight.get_envs().any(|(key, value)| {
+            key == "NS_SLOT_BINARY" && value == Some(std::ffi::OsStr::new("/bin/SheepShaver"))
+        }));
+
+        let boot = build_newworld_boot_command(
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            "/tmp/source.iso",
+            Path::new("/tmp/Test Mac.sheepvm"),
+            Some(&overlays),
+        )
+        .unwrap();
+        let boot_args: Vec<_> = boot
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            boot_args,
+            [
+                "boot",
+                "--profile",
+                "newworld-product",
+                "--media",
+                "/tmp/source.iso",
+                "--env",
+                "NS_M18_ATAPI_DEVICE=1",
+                "--timeout",
+                "0",
+                "--admission-wait",
+                "60",
+                "--",
+                "--setenv",
+                "HOME=/tmp/Test Mac.sheepvm",
+                "--setenv",
+                "NS_RPC_DISCOVERY_FILE=/tmp/Test Mac.sheepvm/rpc_socket",
+                "--setenv",
+                "NS_CONSOLE_MANAGED=1",
+                "--setenv",
+                &format!("NS_CONSOLE_OWNER_PID={}", std::process::id()),
+                "--setenv",
+                "NS_SDL_HIDE_WINDOW=0",
+                "--prefs",
+                "/tmp/Test Mac.sheepvm/prefs",
+                "--label",
+                "siliconsheep",
+                "--setenv",
+                "NS_JIT_VERIFY=1",
+            ]
+        );
+        assert_eq!(
+            boot.get_current_dir(),
+            Some(Path::new("/tmp/Test Mac.sheepvm"))
+        );
+        for (key, expected) in [
+            ("NS_SLOT_BINARY", "/bin/SheepShaver"),
+            ("NS_SLOT_STREAM_BOOTLOG", "1"),
+        ] {
+            assert!(boot.get_envs().any(|(actual, value)| {
+                actual == key && value == Some(std::ffi::OsStr::new(expected))
+            }));
+        }
+    }
+
+    #[test]
+    fn newworld_persistent_boot_points_directly_at_the_combined_disk_no_media_copy() {
+        // #446/#457: an installed VM must NOT go through --media (which always makes a
+        // disposable per-run copy) -- it needs NS_M18_ATA_IMAGE set directly so guest
+        // writes persist across boots.
+        let mut overlays = HashMap::new();
+        overlays.insert("NS_JIT_VERIFY".to_string(), "1".to_string());
+
+        let boot = build_newworld_persistent_boot_command(
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            "/tmp/Test Mac.sheepvm/combined.dsk",
+            Some("/tmp/runtime.iso"),
+            7,
+            Path::new("/tmp/Test Mac.sheepvm"),
+            Some(&overlays),
+        )
+        .unwrap();
+        let boot_args: Vec<_> = boot
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            boot_args,
+            [
+                "boot",
+                "--profile",
+                "newworld-product",
+                "--env",
+                "NS_M18_ATA_IMAGE=/tmp/Test Mac.sheepvm/combined.dsk",
+                "--env",
+                "NS_M18_OFCI_BOOTPATH=/pci/mac-io/ata-3/ata-disk@0:7",
+                "--env",
+                "NS_M18_DEV_ATA=1",
+                "--env",
+                "NS_M18_ATAPI_DEVICE=1",
+                "--env",
+                "NS_M18_ATAPI_IMAGE=/tmp/runtime.iso",
+                "--timeout",
+                "0",
+                "--admission-wait",
+                "60",
+                "--",
+                "--setenv",
+                "HOME=/tmp/Test Mac.sheepvm",
+                "--setenv",
+                "NS_RPC_DISCOVERY_FILE=/tmp/Test Mac.sheepvm/rpc_socket",
+                "--setenv",
+                "NS_CONSOLE_MANAGED=1",
+                "--setenv",
+                &format!("NS_CONSOLE_OWNER_PID={}", std::process::id()),
+                "--setenv",
+                "NS_SDL_HIDE_WINDOW=0",
+                "--prefs",
+                "/tmp/Test Mac.sheepvm/prefs",
+                "--label",
+                "siliconsheep",
+                "--setenv",
+                "NS_JIT_VERIFY=1",
+            ]
+        );
+        assert!(!boot_args.iter().any(|a| a == "--media"));
+        assert!(boot_args.windows(2).any(|pair| {
+            pair == ["--env", "NS_M18_ATA_IMAGE=/tmp/Test Mac.sheepvm/combined.dsk"]
+        }));
+    }
+
+    #[test]
+    fn native_newworld_commands_use_first_class_storage_arguments() {
+        let dir = Path::new("/tmp/Test Native Mac.sheepvm");
+        let install = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            Some("/tmp/Mac OS 9.2.2.iso"),
+            Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
+            None,
+            None,
+            Some(dir),
+            None,
+        )
+        .unwrap();
+        let args: Vec<_> = install
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &args[..7],
+            [
+                "boot",
+                "--profile",
+                "newworld-native-product",
+                "--optical",
+                "/tmp/Mac OS 9.2.2.iso",
+                "--target",
+                "/tmp/Test Native Mac.sheepvm/system.dsk",
+            ]
+        );
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("NS_M18_ATAPI_IMAGE=")));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("NS_M18_ATA_SLAVE_IMAGE=")));
+        assert!(args
+            .iter()
+            .any(|arg| { arg == "NS_RPC_DISCOVERY_FILE=/tmp/Test Native Mac.sheepvm/rpc_socket" }));
+        assert!(args.iter().any(|arg| arg == "NS_CONSOLE_MANAGED=1"));
+
+        let target = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
+            None,
+            Some(dir),
+            None,
+        )
+        .unwrap();
+        let args: Vec<_> = target
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &args[..5],
+            [
+                "boot",
+                "--profile",
+                "newworld-native-product",
+                "--system",
+                "/tmp/Test Native Mac.sheepvm/system.dsk",
+            ]
+        );
+        assert!(!args.iter().any(|arg| arg == "--optical"));
+        assert!(args
+            .iter()
+            .any(|arg| { arg == "NS_RPC_DISCOVERY_FILE=/tmp/Test Native Mac.sheepvm/rpc_socket" }));
+
+        let exchange = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
+            Some("/tmp/Test Native Mac.sheepvm/exchange.dsk"),
+            Some(dir),
+            None,
+        )
+        .unwrap();
+        let args: Vec<_> = exchange
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| { pair == ["--exchange", "/tmp/Test Native Mac.sheepvm/exchange.dsk"] }));
+    }
+
+    /// #2979: every app boot asks sheep for the bounded, reported admission wait, as a sheep
+    /// option (before `--`, never forwarded to the slot wrapper); preflights take no token.
+    #[test]
+    fn every_app_boot_carries_the_bounded_admission_wait_and_preflights_do_not() {
+        fn argv(command: &std::process::Command) -> Vec<String> {
+            command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+        }
+        fn bounded_before_separator(args: &[String]) -> bool {
+            let separator = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            args[..separator].windows(2).any(|pair| pair == ["--admission-wait", "60"])
+        }
+        let dir = Path::new("/tmp/Test Native Mac.sheepvm");
+        let boots = [
+            build_native_newworld_command("boot", "/bundle/sheep", "/bin/SheepShaver", Some("/tmp/i.iso"),
+                Some("/tmp/t.dsk"), None, None, Some(dir), None).unwrap(),
+            build_native_newworld_command("boot", "/bundle/sheep", "/bin/SheepShaver", None, None,
+                Some("/tmp/s.dsk"), None, Some(dir), None).unwrap(),
+            build_newworld_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/m.iso", dir, None).unwrap(),
+            build_newworld_persistent_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/c.dsk", None, 1, dir, None).unwrap(),
+            crate::system_architecture::build_newclassic_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/s.dsk", dir, None),
+        ];
+        for boot in &boots {
+            assert!(bounded_before_separator(&argv(boot)), "unbounded app boot: {:?}", argv(boot));
+        }
+        let preflight = build_native_newworld_command("preflight", "/bundle/sheep", "/bin/SheepShaver",
+            Some("/tmp/i.iso"), None, None, None, None, None).unwrap();
+        assert!(!argv(&preflight).iter().any(|a| a == "--admission-wait"));
+    }
+
+    #[test]
+    fn newworld_commands_reject_launcher_owned_environment_overrides() {
+        for key in [
+            "HOME",
+            "NS_SLOT_BINARY",
+            "NS_M18_ATA_IMAGE",
+            "NS_M18_ATA_SLAVE_IMAGE",
+            "NS_M18_ATA_SECONDARY_IMAGE",
+            "NS_M18_ATAPI_IMAGE",
+            "NS_SILICONSHEEP_CONSOLE",
+            "NS_CONSOLE_MANAGED",
+            "NS_SDL_HIDE_WINDOW",
+            "NS_VNC_MACOS_MODIFIERS",
+            "NS_CONSOLE_TRANSPORT",
+            "NS_CONSOLE_OWNER_PID",
+            "NS_M18_ASSET",
+            "NS_M18_OFCI_BOOTPATH",
+            "NS_NVRAM_NATIVE_WIRE",
+            "NS_NVRAM_NATIVE_WIRE_GENESIS",
+        ] {
+            let overlays = HashMap::from([(key.to_string(), "override".to_string())]);
+            let error = build_newworld_preflight_command(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/source.iso",
+                Some(&overlays),
+            )
+            .unwrap_err();
+            assert!(error.contains("owned by the NewWorld launcher"));
+        }
+    }
+
+    #[test]
+    fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_preserve_vnc() {
+        let dir = Path::new("/tmp/Test Sdl3 Mac.sheepvm");
+        let commands = [
+            build_native_newworld_command_with_transport(
+                "boot",
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                None,
+                None,
+                Some("/tmp/s.dsk"),
+                None,
+                Some(dir),
+                None,
+                crate::vm::ConsoleTransport::Sdl3,
+                "Mac OS 9.2.2 — Test Mac",
+            )
+            .unwrap(),
+            build_newworld_boot_command_with_transport(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/m.iso",
+                dir,
+                None,
+                crate::vm::ConsoleTransport::Sdl3,
+                "Mac OS 9.2.2 — Test Mac",
+            )
+            .unwrap(),
+            build_newworld_persistent_boot_command_with_transport(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/c.dsk",
+                None,
+                1,
+                dir,
+                None,
+                crate::vm::ConsoleTransport::Sdl3,
+                "Mac OS 9.2.2 — Test Mac",
+            )
+            .unwrap(),
+            crate::system_architecture::build_newclassic_boot_command_with_transport(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/s.dsk",
+                dir,
+                None,
+                crate::vm::ConsoleTransport::Sdl3,
+                "Mac OS 9.2.2 — Test Mac",
+            ),
+        ];
+        for command in &commands {
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.iter().any(|a| a == "NS_CONSOLE_MANAGED=1"), "{args:?}");
+            assert!(
+                args.iter()
+                    .any(|a| a == &format!("NS_CONSOLE_OWNER_PID={}", std::process::id())),
+                "{args:?}"
+            );
+            assert!(args.iter().any(|a| a == "NS_SDL_HIDE_WINDOW=0"), "{args:?}");
+            assert!(
+                args.iter()
+                    .any(|a| a == "NS_WINDOW_TITLE=Mac OS 9.2.2 — Test Mac"),
+                "{args:?}"
+            );
+            assert!(
+                !args.iter().any(|a| a == "NS_SILICONSHEEP_CONSOLE=1"),
+                "{args:?}"
+            );
+            assert!(
+                !command
+                    .get_envs()
+                    .any(|(k, _)| k == "NS_SLOT_PRESERVE_VNC_PORT"),
+                "SDL3 command must not set NS_SLOT_PRESERVE_VNC_PORT"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_emulator_command_preserves_transport_env_vars_after_scrub() {
+        let dir = Path::new("/tmp/Direct OldWorld Mac.sheepvm");
+        let sdl3_cmd = build_direct_emulator_command(
+            Path::new("/bin/SheepShaver"),
+            dir,
+            crate::vm::ConsoleTransport::Sdl3,
+            "Mac OS 8.6 — OldWorld",
+        );
+        let sdl3_envs: HashMap<String, Option<String>> = sdl3_cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(sdl3_envs.get("NS_CONSOLE_MANAGED").and_then(|v| v.as_deref()), Some("1"));
+        assert_eq!(sdl3_envs.get("NS_SDL_HIDE_WINDOW").and_then(|v| v.as_deref()), Some("0"));
+        assert_eq!(
+            sdl3_envs.get("NS_CONSOLE_OWNER_PID").and_then(|v| v.as_deref()),
+            Some(std::process::id().to_string().as_str())
+        );
+        assert_eq!(
+            sdl3_envs.get("NS_WINDOW_TITLE").and_then(|v| v.as_deref()),
+            Some("Mac OS 8.6 — OldWorld")
+        );
+        assert_eq!(sdl3_envs.get("NS_SILICONSHEEP_CONSOLE").and_then(|v| v.as_deref()), None);
+    }
+
+    /// #2681 / #3360: native-NVRAM launch requires native separate storage.
+    #[test]
+    fn native_nvram_launch_shape_refuses_unmeasured_combinations() {
+        let native = profile_from_json(serde_json::json!({
+            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+            "native_nvram_device": "0123456789abcdef0123456789abcdef",
+        }));
+        assert_eq!(native.native_nvram_device.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        require_native_nvram_launch_shape(&native, None).unwrap();
+        let combined = profile_from_json(serde_json::json!({
+            "native_nvram_device": "0123456789abcdef0123456789abcdef",
+            "active_boot_partition": 7,
+        }));
+        assert!(require_native_nvram_launch_shape(&combined, None).is_err());
+    }
+
+    /// #2681: a refused native-On launch names both preserved-settings choices;
+    /// Off and unbound Macs retain their original diagnostic.
+    #[test]
+    fn native_nvram_refusal_names_both_remedies_only_where_they_help() {
+        let on = profile_from_json(serde_json::json!({
+            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+            "native_nvram_device": "0123456789abcdef0123456789abcdef",
+        }));
+        let message = super::native_nvram_refusal_message(&on, "its NVRAM store is missing.");
+        assert!(message.starts_with("This Mac's saved PRAM settings can't be used right now"), "{message}");
+        assert!(message.contains("Mac Settings -> PRAM, turn off Remember PRAM settings"));
+        assert!(message.contains("Settings -> PRAM, turn off Remember PRAM settings"));
+        assert!(message.contains("keep your saved PRAM"));
+        assert!(message.contains("Or choose Reset PRAM... to archive the old settings and start fresh."));
+        assert!(message.ends_with("Details: its NVRAM store is missing."));
+        let mut off = on.clone();
+        off.native_nvram_disabled = true;
+        assert_eq!(super::native_nvram_refusal_message(&off, "marker"), "marker");
+        let unbound = profile_from_json(serde_json::json!({}));
+        assert_eq!(super::native_nvram_refusal_message(&unbound, "legacy guard"), "legacy guard");
+    }
+
+    #[test]
+    fn interrupted_nvram_reset_error_points_to_mac_settings_pram() {
+        let message = super::format_interrupted_nvram_reset_error("archive move failed");
+        assert!(message.contains("Retry Reset PRAM... in this Mac's Mac Settings -> PRAM to resume it."));
+        assert!(!message.contains("Configure"));
+        assert!(!message.contains("Overview"));
+        assert!(message.ends_with("Details: archive move failed"));
+    }
+
+    /// #2681: the handoff lands after every ss-slot-boot.sh option, behind the slot's own
+    /// `--`, so the scalars reach the emulator argv and `sheep` sees the FD it must forward.
+    #[test]
+    // #2681: this scenario acquires a close-only TransitionLease (or storage lock) and
+    // may reacquire it; an unrelated parallel test's fork can retain the OFD before exec
+    // (#2735/#2739). Run its unchanged body in a fresh process, as the audited scenarios do.
+    fn native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options_isolated_worker",
+        );
+    }
+    #[test]
+    #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+    fn native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options_isolated_worker() {
+        let bundle = std::env::temp_dir().join(format!("ns-nvram-handoff-{}.sheepvm", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir(&bundle).unwrap();
+        let lease = crate::vm::StorageLock::acquire(&bundle).unwrap();
+        let pending = lease
+            .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
+            .unwrap();
+        let native = crate::nvram_ownership::admit_launch(&bundle, Some(pending.identity.id.as_str()))
+            .unwrap()
+            .unwrap();
+        let mut cmd = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/system.dsk"),
+            None,
+            Some(&bundle),
+            None,
+        )
+        .unwrap();
+        let before = cmd.get_args().count();
+        append_native_nvram_handoff(&mut cmd, &native, &lease).unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let tail = &args[before..];
+        assert_eq!(&tail[..3], ["--setenv", "NS_NVRAM_NATIVE_WIRE=1", "--"]);
+        assert_eq!(tail[3..tail.len() - 2], native.engine_args(0)[..native.engine_args(0).len() - 2]);
+        assert_eq!(tail[tail.len() - 2], "--nvram-transition-fd");
+        let fd: i32 = tail[tail.len() - 1].parse().unwrap();
+        assert!(fd >= 64, "dedicated descriptor away from stdio and shell scratch FDs");
+        // The slot separators: one ends sheep's options, one ends ss-slot-boot.sh's.
+        assert_eq!(args.iter().filter(|a| *a == "--").count(), 2);
+        drop(cmd);
+        drop(lease);
+        let _ = std::fs::remove_dir_all(&bundle);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    /// #2503/#3451: the manifest, not the caller's launch variables, decides the Virtual Memory
+    /// variable, and what it decides reaches the emulator's command line.
+    #[test]
+    fn manifest_guest_virtual_memory_owns_the_forwarded_launch_variable() {
+        // Absent in the manifest (every pre-#3451 Mac, including one whose user picked the old
+        // Off, which was stored as absence) is Follow Mac OS: nothing is written, even when a
+        // stale overlay from the old webview store still carries a value, so the emulator's own
+        // scoped default applies.
+        let follow = profile_from_json(serde_json::json!({}));
+        assert_eq!(follow.guest_virtual_memory, None);
+        for stale in ["0", "1"] {
+            let mut vars = HashMap::from([
+                ("NS_M18_GUEST_VM_OFF".to_string(), stale.to_string()),
+                ("NS_M18_VECTOR_LANE".to_string(), "0".to_string()),
+                ("NS_JIT_VERIFY".to_string(), "1".to_string()),
+            ]);
+            apply_guest_vm_env(follow.guest_virtual_memory, &mut vars);
+            assert!(!vars.contains_key("NS_M18_GUEST_VM_OFF"), "stale {stale} survived");
+            assert!(!vars.contains_key("NS_M18_VECTOR_LANE"));
+            assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
+            assert!(!guest_vm_requested(Some(&vars)));
+        }
+
+        // An explicit Off writes NS_M18_GUEST_VM_OFF=1 (hybrid opt-out), overriding a stale On.
+        let off = profile_from_json(serde_json::json!({ "guest_virtual_memory": false }));
+        assert_eq!(off.guest_virtual_memory, Some(false));
+        let mut vars = HashMap::from([("NS_M18_GUEST_VM_OFF".to_string(), "0".to_string())]);
+        apply_guest_vm_env(off.guest_virtual_memory, &mut vars);
+        assert_eq!(vars.get("NS_M18_GUEST_VM_OFF").map(String::as_str), Some("1"));
+        assert!(!guest_vm_requested(Some(&vars)));
+        let off_command = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Mac.sheepvm/system.dsk"),
+            None,
+            Some(Path::new("/tmp/Test Mac.sheepvm")),
+            Some(&vars),
+        )
+        .unwrap();
+        let off_args: Vec<_> = off_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(off_args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_GUEST_VM_OFF=1"]));
+        assert!(!off_args.iter().any(|arg| arg == "NS_M18_GUEST_VM_OFF=0"));
+
+        // On writes NS_M18_GUEST_VM_OFF=0 (no longer the retired lane key, #2210), and the
+        // NewWorld command forwards it to SheepShaver.
+        let on = profile_from_json(serde_json::json!({ "guest_virtual_memory": true }));
+        let mut vars = HashMap::new();
+        apply_guest_vm_env(on.guest_virtual_memory, &mut vars);
+        let command = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Mac.sheepvm/system.dsk"),
+            None,
+            Some(Path::new("/tmp/Test Mac.sheepvm")),
+            Some(&vars),
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_GUEST_VM_OFF=0"]));
+        assert!(!args.iter().any(|arg| arg.starts_with("NS_M18_VECTOR_LANE")));
+        assert!(guest_vm_requested(Some(&vars)));
+
+        // Follow Mac OS is serialised as absence, so writing a manifest never invents the key;
+        // an explicit Off and On round-trip as booleans.
+        let json = serde_json::to_value(&follow).unwrap();
+        assert!(json.get("guest_virtual_memory").is_none());
+        assert_eq!(serde_json::to_value(&off).unwrap()["guest_virtual_memory"], serde_json::json!(false));
+        assert_eq!(serde_json::to_value(&on).unwrap()["guest_virtual_memory"], serde_json::json!(true));
+    }
+
+    /// #3451: the Settings/CLI values map to the three stored meanings; anything else is refused.
+    #[test]
+    fn guest_virtual_memory_values_parse_to_three_meanings() {
+        assert_eq!(parse_guest_virtual_memory("auto"), Ok(None));
+        assert_eq!(parse_guest_virtual_memory("on"), Ok(Some(true)));
+        assert_eq!(parse_guest_virtual_memory("off"), Ok(Some(false)));
+        for bad in ["", "true", "false", "On", "follow", "1", "0"] {
+            assert!(parse_guest_virtual_memory(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn newworld_commands_forward_the_guest_vm_variable() {
+        // (#2210: the old pair's NS_M18_VECTOR_LANE=0 half is retired.)
+        let overlays = HashMap::from([
+            ("NS_M18_GUEST_VM_OFF".to_string(), "0".to_string()),
+        ]);
+        let command = build_native_newworld_command(
+            "boot",
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Mac.sheepvm/system.dsk"),
+            None,
+            Some(Path::new("/tmp/Test Mac.sheepvm")),
+            Some(&overlays),
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|pair| {
+            pair == ["--setenv", "NS_M18_GUEST_VM_OFF=0"]
+        }));
+    }
+
+    #[test]
+    fn guest_vm_runtime_status_follows_the_guest_vm_variable() {
+        // #2210: NS_M18_VECTOR_LANE is retired and no longer part of the request.
+        assert!(!guest_vm_requested(None));
+        assert!(!guest_vm_requested(Some(&HashMap::new())));
+        assert!(!guest_vm_requested(Some(&HashMap::from([(
+            "NS_M18_GUEST_VM_OFF".to_string(),
+            "1".to_string(),
+        )]))));
+        assert!(guest_vm_requested(Some(&HashMap::from([(
+            "NS_M18_GUEST_VM_OFF".to_string(),
+            "0".to_string(),
+        )]))));
+        assert!(guest_vm_requested(Some(&HashMap::from([
+            ("NS_M18_GUEST_VM_OFF".to_string(), "0".to_string()),
+            ("NS_M18_VECTOR_LANE".to_string(), "1".to_string()),
+        ]))));
+    }
+
+    #[test]
+    fn shadow_publication_is_not_vm_activation_or_completion() {
+        let mut status = GuestVmRuntimeStatus {
+            run_id: 42,
+            requested: true,
+            ..GuestVmRuntimeStatus::default()
+        };
+        observe_vm_shadow_publication(&mut status, "[XLATE] VM-SHADOW DECLINED ea=003bb000");
+        assert!(status.observed);
+        assert_eq!(status.observation.as_deref(), Some("[XLATE] VM-SHADOW DECLINED"));
+        observe_vm_shadow_publication(&mut status, "[NW-VM-PROVIDER] REFUSED after install");
+        assert!(status.observed);
+        assert_eq!(status.observation.as_deref(), Some("[XLATE] VM-SHADOW DECLINED"));
+        assert_eq!(status.run_id, 42);
+    }
+
+    #[test]
+    fn coherent_vmon_shadow_declined_is_observed_and_distinguished() {
+        let mut status = GuestVmRuntimeStatus {
+            run_id: 99,
+            requested: true,
+            ..GuestVmRuntimeStatus::default()
+        };
+        observe_vm_state(
+            &mut status,
+            "[VM-STATE] state=guest-controlled source=NS_M18_GUEST_VM_OFF=0 (#1897)",
+        );
+        assert!(!status.observed);
+        assert_eq!(status.observation, None);
+
+        // Non-matching, partial, retired Routed, and interlock lines must NOT mark VM publication observed.
+        for non_match in [
+            "",
+            "[XLATE] ARMED lanes=interp,ijit,jit,hle",
+            "[XLATE] VM-SHADOW",
+            "[XLATE] VM-SHADOW DECLINE",
+            "[XLATE] INTERLOCK VM-shadow publish attempted ea=003bb000",
+            "[NW-VM-SHADOW] INSTALLED selector=56",
+            "[NW-VM-SHADOW] REFUSED selector=56",
+            "[NW-VM-SHADOW] INSTALL",
+        ] {
+            assert_eq!(
+                vm_shadow_publication_receipt(non_match),
+                None,
+                "must reject non-matching line: {non_match:?}"
+            );
+            observe_vm_shadow_publication(&mut status, non_match);
+            assert!(!status.observed, "must stay unobserved for {non_match:?}");
+            assert_eq!(status.observation, None);
+        }
+
+        let coherent_line = "[XLATE] VM-SHADOW DECLINED ea=003bb000 pa=003bf000 pages=00000100 \
+            -- guest map serves the VM heap; no host alias, no tail copy, provider seam skipped \
+            (RAM at physical zero) (#2847 B-prime E2)";
+        assert_eq!(
+            vm_shadow_publication_receipt(coherent_line),
+            Some("[XLATE] VM-SHADOW DECLINED")
+        );
+        observe_vm_shadow_publication(&mut status, coherent_line);
+        assert!(status.observed);
+        assert_eq!(
+            status.observation.as_deref(),
+            Some("[XLATE] VM-SHADOW DECLINED")
+        );
+        assert_eq!(status.vm_state.as_deref(), Some("guest-controlled"));
+        assert_eq!(status.run_id, 99);
+
+        // Subsequent unrelated or refusal lines must not erase the observation.
+        observe_vm_shadow_publication(&mut status, "[XLATE] UPPER-RAM-VM-FAULT #1");
+        assert!(status.observed);
+        assert_eq!(
+            status.observation.as_deref(),
+            Some("[XLATE] VM-SHADOW DECLINED")
+        );
+    }
+
+    #[test]
+    fn vm_state_receipt_names_the_state_and_ignores_the_warning_block() {
+        let mut status = GuestVmRuntimeStatus::default();
+        observe_vm_state(&mut status, "[VM-STATE] ************************************");
+        assert_eq!(status.vm_state, None);
+        observe_vm_state(
+            &mut status,
+            "[VM-STATE] state=forced-zero source=default (NS_M18_GUEST_VM_OFF unset) (#1897)",
+        );
+        assert_eq!(status.vm_state.as_deref(), Some("forced-zero"));
+        observe_vm_state(&mut status, "[VM-STATE] state=switched-off source=NS_M18_VM_OFF_VMOFFERR=1 (#1897)");
+        assert_eq!(status.vm_state.as_deref(), Some("switched-off"));
+    }
+
+    /// #3451: the emulator's scoped default names its source as `default(...)`. Old and new
+    /// receipt forms must yield the same state name, and the bracketed source text (which may
+    /// itself contain `=`, `:` or spaces) must never leak into the state.
+    #[test]
+    fn vm_state_receipt_accepts_old_and_scoped_default_source_forms() {
+        for (line, want) in [
+            // Pre-#3451 forms.
+            ("[VM-STATE] state=guest-controlled source=NS_M18_GUEST_VM_OFF=0 (#1897)", "guest-controlled"),
+            ("[VM-STATE] state=hybrid source=default (NS_M18_GUEST_VM_OFF unset) (#1897)", "hybrid"),
+            ("[VM-STATE] state=hybrid source=NS_M18_GUEST_VM_OFF=1 (#1897)", "hybrid"),
+            // #3451 scoped-default forms.
+            (
+                "[VM-STATE] state=guest-controlled source=default(newworld v02.28 coherent ram=128MiB) (#1897)",
+                "guest-controlled",
+            ),
+            ("[VM-STATE] state=guest-controlled source=default(...) (#1897)", "guest-controlled"),
+            ("[VM-STATE] state=hybrid source=default(out-of-scope: ram=64MiB) (#1897)", "hybrid"),
+            ("[VM-STATE] state=hybrid source=default(out-of-scope: rom=v02.27 state=routed) (#1897)", "hybrid"),
+            ("[VM-STATE] state=hybrid source=default(out-of-scope: ...)", "hybrid"),
+            // Prefixed by a slot or log timestamp.
+            ("12:00:01 [VM-STATE] state=guest-controlled source=default(...)", "guest-controlled"),
+        ] {
+            let mut status = GuestVmRuntimeStatus::default();
+            observe_vm_state(&mut status, line);
+            assert_eq!(status.vm_state.as_deref(), Some(want), "{line}");
+        }
+        // The decline receipt and a line without `state=` leave the state as it was.
+        let mut status = GuestVmRuntimeStatus::default();
+        observe_vm_state(&mut status, "[VM-STATE] state=hybrid source=default(out-of-scope: ram=64MiB) (#1897)");
+        observe_vm_state(&mut status, "[VM-STATE] decision=declined disk-asked-for-VM (#1897)");
+        assert_eq!(status.vm_state.as_deref(), Some("hybrid"));
+        observe_vm_state(&mut status, "[VM-STATE] state= source=default(...)");
+        assert_eq!(status.vm_state.as_deref(), Some("hybrid"));
+    }
+
+    #[test]
+    fn vm_state_policy_receipt_populates_pre_startvm_status_and_persists_across_state_and_restart() {
+        for (line, want) in [
+            (
+                "[VM-STATE] policy=guest-controlled source=default(scope=exact-v02.28/coherent/256MiB) (#1897, #3451)",
+                "guest-controlled",
+            ),
+            (
+                "[VM-STATE] policy=hybrid source=default(out-of-scope: 64MiB) (#1897, #3451)",
+                "hybrid",
+            ),
+            (
+                "[VM-STATE] policy=guest-controlled source=NS_M18_GUEST_VM_OFF=0 default_here=guest-controlled (#1897, #3451)",
+                "guest-controlled",
+            ),
+            (
+                "[VM-STATE] policy=hybrid source=NS_M18_GUEST_VM_OFF=1 default_here=hybrid(out-of-scope: 64MiB) (#1897, #3451)",
+                "hybrid",
+            ),
+            (
+                "12:00:01 [VM-STATE] policy=guest-controlled source=default(...) (#1897, #3451)",
+                "guest-controlled",
+            ),
+        ] {
+            let mut status = GuestVmRuntimeStatus::default();
+            observe_vm_state(&mut status, line);
+            assert_eq!(status.vm_policy.as_deref(), Some(want), "{line}");
+            assert_eq!(status.vm_state, None, "{line}");
+        }
+
+        // Empty or non-policy lines must not clear or populate vm_policy, and StartVM `state=`
+        // later updates `vm_state` without discarding `vm_policy`.
+        let mut status = GuestVmRuntimeStatus {
+            run_id: 7,
+            ..GuestVmRuntimeStatus::default()
+        };
+        observe_vm_state(
+            &mut status,
+            "[VM-STATE] policy=hybrid source=default(out-of-scope: 64MiB) (#1897, #3451)",
+        );
+        observe_vm_state(&mut status, "[VM-STATE] policy= source=default(...)");
+        observe_vm_state(&mut status, "[VM-STATE] decision=declined disk-asked-for-VM (#1897)");
+        observe_vm_state(&mut status, "[VM-STATE] ************************************");
+        assert_eq!(status.vm_policy.as_deref(), Some("hybrid"));
+        assert_eq!(status.vm_state, None);
+
+        let serialized = serde_json::to_value(&status).unwrap();
+        assert_eq!(serialized["vmPolicy"], "hybrid");
+        assert_eq!(serialized["vmState"], serde_json::Value::Null);
+
+        observe_vm_state(
+            &mut status,
+            "[VM-STATE] state=forced-zero source=NS_M18_VM_FORCED_ZERO=1 (#1897)",
+        );
+        assert_eq!(status.vm_policy.as_deref(), Some("hybrid"));
+        assert_eq!(status.vm_state.as_deref(), Some("forced-zero"));
+    }
+
+    #[test]
+    fn supervisor_run_ids_do_not_depend_on_the_wall_clock() {
+        // A restart may occur in the same clock millisecond. The counter, rather than a display
+        // timestamp, is what distinguishes its status replies from the previous process.
+        let next = std::sync::atomic::AtomicU64::new(41);
+        assert_eq!(allocate_supervisor_run_id(&next), 41);
+        assert_eq!(allocate_supervisor_run_id(&next), 42);
+    }
+
+    #[test]
+    fn observe_samepid_restart_allocates_from_next_run_id_and_resets_runtime_status() {
+        let run_id = AtomicU64::new(10);
+        let next_run_id = AtomicU64::new(25);
+        let status = Mutex::new(GuestVmRuntimeStatus {
+            run_id: 10,
+            requested: true,
+            observed: true,
+            observation: Some("[XLATE] VM-SHADOW DECLINED".to_string()),
+            vm_state: Some("guest-controlled".to_string()),
+            vm_policy: Some("guest-controlled".to_string()),
+        });
+        let mut active_watch = super::shutdown_watch::ShutdownWatch::default();
+        active_watch.requested_at_ms = Some(100_000);
+        active_watch.power_key_sent = true;
+        active_watch.dialog_cleared = true;
+        active_watch.engine_after_request = 2;
+        let watch = Mutex::new(active_watch);
+        let mut witness = super::native_target::NativeTargetWitness::new(
+            super::native_target::NativeTarget::MacOs922,
+        );
+        assert!(!witness.observe("[SYSV] osVersion=0x0922"));
+
+        // Unrelated lines do not advance run_id or touch status, watch, or target witness
+        assert!(!observe_samepid_restart(
+            "[CUDA] authentic guest RESET acknowledged",
+            &run_id,
+            &next_run_id,
+            &status,
+            &watch,
+            &mut witness,
+            None,
+            "test-mac",
+        ));
+        assert_eq!(run_id.load(Ordering::Acquire), 10);
+        assert_eq!(next_run_id.load(Ordering::Relaxed), 25);
+        assert!(status.lock().unwrap().observed);
+        assert_ne!(*watch.lock().unwrap(), super::shutdown_watch::ShutdownWatch::default());
+
+        // Authentic reset/rebind complete allocates from supervisor next_run_id
+        assert!(observe_samepid_restart(
+            "[RESTART] machine reset/rebind complete; host resources preserved",
+            &run_id,
+            &next_run_id,
+            &status,
+            &watch,
+            &mut witness,
+            None,
+            "test-mac",
+        ));
+        assert_eq!(run_id.load(Ordering::Acquire), 25);
+        assert_eq!(next_run_id.load(Ordering::Relaxed), 26);
+
+        // Subsequent allocate_supervisor_run_id is strictly greater
+        assert_eq!(allocate_supervisor_run_id(&next_run_id), 26);
+        assert_eq!(next_run_id.load(Ordering::Relaxed), 27);
+
+        let st = status.lock().unwrap();
+        assert_eq!(st.run_id, 25);
+        assert!(!st.observed);
+        assert_eq!(st.observation, None);
+        assert_eq!(st.vm_state, None);
+        assert_eq!(st.vm_policy.as_deref(), Some("guest-controlled"));
+
+        // Watch reset to clean default, and prior-gen SYSV does not satisfy fresh READY alone
+        assert_eq!(*watch.lock().unwrap(), super::shutdown_watch::ShutdownWatch::default());
+        assert!(!witness.observe("[READY] desktop settled"));
+        assert!(witness.observe("[SYSV] osVersion=0x0922"));
+    }
+
+    #[test]
+    fn observe_samepid_restart_resets_native_target_witness_partial_state() {
+        let run_id = AtomicU64::new(1);
+        let next_run_id = AtomicU64::new(2);
+        let status = Mutex::new(GuestVmRuntimeStatus::default());
+        let watch = Mutex::new(super::shutdown_watch::ShutdownWatch::default());
+        let mut witness = super::native_target::NativeTargetWitness::new(
+            super::native_target::NativeTarget::MacOs922,
+        );
+        // Pre-restart generation observed a matching SYSV then a wrong SYSV before restarting.
+        assert!(!witness.observe("[SYSV] osVersion=0x0922"));
+        assert!(!witness.observe("[SYSV] osVersion=0x0904"));
+
+        assert!(observe_samepid_restart(
+            "[RESTART] machine reset/rebind complete",
+            &run_id,
+            &next_run_id,
+            &status,
+            &watch,
+            &mut witness,
+            None,
+            "test-mac",
+        ));
+        // Neither pre-restart 0922 nor wrong-version poison survives the restart boundary.
+        assert!(!witness.observe("[READY] desktop settled"));
+        assert!(witness.observe("[SYSV] osVersion=0x0922"));
+    }
+
+    #[test]
+    fn guest_restart_refusal_rejects_oldworld_and_newclassic() {
+        assert!(super::guest_restart_refusal(true, crate::system_architecture::COHERENT).is_ok());
+        let oldworld = super::guest_restart_refusal(false, crate::system_architecture::COHERENT)
+            .unwrap_err();
+        assert!(oldworld.contains("Old World"), "{oldworld}");
+        let newclassic = super::guest_restart_refusal(true, crate::system_architecture::NEWCLASSIC)
+            .unwrap_err();
+        assert!(newclassic.contains("New Classic"), "{newclassic}");
+    }
+
+    #[test]
+    fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+    fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_isolated_worker() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-restart-hardening-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+
+        let old_id = "old.sheepvm";
+        let nc_id = "newclassic.sheepvm";
+        let coh_id = "coherent.sheepvm";
+        for id in [old_id, nc_id, coh_id, "missing-profile.sheepvm"] {
+            fs::create_dir_all(root.join(id)).unwrap();
+        }
+        let profiles = vec![
+            profile_from_json(serde_json::json!({
+                "id": old_id, "name": "Old", "machine_target": "oldworld",
+            })),
+            profile_from_json(serde_json::json!({
+                "id": nc_id, "name": "NC", "machine_target": "newworld",
+                "system_architecture": "newclassic",
+            })),
+            profile_from_json(serde_json::json!({
+                "id": coh_id, "name": "Coh", "machine_target": "newworld",
+            })),
+        ];
+        fs::write(root.join("vms.json"), serde_json::to_vec(&profiles).unwrap()).unwrap();
+
+        let state = AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+        };
+
+        let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", cmd])
+                .spawn()
+                .unwrap();
+            if cmd.contains("exit 70") {
+                let _ = child.wait();
+            }
+            let lease = crate::vm::lock_storage(id).unwrap();
+            let mut queue = LaunchQueueState::default();
+            if admitted {
+                queue = crate::boot_admission::next_launch_queue(
+                    &queue,
+                    "[BOOT-ADMISSION] state=admitted waited_s=0",
+                    0,
+                )
+                .unwrap();
+            }
+            RunningVm {
+                child,
+                startup_sound: None,
+                console_transport: crate::vm::ConsoleTransport::Sdl3,
+                launched_at_ms: 0,
+                run_id: Arc::new(AtomicU64::new(1)),
+                rpc: None,
+                rpc_borrowed: false,
+                managed_by_sheep,
+                rom_selection: None,
+                _storage_lock: lease,
+                env_vars: None,
+                guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                launch_queue: Arc::new(Mutex::new(queue)),
+                shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                thumbnail_stop: ThumbnailStopSignal::new(),
+                reader_thread: None,
+                event_thread: None,
+                thumbnail_thread: None,
+            }
+        };
+
+        {
+            let mut running = state.running.lock().unwrap();
+            running.insert(old_id.into(), make_running(old_id, false, "sleep 5", true));
+            running.insert(nc_id.into(), make_running(nc_id, true, "sleep 5", true));
+            running.insert(coh_id.into(), make_running(coh_id, true, "exit 70", true));
+            running.insert("missing-profile.sheepvm".into(), make_running("missing-profile.sheepvm", true, "sleep 5", true));
+        }
+        {
+            let mut insp = state.inspector.lock().unwrap();
+            let entry = insp.entry(coh_id.into()).or_default();
+            entry.log_tail.push("[RESTART] FATAL: NewWorld producers failed to restart".into());
+            entry.log_tail.push("[DUMP-DONE] exit=70".into());
+        }
+
+        let err_old = super::request_guest_restart_for_state(old_id, &state).unwrap_err();
+        assert!(err_old.contains("Old World"), "{err_old}");
+        let err_nc = super::request_guest_restart_for_state(nc_id, &state).unwrap_err();
+        assert!(err_nc.contains("New Classic"), "{err_nc}");
+        let err_missing = super::request_guest_restart_for_state("missing-profile.sheepvm", &state).unwrap_err();
+        assert!(err_missing.contains("not found"), "{err_missing}");
+
+        // Sleep helper exits immediately when waited? Reap coherent exit-70 and verify report,
+        // then kill the sleeping stand-ins before drop/cleanup.
+        let events = {
+            let mut running = state.running.lock().unwrap();
+            // Wait until coherent's already-exited child is observed by try_wait().
+            let events = refresh_running_vms(&mut running, &state.inspector);
+            assert!(!running.contains_key(coh_id));
+            for id in [old_id, nc_id, "missing-profile.sheepvm"] {
+                if let Some(mut rv) = running.remove(id) {
+                    let _ = rv.child.kill();
+                    let _ = rv.child.wait();
+                }
+            }
+            events
+        };
+
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            VmLifecycleEvent::Stopped { id, code, admission_timed_out } => {
+                assert_eq!(id, coh_id);
+                assert_eq!(*code, Some(70));
+                assert!(!admission_timed_out);
+            }
+        }
+        let report = state
+            .inspector
+            .lock()
+            .unwrap()
+            .get(coh_id)
+            .and_then(|s| s.admission_timeout.clone())
+            .expect("post-admission exit 70 must populate inspector report");
+        assert!(report.runtime_failed);
+        assert!(report.restart_failed);
+        assert!(!report.failed);
+        assert_eq!(report.exit_code, Some(70));
+
+        let _ = fs::remove_dir_all(&root);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    fn rom_receipt_fixture() -> super::RomLaunchReceipt {
+        super::RomLaunchReceipt {
+            supervisor_run_id: 7, automatic: true, launcher_pid: 10, launcher_uid: 1,
+            launcher_birth: "fixture".into(), launched_at_ms: 100_000,
+            selection: super::vm::MediaRom { path: "/cache/rom".into(), family: "v02.28".into(),
+                asset: "rom-newworld-922".into(), sha256: "fixture".into(), md5: "fixture".into(),
+                source_path: "/boot".into(), source_size: 8192, source_mtime_ns: 1,
+                filesystem: "hfs".into(), catalog_path: "ROM".into(),
+                partition_index: Some(6), partition_offset_bytes: Some(1024), partition_size_bytes: Some(4096) },
+        }
+    }
+
+    #[test]
+    fn media_rom_environment_rejects_partial_or_out_of_source_partition_geometry() {
+        let original = rom_receipt_fixture().selection;
+        assert!(super::media_rom_env(&original).is_ok());
+        for field in 0..5 {
+            let mut malformed = original.clone();
+            match field {
+                0 => malformed.partition_size_bytes = None,
+                1 => malformed.partition_offset_bytes = None,
+                2 => malformed.partition_index = Some(0),
+                3 => malformed.partition_size_bytes = Some(original.source_size),
+                _ => malformed.filesystem = "rom-file".into(),
+            }
+            assert!(super::media_rom_env(&malformed).is_err());
+        }
+        let mut historical = original;
+        historical.partition_index = None;
+        historical.partition_offset_bytes = None;
+        historical.partition_size_bytes = None;
+        assert!(super::media_rom_env(&historical).is_ok());
+        let mut bare = historical.clone();
+        bare.partition_offset_bytes = Some(0);
+        bare.partition_size_bytes = Some(bare.source_size);
+        assert!(super::media_rom_env(&bare).is_ok());
+        historical.filesystem = "rom-file".into();
+        assert!(super::media_rom_env(&historical).is_ok());
+    }
+
+    #[test]
+    fn partition_provenance_requires_sector_geometry_and_literal_index_contract() {
+        let original = rom_receipt_fixture().selection;
+        for field in 0..6 {
+            let mut invalid = original.clone();
+            match field {
+                0 => invalid.partition_offset_bytes = Some(1025),
+                1 => invalid.partition_size_bytes = Some(4097),
+                2 => invalid.partition_index = Some(4097),
+                3 => invalid.partition_offset_bytes = Some(0),
+                4 => { invalid.partition_index = None; invalid.partition_offset_bytes = Some(0); },
+                _ => { invalid.partition_index = None; },
+            }
+            assert!(super::media_rom_env(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn historical_live_automatic_receipt_needs_rediscovery_but_manual_stays_eligible() {
+        let mut receipt = rom_receipt_fixture();
+        assert!(super::validate_live_rom_receipt_selection(&receipt).is_ok());
+        receipt.selection.partition_index = None;
+        receipt.selection.partition_offset_bytes = None;
+        receipt.selection.partition_size_bytes = None;
+        assert!(super::validate_live_rom_receipt_selection(&receipt).unwrap_err().contains("Restart"));
+        receipt.automatic = false;
+        receipt.selection.filesystem = "rom-file".into();
+        assert!(super::validate_live_rom_receipt_selection(&receipt).is_ok());
+        receipt.selection.partition_size_bytes = Some(4096);
+        assert!(super::validate_live_rom_receipt_selection(&receipt).is_err());
+    }
+
+    #[test]
+    fn new_media_discovery_requires_geometry_and_matches_requested_apm_index() {
+        let mut binding = rom_receipt_fixture().selection;
+        assert!(super::validate_discovered_partition(&binding, Some(6)).is_ok());
+        assert!(super::validate_discovered_partition(&binding, Some(7)).is_err());
+        binding.partition_index = None;
+        binding.partition_offset_bytes = Some(0);
+        binding.partition_size_bytes = Some(binding.source_size);
+        assert!(super::validate_discovered_partition(&binding, None).is_ok());
+        assert!(super::validate_discovered_partition(&binding, Some(6)).is_err());
+        binding.partition_offset_bytes = None;
+        binding.partition_size_bytes = None;
+        assert!(super::media_rom_env(&binding).is_ok());
+        assert!(super::validate_discovered_partition(&binding, None).is_err());
+    }
+
+    #[test]
+    fn launch_receipt_preserves_partition_provenance_and_loads_historical_records() {
+        let receipt = rom_receipt_fixture();
+        let mut encoded = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(encoded["selection"]["partition_index"], 6);
+        assert_eq!(encoded["selection"]["partition_offset_bytes"], 1024);
+        assert_eq!(encoded["selection"]["partition_size_bytes"], 4096);
+        let decoded: super::RomLaunchReceipt = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(decoded.selection.partition_index, Some(6));
+        for field in ["partition_index", "partition_offset_bytes", "partition_size_bytes"] {
+            encoded["selection"].as_object_mut().unwrap().remove(field);
+        }
+        let historical: super::RomLaunchReceipt = serde_json::from_value(encoded).unwrap();
+        assert_eq!(historical.selection.partition_index, None);
+        assert_eq!(historical.selection.partition_offset_bytes, None);
+        assert_eq!(historical.selection.partition_size_bytes, None);
+    }
+
+    #[test]
+    fn exact_rom_lease_refuses_wrong_peer_stale_partial_and_duplicate_runs() {
+        let receipt = rom_receipt_fixture();
+        let lease = "dry_run=0\nlabel=siliconsheep\nwrapper_pid=11\nemu_pid=12\nstart=100\nemu_start=101\nrundir=/tmp/run-current\nbinary=/emu\nenv=HOME=/exact/home NS_X=1 NS_SHEEP_ROM_NEWWORLD_922=/cache/rom\n";
+        assert_eq!(super::exact_rom_lease(lease, "/exact/home", &receipt, 12).unwrap(),
+            (11, 12, "/tmp/run-current".into()));
+        assert!(super::exact_rom_lease(lease, "/exact/home", &receipt, 13).is_err());
+        assert!(super::exact_rom_lease(lease, "/exact", &receipt, 12).is_err());
+        for bad in [lease.replace("start=100\n", "start=99\n"),
+                    lease.replace("emu_start=101\n", ""),
+                    format!("{}emu_pid=12\n", lease),
+                    lease.replace("rundir=/tmp/run-current", "rundir=relative"),
+                    lease.replace("HOME=/exact/home", "OTHER_HOME=/exact/home"),
+                    lease.replace("HOME=/exact/home", "HOME=/exact/home HOME=/exact/home")] {
+            assert!(super::exact_rom_lease(&bad, "/exact/home", &receipt, 12).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn rom_lease_launch_refuses_wrong_rundir_record_and_duplicate_fields() {
+        let lease = "dry_run=0\nlabel=siliconsheep\nbinary=/emu\nenv=HOME=/exact/home\n";
+        assert!(super::rom_lease_launch_matches(lease, lease));
+        for wrong in [lease.replace("/emu", "/other"), lease.replace("/exact/home", "/other/home"),
+            lease.replace("dry_run=0", "dry_run=1"), format!("{}env=HOME=/exact/home\n", lease)] {
+            assert!(!super::rom_lease_launch_matches(lease, &wrong));
+        }
+    }
+
+    #[test]
+    fn discovered_exact_candidate_families_keep_matching_product_contracts() {
+        // HOST discovery-command output exercises the same parser used by automatic
+        // media selection. It does not qualify a natural ROM/System pairing.
+        for (asset, family, key, suffix) in [
+            ("rom-newworld-921", "v02.24", "NS_SHEEP_ROM_NEWWORLD_921", "v0224"),
+            ("rom-newworld", "v02.27", "NS_SHEEP_ROM_NEWWORLD", "v0227"),
+            ("rom-newworld-922", "v02.28", "NS_SHEEP_ROM_NEWWORLD_922", "v0228"),
+        ] {
+            let mut binding = rom_receipt_fixture().selection;
+            binding.asset = asset.into(); binding.family = family.into();
+            let mut command = super::Command::new("/bin/sh");
+            command.args(["-c", "printf '%s' \"$1\"", "HOST-discovery", &serde_json::to_string(&binding).unwrap()]);
+            let discovered = super::resolve_rom_command(command).unwrap();
+            super::validate_discovered_partition(&discovered, Some(6)).unwrap();
+            let vars = super::media_rom_env(&discovered).unwrap();
+            assert_eq!(vars, HashMap::from([(key.into(), discovered.path.clone())]));
+            for native in [true, false] {
+                assert_eq!(super::selected_product_profile(native, Some(&vars)).unwrap(),
+                           format!("newworld-{}-product-{}", if native { "native" } else { "legacy" }, suffix));
+            }
+            let mut wrong = discovered.clone(); wrong.family = "v02.13".into();
+            assert!(super::media_rom_env(&wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn rom_selection_env_refuses_other_supported_family_path_and_duplicate_keys() {
+        let binding = rom_receipt_fixture().selection;
+        let env = "HOME=/home with spaces NS_SHEEP_ROM_NEWWORLD_922=/cache/rom";
+        assert!(super::rom_selection_matches_env(env, &binding));
+        for bad in [env.replace("_922", ""), env.replace("/cache/rom", "/cache/another"),
+            format!("{} NS_SHEEP_ROM_NEWWORLD_922=/cache/rom", env),
+            format!("{} NS_SHEEP_ROM_UNKNOWN=/cache/rom", env),
+            env.replace("NS_SHEEP_ROM", "FOONS_SHEEP_ROM")] {
+            assert!(!super::rom_selection_matches_env(&bad, &binding), "accepted {bad}");
+        }
+        let mut wrong = binding.clone();
+        wrong.family = "v02.27".into();
+        assert!(!super::rom_selection_matches_env(env, &wrong));
+    }
+
+    #[test]
+    fn rom_launch_receipt_refused_publication_preserves_previous_generation() {
+        let path = std::env::temp_dir().join(format!("rom-receipt-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("rom-source.json"), b"previous successful launch").unwrap();
+        // An impossible PID cannot certify spawn success or overwrite a live receipt.
+        assert!(super::publish_rom_launch_receipt(&path, u32::MAX, 100_000, 8, true,
+            &rom_receipt_fixture().selection).is_err());
+        assert_eq!(fs::read(path.join("rom-source.json")).unwrap(), b"previous successful launch");
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn managed_lease_matches_the_exact_vm_home() {
+        let lease = "label=siliconsheep\nwrapper_pid=3131\nenv=FOO=1 HOME=/Users/Test/Application Support/SheepStation/VMs/Mac.sheepvm NS_X=1\nemu_pid=4242\n";
+        assert_eq!(
+            emulator_processes_from_lease(
+                lease,
+                "/Users/Test/Application Support/SheepStation/VMs/Mac.sheepvm",
+            ),
+            Some((3131, 4242))
+        );
+        assert_eq!(
+            emulator_processes_from_lease(
+                lease,
+                "/Users/Test/Application Support/SheepStation/VMs/Mac",
+            ),
+            None
+        );
+    }
+
+    // macOS ps comm reports the executable path; other Unix platforms may only
+    // report a basename, so these controls do not claim cross-platform support.
+    // Use a real native child: a shell script reports its interpreter through
+    // ps, so it cannot certify matching a renamed executable's actual path.
+    #[cfg(target_os = "macos")]
+    struct ManagedIdentityFixture {
+        dir: std::path::PathBuf,
+        binary: std::path::PathBuf,
+        child: std::process::Child,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl ManagedIdentityFixture {
+        fn new(name: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "managed identity {} {nonce}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let src = dir.join("stub.c");
+            // Build a single-slice native Mach-O stub instead of copying /bin/sleep.
+            // On macOS 27.0 (M5), /bin/sleep is a fat x86_64/arm64e/arm64e.x1 system
+            // binary: executing an unsigned copy fails AMFI (SIGKILL Code Signature
+            // Invalid) and triggers a NULL+8 SIGSEGV in syspolicyd
+            // (Security::Universal::architecture), causing launchd to throttle
+            // syspolicyd and deadlock WindowServer via tccd.
+            fs::write(&src, "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n")
+                .unwrap();
+            let binary = dir.join(name);
+            let cc = std::process::Command::new("cc")
+                .arg(&src)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .expect("failed to invoke cc for ManagedIdentityFixture stub");
+            assert!(
+                cc.status.success(),
+                "cc failed building ManagedIdentityFixture stub: {}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let _ = fs::remove_file(&src);
+            let child = std::process::Command::new(&binary).spawn().unwrap();
+            Self { dir, binary, child }
+        }
+
+        fn matches(&self, expected: &Path) -> bool {
+            super::lease_emulator_identity_matches(
+                &format!("binary={}\n", expected.display()), self.child.id())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for ManagedIdentityFixture {
+        fn drop(&mut self) {
+            // Reap only this test's owned child, even when an assertion fails.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_executable_identity_accepts_standard_and_renamed_builds() {
+        for name in ["SheepShaver", "SheepShaver-qualified-e8cd", "Custom Emulator"] {
+            let fixture = ManagedIdentityFixture::new(name);
+            assert!(fixture.matches(&fixture.binary), "rejected {name}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_executable_identity_rejects_another_path_with_same_basename() {
+        let fixture = ManagedIdentityFixture::new("SheepShaver");
+        let other_dir = fixture.dir.join("other");
+        fs::create_dir(&other_dir).unwrap();
+        let other = other_dir.join("SheepShaver");
+        fs::copy(&fixture.binary, &other).unwrap();
+        assert!(!fixture.matches(&other));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_executable_identity_resolves_configured_symlinks() {
+        let fixture = ManagedIdentityFixture::new("Custom Emulator");
+        let alias = fixture.dir.join("configured alias");
+        std::os::unix::fs::symlink(&fixture.binary, &alias).unwrap();
+        assert!(fixture.matches(&alias));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_executable_identity_refuses_missing_or_relative_paths() {
+        let fixture = ManagedIdentityFixture::new("SheepShaver");
+        assert!(!fixture.matches(&fixture.dir.join("missing")));
+        assert!(!fixture.matches(Path::new("SheepShaver")));
+        assert!(!fixture.matches(Path::new("")));
+        assert!(!super::lease_emulator_identity_matches("", fixture.child.id()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_executable_identity_refuses_an_exited_process() {
+        let mut fixture = ManagedIdentityFixture::new("SheepShaver-qualified-e8cd");
+        fixture.child.kill().unwrap();
+        fixture.child.wait().unwrap();
+        assert!(!fixture.matches(&fixture.binary));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_process_lineage_accepts_descendants_not_unrelated_pids() {
+        use super::process_is_descendant_of;
+
+        let current = std::process::id();
+        let parent = unsafe { libc::getppid() as u32 };
+        assert!(process_is_descendant_of(current, current));
+        assert!(process_is_descendant_of(current, parent));
+        assert!(!process_is_descendant_of(parent, current));
+    }
+
+    #[test]
+    fn mouse_grab_scale_validation_matches_emulator_range() {
+        assert!(validate_vm_setting_value("mousegrabscale", "25").is_ok());
+        assert!(validate_vm_setting_value("mousegrabscale", "150").is_ok());
+        assert!(validate_vm_setting_value("mousegrabscale", "400").is_ok());
+        assert!(validate_vm_setting_value("mousegrabscale", "24").is_err());
+        assert!(validate_vm_setting_value("mousegrabscale", "401").is_err());
+        assert!(validate_vm_setting_value("mousegrabscale", "fast").is_err());
+        assert!(validate_vm_setting_value("frameskip", "anything").is_ok());
+    }
+
+    #[test]
+    fn altivec_validation_accepts_true_or_false_only() {
+        assert!(validate_vm_setting_value("altivec", "true").is_ok());
+        assert!(validate_vm_setting_value("altivec", "false").is_ok());
+        for bad in ["", "1", "0", "yes", "TRUE", "False", "auto"] {
+            let err = validate_vm_setting_value("altivec", bad)
+                .expect_err(&format!("altivec={bad:?} must be refused"));
+            assert!(
+                err.contains("'true'") && err.contains("'false'"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+        assert!(!crate::vm::is_newworld_profile_owned_pref("altivec"));
+    }
+
+    #[test]
+    fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+    fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_isolated_worker() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-altivec-setting-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nw_id = "newworld.sheepvm";
+        let nc_id = "newclassic.sheepvm";
+        for id in [nw_id, nc_id] {
+            let bundle = root.join(id);
+            fs::create_dir_all(&bundle).unwrap();
+            fs::write(bundle.join("prefs"), "machine newworld\nramsize 256M\n").unwrap();
+        }
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let profiles = vec![
+            profile_from_json(serde_json::json!({
+                "id": nw_id,
+                "name": "Coherent NewWorld",
+                "machine_target": "newworld",
+            })),
+            profile_from_json(serde_json::json!({
+                "id": nc_id,
+                "name": "New Classic",
+                "machine_target": "newworld",
+                "system_architecture": "newclassic",
+            })),
+        ];
+        fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&profiles).unwrap(),
+        )
+        .unwrap();
+
+        let state = AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+        };
+
+        for id in [nw_id, nc_id] {
+            let err = update_vm_setting_for_state(id, "altivec", "bogus", &state).unwrap_err();
+            assert!(err.contains("'true'") && err.contains("'false'"), "{err}");
+            assert_eq!(
+                crate::prefs::load_prefs(&root.join(id).join("prefs"))
+                    .unwrap()
+                    .get("altivec"),
+                None
+            );
+
+            update_vm_setting_for_state(id, "altivec", "false", &state).unwrap();
+            crate::vm::enforce_newworld_prefs_file(id).unwrap();
+            assert_eq!(
+                crate::prefs::load_prefs(&root.join(id).join("prefs"))
+                    .unwrap()
+                    .get("altivec"),
+                Some("false"),
+                "launch normalization must preserve altivec=false for {id}"
+            );
+
+            update_vm_setting_for_state(id, "altivec", "true", &state).unwrap();
+            crate::vm::enforce_newworld_prefs_file(id).unwrap();
+            assert_eq!(
+                crate::prefs::load_prefs(&root.join(id).join("prefs"))
+                    .unwrap()
+                    .get("altivec"),
+                Some("true"),
+                "launch normalization must preserve altivec=true for {id}"
+            );
+        }
+
+        // Running Mac refuses altivec edits cleanly without changing prefs.
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let lease = crate::vm::lock_storage(nw_id).unwrap();
+        state.running.lock().unwrap().insert(
+            nw_id.to_string(),
+            RunningVm {
+                child,
+                startup_sound: None,
+                console_transport: crate::vm::ConsoleTransport::Sdl3,
+                launched_at_ms: 0,
+                run_id: Arc::new(AtomicU64::new(1)),
+                rpc: None,
+                rpc_borrowed: false,
+                managed_by_sheep: false,
+                rom_selection: None,
+                _storage_lock: lease,
+                env_vars: None,
+                guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                thumbnail_stop: ThumbnailStopSignal::new(),
+                reader_thread: None,
+                event_thread: None,
+                thumbnail_thread: None,
+            },
+        );
+        let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
+        assert!(running_err.contains("Shut down this Mac"), "{running_err}");
+        assert_eq!(
+            crate::prefs::load_prefs(&root.join(nw_id).join("prefs"))
+                .unwrap()
+                .get("altivec"),
+            Some("true")
+        );
+
+        let mut rv = state.running.lock().unwrap().remove(nw_id).unwrap();
+        let _ = rv.child.wait();
+        drop(rv);
+        let _ = fs::remove_dir_all(&root);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn shared_folder_preflight_requires_a_writable_directory_and_cleans_its_probe() {
+        let root = std::env::temp_dir().join(format!(
+            "siliconsheep-shared-folder-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let canonical = preflight_shared_folder(&root).unwrap();
+        assert_eq!(canonical, root.canonicalize().unwrap());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(preflight_shared_folder(&file)
+            .unwrap_err()
+            .contains("is not a directory"));
+        assert!(preflight_shared_folder(&root.join("missing"))
+            .unwrap_err()
+            .contains("missing or inaccessible"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn shared_folder_path_limit_reserves_guest_child_headroom() {
+        assert_eq!(EXTFS_MAX_PATH_BYTES, 1024);
+        assert!(EXTFS_GUEST_CHILD_HEADROOM >= 32);
+    }
+
+    #[test]
+    fn shared_folder_changes_are_rejected_while_the_vm_is_running() {
+        assert!(ensure_shared_folder_change_allowed(false).is_ok());
+        assert_eq!(
+            ensure_shared_folder_change_allowed(true).unwrap_err(),
+            "Shut down this Mac before changing its shared folder."
+        );
+    }
+
+    fn handed_over_test_volume() -> crate::vm::WritableVolume {
+        crate::vm::WritableVolume {
+            path: "/tmp/work.dsk".to_string(),
+            kind: crate::vm::WRITABLE_VOLUME_WORK_DISK.to_string(),
+            label: "Work Disk".to_string(),
+            read_only: false,
+            attach_at_start: false,
+            handover_dir: Some("/tmp/handover".to_string()),
+            retained_handover_dir: None,
+            retained_baseline_sha256: None,
+            host_ownership_uncertain: false,
+            source_path: None,
+            source_sha256: None,
+            bytes: 1024,
+            session_only: false,
+        }
+    }
+
+    #[test]
+    fn name_refusal_closes_before_restoring_guest_ownership_and_preserves_the_folder() {
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut record = handed_over_test_volume();
+        let close_events = events.clone();
+        let persist_events = events.clone();
+        let result = crate::recover_refused_put_back(
+            &mut record,
+            "/tmp/work.dsk",
+            std::path::Path::new("/tmp/handover"),
+            "bad character",
+            "baseline-sha256",
+            move || {
+                close_events.borrow_mut().push("close");
+                Ok(None)
+            },
+            move |updated: &crate::vm::WritableVolume| {
+                assert!(!updated.is_handed_over());
+                assert_eq!(
+                    updated.retained_handover_dir.as_deref(),
+                    Some("/tmp/handover")
+                );
+                persist_events.borrow_mut().push("persist");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(&*events.borrow(), &["persist", "close"]);
+        assert_eq!(result.outcome, crate::volumes::OUTCOME_NAME_REFUSED);
+        assert_eq!(result.folder.as_deref(), Some("/tmp/handover"));
+    }
+
+    #[test]
+    fn failed_re_presentation_remains_durably_retryable_without_active_host_ownership() {
+        let mut record = handed_over_test_volume();
+        let result = crate::recover_refused_put_back(
+            &mut record,
+            "/tmp/work.dsk",
+            std::path::Path::new("/tmp/handover"),
+            "bad character",
+            "baseline-sha256",
+            || {
+                Ok(Some(crate::volumes::VolumeStatus {
+                    outcome: crate::volumes::OUTCOME_TIMEOUT.to_string(),
+                    error: Some("timed out".to_string()),
+                    ..Default::default()
+                }))
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!record.is_handed_over());
+        assert_eq!(
+            record.retained_handover_dir.as_deref(),
+            Some("/tmp/handover")
+        );
+        assert_eq!(
+            result.outcome,
+            crate::volumes::OUTCOME_NAME_REFUSED_REPRESENT_FAILED
+        );
+        assert!(result.message.contains("will be offered again"));
+    }
+
+    #[test]
+    fn re_presentation_transport_failure_is_a_distinct_fail_closed_result() {
+        let mut record = handed_over_test_volume();
+        let result = crate::recover_refused_put_back(
+            &mut record,
+            "/tmp/work.dsk",
+            std::path::Path::new("/tmp/handover"),
+            "bad character",
+            "baseline-sha256",
+            || Err("RPC connection lost".to_string()),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!record.is_handed_over());
+        assert_eq!(
+            record.retained_handover_dir.as_deref(),
+            Some("/tmp/handover")
+        );
+        assert_eq!(
+            result.outcome,
+            crate::volumes::OUTCOME_NAME_REFUSED_REPRESENT_FAILED
+        );
+        assert!(result.message.contains("RPC connection lost"));
+    }
+
+    #[test]
+    fn persistence_failure_prevents_re_presentation_and_keeps_durable_host_ownership() {
+        let mut record = handed_over_test_volume();
+        let close_called = std::cell::Cell::new(false);
+        let error = crate::recover_refused_put_back(
+            &mut record,
+            "/tmp/work.dsk",
+            std::path::Path::new("/tmp/handover"),
+            "bad character",
+            "baseline-sha256",
+            || {
+                close_called.set(true);
+                Ok(None)
+            },
+            |_| Err(crate::manifest_store::CommitError::BeforePublish("injected manifest persistence failure".into())),
+        )
+        .unwrap_err();
+        assert!(error.contains("injected manifest persistence failure"));
+        assert!(
+            !close_called.get(),
+            "the guest must not receive a disk whose durable ownership transition failed"
+        );
+        assert!(record.is_handed_over());
+        assert!(record.retained_handover_dir.is_none());
+    }
+
+    #[test]
+    fn retained_recovery_blocks_direct_add_files_and_baseline_drift_before_mutation() {
+        let root = std::env::temp_dir().join(format!(
+            "siliconsheep-retained-baseline-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let disk = root.join("work.dsk");
+        std::fs::write(&disk, b"guest baseline").unwrap();
+        let mut record = handed_over_test_volume();
+        record.path = disk.to_string_lossy().into_owned();
+        record.handover_dir = None;
+        record.retained_handover_dir = Some(root.join("saved").to_string_lossy().into_owned());
+        record.retained_baseline_sha256 = Some(crate::vm::disk_sha256(&disk).unwrap());
+
+        assert!(crate::ensure_drop_allowed(&record)
+            .unwrap_err()
+            .contains("saved host changes"));
+        assert!(crate::verify_retained_baseline(&record, &disk).is_ok());
+        std::fs::write(&disk, b"guest changed after re-presentation").unwrap();
+        let before_retry = std::fs::read(&disk).unwrap();
+        assert!(crate::verify_retained_baseline(&record, &disk)
+            .unwrap_err()
+            .contains("refused before any disk mutation"));
+        assert_eq!(std::fs::read(&disk).unwrap(), before_retry);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ui_acceptance_requires_the_exact_isolated_library_shape() {
+        let normal = vec!["silicon-sheep".to_string()];
+        assert_eq!(parse_ui_acceptance_library(&normal).unwrap(), None);
+
+        let valid = [
+            "silicon-sheep",
+            "--ui-acceptance",
+            "--library",
+            "/tmp/ui-vms",
+        ]
+        .map(str::to_string);
+        assert_eq!(
+            parse_ui_acceptance_library(&valid).unwrap(),
+            Some("/tmp/ui-vms")
+        );
+
+        for invalid in [
+            vec!["silicon-sheep", "--ui-acceptance"],
+            vec!["silicon-sheep", "--ui-acceptance", "/tmp/ui-vms"],
+            vec![
+                "silicon-sheep",
+                "--ui-acceptance",
+                "--library",
+                "/tmp/ui-vms",
+                "extra",
+            ],
+        ] {
+            let invalid = invalid.into_iter().map(str::to_string).collect::<Vec<_>>();
+            assert!(parse_ui_acceptance_library(&invalid).is_err());
+        }
+    }
+
+    fn write_minimal_native_hfsplus_image(path: &Path) {
+        let mut image = vec![0u8; 6 * 512];
+        // Block 0: Driver Descriptor Map ("ER", 512-byte blocks, 6 total blocks).
+        image[0..2].copy_from_slice(b"ER");
+        image[2..4].copy_from_slice(&512u16.to_be_bytes());
+        image[4..8].copy_from_slice(&6u32.to_be_bytes());
+        // Block 1: APM partition 1 (Apple_partition_map self-entry).
+        let p1 = 512;
+        image[p1..p1 + 2].copy_from_slice(b"PM");
+        image[p1 + 4..p1 + 8].copy_from_slice(&2u32.to_be_bytes());
+        image[p1 + 8..p1 + 12].copy_from_slice(&1u32.to_be_bytes());
+        image[p1 + 12..p1 + 16].copy_from_slice(&2u32.to_be_bytes());
+        image[p1 + 48..p1 + 48 + b"Apple_partition_map".len()]
+            .copy_from_slice(b"Apple_partition_map");
+        // Block 2: APM partition 2 (writable Apple_HFS at blocks 3..6).
+        let p2 = 2 * 512;
+        image[p2..p2 + 2].copy_from_slice(b"PM");
+        image[p2 + 4..p2 + 8].copy_from_slice(&2u32.to_be_bytes());
+        image[p2 + 8..p2 + 12].copy_from_slice(&3u32.to_be_bytes());
+        image[p2 + 12..p2 + 16].copy_from_slice(&3u32.to_be_bytes());
+        image[p2 + 48..p2 + 48 + b"Apple_HFS".len()].copy_from_slice(b"Apple_HFS");
+        image[p2 + 0x58..p2 + 0x5c].copy_from_slice(&0x20u32.to_be_bytes());
+        // Block 5 (start + 2): minimal non-journaled HFS+ volume header ("H+").
+        let vh = (3 + 2) * 512;
+        image[vh..vh + 2].copy_from_slice(b"H+");
+        fs::write(path, image).unwrap();
+    }
+
+    #[test]
+    fn gui_launch_arms_writable_volumes_for_get_writable_volumes() {
+        let raw_root = std::env::temp_dir().join(format!(
+            "siliconsheep-armed-volumes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&raw_root).unwrap();
+        let root = raw_root.canonicalize().unwrap();
+        let lib_dir = root.join("library");
+        let tools_dir = root.join("tools");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::create_dir_all(&tools_dir).unwrap();
+
+        let helper_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/native-hfsplus.py");
+        fs::copy(&helper_src, tools_dir.join("native-hfsplus.py")).unwrap();
+
+        let armed_dir = lib_dir.join("armed-work.sheepvm");
+        let armed_vols = armed_dir.join("volumes");
+        let armed_combined = armed_dir.join("combined.dsk");
+        let armed_work = armed_vols.join("work.dsk");
+        fs::create_dir_all(&armed_vols).unwrap();
+        fs::write(&armed_combined, b"combined").unwrap();
+        write_minimal_native_hfsplus_image(&armed_work);
+        fs::write(
+            armed_dir.join("prefs"),
+            "vncserver false\nnosound true\nramsize 268435456\n",
+        )
+        .unwrap();
+
+        let handed_dir = lib_dir.join("handed-over.sheepvm");
+        let handed_vols = handed_dir.join("volumes");
+        let handed_combined = handed_dir.join("combined.dsk");
+        let handed_work = handed_vols.join("work.dsk");
+        fs::create_dir_all(&handed_vols).unwrap();
+        fs::write(&handed_combined, b"combined").unwrap();
+        write_minimal_native_hfsplus_image(&handed_work);
+        fs::write(
+            handed_dir.join("prefs"),
+            "vncserver false\nnosound true\nramsize 268435456\n",
+        )
+        .unwrap();
+
+        let unarmed_dir = lib_dir.join("unarmed.sheepvm");
+        let unarmed_combined = unarmed_dir.join("combined.dsk");
+        fs::create_dir_all(&unarmed_dir).unwrap();
+        fs::write(&unarmed_combined, b"combined").unwrap();
+        fs::write(
+            unarmed_dir.join("prefs"),
+            "vncserver false\nnosound true\nramsize 268435456\n",
+        )
+        .unwrap();
+
+        let profiles = vec![
+            profile_from_json(serde_json::json!({
+                "id": "armed-work.sheepvm",
+                "disk_paths": [armed_combined.to_string_lossy()],
+                "active_boot_partition": 6,
+                "writable_volumes": [writable_volume_json(
+                    "work-disk",
+                    armed_work.to_str().unwrap(),
+                    serde_json::json!({}),
+                )],
+            })),
+            profile_from_json(serde_json::json!({
+                "id": "handed-over.sheepvm",
+                "disk_paths": [handed_combined.to_string_lossy()],
+                "active_boot_partition": 6,
+                "writable_volumes": [writable_volume_json(
+                    "work-disk",
+                    handed_work.to_str().unwrap(),
+                    serde_json::json!({
+                        "attach_at_start": false,
+                        "handover_dir": handed_dir.join("handover").to_string_lossy(),
+                    }),
+                )],
+            })),
+            profile_from_json(serde_json::json!({
+                "id": "unarmed.sheepvm",
+                "disk_paths": [unarmed_combined.to_string_lossy()],
+                "active_boot_partition": 6,
+            })),
+        ];
+        fs::write(
+            lib_dir.join("vms.json"),
+            serde_json::to_vec_pretty(&profiles).unwrap(),
+        )
+        .unwrap();
+
+        let rom_path = tools_dir.join("MacOS.rom");
+        fs::write(&rom_path, b"rom").unwrap();
+        let rom_json_path = tools_dir.join("rom.json");
+        let rom_payload = serde_json::to_string(&crate::vm::MediaRom {
+            path: rom_path.to_string_lossy().into_owned(),
+            family: "v02.28".into(),
+            asset: "rom-newworld-922".into(),
+            sha256: "test-sha256".into(),
+            md5: "test-md5".into(),
+            source_path: armed_combined.to_string_lossy().into_owned(),
+            source_size: 4096,
+            source_mtime_ns: 1,
+            filesystem: "hfs".into(),
+            catalog_path: "ROM".into(),
+            partition_index: Some(6),
+            partition_offset_bytes: Some(512),
+            partition_size_bytes: Some(512),
+        })
+        .unwrap();
+        fs::write(&rom_json_path, rom_payload).unwrap();
+
+        let sheep_stub = tools_dir.join("sheep");
+        let sheep_body = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rom-from-media) cat '{}' ;;\n  media) printf '{{\"changed\":false}}\\n' ;;\n  preflight) exit 0 ;;\n  boot) exec sleep 30 ;;\n  *) exit 2 ;;\nesac\n",
+            rom_json_path.display()
+        );
+        fs::write(&sheep_stub, sheep_body).unwrap();
+        fs::set_permissions(&sheep_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let emu_stub = tools_dir.join("SheepShaver");
+        fs::write(&emu_stub, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&emu_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "main_tests::gui_launch_arms_writable_volumes_child",
+                "--nocapture",
+            ])
+            .env("NS_TEST_ARMED_VOLUMES_ROOT", &lib_dir)
+            .env("NS_SHEEP_CLI", &sheep_stub)
+            .env("NS_SLOT_BINARY", &emu_stub)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "GUI launch must populate RunningVm.env_vars so get_writable_volumes sees armed_at_launch=true"
+        );
+        let _ = fs::remove_dir_all(&raw_root);
+    }
+
+    #[test]
+    #[ignore = "spawned only by gui_launch_arms_writable_volumes_for_get_writable_volumes"]
+    fn gui_launch_arms_writable_volumes_child() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("NS_TEST_ARMED_VOLUMES_ROOT")
+                .expect("isolated library root required"),
+        );
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let state = AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+        };
+
+        let stop_child = |id: &str| {
+            force_stop_vm_for_state(id, &state).unwrap();
+            let mut rv = state.running.lock().unwrap().remove(id).unwrap();
+            let status = rv.child.wait().unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(status.signal(), Some(libc::SIGTERM));
+            }
+            #[cfg(not(unix))]
+            let _ = status;
+            if let Some(reader) = rv.reader_thread.take() {
+                let _ = reader.join();
+            }
+        };
+
+        // Case 1: GUI launch (env_vars = None) with a Work Disk arms NS_M18_DISK_CLASSIC_IMAGE.
+        let stopped_status = get_writable_volumes_for_state("armed-work.sheepvm", &state).unwrap();
+        assert!(!stopped_status.running && !stopped_status.armed_at_launch);
+        let rv = {
+            let running = state.running.lock().unwrap();
+            spawn_vm(
+                "armed-work.sheepvm",
+                None,
+                &state.inspector,
+                &running,
+                None,
+                &state.next_run_id,
+            )
+            .unwrap()
+        };
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert("armed-work.sheepvm".into(), rv);
+        let armed_status = get_writable_volumes_for_state("armed-work.sheepvm", &state).unwrap();
+        assert!(armed_status.supported, "{:?}", armed_status.reason);
+        assert!(armed_status.running);
+        assert!(
+            armed_status.armed_at_launch,
+            "GUI launch with Work Disk must report armed_at_launch=true"
+        );
+        stop_child("armed-work.sheepvm");
+
+        // Case 2: GUI launch with all volumes handed over arms NS_M18_DISK_CLASSIC=1.
+        let rv = {
+            let running = state.running.lock().unwrap();
+            spawn_vm(
+                "handed-over.sheepvm",
+                None,
+                &state.inspector,
+                &running,
+                None,
+                &state.next_run_id,
+            )
+            .unwrap()
+        };
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert("handed-over.sheepvm".into(), rv);
+        let handed_status = get_writable_volumes_for_state("handed-over.sheepvm", &state).unwrap();
+        assert!(handed_status.supported, "{:?}", handed_status.reason);
+        assert!(handed_status.running);
+        assert!(
+            handed_status.armed_at_launch,
+            "GUI launch with handed-over Work Disk must report armed_at_launch=true"
+        );
+        stop_child("handed-over.sheepvm");
+
+        // Case 3: GUI launch with no writable volumes still arms Option 1A on eligible NewWorld VMs,
+        // while explicit NS_M18_DISK_CLASSIC=0 leaves an empty Mac unarmed.
+        let rv = {
+            let running = state.running.lock().unwrap();
+            spawn_vm(
+                "unarmed.sheepvm",
+                None,
+                &state.inspector,
+                &running,
+                None,
+                &state.next_run_id,
+            )
+            .unwrap()
+        };
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert("unarmed.sheepvm".into(), rv);
+        let unarmed_status = get_writable_volumes_for_state("unarmed.sheepvm", &state).unwrap();
+        assert!(unarmed_status.running);
+        assert!(
+            unarmed_status.armed_at_launch,
+            "Option 1A must arm `.Disk` on empty eligible NewWorld VMs"
+        );
+        stop_child("unarmed.sheepvm");
+
+        // Case 4: Explicit NS_M18_DISK_CLASSIC=0 override with no attachable image stays unarmed.
+        let override_env = HashMap::from([("NS_M18_DISK_CLASSIC".into(), "0".into())]);
+        let rv = {
+            let running = state.running.lock().unwrap();
+            spawn_vm(
+                "handed-over.sheepvm",
+                Some(override_env),
+                &state.inspector,
+                &running,
+                None,
+                &state.next_run_id,
+            )
+            .unwrap()
+        };
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert("handed-over.sheepvm".into(), rv);
+        let opted_out = get_writable_volumes_for_state("handed-over.sheepvm", &state).unwrap();
+        assert!(opted_out.running);
+        assert!(!opted_out.armed_at_launch);
+        stop_child("handed-over.sheepvm");
+
+        // Case 5: session_only disks are scrubbed on pre-launch spawn_vm (crash recovery) AND
+        // on child reap inside refresh_running_vms.
+        let session_src = root.join("session-source.dsk");
+        write_minimal_native_hfsplus_image(&session_src);
+        let (_, stale_vol) = crate::vm::materialize_writable_image(
+            "unarmed.sheepvm",
+            session_src.to_str().unwrap(),
+            crate::vm::WRITABLE_VOLUME_LOCAL,
+            "CrashSession",
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(Path::new(&stale_vol.path).exists());
+        let rv = {
+            let running = state.running.lock().unwrap();
+            spawn_vm(
+                "unarmed.sheepvm",
+                None,
+                &state.inspector,
+                &running,
+                None,
+                &state.next_run_id,
+            )
+            .unwrap()
+        };
+        assert!(
+            !Path::new(&stale_vol.path).exists(),
+            "pre-launch spawn_vm must remove stale session-only disk image"
+        );
+        assert!(
+            crate::vm::get_profile("unarmed.sheepvm")
+                .unwrap()
+                .writable_volumes
+                .is_empty(),
+            "pre-launch spawn_vm must remove stale session-only manifest entries"
+        );
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert("unarmed.sheepvm".into(), rv);
+
+        let err = super::attach_local_writable_volume_for_state(
+            "unarmed.sheepvm",
+            session_src.to_str().unwrap(),
+            "LiveSession",
+            false,
+            true,
+            &state,
+        )
+        .expect_err("stub boot without rpc_socket reaches RPC after taking running storage lease");
+        assert!(err.contains("RPC not available yet"), "{err}");
+        let live_vol = crate::vm::get_profile("unarmed.sheepvm")
+            .unwrap()
+            .writable_volumes
+            .into_iter()
+            .next()
+            .expect("session_only volume attached while RunningVm holds storage lock");
+        assert!(live_vol.session_only);
+        assert!(Path::new(&live_vol.path).exists());
+        force_stop_vm_for_state("unarmed.sheepvm", &state).unwrap();
+        let mut reaped = false;
+        for _ in 0..100 {
+            let events = {
+                let mut running = state.running.lock().unwrap();
+                refresh_running_vms(&mut running, &state.inspector)
+            };
+            if events
+                .iter()
+                .any(|e| matches!(e, VmLifecycleEvent::Stopped { id, .. } if id == "unarmed.sheepvm"))
+            {
+                reaped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(reaped, "refresh_running_vms did not reap stopped child");
+        assert!(
+            !Path::new(&live_vol.path).exists(),
+            "refresh_running_vms must delete session-only image after child exit"
+        );
+        assert!(
+            crate::vm::get_profile("unarmed.sheepvm")
+                .unwrap()
+                .writable_volumes
+                .is_empty(),
+            "refresh_running_vms must prune session-only manifest entries after child exit"
+        );
+    }
+
+    #[test]
+    fn exchange_recovery_state_blocks_native_launch_before_preflight() {
+        let raw_root = std::env::temp_dir().join(format!(
+            "siliconsheep-exchange-launch-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&raw_root).unwrap();
+        let root = raw_root.canonicalize().unwrap();
+        let lib_dir = root.join("library");
+        let tools_dir = root.join("tools");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::create_dir_all(&tools_dir).unwrap();
+
+        let vm_dir = lib_dir.join("exchange-guard.sheepvm");
+        fs::create_dir_all(&vm_dir).unwrap();
+        let system = vm_dir.join("system.dsk");
+        let exchange = vm_dir.join("exchange.dsk");
+        fs::write(&system, vec![0u8; 4096]).unwrap();
+        fs::write(&exchange, b"exchange").unwrap();
+        fs::write(
+            vm_dir.join("prefs"),
+            "vncserver false\nnosound true\nramsize 268435456\n",
+        )
+        .unwrap();
+
+        let home = vm_dir.join(".exchange-hfs-home-crash");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("mount.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "image": exchange,
+                "mountpoint": home.join("volume"),
+                "device": "/dev/disk-exchange-crash",
+                "phase": "mounted"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rom_path = tools_dir.join("MacOS.rom");
+        fs::write(&rom_path, b"rom").unwrap();
+        let rom_json_path = tools_dir.join("rom.json");
+        let rom_payload = serde_json::to_string(&crate::vm::MediaRom {
+            path: rom_path.to_string_lossy().into_owned(),
+            family: "v02.28".into(),
+            asset: "rom-newworld-922".into(),
+            sha256: "test-sha256".into(),
+            md5: "test-md5".into(),
+            source_path: system.to_string_lossy().into_owned(),
+            source_size: 4096,
+            source_mtime_ns: 1,
+            filesystem: "hfs".into(),
+            catalog_path: "ROM".into(),
+            partition_index: Some(6),
+            partition_offset_bytes: Some(512),
+            partition_size_bytes: Some(512),
+        })
+        .unwrap();
+        fs::write(&rom_json_path, rom_payload).unwrap();
+
+        let marker = root.join("sheep-invoked");
+        let sheep_stub = tools_dir.join("sheep");
+        let sheep_body = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rom-from-media) cat '{}' ;;\n  media) printf '{{\"changed\":false}}\\n' ;;\n  preflight|boot) : > '{}' ; exit 2 ;;\n  *) exit 2 ;;\nesac\n",
+            rom_json_path.display(),
+            marker.display(),
+        );
+        fs::write(&sheep_stub, sheep_body).unwrap();
+        fs::set_permissions(&sheep_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let emu_stub = tools_dir.join("SheepShaver");
+        fs::write(&emu_stub, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&emu_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let profile = profile_from_json(serde_json::json!({
+            "id": "exchange-guard.sheepvm",
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "system_disk": system.to_string_lossy(),
+            "exchange_disk": exchange.to_string_lossy(),
+        }));
+        fs::write(
+            lib_dir.join("vms.json"),
+            serde_json::to_vec_pretty(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "main_tests::exchange_recovery_state_blocks_native_launch_child",
+                "--nocapture",
+            ])
+            .env("NS_TEST_EXCHANGE_GUARD_ROOT", &lib_dir)
+            .env("NS_TEST_EXCHANGE_MARKER", &marker)
+            .env("NS_SHEEP_CLI", &sheep_stub)
+            .env("NS_SLOT_BINARY", &emu_stub)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "retained Exchange recovery state must fail launch closed before preflight"
+        );
+        let _ = fs::remove_dir_all(&raw_root);
+    }
+
+    #[test]
+    #[ignore = "spawned only by exchange_recovery_state_blocks_native_launch_before_preflight"]
+    fn exchange_recovery_state_blocks_native_launch_child() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("NS_TEST_EXCHANGE_GUARD_ROOT")
+                .expect("isolated library root required"),
+        );
+        let marker = std::path::PathBuf::from(
+            std::env::var_os("NS_TEST_EXCHANGE_MARKER").expect("marker path required"),
+        );
+        crate::vm::set_acceptance_vm_library(root.clone()).unwrap();
+        let inspector = Arc::new(Mutex::new(HashMap::new()));
+        let running = HashMap::new();
+        let next_run_id = Arc::new(AtomicU64::new(1));
+        let err = spawn_vm(
+            "exchange-guard.sheepvm",
+            None,
+            &inspector,
+            &running,
+            None,
+            &next_run_id,
+        )
+        .err()
+        .expect("spawn_vm must refuse launch while .exchange-hfs-home-* exists");
+        assert!(
+            err.contains("Exchange Disk") && err.contains("quarantined"),
+            "unexpected launch refusal: {err}"
+        );
+        assert!(
+            !marker.exists(),
+            "launch guard must fire before invoking sheep preflight/boot"
+        );
+
+        let vm_dir = root.join("exchange-guard.sheepvm");
+        let exchange = vm_dir.join("exchange.dsk");
+        fs::remove_dir_all(vm_dir.join(".exchange-hfs-home-crash")).unwrap();
+        super::require_exchange_disk_attachable_at_launch(&vm_dir, &exchange).unwrap();
+
+        // Interrupted import state (`.exchange.dsk.importing`) also blocks launch.
+        let staged = vm_dir.join(".exchange.dsk.importing");
+        fs::write(&staged, b"importing").unwrap();
+        let import_home = vm_dir.join(".exchange-hfs-home-importing");
+        fs::create_dir_all(&import_home).unwrap();
+        fs::write(
+            import_home.join("mount.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "image": staged,
+                "mountpoint": import_home.join("volume"),
+                "device": "/dev/disk-exchange-import",
+                "phase": "mounted"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(super::require_exchange_disk_attachable_at_launch(&vm_dir, &exchange).is_err());
+    }
+}
+
+fn parse_ui_acceptance_library(args: &[String]) -> Result<Option<&str>, String> {
+    if args.get(1).is_none_or(|arg| arg != "--ui-acceptance") {
+        return Ok(None);
+    }
+    if args.len() != 4 || args.get(2).is_none_or(|arg| arg != "--library") {
+        return Err("usage: silicon-sheep --ui-acceptance --library <isolated-path>".into());
+    }
+    Ok(args.get(3).map(String::as_str))
+}
+
+#[cfg(feature = "ui-test")]
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct UiAcceptanceIdentity {
+    library: String,
+    pid: u32,
+}
+
+/// Return this `ui-test` process's `--ui-acceptance --library` identity and PID (#3698).
+///
+/// Compiled only under `ui-test` so shipping builds expose zero acceptance-identity commands.
+/// Fails closed when no acceptance override was set rather than falling back to the user's
+/// default Mac library.
+#[cfg(feature = "ui-test")]
+#[tauri::command]
+fn ui_acceptance_identity() -> Result<UiAcceptanceIdentity, String> {
+    let library = vm::acceptance_vm_library()
+        .ok_or_else(|| "ui acceptance library is not configured for this process".to_string())?;
+    Ok(UiAcceptanceIdentity {
+        library: library.to_string_lossy().into_owned(),
+        pid: std::process::id(),
+    })
+}
+
+#[cfg(feature = "ui-test")]
+fn require_ui_acceptance_configured() -> Result<(), String> {
+    let _ = vm::acceptance_vm_library()
+        .ok_or_else(|| "ui acceptance is not configured for this process".to_string())?;
+    Ok(())
+}
+
+/// Forward synthetic pointer coordinates into a running SDL3 guest during `--ui-acceptance` (#3815).
+#[cfg(feature = "ui-test")]
+#[tauri::command]
+fn ui_test_send_sdl3_pointer(
+    id: String,
+    x: i32,
+    y: i32,
+    state: State<AppState>,
+) -> Result<(), String> {
+    require_ui_acceptance_configured()?;
+    if !(0..=4096).contains(&x) || !(0..=4096).contains(&y) {
+        return Err(format!("Invalid pointer coordinates: ({x}, {y})"));
+    }
+    match with_borrowed_rpc(&state, &id, |client| client.input_pointer(x, y))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+/// Forward synthetic mouse button edges (`0=left, 1=right, 2=middle`) into a running SDL3 guest (#3815).
+#[cfg(feature = "ui-test")]
+#[tauri::command]
+fn ui_test_send_sdl3_button(
+    id: String,
+    button: i32,
+    down: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    require_ui_acceptance_configured()?;
+    if !(0..=2).contains(&button) {
+        return Err(format!("Invalid mouse button: {button}"));
+    }
+    match with_borrowed_rpc(&state, &id, |client| client.input_button(button, down))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+/// Forward synthetic Mac ADB key edges (`0..=0x7f`) into a running SDL3 guest (#3815).
+#[cfg(feature = "ui-test")]
+#[tauri::command]
+fn ui_test_send_sdl3_key(
+    id: String,
+    mac_keycode: i32,
+    down: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    require_ui_acceptance_configured()?;
+    if !(0..=0x7f).contains(&mac_keycode) {
+        return Err(format!("Invalid Mac keycode: {mac_keycode}"));
+    }
+    match with_borrowed_rpc(&state, &id, |client| client.input_key(mac_keycode, down))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+/// Bring the Mac Library back, recreating it if its window is gone.
+///
+/// Closing the Library used to leave the app running with no window and no way back: Tauri does not
+/// reopen a closed window, and every other window belongs to a specific Mac. The process stayed
+/// alive, unreachable, until it was killed from Activity Monitor -- which is also the state the
+/// quit guard warns about, reached by the ordinary red close button rather than by quitting.
+fn show_library_window(app: &tauri::AppHandle) {
+    show_library_window_for_command(app, None);
+}
+
+fn library_window_url(command: Option<&str>) -> String {
+    // Only these non-destructive, Library-level commands may run after startup.
+    // Carrying the first command in the URL survives a newly created WebView
+    // not having registered its event listener yet.
+    match command {
+        Some(command @ ("app.settings" | "file.import" | "file.newmac" | "help.faq")) =>
+            format!("index.html?library-menu={command}"),
+        _ => "index.html".into(),
+    }
+}
+
+fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if let Some(command) = command {
+            let _ = window.emit("menu-command", command);
+        }
+        return;
+    }
+    let _ =
+        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(library_window_url(command).into()))
+            .title("SheepStation")
+            // The Mac List is a compact chooser; setup and per-Mac settings have their
+            // own windows and sizing. Keep reopen geometry equal to tauri.conf.json.
+            .inner_size(560.0, 440.0)
+            .min_inner_size(520.0, 320.0)
+            .resizable(true)
+            .build();
+}
+
+/// The Mac menu's items, kept so their enabled state can follow the front window.
+///
+/// Tauri rebuilds nothing for us: a menu is constructed once and mutated afterwards, so the handles
+/// have to outlive `setup`. They live in app state alongside the running map.
+struct MacMenuItems {
+    start: tauri::menu::MenuItem<tauri::Wry>,
+    shut_down: tauri::menu::MenuItem<tauri::Wry>,
+    restart: tauri::menu::MenuItem<tauri::Wry>,
+    force_stop: tauri::menu::MenuItem<tauri::Wry>,
+    configure: tauri::menu::MenuItem<tauri::Wry>,
+    insert_disc: tauri::menu::MenuItem<tauri::Wry>,
+    software_library: tauri::menu::MenuItem<tauri::Wry>,
+    insert_folder: tauri::menu::MenuItem<tauri::Wry>,
+    attach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
+    attach_writable_disk_image: tauri::menu::MenuItem<tauri::Wry>,
+    detach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
+    eject_disc: tauri::menu::MenuItem<tauri::Wry>,
+    lock_input: tauri::menu::MenuItem<tauri::Wry>,
+    release_input: tauri::menu::MenuItem<tauri::Wry>,
+    full_screen: tauri::menu::MenuItem<tauri::Wry>,
+    open_mac: tauri::menu::MenuItem<tauri::Wry>,
+    rename: tauri::menu::MenuItem<tauri::Wry>,
+    duplicate: tauri::menu::MenuItem<tauri::Wry>,
+    show_files: tauri::menu::MenuItem<tauri::Wry>,
+    mark_installed: tauri::menu::MenuItem<tauri::Wry>,
+    boot_installer: tauri::menu::MenuItem<tauri::Wry>,
+    delete_mac: tauri::menu::MenuItem<tauri::Wry>,
+    emulator_window: tauri::menu::MenuItem<tauri::Wry>,
+    hide_emulator_window: tauri::menu::MenuItem<tauri::Wry>,
+    inspector: tauri::menu::MenuItem<tauri::Wry>,
+    shared_folder: tauri::menu::MenuItem<tauri::Wry>,
+    bug_report: tauri::menu::MenuItem<tauri::Wry>,
+    /// Per-device submenus, and the disabled leading row each uses to say why it is grey.
+    ///
+    /// The PARENT stays enabled and its ITEMS are disabled, never the reverse: a disabled
+    /// parent submenu cannot be opened on macOS, so an explanation inside one is unreachable
+    /// by construction. Apple's own menus use this shape -- "No Recent Items".
+    optical_menu: tauri::menu::Submenu<tauri::Wry>,
+    optical_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    work_disk_menu: tauri::menu::Submenu<tauri::Wry>,
+    work_disk_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    shared_folder_menu: tauri::menu::Submenu<tauri::Wry>,
+    shared_folder_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    /// The Window menu, and the Mac-window entries currently listed in it.
+    ///
+    /// macOS normally fills this itself through `NSApp.windowsMenu`, and Tauri exposes no way
+    /// to claim that role -- so the list is maintained by hand and can drift if this is not
+    /// kept in step with the windows that actually exist.
+    window_menu: tauri::menu::Submenu<tauri::Wry>,
+    window_items: std::sync::Mutex<Vec<tauri::menu::MenuItem<tauri::Wry>>>,
+    /// Held so it can be disabled while a Mac window is key.
+    ///
+    /// Its six items are `PredefinedMenuItem`s, which expose no `set_enabled` -- only the
+    /// submenu itself can be disabled, so it is the submenu that is held. See `sync_mac_menu`.
+    edit_menu: tauri::menu::Submenu<tauri::Wry>,
+}
+
+// The frontend's closed command table remains authoritative for individual ids.
+// Admit each routed namespace here: a mac-only filter silently drops View and
+// Devices before their existing JavaScript actions can run.
+const FRONTEND_MENU_NAMESPACES: &[&str] = &["file.", "mac.", "view.", "devices.", "help."];
+
+fn frontend_menu_command(id: &str) -> bool {
+    !id.ends_with(".reason") && FRONTEND_MENU_NAMESPACES.iter().any(|prefix| id.starts_with(prefix))
+}
+
+/// What the front window can currently do, as the frontend sees it.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MacMenuState {
+    vm_name: Option<String>,
+    running: bool,
+    #[serde(default)]
+    can_restart: bool,
+    can_use_optical: bool,
+    has_disc: bool,
+    is_console: bool,
+    #[serde(default)]
+    pointer_locked: bool,
+    /// Whether the window reporting this is a Mac window.
+    ///
+    /// Distinct from `is_console` in intent even though they agree today: `is_console` says
+    /// "there is a guest surface here to act on", this says "the guest owns the keyboard
+    /// here". They diverge once settings move into the Mac window.
+    #[serde(default)]
+    is_mac_window: bool,
+    /// This Mac can have writable volumes at all (#1012). Independent of the optical
+    /// flags beside it: the HLE `.Disk` driver needs no ATA device and no CD tray, which
+    /// is the point -- a Work Disk and an inserted disc coexist.
+    #[serde(default)]
+    can_use_writable_volumes: bool,
+    #[serde(default)]
+    has_work_disk: bool,
+    #[serde(default)]
+    work_disk_on_the_mac: bool,
+    #[serde(default)]
+    can_mark_installed: bool,
+    #[serde(default)]
+    can_boot_installer: bool,
+    #[serde(default)]
+    expert_mode: bool,
+    /// Why each device cannot be used, or absent when it can.
+    ///
+    /// Supplied by the frontend rather than restated here, so the wording has ONE source
+    /// (`src/shared/refusals.ts`). The Rust backend already had its own copy of the optical
+    /// reason once, and the two drifted -- see `optical_device_topology_reason` in vm.rs.
+    #[serde(default)]
+    optical_reason: Option<String>,
+    #[serde(default)]
+    work_disk_reason: Option<String>,
+    #[serde(default)]
+    shared_folder_reason: Option<String>,
+    /// Mac windows currently open, newest last. Reported by the frontend, which is the only
+    /// participant that knows which window belongs to which Mac.
+    #[serde(default)]
+    open_macs: Vec<OpenMacWindow>,
+}
+
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OpenMacWindow {
+    label: String,
+    title: String,
+}
+
+/// Tell the menu what the front window is looking at.
+///
+/// The frontend owns this knowledge -- which Mac is selected, whether it is running, whether its
+/// optical controls apply -- and each window has its own copy of it, so the menu is only ever as
+/// correct as the window that last reported. That is the right trade: a menu item that acts on the
+/// front Mac must be enabled by the front window, not by a global guess.
+#[tauri::command]
+fn sync_mac_menu(
+    app: tauri::AppHandle,
+    state: MacMenuState,
+    items: State<MacMenuItems>,
+) -> Result<(), String> {
+    let named = |verb: &str| match state.vm_name.as_deref() {
+        Some(name) if !name.is_empty() => format!("{} \u{201c}{}\u{201d}", verb, name),
+        _ => verb.to_string(),
+    };
+    let set = |item: &tauri::menu::MenuItem<tauri::Wry>, enabled: bool| {
+        let _ = item.set_enabled(enabled);
+    };
+
+    let _ = items.start.set_text(named("Start"));
+    let _ = items.shut_down.set_text(named("Shut Down"));
+    let _ = items.force_stop.set_text(named("Force Stop"));
+
+    let has_vm = state.vm_name.is_some();
+    set(&items.start, has_vm && !state.running);
+    set(&items.shut_down, state.running);
+    set(&items.restart, state.running && state.can_restart);
+    set(&items.force_stop, state.running);
+    set(&items.configure, has_vm);
+    // Optical controls exist only for a Mac whose topology has a runtime optical device. The
+    // Software Library is driven the same way as Insert Disc, which sits beside it in the
+    // toolbar and shares its eligibility: both need a running, managed NewWorld Mac with no
+    // conflicting removable disk.
+    set(&items.insert_disc, state.running && state.can_use_optical);
+    set(
+        &items.software_library,
+        state.running && state.can_use_optical,
+    );
+    set(&items.insert_folder, state.running && state.can_use_optical);
+    set(
+        &items.eject_disc,
+        state.running && state.can_use_optical && state.has_disc,
+    );
+    // The Work Disk deliberately does NOT share the optical eligibility above: it takes
+    // no ATA device and no CD tray, so "a disc is in the drive" is not a reason to
+    // disable it. Creating one is offered while the Mac is stopped as well as running.
+    let _ = items.attach_work_disk.set_text(if state.has_work_disk {
+        "Attach Work Disk"
+    } else {
+        "Create Work Disk\u{2026}"
+    });
+    set(
+        &items.attach_work_disk,
+        state.can_use_writable_volumes && !state.work_disk_on_the_mac,
+    );
+    set(
+        &items.attach_writable_disk_image,
+        state.can_use_writable_volumes,
+    );
+    set(
+        &items.detach_work_disk,
+        state.can_use_writable_volumes && state.work_disk_on_the_mac,
+    );
+    // Cut/Copy/Paste/Select All/Undo/Redo have no host text field to serve in a Mac window,
+    // while their accelerators intercept the guest's five most-used keystrokes: macOS
+    // dispatches menu key equivalents before the responder chain, so the host wins before the
+    // webview ever sees them. The items are PredefinedMenuItems and expose no set_enabled, so
+    // the whole submenu is disabled instead.
+    //
+    // NOT YET MEASURED: whether AppKit declines to fire a key equivalent belonging to a
+    // disabled submenu. That needs a physical keyboard against a running guest -- WebDriver
+    // synthesises into web content and never traverses AppKit, so no harness here can answer
+    // it. See the IA spec, section 3.9.1.
+    let _ = items.edit_menu.set_enabled(!state.is_mac_window);
+    // Input and view act on the guest surface, which only the Console has.
+    set(&items.lock_input, state.running && state.is_console);
+    let _ = items.lock_input.set_text(if state.pointer_locked { "Release Input" } else { "Lock Input to Window" });
+    set(&items.release_input, state.running && state.is_console);
+    set(&items.full_screen, state.is_console);
+    set(&items.emulator_window, state.running && state.is_console);
+    set(&items.hide_emulator_window, state.running && state.is_console);
+    set(&items.open_mac, has_vm && state.running);
+
+    // Per-Mac management. Duplicate and Show Files need a Mac but not a running one.
+    set(&items.rename, has_vm);
+    set(&items.duplicate, has_vm);
+    set(&items.show_files, has_vm);
+    set(&items.mark_installed, has_vm && state.can_mark_installed);
+    set(&items.boot_installer, has_vm && state.can_boot_installer);
+    // Deleting a Mac deletes its disks. Offered only from the Library, never from a window
+    // showing the Mac it would destroy, and never while it is running.
+    set(
+        &items.delete_mac,
+        has_vm && !state.is_mac_window && !state.running,
+    );
+    // A stopped-only setting: the backend refuses a shared-folder change while running.
+    set(&items.shared_folder, has_vm && !state.running);
+    set(&items.bug_report, has_vm);
+    // Expert-only, matching where it is offered in the actions menu.
+    set(&items.inspector, has_vm && state.expert_mode);
+
+    // A device that cannot be used says so INSIDE its own menu, which stays openable. The row
+    // is removed rather than blanked when there is nothing to explain, because an empty
+    // disabled row reads as a broken menu rather than a healthy one.
+    let explain = |menu: &tauri::menu::Submenu<tauri::Wry>,
+                   item: &tauri::menu::MenuItem<tauri::Wry>,
+                   reason: &Option<String>| {
+        let _ = menu.remove(item);
+        if let Some(text) = reason.as_deref().filter(|t| !t.trim().is_empty()) {
+            let _ = item.set_text(text);
+            let _ = menu.prepend(item);
+        }
+    };
+    explain(
+        &items.optical_menu,
+        &items.optical_reason_item,
+        &state.optical_reason,
+    );
+    explain(
+        &items.work_disk_menu,
+        &items.work_disk_reason_item,
+        &state.work_disk_reason,
+    );
+    explain(
+        &items.shared_folder_menu,
+        &items.shared_folder_reason_item,
+        &state.shared_folder_reason,
+    );
+
+    // Rebuild the Window menu's list of open Macs. Cheap because `sync_mac_menu` is already
+    // deduped on a state key upstream, so this runs when the set of windows changes rather
+    // than on every render.
+    if let Ok(mut listed) = items.window_items.lock() {
+        for item in listed.iter() {
+            let _ = items.window_menu.remove(item);
+        }
+        listed.clear();
+        for open in &state.open_macs {
+            let id = format!("window.focus.{}", open.label);
+            if let Ok(item) = tauri::menu::MenuItemBuilder::with_id(id, &open.title).build(&app) {
+                if items.window_menu.append(&item).is_ok() {
+                    listed.push(item);
+                }
+            }
+        }
+    }
+
+    // Every item above names its target where one exists, so that with several Mac windows
+    // open what a menu item will do is never ambiguous.
+    let _ = items.duplicate.set_text(named("Duplicate"));
+    let _ = items.rename.set_text(match state.vm_name.as_deref() {
+        Some(name) if !name.is_empty() => format!("Rename \u{201c}{}\u{201d}\u{2026}", name),
+        _ => "Rename\u{2026}".to_string(),
+    });
+    let _ = items.delete_mac.set_text(match state.vm_name.as_deref() {
+        Some(name) if !name.is_empty() => format!("Delete \u{201c}{}\u{201d}\u{2026}", name),
+        _ => "Delete\u{2026}".to_string(),
+    });
+    Ok(())
+}
+
+macro_rules! silicon_sheep_invoke_handler {
+    ($($extra:path),* $(,)?) => {
+        tauri::generate_handler![
+            list_vms,
+            software_update_offers,
+            apply_software_update_offer,
+            defer_software_update_offer,
+            decline_software_update_offer,
+            get_vm_launch_times,
+            get_guest_vm_runtime_status,
+            get_launch_queue_state,
+            get_shutdown_watch,
+            get_launch_admission_timeout,
+            library_load_error,
+            reveal_vm_library,
+            library_location,
+            native_system_disk_bytes,
+            staged_cache_status,
+            clear_staged_cache,
+            reveal_staged_cache,
+            get_developer_tools,
+            sync_mac_menu,
+            set_developer_tools,
+            disk_size_gb,
+            create_vm,
+            delete_vm,
+            duplicate_vm,
+            mark_vm_installed,
+            boot_native_installer_again,
+            locate_native_installer,
+            verify_rom,
+            set_newworld_rom_override,
+            get_target_support,
+            get_faq,
+            preflight_newworld_media,
+            check_system_disk_preformat,
+            native_system_disk_choices,
+            check_native_system_disk_capacity,
+            preflight_newworld_system_disk,
+            stage_software,
+            begin_software_operation,
+            cancel_software_operation,
+            close_software_cancellation,
+            finish_software_operation,
+            list_catalog,
+            list_host_runs,
+            resolve_catalog_entry,
+            insert_runtime_optical,
+            eject_runtime_optical,
+            guest_tools_status,
+            insert_guest_tools,
+            get_writable_volumes,
+            resolve_writable_volume_path,
+            create_work_disk,
+            attach_library_volume,
+            attach_local_writable_volume,
+            attach_writable_volume,
+            detach_writable_volume,
+            forget_writable_volume,
+            discard_retained_handover,
+            drop_files_on_volume,
+            preview_drop_name_changes,
+            preview_put_back_name_changes,
+            apply_put_back_name_changes,
+            hand_over_volume,
+            put_volume_back,
+            retry_retained_put_back,
+            reveal_volume_folder,
+            get_exchange_disk_plan,
+            create_exchange_disk,
+            get_removable_disk_import_plan,
+            import_removable_disk,
+            reconnect_removable_disk,
+            disconnect_exchange_disk,
+            import_exchange_file,
+            export_exchange_file,
+            set_newworld_media,
+            get_vm_prefs,
+            get_vde_host_status,
+            get_vde_launch_report,
+            update_vm_setting,
+            choose_start_graphics,
+            reset_native_nvram,
+            set_startup_sound,
+            use_default_startup_sound,
+            set_shared_folder,
+            add_vm_disk,
+            resize_disk,
+            remove_vm_disk,
+            launch_vm,
+            show_vm_window,
+            hide_vm_window,
+            request_guest_shutdown,
+            request_guest_restart,
+            force_stop_vm,
+            get_running_vms,
+            check_emulator_status,
+            set_emulator_binary_path,
+            use_bundled_emulator,
+            import_from_prefs,
+            get_vm_screenshot,
+            capture_vm_console_screenshot,
+            get_vm_console_transport,
+            set_vm_window_title,
+            set_vm_host_audio_quiet,
+            get_vm_window_frame,
+            set_vm_window_frame,
+            set_vm_fullscreen,
+            sync_vm_sdl3_chrome,
+            raise_vm_window,
+            get_vm_inspector,
+            rpc_set_input_lockout,
+            rpc_set_mouse_grab,
+            rpc_set_frameskip,
+            rpc_display_resize,
+            rpc_get_stats,
+            rpc_dump_registers,
+            rpc_read_memory,
+            rpc_ui_snapshot,
+            rpc_get_profile,
+            rpc_get_fallbacks,
+            rpc_get_timing,
+            rpc_get_opcode_mix,
+            rpc_get_heatmap,
+            read_file_contents,
+            save_profile_session,
+            generate_bug_report,
+            open_vm_logs_folder,
+            reveal_vm_in_finder,
+            get_vm_backup_plan,
+            list_vm_backups,
+            backup_vm_disk,
+            restore_vm_backup,
+            revert_newclassic_snapshot,
+            delete_newclassic_snapshot,
+            clear_quarantine,
+            check_quarantine
+            $(, $extra)*
+        ]
+    };
+}
+
+fn main() {
+    // First, before any thread: a release app runs its launcher scripts on the Python it
+    // carries, not launchd's /usr/bin/python3 (3.9, no tomllib). No-op in a development build.
+    python_runtime::install();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--nvram-exec") {
+        std::process::exit(nvram_cli::run(&args[2..]).unwrap_or_else(|detail| {
+            eprintln!("NVRAM-EXEC: REFUSED {detail}");
+            2
+        }));
+    }
+    if args.get(1).is_some_and(|arg| arg == "--acceptance") {
+        let code = match run_acceptance_cli(&args[2..]) {
+            Ok(code) => code,
+            Err(detail) => {
+                acceptance_emit(serde_json::json!({"event": "error", "detail": detail}));
+                2
+            }
+        };
+        std::process::exit(code);
+    }
+
+    let ui_acceptance = match parse_ui_acceptance_library(&args) {
+        Err(detail) => {
+            eprintln!("{}", detail);
+            std::process::exit(2);
+        }
+        Ok(None) => false,
+        Ok(Some(library)) => {
+            #[cfg(feature = "ui-test")]
+            {
+                if let Err(detail) = vm::set_acceptance_vm_library(Path::new(library).into()) {
+                    eprintln!("ui acceptance refused: {}", detail);
+                    std::process::exit(2);
+                }
+                // #3712: say where this test process keeps its data, so a log shows at once
+                // whether WebKit storage was redirected (CFFIXED_USER_HOME, set by the WebDriver
+                // harness) or would land in the real app's ~/Library folders.
+                eprintln!(
+                    "[ui-test] library={} staged={} webkit-home={}",
+                    library,
+                    staged_cache_dir().display(),
+                    std::env::var("CFFIXED_USER_HOME").unwrap_or_else(|_| "UNSET (real ~/Library)".into())
+                );
+                true
+            }
+            #[cfg(not(feature = "ui-test"))]
+            {
+                let _ = library;
+                eprintln!("ui acceptance is unavailable in this build");
+                std::process::exit(2);
+            }
+        }
+    };
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(feature = "ui-test")]
+    let builder = if ui_acceptance {
+        builder
+            .plugin(tauri_plugin_wdio::init())
+            .plugin(tauri_plugin_wdio_webdriver::init())
+    } else {
+        builder
+    };
+    #[cfg(not(feature = "ui-test"))]
+    let builder = {
+        debug_assert!(!ui_acceptance);
+        builder
+    };
+
+    let builder = builder
+        .manage(StageOperations::default())
+        .manage(AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+        })
+        .setup(|app| {
+            use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+
+            // Accelerators are assigned only where they are unambiguous. Force Stop deliberately
+            // has none: it is host termination of a running guest, and a destructive verb should
+            // not be one keystroke away from a verb beside it in the same menu.
+            let start = MenuItemBuilder::with_id("mac.start", "Start")
+                .accelerator("CmdOrCtrl+Shift+R")
+                .build(app)?;
+            let shut_down = MenuItemBuilder::with_id("mac.shutdown", "Shut Down")
+                .accelerator("CmdOrCtrl+Shift+D")
+                .build(app)?;
+            let restart = MenuItemBuilder::with_id("mac.restart", "Restart").build(app)?;
+            let force_stop = MenuItemBuilder::with_id("mac.forcestop", "Force Stop").build(app)?;
+            // No accelerator. Cmd-comma is the macOS shortcut for APP settings, and it used to
+            // open a per-Mac document window instead -- see the IA spec, section 3.1.
+            let configure = MenuItemBuilder::with_id("mac.configure", "Mac Settings…").build(app)?;
+            let insert_disc =
+                MenuItemBuilder::with_id("devices.insertdisc", "Insert Disc…").build(app)?;
+            // No accelerator, matching insert_disc/eject_disc beside it -- none of the three
+            // optical-drive items claims a keystroke.
+            let software_library =
+                MenuItemBuilder::with_id("devices.softwarelibrary", "Software Library…")
+                    .build(app)?;
+            let eject_disc =
+                MenuItemBuilder::with_id("devices.ejectdisc", "Eject Disc").build(app)?;
+            let attach_work_disk =
+                MenuItemBuilder::with_id("devices.workdisk.attach", "Create Work Disk\u{2026}")
+                    .build(app)?;
+            let attach_writable_disk_image = MenuItemBuilder::with_id(
+                "devices.workdisk.attachimage",
+                "Attach Writable Disk Image\u{2026}",
+            )
+            .build(app)?;
+            let detach_work_disk =
+                MenuItemBuilder::with_id("devices.workdisk.detach", "Detach Work Disk")
+                    .build(app)?;
+            // No accelerator here on purpose. The release chord is owned by the `hotkey`
+            // pref (a bitmask, default Ctrl), which the in-guest overlay already derives its
+            // text from. Hardcoding Cmd-Shift-F5 gave the one verb three different spellings
+            // -- this item, the toolbar tooltip, and the overlay -- and put it one modifier
+            // from the system VoiceOver toggle, needing `fn` on every Mac shipped this decade.
+            let lock_input =
+                MenuItemBuilder::with_id("devices.lockinput", "Lock Input to Window").build(app)?;
+            let release_input =
+                MenuItemBuilder::with_id("devices.release", "Release Input").build(app)?;
+            let full_screen = MenuItemBuilder::with_id("view.fullscreen", "Full Screen")
+                .accelerator("CmdOrCtrl+Ctrl+F")
+                .build(app)?;
+
+            // Additional per-Mac and library verbs that previously existed only as buttons.
+            // The whole management layer was unreachable by keyboard or menu -- New Mac,
+            // Import, Duplicate, Show Files, Bug Report and Delete were Library buttons only.
+            let new_mac = MenuItemBuilder::with_id("file.newmac", "New Mac\u{2026}")
+                .accelerator("CmdOrCtrl+Shift+N")
+                .build(app)?;
+            let import_settings =
+                MenuItemBuilder::with_id("file.import", "Import SheepShaver Settings\u{2026}").build(app)?;
+            let open_mac = MenuItemBuilder::with_id("file.openmac", "Open Mac").build(app)?;
+            let rename = MenuItemBuilder::with_id("mac.rename", "Rename\u{2026}").build(app)?;
+            let duplicate = MenuItemBuilder::with_id("mac.duplicate", "Duplicate").build(app)?;
+            let show_files =
+                MenuItemBuilder::with_id("mac.showfiles", "Show Files in Finder").build(app)?;
+            let mark_installed =
+                MenuItemBuilder::with_id("mac.markinstalled", "Finish Installation\u{2026}")
+                    .build(app)?;
+            let boot_installer =
+                MenuItemBuilder::with_id("mac.bootinstaller", "Boot Installer Again").build(app)?;
+            // No accelerator, ever. It is the one verb that destroys a Mac and its disks, and
+            // it sits next to harmless neighbours.
+            let delete_mac = MenuItemBuilder::with_id("mac.delete", "Delete\u{2026}").build(app)?;
+            let emulator_window =
+                MenuItemBuilder::with_id("view.emulatorwindow", "Show Emulator Window")
+                    .build(app)?;
+            let hide_emulator_window =
+                MenuItemBuilder::with_id("view.hideemulatorwindow", "Hide Emulator Window")
+                    .build(app)?;
+            let inspector = MenuItemBuilder::with_id("view.inspector", "Inspector").build(app)?;
+            let shared_folder =
+                MenuItemBuilder::with_id("devices.sharedfolder", "Shared Folder\u{2026}")
+                    .build(app)?;
+            let bug_report =
+                MenuItemBuilder::with_id("help.bugreport", "Create Bug Report\u{2026}")
+                    .build(app)?;
+            // Feedback lives in Help on macOS -- Safari's Report an Issue, Xcode's Report an
+            // Issue -- not in File.
+            let help_faq = MenuItemBuilder::with_id("help.faq", "SheepStation Help").build(app)?;
+
+            // File is library-global; every Machine item acts on one Mac. Splitting on that
+            // line is what makes the target rule uniform.
+            let file_menu = SubmenuBuilder::new(app, "File")
+                .item(&new_mac)
+                .item(&import_settings)
+                .separator()
+                .item(&open_mac)
+                .item(&PredefinedMenuItem::close_window(app, None)?)
+                .build()?;
+
+            let machine_menu = SubmenuBuilder::new(app, "Machine")
+                .item(&start)
+                .item(&shut_down)
+                .item(&restart)
+                .separator()
+                .item(&force_stop)
+                .separator()
+                .item(&configure)
+                .item(&rename)
+                .item(&duplicate)
+                .item(&show_files)
+                .separator()
+                .item(&mark_installed)
+                .item(&boot_installer)
+                .separator()
+                .item(&delete_mac)
+                .build()?;
+
+            let view_menu = SubmenuBuilder::new(app, "View")
+                .item(&full_screen)
+                .separator()
+                .item(&emulator_window)
+                .item(&hide_emulator_window)
+                .item(&inspector)
+                .build()?;
+
+            // One submenu per device, each owning that device's whole lifecycle -- and, when
+            // the device cannot be used, saying why at the point the user asks rather than in
+            // a paragraph elsewhere. See the IA spec, section 3.9.3.
+            //
+            // The reason rows are built disabled and are added and removed by `sync_mac_menu`,
+            // because a permanently present empty row reads as a broken menu.
+            let optical_reason_item = MenuItemBuilder::with_id("devices.optical.reason", " ")
+                .enabled(false)
+                .build(app)?;
+            let work_disk_reason_item = MenuItemBuilder::with_id("devices.workdisk.reason", " ")
+                .enabled(false)
+                .build(app)?;
+            let shared_folder_reason_item =
+                MenuItemBuilder::with_id("devices.sharedfolder.reason", " ")
+                    .enabled(false)
+                    .build(app)?;
+
+            let insert_folder =
+                MenuItemBuilder::with_id("devices.insertfolder", "Insert Folder\u{2026}")
+                    .build(app)?;
+            let optical_menu = SubmenuBuilder::new(app, "Optical Drive")
+                .item(&insert_disc)
+                .item(&software_library)
+                .item(&insert_folder)
+                .item(&eject_disc)
+                .build()?;
+            let work_disk_menu = SubmenuBuilder::new(app, "Work Disk")
+                .item(&attach_work_disk)
+                .item(&attach_writable_disk_image)
+                .item(&detach_work_disk)
+                .build()?;
+            let shared_folder_menu = SubmenuBuilder::new(app, "Shared Folder")
+                .item(&shared_folder)
+                .build()?;
+
+            let devices_menu = SubmenuBuilder::new(app, "Devices")
+                .item(&optical_menu)
+                .item(&work_disk_menu)
+                .item(&shared_folder_menu)
+                .separator()
+                .item(&lock_input)
+                .item(&release_input)
+                .build()?;
+
+            let help_menu = SubmenuBuilder::new(app, "Help")
+                .item(&help_faq)
+                .separator()
+                .item(&bug_report)
+                .build()?;
+
+            let app_settings = MenuItemBuilder::with_id("app.settings", "Settings\u{2026}")
+                .accelerator("CmdOrCtrl+,")
+                .build(app)?;
+            let app_menu = SubmenuBuilder::new(app, "SheepStation")
+                .item(&PredefinedMenuItem::about(app, None, None)?)
+                .separator()
+                .item(&app_settings)
+                .separator()
+                .item(&PredefinedMenuItem::services(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::hide(app, None)?)
+                .item(&PredefinedMenuItem::hide_others(app, None)?)
+                .item(&PredefinedMenuItem::show_all(app, None)?)
+                .separator()
+                .item(
+                    &MenuItemBuilder::with_id("app.quit", "Quit SheepStation")
+                        .accelerator("CmdOrCtrl+Q")
+                        .build(app)?,
+                )
+                .build()?;
+            let edit_menu = SubmenuBuilder::new(app, "Edit")
+                .item(&PredefinedMenuItem::undo(app, None)?)
+                .item(&PredefinedMenuItem::redo(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::cut(app, None)?)
+                .item(&PredefinedMenuItem::copy(app, None)?)
+                .item(&PredefinedMenuItem::paste(app, None)?)
+                .item(&PredefinedMenuItem::select_all(app, None)?)
+                .build()?;
+            // No accelerator. Cmd-0 is a keystroke Classic Mac OS may want, and the host menu
+            // bar would take it before the guest ever saw it -- macOS dispatches menu key
+            // equivalents ahead of the responder chain. Reaching the Library is one click in
+            // the Window menu, which is a far smaller cost than silently eating a guest key.
+            let library = MenuItemBuilder::with_id("window.library", "Mac List").build(app)?;
+            let window_menu = SubmenuBuilder::new(app, "Window")
+                .item(&PredefinedMenuItem::minimize(app, None)?)
+                .item(&PredefinedMenuItem::close_window(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::bring_all_to_front(app, None)?)
+                .separator()
+                .item(&library)
+                .build()?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&app_menu)
+                .item(&file_menu)
+                .item(&edit_menu)
+                .item(&machine_menu)
+                .item(&view_menu)
+                .item(&devices_menu)
+                .item(&window_menu)
+                .item(&help_menu)
+                .build()?;
+            app.set_menu(menu)?;
+
+            app.manage(MacMenuItems {
+                start,
+                shut_down,
+                restart,
+                force_stop,
+                configure,
+                insert_disc,
+                software_library,
+                insert_folder,
+                eject_disc,
+                attach_work_disk,
+                attach_writable_disk_image,
+                detach_work_disk,
+                lock_input,
+                release_input,
+                full_screen,
+                edit_menu,
+                open_mac,
+                rename,
+                duplicate,
+                show_files,
+                mark_installed,
+                boot_installer,
+                delete_mac,
+                emulator_window,
+                hide_emulator_window,
+                inspector,
+                shared_folder,
+                bug_report,
+                optical_menu,
+                optical_reason_item,
+                work_disk_menu,
+                work_disk_reason_item,
+                shared_folder_menu,
+                shared_folder_reason_item,
+                window_menu: window_menu.clone(),
+                window_items: std::sync::Mutex::new(Vec::new()),
+            });
+
+            // The menu acts on the front window, so the command goes to the focused window and is
+            // dispatched by the same handler its buttons use -- the menu adds a route, not a
+            // second implementation.
+            app.on_menu_event(|app, event| {
+                let id = event.id().0.clone();
+                if id == "window.library" {
+                    show_library_window(app);
+                    return;
+                }
+                if let Some(label) = id.strip_prefix("window.focus.") {
+                    // Raise the running Mac's SDL3 window, or focus a webview if one matches.
+                    let pid = {
+                        let app_state = app.state::<AppState>();
+                        let mut running = app_state.running.lock().unwrap_or_else(|e| e.into_inner());
+                        if running.contains_key(label) && ensure_rpc(&mut running, label).is_ok() {
+                            if let Some(vm) = running.get_mut(label) {
+                                let _ = vm.rpc.as_mut().unwrap().raise_window(None);
+                                Some(if vm.managed_by_sheep {
+                                    managed_emulator_pid(label, vm.child.id()).unwrap_or(vm.child.id())
+                                } else {
+                                    vm.child.id()
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(pid) = pid {
+                        let _ = activate_macos_process_pid(pid);
+                    } else if let Some(window) = app.get_webview_window(label) {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                    return;
+                }
+                if matches!(id.as_str(), "app.settings" | "file.import" | "file.newmac" | "help.faq") {
+                    // App-global: it must work with every window minimised and the app
+                    // activated from the Dock, which is exactly when no window is focused.
+                    //
+                    // Import also belongs to the Library, even while Help is focused.
+                    // Emit to the Library alone: every window listens for menu-command,
+                    // so an app-wide broadcast had the Library
+                    // and every open Console each racing to create the same single window, and
+                    // whichever lost got "a window with label `app-settings` already exists".
+                    show_library_window_for_command(app, Some(&id));
+                    return;
+                }
+                if id == "app.quit" {
+                    // Programmatic exit, so ExitRequested carries a code and the keep-alive below
+                    // stands aside. Quit is a decision; closing a window is not.
+                    app.exit(0);
+                    return;
+                }
+                if !frontend_menu_command(&id) {
+                    return;
+                }
+                let target = app
+                    .webview_windows()
+                    .into_iter()
+                    .find(|(_, window)| window.is_focused().unwrap_or(false))
+                    .map(|(_, window)| window);
+                if let Some(window) = target {
+                    let _ = window.emit("menu-command", id);
+                } else {
+                    let (sdl3_vm_id, reaped_threads) = {
+                        let app_state = app.state::<AppState>();
+                        let preferred = app_state
+                            .last_focused_sdl3_vm_id
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone());
+                        let mut running = app_state
+                            .running
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let (_, threads) = refresh_running_vms_collecting(&mut running, &app_state.inspector);
+                        let found = preferred
+                            .filter(|vm_id| {
+                                running.get(vm_id).is_some_and(|vm| {
+                                    vm.console_transport == vm::ConsoleTransport::Sdl3
+                                })
+                            })
+                            .or_else(|| {
+                                let mut ids: Vec<_> = running
+                                    .iter()
+                                    .filter(|(_, vm)| {
+                                        vm.console_transport == vm::ConsoleTransport::Sdl3
+                                    })
+                                    .map(|(vm_id, _)| vm_id.clone())
+                                    .collect();
+                                ids.sort();
+                                ids.into_iter().next()
+                            });
+                        (found, threads)
+                    };
+                    join_reaped_threads(reaped_threads);
+                    if let Some(vm_id) = sdl3_vm_id {
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            let _ = main_win.emit(
+                                "sdl3-menu-command",
+                                serde_json::json!({ "id": vm_id, "menuId": id }),
+                            );
+                        }
+                    }
+                }
+            });
+            Ok(())
+        });
+
+    #[cfg(feature = "ui-test")]
+    let builder = builder.invoke_handler(silicon_sheep_invoke_handler![
+        ui_acceptance_identity,
+        ui_test_send_sdl3_pointer,
+        ui_test_send_sdl3_button,
+        ui_test_send_sdl3_key
+    ]);
+    #[cfg(not(feature = "ui-test"))]
+    let builder = builder.invoke_handler(silicon_sheep_invoke_handler![]);
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while building SheepStation")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            match event {
+                // Clicking the Dock icon is the first thing a Mac user tries after closing a
+                // window, and until now it did nothing.
+                tauri::RunEvent::Reopen { .. } => show_library_window(app),
+                // Closing the last window must not end the session. tao exits when the window
+                // count reaches zero, which on macOS is wrong twice over: the app vanishes from
+                // the Dock, and with it the menu bar that is the only remaining way back.
+                //
+                // `code` is None only for a user-driven exit -- closing windows -- and Some for a
+                // programmatic one. Quit is explicit (app.quit calls app.exit(0)), so this cannot
+                // make the app unquittable: that path always carries a code.
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } => api.prevent_exit(),
+                _ => {}
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (app, event);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_observe_samepid_restart_cli_acceptance() {
+        let run_id = AtomicU64::new(1);
+        let next_run_id = AtomicU64::new(2);
+        let status = Mutex::new(GuestVmRuntimeStatus {
+            run_id: 1,
+            requested: false,
+            observed: true,
+            observation: Some("gen1".into()),
+            vm_state: Some("vm-on".into()),
+            vm_policy: Some("guest-controlled".into()),
+        });
+        let watch = Mutex::new(shutdown_watch::ShutdownWatch::default());
+        let mut witness = native_target::NativeTargetWitness::new(
+            native_target::NativeTarget::MacOs922,
+        );
+
+        assert!(!observe_samepid_restart(
+            "unrelated line",
+            &run_id,
+            &next_run_id,
+            &status,
+            &watch,
+            &mut witness,
+            None,
+            "vm-test",
+        ));
+        assert_eq!(run_id.load(Ordering::Acquire), 1);
+
+        assert!(observe_samepid_restart(
+            "[RESTART] machine reset/rebind complete",
+            &run_id,
+            &next_run_id,
+            &status,
+            &watch,
+            &mut witness,
+            None,
+            "vm-test",
+        ));
+        assert_eq!(run_id.load(Ordering::Acquire), 2);
+        let st = status.lock().unwrap();
+        assert_eq!(st.run_id, 2);
+        assert!(!st.observed);
+        assert!(st.observation.is_none());
+        assert!(st.vm_state.is_none());
+        assert_eq!(st.vm_policy.as_deref(), Some("guest-controlled"));
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn ui_acceptance_identity_fails_when_acceptance_library_is_unset() {
+        let err = ui_acceptance_identity().unwrap_err();
+        assert!(
+            err.contains("not configured"),
+            "expected fail-closed error when acceptance library is unset, got: {err}"
+        );
+        assert!(require_ui_acceptance_configured().is_err());
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn ui_acceptance_identity_reports_canonical_library_and_pid() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-ui-identity-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "tests::ui_acceptance_identity_reports_canonical_library_and_pid_worker",
+                "--nocapture",
+            ])
+            .env("NS_TEST_UI_ACCEPTANCE_IDENTITY_ROOT", &root)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            output.status.success(),
+            "identity worker failed: status={} stdout={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    #[ignore = "isolated process so ACCEPTANCE_DIR_OVERRIDE does not leak across tests"]
+    fn ui_acceptance_identity_reports_canonical_library_and_pid_worker() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("NS_TEST_UI_ACCEPTANCE_IDENTITY_ROOT").unwrap(),
+        );
+        let real_target = root.join("real-vms");
+        let symlink_path = root.join("link-vms");
+        std::fs::create_dir_all(&real_target).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_target, &symlink_path).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(&symlink_path).unwrap();
+
+        let expected = vm::set_acceptance_vm_library(symlink_path).unwrap();
+        let identity = ui_acceptance_identity().unwrap();
+        assert_eq!(identity.library, expected.to_string_lossy());
+        assert_eq!(identity.pid, std::process::id());
+        let json = serde_json::to_value(&identity).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "library": expected.to_string_lossy(),
+                "pid": std::process::id(),
+            })
+        );
+    }
+
+    // #3712: staging always names the cache this app reports and clears, which follows the
+    // (isolated) library rather than the user's real Application Support folder.
+    #[test]
+    fn test_staging_names_the_library_staged_cache() {
+        let root_dir = std::env::temp_dir().join(format!("ns-staged-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        std::fs::create_dir_all(&library).expect("library");
+        vm::test_with_library_root(&library, || {
+            let cache = staged_cache_dir();
+            assert_eq!(cache, root_dir.join("staged"));
+            let stage = stage_software_args("/media/disc.iso".into(), Some("Disc".into()), &cache);
+            let at = stage.iter().position(|a| a == "--cache-dir").expect("--cache-dir");
+            assert_eq!(stage[at + 1], cache.to_string_lossy());
+            assert_eq!(&stage[..2], &["stage".to_string(), "/media/disc.iso".to_string()]);
+            assert!(stage.ends_with(&["--volume-name".to_string(), "Disc".to_string()]));
+            let resolve = catalog_resolve_args("entry".into(), &cache);
+            let at = resolve.iter().position(|a| a == "--cache-dir").expect("--cache-dir");
+            assert_eq!(resolve[at + 1], cache.to_string_lossy());
+        });
+    }
+
+    // #3712: for a normal launch the cache is unchanged -- the same folder `sheep stage` used by
+    // default (DEFAULT_STAGE_CACHE in SheepShaver/tools/sheep), so real users see no difference.
+    // macOS only: the equivalence is a property of macOS's data dir (~/Library/Application
+    // Support), which is where `sheep` hard-codes its default. SheepStation ships for macOS; on
+    // Linux CI the app's data dir is ~/.local/share, and there passing --cache-dir simply makes
+    // staging use the same folder the app already reports and clears.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_default_staged_cache_is_sheeps_own_default() {
+        // The real function with no library override in force, against `sheep`'s own default
+        // (DEFAULT_STAGE_CACHE = Path.home() / "Library" / "Application Support" / "SheepStation"
+        // / "staged"), so a normal launch stages exactly where it always did.
+        let sheep = include_str!("../../../SheepShaver/tools/sheep");
+        let parts = ["Library", "Application Support", "SheepStation", "staged"];
+        let python = format!("DEFAULT_STAGE_CACHE = Path.home() / {}",
+            parts.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(" / "));
+        assert!(sheep.contains(&python), "sheep's DEFAULT_STAGE_CACHE changed: {python}");
+        let mut sheep_default = dirs::home_dir().expect("home dir");
+        for part in parts { sheep_default.push(part); }
+        vm::test_without_library_override(|| {
+            assert_eq!(staged_cache_dir(), sheep_default);
+        });
+    }
+
+    #[test]
+    fn test_rpc_ui_snapshot_releases_running_lock_during_io() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-ui-snapshot-lock-{}",
+            std::process::id()
+        ));
+        let socket_path = std::path::PathBuf::from(format!(
+            "/tmp/ns-ui-snap-{}.sock",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root_dir);
+        let _ = fs::remove_file(&socket_path);
+        struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+                let _ = fs::remove_file(&self.1);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone(), socket_path.clone());
+
+        let library = root_dir.join("VMs");
+        let vm_id = "snapshot-lock-test.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).expect("vm dir");
+        let listener = UnixListener::bind(&socket_path).expect("bind rpc socket");
+        fs::write(vm_dir.join("rpc_socket"), socket_path.to_string_lossy().as_bytes())
+            .expect("write rpc_socket");
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(AppState {
+                running: Mutex::new(HashMap::new()),
+                inspector: Arc::new(Mutex::new(HashMap::new())),
+                next_run_id: Arc::new(AtomicU64::new(1)),
+                su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+                last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            });
+
+            assert_eq!(
+                rpc_ui_snapshot_for_state(vm_id, &state).unwrap_err(),
+                "That Mac is not running"
+            );
+
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("dummy child");
+            let lease = vm::lock_storage(vm_id).expect("storage lock");
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                },
+            );
+
+            let state_srv = Arc::clone(&state);
+            let payload = br#"{"schemaVersion":1,"frontApp":"Finder"}"#;
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req = [0u8; 12];
+                stream.read_exact(&mut req).expect("read rpc frame");
+                let method = i32::from_be_bytes(req[4..8].try_into().unwrap());
+                assert_eq!(method, rpc_client::METHOD_UI_SNAPSHOT);
+
+                // While the client is blocked awaiting our reply, state.running must NOT be locked.
+                let lock_free = state_srv.running.try_lock().is_ok();
+
+                for word in [-3003i32, -2004i32, payload.len() as i32] {
+                    stream.write_all(&word.to_be_bytes()).expect("write header");
+                }
+                stream.write_all(payload).expect("write payload");
+                stream.write_all(&(-3002i32).to_be_bytes()).expect("write ack");
+                lock_free
+            });
+
+            let result = rpc_ui_snapshot_for_state(vm_id, &state).expect("snapshot");
+            let lock_free_during_io = server.join().expect("server join");
+            assert!(
+                lock_free_during_io,
+                "state.running.lock() must not be held across blocking UDS I/O"
+            );
+            assert_eq!(result, std::str::from_utf8(payload).unwrap());
+
+            let mut running = state.running.lock().unwrap();
+            let mut rv = running.remove(vm_id).unwrap();
+            assert!(!rv.rpc_borrowed);
+            assert!(rv.rpc.is_some());
+            let _ = rv.child.wait();
+        });
+    }
+}

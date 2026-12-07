@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.16)
+project(SheepStationGuestToolsLauncher C)
+
+# Built only inside the pinned Retro68 image, by the guest-tools-launcher target
+# in SheepShaver/mk/host-tools.mk. Products are PowerPC CFM applications; Mac OS 9.2.2 is PPC-only.
+# Creator NSGT is SheepStation Guest Tools' own; nothing registers documents to it.
+function(add_guest_tool target)
+    add_application(${target} ${ARGN} TYPE APPL CREATOR NSGT)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    # StandardAlert lives in AppearanceLib (Mac OS 8.5 and later; 9.2.2 has it).
+    target_link_libraries(${target} AppearanceLib)
+endfunction()
+
+# Design and guest results: docs/dev/SHEEPSSL-BRIDGE-SPIKE.md, "The Install Certificate program".
+add_guest_tool(InstallCertificate
+    install_certificate.c
+    install_certificate.r)
+
+add_guest_tool(SetTimeZone
+    set_time_zone.c
+    set_time_zone.r)
+
+add_guest_tool(NetworkCheck
+    network_check.c
+    network_check.r)
+
+add_guest_tool(SharedFolderHelper
+    shared_folder_helper.c
+    shared_folder_helper.r)
+
+add_guest_tool(GuestSystemReport
+    guest_system_report.c
+    guest_system_report.r)
+
+add_guest_tool(SetupGuestTools
+    setup_guest_tools.c
+    setup_guest_tools.r)
+
+add_guest_tool(OpenStartPage
+    open_start_page.c
+    open_start_page.r)

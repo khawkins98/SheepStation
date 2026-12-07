@@ -1,1 +1,1 @@
-../../../BasiliskII/src/CrossPlatform/video_blit.h
+../../../shared/CrossPlatform/video_blit.h

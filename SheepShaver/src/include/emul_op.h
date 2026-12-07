@@ -21,12 +21,21 @@
 #ifndef EMUL_OP_H
 #define EMUL_OP_H
 
+#include "emul_op_catalog.h"
+
 // PowerPC opcodes
 const uint32 POWERPC_NOP = 0x60000000;
 const uint32 POWERPC_ILLEGAL = 0x00000000;
 const uint32 POWERPC_BLR = 0x4e800020;
 const uint32 POWERPC_BCTR = 0x4e800420;
 const uint32 POWERPC_EMUL_OP = 0x18000000;	// Base opcode for EMUL_OP opcodes (only used with PPC emulation)
+/* Reserved PPC-only selector outside the 68k EMUL_OP catalog.  Keeping it out
+ * of OP_MAX leaves the legacy/paravirtual dispatch table byte-identical. */
+const uint32 PPC_OP_NW_VM_PAGE_COORD = 60;
+const uint32 PPC_OP_NW_VM_LOOKUP_COORD = 59;
+const uint32 PPC_OP_NW_VM_ARRAY_COORD = 58;
+const uint32 PPC_OP_NW_VM_SELECTOR17_COORD = 57;
+const uint32 PPC_OP_NW_VM_SHADOW_PUBLISH = 56;
 
 // 68k opcodes
 const uint16 M68K_ILLEGAL = 0x4afc;
@@ -49,12 +58,31 @@ enum {	// Selectors for EMUL_OP opcodes
 	OP_SCSI_DISPATCH, OP_SCSI_ATOMIC,
 	OP_CHECK_SYSV, OP_NTRB_17_PATCH, OP_NTRB_17_PATCH2, OP_NTRB_17_PATCH3, OP_NTRB_17_PATCH4, OP_CHECKLOAD,
 	OP_EXTFS_COMM, OP_EXTFS_HFS, OP_IDLE_TIME, OP_IDLE_TIME_2,
+	OP_POWEROFF,
+	OP_IRQ_NW,  // new opcodes go here (append only — inserting before existing entries shifts their values)
 	OP_MAX
 };
+static_assert(OP_MAX == M68K_EMUL_OP_SELECTOR_COUNT,
+	"update M68K_EMUL_OP_SELECTOR_COUNT when appending an EmulOp selector");
+static_assert(OP_ADBOP == M68K_EMUL_SELECTOR_ADBOP &&
+	OP_INSTIME == M68K_EMUL_SELECTOR_INSTIME &&
+	OP_RMVTIME == M68K_EMUL_SELECTOR_RMVTIME &&
+	OP_PRIMETIME == M68K_EMUL_SELECTOR_PRIMETIME &&
+	OP_MICROSECONDS == M68K_EMUL_SELECTOR_MICROSECONDS &&
+	OP_ZERO_SCRAP == M68K_EMUL_SELECTOR_ZERO_SCRAP &&
+	OP_PUT_SCRAP == M68K_EMUL_SELECTOR_PUT_SCRAP &&
+	OP_GET_SCRAP == M68K_EMUL_SELECTOR_GET_SCRAP &&
+	OP_SCSI_DISPATCH == M68K_EMUL_SELECTOR_SCSI_DISPATCH &&
+	OP_SCSI_ATOMIC == M68K_EMUL_SELECTOR_SCSI_ATOMIC &&
+	OP_CHECKLOAD == M68K_EMUL_SELECTOR_CHECKLOAD &&
+	OP_IDLE_TIME == M68K_EMUL_SELECTOR_IDLE_TIME &&
+	OP_IDLE_TIME_2 == M68K_EMUL_SELECTOR_IDLE_TIME_2 &&
+	OP_POWEROFF == M68K_EMUL_SELECTOR_POWEROFF,
+	"update emul_op_catalog.h when changing planner-visible selector indexes");
 const uint16 M68K_EMUL_RETURN = 0xfe40;	// Extended opcodes
 const uint16 M68K_EXEC_RETURN = 0xfe41;
 const uint16 M68K_EXEC_NATIVE = 0xfe42;
-const uint16 M68K_EMUL_BREAK = 0xfe43;
+const uint16 M68K_EMUL_BREAK = M68K_EMUL_OPCODE_BASE;
 const uint16 M68K_EMUL_OP_XPRAM1 = M68K_EMUL_BREAK + OP_XPRAM1;
 const uint16 M68K_EMUL_OP_XPRAM2 = M68K_EMUL_BREAK + OP_XPRAM2;
 const uint16 M68K_EMUL_OP_XPRAM3 = M68K_EMUL_BREAK + OP_XPRAM3;
@@ -95,6 +123,7 @@ const uint16 M68K_EMUL_OP_INSTALL_DRIVERS = M68K_EMUL_BREAK + OP_INSTALL_DRIVERS
 const uint16 M68K_EMUL_OP_NAME_REGISTRY = M68K_EMUL_BREAK + OP_NAME_REGISTRY;
 const uint16 M68K_EMUL_OP_RESET = M68K_EMUL_BREAK + OP_RESET;
 const uint16 M68K_EMUL_OP_IRQ = M68K_EMUL_BREAK + OP_IRQ;
+const uint16 M68K_EMUL_OP_IRQ_NW = M68K_EMUL_BREAK + OP_IRQ_NW;
 const uint16 M68K_EMUL_OP_SCSI_DISPATCH = M68K_EMUL_BREAK + OP_SCSI_DISPATCH;
 const uint16 M68K_EMUL_OP_SCSI_ATOMIC = M68K_EMUL_BREAK + OP_SCSI_ATOMIC;
 const uint16 M68K_EMUL_OP_CHECK_SYSV = M68K_EMUL_BREAK + OP_CHECK_SYSV;
@@ -107,7 +136,25 @@ const uint16 M68K_EMUL_OP_EXTFS_COMM = M68K_EMUL_BREAK + OP_EXTFS_COMM;
 const uint16 M68K_EMUL_OP_EXTFS_HFS = M68K_EMUL_BREAK + OP_EXTFS_HFS;
 const uint16 M68K_EMUL_OP_IDLE_TIME = M68K_EMUL_BREAK + OP_IDLE_TIME;
 const uint16 M68K_EMUL_OP_IDLE_TIME_2 = M68K_EMUL_BREAK + OP_IDLE_TIME_2;
+const uint16 M68K_EMUL_OP_POWEROFF = M68K_EMUL_BREAK + OP_POWEROFF;
 
 extern "C" void EmulOp(M68kRegisters *r, uint32 pc, int selector);
+extern "C" void EmulOpResetGuestServices(void);
+// True only after Finder/window state has remained settled for the same
+// two-second boundary that publishes [READY]. Runtime integrations use this to
+// avoid calling task-level managers during boot's own reconfiguration.
+extern bool EmulOpGuestDesktopReady(void);
+
+// NS_M18_MEM_PRUNE — arm a one-shot guest-reclaim prune from an external hook
+// (e.g. a JIT block-entry PC hook for the #194 System-load). The pending flag
+// is consumed at the next Level-1 interrupt EMUL_OP, in legal EMUL_OP mode.
+extern "C" void M18MemPruneArm(void);
+extern "C" void ns_reset_boot_observers(void);
+extern "C" void ns_nw_vm_range_adapter_arm(uint32 continuation);
+extern "C" bool ns_nw_vm_range_adapter_consume(uint32 pc);
+extern "C" bool ns_nw_vm_range_adapter_restore_once(void);
+extern "C" void ns_nw_vm_provider_page_arm(uint32 continuation);
+extern "C" bool ns_nw_vm_provider_page_consume(uint32 pc);
+extern "C" void ns_nw_vm_provider_page_install_reset(void);
 
 #endif

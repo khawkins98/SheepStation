@@ -1,0 +1,55 @@
+name: Cancel runs of a closed PR
+
+# WHY (technical): the heavy workflows cancel a superseded run only when a newer push arrives in
+# the same concurrency group.  Nothing cancelled a pull request's queued or running jobs when the
+# PR merged or closed, so the two `contabo` runners kept working through runs nobody would read.
+# On 2026-11-19 one of them spent its slot on the tool tests of a PR merged two hours earlier while
+# open PRs waited two and a half hours.
+# WHY (plain): once a PR has landed or been abandoned, its test runs are wasted runner time.
+# What this does NOT do: it does not touch runs triggered by the push to main that a merge
+# produces (event `push`). It never runs for a PR from a fork: the job's same-repo guard skips
+# it (#3646), so a fork PR's runs are not cancelled here.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write  # cancels the closed PR's queued and running workflow runs
+  contents: read
+
+jobs:
+  cancel:
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, contabo-short]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const headRepo = pr.head.repo ? pr.head.repo.id : null;
+            let cancelled = 0, refused = 0;
+            for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                owner, repo, event: 'pull_request', status, branch: pr.head.ref, per_page: 100,
+              });
+              for (const run of runs) {
+                if (run.id === context.runId) continue;
+                // Same branch name in a different repository is a different PR.
+                if (headRepo !== null && run.head_repository && run.head_repository.id !== headRepo) continue;
+                try {
+                  await github.rest.actions.cancelWorkflowRun({ owner, repo, run_id: run.id });
+                  cancelled++;
+                  core.info(`cancelled ${run.name} #${run.run_number} (${run.status}) at ${run.head_sha.slice(0, 9)}`);
+                } catch (error) {
+                  refused++;
+                  core.warning(`could not cancel run ${run.id}: ${error.message}`);
+                }
+              }
+            }
+            core.notice(`PR #${pr.number} closed (merged=${pr.merged}): cancelled ${cancelled} run(s), ${refused} refused`);

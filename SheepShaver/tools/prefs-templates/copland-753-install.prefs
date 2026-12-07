@@ -1,0 +1,15 @@
+# #995 System 7.5.3 staging. Mac OS 8.6 is only the installer host; the second writable
+# disk is the fresh Copland target. The Apple-derived carrier stays read-only.
+machine paravirtual
+rom @asset:rom-copland-tnt@
+disk @asset:disk-macos86@
+disk @asset:disk-copland-spike@
+disk *@asset:system-753-install@
+ramsize 64M
+jitcachesize 64M
+screen win/800/600
+nosound true
+bootdriver 0
+nocdrom true
+vncserver true
+vncport 5999

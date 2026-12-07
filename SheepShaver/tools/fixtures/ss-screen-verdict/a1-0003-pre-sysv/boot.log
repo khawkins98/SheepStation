@@ -1,0 +1,24 @@
+# excerpt of /Users/Shared/macemu/dumps/i1760-census-20260923/A1/boot.log -- only the lines ss-screen-verdict.py reads ([SYSV], [READY], [UI-AUTH] RECORD prefix, candidate_AF0), original order
+[UI-AUTH] RECORD phase=0 kind=STATE index=0 ns=229195767154000 witness=1 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0000
+[UI-AUTH] RECORD phase=0 kind=STATE index=1 ns=229195867198000 witness=1044481 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=0 kind=STATE index=2 ns=229198691210000 witness=39976492 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=0 kind=LAST_SAMPLED_STATE index=0 ns=229199120014000 witness=45768236 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=0 kind=ROM index=0 ns=229197530935000 witness=24284716 ...(trimmed)
+[UI-AUTH] RECORD phase=0 kind=LAST_SAMPLED_ROM index=0 ns=229197530935000 witness=24284716 ...(trimmed)
+[UI-AUTH] RECORD phase=0 kind=FIRST_IN_BAND index=0 ns=229197530935000 witness=24284716 ...(trimmed)
+[UI-AUTH] RECORD phase=1 kind=STATE index=0 ns=229199350219000 witness=1 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=1 kind=STATE index=1 ns=229209104835000 witness=77901825 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=1 kind=STATE index=2 ns=229308592117000 witness=515727361 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=ffff
+[UI-AUTH] RECORD phase=1 kind=STATE index=3 ns=229516273923000 witness=935432193 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0003
+[UI-AUTH] RECORD phase=1 kind=LAST_SAMPLED_STATE index=0 ns=230093667857000 witness=4294500353 ...(trimmed)
+[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 status=1 domain=1 hex=0003
+[UI-AUTH] RECORD phase=1 kind=ROM index=0 ns=229199350219000 witness=1 ...(trimmed)
+[UI-AUTH] RECORD phase=1 kind=LAST_SAMPLED_ROM index=0 ns=229199350219000 witness=1 ...(trimmed)

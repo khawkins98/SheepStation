@@ -1,1 +1,1 @@
-../../../BasiliskII/src/dummy/prefs_editor_dummy.cpp
+../../../shared/dummy/prefs_editor_dummy.cpp

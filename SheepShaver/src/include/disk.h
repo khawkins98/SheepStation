@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/disk.h
+../../../shared/include/disk.h

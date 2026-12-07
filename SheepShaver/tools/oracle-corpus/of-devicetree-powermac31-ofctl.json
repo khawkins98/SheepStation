@@ -1,0 +1,132 @@
+{
+  "_meta": {
+    "what": "TIER-0 exact-machine OF reference: a COMPLETE raw Open Firmware device-tree dump (`ofctl -p`) from a genuine PowerMac3,1 -- OUR EXACT TARGET MACHINE. 89 nodes / 709 properties: the real Apple OF3 property cache, not an IOKit-mirrored or QEMU/OpenBIOS-decoded view. This is the single most authoritative OF reference in the corpus; it OUTRANKS the SysInfo (IOKit-derived, one-step-removed) tier and the PowerBook5,6 sibling and OpenBIOS shape-only tiers.",
+    "why": "The prior best exact-machine reference (of-devicetree-powermac31-sysinfo.json) was Mac OS X IOKit-derived (one step removed from the boot-time OF tree) and covered only ~4 categories. This is a literal `ofctl -p` transcript of the raw OF `finddevice`/`getprop` property cache -- it exposes the mac-io / PCI / chosen / rom / aliases / options / nvram / interrupt-controller subtrees against real hardware for the first time. Used to audit OF-CI faithfulness (openfirmware_ci.cpp) and, specifically, to VALIDATE the #201 prop-parcel matcher chain (device_type/compatible on the Core99 carriers) against genuine hardware.",
+    "provenance": "NetBSD `ofctl -p` output from a real PowerMac3,1 ('Sawtooth', Power Mac G4 AGP Graphics), G4 7400 @450MHz, BootROM 4.2.8f1 / OpenFirmware 3. Posted by Donald Lee to the NetBSD port-macppc mailing list, 2010-11-29. Source: http://mail-index.netbsd.org/port-macppc/2010/11/30/msg001285.html . Fetched 2026-07-11 (issue #212/#213/#194, PR #211).",
+    "attribution": "NetBSD `ofctl -p`, factual device-tree data, reference-only, no code-port. This is publicly-posted hardware device-tree FACTS (property names + cell encodings), not software -- used purely as an observation oracle. No license concern (facts, not copyrightable code). Cite the mailing-list post + author (Donald Lee) if quoted.",
+    "CAVEAT_raw_OF_but_this_unit": "This IS a raw pre-boot OF property cache (the gold standard -- better than SysInfo/IOKit). Two unit-specific caveats: (1) this particular machine carries a FirmTek Tempo (Ultra-Tek133P+ / PDC20269) PCI IDE add-in card and boots NetBSD -- so /options and a few PCI nodes reflect that config, and mac-io is enumerated BEHIND a DEC21154 P2P bridge at /pci@f2000000/pci-bridge@d/mac-io@7 (see PATH-STRUCTURE note below); (2) machine_specific:true marks per-unit scalars (clock/timebase/cpu-version-revision, memory bank layout, ihandle values, serial-number, nvram/options contents) that legitimately differ from our emulator config. Values NOT marked machine_specific (device_type, compatible, cell counts, cache geometry, the machine-identity strings) are EXACT-MATCH fidelity targets.",
+    "PATH_STRUCTURE_divergence": "MEASURED: on this genuine Sawtooth the raw OF tree places mac-io BEHIND a PCI-PCI bridge: /pci@f2000000/pci-bridge@d/mac-io@7 (and nvram at the ROOT as /nvram@fff04000, aliased). Our OF-CI (and the SysInfo tier) flatten mac-io to /pci@f2000000/mac-io@c and put nvram under mac-io. The two REAL PowerMac3,1 sources DISAGREE on the mac-io path (raw-OF here=pci-bridge@d/mac-io@7 vs SysInfo/IOKit=mac-io@c) -- likely a board-revision / IOKit-renumbering artifact, so the exact unit-address is NOT a hard fidelity target. For the audit, nodes below are keyed at OUR served paths (e.g. /pci@f2000000/mac-io@c) so the tool can compare device_type/compatible/cells; the real raw-OF path is recorded in each node's note. The prop-parcel matcher keys on device_type+compatible, NOT the exact path, so the path divergence is NOT itself a #201 gate.",
+    "format": "same schema as of-devicetree-realmac.json / of-devicetree-901.json / of-devicetree-powermac31-sysinfo.json. Node keys chosen for of-diff.py path-intersection with our HEAVY served tree; raw-OF path in note. string props (model/compatible) carry `text` (value_hex null); scalar/enum props carry `value_hex`.",
+    "_coverage": "root identity+device_type, /cpus + cpu0 + l2-cache geometry, /chosen, /memory, /openprom, /rom (+ device_type finding), /pci host + #cells + uni-north compatible, mac-io (Keylargo) + cells, interrupt-controller (open-pic), nvram, and the #201 prop-parcel carrier chain (uni-north/pci, keylargo/mac-io, keylargo-ata, gmac-vs-apple21143, via-pmu/cuda). MORE COMPLETE than the SysInfo tier (which had 4 nodes)."
+  },
+  "nodes": {
+    "/": {
+      "props": {
+        "name": {"value_hex": "6465766963652d7472656500", "len": 12, "note": "name='device-tree'. Raw-OF node header prints '/device-tree'; of-diff keys root as '/'. Matches ours."},
+        "device_type": {"value_hex": "626f6f74726f6d00", "len": 8, "note": "FINDING (b) CONFIRMED FAITHFUL: real root device_type='bootrom'. We ALREADY serve exactly this (heavy-of-dt sample: root device_type len=8 val=626f6f74726f6d00). MATCH -- no gap. (openfirmware_ci.cpp:636 node_add_str(root,'device_type','bootrom'.) Note /openprom separately carries device_type='BootROM' capital-B -- a DIFFERENT node, do not conflate.)"},
+        "model": {"value_hex": null, "len": 12, "text": "PowerMac3,1", "note": "EXACT MATCH -- this IS our target machine. Raw dump literal: model 'PowerMac3,1'."},
+        "compatible": {"value_hex": null, "text": "PowerMac3,1\\0MacRISC2\\0MacRISC\\0Power Macintosh\\0", "note": "EXACT MATCH (4 tokens). Raw dump literal: 'PowerMac3,1' / 'MacRISC2' / 'MacRISC' / 'Power Macintosh'. Confirms the #213 4-token fix against genuine RAW OF (previously only IOKit-derived)."},
+        "#address-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH."},
+        "#size-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH."},
+        "clock-frequency": {"value_hex": "05f03e4d", "len": 4, "machine_specific": true, "note": "99.630MHz on this unit; ours 05f5e100 (100MHz). Per-unit bus clock -- expected-differ."}
+      }
+    },
+    "/cpus": {
+      "props": {
+        "name": {"value_hex": "6370757300", "len": 5, "note": "MATCH."},
+        "#address-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH."},
+        "#size-cells": {"value_hex": "00000000", "len": 4, "note": "Real /cpus serves #size-cells=0. We omit it on /cpus (served /cpus = name + #address-cells only). Minor completeness gap, LOW impact (container node)."}
+      }
+    },
+    "/cpus/PowerPC,G4@0": {
+      "props": {
+        "device_type": {"value_hex": "63707500", "len": 4, "note": "MATCH device_type='cpu'."},
+        "cpu-version": {"value_hex": "000c0206", "len": 4, "machine_specific": true, "note": "PVR 000c0206 = 7400 rev 2.6 on this unit; ours 000c0000 (generic 7400, no revision). Real Apple firmware DOES populate the revision nibbles -- per-silicon, expected-differ."},
+        "d-cache-size": {"value_hex": "00008000", "len": 4, "note": "MATCH (32K)."},
+        "i-cache-size": {"value_hex": "00008000", "len": 4, "note": "MATCH (32K)."},
+        "d-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "MATCH (32)."},
+        "i-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "MATCH (32)."},
+        "d-cache-sets": {"value_hex": "00000080", "len": 4, "note": "MATCH."},
+        "i-cache-sets": {"value_hex": "00000080", "len": 4, "note": "MATCH."},
+        "tlb-size": {"value_hex": "00000080", "len": 4, "note": "MATCH (128)."},
+        "tlb-sets": {"value_hex": "00000040", "len": 4, "note": "MATCH."},
+        "reservation-granule-size": {"value_hex": "00000020", "len": 4, "note": "MATCH (32)."},
+        "reg": {"value_hex": "00000000", "len": 4, "note": "MATCH."},
+        "clock-frequency": {"value_hex": "1ad27480", "len": 4, "machine_specific": true, "note": "450MHz on this unit; ours 100MHz. Per-SKU, expected-differ."},
+        "timebase-frequency": {"value_hex": "017c0f93", "len": 4, "machine_specific": true, "note": "24.907MHz on this unit; ours 017d7840 (25MHz). Per-unit, expected-differ."},
+        "bus-frequency": {"value_hex": "05f03e4d", "len": 4, "machine_specific": true, "note": "99.630MHz; ours 100MHz. Expected-differ."}
+      }
+    },
+    "/cpus/PowerPC,G4@0/l2-cache": {
+      "props": {
+        "device_type": {"value_hex": "636163686500", "len": 6, "note": "MATCH device_type='cache' (NUL-terminated to match our served encoding). CORROBORATES the #212 l2-cache-as-single-cache-node flatten (real: one cache-typed child of cpu, name='l2-cache')."},
+        "d-cache-size": {"value_hex": "00100000", "len": 4, "note": "MATCH (1M). CONFIRMS the #212 1-MiB fix against RAW OF (was sourced from a PowerMac3,3 dmesg + Apple specs; now confirmed on a genuine PowerMac3,1 raw dump)."},
+        "i-cache-size": {"value_hex": "00100000", "len": 4, "note": "MATCH (1M). Confirmed on raw hardware."},
+        "d-cache-line-size": {"value_hex": "00000040", "len": 4, "note": "Real l2 d-cache-line-size=64. We leave line-size/sets absent (#212 'no citation'); now HAVE a citation -- OPTIONAL fidelity add, LOW impact."},
+        "i-cache-line-size": {"value_hex": "00000040", "len": 4, "note": "Real l2 i-cache-line-size=64. Optional add."},
+        "d-cache-sets": {"value_hex": "00002000", "len": 4, "note": "Real l2 d-cache-sets=0x2000. Optional add."},
+        "i-cache-sets": {"value_hex": "00002000", "len": 4, "note": "Real l2 i-cache-sets=0x2000. Optional add."}
+      }
+    },
+    "/chosen": {
+      "props": {
+        "name": {"value_hex": "63686f73656e00", "len": 7, "note": "MATCH."}
+      }
+    },
+    "/memory@0": {
+      "props": {
+        "device_type": {"value_hex": "6d656d6f727900", "len": 7, "note": "MATCH device_type='memory'."},
+        "reg": {"value_hex": "0000000000000000000000000000000000000000100000001000000020000000", "len": 32, "machine_specific": true, "note": "Real reg is a multi-bank list based at 0 (00000000 00000000 / 00000000 10000000 / 10000000 20000000). Ours 1000000010000000 (base 0x10000000). DELIBERATE HEAVY RAM-base divergence (FIX_MEMTOP patch compensates) -- expected-differ, NOT an OF bug."}
+      }
+    },
+    "/openprom": {
+      "props": {
+        "name": {"value_hex": "6f70656e70726f6d00", "len": 9, "note": "MATCH."},
+        "device_type": {"value_hex": "426f6f74524f4d00", "len": 8, "note": "Real /openprom device_type='BootROM' (capital B-R). We do NOT serve device_type on /openprom (served /openprom = name + supports-bootinfo). Completeness gap, LOW impact -- the ROM does not getprop /openprom device_type in the demand log."},
+        "model": {"value_hex": null, "text": "OpenFirmware 3", "machine_specific": true, "note": "Real /openprom model='OpenFirmware 3'. We do not serve it. LOW impact; not queried in demand."}
+      }
+    },
+    "/rom": {
+      "props": {
+        "name": {"value_hex": "726f6d00", "len": 4, "note": "MATCH. Raw-OF path is /rom@ff800000; of-diff keys ours as /rom."},
+        "#address-cells": {"value_hex": "00000001", "len": 4, "note": "Real /rom serves #address-cells=1 (+ ranges=ff80000000800000ff800000 + reg=ff80000000000000). We serve neither. Completeness gap, LOW impact (not queried)."}
+      }
+    },
+    "/pci@f2000000": {
+      "props": {
+        "device_type": {"value_hex": "70636900", "len": 4, "note": "MATCH device_type='pci'. This is prop-parcel matcher column b for the uni-north/pci carrier (see compatible)."},
+        "compatible": {"value_hex": null, "text": "uni-north", "note": "#201 CANDIDATE (LOUD): real /pci@f2000000 compatible='uni-north'. Our OF-CI serves it ONLY when NS_M18_OFCI_COMPAT is set -- and that gate is DEFAULT-OFF (openfirmware_ci.cpp:432 ofci_compat_pilot_on, :844). On a default boot /pci carries NO compatible, so the ROM prop-parcel matcher (device_type=='pci' AND compatible contains 'uni-north') MATCHES NOTHING and the UniNorth_PCICyclesLib pef,prepare parcel never attaches -> starves the #201 connect/prepare cascade. This RAW-OF dump is GENUINE-HARDWARE CONFIRMATION that compatible='uni-north' is faithful (not a forge), corroborating the live #201 connect-construction RE. Keyed as text so of-diff shows a completeness/convention view; the real gate is source-measured (default-off), which the tool cannot see from the sample."},
+        "#address-cells": {"value_hex": "00000003", "len": 4, "note": "MEASURED MISMATCH: real /pci@f2000000 #address-cells=3 (standard IEEE-1275 PCI phys.hi/mid/lo). We serve 2 (openfirmware_ci.cpp:845 CELL_TWO). Our simplified tree encodes child reg as 2 cells and may be internally self-consistent, so changing to 3 requires re-encoding child reg -- flag for REVIEW, LOW #201-relevance (matcher keys on device_type/compatible, not cells)."},
+        "#size-cells": {"value_hex": "00000002", "len": 4, "note": "Real /pci #size-cells=2. We do not serve #size-cells on /pci. Completeness gap; tied to the #address-cells simplification above."},
+        "#interrupt-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH (real /pci #interrupt-cells=1)."},
+        "model": {"value_hex": null, "text": "AAPL,UniNorth", "machine_specific": false, "note": "Real /pci model='AAPL,UniNorth'. We do not serve model on /pci. LOW impact; not queried."}
+      }
+    },
+    "/pci@f2000000/mac-io@c": {
+      "props": {
+        "device_type": {"value_hex": "6d61632d696f00", "len": 7, "note": "MATCH device_type='mac-io'. Raw-OF path /pci@f2000000/pci-bridge@d/mac-io@7 (see PATH_STRUCTURE_divergence); we flatten to mac-io@c. Matcher keys on device_type/compatible not path."},
+        "compatible": {"value_hex": null, "text": "Keylargo", "note": "FINDING (c) CONFIRMED: real mac-io compatible='Keylargo' (capital K) -- confirmed against RAW OF (the SysInfo tier only saw IOKit, could have been title-cased). We ALREADY serve 'Keylargo' (openfirmware_ci.cpp:849-857, #212/#213 fix). MATCH. Note the DERIVED compatibles keylargo-ata / keylargo-timer are lowercase-k on real HW -- the capital-K is specific to the bus-bridge node's own 'compatible'."},
+        "#address-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH. CONFIRMS the #211/#212 mac-io #address-cells=1 fix against raw OF."},
+        "#size-cells": {"value_hex": "00000001", "len": 4, "note": "MATCH. CONFIRMS #size-cells=1."},
+        "#interrupt-cells": {"value_hex": "00000002", "len": 4, "note": "Real mac-io #interrupt-cells=2. We do not serve it (served mac-io = name/device_type/compatible/reg/#address/#size only). Completeness gap, LOW impact."},
+        "model": {"value_hex": null, "text": "AAPL,Keylargo", "note": "Real mac-io model='AAPL,Keylargo'. We do not serve model. LOW impact."}
+      }
+    },
+    "/pci@f2000000/mac-io@c/interrupt-controller@40000": {
+      "props": {
+        "device_type": {"value_hex": "6f70656e2d70696300", "len": 9, "note": "MATCH device_type='open-pic'. (Raw-OF path .../mac-io@7/interrupt-controller@40000.)"},
+        "compatible": {"value_hex": "636872702c6f70656e2d70696300", "len": 14, "note": "MATCH compatible='chrp,open-pic'."},
+        "#interrupt-cells": {"value_hex": "00000002", "len": 4, "note": "MEASURED MISMATCH: real interrupt-controller #interrupt-cells=2 (open-pic is a 2-cell interrupt domain). We serve 1 (heavy-of-dt: #interrupt-cells len=4 val=00000001). Flag for REVIEW -- our interrupt-map encodings assume 1-cell; changing needs matching re-encode. LOW #201-relevance."},
+        "#address-cells": {"value_hex": "00000000", "len": 4, "note": "Real interrupt-controller #address-cells=0. We do not serve it. LOW."}
+      }
+    },
+    "/pci@f2000000/mac-io@c/nvram": {
+      "props": {
+        "device_type": {"value_hex": "6e7672616d00", "len": 6, "note": "MATCH device_type='nvram'. (Raw-OF path is ROOT-level /nvram@fff04000, aliased nvram=/nvram; we place it under mac-io. Matched by the /chosen nvram ihandle + Parcelfile L117 flag-0xa by PARENT name==mac-io.)"},
+        "compatible": {"value_hex": "6e7672616d2c666c61736800", "len": 12, "note": "Real nvram compatible='nvram,flash'. We do NOT serve compatible on nvram (served nvram = name + device_type only). Completeness gap. LOW-to-MED: the nvram parcel matches by parent-name per the openfirmware_ci.cpp:396 comment, not by compatible, so this is likely benign for #201 -- but if any consumer keys nvram on compatible='nvram,flash' it would miss. Worth a faithful add."},
+        "#bytes": {"value_hex": "00002000", "len": 4, "machine_specific": true, "note": "Real nvram #bytes=0x2000 (8K). We do not serve. LOW."}
+      }
+    },
+    "/pci@f2000000/mac-io@c/via-cuda": {
+      "props": {
+        "device_type": {"value_hex": "7669612d6375646100", "len": 9, "note": "DIVERGENCE (machine-variant): we serve device_type='via-cuda'. This unit has device_type='via-pmu' (a PMU99 machine) at .../mac-io@7/via-pmu@16000. PowerMac3,1 shipped in both Cuda and PMU variants; our via-cuda is a valid config choice. Recorded for the #201 cuda register-parcel carrier: if the register parcel keys on device_type/compatible, note real PMU units use device_type='via-pmu' compatible='pmu'; our via-cuda carries NO compatible."},
+        "compatible": {"value_hex": null, "text": "pmu", "machine_specific": true, "note": "Real (PMU variant) via-pmu compatible='pmu'. Our via-cuda serves no compatible. On a real CUDA-variant Sawtooth the analog would be compatible='cuda'. #201 cuda register-carrier: if it must match by compatible, we currently provide none (see openfirmware_ci.cpp:424 'cuda(register) carrier'). Machine-variant; verify against the Parcelfile a-column before adding."}
+      }
+    },
+    "/rom/macos": {
+      "props": {
+        "name": {"value_hex": "6d61636f7300", "len": 6, "note": "MATCH. Real /rom@ff800000/macos has ONLY name='macos' -- NO other properties. Our /rom/macos also carries AAPL,toolbox-parcels (an 8-byte (rom_virt,size) cell) which is OUR synthetic parcel-locator scaffold, absent on real hardware (real HW locates Toolbox parcels via the boot-rom node's own info/Parcelfile, not an OF property). Not a fidelity 'mismatch' (it is an ADDITION), but noted: our AAPL,toolbox-parcels is currently all-zero in the sample -- an #201-relevant carrier to verify is populated. Confirms we correctly leave /rom/macos WITHOUT a device_type (real has none)."}
+      }
+    }
+  }
+}

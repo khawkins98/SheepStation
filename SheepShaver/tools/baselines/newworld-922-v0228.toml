@@ -1,0 +1,40 @@
+# #391 exact-ROM compatibility confirmation; separate from the pinned release baseline.
+schema_version = 1
+id = "newworld-922-v0228-apple-silicon"
+status = "compatibility-confirmation"
+profile = "newworld-e2e-v0228"
+guest_os = "Mac OS 9.2.2"
+host_os = "Darwin"
+host_arch = "arm64"
+
+identity_assets = ["rom-newworld-922", "iso-922"]
+optional_assets = []
+source_media_asset = "iso-922"
+source_media_policy = "transient-locked-ata-wrapper"
+source_media_immutable = true
+minimum_release_runs = 1
+require_clean_worktree = true
+blocked_by = []
+
+[asset_sha256]
+rom-newworld-922 = "1cddc81677f7cfff75cc6a341452e62e83cc26bdadb3b9a81118689a5499e085"
+iso-922 = "ba65d1ec2d6a3892233fabb555ca4ede7ff02156e5c671117d5a5d5ed440189d"
+
+[expected]
+machine_profile = "newworld"
+display = "generated NDRV on /pci@f2000000/video@e"
+input = "ADB mouse/keyboard through SDL3 main-thread lifecycle"
+storage = "KeyLargo ATA with transient locked wrapper of iso-922"
+power = "authentic guest Cuda POWERDOWN"
+
+[lifecycle]
+markers = [
+  "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1636, runtime publications=9, legacy-mutators=skipped, identity=ecc6f29a, adb=502fd750/500098a2, ticks-r24=5000bbd2, exc=1:50315624-50315640/503244e4-50324528, sony=00000000",
+  "[SYSV] osVersion=0x0922",
+  "[READY] desktop settled",
+  "[input] mouse capture=ON source=rpc",
+  "[input] mouse capture=OFF source=rpc",
+  "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.",
+  "[DUMP-DONE] atexit dumps complete",
+  "BOOT-VERDICT: PASS",
+]

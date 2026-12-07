@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/scsi.h
+../../../shared/include/scsi.h

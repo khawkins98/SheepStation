@@ -1,0 +1,1246 @@
+// C2.0 RPC client — connects to SheepShaver's UDS server for sub-16ms IPC.
+// Wire protocol matches rpc_unix.cpp: network-byte-order int32 framing.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
+
+const RPC_MESSAGE_START: i32 = -3000;
+const RPC_MESSAGE_END: i32 = -3001;
+const RPC_MESSAGE_ACK: i32 = -3002;
+const RPC_MESSAGE_REPLY: i32 = -3003;
+const RPC_TYPE_INT32: i32 = -2002;
+const RPC_TYPE_UINT32: i32 = -2003;
+const RPC_TYPE_STRING: i32 = -2004;
+const RPC_TYPE_ARRAY: i32 = -2005;
+
+// Method IDs matching rpc.h
+pub const METHOD_INPUT_LOCKOUT: i32 = 11;
+pub const METHOD_FRAMESKIP: i32 = 12;
+pub const METHOD_MOUSE_GRAB: i32 = 13;
+pub const METHOD_GET_STATS: i32 = 14;
+pub const METHOD_READ_MEMORY: i32 = 15;
+pub const METHOD_DUMP_REGISTERS: i32 = 16;
+pub const METHOD_UI_SNAPSHOT: i32 = 17;
+pub const METHOD_GET_PROFILE: i32 = 18;
+pub const METHOD_GET_FALLBACKS: i32 = 19;
+pub const METHOD_GET_TIMING: i32 = 20;
+pub const METHOD_GET_OPCODE_MIX: i32 = 21;
+pub const METHOD_GET_HEATMAP: i32 = 22;
+pub const METHOD_OPTICAL_INSERT: i32 = 27;
+pub const METHOD_OPTICAL_EJECT: i32 = 28;
+pub const METHOD_WINDOW_VISIBLE: i32 = 29;
+pub const METHOD_DISPLAY_RESIZE: i32 = 45;
+#[allow(dead_code)]
+const METHOD_CONSOLE_FRAME: i32 = 46;
+#[allow(dead_code)]
+pub const METHOD_SUBSCRIBE_EVENTS: i32 = 48;
+#[allow(dead_code)]
+pub const METHOD_SET_WINDOW_TITLE: i32 = 49;
+#[allow(dead_code)]
+pub const METHOD_HOST_AUDIO_QUIET: i32 = 50;
+#[allow(dead_code)]
+pub const METHOD_GET_WINDOW_FRAME: i32 = 51;
+#[allow(dead_code)]
+pub const METHOD_SET_WINDOW_FRAME: i32 = 52;
+#[allow(dead_code)]
+pub const METHOD_SET_FULLSCREEN: i32 = 53;
+#[allow(dead_code)]
+pub const METHOD_SYNC_CHROME: i32 = 54;
+#[allow(dead_code)]
+pub const METHOD_RAISE_WINDOW: i32 = 55;
+#[allow(dead_code)]
+pub const METHOD_INPUT_POINTER: i32 = 56;
+#[allow(dead_code)]
+pub const METHOD_INPUT_BUTTON: i32 = 57;
+#[allow(dead_code)]
+pub const METHOD_INPUT_KEY: i32 = 58;
+const CONSOLE_RPC_BUDGET_MS: u64 = 150;
+// Writable volumes (#1012). A volume's identity across all five verbs is its HOST
+// PATH -- never its refnum, which is not stable across configurations (measured -96
+// on one profile and -95 on another), and never its drive number, which the guest
+// assigns. Every one of these replies is a single JSON object in the legacy
+// RPC_TYPE_STRING frame, the same shape as OPTICAL_INSERT.
+pub const METHOD_VOLUME_ATTACH: i32 = 33;
+pub const METHOD_VOLUME_DETACH: i32 = 34;
+pub const METHOD_VOLUME_WINDOW_OPEN: i32 = 35;
+pub const METHOD_VOLUME_WINDOW_CLOSE: i32 = 36;
+pub const METHOD_VOLUME_LIST: i32 = 37;
+
+static NEXT_VOLUME_REQUEST_ID: AtomicI32 = AtomicI32::new(1);
+
+pub struct RpcClient {
+    stream: UnixStream,
+}
+
+pub enum ConsoleFrameStatus {
+    Pending,
+    Ready,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(dead_code)]
+pub struct WindowFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub position_valid: bool,
+    pub fullscreen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum ConsoleEvent {
+    CloseRequested { seq: u64 },
+    ResizeRequested { seq: u64, width: i32, height: i32 },
+    FilesDropped { seq: u64, paths: Vec<String> },
+    FocusChanged { seq: u64, focused: bool },
+    MenuAction { seq: u64, action: String },
+}
+
+impl RpcClient {
+    pub fn connect(socket_path: &str) -> Result<Self, String> {
+        let path = Path::new(socket_path);
+        let stream = UnixStream::connect(path).map_err(|e| format!("RPC connect failed: {}", e))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+        Ok(RpcClient { stream })
+    }
+
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = self.stream.set_read_timeout(timeout);
+    }
+
+    pub fn connect_from_vm(vm_dir: &Path) -> Result<Self, String> {
+        let socket_file = vm_dir.join("rpc_socket");
+        let path = std::fs::read_to_string(&socket_file)
+            .map_err(|e| format!("Cannot read rpc_socket: {}", e))?;
+        Self::connect(path.trim())
+    }
+
+    pub fn peer_uid(&self) -> Result<u32, String> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut uid: libc::uid_t = 0;
+            let mut gid: libc::gid_t = 0;
+            if unsafe { libc::getpeereid(self.stream.as_raw_fd(), &mut uid, &mut gid) } == 0 {
+                return Ok(uid);
+            }
+            Err(format!("Cannot bind RPC server owner: {}", std::io::Error::last_os_error()))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
+            let result = unsafe {
+                libc::getsockopt(
+                    self.stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&mut cred as *mut libc::ucred).cast(),
+                    &mut size,
+                )
+            };
+            if result == 0 && size as usize == std::mem::size_of_val(&cred) {
+                return Ok(cred.uid);
+            }
+            Err(format!("Cannot bind RPC server owner: {}", std::io::Error::last_os_error()))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        { Err("External live ROM binding requires a supported RPC peer owner API.".into()) }
+    }
+
+    /// Kernel identity of the connected server, not the discovery file's guess.
+    pub fn peer_pid(&self) -> Result<u32, String> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut pid: libc::pid_t = 0;
+            let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+            let result = unsafe { libc::getsockopt(self.stream.as_raw_fd(), libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut size) };
+            if result == 0 && size as usize == std::mem::size_of_val(&pid) && pid > 0 {
+                return Ok(pid as u32);
+            }
+            Err(format!("Cannot bind RPC server PID: {}", std::io::Error::last_os_error()))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
+            let result = unsafe {
+                libc::getsockopt(
+                    self.stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&mut cred as *mut libc::ucred).cast(),
+                    &mut size,
+                )
+            };
+            if result == 0 && size as usize == std::mem::size_of_val(&cred) && cred.pid > 0 {
+                return Ok(cred.pid as u32);
+            }
+            Err(format!("Cannot bind RPC server PID: {}", std::io::Error::last_os_error()))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        { Err("External live ROM binding requires a supported RPC peer identity API.".into()) }
+    }
+
+    /// Run one call with a longer read timeout, then restore the default.
+    ///
+    /// The volume verbs block up to 15 s waiting for the Process Manager idle seam, and
+    /// the default 2 s read timeout would abandon the reply mid-frame. That matters more
+    /// than it looks: this socket is the supervisor's single persistent connection, shared
+    /// with the Console's live-stats channel, so a half-read reply desynchronises every
+    /// later call on it rather than just failing this one.
+    pub fn with_read_timeout<T>(
+        &mut self,
+        timeout: Duration,
+        call: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let previous = self.stream.read_timeout().ok().flatten();
+        self.stream.set_read_timeout(Some(timeout)).ok();
+        let result = call(self);
+        self.stream
+            .set_read_timeout(previous.or(Some(Duration::from_secs(2))))
+            .ok();
+        result
+    }
+
+    fn write_i32(&mut self, val: i32) -> Result<(), String> {
+        self.stream
+            .write_all(&val.to_be_bytes())
+            .map_err(|e| format!("RPC write: {}", e))
+    }
+
+    fn read_i32(&mut self) -> Result<i32, String> {
+        let mut buf = [0u8; 4];
+        self.stream
+            .read_exact(&mut buf)
+            .map_err(|e| format!("RPC read: {}", e))?;
+        Ok(i32::from_be_bytes(buf))
+    }
+
+    fn read_string(&mut self) -> Result<String, String> {
+        let len = self.read_i32()? as usize;
+        let mut buf = vec![0u8; len];
+        self.stream
+            .read_exact(&mut buf)
+            .map_err(|e| format!("RPC read string: {}", e))?;
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    fn read_ack(&mut self) -> Result<(), String> {
+        // Void handlers may either let rpc_dispatch send ACK directly or send
+        // the legacy empty REPLY + END before that ACK. Accept both forms.
+        let first = self.read_i32()?;
+        let ack = if first == RPC_MESSAGE_REPLY {
+            let end = self.read_i32()?;
+            if end != RPC_MESSAGE_END {
+                return Err(format!("Expected empty reply END, got {}", end));
+            }
+            self.read_i32()?
+        } else {
+            first
+        };
+        if ack != RPC_MESSAGE_ACK {
+            return Err(format!("Expected ACK, got {}", ack));
+        }
+        Ok(())
+    }
+
+    /// Send a method with an int32 argument, wait for ACK
+    pub fn invoke_int32(&mut self, method: i32, val: i32) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(val)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_ack()
+    }
+
+    /// Send a method with two int32 arguments, wait for ACK
+    #[allow(dead_code)]
+    pub fn invoke_int32_pair(&mut self, method: i32, first: i32, second: i32) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(first)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(second)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_ack()
+    }
+
+    #[allow(dead_code)]
+    pub fn input_pointer(&mut self, x: i32, y: i32) -> Result<(), String> {
+        if !(0..=4096).contains(&x) || !(0..=4096).contains(&y) {
+            return Err(format!("Invalid pointer coordinates: ({x}, {y})"));
+        }
+        self.invoke_int32_pair(METHOD_INPUT_POINTER, x, y)
+    }
+
+    #[allow(dead_code)]
+    pub fn input_button(&mut self, button: i32, down: bool) -> Result<(), String> {
+        if !(0..=2).contains(&button) {
+            return Err(format!("Invalid mouse button: {button}"));
+        }
+        self.invoke_int32_pair(METHOD_INPUT_BUTTON, button, if down { 1 } else { 0 })
+    }
+
+    #[allow(dead_code)]
+    pub fn input_key(&mut self, mac_keycode: i32, down: bool) -> Result<(), String> {
+        if !(0..=0x7f).contains(&mac_keycode) {
+            return Err(format!("Invalid Mac keycode: {mac_keycode}"));
+        }
+        self.invoke_int32_pair(METHOD_INPUT_KEY, mac_keycode, if down { 1 } else { 0 })
+    }
+
+    /// Send a method with one string argument, wait for ACK
+    #[allow(dead_code)]
+    pub fn invoke_string_ack(&mut self, method: i32, value: &str) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_TYPE_STRING)?;
+        self.write_i32(value.len() as i32)?;
+        self.stream
+            .write_all(value.as_bytes())
+            .map_err(|e| format!("RPC write string: {}", e))?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_ack()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_window_title(&mut self, title: &str) -> Result<(), String> {
+        self.invoke_string_ack(METHOD_SET_WINDOW_TITLE, title)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_host_audio_quiet(&mut self, quiet: bool) -> Result<(), String> {
+        self.invoke_int32(METHOD_HOST_AUDIO_QUIET, if quiet { 1 } else { 0 })
+    }
+
+    #[allow(dead_code)]
+    pub fn get_window_frame(&mut self) -> Result<WindowFrame, String> {
+        let raw = self.invoke_get_string(METHOD_GET_WINDOW_FRAME)?;
+        serde_json::from_str::<WindowFrame>(&raw)
+            .map_err(|e| format!("Invalid window frame JSON: {}", e))
+    }
+
+    #[allow(dead_code)]
+    pub fn set_window_frame(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        set_pos: bool,
+    ) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SET_WINDOW_FRAME)?;
+        for value in [x, y, width, height, if set_pos { 1 } else { 0 }] {
+            self.write_i32(RPC_TYPE_INT32)?;
+            self.write_i32(value)?;
+        }
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_ack()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_fullscreen(&mut self, want: Option<bool>) -> Result<(), String> {
+        let arg = match want {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        };
+        self.invoke_int32(METHOD_SET_FULLSCREEN, arg)
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_chrome(&mut self, json: &str) -> Result<(), String> {
+        self.invoke_string_ack(METHOD_SYNC_CHROME, json)
+    }
+
+    #[allow(dead_code)]
+    pub fn raise_window(&mut self, activation_token: Option<&str>) -> Result<(), String> {
+        self.invoke_string_ack(METHOD_RAISE_WINDOW, activation_token.unwrap_or(""))
+    }
+
+    /// Publish confirmation intent or read cached status; never wait for guest work.
+    pub fn display_resize(&mut self, action: i32, ticket: u32, width: i32, height: i32) -> Result<String, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_DISPLAY_RESIZE)?;
+        for (kind, value) in [(RPC_TYPE_INT32, action), (RPC_TYPE_UINT32, ticket as i32),
+                              (RPC_TYPE_INT32, width), (RPC_TYPE_INT32, height)] {
+            self.write_i32(kind)?;
+            self.write_i32(value)?;
+        }
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_string_reply_correlated(None)
+    }
+
+    /// Send a method with no arguments, receive a string reply
+    pub fn invoke_get_string(&mut self, method: i32) -> Result<String, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+
+        // Read reply: RPC_MESSAGE_REPLY, type=STRING, data, RPC_MESSAGE_END, RPC_MESSAGE_ACK
+        let reply_marker = self.read_i32()?;
+        if reply_marker == RPC_MESSAGE_ACK {
+            return Ok(String::new()); // no reply data, just ACK
+        }
+        // reply_marker should be RPC_MESSAGE_REPLY (-3003)
+        let type_tag = self.read_i32()?;
+        let result = if type_tag == RPC_TYPE_STRING {
+            self.read_string()?
+        } else {
+            String::new()
+        };
+        // Read through to MESSAGE_END + ACK
+        loop {
+            let v = self.read_i32()?;
+            if v == RPC_MESSAGE_ACK {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
+    #[allow(dead_code)]
+    pub fn console_frame(&mut self, session: u32, path: &str) -> Result<ConsoleFrameStatus, String> {
+        let mut request = Vec::with_capacity(28 + path.len());
+        for word in [RPC_MESSAGE_START, METHOD_CONSOLE_FRAME, RPC_TYPE_UINT32,
+            session as i32, RPC_TYPE_STRING, path.len() as i32] {
+            request.extend(word.to_be_bytes());
+        }
+        request.extend(path.as_bytes());
+        request.extend(RPC_MESSAGE_END.to_be_bytes());
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(CONSOLE_RPC_BUDGET_MS);
+        let result = self.exchange_console_status(&request, deadline).map_err(|error| error.to_string());
+        match result? {
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
+                Ok(ConsoleFrameStatus::Pending),
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
+                Ok(ConsoleFrameStatus::Ready),
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, -1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
+                Ok(ConsoleFrameStatus::Unavailable),
+            _ => Err("Invalid frame status reply".into()),
+        }
+    }
+
+    #[allow(dead_code)]
+    fn exchange_console_status(
+        &mut self, request: &[u8], deadline: std::time::Instant,
+    ) -> std::io::Result<[i32; 5]> {
+        use std::{io, time::Instant};
+
+        let previous_write = self.stream.write_timeout()?;
+        let previous_read = self.stream.read_timeout()?;
+        let remaining = || deadline.checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .map(Some).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut));
+        let result = (|| {
+            let mut pending = request;
+            while !pending.is_empty() {
+                self.stream.set_write_timeout(remaining()?)?;
+                let count = self.stream.write(pending)?;
+                if count == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                pending = &pending[count..];
+            }
+            let mut reply = [0; 20];
+            let mut pending = &mut reply[..];
+            while !pending.is_empty() {
+                self.stream.set_read_timeout(remaining()?)?;
+                let count = self.stream.read(pending)?;
+                if count == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                pending = &mut pending[count..];
+            }
+            Ok(std::array::from_fn(|i|
+                i32::from_be_bytes(reply[4 * i..4 * i + 4].try_into().unwrap())))
+        })();
+        let write_restored = self.stream.set_write_timeout(previous_write);
+        let read_restored = self.stream.set_read_timeout(previous_read);
+        result.and_then(|reply| write_restored.and(read_restored).map(|_| reply))
+    }
+
+    /// Send a method with one string argument and receive a string reply.
+    pub fn invoke_string(&mut self, method: i32, value: &str) -> Result<String, String> {
+        let request_id = if (METHOD_VOLUME_DETACH..=METHOD_VOLUME_WINDOW_CLOSE).contains(&method) {
+            Some(next_volume_request_id()?)
+        } else { None };
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_TYPE_STRING)?;
+        self.write_i32(value.len() as i32)?;
+        self.stream
+            .write_all(value.as_bytes())
+            .map_err(|e| format!("RPC write string: {}", e))?;
+        if let Some(id) = request_id {
+            self.write_i32(RPC_TYPE_INT32)?;
+            self.write_i32(id)?;
+        }
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_string_reply_correlated(request_id)
+    }
+
+    /// Send a method with one string and one int32 argument, receive a string reply.
+    ///
+    /// The string is framed as `type tag, byte length, bytes` with NO trailing NUL
+    /// counted -- counting one desynchronises the connection for every later call on
+    /// the same socket, which the supervisor keeps open for the life of the VM.
+    pub fn invoke_string_int32(
+        &mut self,
+        method: i32,
+        value: &str,
+        second: i32,
+    ) -> Result<String, String> {
+        let request_id = if method == METHOD_VOLUME_ATTACH {
+            Some(next_volume_request_id()?)
+        } else { None };
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(method)?;
+        self.write_i32(RPC_TYPE_STRING)?;
+        self.write_i32(value.len() as i32)?;
+        self.stream
+            .write_all(value.as_bytes())
+            .map_err(|e| format!("RPC write string: {}", e))?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(second)?;
+        if let Some(id) = request_id {
+            self.write_i32(RPC_TYPE_INT32)?;
+            self.write_i32(id)?;
+        }
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.read_string_reply_correlated(request_id)
+    }
+
+    fn read_string_reply_correlated(&mut self, expected: Option<i32>) -> Result<String, String> {
+        loop {
+            let reply = self.read_string_reply()?;
+            let Some(expected_id) = expected else { return Ok(reply); };
+            let received = serde_json::from_str::<serde_json::Value>(&reply)
+                .ok().and_then(|v| v.get("request_id").and_then(|id| id.as_i64()));
+            if received == Some(expected_id as i64) {
+                return Ok(reply);
+            }
+            // Keep reading so a stale duplicate cannot consume the valid later reply.
+            if received.is_none() {
+                return Err("Volume reply has no correlatable request_id".to_string());
+            }
+        }
+    }
+
+    fn finish_string_reply(&mut self, reply_marker: i32) -> Result<String, String> {
+        if reply_marker == RPC_MESSAGE_ACK {
+            return Ok(String::new());
+        }
+        if reply_marker != RPC_MESSAGE_REPLY {
+            return Err(format!("Expected reply, got {}", reply_marker));
+        }
+        let type_tag = self.read_i32()?;
+        if type_tag != RPC_TYPE_STRING {
+            return Err(format!("Expected string reply, got type {}", type_tag));
+        }
+        let result = self.read_string()?;
+        loop {
+            if self.read_i32()? == RPC_MESSAGE_ACK {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
+    fn read_string_reply(&mut self) -> Result<String, String> {
+        let reply_marker = self.read_i32()?;
+        self.finish_string_reply(reply_marker)
+    }
+
+    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames.
+    #[allow(dead_code)]
+    pub fn subscribe_events(&mut self) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SUBSCRIBE_EVENTS)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+
+        self.read_ack()
+    }
+
+    /// Read one reverse-pushed ConsoleEvent frame from a subscribed connection.
+    #[allow(dead_code)]
+    pub fn read_event(&mut self) -> Result<ConsoleEvent, String> {
+        let raw = self.read_string_reply()?;
+        if raw.is_empty() {
+            return Err("Unexpected empty event frame".to_string());
+        }
+        serde_json::from_str::<ConsoleEvent>(&raw)
+            .map_err(|e| format!("Invalid console event JSON: {}", e))
+    }
+
+    /// Wait up to the configured socket read timeout for one ConsoleEvent frame.
+    /// Returns Ok(None) cleanly on read timeout without consuming partial frame bytes.
+    #[allow(dead_code)]
+    pub fn read_event_or_timeout(&mut self) -> Result<Option<ConsoleEvent>, String> {
+        let mut buf = [0u8; 4];
+        match self.stream.read_exact(&mut buf) {
+            Ok(()) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("RPC read: {}", e)),
+        }
+        let reply_marker = i32::from_be_bytes(buf);
+        let previous_timeout = self.stream.read_timeout().ok().flatten();
+        let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let raw = self.finish_string_reply(reply_marker);
+        let _ = self.stream.set_read_timeout(previous_timeout);
+        let raw = raw?;
+        if raw.is_empty() {
+            return Err("Unexpected empty event frame".to_string());
+        }
+        serde_json::from_str::<ConsoleEvent>(&raw)
+            .map(Some)
+            .map_err(|e| format!("Invalid console event JSON: {}", e))
+    }
+
+    /// Send READ_MEMORY(addr, len) and receive bytes back as hex string
+    pub fn invoke_read_memory(&mut self, addr: u32, len: u32) -> Result<Vec<u8>, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_READ_MEMORY)?;
+        self.write_i32(RPC_TYPE_UINT32)?;
+        self.write_i32(addr as i32)?;
+        self.write_i32(RPC_TYPE_UINT32)?;
+        self.write_i32(len as i32)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+
+        let reply_marker = self.read_i32()?;
+        if reply_marker == RPC_MESSAGE_ACK {
+            return Ok(Vec::new());
+        }
+        let type_tag = self.read_i32()?;
+        if type_tag == RPC_TYPE_ARRAY {
+            let _elem_type = self.read_i32()?;
+            let count = self.read_i32()? as usize;
+            let mut bytes = vec![0u8; count];
+            self.stream
+                .read_exact(&mut bytes)
+                .map_err(|e| format!("read bytes: {}", e))?;
+            loop {
+                let v = self.read_i32()?;
+                if v == RPC_MESSAGE_ACK {
+                    break;
+                }
+            }
+            Ok(bytes)
+        } else {
+            loop {
+                let v = self.read_i32()?;
+                if v == RPC_MESSAGE_ACK {
+                    break;
+                }
+            }
+            Err("Unexpected reply type".to_string())
+        }
+    }
+}
+
+fn next_volume_request_id() -> Result<i32, String> {
+    NEXT_VOLUME_REQUEST_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        id.checked_add(1)
+    }).map_err(|_| "Volume request ID space exhausted".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    fn invoke_with_response(response: Vec<i32>) -> Vec<i32> {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut frame = [0u8; 20];
+            server_stream.read_exact(&mut frame).unwrap();
+            for value in response {
+                server_stream.write_all(&value.to_be_bytes()).unwrap();
+            }
+            frame
+                .chunks_exact(4)
+                .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        client.invoke_int32(METHOD_MOUSE_GRAB, 1).unwrap();
+        server.join().unwrap()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rpc_peer_pid_binds_connected_kernel_server() {
+        let path = std::env::temp_dir().join(format!("rpc-peer-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let client = RpcClient::connect(path.to_str().unwrap()).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        assert_eq!(client.peer_pid().unwrap(), std::process::id());
+        assert_eq!(client.peer_uid().unwrap(), unsafe { libc::geteuid() });
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn frame_status_is_bounded_and_leaves_control_rpc_synchronized() {
+        let (client_stream, mut server) = UnixStream::pair().unwrap();
+        let worker = thread::spawn(move || {
+            const PATH: &[u8] = b"/tmp/frame";
+            let mut request = vec![0; 28 + PATH.len()];
+            for status in [-1, 0, 1] {
+                server.read_exact(&mut request).unwrap();
+                let expected: Vec<u8> = [
+                    RPC_MESSAGE_START, METHOD_CONSOLE_FRAME, RPC_TYPE_UINT32,
+                    7, RPC_TYPE_STRING, PATH.len() as i32,
+                ].into_iter().flat_map(i32::to_be_bytes)
+                    .chain(PATH.iter().copied()).chain(RPC_MESSAGE_END.to_be_bytes()).collect();
+                assert_eq!(request, expected);
+                for word in [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, status,
+                    RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server.write_all(&word.to_be_bytes()).unwrap();
+                }
+            }
+            let mut control = [0; 12];
+            server.read_exact(&mut control).unwrap();
+            server.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        });
+        let mut rpc = RpcClient { stream: client_stream };
+        assert!(matches!(rpc.console_frame(7, "/tmp/frame").unwrap(), ConsoleFrameStatus::Unavailable));
+        assert!(matches!(rpc.console_frame(7, "/tmp/frame").unwrap(), ConsoleFrameStatus::Pending));
+        assert!(matches!(rpc.console_frame(7, "/tmp/frame").unwrap(), ConsoleFrameStatus::Ready));
+        assert_eq!(rpc.invoke_get_string(METHOD_GET_STATS).unwrap(), "");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn mouse_release_during_frame_exchange_waits_and_reaches_the_peer() {
+        use std::sync::{mpsc, Arc, Mutex};
+        const PATH: &str = "/tmp/frame";
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let control = Arc::new(Mutex::new(Some(RpcClient { stream })));
+        let frame_control = Arc::clone(&control);
+        let frame = thread::spawn(move || {
+            crate::console_frame::negotiate(&mut frame_control.lock().unwrap(), 7, PATH)
+        });
+        let mut request = vec![0; 28 + PATH.len()];
+        peer.read_exact(&mut request).unwrap();
+        assert!(control.try_lock().is_err());
+        let (waiting, arrived) = mpsc::channel();
+        let release = thread::spawn(move || {
+            assert!(control.try_lock().is_err());
+            waiting.send(()).unwrap();
+            control.lock().unwrap().as_mut().unwrap().invoke_int32(METHOD_MOUSE_GRAB, 0)
+        });
+        arrived.recv_timeout(Duration::from_secs(1)).unwrap();
+        for word in [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+            peer.write_all(&word.to_be_bytes()).unwrap();
+        }
+        let mut verb = [0; 20];
+        peer.read_exact(&mut verb).unwrap();
+        let words: Vec<i32> = verb.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+        assert_eq!(words, [RPC_MESSAGE_START, METHOD_MOUSE_GRAB, RPC_TYPE_INT32, 0, RPC_MESSAGE_END]);
+        peer.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        assert!(matches!(frame.join().unwrap().unwrap(), Some(ConsoleFrameStatus::Pending)));
+        release.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn incomplete_frame_reply_retires_the_control_socket() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let worker = thread::spawn(move || {
+            let mut request = [0; 38];
+            peer.read_exact(&mut request).unwrap();
+            peer.write_all(&RPC_MESSAGE_REPLY.to_be_bytes()).unwrap();
+        });
+        let mut rpc = Some(RpcClient { stream });
+        assert!(crate::console_frame::negotiate(&mut rpc, 7, "/tmp/frame").is_err());
+        assert!(rpc.is_none());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn int32_frame_omits_varargs_terminator_and_accepts_direct_ack() {
+        assert_eq!(
+            invoke_with_response(vec![RPC_MESSAGE_ACK]),
+            vec![
+                RPC_MESSAGE_START,
+                METHOD_MOUSE_GRAB,
+                RPC_TYPE_INT32,
+                1,
+                RPC_MESSAGE_END,
+            ]
+        );
+    }
+
+    #[test]
+    fn int32_void_call_accepts_legacy_empty_reply_before_ack() {
+        let frame = invoke_with_response(vec![RPC_MESSAGE_REPLY, RPC_MESSAGE_END, RPC_MESSAGE_ACK]);
+        assert_eq!(frame.last(), Some(&RPC_MESSAGE_END));
+    }
+
+    #[test]
+    fn display_resize_preserves_unsigned_ticket_and_consumes_complete_reply() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut frame = [0u8; 44];
+            server_stream.read_exact(&mut frame).unwrap();
+            let words = frame.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect::<Vec<_>>();
+            assert_eq!(words, vec![RPC_MESSAGE_START, METHOD_DISPLAY_RESIZE,
+                RPC_TYPE_INT32, 2, RPC_TYPE_UINT32, -2, RPC_TYPE_INT32, 900,
+                RPC_TYPE_INT32, 700, RPC_MESSAGE_END]);
+            let reply = br#"{"sequence":4294967294,"phase":"queued"}"#;
+            for word in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                server_stream.write_all(&word.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(reply).unwrap();
+            for word in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&word.to_be_bytes()).unwrap();
+            }
+            let mut next = [0u8; 12]; server_stream.read_exact(&mut next).unwrap();
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        });
+        let mut client = RpcClient { stream: client_stream };
+        assert_eq!(client.display_resize(2, u32::MAX - 1, 900, 700).unwrap(),
+            r#"{"sequence":4294967294,"phase":"queued"}"#);
+        assert_eq!(client.invoke_get_string(METHOD_GET_STATS).unwrap(), "");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn string_call_frames_argument_and_decodes_string_reply() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            fn read_word(stream: &mut UnixStream) -> i32 {
+                let mut word = [0u8; 4];
+                stream.read_exact(&mut word).unwrap();
+                i32::from_be_bytes(word)
+            }
+            assert_eq!(read_word(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_word(&mut server_stream), METHOD_OPTICAL_INSERT);
+            assert_eq!(read_word(&mut server_stream), RPC_TYPE_STRING);
+            let len = read_word(&mut server_stream) as usize;
+            let mut value = vec![0u8; len];
+            server_stream.read_exact(&mut value).unwrap();
+            assert_eq!(read_word(&mut server_stream), RPC_MESSAGE_END);
+
+            let reply = br#"{"ok":true}"#;
+            for value in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                server_stream.write_all(&value.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(reply).unwrap();
+            for value in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&value.to_be_bytes()).unwrap();
+            }
+            String::from_utf8(value).unwrap()
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let reply = client
+            .invoke_string(METHOD_OPTICAL_INSERT, "/tmp/Mac OS Install.iso")
+            .unwrap();
+        assert_eq!(reply, r#"{"ok":true}"#);
+        assert_eq!(server.join().unwrap(), "/tmp/Mac OS Install.iso");
+    }
+
+    #[test]
+    fn volume_call_rejects_wrong_id_without_consuming_its_valid_reply() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            fn read_word(stream: &mut UnixStream) -> i32 {
+                let mut word = [0u8; 4];
+                stream.read_exact(&mut word).unwrap();
+                i32::from_be_bytes(word)
+            }
+            fn send_reply(stream: &mut UnixStream, request_id: i32) {
+                let reply = format!(r#"{{"ok":true,"request_id":{}}}"#, request_id);
+                for value in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+                stream.write_all(reply.as_bytes()).unwrap();
+                for value in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+            }
+            assert_eq!(read_word(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_word(&mut server_stream), METHOD_VOLUME_ATTACH);
+            assert_eq!(read_word(&mut server_stream), RPC_TYPE_STRING);
+            let len = read_word(&mut server_stream) as usize;
+            let mut path = vec![0; len];
+            server_stream.read_exact(&mut path).unwrap();
+            assert_eq!((read_word(&mut server_stream), read_word(&mut server_stream)),
+                       (RPC_TYPE_INT32, 0));
+            assert_eq!(read_word(&mut server_stream), RPC_TYPE_INT32);
+            let request_id = read_word(&mut server_stream);
+            assert_eq!(read_word(&mut server_stream), RPC_MESSAGE_END);
+            send_reply(&mut server_stream, request_id + 1);
+            send_reply(&mut server_stream, request_id);
+        });
+        let mut client = RpcClient { stream: client_stream };
+        let reply = client.invoke_string_int32(METHOD_VOLUME_ATTACH, "/tmp/a.img", 0).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&reply).unwrap()["request_id"]
+            .as_i64().unwrap() > 0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn volume_call_rejects_non_integer_request_id_types() {
+        for malformed in [
+            r#"{"request_id":true}"#,
+            r#"{"request_id":1.0}"#,
+            r#"{"request_id":"1"}"#,
+            r#"{"request_id":null}"#,
+            r#"{}"#,
+        ] {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let reply = malformed.as_bytes().to_vec();
+            let server = thread::spawn(move || {
+                for value in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    server_stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(&reply).unwrap();
+                for value in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert_eq!(
+                client.read_string_reply_correlated(Some(1)).unwrap_err(),
+                "Volume reply has no correlatable request_id"
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn volume_call_skips_non_positive_ids_before_exact_positive_control() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            for request_id in [-1, 0, 1] {
+                let reply = format!(r#"{{"request_id":{}}}"#, request_id);
+                for value in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    server_stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(reply.as_bytes()).unwrap();
+                for value in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&value.to_be_bytes()).unwrap();
+                }
+            }
+        });
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let reply = client.read_string_reply_correlated(Some(1)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["request_id"],
+            1
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn subscribe_events_receives_and_decodes_all_five_console_events() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let payloads = [
+            r#"{"event":"close_requested","seq":1}"#,
+            r#"{"event":"resize_requested","seq":2,"width":1024,"height":768}"#,
+            r#"{"event":"files_dropped","seq":3,"paths":["/tmp/a.dsk","/tmp/b.iso"]}"#,
+            r#"{"event":"focus_changed","seq":4,"focused":true}"#,
+            r#"{"event":"menu_action","seq":5,"action":"toggle_fullscreen"}"#,
+        ];
+
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 12];
+            server_stream.read_exact(&mut req).unwrap();
+            let words: Vec<i32> = req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                words,
+                vec![RPC_MESSAGE_START, METHOD_SUBSCRIBE_EVENTS, RPC_MESSAGE_END]
+            );
+            server_stream
+                .write_all(&RPC_MESSAGE_ACK.to_be_bytes())
+                .unwrap();
+
+            for json in payloads {
+                for word in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, json.len() as i32] {
+                    server_stream.write_all(&word.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(json.as_bytes()).unwrap();
+                for word in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&word.to_be_bytes()).unwrap();
+                }
+            }
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        client.subscribe_events().unwrap();
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::CloseRequested { seq: 1 }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::ResizeRequested {
+                seq: 2,
+                width: 1024,
+                height: 768
+            }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::FilesDropped {
+                seq: 3,
+                paths: vec!["/tmp/a.dsk".to_string(), "/tmp/b.iso".to_string()],
+            }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::FocusChanged {
+                seq: 4,
+                focused: true
+            }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::MenuAction {
+                seq: 5,
+                action: "toggle_fullscreen".to_string(),
+            }
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sdl3_window_and_audio_control_rpcs_encode_and_parse_wire_frames() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            // 1) SET_WINDOW_TITLE
+            let mut hdr = [0u8; 16];
+            server_stream.read_exact(&mut hdr).unwrap();
+            let words: Vec<i32> = hdr.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+            assert_eq!(words[..3], [RPC_MESSAGE_START, METHOD_SET_WINDOW_TITLE, RPC_TYPE_STRING]);
+            let len = words[3] as usize;
+            let mut title_buf = vec![0u8; len];
+            server_stream.read_exact(&mut title_buf).unwrap();
+            assert_eq!(title_buf, b"Mac OS 9.2.2 - Finder");
+            let mut tail = [0u8; 4];
+            server_stream.read_exact(&mut tail).unwrap();
+            assert_eq!(i32::from_be_bytes(tail), RPC_MESSAGE_END);
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+
+            // 2) HOST_AUDIO_QUIET
+            let mut q_req = [0u8; 20];
+            server_stream.read_exact(&mut q_req).unwrap();
+            let q_words: Vec<i32> = q_req.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+            assert_eq!(q_words, [RPC_MESSAGE_START, METHOD_HOST_AUDIO_QUIET, RPC_TYPE_INT32, 1, RPC_MESSAGE_END]);
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+
+            // 3) GET_WINDOW_FRAME
+            let mut g_req = [0u8; 12];
+            server_stream.read_exact(&mut g_req).unwrap();
+            let g_words: Vec<i32> = g_req.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+            assert_eq!(g_words, [RPC_MESSAGE_START, METHOD_GET_WINDOW_FRAME, RPC_MESSAGE_END]);
+            let frame_json = r#"{"x":120,"y":80,"width":1024,"height":768,"position_valid":true,"fullscreen":false}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, frame_json.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(frame_json.as_bytes()).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // 4) SET_WINDOW_FRAME
+            let mut sf_req = [0u8; 52];
+            server_stream.read_exact(&mut sf_req).unwrap();
+            let sf_words: Vec<i32> = sf_req.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+            assert_eq!(
+                sf_words,
+                [
+                    RPC_MESSAGE_START,
+                    METHOD_SET_WINDOW_FRAME,
+                    RPC_TYPE_INT32, 120,
+                    RPC_TYPE_INT32, 80,
+                    RPC_TYPE_INT32, 1024,
+                    RPC_TYPE_INT32, 768,
+                    RPC_TYPE_INT32, 1,
+                    RPC_MESSAGE_END,
+                ]
+            );
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+
+            // 5) SET_FULLSCREEN(None -> -1)
+            let mut fs_req = [0u8; 20];
+            server_stream.read_exact(&mut fs_req).unwrap();
+            let fs_words: Vec<i32> = fs_req.chunks_exact(4).map(|w| i32::from_be_bytes(w.try_into().unwrap())).collect();
+            assert_eq!(fs_words, [RPC_MESSAGE_START, METHOD_SET_FULLSCREEN, RPC_TYPE_INT32, -1, RPC_MESSAGE_END]);
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        client.set_window_title("Mac OS 9.2.2 - Finder").unwrap();
+        client.set_host_audio_quiet(true).unwrap();
+        assert_eq!(
+            client.get_window_frame().unwrap(),
+            WindowFrame {
+                x: 120,
+                y: 80,
+                width: 1024,
+                height: 768,
+                position_valid: true,
+                fullscreen: false,
+            }
+        );
+        client.set_window_frame(120, 80, 1024, 768, true).unwrap();
+        client.set_fullscreen(None).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn read_event_or_timeout_yields_none_on_idle_timeout_then_reads_next_event() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        client.set_read_timeout(Some(Duration::from_millis(25)));
+        assert_eq!(client.read_event_or_timeout().unwrap(), None);
+
+        let json = r#"{"event":"close_requested","seq":9}"#;
+        for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, json.len() as i32] {
+            server_stream.write_all(&w.to_be_bytes()).unwrap();
+        }
+        server_stream.write_all(json.as_bytes()).unwrap();
+        for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+            server_stream.write_all(&w.to_be_bytes()).unwrap();
+        }
+
+        assert_eq!(
+            client.read_event_or_timeout().unwrap(),
+            Some(ConsoleEvent::CloseRequested { seq: 9 })
+        );
+    }
+
+    #[test]
+    fn sync_chrome_and_raise_window_encode_methods_54_and_55() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut read_str_req = |expected_method: i32, expected_payload: &[u8]| {
+                let mut hdr = [0u8; 16];
+                server_stream.read_exact(&mut hdr).unwrap();
+                let words: Vec<i32> = hdr
+                    .chunks_exact(4)
+                    .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                    .collect();
+                assert_eq!(words[..3], [RPC_MESSAGE_START, expected_method, RPC_TYPE_STRING]);
+                let len = words[3] as usize;
+                let mut body = vec![0u8; len];
+                server_stream.read_exact(&mut body).unwrap();
+                assert_eq!(body, expected_payload);
+                let mut tail = [0u8; 4];
+                server_stream.read_exact(&mut tail).unwrap();
+                assert_eq!(i32::from_be_bytes(tail), RPC_MESSAGE_END);
+                server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+            };
+
+            read_str_req(METHOD_SYNC_CHROME, br#"{"resolution_locked":true}"#);
+            read_str_req(METHOD_RAISE_WINDOW, b"xdg-token-42");
+            read_str_req(METHOD_RAISE_WINDOW, b"");
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        client.sync_chrome(r#"{"resolution_locked":true}"#).unwrap();
+        client.raise_window(Some("xdg-token-42")).unwrap();
+        client.raise_window(None).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sdl3_input_rpcs_encode_methods_56_to_58_and_validate_bounds() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut read_pair = |expected_method: i32, expected_first: i32, expected_second: i32| {
+                let mut req = [0u8; 28];
+                server_stream.read_exact(&mut req).unwrap();
+                let words: Vec<i32> = req
+                    .chunks_exact(4)
+                    .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                    .collect();
+                assert_eq!(
+                    words,
+                    [
+                        RPC_MESSAGE_START,
+                        expected_method,
+                        RPC_TYPE_INT32,
+                        expected_first,
+                        RPC_TYPE_INT32,
+                        expected_second,
+                        RPC_MESSAGE_END,
+                    ]
+                );
+                server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+            };
+
+            read_pair(METHOD_INPUT_POINTER, 320, 240);
+            read_pair(METHOD_INPUT_BUTTON, 0, 1);
+            read_pair(METHOD_INPUT_BUTTON, 2, 0);
+            read_pair(METHOD_INPUT_KEY, 0x37, 1);
+            read_pair(METHOD_INPUT_KEY, 0x00, 0);
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert!(client.input_pointer(-1, 0).is_err());
+        assert!(client.input_pointer(0, -1).is_err());
+        assert!(client.input_pointer(4097, 0).is_err());
+        assert!(client.input_pointer(0, 4097).is_err());
+        assert!(client.input_button(-1, true).is_err());
+        assert!(client.input_button(3, false).is_err());
+        assert!(client.input_key(-1, true).is_err());
+        assert!(client.input_key(0x80, false).is_err());
+        client.input_pointer(320, 240).unwrap();
+        client.input_button(0, true).unwrap();
+        client.input_button(2, false).unwrap();
+        client.input_key(0x37, true).unwrap();
+        client.input_key(0x00, false).unwrap();
+        server.join().unwrap();
+    }
+}

@@ -1,0 +1,5 @@
+{
+  "schema": "native-installer-copy-stage/1",
+  "outcome": "guest-exited-before-copy-deadline",
+  "error": "installer guest exited before copy deadline (exit=3, elapsed=142.2s, timeout=2400.0s)"
+}

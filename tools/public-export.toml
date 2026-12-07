@@ -1,0 +1,479 @@
+# public-export.toml -- what the curated public tree leaves out, and why (#3646).
+#
+# Read by tools/public_export.py, which exports a source commit of this private
+# repository minus the paths below, rewrites Markdown links into them as pinned
+# links into the private archive, and runs the doc checkers inside the result.
+# Nothing here deletes or moves a tracked file: the private repo stays whole.
+#
+# Pattern syntax (repo-relative, matched against the whole path):
+#   `**` any run of characters including `/`;  `*` any run without `/`;
+#   `?` one character other than `/`;  `[...]` a character class;
+#   a trailing `/` means "everything under this directory".
+#
+# A path is excluded when it matches any [[exclude]] pattern AND no [[keep]]
+# pattern. [[keep]] is the allow-list override: files that tools, tests or the
+# build read, so they must ship even if an exclude is later widened over them.
+#
+# Classification source: the 2026-12-02 public-docs proposal for #3646, which
+# classified every file under docs/planning/ (153) and docs/newworld-boot/ (149)
+# as PUBLIC or PRIVATE. All of docs/ is [curated] and DEFAULT-DENY: a file there
+# ships only if it is listed in `reviewed_public` (or [[keep]]). Anything else is
+# excluded as UNREVIEWED and reported, and `--strict` fails on it, so a new
+# campaign note cannot reach the public tree without someone deciding. Code
+# outside docs/ stays default-allow.
+
+[export]
+# Links into excluded files become <archive_url>/blob/<source sha>/<path>.
+# The archive is private; readers can ask the maintainer for access.
+archive_url = "https://github.com/khawkins98/NewSheep"
+# Text that must never appear in the exported tree (checked on every run).
+# The 51 #2536 stubs carry this banner; they all live under docs/archive/.
+# The last letter is a \u escape so this manifest, which is itself exported,
+# does not contain the banner it searches for.
+forbidden_text = ["MOVED TO THE PRIVATE MAINTAINER REPOSITOR\u0059"]
+
+[issue_refs]
+# Bare `#N` issue/PR references become `[#N](https://github.com/<repo>/issues/N)`
+# links in the export (lead decision, option (a), on #3646). The public tracker
+# restarts at #1, so a bare `#1234` would autolink to an unrelated public issue.
+# An explicit link keeps the visible text `#1234`, works where GitHub would not
+# autolink (`#1/#2`), and keeps heading anchors (GitHub slugs a link by its
+# text). The private repo keeps its short form. Only prose is rewritten: code,
+# bracketed/link text, link destinations, HTML tags and comments, URLs, `#0x..`,
+# colours, qualified refs and `BEGIN GENERATED` blocks are skipped
+# (tools/public_export.py, rewrite_issue_refs_line). Non-Markdown files and code
+# comments are left alone deliberately; that may be revisited.
+enabled = true
+repo = "khawkins98/NewSheep"
+globs = ["**/*.md"]
+# Highest issue/PR number in the archive, so a larger `#N` (a forum thread such
+# as `emaculation #7159`) is left alone. Fixed here, not fetched, so an export
+# is reproducible offline. Bump it to the archive's last number at cutover; a
+# real reference above it stays bare text (safe), never a wrong link.
+max_issue = 4500
+# Below this number a `#N` is usually an ordinal (`audit #6`, `checks #1/#3/#4`,
+# POKE-LEDGER row ids: about a third of sampled N < 100 rewrites), so it is linked
+# only when "issue", "PR" or "pull request" directly introduces it (`PR #21`,
+# `issues #4/#5`). At or above it every candidate is linked; review samples found
+# no false positives there.
+min_unqualified = 100
+
+[[issue_refs.generated]]
+# DIAGNOSTIC-INDEX.md is rendered from instruments.yaml, and
+# `env_inventory.py check-generated` (a required check below, and in CI)
+# compares them byte for byte. The records' quoted strings get the same link
+# and `#N` rewrites as the view, so the check still passes in the export.
+reason = "env_inventory.py renders the view from these records"
+output = "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
+source = "SheepShaver/docs/diagnostics/instruments.yaml"
+# ADDRESS-CODEX.md's generated sample is NOT listed: its source addresses.tsv is
+# also byte-embedded in C++ (ns_m18_addresses.inc), so it is left bare inside its
+# BEGIN/END GENERATED markers and counted in the report as "generated block".
+
+[checks]
+# Run inside the exported tree (after a throwaway `git init` + `git add`) when
+# --check is given. Each is argv; the export fails if any exits non-zero.
+# check_addresses_tsv.py is required: owning_doc must exist in the public tree
+# (12 rows were re-homed to ADDRESS-CODEX.md for this, #3671).
+commands = [
+  ["python3", "tools/check_doc_links.py"],
+  ["python3", "tools/check_claim_references.py"],
+  ["python3", "tools/check_recipes.py"],
+  ["python3", "tools/check_no_conflict_markers.py"],
+  ["python3", "tools/check_addresses_tsv.py"],
+  ["python3", "tools/env_inventory.py", "check-generated"],
+  # Runners must not name a test the export removed (#3720 shipped three such
+  # test_hvf_* names), and the root tool tests must pass in the exported tree.
+  ["python3", "tools/check_test_references.py"],
+  ["python3", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"],
+]
+# Run and reported without failing the export, except under --strict, which
+# makes them fatal. Empty by design; a known blocker may sit here briefly.
+# check_handoff_freshness.py is not listed: it needs commit history, which
+# the export does not have.
+advisory = []
+
+[cutover]
+# Read by tools/public_cutover.py, which builds the public repository locally
+# (it never pushes). WHY these values (#3646 "History plan"): the private repo's
+# upstream lineage was rewritten by #491, so its commit IDs match no real
+# upstream. The public repo is based on the REAL upstream commit whose tree
+# equals our 629e60276 (rcarmo/macemu-jit e020f0de4, tree 9144e8af), so
+# `git merge-base` with cebix and kanjitalk755 works and the lineage holds only
+# already-public history. Our 3dc58a1b3 was a maintainer cherry-pick of cebix
+# d26ae37e3 (SLiRP overflow fix); it is re-applied here as a real cherry-pick,
+# and its result tree is pinned so a changed upstream cannot slip through.
+# Full SHAs only: a short ID could become ambiguous as upstream grows.
+project = "SheepStation"
+source_repo = "khawkins98/NewSheep"
+# Commits before this month are upstream lineage; the import squashes the rest.
+lineage_until = "2026-06"
+lineage_url = "https://github.com/rcarmo/macemu-jit.git"
+lineage_base = "e020f0de46b24974976de0c8d4646cf98ba4f4b4"
+lineage_base_tree = "9144e8af27505bb7131d1fe490f973fbed96ea34"
+
+[[cutover.cherry_pick]]
+url = "https://github.com/cebix/macemu.git"
+commit = "d26ae37e3e38aa6eadeb9e89f89cda79f9e3c93d"
+result_tree = "4d6d16f8f45764c826a1107dcf73bcb77fa60747"
+
+# Shared-ancestry witnesses: the built repo must have a merge-base with each.
+# Fetched read-only into a temporary ref, then deleted and garbage-collected.
+[[cutover.merge_base]]
+name = "kanjitalk755/macemu"
+url = "https://github.com/kanjitalk755/macemu.git"
+ref = "HEAD"
+
+[[cutover.merge_base]]
+name = "cebix/macemu"
+url = "https://github.com/cebix/macemu.git"
+ref = "HEAD"
+
+[claim_registry]
+# Registry whose required_references are filtered to exported files. A claim
+# left with no exported reference is dropped; if its ledger status is a
+# withdrawal it moves to exempt_withdrawn (the #1572 ratchet needs one or the
+# other), naming the private archive commit that holds its restatements.
+path = "tools/claim-reference-registry.json"
+
+# ---------------------------------------------------------------- excludes
+
+[[exclude]]
+reason = "Historical archive: 1,404 files incl. all 51 #2536 'moved to private' stubs; excluded wholesale by decision"
+paths = ["docs/archive/"]
+
+[[exclude]]
+reason = "Per-issue investigation write-ups (I####-*), campaign records"
+paths = ["docs/newworld-boot/I[0-9][0-9][0-9][0-9]-*.md"]
+
+[[exclude]]
+reason = "Frozen/superseded NVRAM and Core99 routes; the CURRENT NVRAM contracts stay public"
+paths = [
+  "docs/newworld-boot/CORE99-CPU-MEMORY.md",
+  "docs/newworld-boot/CORE99-NATIVE-ROUTE.md",
+  "docs/newworld-boot/CORE99-ROM-ALGORITHM.md",
+  "docs/newworld-boot/NEW-WORLD-NVRAM-DESIGN.md",
+  "docs/newworld-boot/NVRAM-NATIVE-BRIDGE.md",
+  "docs/newworld-boot/NVRAM-STRICT-OF.md",
+  "docs/newworld-boot/NVRAM-TYPED-ATTACHMENT.md",
+  "docs/newworld-boot/NVRAM-TYPED-OF.md",
+]
+
+[[exclude]]
+reason = "Deprecated HEAVY 9.2.1 rig runbooks and specs"
+paths = [
+  "docs/newworld-boot/BOOT-PROGRESS-LADDER.md",
+  "docs/newworld-boot/HEAVY-BOOT-GUIDE.md",
+  "docs/newworld-boot/heavy-68k-dr-sequence.md",
+]
+
+[[exclude]]
+reason = "Campaign findings, experiments and investigations (some carry annotated ROM listings)"
+paths = [
+  "docs/newworld-boot/ALTIVEC-SEMANTICS-AUDIT.md",
+  "docs/newworld-boot/ALTIVEC-SEMANTICS-INVENTORY.md",
+  "docs/newworld-boot/BOOT-QUESTION-MARK-STALL.md",
+  "docs/newworld-boot/CFM-BOOT-CLOSURE.md",
+  "docs/newworld-boot/DISPLAY-COMPLETION-DEFER.md",
+  "docs/newworld-boot/EDP-TICK-ARENA-RELOCATION.md",
+  "docs/newworld-boot/EXTRACTING-MACHINE-DESCRIPTION.md",
+  "docs/newworld-boot/FRESH-PLACEMENT-HISTORY.md",
+  "docs/newworld-boot/NANOKERNEL-GROUND-TRUTH.md",
+  "docs/newworld-boot/RAGE128PS-ORACLE-MATRIX.md",
+  "docs/newworld-boot/SALVAGE-INDEX.md",
+  "docs/newworld-boot/USB-MOUSE-WAKE.md",
+  "docs/newworld-boot/V0228-PAGE-COORD-RECIPE.md",
+  "docs/newworld-boot/VECTOR-LANE-COMPATIBILITY.md",
+]
+
+[[exclude]]
+reason = "Dated designs and campaign notes in docs/planning/ (2026-11-07-GATE-POLICY.md is kept below)"
+paths = [
+  "docs/planning/20[0-9][0-9]-*",
+  "docs/planning/newsheep/20[0-9][0-9]-*",
+  "docs/planning/1166-CONCURRENT-SESSION-HAZARD.md",
+]
+
+[[exclude]]
+reason = "Dated campaign logs and stale status maps in docs/planning/newsheep/"
+paths = [
+  "docs/planning/newsheep/CHAIN-METADATA-RECYCLING-DEFAULT-20261009.md",
+  "docs/planning/newsheep/FOUNDATION-STACK.md",
+  "docs/planning/newsheep/GOLDEN-PRODUCT-LANDING-20261007-HISTORY.md",
+  "docs/planning/newsheep/GOLDEN-PRODUCT-LANDING-20261007.md",
+  "docs/planning/newsheep/INSTALLER-PERFORMANCE-AND-GOLDEN-STATUS-20261008-HISTORY.md",
+  "docs/planning/newsheep/INSTALLER-PERFORMANCE-AND-GOLDEN-STATUS-20261008.md",
+  "docs/planning/newsheep/NATIVE-AB-INACTIVE-GUARD-20261009.md",
+  "docs/planning/newsheep/NEWWORLD-SUPPORT-MATRIX.md",
+]
+
+[[exclude]]
+reason = "Backlogs, internal audits, proposals and investment decisions"
+paths = [
+  "docs/planning/COPLAND-D11E4-SPIKE.md",
+  "docs/planning/DEPRECATED-SCAFFOLDING-INVENTORY.md",
+  "docs/planning/DESKTOP_INTEGRATION_PLAN.md",
+  "docs/planning/DOCS-DISCOVERABILITY-PROPOSAL.md",
+  "docs/planning/OPTIMIZATION-PLAN.md",
+  "docs/planning/PERF-EVIDENCE.md",
+  "docs/planning/PPC-HVF-ARCHITECTURE-DECISION.md",
+  "docs/planning/machine/ROM-PATCH-AUDIT.md",
+]
+
+[[exclude]]
+reason = "Indexes of directories that are now mostly private"
+paths = [
+  "docs/planning/README.md",
+  "docs/planning/newsheep/README.md",
+]
+
+[[exclude]]
+reason = "Maintainer-specific recipes, donor notes and ROM/Trampoline extraction notes"
+paths = [
+  "docs/planning/newsheep/DONOR-NOTES.md",
+  "docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md",
+  "docs/planning/newsheep/V0224-TRAMPOLINE-EXTRACTION.md",
+]
+
+[[exclude]]
+reason = "Raw evidence captures, preserved diagnostic patches and screenshots for private docs"
+paths = [
+  "docs/planning/newsheep/evidence-974-pair/",
+  "docs/planning/newsheep/instruments/",
+  "docs/planning/images/1781/",
+]
+
+[[exclude]]
+reason = "Campaign-era research studies and idea banks (some map disassembly)"
+paths = [
+  "docs/planning/newsheep/reference-study/",
+  "docs/planning/sheepshaver-research/",
+]
+
+[[exclude]]
+reason = "WP4 handoff bundle: copied sources and agent briefs"
+paths = ["docs/planning/wp4-handoff-sources/"]
+
+[[exclude]]
+reason = "Branding draft for the retired SiliconSheep name"
+paths = ["docs/branding/"]
+
+[[exclude]]
+reason = "Release notes for private alpha pre-releases (invited testers only)"
+paths = ["docs/release-drafts/"]
+
+# Dead-weight audit of the export tree (#3646), A items and maintainer decisions
+# on D2 and D4. Each one was checked to have no Makefile, workflow, gates.sh or
+# build reader; SheepShaver/e2e/run_qemu_922_visual_route.py stays because the
+# e2e inventory tests (test_fast_path.py, test_runner.py) list it.
+
+[[exclude]]
+reason = "One-off investigation scripts and spikes; referenced only from archived docs (dead-weight audit, #3646)"
+paths = [
+  "exp/",
+  "SheepShaver/spikes/wx-dual-mapping/",
+  "SheepShaver/tools/qemu-aafe-bracket-plugin.c",
+  "SheepShaver/jit-test/bench-unavail-gate.py",
+]
+
+[[exclude]]
+reason = "Trajdiff landmark manifests for closed #1148/#1151 lanes; only archived docs cite them"
+paths = [
+  "SheepShaver/tools/landmarks/1148-fe06-vm.yaml",
+  "SheepShaver/tools/landmarks/1151-installed-readiness.yaml",
+  "SheepShaver/tools/landmarks/1151-postvm-scheduler.yaml",
+]
+
+[[exclude]]
+reason = "Closed QEMU 9.2.2 visual-route oracle: orphan doc, launcher, and two tests no runner collects"
+paths = [
+  "SheepShaver/e2e/QEMU-922-VISUAL-ROUTE.md",
+  "SheepShaver/e2e/launch_qemu_922_visual_arm.py",
+  "SheepShaver/e2e/test_qemu_922_copy_oracle.py",
+  "SheepShaver/e2e/test_qemu_922_guest_pc.py",
+]
+
+[[exclude]]
+reason = "Frozen-ledger cause map; its checker lives in docs/archive (excluded)"
+paths = ["docs/dev/ledger-cause.json"]
+
+[[exclude]]
+reason = "Stale upstream-Linux 8.6 workload list; no inbound links"
+paths = ["SheepShaver/docs/AARCH64_JIT_GOLDEN_WORKLOADS.md"]
+
+[[exclude]]
+reason = "Real-G4 ppctester results (2.8 MB) and their provenance: no build target reads them yet; kept private"
+paths = [
+  "SheepShaver/src/kpx_cpu/src/test/ppc-testresults.dat.bz2",
+  "SheepShaver/src/kpx_cpu/src/test/RESULTS-FILE-PROVENANCE.md",
+]
+
+[[exclude]]
+reason = """Parked bounded PPC HVF experiments (decision doc already private). Their unit tests
+live inside each directory, so they leave with it; no Makefile target or workflow runs them."""
+paths = [
+  "tools/experimental/ppc-hvf-bat/",
+  "tools/experimental/ppc-hvf-guest-bat/",
+  "tools/experimental/ppc-hvf-persistent/",
+]
+
+[[exclude]]
+reason = """SheepSSL host-only research spike (#3719): superseded by the integrated GnuTLS
+bridge in SheepShaver/src/sheepssl/. Neither Makefile nor CI builds or runs the spike."""
+paths = [
+  "docs/dev/SHEEPSSL-BRIDGE-SPIKE.md",
+  "tools/experimental/sheepssl-bridge/",
+]
+
+# ------------------------------------------------------------- replacements
+
+# [[replace]] ships `from`'s bytes at `path`; both are read from the source
+# commit, `from` is not shipped at its own path, and a missing file fails the
+# export. The replacement lands at a different directory than its source, so it
+# must not use relative links.
+
+[[replace]]
+reason = """Release-only public changelog. The private CHANGELOG.md (0.9 MB) cites private
+commit SHAs and campaign detail; it stays whole here."""
+path = "CHANGELOG.md"
+from = "tools/public/CHANGELOG.md"
+
+[[replace]]
+reason = """Fresh, short public HANDOFF.md for the 1.0 launch repository (#3646). The full
+private campaign handoff stays whole here."""
+path = "docs/dev/HANDOFF.md"
+from = "tools/public/HANDOFF.md"
+
+# ------------------------------------------------- keep (allow-list override)
+
+[[keep]]
+reason = "Read by tools/check_recipes.py and the claim registry"
+paths = [
+  "docs/newworld-boot/FINDER-BASELINE-RECIPE.md",
+  "docs/newworld-boot/FINDER-VM-ON-RECIPE.md",
+]
+
+[[keep]]
+reason = "Read by SheepShaver/tools/test_graduated_gate_consistency.py"
+paths = [
+  "docs/newworld-boot/GRADUATED-SELECTORS.md",
+  "docs/newworld-boot/OF-CI-FIDELITY.md",
+]
+
+[[keep]]
+reason = "Read by SheepShaver/tools/rom_support_table_audit.py (PUBLIC_DOC)"
+paths = ["docs/newworld-boot/SUPPORTED-ROMS.md"]
+
+[[keep]]
+reason = "Default input of ss-poke-census.py; gate-poke-lint and tool-tests.yml read it"
+paths = ["docs/planning/newsheep/POKE-LEDGER.md"]
+
+[[keep]]
+reason = "NVRAM test fixtures: include_bytes! in nvram_ownership.rs tests, test_nvram_lane.py, test_nvram_launch_fd.py"
+paths = ["docs/newworld-boot/fixtures/"]
+
+[[keep]]
+reason = "Address codex data and doc: check_addresses_tsv.py, generated ns_m18_addresses.inc, gates.sh routing"
+paths = [
+  "docs/newworld-boot/addresses.tsv",
+  "docs/newworld-boot/ADDRESS-CODEX.md",
+]
+
+[[keep]]
+reason = "Decided gate policy cited by tools/gates.sh (matches the dated-designs exclude)"
+paths = ["docs/planning/2026-11-07-GATE-POLICY.md"]
+
+[[keep]]
+reason = """Live planning docs: HANDOFF's RIGHT NOW or an open tracker issue (#2927, #3256, #3816) treats them as
+current guidance, and development is public-first after cutover. Scanned clean (no ROM/patch
+listings, no secrets). The Coherent VM-on design note had its ptch 420 disassembly replaced by
+prose with a pinned archive link (#3646)."""
+paths = [
+  "docs/planning/2026-11-12-CPU-DISPATCH-THINNING.md",
+  "docs/planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md",
+  "docs/planning/2026-11-23-WP4-HANDOFF.md",
+  "docs/planning/2026-11-27-COHERENT-VM-ON-DESIGN.md",
+  "docs/planning/2026-12-06-SDL3-CONSOLE-ARCHITECTURE-PLAN.md",
+  "docs/newworld-boot/I3347-SAME-PID-RESTART.md",
+]
+
+[[keep]]
+reason = "Falsification ledger: the claim-reference checker's ledger"
+paths = ["docs/dev/FALSIFICATION-LEDGER.md"]
+
+# ----------------------------------------------------------- curated review
+
+[curated]
+# Default-deny: under these directories only reviewed_public (and [[keep]])
+# files ship; anything else not excluded above is UNREVIEWED and excluded.
+dirs = ["docs/"]
+reviewed_public = [
+  # docs/ root: reader-facing guides and references.
+  "docs/ALPHA-RELEASE-NOTES.md",
+  "docs/ARCHITECTURE.md",
+  "docs/BENCHMARKS.md",
+  "docs/FAQ.md",
+  "docs/FORK-ECOSYSTEM.md",
+  "docs/GETTING-STARTED.md",
+  "docs/GLOSSARY.md",
+  "docs/INSTALLER-MEDIA.md",
+  "docs/POSITIONING.md",
+  "docs/PPC-ARM64-JIT-LESSONS.md",
+  "docs/README.md",
+  "docs/TESTING.md",
+  "docs/UPSTREAM-LINEAGE-SYNC.md",
+  # Images the root docs embed.
+  "docs/assets/",
+  # Contributor and agent docs: development is public-first, so they ship
+  # (their content is reviewed separately at cutover, #3646).
+  "docs/dev/",
+  "docs/newworld-boot/ADDRESS-CODEX.md",
+  "docs/newworld-boot/BOOT-MEDIA-FORMATS.md",
+  "docs/newworld-boot/BOOT-PAIRING-MATRIX.md",
+  "docs/newworld-boot/BOOTSTATE-DIVERGENCE-PLAYBOOK.md",
+  "docs/newworld-boot/CFM-MIXEDMODE-REFERENCE.md",
+  "docs/newworld-boot/CORE99-NVRAM-CONTRACT.md",
+  "docs/newworld-boot/CUDA-RX-HANDSHAKE.md",
+  "docs/newworld-boot/FINDER-BASELINE-RECIPE.md",
+  "docs/newworld-boot/FINDER-VM-ON-RECIPE.md",
+  "docs/newworld-boot/GETSTARTUPDEVICE-BOOTPATH.md",
+  "docs/newworld-boot/GRADUATED-SELECTORS.md",
+  "docs/newworld-boot/LOWMEM-ADDRESSING-GRAVEYARD.md",
+  "docs/newworld-boot/NVRAM-BANK-CHECKPOINT.md",
+  "docs/newworld-boot/NVRAM-COLD-RECOVERY.md",
+  "docs/newworld-boot/NVRAM-DURABLE-FLASH.md",
+  "docs/newworld-boot/NVRAM-FIRMWARE-FORMAT.md",
+  "docs/newworld-boot/NVRAM-FIRMWARE-TRANSACTIONS.md",
+  "docs/newworld-boot/NVRAM-LAUNCH-INTENT.md",
+  "docs/newworld-boot/NVRAM-LEGACY-OF.md",
+  "docs/newworld-boot/NVRAM-MANIFEST-CAS.md",
+  "docs/newworld-boot/NVRAM-MICRON-FLASH.md",
+  "docs/newworld-boot/NVRAM-NATIVE-WIRE.md",
+  "docs/newworld-boot/NVRAM-PRODUCT-OWNERSHIP.md",
+  "docs/newworld-boot/NVRAM-STORE-V1.md",
+  "docs/newworld-boot/NVRAM.md",
+  "docs/newworld-boot/OF-CI-FIDELITY.md",
+  "docs/newworld-boot/PACKED-DEVICE-TREE-FORMAT.md",
+  "docs/newworld-boot/README.md",
+  "docs/newworld-boot/RING-ANALYSIS.md",
+  "docs/newworld-boot/SUPPORTED-ROMS.md",
+  "docs/newworld-boot/USB-OHCI.md",
+  "docs/newworld-boot/addresses.tsv",
+  "docs/newworld-boot/boot-cycle.md",
+  "docs/newworld-boot/execution-layers.md",
+  "docs/newworld-boot/fixtures/",
+  "docs/newworld-boot/glossary-and-sources.md",
+  "docs/newworld-boot/memory-map.md",
+  "docs/newworld-boot/nanokernel.md",
+  "docs/planning/2026-11-07-GATE-POLICY.md",
+  "docs/planning/EPICYCLE-DECISION.md",
+  "docs/planning/HOST-GUEST-CHANNELS.md",
+  "docs/planning/JIT-STYLE-DECISION.md",
+  "docs/planning/MACHINE-LAYER-PLAN.md",
+  "docs/planning/RUNTIME-OPTICAL-DRIVER-LOAD.md",
+  "docs/planning/SheepShaver-AARCH64_JIT_PLAN.md",
+  "docs/planning/machine/CORE99-MACHINE-DESCRIPTION.md",
+  "docs/planning/newsheep/ASSETS-AND-TOOLING.md",
+  "docs/planning/newsheep/ORACLE-STRATEGY.md",
+  "docs/planning/newsheep/POKE-LEDGER.md",
+]

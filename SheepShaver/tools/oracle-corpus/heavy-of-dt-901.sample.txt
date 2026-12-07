@@ -1,0 +1,144 @@
+[OFCI-DT] BEGIN device-tree dump (OF-diff harness, faithfulness supply side)
+[OFCI-DT] node=/ ph=1 nprops=7
+[OFCI-DT] node=/ ph=1 prop=name len=12 val=6465766963652d7472656500
+[OFCI-DT] node=/ ph=1 prop=device_type len=8 val=626f6f74726f6d00
+[OFCI-DT] node=/ ph=1 prop=model len=12 val=506f7765724d6163332c3100
+[OFCI-DT] node=/ ph=1 prop=compatible len=45 val=506f7765724d6163332c31004d61635249534332004d61635249534300506f776572204d6163696e746f736800
+[OFCI-DT] node=/ ph=1 prop=#address-cells len=4 val=00000001
+[OFCI-DT] node=/ ph=1 prop=#size-cells len=4 val=00000001
+[OFCI-DT] node=/ ph=1 prop=clock-frequency len=4 val=05f5e100
+[OFCI-DT] node=/chosen ph=2 nprops=8
+[OFCI-DT] node=/chosen ph=2 prop=name len=7 val=63686f73656e00
+[OFCI-DT] node=/chosen ph=2 prop=bootpath len=4 val=00000000
+[OFCI-DT] node=/chosen ph=2 prop=memory len=4 val=00000001
+[OFCI-DT] node=/chosen ph=2 prop=mmu len=4 val=00000002
+[OFCI-DT] node=/chosen ph=2 prop=stdin len=4 val=00000003
+[OFCI-DT] node=/chosen ph=2 prop=stdout len=4 val=00000003
+[OFCI-DT] node=/chosen ph=2 prop=nvram len=4 val=00000004
+[OFCI-DT] node=/chosen ph=2 prop=interrupt-controller len=4 val=00000005
+[OFCI-DT] node=/aliases ph=3 nprops=1
+[OFCI-DT] node=/aliases ph=3 prop=name len=8 val=616c696173657300
+[OFCI-DT] node=/options ph=4 nprops=1
+[OFCI-DT] node=/options ph=4 prop=name len=8 val=6f7074696f6e7300
+[OFCI-DT] node=/rtas ph=5 nprops=2
+[OFCI-DT] node=/rtas ph=5 prop=name len=5 val=7274617300
+[OFCI-DT] node=/rtas ph=5 prop=device_type len=5 val=7274617300
+[OFCI-DT] node=/cpus ph=6 nprops=2
+[OFCI-DT] node=/cpus ph=6 prop=name len=5 val=6370757300
+[OFCI-DT] node=/cpus ph=6 prop=#address-cells len=4 val=00000001
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 nprops=18
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=name len=11 val=506f77657250432c473400
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=device_type len=4 val=63707500
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=reg len=4 val=00000000
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=clock-frequency len=4 val=05f5e100
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=bus-frequency len=4 val=05f5e100
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=timebase-frequency len=4 val=017d7840
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=cpu-version len=4 val=000c0000
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=d-cache-size len=4 val=00008000
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=d-cache-sets len=4 val=00000080
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=d-cache-block-size len=4 val=00000020
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=d-cache-line-size len=4 val=00000020
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=i-cache-size len=4 val=00008000
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=i-cache-sets len=4 val=00000080
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=i-cache-block-size len=4 val=00000020
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=i-cache-line-size len=4 val=00000020
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=tlb-size len=4 val=00000080
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=tlb-sets len=4 val=00000040
+[OFCI-DT] node=/cpus/PowerPC,G4@0 ph=7 prop=reservation-granule-size len=4 val=00000020
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 nprops=9
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=name len=9 val=6c322d636163686500
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=device_type len=6 val=636163686500
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=cache-unified len=4 val=00000001
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=d-cache-size len=4 val=00100000
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=i-cache-size len=4 val=00100000
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=d-cache-line-size len=4 val=00000040
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=i-cache-line-size len=4 val=00000040
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=d-cache-sets len=4 val=00002000
+[OFCI-DT] node=/cpus/PowerPC,G4@0/l2-cache ph=8 prop=i-cache-sets len=4 val=00002000
+[OFCI-DT] node=/rom ph=9 nprops=1
+[OFCI-DT] node=/rom ph=9 prop=name len=4 val=726f6d00
+[OFCI-DT] node=/rom/macos ph=10 nprops=2
+[OFCI-DT] node=/rom/macos ph=10 prop=name len=6 val=6d61636f7300
+[OFCI-DT] node=/rom/macos ph=10 prop=AAPL,toolbox-parcels len=8 val=0000000000000000
+[OFCI-DT] node=/openprom ph=11 nprops=2
+[OFCI-DT] node=/openprom ph=11 prop=name len=9 val=6f70656e70726f6d00
+[OFCI-DT] node=/openprom ph=11 prop=supports-bootinfo len=0 val=
+[OFCI-DT] node=/memory@0 ph=12 nprops=3
+[OFCI-DT] node=/memory@0 ph=12 prop=name len=7 val=6d656d6f727900
+[OFCI-DT] node=/memory@0 ph=12 prop=device_type len=7 val=6d656d6f727900
+[OFCI-DT] node=/memory@0 ph=12 prop=reg len=8 val=1000000010000000
+[OFCI-DT] node=/AAPL,ROM ph=13 nprops=3
+[OFCI-DT] node=/AAPL,ROM ph=13 prop=name len=9 val=4141504c2c524f4d00
+[OFCI-DT] node=/AAPL,ROM ph=13 prop=device_type len=4 val=726f6d00
+[OFCI-DT] node=/AAPL,ROM ph=13 prop=reg len=8 val=5000000000500000
+[OFCI-DT] node=/pci@f2000000 ph=14 nprops=5
+[OFCI-DT] node=/pci@f2000000 ph=14 prop=name len=4 val=70636900
+[OFCI-DT] node=/pci@f2000000 ph=14 prop=device_type len=4 val=70636900
+[OFCI-DT] node=/pci@f2000000 ph=14 prop=compatible len=10 val=756e692d6e6f72746800
+[OFCI-DT] node=/pci@f2000000 ph=14 prop=model len=14 val=4141504c2c556e694e6f72746800
+[OFCI-DT] node=/pci@f2000000 ph=14 prop=#address-cells len=4 val=00000002
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 nprops=7
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=name len=7 val=6d61632d696f00
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=device_type len=7 val=6d61632d696f00
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=compatible len=9 val=4b65796c6172676f00
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=model len=14 val=4141504c2c4b65796c6172676f00
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=reg len=8 val=f300000000080000
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=#address-cells len=4 val=00000001
+[OFCI-DT] node=/pci@f2000000/mac-io@c ph=15 prop=#size-cells len=4 val=00000001
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 nprops=9
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=name len=21 val=696e746572727570742d636f6e74726f6c6c657200
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=device_type len=9 val=6f70656e2d70696300
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=compatible len=14 val=636872702c6f70656e2d70696300
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=reg len=8 val=f304000000040000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=AAPL,address len=4 val=f3040000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=interrupt-controller len=0 val=
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=#interrupt-cells len=4 val=00000001
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=interrupt-map len=72 val=0000001900000010000000190000002500000010000000250000002400000010000000240000000d000000100000000d0000000e000000100000000e0000001c000000100000001c
+[OFCI-DT] node=/pci@f2000000/mac-io@c/interrupt-controller@40000 ph=16 prop=interrupt-map-mask len=12 val=ffffffff0000000000000000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 nprops=5
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 prop=name len=5 val=6573636300
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 prop=device_type len=5 val=6573636300
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 prop=reg len=8 val=f301200000000100
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 prop=AAPL,interrupts len=8 val=0000002500000024
+[OFCI-DT] node=/pci@f2000000/mac-io@c/escc@12000 ph=17 prop=interrupt-parent len=4 val=00000010
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 nprops=6
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=name len=9 val=7669612d6375646100
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=device_type len=9 val=7669612d6375646100
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=compatible len=5 val=6375646100
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=reg len=8 val=f301600000002000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=AAPL,interrupts len=4 val=00000019
+[OFCI-DT] node=/pci@f2000000/mac-io@c/via-cuda@16000 ph=18 prop=interrupt-parent len=4 val=00000010
+[OFCI-DT] node=/pci@f2000000/mac-io@c/nvram ph=19 nprops=2
+[OFCI-DT] node=/pci@f2000000/mac-io@c/nvram ph=19 prop=name len=6 val=6e7672616d00
+[OFCI-DT] node=/pci@f2000000/mac-io@c/nvram ph=19 prop=device_type len=6 val=6e7672616d00
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 nprops=7
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=name len=6 val=6174612d3300
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=device_type len=4 val=61746100
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=AAPL,interrupts len=8 val=0000000d0000000e
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=interrupt-parent len=4 val=00000010
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=vendor-id len=4 val=00000000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=device-id len=4 val=00000000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000 ph=20 prop=class-code len=4 val=00000000
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000/cdrom@0 ph=21 nprops=2
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000/cdrom@0 ph=21 prop=name len=6 val=6364726f6d00
+[OFCI-DT] node=/pci@f2000000/mac-io@c/ata-3@20000/cdrom@0 ph=21 prop=device_type len=6 val=626c6f636b00
+[OFCI-DT] node=/display ph=22 nprops=4
+[OFCI-DT] node=/display ph=22 prop=name len=8 val=646973706c617900
+[OFCI-DT] node=/display ph=22 prop=device_type len=8 val=646973706c617900
+[OFCI-DT] node=/display ph=22 prop=display-type len=4 val=4c434400
+[OFCI-DT] node=/display ph=22 prop=screen len=4 val=00000001
+[OFCI-DT] node=/ethernet ph=23 nprops=4
+[OFCI-DT] node=/ethernet ph=23 prop=name len=9 val=65746865726e657400
+[OFCI-DT] node=/ethernet ph=23 prop=device_type len=8 val=6e6574776f726b00
+[OFCI-DT] node=/ethernet ph=23 prop=AAPL,interrupts len=4 val=0000001c
+[OFCI-DT] node=/ethernet ph=23 prop=interrupt-parent len=4 val=00000010
+[OFCI-DT] node=/scratch ph=24 nprops=1
+[OFCI-DT] node=/scratch ph=24 prop=name len=8 val=7363726174636800
+[OFCI-DT] node=/scratch/disk@0 ph=25 nprops=1
+[OFCI-DT] node=/scratch/disk@0 ph=25 prop=name len=5 val=6469736b00
+[OFCI-DT] node=/scratch/disk@1 ph=26 nprops=1
+[OFCI-DT] node=/scratch/disk@1 ph=26 prop=name len=5 val=6469736b00
+[OFCI-DT] node=/mmu ph=27 nprops=2
+[OFCI-DT] node=/mmu ph=27 prop=name len=4 val=6d6d7500
+[OFCI-DT] node=/mmu ph=27 prop=device_type len=4 val=6d6d7500
+[OFCI-DT] END device-tree dump

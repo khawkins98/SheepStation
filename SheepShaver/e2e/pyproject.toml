@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Verbose by default: list every test name + PASS/FAIL, and a short summary of any
+# non-passing outcomes (-ra). Gives "what ran / what passed" without extra flags.
+# Keep late custody/resize cases from pinning an entire file to one worker.
+addopts = "-v -ra --durations=12 --maxprocesses=6 --dist=worksteal"
+markers = [
+    "host_integration: production host-tool or native-library test run by make -C SheepShaver/e2e test-host-integration",
+]

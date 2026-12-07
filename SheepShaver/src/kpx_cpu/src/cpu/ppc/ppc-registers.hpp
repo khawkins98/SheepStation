@@ -21,6 +21,7 @@
 #ifndef PPC_REGISTERS_H
 #define PPC_REGISTERS_H
 
+#include <cstddef>
 #include "cpu/ppc/ppc-bitfields.hpp"
 
 /**
@@ -105,13 +106,33 @@ powerpc_cr_register::test(int condition) const
  *		XER register (SPR1)
  **/
 
+/* #3249: XER[16-23] (the POWER lscbx compare byte) is stored and read back.
+ * WHY (technical): the MPC7400 User's Manual, section 2.1, "Implementation Note -- To
+ * allow emulation of the lscbx instruction defined by the POWER architecture, XER[16-23]
+ * are implemented so that they can be read with mfspr[XER] and written with mtspr[XER]
+ * instructions."  The v02.28 NanoKernel writes XER 0x100 on its external-interrupt
+ * return (00f244e8..00f244f4) and its lscbx-style emulation (00f16728) reads the byte.
+ * WHY (plain): the emulated G4 used to forget a value software wrote and real hardware
+ * keeps.
+ * DELIBERATE LIMIT: the remaining reserved bits (3-15, 24) are still dropped and read 0.
+ * PEM 2.1 allows that ("reading the reserved bit returns 0 if the value last written to
+ * the bit was 0 and returns an undefined value (may be 0 or 1) otherwise") and the 7400
+ * names no other reserved XER bit as implemented.  QEMU 11.0.2 keeps bits 14-15 as well;
+ * that is QEMU's model, not a 7400 statement, and is not copied.
+ * LAYOUT: the AArch64 JIT addresses so/ov/ca/byte_count/compare_byte as single bytes at
+ * PPCR_XER_SO..PPCR_XER_CMP (1028..1032), pinned by static_asserts in ppc-cpu.cpp.  The
+ * class is 8 bytes; vscr (not JIT-addressed) moved to the tail of powerpc_registers so
+ * that vrsave/fpscr/lr/ctr/pc keep their offsets. */
 class powerpc_xer_register
 {
 	uint8 so;
 	uint8 ov;
 	uint8 ca;
 	uint8 byte_count;
+	uint8 compare_byte;
+	uint8 unused_pad[3];
 public:
+	static constexpr size_t compare_byte_offset();
 	powerpc_xer_register();
 	void set(uint32 xer);
 	uint32 get() const;
@@ -123,17 +144,24 @@ public:
 	int get_ca() const			{ return ca; }
 	void set_count(int v)		{ byte_count = v; }
 	int get_count() const		{ return byte_count; }
+	void set_compare(int v)		{ compare_byte = v; }
+	int get_compare() const		{ return compare_byte; }
 };
+
+constexpr size_t powerpc_xer_register::compare_byte_offset()
+{
+	return offsetof(powerpc_xer_register, compare_byte);
+}
 
 inline
 powerpc_xer_register::powerpc_xer_register()
-	: so(0), ov(0), ca(0), byte_count(0)
+	: so(0), ov(0), ca(0), byte_count(0), compare_byte(0), unused_pad{0, 0, 0}
 { }
 
 inline uint32
 powerpc_xer_register::get() const
 {
-	return (so << 31) | (ov << 30) | (ca << 29) | byte_count;
+	return (so << 31) | (ov << 30) | (ca << 29) | ((uint32)compare_byte << 8) | byte_count;
 }
 
 inline void
@@ -143,6 +171,7 @@ powerpc_xer_register::set(uint32 xer)
 	ov = XER_OV_field::extract(xer);
 	ca = XER_CA_field::extract(xer);
 	byte_count = XER_COUNT_field::extract(xer);
+	compare_byte = XER_CMP_field::extract(xer);
 }
 
 
@@ -217,9 +246,18 @@ struct powerpc_registers
 		SPR_XER		= 1,
 		SPR_LR		= 8,
 		SPR_CTR		= 9,
+		SPR_DSISR	= 18,
+		SPR_DAR		= 19,
 		SPR_SDR1	= 25,
+		SPR_SRR0	= 26,
+		SPR_SRR1	= 27,
 		SPR_PVR		= 287,
 		SPR_VRSAVE	= 256,
+		SPR_SPRG0	= 272,
+		SPR_SPRG3	= 275,
+		SPR_IBAT0U	= 528,
+		SPR_DBAT3L	= 543,
+		SPR_HID0	= 1008,
 	};
 
 	static inline int GPR(int r) { return GPR_BASE + r; }
@@ -231,8 +269,7 @@ struct powerpc_registers
 	powerpc_fpr fpr[32];		// Floating-Point Registers
 	powerpc_vr vr[32];			// Vector Registers
 	powerpc_cr_register cr;		// Condition Register
-	powerpc_xer_register xer;	// XER Register (SPR 1)
-	powerpc_vscr vscr;			// Vector Status and Control Register
+	powerpc_xer_register xer;	// XER Register (SPR 1); 8 bytes, see the class comment (#3249)
 	uint32 vrsave;				// AltiVec Save Register
 	uint32 fpscr;				// Floating-Point Status and Control Register
 	uint32 lr;					// Link Register (SPR 8)
@@ -247,6 +284,48 @@ struct powerpc_registers
 	static uint32 reserve_addr;
 	static uint32 reserve_data;
 #endif
+	// MUST stay LAST: the JIT hardcodes byte offsets for gpr/lr/ctr/xer/reserve (e.g.
+	// PPCR_RESERVE_VALID=1060). Appending here shifts nothing the JIT references.
+	uint32 sprg[4];				// SPRG0-3 (SPR 272-275) — OS scratch / per-CPU data pointers.
+								// Previously dropped; the New World parcels nanokernel stashes its
+								// per-CPU/KernelData pointer in SPRG0 (mtspr) and reads it back (mfspr),
+								// so dropping them left it reading 0 -> garbage KDP -> spinlock deadlock.
+								// #2927: the AArch64 JIT loads/stores SPRG natively at PPCR_SPRG0 (1068),
+								// as it does srr0/srr1, sr[] and msr; ppc-cpu.cpp static_asserts pin them.
+	uint32 sdr1;				// SDR1 (SPR 25) — HTAB base/mask. Previously returned a sentinel
+								// (0xdead001f); the nanokernel reads SDR1 to locate and zero the HTAB.
+	uint32 bat[16];				// BAT registers (SPR 528-543): IBAT0U/L..IBAT3U/L, DBAT0U/L..DBAT3U/L.
+								// Previously dropped; the nanokernel sets up BATs to map logical→physical
+								// address ranges, then uses those logical addresses for page tables/free lists.
+	uint32 srr0;				// SRR0 (SPR 26) — Save/Restore Register 0 (exception return PC).
+	uint32 srr1;				// SRR1 (SPR 27) — Save/Restore Register 1 (exception return MSR).
+	uint32 sr[16];				// Segment registers SR0-15 (mtsr/mtsrin/mfsr/mfsrin). Previously
+								// dropped via execute_illegal; the NK's MMU/segment-fault service
+								// routines (ROM 0x325c00-0x326160) write an SR and READ IT BACK
+								// (mfsrin after mtsrin) - dropped writes made that read garbage.
+								// Stored state only: nothing consults SRs for translation (V=P).
+	uint32 msr;					// MSR. Previously absent (mfmsr hardcoded 0xf072, mtmsr dropped).
+								// Stored state only in Wave 0 - MSR[DR/EE] semantics land in M3a.
+								// COLD VALUE MUST BE 0xf072 (init in powerpc_cpu init/reset) so
+								// mfmsr-before-any-mtmsr is byte-identical to the old hardcode.
+	uint32 high_bat[16];		// High BAT registers (SPR 560-575): IBAT4U/L..IBAT7U/L,
+								// DBAT4U/L..DBAT7U/L. DEAD-CODE INSURANCE for SPR 560-575: the NK's
+								// 24 high-BAT writes are feature-gated off on every PVR SheepShaver can
+								// present (gate bit 0x20 never set for SS PVR 0x000c0000; see plan AD-2),
+								// so this is never read in production — kept as cheap harmless state
+								// so the dropped writes are captured rather than silently discarded.
+								// Must remain after the JIT-addressed prefix (see ppc-cpu.cpp). Stored state
+								// only; JIT mtspr/mfspr for these SPRs fall back to the interpreter,
+								// so its exact offset is irrelevant to codegen.
+	uint32 dsisr;              // DSISR (SPR 18), appended after every JIT-addressed field.
+	uint32 dar;                // DAR (SPR 19), effective address of the last data fault.
+	uint32 hid0;               // HID0 (SPR 1008), stored state only (#2927). Reset 0, every bit
+	                           // writable, read back as written; nothing in main consults it
+	                           // (MSR[POW] naps regardless). See execute_mtspr for why.
+	powerpc_vscr vscr;         // Vector Status and Control Register. #3249: moved here from
+	                           // after xer when XER grew to 8 bytes. #3239: native saturating
+	                           // NEON emitters update sticky VSCR[SAT] at PPCR_VSCR (1304),
+	                           // pinned by static_asserts in ppc-cpu.cpp.
 };
 
 #endif /* PPC_REGISTERS_H */

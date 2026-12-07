@@ -1,0 +1,30 @@
+Secure Web Certificate
+
+This folder lets Netscape Navigator and Internet Explorer open https:// web sites through SheepStation. You need it once per browser on this Mac.
+
+INSTALL
+
+1. Make sure SheepStation's secure web (SheepSSL) setting is on for this Mac.
+2. Double-click "Install Certificate". If both browsers are on this Mac, it asks which one; choose one, finish that browser's steps below, then run it again for the other. (The "Install in ..." documents do the same for one browser each.)
+3. In Netscape: Netscape opens and shows "New Certificate Authority". Click Next three times, tick "Accept this Certificate Authority for Certifying network sites", click Next twice, type a name such as SheepStation, and click Finish.
+4. In Internet Explorer: it says "You have been sent a Certificate Authority". Click View Certificate Authority, tick both boxes, and click Accept. Then see the note on the certificate password below.
+5. Open https://example.com/ in each browser. It should load with a closed padlock.
+
+If an "Install in ..." document says the Mac "could not find the application program", use "Install Certificate" instead, or open the browser's folder in Applications (Mac OS 9) once and try again.
+
+If a browser shows the page but no certificate window, click the link on that page. More help is at http://10.0.2.2:4430/ in either browser.
+
+THE INTERNET EXPLORER PASSWORD
+
+When it adds a certificate, Internet Explorer asks you to choose a certificate password, to confirm it, and to enter it once more. You can leave it empty and click OK each time. After that, Internet Explorer asks for this password the first time it opens a secure page after each launch; just click OK if you left it empty. This is Internet Explorer's own protection for its certificates, and SheepStation cannot turn it off.
+
+WHAT THIS DOES
+
+The SheepStation certificate authority was made on the computer that runs SheepStation, and only browsers you install it in trust it. SheepStation checks every real web site with that computer's own security settings before showing it here. If a site cannot be checked, you see a SheepStation page that says so, instead of the site. The padlock in your browser describes the connection to SheepStation, not to the site itself. Nothing in this folder changes your browsers by itself: each browser asks you first.
+
+To check the certificate, compare the browser's fingerprint with the "Fingerprints" file in this folder.
+
+REMOVE
+
+Netscape: click Security in the toolbar, then Signers under Certificates. Select the name you typed and click Delete.
+Internet Explorer: choose Edit > Preferences, then Security under Web Browser. In the Certificate Authorities list, select SheepStation Local CA and click Delete.

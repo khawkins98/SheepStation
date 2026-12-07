@@ -1,0 +1,54 @@
+name: Fork PR lint
+
+# WHY (technical): the self-hosted jobs carry a same-repo guard (#3646), so a pull request from a
+# fork gets none of the title, body or whitespace checks that run on the Contabo runners.
+# WHY (plain): an outside contributor still gets the cheap feedback, without their code ever
+# touching the maintainer's machines.
+# This runs ONLY for fork PRs and ONLY on a GitHub-hosted runner. Never move it to self-hosted:
+# it executes the fork's own copy of tools/check_pr_body.py. It is feedback, not a gate; the
+# maintainer still reviews the code before approving any other workflow run.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+# Least privilege (#3646): reads the checkout only. A fork PR's token is read-only anyway.
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-pr-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    # Same-repo PRs already run pr-title-lint.yml and pr-body-lint.yml; skip them here.
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The default ref is the PR merge commit; its first parent is the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: PR title is plain ASCII, at most 72 characters, with no closing keyword
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'EOF'
+          import os, sys
+          title = os.environ["TITLE"]
+          bad = [c for c in title if not (c == "\t" or " " <= c <= "~")]
+          if bad:
+              print(f"::error::PR title has non-ASCII characters: {''.join(bad)!r}")
+              sys.exit(1)
+          if len(title) > 72:
+              print(f"::error::PR title is {len(title)} chars (limit 72)")
+              sys.exit(1)
+          EOF
+          python3 tools/check_pr_body.py --title "$TITLE"
+      - name: PR body follows the contribution protocol
+        if: ${{ !github.event.pull_request.draft }}
+        run: python3 tools/check_pr_body.py --event "$GITHUB_EVENT_PATH"
+      - name: No whitespace errors in the diff
+        run: git diff --check HEAD^1 HEAD

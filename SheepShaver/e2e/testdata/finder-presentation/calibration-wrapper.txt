@@ -1,0 +1,5 @@
+SLOT=1 RUNDIR=/tmp/ss-slots/slot1/runs/20260821-161240.34446 EXIT=0 TIMED_OUT=0 LOG=/tmp/ss-slots/slot1/runs/20260821-161240.34446/boot.log DIAG=/tmp/ss-slots/slot1/runs/20260821-161240.34446/jit_diag.log
+EXPECT: 5/5 present, 0 absent-violations, reached 0/0
+BOOT-VERDICT: PASS
+history: launch_to_ready 19.128s -> 10.376s
+PASS: profile-matched Mac OS Finder pixels, mouse capture/release unmeasured, authentic shutdown, and clean exit

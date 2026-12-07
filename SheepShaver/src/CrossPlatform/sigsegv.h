@@ -1,1 +1,1 @@
-../../../BasiliskII/src/CrossPlatform/sigsegv.h
+../../../shared/CrossPlatform/sigsegv.h

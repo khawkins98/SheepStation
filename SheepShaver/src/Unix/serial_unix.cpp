@@ -1,1 +1,1 @@
-../../../BasiliskII/src/Unix/serial_unix.cpp
+../../../shared/Unix/serial_unix.cpp

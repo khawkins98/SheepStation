@@ -1,0 +1,17 @@
+# Legacy product device topology; ROM selection remains identity-bound.
+# No sharing is configured for ordinary product boots. An omitted extfs pref
+# inherits Unix extfs=/, exposing the host root; false matches the GUI default.
+extfs false
+rom @asset:rom-newworld-922@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+fastappletalk true
+vncserver true
+machine newworld
+

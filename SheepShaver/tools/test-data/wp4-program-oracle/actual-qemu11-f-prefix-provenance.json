@@ -1,0 +1,9 @@
+{
+  "scope": "asset-free API F guard-only samples; NOT nonce/PR1/MacOS/cause/production qualification",
+  "source": "/Users/Shared/macemu/dumps/i3256-cond-cost-v2-lsqaouyy/runs/F-prefix/producer.jsonl",
+  "sha256": "c188a86fff4521e3021eb424f86f23587d1270e6194e760ba03cacae5262da1f",
+  "sealed_result_index_sha256": "86111b030c8e233fb23aed30729e6a3414fa946f5d2408384ff263541c89b3ee",
+  "qemu_sha256": "f35b3eda4e31d2e34844ecffdedf365decadeedc807f3c853193c3c6ee10abe2",
+  "fixture_plugin_sha256": "0d091c4002bce4bd597de5339611ab7193b056f2dc2d003c3e9d57d8b327bd5c",
+  "public_registration": "https://github.com/khawkins98/NewSheep/issues/3256#issuecomment-7099823383"
+}

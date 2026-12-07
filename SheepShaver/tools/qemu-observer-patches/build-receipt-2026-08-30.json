@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "status": "host-specific build completed; no guest or acceptance arm run",
+  "portable_binary_identity": false,
+  "acceptance_authority": false,
+  "source": {
+    "commit": "e545d8bb9d63e9dd61542b88463183314cff9482",
+    "patch_sha256": "252e6e7793d516fb92ea8f42b187a0c4b6f1cd13af07d4ab3ac692875c91c448",
+    "state": "exact patched bytes verified by verify_qemu_observer_patch.py"
+  },
+  "build": {
+    "project_version_from_meson_log": "11.0.2",
+    "runtime_version_reported_by_builder": "QEMU emulator version 11.0.2 (v11.0.2-dirty)",
+    "target_list_from_config_host_mak": "ppc-softmmu",
+    "trace_backends_from_meson_log": ["simple", "log"],
+    "werror": false,
+    "ninja": "1.13.0",
+    "completion_reported_by_builder": "1687/1687",
+    "trace_events_all_target_built_separately": true,
+    "trace_events_all_sha256": "366276e107e86b368b48b5e8cee66167ea151857a02a289896b25128df7c2419",
+    "first_configure_attempt": "failed closed because ninja was absent",
+    "successful_dependency_scope": "temporary venv /private/tmp/ns1151-ninja-venv"
+  },
+  "binary": {
+    "transient_path": "/private/tmp/ns1151-qemu-build.DMyPRv/src/build/qemu-system-ppc",
+    "size_bytes": 18606808,
+    "sha256": "375480493c8d2fce9ef7331eda48ab85a23c0ad2d504756e9f1283cb4d33930b",
+    "hash_and_size_measured_after_build": true
+  },
+  "boundary": "The hash authenticates only this host build. It is not a portable expected hash and does not preregister or validate a live Q1a arm."
+}

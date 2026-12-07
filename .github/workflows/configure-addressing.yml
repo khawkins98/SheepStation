@@ -1,0 +1,80 @@
+# Generated-configure direct-addressing contract suite (27 concurrent configure probes).
+#
+# WHY THIS EXISTS: test_configure_addressing regenerates configure with autoconf and runs 27
+# full configure probes, which used to account for roughly half of tool-tests.yml wall time even
+# on PRs that never touched autotools or addressing inputs. Isolating it on contabo-short keeps
+# configure contract coverage automatic when those inputs change without paying it on every PR.
+name: Configure addressing
+
+concurrency:
+  group: configure-addressing-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "SheepShaver/src/Unix/configure.ac"
+      - "SheepShaver/src/Unix/m4/**"
+      # SheepShaver/src/Unix/m4 symlinks to shared/Unix/m4, where the tracked macro files live.
+      - "shared/Unix/m4/**"
+      - "SheepShaver/src/Unix/autogen.sh"
+      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/Makefile"
+      - ".github/workflows/configure-addressing.yml"
+  pull_request:
+    paths:
+      - "SheepShaver/src/Unix/configure.ac"
+      - "SheepShaver/src/Unix/m4/**"
+      # SheepShaver/src/Unix/m4 symlinks to shared/Unix/m4, where the tracked macro files live.
+      - "shared/Unix/m4/**"
+      - "SheepShaver/src/Unix/autogen.sh"
+      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/Makefile"
+      - ".github/workflows/configure-addressing.yml"
+
+# Least privilege (#3646): this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suite when this exact tree already passed it on a PR
+  # (tree-dedupe.yml states the rule and its limits). Skipped on pull requests, so a PR pays
+  # no extra job; `!cancelled()` below lets the suite run when this job is skipped or fails.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: configure-addressing.yml
+
+  configure-addressing:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo-short]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: verify generated-configure test prerequisites
+        # test_configure_addressing.py regenerates configure and runs its
+        # compiler probes. The self-hosted runner supplies these tools; fail
+        # here rather than silently skipping the generated-configure contract.
+        run: |
+          command -v aclocal
+          command -v autoheader
+          command -v autoconf
+          command -v cc
+          command -v c++
+      - name: generated-configure direct-addressing contract tests
+        # Runs alone here rather than alongside sibling unittest_fanout workers, so
+        # test_configure_addressing.py's os.cpu_count() default stays bounded on Contabo's 6 vCPUs
+        # with CONFIGURE_TIMEOUT_S * jobs hang-bound scaling.
+        run: make -C SheepShaver test-configure-addressing

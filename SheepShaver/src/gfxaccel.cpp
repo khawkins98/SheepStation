@@ -23,6 +23,7 @@
 #include "prefs.h"
 #include "video.h"
 #include "video_defs.h"
+#include "nqd_geometry.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -52,14 +53,20 @@ static inline int bytes_per_pixel(int depth)
 	return bpp;
 }
 
+static inline uint32 NQD_current_framebuffer_size(void)
+{
+	const uint64 size = (uint64)VModes[cur_mode].viRowBytes * VModes[cur_mode].viYsize;
+	return size <= 0xffffffffu ? (uint32)size : 0;
+}
+
 // Pass-through dirty areas to redraw functions
 static inline void NQD_set_dirty_area(uint32 p)
 {
 	if (ReadMacInt32(p + acclDestBaseAddr) == screen_base) {
-		int16 x = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
-		int16 y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
-		int16 w  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
-		int16 h = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
+		int32 x = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
+		int32 y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
+		int32 w = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
+		int32 h = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
 		video_set_dirty_area(x, y, w, h);
 	}
 }
@@ -136,6 +143,24 @@ static inline void do_invrect(uint8 *dest, uint32 length)
 #undef INVERT_8
 }
 
+// Decode a fill/invert parameter block into the portable planner's input (#2170).
+static NQDFillRectInput nqd_fill_input(uint32 p)
+{
+	NQDFillRectInput in = {};
+	in.dst_base = ReadMacInt32(p + acclDestBaseAddr);
+	in.dst_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
+	in.dst_x = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
+	in.dst_y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
+	in.dst_depth = (int32)ReadMacInt32(p + acclDestPixelSize);
+	in.width = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
+	in.height = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
+	in.ram_base = RAMBase;
+	in.ram_size = RAMSize;
+	in.framebuffer_base = screen_base;
+	in.framebuffer_size = NQD_current_framebuffer_size();
+	return in;
+}
+
 void NQD_invrect(uint32 p)
 {
 	D(bug("accl_invrect %08x\n", p));
@@ -151,27 +176,31 @@ void NQD_invrect(uint32 p)
 	//!!?? pen_mode == 14
 
 	// And perform the inversion
+	// The hook already refused an out-of-storage span; re-check here because the
+	// guest can rewrite the parameter block between hook and draw (#2170).
+	NQDRowPlan plan;
+	if (!NQDPlanFillRect(nqd_fill_input(p), &plan))
+		return;
 	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclDestPixelSize));
-	const int dest_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
-	uint8 *dest = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dest_row_bytes) + (dest_X * bpp));
-	width *= bpp;
+	uint8 *dest = Mac2HostAddr(plan.first_addr);
+	const int row_width = (int)plan.width_bytes;
 	switch (bpp) {
 	case 1:
-		for (int i = 0; i < height; i++) {
-			do_invrect<8>(dest, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			do_invrect<8>(dest, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	case 2:
-		for (int i = 0; i < height; i++) {
-			do_invrect<16>(dest, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			do_invrect<16>(dest, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	case 4:
-		for (int i = 0; i < height; i++) {
-			do_invrect<32>(dest, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			do_invrect<32>(dest, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	}
@@ -265,27 +294,30 @@ void NQD_fillrect(uint32 p)
 	D(bug(" bytes_per_row %d color %08x\n", (int32)ReadMacInt32(p + acclDestRowBytes), color));
 
 	// And perform the fill
+	// Same re-check as NQD_invrect (#2170): refuse rather than write outside guest storage.
+	NQDRowPlan plan;
+	if (!NQDPlanFillRect(nqd_fill_input(p), &plan))
+		return;
 	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclDestPixelSize));
-	const int dest_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
-	uint8 *dest = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dest_row_bytes) + (dest_X * bpp));
-	width *= bpp;
+	uint8 *dest = Mac2HostAddr(plan.first_addr);
+	const int row_width = (int)plan.width_bytes;
 	switch (bpp) {
 	case 1:
-		for (int i = 0; i < height; i++) {
-			memset(dest, color, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			memset(dest, color, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	case 2:
-		for (int i = 0; i < height; i++) {
-			do_fillrect<16>(dest, color, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			do_fillrect<16>(dest, color, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	case 4:
-		for (int i = 0; i < height; i++) {
-			do_fillrect<32>(dest, color, width);
-			dest += dest_row_bytes;
+		for (int i = 0; i < plan.row_count; i++) {
+			do_fillrect<32>(dest, color, row_width);
+			dest += plan.row_step;
 		}
 		break;
 	}
@@ -296,8 +328,11 @@ bool NQD_fillrect_hook(uint32 p)
 	D(bug("accl_fillrect_hook %08x\n", p));
 	NQD_set_dirty_area(p);
 
-	// Check if we can accelerate this fillrect
-	if (ReadMacInt32(p + 0x284) != 0 && ReadMacInt32(p + acclDestPixelSize) >= 8) {
+	// Check if we can accelerate this fillrect. The span check (#2170) makes an
+	// out-of-storage or wrapping rectangle fall back to guest QuickDraw, as bitblt does.
+	NQDRowPlan plan;
+	if (ReadMacInt32(p + 0x284) != 0 && ReadMacInt32(p + acclDestPixelSize) >= 8 &&
+	    NQDPlanFillRect(nqd_fill_input(p), &plan)) {
 		const int transfer_mode = ReadMacInt32(p + acclTransferMode);
 		if (transfer_mode == 8) {
 			// Fill
@@ -323,41 +358,33 @@ void NQD_bitblt(uint32 p)
 	D(bug("accl_bitblt %08x\n", p));
 
 	// Get blitting parameters
-	int16 src_X  = (int16)ReadMacInt16(p + acclSrcRect + 2) - (int16)ReadMacInt16(p + acclSrcBoundsRect + 2);
-	int16 src_Y  = (int16)ReadMacInt16(p + acclSrcRect + 0) - (int16)ReadMacInt16(p + acclSrcBoundsRect + 0);
-	int16 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
-	int16 dest_Y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
-	int16 width  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
-	int16 height = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
+	int32 src_X  = (int16)ReadMacInt16(p + acclSrcRect + 2) - (int16)ReadMacInt16(p + acclSrcBoundsRect + 2);
+	int32 src_Y  = (int16)ReadMacInt16(p + acclSrcRect + 0) - (int16)ReadMacInt16(p + acclSrcBoundsRect + 0);
+	int32 dest_X = (int16)ReadMacInt16(p + acclDestRect + 2) - (int16)ReadMacInt16(p + acclDestBoundsRect + 2);
+	int32 dest_Y = (int16)ReadMacInt16(p + acclDestRect + 0) - (int16)ReadMacInt16(p + acclDestBoundsRect + 0);
+	int32 width  = (int16)ReadMacInt16(p + acclDestRect + 6) - (int16)ReadMacInt16(p + acclDestRect + 2);
+	int32 height = (int16)ReadMacInt16(p + acclDestRect + 4) - (int16)ReadMacInt16(p + acclDestRect + 0);
 	D(bug(" src addr %08x, dest addr %08x\n", ReadMacInt32(p + acclSrcBaseAddr), ReadMacInt32(p + acclDestBaseAddr)));
 	D(bug(" src X %d, src Y %d, dest X %d, dest Y %d\n", src_X, src_Y, dest_X, dest_Y));
 	D(bug(" width %d, height %d\n", width, height));
 
-	// And perform the blit
+	// And perform the blit. Keep coordinate arithmetic signed until the complete
+	// guest span is checked; negative relative coordinates are a real QuickDraw
+	// overlap case, while 32-bit wrap must fail closed in the hook below.
 	const int bpp = bytes_per_pixel(ReadMacInt32(p + acclSrcPixelSize));
-	width *= bpp;
-	if ((int32)ReadMacInt32(p + acclSrcRowBytes) > 0) {
-		const int src_row_bytes = (int32)ReadMacInt32(p + acclSrcRowBytes);
-		const int dst_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
-		uint8 *src = Mac2HostAddr(ReadMacInt32(p + acclSrcBaseAddr) + (src_Y * src_row_bytes) + (src_X * bpp));
-		uint8 *dst = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + (dest_Y * dst_row_bytes) + (dest_X * bpp));
-		for (int i = 0; i < height; i++) {
-			memmove(dst, src, width);
-			src += src_row_bytes;
-			dst += dst_row_bytes;
-		}
-	}
-	else {
-		const int src_row_bytes = -(int32)ReadMacInt32(p + acclSrcRowBytes);
-		const int dst_row_bytes = -(int32)ReadMacInt32(p + acclDestRowBytes);
-		uint8 *src = Mac2HostAddr(ReadMacInt32(p + acclSrcBaseAddr) + ((src_Y + height - 1) * src_row_bytes) + (src_X * bpp));
-		uint8 *dst = Mac2HostAddr(ReadMacInt32(p + acclDestBaseAddr) + ((dest_Y + height - 1) * dst_row_bytes) + (dest_X * bpp));
-		for (int i = height - 1; i >= 0; i--) {
-			memmove(dst, src, width);
-			src -= src_row_bytes;
-			dst -= dst_row_bytes;
-		}
-	}
+	NQDRowPlan src_plan, dst_plan;
+	if (!NQDMakeBitBltPlans(ReadMacInt32(p + acclSrcBaseAddr), src_X, src_Y,
+		(int32)ReadMacInt32(p + acclSrcRowBytes),
+		ReadMacInt32(p + acclDestBaseAddr), dest_X, dest_Y,
+		(int32)ReadMacInt32(p + acclDestRowBytes), width, height, bpp,
+		&src_plan, &dst_plan) ||
+	    !NQDBitBltPlansWithinGuestStorage(src_plan, dst_plan, RAMBase, RAMSize,
+		screen_base, NQD_current_framebuffer_size()))
+		return;
+
+	uint8 *src = Mac2HostAddr(src_plan.first_addr);
+	uint8 *dst = Mac2HostAddr(dst_plan.first_addr);
+	(void)NQDCopyPlannedRows(src, dst, src_plan, dst_plan);
 }
 
 /*
@@ -386,14 +413,39 @@ bool NQD_bitblt_hook(uint32 p)
 	D(bug("accl_draw_hook %08x\n", p));
 	NQD_set_dirty_area(p);
 
-	// Check if we can accelerate this bitblt
-	if (ReadMacInt32(p + 0x018) + ReadMacInt32(p + 0x128) == 0 &&
-		ReadMacInt32(p + 0x130) == 0 &&
-		ReadMacInt32(p + acclSrcPixelSize) >= 8 &&
-		ReadMacInt32(p + acclSrcPixelSize) == ReadMacInt32(p + acclDestPixelSize) &&
-		(int32)(ReadMacInt32(p + acclSrcRowBytes) ^ ReadMacInt32(p + acclDestRowBytes)) >= 0 &&	// same sign?
-		ReadMacInt32(p + acclTransferMode) == 0 &&												// srcCopy?
-		(int32)ReadMacInt32(p + 0x15c) > 0) {
+	// Decode the guest parameter block, then let the same policy exercised by the
+	// portable gate decide whether installing a native draw proc is safe.
+	NQDBitBltHookInput in = {};
+	in.simple_shape = ReadMacInt32(p + 0x018) + ReadMacInt32(p + 0x128) == 0 &&
+		ReadMacInt32(p + 0x130) == 0;
+	in.transfer_mode = (int32)ReadMacInt32(p + acclTransferMode);
+	in.route_count = (int32)ReadMacInt32(p + 0x15c);
+	in.src_base = ReadMacInt32(p + acclSrcBaseAddr);
+	in.src_row_bytes = (int32)ReadMacInt32(p + acclSrcRowBytes);
+	in.src_x = (int16)ReadMacInt16(p + acclSrcRect + 2) -
+		(int16)ReadMacInt16(p + acclSrcBoundsRect + 2);
+	in.src_y = (int16)ReadMacInt16(p + acclSrcRect + 0) -
+		(int16)ReadMacInt16(p + acclSrcBoundsRect + 0);
+	in.src_depth = (int32)ReadMacInt32(p + acclSrcPixelSize);
+	in.dst_base = ReadMacInt32(p + acclDestBaseAddr);
+	in.dst_row_bytes = (int32)ReadMacInt32(p + acclDestRowBytes);
+	in.dst_x = (int16)ReadMacInt16(p + acclDestRect + 2) -
+		(int16)ReadMacInt16(p + acclDestBoundsRect + 2);
+	in.dst_y = (int16)ReadMacInt16(p + acclDestRect + 0) -
+		(int16)ReadMacInt16(p + acclDestBoundsRect + 0);
+	in.dst_depth = (int32)ReadMacInt32(p + acclDestPixelSize);
+	in.width = (int16)ReadMacInt16(p + acclDestRect + 6) -
+		(int16)ReadMacInt16(p + acclDestRect + 2);
+	in.height = (int16)ReadMacInt16(p + acclDestRect + 4) -
+		(int16)ReadMacInt16(p + acclDestRect + 0);
+	in.ram_base = RAMBase;
+	in.ram_size = RAMSize;
+	in.framebuffer_base = screen_base;
+	in.framebuffer_size = NQD_current_framebuffer_size();
+	NQDRowPlan src_plan, dst_plan;
+	const bool geometry_ok = NQDPlanBitBltHook(in, &src_plan, &dst_plan);
+
+	if (geometry_ok) {
 
 		// Yes, set function pointer
 		WriteMacInt32(p + acclDrawProc, NativeTVECT(NATIVE_NQD_BITBLT));

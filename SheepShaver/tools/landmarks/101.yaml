@@ -1,0 +1,201 @@
+# landmarks/101.yaml — the #101 control-flow landmark ladder for ss-trajdiff.
+# Design: docs/archive/2026-07/planning/2026-07-02-trajdiff-design.md §3 (the ~18-row ladder table).
+#
+# Each landmark is ORDERED by the ORACLE-measured reach order (seq). The differ
+# finds the earliest row where oracle=REACHED and heavy=TRUE_NEG = first_divergence.
+#
+# kind:
+#   L   = boot-stage/log landmark (program_max, [DR68K]) — HEAVY-side; oracle has no
+#         equivalent log line => oracle verdict UNMEASURED unless a store/pc proxy exists.
+#   R   = ROM PC (0x50xxxxxx) — shareable; qemu.rebase:rom maps virt 0xffcXXXXX.
+#   A   = arena PC (0x6806xxxx) — SAME VA on both rigs.
+#   S   = store event to an architecturally-fixed cell — the *event* (first write) is
+#         the landmark; value may differ. Oracle side = a trace-DB query.
+#   INV = HEAVY-only pathology (reached-HEAVY / never-oracle); NOT a divergence row.
+#
+# heavy: how to MEASURE this landmark on a HEAVY boot.
+#   pc            : the PC to DECODE_TRACE (static 0x50.. or arena 0x6806..).
+#   interp_range  : LO-HI static range to force interpretation (NS_JIT_INTERP_RANGE)
+#                   so the decode-cache (not a chained JIT block) runs the PC.
+#   leader:true   : pc is a decode-cache BLOCK LEADER — REQUIRED for a certified
+#                   TRUE_NEG (a mid-block PC can false-0 under chaining; design §guards).
+#   anchor        : a co-traced PC PROVEN to run on a HEAVY 8-gate boot at this park.
+#                   A 0-hit target with anchor-hit>=1 (same boot) = certified TRUE_NEG.
+#   store/watch   : for kind S — the guest cell to NS_JIT_WATCH_ADDR (hex, no 0x).
+#   log           : for kind L — the boot.log regex proving reach.
+# qemu: how the ORACLE side is measured.
+#   store         : trace-DB cell (--oracle-tracedb store record) — inherits trace-DB coverage.
+#   rebase: rom   : virt = pc - 0x4f400000  (ROM PC oracle proxy; UNMEASURED w/o pcs plugin).
+#   pc            : arena PC (identity VA) — UNMEASURED w/o pcs plugin.
+#   log           : L landmark; oracle has no log => UNMEASURED.
+# expect_order_after: the name of the landmark this one must follow (order-inversion check).
+
+manifest: "#101 CFM->NRLib->PEF->$ABE9->drop-to-68k-System trajectory"
+rig_note: >
+  QEMU boots 9.2.1 System; HEAVY loads 9.0.1. System-RAM PCs (0x0/0x1xxxxxxx) are NOT
+  cross-rig landmarks (lint rejects them). Shareable: ROM/arena PCs + store events.
+oracle_tracedb: /tmp/fresh.tracedb.jsonl   # region EDP 0x68fff000:0xff (store landmarks)
+oracle_traj:    /tmp/oracle.traj.jsonl     # QEMU pcs= PC-landmark capture (design 2026-07-02 §4)
+# ORDER CORRECTED 2026-07-02 by the QEMU pcs= oracle capture (oracle-measured first-hit seq):
+#   sel2-prepare(10) < gsl-connect-worker(11) < nrlib-init(12) < cfm-frag-registration(13).
+# The old ladder put cfm-frag-registration at row 2; the oracle proves it runs LATE (seq 13,
+# AFTER nrlib-init) — that row-2 placement was the "mislabelled PC" caveat. Also MEASURED:
+# pef-expander 0x50016a70 and startboot-continuation 0x500001f6 are ORACLE_NEG (the healthy
+# boot never executes them) — pef-expander is OFF the NRLib-prepare path (refutes the
+# "expander 0x50016a70 = prepare gate" hypothesis). ROM anchors set to HEAVY-REACHED PCs
+# (0x500dcbb4 / 0x500e2544, co-traced 2 hits each in the romA evidence boot).
+
+landmarks:
+  - name: nk-program8
+    kind: L
+    heavy: { log: 'program_max[=: ]+8' }
+    qemu:  { log: null }              # oracle: no program_max log => UNMEASURED (L = HEAVY-side)
+    expect_order_after: null
+
+  - name: dr68k-first-dispatch
+    kind: L
+    heavy: { log: '\[DR68K\] first instruction' }
+    qemu:  { log: null }
+    expect_order_after: nk-program8
+
+  - name: sel2-prepare
+    kind: R
+    heavy: { pc: 0x500dcbb4, interp_range: '500dca00-500dcd00', leader: true, anchor: 0x500e2544 }
+    qemu:  { rebase: rom }            # virt 0xffcdcbb4 — oracle REACHED seq10 (measured)
+    expect_order_after: dr68k-first-dispatch
+
+  - name: gsl-connect-worker
+    kind: R
+    heavy: { pc: 0x500e2544, interp_range: '500e2400-500e2700', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # virt 0xffce2544 — oracle REACHED seq11 (measured)
+    expect_order_after: sel2-prepare
+
+  # ---- DENSIFIED interval (gsl-connect-worker -> nrlib-init), s101-densify 2026-07-02 ----
+  # These rows densify the CFM connect->init path. KEY RESULT (HEAVY DECODE_TRACE, NO_CHAIN,
+  # anchors 8388x/8940x LIVE): the connect worker 0x500e2544 is called 2x (anchor 0x500dcbb4=2).
+  # CALL#1 -> worker success-cont 0x500e25dc (1 hit, bge taken, r3>=0). CALL#2 -> worker error-path
+  # 0x500e25b0 (1 hit, bge NOT taken, r3=-2804 = the NRLib connect). BOTH calls traverse IDENTICAL
+  # inner PCs (resolver 0x500e58e8 x2 -> not-found merge 0x500e076c x2 -> lha-return 0x500e0790);
+  # ONLY the err VALUE at [r1+0x38] differs (>=0 vs -2804). => the divergence is a STATE (err-value)
+  # divergence, INVISIBLE to PC-reach trajdiff. That is why the first PC-reach divergence cannot move
+  # earlier than nrlib-init: the failing and succeeding connects share every PC. Next densification
+  # MUST be a VALUE probe (DECODE_TRACE:rN / PAGED_READ at the sub-connect err stores), not more PCs.
+  # REFUTED: the -2804 does NOT come from the resolver name-search-not-found write 0x500e59d0
+  # (certified TRUE_NEG, 0 hits LIVE). The resolver returns r30=0 (null) WITHOUT writing -0xaf4;
+  # -2804 is synthesized upstream at a sub-connect (0x500e0294, stored 0x500e068c -> 0x500e0728).
+  # The nested/recursive inner-connect (deeper frame 103ff760) also hits resolver-null => a recursive
+  # DEPENDENCY-resolution failure, i.e. an UPSTREAM registration/availability gap, not an in-chain bug.
+
+  - name: worker-inner-connect
+    kind: R  # inner connect/prepare; REACHED on BOTH worker calls (not a divergence)
+    heavy: { pc: 0x500e03f8, interp_range: '500dc000-500ea000', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }
+    expect_order_after: gsl-connect-worker
+
+  - name: resolver-by-name
+    kind: R  # 0x500e58e8 by-name resolver; REACHED 2x (both LR=500e04b4), returns r30=0 (null)
+    heavy: { pc: 0x500e58e8, interp_range: '500dc000-500ea000', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }
+    expect_order_after: worker-inner-connect
+
+  - name: resolver-notfound-write
+    kind: R  # 0x500e59d0 li r5,-0xaf4. NEGATIVE CONTROL: TRUE_NEG on HEAVY (0 hits LIVE) -> the
+             # -2804 is NOT this resolver's own not-found write. Refutes the "name-search-miss" root.
+    heavy: { pc: 0x500e59d0, interp_range: '500dc000-500ea000', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }
+    expect_order_after: resolver-by-name
+
+  - name: worker-error-path
+    kind: R  # 0x500e25b0 worker bge-not-taken (r3<0). HEAVY REACHED on CALL#2 (the NRLib -2804).
+    heavy: { pc: 0x500e25b0, interp_range: '500dc000-500ea000', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # oracle: connect succeeds -> expected ORACLE_NEG (unarmed here)
+    expect_order_after: resolver-notfound-write
+
+  - name: nrlib-init
+    kind: R
+    # PC-REACH FIRST DIVERGENCE (2026-07-02): oracle REACHED (seq12, healthy boot runs the NRLib PEF
+    # body init once); HEAVY certified TRUE_NEG (0 hits LIVE in romA, co-traced anchors fired).
+    # CAUSAL BRANCH pinned upstream by s101-densify: the worker bge at 0x500e25ac on CALL#2 (r3=-2804).
+    # nrlib-init TRUE_NEG is a FAITHFUL downstream symptom of that -2804, NOT itself the causal root.
+    heavy: { pc: 0x50181a50, interp_range: '50181900-50181c00', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # virt 0xffd81a50 — oracle REACHED seq12 (measured)
+    expect_order_after: worker-error-path
+
+  - name: cfm-frag-registration
+    kind: R
+    # MISLABEL/ORDER caveat resolved: 0x500e9d2c is NOT early fragment-registration — the oracle
+    # runs it LATE (seq13, AFTER nrlib-init). HEAVY TRUE_NEG here is a DOWNSTREAM symptom of the
+    # nrlib-init divergence (HEAVY parks before reaching post-init code). Repositioned to seq order.
+    heavy: { pc: 0x500e9d2c, interp_range: '500e9c00-500e9f00', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # virt 0xffce9d2c — oracle REACHED seq13 (measured)
+    expect_order_after: nrlib-init
+
+  - name: pef-expander
+    kind: R
+    # MEASURED ORACLE_NEG (2026-07-02): 0x50016a70 never executes on the healthy QEMU boot (armed,
+    # 0 first-hits). Both rigs skip it (HEAVY TRUE_NEG too) => agree-on-skip, NOT a divergence.
+    # Refutes the "PEF-prepare via expander 0x50016a70" root hypothesis; kept as a negative control.
+    heavy: { pc: 0x50016a70, interp_range: '50016900-50016c00', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # virt 0xffc16a70 — oracle ORACLE_NEG (measured reached-not)
+    expect_order_after: cfm-frag-registration
+
+  - name: abe9-install
+    kind: S
+    heavy: { watch: '000f1da4', store: 0x000f1da4 }   # [0x1da4] first non-stub write
+    qemu:  { store: null }            # oracle: [0x1da4] not in EDP trace-DB region => UNMEASURED
+    expect_order_after: pef-expander
+
+  - name: startboot-continuation
+    kind: R
+    # MEASURED ORACLE_NEG (2026-07-02): armed, never executed on the healthy boot. anchor fixed
+    # 0x68067ed4(arena, not co-traced in the ROM boot) -> 0x500dcbb4 so HEAVY TRUE_NEG certifies.
+    heavy: { pc: 0x500001f6, interp_range: '50000100-50000300', leader: true, anchor: 0x500dcbb4 }
+    qemu:  { rebase: rom }            # virt 0xffc001f6 — oracle ORACLE_NEG (measured reached-not)
+    expect_order_after: abe9-install
+
+  - name: park-spin
+    kind: INV
+    heavy: { pc: 0x68067ed4, interp_range: '68067e00-68068000', leader: true, anchor: 0x6806c440 }
+    # CAVEAT (2026-07-02): the pcs= oracle capture shows 0x68067ed4 executes ~1,000,000x on the
+    # HEALTHY boot too — it is a HOT shared arena routine, NOT a HEAVY-only PC. The pathology is
+    # the HEAVY *spin* (dsCoreErr loop) at this PC, which reach-counting alone cannot distinguish
+    # from the oracle's transient pass-through. Kept INV (not a divergence candidate); the divergence
+    # is upstream at nrlib-init. A future spin-vs-pass discriminator would need dwell/return tracking.
+    qemu:  { pc: 0x68067ed4 }         # measured: oracle DOES reach it (hot routine); still INV-classed
+    expect_order_after: startboot-continuation
+
+  - name: switchisa-entry
+    kind: A
+    heavy: { pc: 0x6806c440, interp_range: '6806c400-6806c500', leader: true, anchor: 0x68067ed4 }
+    qemu:  { pc: 0x6806c440 }         # identity VA — UNMEASURED w/o pcs plugin
+    expect_order_after: park-spin
+
+  - name: switchisa-fallthrough
+    kind: A
+    heavy: { pc: 0x6806c4b8, interp_range: '6806c400-6806c500', leader: false, anchor: 0x6806c440 }
+    qemu:  { pc: 0x6806c4b8, store: 0x68fff04c }  # the s165 gate; store proxy EDP+0x4c
+    expect_order_after: switchisa-entry
+
+  - name: transition-counters
+    kind: S
+    heavy: { watch: '68fff0c4', store: 0x68fff0c4 }   # EDP+0xc4 (also +0xc0 0x6806d420)
+    qemu:  { store: 0x68fff0c4 }
+    expect_order_after: switchisa-fallthrough
+
+  - name: sp-slots
+    kind: S
+    heavy: { watch: '68fff048', store: 0x68fff048 }   # EDP+0x48 (also +0x4c)
+    qemu:  { store: 0x68fff048 }
+    expect_order_after: transition-counters
+
+  - name: rmvtime-native-dispatch
+    kind: A
+    heavy: { pc: 0x6806e2a0, interp_range: '6806e200-6806e400', leader: true, anchor: 0x6806c440 }
+    qemu:  { pc: 0x6806e2a0 }
+    expect_order_after: sp-slots
+
+  - name: instime-first
+    kind: S
+    heavy: { watch: '68fff0e0', store: 0x68fff0e0 }   # EDP+0xE0
+    qemu:  { store: 0x68fff0e0 }
+    expect_order_after: rmvtime-native-dispatch

@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/serial.h
+../../../shared/include/serial.h

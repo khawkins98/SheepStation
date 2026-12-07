@@ -1,0 +1,116 @@
+{
+  "_comment": "Seeded software catalogue (Task 11). Internet Archive entries auto-fetch and are checksum-pinned -- every one was downloaded, hashed, and run through software_stage.stage() to confirm it inspects as apm-hfs-data before being added here. Macintosh Garden entries have no public API, so they link out to their page for a human to download and drag in instead of being deep-linked. `notes` render verbatim in the SheepStation picker -- write them for that reader (a nostalgic non-technical person deciding whether to click), never for us: no classifier/staging internals (apm-hfs-data, CFM, APPL, creator codes, resource forks). Keep only what they'd want before clicking: what the title is, and any real heads-up (installer vs. runnable app, licence status, multi-disc).",
+  "entries": [
+    {
+      "id": "bugdom-demo",
+      "title": "Bugdom (Demo)",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_205561_Bugdom",
+      "ia_identifier": "tucows_205561_Bugdom",
+      "ia_file": "bugdom.sit",
+      "sha256": "12ef3423179e3de7c4c20fa41328aad04359f46f3aefdd6ce329735688aadc1e",
+      "notes": "Pangea Software's Bugdom playable demo, freely distributed."
+    },
+    {
+      "id": "nanosaur",
+      "title": "Nanosaur",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_205560_Nanosaur",
+      "ia_identifier": "tucows_205560_Nanosaur",
+      "ia_file": "nanosaur.sit",
+      "sha256": "0e1278dd79292427c563a40c058212ff31e1497e65a59285ad82bba408fc6fbe",
+      "notes": "Pangea Software's Nanosaur. Pangea later gave it away for free on their own site; this archived copy is from an earlier shareware-era listing. The disc has two copies of the game -- open Nanosaur to play, or the (2MB) one if you're short on memory."
+    },
+    {
+      "id": "nanosaur-extreme",
+      "title": "Nanosaur Extreme",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_205580_Nanosaur_Extreme",
+      "ia_identifier": "tucows_205580_Nanosaur_Extreme",
+      "ia_file": "nanosaurextreme.sit",
+      "sha256": "ad181184f6d6a34695176b24a1b838d00445280d9e77d38b83a61747f8cb4e94",
+      "notes": "Pangea Software's Extreme edition of Nanosaur, with harder levels and modes. Internet Archive's listing marks it shareware."
+    },
+    {
+      "id": "glider-pro-9",
+      "title": "Glider PRO",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_206047_Glider_Pro",
+      "ia_identifier": "tucows_206047_Glider_Pro",
+      "ia_file": "gliderpro9.sit",
+      "sha256": "29d3ad0316c6f02c4ea865a18898c27636a9ca1ef1bd97e051db406aa0987125",
+      "notes": "Casady & Greene's Glider PRO 1.0v9, released as freeware."
+    },
+    {
+      "id": "spaceward-ho-iv-demo",
+      "title": "Spaceward Ho! IV (Demo)",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/demoho68k",
+      "ia_identifier": "demoho68k",
+      "ia_file": "demoho68k.hqx",
+      "sha256": "b25654b72c370f3a11904fe09e36f6d768bd1a68a1a2a46fce895f2eb6a21ff1",
+      "notes": "Delta Tao's Spaceward Ho! IV playable demo, 68k build. Open DemoHo68K to play -- it's the only app on the disc, despite the name."
+    },
+    {
+      "id": "dark-castle-demo",
+      "title": "Dark Castle (Demo)",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_205567_Dark_Castle",
+      "ia_identifier": "tucows_205567_Dark_Castle",
+      "ia_file": "darkcastle.sit",
+      "sha256": "a5ccd4d97db790104cc8101e1ee5fe1eb4af4823b5b20f00d127b1cff5d4500b",
+      "notes": "Silicon Beach Software's Dark Castle playable demo, distributed freely via Tucows. Open DC Demo Launcher to play -- the file named Dark Castle Demo is a data file, not the game."
+    },
+    {
+      "id": "enigma-v2.1",
+      "title": "Enigma",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_203895_Enigma",
+      "ia_identifier": "tucows_203895_Enigma",
+      "ia_file": "enigmafreeverse.sit",
+      "sha256": "0ea531439ac148b26bca3030986d85df3a66927f7cad30917be1dd82e508bda4",
+      "notes": "Freeverse Software's Enigma v2.1, a Mastermind-style code-breaking puzzler. Internet Archive's listing marks it shareware -- 'freeverse' in the filename is the publisher's name, not a licensing claim."
+    },
+    {
+      "id": "akeyan-enigma",
+      "title": "Akeyan Enigma",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_206038_Akeyan_Enigma",
+      "ia_identifier": "tucows_206038_Akeyan_Enigma",
+      "ia_file": "akeyanenigma.sit",
+      "sha256": "50d26c0cd28c259abdd66fda0a2c1e71200b9712ec2ba217ad8691a7b7ccc397",
+      "notes": "Soleau Software's Akeyan Enigma puzzle game -- an unrelated title to Freeverse's Enigma despite the similar name. Internet Archive's listing marks it shareware. This disc holds an installer -- open it on the Mac and run it to install the game."
+    },
+    {
+      "id": "ev-override",
+      "title": "Escape Velocity Override",
+      "source": "internet-archive",
+      "url": "https://archive.org/details/tucows_205563_Escape_Velocity_Override",
+      "ia_identifier": "tucows_205563_Escape_Velocity_Override",
+      "ia_file": "escapevelocityover.sit",
+      "sha256": "d58177f4dfe8ea03d73d3c60280f8fc290d604108753a7c2eaf0d2da64881589",
+      "notes": "Ambrosia Software's Escape Velocity Override. Internet Archive's listing marks it shareware. This disc holds an installer -- open it on the Mac and run it to install the game."
+    },
+    {
+      "id": "simcity-classic",
+      "title": "SimCity",
+      "source": "macintosh-garden",
+      "url": "https://macintoshgarden.org/games/simcity",
+      "notes": "Maxis's original 1989 SimCity. Macintosh Garden hosts several versions (1.0 through 1.5, for 68k and PowerPC Macs)."
+    },
+    {
+      "id": "crystal-quest",
+      "title": "Crystal Quest",
+      "source": "macintosh-garden",
+      "url": "https://macintoshgarden.org/games/crystal-quest",
+      "notes": "Casady & Greene's Crystal Quest (1987), one of the first color Mac games. Several versions on the Garden page, for System 1 through Mac OS 9."
+    },
+    {
+      "id": "marathon-trilogy-box-set",
+      "title": "Marathon Trilogy Box Set",
+      "source": "macintosh-garden",
+      "url": "https://macintoshgarden.org/games/marathon-trilogy-box-set",
+      "notes": "Bungie's Marathon, Marathon 2: Durandal, and Marathon Infinity -- released as freeware by Bungie in 2005. Three discs -- download and insert them one at a time."
+    }
+  ]
+}

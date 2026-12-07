@@ -1,0 +1,7 @@
+{
+  "status": "PASS",
+  "sha": "61342f4b2a5c556062fe3dfc38a5bd41580a8c47",
+  "date": "2026-12-02",
+  "artifact": "/Users/Shared/macemu/dumps/alpha3-rc-20261202/golden/ (golden-path.json, gates-receipt/invocation.json; GATES golden: PASS 2/2, 6 stages 10.1 min)",
+  "source": "manual-local"
+}

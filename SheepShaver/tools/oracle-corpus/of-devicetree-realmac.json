@@ -1,0 +1,49 @@
+{
+  "_meta": {
+    "what": "Real-Apple-hardware Open Firmware device-tree reference (the GOLD reference for the OF-diff harness).",
+    "why": "OpenBIOS (of-devicetree-901.json) reproduces OF SHAPE but omits Apple bindings and reports QEMU's device/CPU layout. This is an AUTHENTIC Apple OF 3 dump -- the trustworthy source for the /cpus property NAME set, cell encoding, and cache/TLB geometry that Mac OS actually expects. of-diff.py PREFERS this reference and falls back to OpenBIOS.",
+    "provenance": "PowerBook5,6 (PowerBook G4 15in 1.67GHz, OpenFirmware 3). Real-machine `ioreg -p IODeviceTree -l` / OF `.properties` dump published at https://johannes.sipsolutions.net/PowerBook/openfirmware-device-tree/ (fetched 2026-07-09).",
+    "CAVEAT_not_our_exact_machine": "PowerBook5,6 is a MacRISC3 NewWorld machine, NOT our PowerMac3,1 (MacRISC/Sawtooth). MACHINE-SPECIFIC scalar values differ and SHOULD differ: clock-frequency (1.667GHz vs our 100MHz), bus-frequency, timebase-frequency (18.432MHz here vs our 25MHz), cpu-version (7455 0x80030102 vs our 7400). Do NOT flag those as our bugs. What IS authoritative and machine-INDEPENDENT here: the property NAME set on /cpus, the single-32-bit-BE-cell encoding, and the G4 L1 cache / TLB geometry (32KiB caches, 32B block, 128-entry/64-set TLB, 32B reservation granule) -- all of which our served values MATCH.",
+    "format": "same schema as of-devicetree-901.json; machine_specific:true marks cells whose value is expected to differ per-machine (compare NAME/PRESENCE/encoding, not value).",
+    "_coverage": "PARTIAL DUMP -- covers only nodes /, /cpus/PowerPC,G4@0, /memory@0. NO mac-io/device subtree, NO /chosen, NO l2-cache. For any node outside this set the OF-diff harness has NO real-Apple bytes and falls back to OpenBIOS (of-devicetree-901.json, OF-infidel for Apple bindings) + IEEE-1275/Apple spec. Consequence: a clean FAITHFULNESS result on out-of-coverage nodes means 'no authoritative reference', NOT 'verified byte-correct'.",
+    "_limitation_followup": "Tracked in issue #213: source a FULLER real-machine device-tree dump (ideally PowerMac3,1 / Blue-and-White G3 via OS X `ioreg -lw0 -p IODeviceTree`, or a Linux/NetBSD-PPC /proc/device-tree / ofwdump archive) to extend the gold reference over the mac-io/device subtree, /chosen, and l2-cache -- so l2-cache sizes and the /chosen ihandle set can be audited against real Apple bytes instead of OpenBIOS+spec."
+  },
+  "nodes": {
+    "/": {
+      "props": {
+        "model": {"value_hex": null, "len": 12, "text": "PowerBook5,6", "machine_specific": true},
+        "compatible": {"value_hex": null, "text": "PowerBook5,6\\0MacRISC3\\0Power Macintosh\\0", "machine_specific": true},
+        "clock-frequency": {"value_hex": "09ec5815", "len": 4, "machine_specific": true, "note": "167MHz bus on this machine"},
+        "#address-cells": {"value_hex": "00000001", "len": 4},
+        "#size-cells": {"value_hex": "00000001", "len": 4}
+      }
+    },
+    "/cpus/PowerPC,G4@0": {
+      "props": {
+        "name": {"value_hex": null, "text": "PowerPC,G4", "len": 11},
+        "device_type": {"value_hex": null, "text": "cpu", "len": 4},
+        "cpu#": {"value_hex": "00000000", "len": 4, "note": "aka reg -- cpu index 0"},
+        "cpu-version": {"value_hex": "80030102", "len": 4, "machine_specific": true, "note": "7455 variant on this machine"},
+        "clock-frequency": {"value_hex": "635750a4", "len": 4, "machine_specific": true, "note": "1.667GHz"},
+        "bus-frequency": {"value_hex": "09ec5815", "len": 4, "machine_specific": true},
+        "timebase-frequency": {"value_hex": "01194000", "len": 4, "machine_specific": true, "note": "18.432MHz on this machine; ours=25MHz"},
+        "d-cache-size": {"value_hex": "00008000", "len": 4, "note": "32KiB -- AUTHORITATIVE, matches ours"},
+        "i-cache-size": {"value_hex": "00008000", "len": 4, "note": "32KiB -- AUTHORITATIVE, matches ours"},
+        "d-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "32 -- AUTHORITATIVE, matches ours"},
+        "i-cache-block-size": {"value_hex": "00000020", "len": 4, "note": "32 -- AUTHORITATIVE, matches ours"},
+        "reservation-granule-size": {"value_hex": "00000020", "len": 4, "note": "32 -- AUTHORITATIVE, matches ours"},
+        "tlb-size": {"value_hex": "00000080", "len": 4, "note": "128 -- AUTHORITATIVE, matches ours"},
+        "tlb-sets": {"value_hex": "00000040", "len": 4, "note": "64 -- AUTHORITATIVE, matches ours"},
+        "state": {"value_hex": null, "text": "running", "len": 8, "note": "Apple OF marks CPU state 'running'. We do not serve 'state' -- minor shape gap, low boot-impact."}
+      },
+      "note": "This real Apple /cpus node does NOT carry i/d-cache-line-size or i/d-cache-sets under these names in the published dump (it uses block-size + a sets figure). Our extra i/d-cache-line-size (=block-size) is a harmless faithful superset. The AUTHORITATIVE takeaway: our G4 cache/TLB geometry values are byte-correct against real Apple hardware."
+    },
+    "/memory@0": {
+      "props": {
+        "device_type": {"value_hex": null, "text": "memory", "len": 7},
+        "reg": {"value_hex": "0000000020000000", "len": 8, "machine_specific": true, "note": "512MB on this machine, base 0. Real Apple base IS 0 (vs our 0x10000000 emulator layout) -- a KNOWN, deliberate divergence (FIX_MEMTOP compensates)."},
+        "available": {"value_hex": null, "len": 8, "note": "Apple /memory carries 'available'. We omit it; audit MEASURED our ROM never getprops it (0 hits), so not a consumed gap."}
+      }
+    }
+  }
+}

@@ -1,1 +1,1 @@
-../../../BasiliskII/src/CrossPlatform/video_vosf.h
+../../../shared/CrossPlatform/video_vosf.h

@@ -1,1 +1,1 @@
-../../../BasiliskII/src/include/clip.h
+../../../shared/include/clip.h

@@ -27,6 +27,7 @@
 
 #include "sysdeps.h"
 #include "main.h"
+#include "host_force_quit.h"
 #include "version.h"
 #include "prefs.h"
 #include "prefs_editor.h"
@@ -48,6 +49,8 @@
 
 #define DEBUG 0
 #include "debug.h"
+
+extern "C" void ns_request_cpu_exec_return(void);
 
 #ifdef ENABLE_MON
 #include "mon.h"
@@ -105,6 +108,7 @@ static volatile bool tick_thread_cancel;	// Flag: Cancel 60Hz thread
 static HANDLE tick_thread = NULL;			// 60Hz thread
 static HANDLE emul_thread = NULL;			// MacOS thread
 static uintptr sig_stack = 0;				// Stack for PowerPC interrupt routine
+static HostForceQuitLatch host_force_quit_request;
 
 uint32  SheepMem::page_size;				// Size of a native page
 uintptr SheepMem::zero_page = 0;			// Address of ro page filled in with zeros
@@ -126,6 +130,8 @@ static void jump_to_rom(uint32 entry);
 extern void emul_ppc(uint32 start);
 extern void init_emul_ppc(void);
 extern void exit_emul_ppc(void);
+extern void exit_emul_ppc_fatal(void);
+static std::atomic<bool> s_quit_fatal_fault(false);
 sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
 static LRESULT CALLBACK low_level_keyboard_hook(int nCode, WPARAM wParam, LPARAM lParam);
 
@@ -444,6 +450,10 @@ int main(int argc, char **argv)
 	D(bug("Jumping to ROM\n"));
 	jump_to_rom(ROMBase + 0x310000);
 	D(bug("Returned from ROM\n"));
+	if (host_force_quit_request.consume())
+		fprintf(stderr,
+		        "[HOST-QUIT] force request consumed after CPU unwind; "
+		        "main-thread teardown authorized\n");
 
 quit:
 	Quit();
@@ -458,7 +468,10 @@ quit:
 static void Quit(void)
 {
 	// Exit PowerPC emulation
-	exit_emul_ppc();
+	if (s_quit_fatal_fault.load(std::memory_order_acquire))
+		exit_emul_ppc_fatal();
+	else
+		exit_emul_ppc();
 
 	// Stop 60Hz thread
 	if (tick_thread_active) {
@@ -577,6 +590,10 @@ static void kernel_data_exit(void)
 void jump_to_rom(uint32 entry)
 {
 	init_emul_ppc();
+	/* Preserve a close that arrived before ppc_cpu existed. Requests after this
+	 * check see the constructed CPU and wake its execution loop normally. */
+	if (host_force_quit_request.requested())
+		return;
 	emul_ppc(entry);
 }
 
@@ -588,6 +605,21 @@ void jump_to_rom(uint32 entry)
 void QuitEmulator(void)
 {
 	Quit();
+}
+
+void QuitEmulatorFatalFault(void)
+{
+	s_quit_fatal_fault.store(true, std::memory_order_release);
+	Quit();
+}
+
+/* SDL's redraw thread must not run process teardown while the main thread is
+ * executing guest code. Windows has a single ROM-entry pass, so requesting an
+ * execution return naturally reaches the existing main-thread Quit() below it. */
+void RequestHostForceQuit(void)
+{
+	host_force_quit_request.request();
+	ns_request_cpu_exec_return();
 }
 
 

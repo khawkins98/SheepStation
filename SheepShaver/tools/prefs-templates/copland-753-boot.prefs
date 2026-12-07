@@ -1,0 +1,13 @@
+# #995 System 7.5.3 positive control. No bootcapslock line is deliberate: this arm proves
+# the same TNT ROM and disk reach Finder before D11E4 changes the target.
+machine paravirtual
+rom @asset:rom-copland-tnt@
+disk @asset:disk-copland-753@
+ramsize 64M
+jitcachesize 64M
+screen win/800/600
+nosound true
+bootdriver 0
+nocdrom true
+vncserver true
+vncport 5999

@@ -1,0 +1,2 @@
+Screen 640x480  backend=A  modal=False  sys=9.2.2
+  (no windows)

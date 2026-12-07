@@ -1,0 +1,13 @@
+# #436 exact measured Mac OS 9.0.4 / NanoKernel v02.13 compatibility witness.
+rom @asset:rom-newworld-904-v0213@
+cdrom @asset:iso-921@
+nocdrom false
+bootdriver -62
+ramsize 268435456
+screen win/640/480
+displaycolordepth 32
+nosound true
+nogui true
+idlewait true
+vncserver true
+machine newworld

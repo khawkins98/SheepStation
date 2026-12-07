@@ -1,1 +1,1 @@
-../../../BasiliskII/src/MacOSX/runtool.c
+../../../shared/MacOSX/runtool.c

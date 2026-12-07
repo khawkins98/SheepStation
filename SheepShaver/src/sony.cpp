@@ -1,1 +1,1 @@
-../../BasiliskII/src/sony.cpp
+../../shared/sony.cpp

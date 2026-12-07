@@ -1,0 +1,45 @@
+Classic Web Starter
+
+This folder contains a launcher ("Open Start Page"), a classic-HTML start page ("Start Page.html"), and a matching bookmark file ("Bookmarks.html") for Netscape Navigator 4.77 and Internet Explorer 5.
+
+OPENING THE START PAGE
+
+Quickest way:
+Double-click "Open Start Page" in this folder. It locates Netscape Navigator 4.77 or Internet Explorer 5 automatically (even on a brand-new Mac OS 9 install before Finder has opened the browser's folder) and opens "Start Page.html" in your chosen browser.
+
+Or open "Start Page.html" manually:
+
+In Netscape Navigator 4.77:
+1. Open Netscape Navigator.
+2. Choose File > Open Page..., click Choose File..., and select "Start Page.html" from this folder.
+3. Optional: copy "Start Page.html" to your Mac's hard disk, open that copy, and choose Edit > Preferences > Navigator, then click Use Current Page to make it your Home Page.
+
+In Internet Explorer 5:
+1. Open Internet Explorer.
+2. Choose File > Open File... and select "Start Page.html" from this folder.
+3. Optional: copy "Start Page.html" to your Mac's hard disk, open that copy, and choose Edit > Preferences > Web Browser > Browser Display, then click Use Current to make it your Home Page.
+
+IMPORTING BOOKMARKS
+
+In Netscape Navigator 4.77:
+1. Choose Communicator > Bookmarks > Edit Bookmarks.
+2. In the Bookmarks window, choose File > Import... and select "Bookmarks.html" from this folder.
+   This adds a "SheepStation Classic Web" folder to your bookmarks without replacing existing bookmarks.
+
+In Internet Explorer 5:
+1. Choose File > Import... (or Favorites > Organize Favorites, then File > Import...) and select "Bookmarks.html" from this folder.
+   This adds the "SheepStation Classic Web" folder to your Favorites.
+
+SECURE WEB (HTTPS) LINKS
+
+The https:// links (such as https://example.com/, https://en.wikipedia.org/, and https://macintoshgarden.org/) require SheepSSL to be enabled in SheepStation's Networking settings and the SheepStation CA certificate installed from the "Secure Web Certificate" folder on this disc.
+
+REVERTING CHANGES
+
+Home Page:
+- Netscape Navigator: choose Edit > Preferences > Navigator, then click Use Default (or type your previous Home Page URL) and click OK.
+- Internet Explorer 5: choose Edit > Preferences > Web Browser > Browser Display, then click Use Default (or type your previous address) and click OK.
+
+Bookmarks / Favorites:
+- Netscape Navigator: choose Communicator > Bookmarks > Edit Bookmarks, select "SheepStation Classic Web", and press Delete.
+- Internet Explorer 5: choose Favorites > Organize Favorites, select "SheepStation Classic Web", and press Delete (or drag it to the Trash).

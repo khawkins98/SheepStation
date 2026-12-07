@@ -1,0 +1,10 @@
+# Compiled machine-layer test artifacts (built by `make -C src/machine test`).
+# Glob, not an enumerated list — the old per-name list silently leaked each new
+# test (test_mmio_aperture, 2026-06-13). C++ and Objective-C++ sources stay tracked.
+test_*
+!test_*.cpp
+!test_*.mm
+!test_*.h
+!test_*.hpp
+!test_ata_production_memory_join.py
+*.dSYM/

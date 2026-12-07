@@ -1,0 +1,2035 @@
+/*
+ *  rpc_server.cpp - Emulator control-plane RPC server & VM-safe memory reader
+ *
+ *  Extracted from main_unix.cpp (#3732). Handlers run on a dedicated
+ *  non-blocking poll() RPC server thread (#3812), NOT on the redraw thread,
+ *  NOT on the PPC CPU thread, and NOT inside ns_xlate_hle_scope.
+ */
+
+#include "sysdeps.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "main.h"
+#include "cpu_emulation.h"
+#include "rpc.h"
+#include "rpc_server.h"
+#include "rpc_mem_guard.h"
+#include "audio.h"
+#include "video.h"
+#include "adb.h"
+#include "disk.h"
+#include "rom_patches.h"
+#include "timer.h"
+#include "machine_profile.h"
+#include "pseudo_kernel.h"
+#include "mmio_bus.h"
+#include "host_mapping_probe.h"
+#include "paged_mmu.h"
+#include "paged_mmu_live.h"
+#include "../ui_introspect.h"
+
+#ifdef USE_SDL
+#include "my_sdl.h"
+#endif
+
+// C2.0: bidirectional RPC server — dedicated non-blocking poll() loop
+// supporting up to NS_RPC_MAX_PEERS concurrent control and event-subscriber peers.
+rpc_connection_t *ns_rpc_server = NULL;
+static char ns_rpc_socket_path[256] = "";
+static char ns_rpc_discovery_path[1024] = "rpc_socket";
+
+static constexpr size_t NS_RPC_MAX_PEERS = 8;
+static constexpr size_t NS_RPC_MAX_EVENT_QUEUE = 64;
+
+enum class NsRpcPeerRole {
+	Control,
+	EventSubscriber,
+};
+
+struct NsRpcPeer {
+	rpc_connection_t *conn = nullptr;
+	NsRpcPeerRole role = NsRpcPeerRole::Control;
+};
+
+static pthread_t ns_rpc_poll_thread;
+static bool ns_rpc_poll_thread_active = false;
+static int ns_rpc_wake_pipe[2] = {-1, -1};
+static std::atomic<bool> ns_rpc_running{false};
+static std::atomic<bool> ns_rpc_stop_requested{false};
+static std::atomic<int> ns_rpc_subscriber_count{0};
+
+static std::mutex ns_rpc_event_mutex;
+static int ns_rpc_wake_write_fd = -1;
+static std::deque<std::string> ns_rpc_event_queue;
+static uint64_t ns_rpc_event_seq = 0;
+
+// Set only on the poll thread during rpc_dispatch() on a Control peer.
+static bool ns_rpc_subscribe_requested = false;
+
+static void ns_rpc_wake_poll_locked(void)
+{
+	if (ns_rpc_wake_write_fd < 0)
+		return;
+	const char byte = 1;
+	(void)write(ns_rpc_wake_write_fd, &byte, 1);
+}
+
+// Fail closed unless the Unix-domain peer matches our EUID and, when
+// NS_CONSOLE_OWNER_PID is configured, matches that exact local process PID.
+// Unset/empty NS_CONSOLE_OWNER_PID falls back to same-UID local peers so
+// standalone/test callers still work without exposing input to other UIDs.
+static bool ns_rpc_authorize_console_peer(rpc_connection_t *conn)
+{
+	if (rpc_peer_is_same_uid(conn) <= 0)
+		return false;
+	const char *owner_text = getenv("NS_CONSOLE_OWNER_PID");
+	if (!owner_text || !owner_text[0])
+		return true;
+	char *end = nullptr;
+	const long owner = strtol(owner_text, &end, 10);
+	if (owner <= 0 || owner > INT32_MAX || !end || *end)
+		return false;
+	return rpc_peer_is_local_process(conn, static_cast<int>(owner)) > 0;
+}
+
+extern "C" uint32 ns_sheepmem_data_base;
+extern "C" uint32 ns_sheepmem_data_size;
+extern uint32 ROMEnd;
+
+#if defined(EMULATED_PPC) && EMULATED_PPC
+extern bool PagedMmuEnabled(void);
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+extern "C" uint32_t ns_m18_bootstate_read32(uint32_t ea);
+#endif
+
+// These are defined in video_sdl3.cpp (non-static for C2.0 RPC access).
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+#include "../SDL/input_lockout.h"
+extern uint32 frame_skip;
+extern bool SDLVideoRequestMouseGrab(bool want);
+extern bool SDLVideoIsMouseGrabbed(void);
+extern bool SDLVideoEnsureMouseUngrabbedSync(void);
+extern void SDLVideoConvertHostPointToGuest(int *x, int *y);
+extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
+extern uint64_t ns_sdl3_present_frame_count(void);
+extern bool SDLVideoRequestWindowVisible(bool visible);
+extern bool SDLVideoSetManagedTitle(const char *title);
+extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
+extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
+extern bool SDLVideoSetFullscreen(int want);
+extern bool SDLVideoSyncChrome(const char *json);
+extern bool SDLVideoRaiseWindow(const char *activation_token);
+#endif
+
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+#include "console_frame.h"
+#include <sys/mman.h>
+#include <sys/un.h>
+
+static std::mutex ns_console_channel_mutex;
+static std::atomic<int> ns_console_peer{-1};
+static std::chrono::steady_clock::time_point ns_console_peer_deadline;
+
+static void close_console_frame_channel_locked()
+{
+	const int peer = ns_console_peer.exchange(-1, std::memory_order_relaxed);
+	if (peer >= 0)
+		close(peer);
+}
+
+void expire_console_frame_channel()
+{
+	if (ns_console_peer.load(std::memory_order_relaxed) < 0)
+		return;
+	std::lock_guard<std::mutex> lock(ns_console_channel_mutex);
+	const int peer = ns_console_peer.load(std::memory_order_relaxed);
+	if (peer < 0)
+		return;
+	char unused;
+	const ssize_t state = recv(peer, &unused, sizeof(unused), MSG_DONTWAIT | MSG_PEEK);
+	if (state >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK) ||
+	    std::chrono::steady_clock::now() >= ns_console_peer_deadline)
+		close_console_frame_channel_locked();
+}
+
+static int readonly_console_snapshot(const ConsoleFrame &frame)
+{
+	char name[31];
+#if defined(__APPLE__)
+	snprintf(name, sizeof(name), "/ss%08x%08x%08x", arc4random(), arc4random(), arc4random());
+#else
+	static std::atomic<uint64_t> s_shm_seq{0};
+	uint32_t r1 = 0, r2 = 0;
+	const int urand = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	if (urand >= 0) {
+		if (read(urand, &r1, sizeof(r1)) != static_cast<ssize_t>(sizeof(r1)))
+			r1 = 0;
+		if (read(urand, &r2, sizeof(r2)) != static_cast<ssize_t>(sizeof(r2)))
+			r2 = 0;
+		close(urand);
+	}
+	const uint64_t seq = s_shm_seq.fetch_add(1, std::memory_order_relaxed);
+	snprintf(name, sizeof(name), "/ss%08x%08x%08llx",
+	    static_cast<unsigned>(getpid()), r1 ^ r2, static_cast<unsigned long long>(seq & 0xffffffffULL));
+#endif
+	const int writer = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (writer < 0)
+		return -1;
+	const int reader = shm_open(name, O_RDONLY, 0);
+	const int unlinked = shm_unlink(name);
+	const size_t size = frame.bgra.size() * sizeof(frame.bgra[0]);
+	void *mapping = MAP_FAILED;
+	if (reader >= 0 && unlinked == 0 && ftruncate(writer, size) == 0)
+		mapping = mmap(nullptr, size, PROT_WRITE, MAP_SHARED, writer, 0);
+	close(writer);
+	if (mapping == MAP_FAILED) {
+		if (reader >= 0)
+			close(reader);
+		return -1;
+	}
+	memcpy(mapping, frame.bgra.data(), size);
+	munmap(mapping, size);
+	return reader;
+}
+
+static bool send_console_snapshot(const char *path, pid_t owner, uint32_t session,
+    const ConsoleFrame &frame)
+{
+	sockaddr_un addr = {};
+	const size_t path_len = strlen(path);
+	if (path_len == 0 || path_len >= sizeof(addr.sun_path))
+		return false;
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path, path, path_len + 1);
+#ifdef __APPLE__
+	addr.sun_len = SUN_LEN(&addr);
+	const socklen_t addr_len = addr.sun_len;
+#else
+	const socklen_t addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path_len + 1);
+#endif
+	const int channel = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (channel < 0)
+		return false;
+	bool sock_ok = fcntl(channel, F_SETFD, FD_CLOEXEC) == 0 &&
+	    fcntl(channel, F_SETFL, O_NONBLOCK) == 0;
+#ifdef SO_NOSIGPIPE
+	const int yes = 1;
+	sock_ok = sock_ok && setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) == 0;
+#endif
+	bool peer_ok = false;
+	if (sock_ok && connect(channel, reinterpret_cast<sockaddr *>(&addr), addr_len) == 0) {
+#if defined(__APPLE__)
+		pid_t peer = 0;
+		socklen_t peer_size = sizeof(peer);
+		uid_t uid = 0;
+		gid_t gid = 0;
+		peer_ok = getsockopt(channel, SOL_LOCAL, LOCAL_PEERPID, &peer, &peer_size) == 0 &&
+		    peer_size == sizeof(peer) && peer == owner &&
+		    getpeereid(channel, &uid, &gid) == 0 && uid == geteuid();
+#elif defined(__linux__) && defined(SO_PEERCRED)
+		struct ucred cred = {};
+		socklen_t cred_size = sizeof(cred);
+		peer_ok = getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &cred, &cred_size) == 0 &&
+		    cred_size == sizeof(cred) && cred.uid == geteuid() && cred.pid == owner;
+#endif
+	}
+	bool sent = false;
+	if (peer_ok) {
+		const int fd = readonly_console_snapshot(frame);
+		if (fd >= 0) {
+			ConsoleFrameHeader header = {CONSOLE_FRAME_VERSION, session, frame.generation, frame.sequence, frame.width,
+			    frame.height, frame.width * 4u, frame.bgra.size() * 4u};
+			iovec iov = {&header, sizeof(header)};
+			alignas(cmsghdr) char control[CMSG_SPACE(sizeof(fd))] = {};
+			msghdr message = {};
+			message.msg_iov = &iov;
+			message.msg_iovlen = 1;
+			message.msg_control = control;
+			message.msg_controllen = sizeof(control);
+			cmsghdr *rights = CMSG_FIRSTHDR(&message);
+			rights->cmsg_level = SOL_SOCKET;
+			rights->cmsg_type = SCM_RIGHTS;
+			rights->cmsg_len = CMSG_LEN(sizeof(fd));
+			memcpy(CMSG_DATA(rights), &fd, sizeof(fd));
+#ifdef MSG_NOSIGNAL
+			const int send_flags = MSG_NOSIGNAL;
+#else
+			const int send_flags = 0;
+#endif
+			sent = sendmsg(channel, &message, send_flags) == static_cast<ssize_t>(sizeof(header));
+			close(fd);
+		}
+	}
+	if (sent) {
+		// Darwin can no longer identify LOCAL_PEERPID after the sender
+		// disconnects. Keep exactly one peer alive until the app reads and
+		// closes its end, or the redraw loop observes the deadline.
+		std::lock_guard<std::mutex> lock(ns_console_channel_mutex);
+		close_console_frame_channel_locked();
+		ns_console_peer_deadline = std::chrono::steady_clock::now() +
+		    std::chrono::milliseconds(750);
+		ns_console_peer.store(channel, std::memory_order_relaxed);
+	} else {
+		close(channel);
+	}
+	return sent;
+}
+
+static int console_owner_pid(rpc_connection_t *conn)
+{
+	const char *owner_text = getenv("NS_CONSOLE_OWNER_PID");
+	char *end = nullptr;
+	const long owner = owner_text ? strtol(owner_text, &end, 10) : 0;
+	if (owner <= 0 || owner > INT32_MAX || !end || *end ||
+	    !rpc_peer_is_local_process(conn, static_cast<int>(owner)))
+		return 0;
+	return static_cast<int>(owner);
+}
+
+static int ns_rpc_handle_console_frame(rpc_connection_t *conn)
+{
+	const long owner = console_frame_enabled() ? console_owner_pid(conn) : 0;
+	if (!owner)
+		return RPC_ERROR_GENERIC;
+
+	char *path = nullptr;
+	uint32_t session = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &session, RPC_TYPE_STRING, &path,
+	    RPC_TYPE_INVALID) < 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	int32_t status = -1;
+	ConsoleFrame frame;
+	if (session && !take_console_frame(session, frame))
+		status = 0;
+	else if (session && path && send_console_snapshot(path, static_cast<pid_t>(owner), session, frame)) {
+		status = 1;
+		static uint64_t reported_generation = 0;
+		static uint32_t reported_session = 0;
+		if (reported_generation != frame.generation || reported_session != session) {
+			reported_generation = frame.generation;
+			reported_session = session;
+			fprintf(stderr, "[CONSOLE-FRAME] source=sdl3-ati pid=%d owner=%ld session=%u generation=%llu sequence=%llu width=%u height=%u\n",
+			    getpid(), owner, session, static_cast<unsigned long long>(frame.generation),
+			    static_cast<unsigned long long>(frame.sequence), frame.width, frame.height);
+		}
+	}
+	free(path);
+	return rpc_method_send_reply(conn, RPC_TYPE_INT32, status, RPC_TYPE_INVALID);
+}
+#endif
+
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+static int ns_rpc_handle_input_lockout(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	ns_input_lockout_set(val != 0);
+	fprintf(stderr, "[RPC] input_lockout → %s\n", ns_input_lockout_enabled() ? "ON" : "OFF");
+	return rpc_method_send_reply(conn, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_frameskip(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	__atomic_store_n(&frame_skip, (uint32)val, __ATOMIC_RELAXED);
+	fprintf(stderr, "[RPC] frameskip → %u\n", (unsigned)val);
+	return rpc_method_send_reply(conn, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_mouse_grab(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!SDLVideoRequestMouseGrab(val != 0))
+		return RPC_ERROR_GENERIC;
+	fprintf(stderr, "[RPC] mouse_grab request → %s\n", val ? "ON" : "OFF");
+	// A void method is completed by rpc_dispatch()'s ACK. Do not send a
+	// separate empty reply frame: invoke_int32 clients correctly wait for ACK.
+	return RPC_ERROR_NO_ERROR;
+}
+
+/* #1128: deliver RELATIVE pointer deltas at the same seam a grabbed SDL window feeds.
+ *
+ * Why this exists rather than a unit test: VNC carries ABSOLUTE targets, so before this
+ * no headless harness could exercise the relative transport at all -- and that is exactly
+ * the path on which host motion stops reaching the guest. A gate that can only drive the
+ * working path is not coverage. Going through HostMouseMoved keeps the test on the real
+ * transport (accumulator, over-cap policy, autopoll drain, ADB Talk) rather than a mock.
+ *
+ * The caller must grab first (RPC_METHOD_MOUSE_GRAB): grabbing is what puts adb.cpp into
+ * relative mode, and deltas injected while absolute would be read as targets.
+ *
+ * Host-side input only. It moves the mouse exactly as a hand would; it writes no guest
+ * cursor state and must never be used to make a pointer appear to move. */
+static int ns_rpc_handle_mouse_motion_rel(rpc_connection_t *conn) {
+	int32_t dx = 0, dy = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &dx,
+	                        RPC_TYPE_INT32, &dy, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	/* Bound each delta: a real mouse cannot report an arbitrary jump, and an unbounded
+	 * value would exercise the over-cap discard path instead of ordinary motion. */
+	const int32_t LIMIT = 512;
+	if (dx > LIMIT) dx = LIMIT; else if (dx < -LIMIT) dx = -LIMIT;
+	if (dy > LIMIT) dy = LIMIT; else if (dy < -LIMIT) dy = -LIMIT;
+	HostMouseMoved((int)dx, (int)dy);
+	return RPC_ERROR_NO_ERROR;
+}
+
+/* #1128: enter/leave RELATIVE pointer mode without a window.
+ *
+ * A grab is what normally turns relative mode on, and a grab needs an SDL window --
+ * so a headless run could not enter the relative transport at all. Measured
+ * 2026-08-23: after RPC_METHOD_MOUSE_GRAB the motion trace still reported "no
+ * grabbed-path motion recorded (ungrabbed motion events seen: 35)" and the injected
+ * deltas were consumed as ABSOLUTE targets. So `[input] mouse capture=ON source=rpc`
+ * certifies that a capture was REQUESTED, not that the relative transport is live --
+ * a marker meaning less than it looks like, which is worth stating where it is used.
+ *
+ * This performs the same call driver_base::adapt_to_video_mode() makes on grab, so a
+ * test drives the real mode switch rather than simulating its effects. */
+static std::atomic<bool> ns_rpc_mouse_rel_mode{false};
+
+static int ns_rpc_handle_mouse_rel_mode(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	ns_rpc_mouse_rel_mode.store(val != 0, std::memory_order_release);
+	HostMouseSetRelMode(val != 0);
+	fprintf(stderr, "[input] mouse relative mode → %s (source=rpc)\n",
+	        val ? "ON" : "OFF");
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_input_trace_phase(rpc_connection_t *conn) {
+	int32_t phase = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &phase, RPC_TYPE_INVALID) < 0 ||
+	    phase < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	ns_dr_input_trace_phase_arm((uint32)phase);
+	fprintf(stderr, "[INPUT-TRACE] phase=%d armed by RPC (observer-only)\n", phase);
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_input_cursor_point(rpc_connection_t *conn) {
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	const uint32_t mtemp = ns_m18_bootstate_read32(0x0828u);
+#else
+	const uint32_t mtemp = 0xffffffffu;
+#endif
+	char point[48];
+	if (mtemp == 0xffffffffu)
+		snprintf(point, sizeof(point), "unreadable");
+	else
+		snprintf(point, sizeof(point), "%d,%d",
+		         (int)(int16_t)(mtemp & 0xffffu),
+		         (int)(int16_t)(mtemp >> 16));
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, point, RPC_TYPE_INVALID);
+}
+
+static bool ns_rpc_input_trace_enabled(void) {
+	const char *host_trace = getenv("NS_HOST_INPUT_TRACE");
+	if (host_trace && host_trace[0] && host_trace[0] != '0')
+		return true;
+	const char *vnc_trace = getenv("NS_VNC_INPUT_TRACE");
+	return vnc_trace && vnc_trace[0] && vnc_trace[0] != '0';
+}
+
+// Console input RPCs (56-58). Like ns_rpc_handle_mouse_motion_rel(), these are
+// authenticated console-owner channels and intentionally pass through when
+// NS_INPUT_LOCKOUT blocks physical SDL window events.
+static int ns_rpc_handle_input_pointer(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	int32_t x = 0, y = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &x,
+	                        RPC_TYPE_INT32, &y, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (x < 0 || x > 4096 || y < 0 || y > 4096)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+
+	bool leave_rel = ns_rpc_mouse_rel_mode.exchange(false, std::memory_order_acq_rel);
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	if (SDLVideoIsMouseGrabbed()) {
+		// Un-grab synchronously on the SDL main thread so drv->ungrab_mouse()
+		// completes HostMouseSetRelMode(false) BEFORE HostMouseMoved(); an async
+		// ungrab would fire later and reset absolute_valid/guest_valid (#3815).
+		if (!SDLVideoEnsureMouseUngrabbedSync())
+			leave_rel = true;
+	}
+#endif
+	// Only switch out of relative mode when active without an already-completed
+	// synchronous ungrab; unconditional calls reset USB HID absolute state.
+	if (leave_rel)
+		HostMouseSetRelMode(false);
+
+	int target_x = static_cast<int>(x);
+	int target_y = static_cast<int>(y);
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	SDLVideoConvertHostPointToGuest(&target_x, &target_y);
+#endif
+	HostMouseMoved(target_x, target_y);
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	SDLVideoRecordAbsoluteMotionTrace(target_x, target_y);
+#endif
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_input_button(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	int32_t button = -1, down = -1;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &button,
+	                        RPC_TYPE_INT32, &down, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (button < 0 || button > 2 || (down != 0 && down != 1))
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+
+	NSATIRepaintLedgerMarkAction(down ? "mouse-down" : "mouse-up",
+	                             static_cast<uint32>(button));
+	if (ns_rpc_input_trace_enabled()) {
+		const int sdl_button = button == 0 ? 1 : (button == 1 ? 3 : 2);
+		fprintf(stderr, "[input] RPC mouse %s sdl=%d mac=%d\n",
+		        down ? "down" : "up", sdl_button, static_cast<int>(button));
+	}
+	(down ? HostMouseDown : HostMouseUp)(static_cast<int>(button));
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_input_key(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	int32_t mac_keycode = -1, down = -1;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &mac_keycode,
+	                        RPC_TYPE_INT32, &down, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (mac_keycode < 0 || mac_keycode > 0x7f || (down != 0 && down != 1))
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+
+	NSATIRepaintLedgerMarkAction(down ? "key-down" : "key-up",
+	                             static_cast<uint32>(mac_keycode));
+	if (ns_rpc_input_trace_enabled())
+		fprintf(stderr, "[input] RPC key %s mac=0x%02x\n",
+		        down ? "down" : "up", static_cast<unsigned>(mac_keycode));
+	(down ? ADBKeyDown : ADBKeyUp)(static_cast<int>(mac_keycode));
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_window_visible(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!SDLVideoRequestWindowVisible(val != 0))
+		return RPC_ERROR_GENERIC;
+	fprintf(stderr, "[RPC] native fallback visibility request → %s\n",
+	        val ? "shown" : "hidden");
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_display_size(rpc_connection_t *conn) {
+	int32_t width, height;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_INT32, &width,
+	                        RPC_TYPE_INT32, &height,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (width < 320 || height < 240 || width > 8192 || height > 8192)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const int diagnostic = VideoArmDiagnosticDMTransaction();
+	if (diagnostic == 0)
+		VideoRequestDynamicMode((int)width, (int)height);
+	fprintf(stderr, "[RPC] settled Console viewport -> %dx%d (%s)\n",
+	        (int)width, (int)height,
+	        diagnostic > 0 ? "diagnostic DM one-shot armed" :
+	        diagnostic < 0 ? "diagnostic DM one-shot refused" :
+	        VideoDynamicModeEnabled() ? "queued" : "resize following disabled");
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_display_resize(rpc_connection_t *conn) {
+	int32_t action, width, height;
+	uint32_t ticket;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_UINT32, &ticket,
+	                        RPC_TYPE_INT32, &width, RPC_TYPE_INT32, &height, RPC_TYPE_INVALID) < 0 ||
+	    action < 0 || action > 4 ||
+	    ((action == 1 || action == 4) && (width < 320 || width > 8192 || height < 240 || height > 8192)))
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	// This thread publishes host intent only. Guest Status and Display Manager
+	// stay on the existing CPU task seam, so a preview cannot change the screen.
+	char reply[8192];
+	VideoDisplayResizeCommand(action, ticket, width, height, reply, sizeof reply);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_set_window_title(rpc_connection_t *conn) {
+	char *title = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &title, RPC_TYPE_INVALID) < 0) {
+		free(title);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = title && SDLVideoSetManagedTitle(title);
+	free(title);
+	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
+}
+
+static int ns_rpc_handle_get_window_frame(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	int x = 0, y = 0, w = 0, h = 0;
+	bool position_valid = false, fullscreen = false;
+	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen))
+		return RPC_ERROR_GENERIC;
+	char buf[256];
+	snprintf(buf, sizeof(buf),
+	         "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,"
+	         "\"position_valid\":%s,\"fullscreen\":%s}",
+	         x, y, w, h,
+	         position_valid ? "true" : "false",
+	         fullscreen ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_set_window_frame(rpc_connection_t *conn) {
+	int32_t x = 0, y = 0, w = 0, h = 0, set_pos = 0;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_INT32, &x,
+	                        RPC_TYPE_INT32, &y,
+	                        RPC_TYPE_INT32, &w,
+	                        RPC_TYPE_INT32, &h,
+	                        RPC_TYPE_INT32, &set_pos,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!SDLVideoSetWindowFrame(x, y, w, h, set_pos != 0))
+		return RPC_ERROR_GENERIC;
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_set_fullscreen(rpc_connection_t *conn) {
+	int32_t want = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &want, RPC_TYPE_INVALID) < 0 ||
+	    want < -1 || want > 1)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!SDLVideoSetFullscreen(want))
+		return RPC_ERROR_GENERIC;
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
+	char *json = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &json, RPC_TYPE_INVALID) < 0) {
+		free(json);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = SDLVideoSyncChrome(json ? json : "{}");
+	free(json);
+	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
+}
+
+static int ns_rpc_handle_raise_window(rpc_connection_t *conn) {
+	char *token = nullptr;
+	if (rpc_method_get_optional_string_arg(conn, &token) < 0) {
+		free(token);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = SDLVideoRaiseWindow(token ? token : "");
+	free(token);
+	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
+}
+#endif
+
+static std::atomic<int> s_process_cpu_pct{0};
+static std::mutex s_cpu_sample_mutex;
+static bool s_cpu_sample_init = false;
+static std::chrono::steady_clock::time_point s_cpu_last_wall;
+static uint64_t s_cpu_last_us = 0;
+
+int ns_process_cpu_percent(void) {
+	return s_process_cpu_pct.load(std::memory_order_relaxed);
+}
+
+int ns_sample_process_cpu_percent(void) {
+	std::lock_guard<std::mutex> lock(s_cpu_sample_mutex);
+	struct rusage ru = {};
+	if (getrusage(RUSAGE_SELF, &ru) != 0)
+		return s_process_cpu_pct.load(std::memory_order_relaxed);
+	const uint64_t cpu_us =
+	    static_cast<uint64_t>(ru.ru_utime.tv_sec) * 1000000ULL +
+	    static_cast<uint64_t>(ru.ru_utime.tv_usec) +
+	    static_cast<uint64_t>(ru.ru_stime.tv_sec) * 1000000ULL +
+	    static_cast<uint64_t>(ru.ru_stime.tv_usec);
+	const auto now = std::chrono::steady_clock::now();
+	if (!s_cpu_sample_init) {
+		s_cpu_sample_init = true;
+		s_cpu_last_wall = now;
+		s_cpu_last_us = cpu_us;
+		return 0;
+	}
+	const auto wall_us =
+	    std::chrono::duration_cast<std::chrono::microseconds>(now - s_cpu_last_wall).count();
+	if (wall_us < 500000)
+		return s_process_cpu_pct.load(std::memory_order_relaxed);
+	const uint64_t d_cpu = cpu_us >= s_cpu_last_us ? (cpu_us - s_cpu_last_us) : 0;
+	int pct = static_cast<int>((d_cpu * 100ULL) / static_cast<uint64_t>(wall_us));
+	if (pct < 0)
+		pct = 0;
+	if (pct > 999)
+		pct = 999;
+	s_cpu_last_wall = now;
+	s_cpu_last_us = cpu_us;
+	s_process_cpu_pct.store(pct, std::memory_order_relaxed);
+	return pct;
+}
+
+// #1041: SDL2/SDL3 audio journey harness support -- see RPC_METHOD_AUDIO_MUTE's
+// contract comment in rpc.h for why this is a host injection rather than a
+// guest-UI click, and what it does and does not certify.
+static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	audio_set_main_mute(val != 0);
+	fprintf(stderr, "[RPC] audio_mute request → %s (mute_source=rpc-hle-seam)\n",
+	        val ? "ON" : "OFF");
+	// A void method is completed by rpc_dispatch()'s ACK. Do not send a
+	// separate empty reply frame: invoke_int32 clients correctly wait for ACK.
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
+	int32_t val = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	audio_set_host_rpc_quiet(val != 0);
+	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	const int cpu_pct = ns_sample_process_cpu_percent();
+	NSConsoleStatsSnapshot console_stats = {};
+	ns_console_get_stats_snapshot(&console_stats);
+	const uint64_t optical_reads =
+	    console_stats.shared_optical_reads + console_stats.standalone_optical_reads;
+	const uint64_t guest_ejects =
+	    console_stats.shared_guest_ejects + console_stats.standalone_guest_ejects;
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	const uint64_t present_frames = ns_sdl3_present_frame_count();
+#else
+	const uint64_t present_frames = 0;
+#endif
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	int blocks = 0, pool_size = 0;
+	size_t cache_used = 0, cache_total = 0;
+	extern void ppc_jit_aarch64_get_stats(int*, int*, size_t*, size_t*);
+	ppc_jit_aarch64_get_stats(&blocks, &pool_size, &cache_used, &cache_total);
+	uint64 requested_epoch = 0, applied_epoch = 0, generation = 0;
+	int phase_state = 0;
+	extern void ppc_jit_aarch64_profile_phase_status(uint64 *, uint64 *, int *, uint64 *);
+	ppc_jit_aarch64_profile_phase_status(&requested_epoch, &applied_epoch,
+	                                      &phase_state, &generation);
+	const char *phase = phase_state == 1 ? "active" :
+	                    phase_state == 2 ? "frozen" : "idle";
+	uint64_t ati_hostdata_default_observed = 0;
+	uint64_t ati_hostdata_default_invalid = 0;
+	NSAtiHostdataRpcSnapshot ati_hostdata = {};
+	ns_ati_hostdata_rpc_snapshot(&ati_hostdata);
+	ati_hostdata_default_observed = ati_hostdata.observed;
+	ati_hostdata_default_invalid = ati_hostdata.invalid;
+	// This line grows every time a counter is added to it (most recently
+	// present_frames); a too-small buffer would truncate silently and drop
+	// trailing fields from what SiliconSheep parses as a key=value stream,
+	// so keep generous headroom rather than sizing to the current field set.
+	char buf[1536];
+	snprintf(buf, sizeof buf,
+	         "blocks=%d pool=%d cache=%zu/%zuK profile_requested_epoch=%llu "
+	         "profile_applied_epoch=%llu profile_state=%s cache_generation=%llu "
+	         "system_reads=%llu system_writes=%llu exchange_reads=%llu "
+	         "exchange_writes=%llu optical_reads=%llu guest_ejects=%llu "
+	         "present_frames=%llu "
+	         "ati_hostdata_default_observed=%llu "
+	         "ati_hostdata_default_invalid=%llu "
+	         "ati_hostdata_default_considered=%llu "
+	         "ati_hostdata_default_accepted=%llu "
+	         "ati_hostdata_default_rejected=%llu "
+	         "ati_hostdata_default_sink_rejected=%llu "
+	         "ati_hostdata_default_readback=%llu "
+	         "ati_hostdata_default_readback_mismatch=%llu "
+	         "ati_hostdata_default_bytes_changed=%llu "
+	         "ati_hostdata_default_mismatched_bytes=%llu "
+	         "cpu_pct=%d",
+	         blocks, pool_size, cache_used/1024, cache_total/1024,
+	         (unsigned long long)requested_epoch,
+	         (unsigned long long)applied_epoch, phase,
+	         (unsigned long long)generation,
+	         (unsigned long long)console_stats.system_reads,
+	         (unsigned long long)console_stats.system_writes,
+	         (unsigned long long)console_stats.exchange_reads,
+	         (unsigned long long)console_stats.exchange_writes,
+	         (unsigned long long)optical_reads,
+	         (unsigned long long)guest_ejects,
+	         (unsigned long long)present_frames,
+	         (unsigned long long)ati_hostdata_default_observed,
+	         (unsigned long long)ati_hostdata_default_invalid,
+	         (unsigned long long)ati_hostdata.considered,
+	         (unsigned long long)ati_hostdata.accepted,
+	         (unsigned long long)ati_hostdata.rejected,
+	         (unsigned long long)ati_hostdata.sink_rejected,
+	         (unsigned long long)ati_hostdata.readback,
+	         (unsigned long long)ati_hostdata.readback_mismatch,
+	         (unsigned long long)ati_hostdata.bytes_changed,
+	         (unsigned long long)ati_hostdata.mismatched_bytes,
+	         cpu_pct);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+#else
+	char buf[512];
+	snprintf(buf, sizeof buf,
+	         "no-jit system_reads=%llu system_writes=%llu exchange_reads=%llu "
+	         "exchange_writes=%llu optical_reads=%llu guest_ejects=%llu "
+	         "present_frames=%llu cpu_pct=%d",
+	         (unsigned long long)console_stats.system_reads,
+	         (unsigned long long)console_stats.system_writes,
+	         (unsigned long long)console_stats.exchange_reads,
+	         (unsigned long long)console_stats.exchange_writes,
+	         (unsigned long long)optical_reads,
+	         (unsigned long long)guest_ejects,
+	         (unsigned long long)present_frames,
+	         cpu_pct);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+#endif
+}
+
+extern "C" int ns_request_jit_profile_phase(int action, uint64 *epoch);
+
+static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
+	int32_t action;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	uint64 epoch = 0;
+	if (!ns_request_jit_profile_phase(action, &epoch))
+		return RPC_ERROR_GENERIC;
+	fprintf(stderr, "[RPC] profile phase action=%d queued epoch=%llu\n",
+	        (int)action, (unsigned long long)epoch);
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_get_phase_profile(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	extern void ppc_jit_aarch64_profile_phase_get_json(char *, int, int);
+	std::vector<char> buf(262144);
+	ppc_jit_aarch64_profile_phase_get_json(buf.data(), (int)buf.size(), 100);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+#else
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING,
+	                             "{\"enabled\":false,\"state\":\"no-jit\",\"blocks\":[]}",
+	                             RPC_TYPE_INVALID);
+#endif
+}
+
+extern "C" int ns_request_jit_sfx_capsule(int action, uint64 *epoch);
+extern "C" int ppc_jit_aarch64_sfx_capsule_get_json(char *buf, int bufsz);
+
+static int ns_rpc_handle_sfx_capsule_control(rpc_connection_t *conn) {
+	int32_t action;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	uint64 epoch = 0;
+	if (!ns_request_jit_sfx_capsule(action, &epoch)) {
+		fprintf(stderr, "[RPC] SFX capsule action=%d rejected (invalid, busy, or unavailable)\n",
+		        (int)action);
+		return RPC_ERROR_GENERIC;
+	}
+	fprintf(stderr, "[RPC] SFX capsule action=%d queued epoch=%llu\n",
+	        (int)action, (unsigned long long)epoch);
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_get_sfx_capsule(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	/* The fixed 350-entry queue needs roughly 31 KiB as compact hex before
+	 * registers and provenance. Keep the reply bounded but do not silently
+	 * truncate the artifact that is supposed to make a failed run queryable. */
+	std::vector<char> buf(65536);
+	if (ppc_jit_aarch64_sfx_capsule_get_json(buf.data(), (int)buf.size()) <= 0)
+		snprintf(buf.data(), buf.size(),
+		         "{\"enabled\":false,\"state\":\"unavailable\","
+		         "\"error\":\"SFX capsule is not initialized\"}");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+#else
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING,
+	                             "{\"enabled\":false,\"state\":\"no-jit\","
+	                             "\"error\":\"SFX capsule requires the AArch64 JIT\"}",
+	                             RPC_TYPE_INVALID);
+#endif
+}
+
+static int ns_rpc_handle_optical_insert(rpc_connection_t *conn) {
+	char *path = NULL;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	char status[512];
+	ns_runtime_optical_insert(path, status, sizeof status);
+	free(path);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, status, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_optical_eject(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	char status[512];
+	ns_runtime_optical_eject(status, sizeof status);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, status, RPC_TYPE_INVALID);
+}
+
+// --- #1012 writable volumes -------------------------------------------------
+//
+// Five verbs beside the optical pair above, following the same shape: a string
+// reply carrying one JSON object. They do NOT enter the guest here -- these
+// handlers run on the video refresh thread, and every File Manager call the
+// mechanism needs belongs on the Process Manager idle seam. They post a request
+// and wait (NsVolumeRequest*), so a wedged guest yields "timeout" rather than a
+// hung UI.
+//
+// `outcome` is the contract. In particular "refused-busy" means an application
+// holds a file open on the volume, PBUnmountVol answered -47, and the host write
+// was refused. It is an ordinary, expected state (the Finder's own Desktop
+// Manager writes to the volume constantly), not an error the user did anything
+// to cause -- and it must never be worked around by forcing the unmount.
+
+// Escape a host path for embedding in a JSON string. Paths come from the UI and
+// can contain quotes and backslashes; a malformed reply would be indistinguishable
+// from a transport failure at the client.
+static void ns_json_escape(const char *in, char *out, size_t out_size) {
+	size_t o = 0;
+	for (size_t i = 0; in && in[i] && o + 7 < out_size; i++) {
+		const unsigned char c = (unsigned char)in[i];
+		if (c == '"' || c == '\\') {
+			out[o++] = '\\';
+			out[o++] = (char)c;
+		} else if (c < 0x20) {
+			o += (size_t)snprintf(out + o, out_size - o, "\\u%04x", c);
+		} else
+			out[o++] = (char)c;
+	}
+	out[o < out_size ? o : out_size - 1] = 0;
+}
+
+static std::string ns_json_escape_str(const char *in) {
+	std::string out;
+	if (!in)
+		return out;
+	out.reserve(strlen(in));
+	for (size_t i = 0; in[i]; ++i) {
+		const unsigned char c = (unsigned char)in[i];
+		if (c == '"' || c == '\\') {
+			out.push_back('\\');
+			out.push_back((char)c);
+		} else if (c < 0x20) {
+			char esc[8];
+			snprintf(esc, sizeof(esc), "\\u%04x", c);
+			out.append(esc);
+		} else {
+			out.push_back((char)c);
+		}
+	}
+	return out;
+}
+
+static void ns_volume_status_json(const char *path, const NsVolumeResult &result,
+                                  const char *human_error, char *out, size_t out_size) {
+	char escaped_path[2100];
+	ns_json_escape(path, escaped_path, sizeof escaped_path);
+	char escaped_error[512];
+	ns_json_escape(human_error ? human_error : "", escaped_error, sizeof escaped_error);
+	const bool ok = (result.outcome == NS_VOL_OK || result.outcome == NS_VOL_ALREADY);
+	snprintf(out, out_size,
+	         "{\"ok\":%s,\"outcome\":\"%s\",\"path\":\"%s\",\"drive\":%d,"
+	         "\"os_err\":%d,\"was_mounted\":%s,\"blocks\":%u,\"volume_name\":\"%s\","
+	         "\"elapsed_ms\":%u,\"request_id\":%llu,\"mailbox_slot\":%d,"
+	         "\"enqueue_idle\":%llu,\"dequeue_idle\":%llu,"
+	         "\"mailbox_completed\":%s,\"mailbox_cleaned\":%s,"
+	         "\"loss_boundary\":\"%s\"%s%s%s}",
+	         ok ? "true" : "false", NsVolumeOutcomeName(result.outcome), escaped_path,
+	         (int)result.drive, (int)result.os_err, result.was_mounted ? "true" : "false",
+	         (unsigned)result.num_blocks, result.volume_name, (unsigned)result.elapsed_ms,
+	         (unsigned long long)result.request_id, (int)result.mailbox_slot,
+	         (unsigned long long)result.enqueue_idle,
+	         (unsigned long long)result.dequeue_idle,
+	         result.mailbox_completed ? "true" : "false",
+	         result.mailbox_cleaned ? "true" : "false",
+	         result.loss_boundary ? result.loss_boundary : "none",
+	         escaped_error[0] ? ",\"error\":\"" : "", escaped_error[0] ? escaped_error : "",
+	         escaped_error[0] ? "\"" : "");
+}
+
+// One human sentence per outcome, so the UI never has to invent one and the two
+// halves cannot drift apart.
+static const char *ns_volume_explain(NsVolumeOutcome outcome, bool window) {
+	switch (outcome) {
+		case NS_VOL_OK:
+		case NS_VOL_ALREADY:
+			return "";
+		case NS_VOL_NOT_ATTACHED:
+			return "That volume is not attached to this virtual machine.";
+		case NS_VOL_OPEN_FAILED:
+			return "The disk image could not be opened for the virtual machine.";
+		case NS_VOL_BAD_PATH:
+			return "No disk image path was given.";
+		case NS_VOL_NOT_INSTALLED:
+			return "Mac OS is not ready for a new disk yet. Wait for the desktop, then try again.";
+		case NS_VOL_BUSY:
+			return window
+				? "Mac OS is using a file on this disk, so it cannot be handed to the host right now. Close the file or quit the application, then try again."
+				: "Mac OS is using a file on this disk, so it cannot be removed right now. Close the file or quit the application, then try again.";
+		case NS_VOL_UNMOUNT_FAILED:
+			return "Mac OS refused to put this disk away.";
+		case NS_VOL_NO_DRIVE:
+			return "The disk was opened but Mac OS never received it.";
+		case NS_VOL_WINDOW_NOT_OPEN:
+			return "No host access was in progress on this disk.";
+		case NS_VOL_TIMEOUT:
+			return "Mac OS did not respond in time. The disk was left as it was.";
+		case NS_VOL_QUEUE_FULL:
+			return "Too many disk operations are already in progress.";
+	}
+	return "";
+}
+
+// Deadline for the idle seam to pick a request up and run it. The mechanism
+// itself costs ~35 ms; this is slack for a guest that is busy, not a poll
+// interval, and nothing here sleeps or retries.
+static const unsigned NS_VOLUME_RPC_TIMEOUT_MS = 15000;
+
+static int ns_rpc_reply_volume(rpc_connection_t *conn, const char *path,
+                               const NsVolumeResult &result, bool window) {
+	char status[3072];
+	ns_volume_status_json(path, result, ns_volume_explain(result.outcome, window),
+	                      status, sizeof status);
+	fprintf(stderr, "[DISK-VOL-RPC] request=%llu phase=frame-ready outcome=%s "
+	        "drive=%d bytes=%u\n", (unsigned long long)result.request_id,
+	        NsVolumeOutcomeName(result.outcome), (int)result.drive,
+	        (unsigned)strlen(status));
+	errno = 0;
+	const int rc = rpc_method_send_reply(conn, RPC_TYPE_STRING, status, RPC_TYPE_INVALID);
+	const int send_errno = errno;
+	fprintf(stderr, "[DISK-VOL-RPC] request=%llu phase=frame-send rc=%d errno=%d\n",
+	        (unsigned long long)result.request_id, rc, send_errno);
+	fflush(stderr);
+	return rc;
+}
+
+static int ns_rpc_handle_volume_attach(rpc_connection_t *conn) {
+	char *path = NULL;
+	int32_t read_only = 0;
+	int32_t request_id = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path,
+	                        RPC_TYPE_INT32, &read_only, RPC_TYPE_INT32, &request_id,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	// The wire contract assigns only positive signed IDs.  Reject before the
+	// uint64 mailbox API can turn a negative peer value into a valid-looking
+	// request and execute disk work; path was allocated by the decoder.
+	if (request_id <= 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	NsVolumeResult result;
+	NsVolumeRequestAttach((uint64)request_id, path ? path : "", read_only != 0,
+	                      NS_VOLUME_RPC_TIMEOUT_MS, &result);
+	const int rc = ns_rpc_reply_volume(conn, path ? path : "", result, false);
+	free(path);
+	return rc;
+}
+
+static int ns_rpc_handle_volume_detach(rpc_connection_t *conn) {
+	char *path = NULL;
+	int32_t request_id = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INT32, &request_id,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (request_id <= 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	NsVolumeResult result;
+	NsVolumeRequestDetach((uint64)request_id, path ? path : "", NS_VOLUME_RPC_TIMEOUT_MS, &result);
+	const int rc = ns_rpc_reply_volume(conn, path ? path : "", result, false);
+	free(path);
+	return rc;
+}
+
+static int ns_rpc_handle_volume_window_open(rpc_connection_t *conn) {
+	char *path = NULL;
+	int32_t request_id = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INT32, &request_id,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (request_id <= 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	NsVolumeResult result;
+	NsVolumeRequestWindowOpen((uint64)request_id, path ? path : "", NS_VOLUME_RPC_TIMEOUT_MS, &result);
+	const int rc = ns_rpc_reply_volume(conn, path ? path : "", result, true);
+	free(path);
+	return rc;
+}
+
+static int ns_rpc_handle_volume_window_close(rpc_connection_t *conn) {
+	char *path = NULL;
+	int32_t request_id = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INT32, &request_id,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (request_id <= 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	NsVolumeResult result;
+	NsVolumeRequestWindowClose((uint64)request_id, path ? path : "", NS_VOLUME_RPC_TIMEOUT_MS, &result);
+	const int rc = ns_rpc_reply_volume(conn, path ? path : "", result, true);
+	free(path);
+	return rc;
+}
+
+static RpcVcbWalkStatus ns_rpc_find_vcb_for_drive(int16_t drive, char *name, unsigned name_size);
+
+// Report, WITHOUT entering the guest: this is a read of our own drive list plus
+// the same bounded, VM-translated VCB queue walk so it answers accurately under
+// Coherent VM-on while the guest is busy. `mount_state` is three-valued --
+// "mounted" / "not-mounted" / "cannot-measure" -- because an unreadable VCB queue
+// head or unmapped node is not a measured absence, and the UI must not report an
+// attached volume as mounted on the strength of having attached it.
+static int ns_rpc_handle_volume_list(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf_vec(16384);
+	char *buf = buf_vec.data();
+	const size_t buf_cap = buf_vec.size();
+	size_t used = 0;
+	used += (size_t)snprintf(buf + used, buf_cap - used,
+	                         "{\"ok\":true,\"driver_open\":%s,\"refnum\":%d,"
+	                         "\"window_refusals\":%llu,\"volumes\":[",
+	                         DiskDriverIsOpen() ? "true" : "false", (int)DiskDrvrRefNum,
+	                         (unsigned long long)DiskHostWindowRefusals());
+	const int count = DiskVolumeCount();
+	int emitted = 0;
+	for (int i = 0; i < count && used + 512 < buf_cap; i++) {
+		DiskVolumeState state;
+		if (!DiskVolumeStateAt(i, &state))
+			continue;
+		if (state.path[0] == 0)
+			continue;		// a prefs-configured drive, not runtime-managed
+		char name[32] = "";
+		const char *mount_state = "not-mounted";
+		if (!state.installed) {
+			mount_state = "not-mounted";
+		} else {
+			const RpcVcbWalkStatus vcb_status =
+				ns_rpc_find_vcb_for_drive((int16_t)state.drive, name, sizeof name);
+			if (vcb_status == RPC_VCB_FOUND)
+				mount_state = "mounted";
+			else if (vcb_status == RPC_VCB_UNREADABLE)
+				mount_state = "cannot-measure";
+		}
+		char escaped_path[2100];
+		ns_json_escape(state.path, escaped_path, sizeof escaped_path);
+		char escaped_name[128];
+		ns_json_escape(name, escaped_name, sizeof escaped_name);
+		used += (size_t)snprintf(buf + used, buf_cap - used,
+		                         "%s{\"path\":\"%s\",\"drive\":%d,\"read_only\":%s,"
+		                         "\"installed\":%s,\"host_window\":%s,\"blocks\":%u,"
+		                         "\"mount_state\":\"%s\",\"volume_name\":\"%s\"}",
+		                         emitted ? "," : "", escaped_path, (int)state.drive,
+		                         state.read_only ? "true" : "false",
+		                         state.installed ? "true" : "false",
+		                         state.host_window ? "true" : "false",
+		                         (unsigned)state.num_blocks, mount_state, escaped_name);
+		emitted++;
+	}
+	snprintf(buf + used, buf_cap - used, "],\"count\":%d}", emitted);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+// --- VM-safe guest memory readers for RPC handlers (#3732) ------------------
+
+static bool ns_rpc_is_mmio_span(uint32_t addr, uint32_t len) {
+	if (len == 0)
+		return false;
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	if (mmio_bus_active && MMIOBusSpanIntersects(addr, len))
+		return true;
+	const uint64_t end = (uint64_t)addr + len;
+	for (uint64_t cur = addr; cur < end; ++cur) {
+		if (vm_is_mmio((uint32_t)cur))
+			return true;
+	}
+#else
+	(void)addr;
+#endif
+	return false;
+}
+
+static bool ns_rpc_pk_range_mapped(uint32_t addr, uint32_t len) {
+	return PkGuestRangeMapped(addr, len);
+}
+
+static int ns_rpc_xlate_host_thread_pa_cb(uint32_t ea, uint32_t *pa) {
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	return ns_xlate_host_thread_pa(ea, pa);
+#else
+	(void)ea;
+	(void)pa;
+	return -1;
+#endif
+}
+
+static bool ns_rpc_translate_arch_data_cb(uint32_t ea, uint32_t *pa) {
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	return pml_live_translate_arch_data(ea, pa) != 0;
+#else
+	(void)ea;
+	(void)pa;
+	return false;
+#endif
+}
+
+static bool ns_rpc_try_arch_state_cb(void *arch_state) {
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	return pml_live_try_arch_state((paged_mmu_arch_state_t *)arch_state) != 0;
+#else
+	(void)arch_state;
+	return false;
+#endif
+}
+
+static bool ns_rpc_arch_state_matches_cb(const void *arch_state) {
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	return pml_live_arch_state_matches((const paged_mmu_arch_state_t *)arch_state) != 0;
+#else
+	(void)arch_state;
+	return false;
+#endif
+}
+
+static bool ns_rpc_read_phys_bytes_cb(uint32_t pa, uint32_t len, uint8_t *out) {
+	if (len == 0)
+		return true;
+	if ((uint64_t)pa + (uint64_t)len > 0x100000000ULL)
+		return false;
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	const uintptr_t host = (uintptr_t)(VMBaseDiff + vm_wrap_address(pa));
+	if (!ns_host_span_readable(host, len))
+		return false;
+	for (uint32_t i = 0; i < len; ++i)
+		out[i] = (uint8_t)vm_phys_read_memory_1(pa + i);
+	return true;
+#else
+	if (!ns_host_span_readable((uintptr_t)pa, len))
+		return false;
+	memcpy(out, (const void *)(uintptr_t)pa, len);
+	return true;
+#endif
+}
+
+static bool ns_rpc_read_low_bytes_cb(uint32_t ea, uint32_t len, uint8_t *out) {
+	if (len == 0)
+		return true;
+	if ((uint64_t)ea + (uint64_t)len > 0x100000000ULL)
+		return false;
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	const uintptr_t host = (ns_s1_low_armed != 0 && ns_m18_natmem_emu_base != 0)
+		? (uintptr_t)(ns_m18_natmem_emu_base + ea)
+		: (uintptr_t)(VMBaseDiff + vm_wrap_address(ea));
+	if (!ns_host_span_readable(host, len))
+		return false;
+	for (uint32_t i = 0; i < len; ++i)
+		out[i] = *(const uint8_t *)(host + i);
+	return true;
+#else
+	if (!ns_host_span_readable((uintptr_t)ea, len))
+		return false;
+	memcpy(out, (const void *)(uintptr_t)ea, len);
+	return true;
+#endif
+}
+
+static RpcMemGuardState ns_rpc_build_mem_guard_state(void) {
+	RpcMemGuardState st = {};
+	st.ram_base = RAMBase;
+	st.ram_size = RAMSize;
+	st.rom_base = ROMBase;
+	st.rom_area_size = (ROMBase != 0 && ROMEnd > ROMBase)
+		? (ROMEnd - ROMBase)
+		: (ROMBase != 0 ? ROM_AREA_SIZE : 0u);
+	st.sheepmem_base = ns_sheepmem_data_base;
+	st.sheepmem_size = ns_sheepmem_data_size;
+	st.kernel_data_base = (uint32_t)KERNEL_DATA_BASE;
+	st.kernel_data2_base = (uint32_t)KERNEL_DATA2_BASE;
+	st.kernel_area_size = KERNEL_AREA_SIZE;
+	st.lowmem_aperture_size = ns_rpc_guest_lowmem_aperture_size();
+	st.dr_alias_24bit_mapped = ns_rpc_wave1_dr_alias_mapped();
+	st.is_newworld = MachineProfileIsNewWorld();
+	st.is_newclassic = MachineProfileIsNewClassic();
+	if (st.is_newworld)
+		rpc_compute_nw_kmem_range(KernelDataAddr, RAMSize, &st.nw_kmem_base, &st.nw_kmem_end);
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	st.paged_mmu_enabled = PagedMmuEnabled();
+	st.xlate_armed = (ns_xlate_armed != 0);
+	st.data_translation_on = (pml_live_data_translation_on() != 0);
+#endif
+	return st;
+}
+
+static RpcMemGuardOps ns_rpc_build_mem_guard_ops(void) {
+	RpcMemGuardOps ops = {};
+	ops.is_mmio = ns_rpc_is_mmio_span;
+	ops.pk_range_mapped = ns_rpc_pk_range_mapped;
+	ops.xlate_host_thread_pa = ns_rpc_xlate_host_thread_pa_cb;
+	ops.translate_arch_data = ns_rpc_translate_arch_data_cb;
+	ops.try_arch_state = ns_rpc_try_arch_state_cb;
+	ops.arch_state_matches = ns_rpc_arch_state_matches_cb;
+	ops.read_phys_bytes = ns_rpc_read_phys_bytes_cb;
+	ops.read_low_bytes = ns_rpc_read_low_bytes_cb;
+	return ops;
+}
+
+static bool ns_rpc_read_guest_bytes(uint32_t addr, uint32_t len, uint8_t *out) {
+	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
+	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
+	return rpc_guard_read_bytes<paged_mmu_arch_state_t>(st, ops, addr, len, out);
+}
+
+static bool ns_rpc_read_guest_u32(uint32_t addr, uint32_t *out_word) {
+	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
+	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
+	return rpc_guard_read_u32<paged_mmu_arch_state_t>(st, ops, addr, out_word);
+}
+
+static bool ns_rpc_is_mapped(uint32_t addr, uint32_t len) {
+	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
+	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
+	return rpc_guard_is_mapped<paged_mmu_arch_state_t>(st, ops, addr, len);
+}
+
+static RpcVcbWalkStatus ns_rpc_find_vcb_for_drive(int16_t drive, char *name, unsigned name_size) {
+	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
+	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
+	return rpc_guard_find_vcb_for_drive<paged_mmu_arch_state_t>(st, ops, drive, name, name_size);
+}
+
+static int ns_rpc_handle_read_memory(rpc_connection_t *conn) {
+	uint32_t addr, len;
+	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &addr, RPC_TYPE_UINT32, &len, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (len > 65536u)
+		len = 65536u;  // cap at 64K per read
+	if (len == 0u)
+		return rpc_method_send_reply(conn, RPC_TYPE_ARRAY, RPC_TYPE_CHAR, 0, nullptr, RPC_TYPE_INVALID);
+
+	std::vector<uint8_t> staging(len);
+	if (!ns_rpc_read_guest_bytes(addr, len, staging.data())) {
+		static std::atomic<uint32_t> s_read_mem_refusal_logs{0};
+		if (s_read_mem_refusal_logs.load(std::memory_order_relaxed) < 32u) {
+			s_read_mem_refusal_logs.fetch_add(1, std::memory_order_relaxed);
+			fprintf(stderr, "[RPC] read_memory refused addr=0x%08x len=%u (unmapped or VM-refused)\n",
+			        (unsigned)addr, (unsigned)len);
+		}
+		// Never return RPC_ERROR_GENERIC on guest-memory refusal: the poll loop
+		// closes a peer on any rpc_dispatch() return < 0.
+		(void)rpc_method_send_reply(conn, RPC_TYPE_INVALID);
+		return RPC_ERROR_NO_ERROR;
+	}
+	return rpc_method_send_reply(conn, RPC_TYPE_ARRAY, RPC_TYPE_CHAR, (int)len, staging.data(), RPC_TYPE_INVALID);
+}
+
+// Defined in sheepshaver_glue.cpp — dumps PPC registers to a JSON string
+extern "C" void ns_dump_registers_json(char *buf, int bufsz);
+extern "C" int ns_runtime_pc_publish(uint32_t pc, uint32_t nonce);
+
+static int ns_rpc_handle_runtime_pc_probe(rpc_connection_t *conn) {
+	uint32_t pc, nonce;
+	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &pc, RPC_TYPE_UINT32, &nonce, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const int result = ns_runtime_pc_publish(pc, nonce);
+	const char *names[] = {"disabled", "invalid", "accepted", "already-registered"};
+	char buf[256];
+	snprintf(buf, sizeof(buf), "{\"status\":\"%s\",\"pc\":\"%08x\",\"nonce\":\"%08x\",\"cap\":16}",
+		result >= 0 && result < 4 ? names[result] : "internal-error", pc, nonce);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+extern "C" void ns_cpu_state_snapshot_json(char *, int);
+static int ns_rpc_handle_cpu_state_snapshot(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	char buf[4096];
+	ns_cpu_state_snapshot_json(buf, sizeof(buf));
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_dump_registers(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	char buf[2048];
+	ns_dump_registers_json(buf, sizeof(buf));
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+// C2.0: defined in ui_introspect.cpp (#3537: CPU-thread atomic mailbox + optional caller nonce)
+extern "C" unsigned ns_m18_cpu_execute_depth(void);
+
+static bool ns_ui_snapshot_wake_cpu(void) {
+	if (ns_m18_cpu_execute_depth() == 0) {
+		return false;
+	}
+	idle_resume();
+	return true;
+}
+
+static int ns_rpc_handle_ui_snapshot(rpc_connection_t *conn) {
+	char *caller_nonce = NULL;
+	int err = rpc_method_get_optional_string_arg(conn, &caller_nonce);
+	if (err != RPC_ERROR_NO_ERROR) {
+		free(caller_nonce);
+		return err;
+	}
+	std::string nonce = caller_nonce ? caller_nonce : "";
+	free(caller_nonce);
+	std::string json = ns_ui_snapshot_rpc(nonce);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+extern "C" void jit_profile_get_json(char *buf, int bufsz, int top_n);
+extern "C" void jit_fallback_get_json(char *buf, int bufsz, int top_n);
+extern "C" void jit_profile_time_get_json(char *buf, int bufsz, int top_n);
+extern "C" void jit_profile_opcode_mix_json(char *buf, int bufsz);
+extern "C" void jit_profile_heatmap_json(char *buf, int bufsz);
+
+static int ns_rpc_handle_get_profile(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf(32768);
+	jit_profile_get_json(buf.data(), (int)buf.size(), 50);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_fallbacks(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf(32768);
+	jit_fallback_get_json(buf.data(), (int)buf.size(), 50);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_timing(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf(32768);
+	jit_profile_time_get_json(buf.data(), (int)buf.size(), 50);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_opcode_mix(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf(8192);
+	jit_profile_opcode_mix_json(buf.data(), (int)buf.size());
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_heatmap(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	std::vector<char> buf(8192);
+	jit_profile_heatmap_json(buf.data(), (int)buf.size());
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf.data(), RPC_TYPE_INVALID);
+}
+
+// mem_search: search guest memory for a 4-byte big-endian value.
+// Request args: (uint32 value, uint32 start, uint32 end)
+//   start=0 and end=0 → default to [RAMBase, RAMBase+RAMSize)
+// Reply: JSON string {"matches":["0x..."],"count":N,"truncated":bool}
+static int ns_rpc_handle_mem_search(rpc_connection_t *conn) {
+	uint32_t value, start, end_addr;
+	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &value,
+	                        RPC_TYPE_UINT32, &start,
+	                        RPC_TYPE_UINT32, &end_addr,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+
+	uint64_t start64 = 0, end64 = 0;
+	rpc_mem_search_bounds(start, end_addr, RAMBase, RAMSize, &start64, &end64);
+
+	const int MAX_MATCHES = 1000;
+	std::vector<char> buf_vec(24576);  // ~24KB: 1000 matches × ~14 chars + overhead
+	char *const buf = buf_vec.data();
+	const size_t buf_cap = buf_vec.size();
+	int count = 0;
+	bool truncated = false;
+
+	char *p = buf;
+	char *buf_end = buf + buf_cap - 2;  // leave room for final "}
+	int wrote = snprintf(p, buf_end - p, "{\"matches\":[");
+	if (wrote < 0 || p + wrote >= buf_end) goto finish;
+	p += wrote;
+
+	if (start64 < end64) {
+		uint64_t addr = start64;
+		uint8_t page_buf[4096];
+		while (addr + 4ULL <= end64) {
+			const uint64_t next_page = (addr & ~0xFFFULL) + 0x1000ULL;
+			const uint64_t page_limit = end64 < next_page ? end64 : next_page;
+			const uint32_t span_bytes = (uint32_t)((page_limit - addr) & ~3ULL);
+			if (span_bytes == 0) {
+				addr = next_page;
+				continue;
+			}
+			// Read each 4 KiB page through the VM-aware reader once; skip straight
+			// to the next 4 KiB boundary on any unmapped or VM-refused page.
+			if (!ns_rpc_read_guest_bytes((uint32_t)addr, span_bytes, page_buf)) {
+				addr = next_page;
+				continue;
+			}
+			for (uint32_t off = 0; off < span_bytes; off += 4u) {
+				const uint32_t word = ((uint32_t)page_buf[off] << 24) |
+				                      ((uint32_t)page_buf[off + 1] << 16) |
+				                      ((uint32_t)page_buf[off + 2] << 8) |
+				                      (uint32_t)page_buf[off + 3];
+				if (word == value) {
+					if (count >= MAX_MATCHES) {
+						truncated = true;
+						goto finish;
+					}
+					wrote = snprintf(p, buf_end - p, "%s\"0x%08x\"",
+					                 count > 0 ? "," : "", (unsigned)(addr + off));
+					if (wrote < 0 || p + wrote >= buf_end) {
+						truncated = true;
+						goto finish;
+					}
+					p += wrote;
+					count++;
+				}
+			}
+			addr = next_page;
+		}
+	}
+
+finish:
+	snprintf(p, buf + buf_cap - p, "],\"count\":%d,\"truncated\":%s}",
+	         count, truncated ? "true" : "false");
+
+	fprintf(stderr, "[RPC] mem_search: found %d matches for 0x%08x in [0x%08llx..0x%08llx)\n",
+	        count, (unsigned)value, (unsigned long long)start64, (unsigned long long)end64);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+// mem_read_json: read count bytes from guest address, return as hex words.
+// Request args: (uint32 addr, uint32 count)
+//   count=0 → default 64; capped at 4096
+// Reply: JSON string {"addr":"0x...","hex":"word0 word1 ..."}
+static int ns_rpc_handle_mem_read_json(rpc_connection_t *conn) {
+	uint32_t addr, count;
+	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &addr,
+	                        RPC_TYPE_UINT32, &count,
+	                        RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+
+	if (count == 0) count = 64;
+	if (count > 4096) count = 4096;
+
+	// round down to 4-byte boundary, round up count to multiple of 4
+	addr  = addr & ~(uint32_t)3;
+	count = (count + 3) & ~(uint32_t)3;
+
+	// buf: "{"addr":"0x12345678","hex":"" + up to 1024 words × 9 chars + "\"}"
+	std::vector<char> buf_vec(12288);  // ~12KB: 1024 words × 9 + small overhead
+	char *const buf = buf_vec.data();
+	const size_t buf_cap = buf_vec.size();
+	char *p = buf;
+	char *buf_end = buf + buf_cap - 4;
+
+	int wrote = snprintf(p, buf_end - p, "{\"addr\":\"0x%08x\",\"hex\":\"", (unsigned)addr);
+	if (wrote >= 0) p += wrote;
+
+	bool first = true;
+	for (uint32_t off = 0; off < count; off += 4) {
+		uint32_t word = 0xDEADC0DEu;
+		if ((uint64_t)addr + (uint64_t)off + 4ULL <= 0x100000000ULL) {
+			uint32_t tmp = 0;
+			if (ns_rpc_read_guest_u32((uint32_t)((uint64_t)addr + (uint64_t)off), &tmp))
+				word = tmp;
+		}
+		wrote = snprintf(p, buf_end - p, "%s%08x", first ? "" : " ", (unsigned)word);
+		if (wrote < 0 || p + wrote >= buf_end) break;
+		p += wrote;
+		first = false;
+	}
+
+	snprintf(p, buf + buf_cap - p, "\"}");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	ns_rpc_subscribe_requested = true;
+	return RPC_ERROR_NO_ERROR;
+}
+
+template <typename Builder>
+static bool ns_rpc_enqueue_event(Builder &&build_json) {
+	if (!ns_rpc_running.load(std::memory_order_acquire) ||
+	    ns_rpc_subscriber_count.load(std::memory_order_acquire) <= 0)
+		return false;
+	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+	if (!ns_rpc_running.load(std::memory_order_acquire) ||
+	    ns_rpc_subscriber_count.load(std::memory_order_acquire) <= 0)
+		return false;
+	const uint64_t seq = ++ns_rpc_event_seq;
+	std::string json = build_json(seq);
+	if (ns_rpc_event_queue.size() >= NS_RPC_MAX_EVENT_QUEUE)
+		ns_rpc_event_queue.pop_front();
+	ns_rpc_event_queue.push_back(std::move(json));
+	ns_rpc_wake_poll_locked();
+	return true;
+}
+
+bool ns_rpc_emit_close_requested(void) {
+	return ns_rpc_enqueue_event([](uint64_t seq) {
+		return "{\"event\":\"close_requested\",\"seq\":" + std::to_string(seq) + "}";
+	});
+}
+
+void ns_rpc_emit_resize_requested(int width, int height) {
+	ns_rpc_enqueue_event([width, height](uint64_t seq) {
+		return "{\"event\":\"resize_requested\",\"seq\":" + std::to_string(seq) +
+		       ",\"width\":" + std::to_string(width) +
+		       ",\"height\":" + std::to_string(height) + "}";
+	});
+}
+
+void ns_rpc_emit_files_dropped(const char *const *paths, size_t count) {
+	if (!ns_rpc_running.load(std::memory_order_acquire) ||
+	    ns_rpc_subscriber_count.load(std::memory_order_acquire) <= 0)
+		return;
+	std::vector<std::string> copy;
+	copy.reserve(count);
+	for (size_t i = 0; i < count; ++i) {
+		if (paths && paths[i])
+			copy.emplace_back(paths[i]);
+	}
+	ns_rpc_enqueue_event([&copy](uint64_t seq) {
+		std::string json = "{\"event\":\"files_dropped\",\"seq\":" + std::to_string(seq) +
+		                   ",\"paths\":[";
+		for (size_t i = 0; i < copy.size(); ++i) {
+			if (i > 0)
+				json.push_back(',');
+			json.push_back('"');
+			json.append(ns_json_escape_str(copy[i].c_str()));
+			json.push_back('"');
+		}
+		json.append("]}");
+		return json;
+	});
+}
+
+void ns_rpc_emit_focus_changed(bool focused) {
+	ns_rpc_enqueue_event([focused](uint64_t seq) {
+		return std::string("{\"event\":\"focus_changed\",\"seq\":") + std::to_string(seq) +
+		       ",\"focused\":" + (focused ? "true" : "false") + "}";
+	});
+}
+
+void ns_rpc_emit_menu_action(const char *action) {
+	if (!ns_rpc_running.load(std::memory_order_acquire) ||
+	    ns_rpc_subscriber_count.load(std::memory_order_acquire) <= 0)
+		return;
+	const std::string escaped = ns_json_escape_str(action ? action : "");
+	ns_rpc_enqueue_event([&escaped](uint64_t seq) {
+		return "{\"event\":\"menu_action\",\"seq\":" + std::to_string(seq) +
+		       ",\"action\":\"" + escaped + "\"}";
+	});
+}
+
+static rpc_method_descriptor_t ns_rpc_methods[] = {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
+	{ RPC_METHOD_FRAMESKIP,      ns_rpc_handle_frameskip },
+	{ RPC_METHOD_MOUSE_GRAB,     ns_rpc_handle_mouse_grab },
+	{ RPC_METHOD_MOUSE_MOTION_REL, ns_rpc_handle_mouse_motion_rel },
+	{ RPC_METHOD_MOUSE_REL_MODE, ns_rpc_handle_mouse_rel_mode },
+	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_input_trace_phase },
+	{ RPC_METHOD_INPUT_CURSOR_POINT, ns_rpc_handle_input_cursor_point },
+	{ RPC_METHOD_WINDOW_VISIBLE, ns_rpc_handle_window_visible },
+	{ RPC_METHOD_DISPLAY_SIZE,   ns_rpc_handle_display_size },
+	{ RPC_METHOD_DISPLAY_RESIZE, ns_rpc_handle_display_resize },
+	{ RPC_METHOD_CONSOLE_FRAME,  ns_rpc_handle_console_frame },
+	{ RPC_METHOD_SET_WINDOW_TITLE, ns_rpc_handle_set_window_title },
+	{ RPC_METHOD_GET_WINDOW_FRAME, ns_rpc_handle_get_window_frame },
+	{ RPC_METHOD_SET_WINDOW_FRAME, ns_rpc_handle_set_window_frame },
+	{ RPC_METHOD_SET_FULLSCREEN, ns_rpc_handle_set_fullscreen },
+	{ RPC_METHOD_SYNC_CHROME,    ns_rpc_handle_sync_chrome },
+	{ RPC_METHOD_RAISE_WINDOW,   ns_rpc_handle_raise_window },
+	{ RPC_METHOD_INPUT_POINTER,  ns_rpc_handle_input_pointer },
+	{ RPC_METHOD_INPUT_BUTTON,   ns_rpc_handle_input_button },
+	{ RPC_METHOD_INPUT_KEY,      ns_rpc_handle_input_key },
+#endif
+	{ RPC_METHOD_GET_STATS,      ns_rpc_handle_get_stats },
+	{ RPC_METHOD_READ_MEMORY,    ns_rpc_handle_read_memory },
+	{ RPC_METHOD_DUMP_REGISTERS, ns_rpc_handle_dump_registers },
+	{ RPC_METHOD_CPU_STATE_SNAPSHOT, ns_rpc_handle_cpu_state_snapshot },
+	{ RPC_METHOD_RUNTIME_PC_PROBE, ns_rpc_handle_runtime_pc_probe },
+	{ RPC_METHOD_UI_SNAPSHOT,    ns_rpc_handle_ui_snapshot },
+	{ RPC_METHOD_GET_PROFILE,    ns_rpc_handle_get_profile },
+	{ RPC_METHOD_GET_FALLBACKS,  ns_rpc_handle_get_fallbacks },
+	{ RPC_METHOD_GET_TIMING,     ns_rpc_handle_get_timing },
+	{ RPC_METHOD_GET_OPCODE_MIX, ns_rpc_handle_opcode_mix },
+	{ RPC_METHOD_GET_HEATMAP,    ns_rpc_handle_heatmap },
+	{ RPC_METHOD_MEM_SEARCH,     ns_rpc_handle_mem_search },
+	{ RPC_METHOD_MEM_READ_JSON,  ns_rpc_handle_mem_read_json },
+	{ RPC_METHOD_PROFILE_PHASE,  ns_rpc_handle_profile_phase },
+	{ RPC_METHOD_GET_PHASE_PROFILE, ns_rpc_handle_get_phase_profile },
+	{ RPC_METHOD_OPTICAL_INSERT, ns_rpc_handle_optical_insert },
+	{ RPC_METHOD_OPTICAL_EJECT, ns_rpc_handle_optical_eject },
+	{ RPC_METHOD_VOLUME_ATTACH, ns_rpc_handle_volume_attach },
+	{ RPC_METHOD_VOLUME_DETACH, ns_rpc_handle_volume_detach },
+	{ RPC_METHOD_VOLUME_WINDOW_OPEN, ns_rpc_handle_volume_window_open },
+	{ RPC_METHOD_VOLUME_WINDOW_CLOSE, ns_rpc_handle_volume_window_close },
+	{ RPC_METHOD_VOLUME_LIST, ns_rpc_handle_volume_list },
+	{ RPC_METHOD_SFX_CAPSULE_CONTROL, ns_rpc_handle_sfx_capsule_control },
+	{ RPC_METHOD_GET_SFX_CAPSULE, ns_rpc_handle_get_sfx_capsule },
+	// Unconditional (not gated on SDL_VERSION_ATLEAST(3,0,0) above): #1041's
+	// audio journey needs this on the SDL2 build too.
+	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
+	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
+	{ RPC_METHOD_SUBSCRIBE_EVENTS, ns_rpc_handle_subscribe_events },
+};
+
+static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {
+	if (!peer.conn)
+		return;
+	if (peer.role == NsRpcPeerRole::EventSubscriber)
+		ns_rpc_subscriber_count.fetch_sub(1, std::memory_order_acq_rel);
+	rpc_close_peer(peer.conn);
+	peer.conn = nullptr;
+}
+
+static void ns_rpc_set_peer_timeouts(int fd) {
+	if (fd < 0)
+		return;
+	// Bound blocking send/recv on accepted peers to 2s so a stalled or slowloris
+	// peer cannot wedge the poll thread across concurrent clients.
+	struct timeval tv;
+	tv.tv_sec = 2;
+	tv.tv_usec = 0;
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+static void ns_rpc_flush_queued_events(std::vector<NsRpcPeer> &peers) {
+	std::vector<std::string> batch;
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+		if (ns_rpc_event_queue.empty())
+			return;
+		batch.reserve(ns_rpc_event_queue.size());
+		while (!ns_rpc_event_queue.empty()) {
+			batch.push_back(std::move(ns_rpc_event_queue.front()));
+			ns_rpc_event_queue.pop_front();
+		}
+	}
+	for (const std::string &json : batch) {
+		for (size_t i = 0; i < peers.size();) {
+			if (peers[i].role != NsRpcPeerRole::EventSubscriber) {
+				++i;
+				continue;
+			}
+			const int r1 = rpc_method_send_reply(
+				peers[i].conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+			const int r2 = (r1 == RPC_ERROR_NO_ERROR)
+				? rpc_method_send_ack(peers[i].conn)
+				: r1;
+			if (r2 != RPC_ERROR_NO_ERROR) {
+				ns_rpc_close_peer_entry(peers[i]);
+				peers.erase(peers.begin() + (ptrdiff_t)i);
+			} else {
+				++i;
+			}
+		}
+	}
+}
+
+static void *ns_rpc_poll_main(void *) {
+	std::vector<NsRpcPeer> peers;
+	peers.reserve(NS_RPC_MAX_PEERS);
+
+	while (!ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+		expire_console_frame_channel();
+#endif
+		ns_rpc_flush_queued_events(peers);
+		if (ns_rpc_stop_requested.load(std::memory_order_acquire))
+			break;
+
+		std::vector<struct pollfd> pfds;
+		pfds.reserve(2 + peers.size());
+
+		struct pollfd wake_pfd = {};
+		wake_pfd.fd = ns_rpc_wake_pipe[0];
+		wake_pfd.events = POLLIN;
+		pfds.push_back(wake_pfd);
+
+		const int server_fd = rpc_server_fd(ns_rpc_server);
+		const bool poll_accept = (server_fd >= 0 && peers.size() < NS_RPC_MAX_PEERS);
+		size_t accept_idx = SIZE_MAX;
+		if (poll_accept) {
+			accept_idx = pfds.size();
+			struct pollfd srv_pfd = {};
+			srv_pfd.fd = server_fd;
+			srv_pfd.events = POLLIN;
+			pfds.push_back(srv_pfd);
+		}
+
+		const size_t peers_start_idx = pfds.size();
+		for (const NsRpcPeer &peer : peers) {
+			struct pollfd pfd = {};
+			pfd.fd = rpc_connection_fd(peer.conn);
+			pfd.events = POLLIN;
+			pfds.push_back(pfd);
+		}
+
+		int timeout_ms = -1;
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+		if (ns_console_peer.load(std::memory_order_relaxed) >= 0)
+			timeout_ms = 100;
+#endif
+		const int ready = poll(pfds.data(), (nfds_t)pfds.size(), timeout_ms);
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+
+		if (pfds[0].revents & POLLIN) {
+			char drain[64];
+			while (read(ns_rpc_wake_pipe[0], drain, sizeof(drain)) > 0) {}
+		}
+		if (ns_rpc_stop_requested.load(std::memory_order_acquire))
+			break;
+
+		std::vector<bool> drop_peer(peers.size(), false);
+		for (size_t i = 0; i < peers.size(); ++i) {
+			const short revents = pfds[peers_start_idx + i].revents;
+			if (revents == 0)
+				continue;
+			if (revents & (POLLERR | POLLNVAL)) {
+				drop_peer[i] = true;
+				continue;
+			}
+			const int pfd = rpc_connection_fd(peers[i].conn);
+			if (revents & POLLIN) {
+				char peek = 0;
+				const ssize_t n = recv(pfd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+				if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+					drop_peer[i] = true;
+					continue;
+				}
+				if (peers[i].role == NsRpcPeerRole::EventSubscriber) {
+					// Subscriber streams are server-push only after subscribe_events;
+					// refuse further method dispatch cleanly by closing the stream.
+					if (n > 0)
+						drop_peer[i] = true;
+					continue;
+				}
+				ns_rpc_subscribe_requested = false;
+				const int ret = rpc_dispatch(peers[i].conn);
+				if (ret < 0) {
+					drop_peer[i] = true;
+				} else if (ns_rpc_subscribe_requested) {
+					peers[i].role = NsRpcPeerRole::EventSubscriber;
+					ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
+				}
+			} else if (revents & POLLHUP) {
+				drop_peer[i] = true;
+			}
+		}
+
+		for (size_t i = peers.size(); i > 0; --i) {
+			const size_t idx = i - 1;
+			if (drop_peer[idx]) {
+				ns_rpc_close_peer_entry(peers[idx]);
+				peers.erase(peers.begin() + (ptrdiff_t)idx);
+			}
+		}
+
+		if (accept_idx != SIZE_MAX && (pfds[accept_idx].revents & POLLIN)) {
+			while (peers.size() < NS_RPC_MAX_PEERS) {
+				rpc_connection_t *peer_conn = rpc_accept_peer_nb(ns_rpc_server);
+				if (!peer_conn)
+					break;
+				ns_rpc_set_peer_timeouts(rpc_connection_fd(peer_conn));
+				peers.push_back(NsRpcPeer{peer_conn, NsRpcPeerRole::Control});
+			}
+		}
+	}
+
+	for (NsRpcPeer &peer : peers)
+		ns_rpc_close_peer_entry(peer);
+	peers.clear();
+	return nullptr;
+}
+
+void ns_rpc_init_server(void) {
+#if !defined(__linux__)
+	char socket_ident[64];
+	snprintf(socket_ident, sizeof socket_ident,
+	         "sheepshaver-%d", (int)getpid());
+#endif
+	snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path,
+	         "/tmp/sheepshaver-%d", (int)getpid());
+	// Resolve and clear discovery before binding. A process killed before
+	// ns_rpc_exit_server() can leave both files behind; publishing that old
+	// endpoint makes a client contact an unrelated dead run after the next
+	// launch instead of failing closed while this server initializes.
+	const char *discovery = getenv("NS_RPC_DISCOVERY_FILE");
+	if (discovery && discovery[0])
+		snprintf(ns_rpc_discovery_path, sizeof ns_rpc_discovery_path, "%s", discovery);
+	unlink(ns_rpc_discovery_path);
+#if !defined(__linux__)
+	// The pathname includes this process's unique live PID, so an existing
+	// inode cannot belong to another live process. Reclaim the stale socket a
+	// prior force-killed owner of the recycled PID could not remove.
+	unlink(ns_rpc_socket_path);
+#endif
+	// rpc_init_server() accepts an identifier, not a filesystem path: on
+	// Darwin rpc_unix.cpp prefixes /tmp and escapes every slash in its input.
+	// Passing ns_rpc_socket_path used to bind /tmp/_tmp_sheepshaver-<pid>
+	// while advertising /tmp/sheepshaver-<pid>, so every external client used
+	// a nonexistent endpoint. A bare identifier makes the bound and published
+	// paths identical.
+#if defined(__linux__)
+	// Linux's legacy backend uses an abstract namespace and its clients still
+	// pass the complete identifier; preserve that existing convention there.
+	ns_rpc_server = rpc_init_server(ns_rpc_socket_path);
+#else
+	ns_rpc_server = rpc_init_server(socket_ident);
+#endif
+	if (!ns_rpc_server) {
+		fprintf(stderr, "[RPC] Failed to init server at %s\n", ns_rpc_socket_path);
+		return;
+	}
+	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
+	                         sizeof(ns_rpc_methods) / sizeof(ns_rpc_methods[0]));
+	ns_ui_snapshot_set_wake_hook(ns_ui_snapshot_wake_cpu);
+
+	if (pipe(ns_rpc_wake_pipe) != 0) {
+		fprintf(stderr, "[RPC] Failed to create wake pipe (%s)\n", strerror(errno));
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
+		return;
+	}
+	for (int i = 0; i < 2; ++i) {
+		(void)fcntl(ns_rpc_wake_pipe[i], F_SETFD, FD_CLOEXEC);
+		const int flags = fcntl(ns_rpc_wake_pipe[i], F_GETFL, 0);
+		if (flags >= 0)
+			(void)fcntl(ns_rpc_wake_pipe[i], F_SETFL, flags | O_NONBLOCK);
+	}
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+		ns_rpc_event_queue.clear();
+		ns_rpc_event_seq = 0;
+		ns_rpc_wake_write_fd = ns_rpc_wake_pipe[1];
+	}
+	ns_rpc_subscriber_count.store(0, std::memory_order_release);
+	ns_rpc_stop_requested.store(false, std::memory_order_release);
+	ns_rpc_running.store(true, std::memory_order_release);
+	if (pthread_create(&ns_rpc_poll_thread, nullptr, ns_rpc_poll_main, nullptr) != 0) {
+		fprintf(stderr, "[RPC] Failed to start poll thread (%s)\n", strerror(errno));
+		ns_rpc_running.store(false, std::memory_order_release);
+		{
+			std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+			ns_rpc_wake_write_fd = -1;
+		}
+		close(ns_rpc_wake_pipe[0]);
+		close(ns_rpc_wake_pipe[1]);
+		ns_rpc_wake_pipe[0] = ns_rpc_wake_pipe[1] = -1;
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
+		return;
+	}
+	ns_rpc_poll_thread_active = true;
+	fprintf(stderr, "[RPC] C2.0 server listening at %s\n", ns_rpc_socket_path);
+
+	// The product launcher supplies a VM-owned discovery path because macOS SheepShaver resets
+	// cwd to its executable directory during startup. Standalone launches retain the historical
+	// relative rpc_socket fallback.
+	FILE *f = fopen(ns_rpc_discovery_path, "w");
+	if (f) {
+		fprintf(f, "%s\n", ns_rpc_socket_path);
+		fclose(f);
+	} else {
+		fprintf(stderr, "[RPC] warning: could not publish discovery file %s\n",
+		        ns_rpc_discovery_path);
+	}
+}
+
+void ns_rpc_exit_server(void) {
+	ns_ui_snapshot_set_wake_hook(nullptr);
+	if (!ns_rpc_server)
+		return;
+	ns_rpc_stop_requested.store(true, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+		ns_rpc_running.store(false, std::memory_order_release);
+		ns_rpc_wake_poll_locked();
+		// Clear the wake fd while holding the mutex after waking so concurrent
+		// emitters cannot write to a closed descriptor below.
+		ns_rpc_wake_write_fd = -1;
+	}
+	if (ns_rpc_poll_thread_active) {
+		pthread_join(ns_rpc_poll_thread, nullptr);
+		ns_rpc_poll_thread_active = false;
+	}
+	if (ns_rpc_wake_pipe[0] >= 0) {
+		close(ns_rpc_wake_pipe[0]);
+		ns_rpc_wake_pipe[0] = -1;
+	}
+	if (ns_rpc_wake_pipe[1] >= 0) {
+		close(ns_rpc_wake_pipe[1]);
+		ns_rpc_wake_pipe[1] = -1;
+	}
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+		ns_rpc_event_queue.clear();
+	}
+	ns_rpc_subscriber_count.store(0, std::memory_order_release);
+	rpc_exit(ns_rpc_server);
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	{
+		std::lock_guard<std::mutex> lock(ns_console_channel_mutex);
+		close_console_frame_channel_locked();
+	}
+#endif
+	ns_rpc_server = NULL;
+	if (ns_rpc_socket_path[0])
+		unlink(ns_rpc_socket_path);
+	unlink(ns_rpc_discovery_path);
+}

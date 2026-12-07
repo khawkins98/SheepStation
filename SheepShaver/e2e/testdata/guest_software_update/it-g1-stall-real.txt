@@ -1,0 +1,15 @@
+[APP] frontApp='Finder' modal=0 win=0xb7dec0 title='Desktop' ticks=3811
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=4098 (68.3s)
+[BOOT] host shutdown requested — ADB Power key down
+[POWER-RECEIPT] when=request kind=shutdown t=+0.0s phase=0 mods=none AF0=0000 verdict=none fw=0ec4de20 app='Software Update Engine'
+[APP] frontApp='Finder' modal=1 win=0x1436760 title='' ticks=7482
+[APP] frontApp='Control Strip Extension' modal=0 win=0xec4de20 title='' ticks=7503
+[APP] frontApp='Finder' modal=1 win=0x1436760 title='' ticks=7503
+[APP] frontApp='Software Update Engine' modal=0 win=0xec4de20 title='' ticks=7510
+[APP] frontApp='Finder' modal=1 win=0x1436760 title='' ticks=7510
+[APP] frontApp='Finder' modal=0 win=0xb7dec0 title='Desktop' ticks=7524
+[BOOT] dialog cleared; awaiting guest OP_POWEROFF
+[POWER-RECEIPT] when=confirmed+20s kind=shutdown t=+0.0s phase=6 mods=none AF0=0000 verdict=none fw=0ec4de20 app='Software Update Engine'
+[POWER-RECEIPT] when=confirmed+50s kind=shutdown t=+0.0s phase=6 mods=none AF0=0000 verdict=none fw=00b7dec0 app='Finder'
+[POWER-RECEIPT] when=confirmed+80s kind=shutdown t=+0.0s phase=6 mods=none AF0=0000 verdict=none fw=00b7dec0 app='Finder'
+[POWER-RECEIPT] when=exit-quit kind=shutdown t=+0.0s phase=6 mods=none AF0=0000 verdict=none fw=00b7dec0 app='Finder'

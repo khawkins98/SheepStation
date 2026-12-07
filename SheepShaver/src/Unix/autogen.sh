@@ -3,6 +3,26 @@
 # This was lifted from the Gimp, and adapted slightly by
 # Christian Bauer.
 
+# The build recipe runs here; refusing a wrong cwd avoids generating into an
+# unrelated tree or reporting success against stale generated files.
+if test ! -f configure.ac; then
+    echo "autogen.sh: configure.ac not found; run from SheepShaver/src/Unix." >&2
+    exit 1
+fi
+
+# #2064: configure's compiler probes are the same load a scored measurement's
+# compiler census voids an arm for, so wait on the measurement lease exactly as a
+# plain `make` does (src/Unix/ns-measurement-lease.mk).  Silent on a clear host;
+# bounded by NS_MEASUREMENT_WAIT; NS_GATES_IGNORE_MEASUREMENT=1 overrides with a
+# receipt.  A running ./configure typed by hand is NOT held -- it is generated.
+if test -z "$NS_MEASUREMENT_LEASE_WAITED" && test -f ../../tools/ns-measurement-lease.sh; then
+    bash ../../tools/ns-measurement-lease.sh wait --quiet --who "autogen.sh in `pwd`" >&2 || {
+        echo "autogen.sh: a scored measurement still holds the host; not configuring." >&2
+        echo "autogen.sh: retry later, or set NS_GATES_IGNORE_MEASUREMENT=1 and tell the lease owner." >&2
+        exit 3
+    }
+fi
+
 DIE=0
 
 PROG="SheepShaver"
@@ -35,19 +55,27 @@ if test "$DIE" -eq 1; then
 fi
 
 if test -z "$ACLOCAL_FLAGS"; then
-    ACLOCAL_FLAGS="-I `aclocal --print-ac-dir` -I m4"
+    aclocal_dir=$(aclocal --print-ac-dir) || exit $?
+    ACLOCAL_FLAGS="-I $aclocal_dir -I m4"
 fi
 
-aclocalinclude="$ACLOCAL_FLAGS"; \
-(echo $_echo_n " + Running aclocal: $_echo_c"; \
-    aclocal $aclocalinclude; \
- echo "done.") && \
-(echo $_echo_n " + Running autoheader: $_echo_c"; \
-    autoheader; \
- echo "done.") && \
-(echo $_echo_n " + Running autoconf: $_echo_c"; \
-    autoconf; \
- echo "done.") 
+run_generator() {
+    echo $_echo_n " + Running $1: $_echo_c"
+    "$@"
+    status=$?
+    if test "$status" -ne 0; then
+        echo "autogen.sh: $1 failed (exit $status); stopping." >&2
+        return "$status"
+    fi
+    # Print success only after the generator succeeded; echo must not mask its
+    # exit status, especially when NO_CONFIGURE skips the final configure step.
+    echo "done."
+}
+
+# ACLOCAL_FLAGS is intentionally a shell word list, as in the existing interface.
+run_generator aclocal $ACLOCAL_FLAGS || exit $?
+run_generator autoheader || exit $?
+run_generator autoconf || exit $?
 
 rm -f config.cache
 

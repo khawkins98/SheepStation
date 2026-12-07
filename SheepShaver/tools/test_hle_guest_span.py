@@ -1,0 +1,1997 @@
+#!/usr/bin/env python3
+"""#1958: offline tests for the HLE guest-pointer resolve-or-refuse sites.
+
+Two halves, each with its own mutation check (a test that cannot fail is not a
+test, so every assertion family below is shown to FAIL on a deliberately broken
+copy of the code it guards):
+
+1. BEHAVIOUR.  Compiles the production SheepShaver/src/machine/hle_guest_span.cpp
+   UNCHANGED against a mock vm_guest_buffer_host_ex() whose address model has RAM,
+   a contiguous translated window, a discontiguous page pair, a translation miss
+   and a translated page just above the end of RAM.  It checks served and refused
+   answers in both modes, the page-wise retry, the zero-length and bad-site
+   contracts, the two witness budgets and the per-site REPORT.
+
+2. SOURCE CONTRACT.  Reads shared/extfs.cpp, disk.cpp, cdrom.cpp and sony.cpp
+   (the real files, not the SheepShaver/src symlinks -- `grep -r` does not follow
+   symlinks, #1695) and checks that every adopted site still routes through the
+   guard, that the flat shapes the guard replaced are gone, and that the
+   param-block extent table in extfs_hfs_pb_extent() equals the extent re-derived
+   from the handlers' own field accesses, trap by trap, for hfs on and off.
+
+3. #1967 SITES.  Reads SheepShaver/src/emul_op.cpp, shared/audio.cpp and
+   shared/sony.cpp.  Each EmulOp 68k-stack guard must precede the arm's first
+   A7 access and cover exactly the bytes its own accessors touch (re-derived);
+   AudioGetInfo's per-selector infoPtr extent table must equal the extent
+   re-derived from its writes; every NS_HLE_SITE_* id must print the name its
+   spelling predicts; the ADBOp buffer predicate must agree with ADBOp()
+   on all 256 ops.  16 source mutations, plus an unnamed-site compile check.
+4. ROUTE (#2017).  Compiles vm_guest_buffer_policy.h -- the routing decision the real
+   vm_guest_buffer_host_ex() makes before any MMU walk -- unchanged, and checks that
+   with NO paged MMU every non-MMIO span is served flat (OldWorld parity with the
+   pre-#1934 path), that the ROM area and SheepMem allocation are host regions on a
+   paged arm without the #1366 exec-window declaration, and that the signal-stack
+   gap is not.  A source check pins the region list vm_guest_buffer.cpp feeds it.
+
+5. EXTFS ZERO-LENGTH (#2017 c).  Compiles shared/extfs.cpp's real extfs_span()
+   wrapper against this helper and checks that len 0 keeps the flat pointer.
+
+6. VIDEO PATH (#1695).  Reads SheepShaver/src/video.cpp and the four backends'
+   video_mode_change().  The per-csCode csParam extent tables must equal the
+   extent re-derived from each Control/Status case arm (D(bug()) lines, which
+   are compiled out, excluded; any unclassified use of `param` is an error);
+   the ColorSpec[] guards must match the loop bounds and stride; the gamma,
+   cursor and VPBlock guards must precede the accesses they admit.  17 source
+   mutations.
+
+WHAT THIS DOES NOT ESTABLISH: that any site is reached at runtime, or anything
+about the real vm_guest_buffer_host_ex() beyond its routing step (the rest is
+mocked here; its own contract is vm_guest_buffer.h).  The budget stress test shows
+the bound holds under 8 racing threads on this host; it cannot prove the absence of
+a race, which is why a source check also pins that no lazy initialiser exists.  The source half is a pattern check, not dataflow: a new flat
+dereference written in a shape it does not know is caught only if it touches the
+param block (the extent derivation refuses unclassified `pb +` accesses).
+"""
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]           # SheepShaver/
+REPO = ROOT.parent
+SHARED = REPO / 'shared'
+HELPER = ROOT / 'src/machine/hle_guest_span.cpp'
+INCLUDE = ROOT / 'src/include'
+
+# --------------------------------------------------------------------------
+# 1. behaviour
+# --------------------------------------------------------------------------
+
+MOCK = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <thread>
+#include <vector>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+uint32_t RAMBase = 0;
+uint32_t RAMSize = 0x01000000u;           /* 16 MiB */
+static unsigned helper_calls;
+#define HOSTBASE ((uintptr_t)0x100000000ull)
+
+/* EA page -> PA page for the slow path; 0xffffffff = miss (consult returns EA). */
+static uint32_t xlate_page(uint32_t ea_page)
+{
+	switch (ea_page) {
+	case 0x10000000u: return 0x00200000u;   /* contiguous pair ...      */
+	case 0x10001000u: return 0x00201000u;   /* ... with the page above  */
+	case 0x10002000u: return 0x00300000u;   /* discontiguous from 0x10001000 */
+	case 0x01000000u: return 0x00400000u;   /* first page above RAM, translated */
+	default:          return 0xffffffffu;   /* 0x10003000 and everything else: miss */
+	}
+}
+
+extern "C" const char *vm_guest_buffer_reason_name(int r)
+{
+	static const char *n[] = {"host-region","translated","zero-len","wrap","mmio",
+		"mmu-inactive","dr-off","no-translation","discontiguous","phys-unbacked",
+		"flat-no-mmu","invalid-intent","rom-write"};
+	return (r >= 0 && r < VMGB_REASON_COUNT) ? n[r] : "unknown";
+}
+
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t, uint32_t, int *, uint32_t *, int *);
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t addr, uint32_t len, int,
+    int *r, uint32_t *pa, int *ar) {
+    return vm_guest_buffer_host_ex(addr, len, r, pa, ar);
+}
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *reason,
+                                            uint32_t *pa, int *arch)
+{
+	helper_calls++;
+	*pa = 0; *arch = -1;
+	if (len == 0) { *reason = VMGB_REFUSED_ZERO_LEN; return NULL; }
+	if ((uint64_t)addr + len > 0x100000000ull) { *reason = VMGB_REFUSED_WRAP; return NULL; }
+	if ((uint64_t)addr + len <= (uint64_t)RAMBase + RAMSize) {
+		*reason = VMGB_SERVED_HOST_REGION;
+		return (uint8_t *)(HOSTBASE + addr);
+	}
+	/* slow path, as the real helper: an EA the consult leaves unchanged (a RAM
+	 * page, or a miss) is NO_TRANSLATION */
+	uint32_t p0 = xlate_page(addr & ~0xfffu);
+	if ((addr & ~0xfffu) < RAMBase + RAMSize || p0 == 0xffffffffu) {
+		*reason = VMGB_REFUSED_NO_TRANSLATION; *arch = 1; return NULL;
+	}
+	uint32_t base = p0 + (addr & 0xfffu);
+	*pa = base;
+	for (uint64_t off = 0x1000u - (addr & 0xfffu); off < len; off += 0x1000u) {
+		uint32_t pn = xlate_page((uint32_t)((addr + off) & ~0xfffull));
+		if (pn == 0xffffffffu || pn != (uint32_t)((base + off) & ~0xfffull)) {
+			*reason = VMGB_REFUSED_DISCONTIGUOUS; return NULL;
+		}
+	}
+	if ((uint64_t)base + len > (uint64_t)RAMBase + RAMSize) {
+		*reason = VMGB_REFUSED_PHYS_UNBACKED; return NULL;
+	}
+	*reason = VMGB_SERVED_TRANSLATED;
+	return (uint8_t *)(HOSTBASE + base);
+}
+
+static void out(const char *name, unsigned long long v)
+{
+	printf("CASE %s %llx calls=%u\n", name, v, helper_calls);
+	helper_calls = 0;
+	fflush(stdout);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && strcmp(argv[1], "idle") == 0) {
+		ns_hle_guest_span_report();
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "stress") == 0) {
+		/* #2017 (d): 8 threads race the FIRST use of one site, every call refused.
+		 * The witness bound (4 first + 8 refusals) must hold exactly. */
+		std::vector<std::thread> t;
+		for (int i = 0; i < 8; i++)
+			t.emplace_back([] {
+				for (int k = 0; k < 500; k++)
+					ns_hle_guest_span(NS_HLE_SITE_CDROM_PRIME_BUF, 0x10003000u, 16);
+			});
+		for (auto &th : t)
+			th.join();
+		ns_hle_guest_span_report();
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "count") == 0) {
+		/* #2017: count-only sites add to the REPORT and print no witness. */
+		for (int i = 0; i < 30; i++)
+			ns_hle_guest_span_count(NS_HLE_SITE_CHECKLOAD_NATIVE, 0x1000, 1, VMGB_SERVED_HOST_REGION);
+		for (int i = 0; i < 3; i++)
+			ns_hle_guest_span_count(NS_HLE_SITE_CHECKLOAD_NATIVE, 0x10003000u, 0, VMGB_REFUSED_WRAP);
+		ns_hle_guest_span_count(NS_HLE_SITE_COUNT, 0x1000, 0, VMGB_REFUSED_WRAP);  /* ignored */
+		ns_hle_guest_span_report();
+		return 0;
+	}
+	out("span_ram", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_DISK_PRIME_BUF, 0x1000, 512) - HOSTBASE);
+	out("span_translated", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_EXTFS_IOBUF, 0x10000100u, 0x1000) - HOSTBASE);
+	out("span_discontig", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_EXTFS_IOBUF, 0x10001f00u, 0x200));
+	out("span_miss", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_EXTFS_IOBUF, 0x10003000u, 16));
+	out("span_zero", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_EXTFS_IOBUF, 0x1000, 0));
+	out("fields_ram", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_HFS_PB, 0x2000, 108));
+	out("fields_discontig", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_HFS_PB, 0x10001fc0u, 108));
+	out("fields_straddle_ram_end", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_HFS_PB, 0x00ffffc0u, 108));
+	out("fields_miss_second_page", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_HFS_PB, 0x10002fc0u, 108));
+	out("fields_miss_one_page", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_FCB, 0x10003010u, 94));
+	out("fields_zero", ns_hle_guest_fields_ok(NS_HLE_SITE_EXTFS_FCB, 0x10003000u, 0));
+	out("bad_site_span", (uintptr_t)ns_hle_guest_span(NS_HLE_SITE_COUNT, 0x1000, 4));
+	out("bad_site_fields", ns_hle_guest_fields_ok(-1, 0x1000, 4));
+	for (int i = 0; i < 10; i++)
+		ns_hle_guest_span(NS_HLE_SITE_SONY_PRIME_BUF, 0x3000, 512);
+	for (int i = 0; i < 10; i++)
+		ns_hle_guest_span(NS_HLE_SITE_SONY_PRIME_BUF, 0x10003000u, 512);
+	out("budget_done", 0);
+	ns_hle_guest_span_report();
+	return 0;
+}
+'''
+
+EXPECT = {
+    # name: (value hex, helper calls)
+    'span_ram': ('1000', 1),
+    'span_translated': ('200100', 1),
+    'span_discontig': ('0', 1),
+    'span_miss': ('0', 1),
+    'span_zero': ('0', 1),
+    'fields_ram': ('1', 1),
+    'fields_discontig': ('1', 3),          # whole span refused, then 2 pages
+    'fields_straddle_ram_end': ('1', 3),
+    'fields_miss_second_page': ('0', 3),   # whole, page 1 ok, page 2 refused
+    'fields_miss_one_page': ('0', 1),      # does not cross a page: no retry
+    'fields_zero': ('1', 0),               # nothing to touch, helper not asked
+    'bad_site_span': ('0', 0),
+    'bad_site_fields': ('0', 0),
+}
+
+
+def compiler():
+    cxx = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')
+    if cxx is None:
+        raise unittest.SkipTest('no C++ compiler on PATH')
+    return cxx
+
+
+def build_and_run(helper_source, workdir, mode=None):
+    """Compile the (possibly mutated) helper against the mock; return (stdout, stderr)."""
+    cxx = compiler()
+    w = Path(workdir)
+    (w / 'mock.cpp').write_text(MOCK)
+    (w / 'hle_guest_span.cpp').write_text(helper_source)
+    exe = w / 'hle_guest_span_test'
+    subprocess.run([cxx, '-std=c++11', '-O0', '-Wall', '-pthread', '-I', str(INCLUDE),
+                    str(w / 'mock.cpp'), str(w / 'hle_guest_span.cpp'), '-o', str(exe)],
+                   check=True, capture_output=True, text=True, timeout=120)
+    argv = [str(exe)] + ([mode] if mode else [])
+    r = subprocess.run(argv, check=True, capture_output=True, text=True, timeout=60)
+    return r.stdout, r.stderr
+
+
+def behaviour_failures(stdout, stderr):
+    """Every behavioural expectation, as a list of failure strings (empty = pass)."""
+    fails = []
+    got = {}
+    for line in stdout.splitlines():
+        m = re.match(r'CASE (\S+) ([0-9a-f]+) calls=(\d+)$', line)
+        if m:
+            got[m.group(1)] = (m.group(2), int(m.group(3)))
+    for name, want in EXPECT.items():
+        if got.get(name) != want:
+            fails.append(f'{name}: want {want} got {got.get(name)}')
+    if 'budget_done' not in got:
+        fails.append('driver did not reach the budget case')
+
+    wit = [l for l in stderr.splitlines() if l.startswith('[HLE-GUEST-SPAN] site=')]
+    sony = [l for l in wit if 'site=sony-prime-buf ' in l]
+    served = [l for l in sony if 'verdict=SERVED' in l]
+    refused = [l for l in sony if 'verdict=REFUSED' in l]
+    # first-4 budget spent on the 10 served calls, then the 8-refusal reserve
+    if (len(served), len(refused)) != (4, 8):
+        fails.append(f'sony witness budget: want 4 served + 8 refused, got {len(served)} + {len(refused)}')
+    # the page-wise refusal must name the FAILING page, not the record start
+    if not any('site=extfs-hfs-pb mode=fields addr=10003000 len=' in l and 'verdict=REFUSED' in l
+               and 'pagewise=1' in l for l in wit):
+        fails.append('page-wise refusal witness does not name the failing page 10003000')
+    if not any('site=extfs-iobuf mode=span addr=10001f00' in l and 'reason=discontiguous' in l for l in wit):
+        fails.append('discontiguous span refusal lacks its reason')
+
+    rep = {}
+    for l in stderr.splitlines():
+        m = re.match(r'\[HLE-GUEST-SPAN\] REPORT site=(\S+) calls=(\d+) served=(\d+) translated=(\d+) '
+                     r'refused=(\d+) above-ram=(\d+) above-ram-served=(\d+) pagewise=(\d+)$', l)
+        if m:
+            rep[m.group(1)] = tuple(int(x) for x in m.groups()[1:])
+    if rep.get('sony-prime-buf') != (20, 10, 0, 10, 10, 0, 0):
+        fails.append(f'sony REPORT row wrong: {rep.get("sony-prime-buf")}')
+    # hfs-pb: 4 fields_ok calls (ram, discontig, straddle, miss-second).  above-ram counts
+    # the discontig record (0x10001fc0) and the refused FAILING page (0x10003000); the
+    # straddle record starts inside RAM, so it is not above-RAM by its start address.
+    if rep.get('extfs-hfs-pb') != (4, 3, 2, 1, 2, 1, 3):
+        fails.append(f'extfs-hfs-pb REPORT row wrong: {rep.get("extfs-hfs-pb")}')
+    if 'cdrom-prime-buf' in rep:
+        fails.append('an idle site printed a REPORT row')
+    return fails
+
+
+# Deliberate breakages of the helper; each must make behaviour_failures() non-empty.
+HELPER_MUTATIONS = {
+    'no-pagewise-retry': (
+        'if (whole_reason == VMGB_REFUSED_WRAP || end > UINT64_C(0x100000000) || !crosses) {',
+        'if (1) {'),
+    'ignore-failing-page': (
+        'if (vm_guest_buffer_host_access_ex((uint32_t)a, chunk, access, &r, &p, &ar) == NULL) {',
+        'if (vm_guest_buffer_host_ex((uint32_t)a, chunk, &r, &p, &ar) == NULL && 0) {'),
+    'no-refusal-reserve': (
+        'print = ns_hle_take(&s->witness_refusals_spent, NS_HLE_WITNESS_REFUSALS);',
+        'print = 0;'),
+    'zero-len-asks-helper': (
+        'return 1;\t/* nothing will be touched; see the header */',
+        '(void)0;'),
+    'serve-on-refusal': (
+        'ns_hle_note(site, "span", addr, len, host != NULL, reason, pa, arch, 0, 1);\n\treturn host;',
+        'ns_hle_note(site, "span", addr, len, host != NULL, reason, pa, arch, 0, 1);\n\treturn host ? host : (uint8_t *)1;'),
+}
+
+# #2017: mutations of the count-only path and the budget; each must fail its own test.
+COUNT_MUTATIONS = {
+    'count-prints-witness': (
+        'ns_hle_note(site, "count", addr, 0, ok, reason, 0, -1, 0, 0);',
+        'ns_hle_note(site, "count", addr, 0, ok, reason, 0, -1, 0, 1);'),
+    'count-drops-refusal': (
+        'ns_hle_note(site, "count", addr, 0, ok, reason, 0, -1, 0, 0);',
+        'if (ok) ns_hle_note(site, "count", addr, 0, ok, reason, 0, -1, 0, 0);'),
+}
+BUDGET_MUTATIONS = {
+    # the budget must stop AT its limit; `<=` lets one extra line through
+    'budget-off-by-one': ('while (v < limit) {', 'while (v <= limit) {'),
+}
+
+
+def count_failures(stderr):
+    fails = []
+    if any(l.startswith('[HLE-GUEST-SPAN] site=checkload-native') for l in stderr.splitlines()):
+        fails.append('a count-only site printed a witness line')
+    if ('[HLE-GUEST-SPAN] REPORT site=checkload-native calls=33 served=30 translated=0 '
+            'refused=3 ') not in stderr:
+        fails.append('checkload-native REPORT row is not calls=33 served=30 refused=3')
+    return fails
+
+
+def stress_failures(stderr):
+    fails = []
+    lines = [l for l in stderr.splitlines() if l.startswith('[HLE-GUEST-SPAN] site=cdrom-prime-buf')]
+    if len(lines) != 12:
+        fails.append(f'raced site printed {len(lines)} witness lines, bound is 4 + 8')
+    if '[HLE-GUEST-SPAN] REPORT site=cdrom-prime-buf calls=4000 served=0 translated=0 refused=4000 ' not in stderr:
+        fails.append('raced site REPORT did not count all 4000 refusals')
+    return fails
+
+
+class HelperBehaviourTest(unittest.TestCase):
+    def setUp(self):
+        self.src = HELPER.read_text()
+
+    def test_production_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, err = build_and_run(self.src, d)
+        self.assertEqual(behaviour_failures(out, err), [])
+
+    def test_idle_report_says_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, err = build_and_run(self.src, d, mode='idle')
+        self.assertIn('[HLE-GUEST-SPAN] REPORT NONE:', err)
+        self.assertIn('NOT a count of zero', err)
+
+    def test_mutations_are_caught(self):
+        for name, (old, new) in HELPER_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.src.count(old), 1, f'mutation anchor for {name} is not unique')
+                with tempfile.TemporaryDirectory() as d:
+                    out, err = build_and_run(self.src.replace(old, new), d)
+                self.assertNotEqual(behaviour_failures(out, err), [], f'mutation {name} SURVIVED')
+
+    def test_count_only_sites(self):
+        """#2017: CheckLoad and the ExtFS icon keep their own witness lines but must
+        reach the unbudgeted REPORT."""
+        with tempfile.TemporaryDirectory() as d:
+            _, err = build_and_run(self.src, d, mode='count')
+        self.assertEqual(count_failures(err), [])
+        for name, (old, new) in COUNT_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.src.count(old), 1, f'mutation anchor for {name} is not unique')
+                with tempfile.TemporaryDirectory() as d:
+                    _, err = build_and_run(self.src.replace(old, new), d, mode='count')
+                self.assertNotEqual(count_failures(err), [], f'mutation {name} SURVIVED')
+
+    def test_budget_bound_under_racing_first_use(self):
+        """#2017 (d): the witness budget is a zero-initialised SPENT counter, so a
+        first use raced by 8 threads prints exactly 4 + 8 lines and counts all."""
+        with tempfile.TemporaryDirectory() as d:
+            _, err = build_and_run(self.src, d, mode='stress')
+        self.assertEqual(stress_failures(err), [])
+        for name, (old, new) in BUDGET_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.src.count(old), 1, f'mutation anchor for {name} is not unique')
+                with tempfile.TemporaryDirectory() as d:
+                    _, err = build_and_run(self.src.replace(old, new), d, mode='stress')
+                self.assertNotEqual(stress_failures(err), [], f'mutation {name} SURVIVED')
+
+    def test_no_lazy_budget_initialiser(self):
+        """#2017 (d): the race was a lazy init that could store full budgets back over
+        spent ones.  A stress test cannot prove a race absent, so pin the shape: no
+        init function, no initialised flag, budgets counted UP from static zero."""
+        code = strip_comments(self.src)
+        self.assertNotIn('ns_hle_sites_init', code)
+        self.assertNotIn('g_sites_initialised', code)
+        self.assertIn('int witness_first_spent;', code)
+        self.assertNotRegex(code, r'witness_\w+_spent\s*=')
+
+
+# --------------------------------------------------------------------------
+# 2. source contract
+# --------------------------------------------------------------------------
+
+def strip_comments(text):
+    """Drop /* */ and // comments, keeping line numbers; strings here hold none."""
+    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), text, flags=re.S)
+    return re.sub(r'//[^\n]*', '', text)
+
+
+def enum_values():
+    vals = {}
+    for p in (ROOT / 'src/include/macos_util.h', SHARED / 'include/extfs_defs.h'):
+        for m in re.finditer(r'\b(\w+)\s*=\s*(0x[0-9a-fA-F]+|\d+)\b', p.read_text(encoding='latin-1')):
+            vals.setdefault(m.group(1), int(m.group(2), 0))
+    return vals
+
+
+def evaluate(expr, vals):
+    total = 0
+    for tok in [t.strip() for t in expr.split('+')]:
+        if re.fullmatch(r'\d+', tok):
+            total += int(tok)
+        elif tok in vals:
+            total += vals[tok]
+        else:
+            raise ValueError(f'cannot evaluate {expr!r}')
+    return total
+
+
+def function_body(text, name):
+    m = re.search(r'^(?:static\s+)?[\w ]*\b' + re.escape(name) + r'\([^)]*\)\s*\{', text, re.M)
+    if m is None:
+        raise AssertionError(f'function {name} not found')
+    i = m.end()
+    depth = 1
+    while depth:
+        depth += {'{': 1, '}': -1}.get(text[i], 0)
+        i += 1
+    return text[m.end():i - 1]
+
+
+WIDTH = {'ReadMacInt8': 1, 'WriteMacInt8': 1, 'ReadMacInt16': 2, 'WriteMacInt16': 2,
+         'ReadMacInt32': 4, 'WriteMacInt32': 4, 'get_finfo': 16, 'set_finfo': 16,
+         'extfs_finfo_blocks_ok': 16}
+CALLEES = ('get_current_dir', 'get_item_and_path')
+
+
+def innermost_call(line, pos):
+    """Name of the innermost call whose '(' is still open at `pos`, and its arg list."""
+    stack = []
+    for i, ch in enumerate(line[:pos]):
+        if ch == '(':
+            m = re.search(r'(\w+)\s*$', line[:i])
+            stack.append((m.group(1) if m else '', i))
+        elif ch == ')' and stack:
+            stack.pop()
+    return stack[-1] if stack else (None, None)
+
+
+def split_args(line, open_idx):
+    depth, cur, args = 0, '', []
+    for ch in line[open_idx + 1:]:
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            if depth == 0:
+                args.append(cur)
+                return [a.strip() for a in args]
+            depth -= 1
+        if ch == ',' and depth == 0:
+            args.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    raise ValueError('unterminated call')
+
+
+def body_extents(body, vals, memo, text):
+    """(extent with hfs off, extent with hfs on) of one handler body."""
+    ext = [0, 0]
+    hfs_depth = None
+    depth = 0
+    for raw in body.split('\n'):
+        line = raw
+        if 'D(bug(' in line:
+            continue
+        opens = line.count('{') - line.count('}')
+        # `} else {` closing the `if (hfs) {` block: the else branch runs with hfs
+        # OFF, so it is counted for both settings (conservative for hfs on).
+        if hfs_depth is not None and re.match(r'\s*\}\s*else\b', line) and depth - 1 == hfs_depth:
+            hfs_depth = None
+        cond_block = hfs_depth is not None
+        if re.search(r'\bif \(hfs\)\s*\{', line) and hfs_depth is None:
+            hfs_depth = depth
+            cond_block = True
+        for m in re.finditer(r'\b(pb|paramBlock)\s*\+\s*(\w+)', line):
+            fn, open_idx = innermost_call(line, m.start())
+            conditional = cond_block or ('hfs ?' in line[:m.start()])
+            if fn in WIDTH:
+                w = WIDTH[fn]
+            elif fn in ('extfs_span', 'extfs_zero_fields'):
+                w = evaluate(split_args(line, open_idx)[2], vals)
+            elif fn is None and re.search(r'\br\.a\[\d\]\s*=', line):
+                continue  # an address handed to guest code, not a host access
+            else:
+                raise AssertionError(f'unclassified param-block access: {line.strip()!r}')
+            e = vals[m.group(2)] + w
+            ext[1] = max(ext[1], e)
+            if not conditional:
+                ext[0] = max(ext[0], e)
+        if re.search(r'\bextfs_copy_pb_to_scratch\(pb\)', line):
+            for k in (0, 1):
+                ext[k] = max(ext[k], vals['SIZEOF_IOParam'])
+        for callee in CALLEES:
+            if re.search(r'\b' + callee + r'\(pb\b', line):
+                c = memo_extent(callee, vals, memo, text)
+                conditional = cond_block
+                ext[1] = max(ext[1], c[1])
+                if not conditional:
+                    ext[0] = max(ext[0], c[0])
+        depth += opens
+        if hfs_depth is not None and depth <= hfs_depth:
+            hfs_depth = None
+    return tuple(ext)
+
+
+def memo_extent(name, vals, memo, text):
+    if name not in memo:
+        memo[name] = body_extents(function_body(text, name), vals, memo, text)
+    return memo[name]
+
+
+def derived_trap_extents(text, vals):
+    """{trap: (hfs off, hfs on)} from ExtFSHFS's own dispatch and its handlers."""
+    body = function_body(text, 'ExtFSHFS')
+    sw = body[body.index('switch (trapWord) {'):]
+    memo = {}
+    result = {}
+    labels, chunk = [], []
+    for line in sw.split('\n')[1:]:
+        for m in re.finditer(r'case (kFSM\w+):', line):
+            labels.append(m.group(1))
+        if re.search(r'\bdefault:', line):
+            break
+        if labels:
+            chunk.append(re.sub(r'case kFSM\w+:', '', line))
+        if labels and re.search(r'\breturn\b', line):
+            ext = list(body_extents('\n'.join(chunk), vals, memo, text))
+            ret = re.search(r'return (fs_\w+)\(paramBlock\b', line)
+            if ret:
+                c = memo_extent(ret.group(1), vals, memo, text)
+                ext = [max(ext[0], c[0]), max(ext[1], c[1])]
+            for lab in labels:
+                result[lab] = tuple(ext)
+            labels, chunk = [], []
+    return result
+
+
+def table_extents(text, vals):
+    body = function_body(text, 'extfs_hfs_pb_extent')
+    result = {}
+    labels = []
+    for line in body.split('\n'):
+        labels += re.findall(r'case (kFSM\w+):', line)
+        m = re.search(r'return (?:hfs \? ([^:;]+) : ([^;]+)|([^;]+));', line)
+        if m and labels:
+            if m.group(3) is not None:
+                v = evaluate(m.group(3), vals)
+                pair = (v, v)
+            else:
+                pair = (evaluate(m.group(2), vals), evaluate(m.group(1), vals))
+            for lab in labels:
+                result[lab] = pair
+            labels = []
+    return result
+
+
+EXTFS_SITES = ('COMM_PB', 'VOLMOUNT_INFO', 'HFS_PB', 'NAME_IN', 'NAME_OUT', 'IOBUF',
+               'VOLPARMS', 'FCB', 'WDCB', 'VCB')
+# Flat shapes the guard replaced.  (pattern, allowed count in comment-free code)
+EXTFS_FORBIDDEN = (
+    ('Mac2HostAddr(ReadMacInt32(pb + ioNamePtr))', 0),
+    ('Mac2HostAddr(ReadMacInt32(parseRec + ppNamePtr))', 0),
+    ('ReadMacInt8(ReadMacInt32(pb + ioNamePtr))', 0),
+    ('Mac2HostAddr(fcb + fcbCName)', 0),
+    ('Host2Mac_memcpy(vcb', 0),
+    ('Mac2Mac_memcpy(', 0),
+    ('Mac_memset(pb', 0),
+    ('ReadMacInt32(ReadMacInt32(paramBlock + ioBuffer)', 0),
+    ('ReadMacInt16(ReadMacInt32(fcb + fcbVPtr)', 0),
+    ('ReadMacInt16(ReadMacInt32(wdcb + wdVCBPtr)', 0),
+    # the two zero-length read/write fallbacks keep the original pointer on purpose
+    ('Mac2HostAddr(ReadMacInt32(pb + ioBuffer))', 0),
+)
+EXTFS_REQUIRED = (
+    ('extfs_fields_ok(EXTFS_SITE(IOBUF)', 2),
+    ('extfs_iobuf_io(fd,', 2),
+    ('extfs_fields_ok(EXTFS_SITE(HFS_PB), paramBlock, extfs_hfs_pb_extent(trapWord, hfs), VMGB_ACCESS_READWRITE)', 1),
+    ('extfs_fields_ok(EXTFS_SITE(COMM_PB), paramBlock, pb_extent, VMGB_ACCESS_READWRITE)', 1),
+    ('extfs_fields_ok(EXTFS_SITE(FCB), fcb, EXTFS_FCB_EXTENT,', 3),
+    ('extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name)', 2),
+    ('extfs_finfo_blocks_ok(pb + ioFlFndrInfo', 4),
+    ('extfs_copy_pb_to_scratch(pb)', 2),
+)
+PRIME = {'disk.cpp': ('DISK', 'disk_prime_impl'), 'cdrom.cpp': ('CDROM', 'CDROMPrime'),
+         'sony.cpp': ('SONY', 'SonyPrime')}
+
+
+def source_failures(files):
+    """files: {name: text}. Every source-contract expectation, as failure strings."""
+    fails = []
+    ext = strip_comments(files['extfs.cpp'])
+    for site in EXTFS_SITES:
+        if f'EXTFS_SITE({site})' not in ext:
+            fails.append(f'extfs site {site} is no longer used')
+    for pat, n in EXTFS_FORBIDDEN:
+        if ext.count(pat) != n:
+            fails.append(f'extfs: {pat!r} appears {ext.count(pat)}x, expected {n}')
+    for pat, n in EXTFS_REQUIRED:
+        if ext.count(pat) != n:
+            fails.append(f'extfs: {pat!r} appears {ext.count(pat)}x, expected {n}')
+    hfs = function_body(ext, 'ExtFSHFS')
+    g = hfs.find('EXTFS_SITE(HFS_PB)')
+    if g < 0 or g > hfs.find('switch (trapWord)'):
+        fails.append('ExtFSHFS param-block guard is not ahead of the dispatch')
+    if 'EXTFS_SITE(FCB)' not in function_body(ext, 'find_fcb'):
+        fails.append('find_fcb no longer checks the FCB it returns')
+    vals = enum_values()
+    try:
+        derived = derived_trap_extents(ext, vals)
+        table = table_extents(ext, vals)
+    except (AssertionError, ValueError) as e:
+        fails.append(f'extent derivation: {e}')
+    else:
+        if len(derived) < 30:
+            fails.append(f'only {len(derived)} traps derived; the dispatch parser lost its anchor')
+        for trap, pair in sorted(derived.items()):
+            if table.get(trap, (0, 0)) != pair:
+                fails.append(f'{trap}: table {table.get(trap, (0, 0))} != derived {pair} (hfs off, on)')
+        for trap in table:
+            if trap not in derived:
+                fails.append(f'{trap}: in the extent table but not dispatched')
+    for fname, (site, fn) in PRIME.items():
+        body = function_body(strip_comments(files[fname]), fn)
+        if body.count(f'hle_prime_buffer(NS_PRIME_SITE({site})') != 1:
+            fails.append(f'{fname}: {fn} does not resolve ioBuffer through hle_prime_buffer')
+        if 'Mac2HostAddr(ReadMacInt32(pb + ioBuffer))' in body:
+            fails.append(f'{fname}: {fn} still maps ioBuffer flat')
+    return fails
+
+
+# Deliberate breakages of the call sites; each must make source_failures() non-empty.
+SOURCE_MUTATIONS = {
+    'drop-hfs-pb-guard': ('extfs.cpp',
+        'if (!extfs_fields_ok(EXTFS_SITE(HFS_PB), paramBlock, extfs_hfs_pb_extent(trapWord, hfs), VMGB_ACCESS_READWRITE))\n\t\treturn paramErr;',
+        ''),
+    'shrink-fcbinfo-extent': ('extfs.cpp',
+        'case kFSMGetFCBInfo:  return ioFCBParID + 4;', 'case kFSMGetFCBInfo:  return ioFCBParID;'),
+    'new-unlisted-field': ('extfs.cpp',
+        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tif (ReadMacInt32(fcb + fcbFlNm) == 0)\n\t\treturn fnOpnErr;\n\tint fd = ReadMacInt32(fcb + fcbCatPos);\n\n\t// Close file',
+        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tif (ReadMacInt32(fcb + fcbFlNm) == 0)\n\t\treturn fnOpnErr;\n\tint fd = ReadMacInt32(fcb + fcbCatPos);\n\tWriteMacInt32(pb + ioMisc, 0);\n\n\t// Close file'),
+    'flat-read-buffer': ('extfs.cpp',
+        'if (read_count && !extfs_fields_ok(EXTFS_SITE(IOBUF), read_buf_addr, read_count, VMGB_ACCESS_WRITE))\n\t\treturn paramErr;',
+        '(void)Mac2HostAddr(ReadMacInt32(pb + ioBuffer));'),
+    'flat-wd-name-copy': ('extfs.cpp',
+        '\tif (wd_name_dst) {\n\t\tfor (uint32 i = 0; i < 28; ++i)\n\t\t\tWriteMacInt8(wd_name_dst + i, ReadMacInt8(wd_vcb + vcbVN + i));\n\t}',
+        '\tif (wd_name_dst)\n\t\tMac2Mac_memcpy(ReadMacInt32(pb + ioNamePtr), wd_vcb + vcbVN, 28);'),
+    'fcb-unchecked': ('extfs.cpp',
+        '\tif (!extfs_fields_ok(EXTFS_SITE(FCB), fcb, EXTFS_FCB_EXTENT, VMGB_ACCESS_READWRITE))\n\t\treturn 0;',
+        ''),
+    'disk-prime-flat': ('disk.cpp',
+        'void *const buffer = hle_prime_buffer(NS_PRIME_SITE(DISK), buffer_addr, (uint32)length);',
+        'void *const buffer = Mac2HostAddr(ReadMacInt32(pb + ioBuffer));'),
+    'sony-prime-flat': ('sony.cpp',
+        'void *const buffer = hle_prime_buffer(NS_PRIME_SITE(SONY), buffer_addr, (uint32)length);',
+        'void *const buffer = Mac2HostAddr(buffer_addr);'),
+}
+
+
+class SourceContractTest(unittest.TestCase):
+    def setUp(self):
+        # The real files in shared/, not the SheepShaver/src symlinks.
+        self.files = {n: (SHARED / n).read_text(encoding='latin-1') for n in ('extfs.cpp', 'disk.cpp', 'cdrom.cpp', 'sony.cpp')}
+
+    def test_production_sources(self):
+        self.assertEqual(source_failures(self.files), [])
+
+    def test_extent_table_matches_handlers(self):
+        ext = strip_comments(self.files['extfs.cpp'])
+        vals = enum_values()
+        derived = derived_trap_extents(ext, vals)
+        # spot values an independent reader can check against extfs_defs.h
+        self.assertEqual(derived['kFSMGetVolInfo'], (64, 122))
+        self.assertEqual(derived['kFSMGetCatInfo'], (108, 108))
+        self.assertEqual(derived['kFSMGetFileInfo'], (80, 108))
+        self.assertEqual(derived['kFSMClose'], (26, 26))
+        self.assertEqual(derived['kFSMGetVol'], (0, 0))
+
+    def test_unix_finfo_uses_typed_scalars(self):
+        unix_extfs = strip_comments((SHARED / 'Unix' / 'extfs_unix.cpp').read_text(encoding='latin-1'))
+        for fn in ('get_finfo', 'set_finfo'):
+            body = function_body(unix_extfs, fn)
+            self.assertNotIn('Mac2HostAddr(', body, f'extfs_unix.cpp:{fn} must not borrow a bare host pointer')
+
+    def test_mutations_are_caught(self):
+        for name, (fname, old, new) in SOURCE_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.files[fname].count(old), 1, f'mutation anchor for {name} is not unique')
+                files = dict(self.files)
+                files[fname] = files[fname].replace(old, new)
+                self.assertNotEqual(source_failures(files), [], f'mutation {name} SURVIVED')
+
+
+# --------------------------------------------------------------------------
+# 3. #1967 sites: emul_op.cpp, shared/audio.cpp, shared/sony.cpp
+# --------------------------------------------------------------------------
+
+MAC_WIDTH = {'8': 1, '16': 2, '32': 4}
+
+
+def case_body(text, label):
+    """Text of one `case LABEL:` arm of a switch, up to the next case/default at
+    the same indentation.  Pattern-based, not a parser: good enough for the
+    fixed-format EmulOp dispatch, and a mis-cut shows up as a derivation error."""
+    found = list(re.finditer(r'^([ \t]*)case ' + re.escape(label) + r':', text, re.M))
+    if not found:
+        raise AssertionError(f'case {label} not found')
+    # the outermost arm: AudioDispatch's CanDo switch names the same labels
+    # one level deeper, and those arms are one-line `return 1`s
+    m = min(found, key=lambda f: len(f.group(1)))
+    indent = m.group(1)
+    nxt = re.compile(r'^' + re.escape(indent) + r'(?:case \w+:|default:)', re.M)
+    n = nxt.search(text, m.end())
+    return text[m.end():n.start() if n else len(text)]
+
+
+def stack_extent(body):
+    """(first offset, bytes) of every flat A7-relative access in an EmulOp arm,
+    re-derived from the accessors themselves -- the number the stack guard must
+    cover.  Guard calls are excluded (they name the extent, they do not touch)."""
+    ends, starts = [], []
+    for m in re.finditer(r'(?:Read|Write)MacInt(8|16|32)\(r->a\[7\] \+ (\d+)', body):
+        off = int(m.group(2))
+        starts.append(off)
+        ends.append(off + MAC_WIDTH[m.group(1)])
+    if not ends:
+        raise AssertionError('no A7-relative access found')
+    return min(starts), max(ends) - min(starts)
+
+
+# (case label, site, extent the guard must pass)
+# OP_GET_SCRAP left this table with #3741: it no longer reads the 68k stack at
+# all (the staged-import stub passes its step in D1/D2 and the ROM GetScrap
+# consumes the caller's arguments), so there is no A7 extent to guard.
+EMULOP_STACK_GUARDS = (
+    ('OP_PUT_SCRAP', 'EMULOP_STACK'),
+    ('OP_DEBUG_STR', 'EMULOP_STACK'),
+)
+EMULOP_FORBIDDEN = (
+    'Mac2HostAddr(ReadMacInt32(r->a[0]))',               # the old ADBOp line
+    'PutScrap(ReadMacInt32(r->a[7] + 8), Mac2HostAddr(',  # the old PutScrap line
+    'uint8 *pstr = Mac2HostAddr(',                        # the old DebugStr line
+)
+
+
+def audio_enum_values():
+    vals = {}
+    text = (SHARED / 'include/audio_defs.h').read_text(encoding='latin-1')
+    for m in re.finditer(r'\b(scd_\w+|sil_\w+|SIZEOF_scd)\s*=\s*(\d+)', text):
+        vals[m.group(1)] = int(m.group(2))
+    return vals
+
+
+def audio_derived_extents(audio, vals):
+    """{selector: bytes AudioGetInfo writes at infoPtr}, from its own case arms."""
+    body = function_body(audio, 'AudioGetInfo')
+    sw = body[body.index('switch (selector) {'):]
+    result, labels, chunk = {}, [], []
+    for line in sw.split('\n')[1:]:
+        if re.search(r'\bdefault:', line):
+            break
+        labs = re.findall(r'case (si\w+):', line)
+        if labs and chunk and not labels:
+            chunk = []
+        labels += labs
+        chunk.append(line)
+        if labels and re.search(r'\b(?:break|return)\b', line) and not re.search(r'return (?:memFullErr|paramErr)', line):
+            ext = 0
+            for m in re.finditer(r'WriteMacInt(8|16|32)\(infoPtr(?: \+ (\w+))?,', '\n'.join(chunk)):
+                off = vals[m.group(2)] if m.group(2) else 0
+                ext = max(ext, off + MAC_WIDTH[m.group(1)])
+            if re.search(r'ReadMacInt\d+\(infoPtr', '\n'.join(chunk)):
+                raise AssertionError('AudioGetInfo reads infoPtr; the extent model assumes writes only')
+            for lab in labels:
+                result[lab] = ext
+            labels, chunk = [], []
+    return result
+
+
+def audio_table_extents(audio, vals):
+    body = function_body(audio, 'audio_info_extent')
+    result, labels = {}, []
+    for line in body.split('\n'):
+        labels += re.findall(r'case (si\w+):', line)
+        m = re.search(r'return ([^;]+);', line)
+        if m and labels:
+            expr = m.group(1).strip()
+            result.update({lab: evaluate(expr, vals) for lab in labels})
+            labels = []
+    return result
+
+
+def site_name_failures(header, helper):
+    """Every NS_HLE_SITE_* id has the printed name its spelling predicts, in order."""
+    enum = re.search(r'enum \{(.*?)NS_HLE_SITE_COUNT', header, re.S).group(1)
+    ids = re.findall(r'\bNS_HLE_SITE_(\w+)', strip_comments(enum))
+    names = re.findall(r'"([a-z0-9-]+)"', re.search(r'k_site_names\[\] = \{(.*?)\};', helper, re.S).group(1))
+    want = [i.lower().replace('_', '-') for i in ids]
+    return [] if names == want else [f'site names {names} != enum-derived {want}']
+
+
+def adb_touches(op):
+    """Reference model, read from shared/adb.cpp ADBOp(): the data buffer is
+    touched only by Listen (cmd 2) or Talk (cmd 3), and never by a reset
+    (op & 0x0f == 0), whatever the address."""
+    return (op & 0x0f) != 0 and ((op >> 2) & 3) >= 2
+
+
+def adb_predicate_failures(adb):
+    """Evaluate the call site's own adb_touches_buf expression for all 256 ops.
+    #1967 B1: resolving the buffer for SendReset (NULL dataBuffPtr) refused it
+    on the OldWorld arm, so an over-wide predicate is a behaviour change, and an
+    over-narrow one leaves a touched buffer unresolved."""
+    m = re.search(r'const bool adb_touches_buf = ([^;]+);', adb)
+    if m is None:
+        return ['OP_ADBOP: adb_touches_buf predicate not found']
+    expr = m.group(1).replace('&&', ' and ').replace('||', ' or ')
+    expr = re.sub(r'\btrue\b', 'True', re.sub(r'\bfalse\b', 'False', expr))
+    if not re.fullmatch(r'[\w\s()&|<>=!+\-*0-9x]+', expr):
+        return [f'OP_ADBOP: predicate {m.group(1)!r} is not a simple expression']
+    bad = [op for op in range(256)
+           if bool(eval(expr, {}, {'adb_op': op})) != adb_touches(op)]
+    return [f'OP_ADBOP: predicate disagrees with ADBOp() on ops {bad[:6]}'] if bad else []
+
+
+def remaining_failures(files):
+    fails = []
+    emul = strip_comments(files['emul_op.cpp'])
+    audio = strip_comments(files['audio.cpp'])
+    sony = strip_comments(files['sony.cpp'])
+
+    # ExtFS now separates READ arguments from its WRITE result. Derive the
+    # argument extent from actual accesses, then require the result guard both
+    # before the service side effect and again after possible nested execution.
+    for label, site, result_offset in [('OP_EXTFS_COMM','EXTFS_COMM_STACK',14), ('OP_EXTFS_HFS','EXTFS_HFS_STACK',20)]:
+        body = case_body(emul, label)
+        start, length = stack_extent(body)
+        read_guard = f'hle_guest_fields_ok_access(NS_HLE_SITE({site}), r->a[7] + {start}, {length}, VMGB_ACCESS_READ)'
+        write_guard = f'hle_guest_fields_ok_access(NS_HLE_SITE({site}), result_addr, 2, VMGB_ACCESS_WRITE)'
+        call = body.index('const int16 result = ExtFS')
+        first = re.search(r'ReadMacInt\d+\(r->a\[7\]',body)
+        if read_guard not in body or (first and body.index(read_guard)>first.start()): fails.append(label+': READ arguments not guarded')
+        if f'const uint32 result_addr = r->a[7] + {result_offset};' not in body: fails.append(label+': incorrect result address')
+        if f'if (r->a[7] > UINT32_MAX - {result_offset+2}u) break;' not in body: fails.append(label+': missing overflow refusal')
+        if write_guard not in body[:call] or write_guard not in body[call:]: fails.append(label+': WRITE result lacks pre/post-call admission')
+        if body.rfind(write_guard)>body.index('WriteMacInt16(result_addr, result)'): fails.append(label+': result written before revalidation')
+
+    # EmulOp 68k-stack guards: present, ahead of the first flat access, and
+    # covering exactly the bytes the arm's own accessors touch.
+    for label, site in EMULOP_STACK_GUARDS:
+        try:
+            body = case_body(emul, label)
+            start, length = stack_extent(body)
+        except AssertionError as e:
+            fails.append(f'{label}: {e}')
+            continue
+        guard = f'hle_guest_fields_ok(NS_HLE_SITE({site}), r->a[7] + {start}, {length})'
+        g = body.find(guard)
+        first = re.search(r'(?:Read|Write)MacInt\d+\(r->a\[7\]', body)
+        if g < 0:
+            fails.append(f'{label}: missing stack guard {guard!r}')
+        elif first and first.start() < g:
+            fails.append(f'{label}: a stack access precedes the guard')
+    for pat in EMULOP_FORBIDDEN:
+        if pat in emul:
+            fails.append(f'emul_op: flat shape {pat!r} is back')
+    adb = case_body(emul, 'OP_ADBOP')
+    for pat in ('hle_guest_fields_ok(NS_HLE_SITE(ADB_OP_BLOCK), adb_block, 4)',
+                'hle_guest_fields_ok(NS_HLE_SITE(ADB_OP_BUF), adb_buf_addr, 9)',
+                'ADBOp(r->d[0], adb_buf)'):
+        if pat not in adb:
+            fails.append(f'OP_ADBOP: missing {pat!r}')
+    fails += adb_predicate_failures(adb)
+    if 'hle_guest_fields_ok_access(NS_HLE_SITE(SCRAP_PUT_BUF)' not in case_body(emul, 'OP_PUT_SCRAP'):
+        fails.append('OP_PUT_SCRAP: data block not resolved through the span layer')
+    if case_body(emul, 'OP_DEBUG_STR').count('hle_guest_fields_ok_access(NS_HLE_SITE(DEBUG_STR)') != 2:
+        fails.append('OP_DEBUG_STR: length byte and string are not both resolved')
+
+    # audio: GetSource output, GetInfo record (extent re-derived per selector),
+    # and the handle block; no flat write-through-a-read left.
+    if re.search(r'WriteMacInt\d+\(ReadMacInt32\(', audio):
+        fails.append('audio: a flat write through a guest-read pointer is back')
+    gs = case_body(audio, 'kSoundComponentGetSourceSelect')
+    if 'hle_guest_fields_ok(NS_HLE_SITE(AUDIO_SOURCE_OUT), source_out, 4)' not in gs:
+        fails.append('audio: GetSource output is not checked')
+    gi = function_body(audio, 'AudioGetInfo')
+    g = gi.find('hle_guest_fields_ok(NS_HLE_SITE(AUDIO_INFO_OUT), infoPtr, audio_info_extent(selector))')
+    if g < 0 or g > gi.find('switch (selector)'):
+        fails.append('audio: GetInfo infoPtr is not checked ahead of the dispatch')
+    if re.search(r'=\s*ReadMacInt32\(h\)', gi):
+        fails.append('audio: GetInfo reads a handle master pointer without audio_info_list_block')
+    if gi.count('audio_info_list_block(h, ') != 3:
+        fails.append('audio: not every *Available handle goes through audio_info_list_block')
+    vals = audio_enum_values()
+    try:
+        derived = audio_derived_extents(audio, vals)
+        table = audio_table_extents(audio, vals)
+    except (AssertionError, ValueError, KeyError) as e:
+        fails.append(f'audio extent derivation: {e}')
+    else:
+        if len(derived) < 12:
+            fails.append(f'only {len(derived)} GetInfo selectors derived; the parser lost its anchor')
+        for sel, ext in sorted(derived.items()):
+            if table.get(sel, 0) != ext:
+                fails.append(f'audio {sel}: table {table.get(sel, 0)} != derived {ext}')
+
+    # sony: both csParam+2 pointers.
+    if 'hle_guest_span(NS_HLE_SITE(SONY_CONTROL_BUF), ReadMacInt32(pb + csParam + 2), 2880*512)' not in sony:
+        fails.append('sony: Control SC buffer is not resolved through the span layer')
+    if 'Mac2HostAddr(ReadMacInt32(pb + csParam + 2))' in sony:
+        fails.append('sony: Control SC buffer is mapped flat again')
+    st = function_body(sony, 'SonyStatus')
+    g = st.find('hle_guest_fields_ok(NS_HLE_SITE(SONY_STATUS_BUF), adr, 8)')
+    if g < 0 or g > st.find('WriteMacInt32(adr'):
+        fails.append('sony: Status 6 output is not checked before it is written')
+
+    fails += site_name_failures(files['hle_guest_span.h'], files['hle_guest_span.cpp'])
+    return fails
+
+
+REMAINING_MUTATIONS = {
+    'drop-hfs-stack-guard': ('emul_op.cpp',
+        'hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_HFS_STACK), r->a[7] + 4, 16, VMGB_ACCESS_READ)', 'true'),
+    'shrink-hfs-stack-extent': ('emul_op.cpp',
+        'NS_HLE_SITE(EXTFS_HFS_STACK), r->a[7] + 4, 16, VMGB_ACCESS_READ)', 'NS_HLE_SITE(EXTFS_HFS_STACK), r->a[7] + 4, 14, VMGB_ACCESS_READ)'),
+    'drop-comm-stack-guard': ('emul_op.cpp',
+        'hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_COMM_STACK), r->a[7] + 4, 10, VMGB_ACCESS_READ)', 'true'),
+    'adb-flat-buffer': ('emul_op.cpp',
+        'hle_guest_fields_ok(NS_HLE_SITE(ADB_OP_BUF), adb_buf_addr, 9)',
+        'true'),
+    'adb-resolve-null-reset-buffer': ('emul_op.cpp',
+        'const bool adb_touches_buf = (adb_op & 0x0f) != 0 && ((adb_op >> 2) & 3) >= 2;',
+        'const bool adb_touches_buf = true;'),
+    'adb-skip-listen': ('emul_op.cpp',
+        'const bool adb_touches_buf = (adb_op & 0x0f) != 0 && ((adb_op >> 2) & 3) >= 2;',
+        'const bool adb_touches_buf = (adb_op & 0x0f) != 0 && ((adb_op >> 2) & 3) >= 3;'),
+    'put-scrap-flat': ('emul_op.cpp',
+        'hle_guest_fields_ok_access(NS_HLE_SITE(SCRAP_PUT_BUF), scrap_addr,',
+        'true; (void)('),
+    'debug-str-unresolved-string': ('emul_op.cpp',
+        'hle_guest_fields_ok_access(NS_HLE_SITE(DEBUG_STR), pstr_addr, 1u + pstr_len, VMGB_ACCESS_READ)',
+        'true'),
+    'audio-getsource-flat': ('audio.cpp',
+        '\t\t\t\tif (!hle_guest_fields_ok(NS_HLE_SITE(AUDIO_SOURCE_OUT), source_out, 4))\n\t\t\t\t\treturn paramErr;\t// #1967, see the top of this file\n',
+        ''),
+    'audio-getinfo-unchecked': ('audio.cpp',
+        '\tif (!hle_guest_fields_ok(NS_HLE_SITE(AUDIO_INFO_OUT), infoPtr, audio_info_extent(selector)))\n\t\treturn paramErr;\n',
+        ''),
+    'audio-shrink-hwformat-extent': ('audio.cpp',
+        '\t\t\treturn scd_reserved + 4;', '\t\t\treturn scd_reserved;'),
+    'audio-new-unlisted-selector-write': ('audio.cpp',
+        '\t\tcase siHardwareVolumeSteps:\n\t\t\tWriteMacInt16(infoPtr, 7);',
+        '\t\tcase siHardwareVolumeSteps:\n\t\t\tWriteMacInt32(infoPtr, 7);'),
+    'audio-list-block-bypass': ('audio.cpp',
+        '\t\t\tuint32 lp;\n\t\t\tif (!audio_info_list_block(h, audio_sample_rates.size() * 4, &lp))\n\t\t\t\treturn paramErr;',
+        '\t\t\tuint32 lp = ReadMacInt32(h);'),
+    'sony-sc-flat': ('sony.cpp',
+        'hle_guest_span(NS_HLE_SITE(SONY_CONTROL_BUF), ReadMacInt32(pb + csParam + 2), 2880*512)',
+        'Mac2HostAddr(ReadMacInt32(pb + csParam + 2))'),
+    'sony-status-unchecked': ('sony.cpp',
+        'if (!hle_guest_fields_ok(NS_HLE_SITE(SONY_STATUS_BUF), adr, 8)) {', 'if (0) {'),
+    'site-name-misordered': ('hle_guest_span.cpp',
+        '\t"adb-op-block",\n\t"adb-op-buf",', '\t"adb-op-buf",\n\t"adb-op-block",'),
+}
+
+
+class RemainingSitesContractTest(unittest.TestCase):
+    """#1967: the rest of #1759's Class A that the recipe arm reaches."""
+    def setUp(self):
+        self.files = {
+            'emul_op.cpp': (ROOT / 'src/emul_op.cpp').read_text(encoding='latin-1'),
+            'audio.cpp': (SHARED / 'audio.cpp').read_text(encoding='latin-1'),
+            'sony.cpp': (SHARED / 'sony.cpp').read_text(encoding='latin-1'),
+            'hle_guest_span.h': (INCLUDE / 'hle_guest_span.h').read_text(),
+            'hle_guest_span.cpp': HELPER.read_text(),
+        }
+
+    def test_production_sources(self):
+        self.assertEqual(remaining_failures(self.files), [])
+
+    def test_derived_extents(self):
+        # spot values an independent reader can check by hand
+        emul = strip_comments(self.files['emul_op.cpp'])
+        self.assertEqual(stack_extent(case_body(emul, 'OP_EXTFS_HFS')), (4, 16))
+        self.assertEqual(stack_extent(case_body(emul, 'OP_EXTFS_COMM')), (4, 10))
+        self.assertEqual(stack_extent(case_body(emul, 'OP_PUT_SCRAP')), (4, 12))
+        d = audio_derived_extents(strip_comments(self.files['audio.cpp']), audio_enum_values())
+        self.assertEqual(d['siHardwareFormat'], 28)
+        self.assertEqual(d['siSampleRateAvailable'], 6)
+        self.assertEqual(d['siSampleSize'], 2)
+        self.assertEqual(d['siHardwareVolume'], 4)
+
+    def test_mutations_are_caught(self):
+        for name, (fname, old, new) in REMAINING_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.files[fname].count(old), 1, f'mutation anchor for {name} is not unique')
+                files = dict(self.files)
+                files[fname] = files[fname].replace(old, new)
+                self.assertNotEqual(remaining_failures(files), [], f'mutation {name} SURVIVED')
+
+    def test_unnamed_site_does_not_compile(self):
+        # the static_assert in hle_guest_span.cpp is the guard against a new enum
+        # value without a printed name; prove it fires
+        src = HELPER.read_text().replace('\t"sony-status-buf",\n', '')
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_and_run(src, d)
+
+# --------------------------------------------------------------------------
+# 4. route (#2017)
+# --------------------------------------------------------------------------
+
+POLICY = INCLUDE / 'vm_guest_buffer_policy.h'
+VMGB_CPP = ROOT / 'src/machine/vm_guest_buffer.cpp'
+
+ROUTE_DRIVER = r'''
+#include <stdio.h>
+#include "vm_guest_buffer_policy.h"
+
+/* The production region list (vm_guest_buffer.cpp): RAM, ROM area, SheepMem. */
+static const vmgb_region_t R[3] = {
+	{ 0x00000000u, 0x10000000u },   /* RAM 256 MiB                       */
+	{ 0x50000000u, 0x00500000u },   /* ROMBase + ROM_AREA_SIZE           */
+	{ 0x50510000u, 0x00080000u },   /* SheepMem, after the 64K sig stack */
+};
+/* plus one trapped page INSIDE RAM: device space wins over a declared region */
+static int mmio(uint32_t a) { return (a >= 0xf3000000u && a < 0xf3080000u) || (a >> 12) == 0x0ff00u; }
+
+#define CASE(name, paged, addr, len) \
+	printf("ROUTE %s %d\n", name, vmgb_route(R, 3, paged, mmio, addr, len))
+
+int main(void)
+{
+	CASE("zero", 0, 0x1000u, 0);
+	CASE("wrap", 0, 0xfffffff0u, 0x20);
+	CASE("mmio_start", 0, 0xf3000000u, 4);
+	CASE("mmio_end", 0, 0xf2fffffeu, 4);
+	CASE("mmio_in_ram", 1, 0x0ff00010u, 4);
+	CASE("ram_nommu", 0, 0x1000u, 512);
+	CASE("ram_paged", 1, 0x1000u, 512);
+	CASE("rom_name_paged", 1, 0x50012340u, 32);        /* (a) ROM Pascal string */
+	CASE("sheepmem_paged", 1, 0x50510040u, 64);        /* (a) thunk-area data   */
+	CASE("rom_to_sheepmem_paged", 1, 0x504ffff0u, 0x20); /* crosses the sig stack */
+	CASE("sigstack_paged", 1, 0x50500100u, 16);
+	CASE("vram_nommu", 0, 0x50590000u, 0x4000);        /* (b) Prime into VRAM   */
+	CASE("vram_paged", 1, 0x50590000u, 0x4000);
+	CASE("aperture_nommu", 0, 0x81000000u, 0x200);
+	CASE("above_ram_nommu", 0, 0x102d5e00u, 256);
+	CASE("above_ram_paged", 1, 0x102d5e00u, 256);      /* the #1691 shape      */
+	CASE("cross_ram_end_paged", 1, 0x0ffffff0u, 0x20);
+	CASE("cross_ram_end_nommu", 0, 0x0ffffff0u, 0x20);
+	return 0;
+}
+'''
+
+SLOW = -1
+ROUTE_EXPECT = {
+    'zero': 'VMGB_REFUSED_ZERO_LEN',
+    'wrap': 'VMGB_REFUSED_WRAP',
+    'mmio_start': 'VMGB_REFUSED_MMIO',
+    'mmio_end': 'VMGB_REFUSED_MMIO',
+    'mmio_in_ram': 'VMGB_REFUSED_MMIO',
+    'ram_nommu': 'VMGB_SERVED_HOST_REGION',
+    'ram_paged': 'VMGB_SERVED_HOST_REGION',
+    'rom_name_paged': 'VMGB_SERVED_HOST_REGION',
+    'sheepmem_paged': 'VMGB_SERVED_HOST_REGION',
+    'rom_to_sheepmem_paged': SLOW,
+    'sigstack_paged': SLOW,
+    'vram_nommu': 'VMGB_SERVED_FLAT_NO_MMU',
+    'vram_paged': SLOW,
+    'aperture_nommu': 'VMGB_SERVED_FLAT_NO_MMU',
+    'above_ram_nommu': 'VMGB_SERVED_FLAT_NO_MMU',
+    'above_ram_paged': SLOW,
+    'cross_ram_end_paged': SLOW,
+    'cross_ram_end_nommu': 'VMGB_SERVED_FLAT_NO_MMU',
+}
+
+ROUTE_MUTATIONS = {
+    'no-flat-without-mmu': ('\tif (!paged_mmu_active)\n\t\treturn VMGB_SERVED_FLAT_NO_MMU;\n', ''),
+    'regions-before-mmio': (
+        '\tif (is_mmio(addr) || is_mmio(addr + len - 1))\n\t\treturn VMGB_REFUSED_MMIO;\n'
+        '\tfor (unsigned i = 0; i < n_regions; i++)\n'
+        '\t\tif (vmgb_span_inside(regions[i].base, regions[i].size, addr, len))\n'
+        '\t\t\treturn VMGB_SERVED_HOST_REGION;\n',
+        '\tfor (unsigned i = 0; i < n_regions; i++)\n'
+        '\t\tif (vmgb_span_inside(regions[i].base, regions[i].size, addr, len))\n'
+        '\t\t\treturn VMGB_SERVED_HOST_REGION;\n'
+        '\tif (is_mmio(addr) || is_mmio(addr + len - 1))\n\t\treturn VMGB_REFUSED_MMIO;\n'),
+    'start-only-bound': ('return a >= lo && a + (uint64_t)len <= hi;', 'return a >= lo && a < hi;'),
+    'mmio-start-only': ('if (is_mmio(addr) || is_mmio(addr + len - 1))', 'if (is_mmio(addr))'),
+}
+
+
+def enum_codes():
+    """VMGB_* name -> value, read from the header this build uses."""
+    body = (INCLUDE / 'vm_guest_buffer.h').read_text()
+    body = body[body.index('VMGB_SERVED_HOST_REGION = 0'):body.index('VMGB_REASON_COUNT')]
+    names = re.findall(r'\b(VMGB_\w+)\s*[,=]', body)
+    return {n: i for i, n in enumerate(names)}
+
+
+def route_failures(policy_source):
+    cxx = compiler()
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d)
+        shutil.copy(INCLUDE / 'vm_guest_buffer.h', w / 'vm_guest_buffer.h')
+        (w / 'vm_guest_buffer_policy.h').write_text(policy_source)
+        (w / 'drv.cpp').write_text(ROUTE_DRIVER)
+        subprocess.run([cxx, '-std=c++11', '-Wall', '-Werror', '-I', str(w), str(w / 'drv.cpp'),
+                        '-o', str(w / 'drv')], check=True, capture_output=True, text=True, timeout=120)
+        out = subprocess.run([str(w / 'drv')], check=True, capture_output=True, text=True, timeout=30).stdout
+    codes = enum_codes()
+    got = dict(re.findall(r'ROUTE (\S+) (-?\d+)', out))
+    fails = []
+    for name, want in ROUTE_EXPECT.items():
+        want_v = want if isinstance(want, int) else codes[want]
+        if int(got.get(name, 99)) != want_v:
+            fails.append(f'{name}: want {want} ({want_v}) got {got.get(name)}')
+    return fails
+
+
+class RouteTest(unittest.TestCase):
+    def setUp(self):
+        self.src = POLICY.read_text()
+
+    def test_production_route(self):
+        self.assertEqual(route_failures(self.src), [])
+
+    def test_route_mutations_are_caught(self):
+        for name, (old, new) in ROUTE_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.src.count(old), 1, f'mutation anchor for {name} is not unique')
+                self.assertNotEqual(route_failures(self.src.replace(old, new)), [],
+                                    f'mutation {name} SURVIVED')
+
+    def test_resolver_feeds_the_data_side_regions(self):
+        """The region list is the other half of (a): the data side must use ROMBase +
+        ROM_AREA_SIZE and the SheepMem allocation, never the #1366 exec declaration
+        (withheld by NS_HOST_EXEC_SEAL_THUNK=0 or a failed layout check)."""
+        code = strip_comments(VMGB_CPP.read_text())
+        self.assertNotIn('ns_host_thunk_base', code)
+        self.assertNotIn('ns_host_rom_area_size', code)
+        self.assertIn('{ ns_sheepmem_data_base, ns_sheepmem_data_size }', code)
+        self.assertIn('{ (uint32_t)ROMBase, ROMBase != 0 ? (uint32_t)ROM_AREA_SIZE : 0u }', code)
+        self.assertIn('vmgb_route(regions, 3, g_paged_mmu_active ? 1 : 0,', code)
+        # a served route must resolve through the flat accessors' own function
+        self.assertIn('if (route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU)\n'
+                      '\t\t\t\thost = (uint8_t *)vm_do_get_real_address_width(addr, len);', code)
+        main = strip_comments((ROOT / 'src/Unix/main_unix.cpp').read_text())
+        init = main[main.index('bool SheepMem::Init(void)'):]
+        init = init[:init.index('[HOST-EXEC-WINDOW]')]
+        # published before, and outside, the exec-window condition
+        self.assertIn('ns_sheepmem_data_base = (uint32)base;', init)
+        self.assertIn('ns_sheepmem_data_size = size;', init)
+        self.assertLess(init.index('ns_sheepmem_data_size = size;'), init.index('if (ROMBaseHost &&'))
+
+
+# --------------------------------------------------------------------------
+# 5. extfs zero-length span (#2017 c)
+# --------------------------------------------------------------------------
+
+EXTFS_DRIVER = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+typedef uint8_t uint8;
+typedef uint32_t uint32;
+uint32_t RAMBase = 0, RAMSize = 0x01000000u;
+static unsigned helper_calls;
+#define HOSTBASE ((uintptr_t)0x100000000ull)
+typedef uintptr_t uintptr;
+static const uintptr VMBaseDiff = HOSTBASE;
+static uint8 *Mac2HostAddr(uint32 a) { return (uint8 *)(HOSTBASE + a); }
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
+extern "C" const char *vm_guest_buffer_reason_name(int) { return "x"; }
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t, uint32_t, int *, uint32_t *, int *);
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t addr, uint32_t len, int,
+    int *r, uint32_t *pa, int *ar) {
+    return vm_guest_buffer_host_ex(addr, len, r, pa, ar);
+}
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *r, uint32_t *pa, int *ar)
+{
+	helper_calls++;
+	*pa = 0; *ar = -1;
+	if (len == 0) { *r = VMGB_REFUSED_ZERO_LEN; return NULL; }
+	*r = VMGB_SERVED_HOST_REGION;
+	return (uint8_t *)(HOSTBASE + addr);
+}
+#define EXTFS_SITE(s) NS_HLE_SITE_EXTFS_##s
+/* EXTFS_SPAN */
+int main(void)
+{
+	uint8 *z = extfs_span(EXTFS_SITE(NAME_IN), 0x1234, 0, VMGB_ACCESS_READ);
+	printf("ZERO %llx calls=%u\n", (unsigned long long)((uintptr_t)z - (z ? HOSTBASE : 0)), helper_calls);
+	uint8 *n = extfs_span(EXTFS_SITE(NAME_IN), 0x1234, 5, VMGB_ACCESS_READ);
+	printf("FIVE %llx calls=%u\n", (unsigned long long)((uintptr_t)n - (n ? HOSTBASE : 0)), helper_calls);
+	return 0;
+}
+'''
+
+
+def extfs_span_source(text):
+    m = re.search(r'static inline uint8 \*extfs_span\(int site, uint32 addr, uint32 len,\s*int access\)\n\{.*?\n\}\n',
+                  text, re.S)
+    if m is None:
+        raise AssertionError('extfs_span (SHEEPSHAVER branch) not found')
+    return m.group(0)
+
+
+def extfs_failures(extfs_text):
+    cxx = compiler()
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d)
+        (w / 'drv.cpp').write_text(EXTFS_DRIVER.replace('/* EXTFS_SPAN */', extfs_span_source(extfs_text)))
+        (w / 'hle_guest_span.cpp').write_text(HELPER.read_text())
+        subprocess.run([cxx, '-std=c++11', '-Wall', '-I', str(INCLUDE), str(w / 'drv.cpp'),
+                        str(w / 'hle_guest_span.cpp'), '-o', str(w / 'drv')],
+                       check=True, capture_output=True, text=True, timeout=120)
+        out = subprocess.run([str(w / 'drv')], check=True, capture_output=True, text=True, timeout=30).stdout
+    fails = []
+    if 'ZERO 1234 calls=0' not in out:
+        fails.append(f'len 0 must return the flat pointer without asking the helper: {out!r}')
+    if 'FIVE 1234 calls=1' not in out:
+        fails.append(f'len 5 must go through the helper: {out!r}')
+    return fails
+
+
+class ExtfsZeroLengthTest(unittest.TestCase):
+    def setUp(self):
+        self.text = (SHARED / 'extfs.cpp').read_text(encoding='latin-1')
+
+    def test_zero_length_span_keeps_flat_pointer(self):
+        self.assertEqual(extfs_failures(self.text), [])
+
+    def test_mutation_zero_length_to_helper_is_caught(self):
+        old = 'if (len == 0) return (uint8 *)(VMBaseDiff + (uintptr)addr);'
+        self.assertEqual(self.text.count(old), 1)
+        self.assertNotEqual(extfs_failures(self.text.replace(old, 'if (false) return (uint8 *)(VMBaseDiff + (uintptr)addr);')),
+                            [], 'mutation SURVIVED')
+
+
+# --------------------------------------------------------------------------
+# 6. #1695 video path: SheepShaver/src/video.cpp NDRV Control/Status handlers
+# --------------------------------------------------------------------------
+
+VIDEO_BACKENDS = (SHARED / 'SDL/video_sdl.cpp', SHARED / 'SDL/video_sdl2.cpp',
+                  SHARED / 'SDL/video_sdl3.cpp', ROOT / 'src/Unix/video_x.cpp')
+
+
+def video_defs_values():
+    """Record offsets and csc codes from video_defs.h (explicit `= N` only)."""
+    vals = {}
+    text = strip_comments((INCLUDE / 'video_defs.h').read_text(encoding='latin-1'))
+    for m in re.finditer(r'\b(\w+)\s*=\s*(0x[0-9a-fA-F]+|\d+)\b', text):
+        vals.setdefault(m.group(1), int(m.group(2), 0))
+    return vals
+
+
+def strip_debug(text):
+    """Drop every D(...) statement, balanced over lines: DEBUG is 0 in video.cpp,
+    so those accesses are not compiled, and their continuation lines would
+    otherwise look like real accesses."""
+    out, i = [], 0
+    while True:
+        j = text.find('D(bug(', i)
+        if j < 0:
+            out.append(text[i:])
+            return ''.join(out)
+        out.append(text[i:j])
+        depth, k = 0, j + 1
+        while True:
+            depth += {'(': 1, ')': -1}.get(text[k], 0)
+            k += 1
+            if depth == 0:
+                break
+        out.append('\n' * text[j:k].count('\n'))
+        i = k
+
+
+def offset_sum(expr, vals):
+    """Value of a `+ a + 4 ...` suffix after a base pointer (empty = 0)."""
+    return evaluate(expr.strip().lstrip('+').strip(), vals) if expr.strip() else 0
+
+
+def backend_mode_change_extent(texts, vals):
+    """Bytes of VDSwitchInfoRec every backend's video_mode_change() touches."""
+    ext = 0
+    for text in texts:
+        body = function_body(strip_comments(text), 'video_mode_change')
+        found = False
+        for m in re.finditer(r'(?:Read|Write)MacInt(8|16|32)\(ParamPtr((?:\s*\+\s*\w+)+)', body):
+            ext = max(ext, offset_sum(m.group(2), vals) + MAC_WIDTH[m.group(1)])
+            found = True
+        if not found:
+            raise AssertionError('a backend video_mode_change() touches no ParamPtr field')
+        if re.search(r'\bParamPtr\b(?!\s*\+)', body.split('{', 1)[1]):
+            raise AssertionError('a backend video_mode_change() uses ParamPtr other than +field')
+    return ext
+
+
+def switch_arms(fn_body):
+    """{label: arm text} for the outermost `case X:` arms of the handler's switch."""
+    sw = fn_body[fn_body.index('switch (code) {'):]
+    labels = re.findall(r'^\t\tcase (\w+):', sw, re.M)
+    return {lab: case_body(sw, lab) for lab in labels}
+
+
+def param_arm_extent(arm, vals, mode_change_ext):
+    """Bytes of the csParam record one case arm touches, re-derived from its own
+    accessors.  Any other use of `param` is an error, so a new shape cannot slip
+    past the table unmeasured."""
+    ext = 0
+    for line in arm.split('\n'):
+        for m in re.finditer(r'\bparam\b((?:\s*\+\s*\w+)*)', line):
+            fn, open_idx = innermost_call(line, m.start())
+            mw = re.fullmatch(r'(?:Read|Write)MacInt(8|16|32)', fn or '')
+            if mw:
+                ext = max(ext, offset_sum(m.group(1), vals) + MAC_WIDTH[mw.group(1)])
+            elif fn == 'video_mode_change' and not m.group(1):
+                ext = max(ext, mode_change_ext)
+            else:
+                raise AssertionError(f'unclassified param use: {line.strip()!r}')
+    return ext
+
+
+def extent_table(text, fn, vals):
+    body = function_body(text, fn)
+    table = {}
+    for m in re.finditer(r'case (\w+):\s*return ([^;]+);', body):
+        table[m.group(1)] = evaluate(m.group(2).strip(), vals)
+    if not re.search(r'default:\s*return 0;', body):
+        raise AssertionError(f'{fn} lost its default of 0')
+    return table
+
+
+def before(text, a, b):
+    """True when substring a occurs, and first occurs before the first b."""
+    i, j = text.find(a), text.find(b)
+    return i >= 0 and (j < 0 or i < j)
+
+
+def video_failures(files):
+    fails = []
+    vals = video_defs_values()
+    video = strip_debug(strip_comments(files['video.cpp']))
+    try:
+        mc = backend_mode_change_extent([files[k] for k in files if k.startswith('backend:')], vals)
+    except (AssertionError, KeyError) as e:
+        return [f'backend extent: {e}']
+
+    # (1) csParam record, per csCode, for both handlers
+    for fn, table_fn, site, err in (
+            ('VideoControl', 'video_control_param_extent', 'VIDEO_CONTROL_PARAM', 'controlErr'),
+            ('VideoStatus', 'video_status_param_extent', 'VIDEO_STATUS_PARAM', 'statusErr')):
+        body = function_body(video, fn)
+        guard = (f'if (!hle_guest_fields_ok(NS_HLE_SITE({site}), param, {table_fn}(code)))\n'
+                 f'\t\treturn {err};')
+        g = body.find(guard)
+        first = re.search(r'MacInt\d+\(param\b', body)
+        if g < 0:
+            fails.append(f'{fn}: csParam guard missing')
+        elif (first and first.start() < g) or g > body.find('switch (code)'):
+            fails.append(f'{fn}: a param access precedes the csParam guard')
+        try:
+            derived = {lab: param_arm_extent(arm, vals, mc) for lab, arm in switch_arms(body).items()}
+            table = extent_table(video, table_fn, vals)
+        except (AssertionError, ValueError, KeyError) as e:
+            fails.append(f'{fn} extent derivation: {e}')
+            continue
+        if len(derived) < 12:
+            fails.append(f'{fn}: only {len(derived)} arms derived; the parser lost its anchor')
+        for lab, ext in sorted(derived.items()):
+            if table.get(lab, 0) != ext:
+                fails.append(f'{fn} {lab}: table {table.get(lab, 0)} != derived {ext}')
+        for lab in table:
+            if lab not in derived:
+                fails.append(f'{fn} {lab}: in the extent table but not dispatched')
+
+    # (2) ColorSpec[] tables: record size, loop bounds and guard extents
+    ctl = switch_arms(function_body(video, 'VideoControl'))
+    sts = switch_arms(function_body(video, 'VideoStatus'))
+    m = re.search(r'#define NS_VIDEO_COLORSPEC_SIZE (\d+)u', video)
+    size = int(m.group(1)) if m else None
+    if size != vals['csBlue'] + 2:
+        fails.append(f'NS_VIDEO_COLORSPEC_SIZE {size} != csBlue + 2 ({vals["csBlue"] + 2})')
+    for lab, var, site, loops, ext_expr, err in (
+            ('cscSetEntries', 's_pal', 'VIDEO_SET_ENTRIES', r'for \(int i=0; i<=count; i\+\+\)',
+             '(count + 1u) * NS_VIDEO_COLORSPEC_SIZE', 'controlErr'),
+            ('cscGetEntries', 'd_pal', 'VIDEO_GET_ENTRIES', r'for \(uint16 i=0;i<count;i\+\+\)',
+             '(uint32)count * NS_VIDEO_COLORSPEC_SIZE', 'paramErr')):
+        arm = (ctl if lab == 'cscSetEntries' else sts).get(lab, '')
+        if len(re.findall(loops, arm)) != 2:
+            fails.append(f'{lab}: loop bounds changed; re-derive the guard extent')
+        if len(re.findall(r'\b' + var + r' \+= (\d+);', arm)) != 2 or \
+                any(int(s) != size for s in re.findall(r'\b' + var + r' \+= (\d+);', arm)):
+            fails.append(f'{lab}: table stride is not NS_VIDEO_COLORSPEC_SIZE')
+        guard = f'if (!hle_guest_fields_ok(NS_HLE_SITE({site}), {var}, {ext_expr}))\n\t\t\t\treturn {err};'
+        first = re.search(r'MacInt\d+\(' + var + r' \+', arm)
+        g = arm.find(guard)
+        if g < 0:
+            fails.append(f'{lab}: csTable guard {guard!r} missing')
+        elif first and first.start() < g:
+            fails.append(f'{lab}: a csTable access precedes its guard')
+        if lab == 'cscSetEntries' and not before(arm, guard, 'mac_pal'):
+            fails.append('cscSetEntries: mac_pal is touched before the csTable guard')
+
+    # (3) gamma: the lookup arrays, the caller's table, and our own table
+    se = ctl.get('cscSetEntries', '')
+    if 'Mac2HostAddr(' in se:
+        fails.append('cscSetEntries: a flat Mac2HostAddr is back')
+    if not before(se, 'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE), gamma_table, SIZEOF_GammaTbl)',
+                  'ReadMacInt16(gamma_table'):
+        fails.append('cscSetEntries: gamma header read before it is admitted')
+    if 'red_gamma = hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), gamma_data,' not in se or \
+            '(chan_cnt == 1 ? 1u : 3u) * gamma_cnt)' not in se:
+        fails.append('cscSetEntries: gamma data is not one span of chan * gDataCnt bytes')
+    sg = function_body(video, 'set_gamma')
+    ramp = sg[:sg.index('} else {')]
+    user = sg[sg.index('} else {'):]
+    if not before(ramp, 'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, SIZEOF_GammaTbl + 256)',
+                  'WriteMacInt'):
+        fails.append('set_gamma: the linear ramp is written before its table is admitted')
+    if not before(user, 'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, SIZEOF_GammaTbl)',
+                  'ReadMacInt16(gamma'):
+        fails.append('set_gamma: the caller header is read before it is admitted')
+    for a in ('hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, size) == NULL',
+              'hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, size) == NULL',
+              'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE),'):
+        if not before(user, a, 'Mac2Mac_memcpy('):
+            fails.append(f'set_gamma: {a!r} does not precede the copy')
+    if not before(user, 'hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, size)', 'allocate_gamma_table('):
+        fails.append('set_gamma: the caller table is checked after allocating')
+    if 'Mac_sysfree' in function_body(video, 'gamma_table_unresolved'):
+        fails.append('gamma_table_unresolved frees a table that may be NDRV driver data')
+
+    # (4) hardware cursor chain: every pointer read out of guest memory is
+    # admitted before it is dereferenced, and the bit data is not mapped flat
+    hc = ctl.get('cscSetHardwareCursor', '')
+    if 'Mac2HostAddr(' in hc:
+        fails.append('cscSetHardwareCursor: a flat Mac2HostAddr is back')
+    for var, ext in (('cursor', 'ciCursorBitMask + 4'), ('pmhandle', '4'), ('pixmap', '6'),
+                     ('bmhandle', '4'), ('bitmap', '4')):
+        g = hc.find(f'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), {var}, {ext})')
+        use = re.search(r'ReadMacInt(?:16|32)\(' + var + r'\b', hc)
+        if g < 0 or (use and use.start() < g):
+            fails.append(f'cscSetHardwareCursor: {var} is read before it is admitted')
+    for var, what in (('pixmap', 'cursor_image'), ('bitmap', 'cursor_mask')):
+        if f'{what} = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32({var}), 32)' not in hc:
+            fails.append(f'cscSetHardwareCursor: {what} is not one 32-byte span')
+
+    # (5) VPBlock: the extent is re-derived from the arm's own writes
+    vp = sts.get('cscGetVideoParameters', '')
+    vext = 0
+    for mm in re.finditer(r'(?:Read|Write)MacInt(8|16|32)\(vpb((?:\s*\+\s*\w+)+)', vp):
+        vext = max(vext, offset_sum(mm.group(2), vals) + MAC_WIDTH[mm.group(1)])
+    gm = re.search(r'hle_guest_fields_ok\(NS_HLE_SITE\(VIDEO_VPBLOCK\), vpb, ([^)]+)\)', vp)
+    if gm is None:
+        fails.append('cscGetVideoParameters: VPBlock guard missing')
+    else:
+        if evaluate(gm.group(1), vals) != vext:
+            fails.append(f'cscGetVideoParameters: VPBlock guard {evaluate(gm.group(1), vals)} != derived {vext}')
+        first = re.search(r'MacInt\d+\(vpb\b', vp)
+        if first and first.start() < gm.start():
+            fails.append('cscGetVideoParameters: a VPBlock write precedes its guard')
+
+    fails += site_name_failures(files['hle_guest_span.h'], files['hle_guest_span.cpp'])
+    return fails
+
+
+VIDEO_MUTATIONS = {
+    'drop-control-param-guard': ('video.cpp',
+        '\tif (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CONTROL_PARAM), param, video_control_param_extent(code)))\n\t\treturn controlErr;\n',
+        ''),
+    'shrink-next-resolution-extent': ('video.cpp',
+        'case cscGetNextResolution:          return csMaxDepthMode + 2;',
+        'case cscGetNextResolution:          return csRefreshRate + 4;'),
+    'shrink-switch-mode-extent': ('video.cpp',
+        'case cscSwitchMode:                 return csBaseAddr + 4;',
+        'case cscSwitchMode:                 return csPage + 2;'),
+    'new-unlisted-param-write': ('video.cpp',
+        '\t\t\tcsSave->luminanceMapping = ReadMacInt8(param);\n',
+        '\t\t\tcsSave->luminanceMapping = ReadMacInt8(param);\n\t\t\tWriteMacInt32(param + csData, 0);\n'),
+    'set-entries-unguarded': ('video.cpp',
+        '\t\t\tif (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_SET_ENTRIES), s_pal, (count + 1u) * NS_VIDEO_COLORSPEC_SIZE))\n\t\t\t\treturn controlErr;\n',
+        ''),
+    'set-entries-one-short': ('video.cpp',
+        'NS_HLE_SITE(VIDEO_SET_ENTRIES), s_pal, (count + 1u) * NS_VIDEO_COLORSPEC_SIZE)',
+        'NS_HLE_SITE(VIDEO_SET_ENTRIES), s_pal, count * NS_VIDEO_COLORSPEC_SIZE)'),
+    'get-entries-unguarded': ('video.cpp',
+        '\t\t\tif (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GET_ENTRIES), d_pal, (uint32)count * NS_VIDEO_COLORSPEC_SIZE))\n\t\t\t\treturn paramErr;\n',
+        ''),
+    'colorspec-size-wrong': ('video.cpp',
+        '#define NS_VIDEO_COLORSPEC_SIZE 8u', '#define NS_VIDEO_COLORSPEC_SIZE 6u'),
+    'gamma-lookup-flat': ('video.cpp',
+        'red_gamma = hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), gamma_data,',
+        'red_gamma = Mac2HostAddr(gamma_data); (void)('),
+    'gamma-user-header-unguarded': ('video.cpp',
+        '\t\tif (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, SIZEOF_GammaTbl))\n\t\t\treturn paramErr;\n',
+        ''),
+    'gamma-ramp-unguarded': ('video.cpp',
+        '\t\tif (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, SIZEOF_GammaTbl + 256))\n\t\t\treturn gamma_table_unresolved(csSave);\n',
+        ''),
+    'gamma-unresolved-frees': ('video.cpp',
+        '\tcsSave->gammaTable = 0;\n\tcsSave->maxGammaTableSize = 0;\n\treturn memFullErr;',
+        '\tMac_sysfree(csSave->gammaTable);\n\tcsSave->gammaTable = 0;\n\tcsSave->maxGammaTableSize = 0;\n\treturn memFullErr;'),
+    'cursor-pmhandle-unguarded': ('video.cpp',
+        'if (pmhandle != 0 && !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), pmhandle, 4)) {',
+        'if (0) {'),
+    'cursor-image-flat': ('video.cpp',
+        'const uint8 *const cursor_image = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32(pixmap), 32);',
+        'const uint8 *const cursor_image = Mac2HostAddr(ReadMacInt32(pixmap));'),
+    'vpblock-short': ('video.cpp',
+        'NS_HLE_SITE(VIDEO_VPBLOCK), vpb, vpPlaneBytes + 4)', 'NS_HLE_SITE(VIDEO_VPBLOCK), vpb, vpVRes + 4)'),
+    'backend-new-field': ('backend:video_sdl3.cpp',
+        '\t\t\tcsSave->savePage = ReadMacInt16(ParamPtr + csPage);\n',
+        '\t\t\tcsSave->savePage = ReadMacInt16(ParamPtr + csPage);\n\t\t\tWriteMacInt32(ParamPtr + csBaseAddr + 4, 0);\n'),
+    'video-site-name-misordered': ('hle_guest_span.cpp',
+        '\t"video-set-entries",\n\t"video-get-entries",', '\t"video-get-entries",\n\t"video-set-entries",'),
+}
+
+
+class VideoSitesContractTest(unittest.TestCase):
+    """#1695 video path: video.cpp's NDRV Control/Status guest pointers."""
+    def setUp(self):
+        self.files = {
+            'video.cpp': (ROOT / 'src/video.cpp').read_text(encoding='latin-1'),
+            'hle_guest_span.h': (INCLUDE / 'hle_guest_span.h').read_text(),
+            'hle_guest_span.cpp': HELPER.read_text(),
+        }
+        for b in VIDEO_BACKENDS:
+            self.files['backend:' + b.name] = b.read_text(encoding='latin-1')
+
+    def test_production_sources(self):
+        self.assertEqual(video_failures(self.files), [])
+
+    def test_derived_extents(self):
+        # spot values an independent reader can check against video_defs.h
+        vals = video_defs_values()
+        video = strip_debug(strip_comments(self.files['video.cpp']))
+        mc = backend_mode_change_extent([v for k, v in self.files.items() if k.startswith('backend:')], vals)
+        self.assertEqual(mc, 12)                    # VDSwitchInfoRec up to csBaseAddr
+        ctl = switch_arms(function_body(video, 'VideoControl'))
+        sts = switch_arms(function_body(video, 'VideoStatus'))
+        self.assertEqual(param_arm_extent(ctl['cscSetEntries'], vals, mc), 8)
+        self.assertEqual(param_arm_extent(ctl['cscSetHardwareCursor'], vals, mc), 4)
+        self.assertEqual(param_arm_extent(ctl['cscReset'], vals, mc), 0)
+        self.assertEqual(param_arm_extent(sts['cscGetNextResolution'], vals, mc), 22)
+        self.assertEqual(param_arm_extent(sts['cscGetVideoParameters'], vals, mc), 18)
+        self.assertEqual(param_arm_extent(sts['cscGetHardwareCursorDrawState'], vals, mc), 16)
+
+    def test_debug_lines_are_not_accesses(self):
+        # a D(bug(...)) continuation line must not be scored as a real access
+        self.assertEqual(strip_debug('a;\nD(bug("x %d",\n  ReadMacInt16(param + csPage)));\nb;'),
+                         'a;\n\n;\nb;')
+
+    def test_mutations_are_caught(self):
+        for name, (fname, old, new) in VIDEO_MUTATIONS.items():
+            with self.subTest(mutation=name):
+                self.assertEqual(self.files[fname].count(old), 1, f'mutation anchor for {name} is not unique')
+                files = dict(self.files)
+                files[fname] = files[fname].replace(old, new)
+                self.assertNotEqual(video_failures(files), [], f'mutation {name} SURVIVED')
+
+
+# --------------------------------------------------------------------------
+# 7. #2871 Phase B: ExtFS VM-on HoldMemory guard + nested Execute68k VBR/CR2.SO
+# --------------------------------------------------------------------------
+
+EXTFS_VM_HOLD_DRIVER = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "vm_guest_buffer.h"
+#include "xlowmem.h"
+
+#define SHEEPSHAVER 1
+typedef int16_t int16;
+typedef int32_t int32;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+typedef uint64_t uint64;
+enum { noErr = 0, paramErr = -50, notEnoughMemoryErr = -620 };
+enum { kAsyncMask = 0x0400 };
+
+struct M68kRegisters { uint32 d[8]; uint32 a[8]; };
+
+static bool ns_coherent_vmon_active = false;
+static int s_xlate_on = 1;
+static uint32 s_vm_globals = 0;
+static uint32 s_xlm_68k_r25 = 0;
+static int16 s_hold_err = noErr;
+
+struct TrapCall { uint16 trap; uint32 d0; uint32 a0; uint32 a1; };
+static TrapCall s_traps[16];
+static unsigned s_trap_n = 0;
+
+static void reset_traps(void) { s_trap_n = 0; }
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return s_xlate_on; }
+static uint32 ReadMacInt32(uint32 addr)
+{
+	if (addr == 0x0b78u) return s_vm_globals;
+	if (addr == XLM_68K_R25) return s_xlm_68k_r25;
+	return 0u;
+}
+static void Execute68kTrap(uint16 trap, M68kRegisters *r)
+{
+	if (s_trap_n < 16u)
+		s_traps[s_trap_n++] = TrapCall{trap, r->d[0], r->a[0], r->a[1]};
+	if (trap == 0xa05cu && r->d[0] == 0u)
+		r->d[0] = (uint32)(uint16)s_hold_err;
+	else
+		r->d[0] = 0u;
+}
+
+/* Mock page map:
+ *   0x01000000..0x01001fff : resident (contiguous)
+ *   0x0f6c4000             : resident
+ *   0x0f6c5000..0x0f6c6fff : unfaulted (VMGB_REFUSED_NO_TRANSLATION)
+ *   0x0f6c7000             : MMIO (VMGB_REFUSED_MMIO)
+ */
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t addr, uint32_t len, int,
+                                                   int *out_reason, uint32_t *out_pa, int *out_arch)
+{
+	if (out_pa) *out_pa = 0;
+	if (out_arch) *out_arch = -1;
+	if (len == 0) { if (out_reason) *out_reason = VMGB_REFUSED_ZERO_LEN; return NULL; }
+	const uint64 end = (uint64)addr + (uint64)len;
+	if (end > UINT64_C(0x100000000)) { if (out_reason) *out_reason = VMGB_REFUSED_WRAP; return NULL; }
+	if (addr >= 0x01000000u && end <= 0x01002000u) {
+		if (out_reason) *out_reason = VMGB_SERVED_HOST_REGION;
+		return (uint8_t *)(uintptr_t)0x1000u;
+	}
+	if ((addr & 0xfffff000u) == 0x0f6c4000u && end <= 0x0f6c5000u) {
+		if (out_reason) *out_reason = VMGB_SERVED_HOST_REGION;
+		return (uint8_t *)(uintptr_t)0x2000u;
+	}
+	if ((addr & 0xfffff000u) == 0x0f6c7000u && end <= 0x0f6c8000u) {
+		if (out_reason) *out_reason = VMGB_REFUSED_MMIO;
+		return NULL;
+	}
+	if (((uint64)(addr & 0xfffu) + (uint64)len) > 0x1000u) {
+		if (out_reason) *out_reason = VMGB_REFUSED_DISCONTIGUOUS;
+		return NULL;
+	}
+	if (out_reason) *out_reason = VMGB_REFUSED_NO_TRANSLATION;
+	return NULL;
+}
+
+/* EXTFS_VM_HOLD_GUARD */
+
+int main(void)
+{
+	const uint16 kSyncRead = 0xa002u;
+	const uint16 kAsyncRead = 0xa402u;
+	const uint16 kSyncWrite = 0xa003u;
+	const uint16 kAsyncWrite = 0xa403u;
+
+	// Upper bits of XLM_68K_R25 (e.g. supervisor bit 0x20) with IPL=0 must NOT
+	// falsely trigger the nonzero-IPL guard.
+	s_xlm_68k_r25 = 0x00000020u;
+
+	// 1. VM-off (ns_coherent_vmon_active=false): zero traps even on unfaulted address
+	ns_coherent_vmon_active = false;
+	s_vm_globals = 0x000adb50u;
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x0f6c4090u, 8192u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	if (s_trap_n != 0u) { fprintf(stderr, "FAIL vm-off traps=%u\n", s_trap_n); return 1; }
+
+	// 2. VMGlobals <= 0 (0 or negative OSErr): zero traps
+	ns_coherent_vmon_active = true;
+	s_vm_globals = 0u;
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x0f6c4090u, 8192u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	s_vm_globals = 0xffffffffu;
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x0f6c4090u, 8192u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	if (s_trap_n != 0u) { fprintf(stderr, "FAIL vmglobals<=0 traps=%u\n", s_trap_n); return 2; }
+
+	// 3. Fast-path resident multi-page span: zero traps (sync, async, and nonzero IPL)
+	s_vm_globals = 0x000adb50u;
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x01000000u, 8192u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x01000000u, 8192u, VMGB_ACCESS_WRITE, kAsyncRead, "read"); }
+	s_xlm_68k_r25 = 0x00000027u;
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x01000000u, 8192u, VMGB_ACCESS_READ, kSyncWrite, "write"); }
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x01000000u, 8192u, VMGB_ACCESS_READ, kAsyncWrite, "write"); }
+	if (s_trap_n != 0u) { fprintf(stderr, "FAIL resident traps=%u\n", s_trap_n); return 3; }
+	if (ExtfsVmHoldGuard::counts().holds != 0u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 0u ||
+	    ExtfsVmHoldGuard::counts().irq_skips != 0u) {
+		fprintf(stderr, "FAIL resident counts\n");
+		return 3;
+	}
+	int res_reason = VMGB_REFUSED_ZERO_LEN;
+	if (vm_guest_buffer_host_access_ex(0x01000000u, 8192u, VMGB_ACCESS_WRITE, &res_reason, NULL, NULL) == NULL) {
+		fprintf(stderr, "FAIL resident fast-path access reason=%d\n", res_reason);
+		return 3;
+	}
+	s_xlm_68k_r25 = 0x00000020u;
+
+	// 4. Span containing an unfaulted page + an MMIO page: must NOT trap HoldMemory
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x0f6c4090u, 0x3500u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	if (s_trap_n != 0u) { fprintf(stderr, "FAIL mixed-mmio traps=%u\n", s_trap_n); return 4; }
+
+	// 5. Wraparound span: zero traps
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0xfffff800u, 0x1000u, VMGB_ACCESS_WRITE, kSyncRead, "read"); }
+	if (s_trap_n != 0u) { fprintf(stderr, "FAIL wrap traps=%u\n", s_trap_n); return 5; }
+
+	// 6. Sync + IPL=0 multi-page unfaulted span (page 0 resident, pages 1-2 unfaulted): Hold + Unhold
+	s_hold_err = noErr;
+	s_xlm_68k_r25 = 0x00000020u;
+	reset_traps();
+	{
+		ExtfsVmHoldGuard g;
+		g.hold_if_unmapped(0x0f6c4090u, 0x2400u, VMGB_ACCESS_WRITE, kSyncRead, "read");
+		if (!g.held) { fprintf(stderr, "FAIL sync hold not armed\n"); return 6; }
+	}
+	if (s_trap_n != 2u ||
+	    s_traps[0].trap != 0xa05cu || s_traps[0].d0 != 0u ||
+	    s_traps[0].a0 != 0x0f6c4090u || s_traps[0].a1 != 0x2400u ||
+	    s_traps[1].trap != 0xa05cu || s_traps[1].d0 != 1u ||
+	    s_traps[1].a0 != 0x0f6c4090u || s_traps[1].a1 != 0x2400u ||
+	    ExtfsVmHoldGuard::counts().holds != 1u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 0u ||
+	    ExtfsVmHoldGuard::counts().irq_skips != 0u) {
+		fprintf(stderr, "FAIL hold/unhold n=%u\n", s_trap_n);
+		return 6;
+	}
+
+	// 7. HoldMemory returns paramErr (-50): must NOT call UnholdMemory
+	s_hold_err = paramErr;
+	reset_traps();
+	{ ExtfsVmHoldGuard g; g.hold_if_unmapped(0x0f6c5000u, 4096u, VMGB_ACCESS_READ, kSyncWrite, "write"); }
+	if (s_trap_n != 1u || s_traps[0].d0 != 0u ||
+	    ExtfsVmHoldGuard::counts().holds != 2u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 0u) {
+		fprintf(stderr, "FAIL hold-err traps=%u\n", s_trap_n);
+		return 7;
+	}
+
+	// 8. #3386: Async (ioTrap & kAsyncMask) at IPL=0 unfaulted span MUST call HoldMemory + UnholdMemory
+	//    and increment async_ipl0_holds (request type != interrupt context).
+	s_hold_err = noErr;
+	s_xlm_68k_r25 = 0x00000020u;
+	reset_traps();
+	{
+		ExtfsVmHoldGuard g;
+		g.hold_if_unmapped(0x0f6c5000u, 4096u, VMGB_ACCESS_WRITE, kAsyncRead, "read");
+		if (!g.held) { fprintf(stderr, "FAIL async ipl=0 not held\n"); return 8; }
+	}
+	if (s_trap_n != 2u ||
+	    s_traps[0].trap != 0xa05cu || s_traps[0].d0 != 0u ||
+	    s_traps[0].a0 != 0x0f6c5000u || s_traps[0].a1 != 4096u ||
+	    s_traps[1].trap != 0xa05cu || s_traps[1].d0 != 1u ||
+	    s_traps[1].a0 != 0x0f6c5000u || s_traps[1].a1 != 4096u ||
+	    ExtfsVmHoldGuard::counts().holds != 3u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 1u ||
+	    ExtfsVmHoldGuard::counts().irq_skips != 0u) {
+		fprintf(stderr, "FAIL async ipl=0 hold/unhold n=%u\n", s_trap_n);
+		return 8;
+	}
+
+	// 9. #3386: Nonzero IPL + async on multi-page unfaulted span: zero traps, stays unmapped (fail closed),
+	//    increments irq_skips and does NOT increment async_ipl0_holds.
+	s_xlm_68k_r25 = 0x00000024u;
+	reset_traps();
+	{
+		ExtfsVmHoldGuard g;
+		g.hold_if_unmapped(0x0f6c4090u, 0x2400u, VMGB_ACCESS_WRITE, kAsyncRead, "read");
+		if (g.held) { fprintf(stderr, "FAIL async+ipl held\n"); return 9; }
+		int reason = VMGB_REFUSED_ZERO_LEN;
+		if (vm_guest_buffer_host_access_ex(0x0f6c5000u, 4096u, VMGB_ACCESS_WRITE, &reason, NULL, NULL) != NULL ||
+		    reason != VMGB_REFUSED_NO_TRANSLATION) {
+			fprintf(stderr, "FAIL async+ipl not fail-closed reason=%d\n", reason);
+			return 9;
+		}
+	}
+	if (s_trap_n != 0u ||
+	    ExtfsVmHoldGuard::counts().holds != 3u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 1u ||
+	    ExtfsVmHoldGuard::counts().irq_skips != 1u) {
+		fprintf(stderr, "FAIL async+ipl traps=%u\n", s_trap_n);
+		return 9;
+	}
+
+	// 10. #3386: Nonzero 68k IPL (XLM_68K_R25 & 7 != 0) sync unfaulted span skips HoldMemory and fails closed
+	for (uint32 ipl = 1u; ipl <= 7u; ++ipl) {
+		s_xlm_68k_r25 = 0x00000020u | ipl;
+		reset_traps();
+		{
+			ExtfsVmHoldGuard g;
+			g.hold_if_unmapped(0x0f6c5000u, 4096u, VMGB_ACCESS_READ, kSyncWrite, "write");
+			if (g.held) { fprintf(stderr, "FAIL ipl=%u held\n", ipl); return 10; }
+		}
+		if (s_trap_n != 0u) { fprintf(stderr, "FAIL ipl=%u traps=%u\n", ipl, s_trap_n); return 10; }
+	}
+	// Extra 9th nonzero-IPL skip to exercise the 8-line skip log cap
+	s_xlm_68k_r25 = 0x00000027u;
+	reset_traps();
+	{
+		ExtfsVmHoldGuard g;
+		g.hold_if_unmapped(0x0f6c5000u, 4096u, VMGB_ACCESS_READ, kAsyncWrite, "write");
+		if (g.held) { fprintf(stderr, "FAIL ipl=7 async held\n"); return 10; }
+	}
+	if (s_trap_n != 0u ||
+	    ExtfsVmHoldGuard::counts().holds != 3u ||
+	    ExtfsVmHoldGuard::counts().async_ipl0_holds != 1u ||
+	    ExtfsVmHoldGuard::counts().irq_skips != 9u) {
+		fprintf(stderr, "FAIL ipl=7 async traps=%u skips=%u\n",
+		        s_trap_n, ExtfsVmHoldGuard::counts().irq_skips);
+		return 10;
+	}
+
+	ExtfsVmHoldGuard::emit_summary();
+	printf("EXTFS-VM-HOLD-OK\n");
+	return 0;
+}
+'''
+
+EXEC68K_VBR_DRIVER = r'''
+#include <stdint.h>
+#include <stdio.h>
+typedef uint32_t uint32;
+typedef uint64_t uint64;
+
+/* EXEC68K_VBR_HELPER */
+
+int main(void)
+{
+	const uint32 ram_base = 0u, ram_size = 0x10000000u; // 256 MiB
+	// Admitted: NewWorld + Coherent VM-on + DR 68k + aligned in-RAM VBR
+	if (!ns_execute_68k_should_preserve_vbr(true, true, true, 0x002f7bb0u, ram_base, ram_size)) return 1;
+	// Exact upper bound: ram_base + ram_size - 256
+	if (!ns_execute_68k_should_preserve_vbr(true, true, true, 0x0fffff00u, ram_base, ram_size)) return 2;
+	// Native PPC caller (from_dr_68k=false): MUST refuse so arbitrary PPC r28 cannot leak
+	if (ns_execute_68k_should_preserve_vbr(true, true, false, 0x002f7bb0u, ram_base, ram_size)) return 3;
+	// VM-off (coherent_vmon=false): MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(true, false, true, 0x002f7bb0u, ram_base, ram_size)) return 4;
+	// Non-NewWorld (OldWorld / newclassic): MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(false, true, true, 0x002f7bb0u, ram_base, ram_size)) return 5;
+	// Pre-StartVM VBR=0: MUST refuse (keeps legacy CR2.SO=1 / VBR=0)
+	if (ns_execute_68k_should_preserve_vbr(true, true, true, 0u, ram_base, ram_size)) return 6;
+	// Unaligned VBR: MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(true, true, true, 0x002f7bb2u, ram_base, ram_size)) return 7;
+	// Past RAM top (256-byte table crosses RAM end): MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(true, true, true, 0x0fffff04u, ram_base, ram_size)) return 8;
+	// Below non-zero RAMBase: MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(true, true, true, 0x002f7bb0u, 0x01000000u, ram_size)) return 9;
+	// uint32 wrap near top of 32-bit space: MUST refuse
+	if (ns_execute_68k_should_preserve_vbr(true, true, true, 0xffffff80u, 0u, 0xffffffffu)) return 10;
+	printf("EXEC68K-VBR-OK\n");
+	return 0;
+}
+'''
+
+
+def extfs_vm_hold_guard_source(text):
+    m = re.search(r'struct ExtfsVmHoldGuard \{\n.*?\n\};\n', text, re.S)
+    if m is None:
+        raise AssertionError('struct ExtfsVmHoldGuard not found in shared/extfs.cpp')
+    return m.group(0)
+
+
+def exec68k_vbr_helper_source(text):
+    m = re.search(r'static inline bool ns_execute_68k_should_preserve_vbr\(.*?\n\}\n', text, re.S)
+    if m is None:
+        raise AssertionError('ns_execute_68k_should_preserve_vbr not found in sheepshaver_glue.cpp')
+    return m.group(0)
+
+
+def run_cpp_driver(src):
+    cxx = compiler()
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d)
+        (w / 'drv.cpp').write_text(src)
+        subprocess.run([cxx, '-std=c++11', '-Wall', '-Wextra', '-I', str(INCLUDE),
+                        str(w / 'drv.cpp'), '-o', str(w / 'drv')],
+                       check=True, capture_output=True, text=True, timeout=120)
+        return subprocess.run([str(w / 'drv')], capture_output=True, text=True, timeout=30)
+
+
+class ExtfsVmOnHoldAndVbrTest(unittest.TestCase):
+    """#2871 Phase B: ExtfsVmHoldGuard and nested Execute68k live VBR/CR2.SO preservation."""
+    def setUp(self):
+        self.extfs = (SHARED / 'extfs.cpp').read_text(encoding='latin-1')
+        self.glue = (ROOT / 'src/kpx_cpu/sheepshaver_glue.cpp').read_text(encoding='latin-1')
+
+    def test_extfs_vm_hold_guard_behaviour(self):
+        res = run_cpp_driver(EXTFS_VM_HOLD_DRIVER.replace(
+            '/* EXTFS_VM_HOLD_GUARD */', extfs_vm_hold_guard_source(self.extfs)))
+        self.assertEqual(res.returncode, 0, f'failed: {res.stdout} {res.stderr}')
+        self.assertIn('EXTFS-VM-HOLD-OK', res.stdout)
+        # Verify hold logs carry io_trap + async observability for both sync and async IPL=0 holds
+        hold_lines = [ln for ln in res.stderr.splitlines()
+                      if '[EXTFS-VM-HOLD] #' in ln]
+        self.assertEqual(len(hold_lines), 3, f'unexpected hold log count: {res.stderr}')
+        self.assertIn('io_trap=a002 async=0 async_ipl0_holds=0', hold_lines[0])
+        self.assertIn('io_trap=a003 async=0 async_ipl0_holds=0', hold_lines[1])
+        self.assertIn('io_trap=a402 async=1 async_ipl0_holds=1', hold_lines[2])
+        # Verify skip log stays bounded (resident fast path in step 3 does not log;
+        # steps 9-10 issue 9 unfaulted nonzero-IPL skips -> capped at 8 lines).
+        skip_lines = [ln for ln in res.stderr.splitlines() if '[EXTFS-VM-HOLD] skip #' in ln]
+        self.assertEqual(len(skip_lines), 8, f'unexpected skip log count: {res.stderr}')
+        self.assertIn('reason=irq op=read io_trap=a402 async=1 ipl=4', skip_lines[0])
+        self.assertIn('reason=irq op=write io_trap=a003 async=0 ipl=1', skip_lines[1])
+        self.assertIn('[EXTFS-VM-HOLD] SUMMARY holds=3 async_ipl0_holds=1 irq_skips=9', res.stderr)
+
+    def test_extfs_vm_hold_guard_source_contract(self):
+        extfs_defs = (SHARED / 'include/extfs_defs.h').read_text(encoding='latin-1')
+        self.assertRegex(extfs_defs, r'kAsyncMask\s*=\s*0x0400\b')
+        self.assertIn('#include "xlowmem.h"', self.extfs)
+        self.assertIn('extfs_vm_hold_emit_summary();', self.extfs)
+        self.assertIn(
+            'vm_hold.hold_if_unmapped(read_buf_addr, read_count, VMGB_ACCESS_WRITE,\n'
+            '\t\t                         ReadMacInt16(pb + ioTrap), "read");',
+            self.extfs,
+        )
+        self.assertIn(
+            'vm_hold.hold_if_unmapped(write_buf_addr, write_count, VMGB_ACCESS_READ,\n'
+            '\t\t                         ReadMacInt16(pb + ioTrap), "write");',
+            self.extfs,
+        )
+        guard = extfs_vm_hold_guard_source(self.extfs)
+        fast_path = guard.find('vm_guest_buffer_host_access_ex(buf_addr, len, access, &reason, NULL, NULL) != NULL')
+        ipl_check = guard.find('ReadMacInt32(XLM_68K_R25) & 7u')
+        ipl_branch = guard.find('if (ipl != 0u)')
+        hold_trap = guard.find('Execute68kTrap(0xa05c, &r)')
+        self.assertGreater(fast_path, 0)
+        self.assertGreater(ipl_check, fast_path)
+        self.assertGreater(ipl_branch, ipl_check)
+        self.assertGreater(hold_trap, ipl_branch)
+        self.assertNotIn('is_async || ipl', guard)
+
+    def test_extfs_vm_hold_guard_mutations_caught(self):
+        guard = extfs_vm_hold_guard_source(self.extfs)
+        for name, old, new in (
+            ('drop-vmon-gate', '!ns_coherent_vmon_active || ', ''),
+            ('drop-unhold', 'r.d[0] = 1;', 'return;'),
+            ('break-before-mmio-check',
+             'if (page_reason == VMGB_REFUSED_NO_TRANSLATION)\n\t\t\t\t\t\tneeds_hold = true;',
+             'if (page_reason == VMGB_REFUSED_NO_TRANSLATION) { needs_hold = true; break; }'),
+            ('drop-ipl-guard', 'ReadMacInt32(XLM_68K_R25) & 7u', '0u'),
+            ('unmasked-r25-ipl', 'ReadMacInt32(XLM_68K_R25) & 7u', 'ReadMacInt32(XLM_68K_R25)'),
+            ('reintroduce-async-refusal', 'if (ipl != 0u)', 'if (is_async || ipl != 0u)'),
+            ('drop-async-ipl0-counter', 'if (is_async && c.async_ipl0_holds < ~uint32(0))', 'if (false)'),
+        ):
+            with self.subTest(mutation=name):
+                self.assertEqual(guard.count(old), 1, f'anchor not unique for {name}')
+                res = run_cpp_driver(EXTFS_VM_HOLD_DRIVER.replace(
+                    '/* EXTFS_VM_HOLD_GUARD */', guard.replace(old, new)))
+                self.assertNotEqual(res.returncode, 0, f'mutation {name} SURVIVED')
+
+    def test_execute_68k_vbr_preservation_helper(self):
+        res = run_cpp_driver(EXEC68K_VBR_DRIVER.replace(
+            '/* EXEC68K_VBR_HELPER */', exec68k_vbr_helper_source(self.glue)))
+        self.assertEqual(res.returncode, 0, f'failed: {res.stdout} {res.stderr}')
+        self.assertIn('EXEC68K-VBR-OK', res.stdout)
+
+    def test_execute_68k_vbr_source_contract(self):
+        self.assertIn('emul_op_from_dr_68k_ = preserve_entry_cr;', self.glue)
+        self.assertIn('emul_op_68k_vbr_ = preserve_entry_cr ? gpr(28) : 0u;', self.glue)
+        self.assertIn('emul_op_from_dr_68k_ = outer_from_dr_68k;', self.glue)
+        self.assertIn('emul_op_68k_vbr_ = outer_68k_vbr;', self.glue)
+        self.assertIn('ns_execute_68k_should_preserve_vbr(', self.glue)
+        self.assertIn('gpr(28) = keep_live_vbr ? emul_op_68k_vbr_ : 0u;', self.glue)
+        self.assertIn('keep_live_vbr\n\t             ? (saved_cr & CR_SO_field<2>::mask())\n\t             : CR_SO_field<2>::mask()', self.glue)
+
+
+if __name__ == '__main__':
+    unittest.main()

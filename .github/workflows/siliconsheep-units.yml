@@ -1,0 +1,182 @@
+# SheepStation unit tests that do NOT need macOS. The Tauri BUNDLE still needs
+# macos-14 and stays dispatch-only in siliconsheep.yml -- this runs the JS
+# unit suite (pure vitest, no native dependency) and, as of 2026-09-11, the
+# Rust unit suite too.
+#
+# RUST LEG HISTORY (#1326). It was blocked, then unblocked, in two parts:
+#
+#   1. Host packages -- fixed. The runner host now has pkg-config,
+#      build-essential, and the Tauri Linux dev headers (libwebkit2gtk-4.1-dev,
+#      libgtk-3-dev, libsoup-3.0-dev, libayatana-appindicator3-dev,
+#      librsvg2-dev) installed as root, once. The runner user itself still has
+#      NO sudo, by design -- these are system packages a maintainer installed
+#      ahead of time, not something a workflow or the runner user provisions
+#      itself. gh-runner's user-level rustup/cargo toolchain (already present
+#      on the host) needed no change.
+#   2. Source -- fixed. Once the headers were present, `cargo test` compiled
+#      and ran, surfacing two real defects nobody had seen because nothing had
+#      ever compiled this crate on Linux before:
+#        - `set_finder_info`/`write_native_mac_file` (volumes.rs) called
+#          `libc::setxattr` with macOS's 6-argument signature (a trailing
+#          `position` parameter for resource forks); Linux's is 5 -- a hard
+#          compile error, not a warning. Along with the handful of tests that
+#          exercise `..namedfork/rsrc` resource-fork semantics directly, this
+#          is genuinely macOS-only filesystem behavior, so it's now
+#          `#[cfg(target_os = "macos")]`-gated rather than "fixed" to compile
+#          the wrong thing on Linux.
+#        - Two tests asserted on the macOS-specific "full-copy capacity plan"
+#          message from a forced `clonefile` failure. Linux has no `clonefile`
+#          to fail, so `copy_or_clone` takes a different, already-correct
+#          branch with different (also correct) wording. Rather than gate the
+#          whole tests -- most of each one is genuine cross-platform coverage
+#          (disk import, ownership, backup retention) -- only the one
+#          platform-specific assertion in each became platform-aware, via a
+#          shared `assert_full_copy_confirmation_required` helper.
+#      Neither fix changes macOS behavior; both are additive (Linux) or purely
+#      test-scoping (macOS-only tests correctly marked as such).
+#
+# Do NOT add a Rust job that skips or tolerates a missing toolchain/headers: a
+# job that reports success having compiled nothing is worse than no job,
+# because it is counted as coverage (#1258, #1326). The `rust-units` job below
+# must fail loudly if the host is ever missing what it needs.
+name: SheepStation units (Linux)
+
+concurrency:
+  group: siliconsheep-units-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "SheepStation/**"
+      - ".github/workflows/siliconsheep-units.yml"
+      - "tools/check_rust_lease_isolation.py"
+      - "tools/test_check_rust_lease_isolation.py"
+      - "tools/rust-lease-isolation-allowlist.tsv"
+      - "!**/*.md"
+  pull_request:
+    paths:
+      - "SheepStation/**"
+      - ".github/workflows/siliconsheep-units.yml"
+      - "tools/check_rust_lease_isolation.py"
+      - "tools/test_check_rust_lease_isolation.py"
+      - "tools/rust-lease-isolation-allowlist.tsv"
+      - "!**/*.md"
+
+permissions:
+  contents: read
+
+jobs:
+  # Push to main only: skip the suites when this exact tree already passed them on a PR
+  # (tree-dedupe.yml states the rule and its limits).  Skipped on pull requests and manual
+  # dispatches, so they pay no extra job; `!cancelled()` below lets both jobs run when this
+  # job is skipped or fails.  Job-level `permissions` replaces the top-level `contents: read`
+  # default for this job only, leaving `units` and `rust-units` read-only on contents.
+  dedupe:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/tree-dedupe.yml
+    with:
+      workflow: siliconsheep-units.yml
+
+  units:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Both self-hosted runner instances run as the SAME OS user, sharing
+      # $HOME -- pnpm/action-setup's default `dest` (~/setup-pnpm) is one
+      # path both instances write to. Two jobs landing on different
+      # instances at once race on it (ENOTEMPTY on rmdir, measured on PR
+      # #1345). runner.temp is unique per instance, so pin dest there.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: SheepStation/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: SheepStation
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck and build frontend
+        working-directory: SheepStation
+        run: pnpm typecheck && pnpm vite:build
+      - name: No test seams in the production bundle
+        working-directory: SheepStation
+        run: pnpm check:production-seams
+      - name: Frontend unit tests (vitest)
+        working-directory: SheepStation
+        run: pnpm test:unit
+
+      # Source lint, no cargo build: fails when a Rust test takes a close-only TransitionLease
+      # outside the #2739 isolated-worker wrapper. That omission failed rust-units with EAGAIN
+      # three times as new tests landed (tools/check_rust_lease_isolation.py).
+      - name: Rust lease-isolation lint
+        run: |
+          python3 tools/check_rust_lease_isolation.py
+          python3 -m unittest tools/test_check_rust_lease_isolation.py
+
+  rust-units:
+    needs: dedupe
+    # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
+    # event_name, so pull_request_review* and any other PR-carrying event are covered too.
+    # Layer two only; the repo's fork-approval setting is the lock
+    # (.github/workflows/README.md#fork-pull-requests).
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, contabo]
+    timeout-minutes: 30
+    steps:
+      # gh-runner's rustup/cargo lives in ~/.cargo/bin, picked up by an
+      # interactive login shell's profile -- but the runner service invokes
+      # steps in a plain (non-login) shell, which never sources it. Extend
+      # GITHUB_PATH explicitly rather than relying on the user's shell
+      # profile, so this doesn't silently break if that profile ever changes.
+      - name: Put cargo on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      # See the `units` job above for why `dest` is pinned here.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: SheepStation/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: SheepStation
+        run: pnpm install --frozen-lockfile
+      # tauri::generate_context!() reads tauri.conf.json's frontendDist
+      # ("../dist") at compile time -- cargo test fails before running a
+      # single test if it's missing. Build only, no typecheck/vitest/
+      # production-seams: those are the `units` job's responsibility.
+      - name: Build frontend (cargo test needs ../dist to exist)
+        working-directory: SheepStation
+        run: pnpm vite:build
+      # Scope TMPDIR cleanly inside runner.temp (with cleanup on exit) and bound
+      # test threads so parallel VM-copy fixtures cannot exhaust host /tmp (ENOSPC).
+      - name: cargo test
+        working-directory: SheepStation/src-tauri
+        env:
+          TMPDIR: ${{ runner.temp }}/cargo-test-tmp
+        run: |
+          rm -rf "$TMPDIR"
+          mkdir -p "$TMPDIR"
+          cargo test -- --test-threads=2
+      - name: Clean test temp directory
+        if: always()
+        run: rm -rf "${{ runner.temp }}/cargo-test-tmp"

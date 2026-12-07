@@ -1,0 +1,28 @@
+[UI-AUTH] AF0-LIVE t_ms=0 phase=0 from=none to=0000
+[UI-AUTH] AF0-LIVE t_ms=2960 phase=0 from=0000 to=ffff
+[UI-AUTH] AF0-LIVE t_ms=19551 phase=0 from=ffff to=0000
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4133
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4147
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4152
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4174
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4185
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4185
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4196
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4196
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4207
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4229
+[APP] frontApp='DFA Server' modal=0 win=0x0 title='' ticks=4235
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4235
+[APP] frontApp='Drive Setup' modal=0 win=0x0 title='' ticks=4251
+[APP] frontApp='Drive Setup' modal=1 win=0xe8097b0 title='Drive Setup' ticks=4257
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4257
+[APP] frontApp='Drive Setup' modal=1 win=0xe8097b0 title='Drive Setup' ticks=4265
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=4266
+[UI-AUTH] AF0-LIVE HOLD t_ms=79600 phase=0 value=0000 samples=720
+[UI-AUTH] AF0-LIVE HOLD t_ms=139601 phase=0 value=0000 samples=729
+[APP] frontApp='Apple Software Restore' modal=0 win=0x0 title='' ticks=11068
+[APP] frontApp='Mac OS Install' modal=1 win=0xeb3dc40 title='' ticks=11069
+[APP] frontApp='Apple Software Restore' modal=1 win=0xde1aa80 title='Apple Software Restore Status' ticks=11075
+[UI-AUTH] AF0-LIVE HOLD t_ms=199641 phase=0 value=0000 samples=722
+[ATA] reads=12522525 writes=67828794 identify=12 init_params=2 read=8500 write=9513 set_features=6/8 sec_rd=43362 sec_wr=263815 bad_cmd=4 aborts=2 berr=0 order=EC@77>91@78>20@79:PASS geom=16/63 slave_sel=560 absent_slave_cmd=0 slave_cmd=18037 identify=12 init_params=2 read=8500 write=9513 sec_rd=43362 sec_wr=263815 status=0x50 cmd=0x00 irq=0 pending=0 raises=315928 lowers=315928 media_deferred=0 t
+[DUMP-DONE] atexit dumps complete

@@ -1,0 +1,75 @@
+[NM-TRACE] armed: _NMInstall/_NMRemove receipts via OS trap cells [0x578]/[0x57c] at the DR dispatch hook (read-only)
+[NM-TRACE] install rec=000e2060 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef178 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1f0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1f0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef220 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef220 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=001ef1b0 qtype=8 alert=0
+[NM-TRACE] remove rec=001ef1b0 qtype=8
+[NM-TRACE] install rec=009578a0 qtype=8 alert=0
+[NM-TRACE] install rec=00958700 qtype=8 alert=0
+[NM-TRACE] remove rec=00958700 qtype=8
+[NM-TRACE] remove rec=009578a0 qtype=8
+[NM-TRACE] remove rec=0097a2d8 qtype=0
+[NM-TRACE] install rec=0097aa70 qtype=8 alert=0
+[NM-TRACE] install rec=0097b100 qtype=8 alert=0
+[NM-TRACE] remove rec=0097b100 qtype=8
+[NM-TRACE] remove rec=0097aa70 qtype=8
+[NM-TRACE] remove rec=0097a978 qtype=0
+[NM-TRACE] install rec=00b5f6fc qtype=8 alert=1 len=120 text="An error occurred while trying to start up your AppleTalk connection.  The built-in LocalTalk port will be used instead."
+[NM-TRACE] install rec=0097e630 qtype=8 alert=0
+[NM-TRACE] remove rec=0097e630 qtype=8
+[NM-TRACE] install rec=0097e600 qtype=8 alert=0
+[NM-TRACE] remove rec=0097e600 qtype=8
+[NM-TRACE] install rec=0097dfe0 qtype=8 alert=0
+[NM-TRACE] remove rec=0097dfe0 qtype=8
+[NM-TRACE] install rec=0097dfe0 qtype=8 alert=0
+[NM-TRACE] remove rec=0097dfe0 qtype=8
+[NM-TRACE] install rec=0097ddc0 qtype=8 alert=0
+[NM-TRACE] remove rec=0097ddc0 qtype=8
+[NM-TRACE] install rec=0097ddc0 qtype=8 alert=0
+[NM-TRACE] remove rec=0097ddc0 qtype=8
+[NM-TRACE] install rec=003298a0 qtype=8 alert=0
+[NM-TRACE] install rec=009c65a0 qtype=8 alert=0
+[NM-TRACE] install rec=00bf2a50 qtype=8 alert=0
+[NM-TRACE] remove rec=0094bdd8 qtype=8
+[NM-TRACE] remove rec=00c3a428 qtype=62068
+[APP] frontApp='Finder' modal=0 win=0x83c3a0 title='Desktop' ticks=1404
+[NM-QUEUE] armed: Notification Manager queue (header pointer at [0x0b60]) read at guest idle and at the host shutdown request (read-only; no dispatch observer)
+[NM-QUEUE] identity=verified handler=001f9ed0 routine=001f9dd4 hdr=0008dbd0
+[NM-QUEUE] seen rec=000e2060 qtype=8 alert=0
+[NM-QUEUE] seen rec=00b5f6fc qtype=8 alert=1 len=120 text="An error occurred while trying to start up your AppleTalk connection.  The built-in LocalTalk port will be used instead."
+[NM-QUEUE] seen rec=003298a0 qtype=8 alert=0
+[NM-QUEUE] seen rec=009c65a0 qtype=8 alert=0
+[NM-QUEUE] seen rec=00bf2a50 qtype=8 alert=0
+[NM-TRACE] remove rec=000e2060 qtype=8
+[NM-QUEUE] gone rec=000e2060
+[NM-TRACE] remove rec=003298a0 qtype=8
+[NM-QUEUE] gone rec=003298a0
+[NM-TRACE] remove rec=009c65a0 qtype=8
+[NM-QUEUE] gone rec=009c65a0
+[NM-TRACE] remove rec=00bf2a50 qtype=8
+[APP] frontApp='Finder' modal=0 win=0x9de7a0 title='Mac OS 9.2.2' ticks=1430
+[NM-QUEUE] gone rec=00bf2a50
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=1524 (25.4s)
+[NM-QUEUE] request-record rec=00b5f6fc qtype=8 alert=1 len=120 text="An error occurred while trying to start up your AppleTalk connection.  The built-in LocalTalk port will be used instead."
+[NM-QUEUE] request polls=1528 records=1 alerts=1 seen=5
+[BOOT] host shutdown requested — ADB Power key down
+[APP] frontApp='Finder' modal=1 win=0x9de9e0 title='' ticks=1853
+[APP] frontApp='Finder' modal=0 win=0x9de7a0 title='Mac OS 9.2.2' ticks=1894
+[NM-QUEUE] summary polls=1613 seen=5 alerts=1 malformed=0 requests=1
+[NM-TRACE] summary installs=24 alerts=1 removes=28 refused=0
+[JIT-FASTPATH] when=exit state=OFF probe_hits=0 probe_miss_mask=143897365 mask_miss_pct=100.0 held_now=NM_TRACE held_while_off=NM_TRACE off_checks=6: a dispatch observer is armed, so every JIT block returns to the C dispatcher and the inline jump cache cannot hit; the guest runs slower than the product does.  Do not use this run as a speed baseline.  Bit names: ns_dispatch_observe.h; see SheepShaver/docs/DIAGNOSTICS.md "JIT fast path"

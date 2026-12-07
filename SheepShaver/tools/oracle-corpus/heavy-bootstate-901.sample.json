@@ -1,0 +1,97 @@
+{
+  "_meta": {
+    "what": "HEAVY boot-state vector (3 milestones) captured via NS_M18_BOOTSTATE at the #201 accl park.",
+    "why": "Offline input for `make bootstate-diff` (the #201-class detector), like of-audit's committed HEAVY captures. Diffs against oracle-corpus/heap-diff-901.json.",
+    "source": "ss-slot-boot HEAVY 8-gate boot + NS_M18_BOOTSTATE, 2026-07-11 (feat/bootstate-detector).",
+    "provenance": "MEASURED (not synthetic). Refresh: tools/ss-slot-boot.sh --label bootstate --timeout 50 --env '<8 HEAVY gates> NS_M18_BOOTSTATE=/tmp/heavy-bs.json' then copy the JSON here.",
+    "spec": "docs/archive/2026-07/planning/newsheep/2026-07-11-bootstate-divergence-detector.md"
+  },
+  "capture": "heavy-bootstate",
+  "_schema": "ns_bootstate/1 \u2014 diff via SheepShaver/tools/ss-bootstate-diff.py vs oracle-corpus/heap-diff-901.json",
+  "milestones": [
+    {
+      "id": "dr68k-start",
+      "lowmem": {
+        "SysZone_0x2a6": "0x00000000",
+        "TheZone_0x118": "0x7c2ff120",
+        "ApplZone_0x2aa": "0x00000000",
+        "MemTop_0x108": "0x7c3143a6",
+        "ExpandMem_0x2b6": "0x00000000",
+        "Ticks_0x16a": "0x00000000"
+      },
+      "syszone_ptr": "0x00000000",
+      "syszone_header": {
+        "bkLim_+0x00": "0xffffffff",
+        "hFstFree_+0x08": "0xffffffff",
+        "zcbFree_+0x0c": "0xffffffff",
+        "gzProc_+0x10": "0xffffffff",
+        "lo_+0x18": "0xffffffff",
+        "free_head_+0x20": "0xffffffff",
+        "Lchild_+0x24": "0xffffffff",
+        "hi_+0x40": "0xffffffff"
+      },
+      "_derived": {
+        "extent_bytes": -1,
+        "zcbFree_bytes": -1
+      }
+    },
+    {
+      "id": "zone-built",
+      "lowmem": {
+        "SysZone_0x2a6": "0x10000000",
+        "TheZone_0x118": "0x10000000",
+        "ApplZone_0x2aa": "0xffffffff",
+        "MemTop_0x108": "0x20000000",
+        "ExpandMem_0x2b6": "0xffffffff",
+        "Ticks_0x16a": "0x00000000"
+      },
+      "syszone_ptr": "0x10000000",
+      "syszone_header": {
+        "bkLim_+0x00": "0x100017f0",
+        "hFstFree_+0x08": "0x1000028c",
+        "zcbFree_+0x0c": "0x00001550",
+        "gzProc_+0x10": "0x00000000",
+        "lo_+0x18": "0x10000080",
+        "free_head_+0x20": "0x00000000",
+        "Lchild_+0x24": "0x00000000",
+        "hi_+0x40": "0x100017e0"
+      },
+      "_derived": {
+        "extent_bytes": 6128,
+        "zcbFree_bytes": 5456
+      }
+    },
+    {
+      "id": "terminal-park",
+      "scalars": {
+        "program_max": 8,
+        "dr68k": 1,
+        "dec_expiries": 60,
+        "irq_fired": 2
+      },
+      "lowmem": {
+        "SysZone_0x2a6": "0x10000000",
+        "TheZone_0x118": "0x10000000",
+        "ApplZone_0x2aa": "0x10000000",
+        "MemTop_0x108": "0x20000000",
+        "ExpandMem_0x2b6": "0x10043450",
+        "Ticks_0x16a": "0x00000b6c"
+      },
+      "syszone_ptr": "0x10000000",
+      "syszone_header": {
+        "bkLim_+0x00": "0x10015890",
+        "hFstFree_+0x08": "0x1000fc7c",
+        "zcbFree_+0x0c": "0x00000830",
+        "gzProc_+0x10": "0x00000000",
+        "lo_+0x18": "0x10000080",
+        "free_head_+0x20": "0x00000000",
+        "Lchild_+0x24": "0x10003a30",
+        "hi_+0x40": "0x10015880"
+      },
+      "_derived": {
+        "extent_bytes": 88208,
+        "zcbFree_bytes": 2096
+      }
+    }
+  ]
+}

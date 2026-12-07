@@ -1,0 +1,12 @@
+# excerpt of /tmp/ss-slots/slot8/runs/20260924-033158.22827/boot.log -- only lines the ns-load-ab classifier reads, original order
+[VIRT-TICK] ARMED mode=icount units_per_tick=100000 (default; nominal 60.15 Hz per 6015000 units = one NOMINAL GUEST SECOND, not wall time).  The CPU thread delivers the 60 Hz interrupt raise, 0x16a, 0x20c and the synthetic PIC tick; DEC/TB, pump timers, HLE Time Manager, ADB, audio and display stay host-paced.
+[RTC-EPOCH] ARMED NS_RTC_EPOCH=3061152000 (0xb6757900 Mac seconds) replaces the host time(NULL) guest RTC seed; rate still follows the guest clock
+[SYSV] osVersion=0x0921 (9.2.1)
+[BOOT] idle frontApp='Finder' modal=0 win=0x833ea0 title='Desktop' menubar=20 ticks=2493 (41.5s)
+[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=2613 (43.5s)
+[DETLOG] BUDGET reached at cpu_record=800000 ord legacy-jit=237526336 cached-interp=13946289 ijit=0 interp-insn=349895; requesting clean stop
+[DETLOG] WROTE /tmp/ss-slots/slot8/runs/20260924-033158.22827/detlog.bin end=BUDGET cpu_stored=800000 cpu_seen=800000 cpu_dropped=0 cpu_after_stop=0 host_stored=91010 host_dropped=0
+[RATE-HEALTH] windows=77 span_s=77.971 blocks=251315000 overall_blocks_per_s=3223166
+[RATE-HEALTH] cpu_per_wall mean=0.274 min=0.070 max=1.006 overall=0.274 (denominator=77 windows; RUSAGE_SELF, all threads)
+[VIRT-TICK] REPORT work=1411704884 units_per_tick=100000 deadlines=14117 delivered=14117 inhibited=0 spurious=0 warps=8495 warp_units=793002765 lanes jit-body=604405935 cached-blk=13946289 ijit=0 interp-insn=349895 sum_check=OK
+[DUMP-DONE] atexit dumps complete

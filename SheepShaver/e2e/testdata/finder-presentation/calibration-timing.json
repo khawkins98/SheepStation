@@ -1,0 +1,31 @@
+{
+  "binary_identity": {
+    "sha256": "f01dd327f5f283b5761944f88706c77b0d5cf62d46aa74ff8a86885ad410bacf",
+    "size": 4421048
+  },
+  "binary_identity_after": {
+    "sha256": "f01dd327f5f283b5761944f88706c77b0d5cf62d46aa74ff8a86885ad410bacf",
+    "size": 4421048
+  },
+  "boot_sig": "3d63ebf5ab5a",
+  "git_head": "19baf42998f90555a4a67ef11ef05dd3f8cfc6e2",
+  "guest_clock": {
+    "owner": "guest",
+    "rate_hz": 60.151,
+    "timescale": 1,
+    "valid": true
+  },
+  "profile": "newworld-e2e",
+  "schema_version": 1,
+  "verdict": "PASS",
+  "visual": {
+    "sdl2_dirty_producer": {
+      "count": 80,
+      "h": 64,
+      "w": 64,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "wrapper_exit": 0
+}

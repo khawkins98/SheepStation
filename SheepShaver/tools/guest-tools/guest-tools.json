@@ -1,0 +1,223 @@
+{
+  "schema": "sheepstation-guest-tools/1",
+  "disc_version": 2,
+  "volume_name": "SheepStation Guest Tools",
+  "wizard": {
+    "name": "Setup Guest Tools",
+    "artifact": "setup-guest-tools",
+    "type": "APPL",
+    "creator": "NSGT"
+  },
+  "components": [
+    {
+      "id": "secure-web-certificate",
+      "name": "Secure Web Certificate",
+      "version": 1,
+      "description": "Installs the SheepStation certificate in Netscape Navigator and Internet Explorer for https:// sites via SheepSSL.",
+      "folder": "Secure Web Certificate",
+      "wizard_order": 10,
+      "wizard_default": true,
+      "wizard_entry": "Install Certificate",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Secure Web Certificate folder and double-click \"Install Certificate\" to set up both Netscape Navigator and Internet Explorer (or choose one).",
+      "guide_url": "http://10.0.2.2:4430/",
+      "applies_when": "sheepssl-on",
+      "not_applicable_note": "SheepSSL is off for this Mac, so the certificate is not used yet. Installing it is harmless; turn on SheepSSL in Networking to use it.",
+      "files": [
+        {
+          "name": "Install Certificate",
+          "artifact": "install-certificate",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Install in Netscape",
+          "source": "secure-web-certificate/install-in-netscape.html",
+          "line_endings": "crlf",
+          "type": "TEXT",
+          "creator": "MOSS"
+        },
+        {
+          "name": "Install in Internet Explorer",
+          "source": "secure-web-certificate/install-in-internet-explorer.html",
+          "line_endings": "crlf",
+          "type": "TEXT",
+          "creator": "MSIE"
+        },
+        {
+          "name": "Read Me",
+          "source": "secure-web-certificate/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        },
+        {
+          "name": "SheepStation CA.crt",
+          "host": "sheepssl-ca-der",
+          "reserve_bytes": 8192,
+          "type": "BINA",
+          "creator": "????"
+        },
+        {
+          "name": "Fingerprints",
+          "host": "sheepssl-ca-fingerprints",
+          "reserve_bytes": 1024,
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "classic-web-starter",
+      "name": "Classic Web Starter",
+      "version": 1,
+      "description": "Classic-HTML start page and bookmarks for Netscape Navigator 4.77 and Internet Explorer 5.",
+      "folder": "Classic Web Starter",
+      "instructions": "Open the Classic Web Starter folder and double-click \"Open Start Page\" (or open \"Start Page.html\" directly), or import \"Bookmarks.html\".",
+      "files": [
+        {
+          "name": "Open Start Page",
+          "artifact": "open-start-page",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Start Page.html",
+          "source": "classic-web-starter/start-page.html",
+          "line_endings": "crlf",
+          "type": "TEXT",
+          "creator": "MOSS"
+        },
+        {
+          "name": "Bookmarks.html",
+          "source": "classic-web-starter/bookmarks.html",
+          "line_endings": "crlf",
+          "type": "TEXT",
+          "creator": "MOSS"
+        },
+        {
+          "name": "Read Me",
+          "source": "classic-web-starter/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "set-time-zone",
+      "name": "Set Time Zone",
+      "version": 1,
+      "description": "Sets this Mac's time zone and Daylight Saving Time to match the host computer.",
+      "folder": "Set Time Zone",
+      "wizard_order": 20,
+      "wizard_default": true,
+      "wizard_entry": "Set Time Zone",
+      "wizard_mode": "run",
+      "instructions": "Open the Set Time Zone folder and double-click \"Set Time Zone\", then confirm the change.",
+      "files": [
+        {
+          "name": "Set Time Zone",
+          "artifact": "set-time-zone",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Host Time Zone",
+          "host": "host-timezone",
+          "reserve_bytes": 512,
+          "type": "TEXT",
+          "creator": "ttxt"
+        },
+        {
+          "name": "Read Me",
+          "source": "set-time-zone/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "network-check",
+      "name": "Network Check",
+      "version": 1,
+      "description": "Checks Open Transport IP, router, DNS, and SheepSSL bridge reachability, with a shortcut to TCP/IP.",
+      "folder": "Network Check",
+      "wizard_order": 30,
+      "wizard_default": true,
+      "wizard_entry": "Network Check",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Network Check folder and double-click \"Network Check\" to check IP, DNS, and 10.0.2.2:4430.",
+      "files": [
+        {
+          "name": "Network Check",
+          "artifact": "network-check",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "network-check/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "shared-folder-helper",
+      "name": "Shared Folder Helper",
+      "version": 1,
+      "description": "Opens the shared folder (Unix) in the Finder or puts an alias on the Desktop or Apple Menu.",
+      "folder": "Shared Folder Helper",
+      "wizard_order": 40,
+      "wizard_default": true,
+      "wizard_entry": "Shared Folder Helper",
+      "wizard_mode": "run",
+      "instructions": "Open the Shared Folder Helper folder and double-click \"Shared Folder Helper\" to open Unix or make an alias.",
+      "files": [
+        {
+          "name": "Shared Folder Helper",
+          "artifact": "shared-folder-helper",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "shared-folder-helper/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "guest-system-report",
+      "name": "Guest System Report",
+      "version": 1,
+      "description": "Writes a read-only summary of Mac OS, memory, display, network, volumes, and time zone settings on the Desktop.",
+      "folder": "Guest System Report",
+      "wizard_order": 50,
+      "wizard_default": false,
+      "wizard_entry": "Guest System Report",
+      "wizard_mode": "run",
+      "instructions": "Open the Guest System Report folder and double-click \"Guest System Report\" to save a read-only diagnostic summary on your Desktop.",
+      "files": [
+        {
+          "name": "Guest System Report",
+          "artifact": "guest-system-report",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "guest-system-report/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    }
+  ]
+}
