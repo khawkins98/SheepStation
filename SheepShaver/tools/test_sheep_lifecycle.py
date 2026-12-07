@@ -14,7 +14,7 @@ import unittest
 from sheeplib import lifecycle, profiles
 
 CUTOVER_921 = (
-    "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1636, "
+    "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, writes=1637, "
     "runtime publications=9, legacy-mutators=skipped, identity=ec86128e, "
     "adb=502fd750/500098a2, ticks-r24=5000bbd2, "
     "exc=1:50315624-50315640/503244e4-50324528, sony=00000000"

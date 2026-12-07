@@ -1572,6 +1572,16 @@ HISTORICAL_ROM_CUTOVER_RECORDS = {
         "exc=1:50315624-50315640/503244e4-50324528, sony=00000000"
     ),
 }
+# Retain the frozen #974 evidence above. The appended mount reservation adds
+# one site/write to each current family contract; guest-OS/media rules stay fixed.
+CURRENT_ROM_CUTOVER_RECORDS = {
+    profile: record.replace("sealed plan 87/87", "sealed plan 88/88")
+        .replace("writes=1636", "writes=1637")
+        .replace("writes=1811", "writes=1812")
+    for profile, record in HISTORICAL_ROM_CUTOVER_RECORDS.items()
+}
+CURRENT_PINNED_CUTOVER_RECORD = CURRENT_ROM_CUTOVER_RECORDS["newworld-e2e"]
+
 HISTORICAL_PROFILE_SYSV_MARKERS = {
     "newworld-e2e": "[SYSV] osVersion=0x0921",
     "newworld-e2e-idlewait-off": "[SYSV] osVersion=0x0921",
@@ -1595,13 +1605,13 @@ HISTORICAL_PROFILE_CONTRACTS = {
 }
 
 
-def test_profile_derivation_reproduces_every_historical_table_exactly():
-    """#974 migration proof: the supported profiles assert exactly what they asserted."""
+def test_profile_derivation_preserves_guest_os_and_current_cutover_contracts():
+    """Preserve #974 OS/media rules while asserting the current catalog postimage."""
     for profile, marker in HISTORICAL_PROFILE_SYSV_MARKERS.items():
         lifecycle = run_newworld.profile_lifecycle(profile)
         assert lifecycle is not None
         assert lifecycle.sysv_marker == marker
-        assert lifecycle.cutover_record == HISTORICAL_ROM_CUTOVER_RECORDS[profile]
+        assert lifecycle.cutover_record == CURRENT_ROM_CUTOVER_RECORDS[profile]
     for profile, asset in HISTORICAL_PROFILE_MEDIA_ASSETS.items():
         assert run_newworld.media_asset_for(profile) == asset
     for profile, filename in HISTORICAL_PROFILE_CONTRACTS.items():
@@ -1671,7 +1681,7 @@ def test_rom_cutover_contract_requires_one_ordered_exclusive_commit():
     def cutover_error(text):
         return run_newworld.rom_cutover_contract_error(text, "newworld-e2e")
 
-    committed = HISTORICAL_PINNED_CUTOVER_RECORD
+    committed = CURRENT_PINNED_CUTOVER_RECORD
     sysv = "[SYSV] osVersion=0x0921"
     ready = "[READY] desktop settled"
     assert cutover_error(
@@ -1681,7 +1691,7 @@ def test_rom_cutover_contract_requires_one_ordered_exclusive_commit():
     assert cutover_error(
         "\n".join((committed, committed, sysv, ready))) is not None
     assert cutover_error(
-        "\n".join((committed.replace("writes=1636", "writes=1"), sysv, ready))) is not None
+        "\n".join((committed.replace("writes=1637", "writes=1"), sysv, ready))) is not None
     assert cutover_error(
         "\n".join((committed.replace("identity=ec86128e", "identity=00000000"),
                     sysv, ready))) is not None
@@ -1698,7 +1708,7 @@ def test_rom_cutover_contract_requires_one_ordered_exclusive_commit():
 
 def test_each_admitted_profile_has_an_exact_ordered_cutover_contract():
     ready = "[READY] desktop settled"
-    for profile, committed in HISTORICAL_ROM_CUTOVER_RECORDS.items():
+    for profile, committed in CURRENT_ROM_CUTOVER_RECORDS.items():
         sysv = HISTORICAL_PROFILE_SYSV_MARKERS[profile]
         assert run_newworld.rom_cutover_contract_error(
             "\n".join((committed, sysv, ready)), profile) is None
@@ -1707,14 +1717,14 @@ def test_each_admitted_profile_has_an_exact_ordered_cutover_contract():
         # A profile that declares no cutover record cannot be passed by another's.
         assert run_newworld.rom_cutover_contract_error(
             "\n".join((committed, sysv, ready)), "heavy-baseline") is not None
-    v24 = HISTORICAL_ROM_CUTOVER_RECORDS["newworld-e2e-v0224"]
-    v28 = HISTORICAL_ROM_CUTOVER_RECORDS["newworld-e2e-v0228"]
+    v24 = CURRENT_ROM_CUTOVER_RECORDS["newworld-e2e-v0224"]
+    v28 = CURRENT_ROM_CUTOVER_RECORDS["newworld-e2e-v0228"]
     assert run_newworld.rom_cutover_contract_error(
         "\n".join((v28, "[SYSV] osVersion=0x0922", ready)),
         "newworld-e2e-v0224") is not None
     assert "ticks-r24=5000bb02" in v24
-    assert (HISTORICAL_ROM_CUTOVER_RECORDS["newworld-e2e-idlewait-off"] ==
-            HISTORICAL_PINNED_CUTOVER_RECORD)
+    assert (CURRENT_ROM_CUTOVER_RECORDS["newworld-e2e-idlewait-off"] ==
+            CURRENT_PINNED_CUTOVER_RECORD)
     assert run_newworld.media_asset_for("newworld-e2e-idlewait-off") == "iso-921"
 
 
@@ -1774,7 +1784,7 @@ def test_newclassic_iso_922_guest_clock_na_and_non_newclassic_fail_closed(
     boot_log_lines = [
         "[ARCHITECTURE] architecture=newclassic source=pref"
         if profile == "newclassic-iso-922"
-        else HISTORICAL_ROM_CUTOVER_RECORDS["newworld-e2e-v0228"],
+        else CURRENT_ROM_CUTOVER_RECORDS["newworld-e2e-v0228"],
         "[SYSV] osVersion=0x0922",
         "[PK-SYSV] DSErr[$AF0]=0000 clean t=5.0s",
         "[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=500 (8.3s)",

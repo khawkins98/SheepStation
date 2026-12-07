@@ -33,6 +33,23 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertTrue(V0221_GOLDEN_FIXTURE.is_file(),
                         f"Missing v02.21 golden report fixture at {V0221_GOLDEN_FIXTURE}")
 
+    def test_owned_rom_production_cutover_manifests(self):
+        """Private apply must also satisfy the independent production hash guard."""
+        witnesses = [V0213_WITNESS, V0221_WITNESS,
+            Path("/Users/Shared/macemu/newworld-roms/2001-07-30 - Mac OS ROM 8.4.rom"),
+            Path("/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom"),
+            Path("/Users/Shared/macemu/newworld-roms/Mac OS ROM 9.2.2 Universal.rom")]
+        available = [str(path) for path in witnesses if path.is_file()]
+        if not available:
+            self.skipTest("exact proprietary manifest witnesses are not staged")
+        subprocess.run(["make", "-C", str(ROM_INSPECT_BIN.parent),
+                        "test_rom_cutover_manifest"], check=True, capture_output=True,
+                       text=True, timeout=120)
+        result = subprocess.run([str(ROM_INSPECT_BIN.parent / "test_rom_cutover_manifest"),
+                                 *available], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("REFUSED", result.stdout)
+
     def test_classifier_cli_exit_codes(self):
         """Test exit code 5 for valid un-admitted ROM fixture and exit code 2 for missing/invalid file."""
         # Valid un-admitted ROM container returns exit 5
@@ -48,13 +65,13 @@ class TestRomVariantClassifier(unittest.TestCase):
         res = subprocess.run([str(ROM_INSPECT_BIN), str(ROM_FIXTURE), "--classify-rom"], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 5)
         self.assertIn("=== ROM Variant Classification Report (schema: slice16-v1) ===", res.stdout)
-        self.assertIn("Byte sites total:    87", res.stdout)
-        self.assertIn("=== Site-by-Site Classification Details (87 sites) ===", res.stdout)
+        self.assertIn("Byte sites total:    88", res.stdout)
+        self.assertIn("=== Site-by-Site Classification Details (88 sites) ===", res.stdout)
         self.assertIn("site adb-native-completion", res.stdout)
         self.assertIn("site patch68k-sound-policy", res.stdout)
 
-    def test_classifier_json_structure_and_87_sites(self):
-        """Test JSON output schema and 87 site records."""
+    def test_classifier_json_structure_and_88_sites(self):
+        """Test JSON output schema and 88 site records."""
         res = subprocess.run([sys.executable, str(CLASSIFIER_SCRIPT), str(ROM_FIXTURE), "--json"], capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 5)
 
@@ -88,10 +105,10 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertEqual(len(trampoline.get("load_segments", [])), 2)
 
         self.assertIn("summary", data)
-        self.assertEqual(data["summary"].get("total_sites"), 87)
+        self.assertEqual(data["summary"].get("total_sites"), 88)
 
         site_details = data.get("site_details", [])
-        self.assertEqual(len(site_details), 87, f"Expected 87 site details records, got {len(site_details)}")
+        self.assertEqual(len(site_details), 88, f"Expected 88 site details records, got {len(site_details)}")
 
         # Verify key fields in site details
         for site in site_details:
@@ -104,7 +121,7 @@ class TestRomVariantClassifier(unittest.TestCase):
             self.assertIn(site["status"], ("matched", "drifted", "missing", "non-derivable"))
 
     def test_golden_fixture_equality(self):
-        """Test golden JSON fixture matches classifier output exactly across all 87 site records."""
+        """Test golden JSON fixture matches classifier output exactly across all 88 site records."""
         res = subprocess.run([sys.executable, str(CLASSIFIER_SCRIPT), str(ROM_FIXTURE), "--json"], capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 5)
 
@@ -118,7 +135,7 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertEqual(actual_json["site_details"], golden_json["site_details"])
 
     def test_v0213_real_generated_fixture(self):
-        """The selected real witness pins an admitted, fully matched 87-record report."""
+        """The selected real witness pins an admitted, fully matched 88-record report."""
         report = json.loads(V0213_GOLDEN_FIXTURE.read_text())
         self.assertEqual(report["provenance"], {
             "file_path": "MacOS-ROM-9.0.4-G4-extracted.rom",
@@ -131,10 +148,10 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertEqual(report["artifact_identity"]["nanokernel"]["version_label"], "v02.13")
         self.assertEqual(report["artifact_identity"]["trampoline"]["fnv1a64"],
                          "a1cdc1298d48e1c8")
-        self.assertEqual(report["summary"]["matched_sites"], 87)
+        self.assertEqual(report["summary"]["matched_sites"], 88)
         self.assertEqual(report["summary"]["global_errors"], [])
         self.assertEqual(report["summary"]["admission_status"], "ADMITTED")
-        self.assertEqual(len(report["site_details"]), 87)
+        self.assertEqual(len(report["site_details"]), 88)
         self.assertTrue(all(site["status"] == "matched" for site in report["site_details"]))
         run_diags = next(site for site in report["site_details"]
                          if site["name"] == "patch68k-run-diags")
@@ -156,7 +173,7 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout), json.loads(V0213_GOLDEN_FIXTURE.read_text()))
 
     def test_v0221_witness_matches_golden_report(self):
-        """NanoKernel v02.21 (Mac OS 9.1) regenerates its frozen 87/87 report."""
+        """NanoKernel v02.21 (Mac OS 9.1) regenerates its frozen 88/88 report."""
         if not V0221_WITNESS.is_file():
             self.skipTest("exact proprietary v02.21 witness is not staged")
         res = subprocess.run(
@@ -168,7 +185,7 @@ class TestRomVariantClassifier(unittest.TestCase):
         self.assertEqual(data, json.loads(V0221_GOLDEN_FIXTURE.read_text()))
         summary = data["summary"]
         self.assertEqual(summary["admission_status"], "ADMITTED")
-        self.assertEqual(summary["matched_sites"], 87)
+        self.assertEqual(summary["matched_sites"], 88)
         self.assertEqual(summary["category_c_drifted"], 0)
         self.assertEqual(summary["category_d_non_derivable"], 0)
         self.assertTrue(all(site["status"] == "matched"

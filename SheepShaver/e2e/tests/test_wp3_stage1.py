@@ -387,7 +387,7 @@ def test_pre_ready_difference_requires_an_admitted_arm(tmp_path, monkeypatch, ru
         "[ARCHITECTURE] architecture=coherent source=prefs rom=v02.28 vm=off xlate=requested ok",
         f"[WP3] stages={'none' if runtime_state == 'wrong-stage' else trial.TREATMENT} default_on=1",
         f"[ROMPATCH] NewWorld ROM identity container-md5={trial.ROM_MD5} (v02.28)",
-        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, legacy-mutators=skipped, identity=ecc6f29a,",
+        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, legacy-mutators=skipped, identity=ecc6f29a,",
         "[SYSV] osVersion=0x0922 (9.2.2)",
         "[VM-STATE] policy=hybrid source=NS_M18_GUEST_VM_OFF=1 default_here=guest-controlled (#1897, #3451)",
         "[VM-STATE] state=hybrid",
@@ -532,7 +532,7 @@ def test_action_markers_must_follow_production_order():
 CONTROL_RUNTIME_LOG = ("[ARCHITECTURE] architecture=coherent source=prefs rom=v02.28 vm=off xlate=requested ok\n"
            "[WP3] stages=none default_on=1\n"
            f"[ROMPATCH] NewWorld ROM identity container-md5={trial.ROM_MD5} (v02.28)\n"
-           "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, legacy-mutators=skipped, identity=ecc6f29a,\n"
+           "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, legacy-mutators=skipped, identity=ecc6f29a,\n"
            "[SYSV] osVersion=0x0922 (9.2.2)\n[VM-STATE] policy=hybrid source=NS_M18_GUEST_VM_OFF=1 (#1897, #3451)\n"
            "[VM-STATE] state=hybrid\n[VM-STATE] decision=declined\n"
            "[NVRAM-NATIVE-WIRE] OWNER admitted generation=1\n"

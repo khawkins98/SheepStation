@@ -1244,10 +1244,8 @@ bool PatchROM(void)
                     profile.coherent_guest_pagemap && profile.ram_size == 0x20000000u);
 		/* An armed profile needs an identity-specific postimage manifest. The
 		 * default manifest must never be silently widened to bless a changed ROM. */
-        const bool mirror_manifest_matches = profile.coherent_guest_pagemap ?
-            rom_compat_coherent_ram_mirror_manifest_matches(plan, rom_identity) :
-            (expected_mirror_fnv1a64 != 0 &&
-             plan.expected_high_memory_mirror_fnv1a64() == expected_mirror_fnv1a64);
+        const bool mirror_manifest_matches =
+            rom_compat_cutover_mirror_manifest_matches(plan, rom_identity);
         if (!mirror_manifest_matches) {
             if (profile.coherent_guest_pagemap)
                 fprintf(stderr, "[ROM-COMPAT-CUTOVER] REFUSED: capacity-dependent mirror failed canonical v02.28 manifest verification\n");
@@ -1357,10 +1355,11 @@ bool PatchROM(void)
 			        "checksum=%08x offset=0193c0 bytes=4e56fc5848e71f38\n",
 			        rom_checksum);
 		fprintf(stderr,
-		        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=%lu, "
+		        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan %lu/%lu, writes=%lu, "
 		        "runtime publications=9, legacy-mutators=skipped, identity=%08x, "
 		        "adb=%08x/%08x, ticks-r24=%08x, exc=%u:%08x-%08x/%08x-%08x, "
 		        "sony=%08x\n",
+		        (unsigned long)plan.sites().size(), (unsigned long)plan.required_site_count(),
 		        (unsigned long)private_result.applied_write_count(), rom_checksum,
 		        production_runtime.adb_hle_completion_proc(),
 		        production_runtime.adb_native_completion_proc(),
@@ -1455,8 +1454,9 @@ bool PatchROM(void)
 		parity_write_count = private_result.applied_write_count();
 		parity_expected_runtime = private_result.runtime_manifest();
 		fprintf(stderr,
-		        "[ROM-COMPAT-PARITY] ARMED: sealed plan 87/87, private writes=%lu, "
+		        "[ROM-COMPAT-PARITY] ARMED: sealed plan %lu/%lu, private writes=%lu, "
 		        "runtime publications=9, source/container/profile exact\n",
+		        (unsigned long)plan.sites().size(), (unsigned long)plan.required_site_count(),
 		        (unsigned long)parity_write_count);
 		/* From this point onward, a production preflight/mutator/comparison
 		 * failure is a real FAIL, not a rejected diagnostic prerequisite. */

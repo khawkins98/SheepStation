@@ -17,4 +17,4 @@ ENV='NS_M18_V0213_INTERRUPT_ATTACH=1 NS_M18_V0213_INTERRUPT_HELPER=1 NS_M18_V021
 LABEL='newworld-e2e-v0221'
 ASSETS='rom-newworld-91-v0221 iso-91'
 ATA_IMAGE=disk-ata-91
-EXPECT='[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1811, runtime publications=9, legacy-mutators=skipped, identity=e20aa0d0, adb=502fd750/5000a512, ticks-r24=5000c7a2, exc=1:503150c4-503150e0/503228ac-503228f0, sony=00000000;;[SYSV] osVersion=0x0910;;[READY] desktop settled;;[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.;;[DUMP-DONE] atexit dumps complete'
+EXPECT='[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, writes=1812, runtime publications=9, legacy-mutators=skipped, identity=e20aa0d0, adb=502fd750/5000a512, ticks-r24=5000c7a2, exc=1:503150c4-503150e0/503228ac-503228f0, sony=00000000;;[SYSV] osVersion=0x0910;;[READY] desktop settled;;[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.;;[DUMP-DONE] atexit dumps complete'

@@ -76,13 +76,16 @@
 #define TRAMP_ASSET_FNV1A64_V0224 0xd48d6ab1eca34849ULL
 #define TRAMP_ASSET_FNV1A64_V0227 0xd48d6ab1eca34849ULL
 #define TRAMP_ASSET_FNV1A64_V0228 0x050d80953a957ecdULL
-#define TRAMP_MIRROR_FNV1A64_V0213 0x18422a45c4b8df48ULL
-#define TRAMP_MIRROR_FNV1A64_V0221 0xa5f4cc48a05bbddfULL
-#define TRAMP_MIRROR_FNV1A64_V0224 0x68b10c9c9a1e9d47ULL
-#define TRAMP_MIRROR_FNV1A64_V0227 0x915b36b3018c77f5ULL
-#define TRAMP_MIRROR_FNV1A64_V0228 0x54583e4ae8b707b9ULL
+// Complete postimages regenerated with the appended runtime-mount EmulOp.
+// The extra high-ROM dispatcher row changes every admitted family mirror.
+#define TRAMP_MIRROR_FNV1A64_V0213 0x4ace6d87a951219cULL
+#define TRAMP_MIRROR_FNV1A64_V0221 0x80b4cd2a3e99cd6bULL
+#define TRAMP_MIRROR_FNV1A64_V0224 0xef8d9b32a3076ca3ULL
+#define TRAMP_MIRROR_FNV1A64_V0227 0xea616d535c4d767dULL
+#define TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M 0xed65e7e1fe61c737ULL
+#define TRAMP_MIRROR_FNV1A64_V0228 0x1c021a571a2b32a9ULL
 // Exact source/closed-plan derivation for the 512 MiB Coherent aperture profile.
-#define TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M 0x8c3afc8a50b263ccULL
+#define TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M 0xbc5ee7460a3b0a58ULL
 
 /* NanoKernel v02.21 (the Mac OS ROM shipped with Mac OS 9.1) uses the measured
  * launch geometry below. Its exact decoded/container/ELF identities and the

@@ -414,7 +414,7 @@ int main(int argc, char **argv)
 		}
 		printf("Private apply: %s", applied.committed() ? "COMMITTED" : "REFUSED");
 		if (applied.committed()) {
-			printf(" — %lu writes and 8 runtime publications staged atomically in an isolated %lu-byte image; input unchanged.\n",
+			printf(" — %lu writes and 9 runtime publications staged atomically in an isolated %lu-byte image; input unchanged.\n",
 			       (unsigned long)applied.applied_write_count(),
 			       (unsigned long)applied.image().size());
 		} else {

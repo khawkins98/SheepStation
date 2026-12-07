@@ -5762,6 +5762,20 @@ static inline bool rom_compat_coherent_ram_mirror_manifest_matches(
         rom_compat_fnv1a64(mirror.data(), mirror.size()) == TRAMP_MIRROR_FNV1A64_V0228;
 }
 
+// Production cutover and owned-ROM regression use the same exact postimage
+// guard. Private apply alone validates the plan's internally derived checksum;
+// it does not establish agreement with the separately pinned identity manifest.
+static inline bool rom_compat_cutover_mirror_manifest_matches(
+    const RomCompatibilityPlan &plan, const TrampRomIdentity *identity)
+{
+    const RomCompatProfile &profile = plan.profile_snapshot();
+    if (profile.coherent_guest_pagemap)
+        return rom_compat_coherent_ram_mirror_manifest_matches(plan, identity);
+    const uint64_t expected = tramp_rom_identity_post_plan_mirror_fnv1a64(
+        identity, profile.experimental_128m_pmdt);
+    return expected != 0 && plan.expected_high_memory_mirror_fnv1a64() == expected;
+}
+
 #ifdef TRAMPOLINE_LOADER_STANDALONE_TEST
 /* Test-only harness helper for forging plan mirror hashes in unit tests */
 inline RomCompatibilityPlan rom_compat_test_forge_plan_with_expected_mirror_hash(
