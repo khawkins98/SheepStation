@@ -79,12 +79,24 @@ export function describeMediaRefusal(raw: unknown): MediaRefusal {
   }
 
   // vm.rs check_native_system_capacity (new disk) and the import plan's capacity refusal.
-  if (/Free space before (?:creating this Mac|importing)/i.test(mechanism)) {
+  if (/Free space(?:\s+or choose a smaller disk)?\s+before (?:creating this Mac|importing)/i.test(mechanism)) {
     return {
       headline: "There is not enough free space on this computer for a new Mac.",
       guidance:
         "Free up space on your startup disk (empty the Trash, or move large files elsewhere), "
         + "then try again.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
+  // vm.rs available_space: host storage inspection failed; do not blame the user's installer file.
+  if (/Could not measure available storage/i.test(mechanism)) {
+    return {
+      headline: "SheepStation couldn't check free storage on this Mac.",
+      guidance:
+        "Your installer file may be fine, but SheepStation could not inspect free space in its "
+        + "library folder. Check folder permissions and try again.",
       mechanism,
       linkGuide: false,
     };

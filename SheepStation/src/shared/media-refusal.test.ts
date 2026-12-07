@@ -14,7 +14,9 @@ const NOT_HFS =
   "sheep rom-from-media: Cannot read the boot media's ROM: not an HFS 'BD' volume at base 0 (signature 0x0000)";
 const NO_SPACE =
   "The 4.00 GiB Mac OS system disk can consume its full logical size. SheepStation also reserves "
-  + "0.25 GiB for logs and safe completion, but only 1.20 GiB is available. Free space before creating this Mac.";
+  + "0.25 GiB for logs and safe completion, but only 1.20 GiB is available. Free space or choose a smaller disk before creating this Mac.";
+const STORAGE_PROBE_ERROR =
+  "Could not measure available storage for /Users/example/Library/Application Support/SheepStation/VMs: Permission denied (os error 13)";
 
 describe("describeMediaRefusal", () => {
   it("names a non-9.2.2 installer in plain words and says what to choose instead", () => {
@@ -41,6 +43,14 @@ describe("describeMediaRefusal", () => {
     const r = describeMediaRefusal(NO_SPACE);
     expect(r.headline).toBe("There is not enough free space on this computer for a new Mac.");
     expect(r.linkGuide).toBe(false);
+  });
+
+  it("does not blame the installer when checking host free storage fails", () => {
+    const r = describeMediaRefusal(STORAGE_PROBE_ERROR);
+    expect(r.headline).toBe("SheepStation couldn't check free storage on this Mac.");
+    expect(r.guidance).toContain("installer file may be fine");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(STORAGE_PROBE_ERROR);
   });
 
   it("asks the user to wait out a file that is still changing", () => {

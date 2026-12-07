@@ -2124,10 +2124,26 @@ fn available_space(path: &Path) -> Result<u64, String> {
     if let Some(bytes) = *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) {
         return Ok(bytes);
     }
-    let raw = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+    // Validate the caller's path for NUL bytes up front, then walk up to the nearest
+    // existing ancestor. Why: on a fresh first launch, `~/Library/Application Support/
+    // SheepStation/VMs` does not exist until the user creates their first Mac, so calling
+    // `statvfs` directly on `VMs` fails with ENOENT during read-only installer preflight.
+    // Walking ancestors measures the target volume without creating directories during a
+    // read-only check; if no ancestor exists (or statvfs fails with EACCES), it still fails.
+    let _ = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         format!(
             "Storage path contains an unsupported NUL byte: {}",
             path.display()
+        )
+    })?;
+    let probe = path
+        .ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.exists())
+        .unwrap_or(path);
+    let raw = CString::new(probe.as_os_str().as_bytes()).map_err(|_| {
+        format!(
+            "Storage path contains an unsupported NUL byte: {}",
+            probe.display()
         )
     })?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -5659,6 +5675,30 @@ mod tests {
         assert!(TEST_AVAILABLE_SPACE.lock().unwrap().is_none());
         drop(_serial);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn available_space_probes_existing_ancestor_when_library_dir_not_created_yet() {
+        let base = std::env::temp_dir().join(format!(
+            "ns-missing-vms-ancestor-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let nonexistent = base.join("SheepStation").join("VMs");
+        assert!(!nonexistent.exists());
+
+        test_without_library_override(|| {
+            let bytes = available_space(&nonexistent).expect(
+                "available_space must walk to an existing ancestor when VMs does not exist yet",
+            );
+            assert!(bytes > 0);
+            assert!(
+                !nonexistent.exists(),
+                "read-only space check must not create the VMs directory"
+            );
+        });
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]
