@@ -8428,9 +8428,11 @@ void ns_disk_volume_mount_step(M68kRegisters *r)
 		request, ns_vol_boot_generation, r->d[5], ROMBase, r->pc,
 		ns_vol_mount_saved.a[7], r->a[7]);
 	if (!valid) {
-		r->d[0] = 0;
 		fprintf(stderr, "[DISK-VOL] refused mount continuation step=%u request=%llu generation=%u pc=%08x\n",
 		        step, (unsigned long long)request, r->d[5], r->pc);
+		// A2 may name a prior heap generation. Merely returning D0=0 would
+		// run the stub's DisposePtr path with that unowned pointer.
+		VolumeMountRedirectRefusal(ROMBase, r->pc);
 		return;
 	}
 	if (step == kVolumeMountFill) {

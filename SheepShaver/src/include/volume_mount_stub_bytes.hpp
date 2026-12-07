@@ -19,6 +19,13 @@ static const uint32_t kVolumeMountStubOffset = 0x2fd900;
 static const uint32_t kVolumeMountStubValidation = 0x80;
 static const uint32_t kVolumeMountMagic = 0x4e53564d; // NSVM
 static const uint32_t kVolumeMountStubSize = 0x3e;
+static const uint32_t kVolumeMountRefusalOffset = 0x38;
+// A rejected callback has no authority over A2 or its heap generation. Return
+// directly to ILLEGAL, bypassing every guest cleanup/stack-restore instruction.
+inline void VolumeMountRedirectRefusal(uint32_t rom_base, uint32_t &pc)
+{
+ pc = rom_base + kVolumeMountStubOffset + kVolumeMountRefusalOffset;
+}
 static const uint32_t kVolumeMountStepPc[] = {0x12, 0x24, 0x38};
 enum { kVolumeMountFill, kVolumeMountDone, kVolumeMountFinish };
 // Shared by the production callback and the exact-byte model. No guest memory
