@@ -1911,6 +1911,16 @@ def _boot_command_args(**overrides):
     return Namespace(**values)
 
 
+def test_repeat_children_keep_requested_settle_and_pointer_checks(tmp_path):
+    args = _boot_command_args(pre_shutdown_settle=60.0, verify_pointer=True)
+    command = run_newworld.child_run_command(args, "/tmp/media.iso", tmp_path, [])
+    assert command[command.index("--pre-shutdown-settle") + 1] == "60.0"
+    assert command.count("--verify-pointer") == 1
+    ordinary = run_newworld.child_run_command(_boot_command_args(), "/tmp/media.iso", tmp_path, [])
+    assert "--pre-shutdown-settle" not in ordinary
+    assert "--verify-pointer" not in ordinary
+
+
 def _slot_tail(command):
     return command[command.index("--") + 1:]
 
