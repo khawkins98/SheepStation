@@ -1391,14 +1391,35 @@ static void quiet_shutdown_cleanup(void)
 	}
 }
 
-static void e2e_reset_shutdown_state(void)
+// State cleanup is also used when an explicit pre-confirm retry supersedes an
+// attempt. That retry still owns the pending signal intent until admission.
+static void e2e_clear_shutdown_state(void)
 {
 	quiet_shutdown_cleanup();
 	s_shutdown_phase = 0;
 	s_shutdown_counter = 0;
 	s_returns_sent = 0;
 	s_action_kind = 0;
+	memset(s_dialog_owner, 0, sizeof(s_dialog_owner));
+	s_settle_foreign = 0;
 	s_dialog_dwell.reset();
+}
+
+static void e2e_reset_shutdown_state(void)
+{
+	// Retire intent belonging to an active old generation, including requests
+	// queued during flush/confirmation. Initial boot may already have a queued
+	// host request while this machine is idle; preserve that request.
+	if (s_shutdown_phase != 0) {
+		if (host_restart_requested || host_shutdown_requested) {
+			fprintf(stderr, "[BOOT] queued host power request retired on generation reset phase=%d\n",
+			        s_shutdown_phase);
+			fflush(stderr);
+		}
+		host_restart_requested = 0;
+		host_shutdown_requested = 0;
+	}
+	e2e_clear_shutdown_state();
 }
 
 // Is the host shutdown/restart machine dormant? The repair confirmer must not send Return
@@ -1959,12 +1980,51 @@ static void e2e_check_host_shutdown(void)
 		return;
 	}
 
+	// The owed HOLD release above precedes all request handling, including
+	// unreadable observation and lifecycle acknowledgement. Never start another
+	// Power sequence after the guest has acknowledged this operation.
+	if (power_off_requested || restart_requested) {
+		if (host_restart_requested || host_shutdown_requested) {
+			fprintf(stderr, "[BOOT] host power request discarded after lifecycle acknowledgement\n");
+			fflush(stderr);
+		}
+		host_restart_requested = 0;
+		host_shutdown_requested = 0;
+		quiet_shutdown_cleanup();
+		return;
+	}
+
+	if ((host_restart_requested || host_shutdown_requested) && s_shutdown_phase != PH_IDLE) {
+		// Phase alone is insufficient: VERIFY can return to WAIT after an
+		// action key. Only an unconfirmed attempt may be explicitly replaced;
+		// disappearance alone never authorizes another Power press or a key.
+		const bool preconfirm = s_returns_sent == 0 &&
+			(s_shutdown_phase == PH_WAIT_DIALOG || s_shutdown_phase == PH_SETTLE_DIALOG);
+		if (preconfirm) {
+			fprintf(stderr, "[BOOT] explicit host power request supersedes unconfirmed "
+			        "attempt phase=%d old=%s new=%s\n", s_shutdown_phase,
+			        s_action_kind ? "restart" : "shutdown",
+			        host_restart_requested ? "restart" : "shutdown");
+			e2e_clear_shutdown_state();
+		} else {
+			// Confirmation/flush and manual pause remain authoritative. Do not
+			// carry a conflicting queued request into the next boot generation.
+			fprintf(stderr, "[BOOT] host power request discarded phase=%d action_keys_sent=%d; "
+			        "existing operation remains authoritative\n", s_shutdown_phase, s_returns_sent);
+			fflush(stderr);
+			host_restart_requested = 0;
+			host_shutdown_requested = 0;
+		}
+	}
+
 	if (s_shutdown_phase != PH_IDLE)
 		keypath_accumulate();
 
 	if (s_shutdown_phase == PH_IDLE) {
 		if (host_restart_requested) {
+			// Existing Restart precedence for coalesced bits, not last-wins.
 			host_restart_requested = 0;
+			host_shutdown_requested = 0;
 			s_action_kind = 1;
 			power_release_held_modifiers();	// #2502 mitigation, logged; before the Power key
 			ns_nm_queue_request();	// #3175: queue snapshot precedes the request marker
@@ -1978,6 +2038,7 @@ static void e2e_check_host_shutdown(void)
 		}
 		if (host_shutdown_requested) {
 			host_shutdown_requested = 0;
+			host_restart_requested = 0;
 			s_action_kind = 0;
 			power_release_held_modifiers();	// #2502 mitigation, logged; before the Power key
 			ns_nm_queue_request();	// #3175: queue snapshot precedes the request marker
