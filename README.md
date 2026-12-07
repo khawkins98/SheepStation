@@ -1,16 +1,18 @@
 # SheepStation
 
-**A classic Mac. With rocket boots.** — Mac OS 9.2.2, at home on Apple silicon.
+**A classic Mac. With rocket boots.** Mac OS 9.2.2, at home on Apple silicon.
 
-Ever wished you could run **Mac OS 9.2.2** the lightweight, host-integrated SheepShaver way —
+Ever wished you could run **Mac OS 9.2.2** the lightweight, host-integrated SheepShaver way,
 without hitting the MMU ceiling that kept classic SheepShaver stuck at 9.0.4, or giving up host
-integration for a heavy full-machine QEMU setup?
+integration for a heavy full-machine QEMU setup? Do you want SSL support and better host-guest
+integration?
 
-**SheepStation** is a **hard fork** of SheepShaver (Christian Bauer, Gwenolé Beauchesne, via
-`kanjitalk755/macemu` and `rcarmo/macemu-jit`), rebuilt for Apple silicon. Classic SheepShaver
-patched older ROMs over a direct-mapped memory layout; SheepStation retires BasiliskII and the
-legacy Routed memory model (~6,700 LOC removed) to run authentic New World `v02.28` startup with
-**Coherent Memory**, a PowerPC-to-ARM64 JIT with NEON-accelerated AltiVec, and a native macOS app
+**SheepStation** is a **hard fork** of [SheepShaver](https://github.com/cebix/macemu) (Christian
+Bauer, Gwenolé Beauchesne, via [`kanjitalk755/macemu`](https://github.com/kanjitalk755/macemu) and
+[`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit)), rebuilt for Apple silicon (and
+perhaps Linux later). Classic SheepShaver patched older ROMs over a direct-mapped memory layout;
+SheepStation runs authentic New World `v02.28` startup with **Coherent Memory**, a
+PowerPC-to-ARM64 JIT with NEON-accelerated AltiVec, and a native macOS app
 (**[SheepStation](SheepStation/README.md)**) that brings sound, ATI graphics, Virtual Memory, and
 everyday macOS integration into one place.
 
@@ -20,7 +22,9 @@ everyday macOS integration into one place.
 [How it works](https://khawkins98.github.io/sheepstation/architecture.html) ·
 [Compare](https://khawkins98.github.io/sheepstation/compare.html) ·
 [Download](https://khawkins98.github.io/sheepstation/download.html)) ·
-**Releases:** [GitHub Releases](https://github.com/khawkins98/sheepstation/releases) (`v1.0.0-rc.1` coming soon)
+**Releases:** [GitHub Releases](https://github.com/khawkins98/sheepstation/releases) (`v1.0.0-rc.1` coming soon) ·
+**Origin story:** [Bringing SheepShaver to Mac OS 9.2 on Apple silicon](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
+<!-- TODO: Link the upcoming follow-up blog post beside the August 2026 origin post once published. -->
 
 <p align="center">
   <img src="website/assets/console-native-about.webp" alt="Mac OS 9.2.2 About This Computer running inside a native SheepStation macOS window with Virtual Memory enabled" width="640">
@@ -39,10 +43,11 @@ everyday macOS integration into one place.
 **Choose your path:**
 - **Running Mac OS 9.2.2:** [Website](https://khawkins98.github.io/sheepstation/) · [Setup guide](https://khawkins98.github.io/sheepstation/setup.html) · [App handbook](SheepStation/README.md) · [FAQ](docs/FAQ.md) · [Release notes & known limits](docs/ALPHA-RELEASE-NOTES.md)
 - **Building & hacking on the engine:** [Build from source](#build) · [Getting Started by tier](docs/GETTING-STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing & gates](docs/TESTING.md) · [Documentation map](docs/README.md)
+- **Why this project exists:** [Project story](https://khawkins98.github.io/sheepstation/story.html) · [August 2026 development blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 
 ## What SheepStation does
 
-- **Guided Mac OS 9.2.2 setup — no ROM hunt.** Point the New Mac assistant at your universal
+- **Guided Mac OS 9.2.2 setup, no ROM hunt.** Point the New Mac assistant at your universal
   Mac OS 9.2.2 installer ISO, pick a 2–32 GB system disk, and install. SheepStation reads the
   matching ROM straight from the disc and keeps multiple named Macs organized in one Library.
 - **Every Mac in its own native macOS window.** Running Macs open as standalone macOS windows with
@@ -78,7 +83,7 @@ Trampoline/NanoKernel boot rather than cycle-accurate motherboard emulation.
 
 - **Coherent Memory:** Emulator and guest share one view of every page with ROM `v02.28`, enabling
   guest-controlled Virtual Memory (~11% extra host instructions when VM is active) and in-place
-  Restart while retiring ~6,700 LOC of legacy Routed memory code.
+  Restart while retiring BasiliskII and ~6,700 LOC of legacy Routed memory code.
 - **Mutation-tested instruction audits:** Every instruction suite injects deliberate wrong answers
   to prove the harness catches defects:
   - **AltiVec:** 172 implemented forms mapped (101 ARM NEON, 2 native with pinned fallback, 66
@@ -179,12 +184,14 @@ reproducible claims, reviewable code, and test receipts describing what actually
 
 ## Lineage, license, and acknowledgments
 
-SheepStation is an independent **hard fork** of SheepShaver, published at
-[khawkins98/sheepstation](https://github.com/khawkins98/sheepstation) (developed in the private
-archive `khawkins98/NewSheep`; internal codenames `NewSheep` and `SiliconSheep` still appear in
-`NS_*` variables, `ns-*` tools, and history — see
-[Glossary](docs/GLOSSARY.md#the-project-and-its-tools)). Its lineage runs
-`cebix/macemu → kanjitalk755/macemu → rcarmo/macemu-jit → SheepStation`; see
+SheepStation is an independent **hard fork** of [SheepShaver](https://github.com/cebix/macemu),
+published at [khawkins98/sheepstation](https://github.com/khawkins98/sheepstation) (developed in
+the private archive `khawkins98/NewSheep`; internal codenames `NewSheep` and `SiliconSheep` still
+appear in `NS_*` variables, `ns-*` tools, and history — see
+[Glossary](docs/GLOSSARY.md#the-project-and-its-tools)). Its upstream lineage runs
+[`cebix/macemu`](https://github.com/cebix/macemu) →
+[`kanjitalk755/macemu`](https://github.com/kanjitalk755/macemu) →
+[`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit) → SheepStation; see
 [`docs/UPSTREAM-LINEAGE-SYNC.md`](docs/UPSTREAM-LINEAGE-SYNC.md#lineage) for the full fork and
 backport record.
 
