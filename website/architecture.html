@@ -5,29 +5,28 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>How it works — SheepStation</title>
+<meta name="description" content="Inside SheepStation’s architecture: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, mutation-tested instruction audits, Coherent Memory, SheepSSL, and the SDL3 Console.">
 <link rel="stylesheet" href="styles.css">
-<script src="site.js" defer>
-</script>
 </head>
 <body data-page="architecture">
 <a href="#main" class="skip">Skip to content</a>
 <div class="wrap">
 <header class="mast">
 <a class="brand" href="index.html">
-<img src="assets/sheep.png" alt="Rocket-boot sheep">SheepStation</a>
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
 <nav aria-label="Main navigation">
-<a class="" href="product.html#features">Features</a>
-<a class="" href="setup.html">Get started</a>
-<a class="" href="architecture.html">How it works</a>
-<a class="" href="compare.html">Compare</a>
-<a class="" href="download.html">Download</a>
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html" aria-current="page">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
 <section class="story-hero">
 <div class="subhero">
 <p class="kicker">Inside SheepStation</p>
-<h1>PowerPC software.<br>Apple silicon engine.</h1>
+<h1>PowerPC software. <br>Apple silicon engine.</h1>
 <p class="lede">A hard fork of SheepShaver with a PowerPC-to-ARM64 JIT, a New World boot path, and a sharp focus on Mac OS 9.2.2.</p>
 </div>
 <figure>
@@ -76,15 +75,15 @@
 <li><strong>Software unpacking.</strong> Library downloads are unpacked before Mac OS ever sees them.</li>
 <li><strong>Modern extras.</strong> Shared Folders, two-way text clipboard, and Follow Window Size resolution tracking—clearly labeled as host conveniences no Power Mac shipped with.</li>
 </ul>
-<p id="sheepssl"><strong>SheepSSL.</strong> The classic browser connects over legacy SSL 3.0 locally to SheepStation’s statically linked GnuTLS bridge (GPL-2.0-or-later compatible, zero OpenSSL); SheepStation opens a separate modern TLS connection upstream via macOS <code>Network.framework</code> and validates the server’s certificate against macOS system trust. If validation fails, SheepStation returns an error page. Because the browser’s padlock reflects its local hop to SheepStation, read any error page directly. <a href="product.html#secure-web">Set up HTTPS with Guest Tools →</a></p>
+<p id="sheepssl"><strong>SheepSSL.</strong> The classic browser connects over legacy SSL 3.0 locally to SheepStation’s statically linked GnuTLS bridge (keeping the emulator engine GPL-2.0-or-later compatible with zero OpenSSL); SheepStation opens a separate modern TLS connection upstream via macOS <code>Network.framework</code> and validates the server’s certificate against macOS system trust. If validation fails, SheepStation returns an error page. Because the browser’s padlock reflects its local hop to SheepStation, read any error page directly. <a href="product.html#secure-web">Set up HTTPS with Guest Tools →</a></p>
 </article>
 <article>
 <span class="story-number">05</span>
 <h2>Put a Mac around the engine.</h2>
 <p>The SheepStation Tauri app wraps the engine in a single macOS experience: guided setup, the Library, media, settings, and backups.</p>
 <img class="arch-sdl-logo" src="assets/sdl-logo.png" width="457" height="266" alt="Simple DirectMedia Layer (SDL) logo" loading="lazy">
-<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus—removing the legacy browser frontend, <code>libvncserver</code>, and OpenSSL from release builds. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
-<a href="product.html#comforts">Explore the app’s features →</a>
+<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus—removing the legacy browser frontend, <code>libvncserver</code>, and OpenSSL from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
+<a href="product.html">Explore the app’s features →</a>
 </article>
 </section>
 <section class="section story-focus" id="focus">
@@ -101,9 +100,11 @@
 <footer class="footer">
 <span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
-<span>
-<a href="setup.html">Getting started</a>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
 <a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
 <a href="story.html">Project story</a>
 <a href="download.html">Download</a>
 <a href="credits.html">Sources &amp; credits</a>

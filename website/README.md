@@ -13,9 +13,9 @@ python3 -m http.server 8000 --directory website
 ```
 
 Open `http://localhost:8000/`. Edit the HTML directly for copy and navigation. `styles.css` owns
-shared page styles, `landing.css` the magazine-style landing page, `campaign.css` the moon
-illustration, and `setup-booklet.css` the illustrated setup guide. Keep shared navigation and
-footer links consistent across the pages.
+shared page styles, `landing.css` the magazine-style landing page and closing moon illustration,
+`setup-booklet.css` the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared
+navigation and footer links consistent across the pages.
 
 All pages describe the upcoming public `v1.0.0-rc.1` pre-release and current `main` builds.
 Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
@@ -23,10 +23,11 @@ screenshots can be refreshed without regenerating mockup artwork.
 
 ## Artwork
 
-See [ARTWORK.md](ARTWORK.md) for sources, credits, and screenshot limits. Only selected artwork
-is retained. Screenshot WebPs use lossless encoding and preserve the original decoded pixels.
-Campaign illustrations have compressed web exports. The pixel sheep retains its PNG.
-Prompts for selected generated images remain beside the assets.
+See [ARTWORK.md](ARTWORK.md) for sources, credits, and screenshot limits. Only selected publication
+artwork is staged by `check_site.py` (earlier source studies remain under `assets/` for reference).
+Screenshot WebPs use lossless encoding and preserve the original decoded pixels. Campaign
+illustrations have compressed web exports. The pixel sheep retains its PNG. Prompts for selected
+generated images remain beside the assets.
 
 The CD face layouts contain editable SVG text and embedded artwork. To rebuild them:
 
@@ -60,6 +61,10 @@ Before publishing the public 1.0 release candidate:
 
 - Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
   Record the source and dimensions in ARTWORK.md.
+- Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
+  7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
+  vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
 - Once the public `v1.0.0-rc.1` tag and DMG asset are uploaded, update the main download links
   and release copy. Verify the minimum macOS version and first-launch instructions against the
   actual candidate bundle.
+- Link Ken's upcoming follow-up blog post on `story.html` and root `README.md` once published.

@@ -32,52 +32,64 @@
         button:focus-visible,a:focus-visible,.viewport:focus-visible{outline:3px solid var(--site-accent);outline-offset:3px}.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%)}
         @media(max-width:740px){:host([scroll-driven]) .viewport{height:37svh;min-height:220px;max-height:330px;aspect-ratio:auto}:host([scroll-driven]) .controls,:host([scroll-driven]) .hint{display:none}}
         @media(prefers-reduced-motion:reduce){.disc,.case.settling{transition:none}}
-      </style><div class="viewport" tabindex="0" role="group" aria-label="Rotatable SheepStation CD case. Use arrow keys to rotate, or Home to reset."><div class="ground"></div><div class="camera"><div class="case"><div class="face front"><a class="case-link" href="${releases}" aria-label="SheepStation releases"><img alt="SheepStation pre-release CD front cover"></a></div><div class="face back"><a class="case-link" href="${releases}" aria-label="SheepStation releases"><img src="${new URL('back.svg', assets)}" alt="CD back cover: features, system requirements and Netscape screenshot"></a></div><div class="face left"><img src="${new URL('spine.svg', assets)}" alt="SheepStation pre-release spine"></div><div class="face right"></div><div class="face top"></div><div class="face bottom"></div></div></div></div>
+      </style><div class="viewport" tabindex="0" role="group" aria-label="Rotatable SheepStation CD case. Use arrow keys to rotate, or Home to reset."><div class="ground"></div><div class="camera"><div class="case"><div class="face front"><a class="case-link" href="${releases}" aria-label="SheepStation releases"><img alt="SheepStation pre-release CD front cover"></a></div><div class="face back"><a class="case-link" href="${releases}" aria-label="SheepStation releases" tabindex="-1" aria-hidden="true"><img src="${new URL('back.svg', assets)}" alt="CD back cover: features, system requirements, and Internet Explorer 5 SheepSSL screenshot"></a></div><div class="face left"><img src="${new URL('spine.svg', assets)}" alt="SheepStation pre-release spine"></div><div class="face right"></div><div class="face top"></div><div class="face bottom"></div></div></div></div>
       <div class="controls" role="group" aria-label="Case view"><button type="button" data-view="front">Front</button><button type="button" data-view="back">Back</button><button type="button" data-view="reset">Reset</button><a class="cover-link" target="_blank" rel="noopener">Flat cover ↗</a></div><p class="hint">Drag to rotate · Arrow keys to turn</p><span class="sr" aria-live="polite"></span>`;
       const viewport = root.querySelector('.viewport');
       const box = root.querySelector('.case');
+      const frontLink = root.querySelector('.front .case-link');
+      const backLink = root.querySelector('.back .case-link');
       box.insertAdjacentHTML('afterbegin', `<div class="disc" aria-hidden="true"><div class="disc-side disc-label"><img alt=""></div><div class="disc-side disc-underside"><img src="${new URL('disc-back.svg', assets)}" alt=""></div></div>`);
       root.querySelector('.controls').insertAdjacentHTML('beforeend', '<a class="cover-link disc-link" target="_blank" rel="noopener">Disc label ↗</a>');
       let yaw = 20, pitch = -7, scale = 1, drag = null;
-      const scrollDriven=this.hasAttribute('scroll-driven');
-      const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-      let scrollProgress=0, zoom=1, panX=0, panY=0, moved=false, clickedCase=false;
-      const clamp=value=>Math.max(0,Math.min(1,value));
-      const smooth=value=>{const t=clamp(value);return t*t*(3-2*t);};
-      const disc=root.querySelector('.disc');
-      const reveal=()=>{
-        const amount=reducedMotion.matches ? 1 : .52*smooth((scrollProgress-.34)/.25)+.48*smooth((scrollProgress-.72)/.28);
-        disc.style.transform=`translateX(${255*amount}px) rotateZ(${-12+32*amount}deg)`;
-        disc.style.setProperty('--reflection',`${scrollProgress*280}deg`);
-        this.dataset.disc=amount===0?'in':amount===1?'out':'opening';
+      const scrollDriven = this.hasAttribute('scroll-driven');
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      let scrollProgress = 0, zoom = 1, panX = 0, panY = 0, moved = false;
+      const clamp = value => Math.max(0, Math.min(1, value));
+      const smooth = value => {const t = clamp(value); return t * t * (3 - 2 * t);};
+      const disc = root.querySelector('.disc');
+      const syncFaceFocus = () => {
+        // Keep only the visible face tabbable so keyboard users never focus an invisible backface link.
+        const norm = ((yaw % 360) + 360) % 360;
+        const backVisible = norm > 90 && norm < 270;
+        frontLink.tabIndex = backVisible ? -1 : 0;
+        frontLink.setAttribute('aria-hidden', String(backVisible));
+        backLink.tabIndex = backVisible ? 0 : -1;
+        backLink.setAttribute('aria-hidden', String(!backVisible));
       };
-      // Only the alpha story owns scroll progress. The standalone viewer retains
+      const reveal = () => {
+        const amount = reducedMotion.matches ? 1 : .52 * smooth((scrollProgress - .34) / .25) + .48 * smooth((scrollProgress - .72) / .28);
+        disc.style.transform = `translateX(${255 * amount}px) rotateZ(${-12 + 32 * amount}deg)`;
+        disc.style.setProperty('--reflection', `${scrollProgress * 280}deg`);
+        this.dataset.disc = amount === 0 ? 'in' : amount === 1 ? 'out' : 'opening';
+      };
+      // Only the download story owns scroll progress. The standalone viewer retains
       // its timed eject, and manual rotation still retracts the disc in either mode.
-      this.setScrollProgress=progress=>{
-        scrollProgress=progress;
-        if(drag || box.classList.contains('turning'))return;
-        // Hold the back long enough to read it and see the reflective underside.
-        // The second half-turn ends on the printed face; scroll reversal retraces it.
-        yaw=reducedMotion.matches?360:180*smooth(progress/.42)+180*smooth((progress-.58)/.36);
-        pitch=reducedMotion.matches?-4:-5-5*Math.sin(progress*Math.PI*2);
-        zoom=reducedMotion.matches?1:1+.48*smooth((progress-.58)/.42);
-        reveal();draw();
+      this.setScrollProgress = progress => {
+        scrollProgress = progress;
+        if (drag || box.classList.contains('turning')) return;
+        yaw = reducedMotion.matches ? 360 : 180 * smooth(progress / .42) + 180 * smooth((progress - .58) / .36);
+        pitch = reducedMotion.matches ? -4 : -5 - 5 * Math.sin(progress * Math.PI * 2);
+        zoom = reducedMotion.matches ? 1 : 1 + .48 * smooth((progress - .58) / .42);
+        reveal(); draw();
       };
-      const draw = () => {box.style.transform = `translate(${-65*scale*zoom+panX}px,${panY}px) scale(${scale*zoom}) rotateX(${pitch}deg) rotateY(${yaw}deg)`;};
+      const draw = () => {
+        box.style.transform = `translate(${-65 * scale * zoom + panX}px,${panY}px) scale(${scale * zoom}) rotateX(${pitch}deg) rotateY(${yaw}deg)`;
+        syncFaceFocus();
+      };
       // A new gesture cancels the previous return timer. Otherwise an old idle
       // callback could eject the disc in the middle of the next rotation.
       const retract = () => {
-        clearTimeout(this.discTimer);clearTimeout(this.turnTimer);
-        disc.style.transform='';box.classList.remove('ejected','settling');box.classList.add('turning');this.dataset.disc='in';
+        clearTimeout(this.discTimer); clearTimeout(this.turnTimer);
+        disc.style.transform = ''; box.classList.remove('ejected', 'settling'); box.classList.add('turning'); this.dataset.disc = 'in';
       };
-      const returnDisc = (delay=450) => {
+      const returnDisc = (delay = 450) => {
         clearTimeout(this.discTimer);
-        this.discTimer=setTimeout(()=>{
+        this.discTimer = setTimeout(() => {
           if (!this.isConnected || drag) return;
-          box.classList.remove('turning','settling');
-          if(scrollDriven){reveal();return;}
-          box.classList.add('ejected');this.dataset.disc='out';
-        },delay);
+          box.classList.remove('turning', 'settling');
+          if (scrollDriven) {reveal(); return;}
+          box.classList.add('ejected'); this.dataset.disc = 'out';
+        }, delay);
       };
       const choose = id => {
         if (!designs[id]) return;
@@ -88,68 +100,68 @@
         const label = new URL(`disc-${id}.svg`, assets);
         root.querySelector('.disc-label img').src = label;
         root.querySelector('.disc-link').href = label;
-        root.querySelectorAll('[data-design]').forEach(button=>button.setAttribute('aria-pressed', String(button.dataset.design === id)));
       };
-      root.querySelectorAll('[data-design]').forEach(button=>button.addEventListener('click',()=>choose(button.dataset.design)));
-      root.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>{
+      root.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
         const view = button.dataset.view;
         retract();
-        this.turnTimer=setTimeout(()=>{
-          const target=view === 'back' ? 200 : view === 'front' ? 0 : 20;
-          yaw+=((target-yaw+180)%360+360)%360-180;
-          pitch=view === 'front' ? 0 : -7;
-          box.classList.add('settling');draw();returnDisc(550);
-        },170);
+        this.turnTimer = setTimeout(() => {
+          const target = view === 'back' ? 200 : view === 'front' ? 0 : 20;
+          yaw += ((target - yaw + 180) % 360 + 360) % 360 - 180;
+          pitch = view === 'front' ? 0 : -7;
+          box.classList.add('settling'); draw(); returnDisc(550);
+        }, 170);
         root.querySelector('.sr').textContent = `${view} view`;
       }));
-      viewport.addEventListener('pointerdown', event=>{
+      viewport.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0) return;
-        moved=false;clickedCase=!!event.target.closest('.case');
+        moved = false;
         retract();
-        drag = {x:event.clientX, y:event.clientY, yaw, pitch};
+        drag = {x: event.clientX, y: event.clientY, yaw, pitch};
         viewport.setPointerCapture(event.pointerId); viewport.classList.add('dragging');
       });
-      viewport.addEventListener('pointermove', event=>{
-        if (!drag){
-          if(scrollDriven && scrollProgress>.75 && event.pointerType==='mouse'){
-            const rect=viewport.getBoundingClientRect();
-            panX=((event.clientX-rect.left)/rect.width-.5)*36;
-            panY=((event.clientY-rect.top)/rect.height-.5)*24;draw();
+      viewport.addEventListener('pointermove', event => {
+        if (!drag) {
+          if (scrollDriven && scrollProgress > .75 && event.pointerType === 'mouse') {
+            const rect = viewport.getBoundingClientRect();
+            panX = ((event.clientX - rect.left) / rect.width - .5) * 36;
+            panY = ((event.clientY - rect.top) / rect.height - .5) * 24; draw();
           }
           return;
         }
-        if(Math.hypot(event.clientX-drag.x,event.clientY-drag.y)>6)moved=true;
-        yaw = drag.yaw + (event.clientX-drag.x)*.55;
-        pitch = Math.max(-55, Math.min(55, drag.pitch-(event.clientY-drag.y)*.35));
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 6) moved = true;
+        yaw = drag.yaw + (event.clientX - drag.x) * .55;
+        pitch = Math.max(-55, Math.min(55, drag.pitch - (event.clientY - drag.y) * .35));
         draw();
       });
-      const release = () => {if(!drag)return;drag=null;viewport.classList.remove('dragging');returnDisc();};
-      viewport.addEventListener('click',event=>{
-        if(moved){event.preventDefault();return;}
-        if(scrollDriven && clickedCase){event.preventDefault();location.href=releases;}
+      const release = () => {if (!drag) return; drag = null; viewport.classList.remove('dragging'); returnDisc();};
+      viewport.addEventListener('click', event => {
+        if (moved) {event.preventDefault(); return;}
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       });
-      viewport.addEventListener('pointerleave',()=>{panX=0;panY=0;draw();});
-      viewport.addEventListener('pointerup', release);viewport.addEventListener('pointercancel',release);viewport.addEventListener('lostpointercapture',release);
-      viewport.addEventListener('keydown',event=>{
-        if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
+      viewport.addEventListener('pointerleave', () => {panX = 0; panY = 0; draw();});
+      viewport.addEventListener('pointerup', release); viewport.addEventListener('pointercancel', release); viewport.addEventListener('lostpointercapture', release);
+      viewport.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
         event.preventDefault();
         retract();
-        if (event.key==='ArrowLeft') yaw-=12;if(event.key==='ArrowRight') yaw+=12;
-        if (event.key==='ArrowUp') pitch=Math.max(-55,pitch-8);if(event.key==='ArrowDown') pitch=Math.min(55,pitch+8);
-        if (event.key==='Home'){yaw=20;pitch=-7;}draw();returnDisc();
+        if (event.key === 'ArrowLeft') yaw -= 12; if (event.key === 'ArrowRight') yaw += 12;
+        if (event.key === 'ArrowUp') pitch = Math.max(-55, pitch - 8); if (event.key === 'ArrowDown') pitch = Math.min(55, pitch + 8);
+        if (event.key === 'Home') {yaw = 20; pitch = -7;} draw(); returnDisc();
       });
-      this.resizeObserver = new ResizeObserver(()=>{
-        const {width,height}=viewport.getBoundingClientRect();
-        scale=Math.min((width-36)/610,(height-34)/440);draw();
+      this.resizeObserver = new ResizeObserver(() => {
+        const {width, height} = viewport.getBoundingClientRect();
+        if (width <= 0 || height <= 0) return;
+        scale = Math.max(0.1, Math.min((width - 36) / 610, (height - 34) / 440));
+        draw();
       });
       this.resizeObserver.observe(viewport);
       choose(this.getAttribute('design') || 'silicon'); draw();
-      this.dataset.disc='in';
-      Promise.all(Array.from(root.querySelectorAll('img')).map(img=>img.decode().catch(()=>{}))).then(()=>{
-        if(this.isConnected && !drag){if(scrollDriven)reveal();else returnDisc(350);}
+      this.dataset.disc = 'in';
+      Promise.all(Array.from(root.querySelectorAll('img')).map(img => img.decode().catch(() => {}))).then(() => {
+        if (this.isConnected && !drag) {if (scrollDriven) reveal(); else returnDisc(350);}
       });
     }
-    disconnectedCallback(){this.resizeObserver?.disconnect();clearTimeout(this.discTimer);clearTimeout(this.turnTimer);}
+    disconnectedCallback() {this.resizeObserver?.disconnect(); clearTimeout(this.discTimer); clearTimeout(this.turnTimer);}
   }
   customElements.define('sheepstation-cd-case', SheepStationCDCase);
 })();

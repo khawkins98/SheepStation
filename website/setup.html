@@ -4,31 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>Getting started — SheepStation</title>
+<title>Get started — SheepStation</title>
+<meta name="description" content="Step-by-step setup guide for installing Mac OS 9.2.2 in SheepStation on Apple silicon, from gathering your installer ISO to launching Guest Tools.">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="setup-booklet.css">
-<script src="site.js" defer>
-</script>
 </head>
 <body data-page="setup">
 <a href="#main" class="skip">Skip to content</a>
 <div class="wrap">
 <header class="mast">
 <a class="brand" href="index.html">
-<img src="assets/sheep.png" alt="Rocket-boot sheep">SheepStation</a>
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
 <nav aria-label="Main navigation">
-<a class="" href="product.html#features">Features</a>
-<a class="" href="setup.html">Get started</a>
-<a class="" href="architecture.html">How it works</a>
-<a class="" href="compare.html">Compare</a>
-<a class="" href="download.html">Download</a>
+<a href="product.html">Features</a>
+<a href="setup.html" aria-current="page">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html">Download</a>
 </nav>
 </header>
 <main id="main" class="setup-booklet">
 <header class="booklet-welcome">
  <div>
-<p class="kicker">SheepStation · Getting started</p>
-<h1>Say hello to<br>your new old Mac.</h1>
+<p class="kicker">SheepStation · Get started</p>
+<h1>Say hello to <br>your new old Mac.</h1>
 <p class="booklet-intro">A familiar desktop is waiting. Let’s get you there.</p>
  <nav class="booklet-contents" aria-label="In this guide">
 <a href="#before-you-start">
@@ -77,14 +76,14 @@
 </figcaption>
 </figure>
  <figure>
-<img src="assets/editorial-cd-stack.webp" alt="A stack of CD jewel cases" loading="lazy">
+<img src="assets/editorial-cd-stack.webp" alt="A stack of CD jewel cases" width="1229" height="1280" loading="lazy">
 <figcaption>
 <h3>Your Mac OS installer</h3>
 <p>A legally obtained universal Mac OS 9.2.2 installer ISO (avoid the 2013 “MacOS9Lives” edition). The matching ROM is inside—no separate ROM file needed. <a href="download.html#installer">Finding the installer →</a></p>
 </figcaption>
 </figure>
  <figure>
-<img src="assets/editorial-floppies.webp" alt="A small collection of floppy disks" loading="lazy">
+<img src="assets/editorial-floppies.webp" alt="A small collection of floppy disks" width="1536" height="1024" loading="lazy">
 <figcaption>
 <h3>A little room to grow</h3>
 <p>Space for your system disk and apps. Fresh disks range from 2 to 32 GB (4 GB by default).</p>
@@ -103,7 +102,7 @@
 </header>
  <div class="booklet-diagram booklet-assistant">
  <figure class="booklet-screen">
-<a href="assets/setup-live-20261203/setup-disk-choices.webp">
+<a href="assets/setup-live-20261203/setup-disk-choices.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: New Mac assistant recognizing the Mac OS 9.2.2 installer and offering a 4 GB system disk">
 <img src="assets/setup-live-20261203/setup-disk-choices.webp" alt="New Mac assistant recognizing the Mac OS 9.2.2 installer and offering a 4 GB system disk" width="600" height="660" loading="lazy">
 </a>
 <figcaption>Installer verified. System disk ready to create.</figcaption>
@@ -148,12 +147,12 @@
 </ol>
  <div class="booklet-desktop-sequence">
 <figure>
-<a href="assets/setup-live-20261103/macos-installer.webp">
+<a href="assets/setup-live-20261103/macos-installer.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Mac OS 9.2.2 installer ready to install onto the newly created disk">
 <img src="assets/setup-live-20261103/macos-installer.webp" alt="The live Mac OS 9.2.2 installer ready to install onto the newly created disk" width="640" height="480" loading="lazy">
 </a>
 </figure>
 <figure>
-<a href="assets/console-native-finder.webp">
+<a href="assets/console-native-finder.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Mac OS 9.2.2 Finder desktop in a native SheepStation macOS window">
 <img class="window-capture" src="assets/console-native-finder.webp" alt="Mac OS 9.2.2 Finder desktop in a native SheepStation macOS window with the toolbar above it" width="640" height="520" loading="lazy">
 </a>
 <figcaption>Install onto your new disk, then boot straight into the Finder.</figcaption>
@@ -169,8 +168,8 @@
 </header>
  <div class="booklet-diagram booklet-explore">
  <figure class="booklet-screen">
-<a href="assets/setup-guest-tools.webp">
-<img src="assets/setup-guest-tools.webp" alt="Setup Guest Tools checklist on the Mac OS 9 desktop, with certificate, time-zone, network, shared folder and system report options" width="640" height="480" loading="lazy">
+<a href="assets/setup-guest-tools.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Setup Guest Tools wizard checklist on the Mac OS 9 desktop">
+<img src="assets/setup-guest-tools.webp" alt="Setup Guest Tools checklist on the Mac OS 9 desktop, with certificate, time-zone, network, shared folder, and system report options" width="640" height="480" loading="lazy">
 </a>
 <figcaption>The Setup Guest Tools wizard inside Mac OS 9.2.2.</figcaption>
 </figure>
@@ -194,14 +193,16 @@
  <aside class="booklet-footnote">
 <strong>Pre-release software.</strong> Keep backups and <a href="download.html#limits">check known limits</a>. Spot a bug? Choose <strong>Help → Create Bug Report</strong> in SheepStation.</aside>
 </section>
-<p class="booklet-source">Layout inspiration: the original <a href="https://archive.org/details/imacbooklet/mode/2up">iMac booklet, preserved on Internet Archive</a>. All screenshots and artwork are from the SheepStation project.</p>
+<p class="booklet-source">Layout inspiration: the original <a href="https://archive.org/details/imacbooklet/mode/2up">iMac booklet, preserved on Internet Archive ↗</a>. All screenshots and artwork are from the SheepStation project.</p>
 </main>
 <footer class="footer">
 <span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
-<span>
-<a href="setup.html">Getting started</a>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
 <a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
 <a href="story.html">Project story</a>
 <a href="download.html">Download</a>
 <a href="credits.html">Sources &amp; credits</a>

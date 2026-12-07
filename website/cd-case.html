@@ -5,35 +5,36 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>CD artwork — SheepStation</title>
+<meta name="description" content="Interactive 3D concept CD case and printed disc artwork for SheepStation, inspired by Copland Developer Release: Tools Edition.">
 <link rel="stylesheet" href="styles.css">
-<script src="cd-case.js" defer>
-</script>
-<style>.cd-review{max-width:1050px;margin:auto;padding:25px 24px 50px}.cd-review>nav{display:flex;gap:22px;font-size:14px}.cd-review header{max-width:760px;margin-top:35px}.cd-review h1{font:normal 48px/1.1 Georgia,serif;letter-spacing:-1.5px}.cd-review .stage{max-width:760px;margin:auto}.cd-review details{margin-top:30px;font-size:14px}.cd-review code{font-size:12px}.cd-review footer{font-size:12px;color:#666;margin-top:30px}@media(max-width:740px){.cd-review{padding-inline:18px}.cd-review h1{font-size:37px}}</style>
+<script src="cd-case.js" defer></script>
+<style>.cd-review{max-width:1050px;margin:auto;padding:25px 24px 50px}.cd-review nav{display:flex;gap:22px;font-size:14px}.cd-review header{max-width:760px;margin-top:35px}.cd-review h1{font:normal 48px/1.1 Georgia,serif;letter-spacing:-1.5px}.cd-review .stage{max-width:760px;margin:auto}.cd-review details{margin-top:30px;font-size:14px}.cd-review code{font-size:12px}.cd-footer{max-width:1050px;margin:auto;padding:0 24px 40px;font-size:12px;color:#666}@media(max-width:740px){.cd-review{padding-inline:18px}.cd-review h1{font-size:37px}.cd-footer{padding-inline:18px}}</style>
 </head>
 <body>
-<main class="cd-review">
-<nav>
+<a href="#main" class="skip">Skip to content</a>
+<main id="main" class="cd-review">
+<nav aria-label="Back navigation">
 <a href="download.html">← Download page</a>
 </nav>
 <header>
 <p class="kicker">SheepStation / CD artwork</p>
-<h1>A little disc.<br>A lot under the hood.</h1>
+<h1>A little disc. <br>A lot under the hood.</h1>
 <p>A shallow CD case and matching printed disc. Drag to turn it over, inspect the spine, or open the flat artwork.</p>
 </header>
 <div class="stage">
 <sheepstation-cd-case design="silicon">
-<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" alt="SheepStation CD cover; download from GitHub Releases"></a></sheepstation-cd-case>
+<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" width="1400" height="1250" alt="SheepStation CD cover; visit GitHub Releases"></a></sheepstation-cd-case>
 </div>
 <details>
 <summary>Editable artwork and sources</summary>
 <p>The front, spine, and back are flat SVG layouts with embedded lossless screenshots; <code>cd-case.js</code> applies all 3D perspective at runtime.</p>
 <p>Regenerate the inserts from the repository root with <code>python3 website/tools/build-cd-case.py</code>.</p>
 <p>
-<a href="assets/cd-case/back.svg">Back cover SVG ↗</a> · <a href="credits.html">Sources &amp; credits</a>
+<a href="assets/cd-case/back.svg" target="_blank" rel="noopener">Back cover SVG ↗</a> · <a href="credits.html">Sources &amp; credits</a>
 </p>
 </details>
 <p class="alpha-art-credit">Packaging inspired by <cite>Copland Developer Release: Tools Edition</cite>. Thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple ↗</a> for sharing the original cover.</p>
-<footer>Pre-release concept packaging. Mac OS and Apple ROMs are not included. Independent of Apple and the upstream SheepShaver project.</footer>
 </main>
+<footer class="cd-footer">Pre-release concept packaging · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a>. Mac OS and Apple ROMs are not included. Independent of Apple and the upstream SheepShaver project.</footer>
 </body>
 </html>

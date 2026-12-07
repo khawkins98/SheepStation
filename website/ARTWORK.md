@@ -17,7 +17,7 @@ packaging, and icon studies are not publication inputs.
   feature captions, paired with SheepStation object illustrations.
 - SheepStation (formerly NewSheep and SiliconSheep) builds on SheepShaver and the cebix, kanjitalk755, and rcarmo branches.
 - `assets/sdl-logo.png` is Arne Claus’s [official SDL logo](https://www.libsdl.org/media/SDL_logo_b.png),
-  kept as supplied. The [SDL project FAQ](https://wiki.libsdl.org/SDL2/FAQGeneral#is-there-an-official-logo)
+  kept as supplied. The [SDL project FAQ](https://wiki.libsdl.org/SDL3/FAQGeneral#is-there-an-official-logo)
   permits using the artwork to represent Simple DirectMedia Layer.
 
 ## Images
@@ -41,7 +41,7 @@ source for the app, standalone engine, and Guest Tools setup icons. The browser 
 32 px floating export of `assets/sheep.png`, while the macOS app icons frame the sheep inside an
 Ice Platinum squircle.
 
-The CD generator embeds the selected panel and the unaltered Netscape screenshot. Text and
+The CD generator embeds the selected panel and the unaltered SheepSSL IE 5 screenshot. Text and
 face geometry are code-native, so updated screenshots do not require redrawing the packaging.
 Its artwork master is `assets/copland-studies/silicon/art.webp`; the generated SVGs are checked
 in and served directly. There are no Desktop or Rocket variants in the selected site.
@@ -58,7 +58,7 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
 - `console-user-startup`, `console-user-about`, and `console-user-netscape`: supplied by the
   maintainer on November 2, 2026. These show the alpha-era Console, before the native SDL3 cutover. They are original
   interface captures, not generated GUI artwork.
-- `library-current`: packaged UI-tour capture from GUI modernization PR #2805. It is a
+- `library-current`: packaged UI-tour capture from private-archive GUI modernization PR (`khawkins98/NewSheep#2805`). It is a
   nonbooting UI fixture, not guest execution evidence.
 - `setup-live-20261203/setup-disk-choices`: the `04d-supported-media` shot from the surface
   tour (`SheepStation/test/webview/run-tour.sh` with `NS_TOUR_INSTALLER` set to the universal

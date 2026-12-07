@@ -5,22 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Features — SheepStation</title>
+<meta name="description" content="Explore SheepStation’s macOS app features: Software Library, Work Disks, ATI graphics, native macOS windows, persistent PRAM, SheepSSL HTTPS, and Storage &amp; Recovery backups.">
 <link rel="stylesheet" href="styles.css">
-<script src="site.js" defer>
-</script>
 </head>
 <body data-page="product">
 <a href="#main" class="skip">Skip to content</a>
 <div class="wrap">
 <header class="mast">
 <a class="brand" href="index.html">
-<img src="assets/sheep.png" alt="Rocket-boot sheep">SheepStation</a>
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
 <nav aria-label="Main navigation">
-<a class="" href="product.html#features">Features</a>
-<a class="" href="setup.html">Get started</a>
-<a class="" href="architecture.html">How it works</a>
-<a class="" href="compare.html">Compare</a>
-<a class="" href="download.html">Download</a>
+<a href="product.html" aria-current="page">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
@@ -33,19 +32,18 @@
 <img class="window-capture" src="assets/library-current.webp" alt="The SheepStation Library with one Mac OS 9.2.2 machine and the Start Up button" width="560" height="440" fetchpriority="high">
 <figcaption>Pick a Mac in the Library and start it up.</figcaption>
 </figure>
-<!-- TODO: Add showcase screenshots / GIF of Panic's Audion (MP3 encoding & playback) and Photoshop 7.0.1 running in SheepStation. -->
 <nav class="product-jump" aria-label="Product features">
 <div class="product-jump-details">
 <a href="#software">
-<img src="assets/editorial-cd-stack.webp" alt="" width="96" height="88" loading="lazy">
+<img src="assets/editorial-cd-stack.webp" alt="" width="1229" height="1280" loading="lazy">
 <span><strong>Software Library</strong><small>Browse freeware and demos, or bring your own discs.</small></span>
 </a>
 <a href="#files">
-<img src="assets/editorial-floppies.webp" alt="" width="96" height="88" loading="lazy">
+<img src="assets/editorial-floppies.webp" alt="" width="1536" height="1024" loading="lazy">
 <span><strong>Work Disk</strong><small>Move Classic apps without losing resource forks.</small></span>
 </a>
 <a href="#network">
-<img src="assets/editorial-ethernet-period.webp" alt="" width="96" height="88" loading="lazy">
+<img src="assets/editorial-ethernet-period.webp" alt="" width="1536" height="1024" loading="lazy">
 <span><strong>Networking</strong><small>Take a classic Mac online.</small></span>
 </a>
 </div>
@@ -66,7 +64,7 @@
 <div>
 <p class="kicker">01 / software</p>
 <h2>Find something to run.</h2>
-<img class="product-feature-art" src="assets/editorial-cd-stack.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-cd-stack.webp" alt="" width="1229" height="1280" loading="lazy">
 <p>Explore freeware and demo classics in the Software Library, or mount your own discs and archives.</p>
 </div>
 <ul>
@@ -79,7 +77,7 @@
 <div>
 <p class="kicker">02 / files</p>
 <h2>Bring your files along.</h2>
-<img class="product-feature-art" src="assets/editorial-floppies.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-floppies.webp" alt="" width="1536" height="1024" loading="lazy">
 <p>Copying Classic Mac apps through a regular macOS folder can strip their resource forks. Use a Work Disk to keep Classic files intact, Clipboard Sharing for text, or a Shared Folder for everyday data.</p>
 </div>
 <ul>
@@ -93,7 +91,7 @@
 <div>
 <p class="kicker">03 / library</p>
 <h2>A Mac for each project.</h2>
-<img class="product-feature-art" src="assets/editorial-cardfile.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-cardfile.webp" alt="" width="1312" height="1199" loading="lazy">
 <p>Keep separate Macs organized in one Library, each with its own disks and preferences.</p>
 </div>
 <ul>
@@ -106,17 +104,17 @@
 <div>
 <p class="kicker">04 / display</p>
 <h2>A screen that feels at home.</h2>
-<img class="product-feature-art" src="assets/editorial-graphics-box-replica.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-graphics-box-replica.webp" alt="" width="1447" height="1087" loading="lazy">
 <p>Run in a window or full screen, with per-Mac display and input settings.</p>
 </div>
 <ul>
 <li>Every running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a>—switch to it with Command-Tab, or choose <strong>Window → Show Library</strong> to return to your Mac collection.</li>
-<li>Each window remembers its size and fullscreen state and displays the active Mac OS application in its title bar.</li>
+<li>Each window remembers its size and full-screen state and displays the active Mac OS application in its title bar.</li>
 <li><strong>ATI Rage 128 Pro</strong> is the default graphics card for managed 9.2.2 Macs, including experimental 3D support (compatibility varies by title). <strong>Standard Display</strong> stays available as a 2D fallback.</li>
 <li>Turn on <strong>Follow Window Size</strong> to resize Mac OS automatically as you resize the window, using the modes offered by Mac OS’s ATI driver.</li>
 </ul>
 <figure class="product-live-capture">
-<a href="assets/console-native-about.webp">
+<a href="assets/console-native-about.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: About This Computer showing Mac OS 9.2.2 in a native SheepStation window">
 <img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 in a native SheepStation macOS window" width="640" height="520" loading="lazy">
 </a>
 <figcaption>Power, devices, and display controls sit right above the Mac OS 9 desktop.</figcaption>
@@ -126,21 +124,21 @@
 <div>
 <p class="kicker">05 / personal</p>
 <h2>A few personal touches.</h2>
-<img class="product-feature-art" src="assets/editorial-pram-keys.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-pram-keys.webp" alt="" width="2170" height="725" loading="lazy">
 <p>Sound, startup chimes, remembered preferences, and a Restart that acts like real hardware.</p>
 </div>
 <ul>
 <li>Configure sound per Mac in <strong>Mac Settings → Sound</strong>. Choose the bundled startup chime, silence, or your own WAV or AIFF recording (no Apple sound is bundled).</li>
 <li>Managed 9.2.2 Macs remember PRAM preferences across restarts and shutdowns. Use <strong>Mac Settings → PRAM → Reset PRAM</strong> for a fresh start; old settings are archived.</li>
 <li><strong>Special → Restart</strong> resets the Mac in place—display, graphics card, and disks included—and honors your Startup Disk control panel choice.</li>
-<li><strong>Virtual Memory</strong> follows Mac OS’s own Memory control panel on Macs with 128, 256, or 512 MB RAM (overrideable in <strong>Mac Settings → Mac Memory</strong>).</li>
+<li><strong>Virtual Memory</strong> follows Mac OS’s own Memory control panel on Macs with 128, 256, or 512 MB RAM (overridable in <strong>Mac Settings → Mac Memory</strong>).</li>
 </ul>
 </section>
 <section class="section product-group" id="network">
 <div>
 <p class="kicker">06 / network</p>
 <h2>A connection to the outside.</h2>
-<img class="product-feature-art" src="assets/editorial-ethernet-period.webp" alt="" width="180" height="140" loading="lazy">
+<img class="product-feature-art" src="assets/editorial-ethernet-period.webp" alt="" width="1536" height="1024" loading="lazy">
 <p>Online out of the box—Mac OS shares your Mac’s Wi-Fi or Ethernet automatically.</p>
 </div>
 <ul>
@@ -167,7 +165,7 @@
 <p>To disable it, shut down the Mac and turn off <strong>SheepSSL secure web</strong> in <strong>Mac Settings → Networking</strong>. <a href="architecture.html#sheepssl">How SheepSSL works →</a></p>
 </div>
 <figure class="product-live-capture">
-<a href="assets/ie5-sheepssl.webp">
+<a href="assets/ie5-sheepssl.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Internet Explorer 5 displaying Example Domain over HTTPS via SheepSSL">
 <img src="assets/ie5-sheepssl.webp" alt="Internet Explorer 5 displaying Example Domain at an HTTPS address on the Mac OS 9 desktop" width="640" height="480" loading="lazy">
 </a>
 <figcaption>Internet Explorer 5 loading Example Domain over HTTPS via SheepSSL.</figcaption>
@@ -181,8 +179,6 @@
 </p>
 </section>
 <section class="section" id="faq">
-<span id="help">
-</span>
 <h2>Frequently asked questions.</h2>
 <details>
 <summary>Does SheepStation include Mac OS?</summary>
@@ -209,9 +205,11 @@
 <footer class="footer">
 <span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
-<span>
-<a href="setup.html">Getting started</a>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
 <a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
 <a href="story.html">Project story</a>
 <a href="download.html">Download</a>
 <a href="credits.html">Sources &amp; credits</a>

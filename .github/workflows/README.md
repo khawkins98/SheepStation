@@ -71,8 +71,8 @@ on them ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)). Two layer
    event, so its guard reads the caller's PR. Every workflow declares a top-level
    `permissions:` block, normally `contents: read`. Write grants are limited to an allowlist in
    the test, each with a comment naming the step that needs it: `cancel-closed-pr-runs.yml`'s
-   `actions: write` (cancelling runs) and `golden-path.yml`'s receipt push, receipt PR and [#2092](https://github.com/khawkins98/NewSheep/issues/2092)
-   comment. No workflow uses `pull_request_target` or `workflow_run`, and `e2e.yml` and
+   `actions: write` (cancelling runs), `golden-path.yml`'s receipt push, receipt PR and [#2092](https://github.com/khawkins98/NewSheep/issues/2092)
+   comment, and `website.yml`'s `pages: write` / `id-token: write` (manual `main` Pages deployment). No workflow uses `pull_request_target` or `workflow_run`, and `e2e.yml` and
    `golden-path.yml` (`[self-hosted, macOS]`) must stay `workflow_dispatch`-only.
 
 [`tools/test_workflow_runner_safety.py`](../../tools/test_workflow_runner_safety.py) (run by

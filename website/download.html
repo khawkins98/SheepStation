@@ -5,24 +5,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Download — SheepStation</title>
+<meta name="description" content="Get SheepStation v1.0.0-rc.1 or build from source on GitHub: requirements, finding a universal Mac OS 9.2.2 installer, first-launch steps, and known limits.">
 <link rel="stylesheet" href="styles.css">
-<script src="site.js" defer>
-</script>
-<script src="cd-case.js" defer>
-</script>
+<script src="site.js" defer></script>
+<script src="cd-case.js" defer></script>
 </head>
 <body data-page="download">
 <a href="#main" class="skip">Skip to content</a>
 <div class="wrap">
 <header class="mast">
 <a class="brand" href="index.html">
-<img src="assets/sheep.png" alt="Rocket-boot sheep">SheepStation</a>
+<img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
 <nav aria-label="Main navigation">
-<a class="" href="product.html#features">Features</a>
-<a class="" href="setup.html">Get started</a>
-<a class="" href="architecture.html">How it works</a>
-<a class="" href="compare.html">Compare</a>
-<a class="" href="download.html">Download</a>
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
+<a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
+<a href="download.html" aria-current="page">Download</a>
 </nav>
 </header>
 <main id="main">
@@ -30,13 +29,13 @@
 <div class="alpha-story-copy">
 <div class="alpha-story-step subhero">
 <p class="kicker">Pre-release · 01</p>
-<h1>Ready to roll.<br>Boots on.</h1>
+<h1>Ready to roll. <br>Boots on.</h1>
 <p class="lede">An early public release for curious testers who don’t mind rough edges—and are happy to report what they find.</p>
 <p class="alpha-scroll-cue">Scroll to unpack ↓</p>
 </div>
 <div class="alpha-story-step">
 <p class="kicker">A familiar feeling · 02</p>
-<h2>A new chapter.<br>In an old format.</h2>
+<h2>A new chapter. <br>In an old format.</h2>
 <p class="lede">Mac OS 9.2.2 on Apple silicon: an ARM64 JIT engine, a native macOS app, and modern comforts along for the ride.</p>
 <p class="alpha-preview-note">The software is real. The jewel case is wishful thinking.</p>
 </div>
@@ -45,9 +44,9 @@
 <h2>No CD drive required.</h2>
 <p class="lede">Bring your own Mac OS 9.2.2 installer, a little curiosity, and a willingness to help shape what comes next.</p>
 <p>
-<a href="https://github.com/khawkins98/sheepstation/releases" class="button">GitHub Releases (v1.0.0-rc.1 soon) ↗</a>
+<a href="https://github.com/khawkins98/sheepstation#build" class="button">Build from source on GitHub ↗</a>
 </p>
-<p>Free and open source under <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a>. Source, README, and issue tracker are public on <a href="https://github.com/khawkins98/sheepstation">GitHub ↗</a>—build from source today while the first packaged bundle is prepared.</p>
+<p>Packaged <code>v1.0.0-rc.1</code> bundles are coming soon to <a href="https://github.com/khawkins98/sheepstation/releases">GitHub Releases ↗</a>. Free and open source under <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a>.</p>
 <p>
 <a href="cd-case.html">Explore the CD artwork →</a>
 </p>
@@ -55,7 +54,7 @@
 </div>
 <figure class="alpha-story-art">
 <sheepstation-cd-case design="silicon" scroll-driven>
-<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" alt="SheepStation CD cover; visit GitHub Releases"></a></sheepstation-cd-case>
+<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" width="1400" height="1250" alt="SheepStation CD cover; visit GitHub Releases"></a></sheepstation-cd-case>
 </figure>
 </section>
 <p class="alpha-art-credit">Packaging inspired by <cite>Copland Developer Release: Tools Edition</cite>. Thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple ↗</a> for sharing the original cover.</p>
@@ -84,7 +83,7 @@
 </ul>
 <div id="installer" class="installer-note">
 <h3>Finding the installer</h3>
-<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We verify and link to none. <strong>Avoid the 2013 “MacOS9Lives” edition</strong>—it carries a different ROM that SheepStation refuses. Licensing for any copy is your responsibility.</p>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. <strong>Avoid the 2013 “MacOS9Lives” edition</strong>—it carries a different ROM that SheepStation refuses. Licensing for any copy is your responsibility.</p>
 </div>
 <h3>First launch</h3>
 <p>Pre-release bundles aren’t notarized by Apple yet (they are ad-hoc signed). If macOS blocks the first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</p>
@@ -94,7 +93,7 @@
 <h2 id="whats-new">What’s in v1.0.0-rc.1.</h2>
 <ul>
 <li><strong>Every Mac in its own native window.</strong> Running Macs open as standalone macOS windows with toolbar controls, menus, Command-Tab switching, drag-and-drop mounting, and two-way Unicode clipboard—no VNC viewer required.</li>
-<li><strong>Virtual Memory &amp; authentic Restart.</strong> Mac OS’s Memory control panel controls Virtual Memory at 128, 256, or 512 MB (overrideable in <strong>Mac Settings → Mac Memory</strong>). <strong>Special → Restart</strong> resets display, graphics, and disks in place while preserving PRAM and Startup Disk choices.</li>
+<li><strong>Virtual Memory &amp; authentic Restart.</strong> Mac OS’s Memory control panel controls Virtual Memory at 128, 256, or 512 MB (overridable in <strong>Mac Settings → Mac Memory</strong>). <strong>Special → Restart</strong> resets display, graphics, and disks in place while preserving PRAM and Startup Disk choices.</li>
 <li><strong>NEON-accelerated AltiVec.</strong> Hot vector math, conversions, and loads/stores compile directly to ARM NEON, with interpreter fallback for the rest. <a href="architecture.html#accuracy">See the instruction audit →</a></li>
 <li><strong>ATI Rage 128 Pro &amp; Follow Window Size.</strong> Managed 9.2.2 Macs default to ATI graphics, and resizing the window updates Mac OS’s resolution automatically using ATI driver modes.</li>
 <li><strong>SheepSSL &amp; Guest Tools.</strong> Outbound internet sharing is on by default, and the bundled Guest Tools wizard configures HTTPS certificates for Netscape Navigator 4.77 and Internet Explorer 5 alongside time-zone sync and network checks.</li>
@@ -119,9 +118,11 @@
 <footer class="footer">
 <span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
-<span>
-<a href="setup.html">Getting started</a>
+<span class="footer-links">
+<a href="product.html">Features</a>
+<a href="setup.html">Get started</a>
 <a href="architecture.html">How it works</a>
+<a href="compare.html">Compare</a>
 <a href="story.html">Project story</a>
 <a href="download.html">Download</a>
 <a href="credits.html">Sources &amp; credits</a>

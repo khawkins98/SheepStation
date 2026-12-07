@@ -7,7 +7,7 @@
 .booklet-welcome .kicker{font-size:11px;letter-spacing:1px}.booklet-intro{font:21px/1.5 Georgia,serif;max-width:340px}
 .setup-booklet figure{margin:0}.setup-booklet img{display:block;width:100%;height:auto}
 .setup-booklet figcaption{font:12px/1.6 Arial,sans-serif;color:#666;margin-top:14px}
-.booklet-welcome figure{margin-right:-25px}.booklet-welcome figcaption{text-align:center}
+.booklet-welcome figcaption{text-align:center}
 .booklet-contents{display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin:28px 0 0}
 .booklet-contents a{display:flex;gap:13px;align-items:center;min-height:40px;font:16px/1.4 Georgia,serif;color:#333;text-decoration:none}
 .booklet-contents a:hover{text-decoration:underline}.booklet-contents span{font:24px Georgia,serif;color:var(--booklet-blue);width:20px}

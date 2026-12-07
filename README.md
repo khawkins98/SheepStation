@@ -16,12 +16,12 @@ PowerPC-to-ARM64 JIT with NEON-accelerated AltiVec, and a native macOS app
 (**[SheepStation](SheepStation/README.md)**) that brings sound, ATI graphics, Virtual Memory, and
 everyday macOS integration into one place.
 
-**Website:** [khawkins98.github.io/sheepstation](https://khawkins98.github.io/sheepstation/)
-([Features](https://khawkins98.github.io/sheepstation/product.html) ·
-[Setup guide](https://khawkins98.github.io/sheepstation/setup.html) ·
-[How it works](https://khawkins98.github.io/sheepstation/architecture.html) ·
-[Compare](https://khawkins98.github.io/sheepstation/compare.html) ·
-[Download](https://khawkins98.github.io/sheepstation/download.html)) ·
+**Website:** [khawkins98.github.io/SheepStation](https://khawkins98.github.io/SheepStation/)
+([Features](https://khawkins98.github.io/SheepStation/product.html) ·
+[Setup guide](https://khawkins98.github.io/SheepStation/setup.html) ·
+[How it works](https://khawkins98.github.io/SheepStation/architecture.html) ·
+[Compare](https://khawkins98.github.io/SheepStation/compare.html) ·
+[Download](https://khawkins98.github.io/SheepStation/download.html)) ·
 **Releases:** [GitHub Releases](https://github.com/khawkins98/sheepstation/releases) (`v1.0.0-rc.1` coming soon) ·
 **Origin story:** [Bringing SheepShaver to Mac OS 9.2 on Apple silicon](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 <!-- TODO: Link the upcoming follow-up blog post beside the August 2026 origin post once published. -->
@@ -41,9 +41,9 @@ everyday macOS integration into one place.
 > no separate ROM file is needed.
 
 **Choose your path:**
-- **Running Mac OS 9.2.2:** [Website](https://khawkins98.github.io/sheepstation/) · [Setup guide](https://khawkins98.github.io/sheepstation/setup.html) · [App handbook](SheepStation/README.md) · [FAQ](docs/FAQ.md) · [Release notes & known limits](docs/ALPHA-RELEASE-NOTES.md)
+- **Running Mac OS 9.2.2:** [Website](https://khawkins98.github.io/SheepStation/) · [Setup guide](https://khawkins98.github.io/SheepStation/setup.html) · [App handbook](SheepStation/README.md) · [FAQ](docs/FAQ.md) · [Release notes & known limits](docs/ALPHA-RELEASE-NOTES.md)
 - **Building & hacking on the engine:** [Build from source](#build) · [Getting Started by tier](docs/GETTING-STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing & gates](docs/TESTING.md) · [Documentation map](docs/README.md)
-- **Why this project exists:** [Project story](https://khawkins98.github.io/sheepstation/story.html) · [August 2026 development blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
+- **Why this project exists:** [Project story](https://khawkins98.github.io/SheepStation/story.html) · [August 2026 development blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 
 ## What SheepStation does
 
@@ -65,13 +65,14 @@ everyday macOS integration into one place.
 - **Files, classic web, and backups.** Move Classic apps and documents with resource forks intact on
   a **Work Disk** (or connect an optional Shared Folder), browse freeware and demos in the
   **Software Library**, go online over default outbound NAT + DHCP with **SheepSSL** HTTPS and
-  **Guest Tools** (Netscape 4.77 & IE 5), and back up shut-down system disks in **Recovery**.
+  **Guest Tools** (Netscape 4.77 & IE 5), and back up shut-down system disks in **Storage &
+  Recovery**.
 
-*Other Classic Mac OS releases (OldWorld 8.6–9.0.4 and other New World pairings) remain available
+*Other Classic Mac OS releases (Old World 8.6–9.0.4 and other New World pairings) remain available
 under Advanced on a best-effort basis ([support policy](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy),
 [boot matrix](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#product-boot-support)). Need broad
 multi-OS or cycle-accurate Power Mac hardware coverage? Start with
-[QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) ([side-by-side comparison](https://khawkins98.github.io/sheepstation/compare.html),
+[QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) ([side-by-side comparison](https://khawkins98.github.io/SheepStation/compare.html),
 [positioning](docs/POSITIONING.md)).*
 
 ## Architecture & verification
@@ -91,12 +92,12 @@ Trampoline/NanoKernel boot rather than cycle-accurate motherboard emulation.
   - **Scalar floating point:** 82 forms across 71,657 comparisons, 24 defects fixed against the
     PowerPC manuals.
   - **Integer:** 1,000/1,000 randomized integer, CR, and XER programs verified against Unicorn.
-- **Native SDL3 Console + Tauri app:** The Tauri supervisor manages the Mac Library while each
-  running Mac renders in an isolated SDL3/Metal helper (`SheepStation Machine.app`), removing
-  `libvncserver` and OpenSSL from release builds.
+- **Native SDL3 Console + Tauri app:** The Tauri supervisor manages the Library while each running
+  Mac renders in an isolated SDL3/Metal helper (`SheepStation Machine.app`), removing
+  `libvncserver` and OpenSSL from the emulator engine.
 
 Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/TESTING.md`](docs/TESTING.md), or the
-visual walkthrough at [How it works](https://khawkins98.github.io/sheepstation/architecture.html).
+visual walkthrough at [How it works](https://khawkins98.github.io/SheepStation/architecture.html).
 
 ---
 
@@ -170,8 +171,9 @@ in [`SheepShaver/tools/README.md`](SheepShaver/tools/README.md).
   combinations are unverified even if they boot.
 - **AltiVec & 3D compatibility:** NEON-accelerated AltiVec is enabled by default, though broad app
   compatibility remains experimental (toggle per Mac in **Mac Settings → Advanced → Expert
-  Settings** or via `altivec false`; see [User Handbook](SheepShaver/docs/USER-HANDBOOK.md)). ATI
-  Rage 128 Pro 3D acceleration is experimental and varies by title.
+  Settings** with **Expert mode** enabled in **SheepStation → Settings…**, or via `altivec false`;
+  see [User Handbook](SheepShaver/docs/USER-HANDBOOK.md)). ATI Rage 128 Pro 3D acceleration is
+  experimental and varies by title.
 
 ## Contributing
 
@@ -199,8 +201,9 @@ backport record.
 SheepStation is free software under the **GNU General Public License, version 2 or later**
 ([`COPYING`](COPYING), [`COPYRIGHT`](COPYRIGHT)). The optional SheepSSL HTTPS bridge
 (`--with-sheepssl`, enabled in release builds) statically links GnuTLS and libtasn1
-(LGPL-2.1-or-later) plus GMP and Nettle (GPL-2.0-or-later), keeping release builds GPL-2.0-or-later
-with zero OpenSSL; see [`SheepShaver/src/sheepssl/README.md`](SheepShaver/src/sheepssl/README.md).
+(LGPL-2.1-or-later) plus GMP and Nettle (GPL-2.0-or-later), keeping the emulator engine
+GPL-2.0-or-later with zero OpenSSL; see [`SheepShaver/src/sheepssl/README.md`](SheepShaver/src/sheepssl/README.md)
+and [bundled component license closure](SheepStation/README.md#bundled-component-licence-closure-3740).
 
 SheepStation stands on the work of Christian Bauer, Marc Hellwig, the macemu contributors,
 Gwenolé Beauchesne (Kheperix), kanjitalk755, Rui Carmo (`macemu-jit`), and published Classic Mac

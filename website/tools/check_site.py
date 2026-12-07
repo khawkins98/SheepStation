@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check the static site's local dependency graph and stage only publishable files.
 
-This validates local links/anchors and declared runtime assets; it does not fetch
-external URLs or establish release availability, browser layout, or product support.
+This validates local links/anchors, case-exact paths, SVG XML well-formedness, and
+declared runtime assets; it does not fetch external URLs or establish release
+availability, browser layout, or product support.
 """
 import argparse
 from html.parser import HTMLParser
@@ -10,8 +11,24 @@ from pathlib import Path
 import re
 import shutil
 from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT.parent
+
+
+def has_exact_case(target: Path, base: Path) -> bool:
+    """Verify exact directory-entry casing so macOS APFS does not hide Linux 404s."""
+    cur = base
+    for part in target.relative_to(base).parts:
+        try:
+            entries = {entry.name for entry in cur.iterdir()}
+        except OSError:
+            return False
+        if part not in entries:
+            return False
+        cur = cur / part
+    return True
 
 
 class Page(HTMLParser):
@@ -59,6 +76,10 @@ def check():
                      ['front-silicon.svg', 'back.svg', 'spine.svg',
                       'disc-silicon.svg', 'disc-back.svg']]
         if path.suffix == '.svg':
+            try:
+                ET.fromstring(text)
+            except ET.ParseError as exc:
+                errors.append(f'{path.name}: invalid SVG XML: {exc}')
             refs += re.findall(r'(?:href|xlink:href)="([^"]+)"', text)
         for ref in refs:
             parts = urlsplit(ref)
@@ -70,16 +91,18 @@ def check():
             target = (path.parent / unquote(parts.path)).resolve() if parts.path else path
             if not target.is_relative_to(ROOT):
                 errors.append(f'{path.name}: URL escapes website: {ref}')
-            elif not target.is_file():
-                errors.append(f'{path.name}: missing local file: {ref}')
+            elif not target.is_file() or not has_exact_case(target, ROOT):
+                errors.append(f'{path.name}: missing or mis-cased local file: {ref}')
             else:
                 if parts.fragment and target in pages and unquote(parts.fragment) not in pages[target].ids:
                     errors.append(f'{path.name}: missing anchor: {ref}')
                 if target not in published:
                     published.add(target)
                     pending.append(target)
-        if path.suffix in {'.html', '.css', '.js'} and re.search(r'file://|/Users/|output/concepts/', text):
-            errors.append(f'{path.name}: local workstation or study URL in published source')
+        if path.suffix in {'.html', '.css', '.js', '.svg'} and re.search(
+            r'file://|/Users/|output/concepts/|khawkins98/NewSheep', text, re.IGNORECASE
+        ):
+            errors.append(f'{path.name}: local workstation, study, or private-repo URL in published source')
     if errors:
         raise SystemExit('\n'.join(errors))
     total = sum(path.stat().st_size for path in published)
@@ -94,9 +117,11 @@ def main():
     files = check()
     if args.output:
         output = args.output.resolve()
-        # Never erase an existing directory, nor stage into the source or repo.
-        if output == ROOT or ROOT.is_relative_to(output) or output.is_relative_to(ROOT):
-            parser.error('--output must be outside the website source')
+        # Never erase an existing directory, nor stage into the website source or repository.
+        if output == REPO or REPO.is_relative_to(output) or output.is_relative_to(REPO):
+            parser.error('--output must be outside the repository')
+        if output.exists() and not output.is_dir():
+            parser.error('--output exists and is not a directory')
         if output.exists() and any(output.iterdir()):
             parser.error('--output must be new or empty')
         output.mkdir(parents=True, exist_ok=True)
