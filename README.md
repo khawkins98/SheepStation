@@ -103,21 +103,16 @@ visual walkthrough at [How it works](https://khawkins98.github.io/sheepstation/a
 <a id="build"></a>
 ## Build and run from source
 
-Building and running offline tests require **no Apple ROMs or Mac OS media**. See
+Building SheepStation and running its offline tests require **no Apple ROMs or Mac OS media**. See
 [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) for the full toolchain table (Xcode CLT,
 Homebrew, Python 3.11+, Node 26/pnpm, and Rust) and tier-by-tier setup.
 
-### SheepStation app
-
-Build the emulator below (`make -C SheepShaver build-ss`), then follow
-[`SheepStation/README.md`](SheepStation/README.md) (`pnpm build` for dev; see
-[Release app with a built-in engine](SheepStation/README.md#release-app-with-a-built-in-engine) for
-self-contained `NS_RELEASE_TAG=... pnpm build:release` packaging).
-
-### Standalone SheepShaver
+<a id="standalone-sheepshaver"></a>
+### 1. Build the emulator engine
 
 Install Xcode Command Line Tools (`xcode-select --install`) and Homebrew dependencies from the
-repository-root [`Brewfile`](Brewfile), then configure and build from the **repository root**:
+repository-root [`Brewfile`](Brewfile), then configure and build the C++ engine (the source tree
+still lives under `SheepShaver/` from the upstream fork) from the **repository root**:
 
 ```sh
 brew bundle --file=Brewfile
@@ -131,14 +126,20 @@ cd ../..  # now in SheepShaver/
 make build
 ```
 
-> Add `--with-sheepssl` to `./configure` if you want the opt-in HTTPS bridge on a standalone source
+> Add `--with-sheepssl` to `./configure` if you want the opt-in HTTPS bridge on a local engine
 > build (fetches and builds pinned static GnuTLS; see
 > [`SheepShaver/src/sheepssl/README.md`](SheepShaver/src/sheepssl/README.md)). Re-run `autogen.sh`
 > and `configure` whenever `configure.ac` or a `Makefile.in` changes (remove
 > `SheepShaver/src/Unix/obj` first). For `ns-ccache`, `--media`, and direct vs. slot diagnostics,
 > see [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md#1-build-and-offline-tests).
 
-### Check readiness, boot, and test
+### 2. Build the SheepStation macOS app
+
+Once the engine is built, follow [`SheepStation/README.md`](SheepStation/README.md) (`pnpm build`
+for dev; see [Release app with a built-in engine](SheepStation/README.md#release-app-with-a-built-in-engine)
+for self-contained `NS_RELEASE_TAG=... pnpm build:release` packaging).
+
+### 3. Check readiness, boot, and test
 
 From `SheepShaver/`:
 
