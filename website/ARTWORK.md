@@ -36,8 +36,9 @@ WebP source artwork for future use. The homepage footer uses the `campaign-arriv
 export, and the project story pairs it with `campaign-departure.webp`. `blue-visor-candidate.webp`
 is the full-size alternate mascot study. Its 320 px web export, `blue-visor-editorial.webp`, is
 used for editorial features and the lookbook. `assets/sheep.png` is the unhelmeted rocket-boot
-source for the app, standalone engine, and Guest Tools setup icons. The browser favicon matches
-the app’s 32 px export at `SheepStation/src-tauri/icons/32x32.png`.
+source for the app, standalone engine, and Guest Tools setup icons. The browser favicon is a
+32 px floating export of `assets/sheep.png`, while the macOS app icons frame the sheep inside an
+Ice Platinum squircle.
 
 The CD generator embeds the selected panel and the unaltered Netscape screenshot. Text and
 face geometry are code-native, so updated screenshots do not require redrawing the packaging.
