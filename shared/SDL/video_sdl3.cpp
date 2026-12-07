@@ -512,11 +512,6 @@ static SDL_Mutex *sdl_palette_lock = NULL;
 #define LOCK_PALETTE SDL_LockMutex(sdl_palette_lock)
 #define UNLOCK_PALETTE SDL_UnlockMutex(sdl_palette_lock)
 
-// Mutex to protect frame buffer
-static SDL_Mutex *frame_buffer_lock = NULL;
-#define LOCK_FRAME_BUFFER SDL_LockMutex(frame_buffer_lock)
-#define UNLOCK_FRAME_BUFFER SDL_UnlockMutex(frame_buffer_lock)
-
 // Previously set gamma tables
 static uint16 last_gamma_red[256];
 static uint16 last_gamma_green[256];
@@ -3470,8 +3465,12 @@ bool SDL_monitor_desc::video_open(void)
 	// Initialize VideoRefresh function
 	VideoRefreshInit();
 
-	// Lock down frame buffer
-	LOCK_FRAME_BUFFER;
+	// Do not hold a framebuffer mutex for the display lifetime: initial open
+	// can run on the main thread, while a guest mode change closes/reopens on
+	// the CPU thread. That close cannot release the first thread's lock, so
+	// reopen deadlocks. SDL3 has no legacy Ctrl-Tab lock consumer; staging and
+	// presentation use sdl_update_video_mutex, and video_close joins redraw
+	// before destroying the driver.
 
 	// Start redraw/input thread
 #ifndef USE_CPU_EMUL_SERVICES
@@ -3739,8 +3738,6 @@ bool VideoInit(bool classic)
 	if ((sdl_events_lock = SDL_CreateMutex()) == NULL)
 		return false;
 	if ((sdl_palette_lock = SDL_CreateMutex()) == NULL)
-		return false;
-	if ((frame_buffer_lock = SDL_CreateMutex()) == NULL)
 		return false;
 
 	// Init keycode translation
@@ -4067,10 +4064,6 @@ void SDL_monitor_desc::video_close(void)
 #endif
 	redraw_thread_active = false;
 
-	// Unlock frame buffer
-	UNLOCK_FRAME_BUFFER;
-	D(bug(" frame buffer unlocked\n"));
-
 	// Close display
 	delete drv;
 	drv = NULL;
@@ -4092,10 +4085,6 @@ void VideoExit(void)
 	// ExitAll()), so without this the second pass double-destroys already-freed mutexes. On SDL3
 	// (os_unfair_lock-backed mutexes) that aborts: "os_unfair_lock is corrupt" in pthread_mutex_destroy
 	// during the E2E shutdown. The existing `if (lock)` guards already intend idempotency; complete it.
-	if (frame_buffer_lock) {
-		SDL_DestroyMutex(frame_buffer_lock);
-		frame_buffer_lock = NULL;
-	}
 	if (sdl_palette_lock) {
 		SDL_DestroyMutex(sdl_palette_lock);
 		sdl_palette_lock = NULL;
@@ -4239,11 +4228,6 @@ void VideoVBL(void)
 		present_sdl_video();
 	});
 
-	// Temporarily give up frame buffer lock (this is the point where
-	// we are suspended when the user presses Ctrl-Tab)
-	UNLOCK_FRAME_BUFFER;
-	LOCK_FRAME_BUFFER;
-
 	// Execute the legacy host-driven VBL only when the generated guest PEF
 	// does not own its DriverServices timer. Presentation above remains a host
 	// backend responsibility in both cases; the VSL service has one cadence
@@ -4273,11 +4257,6 @@ void VideoInterrupt(void)
 	run_sdl_main_sync([]() {
 		present_sdl_video();
 	});
-
-	// Temporarily give up frame buffer lock (this is the point where
-	// we are suspended when the user presses Ctrl-Tab)
-	UNLOCK_FRAME_BUFFER;
-	LOCK_FRAME_BUFFER;
 }
 #endif
 
