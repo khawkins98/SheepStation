@@ -1893,7 +1893,7 @@ function renderLibrary(): string {
         </div>
         ${recovery.trim() ? `<div class="library-recovery">${recovery}</div>` : ""}
       </div>
-      <div class="cc-detail">
+      <div class="cc-detail${selected && runningVmIds.has(selected.id) ? " cc-detail--running" : ""}" data-scroll-key="${selected ? escapeAttr(selected.id) : ""}">
         <div class="cc-toolbar" role="toolbar" aria-label="Library tools"><button class="btn btn-secondary" data-action="wizard"${blockedWhenNoEngine()}>New Mac…</button></div>
         ${renderDetailPane()}
         <div class="library-utilities" role="toolbar" aria-label="Library utilities">
@@ -3363,13 +3363,14 @@ function render() {
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
-  // Polls can rebuild Settings while someone reads a long page. Preserve each
-  // independent scroller; reset the editor only when its selected section changes.
+  // Polls rebuild Settings and the running Mac's long control column. Preserve each
+  // independent scroller; reset when its selected section or Mac changes.
   // Restoring the old legacy .settings-content alone missed the new hardware pane.
-  const scrollPositions = [".settings-content", ".console-settings__nav", ".console-settings__pane", ".cc-list"]
+  const scrollPositions = [".settings-content", ".console-settings__nav", ".console-settings__pane", ".cc-list", ".cc-detail"]
     .map((selector) => {
       const node = document.querySelector<HTMLElement>(selector);
-      return { selector, top: node?.scrollTop ?? 0, section: node?.dataset.settingsSection };
+      return { selector, top: node?.scrollTop ?? 0, section: node?.dataset.settingsSection,
+        key: node?.dataset.scrollKey };
     });
   switch (currentView) {
     case "library":
@@ -3390,7 +3391,9 @@ function render() {
   // Before focus restore, so the focus() below (preventScroll) is not fighting a later jump.
   for (const saved of scrollPositions) {
     const pane = document.querySelector<HTMLElement>(saved.selector);
-    if (pane && pane.dataset.settingsSection === saved.section) pane.scrollTop = saved.top;
+    if (pane && pane.dataset.settingsSection === saved.section && pane.dataset.scrollKey === saved.key) {
+      pane.scrollTop = saved.top;
+    }
   }
   void syncMacMenu();
   syncAdmissionCountdown();

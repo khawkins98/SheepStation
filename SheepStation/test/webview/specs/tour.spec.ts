@@ -303,6 +303,35 @@ describe("SheepStation surface tour", () => {
         await waitShown("#graphics-start-modal");
         await freshClick('#graphics-start-modal [data-modal="cancel"]');
         await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
+
+        // Presentation-only running fixture: no engine is launched. The real status
+        // poll must replace the controls before retained scroll counts as a pass.
+        const running = await browser.tauri.mock("get_running_vms");
+        await running.mockResolvedValue(["tour-mac.sheepvm"]);
+        try {
+          await waitShown(".sdl3-running-panel");
+          await resize(560, 440);
+          await assertContained(".cc-master-detail");
+          const before = await browser.execute(() => {
+            const pane = document.querySelector<HTMLElement>('.cc-detail')!;
+            pane.scrollTop = pane.scrollHeight;
+            (window as unknown as { tourRunningPane: HTMLElement }).tourRunningPane = pane;
+            return { top: pane.scrollTop, width: pane.clientWidth };
+          });
+          expect(before.top).toBeGreaterThan(0);
+          await browser.waitUntil(async () => browser.execute(() =>
+            (window as unknown as { tourRunningPane: HTMLElement }).tourRunningPane !== document.querySelector('.cc-detail')),
+            { timeout: 15_000, timeoutMsg: "Status poll never rebuilt the running controls" });
+          expect(await browser.execute(() => document.querySelector('.cc-detail')!.scrollTop)).toBe(before.top);
+          await shoot("01c-running-scroll", "Running controls keep their position through a status refresh");
+          await resize(900, 800);
+          expect(await browser.execute(() => document.querySelector('.cc-detail')!.clientWidth)).toBeGreaterThan(before.width);
+          await assertContained(".sdl3-running-panel .console-device-statuses");
+          await shoot("01d-running-wide", "Device menus wrap and controls gain width in a larger Library");
+        } finally {
+          await running.mockRestore();
+        }
+        await browser.waitUntil(async () => !await $(".sdl3-running-panel").isExisting(), { timeout: 10_000 });
       }
 
       // Setup has its own window; the compact chooser no longer has to fit its forms.
