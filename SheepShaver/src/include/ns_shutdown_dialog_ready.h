@@ -49,8 +49,10 @@ template<class Read> bool control(Read read, uint32_t handle, uint32_t owner, Co
     out = c; return true;
 }
 // Deliberately supports standard buttons only. Resource controls (type7) and
-// localized Restart titles require their own contract. The live Restart title
-// identifies the target, but does not prove the guest's 'R' accelerator works.
+// localized action titles require their own contract. Unknown titles fail closed
+// on every profile, including OldWorld; live compatibility there is unmeasured.
+// The English titles exclude unrelated Save/Quit defaults; they do not prove
+// universal Shutdown Manager identity or that the guest's 'R' accelerator works.
 template<class Read> bool probe(Read read, uint32_t window, uint32_t items_handle,
         int default_item, bool restart, Target &out) {
     Target t; t.window = window; t.items_handle = items_handle;
@@ -73,7 +75,14 @@ template<class Read> bool probe(Read read, uint32_t window, uint32_t items_handl
         if (i == default_item) {
             if (!button || !control(read,be(item,4),window,c)) return false;
             t.default_control = c;
-            if (!restart) { t.action_item=i; t.action_control=c; }
+            if (!restart) {
+                // Return activates the default, so a nondefault Shut Down button
+                // cannot qualify another default control for automatic input.
+                const bool shutdown_title = c.bytes[40] == 9 &&
+                    memcmp(c.bytes+41,"Shut Down",9) == 0;
+                if (!shutdown_title) return false;
+                t.action_item=i; t.action_control=c;
+            }
         }
         if (restart && button) {
             if (!control(read,be(item,4),window,c,false)) return false;
