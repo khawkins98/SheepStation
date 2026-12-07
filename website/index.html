@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>SheepStation — A classic Mac. With rocket boots.</title>
-<meta name="description" content="Mac OS 9, at home on Apple silicon. SheepStation runs Mac OS 9.2.2 on today’s Macs.">
+<meta name="description" content="Mac OS 9.2.2, at home on Apple silicon. A hard fork of SheepShaver with an ARM64 JIT, working Virtual Memory, ATI graphics, and native macOS windows.">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="campaign.css">
 <link rel="stylesheet" href="landing.css">
@@ -34,10 +34,10 @@
 With rocket boots.</h1>
 <p class="hero-subheading">Mac OS 9.2.2. On Apple silicon.</p>
 <p class="name-key">A hard fork of SheepShaver, rebuilt for Apple silicon.</p>
-<p class="lede">Create a classic Mac in one app—install Mac OS, explore the Software Library, and bring files across from macOS.</p>
+<p class="lede">Mac OS 9.2.2 with the lightweight, Mac-integrated spirit of SheepShaver—without the 9.0.4 ceiling or a heavy QEMU setup. ARM64 JIT, working Virtual Memory, ATI graphics, sound, and zero ROM hunting in one app.</p>
 <div class="actions">
 <a class="button" href="product.html">Meet SheepStation</a>
-<a class="" href="download.html">Download pre-release</a>
+<a class="" href="download.html">Pre-release &amp; build info</a>
 </div>
 </div>
 <figure class="art device-art">
@@ -50,25 +50,26 @@ With rocket boots.</h1>
 <span class="macbook-menubar-right">5:49 PM</span>
 </div>
 <div class="macbook-desktop">
-<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside the native SDL3 Console on a MacBook" width="640" height="520" fetchpriority="high">
+<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside a native SheepStation window on a MacBook" width="640" height="520" fetchpriority="high">
 </div>
 </div>
 </div>
 <div class="macbook-base" aria-hidden="true"></div>
 </div>
-<figcaption>Mac OS 9.2.2 running in the native SDL3 Console.</figcaption>
+<figcaption>Mac OS 9.2.2 running in a native SheepStation macOS window.</figcaption>
 </figure>
 </section>
+<!-- TODO: Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop 7.0.1 once packaged captures are recorded. -->
 <div class="news">
 <strong>Project news</strong>
-<span>v1.0.0-rc.1 coming soon · Source is now public on GitHub. Native SDL3 Console, Virtual Memory, SheepSSL, and native AltiVec. <a href="download.html">Download &amp; build from source →</a></span>
+<span>v1.0.0-rc.1 coming soon · Source is public on GitHub (GPL-2.0-or-later). Native macOS windows, Virtual Memory, SheepSSL HTTPS, and NEON-accelerated AltiVec. <a href="download.html">Release info &amp; build from source →</a></span>
 </div>
 <section class="promos" aria-label="Explore SheepStation">
 <article class="promo">
 <h2>PowerPC roots. ARM64 engine.</h2>
 <img src="assets/processor-g4-sheep.webp" alt="">
-<p>SheepShaver’s thin, host-cooperative design, rebuilt with a PowerPC-to-ARM64 JIT and the hardware layer Mac OS 9.2.2 expects.</p>
-<a href="architecture.html">See the architecture →</a>
+<p>SheepShaver’s lightweight, host-cooperative design—rebuilt with an Apple silicon JIT, Coherent Memory, and the machine layer Mac OS 9.2.2 expects.</p>
+<a href="architecture.html">See how it works →</a>
 </article>
 <article class="promo" id="story-promo">
 <h2>An old friend. A new chapter.</h2>
@@ -79,7 +80,7 @@ With rocket boots.</h1>
 <article class="promo">
 <h2>Ready for takeoff.</h2>
 <img src="assets/editorial-cockpit.webp" alt="">
-<p>Guided setup and a native Console, with ATI graphics, sound, file sharing, and networking brought together in one app.</p>
+<p>Guided setup and native macOS windows, with ATI graphics, sound, file sharing, and classic web access brought together in one app.</p>
 <a href="product.html#comforts">Explore the app →</a>
 </article>
 </section>
@@ -87,23 +88,23 @@ With rocket boots.</h1>
 <p class="kicker">The engineering, out of the way.</p>
 <h2>A lot under the hood.
 Less on your to-do list.</h2>
-<p class="under-hood-intro">An Apple silicon engine inside; setup, software, files, and everyday controls around it. See <a href="download.html#whats-new">what’s in v1.0.0-rc.1</a> or <a href="architecture.html#host">how your modern Mac helps</a>.</p>
+<p class="under-hood-intro">An Apple silicon engine inside; guided setup, software, files, and everyday controls around it. See <a href="download.html#whats-new">what’s in v1.0.0-rc.1</a>, <a href="architecture.html#host">how your Mac helps</a>, or the <a href="https://github.com/khawkins98/sheepstation#readme">GitHub README ↗</a>.</p>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
 <img class="entry-art" src="assets/processor-g4-sheep.webp" width="144" height="96" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>SheepStation translates PowerPC instructions to ARM64 on the fly inside a runtime tuned specifically for Mac OS 9.2.2.</p>
+<h3>PowerPC, meet Apple silicon.</h3> <p>Translates PowerPC instructions to ARM64 on the fly—leaving classic SheepShaver’s Apple silicon interpreter behind inside a runtime built for Mac OS 9.2.2.</p>
 </article>
 <article class="engineering-entry entry-altivec image-right" id="feature-altivec">
 <img class="entry-art" src="assets/editorial-ignition.webp" width="144" height="96" alt="" loading="lazy">
-<h3>AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions. Hot vector math and loads compile straight to ARM NEON, with interpreter fallback for the rest. <a href="architecture.html#accuracy">How it’s tested →</a></p>
+<h3>G4 AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions: hot vector math and loads compile to ARM NEON, with interpreter fallback for the rest. <a href="architecture.html#accuracy">How it’s tested →</a></p>
 </article>
 <article class="engineering-entry entry-graphics image-left" id="feature-graphics">
 <img class="entry-art" src="assets/editorial-graphics-box-replica.webp" width="144" height="96" alt="" loading="lazy">
-<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs default to ATI Rage 128 Pro graphics. Turn on Follow Window Size to resize Mac OS right along with your Console window.</p>
+<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs default to ATI Rage 128 Pro graphics. Turn on Follow Window Size to resize Mac OS right along with your window.</p>
 </article>
-<article class="engineering-entry image-right" id="feature-sdl">
-<img class="entry-art" src="assets/sdl-logo.png" width="457" height="266" alt="" loading="lazy">
-<h3>SDL3 behind the Console.</h3> <p>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a>, complete with Command-Tab switching and toolbar controls powered by SDL3.</p>
+<article class="engineering-entry entry-window image-right" id="feature-window">
+<img class="entry-art" src="assets/console-native-finder.webp" width="170" height="138" alt="" loading="lazy">
+<h3>Every Mac in its own window.</h3> <p>Each running Mac opens as a <a href="architecture.html#native-console">native macOS window</a> with a compact toolbar, Command-Tab switching, full screen, and drag-and-drop mounting—no VNC viewer needed.</p>
 </article>
 <article class="engineering-entry entry-sound image-left" id="feature-sound">
 <img class="entry-art" src="assets/editorial-speakers-pair.webp" width="144" height="96" alt="" loading="lazy">
@@ -115,34 +116,35 @@ Less on your to-do list.</h2>
 </article>
 <article class="engineering-entry entry-software image-left" id="feature-software">
 <img class="entry-art" src="assets/editorial-cd-stack.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A software shelf, built in.</h3> <p>Browse freeware and demos in the Software Library, or drop your own disc images and archives onto the Console. Titles run on writable copies by default.</p>
+<h3>A software shelf, built in.</h3> <p>Browse freeware and demos in the Software Library, or drop your own disc images and archives onto the window. Titles run on writable copies by default.</p>
 </article>
 <article class="engineering-entry entry-files image-right" id="feature-files">
 <img class="entry-art" src="assets/editorial-floppies.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Files and clipboard across eras.</h3> <p>Move Classic files with resource forks and Finder metadata intact on a Work Disk, share clipboard text both ways, or connect an optional Shared Folder.</p>
+<h3>Files and clipboard across eras.</h3> <p>Keep Classic resource forks and Finder metadata intact with a Work Disk, copy text both ways over Clipboard Sharing, or connect an optional Shared Folder.</p>
 </article>
 <article class="engineering-entry entry-library image-left" id="feature-library">
 <img class="entry-art" src="assets/editorial-cardfile.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A Mac for every project.</h3> <p>Keep named Macs side by side in one Library—fresh installs, imported bootable disks, or duplicates—each with its own settings and Console.</p>
+<h3>A Mac for every project.</h3> <p>Keep named Macs side by side in one Library—fresh installs, imported bootable disks, or duplicates—each with its own settings and window.</p>
 </article>
 <article class="engineering-entry entry-backup image-right" id="feature-backup">
 <img class="entry-art" src="assets/editorial-flux-capacitor.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A way back before you tinker.</h3> <p>Back up a shut-down Mac’s system disk in Recovery. SheepStation keeps your newest five backups, makes a rollback copy before restoring, and exports archives anywhere.</p>
+<h3>A way back before you tinker.</h3> <p>Back up a shut-down Mac’s system disk in Recovery. SheepStation keeps your newest five backups, snapshots before every restore, and exports copies anywhere.</p>
 </article>
 <article class="engineering-entry entry-network image-left" id="feature-network">
 <img class="entry-art" src="assets/editorial-ethernet-period.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Classic browsers, back online.</h3> <p>Outbound NAT networking and DHCP work out of the box, and the Guest Tools wizard sets up HTTPS in Netscape 4.77 and Internet Explorer 5. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
+<h3>Classic browsers, back online.</h3> <p>Outbound internet sharing works out of the box, and the Guest Tools wizard sets up HTTPS in Netscape 4.77 and Internet Explorer 5. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
 </article>
 <article class="engineering-entry entry-pram image-right" id="feature-pram">
 <img class="entry-art" src="assets/editorial-pram-keys.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Acts like a real Mac.</h3> <p>Virtual Memory follows Mac OS’s own Memory control panel, Special → Restart resets the Mac in place, Startup Disk choices stick, and PRAM preferences survive restarts.</p>
+<h3>Acts like a real Mac.</h3> <p>Turn Virtual Memory on or off in Mac OS’s own Memory control panel, Special → Restart resets in place, Startup Disk choices stick, and PRAM preferences survive restarts.</p>
 </article>
 </div>
 <div class="engineering-tail">
-<p>Built on SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
+<p>A hard fork of SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
 <nav aria-label="Engineering details">
 <a href="architecture.html">Meet the engine →</a>
 <a href="product.html">Explore the app’s features →</a>
+<a href="https://github.com/khawkins98/sheepstation#readme">Read the GitHub README ↗</a>
 </nav>
 </div>
 </section>
@@ -162,7 +164,7 @@ Less on your to-do list.</h2>
 <span class="gallery-number">02</span>
 <span>
 <strong>Name it. Give it a disk.</strong>
-<span class="gallery-description">Name your Mac and choose a 2–32 GiB system disk (4 GiB by default). Fresh Install prepares it automatically.</span>
+<span class="gallery-description">Name your Mac and choose a 2–32 GB system disk (4 GB by default). Fresh Install prepares it automatically.</span>
 </span>
 </button>
 <button type="button" role="tab" id="setup-tab-2" aria-controls="setup-panel" aria-selected="false" tabindex="-1" data-slide="2">
@@ -194,19 +196,19 @@ Less on your to-do list.</h2>
 <div>
 <p class="kicker">Before you begin</p>
 <h2>A Mac. A disc. A little curiosity.</h2>
-<p>Apple silicon · macOS 26.2 or later · Your own universal Mac OS 9.2.2 installer image</p>
+<p>Apple silicon · macOS Tahoe 26.2 or later (packaged builds) · Your own universal Mac OS 9.2.2 installer</p>
 <a href="setup.html">Check the setup requirements →</a>
 </div>
 <div>
 <p class="kicker">v1.0.0-rc.1 coming soon</p>
 <h2>Try the pre-release.</h2>
-<p>Watch GitHub Releases for the first public bundle, or build from source today.</p>
-<a href="download.html">Download &amp; known limits →</a>
+<p>Free and open source (GPL-2.0-or-later). Watch GitHub Releases for the first public bundle, or build from source today.</p>
+<a href="download.html">Pre-release info &amp; build notes →</a>
 </div>
 </section>
 </main>
 <footer class="footer">
-<span>SheepStation<br>Classic Mac OS and Apple ROMs are not included.</span>
+<span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span>
 <a href="setup.html">Getting started</a>
@@ -214,6 +216,7 @@ Less on your to-do list.</h2>
 <a href="story.html">Project story</a>
 <a href="download.html">Download</a>
 <a href="credits.html">Sources &amp; credits</a>
+<a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>
 </footer>
 <aside class="moon-ad" id="moon-ad" aria-labelledby="moon-ad-title">

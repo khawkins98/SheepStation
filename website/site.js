@@ -2,8 +2,8 @@
 const page=document.body.dataset.page;
 const galleryImages=[
  {src:'setup-live-20261203/setup-disk-choices.webp',alt:'SheepStation Choose Your Mac OS Installer assistant',caption:'01 / Choose your installer · interface capture.'},
- {src:'library-current.webp',alt:'SheepStation Mac List showing a Mac OS 9.2.2 Mac',caption:'02 / Your Mac in the Mac List · interface capture.'},
- {src:'console-native-finder.webp',alt:'Mac OS 9.2.2 Finder desktop in the native SDL3 Console',caption:'03 / Your Mac reaches the Finder in the native Console.'}
+ {src:'library-current.webp',alt:'SheepStation Library showing a Mac OS 9.2.2 Mac',caption:'02 / Your Mac in the Library · interface capture.'},
+ {src:'console-native-finder.webp',alt:'Mac OS 9.2.2 Finder desktop in a native SheepStation macOS window',caption:'03 / Your Mac reaches the Finder in its own macOS window.'}
 ];
 const tabs=[...document.querySelectorAll('[data-slide]')];
 if(tabs.length){
