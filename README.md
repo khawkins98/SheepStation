@@ -2,11 +2,16 @@
 
 **A classic Mac. With rocket boots.** — Mac OS 9.2.2, at home on Apple silicon.
 
-SheepStation is a **hard fork** of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via
-`kanjitalk755/macemu` and `rcarmo/macemu-jit`. It pairs a PowerPC-to-ARM64 JIT and thin New World
-machine layer with a native macOS app (**[SheepStation](SheepStation/README.md)**) so you can
-install, configure, and run **Mac OS 9.2.2** on Apple silicon Macs without editing prefs files by
-hand. *(Mac OS 9.2.2 and Classic apps still run as PowerPC software; "native" refers to the host
+Ever wished you could run **Mac OS 9.2.2** the fast, lightweight SheepShaver way — without hitting
+the MMU wall that kept classic SheepShaver stuck at 9.0.4, or giving up host integration for a
+heavy full-machine QEMU setup?
+
+**SheepStation** is a **hard fork** of SheepShaver (Christian Bauer, Gwenolé Beauchesne, via
+`kanjitalk755/macemu` and `rcarmo/macemu-jit`), rebuilt for Apple silicon. It keeps SheepShaver's
+thin, host-cooperative design and adds the New World memory, ROM, and machine layer Mac OS 9.2.2
+needs — wrapped in a native macOS app (**[SheepStation](SheepStation/README.md)**) that brings
+sound, ATI graphics, native AltiVec, Virtual Memory, and everyday macOS integration together in one
+place. *(Mac OS 9.2.2 and Classic apps still run as PowerPC software; "native" refers to the host
 macOS app and translated ARM64 engine.)*
 
 **Website:** [khawkins98.github.io/sheepstation](https://khawkins98.github.io/sheepstation/) ·
@@ -21,13 +26,34 @@ macOS app and translated ARM64 engine.)*
 `NS_*` variables, `ns-*` tools, and older history — see the
 [Glossary](docs/GLOSSARY.md#the-project-and-its-tools).
 
-## What runs on Apple silicon
+## What SheepStation does
 
-| Area | Status |
-|---|---|
-| **Mac OS 9.2.2 (`v02.28`, supported)** | Universal 9.2.2 installer and ATA disks at **128, 256, and 512 MiB** RAM; guest-controlled Virtual Memory (off at 64 MiB); in-place **Special → Restart** and persistent PRAM; ATI Rage 128 Pro (with Follow Window Size and experimental 3D) and Standard Display; streaming PCM audio, outbound NAT + DHCP, SheepSSL HTTPS, and default-on AltiVec (hot ops compiled to ARM NEON). See the [boot support matrix](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#product-boot-support). |
-| **SheepStation macOS app** | Guided 9.2.2 setup, Mac List library, **Native SDL3 Console** (`SheepStation Machine.app`, with two-way Unicode clipboard, drag-and-drop media, screenshots, and bug-report ZIPs), Software Library, Work Disks, Shared Folders, Guest Tools, and Recovery backups. GPLv2-compatible builds with zero bundled OpenSSL ([app guide](SheepStation/README.md)). |
-| **Other Classic Mac OS (best effort)** | Softly deprecated without scheduled removal: OldWorld 8.6–9.0.4 (supplied ROM) and other New World pairings remain available under Advanced ([support policy](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy)). If you need full-machine hardware coverage rather than a thin 9.2.2 target, start with [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) ([positioning](docs/POSITIONING.md)). |
+- **Guided Mac OS 9.2.2 setup — no ROM hunt.** Point the New Mac assistant at your universal
+  Mac OS 9.2.2 installer ISO, pick a 2–32 GiB system disk, and install. SheepStation reads the
+  matching `v02.28` ROM straight from the disc and keeps multiple named Macs organized in one
+  Library.
+- **Native SDL3 Console.** Every running Mac opens in its own macOS window (`SheepStation Machine.app`)
+  with a compact native toolbar, Command-Tab switching, drag-and-drop media mounting, two-way
+  Unicode clipboard sharing, screenshots, and bug-report ZIPs — GPLv2-compatible builds with zero
+  bundled OpenSSL.
+- **Acts like a real Mac.** Coherent Memory lets Mac OS's own Memory control panel run Virtual
+  Memory (128, 256, or 512 MiB RAM; off at 64 MiB), **Special → Restart** resets the Mac in place,
+  and PRAM preferences persist across restarts.
+- **PowerPC-to-ARM64 JIT + AltiVec.** Translates PowerPC instructions to ARM64 on the fly, with hot
+  AltiVec vector ops compiled directly to ARM NEON and interpreter fallback for the rest.
+- **ATI graphics & host sound.** Managed 9.2.2 Macs default to ATI Rage 128 Pro with **Follow
+  Window Size** (plus experimental 3D and a Standard Display 2D fallback) and streaming PCM audio
+  straight through your Mac, startup chime included.
+- **Files, classic web, and backups.** Move Classic files with resource forks intact on a **Work
+  Disk** (or connect an optional Shared Folder), browse freeware and demos in the **Software
+  Library**, go online over default outbound NAT + DHCP with **SheepSSL** HTTPS and **Guest Tools**
+  (Netscape 4.77 & IE 5), and snapshot shut-down system disks in **Recovery**.
+
+*Other Classic Mac OS releases (OldWorld 8.6–9.0.4 and other New World pairings) remain available
+under Advanced on a best-effort basis ([support policy](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy),
+[boot matrix](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#product-boot-support)). Need broad
+multi-OS or cycle-accurate Power Mac hardware coverage? Start with
+[QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) ([positioning](docs/POSITIONING.md)).*
 
 **Start here:**
 - **Use the Mac app:** [SheepStation app guide](SheepStation/README.md) · [GitHub Releases](https://github.com/khawkins98/sheepstation/releases) · [Release notes & known limits](docs/ALPHA-RELEASE-NOTES.md)
