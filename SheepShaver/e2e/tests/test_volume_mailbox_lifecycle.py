@@ -121,7 +121,7 @@ int main() {
             binary = Path(temp) / "mailbox"
             cpp.write_text("\n".join(pieces))
             subprocess.run([compiler, "-std=c++11", "-pthread", str(cpp), "-o", str(binary)],
-                           check=True, capture_output=True, text=True)
+                           check=True, capture_output=True, text=True, timeout=60)
             result = subprocess.run([str(binary)], check=True, capture_output=True,
                                     text=True, timeout=10)
             self.assertIn("production volume mailbox lifecycle: PASS", result.stdout)

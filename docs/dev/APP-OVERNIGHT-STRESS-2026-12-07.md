@@ -30,17 +30,17 @@ failure is not a product defect until reproduced separately.
 
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
-| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | In progress, participant A |
-| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI desktop observed; Standard blocked at mode change; fixes pending live retest |
+| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration PASS; other transitions pending |
+| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup and automatic 1152 × 900 mode change PASS; manual selection pending |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | UNMEASURED |
-| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Preboot Work Disk mounted and folder created; live mount and restart persistence failed/remaining |
-| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | In progress, participant A |
+| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup Work Disk and corrected live mount PASS; target-disk guest write and corrected same-PID restart persistence pending |
+| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Baseline A/B completed; software installation still UNMEASURED |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | UNMEASURED |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | UNMEASURED |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | UNMEASURED |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | UNMEASURED |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Local bundle verified at 50b93a87; built-in helper exercised; candidate rebuild pending |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Baseline 50b93a87 and candidate b13a71bf package verification PASS; newest menu candidate rebuilding |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -176,7 +176,7 @@ prove physical keyboard behavior or the guest's actual resolution.
 Bring Display to Front left the native window minimized in both immediate and
 later inventory; controller restore recovered it. Reviewed change `fbd3c826`
 requests restoration only when minimized, preserving the existing maximize policy.
-Live restoration acceptance is pending.
+Live restoration acceptance subsequently passed; see the corrected Standard arm below.
 
 Baseline Standard startup at `20261207-223941.65247`, PID 65406, exited 133 just
 after ROM admission. No matching crash report was found; fresh report mtimes
@@ -189,7 +189,7 @@ framebuffer mutex during `video_open()` (301/301 samples), with AppKit still
 pumping. Source supports an ownership mismatch between initial main-thread open
 and CPU-thread mode reopen; that mutex has no other remaining SDL3 consumer.
 Reviewed `8e065e3f` removes this obsolete lifetime lock, preserving redraw joins,
-palette and presentation synchronization. Live Standard acceptance is pending.
+palette and presentation synchronization. Live Standard acceptance subsequently passed; see the corrected Standard arm below.
 After evidence capture, the app's two-step Force Stop reached Stopped and an
 interrupted lease; this is recovery, not a normal guest shutdown. Sampled `$AF0`
 was `0000`, but UI snapshot timed out, so the guest was not scored healthy.
@@ -215,3 +215,100 @@ fixture could not affect the app's authoritative running query through the
 controller's script context. Those failures were retained, then that fixture was
 removed. No production mock seam was added. Running scroll/width/wrap coverage
 will use an actual owned guest; it is not claimed from the assets-free tour.
+
+
+### Corrected Standard arm — observed live acceptance
+
+The root's informed regression pass used reviewed source through `3fc99ef4`,
+engine SHA-256 `ec8777b6f548672aefc49e7d4cba9b31cc35797c160bb20d66f28a8d15a459e2`,
+and the production app built through `7f5c0e25`. Lease
+`20261207-225501.23527` bound wrapper 23527 and emulator 23686.
+Arm: v02.28 / guest-controlled VM actually started (positive
+`[XLATE] VM-SHADOW DECLINED` witness) / installed Dogfood Setup 922 system disk /
+256 MB / Standard. The sealed guard committed 88/88 sites, 1,637 writes and nine
+publications. This is separate from the hidden installer-media loops below.
+
+Startup completed the automatic 1152 × 900 mode reopen and reached a viewed,
+drawn Finder desktop. The existing Work Disk folder was visible. After native
+minimize, the parent's **Bring Display to Front** changed the same window's
+`isMinimized` from true to false without a controller restore action. The running
+controls remained at their scrolled position across multiple status refreshes.
+The width change was still overridden by `workspace.css`; reviewed `0ac239c2`
+moves it to the correct selector. Live width acceptance remains pending.
+
+The app attached its own remembered copy of the 64 MB **OvernightLiveMount**
+fixture while this VM-on Mac ran. Request 1 staged at idle depth 1, returned from
+its FILL continuation, completed `PBMountVol` with result 0 and retained the
+mailbox/frame ownership checks. The new guest volume icon appeared and its empty
+root opened, reporting 62.3 MB available. This proves mount and Finder enumeration/opening; a new file
+written to that target is **UNMEASURED**. An attempted synthetic New Folder action
+instead created a folder on the Desktop, so it is excluded from target-write
+acceptance. Delayed guest captures and pointer restoration are recorded controller
+limitations, not a confirmed product input defect.
+
+Normal Power → Shut Down reached Stopped, authentic CUDA POWERDOWN, saved NVRAM
+and lease exit 0. No Force Stop was used for this arm. Evidence:
+`live-mount-standard/` under the raw campaign directory, including bound leases,
+boot logs and UI snapshots. Sampled `$AF0=0000` accompanies advancing guest
+snapshots; it is not a continuous hidden-error census.
+
+### Corrected manifest and lifecycle repetitions
+
+`3fc99ef4` updates the exact sealed dispatcher/mirror pins without weakening
+source or container admission. The production guard/private apply regression
+passes nine owned ROM/shape arms and rejects old pins, corrupt source, forged
+hashes and the wrong container. Independent review checked the source and actual
+before/after output. Baseline pre-CPU refusals remain negative evidence.
+
+The corrected installer batch completed five Finder/start/shutdown cycles with
+main-thread capture/release checks and authentic exit 0. Its requested 60-second
+settle was accidentally omitted from repeated child commands; those five runs
+are therefore not scored as settled trials. `f422ddb8` forwards settle and pointer
+verification to repeated/A-B child commands (175 focused runner tests pass).
+A second five-run batch then passed with each child's actual 60-second settle,
+verified guest pointer movement and authentic shutdown. Raw directories:
+`native-lifecycle-corrected5/` and `native-lifecycle-settled-pointer5/`.
+Arm: v02.28 / guest-controlled VM not started / private writable ATA copy derived from the universal 9.2.2 installer / hidden SDL3 window and SHM console. These are functional coverage,
+not installed-VM-on acceptance or a performance benchmark.
+
+### Restart and native menu followups
+
+`b13a71bf` addresses the baseline's missing Work Disk after same-PID Restart.
+Only a closed, uninstalled, drive-zero retained startup path with compatible
+protection can be reused. Duplicate live attach remains refused, and no host
+handle is reopened. The compiled production reset/attach seam exercises two
+retained handles through two resets, plus unsafe negative cases. Independent
+source review and focused tests pass. Live restart/remount/file-persistence
+acceptance remains pending.
+
+The separate native Devices toolbar defect is reproduced by a small AppKit
+probe: mutating an already attached menu hides its first real entry, while
+assigning a fully populated replacement preserves all entries. The production
+source uses that failing mutation lifecycle. Reviewed `826f6ac8` builds a detached
+replacement and adds Software Library under the existing optical eligibility.
+MRC ownership and weak action targets were checked separately. Live menu
+tracking, Insert/Eject and catalogue navigation remain pending; probe evidence
+is `menu-probe/` and is not substituted for product acceptance.
+
+The intermittent baseline SIGTRAP remains unresolved. Successful corrected
+startup does not establish that it was fixed. Third-party installation, manual
+resolution changes, fullscreen, Guest Tools, clipboard, audio and storage recovery
+still need ordinary user trials.
+
+### Gate checkpoint at 23:44
+
+`task-observer` at clean `b13a71bf` passed its observer stages, fresh build,
+machine suite and plain JIT gate: 1,463 passed, zero failed, score 100. Its
+aggregate verdict is **FAIL**: the offline timeout audit found an unbounded
+compiler subprocess in the new mailbox regression. Adding a 60-second compiler
+timeout passes four focused checks, followed by the full offline suite:
+5,097 passed, 27 retained-fixture skips. The failed aggregate receipt is preserved
+under `task-observer-b13a71bf/`; the standalone correction log is
+`offline-timeout-correction.log`. Host integration and a clean aggregate rerun
+remain pending. CI-deferred portable and ROM-plan stages are UNMEASURED locally;
+the gate's CI-certified policy label is not evidence that CI ran.
+
+The reviewed Devices change is integrated at `d14a5816`. A clean full bundle at
+that exact source passed package verification, including the built-in helper,
+Guest Tools, Python and SheepSSL. It remains ad-hoc signed, unpublished and
+unnotarized; its commit archive source offer is explicitly override-unverified.
