@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>The app — SheepStation</title>
+<title>Features — SheepStation</title>
 <link rel="stylesheet" href="styles.css">
 <script src="site.js" defer>
 </script>
@@ -20,18 +20,18 @@
 <a class="" href="setup.html">Get started</a>
 <a class="" href="architecture.html">How it works</a>
 <a class="" href="compare.html">Compare</a>
-<a class="" href="alpha.html">Alpha</a>
+<a class="" href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
 <div class="subhero" id="comforts">
 <p class="kicker">The SheepStation app</p>
 <h1>A classic Mac, with its affairs in order.</h1>
-<p class="lede">Start with your Mac OS 9.2.2 installer. SheepStation brings graphical setup, a Mac List and a Console together with sound, ATI graphics, file transfers and default outbound networking.</p>
+<p class="lede">Bring a Mac OS 9.2.2 installer. SheepStation handles setup, your Mac List, and the native Console—with ATI graphics, sound, file transfers, and outbound networking built in.</p>
 </div>
 <figure class="product-device">
-<img class="window-capture" src="assets/library-current.webp" alt="The SheepStation Mac List with one Mac OS 9.2.2 machine and the Start Up button" width="560" height="440">
-<figcaption>Choose a Mac in the Library and start it up.</figcaption>
+<img class="window-capture" src="assets/library-current.webp" alt="The SheepStation Mac List with one Mac OS 9.2.2 machine and the Start Up button" width="560" height="440" fetchpriority="high">
+<figcaption>Pick a Mac in the Library and start it up.</figcaption>
 </figure>
 <nav class="product-jump" aria-label="Product features">
 <div class="product-jump-details">
@@ -41,25 +41,24 @@
 </a>
 <a href="#files">
 <img src="assets/editorial-floppies.webp" alt="" width="96" height="88" loading="lazy">
-<span><strong>Work Disk</strong><small>Move files with their Classic Mac metadata.</small></span>
+<span><strong>Work Disk</strong><small>Move files with Classic Mac metadata intact.</small></span>
 </a>
 <a href="#network">
 <img src="assets/editorial-ethernet-period.webp" alt="" width="96" height="88" loading="lazy">
-<span><strong>Networking</strong><small>Get a classic Mac online.</small></span>
+<span><strong>Networking</strong><small>Take a classic Mac online.</small></span>
 </a>
 </div>
 <div class="product-jump-more">
 <a href="#library">Mac List</a>
-<a href="#display">Display and input</a>
-<a href="#personal">Sound and PRAM</a>
+<a href="#display">Display &amp; input</a>
+<a href="#personal">Sound &amp; PRAM</a>
 <a href="#guest-tools">Guest Tools</a>
+<a href="#faq">FAQ</a>
 </div>
 </nav>
 <aside class="product-focus-note">
 <h2>One focus. Fewer loose ends.</h2>
-<p>The supported path is Mac OS 9.2.2 on Apple silicon. Graphical setup reads the matching ROM from your installer; the app brings media, files and controls together around the guest desktop. Sound, managed ATI graphics and outbound networking are part of that path.</p>
-<p>These features describe current builds. <a href="alpha.html">See what shipped in alpha.3 →</a>
-</p>
+<p>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. Guided setup reads the matching ROM straight from your installer, and the app keeps disks, media, settings, and recovery in one place.</p>
 </aside>
 <div id="features" class="product-groups">
 <section class="section product-group" id="software">
@@ -67,12 +66,12 @@
 <p class="kicker">01 / software</p>
 <h2>Find something to run.</h2>
 <img class="product-feature-art" src="assets/editorial-cd-stack.webp" alt="" width="180" height="140" loading="lazy">
-<p>The Software Library is a starting point for exploring freeware and demo classics. Your own software is welcome too.</p>
+<p>Explore freeware and demo classics in the Software Library, or mount your own discs and archives.</p>
 </div>
 <ul>
-<li>Open <strong>Devices → Optical Drive → Software Library</strong> in the native Console’s menu bar. In alpha.3, use the Console’s CD/DVD menu. Some titles download in the app; source-only titles open their original page.</li>
-<li>Insert your own disc image or archive, or drag it onto the Console. SheepStation prepares it for the Mac OS desktop.</li>
-<li>Library titles are writable copies by default, keeping changes separate from the original download. Availability does not guarantee that every application works.</li>
+<li>Open <strong>Devices → Optical Drive → Software Library</strong> in the Console menu bar. Some titles download directly in the app; source-only titles open their website.</li>
+<li>Insert a disc image or archive—or drag it onto the Console—and SheepStation mounts it on the Mac OS desktop.</li>
+<li>Library titles run as writable copies by default so your changes stay separate from the original download.</li>
 </ul>
 </section>
 <section class="section product-group" id="files">
@@ -80,13 +79,13 @@
 <p class="kicker">02 / files</p>
 <h2>Bring your files along.</h2>
 <img class="product-feature-art" src="assets/editorial-floppies.webp" alt="" width="180" height="140" loading="lazy">
-<p>Choose a Work Disk for Classic files, clipboard sharing for text, or a dedicated Shared Folder for live access to ordinary data.</p>
+<p>Use a Work Disk for Classic files, Clipboard Sharing for text, or a Shared Folder for live host access.</p>
 </div>
 <ul>
-<li>A Work Disk is a persistent second hard drive that can stay mounted alongside a CD. Add Files copies files onto it; Open on This Mac hands it to macOS until you choose Put Back on the Mac.</li>
-<li>Supported Work Disk transfers preserve resource forks and Finder type/creator metadata. Names must use Mac Roman characters; a disk belongs to one machine at a time.</li>
-<li>Use <strong>Attach Writable Disk Image…</strong> to add a copy of a supported HFS+ disk image alongside a Work Disk and CD. If the Mac is running with a writable disk already attached, you can keep the new copy for future launches or use it for this session. SheepStation discards session-only copies when the Mac stops.</li>
-<li>Clipboard Sharing is on by default and carries text both ways. Unicode-aware applications can share accents, symbols and emoji. Older applications get Mac Roman text. Images and styled text are unverified. Shared Folder is disconnected by default and does not promise Classic metadata preservation.</li>
+<li>A <strong>Work Disk</strong> is a persistent second hard drive that stays mounted alongside CDs. Use <strong>Add Files</strong> to copy items onto it, or <strong>Open on This Mac</strong> to hand it to macOS until you choose <strong>Put Back on the Mac</strong>.</li>
+<li>Work Disk transfers preserve Classic resource forks and Finder type/creator metadata. Filenames use Mac Roman characters, and each disk belongs to one machine at a time.</li>
+<li><strong>Attach Writable Disk Image…</strong> adds a copy of a supported HFS+ image alongside your Work Disk and CD—either kept for future launches or discarded when the session ends.</li>
+<li><strong>Clipboard Sharing</strong> is on by default for two-way text (accents, symbols, and emoji in Unicode-aware apps; Mac Roman in older apps; images and styled text are unverified). <strong>Shared Folder</strong> is off by default and does not guarantee Classic metadata.</li>
 </ul>
 </section>
 <section class="section product-group" id="library">
@@ -94,12 +93,12 @@
 <p class="kicker">03 / library</p>
 <h2>A Mac for each project.</h2>
 <img class="product-feature-art" src="assets/editorial-cardfile.webp" alt="" width="180" height="140" loading="lazy">
-<p>Keep machines together without making them all share the same working disk.</p>
+<p>Keep separate Macs organized in one Library, each with its own disks and preferences.</p>
 </div>
 <ul>
-<li>Create a fresh 9.2.2 Mac with a 2–32 GiB system disk, or import a supported writable bootable ATA/APM system image into a managed copy. The imported source is left unchanged.</li>
-<li>Name and duplicate Macs from the Library. Each has its own Console, settings and owned files.</li>
-<li>Back up and restore while the Mac is shut down. Recovery retains the newest five managed disk backups and creates a rollback backup before restore. Export backups you need to keep outside the Mac bundle.</li>
+<li>Create a fresh 9.2.2 Mac with a 2–32 GiB system disk, or import a bootable ATA/APM disk image into a managed copy without altering the original.</li>
+<li>Name, configure, and duplicate Macs from the Library. Each keeps its own settings, media, and Console window.</li>
+<li>Back up and restore shut-down Macs in <strong>Storage &amp; Recovery</strong>. SheepStation keeps your newest five backups and creates a rollback copy before restoring. Export copies you want stored outside the Mac’s folder.</li>
 </ul>
 </section>
 <section class="section product-group" id="display">
@@ -107,20 +106,19 @@
 <p class="kicker">04 / display</p>
 <h2>A screen that feels at home.</h2>
 <img class="product-feature-art" src="assets/editorial-graphics-box-replica.webp" alt="" width="180" height="140" loading="lazy">
-<p>Use the Console in a window or full screen, with display and input choices for each Mac.</p>
+<p>Run in a window or full screen, with per-Mac display and input settings.</p>
 </div>
 <ul>
-<li>Each Console remembers its normal window frame and fullscreen choice, and shows which Mac OS application is in front.</li>
-<li>ATI Rage 128 Pro is the default graphics adapter for managed 9.2.2 Macs. Pixel-for-pixel display has been checked at 640×480, 800×600 and 1024×768.</li>
-<li>With Follow Window Size, resizing the Console changes the Mac’s resolution, choosing from the modes Mac OS’s ATI driver offers. Standard Display is the 2D fallback, with custom startup sizes and a broader mode list.</li>
-<li>The ATI adapter supports experimental 3D for some classic games. Compatibility varies by title.</li>
-<li>Each running Mac opens in its own <a href="architecture.html#native-console">native SDL3 Console</a> in current builds. Use Command-Tab to switch to it or <strong>Window → Show Library</strong> to return to the Mac List.</li>
+<li>Every running Mac opens in its own <a href="architecture.html#native-console">native SDL3 Console</a> window—switch to it with Command-Tab, or choose <strong>Window → Show Library</strong> to return to the Mac List.</li>
+<li>Each Console remembers its window frame and fullscreen state and displays the active Mac OS application in its title bar.</li>
+<li><strong>ATI Rage 128 Pro</strong> is the default graphics card for managed 9.2.2 Macs, including experimental 3D support (compatibility varies by title). <strong>Standard Display</strong> stays available as a 2D fallback.</li>
+<li>Turn on <strong>Follow Window Size</strong> to resize Mac OS automatically as you resize the Console, using the modes offered by the ATI driver.</li>
 </ul>
 <figure class="product-live-capture">
 <a href="assets/console-native-about.webp">
 <img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 in the native SDL3 Console" width="640" height="520" loading="lazy">
 </a>
-<figcaption>The native Console puts power, devices and display controls above the guest desktop.</figcaption>
+<figcaption>The native Console puts power, devices, and display controls right above the desktop.</figcaption>
 </figure>
 </section>
 <section class="section product-group" id="personal">
@@ -128,13 +126,13 @@
 <p class="kicker">05 / personal</p>
 <h2>A few personal touches.</h2>
 <img class="product-feature-art" src="assets/editorial-pram-keys.webp" alt="" width="180" height="140" loading="lazy">
-<p>Give each Mac its own sound, chime and remembered preferences.</p>
+<p>Sound, startup chimes, remembered preferences, and a Restart that acts like real hardware.</p>
 </div>
 <ul>
-<li>Configure guest sound per Mac. Mac Settings → Sound offers the original bundled startup chime, silence or your own WAV/AIFF file. The chime is host-timed; no Apple sound is bundled.</li>
-<li>Eligible new Mac OS 9.2.2 Macs remember their PRAM settings by default. Highlight-colour persistence has been tested through restart and shutdown.</li>
-<li>Restart works the way it does on a real Mac: Special → Restart resets the Mac in place, display and disks included, and the Startup Disk control panel’s choice is honoured on the next start.</li>
-<li>Reset PRAM in Mac Settings → PRAM when you need a fresh start. The previous settings are archived. Disk restore does not restore PRAM.</li>
+<li>Configure sound per Mac in <strong>Mac Settings → Sound</strong>. Choose the bundled startup chime, silence, or your own WAV or AIFF recording (no Apple sound is bundled).</li>
+<li>Managed 9.2.2 Macs persist PRAM preferences across restarts and shutdowns. Use <strong>Mac Settings → PRAM → Reset PRAM</strong> for a clean slate; old settings are archived.</li>
+<li><strong>Special → Restart</strong> resets the Mac in place—display, graphics card, and disks included—and honors your Startup Disk control panel choice.</li>
+<li><strong>Virtual Memory</strong> follows Mac OS’s own Memory control panel on Macs with 128, 256, or 512 MB RAM (overrideable in <strong>Mac Settings → Mac Memory</strong>).</li>
 </ul>
 </section>
 <section class="section product-group" id="network">
@@ -142,84 +140,84 @@
 <p class="kicker">06 / network</p>
 <h2>A connection to the outside.</h2>
 <img class="product-feature-art" src="assets/editorial-ethernet-period.webp" alt="" width="180" height="140" loading="lazy">
-<p>Mac OS 9.2.2 Macs start with outbound Internet (NAT) networking enabled.</p>
+<p>Outbound Internet (NAT) networking and DHCP work out of the box.</p>
 </div>
 <ul>
-<li>With TCP/IP set to Using DHCP Server, the Mac gets an address automatically.</li>
-<li>Mac Settings → Networking → Ethernet adapter also offers an experimental SheepStation host-call adapter: a small driver that passes traffic straight to your Mac. The emulated Apple GMAC card stays the default.</li>
-<li>Internet (NAT) carries outbound traffic. It does not accept inbound connections or carry AppleTalk between Macs. The optional VDE Bridge needs a running switch at the endpoint shown in Mac Settings → Networking. <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md#does-networking-work">VDE setup and troubleshooting →</a></li>
-<li>Help → Create Bug Report collects screenshots and logs and masks recognised host paths in the exported text. Review the ZIP before sharing it. Expert mode reveals the Inspector, including logs, registers, memory and JIT information.</li>
+<li>Set TCP/IP to <strong>Using DHCP Server</strong> and Mac OS gets an address automatically.</li>
+<li>The emulated Apple GMAC Ethernet card is the default. <strong>Mac Settings → Networking</strong> also offers an experimental paravirtual host-call Ethernet driver.</li>
+<li>Default NAT networking is outbound-only—no inbound connections or AppleTalk between Macs. For bridged networking, connect an optional VDE switch. <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md#does-networking-work">VDE setup &amp; troubleshooting →</a></li>
+<li><strong>Help → Create Bug Report</strong> packages screenshots and logs while masking recognized host paths (review the ZIP before sharing). Enable Expert mode to inspect registers, memory, logs, and JIT details.</li>
 </ul>
 </section>
 <section class="section product-group" id="guest-tools">
 <div>
 <p class="kicker">07 / guest tools</p>
-<h2>A few tools for the old Mac.</h2>
-<p>Guest Tools is a virtual CD that comes with current SheepStation builds. Use its checklist to choose what to set up, or open any tool directly from its folder on the disc.</p>
-<p>Match the host’s time zone, check the guest’s network settings, make a shortcut to a connected Shared Folder, or save a system report. The Classic Web Starter opens a local start page and bookmarks in a classic browser.</p>
+<h2>A toolbox for the old Mac.</h2>
+<p>SheepStation bundles a virtual <strong>Guest Tools</strong> CD with a guided setup wizard and standalone utilities.</p>
+<p>Match your host’s time zone, test networking, create a Shared Folder shortcut, save a system report, or launch <strong>Classic Web Starter</strong> with local bookmarks.</p>
 </div>
 <div id="secure-web">
-<h3>Open an HTTPS page.</h3>
-<p>SheepSSL is experimental and on by default in current SheepStation product builds using Internet (NAT). Netscape Navigator 4.77 and Internet Explorer 5 each need the SheepStation certificate installed once.</p>
+<h3>Open HTTPS pages with SheepSSL.</h3>
+<p><strong>SheepSSL</strong> (experimental, on by default with NAT) bridges modern HTTPS for Netscape Navigator 4.77 and Internet Explorer 5. Install the SheepStation certificate once per browser:</p>
 <ol>
-<li>Start the Mac with an empty CD/DVD drive. In a build with Guest Tools, open <strong>Mac Settings → CD/DVD</strong> and choose <strong>Insert Guest Tools</strong>.</li>
-<li>On the <strong>SheepStation Guest Tools</strong> disc, open <strong>Setup Guest Tools</strong>, select <strong>Secure Web Certificate</strong>, and click <strong>Continue</strong>. To set up both browsers, choose <strong>Both</strong> and follow the prompts for Netscape, then Internet Explorer.</li>
-<li>Enter the site’s usual HTTPS address. Modern layouts and scripts can still fail in these browsers.</li>
+<li>With the CD/DVD drive empty, open <strong>Mac Settings → CD/DVD</strong> and choose <strong>Insert Guest Tools</strong>.</li>
+<li>On the <strong>SheepStation Guest Tools</strong> disc, run <strong>Setup Guest Tools</strong>, select <strong>Secure Web Certificate</strong>, and follow the prompts for Netscape, Internet Explorer, or both.</li>
+<li>Visit any standard <code>https://</code> address. (Modern layouts and scripts can still break in 1999-era browsers.)</li>
 </ol>
-<p>To turn it off, shut down the Mac and set <strong>SheepSSL secure web (experimental)</strong> to <strong>Off</strong> in Mac Settings → Networking. <a href="architecture.html#sheepssl">How SheepSSL connects →</a></p>
+<p>To disable it, shut down the Mac and turn off <strong>SheepSSL secure web</strong> in <strong>Mac Settings → Networking</strong>. <a href="architecture.html#sheepssl">How SheepSSL works →</a></p>
 </div>
 <figure class="product-live-capture">
 <a href="assets/ie5-sheepssl.webp">
 <img src="assets/ie5-sheepssl.webp" alt="Internet Explorer 5 displaying Example Domain at an HTTPS address on the Mac OS 9 desktop" width="640" height="480" loading="lazy">
 </a>
-<figcaption>Internet Explorer 5 loads Example Domain through SheepSSL in a packaged development build.</figcaption>
+<figcaption>Internet Explorer 5 loading Example Domain over HTTPS via SheepSSL.</figcaption>
 </figure>
 </section>
 </div>
 <section class="section">
 <h2>Ready for your first Mac?</h2>
 <p>
-<a href="setup.html">Check the requirements and setup guide →</a>
+<a href="setup.html">Follow the setup guide →</a>
 </p>
 <p>
-<a href="alpha.html">Read current alpha limits →</a>
+<a href="download.html">Download &amp; known limits →</a>
 </p>
 </section>
 <section class="section" id="faq">
 <span id="help">
 </span>
-<h2>A few things to know.</h2>
+<h2>Frequently asked questions.</h2>
 <details>
 <summary>Does SheepStation include Mac OS?</summary>
-<p>No. You supply a legally obtained universal Mac OS 9.2.2 installer image. SheepStation reads the ROM from that image, so normal setup does not need a separate ROM file. Apple ROMs and Mac OS media are never bundled.</p>
+<p>No. Supply your own legally obtained universal Mac OS 9.2.2 installer ISO. SheepStation reads the matching ROM straight from that disc, so no separate ROM file is needed. Apple ROMs and Mac OS media are never bundled.</p>
 </details>
 <details>
-<summary>Will it run every Classic Mac application?</summary>
-<p>Compatibility varies. Mac OS 9.2.2 is the supported focus; this alpha does not promise every application will work. Older Mac OS releases remain available under Advanced, with less testing. On Mac OS 9.2.2 with its own ROM, guest Virtual Memory follows the Mac’s own Memory control panel at 128 MB or more; 64 MB Macs, other ROMs and the experimental New Classic setup run without it.</p>
-<p><strong>Will my games run?</strong> There is no compatibility list yet. The Software Library of freeware and demo classics is a good place to start. If you try something, working or not, please tell us with Help → Create Bug Report.</p>
+<summary>Will it run every Classic Mac app and game?</summary>
+<p>Not every title—SheepStation is pre-release software, and compatibility varies. Mac OS 9.2.2 is the supported target (older releases sit under Advanced with less testing). Guest Virtual Memory works on 9.2.2 Macs with 128 MB or more; 64 MB Macs and other ROMs keep it off. The Software Library is a great place to start, and <strong>Help → Create Bug Report</strong> helps us track down what breaks.</p>
 </details>
 <details>
-<summary>How do I move files between the two Macs?</summary>
-<p>Use a Work Disk: drop files onto it, or choose Open on This Mac to hand it to macOS, then Put Back when you finish. It belongs to one machine at a time. A separate Shared Folder offers live access to a folder you choose, but should not be used to preserve Classic resource forks or Finder metadata.</p>
+<summary>How do I move files between macOS and Mac OS 9?</summary>
+<p>Use a <strong>Work Disk</strong> for Classic apps and documents: drop files onto it, or use <strong>Open on This Mac</strong> to mount it in macOS and <strong>Put Back on the Mac</strong> when done. A separate <strong>Shared Folder</strong> provides live access to ordinary files without guaranteeing Classic resource forks or Finder metadata.</p>
 </details>
 <details>
 <summary>Can my Mac OS 9 Mac go online?</summary>
-<p>Outbound networking is on by default. Plain HTTP pages have been tested in Internet Explorer 5. See <a href="#secure-web">SheepSSL setup</a> for HTTPS in current builds. The default NAT connection does not accept inbound connections or carry AppleTalk between Macs.</p>
+<p>Yes. Outbound NAT networking is on by default, and <a href="#secure-web">SheepSSL</a> bridges modern HTTPS for Netscape 4.77 and Internet Explorer 5. Default NAT does not accept inbound connections or carry AppleTalk between Macs.</p>
 </details>
 <details>
 <summary>Can I back up my Mac?</summary>
-<p>Yes. Shut it down, then open Mac Settings → Storage &amp; Recovery. SheepStation keeps the newest five managed disk backups and makes a rollback backup before restoring. These backups live inside the Mac&#39;s folder; export anything you need to keep independently. Disk backups are not suspended-session saves.</p>
+<p>Yes. Shut it down and open <strong>Mac Settings → Storage &amp; Recovery</strong>. SheepStation retains the newest five managed system-disk backups and creates a rollback copy before restoring. Export backups you want to store outside the Mac’s folder. Backups capture shut-down disks, not live suspended sessions.</p>
 </details>
 </section>
 </main>
 <footer class="footer">
 <span>SheepStation<br>Classic Mac OS and Apple ROMs are not included.</span>
-<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A descendant of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span>
 <a href="setup.html">Getting started</a>
 <a href="architecture.html">How it works</a>
-<a href="alpha.html">Alpha notes</a>
-<a href="credits.html">Sources & credits</a>
+<a href="story.html">Project story</a>
+<a href="download.html">Download</a>
+<a href="credits.html">Sources &amp; credits</a>
 </span>
 </footer>
 </div>

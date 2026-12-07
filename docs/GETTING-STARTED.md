@@ -63,6 +63,29 @@ make build
 make doctor
 ```
 
+**Configure and compile-cache details:**
+
+- `autogen.sh` requires the `SheepShaver/src/Unix` working directory. A failed generator stops setup
+  with a nonzero status (including with `NO_CONFIGURE=1`); fix the reported failure before running
+  `configure` or building.
+- **Re-run `autogen.sh` and `configure` whenever `configure.ac` or a `Makefile.in` changes** (common
+  after `git pull`). The build refuses rather than producing a stale binary
+  (`FATAL: Makefile.in/configure.ac is newer than the configured Makefile`); remove
+  `SheepShaver/src/Unix/obj` and re-run from the repository root.
+- **Shared compile cache (`ns-ccache`).** Passing `CC="$PWD/../../tools/ns-ccache gcc"` and
+  `CXX="$PWD/../../tools/ns-ccache g++"` routes compiles through
+  [`SheepShaver/tools/ns-ccache`](../SheepShaver/tools/ns-ccache) (`brew install ccache`; falls back
+  to the compiler directly if `ccache` is absent). Unlike plain `CC="ccache gcc"`, `ns-ccache` sets
+  `CCACHE_BASEDIR` to the checkout root and disables directory hashing so worktrees share one cache
+  even with `-g` debug info (note that cached debug info can name the worktree that first compiled
+  an object). `sheep doctor` reports `compile-cache`, and `ccache -s` shows the hit rate. The native
+  NVRAM creator (`make -C SheepShaver nvram-creator`) uses a separate content-keyed cache rather
+  than a shared `CARGO_TARGET_DIR` (see [TESTING.md](TESTING.md#native-nvram-on-the-ordinary-922-lanes)).
+- **Emulator-only rebuilds.** After configuring, `make -C SheepShaver build-ss` rebuilds only the
+  emulator; `make -C SheepShaver build` also builds the ROM harness. The recommended standalone
+  `--without-gtk` build has no in-app preferences UI — use SheepStation, `sheep boot`, or edit
+  `~/.sheepshaver_prefs`.
+
 Then the offline tests, from `SheepShaver/`:
 
 ```sh
@@ -156,8 +179,34 @@ make boot SHEEP_ARGS="--gui --timeout 900"      # a longer session
 To check that a boot reached the Finder without watching, run `make e2e` (tier 3).
 
 `tools/sheep boot --optical /path/to/installer.iso` boots a specific image without staging it.
+To boot supported media without modifying the source:
+
+```sh
+cd SheepShaver
+tools/sheep boot --media /path/to/prepared-ata6.dsk
+```
+
+Automatic `--media` accepts bootable physical CDs or prepared ATA disks whose selected HFS partition
+is physical APM index 6 (ATA6 copies preserve geometry and guest writability; CDs use the locked
+compatibility wrapper; bare volumes are refused). With `--profile` omitted, `sheep boot` extracts
+the admitted ROM from the selected boot volume (use `--rom FILE` for a validated manual override).
+Run `tools/sheep profiles` to list named recipes (supported 9.2.2 first, advanced/legacy labeled).
 [`assets/README.md`](../assets/README.md) gives the full lookup order (environment variable,
-`assets/`, `~/.config/sheep/assets.toml`).
+`assets/`, `~/.config/sheep/assets.toml`), and [`SheepShaver/tools/README.md`](../SheepShaver/tools/README.md)
+documents source roles and partition limits.
+
+**Direct executable vs. developer diagnostics:**
+
+- The direct `./SheepShaver` binary in `SheepShaver/src/Unix/` reads `~/.sheepshaver_prefs` (written
+  by `make setup` for the legacy OldWorld 8.6 path). Use it only for your own interactive,
+  single-instance personal VM (`./SheepShaver` for JIT, or `NS_USE_JIT=0 ./SheepShaver` for the
+  interpreter).
+- For repository diagnostics, never kill SheepShaver by process name or reuse another run's writable
+  disk — use `sheep boot --profile <name>` or `ss-slot-boot.sh` with an explicit `--profile` or
+  `--prefs` (for example, the advanced 9.2.1 `heavy-baseline` diagnostic control:
+  `SheepShaver/tools/sheep boot --profile heavy-baseline` or
+  `SheepShaver/tools/ss-slot-boot.sh --profile heavy-baseline --env 'NS_USE_JIT=0'`). See
+  [`SheepShaver/tools/README-slots.md`](../SheepShaver/tools/README-slots.md).
 
 ## 3. `make e2e` and the golden journey
 

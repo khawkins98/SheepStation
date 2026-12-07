@@ -9,12 +9,12 @@ packaging, and icon studies are not publication inputs.
 - Packaging inspiration: *Copland Developer Release: Tools Edition*. Thanks to
   [u/MrFahrenheit_451 on r/VintageApple](https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/)
   for sharing the original cover. This credits the shared reference, not authorship of Apple's
-  original packaging. The credit appears on the alpha, artwork, and credits pages.
+  original packaging. The credit appears on the download, artwork, and credits pages.
 - Setup layout inspiration: the [original iMac booklet](https://archive.org/details/imacbooklet/mode/2up),
   preserved on Internet Archive. Original booklet pages are not redistributed here.
 - Product page reference: maintainer-supplied photos of the Sonnet HARMONi G3 box and an Apple
   PowerBook G3 print spread. The detail strip takes its cue from the component cutouts and short
-  feature captions. It uses existing SheepStation artwork and the modern Mac mockup.
+  feature captions, paired with SheepStation object illustrations.
 - SheepStation (formerly NewSheep and SiliconSheep) builds on SheepShaver and the cebix, kanjitalk755, and rcarmo branches.
 - `assets/sdl-logo.png` is Arne Claus’s [official SDL logo](https://www.libsdl.org/media/SDL_logo_b.png),
   kept as supplied. The [SDL project FAQ](https://wiki.libsdl.org/SDL2/FAQGeneral#is-there-an-official-logo)
@@ -22,11 +22,12 @@ packaging, and icon studies are not publication inputs.
 
 ## Images
 
-The selected processor, physical-object illustrations, MacBook mockup, lunar illustration, and
-CD art panel were created using image generation with the supplied period references and
-project mascot. The MacBook mockup includes an alpha-era Console capture. Exact prompts are retained where available. The ATI box is an illustration
-based on period retail packaging; it does not imply ATI sponsorship. The CD case is concept
-packaging, and the MacBook is a product mockup. Independent-project notices remain on the site.
+The selected processor, physical-object illustrations, lunar illustration, and CD art panel were
+created using image generation with the supplied period references and project mascot. Exact prompts
+are retained where available. The ATI box is an illustration based on period retail packaging; it
+does not imply ATI sponsorship. The CD case is concept packaging, and hero pages wrap live native
+Console screenshots in a reusable CSS `.macbook-frame`. Independent-project notices remain on the
+site.
 
 The rocket campaign retains its original portrait, `assets/rocket-campaign/platinum-moon-illustration.webp`,
 and two AI-generated widescreen studies at 1664×936. `pale-moon-16x9.webp` stays close to the quiet

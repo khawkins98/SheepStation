@@ -20,63 +20,62 @@
 <a class="" href="setup.html">Get started</a>
 <a class="" href="architecture.html">How it works</a>
 <a class="" href="compare.html">Compare</a>
-<a class="" href="alpha.html">Alpha</a>
+<a class="" href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
 <div class="subhero">
 <p class="kicker">Buyer’s guide</p>
 <h1>How it stacks up.</h1>
-<p class="lede">Four ways to run Mac OS 9-era software, side by side. SheepStation is the spiritual evolution of SheepShaver: the same thin, host-cooperative idea, rebuilt for Apple silicon and Mac OS 9.2.2.</p>
+<p class="lede">Four ways to run Mac OS 9-era software, side by side. SheepStation carries SheepShaver’s thin, host-cooperative idea forward—rebuilt for Apple silicon and Mac OS 9.2.2.</p>
 </div>
 <section class="section compare-section">
 <p class="kicker">Feature comparison</p>
 <h2>The grid.</h2>
 <div class="compare-scroll" role="region" aria-label="Feature comparison table" tabindex="0">
 <table class="compare-table">
-<caption>SheepStation as of December 2026. Other columns as of November 2026. &#10003; marks a SheepStation strength for its focus.</caption>
+<caption>SheepStation as of December 2026; other columns as of November 2026. &#10003; marks a SheepStation strength for its focus.</caption>
 <thead><tr><th scope="col">Feature</th><th scope="col" class="compare-ours">SheepStation</th><th scope="col">SheepShaver (classic)</th><th scope="col">QEMU mac99 (TCG)</th><th scope="col">Apple Classic Environment</th></tr></thead>
 <tbody>
-<tr><th scope="row">Host platforms<span class="compare-gloss">Where the emulator runs.</span></th><td class="compare-ours">macOS on Apple silicon. Linux is a future target.</td><td>Mac OS X, Windows, Linux</td><td>macOS, Windows, Linux</td><td>Mac OS X 10.0–10.4 on PowerPC</td></tr>
-<tr><th scope="row">Emulation weight<span class="compare-gloss">How much hardware is modeled in software.</span></th><td class="compare-ours">&#10003; Light: a G4 and the hardware Mac OS 9.2.2 needs</td><td>Light: the processor plus drivers; almost no hardware emulated</td><td>Heavy: a whole Power Mac, motherboard and all</td><td>None: no emulation, but it needs a PowerPC Mac</td></tr>
-<tr><th scope="row">CPU presented<span class="compare-gloss">The processor the guest believes it is running on.</span></th><td class="compare-ours">A G4 (PowerPC 7400)</td><td>A G4 (PowerPC 7400)</td><td>Your choice of G3 or G4</td><td>The Mac’s own PowerPC chip</td></tr>
-<tr><th scope="row">How guest code runs<span class="compare-gloss">How old PowerPC software is turned into something today’s chip can execute.</span></th><td class="compare-ours">PowerPC-to-ARM64 JIT with interpreter fallback</td><td>Interpreted step by step; faster translation on Intel Macs; runs directly on PowerPC Macs</td><td>Translated through QEMU’s general-purpose translator (TCG)</td><td>Runs directly on the chip; nothing to translate</td></tr>
-<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector instructions.</span></th><td class="compare-ours">&#10003; Apple silicon vector JIT. 96% fewer interpreter calls in a Photoshop 7.0.1 session. <a href="#altivec-note">Test details</a></td><td>Emulated in software</td><td>Emulated in software</td><td>The real G4 vector unit</td></tr>
-<tr><th scope="row">Scalar floating point<span class="compare-gloss">Floating-point math on individual values.</span></th><td class="compare-ours">&#10003; 82 instructions checked against the PowerPC manuals</td><td>Inherited maths routines; no published audit</td><td>A software maths library (softfloat) built for exact results</td><td>The real chip</td></tr>
-<tr><th scope="row">Firmware and ROM<span class="compare-gloss">The startup code a Mac needs before Mac OS loads.</span></th><td class="compare-ours">&#10003; Apple’s own New World startup code, read from the 9.2.2 disc</td><td>An older Apple ROM file, patched to run</td><td>OpenBIOS, an open-source stand-in for Apple’s startup code</td><td>Mac OS 9 ran as an app inside Mac OS X</td></tr>
-<tr><th scope="row">Mac OS integration<span class="compare-gloss">How the old Mac works with your new one.</span></th><td class="compare-ours">&#10003; <a href="architecture.html#native-console">Native SDL3 Console</a>, shared clipboard and files, host networking and sound, and <a href="product.html#guest-tools">Guest Tools</a>.</td><td>Same family: built-in drivers, a shared host folder</td><td>Kept separate, like a virtual machine</td><td>Seamless: Mac OS 9 windows on the Mac OS X desktop, shared files and printing</td></tr>
-<tr><th scope="row">Full Mac OS 9 experience<span class="compare-gloss">Its own desktop, plus games and 3-D graphics.</span></th><td class="compare-ours">&#10003; Full Mac OS 9 desktop. Experimental ATI Rage 128 Pro 3-D.</td><td>The full desktop; no 3-D acceleration</td><td>The full desktop; no 3-D acceleration</td><td>Partial: no Mac OS 9 Finder desktop, no direct hardware access, no 3-D acceleration; many games needed a reboot into Mac OS 9</td></tr>
-<tr><th scope="row">Memory<span class="compare-gloss">How the emulator maps guest RAM.</span></th><td class="compare-ours">&#10003; Follows Mac OS’s own memory map exactly, with Mac OS virtual memory on or off</td><td>Simple direct mapping; Mac OS virtual memory must be off</td><td>Emulates the full memory-management hardware</td><td>Managed by Mac OS X</td></tr>
-<tr><th scope="row">Devices<span class="compare-gloss">Which pieces of Mac hardware are imitated: disks, keyboard, graphics.</span></th><td class="compare-ours">Just what 9.2.2 needs: disks, an ADB keyboard, a USB mouse, ATI Rage 128 graphics, timers</td><td>Very few; drivers stand in for most hardware</td><td>A complete Power Mac motherboard</td><td>Handled by Mac OS X</td></tr>
-<tr><th scope="row">Guest operating systems<span class="compare-gloss">What you can run inside it.</span></th><td class="compare-ours">Mac OS 9.2.2 (other versions as advanced options)</td><td>Mac OS 7.5.2–9.0.4</td><td>Mac OS 9.x through Mac OS X 10.5 (all New World PowerPC Macs), Linux and BSD</td><td>Mac OS 9.1–9.2.2</td></tr>
-<tr><th scope="row">Setup<span class="compare-gloss">How much work before you see a desktop.</span></th><td class="compare-ours">&#10003; One installer disc; the app handles the rest</td><td>Find a ROM file and set preferences by hand</td><td>Command line, or UTM (a Mac front end for QEMU)</td><td>Built into Mac OS X</td></tr>
+<tr><th scope="row">Host platforms<span class="compare-gloss">Where it runs.</span></th><td class="compare-ours">macOS on Apple silicon (Linux is a future target)</td><td>macOS, Windows, Linux</td><td>macOS, Windows, Linux</td><td>Mac OS X 10.0–10.4 on PowerPC</td></tr>
+<tr><th scope="row">Emulation weight<span class="compare-gloss">How much hardware is modeled in software.</span></th><td class="compare-ours">&#10003; Light: a G4 plus the hardware Mac OS 9.2.2 needs</td><td>Light: CPU plus host drivers; almost no hardware emulated</td><td>Heavy: a complete Power Mac motherboard</td><td>None: native execution on a PowerPC Mac</td></tr>
+<tr><th scope="row">CPU presented<span class="compare-gloss">The processor the guest sees.</span></th><td class="compare-ours">G4 (PowerPC 7400)</td><td>G4 (PowerPC 7400)</td><td>Choice of G3 or G4</td><td>The Mac’s own PowerPC chip</td></tr>
+<tr><th scope="row">Execution engine<span class="compare-gloss">How PowerPC code runs on the host.</span></th><td class="compare-ours">PowerPC-to-ARM64 JIT with interpreter fallback</td><td>Interpreted on Apple silicon; JIT on Intel; native on PowerPC</td><td>QEMU’s general-purpose translator (TCG)</td><td>Direct hardware execution</td></tr>
+<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector unit.</span></th><td class="compare-ours">&#10003; ARM NEON vector JIT with interpreter fallback. <a href="#altivec-note">Details</a></td><td>Emulated in software</td><td>Emulated in software</td><td>Real G4 vector unit</td></tr>
+<tr><th scope="row">Scalar floating point<span class="compare-gloss">Single-value floating-point math.</span></th><td class="compare-ours">&#10003; 82 instructions audited against PowerPC manuals</td><td>Inherited math routines; no published audit</td><td>Exact software math library (softfloat)</td><td>Real chip</td></tr>
+<tr><th scope="row">Firmware &amp; ROM<span class="compare-gloss">Startup code before Mac OS loads.</span></th><td class="compare-ours">&#10003; Apple’s New World ROM, read straight from the 9.2.2 disc</td><td>Older Apple ROM file, patched to run</td><td>OpenBIOS (open-source stand-in)</td><td>Mac OS 9 ran inside Mac OS X</td></tr>
+<tr><th scope="row">Host integration<span class="compare-gloss">How the old Mac works with the new one.</span></th><td class="compare-ours">&#10003; <a href="architecture.html#native-console">Native SDL3 Console</a>, shared clipboard &amp; files, host audio/NAT, and <a href="product.html#guest-tools">Guest Tools</a></td><td>Built-in drivers and shared host folder</td><td>Isolated, like a traditional VM</td><td>Seamless Mac OS 9 windows, shared files, and printing</td></tr>
+<tr><th scope="row">Full Mac OS 9 desktop<span class="compare-gloss">Finder desktop plus games and 3D.</span></th><td class="compare-ours">&#10003; Full Mac OS 9 desktop with experimental ATI Rage 128 Pro 3D</td><td>Full desktop; no 3D acceleration</td><td>Full desktop; no 3D acceleration</td><td>No Finder desktop, direct hardware access, or 3D; many games required rebooting into OS 9</td></tr>
+<tr><th scope="row">Memory<span class="compare-gloss">How guest RAM is mapped.</span></th><td class="compare-ours">&#10003; Coherent with Mac OS’s page map; Virtual Memory works on or off</td><td>Direct mapping; Virtual Memory must stay off</td><td>Full MMU hardware emulation</td><td>Managed by Mac OS X</td></tr>
+<tr><th scope="row">Devices<span class="compare-gloss">Emulated Mac hardware.</span></th><td class="compare-ours">What 9.2.2 needs: ATA disks, ADB keyboard, USB mouse, ATI Rage 128 Pro, timers</td><td>Minimal; host drivers replace most hardware</td><td>Full Power Mac motherboard</td><td>Handled by Mac OS X</td></tr>
+<tr><th scope="row">Guest OS support<span class="compare-gloss">What you can boot.</span></th><td class="compare-ours">Mac OS 9.2.2 (older versions under Advanced)</td><td>Mac OS 7.5.2–9.0.4</td><td>Mac OS 9.x through Mac OS X 10.5, Linux, and BSD</td><td>Mac OS 9.1–9.2.2</td></tr>
+<tr><th scope="row">Setup<span class="compare-gloss">Steps before reaching the desktop.</span></th><td class="compare-ours">&#10003; One installer disc; guided assistant handles the rest</td><td>Track down a ROM file and configure preferences by hand</td><td>Command line, or UTM as a Mac front end</td><td>Built into Mac OS X</td></tr>
 </tbody>
 </table>
 </div>
 <aside class="alpha-box compare-fine-print">
 <h2>The fine print.</h2>
 <ul class="requirements">
-<li id="altivec-note"><strong>AltiVec coverage.</strong> The team moved 18 frequently used instruction forms to Apple silicon vector code after measuring a Mac OS 9.2.2 boot and a Photoshop 7.0.1 session. The 96% figure counts the drop in AltiVec interpreter calls across that Photoshop session. The timed filter showed no measurable speedup. Other software has a different mix: AltiVec Fractal Carbon still uses interpreted comparisons and estimates. Across the full inventory, 101 of 172 forms compile directly to ARM64 NEON, two have a native path with a fallback, 66 use the interpreter, and three are cache hints. <a href="architecture.html#accuracy">See the arithmetic checks →</a></li>
-<li>The grid compares features and supported configurations.</li>
-<li>QEMU is broader and more general. It models a whole machine and runs many more guests.</li>
-<li>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. The table describes current builds. <a href="alpha.html">See the alpha.3 release notes</a> for the available download.</li>
-<li>Apple’s Classic Environment is described from public documentation. Apple, Mac OS and related names belong to Apple; this project is not affiliated with Apple.</li>
-<li>Competitor cells reflect public documentation as of November 2026. See the <a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver project</a> and <a href="https://www.qemu.org/download/">QEMU’s host downloads</a>.</li>
+<li id="altivec-note"><strong>AltiVec coverage.</strong> 101 of 172 vector forms compile directly to ARM NEON, eliminating 96% of AltiVec interpreter trips in a Photoshop 7.0.1 trace (without a measurable filter speedup—not a speed claim). Remaining forms fall back to the interpreter. <a href="architecture.html#accuracy">Full arithmetic audit →</a></li>
+<li>QEMU is broader and more general—it models a complete machine and boots many more operating systems.</li>
+<li>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. <a href="download.html">See pre-release notes and known limits →</a></li>
+<li>Other columns reflect public documentation as of November 2026 (<a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver ↗</a>, <a href="https://www.qemu.org/download/">QEMU ↗</a>, and Apple’s Classic Environment documentation). Apple and Mac OS are trademarks of Apple Inc.; SheepStation is an independent project.</li>
 </ul>
 </aside>
 <p>
-<a href="architecture.html#accuracy">How SheepStation checks its arithmetic →</a> <a href="alpha.html">Read current alpha limits →</a>
+<a href="architecture.html#accuracy">How SheepStation checks its arithmetic →</a> <a href="download.html">Download &amp; known limits →</a>
 </p>
 </section>
 </main>
 <footer class="footer">
 <span>SheepStation<br>Classic Mac OS and Apple ROMs are not included.</span>
-<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A descendant of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span>
 <a href="setup.html">Getting started</a>
 <a href="architecture.html">How it works</a>
-<a href="alpha.html">Alpha notes</a>
-<a href="credits.html">Sources & credits</a>
+<a href="story.html">Project story</a>
+<a href="download.html">Download</a>
+<a href="credits.html">Sources &amp; credits</a>
 </span>
 </footer>
 </div>

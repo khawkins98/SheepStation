@@ -23,7 +23,7 @@
 <a class="" href="setup.html">Get started</a>
 <a class="" href="architecture.html">How it works</a>
 <a class="" href="compare.html">Compare</a>
-<a class="" href="alpha.html">Alpha</a>
+<a class="" href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
@@ -33,107 +33,113 @@
 <h1>A classic Mac.
 With rocket boots.</h1>
 <p class="hero-subheading">Mac OS 9.2.2. On Apple silicon.</p>
-<p class="name-key">SheepStation is one app with its own engine inside. A descendant of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
-<p class="lede">Create your own classic Mac. Install Mac OS, explore the Software Library and bring files across from macOS—all in one app.</p>
+<p class="name-key">A hard fork of SheepShaver, rebuilt for Apple silicon.</p>
+<p class="lede">Create a classic Mac in one app—install Mac OS, explore the Software Library, and bring files across from macOS.</p>
 <div class="actions">
 <a class="button" href="product.html">Meet SheepStation</a>
-<a class="" href="alpha.html">About the alpha</a>
+<a class="" href="download.html">Download pre-release</a>
 </div>
 </div>
 <figure class="art device-art">
-<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 in the native SDL3 Console" width="640" height="520">
-<figcaption>Mac OS 9.2.2 in the native SDL3 Console.</figcaption>
+<div class="macbook-frame">
+<div class="macbook-lid">
+<div class="macbook-notch" aria-hidden="true"></div>
+<div class="macbook-screen">
+<div class="macbook-menubar" aria-hidden="true">
+<span class="macbook-menubar-left"><span>SheepStation</span><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></span>
+<span class="macbook-menubar-right">5:49 PM</span>
+</div>
+<div class="macbook-desktop">
+<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside the native SDL3 Console on a MacBook" width="640" height="520" fetchpriority="high">
+</div>
+</div>
+</div>
+<div class="macbook-base" aria-hidden="true"></div>
+</div>
+<figcaption>Mac OS 9.2.2 running in the native SDL3 Console.</figcaption>
 </figure>
 </section>
 <div class="news">
 <strong>Project news</strong>
-<span>v1.0.0-rc.1 coming soon · Source is now public on GitHub. Virtual Memory, Restart like a real Mac, native SDL3 Console, and more native AltiVec. <a href="alpha.html#whats-new">Release info &amp; build from source →</a>
-</span>
+<span>v1.0.0-rc.1 coming soon · Source is now public on GitHub. Native SDL3 Console, Virtual Memory, SheepSSL, and native AltiVec. <a href="download.html">Download &amp; build from source →</a></span>
 </div>
 <section class="promos" aria-label="Explore SheepStation">
 <article class="promo">
 <h2>PowerPC roots. ARM64 engine.</h2>
 <img src="assets/processor-g4-sheep.webp" alt="">
-<p>SheepStation carries forward SheepShaver’s thin, host-cooperative design, with a PowerPC-to-ARM64 JIT and the machine support Mac OS 9.2.2 needs.</p>
+<p>SheepShaver’s thin, host-cooperative design, rebuilt with a PowerPC-to-ARM64 JIT and the hardware layer Mac OS 9.2.2 expects.</p>
 <a href="architecture.html">See the architecture →</a>
 </article>
 <article class="promo" id="story-promo">
 <h2>An old friend. A new chapter.</h2>
 <img class="pixel-mascot" src="assets/rocket-campaign/blue-visor-editorial.webp" alt="">
-<p>The apps, games and odd little workflows are worth keeping. SheepStation builds on SheepShaver’s legacy to give classic Mac OS a home on today’s Mac.</p>
+<p>Classic apps, games, and workflows deserve more than a museum screenshot. SheepStation gives Mac OS 9 a real home on today’s Mac.</p>
 <a href="story.html">Why this project exists →</a>
 </article>
 <article class="promo">
 <h2>Ready for takeoff.</h2>
 <img src="assets/editorial-cockpit.webp" alt="">
-<p>Graphical setup and a proper Console. Sound, ATI graphics, files and networking brought together. One deliberate focus: Mac OS 9.2.2 on Apple silicon.</p>
-<a href="product.html#comforts">Meet the creature comforts →</a>
+<p>Guided setup and a native Console, with ATI graphics, sound, file sharing, and networking brought together in one app.</p>
+<a href="product.html#comforts">Explore the app →</a>
 </article>
 </section>
 <section class="section under-hood" id="under-the-hood">
 <p class="kicker">The engineering, out of the way.</p>
 <h2>A lot under the hood.
 Less on your to-do list.</h2>
-<p class="under-hood-intro">Inside is an engine built for Apple silicon. Around it are setup, software, files and everyday controls. The features below follow current development. See <a href="alpha.html#whats-new">what shipped in alpha.3</a> or <a href="architecture.html#host">how your modern Mac helps</a>.</p>
+<p class="under-hood-intro">An Apple silicon engine inside; setup, software, files, and everyday controls around it. See <a href="download.html#whats-new">what’s in v1.0.0-rc.1</a> or <a href="architecture.html#host">how your modern Mac helps</a>.</p>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
 <img class="entry-art" src="assets/processor-g4-sheep.webp" width="144" height="96" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>SheepStation translates guest PowerPC instructions into ARM64 code as they run. Its just-in-time compiler is part of a runtime focused on Mac OS 9.2.2, and the app around it handles launching and configuring your Mac.</p>
+<h3>PowerPC, meet Apple silicon.</h3> <p>SheepStation translates PowerPC instructions to ARM64 on the fly inside a runtime tuned specifically for Mac OS 9.2.2.</p>
 </article>
 <article class="engineering-entry entry-altivec image-right" id="feature-altivec">
 <img class="entry-art" src="assets/editorial-ignition.webp" width="144" height="96" alt="" loading="lazy">
-<h3>AltiVec, on Apple silicon.</h3> <p>AltiVec-aware software can use vector instructions. SheepStation translates most of them with ARM NEON, including vector floating-point arithmetic and conversions; saturating and multiply-sum maths, estimates and record-form compares still run through the interpreter. Instruction tests cover the vector path; application compatibility still varies. <a href="architecture.html#accuracy">How the vectors were checked →</a></p>
+<h3>AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions. Hot vector math and loads compile straight to ARM NEON, with interpreter fallback for the rest. <a href="architecture.html#accuracy">How it’s tested →</a></p>
 </article>
 <article class="engineering-entry entry-graphics image-left" id="feature-graphics">
 <img class="entry-art" src="assets/editorial-graphics-box-replica.webp" width="144" height="96" alt="" loading="lazy">
-<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs use ATI Rage 128 Pro graphics by default. Follow Window Size lets the Mac’s resolution track the Console window in the modes its ATI driver offers.</p>
+<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs default to ATI Rage 128 Pro graphics. Turn on Follow Window Size to resize Mac OS right along with your Console window.</p>
 </article>
 <article class="engineering-entry image-right" id="feature-sdl">
 <img class="entry-art" src="assets/sdl-logo.png" width="457" height="266" alt="" loading="lazy">
-<h3>SDL3, behind the Console.</h3> <p>The <a href="architecture.html#native-console">native SDL3 Console</a> gives every running Mac its own macOS window in current builds. SDL3 handles display and input on the host and provides a shared display layer for future ports.</p>
+<h3>SDL3 behind the Console.</h3> <p>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a>, complete with Command-Tab switching and toolbar controls powered by SDL3.</p>
 </article>
-<article class="engineering-entry entry-sound image-right" id="feature-sound">
+<article class="engineering-entry entry-sound image-left" id="feature-sound">
 <img class="entry-art" src="assets/editorial-speakers-pair.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Guest sound, back in the room.</h3> <p>Hear Mac OS audio through your Mac, with per-Mac controls in Mac Settings → Sound. Pick the original bundled startup chime, silence or your own WAV/AIFF recording. The startup chime is host-timed; no Apple sound is bundled.</p>
+<h3>Sound, back in the room.</h3> <p>Mac OS audio plays straight through your Mac, with per-Mac controls and your choice of the bundled startup chime, silence, or your own WAV or AIFF recording.</p>
 </article>
-<article class="engineering-entry entry-setup image-left" id="feature-setup">
+<article class="engineering-entry entry-setup image-right" id="feature-setup">
 <img class="entry-art" src="assets/editorial-disc.webp" width="144" height="96" alt="" loading="lazy">
-<h3>One installer. The matching ROM.</h3> <p>Choose your universal Mac OS 9.2.2 installer image. SheepStation checks the media, reads its matching ROM and prepares a system disk for installation. Normal setup needs no separate ROM file or manual boot profile.</p>
+<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal Mac OS 9.2.2 installer ISO. It verifies the disc, reads the matching ROM automatically, and prepares a fresh system disk.</p>
 </article>
-<article class="engineering-entry entry-software image-right" id="feature-software">
+<article class="engineering-entry entry-software image-left" id="feature-software">
 <img class="entry-art" src="assets/editorial-cd-stack.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A software shelf, built in.</h3> <p>Explore freeware and demos in the Software Library, or insert your own disc images and archives. Titles use writable copies by default, so your changes stay separate from the original download. Source-only titles open their website.</p>
+<h3>A software shelf, built in.</h3> <p>Browse freeware and demos in the Software Library, or drop your own disc images and archives onto the Console. Titles run on writable copies by default.</p>
 </article>
-<article class="engineering-entry entry-files image-left" id="feature-files">
+<article class="engineering-entry entry-files image-right" id="feature-files">
 <img class="entry-art" src="assets/editorial-floppies.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Bring files across. Copy text, too.</h3> <p>Work Disk transfers preserve supported Classic resource forks and Finder metadata. Clipboard Sharing carries text both ways, including accents, symbols and emoji in Unicode-aware applications. A separate Shared Folder provides live access to ordinary data; it is disconnected until you choose a folder.</p>
+<h3>Files and clipboard across eras.</h3> <p>Move Classic files with resource forks and Finder metadata intact on a Work Disk, share clipboard text both ways, or connect an optional Shared Folder.</p>
 </article>
-<article class="engineering-entry entry-library image-right" id="feature-library">
+<article class="engineering-entry entry-library image-left" id="feature-library">
 <img class="entry-art" src="assets/editorial-cardfile.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A Mac for every project.</h3> <p>Keep named Macs together in one Library. Create a fresh installation, import a supported bootable system disk into a managed copy, or duplicate a Mac for a separate project. Each keeps its own settings and Console.</p>
+<h3>A Mac for every project.</h3> <p>Keep named Macs side by side in one Library—fresh installs, imported bootable disks, or duplicates—each with its own settings and Console.</p>
 </article>
-<article class="engineering-entry entry-backup image-left" id="feature-backup">
+<article class="engineering-entry entry-backup image-right" id="feature-backup">
 <img class="entry-art" src="assets/editorial-flux-capacitor.webp" width="144" height="96" alt="" loading="lazy">
-<h3>A way back, before you experiment.</h3> <p>Shut your Mac down, then use Recovery to back up its system disk. SheepStation retains the newest five managed backups and makes a rollback backup before restore. Export copies you want to keep outside the Mac’s bundle.</p>
+<h3>A way back before you tinker.</h3> <p>Back up a shut-down Mac’s system disk in Recovery. SheepStation keeps your newest five backups, makes a rollback copy before restoring, and exports archives anywhere.</p>
 </article>
-<article class="engineering-entry entry-network image-right" id="feature-network">
+<article class="engineering-entry entry-network image-left" id="feature-network">
 <img class="entry-art" src="assets/editorial-ethernet-period.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Take a classic browser online.</h3> <p>Mac OS 9.2.2 Macs start with Internet (NAT) and automatic addressing. In current builds, the Guest Tools wizard helps set up HTTPS in Netscape Navigator 4.77 and Internet Explorer 5, and includes tools to check the connection and match your Mac’s time zone. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
+<h3>Classic browsers, back online.</h3> <p>Outbound NAT networking and DHCP work out of the box, and the Guest Tools wizard sets up HTTPS in Netscape 4.77 and Internet Explorer 5. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
 </article>
-<article class="engineering-entry entry-pram image-left" id="feature-pram">
+<article class="engineering-entry entry-pram image-right" id="feature-pram">
 <img class="entry-art" src="assets/editorial-pram-keys.webp" width="144" height="96" alt="" loading="lazy">
-<h3>Some things should stay remembered.</h3> <p>Eligible new Mac OS 9.2.2 Macs remember their PRAM settings using their own matching ROM and system disk. Highlight-colour persistence has been tested through restart and shutdown. Reset PRAM archives the old settings when you need a fresh start.</p>
-</article>
-<article class="engineering-entry entry-vm" id="feature-vm">
-<h3>Virtual Memory, the Mac OS way.</h3> <p>Mac OS’s own Memory control panel decides whether Virtual Memory runs, on Macs with 128, 256 or 512 MB. Mac Settings → Mac Memory offers Follow Mac OS, On or Off. Restart behaves like a real Mac too: Special → Restart resets the Mac in place, and the Startup Disk control panel’s choice is used on the next start.</p>
-</article>
-<article class="engineering-entry entry-console image-right" id="feature-console">
-<img class="entry-art" src="assets/editorial-cockpit.webp" width="144" height="96" alt="" loading="lazy">
-<h3>The controls beside the screen.</h3> <p>Use your Mac in a window or full screen. The native Console keeps power, devices and display controls within reach. Its title shows which Mac OS app is in front, and Command-Tab takes you back to it. Help → Create Bug Report gathers screenshots and logs when something goes wrong.</p>
+<h3>Acts like a real Mac.</h3> <p>Virtual Memory follows Mac OS’s own Memory control panel, Special → Restart resets the Mac in place, Startup Disk choices stick, and PRAM preferences survive restarts.</p>
 </article>
 </div>
 <div class="engineering-tail">
-<p>Built on SheepShaver. Translated for Apple silicon. Brought together in one app.</p>
+<p>Built on SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
 <nav aria-label="Engineering details">
 <a href="architecture.html">Meet the engine →</a>
 <a href="product.html">Explore the app’s features →</a>
@@ -143,27 +149,27 @@ Less on your to-do list.</h2>
 <section class="section setup-gallery" id="setup">
 <div class="gallery-copy">
 <h2>Bring a disc. Make a Mac.</h2>
-<p>You supply the universal Mac OS 9.2.2 installer image. The New Mac assistant checks it and reads its ROM; there is no separate ROM file to find.</p>
+<p>Supply your own universal Mac OS 9.2.2 installer ISO. The New Mac assistant reads its ROM automatically—no separate ROM file to track down.</p>
 <div class="gallery-tabs" role="tablist" aria-label="Setup screenshots" aria-orientation="vertical">
 <button type="button" role="tab" id="setup-tab-0" aria-controls="setup-panel" aria-selected="true" tabindex="0" data-slide="0">
 <span class="gallery-number">01</span>
 <span>
 <strong>Choose your installer.</strong>
-<span class="gallery-description">Choose New Mac…, keep the default Mac OS 9.2.2 setup method, and select your legally obtained universal installer ISO as Boot Media.</span>
+<span class="gallery-description">Open New Mac…, keep the default Mac OS 9.2.2 path, and pick your universal installer ISO.</span>
 </span>
 </button>
 <button type="button" role="tab" id="setup-tab-1" aria-controls="setup-panel" aria-selected="false" tabindex="-1" data-slide="1">
 <span class="gallery-number">02</span>
 <span>
 <strong>Name it. Give it a disk.</strong>
-<span class="gallery-description">Choose a name and a 2, 4, 8, 16 or 32 GiB system disk. Fresh Install prepares the disk from your installer; 4 GiB is the default.</span>
+<span class="gallery-description">Name your Mac and choose a 2–32 GiB system disk (4 GiB by default). Fresh Install prepares it automatically.</span>
 </span>
 </button>
 <button type="button" role="tab" id="setup-tab-2" aria-controls="setup-panel" aria-selected="false" tabindex="-1" data-slide="2">
 <span class="gallery-number">03</span>
 <span>
 <strong>Install Mac OS.</strong>
-<span class="gallery-description">Run the installer inside Mac OS. When it finishes, choose Special → Shut Down, then Eject Installer CD… and Eject CD &amp; Start Mac in SheepStation. Your installed Mac starts by itself; finish or quit Setup Assistant.</span>
+<span class="gallery-description">Run the installer inside Mac OS, shut down when finished, and choose Eject CD &amp; Start Mac. Your new desktop boots right up.</span>
 </span>
 </button>
 </div>
@@ -184,30 +190,30 @@ Less on your to-do list.</h2>
 </div>
 </div>
 </section>
-<section class="section ready-section" id="alpha">
+<section class="section ready-section" id="download">
 <div>
 <p class="kicker">Before you begin</p>
-<h2>A Mac. A disc. And a little curiosity.</h2>
+<h2>A Mac. A disc. A little curiosity.</h2>
 <p>Apple silicon · macOS 26.2 or later · Your own universal Mac OS 9.2.2 installer image</p>
 <a href="setup.html">Check the setup requirements →</a>
 </div>
 <div>
 <p class="kicker">v1.0.0-rc.1 coming soon</p>
-<h2>Help test the next chapter.</h2>
-<p>An early release for curious testers. Watch GitHub Releases for the first public bundle, or build from source today.</p>
-<a href="alpha.html">Alpha access & known issues →</a>
+<h2>Try the pre-release.</h2>
+<p>Watch GitHub Releases for the first public bundle, or build from source today.</p>
+<a href="download.html">Download &amp; known limits →</a>
 </div>
 </section>
 </main>
 <footer class="footer">
 <span>SheepStation<br>Classic Mac OS and Apple ROMs are not included.</span>
-<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A descendant of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span>
 <a href="setup.html">Getting started</a>
 <a href="architecture.html">How it works</a>
 <a href="story.html">Project story</a>
-<a href="alpha.html">Alpha notes</a>
-<a href="credits.html">Sources & credits</a>
+<a href="download.html">Download</a>
+<a href="credits.html">Sources &amp; credits</a>
 </span>
 </footer>
 <aside class="moon-ad" id="moon-ad" aria-labelledby="moon-ad-title">

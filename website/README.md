@@ -1,8 +1,8 @@
 # SheepStation website
 
 The selected site is ordinary HTML and CSS, with no package manager or framework. Text and
-navigation are available without JavaScript. `site.js` adds the landing-page gallery and alpha
-scroll sequence; `cd-case.js` owns the interactive CD geometry. Relative URLs work at either a
+navigation are available without JavaScript. `site.js` adds the landing-page gallery and download
+page scroll sequence; `cd-case.js` owns the interactive CD geometry. Relative URLs work at either a
 GitHub Pages project path or a custom-domain root.
 
 From the repository root:
@@ -17,8 +17,9 @@ shared page styles, `landing.css` the magazine-style landing page, `campaign.css
 illustration, and `setup-booklet.css` the illustrated setup guide. Keep shared navigation and
 footer links consistent across the pages.
 
-Feature pages describe current development builds. The alpha page documents the downloadable
-alpha.3 release. Install and first-launch instructions that apply to alpha.3 name the version.
+All pages describe the upcoming public `v1.0.0-rc.1` pre-release and current `main` builds.
+Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
+screenshots can be refreshed without regenerating mockup artwork.
 
 ## Artwork
 
@@ -51,11 +52,9 @@ Pages, change repository visibility, or publish automatically.
 
 After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
 selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-artifact/deployment model. Download buttons currently point to
-`https://github.com/khawkins98/sheepstation/releases` as a pre-release placeholder while
-`v1.0.0-rc.1` is prepared, with build-from-source pointers to the public README.
-Feature and setup pages describe current development builds. The live window artwork shows
-the native SDL3 Console from a development build.
+artifact/deployment model. Download buttons currently point to `https://github.com/khawkins98/sheepstation/releases` as a
+pre-release placeholder while `v1.0.0-rc.1` is prepared, with build-from-source pointers to the
+public README. The live hero captures show the native SDL3 Console from a development build.
 
 Before publishing the public 1.0 release candidate:
 

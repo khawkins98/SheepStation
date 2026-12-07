@@ -74,7 +74,7 @@ back += '<path d="M65 810H1335" stroke="#bbb" stroke-width="2"/>'
 back += text(65, 870, 'System requirements', 35, 'class="sans" font-weight="bold"')
 for n, line in enumerate(['Apple silicon · macOS 26.2 or later', 'Your own universal Mac OS 9.2.2 installer', 'Space for your system disk and software']):
     back += text(65, 925+n*44, '• ' + line, 29)
-back += text(65, 1110, 'A descendant of SheepShaver.', 27)
+back += text(65, 1110, 'A hard fork of SheepShaver.', 27)
 back += text(65, 1160, 'Concept CD packaging, not a physical product offering. No Apple ROMs or Mac OS media included.', 22, 'class="sans"')
 back += text(65, 1200, 'Independent of Apple and the upstream SheepShaver project.', 22, 'class="sans"')
 (OUT / 'back.svg').write_text(svg(back, 'SheepStation CD back cover'))
@@ -99,10 +99,10 @@ def disc(design, underside=False):
     if not underside:
         body += image('copland-studies/silicon/art.webp', 30, 30, 1140, 1140)
         body += '<path d="M0 885H1200V1200H0Z" fill="#fff" fill-opacity=".96"/>'
-        body += '<text font-family="Arial,Helvetica,sans-serif" font-size="38" letter-spacing="3" fill="#111" stroke="#fff" stroke-width="7" paint-order="stroke"><textPath href="#topline" startOffset="50%" text-anchor="middle">SILICONSHEEP</textPath></text>'
+        body += '<text font-family="Arial,Helvetica,sans-serif" font-size="38" letter-spacing="3" fill="#111" stroke="#fff" stroke-width="7" paint-order="stroke"><textPath href="#topline" startOffset="50%" text-anchor="middle">SHEEPSTATION</textPath></text>'
         body += text(600, 985, 'SheepStation', 88, 'text-anchor="middle"')
         body += text(600, 1040, 'Mac OS 9.2.2 on Apple silicon', 32, 'text-anchor="middle"')
-        body += text(600, 1090, 'A descendant of SheepShaver', 25, 'text-anchor="middle" class="sans"')
+        body += text(600, 1090, 'A hard fork of SheepShaver', 25, 'text-anchor="middle" class="sans"')
     else:
         body += '<path d="M110 220L1090 980M130 1010L1040 165" stroke="#fff" stroke-opacity=".28" stroke-width="100"/>'
     body += '<circle cx="600" cy="600" r="145" fill="url(#silver)" stroke="#c4c9d1" stroke-width="3"/><circle cx="600" cy="600" r="109" fill="none" stroke="#fff" stroke-width="7"/><circle cx="600" cy="600" r="70" fill="none" stroke="#929aa5" stroke-width="4"/><circle cx="600" cy="600" r="585" fill="none" stroke="#a9adb6" stroke-width="6"/></g>'

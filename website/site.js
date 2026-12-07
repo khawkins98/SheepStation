@@ -29,7 +29,7 @@ if(tabs.length){
  document.querySelector('[data-gallery-prev]').addEventListener('click',()=>select(active-1));
  document.querySelector('[data-gallery-next]').addEventListener('click',()=>select(active+1));
 }
-if(page==='alpha'){
+if(page==='download'){
  const story=document.querySelector('.alpha-story');
  const cd=story.querySelector('sheepstation-cd-case');
  let frame;
