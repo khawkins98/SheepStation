@@ -111,6 +111,9 @@ body .vm-row__state { font-size: 11px; }
 /* Scrolling clips outlines outside its bounds. Reserve the 2px focus outline
    plus its 2px offset inside this action column, including at the top. */
 body .cc-detail { flex-basis: 168px; padding: 4px; }
+/* Session controls need more room than the stopped Mac's chooser buttons. Keep
+   this with the workspace sizing so its body-scoped rule cannot override it. */
+body .cc-detail--running { flex-basis: clamp(200px, 36vw, 360px); }
 body .cc-toolbar { padding: 1px 2px 8px; }
 body .detail-header { padding: 0 2px; }
 body .detail-header__actions { gap: 8px; }

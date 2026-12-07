@@ -322,9 +322,6 @@ body {
   flex-direction: column;
   background: var(--ss-chrome);
 }
-/* A running Mac has device menus and session controls, not just two chooser buttons.
-   Let that column use added window width instead of expanding only the Mac list. */
-.cc-detail--running { flex-basis: clamp(200px, 36vw, 360px); }
 .sdl3-running-panel .console-device-statuses { flex-wrap: wrap; }
 
 .cc-detail__empty {
