@@ -751,8 +751,18 @@ body {
 .console-close-panel {
   width: min(520px, calc(100vw - 36px));
   max-height: calc(100vh - 36px);
-  padding: var(--ss-space-xl);
+  overflow: hidden;
   border-radius: var(--ss-radius-lg);
+}
+
+/* These decisions do not use modal-shell's body/actions. Let the copy and
+   choices scroll together while keeping the safe Cancel action in view. */
+.console-close-panel__body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--ss-space-xl);
+  display: grid;
+  flex: 1 1 auto;
   gap: var(--ss-space-lg);
 }
 
@@ -805,7 +815,12 @@ body {
 .console-close-choice--danger:hover {
   background: color-mix(in srgb, var(--ss-danger) 10%, var(--ss-surface));
 }
-.console-close-panel__footer { display: flex; justify-content: flex-end; }
+.console-close-panel__footer {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: 0 var(--ss-space-xl) var(--ss-space-xl);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .console-close-overlay,

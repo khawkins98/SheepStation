@@ -1965,7 +1965,7 @@ function renderDetailPane(): string {
           : ""}
         ${canWorkDisk ? `<button class="btn btn-secondary" data-action="work-disk-attach" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
-        <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Stage Software…</button>
+        <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>
       </div>
     </section>`;
 }
@@ -2698,7 +2698,7 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
     }
     if (decision === "shutdown") {
       await invoke("request_guest_shutdown", { id: vm.id });
-      showToast("Asking Mac OS to shut down…", "info", 4000);
+      showToast("Shut down requested…", "info", 4000);
       return;
     }
     if (decision === "force-stop") {
@@ -2908,7 +2908,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "mac.shutdown":
       try {
         await invoke("request_guest_shutdown", { id: vmId });
-        showToast("Asking Mac OS to shut down…", "info", 4000);
+        showToast("Shut down requested…", "info", 4000);
       } catch (err) {
         showToast(`Could not shut down this Mac: ${String(err)}`, "error", 8000);
       }
@@ -4693,7 +4693,7 @@ async function handleAction(e: Event) {
           await requestGuestRestart(powerVm.id);
         } else if (decision === "shutdown") {
           await invoke("request_guest_shutdown", { id });
-          showToast("Classic Mac OS is shutting down…", "info", 5000);
+          showToast("Shut down requested…", "info", 5000);
         } else if (await askConfirm({
           id: "force-stop-confirm",
           title: `Force Stop “${powerVm.name}”?`,
@@ -4880,7 +4880,7 @@ async function handleAction(e: Event) {
       // action did nothing at all for a New World Mac.
       try {
         await invoke("request_guest_shutdown", { id });
-        showToast("Asking Mac OS to shut down…", "info", 4000);
+        showToast("Shut down requested…", "info", 4000);
         render();
       } catch (err) {
         console.error("Failed to request guest shutdown:", err);
@@ -6583,7 +6583,7 @@ function showConsoleCloseDecision(
 async function requestGuestRestart(id: string): Promise<void> {
   const runId = await invoke<number>("request_guest_restart", { id });
   if (id) guestVmRuntimeStatusByVm.restartPending(id, runId);
-  showToast("Classic Mac OS is restarting…", "info", 5000);
+  showToast("Restart requested…", "info", 5000);
 }
 
 function showConsolePowerDecision(vm: VmProfile, opener?: HTMLElement | null): Promise<ConsolePowerDecision> {

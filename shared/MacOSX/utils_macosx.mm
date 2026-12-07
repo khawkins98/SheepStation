@@ -461,7 +461,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[devicesMenu addItem:_sharedFolderParentItem];
 
 	[devicesMenu addItem:[NSMenuItem separatorItem]];
-	[devicesMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+	[devicesMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
 	[devicesBarItem setSubmenu:devicesMenu];
 	[bar addItem:devicesBarItem];
 
@@ -860,7 +860,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 		}
 		[nextMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
 		[nextMenu addItem:[NSMenuItem separatorItem]];
-		[nextMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+		[nextMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
 
 		// Initial seeding precedes toolbar creation. Later syncs replace every
 		// installed Devices item before releasing our ownership of the old menu.
