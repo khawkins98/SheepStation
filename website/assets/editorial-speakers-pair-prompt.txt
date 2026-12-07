@@ -1,0 +1,3 @@
+Edit this image only: remove the small third speaker/tweeter at the bottom front/right completely, including its contact shadow. Keep both large speaker drivers exactly unchanged: same shape, placement, proportions, silver front cone, rear black grille, copper coil details, lighting, texture and framing. Fill the removed area with genuine transparency. Preserve existing transparent background and the two large speakers' subtle shadows. Do not add or move anything. Final image must contain exactly two large speakers and no small speaker.
+
+Built-in imagegen edit, 2026-11-02. Source: editorial-speaker-drivers.png. Small tweeter removed; transparent alpha preserved.

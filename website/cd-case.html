@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<title>SheepStation — CD artwork</title>
+<link rel="stylesheet" href="styles.css">
+<script src="cd-case.js" defer>
+</script>
+<style>.cd-review{max-width:1050px;margin:auto;padding:25px 24px 50px}.cd-review>nav{display:flex;gap:22px;font-size:14px}.cd-review header{max-width:760px;margin-top:35px}.cd-review h1{font:normal 48px/1.1 Georgia,serif;letter-spacing:-1.5px}.cd-review .stage{max-width:760px;margin:auto}.cd-review details{margin-top:30px;font-size:14px}.cd-review code{font-size:12px}.cd-review footer{font-size:12px;color:#666;margin-top:30px}@media(max-width:740px){.cd-review{padding-inline:18px}.cd-review h1{font-size:37px}}</style>
+</head>
+<body>
+<main class="cd-review">
+<nav>
+<a href="alpha.html">← Alpha page</a>
+</nav>
+<header>
+<p class="kicker">SheepStation / CD artwork</p>
+<h1>A little disc.<br>A lot under the hood.</h1>
+<p>A shallow CD case and a matching printed disc. Turn it over, look at the spine, or open the flat artwork.</p>
+</header>
+<div class="stage">
+<sheepstation-cd-case design="silicon">
+<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" alt="SheepStation CD cover; download from GitHub Releases"></a></sheepstation-cd-case>
+</div>
+<details>
+<summary>Editable artwork and sources</summary>
+<p>The front, spine and back are flat SVG layouts. Original screenshots are embedded unchanged; only the physical case faces receive a 3D transform.</p>
+<p>Regenerate the inserts with <code>python3 website/tools/build-cd-case.py</code> from the repository root. Change the source screenshots or artwork panels, then rebuild.</p>
+<p>
+<a href="assets/cd-case/back.svg">Back cover SVG ↗</a> · <a href="credits.html">Sources & credits</a>
+</p>
+</details>
+<p class="alpha-art-credit">Packaging inspired by <cite>Copland Developer Release: Tools Edition</cite>. Thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple</a> for sharing the original cover.</p>
+<footer>Pre-release CD concept. Mac OS and Apple ROMs are not included. Independent of Apple and the upstream SheepShaver project.</footer>
+</main>
+</body>
+</html>

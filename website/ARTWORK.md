@@ -1,0 +1,91 @@
+# Selected artwork and sources
+
+The November 2026 website direction uses a magazine-style landing page, physical-object
+illustrations, a booklet-style setup guide, and a shallow interactive CD case. Earlier layout,
+packaging, and icon studies are not publication inputs.
+
+## Credit
+
+- Packaging inspiration: *Copland Developer Release: Tools Edition*. Thanks to
+  [u/MrFahrenheit_451 on r/VintageApple](https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/)
+  for sharing the original cover. This credits the shared reference, not authorship of Apple's
+  original packaging. The credit appears on the alpha, artwork, and credits pages.
+- Setup layout inspiration: the [original iMac booklet](https://archive.org/details/imacbooklet/mode/2up),
+  preserved on Internet Archive. Original booklet pages are not redistributed here.
+- Product page reference: maintainer-supplied photos of the Sonnet HARMONi G3 box and an Apple
+  PowerBook G3 print spread. The detail strip takes its cue from the component cutouts and short
+  feature captions. It uses existing SheepStation artwork and the modern Mac mockup.
+- SheepStation (formerly NewSheep and SiliconSheep) builds on SheepShaver and the cebix, kanjitalk755, and rcarmo branches.
+- `assets/sdl-logo.png` is Arne Claus’s [official SDL logo](https://www.libsdl.org/media/SDL_logo_b.png),
+  kept as supplied. The [SDL project FAQ](https://wiki.libsdl.org/SDL2/FAQGeneral#is-there-an-official-logo)
+  permits using the artwork to represent Simple DirectMedia Layer.
+
+## Images
+
+The selected processor, physical-object illustrations, MacBook mockup, lunar illustration, and
+CD art panel were created using image generation with the supplied period references and
+project mascot. The MacBook mockup includes an alpha-era Console capture. Exact prompts are retained where available. The ATI box is an illustration
+based on period retail packaging; it does not imply ATI sponsorship. The CD case is concept
+packaging, and the MacBook is a product mockup. Independent-project notices remain on the site.
+
+The rocket campaign retains its original portrait, `assets/rocket-campaign/platinum-moon-illustration.webp`,
+and two AI-generated widescreen studies at 1664×936. `pale-moon-16x9.webp` stays close to the quiet
+lunar palette and leaves room for copy. `daylight-16x9.webp` uses the blue-and-coral palette of the
+orbital arrival artwork and is the preferred match for it. The widescreen studies are lossless
+WebP source artwork for future use. The homepage footer uses the `campaign-arrival.webp` web
+export, and the project story pairs it with `campaign-departure.webp`. `blue-visor-candidate.webp`
+is the full-size alternate mascot study. Its 320 px web export, `blue-visor-editorial.webp`, is
+used for editorial features and the lookbook. `assets/sheep.png` is the unhelmeted rocket-boot
+source for the app, standalone engine, and Guest Tools setup icons. The browser favicon matches
+the app’s 32 px export at `SheepStation/src-tauri/icons/32x32.png`.
+
+The CD generator embeds the selected panel and the unaltered Netscape screenshot. Text and
+face geometry are code-native, so updated screenshots do not require redrawing the packaging.
+Its artwork master is `assets/copland-studies/silicon/art.webp`; the generated SVGs are checked
+in and served directly. There are no Desktop or Rocket variants in the selected site.
+
+## Interface captures
+
+- `console-native-finder` and `console-native-about`: window captures from a fresh SDL3 build of
+  `2bc7afaae` on December 7, 2026, following the [Console cutover](https://github.com/khawkins98/NewSheep/pull/3829).
+  Mac OS 9.2.2 with ROM v02.28 reached Finder from a private clone of the installed
+  9.2.2 disk with guest-controlled Virtual Memory. The second view opens Finder’s About This
+  Computer dialog. Both captures show only the 640×520 window with native managed chrome.
+  Lossless WebP preserves the decoded RGBA pixels. These development-engine captures can be
+  refreshed from the packaged release candidate.
+- `console-user-startup`, `console-user-about`, and `console-user-netscape`: supplied by the
+  maintainer on November 2, 2026. These show the alpha-era Console, before the native SDL3 cutover. They are original
+  interface captures, not generated GUI artwork.
+- `library-current`: packaged UI-tour capture from GUI modernization PR #2805. It is a
+  nonbooting UI fixture, not guest execution evidence.
+- `setup-live-20261203/setup-disk-choices`: the `04d-supported-media` shot from the surface
+  tour (`SheepStation/test/webview/run-tour.sh` with `NS_TOUR_INSTALLER` set to the universal
+  9.2.2 installer), on the renamed SheepStation app (main `c97d889a2`, ui-test build). WebDriver
+  supplied only the native file-picker return value; production media validation was unchanged;
+  the tour's isolated library and non-booting engine stub mean no Mac was created or started.
+  Captured at 1x (600x660) and encoded as lossless WebP (decoded RGBA identical to the PNG). It
+  replaces the 2026-11-03 capture, which showed the app's earlier name.
+- `ie5-sheepssl`: the maintainer's `08a-ie5-example-com.png` guest-only VNC capture from
+  [SheepSSL's default-on verification](https://github.com/khawkins98/NewSheep/pull/3788),
+  archived at `23ff0921da77a0ae21ed8499e66b4a7e25e3fcc0`. It shows Example Domain in
+  Internet Explorer 5 on the packaged SheepStation development build from `6c72b5380`.
+  The lossless WebP preserves the 640×480 PNG's decoded RGBA pixels.
+- `setup-guest-tools`: the maintainer's `05-wizard-checklist.png` guest-only capture from
+  [the Guest Tools wizard walkthrough](https://github.com/khawkins98/NewSheep/pull/3796),
+  archived at `e2f492772315445dbfd5c629ae65546e94f76e02`. It shows the wizard checklist in
+  Mac OS 9.2.2. The lossless WebP preserves the 640×480 PNG's decoded RGBA pixels.
+- `setup-live-20261103/macos-installer`: live guest framebuffer from the VM created by the
+  2026-11-03 packaged New Mac wizard run (commit `288446439`), ready to
+  install onto its fresh disk. The arm was the universal 9.2.2 installer with its own v02.28 ROM,
+  native product profile, and guest Virtual Memory declined. The focused install stage passed,
+  including installed-target boot. This is not a full golden-path or clean-second-Mac claim.
+
+The real installed VM and full run evidence remain outside the repository. A later Console
+recapture was not completed: the existing GUI acceptance runner contained previous-toolbar
+assertions, and a subsequent screenshot-only launch queued before acquiring a boot slot. Its
+owned queued launcher was cancelled. The existing desktop image is retained rather than
+presenting a startup or failed-capture image as the new desktop.
+
+Lossless WebP encoding preserves the decoded RGBA pixels of selected PNGs, including alpha.
+Screenshots were not resampled, retouched, or re-created. ROMs, installer images, VM disks,
+logs, binary builds, and RAM dumps are not part of the website or its publication artifact.

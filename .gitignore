@@ -84,6 +84,9 @@ pram.bin
 /boot_event.log
 /boot.log
 
+# Local website studies and preview redirects; selected source lives in website/.
+/output/
+
 # Temporary (#3651): the app source moved from SiliconSheep/ to SheepStation/. A checkout
 # from before the rename keeps untracked SiliconSheep/node_modules and src-tauri/target;
 # ignoring the old root stops them being staged by mistake. Remove after the public cutover (#3646).

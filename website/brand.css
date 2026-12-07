@@ -1,0 +1,96 @@
+.brand-guide { --brand-slate: #526171; }
+
+.brand-guide .footer a { margin: 0; }
+.brand-intro { max-width: 760px; padding: 48px 0 30px; border-bottom: 1px solid #bbb; }
+.brand-intro h1 { font: normal clamp(46px, 7vw, 76px)/1.04 Georgia, serif; letter-spacing: -.045em; margin: 0 0 16px; }
+.brand-intro .lede { max-width: 46ch; }
+
+.brand-marks, .brand-campaign { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(18px, 4vw, 46px); }
+.brand-marks article { min-width: 0; }
+.brand-specimen { background: var(--site-panel); display: grid; place-items: center; padding: 16px; margin-bottom: 16px; }
+.brand-specimen img { display: block; width: min(100%, 208px); height: auto; }
+.brand-sizes { display: flex; align-items: flex-end; gap: 20px; margin: 12px 0; }
+.brand-sizes figure { display: grid; justify-items: center; gap: 6px; margin: 0; }
+.brand-sizes figcaption, .brand-note { color: var(--brand-slate); font-size: 13px; }
+.brand-campaign { padding: clamp(12px, 2.5vw, 24px); background: var(--site-panel); border-top: 3px solid var(--site-accent); }
+.brand-campaign figure, .brand-atlas { margin: 0; }
+.brand-campaign img { display: block; width: 100%; height: auto; }
+.brand-campaign figcaption { margin-top: 8px; font: 16px/1.5 Georgia, serif; }
+.brand-atlas { display: grid; grid-template-columns: minmax(76px, 128px) minmax(0, 54ch); gap: 18px; align-items: center; margin-top: 22px; }
+.brand-atlas img { width: 100%; height: auto; }
+
+.brand-type-demo { max-width: 720px; padding: clamp(16px, 3vw, 26px); background: var(--site-panel); }
+.brand-example-heading { font: normal clamp(26px, 4vw, 38px)/1.12 Georgia, serif; margin: 0 0 10px; text-wrap: balance; }
+.brand-example-body { font-weight: bold; margin: 0 0 8px; }
+
+.brand-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 32px 22px;
+}
+.brand-palette-graphite {
+  --study-page: var(--site-canvas);
+  --study-panel: var(--site-panel);
+  --study-ink: var(--site-ink);
+  --study-accent: var(--site-accent);
+}
+.brand-palette-blueberry {
+  --study-page: #f8fbfc;
+  --study-panel: #d6ebef;
+  --study-ink: #162f3a;
+  --study-accent: #006576;
+}
+.brand-palette-plum {
+  --study-page: #f5f0e2;
+  --study-panel: #e9e1f0;
+  --study-ink: #292238;
+  --study-accent: #634078;
+}
+.brand-palette-preview {
+  background: var(--study-page);
+  color: var(--study-ink);
+  padding: 14px;
+  box-shadow: inset 0 0 0 1px #0000001a;
+}
+.brand-palette-mast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 2px solid var(--study-accent);
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+  font-weight: bold;
+}
+.brand-palette-preview .brand-example-heading { font-size: clamp(23px, 3vw, 28px); }
+.brand-palette-art { display: block; width: 100%; }
+.brand-palette-callout {
+  background: var(--study-panel);
+  border-left: 3px solid var(--study-accent);
+  margin-top: 12px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.brand-palette-callout p { margin: 0; font-weight: bold; }
+.brand-palette-callout a { color: var(--study-accent); display: inline-flex; align-items: center; min-height: 40px; }
+.brand-palette-callout a:hover { color: var(--study-ink); }
+.brand-palette-callout a:focus-visible { outline-color: var(--study-accent); }
+.brand-palette-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  font-size: 13px;
+}
+.brand-palette-swatches code { display: block; color: var(--brand-slate); }
+.brand-chip { display: block; height: 24px; box-shadow: inset 0 0 0 1px #0000001a; }
+.brand-chip-page { background: var(--study-page); }
+.brand-chip-panel { background: var(--study-panel); }
+.brand-chip-ink { background: var(--study-ink); }
+.brand-chip-accent { background: var(--study-accent); }
+.brand-palette-source { display: inline-flex; align-items: center; min-height: 40px; font-size: 14px; }
+
+@media (max-width: 740px) {
+  .brand-marks, .brand-campaign { grid-template-columns: 1fr; }
+  .brand-intro { padding-top: 30px; }
+}

@@ -1,0 +1,47 @@
+(() => {
+const page=document.body.dataset.page;
+const galleryImages=[
+ {src:'setup-live-20261203/setup-disk-choices.webp',alt:'SheepStation Choose Your Mac OS Installer assistant',caption:'01 / Choose your installer · interface capture.'},
+ {src:'library-current.webp',alt:'SheepStation Mac List showing a Mac OS 9.2.2 Mac',caption:'02 / Your Mac in the Mac List · interface capture.'},
+ {src:'console-native-finder.webp',alt:'Mac OS 9.2.2 Finder desktop in the native SDL3 Console',caption:'03 / Your Mac reaches the Finder in the native Console.'}
+];
+const tabs=[...document.querySelectorAll('[data-slide]')];
+if(tabs.length){
+ let active=0;
+ function select(i,focus=false){
+  active=(i+tabs.length)%tabs.length;
+  tabs.forEach((t,k)=>{t.setAttribute('aria-selected',String(k===active));t.tabIndex=k===active?0:-1;});
+  const data=galleryImages[active];
+  const image=document.getElementById('setup-slide');image.src='assets/'+data.src;image.alt=data.alt;
+  document.getElementById('setup-caption').textContent=data.caption;
+  document.getElementById('setup-position').textContent='0'+(active+1)+' / 03';
+  document.getElementById('setup-panel').setAttribute('aria-labelledby',tabs[active].id);
+  document.getElementById('setup-full').href='assets/'+data.src;
+  if(focus)tabs[active].focus();
+ }
+ tabs.forEach((tab,i)=>{
+  tab.addEventListener('click',()=>select(i));
+  tab.addEventListener('keydown',event=>{
+   const moves={ArrowDown:i+1,ArrowRight:i+1,ArrowUp:i-1,ArrowLeft:i-1,Home:0,End:tabs.length-1};
+   if(event.key in moves){event.preventDefault();select(moves[event.key],true);}
+  });
+ });
+ document.querySelector('[data-gallery-prev]').addEventListener('click',()=>select(active-1));
+ document.querySelector('[data-gallery-next]').addEventListener('click',()=>select(active+1));
+}
+if(page==='alpha'){
+ const story=document.querySelector('.alpha-story');
+ const cd=story.querySelector('sheepstation-cd-case');
+ let frame;
+ const update=()=>{
+  frame=null;
+  const rect=story.getBoundingClientRect();
+  const progress=Math.max(0,Math.min(1,-rect.top/Math.max(1,rect.height-innerHeight)));
+  cd.setScrollProgress?.(progress);
+ };
+ const schedule=()=>{if(!frame)frame=requestAnimationFrame(update);};
+ addEventListener('scroll',schedule,{passive:true});
+ addEventListener('resize',schedule);
+ customElements.whenDefined('sheepstation-cd-case').then(schedule);
+}
+})();

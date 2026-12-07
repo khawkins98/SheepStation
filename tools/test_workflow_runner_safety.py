@@ -50,6 +50,8 @@ WRITE_ALLOWLIST = {
     ("golden-path.yml", "top", "contents"): "pushes the freshness-receipt branch",
     ("golden-path.yml", "top", "pull-requests"): "opens or edits the receipt PR",
     ("golden-path.yml", "top", "issues"): "posts the verdict comment on #2092",
+    ("website.yml", "deploy", "pages"): "deploys the staged static site to GitHub Pages on manual main dispatch",
+    ("website.yml", "deploy", "id-token"): "mints the OIDC token required by actions/deploy-pages on manual main dispatch",
 }
 BLOCK_SCALAR = re.compile(r"^([A-Za-z0-9_.'\"-]+)\s*:\s*[|>][-+0-9]*$")
 KEY = re.compile(r"^(['\"]?)([A-Za-z0-9_.-]+)\1\s*:(?:\s+(.*))?$")

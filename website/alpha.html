@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<title>Alpha information — SheepStation</title>
+<link rel="stylesheet" href="styles.css">
+<script src="site.js" defer>
+</script>
+<script src="cd-case.js" defer>
+</script>
+</head>
+<body data-page="alpha">
+<a href="#main" class="skip">Skip to content</a>
+<div class="wrap">
+<header class="mast">
+<a class="brand" href="index.html">
+<img src="assets/sheep.png" alt="Rocket-boot sheep">SheepStation</a>
+<nav aria-label="Main navigation">
+<a class="" href="product.html#features">Features</a>
+<a class="" href="setup.html">Get started</a>
+<a class="" href="architecture.html">How it works</a>
+<a class="" href="compare.html">Compare</a>
+<a class="" href="alpha.html">Alpha</a>
+</nav>
+</header>
+<main id="main">
+<section class="alpha-story" aria-label="SheepStation pre-release">
+<div class="alpha-story-copy">
+<div class="alpha-story-step subhero">
+<p class="kicker">Release information · 01</p>
+<h1>An alpha, with its boots on.</h1>
+<p class="lede">For testers who are comfortable with rough edges and willing to report what they find.</p>
+<p class="alpha-scroll-cue">Scroll to unpack ↓</p>
+</div>
+<div class="alpha-story-step">
+<p class="kicker">A familiar feeling · 02</p>
+<h2>A new chapter.<br>In an old format.</h2>
+<p class="lede">Mac OS 9.2.2, brought to Apple silicon. A PowerPC-to-ARM64 engine, a proper Mac app, and a few creature comforts along for the ride.</p>
+<p class="alpha-preview-note">The software is new. The packaging is wishful thinking.</p>
+</div>
+<div class="alpha-story-step">
+<p class="kicker">Ready to explore · 03</p>
+<h2>No CD drive required.</h2>
+<p class="lede">The case is imaginary. The pre-release is real. Bring your own Mac OS installer, a little curiosity, and a willingness to help shape what comes next.</p>
+<p>
+<a href="https://github.com/khawkins98/sheepstation/releases" class="button">GitHub Releases (v1.0.0-rc.1 coming soon) ↗</a>
+</p>
+<p>Source, README and issue tracker live in the <a href="https://github.com/khawkins98/sheepstation">public SheepStation repository on GitHub ↗</a> — build from source today while the first public bundle is prepared.
+</p>
+<p>
+<a href="cd-case.html">Explore the CD artwork →</a>
+</p>
+</div>
+</div>
+<figure class="alpha-story-art">
+<sheepstation-cd-case design="silicon" scroll-driven>
+<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" alt="SheepStation CD cover; visit the releases page"></a></sheepstation-cd-case>
+</figure>
+</section>
+<p class="alpha-art-credit">Packaging inspired by <cite>Copland Developer Release: Tools Edition</cite>. Thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple</a> for sharing the original cover.</p>
+<section class="section columns" id="alpha-access">
+<div>
+<div class="alpha-box">
+<p class="kicker">Public pre-release · v1.0.0-rc.1 coming soon</p>
+<h2>An early look. A real Mac OS desktop.</h2>
+<p>SheepStation is pre-release software, with known installer and startup issues. Keep separate backups of disks you care about. Watch <a href="https://github.com/khawkins98/sheepstation/releases">GitHub Releases ↗</a> for the upcoming v1.0.0-rc.1 download, or follow the <a href="https://github.com/khawkins98/sheepstation#readme">README on GitHub ↗</a> to build from source today.</p>
+<ul>
+<li>Guest Virtual Memory follows Mac OS’s own Memory control panel.</li>
+<li>Restart resets the Mac in place, like a real one.</li>
+<li>New 9.2.2 Macs can remember their PRAM settings.</li>
+<li>Fresh Install offers ready-to-use system disks from 2 to 32 GiB.</li>
+<li>Outbound networking is on by default, with plain HTTP tested in Internet Explorer 5.</li>
+<li>The alpha is signed ad hoc and is not notarised. On first launch, macOS may require Open Anyway in System Settings → Privacy &amp; Security.</li>
+</ul>
+<a class="button" href="#whats-new">Read what’s new</a>
+</div>
+</div>
+<div>
+<h2>What you will need.</h2>
+<ul class="requirements">
+<li>An Apple silicon Mac running macOS 26.2 or later.</li>
+<li>A legally obtained universal Mac OS 9.2.2 installer ISO. Apple ROMs and Mac OS media are not included. See <a href="#installer">Finding the installer</a> below.</li>
+<li>Space for your Mac&#39;s system disk and software. Fresh system disks can be 2–32 GiB, with 4 GiB selected by default.</li>
+<li>The release app includes its engine, runtime and archive unpacker. Normal setup needs no Homebrew, source checkout or separate Python installation. Optional VDE networking needs a running VDE switch.</li>
+</ul>
+<div id="installer" class="installer-note">
+<h3>Finding the installer</h3>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer offers installers. Images described as the “Mac OS 9.2.2 Universal” install CD are commonly found on community software-preservation archives such as the <a href="https://archive.org">Internet Archive</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository</a>. We have not verified any particular download and link to none. Avoid the 2013 “MacOS9Lives” edition: it carries a different ROM, and SheepStation refuses it. Whether a copy is licensed for your use is your judgement.</p>
+</div>
+<h3>First launch</h3>
+<p>The app is ad-hoc signed, not Developer ID signed or notarised. macOS may block the first launch; the release notes explain how to allow it through Privacy & Security.</p>
+</div>
+</section>
+<section class="section">
+<h2 id="whats-new">What’s new in alpha.3.</h2>
+<p>These notes summarize recent pre-release milestones (including the private alpha.3 baseline). The <a href="architecture.html#native-console">native SDL3 Console</a> has since landed on <code>main</code> and is part of the upcoming v1.0.0-rc.1 release candidate.</p>
+<ul>
+<li><strong>Virtual Memory follows Mac OS.</strong> The Mac’s own Memory control panel decides, at 128, 256 or 512 MB. Mac Settings → Mac Memory offers Follow Mac OS (the default), On or Off. It costs about 11% more host work. Macs with 64 MB, other ROMs or the experimental New Classic setup keep it off.</li>
+<li><strong>Restart like a real Mac.</strong> Special → Restart resets the Mac in place, with its display, graphics card and disks reset as on real hardware, and remembered PRAM settings carry across. The Startup Disk control panel’s choice is used on the next start.</li>
+<li><strong>More AltiVec on Apple silicon.</strong> Vector floating-point arithmetic, conversions and element loads and stores now run as native NEON code: 101 of 172 vector forms in all. <a href="architecture.html#accuracy">How the vectors were checked →</a></li>
+<li><strong>Mac Settings, in its own window.</strong> Each Mac’s settings move out of the Console drawer into a separate Mac Settings window, from Mac Memory and Display to PRAM, Sound and Storage &amp; Recovery.</li>
+<li><strong>ATI graphics follow the window.</strong> With ATI Rage 128 Pro, Follow Window Size now changes the Mac’s resolution as you resize the Console, using the modes Mac OS’s ATI driver offers.</li>
+<li><strong>Music apps that stream sound.</strong> Players that feed Mac OS audio a buffer at a time now play through your Mac. Panic’s Audion has been tested encoding a 30-second AIFF to MP3 and playing both back, including with Virtual Memory on.</li>
+<li><strong>Shut Down, explained.</strong> If a Shut Down is still pending after a minute, SheepStation says so, names Software Update when it is the likely cause, and offers Force Stop. Macs with Software Update’s weekly check switched on are offered a way to turn it off.</li>
+<li><strong>The installer keeps going.</strong> At “Updating Apple hard disk drivers” the Mac OS installer now pauses for about ten seconds and continues, instead of occasionally stalling for good.</li>
+<li><strong>Lighter disk and JIT paths.</strong> Ten separate trims to the disk controller, device-register dispatch, the JIT’s memory fast path and register use, string and multiple-word loads and stores, and the jump cache each removed between 0.7% and 3.1% of the host instructions spent per installed sector, measured one at a time on matched Mac OS 9.2.2 installs.</li>
+</ul>
+<p>Alpha.2 brought remembered PRAM settings for eligible Macs, default NAT networking, simpler Fresh Install setup, and improvements to sleep and ATI drawing.</p>
+<h3>Keep the limits in view.</h3>
+<p>Installer failures remain possible. Virtual Memory needs 128 MB or more. Networking has been checked with plain HTTP; with Virtual Memory on, it has passed one local HTTP test. HTTPS is untested, and the default NAT connection does not accept inbound connections. Compressed QuickTime audio currently plays silently, and sound recording is not available yet. Keep backups and read the full release notes.</p>
+<h3>Reporting a problem</h3>
+<p>Choose Help → Create Bug Report in SheepStation. Include your Mac model, macOS version, and what you were doing when the problem appeared.</p>
+<a href="https://github.com/khawkins98/sheepstation/releases">Follow releases and build notes on GitHub →</a>
+</section>
+<section class="section" id="faq">
+<span id="help">
+</span>
+<h2>A few things to know.</h2>
+<details>
+<summary>Does SheepStation include Mac OS?</summary>
+<p>No. You supply a legally obtained universal Mac OS 9.2.2 installer image. SheepStation reads the ROM from that image, so normal setup does not need a separate ROM file. Apple ROMs and Mac OS media are never bundled.</p>
+</details>
+<details>
+<summary>Will it run every Classic Mac application?</summary>
+<p>Compatibility varies. Mac OS 9.2.2 is the supported focus; this alpha does not promise every application will work. Older Mac OS releases remain available under Advanced, with less testing. On Mac OS 9.2.2 with its own ROM, guest Virtual Memory follows the Mac’s own Memory control panel at 128 MB or more; 64 MB Macs, other ROMs and the experimental New Classic setup run without it.</p>
+<p><strong>Will my games run?</strong> There is no compatibility list yet. The Software Library of freeware and demo classics is a good place to start. If you try something, working or not, please tell us with Help → Create Bug Report.</p>
+</details>
+<details>
+<summary>How do I move files between the two Macs?</summary>
+<p>Use a Work Disk: drop files onto it, or choose Open on This Mac to hand it to macOS, then Put Back when you finish. It belongs to one machine at a time. A separate Shared Folder offers live access to a folder you choose, but should not be used to preserve Classic resource forks or Finder metadata.</p>
+</details>
+<details>
+<summary>Can my Mac OS 9 Mac go online?</summary>
+<p>Outbound networking is on by default. Plain HTTP pages have been tested in Internet Explorer 5. Alpha.3’s testing covered plain HTTP. <a href="product.html#secure-web">See SheepSSL for HTTPS in current builds.</a> The default NAT connection does not accept inbound connections or carry AppleTalk between Macs.</p>
+</details>
+<details>
+<summary>Can I back up my Mac?</summary>
+<p>Yes. Shut it down, then open Mac Settings → Storage &amp; Recovery. SheepStation keeps the newest five managed disk backups and makes a rollback backup before restoring. These backups live inside the Mac&#39;s folder; export anything you need to keep independently. Disk backups are not suspended-session saves.</p>
+</details>
+</section>
+</main>
+<footer class="footer">
+<span>SheepStation<br>Classic Mac OS and Apple ROMs are not included.</span>
+<p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple or the upstream SheepShaver project. A descendant of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
+<span>
+<a href="setup.html">Getting started</a>
+<a href="architecture.html">How it works</a>
+<a href="alpha.html">Alpha notes</a>
+<a href="credits.html">Sources & credits</a>
+</span>
+</footer>
+</div>
+</body>
+</html>

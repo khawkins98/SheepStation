@@ -1,0 +1,74 @@
+/* The selected magazine composition uses the MacBook mockup beside the headline. */
+.hybrid-selected .hybrid-hero{align-items:stretch}
+.hybrid-selected .hybrid-hero h1{white-space:pre-line;font-size:64px;line-height:1.04;letter-spacing:-2.5px;text-wrap:balance}
+.hybrid-selected .hybrid-hero .art{min-height:470px}
+.product-spotlight{display:grid;grid-template-columns:.8fr 1.2fr;gap:35px;align-items:center}
+.product-spotlight h2{font-size:39px;line-height:1.12}
+.product-spotlight p{max-width:420px}.product-spotlight figure{margin:0}.product-spotlight figcaption{font-size:11px;color:#666;text-align:center;margin-top:7px}
+.under-hood{padding:62px 0 45px}
+.under-hood>h2{font:bold clamp(36px,4.3vw,61px)/1.05 Arial,Helvetica,sans-serif;letter-spacing:-2.5px;white-space:pre-line;margin:17px 0 25px;max-width:960px;text-wrap:balance}
+.under-hood-intro{font-size:19px;line-height:1.6;max-width:800px!important;margin-bottom:35px}
+.editorial-columns{column-count:2;column-gap:55px}
+.editorial-item{break-inside:avoid;margin:0 0 28px;display:flow-root}
+.editorial-item img{float:right;margin:0 0 12px 17px;width:64px;height:64px;image-rendering:pixelated}
+.editorial-item:nth-child(3n) img{float:left;margin:0 17px 12px 0}
+.editorial-item h3{font:800 21px/1.15 Arial,Helvetica,sans-serif;margin:0 0 10px}
+.editorial-item p{font:17px/1.6 Georgia,'Times New Roman',serif;margin:0;text-wrap:pretty}
+.engineering-tail{display:flex;align-items:baseline;gap:12px 24px;flex-wrap:wrap;border-top:1px solid #bbb;padding-top:20px;font-size:14px}
+.engineering-tail p{flex-basis:100%;margin:0 0 5px;font-weight:bold}.engineering-tail a{padding-block:8px}
+@media(max-width:900px){.hybrid-selected .hybrid-hero h1{font-size:51px}.editorial-columns{column-gap:30px}.product-spotlight h2{font-size:34px}}
+@media(max-width:740px){.hybrid-selected .hybrid-hero h1{font-size:46px;letter-spacing:-2px}.hybrid-selected .hybrid-hero .art{min-height:330px}.product-spotlight{grid-template-columns:1fr;gap:22px}.product-spotlight p{max-width:none}.editorial-columns{column-count:1}.under-hood>h2{font-size:38px;letter-spacing:-1.5px}.under-hood-intro{font-size:17px}.editorial-item p{font-size:17px}}
+/* The large mascot closes the page now; keep the small navigation mark. */
+.hybrid-selected .hybrid-hero .device-art{margin:0;min-height:0;display:flex;flex-direction:column;justify-content:center;background:#fff;overflow:visible}
+.hybrid-selected .hybrid-hero .device-art img{width:100%;max-width:none;image-rendering:auto}
+.hybrid-selected .device-art figcaption{font-size:11px;line-height:1.5;text-align:center;color:#666;padding:8px 12px}
+.hero-subheading{font-size:21px;line-height:1.35;font-weight:bold;margin:0 0 16px;text-wrap:balance}
+.hybrid-selected .hybrid-hero h1{margin-bottom:20px}
+.hybrid-selected .combined-campaign{margin-top:35px}
+@media(max-width:740px){.hero-subheading{font-size:19px}.hybrid-selected .hybrid-hero .device-art{padding-bottom:22px}}
+/* As in period magazine ads, the illustrations vary in footprint and sit in
+   the copy, rather than repeating a row of identical UI icons. */
+.editorial-item.art-photo img{width:166px;height:112px;object-fit:contain;image-rendering:auto}
+.editorial-item.art-pixel img{width:64px;height:64px;image-rendering:pixelated}
+.editorial-item.art-left img{float:left;margin:0 18px 8px 0}
+.editorial-item.art-right img{float:right;margin:0 0 8px 18px}
+.editorial-item.art-photo{min-height:155px}
+.editorial-item.art-pixel{min-height:130px}
+@media(max-width:740px){.editorial-item.art-photo img{width:140px;height:100px}.editorial-item.art-photo{min-height:0}.editorial-item.art-pixel{min-height:0}}
+/* Attribution and onward links are distinct rows, so one link cannot be left
+   stranded by a flex wrap at intermediate viewport widths. */
+.engineering-tail{display:block}
+.engineering-tail p{max-width:none;margin:0 0 12px;line-height:1.6}
+.engineering-tail nav{display:flex;gap:8px 28px;flex-wrap:wrap}
+.engineering-tail nav a{display:inline-flex;align-items:center;min-height:40px;white-space:nowrap;padding:0}
+@media(max-width:580px){.engineering-tail nav{flex-direction:column;align-items:flex-start;gap:2px}}
+.moon-ad{max-width:1000px;margin:48px auto 42px;display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr);align-items:center;gap:clamp(16px,3vw,34px);padding:clamp(16px,3vw,30px);background:var(--site-panel);border-top:3px solid var(--site-accent)}
+.moon-ad>img{display:block;width:100%;height:auto}
+.moon-caption h2{font:normal clamp(30px,4vw,48px)/1.08 Georgia,serif;letter-spacing:-.03em;margin:0 0 16px}
+.moon-caption a{display:inline-flex;align-items:center;min-height:44px}
+@media(max-width:740px){.moon-ad{grid-template-columns:1fr;margin-top:30px}}
+/* Period magazine flow: the semantic topics remain separate for reading and
+   deep links, but there are no cards, row tracks or reserved image header boxes.
+   Each cutout shares the text column and the following lines wrap around it. */
+.engineering-flow{column-count:2;column-gap:54px;margin:38px 0 26px}
+.engineering-entry{break-inside:avoid;display:flow-root;margin:0 0 27px;border:0;padding:0;background:transparent}
+.engineering-entry .entry-art{width:145px;height:100px;object-fit:contain;image-rendering:auto}
+.engineering-entry.entry-jit .entry-art{width:128px;height:128px}
+.engineering-entry.entry-backup .entry-art{width:137px;height:157px}
+.engineering-entry.image-left .entry-art{float:left;margin:2px 19px 9px 0}
+.engineering-entry.image-right .entry-art{float:right;margin:2px 0 9px 19px}
+.engineering-entry h3{display:inline;font:800 21px/1.4 Arial,Helvetica,sans-serif;letter-spacing:-.25px;margin:0}
+.engineering-entry h3::after{content:' ';white-space:pre}
+.engineering-entry p{display:inline;font:17px/1.65 Georgia,'Times New Roman',serif;margin:0;text-wrap:pretty}
+.engineering-entry.entry-altivec .entry-art{width:104px;height:158px}
+.engineering-entry.entry-pram .entry-art{width:213px;height:81px}
+.engineering-entry.entry-graphics .entry-art{width:176px;height:124px}
+.engineering-entry.entry-sound .entry-art{width:175px;height:127px}
+.engineering-entry.entry-software .entry-art{width:121px;height:170px}
+.engineering-entry.entry-files .entry-art{width:145px;height:112px}
+.engineering-entry.entry-network .entry-art{width:177px;height:104px}
+.engineering-entry.entry-library .entry-art{width:164px;height:125px}
+.engineering-entry.entry-console .entry-art{width:180px;height:158px}
+.engineering-entry.entry-setup .entry-art{width:160px;height:105px}
+@media(max-width:900px){.engineering-flow{column-gap:30px}.engineering-entry .entry-art{width:120px;height:90px}.engineering-entry p{font-size:16px}.engineering-entry h3{font-size:19px}.engineering-entry.entry-network .entry-art,.engineering-entry.entry-library .entry-art,.engineering-entry.entry-console .entry-art{width:133px;height:100px}}
+@media(max-width:740px){.engineering-flow{column-count:1;margin-top:28px}.engineering-entry{margin-bottom:29px}.engineering-entry p{font-size:17px}.engineering-entry h3{font-size:20px}.engineering-entry .entry-art{width:137px;height:100px}.engineering-entry.entry-pram .entry-art{float:none;display:block;width:260px;height:98px;margin:0 0 15px}}
