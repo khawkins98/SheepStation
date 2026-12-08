@@ -1,0 +1,235 @@
+// Actual delete/lookup/stub bodies are substituted by the Python driver.
+// Memory translation, path resolution and the FSM trap are explicit boundaries.
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cerrno>
+#include <string>
+#include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
+using uint8 = uint8_t; using uint16 = uint16_t; using int16 = int16_t;
+using uint32 = uint32_t; using uint64 = uint64_t;
+// Keep the real record offsets without importing emulator memory accessors.
+#define MACOS_UTIL_H
+#define FOURCC(a,b,c,d) ((uint32(a) << 24) | (uint32(b) << 16) | (uint32(c) << 8) | uint32(d))
+#include "extfs_defs.h"
+#include "vm_guest_buffer.h"
+#define SHEEPSHAVER 1
+#define D(x)
+static constexpr int noErr = 0, paramErr = -50, fnfErr = -43, fBsyErr = -47;
+static int guest_reason = VMGB_SERVED_HOST_REGION;
+static constexpr int MY_FSID = 0x4e53, MAX_PATH_LENGTH = 1024, M68K_RTS = 0x4e75;
+static constexpr unsigned fsLocateFCB = 802, SIZEOF_fsLocateFCB = 40, SIZEOF_fsdat = 842;
+static constexpr unsigned ioVRefNum = 22; // IOParam, macos_util.h
+static constexpr unsigned fsReturn = 306, fsAllocateVCB = 562, fsAddNewVCB = 578, fsDisposeVCB = 670;
+static constexpr unsigned AL_BLK_SIZE = 512, CLUMP_SIZE = 8192;
+#define DEBUG 0
+#define EXTFS_SITE(x) 0
+#define EXTFS_VCB_EXTENT (vcbDirCnt + 4)
+static struct stat root_stat;
+#if defined __APPLE__ && defined __MACH__
+// Used only by fs_volume_mount()'s Apple creation-date branch.
+static const char *RootPath = "/unused";
+static uint32 get_creation_time(const char *) { return 0; }
+#endif
+static const char VOLUME_NAME[28] = {4, 'U', 'n', 'i', 'x'};
+static uint32 next_cnid = 16;
+static uint32 TimeToMacTime(time_t value) { return uint32(value); }
+static bool extfs_fields_ok(int, uint32 p, uint32 n, int) { return uint64(p) + n <= 4096; }
+static uint8 memory[4096];
+static bool forbid_reads, unreadable;
+static unsigned removes, calls, checks, byte_reads;
+static uint32 save_trace_current = 1;
+static uint32 fs_data = 1024;
+static int drive_number = 7;
+static uint16 ReadMacInt16(uint32 p) { assert(!forbid_reads && p + 2 <= sizeof memory); return (memory[p] << 8) | memory[p + 1]; }
+static uint32 ReadMacInt32(uint32 p) { return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
+static uint8 ReadMacInt8(uint32 p) { ++byte_reads; assert(!forbid_reads && p < sizeof memory); return memory[p]; }
+static void WriteMacInt16(uint32 p, uint16 v) { assert(p + 2 <= sizeof memory); memory[p] = v >> 8; memory[p + 1] = v; }
+static void WriteMacInt8(uint32 p, uint8 v) { assert(p < sizeof memory); memory[p] = v; }
+static void WriteMacInt32(uint32 p, uint32 v) { WriteMacInt16(p, v >> 16); WriteMacInt16(p + 2, v); }
+uint8_t *vm_guest_buffer_host_access_ex(uint32 p, uint32 n, int, int *reason, uint32 *, int *) {
+    *reason = guest_reason;
+    return !unreadable && uint64(p) + n <= sizeof memory ? memory + p : nullptr;
+}
+struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
+struct FSItem { uint32 id; };
+static FSItem item{42};
+static char full_path[MAX_PATH_LENGTH];
+static std::string path;
+static bool renamed, replaced, item_absent;
+static int16 path_result;
+static int16 get_item_and_path(uint32, uint32, FSItem *&out) { out = &item; std::strcpy(full_path, path.c_str()); return path_result; }
+static FSItem *find_fsitem_by_id(uint32 id) { return !item_absent && id == item.id ? &item : nullptr; }
+static void get_path_for_fsitem(FSItem *) { std::strcpy(full_path, renamed ? "/other" : path.c_str()); }
+static int16 errno2oserr() { return errno == ENOENT ? fnfErr : paramErr; }
+static bool extfs_remove(const char *p) { ++removes; return unlink(p) == 0; }
+struct Field { std::string kind; int64_t a, b, c, d; };
+static std::vector<Field> fields;
+static void save_trace_field(const char *k, int64_t a, int64_t b = 0, int64_t c = 0, int64_t d = 0) { if (save_trace_current) fields.push_back({k, a, b, c, d}); }
+@STATE@
+static void Execute68k(uint32, M68kRegisters *);
+static void Execute68kTrap(uint16 trap, M68kRegisters *r) { assert(trap == 0xa02f && r->d[0] == 7); }
+@BODIES@
+
+struct Open { uint32 volume, cnid, fcb; int16 ref; bool resource; };
+static std::vector<Open> opens;
+static int16 forced_result;
+static bool incomplete, reset_in_call, remount_in_call, wrong_fcb, wrong_cnid;
+static bool nil_success, bad_pointer, unreadable_after, replace_with_symlink;
+static void make_file() { FILE *f = fopen(path.c_str(), "wb"); assert(f); assert(fputs("payload", f) >= 0); assert(fclose(f) == 0); }
+
+static void fsm_trap(uint32 &sp, M68kRegisters *r) {
+    // Independently decode Pascal's callee stack; outputs must be distinct,
+    // initialized own-frame locals above the word result, not shared fsReturn.
+    assert(r->d[0] == 2);
+    const uint32 fcb_out = ReadMacInt32(sp), ref_out = ReadMacInt32(sp + 4);
+    const uint32 name = ReadMacInt32(sp + 8), cnid = ReadMacInt32(sp + 12), vcb = ReadMacInt32(sp + 16);
+    assert(name == 0 && cnid == 42 && vcb == 128);
+    assert(ref_out == sp + 22 && fcb_out == ref_out + 2);
+    assert(ReadMacInt16(ref_out) == 0 && ReadMacInt32(fcb_out) == 0);
+    int16 result = fnfErr;
+    for (const auto &open : opens) if (open.volume == vcb && open.cnid == cnid) {
+        result = noErr;
+        WriteMacInt16(ref_out, open.ref);
+        WriteMacInt32(fcb_out, bad_pointer ? 4095 : open.fcb);
+        WriteMacInt32(open.fcb + fcbFlNm, wrong_cnid ? 99 : open.cnid);
+        WriteMacInt32(open.fcb + fcbVPtr, wrong_fcb ? 129 : open.volume);
+        memory[open.fcb + fcbFlags] = open.resource ? fcbResourceMask : 0;
+        break;
+    }
+    if (forced_result) result = forced_result;
+    if (nil_success) result = noErr;
+    WriteMacInt16(sp + 20, result); sp += 20; // Pascal callee pops arguments
+}
+
+static void Execute68k(uint32 pc, M68kRegisters *r) {
+    if (pc == fs_data + fsAllocateVCB) {
+        assert(r->a[0] == fs_data + fsReturn && r->a[1] == fs_data + fsReturn + 2);
+        WriteMacInt16(r->a[0], EXTFS_VCB_EXTENT); WriteMacInt32(r->a[1], 128);
+        r->d[0] = 0x12340000; return;
+    }
+    if (pc == fs_data + fsAddNewVCB) {
+        assert(r->a[0] == fs_data + fsReturn && r->a[1] == 128 && r->d[0] == 7);
+        WriteMacInt16(r->a[0], uint16(-5)); // API writes exactly a short*
+        WriteMacInt16(r->a[0] + 2, 0x1234); // distinct adjacent word must not become vRef
+        WriteMacInt16(128 + vcbVRefNum, uint16(-5)); WriteMacInt16(128 + vcbDrvNum, 7);
+        r->d[0] = 0x56780000; return;
+    }
+    ++calls;
+    assert(pc == fs_data + fsLocateFCB && r->d[2] == 0);
+    uint32 sp = 3800;
+    const uint32 initial_sp = sp;
+    for (unsigned step = 0; step < 32; ++step) {
+        const uint16 op = ReadMacInt16(pc); pc += 2;
+        switch (op) {
+            case 0x42a7: sp -= 4; WriteMacInt32(sp, 0); break;
+            case 0x4267: sp -= 2; WriteMacInt16(sp, 0); break;
+            case 0x244f: r->a[2] = sp; break;
+            case 0x47ef: r->a[3] = sp + int16(ReadMacInt16(pc)); pc += 2; break;
+            case 0x2f08: case 0x2f09: case 0x2f0a: case 0x2f0b:
+                sp -= 4; WriteMacInt32(sp, r->a[op - 0x2f08]); break;
+            case 0x2f00: sp -= 4; WriteMacInt32(sp, r->d[0]); break;
+            case 0x7002: r->d[0] = 2; break;
+            case 0xa824:
+                if (incomplete) return; // no completion marker, cannot authorize unlink
+                if (reset_in_call || remount_in_call) {
+                    extfs_delete_mount_clear();
+                    if (remount_in_call) { extfs_delete_mount.vcb = 128; extfs_delete_mount.vref = -5; extfs_delete_mount.drive = 7; }
+                    else fs_data = 0;
+                    forbid_reads = true; return; // host must check epoch before any guest read
+                }
+                fsm_trap(sp, r);
+                if (unreadable_after) unreadable = true;
+                if (renamed) {} // mapping is changed before caller re-resolves it
+                if (replaced || replace_with_symlink) {
+                    assert(rename(path.c_str(), (path + ".old").c_str()) == 0);
+                    if (replace_with_symlink) assert(symlink((path + ".old").c_str(), path.c_str()) == 0);
+                    else make_file();
+                }
+                break;
+            case 0x301f: r->d[0] = 0x12340000 | ReadMacInt16(sp); sp += 2; break;
+            case 0x321f: r->d[1] = 0x56780000 | ReadMacInt16(sp); sp += 2; break;
+            case 0x205f: r->a[0] = ReadMacInt32(sp); sp += 4; break;
+            case 0x243c: r->d[2] = ReadMacInt32(pc); pc += 4; break;
+            case M68K_RTS: assert(sp == initial_sp); return;
+            default: assert(false && "unexpected stub instruction");
+        }
+    }
+    assert(false && "stub did not complete within instruction bound");
+}
+
+static void init() {
+    forbid_reads = unreadable = renamed = replaced = item_absent = false;
+    incomplete = reset_in_call = remount_in_call = wrong_fcb = wrong_cnid = false;
+    nil_success = bad_pointer = unreadable_after = replace_with_symlink = false;
+    forced_result = path_result = 0; calls = removes = byte_reads = 0; save_trace_current = 1; fields.clear(); opens.clear();
+    fs_data = 1024; drive_number = 7; guest_reason = VMGB_SERVED_HOST_REGION; memset(memory, 0, sizeof memory);
+    extfs_delete_mount = {1, 128, -5, 7};
+    WriteMacInt16(128 + vcbFSID, MY_FSID); WriteMacInt16(128 + vcbVRefNum, -5); WriteMacInt16(128 + vcbDrvNum, 7);
+    extfs_init_locate_fcb_stub(fs_data + fsLocateFCB); make_file();
+}
+static void check(int16 expected, bool removed) {
+    assert(fs_delete(0, 0, 128) == expected); ++checks;
+    assert(removes == unsigned(removed));
+    assert(access(path.c_str(), F_OK) == (removed ? -1 : 0));
+}
+int main(int argc, char **argv) {
+    assert(argc == 2); path = std::string(argv[1]) + "/target";
+    const Open df{128, 42, 256, 506, false}, rf{128, 42, 512, 514, true};
+    // Bind through the actual mount producer; no manually seeded vRef for these.
+    init(); extfs_delete_mount.vcb = 0;
+    assert(fs_volume_mount(64) == noErr);
+    assert(extfs_delete_mount.vcb == 128 && extfs_delete_mount.vref == -5);
+    assert(int16(ReadMacInt16(64 + ioVRefNum)) == -5);
+    assert(ReadMacInt16(fs_data + fsReturn + 2) == 0x1234);
+    check(noErr, true);
+    init(); extfs_delete_mount.vcb = 0;
+    assert(fs_volume_mount(64) == noErr); opens = {df}; check(fBsyErr, false);
+    // Disabled tracing must not read the extra fcbFlags byte at all.
+    init(); opens = {df}; save_trace_current = 0; check(fBsyErr, false);
+    assert(byte_reads == 0 && fields.empty());
+    // Unlink concerns the entry, including dangling symbolic links.
+    init(); assert(unlink(path.c_str()) == 0);
+    assert(symlink((path + ".missing").c_str(), path.c_str()) == 0);
+    check(noErr, true);
+    init(); replace_with_symlink = true; check(fBsyErr, false);
+    assert(unlink(path.c_str()) == 0 && unlink((path + ".old").c_str()) == 0);
+    init(); guest_reason = VMGB_SERVED_TRANSLATED; check(noErr, true); assert(calls == 1);
+    init(); guest_reason = VMGB_SERVED_TRANSLATED; opens = {df}; check(fBsyErr, false); assert(calls == 1);
+    init(); guest_reason = VMGB_SERVED_FLAT_NO_MMU; check(paramErr, false); assert(calls == 0);
+    init(); guest_reason = VMGB_REASON_COUNT + 99; check(paramErr, false); assert(calls == 0);
+    init(); opens = {df}; check(fBsyErr, false);
+    assert(fields.back().kind == "delete-fcb-match" && fields.back().a == 506 && fields.back().c == 0);
+    init(); opens = {rf}; check(fBsyErr, false);
+    assert(fields.back().c == 1);
+    init(); opens = {df, rf}; check(fBsyErr, false);
+    init(); opens = {df}; check(fBsyErr, false); // one fork closed, other remains
+    init(); check(noErr, true); // both forks closed: exact fnfErr, initialized outputs
+    init(); opens = {{129, 42, 256, 506, false}, {128, 99, 512, 514, true}}; check(noErr, true);
+    for (int16 err : {-38, -51, -50}) { init(); forced_result = err; check(err, false); }
+    init(); opens = {df}; forced_result = fnfErr; check(paramErr, false);
+    init(); opens = {df}; wrong_fcb = true; check(paramErr, false);
+    init(); opens = {df}; wrong_cnid = true; check(paramErr, false);
+    init(); unreadable = true; check(paramErr, false); assert(calls == 0);
+    init(); extfs_delete_mount.vcb = 129; check(paramErr, false); assert(calls == 0);
+    init(); WriteMacInt16(128 + vcbVRefNum, -6); check(paramErr, false); assert(calls == 0);
+    init(); WriteMacInt16(128 + vcbDrvNum, 8); check(paramErr, false); assert(calls == 0);
+    init(); WriteMacInt16(128 + vcbFSID, 0); check(paramErr, false); assert(calls == 0);
+    init(); nil_success = true; check(paramErr, false);
+    init(); opens = {{128, 42, 256, 0, false}}; check(paramErr, false);
+    init(); opens = {{128, 42, 256, -5, false}}; check(paramErr, false);
+    init(); opens = {df}; bad_pointer = true; check(paramErr, false);
+    init(); unreadable_after = true; check(paramErr, false);
+    init(); incomplete = true; check(paramErr, false);
+    init(); reset_in_call = true; check(paramErr, false);
+    init(); remount_in_call = true; check(paramErr, false); // same pointer, different lifetime
+    init(); renamed = true; check(fBsyErr, false);
+    init(); replaced = true; check(fBsyErr, false); assert(unlink((path + ".old").c_str()) == 0);
+    init(); item_absent = true; check(paramErr, false);
+    init(); path_result = fnfErr; check(fnfErr, false); assert(calls == 0);
+    printf("PASS: %u actual producer cases, Pascal frame and busy-result mutation control\n", checks);
+    assert(unlink(path.c_str()) == 0);
+}

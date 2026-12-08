@@ -2124,10 +2124,34 @@ fn available_space(path: &Path) -> Result<u64, String> {
     if let Some(bytes) = *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) {
         return Ok(bytes);
     }
-    let raw = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+    // Validate the caller's path for NUL bytes up front, then walk up to the nearest
+    // existing ancestor. Why: on a fresh first launch, `~/Library/Application Support/
+    // SheepStation/VMs` does not exist until the user creates their first Mac, so calling
+    // `statvfs` directly on `VMs` fails with ENOENT during read-only installer preflight.
+    // Walking ancestors measures the target volume without creating directories during a
+    // read-only check; if no ancestor exists (or statvfs fails with EACCES), it still fails.
+    let _ = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         format!(
             "Storage path contains an unsupported NUL byte: {}",
             path.display()
+        )
+    })?;
+    let mut probe = path;
+    for candidate in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::metadata(candidate) {
+            Ok(_) => { probe = candidate; break; }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // exists() hides permission and malformed-path errors as absence. Only
+            // missing directories justify measuring an ancestor's volume instead.
+            Err(error) => return Err(format!(
+                "Could not measure available storage for {}: {}", path.display(), error
+            )),
+        }
+    }
+    let raw = CString::new(probe.as_os_str().as_bytes()).map_err(|_| {
+        format!(
+            "Storage path contains an unsupported NUL byte: {}",
+            probe.display()
         )
     })?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -2452,6 +2476,38 @@ pub fn import_plan(path: &str) -> Result<ImportPlan, String> {
     })
 }
 
+/// Clear BSD `UF_IMMUTABLE` (macOS Finder's "Locked" checkbox) on a VM-owned
+/// staging copy while leaving all other BSD flags intact. Never call this on a
+/// user-selected import source: only the VM's cloned/copied stage is touched.
+#[cfg(target_os = "macos")]
+fn clear_user_immutable_flag(path: &Path) -> Result<(), String> {
+    let raw = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::stat(raw.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if stat.st_flags & libc::UF_IMMUTABLE != 0 {
+        let cleared = stat.st_flags & !libc::UF_IMMUTABLE;
+        if unsafe { libc::chflags(raw.as_ptr(), cleared) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clear_user_immutable_flag(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Remove an abandoned import staging file. On APFS, `clonefile(2)` copies
+/// `UF_IMMUTABLE` onto the stage; unlocking first ensures error cleanup never
+/// strands `.system.dsk.importing` (or `.removable.dsk.importing`) with EPERM.
+fn remove_staged_import_file(path: &Path) {
+    let _ = clear_user_immutable_flag(path);
+    let _ = fs::remove_file(path);
+}
+
 fn import_native_system_disk(
     source_path: &str,
     vm_dir: &Path,
@@ -2486,7 +2542,7 @@ fn import_native_system_disk(
             // fs::copy may leave a partial destination when a read, write, or capacity failure
             // occurs. Remove it now so an interrupted import is not mistaken for retained media
             // and does not consume VM-bundle space until a later retry happens to clean it.
-            let _ = fs::remove_file(&staged);
+            remove_staged_import_file(&staged);
             return Err(error);
         }
     };
@@ -2506,12 +2562,23 @@ fn import_native_system_disk(
             );
         }
         inspect_native_system_disk(&staged)?;
+        // Clone/copy retains the original's read-only mode (and on APFS, BSD flags such
+        // as UF_IMMUTABLE from Finder's "Locked" checkbox). Unlock and make writable only
+        // the owned stage, then prove the writable backend contract before publishing it.
+        clear_user_immutable_flag(&staged)
+            .map_err(|e| format!("Could not unlock the VM-owned system copy: {}", e))?;
+        let mut permissions = fs::metadata(&staged).map_err(|e| e.to_string())?.permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        fs::set_permissions(&staged, permissions)
+            .map_err(|e| format!("Could not make the VM-owned system copy writable: {}", e))?;
+        OpenOptions::new().read(true).write(true).open(&staged)
+            .map_err(|e| format!("The VM-owned system copy is not writable: {}", e))?;
         fs::rename(&staged, &destination)
             .map_err(|e| format!("Could not publish the managed system disk: {}", e))?;
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_file(&staged);
+        remove_staged_import_file(&staged);
         return Err(error);
     }
     Ok((
@@ -4810,7 +4877,7 @@ pub fn import_removable_disk_image(
     let copy_method = match copy_or_clone(&source, &staged, confirmed_full_copy) {
         Ok(method) => method,
         Err(error) => {
-            let _ = fs::remove_file(&staged);
+            remove_staged_import_file(&staged);
             return Err(error);
         }
     };
@@ -4829,6 +4896,8 @@ pub fn import_removable_disk_image(
             return Err("The source removable disk changed during import; the incomplete copy was discarded".to_string());
         }
         inspect_exchange_disk(&staged)?;
+        clear_user_immutable_flag(&staged)
+            .map_err(|e| format!("Could not unlock the VM-owned removable copy: {}", e))?;
         let metadata = fs::metadata(&staged).map_err(|e| e.to_string())?;
         let mut permissions = metadata.permissions();
         permissions.set_mode(permissions.mode() | 0o200);
@@ -4866,7 +4935,7 @@ pub fn import_removable_disk_image(
         Err(error) => {
             if !recovery_published {
                 let _ = fs::remove_file(pending_removable_import_path(id));
-                let _ = fs::remove_file(&staged);
+                remove_staged_import_file(&staged);
             }
             return Err(error);
         }
@@ -5659,6 +5728,43 @@ mod tests {
         assert!(TEST_AVAILABLE_SPACE.lock().unwrap().is_none());
         drop(_serial);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn available_space_probes_existing_ancestor_when_library_dir_not_created_yet() {
+        let base = std::env::temp_dir().join(format!(
+            "ns-missing-vms-ancestor-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let nonexistent = base.join("SheepStation").join("VMs");
+        assert!(!nonexistent.exists());
+
+        test_without_library_override(|| {
+            let bytes = available_space(&nonexistent).expect(
+                "available_space must walk to an existing ancestor when VMs does not exist yet",
+            );
+            assert!(bytes > 0);
+            assert!(
+                !nonexistent.exists(),
+                "read-only space check must not create the VMs directory"
+            );
+        });
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn available_space_does_not_skip_non_directory_ancestors() {
+        let base = std::env::temp_dir().join(format!("ns-invalid-vms-ancestor-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let file = base.join("SheepStation");
+        fs::write(&file, b"not a directory").unwrap();
+        test_without_library_override(|| {
+            let error = available_space(&file.join("VMs")).unwrap_err();
+            assert!(error.starts_with("Could not measure available storage"), "{error}");
+        });
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -8517,47 +8623,139 @@ mod tests {
 
     #[test]
     fn native_newworld_import_copies_validates_and_records_provenance() {
+        for force_full_copy in [false, true] {
+            with_temp_dir(|dir| {
+                let sheep_cli =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
+                let fixture = writable_ata_fixture(dir, "Imported System");
+                let source = dir.join("Installed Mac Ω with spaces.dsk");
+                fs::rename(fixture, &source).unwrap();
+                fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+                let before = disk_sha256(&source).unwrap();
+                let mut req = sample_request();
+                req.machine_target = "newworld".to_string();
+                req.os_target = "macos922".to_string();
+                req.disk_mode = "existing".to_string();
+                req.disk_path = String::new();
+                req.target_disk_mode = "existing".to_string();
+                req.target_disk_path = source.to_string_lossy().into_owned();
+                req.storage_topology.clear();
+                req.confirmed_full_copy = true;
+
+                *TEST_FORCE_CLONE_ERROR.lock().unwrap() = force_full_copy;
+                let created = create_profile(&req);
+                *TEST_FORCE_CLONE_ERROR.lock().unwrap() = false;
+                let profile = created.unwrap();
+                let managed = PathBuf::from(profile.system_disk.as_ref().unwrap());
+                assert!(managed.starts_with(vm_dir_for(&profile.id)));
+                assert_ne!(
+                    managed.canonicalize().unwrap(),
+                    source.canonicalize().unwrap()
+                );
+                assert_eq!(disk_sha256(&managed).unwrap(), before);
+                assert_eq!(disk_sha256(&source).unwrap(), before);
+                assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+                assert_ne!(fs::metadata(&managed).unwrap().permissions().mode() & 0o200, 0);
+                OpenOptions::new().read(true).write(true).open(&managed).unwrap();
+                assert_eq!(
+                    profile.disk_paths,
+                    vec![managed.to_string_lossy().into_owned()]
+                );
+                assert_eq!(profile.installer_media, None);
+                assert_eq!(
+                    profile.newworld_boot_role.as_deref(),
+                    Some(NEWWORLD_BOOT_TARGET_PENDING)
+                );
+                let provenance = profile.system_disk_import.unwrap();
+                assert_eq!(provenance.source_sha256, before);
+                assert_eq!(provenance.volume, "Imported System");
+                #[cfg(target_os = "macos")]
+                assert_eq!(provenance.copy_method, if force_full_copy { "full copy" } else { "copy-on-write clone" });
+                #[cfg(not(target_os = "macos"))]
+                assert_eq!(provenance.copy_method, "full copy");
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_newworld_import_unlocks_apfs_immutable_stage_and_preserves_locked_source() {
+        fn bsd_flags(path: &Path) -> u32 {
+            let raw = CString::new(path.as_os_str().as_bytes()).unwrap();
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::stat(raw.as_ptr(), &mut stat) }, 0);
+            stat.st_flags
+        }
+        fn set_bsd_flags(path: &Path, flags: u32) {
+            let raw = CString::new(path.as_os_str().as_bytes()).unwrap();
+            assert_eq!(
+                unsafe { libc::chflags(raw.as_ptr(), flags) },
+                0,
+                "chflags failed on {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            );
+        }
+        struct UnlockOnDrop(PathBuf);
+        impl Drop for UnlockOnDrop {
+            fn drop(&mut self) {
+                let _ = clear_user_immutable_flag(&self.0);
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+            }
+        }
+
         with_temp_dir(|dir| {
             let sheep_cli =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
-            let source = writable_ata_fixture(dir, "Imported System");
-            let before = disk_sha256(&source).unwrap();
-            let mut req = sample_request();
-            req.machine_target = "newworld".to_string();
-            req.os_target = "macos922".to_string();
-            req.disk_mode = "existing".to_string();
-            req.disk_path = String::new();
-            req.target_disk_mode = "existing".to_string();
-            req.target_disk_path = source.to_string_lossy().into_owned();
-            req.storage_topology.clear();
-            req.confirmed_full_copy = true;
 
-            let profile = create_profile(&req).unwrap();
-            let managed = PathBuf::from(profile.system_disk.as_ref().unwrap());
-            assert!(managed.starts_with(vm_dir_for(&profile.id)));
-            assert_ne!(
-                managed.canonicalize().unwrap(),
-                source.canonicalize().unwrap()
-            );
-            assert_eq!(disk_sha256(&managed).unwrap(), before);
-            assert_eq!(disk_sha256(&source).unwrap(), before);
-            assert_eq!(
-                profile.disk_paths,
-                vec![managed.to_string_lossy().into_owned()]
-            );
-            assert_eq!(profile.installer_media, None);
-            assert_eq!(
-                profile.newworld_boot_role.as_deref(),
-                Some(NEWWORLD_BOOT_TARGET_PENDING)
-            );
-            let provenance = profile.system_disk_import.unwrap();
-            assert_eq!(provenance.source_sha256, before);
-            assert_eq!(provenance.volume, "Imported System");
-            assert!(
-                provenance.copy_method == "copy-on-write clone"
-                    || provenance.copy_method == "full copy"
-            );
+            let source = writable_ata_fixture(dir, "Finder Locked System");
+            let source_sha = disk_sha256(&source).unwrap();
+            let vm_dir = dir.join("locked-import.sheepvm");
+            fs::create_dir(&vm_dir).unwrap();
+
+            // Simulate Finder's "Locked" checkbox (UF_IMMUTABLE) plus read-only mode (0o444)
+            // and an unrelated user flag (UF_NODUMP) that must stay intact when unlocking.
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+            let initial_flags = bsd_flags(&source) | libc::UF_IMMUTABLE | libc::UF_NODUMP;
+            set_bsd_flags(&source, initial_flags);
+            let _unlock_guard = UnlockOnDrop(source.clone());
+
+            assert_ne!(bsd_flags(&source) & libc::UF_IMMUTABLE, 0);
+            assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+
+            *TEST_FORCE_CLONE_ERROR.lock().unwrap() = false;
+            let (published, provenance) =
+                import_native_system_disk(source.to_str().unwrap(), &vm_dir, false).unwrap();
+            let managed = PathBuf::from(&published);
+
+            assert_eq!(provenance.copy_method, "copy-on-write clone");
+            assert_eq!(provenance.source_sha256, source_sha);
+            assert!(!vm_dir.join(".system.dsk.importing").exists());
+            assert_eq!(disk_sha256(&managed).unwrap(), source_sha);
+
+            // Imported VM-owned copy must be unlocked and writable, keeping unrelated flags.
+            let managed_flags = bsd_flags(&managed);
+            assert_eq!(managed_flags & libc::UF_IMMUTABLE, 0);
+            assert_ne!(managed_flags & libc::UF_NODUMP, 0);
+            assert_ne!(fs::metadata(&managed).unwrap().permissions().mode() & 0o200, 0);
+            OpenOptions::new().read(true).write(true).open(&managed).unwrap();
+
+            // Original user source must remain locked (UF_IMMUTABLE) and read-only (0o444).
+            let source_flags_after = bsd_flags(&source);
+            assert_ne!(source_flags_after & libc::UF_IMMUTABLE, 0);
+            assert_ne!(source_flags_after & libc::UF_NODUMP, 0);
+            assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+            assert_eq!(disk_sha256(&source).unwrap(), source_sha);
+
+            // Error cleanup must also unlock before unlinking so a failed import cannot strand
+            // a Finder-locked `.system.dsk.importing` clone in the VM directory.
+            let stranded = vm_dir.join(".system.dsk.importing");
+            assert_eq!(copy_or_clone(&source, &stranded, false).unwrap(), "copy-on-write clone");
+            assert_ne!(bsd_flags(&stranded) & libc::UF_IMMUTABLE, 0);
+            remove_staged_import_file(&stranded);
+            assert!(!stranded.exists());
         });
     }
 

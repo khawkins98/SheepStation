@@ -30,7 +30,7 @@ power = "authentic guest Cuda POWERDOWN"
 
 [lifecycle]
 markers = [
-  "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1811, runtime publications=9, legacy-mutators=skipped, identity=e20aa0d0, adb=502fd750/5000a512, ticks-r24=5000c7a2, exc=1:503150c4-503150e0/503228ac-503228f0, sony=00000000",
+  "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, writes=1812, runtime publications=9, legacy-mutators=skipped, identity=e20aa0d0, adb=502fd750/5000a512, ticks-r24=5000c7a2, exc=1:503150c4-503150e0/503228ac-503228f0, sony=00000000",
   "[SYSV] osVersion=0x0910",
   "[READY] desktop settled",
   "[input] mouse capture=ON source=rpc",

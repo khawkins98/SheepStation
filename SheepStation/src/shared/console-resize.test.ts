@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ConsoleResizeCoordinator, parseDisplayResizeState, type DisplayResizeState } from "./console-resize.ts";
+import { ConsoleResizeCoordinator, ConsoleResizeSessions, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState } from "./console-resize.ts";
 
 const state = (phase: DisplayResizeState["phase"], sequence = 1): DisplayResizeState => ({
   sequence, phase, viewportWidth: 900, viewportHeight: 700, currentWidth: 640,
@@ -18,7 +18,110 @@ function setup(approve = true) {
   return { deps, rpc, askApproval, fail, updates };
 }
 
+describe("resolution approval ownership across same-PID Restart", () => {
+  it("dismisses the old approval, refuses its late Yes, and requires fresh Browse consent", async () => {
+    const sessions = new ConsoleResizeSessions();
+    const old = setup();
+    let oldSignal: AbortSignal | undefined;
+    let oldYes: ((yes: boolean) => void) | undefined;
+    // Retain a deliberately late promise: disposal must refuse even a UI which
+    // reports Yes after its abort notification. The real modal resolves false.
+    old.askApproval.mockImplementation((_plan, signal) => new Promise<boolean>((resolve) => {
+      oldSignal = signal; oldYes = resolve;
+    }));
+    const owner = sessions.forRun("mac", sessions.beginRequest("mac"), 10, () =>
+      new ConsoleResizeCoordinator({ ...old.deps, current: () => sessions.isCurrent("mac", 10) }))!;
+    owner.request(900, 700); await flush();
+    expect(oldSignal?.aborted).toBe(false);
+    sessions.restarted({ id: "mac", runId: 11 }, 11);
+    expect(oldSignal?.aborted).toBe(true);
+    expect(sessions.get("mac")).toBeUndefined();
+    oldYes!(true); await flush();
+    expect(old.rpc.mock.calls.some(([action]) => action === 2)).toBe(false);
+
+    const fresh = setup();
+    fresh.rpc.mockImplementation(async (action) => state(action === 4 ? "ready" : action === 2 ? "queued" : "complete", 2));
+    const next = sessions.forRun("mac", sessions.beginRequest("mac"), 11, () =>
+      new ConsoleResizeCoordinator({ ...fresh.deps, current: () => sessions.isCurrent("mac", 11) }))!;
+    next.request(1100, 800, true); await flush();
+    expect(fresh.askApproval).toHaveBeenCalledTimes(1);
+    expect(fresh.rpc.mock.calls.map(([action]) => action)).toEqual([4, 2, 0]);
+    expect(fresh.fail).not.toHaveBeenCalled();
+  });
+
+  it("uses the modal abort contract to settle a pending approval as Cancel", async () => {
+    const sessions = new ConsoleResizeSessions();
+    const t = setup();
+    let dismissed = false;
+    t.askApproval.mockImplementation((_plan, signal) => new Promise<boolean>((resolve) => {
+      signal.addEventListener("abort", () => { dismissed = true; resolve(false); }, { once: true });
+    }));
+    const controller = sessions.forRun("mac", sessions.beginRequest("mac"), 10, () => new ConsoleResizeCoordinator(t.deps))!;
+    controller.request(900, 700); await flush();
+    sessions.restarted({ id: "mac", runId: 11 }, 11); await flush();
+    expect(dismissed).toBe(true);
+    expect(t.rpc.mock.calls.some(([action]) => action === 2)).toBe(false);
+  });
+
+  it("leaves foreign, stale, malformed, missing-owner and duplicate events harmless", async () => {
+    const sessions = new ConsoleResizeSessions();
+    const t = setup();
+    let signal: AbortSignal | undefined;
+    let yes: ((yes: boolean) => void) | undefined;
+    t.askApproval.mockImplementation((_plan, s) => new Promise<boolean>((resolve) => { signal = s; yes = resolve; }));
+    const controller = sessions.forRun("mac", sessions.beginRequest("mac"), 12, () => new ConsoleResizeCoordinator(t.deps))!;
+    controller.request(900, 700); await flush();
+    for (const [payload, current] of [
+      [{ id: "other", runId: 13 }, 13],
+      [{ id: "mac", runId: 11 }, 12],
+      [{ id: "mac", runId: 11 }, 11], // Older snapshot cannot invalidate an already-newer owner.
+      [{ id: "mac", runId: 13 }, undefined],
+      [{ id: "mac", runId: NaN }, NaN],
+      [{ id: "mac", runId: 12 }, 12], // Delayed/duplicate event for this very run.
+      [undefined, 13],
+    ] as const) sessions.restarted(payload, current);
+    expect(signal?.aborted).toBe(false);
+    expect(sessions.get("mac")).toBe(controller);
+    yes!(true); await flush();
+    expect(t.rpc.mock.calls.filter(([action]) => action === 2)).toHaveLength(1);
+  });
+
+  it("refuses an old creation snapshot after restart and keeps the latest pending request", () => {
+    const sessions = new ConsoleResizeSessions();
+    const create = vi.fn(() => new ConsoleResizeCoordinator(setup().deps));
+    const oldToken = sessions.beginRequest("mac");
+    sessions.restarted({ id: "mac", runId: 11 }, 11);
+    expect(sessions.forRun("mac", oldToken, 10, create)).toBeNull();
+    const currentToken = sessions.beginRequest("mac");
+    expect(sessions.forRun("mac", oldToken, 11, create)).toBeNull();
+    expect(sessions.forRun("mac", currentToken, 11, create)).not.toBeNull();
+    expect(create).toHaveBeenCalledTimes(1);
+    const pending = sessions.beginRequest("mac");
+    sessions.clear("mac");
+    expect(sessions.forRun("mac", pending, 11, create)).toBeNull();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("explicit Console screen changes", () => {
+  it("allows explicit Browse under drag lock without allowing automatic changes or stopped Macs", () => {
+    expect(mayRequestDisplayResize(true, true, true)).toBe(true);
+    expect(mayRequestDisplayResize(true, true, false)).toBe(false);
+    expect(mayRequestDisplayResize(true, false, false)).toBe(true);
+    expect(mayRequestDisplayResize(false, false, true)).toBe(false);
+    expect(mayRequestDisplayResize(false, true, true)).toBe(false);
+  });
+
+  it("manual Browse cancellation never sends confirmation or changes guest mode", async () => {
+    const t = setup(false);
+    t.rpc.mockImplementation(async (action) => state(action === 4 ? "ready" : "cancelled"));
+    new ConsoleResizeCoordinator(t.deps).request(902, 702, true);
+    await flush();
+    expect(t.rpc.mock.calls.map(([action]) => action)).toEqual([4, 3]);
+    expect(t.askApproval).toHaveBeenCalledTimes(1);
+    expect(t.fail).not.toHaveBeenCalled();
+  });
+
   it("refuses malformed or unqualified proposals before interpolation or confirmation", () => {
     expect(parseDisplayResizeState(JSON.stringify(state("ready"))).targetWidth).toBe(800);
     for (const bad of [{}, { ...state("ready"), sequence: -1 },

@@ -15,6 +15,7 @@ from PIL import Image
 import run_native_atapi_install as native
 import run_siliconsheep_install as installer
 from sse2e.uidump import Snapshot
+from subprocess_diagnostics import run_with_timeout_diagnostics
 
 
 def test_921_native_install_spec_pins_source_and_iso_free_target_identity():
@@ -533,9 +534,9 @@ with session.HostExclusiveLease(
             ready_fds, _, _ = select.select([holder.stdout], [], [], 60)
             assert ready_fds, "sibling host lease did not become ready within 60s"
             assert holder.stdout.readline() == "READY\n", holder.stderr.read()
-            control = subprocess.run(
+            control = run_with_timeout_diagnostics(
                 [str(native.HOST_LEASE), "shared", "--wait", "0", "--", "true"],
-                cwd=native.HERE, env=env, capture_output=True, text=True, timeout=60,
+                cwd=native.HERE, env=env, timeout=60, artifacts=tmp_path,
             )
             assert control.returncode == 3, control.stderr
             assert "waiting for a shared boot token" in control.stderr

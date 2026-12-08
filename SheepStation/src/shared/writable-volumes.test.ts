@@ -211,10 +211,12 @@ describe("how an outcome is announced", () => {
       result({
         ok: false,
         outcome: "timeout",
-        message: "Mac OS did not respond in time. The disk was left as it was.",
+        message: "Mac OS did not respond in time. The disk action may still be in progress. Wait for the Mac to respond and check the disk before trying again.",
       }),
     );
     expect(timedOut.message).toContain("did not respond in time");
+    expect(timedOut.message).toContain("may still be in progress");
+    expect(timedOut.message).not.toContain("left as it was");
   });
 
   it("treats an idempotent already as success", () => {

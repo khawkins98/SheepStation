@@ -2,7 +2,7 @@
 #ifndef EMUL_OP_CATALOG_H
 #define EMUL_OP_CATALOG_H
 
-#define M68K_EMUL_OP_SELECTOR_COUNT 55u
+#define M68K_EMUL_OP_SELECTOR_COUNT 56u
 #define M68K_EMUL_OPCODE_BASE 0xfe43u
 
 /* Selectors consumed by the mutation-free ROM compatibility planner.  The
@@ -22,5 +22,6 @@
 #define M68K_EMUL_SELECTOR_IDLE_TIME 51u
 #define M68K_EMUL_SELECTOR_IDLE_TIME_2 52u
 #define M68K_EMUL_SELECTOR_POWEROFF 53u
+#define M68K_EMUL_SELECTOR_VOLUME_MOUNT 55u
 
 #endif /* EMUL_OP_CATALOG_H */

@@ -933,7 +933,7 @@ static void check_pinned_control(void)
 
 	CHECK(plan.complete());
 	CHECK(plan.sites().size() == plan.required_site_count());
-	CHECK(plan.required_site_count() == 17);
+	CHECK(plan.required_site_count() == 18);
 	CHECK(strcmp(plan.coverage(), "stage2-slice2") == 0);
 	CHECK(rom == before); /* Building a plan must never mutate the decoded ROM. */
 	CHECK(container == container_before);
@@ -993,6 +993,7 @@ static void check_pinned_control(void)
 		{"zero-scrap-patch-space",  0x2fcf80, 0x40,  0x08},
 		{"put-scrap-patch-space",   0x2fcfc0, 0x40,  0x08},
 		{"get-scrap-patch-space",   0x2fd000, 0x100, 0xa0},
+		{"volume-mount-patch-space", kVolumeMountStubOffset, kVolumeMountStubValidation, kVolumeMountStubSize},
 		{"address-map-patch-space", 0x2fd118, 0x128, 0x128},
 		{"time-manager-patch-space",0x2fd240, 0x40,  0x40},
 		{"irq-post-patch-space",    0x2fd280, 0x40,  0x40},
@@ -1303,7 +1304,7 @@ static void check_allocation_and_overlap_refusals(void)
 	const RomCompatibilityPlan plan_empty_manifest = rom_compat_build_stage2_slice2(
 		&rom[0], rom.size(), &container[0], container.size(), empty_manifest);
 	CHECK(!plan_empty_manifest.complete());
-	CHECK(plan_empty_manifest.required_site_count() == 17);
+	CHECK(plan_empty_manifest.required_site_count() == 18);
 	CHECK(has_error(plan_empty_manifest, "check-load-patch-space", ROM_COMPAT_MISSING));
 	CHECK(has_error(plan_empty_manifest, "irq-post-patch-space", ROM_COMPAT_MISSING));
 
@@ -1400,8 +1401,8 @@ static void check_slice3_pinned_control(void)
 		&rom[0], rom.size(), &container[0], container.size());
 
 	CHECK(plan.complete());
-	CHECK(plan.required_site_count() == 30);
-	CHECK(plan.sites().size() == 30);
+	CHECK(plan.required_site_count() == 31);
+	CHECK(plan.sites().size() == 31);
 	CHECK(strcmp(plan.coverage(), "stage2-slice3") == 0);
 	CHECK(rom == before);
 	CHECK(container == container_before);
@@ -1493,7 +1494,7 @@ static void check_slice3_v0213_variants(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice3(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(plan.complete());
-	CHECK(plan.sites().size() == 30);
+	CHECK(plan.sites().size() == 31);
 	CHECK(site_named(plan, "nk-virt2phys")->offset == 0x313414);
 	const RomCompatSite *tail = site_named(plan, "nk-trap-return-tail");
 	CHECK(tail && tail->offset == 0x31f89c);
@@ -1695,8 +1696,8 @@ static void check_slice4_pinned_control(void)
 		&rom[0], rom.size(), &container[0], container.size());
 
 	CHECK(plan.complete());
-	CHECK(plan.required_site_count() == 44);
-	CHECK(plan.sites().size() == 44);
+	CHECK(plan.required_site_count() == 45);
+	CHECK(plan.sites().size() == 45);
 	CHECK(strcmp(plan.coverage(), "stage2-slice4") == 0);
 	CHECK(rom == before);
 	CHECK(container == container_before);
@@ -1766,7 +1767,7 @@ static void check_slice4_v0224_control(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice4(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(plan.complete());
-	CHECK(plan.sites().size() == 44);
+	CHECK(plan.sites().size() == 45);
 	CHECK(site_named(plan, "nkboot-sr-load2")->offset == 0x314da0);
 	CHECK(site_named(plan, "nkboot-pm-check")->offset == 0x316480);
 	CHECK(strcmp(fact_named(site_named(plan, "nkboot-pvr-secondary"), "r9-site"),
@@ -1790,7 +1791,7 @@ static void check_slice4_v0213_variants(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice4(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(!plan.complete()); /* IRQ-post and full-family coupling remain open. */
-	CHECK(plan.sites().size() == 44);
+	CHECK(plan.sites().size() == 45);
 	CHECK(has_error(plan, "nkboot-schema", ROM_COMPAT_SCHEMA_UNKNOWN));
 	CHECK(site_named(plan, "nkboot-config-info") != NULL);
 	CHECK(site_named(plan, "nkboot-sr-init")->offset == 0x31054c);
@@ -2223,8 +2224,8 @@ static void check_slice5_pinned_control(void)
 		&rom[0], rom.size(), &container[0], container.size());
 
 	CHECK(plan.complete());
-	CHECK(plan.required_site_count() == 52);
-	CHECK(plan.sites().size() == 52);
+	CHECK(plan.required_site_count() == 53);
+	CHECK(plan.sites().size() == 53);
 	CHECK(strcmp(plan.coverage(), "stage2-slice5") == 0);
 	CHECK(rom == before);
 	CHECK(container == container_before);
@@ -2280,7 +2281,7 @@ static void check_slice5_v0224_and_native_controls(void)
 	const RomCompatibilityPlan v24 = rom_compat_build_stage2_slice5(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(v24.complete());
-	CHECK(v24.sites().size() == 52);
+	CHECK(v24.sites().size() == 53);
 	CHECK(site_named(v24, "emul-entry-vector")->offset == 0x36e8c0);
 
 	RomCompatProfile native;
@@ -2305,7 +2306,7 @@ static void check_slice5_v0213_variants(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice5(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(!plan.complete()); /* Full-family coupling/IRQ remain open. */
-	CHECK(plan.sites().size() == 52);
+	CHECK(plan.sites().size() == 53);
 	const RomCompatSite *vector = site_named(plan, "emul-entry-vector");
 	const RomCompatSite *bridge = site_named(plan, "emul-opcode-bridge");
 	const RomCompatSite *start = site_named(plan, "emul-start-routine");
@@ -2428,8 +2429,8 @@ static void check_slice6_pinned_control(void)
 		&rom[0], rom.size(), &container[0], container.size());
 
 	CHECK(plan.complete());
-	CHECK(plan.required_site_count() == 87);
-	CHECK(plan.sites().size() == 87);
+	CHECK(plan.required_site_count() == 88);
+	CHECK(plan.sites().size() == 88);
 	CHECK(strcmp(plan.coverage(), "stage2-slice6") == 0);
 	CHECK(rom == before);
 	CHECK(container == container_before);
@@ -2535,7 +2536,7 @@ static void check_slice6_v0224_control(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice6(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(plan.complete());
-	CHECK(plan.sites().size() == 87);
+	CHECK(plan.sites().size() == 88);
 	CHECK(strcmp(fact_named(site_named(plan, "patch68k-default-profile"), "schema"),
 	             "v02.24") == 0);
 	CHECK(site_named(plan, "patch68k-universal-info")->offset == 0xe0b4);
@@ -2555,7 +2556,7 @@ static void check_slice6_v0228_control(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice6(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(plan.complete());
-	CHECK(plan.sites().size() == 87);
+	CHECK(plan.sites().size() == 88);
 	CHECK(strcmp(fact_named(site_named(plan, "patch68k-default-profile"), "schema"),
 	             "v02.28") == 0);
 	CHECK(site_named(plan, "patch68k-hpchk")->offset == 0x16cb44);
@@ -2873,7 +2874,7 @@ static void check_slice7_private_apply_control(
 	CHECK(result.errors().empty());
 	CHECK(result.image().size() == 0x500000);
 	CHECK(result.applied_write_count() == planned_write_count(plan));
-	CHECK(result.applied_write_count() == 1636);
+	CHECK(result.applied_write_count() == 1637);
 	CHECK(result.runtime_manifest().complete());
 	CHECK(result.runtime_manifest().adb_hle_completion_proc() == 0x502fd750);
 	CHECK(result.runtime_manifest().adb_native_completion_proc() ==
@@ -2983,7 +2984,7 @@ static void check_slice7_private_apply_three_family_controls(void)
 static RomCompatibilityPlan forged_slice6_plan(const std::vector<RomCompatSite> &sites)
 {
 	return RomCompatibilityPlan(sites, std::vector<RomCompatError>(),
-	                            "stage2-slice6", 87,
+	                            "stage2-slice6", 88,
 	                            rom_compat_slice6_required_sites());
 }
 
@@ -3118,7 +3119,7 @@ static void check_slice7_private_apply_refusals(void)
 	std::vector<RomCompatError> seeded_errors;
 	rom_compat_error(seeded_errors, "fixture", ROM_COMPAT_PREIMAGE, "incomplete");
 	const RomCompatibilityPlan incomplete(
-		plan.sites(), seeded_errors, "stage2-slice6", 87,
+		plan.sites(), seeded_errors, "stage2-slice6", 88,
 		rom_compat_slice6_required_sites());
 	const RomCompatPrivateImageResult incomplete_result =
 		apply_private(incomplete, &rom[0], rom.size(), container);
@@ -3126,14 +3127,14 @@ static void check_slice7_private_apply_refusals(void)
 	CHECK(incomplete_result.image().empty());
 	CHECK(has_apply_error(incomplete_result, "private-apply", ROM_COMPAT_SCHEMA_UNKNOWN));
 
-	std::vector<RomCompatSite> arbitrary_sites(87);
+	std::vector<RomCompatSite> arbitrary_sites(88);
 	for (size_t i = 0; i < arbitrary_sites.size(); ++i) {
 		std::ostringstream name;
 		name << "forged-site-" << i;
 		arbitrary_sites[i].name = name.str();
 	}
 	const RomCompatibilityPlan zero_write_forgery(
-		arbitrary_sites, std::vector<RomCompatError>(), "stage2-slice6", 87);
+		arbitrary_sites, std::vector<RomCompatError>(), "stage2-slice6", 88);
 	CHECK(zero_write_forgery.complete());
 	CHECK(!zero_write_forgery.trusted_for_private_apply());
 	const RomCompatPrivateImageResult zero_write_result =
@@ -3328,8 +3329,8 @@ static void check_slice7_private_apply_refusals(void)
 
 	forged = plan.sites();
 	RomCompatWrite foreign_write = forged[0].writes[0];
-	forged[12].writes.push_back(foreign_write); /* trampoline-elf: rom-container */
-	CHECK(forged[12].address_space == "rom-container");
+	forged[13].writes.push_back(foreign_write); /* trampoline-elf: rom-container */
+	CHECK(forged[13].address_space == "rom-container");
 	const RomCompatPrivateImageResult foreign_result = apply_private(
 		forged_slice6_plan(forged), &rom[0], rom.size(), container);
 	CHECK(!foreign_result.committed());
@@ -3337,7 +3338,7 @@ static void check_slice7_private_apply_refusals(void)
 	CHECK(has_apply_error(foreign_result, "trampoline-elf", ROM_COMPAT_SCHEMA_UNKNOWN));
 
 	const RomCompatibilityPlan wrong_coverage(
-		plan.sites(), std::vector<RomCompatError>(), "stage2-slice5", 87,
+		plan.sites(), std::vector<RomCompatError>(), "stage2-slice5", 88,
 		rom_compat_slice6_required_sites());
 	CHECK(wrong_coverage.complete());
 	const RomCompatPrivateImageResult wrong_coverage_result =
@@ -3408,9 +3409,9 @@ static void check_slice9_image_and_runtime_comparators(void)
 
 static void check_slice13_classifier_and_refusals(void)
 {
-	/* Verify 87 required sites list */
+	/* Verify 88 required sites list */
 	const std::vector<std::string> req_sites = rom_compat_slice6_required_sites();
-	CHECK(req_sites.size() == 87U);
+	CHECK(req_sites.size() == 88U);
 
 	/* Verify category (d) non-derivable classification on schema error */
 	std::vector<uint8_t> rom = fixture(0x31f3b8, (int16_t)-0x964, 0x98a2);
@@ -3418,13 +3419,13 @@ static void check_slice13_classifier_and_refusals(void)
 	const RomCompatibilityPlan plan = rom_compat_build_stage2_slice6(
 		&rom[0], rom.size(), &container[0], container.size());
 	CHECK(plan.complete());
-	CHECK(plan.sites().size() == 87U);
+	CHECK(plan.sites().size() == 88U);
 
 	/* Forge a plan with a schema error (Category d) */
 	std::vector<RomCompatError> schema_errors;
 	rom_compat_error(schema_errors, "forged-schema-site", ROM_COMPAT_SCHEMA_UNKNOWN, "unknown schema");
 	const RomCompatibilityPlan schema_err_plan(
-		plan.sites(), schema_errors, "stage2-slice6", 87,
+		plan.sites(), schema_errors, "stage2-slice6", 88,
 		rom_compat_slice6_required_sites());
 	CHECK(!schema_err_plan.complete());
 	CHECK(schema_err_plan.errors().size() == 1U);
@@ -3434,7 +3435,7 @@ static void check_slice13_classifier_and_refusals(void)
 	std::vector<RomCompatError> drift_errors;
 	rom_compat_error(drift_errors, "forged-drift-site", ROM_COMPAT_PREIMAGE, "preimage changed");
 	const RomCompatibilityPlan drift_err_plan(
-		plan.sites(), drift_errors, "stage2-slice6", 87,
+		plan.sites(), drift_errors, "stage2-slice6", 88,
 		rom_compat_slice6_required_sites());
 	CHECK(!drift_err_plan.complete());
 	CHECK(drift_err_plan.errors().size() == 1U);

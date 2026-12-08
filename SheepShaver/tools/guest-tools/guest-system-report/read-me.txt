@@ -11,7 +11,7 @@ The report records:
 - Virtual Memory status, physical RAM, and logical RAM
 - Main display resolution and color depth
 - Open Transport TCP/IP address, subnet mask, router, and DNS server (or "Unavailable" if Open Transport is not active)
-- Mounted volumes with free and total space
+- Mounted volumes with free and total space in bytes (or "Capacity unavailable")
 - Time zone GMT offset and Daylight Saving Time status
 
 Nothing in your System Folder, preferences, or network settings is modified. To remove the report later, drag "SheepStation System Report.txt" from your Desktop to the Trash.

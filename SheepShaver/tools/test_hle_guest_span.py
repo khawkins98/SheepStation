@@ -503,7 +503,7 @@ def body_extents(body, vals, memo, text):
             conditional = cond_block or ('hfs ?' in line[:m.start()])
             if fn in WIDTH:
                 w = WIDTH[fn]
-            elif fn in ('extfs_span', 'extfs_zero_fields'):
+            elif fn in ('extfs_span', 'extfs_zero_fields', 'extfs_fields_ok'):
                 w = evaluate(split_args(line, open_idx)[2], vals)
             elif fn is None and re.search(r'\br\.a\[\d\]\s*=', line):
                 continue  # an address handed to guest code, not a host access

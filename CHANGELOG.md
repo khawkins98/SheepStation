@@ -8,6 +8,11 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased
 
+- **New Mac setup fixes.** Installer preflight works before the VM library exists,
+  preserves storage-access failures, and distinguishes launcher failures from invalid
+  media. The default fresh-install flow refuses older ROM families, and bundled
+  launchers avoid optional Git queries that can block on protected checkout folders.
+
 - **The app is now SheepStation.** It builds as `SheepStation.app`, and its windows, menus and
   help use the new name. App data moves to `~/Library/Application Support/SheepStation` and the
   ROM cache to `~/Library/Caches/SheepStation/roms`. Nothing migrates automatically: move an

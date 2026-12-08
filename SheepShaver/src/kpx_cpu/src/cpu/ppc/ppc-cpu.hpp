@@ -35,6 +35,7 @@
 #include "cpu/ppc/ppc-instructions.hpp"
 #include <vector>
 #ifdef SHEEPSHAVER
+#include "paged_mmu_live.h" // canonical PagedMmuEnabled declaration
 #include "vector_unavailable.h"   /* #2211 pinned-site list only (exact_instruction) */
 #include "vec_unavailable_nk.h"
 
@@ -704,9 +705,6 @@ extern void SheepSfxCapsuleApplyPending(const powerpc_registers &regs);
  * stay gate-symbol-free (their standalone unit tests don't link ppc-cpu.o) and
  * are yielded via setters the gated glue path flips. */
 extern bool NkSupervisorEnabled(void);
-/* NS_M18 S1 T2 gate: live paged-MMU active (NS_M18_PAGED_MMU ∧ NkSupervisorEnabled).
- * Defined in ppc-cpu.cpp; consulted at the T3 interception sites + the T4 consult. */
-extern bool PagedMmuEnabled(void);
 /* M3a Task 4 telemetry: out[0]=delivered_dec, out[1]=deferred_ee, out[2]=deferred_depth.
  * M6a W2: out[3]=deferred_native (DEC fence during MixedMode native excursions).
  * NK-syscall-surface Task A: out[4]=delivered_sc (plan rev 2 P-M4).

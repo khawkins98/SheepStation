@@ -214,6 +214,14 @@ export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
         </div>
         <div class="modal-panel__body${options.bodyClass ? ` ${options.bodyClass}` : ""}">${options.body}</div>
       </div>`;
+    // Keep a dialog's final decisions visible while its explanation/fields scroll. At the
+    // default Library height the graphics choices otherwise hide Start Mac below the fold.
+    // Only the trailing, direct action group is a footer; nested groups remain body content.
+    const body = overlay.querySelector<HTMLElement>(".modal-panel__body")!;
+    const actions = body.lastElementChild;
+    if (actions?.classList.contains("modal-panel__actions")) {
+      body.parentElement!.appendChild(actions);
+    }
     document.body.appendChild(overlay);
 
     /** The real teardown. Every ending funnels through here, and it runs at most once. */

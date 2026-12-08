@@ -169,12 +169,14 @@ static inline bool mmio_region_lock_destroy(mmio_region_lock_t *l)
 	return true;
 }
 static inline void mmio_region_lock(mmio_region_lock_t *l) { os_unfair_lock_lock(l); }
+static inline bool mmio_region_trylock(mmio_region_lock_t *l) { return os_unfair_lock_trylock(l); }
 static inline void mmio_region_unlock(mmio_region_lock_t *l) { os_unfair_lock_unlock(l); }
 #else
 typedef pthread_mutex_t mmio_region_lock_t;
 static inline void mmio_region_lock_init(mmio_region_lock_t *l) { pthread_mutex_init(l, NULL); }
 static inline bool mmio_region_lock_destroy(mmio_region_lock_t *l) { return pthread_mutex_destroy(l) == 0; }
 static inline void mmio_region_lock(mmio_region_lock_t *l) { pthread_mutex_lock(l); }
+static inline bool mmio_region_trylock(mmio_region_lock_t *l) { return pthread_mutex_trylock(l) == 0; }
 static inline void mmio_region_unlock(mmio_region_lock_t *l) { pthread_mutex_unlock(l); }
 #endif
 
@@ -963,6 +965,31 @@ bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
 	mmio_region_lock(&regions[i].lock);
 	fn(opaque);
 	mmio_region_unlock(&regions[i].lock);
+	return true;
+}
+
+bool MMIOBusPinRegionLock(uint32_t base, uint32_t size, MMIOPinnedRegionLock *out)
+{
+	if (!out) return false;
+	*out = MMIOPinnedRegionLock();
+	// Cold-only exact match excludes a containing mac-io region. Registration
+	// must be serialized here; the resulting observer never reads the registry.
+	for (int i = 0; i < n_regions; ++i) {
+		if (regions[i].base == base && regions[i].size == size) {
+			out->lock_ = &regions[i].lock;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &pin,
+                           void (*fn)(void *), void *opaque)
+{
+	mmio_region_lock_t *lock = static_cast<mmio_region_lock_t *>(pin.lock_);
+	if (!lock || !mmio_region_trylock(lock)) return false;
+	fn(opaque);
+	mmio_region_unlock(lock);
 	return true;
 }
 

@@ -1007,12 +1007,37 @@ live_shared_count() {
     echo "$n"
 }
 
+linux_parent_from_status() {  # $1 expected PID, $2 caller's result variable; status on stdin
+    local expected="$1" output="$2" key value extra status_pid="" status_ppid=""
+    while IFS=$' \t' read -r key value extra; do
+        case "$key" in
+            Pid:)
+                [[ -z "$status_pid" && -z "$extra" && "$value" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+                status_pid="$value" ;;
+            PPid:)
+                [[ -z "$status_ppid" && -z "$extra" && "$value" =~ ^(0|[1-9][0-9]{0,9})$ ]] || return 1
+                status_ppid="$value" ;;
+        esac
+    done
+    [[ "$status_pid" == "$expected" && -n "$status_ppid" && "$status_ppid" != "$status_pid" ]] || return 1
+    printf -v "$output" '%s' "$status_ppid"
+}
+
 pid_is_ancestor() {
     local owner="$1" cursor="$$" parent
     [[ "$owner" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
     while [[ "$cursor" =~ ^[1-9][0-9]*$ && "$cursor" != 1 ]]; do
         [[ "$cursor" == "$owner" ]] && return 0
-        parent="$(ps -o ppid= -p "$cursor" 2>/dev/null | tr -d '[:space:]')"
+        if [[ "$OSTYPE" == linux* ]]; then
+            # /proc/PID/status exposes Pid and PPid (kernel proc documentation).
+            # CI measured seconds per ps query before admission's clock even starts.
+            # Builtin reads avoid a process census/fork per edge; unreadable or
+            # malformed status denies exemption, never falls back to guessed ancestry.
+            # Keep the path fixed and do not cache across owner checks: locks can change.
+            linux_parent_from_status "$cursor" parent 2>/dev/null <"/proc/$cursor/status" || return 1
+        else
+            parent="$(ps -o ppid= -p "$cursor" 2>/dev/null | tr -d '[:space:]')"
+        fi
         [[ -n "$parent" && "$parent" != "$cursor" ]] || return 1
         cursor="$parent"
     done

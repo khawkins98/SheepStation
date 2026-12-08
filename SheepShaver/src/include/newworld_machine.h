@@ -69,6 +69,7 @@ struct NewWorldUSBConfig {
 	bool mass_storage_enabled;
 	bool mass_storage_writable;
 	bool producer_trace_enabled;
+	struct NsPointerTrace *pointer_trace; /* optional capture-only native input sink */
 	bool hid_low_speed;
 	/* The qualified Mac OS 9 attach point is 30 of the frontend's 100 ms
 	 * ticks. Keep the unit explicit: this class owns readiness state, while the
@@ -307,6 +308,8 @@ private:
 	static void USBHotplugProducerLocked(void *opaque);
 	static void USBFrameProducerLocked(void *opaque);
 	static void USBProducerBarrierLocked(void *opaque);
+	static void USBPointerResetLocked(void *opaque);
+	void ResetUSBState(bool trace_unavailable = false);
 
 	SCC8530 scc_;
 	VIA6522 via_;

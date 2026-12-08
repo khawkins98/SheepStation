@@ -31,6 +31,10 @@
 #include "paged_mmu.h"
 
 #ifdef __cplusplus
+/* CPU-owned NS_M18_PAGED_MMU && NkSupervisorEnabled gate, with its existing
+ * C++ linkage. Host-thread users need this declaration without importing CPU/JIT headers
+ * and their legacy math macros. The implementation remains in ppc-cpu.cpp. */
+bool PagedMmuEnabled(void);
 extern "C" {
 #endif
 

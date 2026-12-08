@@ -9,7 +9,7 @@ import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } 
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
 import { getPref } from "./prefs-cache.ts";
-import { renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
 
 export function renderHardwarePage(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
   return `<div class="settings-editor-content">${renderHardwarePageContent(vm, running, page, context)}</div>`;
@@ -71,7 +71,8 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         </div>
         <p class="ss-text-muted">${vm.exchange_disk ? "Disconnect the removable disk before inserting a disc." : "While running, eject the disc inside Mac OS before releasing it here."}</p>` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
-        <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}`;
+        <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
+      ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
     case "shared-folder": return `${shutdown}
       <p>Only the selected folder appears in Mac OS as <strong>Unix</strong> after the next start.</p>
       <div class="form-group"><span class="form-label">Host folder</span><span class="file-path">${escapeHtml(getPref("extfs") && getPref("extfs") !== "false" ? getPref("extfs") : "None selected")}</span></div>

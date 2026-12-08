@@ -321,7 +321,7 @@ class QuietShutdownTest(SourceAuditCase):
         # Cleanup in reset, disappear/cancel, pause, and dialog cleared, plus #2502's
         # microbug-nmi receipt: in MicroBug the dialog never comes, so the heartbeat
         # receipt is the only place host audio can be given back.
-        self.assertSourceCount(emul_op, "quiet_shutdown_cleanup();", 5)
+        self.assertSourceCount(emul_op, "quiet_shutdown_cleanup();", 6)
         heartbeat = emul_op[emul_op.index("static void power_receipt_heartbeat(void)\n{"):]
         heartbeat = heartbeat[:heartbeat.index("\n}\n")]
         self.assertSourceCount(heartbeat, "quiet_shutdown_cleanup();", 1)

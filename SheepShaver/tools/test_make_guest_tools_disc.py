@@ -267,7 +267,7 @@ class Manifest(unittest.TestCase):
         self.assertIn("Apple Menu Items", text)
 
         self.assertEqual(SYS_REPORT["name"], "Guest System Report")
-        self.assertEqual(SYS_REPORT["version"], 1)
+        self.assertEqual(SYS_REPORT["version"], 2)
         self.assertEqual(SYS_REPORT["folder"], "Guest System Report")
         self.assertEqual(SYS_REPORT["wizard_order"], 50)
         self.assertIs(SYS_REPORT["wizard_default"], False)
@@ -600,7 +600,7 @@ class Build(unittest.TestCase):
             "set-time-zone": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
-            "guest-system-report": 1,
+            "guest-system-report": 2,
             "system-preset": 1,
             "get-classic-software": 1,
         })

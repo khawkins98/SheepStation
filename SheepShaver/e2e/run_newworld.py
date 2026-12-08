@@ -1136,9 +1136,12 @@ def child_run_command(args: argparse.Namespace, media: str, artifact_dir: Path,
         item for item in overlays if item.partition("=")[0] != "NS_CONSOLE_OWNER_PID"
     ]
     command.extend(env_cli_args(child_overlays))
-    for flag in ("wait_finder_scene", "qualify_finder_presentation", "skip_mouse_capture_rpc"):
+    for flag in ("wait_finder_scene", "qualify_finder_presentation", "skip_mouse_capture_rpc", "verify_pointer"):
         if getattr(args, flag, False):
             command.append("--" + flag.replace("_", "-"))
+    settle = getattr(args, "pre_shutdown_settle", 0.0)
+    if settle > 0:
+        command.extend(("--pre-shutdown-settle", str(settle)))
     alert_mode = getattr(args, "system_alert", system_alert.DEFAULT_MODE)
     if alert_mode != system_alert.DEFAULT_MODE:
         command.extend(("--system-alert", alert_mode))

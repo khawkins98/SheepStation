@@ -52,6 +52,7 @@
 #include "ns_kdp_inforec_alias.h"	// #3482: ns_coherent_vmon_active (unit-62 receipt; refusal is Routed-only, #3494)
 #include "rom_decode.hpp"	// decode_lzss/decode_parcels/decode_rom_image/rom_detect_type
 #include "rom_compat_plan.hpp"
+#include "vm_guest_buffer.h"
 #include "ns_dispatch_observe.h"	// #2927 C4 3a: the Ticks producer route bit
 
 // NS_M18 S3-impl T4: the NK-supervisor master gate (defined in
@@ -59,6 +60,9 @@
 // includeable from this translation unit). Forward-declared here so the
 // P-3 additive-clause forge-retirement (below) can consult it.
 extern bool NkSupervisorEnabled(void);
+#if EMULATED_PPC
+extern "C" unsigned ns_m18_cpu_execute_depth(void);
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -1240,10 +1244,8 @@ bool PatchROM(void)
                     profile.coherent_guest_pagemap && profile.ram_size == 0x20000000u);
 		/* An armed profile needs an identity-specific postimage manifest. The
 		 * default manifest must never be silently widened to bless a changed ROM. */
-        const bool mirror_manifest_matches = profile.coherent_guest_pagemap ?
-            rom_compat_coherent_ram_mirror_manifest_matches(plan, rom_identity) :
-            (expected_mirror_fnv1a64 != 0 &&
-             plan.expected_high_memory_mirror_fnv1a64() == expected_mirror_fnv1a64);
+        const bool mirror_manifest_matches =
+            rom_compat_cutover_mirror_manifest_matches(plan, rom_identity);
         if (!mirror_manifest_matches) {
             if (profile.coherent_guest_pagemap)
                 fprintf(stderr, "[ROM-COMPAT-CUTOVER] REFUSED: capacity-dependent mirror failed canonical v02.28 manifest verification\n");
@@ -1353,10 +1355,11 @@ bool PatchROM(void)
 			        "checksum=%08x offset=0193c0 bytes=4e56fc5848e71f38\n",
 			        rom_checksum);
 		fprintf(stderr,
-		        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=%lu, "
+		        "[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan %lu/%lu, writes=%lu, "
 		        "runtime publications=9, legacy-mutators=skipped, identity=%08x, "
 		        "adb=%08x/%08x, ticks-r24=%08x, exc=%u:%08x-%08x/%08x-%08x, "
 		        "sony=%08x\n",
+		        (unsigned long)plan.sites().size(), (unsigned long)plan.required_site_count(),
 		        (unsigned long)private_result.applied_write_count(), rom_checksum,
 		        production_runtime.adb_hle_completion_proc(),
 		        production_runtime.adb_native_completion_proc(),
@@ -1451,8 +1454,9 @@ bool PatchROM(void)
 		parity_write_count = private_result.applied_write_count();
 		parity_expected_runtime = private_result.runtime_manifest();
 		fprintf(stderr,
-		        "[ROM-COMPAT-PARITY] ARMED: sealed plan 87/87, private writes=%lu, "
+		        "[ROM-COMPAT-PARITY] ARMED: sealed plan %lu/%lu, private writes=%lu, "
 		        "runtime publications=9, source/container/profile exact\n",
+		        (unsigned long)plan.sites().size(), (unsigned long)plan.required_site_count(),
 		        (unsigned long)parity_write_count);
 		/* From this point onward, a production preflight/mutator/comparison
 		 * failure is a real FAIL, not a rejected diagnostic prerequisite. */
@@ -5990,6 +5994,14 @@ static bool patch_68k(void)
 	} else
 		fprintf(stderr, "[ROMPATCH] GetScrap GUARDED-SKIP (find_rom_trap(0xa9fd)=0 — stub would jmp ROMBase+0)\n");
 
+	// Independent, validated reservation; never reuse clipboard or callback code.
+	if (MachineProfileIsNewWorld() &&
+	    check_rom_patch_space(kVolumeMountStubOffset, kVolumeMountStubValidation)) {
+		const std::vector<uint8_t> stub = VolumeMountStubBytes(
+			M68K_EMUL_OPCODE_BASE + M68K_EMUL_SELECTOR_VOLUME_MOUNT);
+		memcpy(ROMBaseHost + kVolumeMountStubOffset, &stub[0], stub.size());
+	}
+
 	// Patch SynchIdleTime() for NewWorld even when idlewait is disabled:
 	// OP_IDLE_TIME is its mandatory post-startup service seam. The preference
 	// controls only whether that service sleeps the host. Preserve the historical
@@ -6291,7 +6303,81 @@ static int16 ns_disk_classic_pick_refnum(void)
 // Relocate-and-install `.Disk` at a caller-chosen refnum, then Open it.  Factored out of
 // InstallDiskClassicNW() for #1650, which installs at DiskRefNum (-63) instead of a free unit.
 // The mechanics are unchanged; the caller owns the choice of unit and its justification.
-static uint32 ns_disk_classic_install_at(int16 refnum);
+static uint32 g_shared_owner_generation = 1;
+static uint16 g_shared_owner_sysv = 0;
+static NsSharedOwnerRecord g_shared_owner = { NS_SHARED_OWNER_WAIT, 1, 0, 0, 0 };
+// -1 = unread for current boot generation; 0 = disabled; 1 = enabled (latched
+// once guest sysv is known so idle-tick callers avoid per-tick getenv/prefs).
+static int g_shared_owner_requested = -1;
+
+uint32 ns_shared_disk_owner_generation(void)
+{
+	return g_shared_owner_generation;
+}
+
+bool ns_shared_disk_owner_requested(void)
+{
+	if (g_shared_owner_requested >= 0)
+		return g_shared_owner_requested != 0;
+	const char *gate = getenv("NS_EXTFS_SINGLE_DISK_OWNER");
+	if (!gate || strcmp(gate, "1") != 0) {
+		g_shared_owner_requested = 0;
+		return false;
+	}
+	const char *extfs = PrefsFindString("extfs");
+	const char *classic = getenv("NS_M18_DISK_CLASSIC");
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	const bool classic_armed = (!classic || !*classic || atoi(classic) != 0) &&
+		((classic && *classic) || (image && *image));
+	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
+		strcmp(extfs, "false") != 0 && classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
+	if (!requested || g_shared_owner_sysv != 0)
+		g_shared_owner_requested = requested ? 1 : 0;
+	return requested;
+}
+
+static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
+{
+	return addr != 0 && (uint64)addr >= RAMBase &&
+		(uint64)addr + bytes <= (uint64)RAMBase + RAMSize;
+}
+
+static bool ns_shared_owner_slot(uint32 *handle, uint32 *dce)
+{
+	const uint32 table = ReadMacInt32(0x11c);
+	const uint32 count = ReadMacInt16(0x1d2);
+	if (count <= 62 || count > 512 || !ns_shared_owner_ram(table, count * 4)) return false;
+	*handle = ReadMacInt32(table + 62 * 4);
+	*dce = 0;
+	if (*handle == 0) return true;
+	if (!ns_shared_owner_ram(*handle, 4)) return false;
+	*dce = ReadMacInt32(*handle);
+	return ns_shared_owner_ram(*dce, dCtlRefNum + 2);
+}
+
+int ns_shared_disk_owner_status(uint16 sysv)
+{
+	g_shared_owner_sysv = sysv;
+	const NsSharedOwnerPhase scope = ns_shared_owner_scope(ns_shared_disk_owner_requested(),
+		true, true, true, true, true, sysv);
+	if (scope != NS_SHARED_OWNER_VERIFIED) return scope;
+	if (g_shared_owner.phase == NS_SHARED_OWNER_VERIFIED) {
+		uint32 handle = 0, dce = 0;
+		const bool readable = ns_shared_owner_slot(&handle, &dce);
+		const uint32 stub = readable && dce ? ReadMacInt32(dce + dCtlDriver) : 0;
+		if (!readable || !dce ||
+		    !ns_shared_owner_dce_flags(ReadMacInt16(dce + dCtlFlags), DiskDriverFlags) ||
+		    (int16)ReadMacInt16(dce + dCtlRefNum) != DiskRefNum ||
+		    !ns_shared_owner_matches(g_shared_owner, g_shared_owner_generation,
+			handle, dce, stub, DiskDrvrRefNum, DiskDriverIsOpen())) {
+			g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+			fprintf(stderr, "[EXTFS-SINGLE-OWNER] FAILED owner changed; further owner operations refused\n");
+		}
+	}
+	return g_shared_owner.phase;
+}
+
+static uint32 ns_disk_classic_install_at(int16 refnum, bool checked = false);
 
 uint32 InstallDiskClassicNW(void)
 {
@@ -6302,9 +6388,14 @@ uint32 InstallDiskClassicNW(void)
 	return ns_disk_classic_install_at(refnum);
 }
 
-static uint32 ns_disk_classic_install_at(int16 refnum)
+static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 {
+	const uint32 generation = g_shared_owner_generation;
+	uint32 initial_handle = 0, initial_dce = 0;
+	if (checked && (!ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	    initial_handle != 0 || !DiskBackendsAwaitFreshRegistration())) return 0;
 	M68kRegisters r;
+	if (checked) memset(&r, 0, sizeof(r));
 	SheepArray<SIZEOF_IOParam> pb_var;
 	const uintptr pb = pb_var.addr();
 
@@ -6326,6 +6417,8 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 			fprintf(stderr, "[DISK-CLASSIC] NewPtrSysClear FAILED - abort\n");
 			return 0;
 		}
+		if (checked && (generation != g_shared_owner_generation ||
+		    (int16)r.d[0] != noErr || !ns_shared_owner_ram((uint32)r.a[0], sizeof(disk_driver)))) return 0;
 		disk_stub = (uint32)r.a[0];
 		Host2Mac_memcpy(disk_stub, disk_driver, sizeof(disk_driver));
 		fprintf(stderr, "[DISK-CLASSIC] relocated .Disk stub to guest RAM 0x%08x (%u bytes)\n",
@@ -6338,16 +6431,33 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 		//     with its name label and an EMPTY ICON BOX (measured, #1009 spike arm B;
 		//     the icon appears in arm C with exactly this relocation).  Same problem and
 		//     same fix as the stub above, so it lives beside it.
-		DiskRelocateIcon();
+		if (checked) {
+			// Check the reset epoch before publishing a pointer returned by a trap.
+			r.d[0] = sizeof(DiskIcon);
+			Execute68kTrap(0xa71e, &r);
+			if (generation != g_shared_owner_generation || (int16)r.d[0] != noErr ||
+			    !ns_shared_owner_ram((uint32)r.a[0], sizeof(DiskIcon))) return 0;
+			Host2Mac_memcpy((uint32)r.a[0], DiskIcon, sizeof(DiskIcon));
+			DiskIconAddr = (uint32)r.a[0];
+		} else {
+			DiskRelocateIcon();
+		}
 	}
+
+	// Allocation traps may re-enter the guest; the originally free slot can change.
+	if (checked && (generation != g_shared_owner_generation ||
+	    !ns_shared_owner_slot(&initial_handle, &initial_dce) || initial_handle != 0)) return 0;
 
 	// 2. Install the driver at the claimed refnum via the real ROM trap (smoke-proven safe
 	//    at this phase - the #42 hang is in the OTHER drivers, not .Disk alone).
 	r.a[0] = disk_stub;
 	r.d[0] = (uint32)DiskDrvrRefNum;
 	Execute68kTrap(0xa43d, &r);		// DrvrInstallRsrvMem()
+	if (checked && (generation != g_shared_owner_generation || (int16)r.d[0] != noErr)) return 0;
 
 	// 3. Point the unit-table DCE at the stub + flags (mirrors InstallDrivers()' .Disk path).
+	uint32 checked_handle = 0, checked_dce = 0;
+	if (checked && (!ns_shared_owner_slot(&checked_handle, &checked_dce) || checked_handle == 0)) return 0;
 	const uint32 unit_handle = ReadMacInt32(ReadMacInt32(0x11c) + (~DiskDrvrRefNum & 0xffff) * 4);
 	if (unit_handle == 0) {
 		// NOTHING IS HALF-INSTALLED HERE. The cell we just read IS the unit table slot
@@ -6365,12 +6475,23 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 	}
 	r.a[0] = unit_handle;
 	Execute68kTrap(0xa029, &r);		// HLock()
-	uint32 dce = ReadMacInt32(r.a[0]);
+	// Fail closed on HLock/Open/post-install anomalies without calling
+	// _DrvrRemove or mutating UTableBase[62]: if a trap reset the guest or
+	// another owner took unit 62, mutating the slot would corrupt guest RAM or
+	// tear down a stranger's driver. Returning 0 latches NS_SHARED_OWNER_FAILED
+	// in the caller, withholding ExtFS publication for this generation while
+	// any unopened DCE stays inert (same rationale as the refnum mismatch below).
+	if (checked && (generation != g_shared_owner_generation ||
+	    (int16)r.d[0] != noErr || !ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	    initial_handle != checked_handle || initial_dce != checked_dce ||
+	    (int16)ReadMacInt16(initial_dce + dCtlRefNum) != DiskRefNum ||
+	    (int16)ReadMacInt16(0x220) != noErr)) return 0;
+	uint32 dce = checked ? initial_dce : ReadMacInt32(r.a[0]);
 	WriteMacInt32(dce + dCtlDriver, disk_stub);
 	WriteMacInt16(dce + dCtlFlags, DiskDriverFlags);
 	fprintf(stderr, "[DISK-CLASSIC] installed: refnum=%d unit=%u unitHandle=%08x dce=%08x driver=%08x\n",
 	        (int)DiskDrvrRefNum, (unsigned)(~DiskDrvrRefNum & 0xffff),
-	        (unsigned)r.a[0], (unsigned)dce, (unsigned)disk_stub);
+	        (unsigned)(checked ? checked_handle : r.a[0]), (unsigned)dce, (unsigned)disk_stub);
 
 	// 4. Open('.Disk') - dispatches through the ROM Device Manager into the stub's Open
 	//    EMUL_OP -> DiskOpen() (shared/disk.cpp) -> Execute68kTrap($A04E AddDrive). AddDrive
@@ -6384,8 +6505,24 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 	        (unsigned)ReadMacInt32(0x308), (unsigned)ReadMacInt32(0x30a),
 	        (unsigned)ReadMacInt16(0x210));
 	Execute68kTrap(0xa000, &r);		// Open()
+	if (checked && generation != g_shared_owner_generation) return 0;
 	const int16 io_result = (int16)ReadMacInt16(pb + ioResult);
 	const int16 opened_refnum = (int16)ReadMacInt16(pb + ioRefNum);
+	if (checked) {
+		uint32 handle = 0, current_dce = 0;
+		const bool same_generation = generation == g_shared_owner_generation;
+		const bool identity = same_generation && ns_shared_owner_slot(&handle, &current_dce) &&
+			handle == checked_handle && current_dce == checked_dce &&
+			ns_shared_owner_dce_flags(ReadMacInt16(current_dce + dCtlFlags), DiskDriverFlags) &&
+			(int16)ReadMacInt16(current_dce + dCtlRefNum) == DiskRefNum &&
+			ReadMacInt32(current_dce + dCtlDriver) == disk_stub;
+		if (!ns_shared_owner_open_admit(same_generation, (int16)r.d[0], io_result,
+		    opened_refnum, DiskDriverIsOpen(), identity,
+		    same_generation && DiskRegisteredVolumesMatchRefNum(DiskRefNum))) return 0;
+		g_shared_owner.handle = handle;
+		g_shared_owner.dce = current_dce;
+		g_shared_owner.stub = disk_stub;
+	}
 	fprintf(stderr, "[DISK-CLASSIC] post-Open d0=%08x ioResult=%d ioRefNum=%d DrvQ[0x308]=%08x [0x30a]=%08x BootDrive[0x210]=%04x\n",
 	        (unsigned)r.d[0], (int)io_result, (int)opened_refnum,
 	        (unsigned)ReadMacInt32(0x308), (unsigned)ReadMacInt32(0x30a),
@@ -6586,9 +6723,11 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 	Execute68kTrap(0xa001, &r);		// PBClose()
 	const int16 close_err = (int16)ReadMacInt16(pb + ioResult);
 
-	if (write_err != noErr || written != (uint32)payload_len) {
-		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Write('%s') err=%d wrote=%u of %d\n",
-		        tag, path + 1, (int)write_err, (unsigned)written, payload_len);
+	// A matching readback cannot erase a failed close. Stop before another trap
+	// overwrites its result, or the final PASS would hide an incomplete operation.
+	if (write_err != noErr || close_err != noErr || written != (uint32)payload_len) {
+		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Write('%s') err=%d close=%d wrote=%u of %d\n",
+		        tag, path + 1, (int)write_err, (int)close_err, (unsigned)written, payload_len);
 		return;
 	}
 
@@ -6628,15 +6767,16 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 	WriteMacInt16(pb + ioRefNum, (uint16)rd_ref);
 	r.a[0] = pb;
 	Execute68kTrap(0xa001, &r);		// PBClose()
+	const int16 read_close_err = (int16)ReadMacInt16(pb + ioResult);
 
 	char read_host[128];
 	memset(read_host, 0, sizeof(read_host));
 	if (read_bytes <= sizeof(read_host))
 		Mac2Host_memcpy(read_host, read_buf_var.addr(), read_bytes);
-	if (read_err != noErr || read_bytes != (uint32)payload_len ||
+	if (read_err != noErr || read_close_err != noErr || read_bytes != (uint32)payload_len ||
 	    memcmp(read_host, payload, (size_t)payload_len) != 0) {
-		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Read('%s') err=%d read=%u of %d\n",
-		        tag, path + 1, (int)read_err, (unsigned)read_bytes, payload_len);
+		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Read('%s') err=%d close=%d read=%u of %d\n",
+		        tag, path + 1, (int)read_err, (int)read_close_err, (unsigned)read_bytes, payload_len);
 		return;
 	}
 
@@ -6655,7 +6795,8 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 		WriteMacInt32(pb + ioMisc, 0);
 		r.a[0] = pb;
 		Execute68kTrap(0xa000, &r);		// PBOpen()
-		if ((int16)ReadMacInt16(pb + ioResult) == noErr) {
+		const int16 seed_open_err = (int16)ReadMacInt16(pb + ioResult);
+		if (seed_open_err == noErr) {
 			const int16 seed_ref = (int16)ReadMacInt16(pb + ioRefNum);
 			for (uint32 i = 0; i < SIZEOF_IOParam; i += 2)
 				WriteMacInt16(pb + i, 0);
@@ -6674,25 +6815,33 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 			WriteMacInt16(pb + ioRefNum, (uint16)seed_ref);
 			r.a[0] = pb;
 			Execute68kTrap(0xa001, &r);		// PBClose()
+			const int16 seed_close_err = (int16)ReadMacInt16(pb + ioResult);
 			char seed_host[128];
 			memset(seed_host, 0, sizeof(seed_host));
 			if (s_bytes > 0 && s_bytes < sizeof(seed_host))
 				Mac2Host_memcpy(seed_host, read_buf_var.addr(), s_bytes);
-			if ((s_err == noErr || s_err == -39 /* eofErr */) && s_bytes > 0) {
-				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: PASS read %u bytes from '%s' payload='%s'\n",
-				        tag, (unsigned)s_bytes, seed_path + 1, seed_host);
+			if ((s_err == noErr || s_err == -39 /* eofErr */) && s_bytes > 0 && seed_close_err == noErr) {
+				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: PASS read %u bytes from '%s' close=%d payload='%s'\n",
+				        tag, (unsigned)s_bytes, seed_path + 1, (int)seed_close_err, seed_host);
 			} else {
-				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Read('%s') err=%d read=%u\n",
-				        tag, seed_path + 1, (int)s_err, (unsigned)s_bytes);
+				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Read('%s') err=%d close=%d read=%u\n",
+				        tag, seed_path + 1, (int)s_err, (int)seed_close_err, (unsigned)s_bytes);
+				return;
 			}
+		} else if (seed_open_err != fnfErr) {
+			// The seed is optional only when absent. Other open errors must not
+			// become a successful probe merely because the main file worked.
+			fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Open('%s') err=%d\n",
+			        tag, seed_path + 1, (int)seed_open_err);
+			return;
 		}
 	}
 
 	fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: PASS wrote %u bytes to '%s' "
-	        "(create=%d open=%d write=%d close=%d fileRef=%d read=%d read_bytes=%u)\n",
+	        "(create=%d open=%d write=%d close=%d fileRef=%d read=%d read_bytes=%u read_close=%d)\n",
 	        tag, (unsigned)written, path + 1, (int)create_err, (int)open_err,
 	        (int)write_err, (int)close_err, (int)file_ref, (int)read_err,
-	        (unsigned)read_bytes);
+	        (unsigned)read_bytes, (int)read_close_err);
 }
 
 static int ns_disk_classic_env_int(const char *name, int fallback)
@@ -6716,6 +6865,11 @@ static time_t g_disk_classic_nw_ready_at = 0;
 
 void ns_disk_classic_nw_install_tick(void)
 {
+	const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
+	const bool shared_owner = owner_status != NS_SHARED_OWNER_OFF;
+	if (shared_owner && (g_shared_owner_sysv == 0 || owner_status == NS_SHARED_OWNER_INSTALLING ||
+		owner_status == NS_SHARED_OWNER_FAILED)) return;
+
 	static const char *image = NULL;
 	static bool read_only = false;
 	static bool extfs_probe = false;
@@ -6776,14 +6930,21 @@ void ns_disk_classic_nw_install_tick(void)
 		const int mount_deadline_seconds = 60;
 		int16 drive = 0;
 		char name[32];
-		if (DiskFindVolumeForRefNum(DiskDrvrRefNum, &drive, name, sizeof(name))) {
+		const bool found = shared_owner
+			? DiskFindMountedVolumeForPath(image, DiskDrvrRefNum, &drive, name, sizeof(name))
+			: DiskFindVolumeForRefNum(DiskDrvrRefNum, &drive, name, sizeof(name));
+		if (found) {
 			fprintf(stderr, "[DISK-CLASSIC] MOUNTED drive=%d refnum=%d name='%s'\n",
 			        (int)drive, (int)DiskDrvrRefNum, name);
 			DiskDumpVolumeQueues("post-mount");
 			g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		} else if (time(NULL) - g_disk_classic_nw_installed_at >= mount_deadline_seconds) {
-			fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no VCB carries refnum %d after %ds\n",
-			        (int)DiskDrvrRefNum, mount_deadline_seconds);
+			if (shared_owner)
+				fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no matching backend-path drive VCB for '%s' after %ds\n",
+				        image, mount_deadline_seconds);
+			else
+				fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no VCB carries refnum %d after %ds\n",
+				        (int)DiskDrvrRefNum, mount_deadline_seconds);
 			DiskDumpVolumeQueues("mount-deadline");
 			g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		}
@@ -6822,15 +6983,52 @@ void ns_disk_classic_nw_install_tick(void)
 
 	DiskDumpVolumeQueues("pre-install");
 
-	if (extfs_probe)
+	if (shared_owner) {
+		if (!ns_shared_owner_begin(g_shared_owner, g_shared_owner_generation)) return;
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] INSTALLING generation=%u before Unix publication\n",
+			(unsigned)g_shared_owner_generation);
+	}
+	const uint32 owner_generation = g_shared_owner_generation;
+	if (extfs_probe && !shared_owner)
 		ns_disk_classic_extfs_probe("pre-install");
 
-	if (image != NULL && !DiskAttachHostVolume(image, read_only)) {
-		fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
-		return;
+	if (image != NULL) {
+		DiskVolumeState retained;
+		if (DiskVolumeStateForPath(image, &retained)) {
+			// Same-PID Restart retains the owned host file but clears guest
+			// registration. DiskOpen must enumerate that same entry, not try
+			// to open the image again or reuse a previous generation's DQE.
+			// read_only is effective: preserve a stricter RO fallback for an
+			// RW request, but never satisfy a requested RO policy with an RW
+			// handle. Named entries without a host window retain their handle;
+			// detach clears the path and window-open marks released handles.
+			if (DiskDriverIsOpen() || retained.installed || retained.drive != 0 ||
+			    retained.host_window || (read_only && !retained.read_only)) {
+				if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+				fprintf(stderr, "[DISK-CLASSIC] install ABORTED - retained startup "
+				        "volume is registered, held for host writes, or has incompatible protection\n");
+				return;
+			}
+			fprintf(stderr, "[DISK-CLASSIC] reusing retained startup image '%s' (%s); "
+			        "guest driver will register it anew\n", image,
+			        retained.read_only ? "read-only" : "read-write");
+		} else if (!DiskAttachHostVolume(image, read_only)) {
+			if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+			fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
+			return;
+		}
 	}
 
-	const uint32 stub = InstallDiskClassicNW();
+	const uint32 stub = shared_owner ? ns_disk_classic_install_at((int16)DiskRefNum, true)
+                                  : InstallDiskClassicNW();
+	if (shared_owner) {
+		if (owner_generation != g_shared_owner_generation) return;
+		if (!ns_shared_owner_finish(g_shared_owner, owner_generation, stub != 0)) return;
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] %s generation=%u handle=%08x dce=%08x stub=%08x\n",
+			stub ? "VERIFIED" : "FAILED", (unsigned)g_shared_owner_generation,
+			(unsigned)g_shared_owner.handle, (unsigned)g_shared_owner.dce, (unsigned)g_shared_owner.stub);
+	}
+
 	if (stub == 0) {
 		fprintf(stderr, "[DISK-CLASSIC] install FAILED - see the reason above\n");
 		return;
@@ -6839,15 +7037,14 @@ void ns_disk_classic_nw_install_tick(void)
 	        (unsigned)stub, (int)DiskDrvrRefNum, (unsigned)DiskIconAddr);
 	DiskDumpVolumeQueues("post-install");
 
-	if (extfs_probe)
+	if (extfs_probe && !shared_owner)
 		ns_disk_classic_extfs_probe("post-install");
 
 	if (image == NULL) {
-		// Nothing was attached, so there is no volume to watch for.  Reporting
-		// "NOT MOUNTED after 60s" here would name a mount failure that never
-		// had a candidate.
-		fprintf(stderr, "[DISK-CLASSIC] driver open with no volume; awaiting a runtime "
-		        "attach (#1012)\n");
+		// No named startup image to watch. Retained runtime volumes, if any,
+		// were enumerated by DiskOpen and use their normal mount callbacks.
+		fprintf(stderr, "[DISK-CLASSIC] driver open with no startup image; runtime "
+		        "volumes use normal mount callbacks (#1012)\n");
 		g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		return;
 	}
@@ -7334,6 +7531,13 @@ static time_t g_extfs_unit62_mounted_at = 0;
 
 void ns_extfs_disk_unit62_reset(void)
 {
+	++g_shared_owner_generation;
+	g_shared_owner_requested = -1;
+	g_shared_owner_sysv = 0;
+	if (ns_shared_disk_owner_requested())
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] RESET generation=%u\n", (unsigned)g_shared_owner_generation);
+	g_shared_owner = { NS_SHARED_OWNER_WAIT, g_shared_owner_generation, 0, 0, 0 };
+
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;
 	g_extfs_unit62_mounted_at = 0;
 	g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
@@ -7347,6 +7551,19 @@ void ns_extfs_disk_unit62_reset(void)
 
 void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 {
+	if (ns_shared_disk_owner_status(g_shared_owner_sysv) != NS_SHARED_OWNER_OFF) {
+		// One owner already serves the backend; the legacy empty-backend installer
+		// must never install or probe while Unix is still withheld.
+		static uint32 probed_generation = 0;
+		if (extfs_mounted && g_shared_owner.phase == NS_SHARED_OWNER_VERIFIED &&
+			probed_generation != g_shared_owner_generation) {
+			probed_generation = g_shared_owner_generation;
+			const char *probe = getenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
+			if (probe && atoi(probe) != 0) ns_disk_classic_extfs_probe("single-owner");
+		}
+		return;
+	}
+
 	static bool gate = false;
 	static int probe = 0;
 	static int delay_s = 0;
@@ -7527,6 +7744,28 @@ static NsVolumeRequest ns_vol_slots[NS_VOL_SLOTS];
 static pthread_mutex_t ns_vol_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ns_vol_cond = PTHREAD_COND_INITIALIZER;
 static uint64 ns_vol_idle_generation = 0;
+// CPU-thread-owned continuation; the mailbox remains owned across host timeouts.
+// A boot reset invalidates its tokens before the old guest execution is discarded.
+static bool ns_vol_servicing = false;
+static uint32 ns_vol_boot_generation = 1;
+static int ns_vol_mount_slot = -1;
+static int16 ns_vol_pending_mount = 0;
+static M68kRegisters ns_vol_mount_saved;
+static NsVolumeResult ns_vol_mount_result;
+static uint64 ns_vol_mount_started = 0;
+static uint32 ns_vol_mount_phase = 0;
+
+static bool ns_vol_mount_continuation_available(void)
+{
+#if EMULATED_PPC
+	if (!MachineProfileIsNewWorld() || !RomCompatIsV0228()) return false;
+	static const std::vector<uint8_t> stub = VolumeMountStubBytes(
+		M68K_EMUL_OPCODE_BASE + M68K_EMUL_SELECTOR_VOLUME_MOUNT);
+	return memcmp(ROMBaseHost + kVolumeMountStubOffset, &stub[0], stub.size()) == 0;
+#else
+	return false;
+#endif
+}
 
 static void ns_vol_lifecycle(const NsVolumeRequest &req, int slot, const char *phase)
 {
@@ -7576,7 +7815,12 @@ static uint64 ns_vol_now_ns(void)
 // came back -47 because the boot volume has files open).  Enumerating with
 // ioVolIndex = 1..N and comparing ioVDrvInfo can only ever answer for a volume
 // that really is on our drive.  Returns 0 - never a guess - when none is.
-static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size)
+// Positive synchronous PB result sentinel: unchanged means no measured receipt,
+// never noErr. Only diagnostic callers opt in; product resolver callers do not.
+static const int16 ns_probe_pending_result = 32767;
+
+static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size,
+                                     uint32 expected_generation = 0)
 {
 	if (name != NULL && name_size > 0)
 		name[0] = 0;
@@ -7591,8 +7835,15 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 		WriteMacInt16(pb + ioVRefNum, 0);
 		WriteMacInt16(pb + ns_vol_ioVolIndex, (uint16)index);
 		r.a[0] = pb;
+        if (expected_generation) WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 		Execute68kTrap(0xa207, &r);		// PBHGetVInfo()
-		if ((int16)ReadMacInt16(pb + ioResult) != noErr)
+        // Optional probe ownership only; ordinary product callers retain their
+        // existing resolver contract. Never inspect a discarded probe PB.
+        if (expected_generation && expected_generation != ns_vol_boot_generation)
+            return 0;
+        const int16 result = (int16)ReadMacInt16(pb + ioResult);
+        if (expected_generation && result == ns_probe_pending_result) return 0;
+		if (result != noErr)
 			break;
 		if ((int16)ReadMacInt16(pb + ns_vol_ioVDrvInfo) != drive)
 			continue;
@@ -7633,6 +7884,12 @@ static int16 ns_vol_unmount(int16 vrefnum)
 // delivery without manufacturing mount state or accepting damaged media.
 static int16 ns_vol_mount_drive(int16 drive)
 {
+	if (ns_vol_mount_continuation_available()) {
+		// The owning idle request stages just the drive. The guest allocates its
+		// PB after this EmulOp returns; no SheepVar pointer escapes its scope.
+		ns_vol_pending_mount = drive;
+		return noErr; // staged, not a PBMountVol result (no completion claim)
+	}
 	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
 	const uint32 pb = pb_var.addr();
 	for (unsigned i = 0; i < ns_vol_SIZEOF_HVolumeParam; i += 2)
@@ -7691,8 +7948,9 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 	out->outcome = NS_VOL_OK;
 	ns_vol_result_from_state(state, out);
 	const int16 mount_err = ns_vol_mount_drive(state.drive);
-	fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after attach\n",
-	        (int)state.drive, (int)mount_err);
+	if (ns_vol_pending_mount == 0)
+		fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after attach\n",
+		        (int)state.drive, (int)mount_err);
 	// Report only the attach here. The caller still polls the independently read
 	// VCB queue and never turns PBMountVol's return into an invented mount claim.
 }
@@ -7809,8 +8067,9 @@ static void ns_vol_execute_window_close(const char *path, NsVolumeResult *out)
 		DiskRepresentDrive(state.drive);
 	if (state.drive != 0) {
 		const int16 mount_err = ns_vol_mount_drive(state.drive);
-		fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after window close\n",
-		        (int)state.drive, (int)mount_err);
+		if (ns_vol_pending_mount == 0)
+			fprintf(stderr, "[DISK-VOL] PBMountVol drive=%d result=%d after window close\n",
+			        (int)state.drive, (int)mount_err);
 	}
 	// Re-presenting RE-READS; it never repairs (B4).  A successful re-present is
 	// not evidence the volume is healthy, and nothing here claims it is.
@@ -7923,8 +8182,34 @@ void NsVolumeRequestWindowClose(uint64 request_id, const char *path, unsigned ti
 	ns_vol_request(request_id, NS_VOL_REQ_WINDOW_CLOSE, path, false, timeout_ms, out);
 }
 
-void ns_disk_volume_service_tick(void)
+static void ns_vol_complete(int slot, const NsVolumeResult &result)
 {
+	pthread_mutex_lock(&ns_vol_mutex);
+	ns_vol_slots[slot].result = result;
+	ns_vol_slots[slot].done = true;
+	ns_vol_slots[slot].result.mailbox_completed = true;
+	ns_vol_lifecycle(ns_vol_slots[slot], slot, "completed");
+	if (ns_vol_slots[slot].abandoned) {
+		ns_vol_slots[slot].in_use = false;	// its caller gave up; free it here
+		ns_vol_slots[slot].result.mailbox_cleaned = true;
+		ns_vol_lifecycle(ns_vol_slots[slot], slot, "late-cleanup");
+	}
+	pthread_cond_broadcast(&ns_vol_cond);
+	pthread_mutex_unlock(&ns_vol_mutex);
+}
+
+void ns_disk_volume_service_tick(M68kRegisters *r)
+{
+	// Set before attach/driver registration, which can itself reenter idle.
+	if (ns_vol_servicing || ns_vol_mount_slot >= 0) return;
+#if EMULATED_PPC
+	// A nested Execute68k can reach idle without being our own reentry. Leave
+	// requests queued until an authentic depth-1 idle can own the continuation.
+	if (ns_vol_mount_continuation_available() && ns_m18_cpu_execute_depth() != 1)
+		return;
+#endif
+	ns_vol_servicing = true;
+	struct Guard { ~Guard() { ns_vol_servicing = false; } } guard;
 	for (;;) {
 		// Take one request out under the lock, then run it WITHOUT holding it:
 		// the guest traps below can take arbitrarily long, and an RPC thread
@@ -7960,11 +8245,30 @@ void ns_disk_volume_service_tick(void)
 		result.mailbox_slot = (int16)slot;
 		result.loss_boundary = "none";
 		const uint64 t0 = ns_vol_now_ns();
-		switch (kind) {
+		ns_vol_pending_mount = 0;
+		const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
+		if (owner_status != NS_SHARED_OWNER_OFF && owner_status != NS_SHARED_OWNER_VERIFIED) {
+			result.outcome = NS_VOL_NOT_INSTALLED;
+		} else switch (kind) {
 			case NS_VOL_REQ_ATTACH:       ns_vol_execute_attach(path, read_only, &result); break;
 			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, &result); break;
 			case NS_VOL_REQ_WINDOW_OPEN:  ns_vol_execute_window_open(path, &result); break;
 			case NS_VOL_REQ_WINDOW_CLOSE: ns_vol_execute_window_close(path, &result); break;
+		}
+		if (ns_vol_pending_mount != 0) {
+			ns_vol_mount_slot = slot;
+			ns_vol_mount_saved = *r;
+			ns_vol_mount_result = result;
+			ns_vol_mount_started = t0;
+			ns_vol_mount_phase = kVolumeMountFill;
+			r->d[3] = (uint32)(result.request_id >> 32);
+			r->d[4] = (uint32)result.request_id;
+			r->d[5] = ns_vol_boot_generation;
+			r->pc = ROMBase + kVolumeMountStubOffset;
+			fprintf(stderr, "[DISK-VOL] mount staged request=%llu generation=%u drive=%d continuation=%08x depth=1\n",
+			        (unsigned long long)result.request_id, ns_vol_boot_generation,
+			        (int)ns_vol_pending_mount, ns_vol_mount_saved.pc);
+			return;
 		}
 		const uint64 t1 = ns_vol_now_ns();
 		result.elapsed_ms = (uint32)((t1 > t0 ? t1 - t0 : 0) / 1000000ULL);
@@ -7976,18 +8280,7 @@ void ns_disk_volume_service_tick(void)
 		        result.volume_name, (unsigned)result.elapsed_ms);
 		fflush(stderr);
 
-		pthread_mutex_lock(&ns_vol_mutex);
-		ns_vol_slots[slot].result = result;
-		ns_vol_slots[slot].done = true;
-		ns_vol_slots[slot].result.mailbox_completed = true;
-		ns_vol_lifecycle(ns_vol_slots[slot], slot, "completed");
-		if (ns_vol_slots[slot].abandoned) {
-			ns_vol_slots[slot].in_use = false;	// its caller gave up; free it here
-			ns_vol_slots[slot].result.mailbox_cleaned = true;
-			ns_vol_lifecycle(ns_vol_slots[slot], slot, "late-cleanup");
-		}
-		pthread_cond_broadcast(&ns_vol_cond);
-		pthread_mutex_unlock(&ns_vol_mutex);
+		ns_vol_complete(slot, result);
 	}
 }
 
@@ -7998,7 +8291,8 @@ void ns_disk_volume_service_tick(void)
 //
 // DEFAULT OFF (NS_M18_DISK_VOLUME_PROBE_DIR unset). This is a measurement
 // surface for the e2e gate, not a product path, and it is deliberately narrow:
-// it can list a volume's root, stat a file, and hold one file open.
+// it can inspect a volume root and measure file/fork operations with at most
+// two retained references. It accepts no guest addresses or injected FS state.
 //
 // WHY IT HAS TO EXIST. Two of the acceptance criteria are statements about the
 // GUEST's view and cannot be measured from the host:
@@ -8029,7 +8323,17 @@ static char ns_probe_dir[512];
 static bool ns_probe_armed = false;
 static bool ns_probe_read_env = false;
 static long ns_probe_last_seq = -1;
-static int16 ns_probe_held_ref = 0;
+// Both oracle forks and legacy hold share these two slots. A reset discards
+// refs without a trap; an old numeric ref must never close a new boot's FCB.
+struct NsProbeHeldFork {
+    int16 ref = 0, drive = 0, vref = 0;
+    uint32 generation = 0;
+    bool close_failed = false;
+    char path[32] = {}, volume[32] = {};
+};
+static NsProbeHeldFork ns_probe_held[2];
+static bool ns_probe_servicing = false;
+static bool ns_probe_uncertain_ref = false;
 
 static void ns_probe_pstr(uint32 addr, const char *name)
 {
@@ -8047,15 +8351,23 @@ static void ns_probe_zero_pb(uint32 pb, unsigned size)
 		WriteMacInt16(pb + i, 0);
 }
 
+// Diagnostic commands share this reset token; definitions follow stat below.
+static bool ns_probe_epoch(uint32 generation, char *out, unsigned size);
+static bool ns_probe_completed(int16 result, bool mutating, char *out, unsigned size);
+
 // list <drive>: indexed enumeration of the volume root, through the guest's own
 // File Manager. This is what answers "does Mac OS see the host's file?".
 static void ns_probe_list(int drive, char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size)) return;
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
+		snprintf(out, out_size, "CANNOT-MEASURE volume-resolution-unavailable-drive-%d", drive);
 		return;
 	}
 	SheepVar pb_var(ns_probe_SIZEOF_HFileParam);
@@ -8078,8 +8390,12 @@ static void ns_probe_list(int drive, char *out, unsigned out_size)
 		WriteMacInt32(pb + ns_probe_ioDirID, 2);		// volume root
 		WriteMacInt16(pb + ns_probe_ioFDirIndex, (uint16)index);
 		r.a[0] = pb;
+		WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 		Execute68kTrap(0xa20c, &r);		// PBHGetFInfo()
-		if ((int16)ReadMacInt16(pb + ioResult) != noErr)
+		if (!ns_probe_epoch(generation, out, out_size)) return;
+        const int16 info_err = (int16)ReadMacInt16(pb + ioResult);
+        if (!ns_probe_completed(info_err, false, out, out_size)) return;
+		if (info_err != noErr)
 			break;
 		unsigned len = ReadMacInt8(name_var.addr());
 		if (len > 31) len = 31;
@@ -8099,11 +8415,15 @@ static void ns_probe_list(int drive, char *out, unsigned out_size)
 // stat <drive> <name>: does the guest see this root-level file, and how big?
 static void ns_probe_stat(int drive, const char *name, char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size)) return;
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
+		snprintf(out, out_size, "CANNOT-MEASURE volume-resolution-unavailable-drive-%d", drive);
 		return;
 	}
 	SheepVar pb_var(ns_probe_SIZEOF_HFileParam);
@@ -8117,54 +8437,181 @@ static void ns_probe_stat(int drive, const char *name, char *out, unsigned out_s
 	WriteMacInt16(pb + ns_probe_ioFDirIndex, 0);
 	M68kRegisters r;
 	r.a[0] = pb;
+	WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 	Execute68kTrap(0xa20c, &r);		// PBHGetFInfo()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
+    const int16 info_err = (int16)ReadMacInt16(pb + ioResult);
+    if (!ns_probe_completed(info_err, false, out, out_size)) return;
 	snprintf(out, out_size, "err=%d lglen=%u volume='%s'",
-	         (int)(int16)ReadMacInt16(pb + ioResult),
+	         (int)info_err,
 	         (unsigned)ReadMacInt32(pb + ns_probe_ioFlLgLen), volume_name);
 }
 
-// hold <drive> <name>: create if needed, then keep the file OPEN. This is what
-// makes PBUnmountVol answer -47 (B1) on demand.
-static void ns_probe_hold(int drive, const char *name, char *out, unsigned out_size)
+// New oracle verbs accept only representable root-leaf/full-path tokens. The
+// existing channel has no quoting, so spaces require a leaf plus explicit vRef.
+static bool ns_probe_name_ok(int drive, const char *name)
 {
-	if (ns_probe_held_ref != 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE already-holding-fileref-%d",
-		         (int)ns_probe_held_ref);
-		return;
-	}
-	char volume_name[32];
-	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
-	if (vrefnum == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
-		return;
-	}
-	SheepArray<SIZEOF_IOParam> pb_var;
-	SheepVar name_var(64);
-	const uint32 pb = pb_var.addr();
-	ns_probe_pstr(name_var.addr(), name);
-	M68kRegisters r;
+    const size_t n = strlen(name);
+    if (drive <= 0 || drive > 32767 || !n || n > 31) return false;
+    for (size_t i = 0; i < n; ++i)
+        if ((unsigned char)name[i] <= 32 || (unsigned char)name[i] > 126) return false;
+    return true;
+}
+// A root leaf is sufficient with the resolved vRef. If an absolute spelling is
+// supplied, it must name that same volume, never override the drive binding.
+static bool ns_probe_root_name(const char *name, const char *volume)
+{
+    const char *leaf = name;
+    const char *colon = strchr(name, ':');
+    if (colon) {
+        if ((size_t)(colon - name) != strlen(volume) || strncmp(name, volume, colon - name) ||
+            !colon[1] || strchr(colon + 1, ':')) return false;
+        leaf = colon + 1;
+    }
+    return strcmp(leaf, ".") && strcmp(leaf, "..") && !strchr(leaf, '/') && !strchr(leaf, '\\');
+}
+static bool ns_probe_epoch(uint32 generation, char *out, unsigned size)
+{
+    if (generation && generation == ns_vol_boot_generation) return true;
+    snprintf(out, size, "CANNOT-MEASURE generation-changed expected=%u current=%u",
+             (unsigned)generation, (unsigned)ns_vol_boot_generation);
+    return false;
+}
+static bool ns_probe_completed(int16 result, bool mutating, char *out, unsigned size)
+{
+    if (result != ns_probe_pending_result) return true;
+    if (mutating) ns_probe_uncertain_ref = true;
+    snprintf(out, size, "CANNOT-MEASURE unreturned-trap-result pending=%d", (int)result);
+    return false;
+}
+static bool ns_probe_slots_current(uint32 generation, char *out, unsigned size)
+{
+    if (ns_probe_uncertain_ref) {
+        snprintf(out, size, "CANNOT-MEASURE uncertain-probe-ref-until-reset"); return false;
+    }
+    for (const auto &held : ns_probe_held) {
+        if (held.ref && held.generation != generation) {
+            ns_probe_held[0] = {}; ns_probe_held[1] = {};
+            snprintf(out, size, "CANNOT-MEASURE stale-held-refs-discarded");
+            return false;
+        }
+        if (held.close_failed) {
+            snprintf(out, size, "CANNOT-MEASURE prior-close-failed-ref-%d", (int)held.ref);
+            return false;
+        }
+    }
+    return true;
+}
 
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt32(pb + ioNamePtr, name_var.addr());
-	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
-	WriteMacInt8(pb + ioVersNum, 0);
-	r.a[0] = pb;
-	Execute68kTrap(0xa008, &r);		// PBCreate() - dupFNErr is fine
-	const int16 create_err = (int16)ReadMacInt16(pb + ioResult);
+// create/delete <drive> <name>: actual HFS File Manager operations, no fallback
+// volume, synthetic lookup result, supplied guest pointer, or implicit open.
+static void ns_probe_file_op(int drive, const char *name, bool create, char *out, unsigned size)
+{
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_name_ok(drive, name)) {
+        snprintf(out, size, "CANNOT-MEASURE invalid-target"); return;
+    }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    char volume[32];
+    const int16 vref = ns_vol_vrefnum_for_drive((int16)drive, volume, sizeof(volume), generation);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    if (!vref) { snprintf(out, size, "CANNOT-MEASURE volume-resolution-unavailable-drive-%d", drive); return; }
+    if (!ns_probe_root_name(name, volume)) { snprintf(out, size, "CANNOT-MEASURE root-name-volume-mismatch"); return; }
+    SheepVar pb_var(ns_probe_SIZEOF_HFileParam), name_var(64);
+    const uint32 pb = pb_var.addr();
+    ns_probe_pstr(name_var.addr(), name);
+    ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+    WriteMacInt32(pb + ioNamePtr, name_var.addr());
+    WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+    WriteMacInt32(pb + ns_probe_ioDirID, 2);
+    M68kRegisters r = {};
+    r.a[0] = pb;
+    WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
+    Execute68kTrap(create ? 0xa208 : 0xa209, &r); // PBHCreate / PBHDelete
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 result = (int16)ReadMacInt16(pb + ioResult);
+    if (!ns_probe_completed(result, true, out, size)) return;
+    snprintf(out, size, "%s_err=%d vrefnum=%d generation=%u volume='%s'",
+             create ? "create" : "delete", (int)result, (int)vref, (unsigned)generation, volume);
+}
 
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt32(pb + ioNamePtr, name_var.addr());
-	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
-	WriteMacInt8(pb + ioPermssn, 3);	// fsRdWrPerm
-	WriteMacInt32(pb + ioMisc, 0);
-	r.a[0] = pb;
-	Execute68kTrap(0xa000, &r);		// PBOpen()
-	const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
-	if (open_err == noErr)
-		ns_probe_held_ref = (int16)ReadMacInt16(pb + ioRefNum);
-	snprintf(out, out_size, "create_err=%d open_err=%d fileref=%d volume='%s'",
-	         (int)create_err, (int)open_err, (int)ns_probe_held_ref, volume_name);
+// holdfork opens an existing file only. Legacy hold retains create+DF-open and
+// its reply shape, but shares the DF slot so no third owned FCB can be retained.
+static void ns_probe_hold_fork(int drive, const char *name, int fork, bool legacy,
+                               char *out, unsigned size)
+{
+    const uint32 generation = ns_vol_boot_generation;
+    if (fork < 0 || fork > 1 || !ns_probe_name_ok(drive, name)) {
+        snprintf(out, size, "CANNOT-MEASURE invalid-target-or-fork"); return;
+    }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    if (ns_probe_held[fork].ref) {
+        snprintf(out, size, "CANNOT-MEASURE already-holding-fileref-%d", (int)ns_probe_held[fork].ref); return;
+    }
+    char volume[32];
+    const int16 vref = ns_vol_vrefnum_for_drive((int16)drive, volume, sizeof(volume), generation);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    if (!vref) { snprintf(out, size, "CANNOT-MEASURE volume-resolution-unavailable-drive-%d", drive); return; }
+    if (!ns_probe_root_name(name, volume)) { snprintf(out, size, "CANNOT-MEASURE root-name-volume-mismatch"); return; }
+    const auto &other = ns_probe_held[1 - fork];
+    if (other.ref && (other.drive != drive || other.vref != vref || strcmp(other.path, name))) {
+        snprintf(out, size, "CANNOT-MEASURE held-forks-target-differs"); return;
+    }
+    SheepVar pb_var(ns_probe_SIZEOF_HFileParam), name_var(64);
+    const uint32 pb = pb_var.addr();
+    ns_probe_pstr(name_var.addr(), name);
+    M68kRegisters r = {};
+    int16 create_err = noErr;
+    if (legacy) {
+        ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+        WriteMacInt32(pb + ioNamePtr, name_var.addr());
+        WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+        r.a[0] = pb;
+        WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
+        Execute68kTrap(0xa008, &r); // legacy PBCreate, including dupFNErr behavior
+        if (!ns_probe_epoch(generation, out, size)) return;
+        create_err = (int16)ReadMacInt16(pb + ioResult);
+        if (!ns_probe_completed(create_err, true, out, size)) return;
+    }
+    ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+    WriteMacInt32(pb + ioNamePtr, name_var.addr());
+    WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+    WriteMacInt32(pb + ns_probe_ioDirID, 2);
+    WriteMacInt8(pb + ioPermssn, 3); // fsRdWrPerm, no fabricated fork contents
+    r.a[0] = pb;
+    WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
+    Execute68kTrap(legacy ? 0xa000 : fork ? 0xa20a : 0xa200, &r);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
+    if (!ns_probe_completed(open_err, true, out, size)) return;
+    if (open_err == noErr) {
+        const int16 ref = (int16)ReadMacInt16(pb + ioRefNum);
+        if (ref <= 0) {
+            ns_probe_uncertain_ref = true;
+            snprintf(out, size, "CANNOT-MEASURE nonpositive-success-refnum open_err=0 fileref=%d", (int)ref); return;
+        }
+        if (ref == ns_probe_held[1 - fork].ref) {
+            ns_probe_uncertain_ref = true;
+            snprintf(out, size, "CANNOT-MEASURE duplicate-success-refnum open_err=0 fileref=%d", (int)ref); return;
+        }
+        auto &held = ns_probe_held[fork];
+        held.ref = ref; held.drive = (int16)drive; held.vref = vref; held.generation = generation;
+        snprintf(held.path, sizeof(held.path), "%s", name);
+        snprintf(held.volume, sizeof(held.volume), "%s", volume);
+    }
+    if (legacy)
+        snprintf(out, size, "create_err=%d open_err=%d fileref=%d volume='%s'",
+                 (int)create_err, (int)open_err, (int)ns_probe_held[0].ref, volume);
+    else if (open_err != noErr)
+        snprintf(out, size, "open_err=%d fileref=NA fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)open_err, fork ? "rf" : "df", (int)vref, (unsigned)generation, volume);
+    else
+        snprintf(out, size, "open_err=%d fileref=%d fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)open_err, (int)ns_probe_held[fork].ref, fork ? "rf" : "df", (int)vref, (unsigned)generation, volume);
+}
+static void ns_probe_hold(int drive, const char *name, char *out, unsigned size)
+{
+    ns_probe_hold_fork(drive, name, 0, true, out, size);
 }
 
 // write <drive> <name> <payload>: create/open/write/close a tiny ASCII file through
@@ -8174,10 +8621,17 @@ static void ns_probe_hold(int drive, const char *name, char *out, unsigned out_s
 static void ns_probe_write(int drive, const char *name, const char *payload,
 	                       char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size) || !ns_probe_slots_current(generation, out, out_size)) return;
+    if (ns_probe_held[0].ref && ns_probe_held[1].ref) {
+        snprintf(out, out_size, "CANNOT-MEASURE held-ref-capacity"); return;
+    }
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
 	const size_t payload_len = strlen(payload);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0 || payload_len == 0 || payload_len > 63) {
 		snprintf(out, out_size, "CANNOT-MEASURE invalid-write-target-or-payload");
 		return;
@@ -8194,8 +8648,11 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
 	WriteMacInt8(pb + ioVersNum, 0);
 	r.a[0] = pb;
+	WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 	Execute68kTrap(0xa008, &r); // PBCreate(); fresh roots normally return noErr.
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 create_err = (int16)ReadMacInt16(pb + ioResult);
+	if (!ns_probe_completed(create_err, true, out, out_size)) return;
 	if (create_err != noErr && create_err != dupFNErr) {
 		snprintf(out, out_size, "create_err=%d open_err=NA write_err=NA close_err=NA wrote=0",
 		         (int)create_err);
@@ -8207,14 +8664,30 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
 	WriteMacInt8(pb + ioPermssn, 3); // fsRdWrPerm
 	r.a[0] = pb;
+	WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 	Execute68kTrap(0xa000, &r); // PBOpen()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
+	if (!ns_probe_completed(open_err, true, out, out_size)) return;
 	if (open_err != noErr) {
 		snprintf(out, out_size, "create_err=%d open_err=%d write_err=NA close_err=NA wrote=0",
 		         (int)create_err, (int)open_err);
 		return;
 	}
 	const int16 file_ref = (int16)ReadMacInt16(pb + ioRefNum);
+    if (file_ref <= 0) {
+        ns_probe_uncertain_ref = true;
+        snprintf(out, out_size, "CANNOT-MEASURE nonpositive-success-refnum open_err=0 fileref=%d", (int)file_ref); return;
+    }
+
+    // A malformed Open result must not transfer ownership of a retained hold
+    // to this transient write or cause its eventual Close to consume that ref.
+    if (file_ref == ns_probe_held[0].ref || file_ref == ns_probe_held[1].ref) {
+        ns_probe_uncertain_ref = true;
+        snprintf(out, out_size, "CANNOT-MEASURE duplicate-success-refnum create_err=%d open_err=0 fileref=%d",
+                 (int)create_err, (int)file_ref);
+        return;
+    }
 
 	ns_probe_zero_pb(pb, SIZEOF_IOParam);
 	WriteMacInt16(pb + ioRefNum, (uint16)file_ref);
@@ -8223,36 +8696,58 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt16(pb + ioPosMode, 1); // fsFromStart
 	WriteMacInt32(pb + ioPosOffset, 0);
 	r.a[0] = pb;
+	WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 	Execute68kTrap(0xa003, &r); // PBWrite()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 write_err = (int16)ReadMacInt16(pb + ioResult);
+	if (!ns_probe_completed(write_err, true, out, out_size)) return;
 	const uint32 written = ReadMacInt32(pb + ioActCount);
 
 	ns_probe_zero_pb(pb, SIZEOF_IOParam);
 	WriteMacInt16(pb + ioRefNum, (uint16)file_ref);
 	r.a[0] = pb;
+	WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
 	Execute68kTrap(0xa001, &r); // PBClose()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 close_err = (int16)ReadMacInt16(pb + ioResult);
+	if (!ns_probe_completed(close_err, true, out, out_size)) return;
+    if (close_err != noErr) ns_probe_uncertain_ref = true;
 	snprintf(out, out_size, "create_err=%d open_err=%d write_err=%d close_err=%d wrote=%u "
 	         "expected=%u volume='%s'", (int)create_err, (int)open_err, (int)write_err,
 	         (int)close_err, (unsigned)written, (unsigned)payload_len, volume_name);
 }
 
-static void ns_probe_release(char *out, unsigned out_size)
+static void ns_probe_release_fork(int fork, bool legacy, char *out, unsigned size)
 {
-	if (ns_probe_held_ref == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-held-file");
-		return;
-	}
-	SheepArray<SIZEOF_IOParam> pb_var;
-	const uint32 pb = pb_var.addr();
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt16(pb + ioRefNum, (uint16)ns_probe_held_ref);
-	M68kRegisters r;
-	r.a[0] = pb;
-	Execute68kTrap(0xa001, &r);		// PBClose()
-	snprintf(out, out_size, "close_err=%d fileref=%d",
-	         (int)(int16)ReadMacInt16(pb + ioResult), (int)ns_probe_held_ref);
-	ns_probe_held_ref = 0;
+    const uint32 generation = ns_vol_boot_generation;
+    if (fork < 0 || fork > 1) { snprintf(out, size, "CANNOT-MEASURE invalid-fork"); return; }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    const NsProbeHeldFork held = ns_probe_held[fork];
+    if (!held.ref) { snprintf(out, size, "CANNOT-MEASURE no-held-file"); return; }
+    SheepArray<SIZEOF_IOParam> pb_var;
+    const uint32 pb = pb_var.addr();
+    ns_probe_zero_pb(pb, SIZEOF_IOParam);
+    WriteMacInt16(pb + ioRefNum, (uint16)held.ref);
+    M68kRegisters r = {};
+    r.a[0] = pb;
+    WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);
+    Execute68kTrap(0xa001, &r); // only this slot's current-epoch owned ref
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 result = (int16)ReadMacInt16(pb + ioResult);
+    if (!ns_probe_completed(result, true, out, size)) return;
+    if (legacy)
+        snprintf(out, size, "close_err=%d fileref=%d", (int)result, (int)held.ref);
+    else
+        snprintf(out, size, "close_err=%d fileref=%d fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)result, (int)held.ref, fork ? "rf" : "df", (int)held.vref, (unsigned)generation, held.volume);
+    // A failed close can leave ownership ambiguous. Do not retry its numeric
+    // ref or reuse either slot until reset; the coordinator must abandon the run.
+    if (result == noErr) ns_probe_held[fork] = {};
+    else ns_probe_held[fork].close_failed = true;
+}
+static void ns_probe_release(char *out, unsigned size)
+{
+    ns_probe_release_fork(0, true, out, size);
 }
 
 static void ns_probe_publish(const char *body)
@@ -8282,8 +8777,12 @@ void ns_disk_volume_probe_tick(void)
 			        "(gate instrument, #1012)\n", ns_probe_dir);
 		}
 	}
-	if (!ns_probe_armed)
+	if (!ns_probe_armed || ns_probe_servicing)
 		return;
+    // Keep ownership even across nested Reset; only this outer destructor may
+    // release it. Otherwise a reset could admit a second command mid-trap.
+    ns_probe_servicing = true;
+    struct ProbeGuard { ~ProbeGuard() { ns_probe_servicing = false; } } probe_guard;
 
 	// ~20 Hz: fine enough to sequence against a host write without turning the
 	// idle seam into a stat() storm.
@@ -8300,21 +8799,40 @@ void ns_disk_volume_probe_tick(void)
 		return;
 	char line[512];
 	line[0] = 0;
-	if (fgets(line, sizeof(line), f) == NULL)
-		line[0] = 0;
+    const size_t line_bytes = fread(line, 1, sizeof(line) - 1, f);
+    const bool complete_file = fgetc(f) == EOF && !ferror(f);
+    line[line_bytes] = 0;
+    const bool single_line = complete_file && line_bytes > 0 && line[line_bytes - 1] == '\n' &&
+        !memchr(line, 0, line_bytes) && !memchr(line, '\n', line_bytes - 1);
 	fclose(f);
 
 	long seq = -1;
-	char verb[32], a1[64], a2[64], a3[64];
-	verb[0] = a1[0] = a2[0] = a3[0] = 0;
-	const int n = sscanf(line, "%ld %31s %63s %63s %63s", &seq, verb, a1, a2, a3);
+	char verb[32], a1[64], a2[64], a3[64], extra[2];
+	verb[0] = a1[0] = a2[0] = a3[0] = extra[0] = 0;
+	const int n = sscanf(line, "%ld %31s %63s %63s %63s %1s", &seq, verb, a1, a2, a3, extra);
 	if (n < 2 || seq <= ns_probe_last_seq)
 		return;
 	ns_probe_last_seq = seq;
 
 	char body[512];
 	body[0] = 0;
-	if (strcmp(verb, "list") == 0)
+    if (!single_line)
+        snprintf(body, sizeof(body), "CANNOT-MEASURE invalid-command-line");
+    else if (!strcmp(verb, "create") || !strcmp(verb, "delete") || !strcmp(verb, "holdfork") || !strcmp(verb, "releasefork")) {
+        char *end = NULL;
+        const long drive = strtol(a1, &end, 10);
+        const bool fork_hold = !strcmp(verb, "holdfork");
+        const bool fork_release = !strcmp(verb, "releasefork");
+        const int fork = !strcmp(fork_release ? a1 : a3, "df") ? 0 :
+                         !strcmp(fork_release ? a1 : a3, "rf") ? 1 : -1;
+        if ((fork_release && (n != 3 || fork < 0)) ||
+            (!fork_release && (n != (fork_hold ? 5 : 4) || !a1[0] || *end || drive <= 0 || drive > 32767 || (fork_hold && fork < 0))))
+            snprintf(body, sizeof(body), "CANNOT-MEASURE invalid-arguments");
+        else if (fork_release) ns_probe_release_fork(fork, false, body, sizeof(body));
+        else if (fork_hold) ns_probe_hold_fork((int)drive, a2, fork, false, body, sizeof(body));
+        else ns_probe_file_op((int)drive, a2, !strcmp(verb, "create"), body, sizeof(body));
+    }
+    else if (strcmp(verb, "list") == 0)
 		ns_probe_list(atoi(a1), body, sizeof(body));
 	else if (strcmp(verb, "stat") == 0)
 		ns_probe_stat(atoi(a1), a2, body, sizeof(body));
@@ -8337,4 +8855,81 @@ void ns_disk_volume_probe_tick(void)
 	fprintf(stderr, "[DISK-PROBE] %s\n", ack);
 	fflush(stderr);
 	ns_probe_publish(ack);
+}
+
+// Host-only steps from the ROM mount stub. The request, generation, phase,
+// exact callback PC and stack position must all name the active continuation.
+// A stale callback may never complete or release a newer mailbox owner.
+void ns_disk_volume_mount_step(M68kRegisters *r)
+{
+	const uint32 step = r->d[1];
+	const uint64 request = ((uint64)r->d[3] << 32) | r->d[4];
+	const bool valid =
+#if EMULATED_PPC
+		ns_m18_cpu_execute_depth() == 1 &&
+#endif
+		VolumeMountOwnsStep(ns_vol_mount_slot >= 0,
+		ns_vol_mount_phase, step, r->d[2], ns_vol_mount_result.request_id,
+		request, ns_vol_boot_generation, r->d[5], ROMBase, r->pc,
+		ns_vol_mount_saved.a[7], r->a[7]);
+	if (!valid) {
+		fprintf(stderr, "[DISK-VOL] refused mount continuation step=%u request=%llu generation=%u pc=%08x\n",
+		        step, (unsigned long long)request, r->d[5], r->pc);
+		// A2 may name a prior heap generation. Merely returning D0=0 would
+		// run the stub's DisposePtr path with that unowned pointer.
+		VolumeMountRedirectRefusal(ROMBase, r->pc);
+		return;
+	}
+	if (step == kVolumeMountFill) {
+		// NewPtrSysClear authored the PB's zero fields. Only ioVRefNum is
+		// supplied here; the guest File Manager alone authors completion/VCB.
+		uint8 *drive = r->a[0] && r->a[0] <= UINT32_MAX - ns_vol_SIZEOF_HVolumeParam
+			? vm_guest_buffer_host_access_ex(r->a[0] + ioVRefNum, 2,
+			    VMGB_ACCESS_WRITE, NULL, NULL, NULL) : NULL;
+		const bool ok = drive != NULL && r->a[0] == r->a[2];
+		if (ok) {
+			drive[0] = (uint16)ns_vol_pending_mount >> 8;
+			drive[1] = (uint16)ns_vol_pending_mount;
+		}
+		fprintf(stderr, "[DISK-VOL] mount fill request=%llu generation=%u pc=%08x pb=%08x drive=%d copied=%d depth=1\n",
+		        (unsigned long long)request, ns_vol_boot_generation, r->pc,
+		        r->a[0], (int)ns_vol_pending_mount, (int)ok);
+		ns_vol_mount_result.os_err = ok ? 0 : (r->a[0] ? -50 : -108);
+		r->d[0] = ok ? 1 : 0;
+		ns_vol_mount_phase = ok ? kVolumeMountDone : kVolumeMountFinish;
+	} else if (step == kVolumeMountDone) {
+		ns_vol_mount_result.os_err = (int16)r->d[0]; // authentic PBMountVol return
+		ns_vol_mount_phase = kVolumeMountFinish;
+	} else {
+		const int slot = ns_vol_mount_slot;
+		const uint64 now = ns_vol_now_ns();
+		ns_vol_mount_result.elapsed_ms = (uint32)((now > ns_vol_mount_started ?
+			now - ns_vol_mount_started : 0) / 1000000ULL);
+		fprintf(stderr, "[DISK-VOL] mount finished request=%llu drive=%d result=%d\n",
+		        (unsigned long long)request, (int)ns_vol_pending_mount,
+		        (int)ns_vol_mount_result.os_err);
+		*r = ns_vol_mount_saved;
+		ns_vol_complete(slot, ns_vol_mount_result);
+		ns_vol_mount_slot = -1;
+		ns_vol_pending_mount = 0;
+	}
+}
+
+void ns_disk_volume_mount_reset(void)
+{
+	++ns_vol_boot_generation;
+	if (ns_vol_boot_generation == 0) ++ns_vol_boot_generation;
+    // Guest reset invalidates FCB numbers; deliberately do not PBClose them.
+    ns_probe_held[0] = {}; ns_probe_held[1] = {};
+    ns_probe_uncertain_ref = false;
+	if (ns_vol_mount_slot >= 0) {
+		// Restart discards the old guest heap and continuation. Wake a live
+		// caller or clean an abandoned owner; do not dispose an old-heap PB.
+		ns_vol_mount_result.outcome = NS_VOL_TIMEOUT;
+		ns_vol_mount_result.loss_boundary = "guest-restarted";
+		ns_vol_complete(ns_vol_mount_slot, ns_vol_mount_result);
+	}
+	ns_vol_mount_slot = -1;
+	ns_vol_pending_mount = 0;
+	ns_vol_servicing = false;
 }

@@ -466,6 +466,58 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(path, system.resolve())
         self.assertTrue(info.ata_ready)
 
+    def test_import_preflight_reads_original_but_launch_still_requires_write(self):
+        system = self.root / "Installed Mac Ω with spaces.dsk"
+        original = apm.wrap_hfs_with_driver(
+            bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True)
+        system.write_bytes(original)
+        system.chmod(0o444)
+        self.addCleanup(system.chmod, 0o644)
+        args = Args(profile="newworld-native-product-v0228")
+        args.import_source = str(system)
+        with mock.patch.object(sheep_cli, "preflight_boot", return_value=object()) as check:
+            with redirect_stdout(StringIO()):
+                self.assertEqual(sheep_cli.cmd_preflight(args), 0)
+            self.assertEqual(check.call_count, 1, "source admission must still run profile preflight")
+        self.assertEqual(system.read_bytes(), original)
+        self.assertEqual(system.stat().st_mode & 0o777, 0o444)
+        for validator in (sheep_cli.target_path, sheep_cli.system_path, sheep_cli.exchange_path):
+            with self.subTest(validator=validator.__name__), self.assertRaisesRegex(ValueError, "not writable"):
+                validator(str(system))
+
+    def test_import_source_refuses_locked_and_invalid_media(self):
+        locked = self.root / "locked.dsk"
+        locked.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="Locked"), ata_driver.driver_image(), writable=False))
+        random_disk = self.make("invalid-import.dsk", size=4096)
+        for path in (locked, random_disk):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                sheep_cli.system_path(str(path), import_source=True)
+
+    def test_import_source_cannot_be_forwarded_to_boot(self):
+        for tail in (["--import-source", "/unowned.dsk"],
+                     ["--import-source=/unowned.dsk"],
+                     ["--", "--import-source", "/unowned.dsk"]):
+            with self.subTest(tail=tail), mock.patch.object(sheep_cli, "cmd_boot") as boot:
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as stopped:
+                    sheep_cli.main(["boot", "--profile", "newworld-native-product-v0228", *tail])
+                self.assertEqual(stopped.exception.code, 2)
+                boot.assert_not_called()
+
+    def test_import_source_cannot_mix_with_launch_storage(self):
+        args = Args(system="/owned.dsk")
+        args.import_source = "/source.dsk"
+        with redirect_stderr(StringIO()), mock.patch.object(sheep_cli, "preflight_boot") as check:
+            self.assertEqual(sheep_cli.cmd_preflight(args), 2)
+        check.assert_not_called()
+
+    def test_import_source_rejects_empty_selector_before_default_media(self):
+        args = Args()
+        args.import_source = ""
+        with redirect_stderr(StringIO()), mock.patch.object(sheep_cli, "apply_implicit_default") as default:
+            self.assertEqual(sheep_cli.cmd_preflight(args), 2)
+        default.assert_not_called()
+
     def test_exchange_disk_is_writable_device_one_and_disables_empty_atapi(self):
         system = self.root / "system.dsk"
         exchange = self.root / "exchange.dsk"

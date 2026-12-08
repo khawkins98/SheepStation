@@ -132,6 +132,49 @@ class GuestProbe:
             raise ValueError("probe write payload must be 1..63 non-whitespace ASCII bytes")
         return self.call("write", drive, name, text, timeout=timeout)
 
+    @staticmethod
+    def _fork_target(drive: int, name: str) -> None:
+        try:
+            raw = name.encode("ascii")
+        except (AttributeError, UnicodeEncodeError) as exc:
+            raise ValueError("probe target must be an ASCII root name") from exc
+        if (type(drive) is not int or not 1 <= drive <= 32767 or not 1 <= len(raw) <= 31
+                or any(byte <= 32 or byte > 126 for byte in raw)):
+            raise ValueError("probe target must use drive 1..32767 and 1..31 non-whitespace ASCII bytes")
+        parts = name.split(":")
+        if (len(parts) > 2 or any(not part for part in parts) or parts[-1] in (".", "..")
+                or "/" in parts[-1] or "\\" in parts[-1]):
+            raise ValueError("probe target must be one root leaf, optionally prefixed by its exact volume name")
+
+    def _fork_call(self, verb: str, *args: object, timeout: float) -> ProbeReply:
+        reply = self.call(verb, *args, timeout=timeout)
+        if reply.verb != verb:
+            raise ProbeUnavailable(f"probe replied with {reply.verb!r}, expected {verb!r}")
+        return reply
+
+    def create_file(self, drive: int, name: str, timeout: float = 30.0) -> ProbeReply:
+        """Actual PBHCreate at the resolved volume root; does not open a fork."""
+        self._fork_target(drive, name)
+        return self._fork_call("create", drive, name, timeout=timeout)
+
+    def delete_file(self, drive: int, name: str, timeout: float = 30.0) -> ProbeReply:
+        """Actual PBHDelete; its signed result is data, never inferred from absence."""
+        self._fork_target(drive, name)
+        return self._fork_call("delete", drive, name, timeout=timeout)
+
+    def hold_fork(self, drive: int, name: str, fork: str, timeout: float = 30.0) -> ProbeReply:
+        """Open an existing DF/RF in one of two bounded guest-owned slots."""
+        self._fork_target(drive, name)
+        if fork not in ("df", "rf"):
+            raise ValueError("fork must be df or rf")
+        return self._fork_call("holdfork", drive, name, fork, timeout=timeout)
+
+    def release_fork(self, fork: str, timeout: float = 30.0) -> ProbeReply:
+        """Close only this fork's retained current-generation ref; no supplied refnum."""
+        if fork not in ("df", "rf"):
+            raise ValueError("fork must be df or rf")
+        return self._fork_call("releasefork", fork, timeout=timeout)
+
     def release(self, timeout: float = 30.0) -> ProbeReply:
         return self.call("release", timeout=timeout)
 

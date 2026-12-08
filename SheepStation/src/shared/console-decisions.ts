@@ -29,24 +29,26 @@ export function renderConsoleCloseDecision(
   const includeRestart = Boolean(options?.canRestart);
   return `
       <div class="modal-panel console-close-panel">
-        <div class="console-close-panel__copy">
-          <span class="console-close-panel__eyebrow">${escapeHtml(vmName)} is running</span>
-          <h2 id="console-close-title">What should this Mac do?</h2>
-          <p id="console-close-description">Closing this window does not have to turn the Mac off. You can leave it running, shut it down safely from Mac OS, or force it to stop.</p>
-        </div>
-        <div class="console-close-panel__choices">
-          <button class="console-close-choice console-close-choice--primary" data-close-decision="keep-running">
-            <strong>Close Window &amp; Keep Running</strong><span>Close only this display. In Mac List, select this Mac and choose Open Mac to return.</span>
-          </button>
-          ${includeRestart ? `<button class="console-close-choice" data-close-decision="restart">
-            <strong>Restart &amp; Keep Open</strong><span>Ask Mac OS to close its files and restart in place.</span>
-          </button>` : ""}
-          <button class="console-close-choice" data-close-decision="shutdown">
-            <strong>Shut Down &amp; Close</strong><span>Ask Mac OS to shut down, so it can close its files and disks first.</span>
-          </button>
-          <button class="console-close-choice console-close-choice--danger" data-close-decision="force-stop">
-            <strong>Force Stop &amp; Close</strong><span>Stop the Mac immediately, like pulling the plug. Unsaved work on the Mac may be lost.</span>
-          </button>
+        <div class="console-close-panel__body">
+          <div class="console-close-panel__copy">
+            <span class="console-close-panel__eyebrow">${escapeHtml(vmName)} is running</span>
+            <h2 id="console-close-title">What should this Mac do?</h2>
+            <p id="console-close-description">Closing this window does not have to turn the Mac off. You can leave it running, shut it down safely from Mac OS, or force it to stop.</p>
+          </div>
+          <div class="console-close-panel__choices">
+            <button class="console-close-choice console-close-choice--primary" data-close-decision="keep-running">
+              <strong>Close Window &amp; Keep Running</strong><span>Close only this display. In Mac List, select this Mac and choose Open Mac to return.</span>
+            </button>
+            ${includeRestart ? `<button class="console-close-choice" data-close-decision="restart">
+              <strong>Restart &amp; Keep Open</strong><span>Ask Mac OS to close its files and restart in place.</span>
+            </button>` : ""}
+            <button class="console-close-choice" data-close-decision="shutdown">
+              <strong>Shut Down &amp; Close</strong><span>Ask Mac OS to shut down, so it can close its files and disks first.</span>
+            </button>
+            <button class="console-close-choice console-close-choice--danger" data-close-decision="force-stop">
+              <strong>Force Stop &amp; Close</strong><span>Stop the Mac immediately, like pulling the plug. Unsaved work on the Mac may be lost.</span>
+            </button>
+          </div>
         </div>
         <div class="console-close-panel__footer">
           <button class="btn btn-secondary" data-close-decision="cancel">Cancel</button>
@@ -58,23 +60,25 @@ export function renderConsoleCloseDecision(
 export function renderConsolePowerDecision(vmName: string, canRestart = true): string {
   return `
       <div class="modal-panel console-close-panel">
-        <div class="console-close-panel__copy">
-          <span class="console-close-panel__eyebrow">${escapeHtml(vmName)} is running</span>
-          <h2 id="console-power-title">Power</h2>
-          <p id="console-power-description">${canRestart
-            ? "Restart or shut down through Mac OS, so it can close its files and disks first. Use Force Stop only when the Mac does not respond."
-            : "Shut down through Mac OS, so it can close its files and disks first. Use Force Stop only when the Mac does not respond."}</p>
-        </div>
-        <div class="console-close-panel__choices">
-          ${canRestart ? `<button class="console-close-choice" data-power-decision="restart">
-            <strong>Restart</strong><span>Ask Mac OS to close its files and restart in place inside this window.</span>
-          </button>` : ""}
-          <button class="console-close-choice" data-power-decision="shutdown">
-            <strong>Shut Down</strong><span>Ask Mac OS to close its files and disks, then turn off.</span>
-          </button>
-          <button class="console-close-choice console-close-choice--danger" data-power-decision="force-stop">
-            <strong>Force Stop</strong><span>Stop the Mac immediately, like pulling the plug. Unsaved work on the Mac may be lost.</span>
-          </button>
+        <div class="console-close-panel__body">
+          <div class="console-close-panel__copy">
+            <span class="console-close-panel__eyebrow">${escapeHtml(vmName)} is running</span>
+            <h2 id="console-power-title">Power</h2>
+            <p id="console-power-description">${canRestart
+              ? "Restart or shut down through Mac OS, so it can close its files and disks first. Use Force Stop only when the Mac does not respond."
+              : "Shut down through Mac OS, so it can close its files and disks first. Use Force Stop only when the Mac does not respond."}</p>
+          </div>
+          <div class="console-close-panel__choices">
+            ${canRestart ? `<button class="console-close-choice" data-power-decision="restart">
+              <strong>Restart</strong><span>Ask Mac OS to close its files and restart in place inside this window.</span>
+            </button>` : ""}
+            <button class="console-close-choice" data-power-decision="shutdown">
+              <strong>Shut Down</strong><span>Ask Mac OS to close its files and disks, then turn off.</span>
+            </button>
+            <button class="console-close-choice console-close-choice--danger" data-power-decision="force-stop">
+              <strong>Force Stop</strong><span>Stop the Mac immediately, like pulling the plug. Unsaved work on the Mac may be lost.</span>
+            </button>
+          </div>
         </div>
         <div class="console-close-panel__footer">
           <button class="btn btn-secondary" data-power-decision="cancel">Cancel</button>

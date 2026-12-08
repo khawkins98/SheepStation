@@ -35,4 +35,4 @@ ATA_IMAGE=disk-ata-904
 # The cutover record is a property of the ROM, so it matches the sibling v0213 profile exactly;
 # the System-dependent half is [SYSV] osVersion=0x0904. The remaining markers are the parent's
 # lifecycle contract, restated in full because the format has no per-key override.
-EXPECT='[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, writes=1823, runtime publications=9, legacy-mutators=skipped, identity=b8d0b672, adb=502fd750/50010b96, ticks-r24=500131a2, exc=1:50317f24-50317f40/5031f8a8-5031f8d4, sony=00000000;;[SYSV] osVersion=0x0904;;[READY] desktop settled;;[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.;;[DUMP-DONE] atexit dumps complete'
+EXPECT='[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, writes=1824, runtime publications=9, legacy-mutators=skipped, identity=b8d0b672, adb=502fd750/50010b96, ticks-r24=500131a2, exc=1:50317f24-50317f40/5031f8a8-5031f8d4, sony=00000000;;[SYSV] osVersion=0x0904;;[READY] desktop settled;;[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.;;[DUMP-DONE] atexit dumps complete'

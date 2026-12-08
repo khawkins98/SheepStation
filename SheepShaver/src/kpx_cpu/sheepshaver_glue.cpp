@@ -4135,11 +4135,53 @@ struct NsSystemInfoPublication {
 	bool matches;
 };
 
+static bool ns_m18_sysinfo_ram_span(uint32 address, uint32 bytes)
+{
+	return address >= (uint32)RAMBase &&
+	        (uint64_t)address + bytes <= (uint64_t)RAMBase + RAMSize;
+}
+
+static bool ns_m18_sysinfo_source_context(uint32 sdr1, uint32 &kdp, uint32 &irp)
+{
+	kdp = ns_nk_live_kdp_base(sdr1);
+	if (!kdp || kdp == (uint32)KernelDataAddr || kdp < 0x20u ||
+	    !ns_m18_sysinfo_ram_span(kdp - 0x20u, 4u))
+		return false;
+	irp = vm_phys_read_memory_4(kdp - 0x20u);
+	return true;
+}
+
+static bool ns_m18_sysinfo_physical_source(uint32 source)
+{
+	uint32 kdp = 0, irp = 0;
+	// On the CPU lane the mtspr-SDR1 mirror is updated before this seam.
+	// A stale source from another NK layout must fail this current-owner match.
+	if (!ns_m18_sysinfo_source_context(pml_live_get_sdr1(), kdp, irp) ||
+	    !ns_m18_sysinfo_ram_span(source, 12u))
+		return false;
+	if (irp)
+		return kdp >= 0xa000u && irp == kdp - 0xa000u &&
+		        ns_irp_redirect_live_pa_valid(irp, (uint32)RAMBase, (uint32)RAMSize) &&
+		        source == irp + 0xdc0u;
+	const uint32 rom_virt = TrampolineRomVirt();
+	return TrampolineLoaderRan() && rom_virt != 0 &&
+	        ReadMacInt32(rom_virt + 0x310004u) == 0x02130009u &&
+	        (uint64_t)kdp + 0xce0u == source;
+}
+
 static bool ns_m18_publish_sysinfo_prefix(uint32 source, uint32 destination,
                                          NsSystemInfoPublication &publication)
 {
+	// The admitted live IRP/KDP record is physical. After StartVM, its numeric
+	// address is also paged logical RAM and may be nonresident or map elsewhere,
+	// regardless of configured RAM capacity.
+	// Requalify against the current NK on every use, including first idle; this
+	// does not admit arbitrary physical reads or relax the logical HLE fail-stop.
+	if (!ns_m18_sysinfo_physical_source(source))
+		return false;
 	const NsSystemInfoPrefix live = {
-		ReadMacInt32(source), ReadMacInt32(source + 4u), ReadMacInt32(source + 8u)
+		vm_phys_read_memory_4(source), vm_phys_read_memory_4(source + 4u),
+		vm_phys_read_memory_4(source + 8u)
 	};
 	if (!NewWorldSystemInfoPrefixValidFor(RAMSize, live.physical, live.usable, live.logical))
 		return false;
@@ -4148,8 +4190,7 @@ static bool ns_m18_publish_sysinfo_prefix(uint32 source, uint32 destination,
 	WriteMacInt32(destination + 4u, live.usable);
 	WriteMacInt32(destination + 8u, live.logical);
 	auto *arena = (uint32 *)(uintptr_t)(ns_m18_natmem_emu_base + destination);
-	const bool arena_copied = NsRepairSystemInfoArenaPrefix(arena, live,
-	        [source] { return Mac2HostAddr(source); });
+	const bool arena_copied = NsRepairSystemInfoArenaPrefix(arena, live);
 
 	// Keep both postchecks. The host accessor can resolve to a different frame
 	// after the guest enters the first-idle HLE path.
@@ -4168,9 +4209,8 @@ static void ns_m18_sysinfo_publish(uint32 sdr1)
 	if (ns_m18_sysinfo_published || !ns_m18_irp_alias_enabled()) return;
 	if (!ns_m18_natmem_emu_base) return;
 
-	const uint32 live_kdp = ns_nk_live_kdp_base(sdr1);
-	if (!live_kdp || live_kdp == (uint32)KernelDataAddr) return;
-	const uint32 live_irp = ReadMacInt32(live_kdp - 0x20u);
+	uint32 live_kdp = 0, live_irp = 0;
+	if (!ns_m18_sysinfo_source_context(sdr1, live_kdp, live_irp)) return;
 
 	/* Later ROMs publish the completed record at live IRP+0xdc0. v02.13 uses
 	 * the older 0x7000-byte KDP layout and leaves [live KDP-0x20] zero; its

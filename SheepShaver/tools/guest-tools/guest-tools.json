@@ -195,7 +195,7 @@
     {
       "id": "guest-system-report",
       "name": "Guest System Report",
-      "version": 1,
+      "version": 2,
       "description": "Writes a read-only summary of Mac OS, memory, display, network, volumes, and time zone settings on the Desktop.",
       "folder": "Guest System Report",
       "wizard_order": 50,
