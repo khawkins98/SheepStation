@@ -1222,7 +1222,9 @@ fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
         }
         if native {
             if request.target_disk_mode == "existing" {
-                run_native_newworld_preflight(None, None, Some(source), None, Some(&env))?;
+                // Creation rechecks the same read-only original as selection;
+                // writable launch admission applies only to the later owned copy.
+                run_system_import_preflight(source, &env)?;
             } else {
                 run_native_newworld_preflight(Some(source), None, None, None, Some(&env))?;
             }
@@ -1643,19 +1645,14 @@ fn build_system_import_preflight_command(
     Ok(command)
 }
 
-#[tauri::command]
-fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) -> Result<vm::ImportPlan, String> {
-    let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
-        Some(rom) => resolve_rom_file(rom)?,
-        None => resolve_media_rom(&path)?,
-    };
+fn run_system_import_preflight(source: &str, env_vars: &HashMap<String, String>) -> Result<(), String> {
     let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
     let emulator = find_emulator_binary()?;
     let mut command = build_system_import_preflight_command(
         &sheep,
         &emulator,
-        &path,
-        &media_rom_env(&binding)?,
+        source,
+        env_vars,
     )?;
     let check = command
         .output()
@@ -1667,6 +1664,16 @@ fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) ->
             String::from_utf8_lossy(&check.stderr)
         ).trim().to_string());
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) -> Result<vm::ImportPlan, String> {
+    let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
+        Some(rom) => resolve_rom_file(rom)?,
+        None => resolve_media_rom(&path)?,
+    };
+    run_system_import_preflight(&path, &media_rom_env(&binding)?)?;
     vm::import_plan(&path)
 }
 
@@ -9692,6 +9699,113 @@ mod main_tests {
             "runtime_optical_media": "/other.iso"
         }));
         assert_eq!(super::media_rom_source(&profile).unwrap(), "/combined.dsk");
+    }
+
+    #[test]
+    fn create_vm_import_uses_readable_original_and_publishes_writable_copy() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::create_vm_import_uses_readable_original_and_publishes_writable_copy_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated creation with process-wide launcher environment"]
+    fn create_vm_import_uses_readable_original_and_publishes_writable_copy_isolated_worker() {
+        let root = std::env::temp_dir().join(format!("ss-create-import-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let library = root.join("library");
+        fs::create_dir(&library).unwrap();
+        let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
+        let real_sheep = tools.join("sheep");
+        let source = root.join("Installed Mac Ω with spaces.dsk");
+        let bare = root.join("fixture.hfs");
+        let mut bytes = vec![0u8; 24 * 512];
+        bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+        bytes[1024..1026].copy_from_slice(b"BD");
+        bytes[1024 + 0x24] = 7;
+        bytes[1024 + 0x25..1024 + 0x2c].copy_from_slice(b"Fixture");
+        bytes[1024 + 0x5c..1024 + 0x60].copy_from_slice(&2u32.to_be_bytes());
+        fs::write(&bare, bytes).unwrap();
+        let wrapped = std::process::Command::new(&real_sheep)
+            .args(["media", "wrap"]).arg(&bare).arg("--output").arg(&source)
+            .arg("--writable").output().unwrap();
+        assert!(wrapped.status.success(), "{}", String::from_utf8_lossy(&wrapped.stderr));
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        let original = fs::read(&source).unwrap();
+        let rom = root.join("fixture.rom");
+        fs::write(&rom, b"synthetic ROM identity fixture, never executed").unwrap();
+        fs::write(root.join("rom.json"), serde_json::to_vec(&serde_json::json!({
+            "path": rom, "family": "v02.28", "asset": "rom-newworld-922",
+            "sha256": "synthetic-test", "md5": "synthetic-test", "source_path": source,
+            "source_size": original.len(), "source_mtime_ns": 1, "filesystem": "hfs",
+            "catalog_path": "ROM", "partition_index": 6,
+            "partition_offset_bytes": 512, "partition_size_bytes": 512
+        })).unwrap()).unwrap();
+        // Stub only ROM identity and host asset/build readiness. Storage inspection,
+        // CLI argument parsing, Tauri creation and copy publication remain production code.
+        let script = format!(r#"#!{python}
+import importlib.machinery, importlib.util, json, os, pathlib, sys
+from unittest import mock
+root = pathlib.Path(__file__).parent
+tools = pathlib.Path({tools})
+sys.path.insert(0, str(tools))
+with (root / 'calls.jsonl').open('a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
+if sys.argv[1] == 'rom-from-media':
+    print((root / 'rom.json').read_text())
+    sys.exit(0)
+spec = importlib.util.spec_from_loader('import_cli', importlib.machinery.SourceFileLoader('import_cli', str(tools / 'sheep')))
+cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cli)
+if sys.argv[1] == 'preflight':
+    assert os.environ.get('NS_SHEEP_ROM_NEWWORLD_922') == json.loads((root / 'rom.json').read_text())['path']
+    with mock.patch.object(cli, 'preflight_boot', return_value=None if (root / 'refuse').exists() else object()):
+        sys.exit(cli.main(sys.argv[1:]))
+sys.exit(cli.main(sys.argv[1:]))
+"#, python = crate::python_runtime::interpreter().display(),
+            tools = serde_json::to_string(&tools).unwrap());
+        let sheep = root.join("sheep");
+        fs::write(&sheep, &script).unwrap();
+        fs::set_permissions(&sheep, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = root.join("SheepShaver");
+        crate::vm::write_test_script(&engine, "#!/bin/sh\nexit 99\n");
+        std::env::set_var("NS_SHEEP_CLI", &sheep);
+        std::env::set_var("NS_SLOT_BINARY", &engine);
+        crate::vm::test_with_library_root(&library, || {
+            let plan = super::preflight_newworld_system_disk(source.to_string_lossy().into_owned(), None).unwrap();
+            assert!(plan.can_complete_safely);
+            let request = || serde_json::from_value::<crate::vm::CreateVmRequest>(serde_json::json!({
+                "name": "Imported Mac", "romPath": "", "ramMb": 256, "osTarget": "macos922",
+                "machineTarget": "newworld", "diskMode": "existing", "diskSizeGb": 0,
+                "diskPath": "", "cdPath": "", "screen": "win/800/600",
+                "targetDiskMode": "existing", "targetDiskPath": source,
+                "confirmedFullCopy": true, "nativeNvram": false
+            })).unwrap();
+            fs::write(root.join("refuse"), b"refuse before creation").unwrap();
+            assert!(super::create_vm(request()).is_err());
+            assert!(crate::vm::list_profiles().is_empty());
+            assert_eq!(fs::read_dir(&library).unwrap().count(), 0, "refused preflight must not allocate a bundle or manifest");
+            fs::remove_file(root.join("refuse")).unwrap();
+            let profile = super::create_vm(request()).expect("actual Tauri create orchestration must accept the read-only original");
+            let managed = std::path::PathBuf::from(profile.system_disk.as_ref().unwrap());
+            assert_ne!(managed, source);
+            assert_eq!(fs::read(&managed).unwrap(), original);
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+            std::fs::OpenOptions::new().read(true).write(true).open(&managed).unwrap();
+            assert_eq!(crate::vm::list_profiles().len(), 1);
+            assert!(!managed.parent().unwrap().join(".system.dsk.importing").exists());
+            let calls: Vec<Vec<String>> = fs::read_to_string(root.join("calls.jsonl")).unwrap()
+                .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let preflights: Vec<_> = calls.iter().filter(|args| args[0] == "preflight").collect();
+            assert_eq!(preflights.len(), 3, "selection, refused creation, successful creation");
+            for args in preflights {
+                assert!(args.windows(2).any(|pair| pair == ["--import-source", source.to_str().unwrap()]));
+                assert!(!args.iter().any(|arg| ["boot", "--system", "--target", "--exchange"].contains(&arg.as_str())));
+            }
+        });
+        fs::remove_dir_all(&root).unwrap();
+        crate::manifest_store::test_fork_control_complete();
     }
 
     #[test]
