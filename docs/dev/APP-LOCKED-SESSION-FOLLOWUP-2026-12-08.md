@@ -678,7 +678,7 @@ Settings showed Standard graphics, 256 MB, no Work Disk and no CD. The duplicate
 received its own system image and fresh native PRAM identity.
 
 Guest PID 38280, wrapper 38111 and
-`/tmp/ss-slots/slot0/runs/20261208-141536.38111` were bound by the exact lease,
+`<slot-runs>/20261208-141536.38111` were bound by the exact lease,
 process births, app ancestry, executable identities, effective media/prefs and
 owner generation before and after each diagnostic operation. The installed
 9.2.2/v02.28 guest on its private `restored-1796691804-2f5395d8.dsk` copy used

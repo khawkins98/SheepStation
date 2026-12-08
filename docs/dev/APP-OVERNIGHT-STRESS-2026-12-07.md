@@ -18,7 +18,7 @@ Fullscreen can be toggled, but no screenshots are taken while it fills a display
 The draft PR may be updated; merging or publishing a release is outside this task.
 
 Raw evidence and append-only participant notes:
-`/Users/Shared/macemu/dumps/app-overnight-20261207/`. Apple media and guest disk
+`<dumps>/app-overnight-20261207/`. Apple media and guest disk
 contents remain local. The user-journey participants learn from visible controls
 and product Help; diagnosis and code inspection happen separately. Repeat trials
 are labelled informed retests rather than fresh discoverability assessments.
@@ -1230,7 +1230,7 @@ both Linux and macOS, while the fixed path passes eligibility and exact event
 sequence/delivery after release. Malformed/unauthorized subscriptions remain
 ineligible. Three RPC cases passed on each host. Failed socket-send delivery is
 not established by this ordering proof. Original CI and intermediate rejection
-controls remain in `/Users/Shared/macemu/dumps/ci-fixture-races-20261208/` and
+controls remain in `<dumps>/ci-fixture-races-20261208/` and
 `tool-39f6fb76-failed.log`. New eligible gates/CI are still required.
 ## 05:44 checkpoint: memory trial failure and private harness refusal
 

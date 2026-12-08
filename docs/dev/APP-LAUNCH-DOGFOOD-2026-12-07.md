@@ -12,7 +12,7 @@ The real app library did not exist at entry. Only newly created, clearly named
 Dogfood Macs are authorized test data. No existing VM or host-mounted guest image
 is part of this test. Controllers use app-window screenshots, never full-screen
 captures. Maintainer-local evidence is under
-`/Users/Shared/macemu/dumps/app-dogfood-20261207/`; no Apple media or ROM bytes are
+`<dumps>/app-dogfood-20261207/`; no Apple media or ROM bytes are
 included in this document or the PR.
 
 One fresh simulated participant used only the interface and the supplied ISO path.

@@ -70,10 +70,18 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
 | [`dev/BOOT-TEST-METHOD.md`](dev/BOOT-TEST-METHOD.md) | Reproducible procedure for testing boot configurations and debugging execution loops. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
-| [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing with fresh narrated subagents and a reusable participant prompt. |
+| [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing playbook with phase separation, isolation, preflight and participant prompt. |
 | [`dev/APP-LAUNCH-DOGFOOD-2026-12-07.md`](dev/APP-LAUNCH-DOGFOOD-2026-12-07.md) | Launch-roundup setup trials, simulated-participant notes, reproduced defects and retests. |
 | [`dev/APP-OVERNIGHT-STRESS-2026-12-07.md`](dev/APP-OVERNIGHT-STRESS-2026-12-07.md) | Overnight feature, SDL3, software and persistence stress campaign with coverage and evidence boundaries. |
+| [`dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md`](dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md) | Follow-up Shared Folder, deletion-guard, pointer and golden-test trials after the overnight campaign. |
 | [`dev/GUEST-REPORT-VOLUME-CAPACITY.md`](dev/GUEST-REPORT-VOLUME-CAPACITY.md) | Guest System Report capacity query, guest decimal formatting, live comparison and limits. |
+| [`dev/NATIVE-TOOLBAR-FULLSCREEN.md`](dev/NATIVE-TOOLBAR-FULLSCREEN.md) | Native macOS 27 fullscreen toolbar visibility differential and regression boundary. |
+| [`dev/OHCI-HID-DMA-TRANSACTION.md`](dev/OHCI-HID-DMA-TRANSACTION.md) | Transactional OHCI HID mouse report-buffer DMA commit and quiet-NAK preservation. |
+| [`dev/POINTER-INPUT-TRACE.md`](dev/POINTER-INPUT-TRACE.md) | Default-off `NS_NATIVE_POINTER_TRACE` observer linking SDL absolute input, USB DMA and cursor samples. |
+| [`dev/SHARED-FOLDER-SINGLE-OWNER.md`](dev/SHARED-FOLDER-SINGLE-OWNER.md) | Off-by-default `NS_EXTFS_SINGLE_DISK_OWNER` unit-62 single-driver Shared Folder experiment and receipts. |
+| [`dev/EXTFS-DELETE-OPEN-GUARD.md`](dev/EXTFS-DELETE-OPEN-GUARD.md) | ExtFS `fBsyErr` (-47) open-file deletion guard using `UTLocateFCB` before host removal. |
+| [`dev/EXTFS-SAVE-TRACE.md`](dev/EXTFS-SAVE-TRACE.md) | Default-off `NS_EXTFS_SAVE_TRACE` bounded RPC observer for ExtFS save arrival and host operations. |
+| [`dev/GUESTPROBE-FORK-DELETE.md`](dev/GUESTPROBE-FORK-DELETE.md) | `NS_M18_DISK_VOLUME_PROBE_DIR` fork-hold and `PBHDelete` oracle verbs and contracts. |
 | [`dev/MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WORKLOADS.md) | Catalogue of demanding period software for stress testing, with measured workloads. |
 | [`dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md) | Getting period Mac software onto a disk image from the host with resource forks intact. |
 | [`dev/HFSUTILS-INVENTORY.md`](dev/HFSUTILS-INVENTORY.md) | Host-side HFS utility usage audit. |
