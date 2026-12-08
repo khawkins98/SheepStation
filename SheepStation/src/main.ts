@@ -58,7 +58,7 @@ import {
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
 import { guestToolsInsertedMessage, guestToolsReadiness, type GuestToolsStatus } from "./shared/guest-tools.ts";
-import { ConsoleResizeCoordinator, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
+import { ConsoleResizeCoordinator, ConsoleResizeSessions, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
 import { GuestScreenObservations } from "./shared/guest-screen.ts";
 import { renderDisclosure } from "./shared/disclosure.ts";
 import { JIT_CACHE_NOTICE, shouldShowJitCacheNotice } from "./shared/jit-cache-notice.ts";
@@ -288,7 +288,7 @@ const sdl3CpuPctByVm = new Map<string, number>();
 const sdl3LastChromeJsonByVm = new Map<string, string>();
 const sdl3WindowTitleByVm = new Map<string, string>();
 const sdl3RestoredFrameVms = new Set<string>();
-const sdl3ResizeCoordinators = new Map<string, ConsoleResizeCoordinator>();
+const sdl3ResizeSessions = new ConsoleResizeSessions();
 const sdl3ResizeStateByVm = new Map<string, DisplayResizeState | null>();
 const sdl3GuestScreens = new GuestScreenObservations();
 const sdl3FrontAppInFlight = new Map<string, symbol>();
@@ -2498,6 +2498,9 @@ function saveConsoleWindowState(vmId: string, state: ConsoleWindowState) {
 }
 
 function showConsoleResizeConfirmation(plan: DisplayResizeState, signal: AbortSignal): Promise<boolean | DisplayResizeChoice | "browse"> {
+  // Focus preparation can finish after Restart disposed this owner. Do not let
+  // an aborted modal replace a newer run's dialog with the same DOM id.
+  if (signal.aborted) return Promise.resolve(false);
   const choices = plan.choices?.length ? plan.choices : [{ width: plan.targetWidth, height: plan.targetHeight, bits: plan.targetBits ?? 0 }];
   let selected = choices.find((c) => c.width === plan.targetWidth && c.height === plan.targetHeight) ?? choices[0];
   const submit = (shell: ModalShell<boolean | DisplayResizeChoice | "browse">) => {
@@ -2789,11 +2792,21 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   }
 }
 
-function handleSdl3ResizeRequested(vmId: string, width: number, height: number, browse = false): void {
+async function handleSdl3ResizeRequested(vmId: string, width: number, height: number, browse = false): Promise<void> {
   if (!mayRequestDisplayResize(runningVmIds.has(vmId), sdl3ResolutionLocked.has(vmId), browse)) return;
-  let controller = sdl3ResizeCoordinators.get(vmId);
-  if (!controller) {
-    controller = new ConsoleResizeCoordinator({
+  const existing = sdl3ResizeSessions.get(vmId);
+  if (existing) { existing.request(width, height, browse); return; }
+  // Bind once at coordinator creation, not on each physical drag. Restart
+  // disposes this owner, so the next request must acquire a fresh run identity.
+  const token = sdl3ResizeSessions.beginRequest(vmId);
+  let runId: number;
+  try {
+    const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
+    runId = runs[vmId]?.runId;
+  } catch { return; }
+  if (!mayRequestDisplayResize(runningVmIds.has(vmId), sdl3ResolutionLocked.has(vmId), browse)) return;
+  const controller = sdl3ResizeSessions.forRun(vmId, token, runId, () =>
+    new ConsoleResizeCoordinator({
       rpc: async (action, ticket, w = 0, h = 0) =>
         parseDisplayResizeState(await invoke<string>("rpc_display_resize", { id: vmId, action, ticket, width: w, height: h })),
       unchanged: (state) => {
@@ -2804,7 +2817,7 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number, 
           5000,
         );
       },
-      current: () => runningVmIds.has(vmId),
+      current: () => runningVmIds.has(vmId) && sdl3ResizeSessions.isCurrent(vmId, runId),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       update: (state) => {
         if (state) sdl3ResizeStateByVm.set(vmId, state);
@@ -2821,10 +2834,8 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number, 
         await thisWindow.setFocus().catch(() => {});
         return showConsoleResizeConfirmation(plan, signal);
       },
-    });
-    sdl3ResizeCoordinators.set(vmId, controller);
-  }
-  controller.request(width, height, browse);
+    }));
+  controller?.request(width, height, browse);
 }
 
 async function chooseSdl3Resolution(vmId: string): Promise<void> {
@@ -2835,7 +2846,7 @@ async function chooseSdl3Resolution(vmId: string): Promise<void> {
     // catalogue, explicit confirmation and authentic DMEnd completion.
     const frame = await invoke<WindowFrame>("get_vm_window_frame", { id: vmId });
     if (!runningVmIds.has(vmId) || !sdl3GuestScreens.isCurrent(vmId, generation)) return;
-    handleSdl3ResizeRequested(vmId, frame.width, frame.height, true);
+    await handleSdl3ResizeRequested(vmId, frame.width, frame.height, true);
   } catch {
     if (runningVmIds.has(vmId) && sdl3GuestScreens.isCurrent(vmId, generation)) {
       showToast("The Mac's display is not available yet. Try again after its desktop appears.", "error");
@@ -3042,7 +3053,7 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       await handleSdl3CloseRequested(id);
       break;
     case "resize_requested":
-      handleSdl3ResizeRequested(id, event.width, event.height);
+      await handleSdl3ResizeRequested(id, event.width, event.height);
       break;
     case "files_dropped":
       await handleSdl3FilesDropped(id, event.paths);
@@ -6324,8 +6335,7 @@ const runningPoller = new RunningPoller({
       sdl3LastChromeJsonByVm.delete(id);
       sdl3WindowTitleByVm.delete(id);
       sdl3RestoredFrameVms.delete(id);
-      sdl3ResizeCoordinators.get(id)?.dispose();
-      sdl3ResizeCoordinators.delete(id);
+      sdl3ResizeSessions.clear(id);
       sdl3ResizeStateByVm.delete(id);
       sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
@@ -7267,8 +7277,15 @@ async function init() {
     render();
   });
   listen("vm-samepid-restarted", async (event) => {
+    const payload = event.payload as { id?: string; runId?: number };
+    if (payload?.id) {
+      try {
+        const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
+        sdl3ResizeSessions.restarted(payload, runs[payload.id]?.runId);
+      } catch { /* Without current owner identity, retain the engine's fail-closed refusal. */ }
+    }
     await handleLibrarySamePidRestart(
-      event.payload as { id?: string; runId?: number },
+      payload,
       selectedVmId,
       {
         refreshLaunchTimes,

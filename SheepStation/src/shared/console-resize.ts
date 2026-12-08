@@ -210,3 +210,64 @@ export class ConsoleResizeCoordinator {
     }
   }
 }
+
+/** Approval belongs to one supervised run, including across same-PID Restart.
+ * Read-only supervisor snapshots can arrive out of order. Neither a delayed
+ * request nor an old restart event may dispose a newer run's confirmation. */
+export class ConsoleResizeSessions {
+  private owners = new Map<string, { runId: number; controller: ConsoleResizeCoordinator }>();
+  private runs = new Map<string, number>();
+  private requests = new Map<string, symbol>();
+
+  get(id: string): ConsoleResizeCoordinator | undefined { return this.owners.get(id)?.controller; }
+
+  beginRequest(id: string): symbol {
+    const token = Symbol(id);
+    this.requests.set(id, token);
+    return token;
+  }
+
+  forRun(id: string, token: symbol, runId: number, create: () => ConsoleResizeCoordinator): ConsoleResizeCoordinator | null {
+    if (this.requests.get(id) !== token || !this.validRun(runId) || runId < (this.runs.get(id) ?? 0)) return null;
+    this.runs.set(id, runId);
+    let owner = this.owners.get(id);
+    if (owner && owner.runId !== runId) {
+      this.owners.delete(id);
+      owner.controller.dispose();
+      owner = undefined;
+    }
+    if (!owner) {
+      owner = { runId, controller: create() };
+      this.owners.set(id, owner);
+    }
+    return owner.controller;
+  }
+
+  isCurrent(id: string, runId: number): boolean { return this.owners.get(id)?.runId === runId; }
+
+  restarted(payload: { id?: string; runId?: number } | undefined, currentRunId: number | undefined): void {
+    const id = payload?.id;
+    const runId = payload?.runId;
+    // The event's owner must still be the supervisor's current run. A queued
+    // event from an exited/replaced reader is not authority over a new dialog.
+    if (!id || !this.validRun(runId) || currentRunId !== runId || runId < (this.runs.get(id) ?? 0)) return;
+    this.runs.set(id, runId);
+    const owner = this.owners.get(id);
+    if (owner && owner.runId < runId) {
+      this.owners.delete(id);
+      owner.controller.dispose();
+    }
+  }
+
+  clear(id: string): void {
+    const owner = this.owners.get(id);
+    this.owners.delete(id);
+    this.runs.delete(id);
+    this.requests.delete(id);
+    owner?.controller.dispose();
+  }
+
+  private validRun(runId: unknown): runId is number {
+    return typeof runId === "number" && Number.isSafeInteger(runId) && runId > 0;
+  }
+}
