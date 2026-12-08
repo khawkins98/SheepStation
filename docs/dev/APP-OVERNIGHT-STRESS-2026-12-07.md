@@ -23,6 +23,38 @@ contents remain local. The user-journey participants learn from visible controls
 and product Help; diagnosis and code inspection happen separately. Repeat trials
 are labelled informed retests rather than fresh discoverability assessments.
 
+## Morning checkpoint, 07:36
+
+The production-code cohort is `c5dc32dc`. Its complete release-style bundle and
+all seven embedded Guest Tools helper forks verified successfully. Local
+`task-observer` passed 17/17 and `product-smoke` passed 3/3; all substantive CI
+jobs passed on that exact commit. Documentation followups do not extend those
+receipts to different production code.
+
+The informed memory trial completed at 128 and 512 MB, including exact saved
+text after Restart/cold start, two concurrent independent Macs, unchanged
+original text and normal shutdown. A further 26 min 46 sec ATI/512 MB session
+verified guest-reported 512 MB physical / 513 MB virtual memory, a real
+1920x1200x8 desktop, a native window move, exact note readback and normal
+POWERDOWN/exit 0. Its new 170-byte root note matches the stopped disk's HFS+
+data fork exactly.
+
+**PR #7 remains Draft and is not ready to merge.** Shared Folders still produces
+an authentic Finder quit notice. A system-only, app-equivalent private case
+reproduces it without Work or remembered extra media. A matched diagnostic
+Classic-arming-off case has Finder/system/Unix and no quit notice in its final
+frame, but changes the driver-ownership/admission configuration and does not
+establish a repair. No normal shutdown or file-transfer acceptance comes from
+those two interrupted diagnostic runs.
+
+Fresh participants A-F and their informed continuations remain distinct.
+Participant G's system-only sharing task was prepared but never dispatched:
+the Mac reported `screen_locked` after the final gates, and a temporary display
+wake did not restore access. No unlock was attempted. Later work used owned
+hidden copies only. Pointer/click ordering and residual, clipboard filename
+mismatch, foreground-title accuracy, intermittent early SIGTRAP and physical
+speaker output remain deferred or unmeasured as described below.
+
 ## Coverage ledger
 
 Rows begin UNMEASURED and are updated only from observed outcomes. A controller
@@ -37,13 +69,13 @@ failure is not a product defect until reproduced separately.
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO installer/gameplay PASS on Standard; repaired ATI 8-bit registration/menu/game/map/quit and normal shutdown PASS |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; final rebuilt disc3/report2 insertion and concise report capacities PASS |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; native Mute state/icon toggles PASS and earlier nonzero SDL PCM observed; physical speaker output unmeasured; pointer ordering/residual and clipboard filename anomaly unresolved |
-| Shared Folders | Dedicated host directory, guest read/write and normal lifecycle | Valid path mounts Unix but Finder quit and bus-error shutdown reproduced; disconnected control powers down normally; cause unresolved |
+| Shared Folders | Dedicated host directory, guest read/write and normal lifecycle | Valid path mounts Unix but Finder quit and bus-error shutdown reproduced; disconnected control powers down normally; system-only private arming contrast narrows configuration, cause/repair unresolved |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate creates independent installed-system copy, new note persists and original note unchanged |
 | Memory choices | Separate 128/256/512 MB starts, saved work and normal lifecycle | 128 MB fail-stop reproduced twice, reviewed qualified physical-source fix; informed 128 MB Restart/persistence and 512 MB cold-start/persistence PASS, 256 MB original concurrent control PASS; final idle publication unmeasured |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
-| Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 7c3c1767 package/all-seven-helper verification PASS with 128/512 MB informed acceptance; earlier 747 toolbar/report and 583 import/recovery plus ATI 8-bit/normal shutdown PASS |
-| Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
+| Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | ATI/512 MB ordinary session 26 min 46 sec, sampled zero DSErrCode, useful saved note and normal POWERDOWN/exit 0; stopped-image note bytes exact; sustained game stress unmeasured |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full c5dc32dc package/all-seven-helper verification PASS; 7c3c1767 with 128/512 MB informed acceptance; earlier 747 toolbar/report and 583 import/recovery plus ATI 8-bit/normal shutdown PASS |
+| Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | Clean c5dc32dc observer 17/17, product 3/3 and substantive CI PASS; Shared Folder product blocker unresolved |
 
 ## Measurement plan
 
@@ -1354,3 +1386,157 @@ Private evidence: `extfs-private-baseline/runs/treatment-8ee810e4ae8d4ec490ccb73
 and `control-f1dcf3602dc04ec6ab42fd616071283d/`. The preserved frames, exact
 identities and source/configuration differences remain authoritative for their
 individual observations; no cause is assigned from these old vector labels.
+
+## 07:36 checkpoint: sustained ATI work and final gates
+
+The installed independent memory-trial copy ran at 512 MB with ATI graphics on
+the complete `7c3c1767` bundle, lease `20261208-060058.7786`. Its 1606-second
+session ended through native Power > Shut Down, a qualified stable Shut Down
+control, authentic CUDA POWERDOWN, NVRAM save and exit 0. System Profiler was
+actually opened and viewed: built-in memory 512 MB, virtual memory 513 MB.
+
+Native Display changed 640x480x32 to 1920x1200x8. The live PixMap and qualified
+CLUT drove an actual correctly rendered indexed desktop; guest and host content
+geometry matched 1:1, fullscreen false. A native title-bar drag moved content
+x=704 to x=604 while preserving guest geometry. Bound samples at ticks 22585,
+39611, 55035, 57301, 72128 and 94831 each read DSErrCode `0000`. This is sampled
+ordinary-work coverage, not a continuous error census or a performance result.
+
+The participant's F Memory Trial document reopened with all five lines exact.
+Root created a separate **ATI512work.txt**, viewed the requested filename before
+confirming Save, then viewed the saved title/content. After normal shutdown,
+the existing read-only HFS+ reader found `/Desktop Folder/ATI512work.txt`, CNID
+2954: all 170 bytes exactly match the expected CR-delimited text, SHA-256
+`998d935e477acc1f0468e06f90880793e5500496739c44edff4aa41316af4999`.
+The reader opened O_RDONLY, no open image handles were observed beforehand,
+no mount was used, and whole-image identity/SHA stayed unchanged across reads.
+This verifies durable bytes, not a later cold GUI readback. The classic-HFS
+wrapper and the Recent Documents alias are not the selected data file.
+
+The 512 MB game launch attempt through Sherlock did not complete; no new game
+acceptance is claimed. Earlier 256 MB ATI game acceptance remains separate.
+One controlled Orca clipboard paste into focused Sherlock inserted the exact
+requested `Override` query, while restoring the previous host clipboard;
+this does not resolve F's earlier filename mismatch under two-Mac concurrency.
+Pointer misselection, delayed image settling and occasional native-title
+background-context names remain preserved observations. Private evidence:
+`7c3c-live/ati512-workload/`, including 37 window captures (the two final Power
+captures are explicitly marked captured but unviewed in the manifest).
+
+At clean pushed `c5dc32dc`, **task-observer PASS 17/17** includes 2954 executed
+tool tests (19 skipped subcases unmeasured), 110 lane declarations, 26 mutation
+controls, 32 lane-audit unit tests, 27 runner-inventory checks, fresh emulator
+build, machine suite, 177/177 portable tests, docs/ROM-plan checks and
+authoritative plain JIT **1463 passed / 0 failed / score 100**. The separate
+exact-instruction-count arm has five declared differing-stream exclusions and
+zero unexplained differences; those exclusions are retained, not relabelled
+passing comparisons. Offline E2E: 5105 passed / 28 skipped. Host integration:
+27 passed, with the offline lane deliberately deselected there.
+
+The machine log's five advisory FAIL lines were inspected: three ATA summary
+order diagnostics in the partial-command machine fixture and two reports for
+the unsuccessful alternative MAP_JIT/remap alias probe. The named-entry alias
+routes pass; no failed asserted machine outcome was suppressed. Raw logs keep
+these limitations. **Product-smoke PASS 3/3** includes offline checks/build
+(514 Rust passed, 105 ignored; 610 seconds) and the actual surface tour
+(92 seconds). The tour waited 1306 seconds for exclusive host admission rather
+than overlapping the observer run. All substantive CI jobs passed on c5dc32dc.
+Receipts/logs: `task-observer-c5dc32dc/` and `product-smoke-c5dc32dc/`.
+
+## 07:36 checkpoint: locked display and system-only sharing probes
+
+After the gates, the latest c5dc32dc parent was launched normally without added
+diagnostic flags, but native control returned `screen_locked`. A temporary
+display wake did not restore access. No authentication or unlock was attempted.
+The prepared participant-G brief therefore has no dispatch, viewed entry or
+visual session. The three actual test Macs remain stopped; subsequent probes
+use fresh private system-only clones and fresh native ownership.
+
+The reviewed system-only harness is a separate scope, not a weakened version
+of the five-media test. It verifies the effective lease, launch and generated
+prefs, exactly 256 MB/Standard/v02.28/guest-controlled policy, one private
+system image, no supplementary backing, and one empty supplementary-backend
+listing. Driver-open state is recorded independently. Both variants collect
+75 seconds, then one explicit bound CPU44 snapshot/final frame and interrupted
+owned cleanup; neither has a Power path or an automatic health verdict.
+
+`app-empty-a2a52efae467496b9482a13a01ea80b0` uses the ordinary app's explicit
+Classic arming 1. Its final frame, independently viewed, has the Finder quit
+notice with system and Unix only: Work and remembered extra disks are not
+necessary in that narrowed configuration. The unchanged unit62 policy refuses
+prospective Classic ownership; the empty high-slot driver is installed later.
+
+`off-probe-e20f3eca3698415eb3a648e3336b0c68` deliberately sets arming 0. Its
+verified final PNG has Finder menus and system/Unix icons with no quit notice.
+Normalized command and effective-env comparison differs only in the arming
+value; normalized prefs, initial system hash and Read me bytes match. Existing
+unit62 admission installs backing in this variant. A conflicting image preview
+was resolved by loading the preserved PNG bytes directly, SHA-256
+`7e8170b2f9b00c12d05d280f0446d57b268a2304d0d804149e419b41973a6004`;
+no evidence file changed. The earlier blank guest-004 frame is not the final
+state. No ordinary sharing, read/write, shutdown or repair claim follows.
+
+This contrast changes future `.Disk` ownership, unit62 admission and the
+refusal's low-memory hand-back together. Both installers share a global
+driver refnum, an Open-by-name operation and one backend list. It does not
+justify removing the prospective-owner exclusion or installing two drivers.
+Actual ExtFS control/status fault identity and a safe single-owner binding
+repair remain unresolved. All private processes exited and custody settled.
+Evidence: `extfs-private-baseline/system-only/runs/`, respective audit receipts,
+and `app-empty-off-probe-input-diff.json` in the off-probe directory.
+
+
+## Morning source follow-up: Unix retains the legacy driver binding
+
+Independent read-only review and root inspection of the preserved system-only
+app-empty log establish a narrower concrete discrepancy. Its pre-install Unix
+DQE and VCB both carry drive 1/refnum -63. The installer then claims unit 94,
+installs DCE `0086fee0`/stub `005b2f00`, and Open returns ioResult 0/refnum -95.
+Both post-install Unix records still carry -63. These are existing observations
+from that run, not a new experiment or a proven Finder-fault stack.
+
+[ExtFS AddDrive](../../shared/extfs.cpp) labels its DQE with constant
+`DiskRefNum`; ExtFS GetVInfo returns the stored DQE reference. Its mount path
+publishes a VCB through UTAddNewVCB. The high-slot installer in
+[rom_patches.cpp](../../SheepShaver/src/rom_patches.cpp) sets the global
+`DiskDrvrRefNum` but implements no corresponding ExtFS rebind. Thus an update
+of only the DQE would leave the already published VCB inconsistent.
+
+Using the one actual verified high-slot owner for both records could avoid a
+second driver, but is a proposed design direction, not qualified functionality.
+The generic [disk driver](../../shared/disk.cpp) searches only its host-block
+backend list; it has no special virtual-Unix drive. General Control 1/65 and
+Status 43 run before drive validation; other drive-specific requests generally
+return nsDrvErr for an absent drive. ExtFS filesystem calls use its separate
+FSD. A valid fix cannot invent successful disk responses to hide the failure.
+
+Next diagnosis should bind the actual unit62 and unit94 DCE/stub/open identities,
+Unix DQE and VCB references, and the precise failing guest Control/Status or
+filesystem request at a qualified cut. Any binding repair needs consistent
+publication and reset lifetime, followed by ordinary folder read/write and
+Restart/Shut Down acceptance. No production patch is made from the present
+association. This preserves the prospective-owner exclusion and the green
+c5dc32dc production-code cohort. The relevant existing log is
+`system-only/runs/app-empty-a2a52efae467496b9482a13a01ea80b0/slots/slot0/runs/20261208-070932.94236/boot.log`.
+
+
+## Final documentation and readiness checks
+
+The documentation followup passed direct rendered-link, conflict-marker,
+claim-reference, handoff-freshness and 15 environment-catalogue parity checks,
+plus `git diff --check`. The canonical docs command also ran with the explicit
+code-scope override reason: **Documentation followup only; executable c5dc32dc
+already passed task-observer and product-smoke separately**. Its doc-check stage
+passed, but overall `GATES docs: UNMEASURED (1/2 gates)`/exit 2 correctly retains
+the branch's non-documentation scope. It is not docs-only branch clearance.
+
+The separate canonical golden gate stopped at readiness:
+`GATES golden: UNMEASURED (0/1 gates, failed: golden path readiness)`/exit 1.
+Doctor reports the current-user console locked; the actual multi-lifecycle
+journey did not run. Its auxiliary e2e readiness also reports the root checkout's
+native creator absent; the complete candidate and private probes used their
+explicit independently verified creator paths. No missing prerequisite was
+bypassed. Both late invocations were on the uncommitted report followup, so their
+finish provenance remains UNMEASURED; neither replaces the clean c5dc32dc code
+receipts. Full logs and receipts are preserved in `morning-docs-followup/` and
+`morning-golden-locked/` under the private evidence root.
