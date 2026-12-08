@@ -1520,6 +1520,10 @@ static int16 fs_volume_mount(uint32 pb)
 	r.a[0] = fs_data + fsReturn;
 	r.a[1] = fs_data + fsReturn + 2;
 	Execute68k(fs_data + fsAllocateVCB, &r);
+	if (delete_epoch != extfs_delete_mount.epoch || installed_data != fs_data)
+		return paramErr;
+	if ((int16)r.d[0] != noErr) return (int16)r.d[0];
+	if (!extfs_fields_ok(EXTFS_SITE(HFS_PB), fs_data + fsReturn, 6, VMGB_ACCESS_READ)) return paramErr;
 #if DEBUG
 	uint16 sysVCBLength = ReadMacInt16(fs_data + fsReturn);
 #endif
@@ -1567,10 +1571,14 @@ static int16 fs_volume_mount(uint32 pb)
 	r.a[0] = fs_data + fsReturn;
 	r.a[1] = vcb;
 	Execute68k(fs_data + fsAddNewVCB, &r);
-	int16 vRefNum = (int16)ReadMacInt32(fs_data + fsReturn);
+	if (delete_epoch != extfs_delete_mount.epoch || installed_data != fs_data)
+		return paramErr;
+	if ((int16)r.d[0] != noErr) return (int16)r.d[0];
+	if (!extfs_fields_ok(EXTFS_SITE(HFS_PB), fs_data + fsReturn, 2, VMGB_ACCESS_READ)) return paramErr;
+	// UTAddNewVCB writes a short*, not a long. On big-endian guests a truncated
+	// long would read the adjacent old VCB-pointer word instead of the vRefNum.
+	const int16 vRefNum = (int16)ReadMacInt16(fs_data + fsReturn);
 	D(bug("  UTAddNewVCB() returned %d, vRefNum %d\n", r.d[0], vRefNum));
-	if (r.d[0] & 0xffff)
-		return (int16)r.d[0];
 
 	// Publish deletion identity only for this successful mount invocation. Later
 	// reset or remount invalidates it even if the VCB allocation reuses an address.
@@ -1582,12 +1590,17 @@ static int16 fs_volume_mount(uint32 pb)
 		extfs_delete_mount.drive = drive_number;
 	}
 
+	const uint64 mounted_epoch = extfs_delete_mount.epoch;
+
 	// Post diskInsertEvent
 	D(bug("  posting diskInsertEvent\n"));
 	r.d[0] = drive_number;
 	r.a[0] = 7;	// diskEvent
 	Execute68kTrap(0xa02f, &r);		// PostEvent()
 
+	// PostEvent can also enter guest code; never publish into a pre-reset PB.
+	if (installed_data != fs_data || mounted_epoch != extfs_delete_mount.epoch ||
+	    !extfs_fields_ok(EXTFS_SITE(HFS_PB), pb + ioVRefNum, 2, VMGB_ACCESS_WRITE)) return paramErr;
 	// Return volume RefNum
 	WriteMacInt16(pb + ioVRefNum, vRefNum);
 	return noErr;
@@ -2851,9 +2864,19 @@ static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
 		return paramErr;
 	// UTLocateFCB returns the first matching file+volume, regardless of fork.
 	// A data fork, resource fork, or pseudo resource fork is sufficient to block.
-	save_trace_field("delete-fcb-match", ref, cnid,
-		(ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) != 0, 1);
+	if (save_trace_current)
+		save_trace_field("delete-fcb-match", ref, cnid,
+			(ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) != 0, 1);
 	return fBsyErr;
+}
+
+static int extfs_delete_entry_stat(const char *path, struct stat *st)
+{
+#ifdef WIN32
+	return stat(path, st); // retain the existing Windows compatibility stat API
+#else
+	return lstat(path, st); // remove() unlinks this entry, not a symlink's target
+#endif
 }
 
 // PBHDelete requires closed forks and returns fBsyErr for an open file (Apple
@@ -2875,7 +2898,7 @@ static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 	char delete_path[MAX_PATH_LENGTH];
 	strcpy(delete_path, full_path);
 	struct stat before;
-	if (stat(delete_path, &before) < 0) return errno2oserr();
+	if (extfs_delete_entry_stat(delete_path, &before) < 0) return errno2oserr();
 	result = extfs_delete_check_open(vcb, cnid, epoch);
 	if (result != noErr) return result;
 	FSItem *current = find_fsitem_by_id(cnid);
@@ -2883,7 +2906,7 @@ static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 	get_path_for_fsitem(current);
 	if (strcmp(delete_path, full_path) != 0) return fBsyErr;
 	struct stat after;
-	if (stat(delete_path, &after) < 0) return errno2oserr();
+	if (extfs_delete_entry_stat(delete_path, &after) < 0) return errno2oserr();
 	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
 	    (before.st_mode & S_IFMT) != (after.st_mode & S_IFMT)) return fBsyErr;
 

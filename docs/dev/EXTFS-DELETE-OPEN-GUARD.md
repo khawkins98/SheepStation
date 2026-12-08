@@ -48,7 +48,10 @@ XLATE compatibility opt-out.
 
 The caller copies the resolved CNID and full host path before entering the guest.
 After a negative lookup it resolves the CNID again, compares its path and host
-inode/device identity, then removes the captured path without another guest call.
+entry inode/device identity using `lstat` on POSIX, then removes the captured path
+without another guest call. This preserves dangling-link deletion and detects a
+replacement symlink even when it points to the original file. Windows retains its
+existing `stat` compatibility API.
 It never dereferences the old FSItem after guest execution. These checks cover
 same-thread guest callback rename/replacement; they do not make a host pathname
 unlink atomic against an unrelated host process changing that pathname.
@@ -61,13 +64,16 @@ file was closed.
 
 ## Focused evidence and remaining work
 
-`python3 SheepShaver/tools/test_extfs_delete_open.py` passes three tests, including
-32 cases through the actual delete and lookup bodies, the real stub producer,
+`python3 SheepShaver/tools/test_extfs_delete_open.py` passes four tests, including
+37 cases through the actual delete and lookup bodies, the real stub producer,
 an independent Pascal frame decoder and a control that bypasses the busy result
 and must fail. Cases include both forks, either fork left open, neither fork open,
 unrelated FCBs, malformed results, foreign VCBs, unreadable records, reset/remount,
-path changes and host replacement. The existing actual ADB/ExtFS restart-reset
-fixture also passes. The configured production `extfs.o` compiles.
+path changes and host replacement. The actual mount body is exercised with a negative two-byte `UTAddNewVCB`
+output followed by a distinct sentinel word; both closed and busy deletion then
+use that published binding. A control restoring the incorrect long read must
+fail. Disabled tracing performs no extra FCB flag-byte read. The existing actual
+ADB/ExtFS restart-reset fixture also passes. The configured production `extfs.o` compiles.
 
 The synthetic trap deliberately supplies the documented old-SDK result. It does
 not establish that a real 9.2.2 trap returns the same result or that Finder will

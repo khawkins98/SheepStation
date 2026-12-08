@@ -23,7 +23,7 @@ def function(source, signature):
 
 
 class ExtFSDeleteOpenTest(unittest.TestCase):
-    def run_fixture(self, bypass=False):
+    def run_fixture(self, bypass=False, wide_mount=False):
         source = (ROOT / 'shared/extfs.cpp').read_text()
         state = source[source.index('struct ExtFSDeleteMount {'):
                        source.index('static void extfs_init_locate_fcb_stub')]
@@ -32,10 +32,15 @@ class ExtFSDeleteOpenTest(unittest.TestCase):
             'static bool extfs_delete_record_ok',
             'static bool extfs_delete_volume_current',
             'static int16 extfs_delete_check_open',
-            'static int16 fs_delete('))
+            'static int extfs_delete_entry_stat',
+            'static int16 fs_delete(',
+            'static int16 fs_volume_mount('))
         if bypass:
             bodies = bodies.replace('result = extfs_delete_check_open(vcb, cnid, epoch);',
                                     '(void)extfs_delete_check_open(vcb, cnid, epoch); result = noErr;')
+        if wide_mount:
+            bodies = bodies.replace('const int16 vRefNum = (int16)ReadMacInt16(fs_data + fsReturn);',
+                                    'const int16 vRefNum = (int16)ReadMacInt32(fs_data + fsReturn);')
         fixture = (ROOT / 'SheepShaver/tools/extfs_delete_open_fixture.cpp').read_text()
         fixture = fixture.replace('@STATE@', state).replace('@BODIES@', bodies)
         with tempfile.TemporaryDirectory(prefix='extfs-delete-open-') as directory:
@@ -57,6 +62,9 @@ class ExtFSDeleteOpenTest(unittest.TestCase):
 
     def test_bypassed_busy_result_control_fails(self):
         self.assertNotEqual(self.run_fixture(bypass=True).returncode, 0)
+
+    def test_wide_mount_result_control_fails(self):
+        self.assertNotEqual(self.run_fixture(wide_mount=True).returncode, 0)
 
     def test_production_wiring(self):
         source = (ROOT / 'shared/extfs.cpp').read_text()
