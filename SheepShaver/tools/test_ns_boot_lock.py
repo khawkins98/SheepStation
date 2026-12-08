@@ -1677,10 +1677,49 @@ exec "$TEST_REAL_PYTHON" "$@"
         tool.chmod(0o755)
         return tool
 
-    def stage_stale_verify(self, tool, *extra):
+    def rendezvous_tool(self, tool):
+        """Keep the real reclaim boundary, with fail-closed waits and a lock witness."""
+        text = tool.read_text()
+        pause = """    for _ in range(300):
+        if os.path.exists(release):
+            break
+        time.sleep(0.1)
+"""
+        self.assertEqual(text.count(pause), 1, "reclaim pause seam moved")
+        # The production test hook silently continues after 30 seconds. A slow
+        # fixture must fail instead of allowing an unobserved removal to proceed.
+        text = text.replace(pause, f"""    deadline = time.monotonic() + {HANG_S}
+    while not os.path.exists(release):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("reclaim test rendezvous expired")
+        time.sleep(0.02)
+""")
+        if self.BATCH_LOCK_LINE in text:
+            self.assertEqual(text.count(self.BATCH_LOCK_LINE), 2)
+            # Observe the reclaim flock's real EWOULDBLOCK, not the later release
+            # flock. The other helper remains parked inside this critical section.
+            text = text.replace(self.BATCH_LOCK_LINE, """        try:
+            fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if action != "mark-dead":
+                hook = os.environ["NS_BOOT_LOCK_TEST_PAUSE_DIR"]
+                with open(os.path.join(hook, "contended.%d" % os.getpid()), "w"):
+                    pass
+            raise
+""".rstrip(), 1)
+        staged = self.t / "rendezvous" / "ns-boot-lock.sh"
+        staged.parent.mkdir()
+        staged.write_text(text)
+        staged.chmod(0o755)
+        return staged
+
+    def stage_stale_verify(self, tool, *extra, unlocked=False, payload_delay=None):
         """Stop each reclaimer of one dead token between its re-verify and its rm (the test hook);
-        release the first, let its payload start, then release any second one that also got that
-        far. Returns (peak, reclaimers stopped there). CI run 43671200460 is this interleaving."""
+        rendezvous both unlocked helpers there (or witness actual lock contention), release the
+        first and observe its payload before releasing the stale second. Returns (peak, paused
+        reclaimers). CI run 47961749482 observed stopped=2 but peak=1: the old fixed sleeps
+        could release payloads before a slow second helper/payload joined them."""
+        tool = self.rendezvous_tool(tool)
         self.env["NS_BOOT_SHARED_MAX"] = "1"
         self.env["NS_BOOT_LOCK_GRACE_S"] = "1"
         hook = self.t / "hook"
@@ -1692,6 +1731,8 @@ exec "$TEST_REAL_PYTHON" "$@"
         done = self.t / "done"
         body = (f'touch {running}/$$; ls {running} | wc -l >> {counts}; '
                 f'while [ ! -e {done} ]; do sleep 0.05; done; rm {running}/$$')
+        if payload_delay is not None:
+            body = f'sleep {payload_delay}; ' + body
         procs = []
         for _ in range(2):
             # ADMIT_S + HANG_S, not ADMIT_S: the test holds the first payload open across
@@ -1706,21 +1747,40 @@ exec "$TEST_REAL_PYTHON" "$@"
 
         def paused():
             return sorted(p.name.split(".")[1] for p in hook.glob("paused.*"))
-        end = time.monotonic() + HANG_S
-        while time.monotonic() < end and not paused():
-            time.sleep(0.02)
-        self.assertTrue(paused(), "no reclaimer reached the re-verify")
-        time.sleep(1.5)  # let the other reclaimer finish its grace and reach the same point
-        (hook / f"go.{paused()[0]}").touch()
-        self.assertTrue(self.wait_for(counts), "the first reclaimer's payload never ran")
-        for pid in paused():
-            (hook / f"go.{pid}").touch()
-        # Time for a stale second reclaimer to remove the live token, claim and start its payload.
-        time.sleep(3)
-        stopped = len(paused())
-        done.touch()
-        for p in procs:
-            self.assertEqual(p.wait(timeout=ADMIT_S + 2 * HANG_S), 0, p.stderr.read())
+        def await_witness(predicate, message):
+            end = time.monotonic() + HANG_S
+            while time.monotonic() < end:
+                if predicate():
+                    return
+                self.assertTrue(all(p.poll() is None for p in procs),
+                                "a staged contender exited before " + message)
+                time.sleep(0.02)
+            self.fail(message)
+
+        try:
+            await_witness(lambda: len(paused()) >= (2 if unlocked else 1),
+                          "reclaimers did not reach the removal rendezvous")
+            if not unlocked:
+                await_witness(lambda: any(hook.glob("contended.*")),
+                              "second reclaimer never contended on the held token lock")
+            first = paused()[0]
+            (hook / f"go.{first}").touch()
+            await_witness(lambda: counts.exists() and bool(counts.read_text().strip()),
+                          "first reclaimer's payload never ran")
+            for pid in paused():
+                if pid != first:
+                    (hook / f"go.{pid}").touch()
+            if unlocked:
+                # Both payload markers must coexist BEFORE done can release either.
+                await_witness(lambda: self.peak_of(counts) == 2,
+                              "stale unlocked remover never produced overlapping payloads")
+            stopped = len(paused())
+        finally:
+            done.touch()
+            for pid in paused():
+                (hook / f"go.{pid}").touch()
+        rcs, errs = self.collect_racers(procs)
+        self.assertEqual(rcs, [0, 0], "\n".join(errs))
         return self.peak_of(counts), stopped
 
     def test_a_verify_cannot_go_stale_before_its_removal(self):
@@ -1737,9 +1797,16 @@ exec "$TEST_REAL_PYTHON" "$@"
     def test_control_without_the_lock_the_staged_race_double_admits(self):
         # The same staging against this script with only the flock removed: the witness must see
         # the CI failure, or the two tests above prove nothing.
-        peak, stopped = self.stage_stale_verify(self.unlocked_tool(), "--status-lines")
+        peak, stopped = self.stage_stale_verify(self.unlocked_tool(), "--status-lines", unlocked=True)
         self.assertEqual(stopped, 2)
         self.assertEqual(peak, 2)
+
+    def test_staged_unlocked_race_waits_for_a_slow_second_payload(self):
+        # Controlled latency exceeds the removed 3-second observation sleep. This
+        # does not change admission deadlines: overlap, not elapsed time, is scored.
+        peak, stopped = self.stage_stale_verify(
+            self.unlocked_tool(), "--status-lines", unlocked=True, payload_delay=4)
+        self.assertEqual((peak, stopped), (2, 2))
 
     def stress_reclaimers(self, cap, reclaimers, rounds):
         # One dead token (slot 0); every other slot is held live by this test process for the
