@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ConsoleResizeCoordinator, parseDisplayResizeState, type DisplayResizeState } from "./console-resize.ts";
+import { ConsoleResizeCoordinator, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState } from "./console-resize.ts";
 
 const state = (phase: DisplayResizeState["phase"], sequence = 1): DisplayResizeState => ({
   sequence, phase, viewportWidth: 900, viewportHeight: 700, currentWidth: 640,
@@ -19,6 +19,24 @@ function setup(approve = true) {
 }
 
 describe("explicit Console screen changes", () => {
+  it("allows explicit Browse under drag lock without allowing automatic changes or stopped Macs", () => {
+    expect(mayRequestDisplayResize(true, true, true)).toBe(true);
+    expect(mayRequestDisplayResize(true, true, false)).toBe(false);
+    expect(mayRequestDisplayResize(true, false, false)).toBe(true);
+    expect(mayRequestDisplayResize(false, false, true)).toBe(false);
+    expect(mayRequestDisplayResize(false, true, true)).toBe(false);
+  });
+
+  it("manual Browse cancellation never sends confirmation or changes guest mode", async () => {
+    const t = setup(false);
+    t.rpc.mockImplementation(async (action) => state(action === 4 ? "ready" : "cancelled"));
+    new ConsoleResizeCoordinator(t.deps).request(902, 702, true);
+    await flush();
+    expect(t.rpc.mock.calls.map(([action]) => action)).toEqual([4, 3]);
+    expect(t.askApproval).toHaveBeenCalledTimes(1);
+    expect(t.fail).not.toHaveBeenCalled();
+  });
+
   it("refuses malformed or unqualified proposals before interpolation or confirmation", () => {
     expect(parseDisplayResizeState(JSON.stringify(state("ready"))).targetWidth).toBe(800);
     for (const bad of [{}, { ...state("ready"), sequence: -1 },

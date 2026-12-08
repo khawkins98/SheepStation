@@ -58,7 +58,8 @@ import {
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
 import { guestToolsInsertedMessage, guestToolsReadiness, type GuestToolsStatus } from "./shared/guest-tools.ts";
-import { ConsoleResizeCoordinator, resizeInProgress, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
+import { ConsoleResizeCoordinator, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
+import { GuestScreenObservations } from "./shared/guest-screen.ts";
 import { renderDisclosure } from "./shared/disclosure.ts";
 import { JIT_CACHE_NOTICE, shouldShowJitCacheNotice } from "./shared/jit-cache-notice.ts";
 import {
@@ -289,8 +290,8 @@ const sdl3WindowTitleByVm = new Map<string, string>();
 const sdl3RestoredFrameVms = new Set<string>();
 const sdl3ResizeCoordinators = new Map<string, ConsoleResizeCoordinator>();
 const sdl3ResizeStateByVm = new Map<string, DisplayResizeState | null>();
-const sdl3LastRequestedDisplaySize = new Map<string, string>();
-const sdl3FrontAppInFlight = new Set<string>();
+const sdl3GuestScreens = new GuestScreenObservations();
+const sdl3FrontAppInFlight = new Map<string, symbol>();
 const sdl3ClosePendingVms = new Set<string>();
 let isAssistantWindow = false;
 let assistantCloseAuthorized = false;
@@ -2649,10 +2650,14 @@ async function captureSdl3WindowFrame(vmId: string): Promise<void> {
 }
 
 async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
-  if (sdl3FrontAppInFlight.has(vm.id) || !runningVmIds.has(vm.id)) return;
-  sdl3FrontAppInFlight.add(vm.id);
+  if (!runningVmIds.has(vm.id)) return;
+  const generation = sdl3GuestScreens.token(vm.id);
+  if (sdl3FrontAppInFlight.get(vm.id) === generation) return;
+  sdl3FrontAppInFlight.set(vm.id, generation);
   try {
     const raw = await invoke<string>("rpc_ui_snapshot", { id: vm.id });
+    if (!runningVmIds.has(vm.id) || !sdl3GuestScreens.isCurrent(vm.id, generation)) return;
+    sdl3GuestScreens.observe(vm.id, generation, raw);
     const frontApp = parseUiSnapshotFrontApp(raw);
     const prevFront = consoleFrontAppByVm.get(vm.id) ?? null;
     consoleFrontAppByVm.set(vm.id, frontApp);
@@ -2669,7 +2674,7 @@ async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
   } catch {
     // RPC may still be initializing or shutting down; retain safe state.
   } finally {
-    sdl3FrontAppInFlight.delete(vm.id);
+    if (sdl3FrontAppInFlight.get(vm.id) === generation) sdl3FrontAppInFlight.delete(vm.id);
   }
 }
 
@@ -2744,11 +2749,9 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   };
   const reason = (kind: DeviceKind) =>
     deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
-  const saved = loadConsoleWindowState(vm.id);
-  const lastSize = sdl3LastRequestedDisplaySize.get(vm.id);
-  const resLabel = lastSize
-    ? lastSize.replace("x", "×")
-    : (saved ? `${saved.width}×${saved.height}` : "Display");
+  // Host viewport and resize proposal dimensions are not guest geometry. The
+  // existing snapshot poll also follows changes made in guest Monitors directly.
+  const resLabel = sdl3GuestScreens.label(vm.id);
   const openMacs = [...runningVmIds]
     .map((candidateId) => vms.find((candidate) => candidate.id === candidateId))
     .filter((candidate): candidate is VmProfile => Boolean(candidate))
@@ -2785,8 +2788,8 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   }
 }
 
-function handleSdl3ResizeRequested(vmId: string, width: number, height: number): void {
-  if (!runningVmIds.has(vmId) || sdl3ResolutionLocked.has(vmId)) return;
+function handleSdl3ResizeRequested(vmId: string, width: number, height: number, browse = false): void {
+  if (!mayRequestDisplayResize(runningVmIds.has(vmId), sdl3ResolutionLocked.has(vmId), browse)) return;
   let controller = sdl3ResizeCoordinators.get(vmId);
   if (!controller) {
     controller = new ConsoleResizeCoordinator({
@@ -2795,7 +2798,7 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number):
       unchanged: (state) => {
         if (state.viewportWidth === state.currentWidth && state.viewportHeight === state.currentHeight) return;
         showToast(
-          `Mac resolution unchanged (${state.currentWidth} × ${state.currentHeight}). Choose another size in Mac Settings → Display.`,
+          `Mac resolution unchanged (${state.currentWidth} × ${state.currentHeight}). Use Display & Resolution to choose another size.`,
           "info",
           5000,
         );
@@ -2806,9 +2809,6 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number):
         if (state) sdl3ResizeStateByVm.set(vmId, state);
         else sdl3ResizeStateByVm.delete(vmId);
         updateSdl3ResizePresentation(vmId, state);
-        if (state && (state.phase === "complete" || state.phase === "idle")) {
-          sdl3LastRequestedDisplaySize.set(vmId, `${state.currentWidth}x${state.currentHeight}`);
-        }
       },
       fail: (message) => showToast(message.replace(/^Error: /, ""), "error"),
       askApproval: async (plan, signal) => {
@@ -2818,18 +2818,28 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number):
         await thisWindow.show().catch(() => {});
         await thisWindow.unminimize().catch(() => {});
         await thisWindow.setFocus().catch(() => {});
-        const approved = await showConsoleResizeConfirmation(plan, signal);
-        const keepsCurrent = typeof approved === "object"
-          && approved.width === plan.currentWidth && approved.height === plan.currentHeight;
-        if ((!approved || keepsCurrent) && sdl3LastRequestedDisplaySize.get(vmId) === `${plan.viewportWidth}x${plan.viewportHeight}`) {
-          sdl3LastRequestedDisplaySize.delete(vmId);
-        }
-        return approved;
+        return showConsoleResizeConfirmation(plan, signal);
       },
     });
     sdl3ResizeCoordinators.set(vmId, controller);
   }
-  controller.request(width, height);
+  controller.request(width, height, browse);
+}
+
+async function chooseSdl3Resolution(vmId: string): Promise<void> {
+  if (!runningVmIds.has(vmId)) return;
+  const generation = sdl3GuestScreens.token(vmId);
+  try {
+    // Viewport is proposal context only. Browse still requires a fresh driver
+    // catalogue, explicit confirmation and authentic DMEnd completion.
+    const frame = await invoke<WindowFrame>("get_vm_window_frame", { id: vmId });
+    if (!runningVmIds.has(vmId) || !sdl3GuestScreens.isCurrent(vmId, generation)) return;
+    handleSdl3ResizeRequested(vmId, frame.width, frame.height, true);
+  } catch {
+    if (runningVmIds.has(vmId) && sdl3GuestScreens.isCurrent(vmId, generation)) {
+      showToast("The Mac's display is not available yet. Try again after its desktop appears.", "error");
+    }
+  }
 }
 
 async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<void> {
@@ -2899,7 +2909,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       triggerVmAction("toggle-sdl3-resolution-lock", vmId);
       return;
     case "view.resolution":
-      await openMacSettings(vmId, "display");
+      await chooseSdl3Resolution(vmId);
       return;
     case "view.fullscreen":
     case "toggle_fullscreen":
@@ -6316,7 +6326,7 @@ const runningPoller = new RunningPoller({
       sdl3ResizeCoordinators.get(id)?.dispose();
       sdl3ResizeCoordinators.delete(id);
       sdl3ResizeStateByVm.delete(id);
-      sdl3LastRequestedDisplaySize.delete(id);
+      sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
       consoleActivityLastByVm.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
@@ -7276,6 +7286,7 @@ async function init() {
 
   listen<{ id?: string; launchId?: number }>("vm-process-started", (event) => {
     const { id, launchId } = event.payload ?? {};
+    if (id && typeof launchId === "number") sdl3GuestScreens.begin(id);
     if (id && typeof launchId === "number" && vdeLaunchNoticeFor(id).observe({ launchId, detail: null }) && currentView === "library" && selectedVmId === id) {
       render();
     }

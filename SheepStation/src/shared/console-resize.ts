@@ -53,6 +53,10 @@ export function parseDisplayResizeState(json: string): DisplayResizeState {
 export const resizeInProgress = (phase: ResizePhase) =>
   ["queued", "switching", "deferred", "completing", "unknown"].includes(phase);
 
+/** Lock disables automatic window-following, not a deliberate manual choice. */
+export const mayRequestDisplayResize = (running: boolean, locked: boolean, browse: boolean) =>
+  running && (browse || !locked);
+
 interface ResizeDependencies {
   rpc(action: number, ticket: number, width?: number, height?: number): Promise<DisplayResizeState>;
   askApproval(plan: DisplayResizeState, signal: AbortSignal): Promise<boolean | DisplayResizeChoice | "browse">;
