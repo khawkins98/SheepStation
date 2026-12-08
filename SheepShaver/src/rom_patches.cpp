@@ -6598,9 +6598,11 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 	Execute68kTrap(0xa001, &r);		// PBClose()
 	const int16 close_err = (int16)ReadMacInt16(pb + ioResult);
 
-	if (write_err != noErr || written != (uint32)payload_len) {
-		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Write('%s') err=%d wrote=%u of %d\n",
-		        tag, path + 1, (int)write_err, (unsigned)written, payload_len);
+	// A matching readback cannot erase a failed close. Stop before another trap
+	// overwrites its result, or the final PASS would hide an incomplete operation.
+	if (write_err != noErr || close_err != noErr || written != (uint32)payload_len) {
+		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Write('%s') err=%d close=%d wrote=%u of %d\n",
+		        tag, path + 1, (int)write_err, (int)close_err, (unsigned)written, payload_len);
 		return;
 	}
 
@@ -6640,15 +6642,16 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 	WriteMacInt16(pb + ioRefNum, (uint16)rd_ref);
 	r.a[0] = pb;
 	Execute68kTrap(0xa001, &r);		// PBClose()
+	const int16 read_close_err = (int16)ReadMacInt16(pb + ioResult);
 
 	char read_host[128];
 	memset(read_host, 0, sizeof(read_host));
 	if (read_bytes <= sizeof(read_host))
 		Mac2Host_memcpy(read_host, read_buf_var.addr(), read_bytes);
-	if (read_err != noErr || read_bytes != (uint32)payload_len ||
+	if (read_err != noErr || read_close_err != noErr || read_bytes != (uint32)payload_len ||
 	    memcmp(read_host, payload, (size_t)payload_len) != 0) {
-		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Read('%s') err=%d read=%u of %d\n",
-		        tag, path + 1, (int)read_err, (unsigned)read_bytes, payload_len);
+		fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: FAIL Read('%s') err=%d close=%d read=%u of %d\n",
+		        tag, path + 1, (int)read_err, (int)read_close_err, (unsigned)read_bytes, payload_len);
 		return;
 	}
 
@@ -6667,7 +6670,8 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 		WriteMacInt32(pb + ioMisc, 0);
 		r.a[0] = pb;
 		Execute68kTrap(0xa000, &r);		// PBOpen()
-		if ((int16)ReadMacInt16(pb + ioResult) == noErr) {
+		const int16 seed_open_err = (int16)ReadMacInt16(pb + ioResult);
+		if (seed_open_err == noErr) {
 			const int16 seed_ref = (int16)ReadMacInt16(pb + ioRefNum);
 			for (uint32 i = 0; i < SIZEOF_IOParam; i += 2)
 				WriteMacInt16(pb + i, 0);
@@ -6686,25 +6690,33 @@ static void ns_disk_classic_extfs_probe(const char *tag)
 			WriteMacInt16(pb + ioRefNum, (uint16)seed_ref);
 			r.a[0] = pb;
 			Execute68kTrap(0xa001, &r);		// PBClose()
+			const int16 seed_close_err = (int16)ReadMacInt16(pb + ioResult);
 			char seed_host[128];
 			memset(seed_host, 0, sizeof(seed_host));
 			if (s_bytes > 0 && s_bytes < sizeof(seed_host))
 				Mac2Host_memcpy(seed_host, read_buf_var.addr(), s_bytes);
-			if ((s_err == noErr || s_err == -39 /* eofErr */) && s_bytes > 0) {
-				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: PASS read %u bytes from '%s' payload='%s'\n",
-				        tag, (unsigned)s_bytes, seed_path + 1, seed_host);
+			if ((s_err == noErr || s_err == -39 /* eofErr */) && s_bytes > 0 && seed_close_err == noErr) {
+				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: PASS read %u bytes from '%s' close=%d payload='%s'\n",
+				        tag, (unsigned)s_bytes, seed_path + 1, (int)seed_close_err, seed_host);
 			} else {
-				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Read('%s') err=%d read=%u\n",
-				        tag, seed_path + 1, (int)s_err, (unsigned)s_bytes);
+				fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Read('%s') err=%d close=%d read=%u\n",
+				        tag, seed_path + 1, (int)s_err, (int)seed_close_err, (unsigned)s_bytes);
+				return;
 			}
+		} else if (seed_open_err != fnfErr) {
+			// The seed is optional only when absent. Other open errors must not
+			// become a successful probe merely because the main file worked.
+			fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s-host-seed: FAIL Open('%s') err=%d\n",
+			        tag, seed_path + 1, (int)seed_open_err);
+			return;
 		}
 	}
 
 	fprintf(stderr, "[DISK-CLASSIC-EXTFS] %s: PASS wrote %u bytes to '%s' "
-	        "(create=%d open=%d write=%d close=%d fileRef=%d read=%d read_bytes=%u)\n",
+	        "(create=%d open=%d write=%d close=%d fileRef=%d read=%d read_bytes=%u read_close=%d)\n",
 	        tag, (unsigned)written, path + 1, (int)create_err, (int)open_err,
 	        (int)write_err, (int)close_err, (int)file_ref, (int)read_err,
-	        (unsigned)read_bytes);
+	        (unsigned)read_bytes, (int)read_close_err);
 }
 
 static int ns_disk_classic_env_int(const char *name, int fallback)

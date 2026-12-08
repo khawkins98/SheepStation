@@ -23,6 +23,11 @@ contents remain local. The user-journey participants learn from visible controls
 and product Help; diagnosis and code inspection happen separately. Repeat trials
 are labelled informed retests rather than fresh discoverability assessments.
 
+Further work: [locked-session follow-up](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md)
+records the independent red team, delayed-driver falsification and proposed
+single-owner design. The different Unix/high-slot references below are deliberate
+in the existing design; they are not proof that a rebind was omitted.
+
 ## Morning checkpoint, 07:36
 
 The production-code cohort is `c5dc32dc`. Its complete release-style bundle and
