@@ -261,3 +261,20 @@ export interface RomInfo {
   sha256: string;
   status: string;
 }
+
+export type ClassicSoftwareKind = "app" | "control-panel" | "extension" | "link-out";
+export type ClassicSoftwareSource = "publisher" | "internet-archive" | "macintosh-garden";
+
+export interface ClassicSoftwareEntry {
+  id: string;
+  title: string;
+  kind: ClassicSoftwareKind;
+  credit: string;
+  description: string;
+  default_selected: boolean;
+  license: string;
+  size_bytes: number | null;
+  source: ClassicSoftwareSource;
+  url: string;
+  selectable: boolean;
+}

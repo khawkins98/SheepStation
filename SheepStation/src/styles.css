@@ -729,6 +729,125 @@ body {
 .catalog-linkout__why { margin: 0 0 var(--ss-space-md); font-size: 12px; color: var(--ss-text-muted); }
 .catalog-linkout__why p { margin: var(--ss-space-xs) 0 0; }
 
+/* Get Classic Software picker */
+.classic-software-panel {
+  width: min(680px, 92vw);
+}
+.classic-software-panel__note {
+  margin: 0;
+  padding: var(--ss-space-sm) var(--ss-space-lg) 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ss-text-muted);
+}
+.classic-software-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-lg);
+}
+.classic-software-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-xs);
+}
+.classic-software-section__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ss-text);
+}
+.classic-software-section__note {
+  margin: 0 0 var(--ss-space-xs);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ss-text-muted);
+}
+.classic-software-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-sm);
+}
+.classic-software-item {
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  padding: var(--ss-space-sm) var(--ss-space-md);
+}
+.classic-software-item--linkout {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ss-space-md);
+}
+.classic-software-item__label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ss-space-sm);
+  cursor: pointer;
+}
+.classic-software-item__checkbox {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.classic-software-item__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.classic-software-item__headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.classic-software-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: var(--ss-bg);
+  border: 1px solid var(--ss-border);
+  color: var(--ss-text-muted);
+  white-space: nowrap;
+}
+.classic-software-badge--linkout {
+  color: var(--ss-text);
+}
+.classic-software-item__credit {
+  font-size: 11px;
+  color: var(--ss-text-muted);
+}
+.classic-software-item__desc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ss-text-muted);
+}
+.classic-software-panel__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ss-space-sm);
+  padding: var(--ss-space-md) var(--ss-space-lg);
+  border-top: 1px solid var(--ss-border);
+}
+.classic-software-panel__summary {
+  font-size: 12px;
+  color: var(--ss-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.classic-software-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-sm);
+}
+
 /* Console close is a lifecycle decision, not a generic yes/no warning. */
 .console-close-overlay {
   padding: var(--ss-space-lg);

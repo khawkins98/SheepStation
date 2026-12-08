@@ -42,6 +42,7 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   // Devices — the hardware attached to this Mac.
   "devices.insertdisc": "insert-runtime-optical",
   "devices.softwarelibrary": "show-catalog",
+  "devices.classicsoftware": "show-classic-software",
   "devices.insertfolder": "insert-software-folder",
   "devices.ejectdisc": "eject-runtime-optical",
   "devices.workdisk.attach": "work-disk-attach",

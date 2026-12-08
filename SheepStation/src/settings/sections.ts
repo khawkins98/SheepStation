@@ -674,7 +674,14 @@ export function renderSettingsSectionContent(
                    <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalExchangeDiskHolds").mechanism)}</p>`
                 : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
             </div>
-            ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}` : ""}
+            ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}
+            <div class="form-group" id="classic-software-group">
+              <span class="form-label">Classic Software</span>
+              <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
+                <button class="btn btn-secondary btn-sm" data-action="show-classic-software" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Get Classic Software…</button>
+              </div>
+              <p class="ss-text-muted">Pick classic Mac apps and optional add-ons on your host Mac to prepare and insert a self-contained Classic Software disc.</p>
+            </div>` : ""}
           `;
           if (context.storageScope === "system") return `${systemPage}
             <button class="btn btn-secondary" data-action="switch-section" data-section="storage">Back Up or Repair System Disk…</button>`;

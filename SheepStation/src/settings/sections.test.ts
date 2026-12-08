@@ -333,6 +333,22 @@ describe("Optical Drive settings", () => {
     expect(updated).toContain("Update available:");
     expect(updated).toContain("Secure Web Certificate");
   });
+
+  it("includes Get Classic Software in Optical Drive settings and disables it when a removable disk holds the drive", () => {
+    const usable = renderSettingsSectionContent(installedProfile(), true, "storage", context);
+    expect(usable).toContain('id="classic-software-group"');
+    expect(usable).toContain('data-action="show-classic-software"');
+    expect(usable).not.toMatch(/data-action="show-classic-software"[^>]*disabled/);
+    expect(usable).toContain("Get Classic Software…");
+
+    const blocked = renderSettingsSectionContent(
+      { ...installedProfile(), exchange_disk: "/managed/exchange.dsk" },
+      false,
+      "storage",
+      context,
+    );
+    expect(blocked).toMatch(/data-action="show-classic-software"[^>]*disabled/);
+  });
 });
 
 describe("Rage128Ps host renderer settings", () => {

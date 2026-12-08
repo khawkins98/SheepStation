@@ -108,6 +108,13 @@ describe("humanizeStageError", () => {
     expect(result.headline).not.toMatch(/^sheep/i);
   });
 
+  it("strips classic-software subcommand prefixes", () => {
+    expect(humanizeStageError("sheep classic-software list: manifest unreadable").headline)
+      .toBe("manifest unreadable");
+    expect(humanizeStageError("sheep classic-software stage: download failed for gc").headline)
+      .toBe("Couldn't reach the source to download this title.");
+  });
+
   it("passes through a message with no CLI prefix unchanged", () => {
     expect(humanizeStageError("a plain message").headline).toBe("a plain message");
   });

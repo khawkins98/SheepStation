@@ -1977,6 +1977,61 @@ fn catalog_resolve_args(id: String, cache_dir: &Path) -> Vec<String> {
          "--cache-dir".into(), cache_dir.to_string_lossy().into_owned()]
 }
 
+/// `sheep classic-software stage` arguments; same cache rule as `stage_software_args` (#3712).
+/// Passing the verified Guest Tools template lets `sheep` copy the Classic Mac OS installer
+/// directly onto the staged disc; omitting it in a dev checkout lets `sheep` fall back to
+/// auto-discovering `GetClassicSoftware.bin`.
+fn classic_software_stage_args(
+    ids: Vec<String>,
+    cache_dir: &Path,
+    template: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec!["classic-software".into(), "stage".into()];
+    if !ids.is_empty() {
+        args.push("--ids".into());
+        args.extend(ids);
+    }
+    args.extend([
+        "--cache-dir".into(),
+        cache_dir.to_string_lossy().into_owned(),
+    ]);
+    if let Some(template_path) = template {
+        args.extend([
+            "--guest-tools-template".into(),
+            template_path.to_string_lossy().into_owned(),
+        ]);
+    }
+    args.extend([
+        "--volume-name".into(),
+        "Classic Software".into(),
+        "--json".into(),
+        "--progress-json".into(),
+    ]);
+    args
+}
+
+fn validate_classic_software_ids(ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
+        return Err("Choose at least one Classic Software item to prepare.".into());
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClassicSoftwareEntry {
+    id: String,
+    title: String,
+    kind: String,
+    credit: String,
+    description: String,
+    default_selected: bool,
+    license: String,
+    size_bytes: Option<u64>,
+    source: String,
+    url: String,
+    selectable: bool,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CatalogEntry {
     id: String,
@@ -1996,6 +2051,28 @@ enum CatalogResolution {
 #[tauri::command]
 fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
     run_sheep_json(&["catalog", "list", "--json"])
+}
+
+#[tauri::command]
+fn list_classic_software() -> Result<Vec<ClassicSoftwareEntry>, String> {
+    run_sheep_json(&["classic-software", "list", "--json"])
+}
+
+#[tauri::command]
+fn stage_classic_software(
+    window: tauri::WebviewWindow,
+    operations: State<StageOperations>,
+    operation_id: String,
+    ids: Vec<String>,
+) -> Result<StagedMedia, String> {
+    validate_classic_software_ids(&ids)?;
+    let template = guest_tools::locate_template_image().ok();
+    run_sheep_operation(
+        window,
+        operations,
+        operation_id,
+        classic_software_stage_args(ids, &staged_cache_dir(), template.as_deref()),
+    )
 }
 
 /// #2207: the host-wide board of emulator runs (`sheep runs --json`, schema sheep-runs/1),
@@ -12838,6 +12915,7 @@ struct MacMenuItems {
     configure: tauri::menu::MenuItem<tauri::Wry>,
     insert_disc: tauri::menu::MenuItem<tauri::Wry>,
     software_library: tauri::menu::MenuItem<tauri::Wry>,
+    classic_software: tauri::menu::MenuItem<tauri::Wry>,
     insert_folder: tauri::menu::MenuItem<tauri::Wry>,
     attach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
     attach_writable_disk_image: tauri::menu::MenuItem<tauri::Wry>,
@@ -12988,6 +13066,10 @@ fn sync_mac_menu(
     set(&items.insert_disc, state.running && state.can_use_optical);
     set(
         &items.software_library,
+        state.running && state.can_use_optical,
+    );
+    set(
+        &items.classic_software,
         state.running && state.can_use_optical,
     );
     set(&items.insert_folder, state.running && state.can_use_optical);
@@ -13158,6 +13240,8 @@ macro_rules! silicon_sheep_invoke_handler {
             close_software_cancellation,
             finish_software_operation,
             list_catalog,
+            list_classic_software,
+            stage_classic_software,
             list_host_runs,
             resolve_catalog_entry,
             insert_runtime_optical,
@@ -13361,6 +13445,9 @@ fn main() {
             let software_library =
                 MenuItemBuilder::with_id("devices.softwarelibrary", "Software Library…")
                     .build(app)?;
+            let classic_software =
+                MenuItemBuilder::with_id("devices.classicsoftware", "Get Classic Software\u{2026}")
+                    .build(app)?;
             let eject_disc =
                 MenuItemBuilder::with_id("devices.ejectdisc", "Eject Disc").build(app)?;
             let attach_work_disk =
@@ -13484,6 +13571,7 @@ fn main() {
             let optical_menu = SubmenuBuilder::new(app, "Optical Drive")
                 .item(&insert_disc)
                 .item(&software_library)
+                .item(&classic_software)
                 .item(&insert_folder)
                 .item(&eject_disc)
                 .build()?;
@@ -13574,6 +13662,7 @@ fn main() {
                 configure,
                 insert_disc,
                 software_library,
+                classic_software,
                 insert_folder,
                 eject_disc,
                 attach_work_disk,
@@ -13902,6 +13991,64 @@ mod tests {
             let at = resolve.iter().position(|a| a == "--cache-dir").expect("--cache-dir");
             assert_eq!(resolve[at + 1], cache.to_string_lossy());
         });
+    }
+
+    #[test]
+    fn test_classic_software_stage_args_and_validation() {
+        let cache = Path::new("/tmp/staged-cache");
+        let template = Path::new("/tmp/guest-tools/sheepstation-guest-tools-template.img");
+
+        let with_template = classic_software_stage_args(
+            vec!["graphicconverter".into(), "stuffit".into()],
+            cache,
+            Some(template),
+        );
+        assert_eq!(
+            with_template,
+            vec![
+                "classic-software",
+                "stage",
+                "--ids",
+                "graphicconverter",
+                "stuffit",
+                "--cache-dir",
+                "/tmp/staged-cache",
+                "--guest-tools-template",
+                "/tmp/guest-tools/sheepstation-guest-tools-template.img",
+                "--volume-name",
+                "Classic Software",
+                "--json",
+                "--progress-json",
+            ]
+        );
+
+        let without_template = classic_software_stage_args(
+            vec!["graphicconverter".into()],
+            cache,
+            None,
+        );
+        assert_eq!(
+            without_template,
+            vec![
+                "classic-software",
+                "stage",
+                "--ids",
+                "graphicconverter",
+                "--cache-dir",
+                "/tmp/staged-cache",
+                "--volume-name",
+                "Classic Software",
+                "--json",
+                "--progress-json",
+            ]
+        );
+        assert!(!without_template.iter().any(|a| a == "--guest-tools-template"));
+
+        let empty_ids = classic_software_stage_args(vec![], cache, None);
+        assert!(!empty_ids.iter().any(|a| a == "--ids"));
+        assert!(validate_classic_software_ids(&[]).is_err());
+        assert!(validate_classic_software_ids(&["   ".into()]).is_err());
+        assert!(validate_classic_software_ids(&["graphicconverter".into()]).is_ok());
     }
 
     // #3712: for a normal launch the cache is unchanged -- the same folder `sheep stage` used by

@@ -21,7 +21,7 @@ export interface HumanizedError {
   detail?: string;
 }
 
-const CLI_PREFIX = /^sheep\s+(?:stage|catalog resolve\s*\S*|catalog list)\s*:\s*/i;
+const CLI_PREFIX = /^sheep\s+(?:stage|catalog resolve\s*\S*|catalog list|classic-software\s+(?:list|stage))\s*:\s*/i;
 
 function stripCliPrefix(message: string): string {
   return message.replace(CLI_PREFIX, "").trim();

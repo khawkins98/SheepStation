@@ -309,6 +309,30 @@ impl Bundle {
     fn template_path(&self) -> PathBuf {
         self.dir.join(&self.record.template)
     }
+
+    /// Return the template image path after verifying it exists and matches the bundle's recorded
+    /// SHA-256, so callers never hand a missing or tampered template to `sheep classic-software`.
+    pub fn verified_template_path(&self) -> Result<PathBuf, String> {
+        let path = self.template_path();
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("Guest Tools template is missing: {e}"))?;
+        if sha256_hex(&bytes) != self.record.template_sha256 {
+            return Err(
+                "Guest Tools template does not match its bundle record; reinstall SheepStation"
+                    .into(),
+            );
+        }
+        Ok(path)
+    }
+}
+
+/// Locate the shipped Guest Tools template image (verified against its bundle record) so
+/// `sheep classic-software stage` can embed the Classic Mac OS installer app onto the staged disc.
+pub fn locate_template_image() -> Result<PathBuf, String> {
+    let dir = locate_bundle_dir()
+        .ok_or_else(|| "Guest Tools bundle is not available in this build".to_string())?;
+    let bundle = Bundle::load(&dir)?;
+    bundle.verified_template_path()
 }
 
 /// Where the bundle lives. Release: `Contents/Resources/guest-tools` (package-release.py).
@@ -1126,7 +1150,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 2);
+        assert_eq!(manifest.disc_version, 3);
         assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
         assert_eq!(
             manifest.wizard,
@@ -1149,6 +1173,20 @@ mod tests {
         assert!(cert.instructions.as_deref().unwrap().contains("Install Certificate"));
         // The program is one artifact among the files, not assumed to be the only one.
         assert!(cert.files.iter().any(|f| f.artifact.as_deref() == Some("install-certificate")));
+        let preset = manifest.components.iter().find(|c| c.id == "system-preset").unwrap();
+        assert_eq!(preset.folder, "System Preset");
+        assert_eq!(preset.wizard_order, Some(55));
+        assert_eq!(preset.wizard_default, Some(false));
+        assert_eq!(preset.wizard_entry.as_deref(), Some("System Preset"));
+        assert_eq!(preset.wizard_mode.as_deref(), Some("interactive"));
+        assert!(preset.files.iter().any(|f| f.artifact.as_deref() == Some("system-preset")));
+        let classic = manifest.components.iter().find(|c| c.id == "get-classic-software").unwrap();
+        assert_eq!(classic.folder, "Get Classic Software");
+        assert_eq!(classic.wizard_order, Some(60));
+        assert_eq!(classic.wizard_default, Some(false));
+        assert_eq!(classic.wizard_entry.as_deref(), Some("Get Classic Software"));
+        assert_eq!(classic.wizard_mode.as_deref(), Some("interactive"));
+        assert!(classic.files.iter().any(|f| f.artifact.as_deref() == Some("get-classic-software")));
     }
 
     #[test]
@@ -1537,9 +1575,12 @@ mod tests {
     fn template_tamper_is_refused() {
         let root = tempdir("tamper");
         let bundle = write_bundle(&root.join("b"), &manifest_json());
+        assert_eq!(bundle.verified_template_path().unwrap(), root.join("b/t.img"));
         fs::write(root.join("b/t.img"), b"x").unwrap();
         let err = ensure_disc(&bundle, &root.join("out"), &HostInputs::default(), &HashSet::new()).unwrap_err();
         assert!(err.contains("does not match"), "{err}");
+        let verify_err = bundle.verified_template_path().unwrap_err();
+        assert!(verify_err.contains("does not match"), "{verify_err}");
         let _ = fs::remove_dir_all(&root);
     }
 
