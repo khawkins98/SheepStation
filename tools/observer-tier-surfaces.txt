@@ -177,6 +177,7 @@ shared/SDL/vnc_server.h
 shared/SDL/video_sdl3.cpp
 SheepShaver/tools/test_native_input_observer.py
 SheepShaver/tools/test_ati_metadata_read.py
+SheepShaver/tools/test_app_exception_trail.py
 shared/include/host_logical_ram_read.h
 SheepShaver/src/machine/check_sdl3_clut_bounds_test.py
 SheepShaver/src/machine/check_sdl3_pixmap_bounds_test.py

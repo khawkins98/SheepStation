@@ -4875,16 +4875,16 @@ records:
     receipt: "Range/low/CTE rows emit observation plus pc_provenance=UNKNOWN fault_origin=UNKNOWN caller=UNKNOWN. SYSERR stack slices have frame_format=UNKNOWN. Existing budgets and guest reads unchanged; no new authenticity witness."
   - name: "NS_M18_EXIT_TO_SHELL_TRACE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Capture-only `_ExitToShell`, application `_DisplayDispatch` request/result, terminal synchronous 68k exception (excluding normal A/F-line dispatch), EventQueue production/departure, and Deus Ex event-trap return census, with readable A-line liveness"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
+    purpose: "Capture-only `_ExitToShell`, application `_DisplayDispatch` request/result, terminal synchronous 68k exception (excluding normal A/F-line dispatch), EventQueue production/departure, and Deus Ex event-trap return census, with readable A-line liveness. Retains the latest 32 admitted terminal frame-builder contexts independently of the original first-128 printer."
+    default: "off; nonempty value whose first character is not 0 enables"
+    output_marker: "[EXIT-TO-SHELL], [EXIT-TO-SHELL-SUMMARY], [APP-TERMINAL-EXCEPTION], [APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9. Ordered snapshots on readable A9F4 hits and final summary; no new execution lane."
+    blind_to: "PPC/native and out-of-arena exceptions; contexts older than the rolling 32; A9F4 context dumps after the first eight; hard exits without the final summary. CurApName words do not authenticate Process Manager ownership or prove app termination."
     issue: null
     added: null
     superseded_by: null
-    receipt: null
+    receipt: "Original first-128 exception prints and dropped counter remain independent. Ring reports total, wrapped, capture_dropped, exit_dump_dropped and snapshot_misses; changing snapshots emit UNAVAILABLE without rows. All context ownership is UNKNOWN, including Finder-name hints. Empty trail cannot establish absence without the original live/readable/A-line positive control; its coverage remains the admitted DR lane only."
   - name: "NS_M18_EXT_EOI_AUDIT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Display IACK/slot-4/EOI summary and bounded event ring"

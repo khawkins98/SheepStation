@@ -24937,6 +24937,19 @@ static uint64_t s_exit_shell_aline = 0, s_exit_shell_hits = 0;
 static uint64_t s_exit_shell_dm_calls = 0, s_exit_shell_dm_returns = 0;
 static uint64_t s_exit_shell_dm_lost = 0, s_exit_shell_exceptions = 0;
 static uint64_t s_exit_shell_exception_dropped = 0;
+enum { NS_EXIT_EXCEPTION_TRAIL_CAP = 32, NS_EXIT_EXCEPTION_EXIT_DUMPS = 8 };
+struct NSExitExceptionContext {
+	uint64_t seq;
+	uint32_t app0, app1, vector, fault_pc, a7, r6, r7, bpc;
+};
+struct NSExitExceptionAtomicContext {
+	std::atomic<uint64_t> seq{0};
+	std::atomic<uint32_t> app0{0}, app1{0}, vector{0}, fault_pc{0}, a7{0}, r6{0}, r7{0}, bpc{0};
+};
+static NSExitExceptionAtomicContext s_exit_exception_trail[NS_EXIT_EXCEPTION_TRAIL_CAP];
+static std::atomic<uint64_t> s_exit_exception_epoch{0}, s_exit_exception_total{0};
+static std::atomic<uint64_t> s_exit_exception_exit_requests{0}, s_exit_exception_snapshot_misses{0};
+static std::atomic<uint64_t> s_exit_exception_dump_id{0};
 static bool s_exit_shell_dm_pending = false;
 static uint32_t s_exit_shell_dm_resume = 0, s_exit_shell_dm_app0 = 0;
 static uint32_t s_exit_shell_dm_app1 = 0, s_exit_shell_dm_selector = 0;
@@ -25214,6 +25227,81 @@ static inline bool ns_m18_is_terminal_exception_vector(uint32_t vector_offset)
 	       (vector_offset & 3u) == 0u;
 }
 
+/* Anonymous startup exceptions exhaust the original first-128 printer before
+ * Finder. Retain the last 32 admitted frame-builder contexts independently.
+ * One CPU writer; atomic cells and a sequentially consistent odd/even epoch
+ * let final-summary readers refuse a changing snapshot rather than mix records.
+ * This is context capture, not proof that an exception terminated an app.
+ * CurApName words are hints only: every record's Process Manager ownership is
+ * UNKNOWN. No guest calls, writes, exception clearing, or new observer lane. */
+static void ns_m18_exit_exception_record(uint64_t seq, powerpc_registers *r, uint32_t bpc)
+{
+	if (s_exit_shell_trace_state != 1 || !ns_dr_r24_live(bpc) ||
+	    bpc != 0x6806d7ccu || !ns_m18_is_terminal_exception_vector(r->gpr[7])) return;
+	const uint32_t app0 = ns_m18_zone_rdword(0x910u), app1 = ns_m18_zone_rdword(0x914u);
+	s_exit_exception_epoch.fetch_add(1);
+	const uint64_t total = s_exit_exception_total.load() + 1;
+	NSExitExceptionAtomicContext &out = s_exit_exception_trail[(total - 1) % NS_EXIT_EXCEPTION_TRAIL_CAP];
+	out.seq.store(seq); out.app0.store(app0); out.app1.store(app1);
+	out.vector.store(r->gpr[7] / 4u); out.fault_pc.store(r->gpr[24]);
+	out.a7.store(r->gpr[1]); out.r6.store(r->gpr[6]); out.r7.store(r->gpr[7]); out.bpc.store(bpc);
+	s_exit_exception_total.store(total);
+	s_exit_exception_epoch.fetch_add(1);
+}
+
+static bool ns_m18_exit_exception_snapshot(NSExitExceptionContext *out, uint64_t &total)
+{
+	for (unsigned attempt = 0; attempt < 4; attempt++) {
+		const uint64_t before = s_exit_exception_epoch.load();
+		if (before & 1u) continue;
+		total = s_exit_exception_total.load();
+		for (unsigned i = 0; i < NS_EXIT_EXCEPTION_TRAIL_CAP; i++) {
+			const NSExitExceptionAtomicContext &in = s_exit_exception_trail[i];
+			out[i] = {in.seq.load(), in.app0.load(), in.app1.load(), in.vector.load(),
+			          in.fault_pc.load(), in.a7.load(), in.r6.load(), in.r7.load(), in.bpc.load()};
+		}
+		if (before == s_exit_exception_epoch.load()) return true;
+	}
+	return false;
+}
+
+static void ns_m18_exit_exception_dump(bool final_summary)
+{
+	if (s_exit_shell_trace_state != 1) return;
+	// Existing A9F4 output is unchanged. Additional context output is bounded
+	// to eight exit-triggered snapshots plus the single registered atexit summary.
+	if (!final_summary && s_exit_exception_exit_requests.fetch_add(1) >= NS_EXIT_EXCEPTION_EXIT_DUMPS) return;
+	const uint64_t dump_id = s_exit_exception_dump_id.fetch_add(1) + 1;
+	const uint64_t requests = s_exit_exception_exit_requests.load();
+	const uint64_t dump_dropped = requests > NS_EXIT_EXCEPTION_EXIT_DUMPS ? requests - NS_EXIT_EXCEPTION_EXIT_DUMPS : 0;
+	const char *trigger = final_summary ? "summary" : "a9f4";
+	NSExitExceptionContext records[NS_EXIT_EXCEPTION_TRAIL_CAP] = {};
+	uint64_t total = 0;
+	if (!ns_m18_exit_exception_snapshot(records, total)) {
+		s_exit_exception_snapshot_misses.fetch_add(1);
+		fprintf(stderr, "[APP-EXCEPTION-TRAIL] dump_id=%llu trigger=%s snapshot=UNAVAILABLE reason=writer-active "
+		        "exit_dump_dropped=%llu snapshot_misses=%llu\n", (unsigned long long)dump_id, trigger,
+		        (unsigned long long)dump_dropped, (unsigned long long)s_exit_exception_snapshot_misses.load());
+		return;
+	}
+	const unsigned count = total < NS_EXIT_EXCEPTION_TRAIL_CAP ? (unsigned)total : NS_EXIT_EXCEPTION_TRAIL_CAP;
+	const uint64_t wrapped = total - count;
+	fprintf(stderr, "[APP-EXCEPTION-TRAIL] dump_id=%llu trigger=%s snapshot=CONSISTENT capacity=%u entries=%u "
+	        "total=%llu wrapped=%llu capture_dropped=0 exit_dump_dropped=%llu snapshot_misses=%llu "
+	        "ordering=oldest-to-newest ownership=UNKNOWN unknown_ownership=%u lane=admitted-dr-frame-builder\n",
+	        (unsigned long long)dump_id, trigger, NS_EXIT_EXCEPTION_TRAIL_CAP, count, (unsigned long long)total,
+	        (unsigned long long)wrapped, (unsigned long long)dump_dropped,
+	        (unsigned long long)s_exit_exception_snapshot_misses.load(), count);
+	for (unsigned i = 0; i < count; i++) {
+		const NSExitExceptionContext &r = records[(wrapped + i) % NS_EXIT_EXCEPTION_TRAIL_CAP];
+		const char *hint = r.app0 == 0x0646696eu && (r.app1 & 0xffffff00u) == 0x64657200u ? "Finder-name" : "unqualified";
+		fprintf(stderr, "[APP-EXCEPTION-CONTEXT] dump_id=%llu trigger=%s index=%u seq=%llu app0=%08x app1=%08x "
+		        "vector=%u fault_pc=%08x a7=%08x a7_source=frame-builder-r1 r6=%08x r7=%08x bpc=%08x "
+		        "ownership=UNKNOWN name_hint=%s\n", (unsigned long long)dump_id, trigger, i, (unsigned long long)r.seq, r.app0, r.app1,
+		        r.vector, r.fault_pc, r.a7, r.r6, r.r7, r.bpc, hint);
+	}
+}
+
 static void ns_m18_exit_shell_summary(void)
 {
 	if (s_exit_shell_trace_state != 1) return;
@@ -25269,6 +25357,7 @@ static void ns_m18_exit_shell_summary(void)
 		        s_exit_shell_deus_op[slot].load(std::memory_order_relaxed));
 	}
 	fputc('\n', stderr);
+	ns_m18_exit_exception_dump(true);
 }
 
 static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
@@ -25292,6 +25381,7 @@ static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
 	if (bpc == 0x6806d7ccu &&
 	    ns_m18_is_terminal_exception_vector(r->gpr[7])) {
 		const uint64_t seq = ++s_exit_shell_exceptions;
+		ns_m18_exit_exception_record(seq, r, bpc);
 		if (seq > 128u) {
 			s_exit_shell_exception_dropped++;
 		} else {
@@ -25551,6 +25641,7 @@ static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
 		fprintf(stderr, "%s%08x", i ? "," : "",
 		        s_exit_shell_trail[(start + i) % 16u]);
 	fputc('\n', stderr);
+	ns_m18_exit_exception_dump(false);
 }
 
 /* NS_M18_R100_PIXMAP_HANDOFF=1 -- relocation-safe, read-only source census.
