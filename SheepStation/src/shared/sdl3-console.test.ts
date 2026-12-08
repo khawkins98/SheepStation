@@ -24,6 +24,16 @@ describe("sdl3 console helpers", () => {
     expect(nativeChrome).toContain('actionId:@"devices.optical.guesttools" enabled:enabled');
   });
 
+  it("exposes Get Classic Software in both menubar and toolbar Drive menus", () => {
+    expect(nativeChrome).toContain(
+      '[_opticalMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];',
+    );
+    expect(nativeChrome).toContain(
+      '[nextMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];',
+    );
+    expect(mainTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
+  });
+
   it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {
     expect(isSdl3StageablePath("/Users/alice/Downloads/ClarisWorks.sit")).toBe(true);
     expect(isSdl3StageablePath("/Users/alice/Downloads/Games.ISO")).toBe(true);
