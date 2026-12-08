@@ -733,22 +733,31 @@ body {
 .classic-software-panel {
   width: min(680px, 92vw);
 }
+/* Keep header, note, and footer pinned while the multi-section list scrolls cleanly in WKWebView. */
+.classic-software-panel .modal-panel__header {
+  flex-shrink: 0;
+}
 .classic-software-panel__note {
   margin: 0;
   padding: var(--ss-space-sm) var(--ss-space-lg) 0;
   font-size: 12px;
   line-height: 1.45;
   color: var(--ss-text-muted);
+  flex-shrink: 0;
 }
 .classic-software-panel__body {
   display: flex;
   flex-direction: column;
   gap: var(--ss-space-lg);
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
 }
 .classic-software-section {
   display: flex;
   flex-direction: column;
   gap: var(--ss-space-xs);
+  flex-shrink: 0;
 }
 .classic-software-section__title {
   margin: 0;
@@ -836,6 +845,7 @@ body {
   gap: var(--ss-space-sm);
   padding: var(--ss-space-md) var(--ss-space-lg);
   border-top: 1px solid var(--ss-border);
+  flex-shrink: 0;
 }
 .classic-software-panel__summary {
   font-size: 12px;

@@ -8,6 +8,7 @@ import type { ClassicSoftwareEntry, ClassicSoftwareKind } from "./ipc-types.ts";
 
 export interface ClassicSoftwareGroups {
   apps: ClassicSoftwareEntry[];
+  themes: ClassicSoftwareEntry[];
   addons: ClassicSoftwareEntry[];
   linkOuts: ClassicSoftwareEntry[];
 }
@@ -18,6 +19,9 @@ export const CLASSIC_SOFTWARE_MODAL_NOTE =
   "Downloads are verified and prepared on your host Mac (works even with SheepSSL off). " +
   "Insert the disc, then open Get Classic Software inside Mac OS 9.";
 
+export const CLASSIC_SOFTWARE_THEMES_NOTE =
+  "Installs natively into Mac OS 9’s Appearance Control Panel — no restart required.";
+
 export const CLASSIC_SOFTWARE_ADDONS_NOTE =
   "Optional extensions and control panels. Installing system add-ons may require restarting Mac OS 9.";
 
@@ -25,7 +29,7 @@ export const CLASSIC_SOFTWARE_INSERTED_TOAST =
   "Classic Software disc inserted — double-click Get Classic Software on the Mac OS 9 desktop.";
 
 /**
- * Partition manifest entries into the dialog's three sections.
+ * Partition manifest entries into the dialog's four sections.
  * Link-outs (and any entry marked non-selectable) stay out of checkbox groups so they can
  * never be passed to `stage_classic_software`.
  */
@@ -33,30 +37,37 @@ export function groupClassicSoftwareEntries(
   entries: readonly ClassicSoftwareEntry[],
 ): ClassicSoftwareGroups {
   const apps: ClassicSoftwareEntry[] = [];
+  const themes: ClassicSoftwareEntry[] = [];
   const addons: ClassicSoftwareEntry[] = [];
   const linkOuts: ClassicSoftwareEntry[] = [];
   for (const entry of entries) {
     if (!entry.selectable || entry.kind === "link-out") {
       linkOuts.push(entry);
+    } else if (entry.kind === "theme") {
+      themes.push(entry);
     } else if (entry.kind === "extension" || entry.kind === "control-panel") {
       addons.push(entry);
     } else {
       apps.push(entry);
     }
   }
-  return { apps, addons, linkOuts };
+  return { apps, themes, addons, linkOuts };
 }
 
 /**
- * Initial checkbox selection: only Classic Applications with `default_selected === true`.
- * System add-ons (extensions and control panels) are always opt-in so a user never installs
- * startup extensions they did not consciously pick.
+ * Initial checkbox selection: Classic Applications and Appearance Themes that are selectable
+ * and marked `default_selected === true`. System add-ons (extensions and control panels) stay
+ * opt-in so a user never installs startup extensions they did not consciously pick.
  */
 export function defaultClassicSoftwareSelection(
   entries: readonly ClassicSoftwareEntry[],
 ): Set<string> {
-  const { apps } = groupClassicSoftwareEntries(entries);
-  return new Set(apps.filter((entry) => entry.default_selected).map((entry) => entry.id));
+  const { apps, themes } = groupClassicSoftwareEntries(entries);
+  return new Set(
+    [...apps, ...themes]
+      .filter((entry) => entry.selectable && entry.default_selected)
+      .map((entry) => entry.id),
+  );
 }
 
 export function formatClassicSoftwareSize(sizeBytes: number | null): string | null {
@@ -72,6 +83,8 @@ export function formatClassicSoftwareSize(sizeBytes: number | null): string | nu
 
 export function classicSoftwareKindBadge(kind: ClassicSoftwareKind): string | null {
   switch (kind) {
+    case "theme":
+      return "Appearance theme";
     case "control-panel":
       return "Control Panel";
     case "extension":
@@ -93,7 +106,7 @@ export function classicSoftwareLinkOutBadge(entry: ClassicSoftwareEntry): string
 }
 
 /**
- * Compact badge list shown beside a selectable item's title (add-on kind, license, download size).
+ * Compact badge list shown beside a selectable item's title (item kind, license, download size).
  */
 export function classicSoftwareItemBadges(entry: ClassicSoftwareEntry): string[] {
   const badges: string[] = [];
@@ -113,8 +126,8 @@ export function selectedClassicSoftwareIds(
   entries: readonly ClassicSoftwareEntry[],
   selectedIds: ReadonlySet<string>,
 ): string[] {
-  const { apps, addons } = groupClassicSoftwareEntries(entries);
-  return [...apps, ...addons]
+  const { apps, themes, addons } = groupClassicSoftwareEntries(entries);
+  return [...apps, ...themes, ...addons]
     .filter((entry) => selectedIds.has(entry.id))
     .map((entry) => entry.id);
 }
@@ -123,8 +136,8 @@ export function classicSoftwareSelectionSummary(
   entries: readonly ClassicSoftwareEntry[],
   selectedIds: ReadonlySet<string>,
 ): string {
-  const { apps, addons } = groupClassicSoftwareEntries(entries);
-  const chosen = [...apps, ...addons].filter((entry) => selectedIds.has(entry.id));
+  const { apps, themes, addons } = groupClassicSoftwareEntries(entries);
+  const chosen = [...apps, ...themes, ...addons].filter((entry) => selectedIds.has(entry.id));
   if (chosen.length === 0) return "No items selected";
   const countLabel = chosen.length === 1 ? "1 item selected" : `${chosen.length} items selected`;
   const totalBytes = chosen.reduce((sum, entry) => sum + (entry.size_bytes && entry.size_bytes > 0 ? entry.size_bytes : 0), 0);

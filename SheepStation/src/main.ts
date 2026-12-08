@@ -62,6 +62,7 @@ import {
   CLASSIC_SOFTWARE_ADDONS_NOTE,
   CLASSIC_SOFTWARE_INSERTED_TOAST,
   CLASSIC_SOFTWARE_MODAL_NOTE,
+  CLASSIC_SOFTWARE_THEMES_NOTE,
   CLASSIC_SOFTWARE_VOLUME_NAME,
   classicSoftwareItemBadges,
   classicSoftwareLinkOutBadge,
@@ -1504,7 +1505,7 @@ async function showClassicSoftwareModal(
   try {
     entries = await invoke<ClassicSoftwareEntry[]>("list_classic_software");
     selectedIds = defaultClassicSoftwareSelection(entries);
-    const { apps, addons, linkOuts } = groupClassicSoftwareEntries(entries);
+    const { apps, themes, addons, linkOuts } = groupClassicSoftwareEntries(entries);
     if (entries.length === 0) {
       body.innerHTML = `<p>No Classic Software entries are available.</p>`;
       summaryEl.textContent = "No items available";
@@ -1516,6 +1517,14 @@ async function showClassicSoftwareModal(
           <section class="classic-software-section">
             <h3 class="classic-software-section__title">Classic Applications</h3>
             <ul class="classic-software-list">${apps.map(renderSelectableRow).join("")}</ul>
+          </section>`);
+      }
+      if (themes.length > 0) {
+        sections.push(`
+          <section class="classic-software-section">
+            <h3 class="classic-software-section__title">Appearance Themes</h3>
+            <p class="classic-software-section__note">${escapeHtml(CLASSIC_SOFTWARE_THEMES_NOTE)}</p>
+            <ul class="classic-software-list">${themes.map(renderSelectableRow).join("")}</ul>
           </section>`);
       }
       if (addons.length > 0) {

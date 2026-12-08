@@ -33,6 +33,26 @@ describe("classic software grouping and selection", () => {
     entry({ id: "gc", title: "GraphicConverter 5.9.5", kind: "app", default_selected: true, size_bytes: 6_605_593 }),
     entry({ id: "bbedit", title: "BBEdit Lite", kind: "app", default_selected: false, size_bytes: 1_572_864 }),
     entry({
+      id: "gizmo-theme",
+      title: "Gizmo",
+      kind: "theme",
+      credit: "Apple / Mac OS 8.5",
+      description: "Playful blue-and-silver Appearance theme.",
+      default_selected: true,
+      license: "Freeware",
+      size_bytes: 524_288,
+    }),
+    entry({
+      id: "hi-tech-theme",
+      title: "Hi-Tech",
+      kind: "theme",
+      credit: "Apple / Mac OS 8.5",
+      description: "Metallic industrial Appearance theme.",
+      default_selected: false,
+      license: "Freeware",
+      size_bytes: 393_216,
+    }),
+    entry({
       id: "scrollability",
       title: "Scrollability",
       kind: "control-panel",
@@ -60,25 +80,50 @@ describe("classic software grouping and selection", () => {
     }),
   ];
 
-  it("partitions apps, system add-ons, and manual link-outs cleanly", () => {
+  it("partitions apps, themes, system add-ons, and manual link-outs cleanly", () => {
     const groups = groupClassicSoftwareEntries(catalog);
     expect(groups.apps.map((e) => e.id)).toEqual(["gc", "bbedit"]);
+    expect(groups.themes.map((e) => e.id)).toEqual(["gizmo-theme", "hi-tech-theme"]);
     expect(groups.addons.map((e) => e.id)).toEqual(["scrollability", "windowshade"]);
     expect(groups.linkOuts.map((e) => e.id)).toEqual(["office98"]);
   });
 
-  it("pre-selects only default Classic Applications and keeps add-ons unchecked", () => {
+  it("pre-selects default Classic Applications and Appearance Themes while keeping add-ons unchecked", () => {
     const initial = defaultClassicSoftwareSelection(catalog);
-    expect([...initial]).toEqual(["gc"]);
+    expect([...initial]).toEqual(["gc", "gizmo-theme"]);
     expect(initial.has("bbedit")).toBe(false);
+    expect(initial.has("hi-tech-theme")).toBe(false);
     expect(initial.has("scrollability")).toBe(false);
     expect(initial.has("windowshade")).toBe(false);
     expect(initial.has("office98")).toBe(false);
   });
 
-  it("never passes link-out IDs into selected staging IDs", () => {
-    const chosen = selectedClassicSoftwareIds(catalog, new Set(["gc", "windowshade", "office98"]));
-    expect(chosen).toEqual(["gc", "windowshade"]);
+  it("keeps non-selectable themes out of default selection and staging IDs", () => {
+    const entriesWithManualTheme: ClassicSoftwareEntry[] = [
+      ...catalog,
+      entry({
+        id: "manual-theme",
+        title: "Manual Theme",
+        kind: "theme",
+        default_selected: true,
+        selectable: false,
+      }),
+    ];
+    const groups = groupClassicSoftwareEntries(entriesWithManualTheme);
+    expect(groups.themes.map((e) => e.id)).toEqual(["gizmo-theme", "hi-tech-theme"]);
+    expect(groups.linkOuts.map((e) => e.id)).toEqual(["office98", "manual-theme"]);
+    expect(defaultClassicSoftwareSelection(entriesWithManualTheme).has("manual-theme")).toBe(false);
+    expect(
+      selectedClassicSoftwareIds(entriesWithManualTheme, new Set(["gc", "gizmo-theme", "manual-theme"])),
+    ).toEqual(["gc", "gizmo-theme"]);
+  });
+
+  it("never passes link-out IDs into selected staging IDs and includes selected themes", () => {
+    const chosen = selectedClassicSoftwareIds(
+      catalog,
+      new Set(["gc", "hi-tech-theme", "windowshade", "office98"]),
+    );
+    expect(chosen).toEqual(["gc", "hi-tech-theme", "windowshade"]);
   });
 
   it("formats sizes, badges, and selection summaries cleanly", () => {
@@ -89,15 +134,21 @@ describe("classic software grouping and selection", () => {
     expect(formatClassicSoftwareSize(6_605_593)).toBe("6.3 MB");
 
     expect(classicSoftwareKindBadge("app")).toBeNull();
+    expect(classicSoftwareKindBadge("theme")).toBe("Appearance theme");
     expect(classicSoftwareKindBadge("control-panel")).toBe("Control Panel");
     expect(classicSoftwareKindBadge("extension")).toBe("Extension");
+    expect(classicSoftwareKindBadge("link-out")).toBeNull();
 
     expect(classicSoftwareItemBadges(catalog[0])).toEqual(["Freeware (Classic)", "6.3 MB"]);
-    expect(classicSoftwareItemBadges(catalog[2])).toEqual(["Control Panel", "Freeware (Classic)", "250 KB"]);
-    expect(classicSoftwareLinkOutBadge(catalog[4])).toBe("Hosted by Macintosh Garden");
+    expect(classicSoftwareItemBadges(catalog[2])).toEqual(["Appearance theme", "Freeware", "512 KB"]);
+    expect(classicSoftwareItemBadges(catalog[4])).toEqual(["Control Panel", "Freeware (Classic)", "250 KB"]);
+    expect(classicSoftwareLinkOutBadge(catalog[6])).toBe("Hosted by Macintosh Garden");
 
     expect(classicSoftwareSelectionSummary(catalog, new Set())).toBe("No items selected");
     expect(classicSoftwareSelectionSummary(catalog, new Set(["gc"]))).toBe("1 item selected · 6.3 MB");
-    expect(classicSoftwareSelectionSummary(catalog, new Set(["gc", "bbedit"]))).toBe("2 items selected · 7.8 MB");
+    expect(classicSoftwareSelectionSummary(catalog, new Set(["gizmo-theme"]))).toBe("1 item selected · 512 KB");
+    expect(classicSoftwareSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "bbedit", "office98"]))).toBe(
+      "3 items selected · 8.3 MB",
+    );
   });
 });

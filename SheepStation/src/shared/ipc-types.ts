@@ -262,7 +262,7 @@ export interface RomInfo {
   status: string;
 }
 
-export type ClassicSoftwareKind = "app" | "control-panel" | "extension" | "link-out";
+export type ClassicSoftwareKind = "app" | "theme" | "control-panel" | "extension" | "link-out";
 export type ClassicSoftwareSource = "publisher" | "internet-archive" | "macintosh-garden";
 
 export interface ClassicSoftwareEntry {
