@@ -57,6 +57,8 @@ SET_TZ = next(c for c in MANIFEST["components"] if c["id"] == "set-time-zone")
 NET = next(c for c in MANIFEST["components"] if c["id"] == "network-check")
 SHARED = next(c for c in MANIFEST["components"] if c["id"] == "shared-folder-helper")
 SYS_REPORT = next(c for c in MANIFEST["components"] if c["id"] == "guest-system-report")
+SYS_PRESET = next(c for c in MANIFEST["components"] if c["id"] == "system-preset")
+CLASSIC_SW = next(c for c in MANIFEST["components"] if c["id"] == "get-classic-software")
 
 CLASSIC_WEB_URLS = (
     "http://10.0.2.2:4430/",
@@ -129,6 +131,22 @@ class ReadMeContent(unittest.TestCase):
     def test_set_time_zone_read_me_covers_write_location_no_inits_and_revert(self):
         text = source_text("Read Me", SET_TZ)
         for needle in ("Host Time Zone", "WriteLocation", "zero INITs", "Date & Time"):
+            self.assertIn(needle, text)
+
+    def test_system_preset_read_me_covers_reversible_presets_and_credits(self):
+        text = source_text("Read Me", SYS_PRESET)
+        for needle in ("Multiple Users", "USB Printer Sharing", "Restore Snapshot",
+                       "Extensions Manager", "DieHard", "macTron"):
+            self.assertIn(needle, text)
+
+    def test_get_classic_software_read_me_covers_one_click_cli_and_credits(self):
+        text = source_text("Read Me", CLASSIC_SW)
+        for needle in ("Devices -> Optical Drive -> Get Classic Software...",
+                       "SheepSSL off", "classic-software stage", "classic-software prepare",
+                       "Choose Folder", "Lemke Software", "Panic", "Dirk Haase",
+                       "Norman Franke", "Alexander Clauss", "Cameron Kaiser",
+                       "Turlough O'Connor", "Gregory D. Landweber", "Internet Archive",
+                       "http://macintoshgarden.org/"):
             self.assertIn(needle, text)
 
     def test_fingerprints_file_names_both_browsers_and_the_missing_case(self):
@@ -263,6 +281,22 @@ class Manifest(unittest.TestCase):
         self.assertEqual(files_by_name["Read Me"]["creator"], "ttxt")
         self.assertEqual(files_by_name["Read Me"]["line_endings"], "cr")
 
+        self.assertEqual(SYS_PRESET["name"], "System Preset")
+        self.assertEqual(SYS_PRESET["version"], 1)
+        self.assertEqual(SYS_PRESET["folder"], "System Preset")
+        self.assertEqual(SYS_PRESET["wizard_order"], 55)
+        self.assertIs(SYS_PRESET["wizard_default"], False)
+        self.assertEqual(SYS_PRESET["wizard_entry"], "System Preset")
+        self.assertEqual(SYS_PRESET["wizard_mode"], "interactive")
+        self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)
+        preset_files = {f["name"]: f for f in SYS_PRESET["files"]}
+        self.assertEqual(preset_files["System Preset"]["artifact"], "system-preset")
+        self.assertEqual(preset_files["System Preset"]["type"], "APPL")
+        self.assertEqual(preset_files["System Preset"]["creator"], "NSGT")
+        self.assertEqual(preset_files["Read Me"]["type"], "TEXT")
+        self.assertEqual(preset_files["Read Me"]["creator"], "ttxt")
+        self.assertEqual(preset_files["Read Me"]["line_endings"], "cr")
+
         index_text = gt.wizard_index(MANIFEST).decode("ascii")
         self.assertIn("ITEM|10|1|interactive|secure-web-certificate|", index_text)
         self.assertIn("ITEM|20|1|run|set-time-zone|Set Time Zone|Set Time Zone|Set Time Zone|-|",
@@ -270,6 +304,8 @@ class Manifest(unittest.TestCase):
         self.assertIn("ITEM|30|1|interactive|network-check|", index_text)
         self.assertIn("ITEM|40|1|run|shared-folder-helper|", index_text)
         self.assertIn("ITEM|50|0|run|guest-system-report|", index_text)
+        self.assertIn("ITEM|55|0|interactive|system-preset|", index_text)
+        self.assertIn("ITEM|60|0|interactive|get-classic-software|", index_text)
         self.assertNotIn("classic-web-starter", index_text)
 
     def test_guest_system_report_read_me_and_plan(self):
@@ -555,6 +591,7 @@ class Build(unittest.TestCase):
                 "set-time-zone",
                 "setup-guest-tools",
                 "shared-folder-helper",
+                "system-preset",
             ],
         )
         self.assertEqual(record["components"], {
@@ -564,9 +601,11 @@ class Build(unittest.TestCase):
             "network-check": 1,
             "shared-folder-helper": 1,
             "guest-system-report": 1,
+            "system-preset": 1,
             "get-classic-software": 1,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
+        self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)
         files = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())
         self.assertIn(("Classic Web Starter", "Open Start Page"), files)
         self.assertIn(("Classic Web Starter", "Start Page.html"), files)
@@ -582,17 +621,26 @@ class Build(unittest.TestCase):
         self.assertIn(("Setup Guest Tools",), files)
         self.assertIn(("Guest Tools Index",), files)
         self.assertIn(("Guest System Report", "Guest System Report"), files)
+        self.assertIn(("System Preset", "System Preset"), files)
+        self.assertIn(("System Preset", "Read Me"), files)
+        self.assertNotIn(b"\n", files[("System Preset", "Read Me")])
         self.assertIn(b"ITEM|20|1|run|set-time-zone|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|30|1|interactive|network-check|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|50|0|run|guest-system-report|", files[("Guest Tools Index",)])
-        self.assertIn(b"ITEM|60|0|run|get-classic-software|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|55|0|interactive|system-preset|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|60|0|interactive|get-classic-software|", files[("Guest Tools Index",)])
         self.assertIn(("Get Classic Software", "Get Classic Software"), files)
+        self.assertIn(b"Devices -> Optical Drive -> Get Classic Software...",
+                      files[("Get Classic Software", "Read Me")])
         self.assertIn(b"classic-software prepare", files[("Get Classic Software", "Read Me")])
         self.assertNotIn(b"classic-web-starter", files[("Guest Tools Index",)])
         cert_line = next(line for line in files[("Guest Tools Index",)].split(b"\r")
                          if b"|secure-web-certificate|" in line)
         self.assertFalse(cert_line.endswith(b"..."))
+        preset_line = next(line for line in files[("Guest Tools Index",)].split(b"\r")
+                           if b"|system-preset|" in line)
+        self.assertFalse(preset_line.endswith(b"..."))
         self.assertEqual(self._fd_flags((bundle / gt.TEMPLATE_NAME).read_bytes(), ("Guest Tools Index",)) & 0x4000,
                          0x4000)
 

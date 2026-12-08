@@ -220,6 +220,33 @@
       ]
     },
     {
+      "id": "system-preset",
+      "name": "System Preset",
+      "version": 1,
+      "description": "Reversibly turns off unused Mac OS 9 services (Multiple Users, USB Printer Sharing, unused iTunes drivers).",
+      "folder": "System Preset",
+      "wizard_order": 55,
+      "wizard_default": false,
+      "wizard_entry": "System Preset",
+      "wizard_mode": "interactive",
+      "instructions": "Open the System Preset folder and double-click \"System Preset\" to preview, apply, or restore reversible Mac OS 9 extension presets.",
+      "files": [
+        {
+          "name": "System Preset",
+          "artifact": "system-preset",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "system-preset/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
       "id": "get-classic-software",
       "name": "Get Classic Software",
       "version": 1,
@@ -228,7 +255,7 @@
       "wizard_order": 60,
       "wizard_default": false,
       "wizard_entry": "Get Classic Software",
-      "wizard_mode": "run",
+      "wizard_mode": "interactive",
       "instructions": "Open the Get Classic Software folder and read the instructions for preparing the downloads on your host Mac.",
       "files": [
         {

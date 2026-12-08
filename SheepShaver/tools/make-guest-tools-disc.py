@@ -102,6 +102,7 @@ ARTIFACT_FILENAMES = {
     "shared-folder-helper": "SharedFolderHelper.bin",
     "get-classic-software": "GetClassicSoftware.bin",
     "guest-system-report": "GuestSystemReport.bin",
+    "system-preset": "SystemPreset.bin",
     "setup-guest-tools": "SetupGuestTools.bin",
     "open-start-page": "OpenStartPage.bin",
 }

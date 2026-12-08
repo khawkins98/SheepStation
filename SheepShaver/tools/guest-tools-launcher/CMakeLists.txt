@@ -45,3 +45,7 @@ add_guest_tool(GetClassicSoftware
     classic_software_copy.c
     get_classic_software.r)
 target_link_libraries(GetClassicSoftware NavigationLib)
+
+add_guest_tool(SystemPreset
+    system_preset.c
+    system_preset.r)

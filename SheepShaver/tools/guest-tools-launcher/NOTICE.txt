@@ -9,6 +9,7 @@ These programs are on the SheepStation Guest Tools disc:
 - Guest System Report
 - Open Start Page
 - Get Classic Software
+- System Preset
 
 Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
 same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68
