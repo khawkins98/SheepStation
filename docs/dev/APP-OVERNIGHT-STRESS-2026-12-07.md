@@ -782,7 +782,7 @@ permission and a read/write-open proof before publication. Import failures now
 use task-appropriate guidance. Reported focused checks: 133 launcher, 23 UI,
 Node 26 typecheck and three actual Rust tests, including APFS clone and forced
 full copy, source SHA/mode preservation and writable owned outputs. Independent
-review found no blocker. The first fixed-bundle continuation accepted selection but failed at Create; see the creation-path followup below. Import/recovery acceptance remains pending.
+review found no blocker. The first fixed-bundle continuation accepted selection but failed at Create; see the creation-path followup below. Import/recovery acceptance was pending here; the later 583bda6d continuation below completed actual creation, exact-note recovery after Restart and normal shutdown.
 ACL-only permissions, unusual ownership/modes and privileged invocation are not
 established by the ordinary-user 0444 test.
 
@@ -819,8 +819,7 @@ BAR0 VRAM access and strict device-table/256-entry/nonzero-seed requirements
 remain. Per-chunk generation validation is not an atomic whole-PixMap snapshot.
 Offline production-body fixtures cover remapped and split pages, generation
 retry/refusal, unmapped/MMIO refusal, corrupt pointers, table/chain mutation and
-unarmed parity. Fixed-bundle 8-bit pixels and normal application use remain
-required live acceptance; this source repair alone is not a gameplay pass.
+unarmed parity. Fixed-bundle 8-bit pixels and normal application use were still required here; the later 583bda6d trial below completed them. This source repair alone was not a gameplay pass.
 
 The ordinary native resolution chooser remained reachable, but preserved the
 current 8-bit depth in all choices; it could not restore 16-bit colour through
@@ -829,8 +828,7 @@ not dismiss the guest registration prompt; no Return or hidden registration
 control was activated. After bounded read-only diagnosis handed ownership back,
 root preserved the full run and used the product's specifically named Force Stop
 confirmation. The lease records **interrupted**, not authentic POWERDOWN or exit
-0. Regression against an earlier build and fixed-bundle 8-bit acceptance remain
-unmeasured. Final lease/log are in `ffb-live/start-2-ati/`.
+0. Regression against an earlier build and the simultaneous serving-view differential remain unmeasured; later 583bda6d functional 8-bit acceptance is recorded below. Final lease/log are in `ffb-live/start-2-ati/`.
 
 The isolated fullscreen visibility differential has been integrated as 95194614:
 AppKit retains ownership of runtime toolbar presentation. Initial setup, fullscreen
@@ -888,8 +886,7 @@ parser/storage checks, with only synthetic ROM discovery/build readiness stubs.
 It reproduces the original permission failure before the correction, then checks
 selection, refusal before allocation, successful creation, writable owned output,
 source byte/mode preservation and no staging residue. Four focused Rust and four
-launcher controls passed; independent review found no blocker. Real creation and
-recovery still require the next informed continuation.
+launcher controls passed; independent review found no blocker. Real creation and recovery were pending here; the subsequent 583bda6d continuation below passed both.
 
 The first e75d2f11 full build failed before packaging because the new video
 metadata reader lacked the canonical PagedMmuEnabled declaration. A private trial
@@ -899,7 +896,7 @@ lightweight paged-MMU API and imports it from the CPU header. The gate implement
 is unchanged. Independent review and an actual release-style engine compile/link
 passed; the full 583bda6d bundle then passed package verification with the new
 seven-helper input. No e75 app was produced or used. Failed and successful build
-logs/receipts are retained separately; new ATI 8-bit acceptance remains pending.
+logs/receipts are retained separately; subsequent ATI 8-bit acceptance is recorded below.
 
 ### Additional settings and CI observations
 
@@ -922,8 +919,7 @@ No generic host-load cause or ownership bypass is inferred. A separate port-test
 failure read an empty readiness file during write_text's create/write interval.
 8e9df2ef publishes through a closed temporary file and atomic replacement;
 controlled open-to-write delays 0/0.15 seconds retain SIGTERM/exit/lock checks.
-Three focused cases passed; independent review found no blocker. Remaining
-admission diagnosis and new eligible gates/CI are pending.
+Three focused cases passed; independent review found no blocker. The subsequent Linux ancestry repair and focused differential checks are recorded below; new eligible gates and loaded-runner CI acceptance were pending here.
 
 ### Participant E: actual import and restart recovery
 
@@ -1021,3 +1017,50 @@ No Force Stop was used. This is functional acceptance on the imported owned
 copy, not an interleaved timing/mechanism comparison against the earlier disk.
 Full lease/log, nonce-bound snapshots and twelve viewed windowed captures are
 preserved in `583-live/ati-import/`.
+
+
+### 04:43 integrated gate and fixture followup
+
+At clean 2d564989, product-smoke passed all three stages: offline check/build
+725 seconds, surface tour 65 seconds, full Rust suite 514 passed / zero failed /
+105 ignored. Isolated worker tests invoked by their owning wrappers have their
+separate results in the full log; the ignored count is not an all-features pass.
+The receipt and complete stage logs are preserved in `product-smoke-2d564989/`.
+
+The same head's task-observer failed 6/7 stages before engine build or plain JIT.
+Its full observer tool aggregate ran 180 modules / 191 tasks and failed only
+`test_rpc_multipeer_events` and `test_sdl3_managed_controls`: their scratch source
+copies omitted the new shared logical-read header. This is a failed gate, not
+current emulator/JIT acceptance. `task-observer-2d564989/` preserves its receipt
+and logs. CI machine-units also failed its old CLUT extracted-body fixture on
+missing reader dependencies; inspection found a second stale PixMap extraction.
+
+The reviewed a7b9719c test-only repair includes actual production metadata readers
+in those two machine fixtures, preserves two CLUT/six PixMap/two geometry unsafe
+controls, and copies byte-identical shared headers into contained repo-shaped RPC
+scratch paths. All four fixture paths receive observer-tier registration. Nine
+focused entrypoints passed, including ATI/RPC policy fixtures and registry/runner
+inventory checks. Raw logs/source hashes are in `ati-fixture-deps-2d564989/`.
+The failed original receipts remain; fresh integrated gates are required.
+
+### Stale resolution approval repair
+
+Participant E's retained chooser is confirmed separately from its focus behavior.
+The authoritative same-PID restart advances the supervisor run while retaining
+PID; frontend approval previously survived while the engine cleared its proposal.
+Its stale choice therefore failed safely. Hidden presentation is still unmeasured:
+the app requests parent focus, but Orca may restore the previous foreground app
+after an embedded DOM modal, which creates no new native window. No AppKit focus
+or stacking change is justified by that evidence.
+
+Reviewed a9100b5b binds a resolution coordinator once at creation to its supervised
+run. A restart event must match the current authoritative owner/run before it can
+abort an older approval. Existing dispose/AbortSignal handles dismissal; tokens
+and a run high-water mark reject late old creation snapshots and events without
+canceling a newer approval. An already-aborted dialog cannot replace a newer one
+after asynchronous focus preparation. Existing coordinators add no per-drag
+identity lookup. Engine/DMEnd/consent and focus semantics are unchanged. Thirty-two
+focused cases and Node 26 typecheck passed; receipt/logs are in
+`resolution-approval-restart-*` in the private packet. Failed identity lookup
+retains the old owner and engine refusal. Actual rebuilt modal dismissal/fresh
+Browse acceptance and new full product gates remain pending.
