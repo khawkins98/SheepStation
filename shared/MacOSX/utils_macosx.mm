@@ -875,6 +875,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 			[_opticalMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
 		}
 		[_opticalMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];
+		[_opticalMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];
 	} else {
 		[_opticalMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 	}
