@@ -30,18 +30,19 @@ failure is not a product defect until reproduced separately.
 
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
-| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; multiple owned windows pending |
+| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; original and independent copy concurrently running/window switching PASS with controller identity assistance |
 | Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | Standard automatic 1152 × 900, Browse cancel and explicit 800 × 600 under drag lock PASS; ATI fresh Browse 1280 × 1024 × 16 with authentic DMEnd PASS |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original geometry PASS; isolated visibility differential and two patched-bundle round trips PASS, menus/geometry retained |
 | Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO installer/gameplay PASS on Standard; repaired ATI 8-bit registration/menu/game/map/quit and normal shutdown PASS |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; final rebuilt disc3/report2 insertion and concise report capacities PASS |
-| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
+| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; native Mute state/icon toggles PASS and earlier nonzero SDL PCM observed; physical speaker output unmeasured; pointer ordering/residual and clipboard filename anomaly unresolved |
 | Shared Folders | Dedicated host directory, guest read/write and normal lifecycle | Valid path mounts Unix but Finder quit and bus-error shutdown reproduced; disconnected control powers down normally; cause unresolved |
-| Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
+| Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate creates independent installed-system copy, new note persists and original note unchanged |
+| Memory choices | Separate 128/256/512 MB starts, saved work and normal lifecycle | 128 MB fail-stop reproduced twice, reviewed qualified physical-source fix; informed 128 MB Restart/persistence and 512 MB cold-start/persistence PASS, 256 MB original concurrent control PASS; final idle publication unmeasured |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 583bda6d package verification PASS; 747 toolbar/report and 583 read-only import/recovery plus ATI 8-bit use/normal shutdown PASS |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 7c3c1767 package/all-seven-helper verification PASS with 128/512 MB informed acceptance; earlier 747 toolbar/report and 583 import/recovery plus ATI 8-bit/normal shutdown PASS |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -1222,3 +1223,98 @@ and configure-addressing. Machine units exposed an undeclared diagnostic
 receipt printer in the lane-visibility audit; a narrow declaration correction
 is in progress. These results do not replace the required current-source local
 observer/JIT and product gates, which remain pending.
+
+## 05:51 checkpoint: qualified source repair and private Finder reproduction
+
+Reviewed repair `7c3c1767` qualifies the SystemInfo producer against the current
+physical KDP/IRP, exact layout and RAM bounds before reading its three size
+fields. The same validated captured values feed the public logical view and
+arena repair. Logical translation fail-stop, guest VM policy, destination
+postchecks and restart reset remain intact. Sixteen executable cases and five
+unsafe mutations pass, including the actual KDP accessor, nonresident and
+wrong-frame logical aliases, malformed spans, stale generation and restart.
+The original production body/header fail the corresponding split-domain
+controls. Two independent source reviews found no blocker. The separate lane
+audit declaration repair passes all 26 mutation controls, 32 unit tests and
+110 declarations on both Linux and macOS.
+
+The complete `7c3c1767` release-style bundle compiled, linked and passed package
+verification; all seven embedded Guest Tools helper forks match the fresh
+helper inputs. Prior bundles remain byte-unchanged. Parent executable SHA-256
+is `ed47509b0b8fa3dcc37d60fe6fed21eef8362cd4b3b31bfca6fcb7f2e535c37a`;
+engine SHA-256 is
+`c2e7d021b7adf5872e268a41b16361325f773f6470488084d54975dae6ebedb1`.
+The bundle remains ad-hoc signed, unpublished and unnotarized, with an explicitly
+unverified source-offer override. Its app entry was captured and viewed before
+participant F's informed continuation; all three owned Macs were stopped.
+Live correction and 512 MB/multiple-Mac acceptance remain pending at handoff.
+
+A second private hidden treatment, still pinned to the earlier `07009107`
+engine, **reproduces the visible Finder quit notice**. Root independently viewed
+`settling-010.png`: the yellow notice names Finder, and Unix and Overnight Work
+are visible. Earlier READY/settling frames showed wallpaper with an empty menu
+bar, so those frames do not establish Finder health. This treatment uses fresh
+private NVRAM and fresh independent COW image copies; it is a narrowed harness
+reproduction, not an identical replay of the actual app profile.
+
+The reviewed coordinator revision retained every raw/parsed volume reply and
+the original mounted-volume qualification. Work reached mounted; all three
+additional attachment replies returned success but remained not-mounted
+through the finite 30-second settling window. The run therefore refused before
+the intended functional window and normal shutdown. The Finder failure is
+visually reproduced, while AF01 shutdown remains unmeasured in this private
+run. Exact lease `20261208-054815.82876` ended interrupted and reserved process
+group custody settled. No second arm or predicate relaxation occurred.
+
+The rolling exception trail is present, but its A9F4-triggered dump precedes
+BOOT/READY and ExtFS mounting, and carries unknown application ownership. It
+does not identify the later Finder failure. Evidence remains under
+`extfs-private-baseline/runs/treatment-2f3d6d29b37e41219a1a8dce22ef58b2/`.
+The participant now exclusively owns the GUI; no private guest or host GUI gate
+overlaps the informed memory/window trial.
+
+## 05:59 checkpoint: informed memory and multiple-Mac trial accepted
+
+Participant F completed the previously blocked task on `7c3c1767`, using the
+same independent installed-system copy. At 128 MB they saved a new five-line
+SimpleText document, **F Memory Trial.txt**, then reopened the exact text after
+ordinary Restart. An authentic same-PID CUDA RESET and subsequent POWERDOWN
+are present in the bound log; lease `20261208-055104.84889` ended exit 0.
+Root independently viewed the reopened document and stopped-library captures.
+The saved marker is `F-7C3C-128-512-PRESERVE.`.
+
+They selected 512 MB in Settings and cold-started the same Mac separately. The
+same five lines reopened exactly, including the marker. They then started the
+256 MB original concurrently, switched between the guest windows and verified
+the original **Overnight note.txt** retained its previous C marker and text.
+The copy's newly saved note remained exact after the concurrent session. Root
+independently viewed captures 12, 20, 21, 22 and 23: cold-start readback,
+unchanged original, both library rows Running, final copy readback, and all
+three Macs Stopped. Both guests shut down normally with authentic POWERDOWN:
+copy lease `20261208-055430.89603` and original lease
+`20261208-055542.91749` each ended exit 0. No forced stop was used.
+
+Read-only snapshots were pinned to exact leases, peer PIDs and unchanged lease
+bytes. The 128 MB sample advanced to tick 6400, the 512 MB samples to 4122 and
+9921, and the original concurrent sample to 4977; each sampled DSErrCode was
+`0000`, at 1152x900x32 in a window. An additional point check confirmed both
+named guests/wrappers alive concurrently. These are sampled functional results,
+not a continuous error census or a RAM performance comparison. Final idle
+SystemInfo publication has no PASS/FAIL receipt and remains unmeasured; the
+new guards may decline a stale producer or invalid prefix rather than publish.
+
+The controller's bundle selector exposed only the copy while both guests were
+running. Root supplied the original's exact PID/window identity after an OS
+inventory read, without any UI action or task-route coaching. The informed
+notes preserve that assistance, stale-window recovery, pointer wrong-target/
+drag observations, delayed redraw and a clipboard-save filename mismatch.
+The clipboard duplicate retained its five lines but was saved under a
+content-derived title rather than the requested name. Its cause is unresolved;
+the main trial document remained safe. These observations are not automatically
+assigned to product code.
+
+F returned exclusive GUI ownership with all owned Macs stopped and no dialog.
+The first attempt's two fail-stops remain preserved separately. The source
+repair now has live startup/lifecycle/persistence acceptance at 128 and 512 MB;
+full eligible gates remain pending. Evidence: `participant-f/informed7c3c-*`
+and `7c3c-live/{memory128-first,memory512-cold,original256-concurrent}/`.
