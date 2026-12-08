@@ -1209,12 +1209,13 @@ test-madd-nan-matrix: build-ss
 # #3105: exact cancellation distinguishes post-round negation from sign-folded FMA.
 .PHONY: test-vnmsubfp-fused
 test-jit: test-vnmsubfp-fused
-test-vnmsubfp-fused:
+test-vnmsubfp-fused: build-ss
 	@tmpdir="$$(mktemp -d "$${TMPDIR:-/tmp}/vnmsubfp-fused.XXXXXX")" || exit 2; \
 		trap 'rm -rf "$$tmpdir"' EXIT HUP INT TERM; \
 		$(CXX) -std=c++11 -O2 -I./src/kpx_cpu/include -I./src/kpx_cpu/src \
 		-o "$$tmpdir/test-vnmsubfp-fused" jit-test/test-vnmsubfp-fused.cpp && \
 		"$$tmpdir/test-vnmsubfp-fused"
+	@python3 jit-test/run-vnmsubfp-native.py
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss

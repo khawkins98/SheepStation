@@ -7943,8 +7943,11 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
  * WHY (plain): vmaddfp (~5.61M hits) was the #1 remaining AltiVec fallback on
  * Photoshop 7.0.1.
  *
+ * The vnmsubfp form (VA 4/47, p. 6-109) shares the NJ and input-NaN
+ * handling. Its arithmetic rounds (A*C)-B once, then flips the sign.
+ *
  * Encodings verified with Apple clang/objdump. Scratch v0-v7, RTMP0. */
-static void emit_vmaddfp(int va, int vb, int vc, int vd)
+static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtract)
 {
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
@@ -7958,8 +7961,22 @@ static void emit_vmaddfp(int va, int vb, int vc, int vd)
 	emit_vfp_nj_flush(2, 5, 4);
 	*skip_nj_in = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_in) << 5) | RTMP0;
 
-	emit32(0x4EA11C23u); /* MOV   v3.16B, v1.16B (seed accumulator with vB) */
-	emit32(0x4E22CC03u); /* FMLA  v3.4S, v0.4S, v2.4S (v3 = FMA(vA, vC, vB)) */
+	if (negative_subtract)
+		emit32(0x6EA0F823u); /* FNEG  v3.4S, v1.4S (seed accumulator with -vB) */
+	else
+		emit32(0x4EA11C23u); /* MOV   v3.16B, v1.16B (seed accumulator with vB) */
+	emit32(0x4E22CC03u); /* FMLA  v3.4S, v0.4S, v2.4S */
+
+	if (negative_subtract) {
+		// Inverting after rounding preserves -0 for exact cancellation.
+		emit32(0x6EA0F863u); /* FNEG  v3.4S, v3.4S */
+		// An invalid operation without input NaNs yields the positive default
+		// QNaN. The input NaN selection below takes priority over this value.
+		emit32(0x4E23E464u); /* FCMEQ v4.4S, v3.4S, v3.4S (~isnan(result)) */
+		emit32(0x4F0367E6u); /* MOVI  v6.4S, #0x7f, LSL #24 */
+		emit32(0x4F065406u); /* ORR   v6.4S, #0xc0, LSL #16 (0x7fc00000) */
+		emit32(0x6EE41CC3u); /* BIF   v3.16B, v6.16B, v4.16B */
+	}
 
 	uint32_t *skip_nj_out = jit_code_ptr;
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_out (v5 still holds 0x01000000 if NJ=1) */
@@ -15565,8 +15582,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		if (skip_vao[vao]) return false;
 		switch (vao) {
-		case 46: emit_vmaddfp(va, vb, vc, vd); return true; /* vmaddfp FMLA.4S + NJ + NaN A->B->C */
-		case 47: return false; /* vnmsubfp: interpreter owns VSCR[NJ] denormal semantics */
+		case 46: emit_vfp_fused(va, vb, vc, vd, false); return true; /* vmaddfp */
+		case 47: emit_vfp_fused(va, vb, vc, vd, true); return true; /* vnmsubfp */
 		case 43: /* vperm vd,va,vb,vc -- ev_mixed-aware permute (approach-B, matches emit_vmrg).
 		          * result_byte[i] = (vA||vB)[vC[i]&0x1F] (vA||vB = 32-byte BIG-ENDIAN concat).
 		          * VRs load ev_mixed (bytes reversed within each word == REV32.16B vs PPC order),
@@ -15605,8 +15622,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * variants are horizontal multiply-SUMS (no NEON equivalent as coded),
 		 * vmhadd* used a bogus FMLA approx, and vmladduhm had swapped operands (vA*vC+vB, not vA*vB+vC).
 		 * Some XO labels were also scrambled (37/38/40/41). Routed to the interpreter (correct) until
-		 * proper native codegen lands. vmaddfp(46) and vnmsubfp(47) now fall back to the
-		 * interpreter for VSCR[NJ] denormal semantics; vsel(42) remains native. Fixed
+		 * proper native codegen lands. vsel(42) remains native. Fixed
 		 * 2026-06-07. vperm(43): the raw-TBL form shipped here was
 		 * BROKEN (no ev_mixed REV32 normalize + no index mask -> per-word byte reversal and
 		 * zeros for index>=32); fixed to approach-B (REV32 x3 + AND 0x1F + TBL + REV32) below.

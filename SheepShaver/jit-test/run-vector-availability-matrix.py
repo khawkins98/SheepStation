@@ -44,8 +44,7 @@ def all_cases(g):
     unary = (('vctsxs', 970, 1), ('vctuxs', 906, 1),
              ('vrfim', 714, 0), ('vrfin', 522, 0), ('vrfip', 650, 0), ('vrfiz', 586, 0))
     targets = [(op, g['vx'](6, 1, 2, xo), True, 0) for op, xo in binary]
-    targets.extend((op, g['va'](6, 1, 2, 3, xo), True, 0)
-                   for op, xo in (('vmaddfp', 46), ('vnmsubfp', 47)))
+    targets.append(('vmaddfp', g['va'](6, 1, 2, 3, 46), True, 0))
     targets.extend((op, g['vx'](6, field, 1, xo), op not in ('vrfin', 'vrfiz'), xo)
                    for op, xo, field in unary)
     for op, target, default_bridge, skip_value in targets:

@@ -2666,11 +2666,10 @@ def fp_arithmetic_cases():
                               for a, b, c in zip(*selected)]
                     after = dict(images)
                     after[vd] = sat_lane_bytes(result, 4, False)
-                    native = op != 'vnmsubfp'
                     yield dict(name=f'{op}-{alias}-{profile}-{vscr:x}',
-                               op=op, default_bridge=not native,
-                               skip_env=('NS_JIT_SKIP_VAO' if fused else 'NS_JIT_SKIP_VXO') if native else None,
-                               skip_value=xo if native else None,
+                               op=op, default_bridge=False,
+                               skip_env='NS_JIT_SKIP_VAO' if fused else 'NS_JIT_SKIP_VXO',
+                               skip_value=xo,
                                **vector_state_case(target, images, after,
                                                    vscr, cr, vscr, cr))
 

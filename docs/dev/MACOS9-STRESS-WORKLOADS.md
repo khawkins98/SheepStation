@@ -182,6 +182,56 @@ Genuine application-code AltiVec + CarbonLib 1.6 + `RPC_METHOD_UI_SNAPSHOT` (`id
   - **Arm 2 — G4 `NS_JIT_SKIP_OPC=4` C++ interpreter oracle** (`emu_pid=54177`, `start=1796179196`): `PASS (exit=0)`, `Elapsed Time: 90.8 seconds - Achieving 148.6 MegaFlops` (`render_wall_s=97.139s`), **bit-identical fractal canvas** `sha256=bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` (**8.25x** guest-reported AltiVec NEON JIT speedup over opcode-4 interpreter), `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=2968897783` (`explicit=439013800`, `native_forced=2529814856`, `unknown_op4=0`; app PCs `0f75d0dc` `vmaddfp`, `0f75d418` `vnmsubfp`, `0f75d1f0` `vsubfp`, `0f75d2a4` `vcmpgtfp`).
   - **Arm 3 — `--cpu-model g3` (`NS_CPU_MODEL=g3`, paired on `#3599` commit `1f4730c6`, `emu_pid=60730`, `start=1796179472`):** `PASS (exit=0)`, `Elapsed Time: 336.6 seconds - Achieving 42.3 MegaFlops` (`render_wall_s=236.329s`, **30.6x** guest-elapsed / **28.9x** MegaFlops speedup for G4 NEON JIT over G3 scalar), fractal canvas `sha256=1825b3eec542d5035ac498bf875f71a6435534e6bc5340f2e678a0483df0a86b` (visually equivalent Mandelbrot render via IEEE-754 double scalar FPU loop vs float32 `vlogefp`/`vnmsubfp` AltiVec smooth coloring), `[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`, `[EXC] PROGRAM delivered #1: srr0=00f113dc word=7c00488e -> entry=00f14b80`, `[FORCE_AV] features=0x00000003 vectorBit(0x10)=clear`, `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` `ready=2`/`shutdown=2`/`exit=2` (`delta=0`, `unknown_op4=0`), clean `POWERDOWN`.
 
+### G4 `vnmsubfp` qualification
+
+The ARM64 JIT lowers VA XO 47 with one fused binary32 difference and a separate sign
+inversion. It shares the ternary VSCR[NJ] and input-NaN handling with `vmaddfp`.
+`make -C SheepShaver test-vnmsubfp-fused` checks all four output lanes and the VSCR
+in paired native and forced-interpreter runs. Its dispatch witness checks the emitted
+fused sequence at the target PC and an executed interpreter bridge in the control.
+
+**VERIFIED, iTunes 2.0.4.** Two exclusive pairs used the same G4 JIT build based on
+`8ac82dc5d97a`, Mac OS 9.2.2 ROM v02.28, 256 MiB Coherent Memory, guest VM started,
+and private clones of the same installed `disk-apps-922` seed. iTunes encoded the
+30-second Audion fixture at 160 kbps. Both pairs used the lightweight phase ledger
+with the fast path live. The control set only `NS_JIT_SKIP_VAO=47`. A separate
+`NS_JIT_SKIP_OPC=4` run provided the interpreter oracle.
+
+| Encode window | Pair 1, control → native | Pair 2, control → native |
+|---|---:|---:|
+| `vnmsubfp` interpreter bridges | 46,250,207 → 0 | 46,250,191 → 0 |
+| `vrsqrtefp` interpreter bridges | 25,789,356 → 25,789,357 | 25,789,345 → 25,789,353 |
+| `vrefp` interpreter bridges | 267,032 → 267,032 | 267,032 → 267,032 |
+| Total interpreter bridges avoided | 46,337,769 | 46,274,718 |
+| Host instructions retired | 181.69B → 146.17B | 181.48B → 146.71B |
+| Encode wall time | 8.67 s → 7.50 s | 9.00 s → 8.15 s |
+
+Both pairs and the interpreter oracle emitted identical MP3 and decoded WAV files,
+with clean DSErr and powerdown. One-minute host load ranged from 1.95 to 2.65
+across the paired phase endpoints. The completion poll took roughly 0.6 s per
+sample, which limits the precision of the observed 0.85–1.16 s latency differences.
+The maintainer-local receipts are under `/Users/Shared/macemu/dumps/vnmsubfp-3828-VoEh1M/`.
+
+**VERIFIED, AltiVec Fractal Carbon 1.3.** Two exclusive pairs used the same build,
+ROM v02.28, 256 MiB Coherent Memory, guest VM started, and private clones of the
+installed `disk-apps-922` seed with CarbonLib 1.6. The phase ledger measured
+from the app launch request through the first completed render title.
+
+| Render window | Pair 1, control → native | Pair 2, control → native |
+|---|---:|---:|
+| `vnmsubfp` interpreter bridges | 218,952,720 → 0 | 218,952,705 → 0 |
+| `vcmpgtfp` interpreter bridges | 218,753,493 → 218,753,479 | 218,753,475 → 218,753,481 |
+| `vlogefp` interpreter bridges | 337,812 → 337,814 | 337,812 → 337,812 |
+| Total interpreter bridges avoided | 218,968,371 | 219,510,475 |
+| Host instructions retired | 376.98B → 213.58B | 376.97B → 212.81B |
+| Render wall time | 17.57 s → 13.51 s | 17.53 s → 12.40 s |
+| Guest-reported render time | 10.6 s → 5.8 s | 10.6 s → 5.8 s |
+
+Both pairs and the forced opcode-4 oracle produced canvas SHA-256
+`bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` with clean
+DSErr and powerdown. One-minute host load ranged from 2.20 to 2.97 across the
+paired phase endpoints. The render-title poll was scheduled every 0.5 s.
+
 ## Roadmap ties
 - **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild
   validation path — run under `NS_JIT_VERIFY`.

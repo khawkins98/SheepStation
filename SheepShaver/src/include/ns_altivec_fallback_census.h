@@ -175,7 +175,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 328u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmulosh" }, /* 103 */
 	{ 4u, 8u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmuloub" }, /* 104 */
 	{ 4u, 72u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmulouh" }, /* 105 */
-	{ 4u, 47u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_EXPLICIT, "vnmsubfp" }, /* 106 */
+	{ 4u, 47u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vnmsubfp" }, /* 106 */
 	{ 4u, 1284u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vnor" }, /* 107 */
 	{ 4u, 1156u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vor" }, /* 108 */
 	{ 4u, 43u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vperm" }, /* 109 */
