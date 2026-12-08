@@ -693,6 +693,7 @@ directly.
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
 | **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
 | **Guest System Report** | Read-only diagnostic tool that writes `SheepStation System Report.txt` (`SimpleText`) on your Desktop after confirmation, recording Mac OS version, machine type, Virtual Memory/RAM, display mode, Open Transport IP/DNS, mounted volumes, and time zone GMT offset/DST. | Unchecked (`run`) |
+| **Get Classic Software** | Copies selected apps from a prepared software folder. The component's **Read Me** explains how to prepare the publisher downloads on the host. | Unchecked (`run`) |
 
 ### Guest Tools updates
 

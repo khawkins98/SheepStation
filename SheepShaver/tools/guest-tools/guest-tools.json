@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 2,
+  "disc_version": 3,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -213,6 +213,33 @@
         {
           "name": "Read Me",
           "source": "guest-system-report/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "get-classic-software",
+      "name": "Get Classic Software",
+      "version": 1,
+      "description": "Copy selected classic apps and add-ons from a prepared software folder.",
+      "folder": "Get Classic Software",
+      "wizard_order": 60,
+      "wizard_default": false,
+      "wizard_entry": "Get Classic Software",
+      "wizard_mode": "run",
+      "instructions": "Open the Get Classic Software folder and read the instructions for preparing the downloads on your host Mac.",
+      "files": [
+        {
+          "name": "Get Classic Software",
+          "artifact": "get-classic-software",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "get-classic-software/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

@@ -196,7 +196,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 2)
+        self.assertEqual(MANIFEST["disc_version"], 3)
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -535,7 +535,7 @@ class Build(unittest.TestCase):
         self.assertNotIn(b"\n", files[("Guest System Report", "Read Me")])
 
     @unittest.skipUnless(shutil.which("hformat") and shutil.which("hmkdir"), "hfsutils not installed")
-    def test_shipped_manifest_release_bundle_assembles_all_wave1_components(self):
+    def test_shipped_manifest_release_bundle_assembles_all_components(self):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
@@ -547,6 +547,7 @@ class Build(unittest.TestCase):
         self.assertEqual(
             sorted(record["artifacts"]),
             [
+                "get-classic-software",
                 "guest-system-report",
                 "install-certificate",
                 "network-check",
@@ -563,6 +564,7 @@ class Build(unittest.TestCase):
             "network-check": 1,
             "shared-folder-helper": 1,
             "guest-system-report": 1,
+            "get-classic-software": 1,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
         files = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())
@@ -584,6 +586,9 @@ class Build(unittest.TestCase):
         self.assertIn(b"ITEM|30|1|interactive|network-check|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|50|0|run|guest-system-report|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|60|0|run|get-classic-software|", files[("Guest Tools Index",)])
+        self.assertIn(("Get Classic Software", "Get Classic Software"), files)
+        self.assertIn(b"classic-software prepare", files[("Get Classic Software", "Read Me")])
         self.assertNotIn(b"classic-web-starter", files[("Guest Tools Index",)])
         cert_line = next(line for line in files[("Guest Tools Index",)].split(b"\r")
                          if b"|secure-web-certificate|" in line)

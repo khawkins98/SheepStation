@@ -1,0 +1,18 @@
+Get Classic Software
+
+This tool copies the apps you select from a prepared software folder. It
+preserves classic Mac files and leaves existing files in place. If you add
+a system extension or control panel, restart when you are ready.
+
+On the host Mac, run the following from the SheepStation source checkout
+with The Unarchiver command-line tool (unar) installed. Choose a folder
+name that does not exist yet:
+
+  SheepShaver/tools/sheep classic-software prepare "$HOME/Desktop/Classic Software Payload"
+
+To use the software folder as a disc, copy Get Classic Software from this
+Guest Tools disc to the Mac OS 9 desktop first. Eject Guest Tools and use
+Optical Drive > Insert Folder in SheepStation to select the prepared folder. Then open
+the copy of Get Classic Software on the Mac OS 9 desktop.
+
+GraphicConverter is hosted by Lemke Software. Audion is hosted by Panic.

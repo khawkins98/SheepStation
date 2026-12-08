@@ -433,7 +433,7 @@ attached for the next start: a disc in the drive at startup makes the ROM try to
 disc goes in through the same runtime insert the Software Library uses. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**Network Check**, **Shared Folder Helper**, and **Guest System Report**). See
+**Network Check**, **Shared Folder Helper**, **Guest System Report**, and **Get Classic Software**). See
 [Guest Tools & Setup Wizard](../SheepShaver/docs/USER-HANDBOOK.md#guest-tools--setup-wizard) for
 user steps and reversal paths.
 
