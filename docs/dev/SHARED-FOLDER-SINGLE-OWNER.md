@@ -44,7 +44,10 @@ Work. Verify separate exact file payloads, guest reopen, same-process Restart wi
 fresh registration, ordinary app interaction, and authentic guest powerdown. Run the
 applicable emulator and product gates after independent review. GUI acceptance,
 live VM-on/off behavior and successful Restart are **UNMEASURED for this candidate**
-until those trials are recorded.
+until those trials are recorded. The [first private trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#first-single-driver-prototype-trials)
+passed file checks and authentic power-off with empty, startup-backed and runtime
+Work. Their standalone build/configuration, switch-off Finder-quit control and
+remaining GUI/Restart limits are recorded there; they do not enable this switch.
 
 Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
 and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):

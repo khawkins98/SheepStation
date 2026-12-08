@@ -6,8 +6,10 @@
 quit notice before any guest input.** Shared Folder read/write and Restart
 checks were not reached. Normal shutdown did not finish within 90 seconds;
 the app's confirmed Force Stop succeeded, leaving all four test Macs stopped.
-A default-off single-driver candidate is being developed in a separate
-worktree; it is not yet a verified repair or part of this branch.
+A default-off single-driver prototype is now included in this branch. Three
+private cold-boot cases passed file checks and normal power-off: Shared Folder
+alone, with startup Work, and with runtime-attached Work. This is not yet an
+enabled ordinary-app repair; Restart and GUI confirmation remain unmeasured.
 
 **Shared Folder is still broken. Finder can quit before the supplementary disk
 driver opens.** A new private test delayed that driver for 180 seconds, then
@@ -15,13 +17,17 @@ captured Finder's quit notice while the backend still reported no open driver
 and no extra volumes. The later high-slot driver installation is therefore not
 required for this failure. This does not yet identify the failing guest request.
 
-Latest checked code: `0dac7094`. The diagnostic close-result repair passed
+Last complete code gate: `0dac7094`. The diagnostic close-result repair passed
 independent review, ten focused tests, the complete observer gate (17/17), all
 substantive CI jobs, a full package build and a live positive check. Shared
-Folder driver behavior has not been changed. A separate single-driver/Work
+Folder behavior with the new switch unset has not been changed. An earlier single-driver/Work
 diagnostic cold boot also passed distinct writes and normal shutdown. That
 experiment did not test the proposed owner-first publication order, startup-backed
 Work, Restart or the ordinary app workflow.
+
+The newer prototype and its bounded results are recorded below and in
+[Shared Folder single-driver experiment](SHARED-FOLDER-SINGLE-OWNER.md).
+Its complete branch-tip gates and ordinary-app acceptance are still pending.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
@@ -343,7 +349,7 @@ current driver responses. Before enabling it, test failed/foreign/partial
 ownership and generation reset offline, then the empty/startup/runtime Work
 matrix, actual file reopen, same-PID Restart and normal shutdown on matched
 private copies. Finally open both volumes and files through the ordinary GUI.
-No such production candidate is implemented in this follow-up.
+That was the design checkpoint before the default-off implementation below.
 
 ## Unlocked ordinary-app trial and golden test
 
@@ -395,3 +401,75 @@ the test continues to detect the original collection bug. Independent review
 found no blocker; root's focused confirmation passed in 2.907 seconds. This
 proves a fixture weakness, not the exact historical CI schedule. No production
 lock code changed. Evidence: `ci-tip-7da/STAGING-REPAIR.md` privately.
+
+## First single-driver prototype trials
+
+The prototype was built and independently reviewed at experimental commit
+`86e49ef4` (implementation `00ec7689`), then integrated here with defaults left
+unchanged. Review corrected stale reads after a reset during Open, incomplete
+driver-record checks, trap result width and missing production-body tests.
+The four fixture tests exercise 43 installer/status/reset cases, seven complete
+idle-service cases, real queue observers and three rejected unsafe mutations.
+Header-state tests, ten existing file-probe checks, environment checks and all
+five documentation checks passed. These focused checks do not replace the
+pending complete branch-tip gate.
+
+All live cases used `newworld-native-product-v0228`, a fresh copy of the same
+installed universal 9.2.2 medium, v02.28 ROM, 256 MB and Standard graphics.
+The measured VM policy was guest-controlled; an explicit started-state witness
+was not established in this audit. The standalone experimental engine links
+VNC, unlike the previous release-style app. Each case used that exact engine
+and creator, a fresh native NVRAM namespace and an owned shared directory.
+Work cases used a separate fresh 250 MB copy. No image was mounted on the host.
+
+| Switch / Work | File evidence | Normal power-off | Viewed final frame |
+| --- | --- | --- | --- |
+| On / none | Unix probe reopen/close and exact new host token | Authentic POWERDOWN, exit0 | Finder and Unix, no quit notice |
+| Off / none | The same transfer checks passed | Unmeasured: 90-second timeout with progress and high host load | Finder quit notice |
+| On / startup | Distinct Unix/Work tokens; exact stopped Work bytes | Authentic POWERDOWN, exit0, Work still attached | Finder, Work and Unix, no quit notice |
+| On / runtime | Zero backends at boot, one attachment, distinct tokens and exact stopped Work bytes | Authentic POWERDOWN, exit0, Work still attached | Finder and Unix, no quit notice; Work visibility unmeasured |
+
+Every admitted case completed a 75-second window with 15 advancing snapshots.
+The on cases verified their one unit62 driver before publishing Unix. Startup
+Work was drive1 and Unix drive2; runtime Unix stayed drive1 and Work became
+drive2. Each block volume was matched by its own backend path and actual
+drive/volume records, rather than the shared -63 reference alone.
+
+The guest's existing file probe read the exact 40-byte host seed and wrote,
+closed, reopened, read and closed its own 32-byte Unix file. Both close results
+were zero. Separate GuestProbe writes created different 37-byte Unix and Work
+tokens under the same new filename, with zero write/close results and matching
+stat lengths. Root independently read each Unix token on the host. After clean
+power-off, the strict read-only image reader found each exact Work token;
+before/after whole-image hashes matched, and lsof returned rc1 with empty
+stdout and stderr. This proves stopped durability, not guest application reopen.
+
+Root viewed the exact pre-Power PNG bytes for all four cases. The runtime Work
+icon is absent from the immediate final frame; no cause or eventual visibility
+is assigned. Ordinary Finder opening must still confirm that workflow. CPU44
+returned DISABLED and the census was unarmed, so exception/CPU details and
+selector zeros remain unmeasured. Restart, guest application reopen, ATI/memory
+variations and the complete packaged app remain unmeasured for this prototype.
+
+Private runs beneath `extfs-private-baseline/single-owner-matrix/runs/`:
+
+- On/empty: `owner1-empty-b492902c81d24a23a90ecc5075d94912`.
+- Off/empty: `owner0-empty-6e857c87194c48f9942d7fdfa85ae1f8`.
+- On/startup: `owner1-startup-4625f386a2474bed9d24cebbb1ec805e`.
+- On/runtime: `owner1-runtime-7ce5c10ce665483bb783dae657b95fbf`.
+
+The first on/empty attempt, `owner1-empty-ba68b32eceb34bceaeab2dfc0cf5c942`,
+was not admitted within its 120-second bound and created no guest lease. It is
+preserved as unmeasured. Later admission waits used normal locking; no holder
+was killed and no lock was bypassed. All owned groups settled and source-image
+hashes remained unchanged.
+
+Engine SHA256: `82c7df258758eccf120df7e973d4ad281fa24620ae15296d8a4c4c29ab4b2b1c`.
+Reviewed harness SHA256: `4d00d6a94306b576195d8a63caf337cc3540d3791c05e7c8b5b1d10990e78271`.
+Source/build/configuration receipts, prior failed harness versions, actual
+import paths, raw results and root audits are preserved privately. The final
+gate/package/GUI checks must use their own exact source and binary identities.
+
+All substantive CI jobs subsequently passed at the fixture/report tip
+`a223029a`, including tool-units. That receipt predates the new prototype and
+does not qualify its complete code gate.

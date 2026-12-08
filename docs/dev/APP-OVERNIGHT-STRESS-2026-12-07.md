@@ -31,6 +31,9 @@ After the desktop was unlocked, a fresh ordinary-app trial again showed Finder's
 quit notice before guest input. Normal shutdown stalled and confirmed Force
 Stop succeeded. The follow-up also records the later golden test's missing-VNC
 harness failure; neither Shared Folder nor the complete golden journey passed.
+The later default-off driver prototype passed three private cold-boot file and
+power checks; its ordinary-app and Restart acceptance remain pending in that
+follow-up. The public app's Shared Folder behavior is unchanged by that switch.
 
 ## Morning checkpoint, 07:36
 
