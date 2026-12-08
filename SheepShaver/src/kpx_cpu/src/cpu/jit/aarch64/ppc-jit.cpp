@@ -8199,13 +8199,11 @@ static void emit_vmsumuhm(int va, int vb, int vc, int vd)
 	emit_store_vr(3, vd);
 }
 
-/* v2 holds the clamped result and v3 the same result with wrapping lanes.
- * A difference sets sticky guest VSCR[SAT], preserving NJ and lazy CR0.
+/* Set sticky guest VSCR[SAT] (bit 0) iff any lane in v3 is non-zero.
+ * Preserves VSCR[NJ], reserved VSCR bits, and ARM64 NZCV (lazy CR0).
  * Host FPSR.QC is sticky across guest instructions and is not a guest flag. */
-static void emit_store_vr_with_sat(int vd)
+static void emit_vscr_set_sat_if_v3_nonzero(void)
 {
-	emit_store_vr(2, vd);
-	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
 	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
 	emit32(0x1E260060); /* FMOV   w0, s3 (RTMP0) */
 	uint32_t *skip_sat = jit_code_ptr;
@@ -8214,6 +8212,15 @@ static void emit_store_vr_with_sat(int vd)
 	emit32(0x32000021); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
 	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+}
+
+/* v2 holds the clamped result and v3 the same result with wrapping lanes.
+ * A difference sets sticky guest VSCR[SAT], preserving NJ and lazy CR0. */
+static void emit_store_vr_with_sat(int vd)
+{
+	emit_store_vr(2, vd);
+	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
+	emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* Raw VR storage permutes halfword lanes equally in all operands. A
@@ -8227,19 +8234,20 @@ static void emit_vsat_halfword(int va, int vb, int vd, bool subtract)
 	emit_store_vr_with_sat(vd);
 }
 
-/* Round the full product before adding vC, then saturate only the final
- * result. In particular -32768 * -32768 rounds to +32768, which vC
- * may bring back into range without setting SAT. The raw halfword
- * permutation is the same in all three operands and the result. */
-static void emit_vmhraddshs(int va, int vb, int vc, int vd)
+/* vmhaddshs (round=false, SSHR #15) and vmhraddshs (round=true, SRSHR #15):
+ * extract high product bits before adding vC, then saturate only the final
+ * result. In particular -32768 * -32768 extracts to +32768, which vC may bring
+ * back into range without setting SAT. The raw halfword permutation is identical
+ * across all three operands and the result. */
+static void emit_vmhaddshs(int va, int vb, int vc, int vd, bool round)
 {
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
 	emit_load_vr(2, vc);
 	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
 	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
-	emit32(0x4F312463); /* SRSHR   v3.4S, v3.4S, #15 */
-	emit32(0x4F312484); /* SRSHR   v4.4S, v4.4S, #15 */
+	emit32(round ? 0x4F312463u : 0x4F310463u); /* SRSHR/SSHR v3.4S, v3.4S, #15 */
+	emit32(round ? 0x4F312484u : 0x4F310484u); /* SRSHR/SSHR v4.4S, v4.4S, #15 */
 	emit32(0x0E621063); /* SADDW   v3.4S, v3.4S, v2.4H */
 	emit32(0x4E621084); /* SADDW2  v4.4S, v4.4S, v2.8H */
 	emit32(0x0E614862); /* SQXTN   v2.4H, v3.4S */
@@ -8247,6 +8255,105 @@ static void emit_vmhraddshs(int va, int vb, int vc, int vd)
 	emit32(0x0E612863); /* XTN     v3.4H, v3.4S */
 	emit32(0x4E612883); /* XTN2    v3.8H, v4.4S */
 	emit_store_vr_with_sat(vd);
+}
+
+/* vmsumshs (VA 4/41): each 32-bit lane sums two signed 16x16 products plus vC.w[i]
+ * in exact signed 64-bit arithmetic before clamping to int32 and recording sticky
+ * VSCR[SAT]. Two products alone can reach +2^31 ((-32768)^2 * 2), so 64-bit
+ * accumulation is mandatory; the exact range [-4.29e9, +4.29e9] stays well within
+ * 2^32 of int32 bounds, so SQXTN == XTN iff no clamp occurred. Raw ev_mixed swaps
+ * halfword pairs identically in vA and vB and pair addition commutes (no REV32). */
+static void emit_vmsumshs(int va, int vb, int vc, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit_load_vr(2, vc);
+	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
+	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
+	emit32(0x4EA02863); /* SADDLP  v3.2D, v3.4S */
+	emit32(0x4EA02884); /* SADDLP  v4.2D, v4.4S */
+	emit32(0x0EA21063); /* SADDW   v3.2D, v3.2D, v2.2S */
+	emit32(0x4EA21084); /* SADDW2  v4.2D, v4.2D, v2.4S */
+	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
+	emit32(0x4EA14882); /* SQXTN2  v2.4S, v4.2D */
+	emit32(0x0EA12863); /* XTN     v3.2S, v3.2D */
+	emit32(0x4EA12883); /* XTN2    v3.4S, v4.2D */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vpkshus (VX 4/270): pack signed 16-bit halfwords of vA||vB to unsigned bytes
+ * clamped to [0, 255]. An int16 is in [0, 255] iff (x & 0xFF00) == 0, so SAT
+ * triggers iff USHR.8H(vA | vB, #8) != 0 (avoids XTN+EOR false negatives on
+ * +511 and -256). REV32.8H normalizes ev_mixed halfwords to PPC order before
+ * SQXTUN/SQXTUN2, and REV32.16B restores ev_mixed byte layout. */
+static void emit_vpkshus(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x6E600800); /* REV32   v0.8H, v0.8H */
+	emit32(0x6E600821); /* REV32   v1.8H, v1.8H */
+	emit32(0x2E212802); /* SQXTUN  v2.8B, v0.8H */
+	emit32(0x6E212822); /* SQXTUN2 v2.16B, v1.8H */
+	emit32(0x6E200842); /* REV32   v2.16B, v2.16B */
+	emit_store_vr(2, vd);
+	emit32(0x4EA11C03); /* ORR     v3.16B, v0.16B, v1.16B */
+	emit32(0x6F180463); /* USHR    v3.8H, v3.8H, #8 */
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* vpkswss (VX 4/462): pack signed 32-bit words of vA||vB to signed halfwords
+ * clamped to [-32768, 32767]. Word order is already natural in ev_mixed; SAT is
+ * exact by sign-extending the clamped halfwords back to int32 (before REV32.8H)
+ * and XORing with the original inputs (avoids XTN+EOR false negatives on
+ * 0x00017FFF / 0xFFFE8000). */
+static void emit_vpkswss(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x0E614802); /* SQXTN   v2.4H, v0.4S */
+	emit32(0x4E614822); /* SQXTN2  v2.8H, v1.4S */
+	emit32(0x0F10A443); /* SXTL    v3.4S, v2.4H */
+	emit32(0x4F10A444); /* SXTL2   v4.4S, v2.8H */
+	emit32(0x6E201C63); /* EOR     v3.16B, v3.16B, v0.16B */
+	emit32(0x6E211C84); /* EOR     v4.16B, v4.16B, v1.16B */
+	emit32(0x4EA41C63); /* ORR     v3.16B, v3.16B, v4.16B */
+	emit32(0x6E600842); /* REV32   v2.8H, v2.8H */
+	emit_store_vr(2, vd);
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* vsum4shs (VX 4/1608): each 32-bit lane sums two signed halfwords of vA plus
+ * signed word vB.w[i], clamping to int32 with sticky VSCR[SAT]. The halfword
+ * pair sum is in [-65536, +65534] (commutative within each word, no REV32), so
+ * SQADD.4S != ADD.4S is exact for saturation. */
+static void emit_vsum4shs(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x4E602800); /* SADDLP  v0.4S, v0.8H */
+	emit32(0x4EA10C02); /* SQADD   v2.4S, v0.4S, v1.4S */
+	emit32(0x4EA18403); /* ADD     v3.4S, v0.4S, v1.4S */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vsum2sws (VX 4/1672): vD = {0, sat32(vA.w[0]+vA.w[1]+vB.w[1]), 0,
+ * sat32(vA.w[2]+vA.w[3]+vB.w[3])}. Accumulates in signed 64-bit so intermediate
+ * cancellation never falsely saturates; detects SAT via SXTL.2D+EOR because
+ * 3 * INT32_MIN wraps XTN to INT32_MIN (false negative with XTN+EOR). */
+static void emit_vsum2sws(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x4EA02803); /* SADDLP  v3.2D, v0.4S */
+	emit32(0x4E815821); /* UZP2    v1.4S, v1.4S, v1.4S */
+	emit32(0x0EA11063); /* SADDW   v3.2D, v3.2D, v1.2S */
+	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
+	emit32(0x0F20A444); /* SXTL    v4.2D, v2.2S */
+	emit32(0x6E231C83); /* EOR     v3.16B, v4.16B, v3.16B */
+	emit32(0x4F000400); /* MOVI    v0.4S, #0 */
+	emit32(0x4E823802); /* ZIP1    v2.4S, v0.4S, v2.4S */
+	emit_store_vr(2, vd);
+	emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* #3239 Phase 2A: vsum4ubs vD, vA, vB (VX 4/1544, ALTIVECPEM Rev. 3 p. 6-170).
@@ -16053,6 +16160,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 518: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtub CMHI.16B (unsigned) */
 		case 582: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuh */
 		case 646: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuw */
+		case 1026: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgub URHADD.16B */
 		case 1282: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsb SRHADD.16B (signed rounding average; was SMAXP pairwise-max) */
 		case 1346: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsh SRHADD.8H */
 		case 1410: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsw SRHADD.4S */
@@ -16146,13 +16254,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * emit_vmrg. (vpkuwum/case 78 uses the dedicated two-source pack helper.) */
 		case 14: emit_vmrg(va, vb, vd, 0x4E005800); return true; /* vpkuhum UZP2.16B (ev_mixed-normalized) */
 		case 78: emit_vpk_w2h(va, vb, vd, 0x0E612800, 0x4E612800); return true; /* vpkuwum word->halfword modulo: XTN.4H/XTN2.8H (non-saturating narrow) */
-		/* #1260: current NEON saturating-pack emitters narrow vector lanes but do not
-		 * publish guest sticky VSCR[SAT]. Keep the full six-op family in the interpreter,
-		 * whose execute_vector_pack() already sets SAT for each clamp. */
+		/* vpkshus (270) and vpkswss (462) lower natively with exact sticky
+		 * VSCR[SAT]. The remaining four saturating-pack forms stay on the
+		 * interpreter (#1260). */
 		case 398: return false; /* vpkshss -- interpreter owns sticky VSCR[SAT] */
-		case 270: return false; /* vpkshus -- interpreter owns sticky VSCR[SAT] */
+		case 270: emit_vpkshus(va, vb, vd); return true; /* vpkshus */
 		case 142: return false; /* vpkuhus -- interpreter owns sticky VSCR[SAT] */
-		case 462: return false; /* vpkswss -- interpreter owns sticky VSCR[SAT] */
+		case 462: emit_vpkswss(va, vb, vd); return true; /* vpkswss */
 		case 334: return false; /* vpkswus -- interpreter owns sticky VSCR[SAT] */
 		case 206: return false; /* vpkuwus -- interpreter owns sticky VSCR[SAT] */
 		/* DEAD CODE (2026-07-07 audit): these XOs are NOT the real vupk*s* opcodes.
@@ -16209,14 +16317,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 974: /* vupklpx — unpack low 4 pixels (1-5-5-5 expand, 2026-06-07) */
 			emit_vupkpx(vb, vd, true); return true;
 		/* (the bogus case 1038 — not a real pixel XO — was removed; falls to interp.) */
-		/* #3239 Phase 2A: vsum4ubs and vsumsws lower natively via NEON with exact
-		 * sticky VSCR[SAT] (and 64-bit cancellation for vsumsws); the other three
-		 * horizontal sums had 0 hits in the Phase 1 census and stay explicit
-		 * interpreter fallbacks. */
+		/* Horizontal sums: vsum4ubs, vsum4shs, vsum2sws, and vsumsws lower
+		 * natively via NEON with exact sticky VSCR[SAT] (and 64-bit cancellation
+		 * for vsum2sws/vsumsws). vsum4sbs stays on the interpreter. */
 		case 1544: emit_vsum4ubs(va, vb, vd); return true;
 		case 1800: return false; /* vsum4sbs -- interpreter owns sticky VSCR[SAT] */
-		case 1608: return false; /* vsum4shs -- interpreter owns sticky VSCR[SAT] */
-		case 1672: return false; /* vsum2sws -- interpreter owns sticky VSCR[SAT] */
+		case 1608: emit_vsum4shs(va, vb, vd); return true;
+		case 1672: emit_vsum2sws(va, vb, vd); return true;
 		case 1928: emit_vsumsws(va, vb, vd); return true;
 		/* (dead cases 1356/1420 removed: not real XOs; vslo=1036/vsro=1100 above.) */
 		default: break;
@@ -16258,19 +16365,18 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		case 33: emit_vmhraddshs(va, vb, vc, vd); return true;
-		/* vmhaddshs/vmladduhm + remaining vmsum* (VA-form XOs
-		 * 32,34,36,37,40,41): all emitted WRONG native code -- these vmsum*
-		 * variants are horizontal multiply-SUMS (no NEON equivalent as coded),
-		 * vmhadd* used a bogus FMLA approx, and vmladduhm had swapped operands (vA*vC+vB, not vA*vB+vC).
-		 * Some XO labels were also scrambled (37/38/40/41). Routed to the interpreter (correct) until
-		 * proper native codegen lands. vsel(42) remains native. Fixed
-		 * 2026-06-07. vperm(43): the raw-TBL form shipped here was
-		 * BROKEN (no ev_mixed REV32 normalize + no index mask -> per-word byte reversal and
-		 * zeros for index>=32); fixed to approach-B (REV32 x3 + AND 0x1F + TBL + REV32) below.
-		 * Repro vectors vperm_* in gen-altivec-vectors.py. */
-		case 32: case 34: case 36: case 37: case 40: case 41:
-			return false; /* interp fallback (remaining vmhadd/vmladd/vmsum variants) */
+		case 32: emit_vmhaddshs(va, vb, vc, vd, false); return true; /* vmhaddshs */
+		case 33: emit_vmhaddshs(va, vb, vc, vd, true);  return true; /* vmhraddshs */
+		case 34: /* vmladduhm: (vA * vB + vC) mod 2^16 per halfword lane (no SAT) */
+			emit_load_vr(0, va);
+			emit_load_vr(1, vb);
+			emit_load_vr(2, vc);
+			emit32(0x4E619402); /* MLA v2.8H, v0.8H, v1.8H */
+			emit_store_vr(2, vd);
+			return true;
+		case 41: emit_vmsumshs(va, vb, vc, vd); return true; /* vmsumshs */
+		case 36: case 37: case 40:
+			return false; /* interp fallback (remaining vmsum variants) */
 		default: return false;
 		}
 	}

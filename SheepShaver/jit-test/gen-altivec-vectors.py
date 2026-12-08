@@ -1483,7 +1483,7 @@ def saturated_sum_cases():
                 after[vd] = sat_lane_bytes(clamped, 4, signed)
                 yield from sat_binary_state_cases(
                     'sum', op, xo, partition, profile, images, after, sums != clamped,
-                    default_bridge=op not in ('vsum4ubs', 'vsumsws'))
+                    default_bridge=op not in ('vsum4ubs', 'vsum4shs', 'vsum2sws', 'vsumsws'))
 
 
 SAT_SUM_CASES = list(saturated_sum_cases())
@@ -1532,7 +1532,7 @@ def sat_mul_case(op, xo, profile, partition, images):
     after = dict(images)
     after[vd] = sat_lane_bytes(clamped, width, signed)
     target = va(vd, va_reg, vb_reg, vc_reg, xo)
-    native = op == 'vmhraddshs'
+    native = op in ('vmhaddshs', 'vmhraddshs', 'vmsumshs')
     yield from sat_state_cases('mul', op, target, partition, profile, images, after,
                                values != clamped, default_bridge=not native,
                                skip_env='NS_JIT_SKIP_VAO' if native else None,
@@ -1792,7 +1792,7 @@ def integer_lane_cases():
                 after[vd] = sat_lane_bytes(expected, width, signed)
                 target = vx(vd, va_reg, vb_reg, xo)
                 yield dict(name=f'av_int_lane_{op}_{alias}_{profile}', op=op,
-                           default_bridge=(kind == 'avg' and not signed) or kind in ('addc', 'subc'),
+                           default_bridge=(kind == 'avg' and not signed and op != 'vavgub') or kind in ('addc', 'subc'),
                            skip_env='NS_JIT_SKIP_VXO', skip_value=xo,
                            **vector_state_case(target, images, after, vscr, cr, vscr, cr))
 
@@ -1907,7 +1907,7 @@ def integer_product_case(op, partition, profile, images, result, xo):
     after[vd] = result
     alias = ''.join(map(str, partition))
     return dict(name=f'av_int_multiply_{op}_{alias}_{profile}', op=op,
-                default_bridge=is_va and op != 'vmsumuhm',
+                default_bridge=is_va and op not in ('vmsumuhm', 'vmladduhm'),
                 skip_env='NS_JIT_SKIP_VAO' if is_va else 'NS_JIT_SKIP_VXO', skip_value=xo,
                 **vector_state_case(target, images, after, vscr, cr, vscr, cr))
 
@@ -2537,7 +2537,8 @@ def saturated_pack_state_cases():
                 after = dict(images)
                 after[vd] = b''.join(word.to_bytes(4, 'big') for word in packed)
                 yield from sat_binary_state_cases(
-                    'pack', op, xo, partition, profile, images, after, saturated)
+                    'pack', op, xo, partition, profile, images, after, saturated,
+                    default_bridge=op not in ('vpkshus', 'vpkswss'))
 
 
 SAT_PACK_CASES = list(saturated_pack_state_cases())
