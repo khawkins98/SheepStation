@@ -1,7 +1,7 @@
 # Demanding Mac OS 9 / PowerPC software — a stress-test catalog (with sources)
 
 > **Status:** 📗 Reference catalogue — stable, not actively curated ·
-> **Created:** 2026-06-06 · **Updated:** 2026-12-02
+> **Created:** 2026-06-06 · **Updated:** 2026-12-08
 >
 > This is a stable reference catalogue, not a tracked worklist. It lists period-correct PowerPC
 > Mac OS 9 software for the AltiVec/FP-under-real-software gap in [`TESTING.md`](../TESTING.md),
@@ -434,6 +434,99 @@ These single-run clock-matched checks live under `/Users/Shared/macemu/dumps/imo
 and pair with the QEMU run under `/Users/Shared/macemu/dumps/imovie-qemu.Ixi4Nb/`.
 QEMU's guest VM state was unmeasured, and completion polling used VNC on QEMU
 vs native shared-memory capture (~0.66–0.70 s cadence) on SheepStation.
+
+#### QEMU 11.0.2 vs. SheepStation iTunes 2.0.4 (160 kbps MP3)
+
+Running QEMU 11.0.2 (`qemu-system-ppc -M mac99 -m 256 -cpu G4 -g 640x480x32`) on
+a private clone of the stopped installed iTunes 2.0.4 seed
+(`a871ff4d643418cce5d7a3a04aa1cc3168b377689d7418066797960bf88bd73f`) plus the
+staged ATAPI fixture disc
+(`56edebc459459f1882d7ab8066f2f3b1594e30cb5b6408ee90f68f457c54bf50`) under
+`ns-boot-lock.sh exclusive --measurement` produced a `603,433`-byte MP3 file
+(`mp3_sha256`: `dc44a68c8b2b8f369ddd9d660c292e2dbc521f74c605f3dbbdb684b6841b7dfe`;
+decoded 16-bit WAV `5,307,904` bytes, `wav_sha256`:
+`895b09ad71500b5942d8adeee80f30bb12de75c806a8fb90190e5c379ff1df1f`).
+
+| Arm / emulator | MP3 size (B) | Last converting / complete | Poll bracket | 1m / 5m host load (start → stop) | Container / PCM vs SheepStation (`d8d3cbd0...`) |
+|---|---:|---:|---:|---:|---|
+| QEMU 11.0.2 (`-M mac99 -cpu G4`) | 603,433 | 11.342 s / 11.656 s | 0.314 s | `2.03/2.42` → `2.02/2.41` | Exact size, ID3 `0..2094` & `2094..2561` match; diverges at byte `2562`, decoded PCM `SNR = 55.27 dB`, max abs diff `89/32767` (root cause unverified) |
+| SheepStation Stage 2 G4 native (Track 1+2 mean of 2) | 603,433 | 3.743 s / 4.323 s | 0.580 s | `1.67/1.82` → `1.78/1.89` | Byte-identical across all SheepStation native, control, and forced-interpreter oracle arms (`d8d3cbd0...` / `0fca44df...`) |
+
+All SheepStation arms (Stage 1, Stage 2, controls, and forced scalar-FP oracle
+`NS_JIT_SKIP_OPC=59,63`) matched `d8d3cbd0e53aa4b3951c18e09e2759a8c001af6c7ccd46332d7c9971171d9682`
+(MP3) and `0fca44df7196a92878e2ce80edaec080fa176d653486deaf3f2e684098304d81` (WAV)
+byte-for-byte. The QEMU timing and container/PCM comparison receipts live under
+`/Users/Shared/macemu/dumps/pr8-campaign/itunes-qemu/`.
+
+### Native scalar FP and RAM indirect dispatch / VR register caching
+
+Two follow-up tracks landed on `khawkins98/altivec-vnmsubfp` (`G4`, 900 MHz
+default / 25 MHz TB, Mac OS 9.2.2 `v02.28`, 256 MiB Coherent Memory, guest VM
+started, `NS_JIT_PHASE_LEDGER=1` and `NS_ALTIVEC_FALLBACK_CENSUS=1` under
+`ns-boot-lock.sh exclusive --measurement`):
+
+- **Stage 1 — Track 1 (`6c5c8926`, binary SHA-256 `42d30ecf9e6c94d36a40866f26480dc150c2330410412aede977a317306a6f24`, loaded build `macho-loaded-v1:6e4018ac2599aa9438b4348ccddddeae592618186b1bdf914ae29d37aa32be16`):**
+  Native ARM64 lowering for non-record scalar FP (`Rc==0`, opcodes 59 & 63)
+  with cold-path `ns_jit_fp_slow_tramp` (`NS_JIT_SCALAR_FP=0` opts out;
+  `NS_JIT_SKIP_OPC=59,63` provides the forced-interpreter oracle).
+- **Stage 2 — Track 1 + Track 2 (`d34d18c2`, binary SHA-256 `4f479902a6c5ec1b0691c932b2438c5d8a926d77ce0567f847510d0900d37035`, loaded build `macho-loaded-v1:a0da909f44c37a6d3bf8df7a640ed1eaebae41ac009ce88bd95fecbac469ce3b`):**
+  Adds RAM-target `bcctr` jump-cache lowering (`NS_JIT_JUMP_CACHE_RAM_BCCTR=0`
+  opts out) and intra-block 8-slot LRU VR register allocation on `V24..V31`
+  (`NS_JIT_VR_RA=0` opts out).
+
+**VERIFIED, iMovie 2.0.1 (`1024 × 768`, 5 s NTSC DV → CD-ROM Movie Medium H.263, Stage 1 & Stage 2):**
+Every arm below powered down cleanly with `DSErrCode` clean, live fast path
+(`state=LIVE`), and byte-for-byte parity with QEMU 11.0.2 (`396,520` B, raw
+H.263 `d1c755a6eb848217...`, decoded video `936139d1...`, decoded audio `4a3cc0df...`).
+
+| Stage & arm | Env toggles | Interpreter bridges | Host insns retired | Save → last dark / first bright (black-screen) | 1m / 5m load (before → after) |
+|---|---|---:|---:|---:|---|
+| Stage 1 `control-1` | `NS_JIT_SCALAR_FP=0` | 88,288,004 | 184.44B | 10.119 s / 10.837 s (6.872 s) | `2.66/2.65` → `3.12/2.75` |
+| Stage 1 `native-1` | default | 15,540,622 | 110.42B | 6.171 s / 6.909 s (3.784 s) | `2.54/2.65` → `2.68/2.67` |
+| Stage 1 `control-2` | `NS_JIT_SCALAR_FP=0` | 88,975,105 | 155.44B | 8.378 s / 9.088 s (5.247 s) | `2.85/2.71` → `2.88/2.72` |
+| Stage 1 `native-2` | default | 15,257,415 | 108.20B | 6.268 s / 7.111 s (3.906 s) | `2.35/2.60` → `2.24/2.57` |
+| Stage 1 `oracle` | `NS_JIT_SKIP_OPC=59,63` | 90,482,633 | 162.56B | 7.599 s / 8.289 s (5.056 s) | `2.35/2.57` → `2.37/2.57` |
+| Stage 2 `control-all` | `NS_JIT_SCALAR_FP=0`, `RAM_BCCTR=0`, `VR_RA=0` | 89,924,001 | 159.23B | 7.413 s / 8.062 s (4.707 s) | `1.80/1.99` → `1.90/2.01` |
+| Stage 2 `control-t2-1` | `RAM_BCCTR=0`, `VR_RA=0` | 16,291,476 | 109.39B | 4.438 s / 5.086 s (2.539 s) | `2.77/2.29` → `2.71/2.28` |
+| Stage 2 `native-1` | default (Track 1+2) | 12,055,683 | 110.71B | 4.415 s / 5.041 s (2.532 s) | `1.87/2.13` → `1.80/2.11` |
+| Stage 2 `control-t2-2` | `RAM_BCCTR=0`, `VR_RA=0` | 18,279,065 | 114.54B | 5.032 s / 5.655 s (3.143 s) | `1.77/2.06` → `2.10/2.13` |
+| Stage 2 `native-2` | default (Track 1+2) | 12,190,983 | 107.38B | 4.625 s / 5.248 s (2.717 s) | `1.79/2.03` → `1.80/2.03` |
+| Stage 2 `oracle` | `NS_JIT_SKIP_OPC=59,63` | 87,727,266 | 165.34B | 7.331 s / 7.980 s (4.725 s) | `1.47/1.88` → `1.70/1.92` |
+
+In Stage 2 native iMovie runs, `[JIT-ILOOKUP]` `miss_range` dropped from `47.98M` /
+`49.79M` (`control-t2-1/2`) to `4.79M` / `4.85M`, while `[JIT-ILOOKUP-RAM]` `hits`
+rose from `223.19M` / `227.01M` to `300.42M` / `301.24M`.
+
+**VERIFIED, iTunes 2.0.4 (30 s AIFF → 160 kbps MP3, Stage 1 & Stage 2):**
+Every arm powered down cleanly with `DSErrCode` clean, live fast path (`state=LIVE`),
+and byte-identical MP3 (`d8d3cbd0...`) and WAV (`0fca44df...`).
+
+| Stage & arm | Env toggles | Interpreter bridges | Host insns retired | Last converting / complete (poll) | 1m / 5m load (start → stop) |
+|---|---|---:|---:|---:|---|
+| Stage 1 `control-1` | `NS_JIT_SCALAR_FP=0` | 117,278,226 | 129.99B | 6.756 s / 7.333 s (0.577 s) | `1.83/2.34` → `1.77/2.32` |
+| Stage 1 `native-1` | default | 2,638,025 | 59.39B | 3.761 s / 4.361 s (0.600 s) | `2.73/2.64` → `2.59/2.61` |
+| Stage 1 `control-2` | `NS_JIT_SCALAR_FP=0` | 117,289,232 | 130.29B | 6.779 s / 7.361 s (0.582 s) | `2.23/2.51` → `2.83/2.62` |
+| Stage 1 `native-2` | default | 2,644,776 | 59.45B | 3.722 s / 4.312 s (0.590 s) | `1.81/2.37` → `1.91/2.38` |
+| Stage 1 `oracle` | `NS_JIT_SKIP_OPC=59,63` | 121,220,063 | 132.36B | 6.709 s / 7.295 s (0.586 s) | `1.78/2.22` → `1.80/2.22` |
+| Stage 2 `control-all` | `NS_JIT_SCALAR_FP=0`, `RAM_BCCTR=0`, `VR_RA=0` | 117,293,226 | 130.32B | 6.746 s / 7.322 s (0.576 s) | `1.20/1.68` → `1.19/1.66` |
+| Stage 2 `control-t2-1` | `RAM_BCCTR=0`, `VR_RA=0` | 2,650,405 | 59.36B | 3.834 s / 4.428 s (0.594 s) | `1.87/1.87` → `1.96/1.89` |
+| Stage 2 `native-1` | default (Track 1+2) | 2,070,252 | 62.56B | 3.721 s / 4.312 s (0.591 s) | `1.67/1.82` → `1.61/1.81` |
+| Stage 2 `control-t2-2` | `RAM_BCCTR=0`, `VR_RA=0` | 2,641,883 | 59.70B | 3.731 s / 4.318 s (0.587 s) | `1.44/1.73` → `1.32/1.70` |
+| Stage 2 `native-2` | default (Track 1+2) | 1,981,608 | 60.48B | 3.764 s / 4.333 s (0.569 s) | `1.84/1.90` → `1.78/1.89` |
+| Stage 2 `oracle` | `NS_JIT_SKIP_OPC=59,63` | 120,514,106 | 132.83B | 6.733 s / 7.324 s (0.590 s) | `2.56/1.95` → `3.17/2.10` |
+
+**VERIFIED, AltiVec Fractal Carbon 1.3 (Stage 2 `native-1`):**
+Spot-check on combined build `4f479902...` (`macho-loaded-v1:a0da909f...`) reported
+`Elapsed Time: 2.3 seconds - Achieving 5744.2 MegaFlops`, driver window
+`8.233 s` (`renderWallS = 8.827 s`), `94,629,258,818` retired instructions,
+`2,492,547` interpreter bridges, exact canvas SHA-256 `bcbc5cad...`, clean `DSErr`,
+clean powerdown, `state=LIVE` (load1 `1.91 → 1.93`, load5 `1.87 → 1.87`).
+
+Campaign scripts and receipts live under `/Users/Shared/macemu/dumps/pr8-campaign/`
+(`stage1-imovie`, `stage1-itunes`, `stage2-imovie`, `stage2-itunes`, `stage2-fractal`,
+`itunes-qemu`), invoked with `NS_SLOT_BINARY=.../SheepShaver/src/Unix/SheepShaver`
+via `imovie_bench.py`, `itunes_bench.py`, and `fractal_bench.py` under
+`ns-boot-lock.sh exclusive --measurement`.
 
 ## Roadmap ties
 - **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild
