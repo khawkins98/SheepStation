@@ -73,12 +73,36 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<200;i++) observe(regs,0x6806d7cc);
         ns_m18_exit_exception_record(1,&regs,0x6806d7cc);
         ns_m18_exit_exception_dump(false); ns_m18_exit_exception_dump(true);
+        for(unsigned i=0;i<20;i++) ns_m18_exit_exception_cpu_snapshot_request();
         assert(!reads && !s_exit_exception_total.load() && !s_exit_exception_epoch.load());
+        assert(!s_exit_exception_cpu_dump_requested.load());
         assert(!final_summary);
         return 0;
     }
+    if(!strcmp(argv[1],"cpu-before-arm")) {
+        ns_m18_exit_exception_cpu_snapshot_request();
+        assert(!reads && !s_exit_exception_cpu_dump_requested.load());
+    }
     observe(regs,0); // Resolve the real gate but do not enter any observer lane.
     assert(final_summary && !reads && !s_exit_exception_total.load());
+    if(!strcmp(argv[1],"cpu-disabled")) {
+        for(unsigned i=0;i<20;i++) ns_m18_exit_exception_cpu_snapshot_request();
+        assert(!reads && !s_exit_exception_cpu_dump_requested.load() && !s_exit_exception_dump_id.load());
+        return 0;
+    }
+    if(!strcmp(argv[1],"cpu-empty") || !strcmp(argv[1],"cpu-before-arm")) {
+        for(unsigned i=0;i<20;i++) ns_m18_exit_exception_cpu_snapshot_request();
+        assert(!reads && s_exit_exception_cpu_dump_requested.load() && s_exit_exception_dump_id.load()==1);
+        assert(!s_exit_exception_exit_requests.load());
+        return 0;
+    }
+    if(!strcmp(argv[1],"cpu-busy")) {
+        s_exit_exception_epoch.store(1);
+        for(unsigned i=0;i<20;i++) ns_m18_exit_exception_cpu_snapshot_request();
+        assert(!reads && s_exit_exception_snapshot_misses.load()==1 && s_exit_exception_dump_id.load()==1);
+        assert(!s_exit_exception_exit_requests.load());
+        return 0;
+    }
     if(!strcmp(argv[1],"busy")) {
         s_exit_exception_epoch.store(1);
         final_summary();
@@ -131,6 +155,14 @@ int main(int argc,char **argv) {
     }
     assert(s_exit_shell_exceptions==140 && s_exit_shell_exception_dropped==12);
     assert(s_exit_exception_total.load()==140);
+    if(!strcmp(argv[1],"cpu-wrap")) {
+        unsigned before=reads;
+        std::thread callers[16];
+        for(auto &caller:callers) caller=std::thread(ns_m18_exit_exception_cpu_snapshot_request);
+        for(auto &caller:callers) caller.join();
+        assert(reads==before && s_exit_exception_total.load()==140);
+        assert(s_exit_exception_dump_id.load()==1 && !s_exit_exception_exit_requests.load());
+    }
     for(uint32_t vector: {0u,4u,40u,44u,48u}) {
         regs.gpr[7]=vector; observe(regs,0x6806d7cc);
     }
@@ -162,6 +194,7 @@ class AppExceptionTrail(unittest.TestCase):
         macros = "\n".join(line for line in source.splitlines() if line.startswith("#define NS_DR_ARENA_"))
         names = ["ns_dr_r24_live", "ns_m18_current_app_is_deus_ex", "ns_m18_is_terminal_exception_vector",
                  "ns_m18_exit_exception_record", "ns_m18_exit_exception_snapshot", "ns_m18_exit_exception_dump",
+                 "ns_m18_exit_exception_cpu_snapshot_request",
                  "ns_m18_exit_shell_summary", "ns_m18_exit_shell_check"]
         fixture = root / "fixture.cpp"
         fixture.write_text(PRELUDE + globals_ + macros + "\n" +
@@ -173,11 +206,14 @@ class AppExceptionTrail(unittest.TestCase):
         if built.returncode:
             raise AssertionError(built.stderr)
 
-    def run_fixture(self, mode, gate="1"):
+    def run_fixture(self, mode, gate="1", on_cpu=None):
         env = dict(os.environ)
         env.pop("NS_M18_EXIT_TO_SHELL_TRACE", None)
+        env.pop("NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT", None)
         if gate is not None:
             env["NS_M18_EXIT_TO_SHELL_TRACE"] = gate
+        if on_cpu is not None:
+            env["NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT"] = on_cpu
         result = subprocess.run([str(self.binary), mode], env=env, text=True,
                                 capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -227,6 +263,44 @@ class AppExceptionTrail(unittest.TestCase):
         lines = self.run_fixture("concurrent")
         self.assertTrue(any("total=10000 wrapped=9968" in line for line in lines))
         self.assertEqual(sum(line.startswith("[APP-EXCEPTION-CONTEXT]") for line in lines), 32)
+
+    def test_explicit_cpu_trigger_requires_both_flags_and_strict_opt_in(self):
+        for on_cpu in (None, "", "0", "00", "true", "2"):
+            with self.subTest(on_cpu=on_cpu):
+                lines = self.run_fixture("cpu-disabled", on_cpu=on_cpu)
+                self.assertFalse(any("[APP-EXCEPTION-" in line for line in lines))
+        for gate in (None, "", "0", "00"):
+            with self.subTest(trace=gate):
+                self.assertEqual(self.run_fixture("off", gate, on_cpu="1"), [])
+
+    def test_explicit_cpu_empty_and_early_requests_are_one_shot_without_guest_reads(self):
+        for mode in ("cpu-empty", "cpu-before-arm"):
+            with self.subTest(mode=mode):
+                lines = self.run_fixture(mode, on_cpu="1")
+                headers = [line for line in lines if line.startswith("[APP-EXCEPTION-TRAIL]")]
+                self.assertEqual(len(headers), 1)
+                self.assertIn("trigger=cpu-snapshot snapshot=CONSISTENT", headers[0])
+                self.assertIn("entries=0 total=0 wrapped=0", headers[0])
+
+    def test_explicit_cpu_busy_refusal_consumes_only_its_separate_allowance(self):
+        lines = self.run_fixture("cpu-busy", on_cpu="1")
+        headers = [line for line in lines if line.startswith("[APP-EXCEPTION-TRAIL]")]
+        self.assertEqual(len(headers), 1)
+        self.assertIn("trigger=cpu-snapshot snapshot=UNAVAILABLE reason=writer-active", headers[0])
+        self.assertFalse(any(line.startswith("[APP-EXCEPTION-CONTEXT]") for line in lines))
+
+    def test_explicit_cpu_concurrent_requests_preserve_a9f4_cap_and_unknown_ownership(self):
+        lines = self.run_fixture("cpu-wrap", on_cpu="1")
+        headers = [line for line in lines if line.startswith("[APP-EXCEPTION-TRAIL]")]
+        self.assertEqual(len(headers), 10)
+        self.assertEqual(sum("trigger=cpu-snapshot " in line for line in headers), 1)
+        self.assertEqual(sum("trigger=a9f4 " in line for line in headers), 8)
+        self.assertEqual(sum("trigger=summary " in line for line in headers), 1)
+        rows = [line for line in lines if line.startswith("[APP-EXCEPTION-CONTEXT]") and "trigger=cpu-snapshot " in line]
+        self.assertEqual([int(re.search(r"\bseq=(\d+)", line)[1]) for line in rows], list(range(109,141)))
+        self.assertTrue(all("ownership=UNKNOWN" in line for line in rows))
+        self.assertEqual(sum("name_hint=Finder-name" in line for line in rows), 12)
+        self.assertIn("exit_dump_dropped=12", headers[-1])
 
 
 if __name__ == "__main__":

@@ -26,6 +26,10 @@ class CpuStateSnapshotTest(unittest.TestCase):
         json_adapter = source.index('extern "C" void ns_cpu_state_snapshot_json(', start)
         end = source.index("\n}\n", json_adapter) + 2
         adapter = source[start:end]
+        rpc = (ROOT / "src/Unix/rpc_server.cpp").read_text()
+        start = rpc.index("static int ns_rpc_handle_cpu_state_snapshot(")
+        end = rpc.index("\n}\n", start) + 2
+        handler = rpc[start:end]
         fixture = r"""
 #include "ns_cpu_state_snapshot.h"
 #include <assert.h>
@@ -47,6 +51,13 @@ static unsigned ns_m18_vm_shadow_active_flag = 1;
 static int mode;
 static std::thread writer;
 static unsigned reads;
+static unsigned exception_trigger_calls;
+static void ns_m18_exit_exception_cpu_snapshot_request() { ++exception_trigger_calls; }
+struct rpc_connection_t {};
+enum { RPC_TYPE_INVALID=0, RPC_TYPE_STRING=1, RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH=-1 };
+static std::string reply;
+static int rpc_method_get_no_args(rpc_connection_t*) { return mode==8 ? -1 : 0; }
+static int rpc_method_send_reply(rpc_connection_t*,int,const char *json,int) { reply=json; return 0; }
 static int mach_vm_read_overwrite(int,uint64_t address,uint64_t n,uint64_t out,uint64_t *copied) {
     assert(n == 4 && (address == NATMEM_OFFSET + 0x16a || address == ns_m18_natmem_emu_base + 0x16a));
     ++reads;
@@ -66,7 +77,7 @@ static int fixture_clock(clockid_t id, struct timespec *t) {
 struct powerpc_registers {
     uint32_t pc,msr,srr0,srr1,dar,dsisr,lr,ctr,gpr[32];
 };
-""" + adapter + r"""
+""" + adapter + handler + r"""
 extern "C" int ns_request_cpu_state_snapshot(void) {
     if (mode == 2) return 0;
     if (mode == 3) return 1; // CPU never services its wake
@@ -111,9 +122,16 @@ static void mailbox_control() {
 }
 int main(int argc,char **argv) {
     assert(argc==2); mode=atoi(argv[1]); mailbox_control();
-    char buf[4096]; ns_cpu_state_snapshot_json(buf,sizeof(buf));
+    rpc_connection_t connection;
+    int status=ns_rpc_handle_cpu_state_snapshot(&connection);
     if(writer.joinable()) writer.join();
-    puts(buf);
+    if(mode==8) {
+        assert(status==RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH && !exception_trigger_calls && !reads && reply.empty());
+        puts("{\"status\":\"ARGUMENT_MISMATCH\"}");
+    } else {
+        assert(status==0 && exception_trigger_calls==1);
+        puts(reply.c_str());
+    }
     if(mode==2 || mode==3) { assert(!s_cpu_state_snapshot.claim()); assert(s_cpu_state_snapshot.request()!=0); s_cpu_state_snapshot.cancel(); }
     return 0;
 }
@@ -141,6 +159,73 @@ int main(int argc,char **argv) {
         result = subprocess.run([str(self.binary), str(mode)], env=env,
                                 capture_output=True, text=True, timeout=HANG_S, check=True)
         return json.loads(result.stdout)
+
+    def test_rpc44_bad_arguments_refuse_before_snapshot_or_exception_trigger(self):
+        self.assertEqual(self.run_fixture(8), {"status": "ARGUMENT_MISMATCH"})
+
+    def test_rpc44_actual_wire_refuses_arguments_before_json_and_preserves_connection(self):
+        # Reuse the socket transport helpers, but compile the actual RPC44 handler
+        # and shared parser/dispatcher. The JSON producer edge records entry only.
+        import test_rpc_optional_arg as framing
+        rpc = (ROOT / "src/Unix/rpc_server.cpp").read_text()
+        start = rpc.index("static int ns_rpc_handle_cpu_state_snapshot(")
+        handler = rpc[start:rpc.index("\n}\n", start) + 2]
+        prefix = framing.TEST_CPP.split("int main() {")[0]
+        edge = r'''
+static std::atomic<unsigned> cpu_json_calls{0};
+extern "C" void ns_cpu_state_snapshot_json(char *buf,int size) {
+    ++cpu_json_calls; snprintf(buf,size,"{\"status\":\"DISABLED\"}");
+}
+'''
+        driver = r'''
+int main() {
+    int sv[2]; assert(socketpair(AF_UNIX,SOCK_STREAM,0,sv)==0);
+    rpc_connection_t *srv=(rpc_connection_t*)calloc(1,sizeof(rpc_connection_t));
+    srv->type=RPC_CONNECTION_SERVER; srv->status=RPC_STATUS_IDLE;
+    srv->socket=sv[0]; srv->server_socket=-1;
+    const rpc_method_descriptor_t methods[]={{RPC_METHOD_CPU_STATE_SNAPSHOT,ns_rpc_handle_cpu_state_snapshot}};
+    assert(rpc_method_add_callbacks(srv,methods,1)==RPC_ERROR_NO_ERROR);
+    std::vector<int> results;
+    std::thread server([&] { for(unsigned i=0;i<5;i++) results.push_back(rpc_dispatch(srv)); });
+    for(unsigned i=0;i<3;i++) {
+        send_i32(sv[1],RPC_MESSAGE_START); send_i32(sv[1],RPC_METHOD_CPU_STATE_SNAPSHOT);
+        if(i==0) { send_i32(sv[1],RPC_TYPE_INT32); send_i32(sv[1],42); }
+        if(i==1) send_string_arg(sv[1],"unexpected");
+        if(i==2) {
+            send_i32(sv[1],RPC_TYPE_ARRAY); send_i32(sv[1],RPC_TYPE_CHAR); send_i32(sv[1],4);
+            send_bytes(sv[1],"abcd",4);
+        }
+        send_i32(sv[1],RPC_MESSAGE_END);
+        assert(recv_i32(sv[1])==RPC_MESSAGE_FAILURE && cpu_json_calls==0);
+    }
+    for(unsigned i=1;i<=2;i++) {
+        send_i32(sv[1],RPC_MESSAGE_START); send_i32(sv[1],RPC_METHOD_CPU_STATE_SNAPSHOT);
+        send_i32(sv[1],RPC_MESSAGE_END);
+        assert(expect_ok_reply(sv[1])=="{\"status\":\"DISABLED\"}" && cpu_json_calls==i);
+    }
+    server.join(); assert(results.size()==5);
+    for(unsigned i=0;i<5;i++) assert(results[i]==(i<3?RPC_MESSAGE_FAILURE:RPC_METHOD_CPU_STATE_SNAPSHOT));
+    close(sv[1]); close(sv[0]); free(srv);
+}
+'''
+        wire = self.directory / "wire"
+        wire.mkdir(exist_ok=True)
+        (wire / "sysdeps.h").write_text(framing.SYSDEPS_H)
+        (wire / "debug.h").write_text(framing.DEBUG_H)
+        for name, body in (("actual", handler), ("unsafe-old-parser", handler.replace(
+                "rpc_method_get_no_args(conn)", "rpc_method_get_args(conn, RPC_TYPE_INVALID)"))):
+            with self.subTest(implementation=name):
+                cpp, binary = wire / (name + ".cpp"), wire / name
+                cpp.write_text(prefix + edge + body + driver)
+                built = subprocess.run(["c++", "-std=c++17", "-pthread", "-I", str(wire),
+                    "-I", str(framing.RPC_DIR), str(cpp), "-o", str(binary)],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+                if name == "actual":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
 
     def test_strict_default_off(self):
         for gate in (None, "", "0", "true", "01", "1x", " 1"):

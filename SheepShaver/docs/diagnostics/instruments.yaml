@@ -4879,12 +4879,26 @@ records:
     default: "off; nonempty value whose first character is not 0 enables"
     output_marker: "[EXIT-TO-SHELL], [EXIT-TO-SHELL-SUMMARY], [APP-TERMINAL-EXCEPTION], [APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9. Ordered snapshots on readable A9F4 hits and final summary; no new execution lane."
+    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9. Ordered snapshots on readable A9F4 hits, final summary, and one explicitly gated CPU-snapshot request; no new execution lane."
     blind_to: "PPC/native and out-of-arena exceptions; contexts older than the rolling 32; A9F4 context dumps after the first eight; hard exits without the final summary. CurApName words do not authenticate Process Manager ownership or prove app termination."
     issue: null
     added: null
     superseded_by: null
     receipt: "Original first-128 exception prints and dropped counter remain independent. Ring reports total, wrapped, capture_dropped, exit_dump_dropped and snapshot_misses; changing snapshots emit UNAVAILABLE without rows. All context ownership is UNKNOWN, including Finder-name hints. Empty trail cannot establish absence without the original live/readable/A-line positive control; its coverage remains the admitted DR lane only."
+  - name: "NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    purpose: "Expose the retained terminal exception ring once on an explicit read-only RPC44 CPU-state request, independently of a later A9F4 or graceful exit. Requires NS_M18_EXIT_TO_SHELL_TRACE capture already armed."
+    default: "off; exact 1 enables"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    lane_visibility: "Receipt-only read of the existing atomic host ring on RPC44; adds no capture lane or guest reads. One process-wide request allowance, separate from the eight A9F4 dumps and final summary."
+    blind_to: "All original capture-lane gaps; overwritten contexts; process ownership. Busy snapshot consumes the one-shot and emits UNAVAILABLE. A request before trace capture arms emits nothing and does not consume it. RPC44 JSON and authorization are unchanged; its ordinary DISABLED response does not imply absence of the independently emitted ring dump."
+    issue: null
+    added: null
+    superseded_by: null
+    receipt: "trigger=cpu-snapshot with coherent chronological rows or bounded writer-active refusal; all ownership UNKNOWN. Request after independently observed failure and bind the log to the exact owned lease. This diagnostic neither confirms app termination nor repairs a fault."
   - name: "NS_M18_EXT_EOI_AUDIT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Display IACK/slot-4/EOI summary and bounded event ring"

@@ -24932,6 +24932,8 @@ extern "C" int ns_dispatch_68k_observers_armed(void)
  * control: exit_hits=0 is evidence only when live/readable/aline are nonzero.
  * The bounded trail names the caller neighborhood without changing guest state. */
 static int s_exit_shell_trace_state = -1;
+static std::atomic<bool> s_exit_exception_capture_armed{false};
+static std::atomic<bool> s_exit_exception_cpu_dump_requested{false};
 static uint64_t s_exit_shell_live = 0, s_exit_shell_readable = 0;
 static uint64_t s_exit_shell_aline = 0, s_exit_shell_hits = 0;
 static uint64_t s_exit_shell_dm_calls = 0, s_exit_shell_dm_returns = 0;
@@ -25265,16 +25267,17 @@ static bool ns_m18_exit_exception_snapshot(NSExitExceptionContext *out, uint64_t
 	return false;
 }
 
-static void ns_m18_exit_exception_dump(bool final_summary)
+static void ns_m18_exit_exception_dump(bool final_summary, bool explicit_cpu = false)
 {
 	if (s_exit_shell_trace_state != 1) return;
 	// Existing A9F4 output is unchanged. Additional context output is bounded
-	// to eight exit-triggered snapshots plus the single registered atexit summary.
-	if (!final_summary && s_exit_exception_exit_requests.fetch_add(1) >= NS_EXIT_EXCEPTION_EXIT_DUMPS) return;
+	// to eight exit-triggered snapshots, one explicit CPU request, and the single
+	// registered atexit summary. The explicit request has its own one-shot guard.
+	if (!final_summary && !explicit_cpu && s_exit_exception_exit_requests.fetch_add(1) >= NS_EXIT_EXCEPTION_EXIT_DUMPS) return;
 	const uint64_t dump_id = s_exit_exception_dump_id.fetch_add(1) + 1;
 	const uint64_t requests = s_exit_exception_exit_requests.load();
 	const uint64_t dump_dropped = requests > NS_EXIT_EXCEPTION_EXIT_DUMPS ? requests - NS_EXIT_EXCEPTION_EXIT_DUMPS : 0;
-	const char *trigger = final_summary ? "summary" : "a9f4";
+	const char *trigger = explicit_cpu ? "cpu-snapshot" : final_summary ? "summary" : "a9f4";
 	NSExitExceptionContext records[NS_EXIT_EXCEPTION_TRAIL_CAP] = {};
 	uint64_t total = 0;
 	if (!ns_m18_exit_exception_snapshot(records, total)) {
@@ -25300,6 +25303,22 @@ static void ns_m18_exit_exception_dump(bool final_summary)
 		        "ownership=UNKNOWN name_hint=%s\n", (unsigned long long)dump_id, trigger, i, (unsigned long long)r.seq, r.app0, r.app1,
 		        r.vector, r.fault_pc, r.a7, r.r6, r.r7, r.bpc, hint);
 	}
+}
+
+static void ns_m18_exit_exception_cpu_snapshot_request(void)
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT");
+		return value && strcmp(value, "1") == 0;
+	}();
+	if (!enabled || !s_exit_exception_capture_armed.load(std::memory_order_acquire)) return;
+	// An explicit RPC44 request can preserve already-captured contexts even when
+	// no later A9F4 or atexit occurs. This separate process-wide one-shot consumes
+	// its allowance even on a busy refusal; it never retries or reads guest memory.
+	// Acquire also publishes the CPU's immutable trace-state initialization before
+	// the RPC reader enters the existing dump. No capture lane or RPC reply changes.
+	if (s_exit_exception_cpu_dump_requested.exchange(true)) return;
+	ns_m18_exit_exception_dump(false, true);
 }
 
 static void ns_m18_exit_shell_summary(void)
@@ -25366,6 +25385,7 @@ static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
 		const char *e = getenv("NS_M18_EXIT_TO_SHELL_TRACE");
 		s_exit_shell_trace_state = (e && *e && *e != '0') ? 1 : 0;
 		if (s_exit_shell_trace_state == 1) {
+			s_exit_exception_capture_armed.store(true, std::memory_order_release);
 			atexit(ns_m18_exit_shell_summary);
 			fprintf(stderr,
 			        "[EXIT-TO-SHELL] armed trap=$a9f4 trail=16 "
@@ -36132,6 +36152,7 @@ static void ns_cpu_state_snapshot_poll(const powerpc_registers *r, void *cpu, in
 }
 extern "C" void ns_cpu_state_snapshot_json(char *buf, int size)
 {
+    ns_m18_exit_exception_cpu_snapshot_request();
     if (!ns_cpu_state_snapshot_enabled()) {
         snprintf(buf, size, "{\"status\":\"DISABLED\"}"); return;
     }

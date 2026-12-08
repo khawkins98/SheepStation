@@ -1382,7 +1382,9 @@ static int ns_rpc_handle_runtime_pc_probe(rpc_connection_t *conn) {
 
 extern "C" void ns_cpu_state_snapshot_json(char *, int);
 static int ns_rpc_handle_cpu_state_snapshot(rpc_connection_t *conn) {
-	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+	// An argument-bearing frame must not consume the optional diagnostic one-shot
+	// before dispatch performs its trailing-END check.
+	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	char buf[4096];
 	ns_cpu_state_snapshot_json(buf, sizeof(buf));
