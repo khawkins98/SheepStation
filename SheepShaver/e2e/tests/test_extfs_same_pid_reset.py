@@ -241,7 +241,11 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
     hw_key_reset_fn = _extract_fn(adb_src, "static void hw_key_reset_queue(void)\n{")
     hw_key_drop_owed_fn = _extract_fn(adb_src, "static void hw_key_drop_owed_on_reset(void)\n{")
     adb_fn = _extract_fn(adb_src, "void ADBResetForRestart(void)\n{")
-    extfs_fn = _extract_fn(EXTFS_CPP.read_text(), "void ExtFSResetForRestart(void)")
+    extfs_source = EXTFS_CPP.read_text()
+    extfs_fn = _extract_fn(extfs_source, "void ExtFSResetForRestart(void)")
+    delete_state = extfs_source[extfs_source.index("struct ExtFSDeleteMount {"):
+                                extfs_source.index("static void extfs_init_locate_fcb_stub")]
+
 
     harness = f"""
 #include <cassert>
@@ -249,6 +253,7 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
 #include <cstring>
 
 typedef uint8_t uint8;
+typedef int16_t int16;
 typedef uint32_t uint32;
 typedef uint64_t uint64;
 
@@ -345,6 +350,7 @@ static FSItem *first_fs_item = nullptr;
 static FSItem *last_fs_item = nullptr;
 static char RootPath[64] = "/tmp/shared-folder";
 static bool ready = true;
+{delete_state}
 // Exercise the real reset body's observer guard and exact restart reason.
 static bool trace_enabled = false;
 static unsigned trace_stop_calls = 0;

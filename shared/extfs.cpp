@@ -233,10 +233,52 @@ enum {
 	fsAdjustEOF = 766,				// UTAdjustEOF(int16 refNum{d0})
 	fsAllocateWDCB = 778,			// UTAllocateWDCB(uint32 pb{a0})
 	fsReleaseWDCB = 790,			// UTReleaseWDCB(int16 vRefNum{d0})
-	SIZEOF_fsdat = 802
+	fsLocateFCB = 802,			// UTLocateFCB: stack-local outputs returned in d1/a0
+	SIZEOF_fsLocateFCB = 40,
+	SIZEOF_fsdat = fsLocateFCB + SIZEOF_fsLocateFCB
 };
 
 static uint32 fs_data = 0;		// Mac address of global data
+
+// Delete lookup identity: only this mounted Unix VCB may prove "not open".
+// A pointer alone is insufficient: Restart/remount may reuse its guest address.
+struct ExtFSDeleteMount {
+	uint64 epoch;
+	uint32 vcb;
+	int16 vref;
+	int drive;
+};
+static ExtFSDeleteMount extfs_delete_mount = {};
+static void extfs_delete_mount_clear()
+{
+	if (extfs_delete_mount.epoch != UINT64_MAX) ++extfs_delete_mount.epoch;
+	extfs_delete_mount.vcb = 0;
+	extfs_delete_mount.vref = 0;
+	extfs_delete_mount.drive = 0;
+}
+
+static void extfs_init_locate_fcb_stub(uint32 p)
+{
+	// UTLocateFCB is Pascal (VCB, fileNum, name, refNum*, FCB**), selector 2.
+	// Own initialized stack locals survive nested FSM calls without fsReturn
+	// aliasing. Pop the word result, word refNum and long FCB, restoring SP.
+	// d2 is completed ONLY after the trap returns and both outputs are loaded.
+	static const uint16 words[] = {
+		0x42a7,                         // clr.l -(sp): FCB output
+		0x4267,                         // clr.w -(sp): refNum output
+		0x244f,                         // movea.l sp,a2
+		0x47ef, 0x0002,                 // lea 2(sp),a3
+		0x4267,                         // clr.w -(sp): Pascal result
+		0x2f08, 0x2f00, 0x2f09, 0x2f0a, 0x2f0b,
+		0x7002, 0xa824,                 // UTLocateFCB
+		0x301f, 0x321f, 0x205f,         // result d0, refNum d1, FCB a0
+		0x243c, 0x5546, 0x4c43,         // move.l #'UFLC',d2
+		M68K_RTS
+	};
+	static_assert(sizeof(words) == SIZEOF_fsLocateFCB, "UTLocateFCB stub extent");
+	for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+		WriteMacInt16(p + 2 * i, words[i]);
+}
 
 
 // File system and volume name
@@ -695,6 +737,7 @@ static void extfs_vm_hold_emit_summary(void);
 
 void ExtFSExit(void)
 {
+	extfs_delete_mount_clear();
 	if (save_trace_enabled()) save_trace.stop("exit");
 #ifdef SHEEPSHAVER
 	extfs_vm_hold_emit_summary();
@@ -733,6 +776,7 @@ void ExtFSExit(void)
 
 void ExtFSResetForRestart(void)
 {
+	extfs_delete_mount_clear();
 	if (save_trace_enabled()) save_trace.stop("restart");
 	fs_data = 0;
 	drive_number = 0;
@@ -967,6 +1011,10 @@ bool InstallExtFS(void)
 	WriteMacInt16(p, 0xa824); p+= 2;	// FSMgr
 	WriteMacInt16(p, 0x301f); p+= 2;	// move.w (sp)+,d0
 	WriteMacInt16(p, M68K_RTS); p+= 2;
+	if (p - fs_data != fsLocateFCB)
+		goto fsdat_error;
+	extfs_init_locate_fcb_stub(p);
+	p += SIZEOF_fsLocateFCB;
 	if (p - fs_data != SIZEOF_fsdat)
 		goto fsdat_error;
 
@@ -1462,6 +1510,8 @@ static int16 fs_mount_vol(uint32 pb)
 // Mount volume
 static int16 fs_volume_mount(uint32 pb)
 {
+	const uint64 delete_epoch = extfs_delete_mount.epoch;
+	const uint32 installed_data = fs_data;
 	D(bug(" fs_volume_mount(%08lx)\n", pb));
 	M68kRegisters r = {};
 
@@ -1522,6 +1572,16 @@ static int16 fs_volume_mount(uint32 pb)
 	if (r.d[0] & 0xffff)
 		return (int16)r.d[0];
 
+	// Publish deletion identity only for this successful mount invocation. Later
+	// reset or remount invalidates it even if the VCB allocation reuses an address.
+	if (delete_epoch == extfs_delete_mount.epoch && installed_data == fs_data &&
+	    installed_data && delete_epoch != UINT64_MAX) {
+		extfs_delete_mount_clear();
+		extfs_delete_mount.vcb = vcb;
+		extfs_delete_mount.vref = vRefNum;
+		extfs_delete_mount.drive = drive_number;
+	}
+
 	// Post diskInsertEvent
 	D(bug("  posting diskInsertEvent\n"));
 	r.d[0] = drive_number;
@@ -1536,6 +1596,7 @@ static int16 fs_volume_mount(uint32 pb)
 // Unmount volume
 static int16 fs_unmount_vol(uint32 vcb)
 {
+	const uint64 delete_epoch = extfs_delete_mount.epoch;
 	D(bug(" fs_unmount_vol(%08lx), vRefNum %d\n", vcb, ReadMacInt16(vcb + vcbVRefNum)));
 	M68kRegisters r = {};
 
@@ -1544,6 +1605,8 @@ static int16 fs_unmount_vol(uint32 vcb)
 	r.a[0] = vcb;
 	Execute68k(fs_data + fsDisposeVCB, &r);
 	D(bug("  UTDisposeVCB() returned %d\n", r.d[0]));
+	if ((int16)r.d[0] == noErr && delete_epoch == extfs_delete_mount.epoch &&
+	    extfs_delete_mount.vcb == vcb) extfs_delete_mount_clear();
 	return (int16)r.d[0];
 }
 
@@ -2731,24 +2794,99 @@ static int16 fs_dir_create(uint32 pb)
 	}
 }
 
+// Unlike the compatibility ExtFS accessor, deletion admission must establish
+// backing even when the historical XLATE opt-out is set. Failure is no authority
+// to unlink. The non-SheepShaver path retains its existing flat-access contract.
+static bool extfs_delete_record_ok(uint32 addr, uint32 length)
+{
+	if (!addr || (uint64)addr + length > UINT64_C(0x100000000)) return false;
+#ifdef SHEEPSHAVER
+	int reason = -1, arch = -1;
+	uint32 pa = 0;
+	return vm_guest_buffer_host_access_ex(addr, length, VMGB_ACCESS_READ, &reason, &pa, &arch) &&
+		(reason == VMGB_SERVED_HOST_REGION || reason == VMGB_SERVED_TRANSLATED);
+#else
+	return extfs_fields_ok(EXTFS_SITE(FCB), addr, length, VMGB_ACCESS_READ);
+#endif
+}
+
+static bool extfs_delete_volume_current(uint32 vcb, uint64 epoch)
+{
+	return epoch != UINT64_MAX && epoch == extfs_delete_mount.epoch &&
+		vcb && vcb == extfs_delete_mount.vcb && extfs_delete_mount.vref < 0 &&
+		drive_number && drive_number == extfs_delete_mount.drive &&
+		extfs_delete_record_ok(vcb, vcbVRefNum + 2) &&
+		(int16)ReadMacInt16(vcb + vcbFSID) == MY_FSID &&
+		(int16)ReadMacInt16(vcb + vcbVRefNum) == extfs_delete_mount.vref &&
+		(int16)ReadMacInt16(vcb + vcbDrvNum) == extfs_delete_mount.drive;
+}
+
+static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
+{
+	const uint32 installed_data = fs_data;
+	if (!cnid || !installed_data || (uint64)installed_data + SIZEOF_fsdat > UINT64_C(0x100000000) ||
+	    !extfs_delete_volume_current(vcb, epoch) ||
+	    !extfs_delete_record_ok(installed_data + fsLocateFCB, SIZEOF_fsLocateFCB))
+		return paramErr;
+	M68kRegisters r = {};
+	r.a[0] = vcb;
+	r.d[0] = cnid; // nonzero fileNum means namePtr (a1 == NULL) is ignored
+	Execute68k(installed_data + fsLocateFCB, &r);
+	// No guest reads or use of old FSItems before the lifetime/completion check.
+	if (epoch != extfs_delete_mount.epoch || installed_data != fs_data ||
+	    r.d[2] != 0x55464c43 || !extfs_delete_volume_current(vcb, epoch))
+		return paramErr;
+	const int16 result = (int16)r.d[0];
+	const int16 ref = (int16)r.d[1];
+	save_trace_field("delete-fcb-lookup", result, result == noErr ? ref : 0, cnid);
+	// Apple's FSM 1.2 selector-2 implementation returns fnfErr (-43) for no
+	// matching VCB/fileNum; its manual prints a contradictory -38. Never accept
+	// -38, nil outputs, or any other error as permission to unlink. Real 9.2.2
+	// open/closed qualification is still required for this source candidate.
+	if (result == fnfErr) return ref == 0 && r.a[0] == 0 ? noErr : paramErr;
+	if (result != noErr) return result;
+	const uint32 fcb = r.a[0];
+	if (!ref || !extfs_delete_record_ok(fcb, fcbVPtr + 4) ||
+	    ReadMacInt32(fcb + fcbFlNm) != cnid || ReadMacInt32(fcb + fcbVPtr) != vcb)
+		return paramErr;
+	// UTLocateFCB returns the first matching file+volume, regardless of fork.
+	// A data fork, resource fork, or pseudo resource fork is sufficient to block.
+	save_trace_field("delete-fcb-match", ref, cnid,
+		(ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) != 0, 1);
+	return fBsyErr;
+}
+
 // Delete file/directory
-static int16 fs_delete(uint32 pb, uint32 dirID)
+static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 {
 	D(bug(" fs_delete(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), dirID));
-
-	// Find FSItem for given file/dir
 	FSItem *fs_item;
 	int16 result = get_item_and_path(pb, dirID, fs_item);
-	if (result != noErr)
-		return result;
+	if (result != noErr) return result;
 
-	// Delete file
-	const bool removed = extfs_remove(full_path);
+	// Guest execution can reenter ExtFS, clobber full_path, or reset/free FSItems.
+	// Keep only copied identity across it, then re-resolve CNID and host identity.
+	const uint32 cnid = fs_item->id;
+	const uint64 epoch = extfs_delete_mount.epoch;
+	char delete_path[MAX_PATH_LENGTH];
+	strcpy(delete_path, full_path);
+	struct stat before;
+	if (stat(delete_path, &before) < 0) return errno2oserr();
+	result = extfs_delete_check_open(vcb, cnid, epoch);
+	if (result != noErr) return result;
+	FSItem *current = find_fsitem_by_id(cnid);
+	if (!current || !extfs_delete_volume_current(vcb, epoch)) return paramErr;
+	get_path_for_fsitem(current);
+	if (strcmp(delete_path, full_path) != 0) return fBsyErr;
+	struct stat after;
+	if (stat(delete_path, &after) < 0) return errno2oserr();
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    (before.st_mode & S_IFMT) != (after.st_mode & S_IFMT)) return fBsyErr;
+
+	// This also removes helper forks/metadata, so it must follow the busy check.
+	const bool removed = extfs_remove(delete_path);
 	save_trace_field("host-remove", removed, removed ? 0 : errno);
-	if (!removed)
-		return errno2oserr();
-	else
-		return noErr;
+	return removed ? noErr : errno2oserr();
 }
 
 // Rename file/directory
@@ -3130,7 +3268,7 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 			return fs_create(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
 
 		case kFSMDelete:
-			return fs_delete(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
+			return fs_delete(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0, vcb);
 
 		case kFSMOpenRF:
 			return fs_open(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0, vcb, true);
