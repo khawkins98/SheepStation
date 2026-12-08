@@ -444,7 +444,10 @@ int main() {{
     fs_data = 0x12345678u;
     drive_number = 5;
     next_cnid = 42;
+    extfs_delete_mount = {{7, 0x345600u, -5, 5}};
     ExtFSResetForRestart();
+    assert(extfs_delete_mount.epoch == 8);
+    assert(extfs_delete_mount.vcb == 0 && extfs_delete_mount.vref == 0 && extfs_delete_mount.drive == 0);
     assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
     assert(first_fs_item == nullptr && last_fs_item == nullptr);
 

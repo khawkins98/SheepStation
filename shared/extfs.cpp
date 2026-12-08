@@ -2856,6 +2856,10 @@ static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
 	return fBsyErr;
 }
 
+// PBHDelete requires closed forks and returns fBsyErr for an open file (Apple
+// Inside Macintosh: Files, File Manager p. 2-189). POSIX unlink permits open
+// handles: doing it here could leave guest writes targeting an unnamed file.
+// Primary reference and lookup qualification: docs/dev/EXTFS-DELETE-OPEN-GUARD.md.
 // Delete file/directory
 static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 {

@@ -15,10 +15,11 @@ using uint32 = uint32_t; using uint64 = uint64_t;
 #define MACOS_UTIL_H
 #define FOURCC(a,b,c,d) ((uint32(a) << 24) | (uint32(b) << 16) | (uint32(c) << 8) | uint32(d))
 #include "extfs_defs.h"
+#include "vm_guest_buffer.h"
 #define SHEEPSHAVER 1
 #define D(x)
 static constexpr int noErr = 0, paramErr = -50, fnfErr = -43, fBsyErr = -47;
-static constexpr int VMGB_ACCESS_READ = 1, VMGB_SERVED_HOST_REGION = 1, VMGB_SERVED_TRANSLATED = 2;
+static int guest_reason = VMGB_SERVED_HOST_REGION;
 static constexpr int MY_FSID = 0x4e53, MAX_PATH_LENGTH = 1024, M68K_RTS = 0x4e75;
 static constexpr unsigned fsLocateFCB = 802, SIZEOF_fsLocateFCB = 40, SIZEOF_fsdat = 842;
 static uint8 memory[4096];
@@ -31,8 +32,9 @@ static uint32 ReadMacInt32(uint32 p) { return (uint32(ReadMacInt16(p)) << 16) | 
 static uint8 ReadMacInt8(uint32 p) { assert(!forbid_reads && p < sizeof memory); return memory[p]; }
 static void WriteMacInt16(uint32 p, uint16 v) { assert(p + 2 <= sizeof memory); memory[p] = v >> 8; memory[p + 1] = v; }
 static void WriteMacInt32(uint32 p, uint32 v) { WriteMacInt16(p, v >> 16); WriteMacInt16(p + 2, v); }
-static bool vm_guest_buffer_host_access_ex(uint32 p, uint32 n, int, int *reason, uint32 *, int *) {
-    *reason = VMGB_SERVED_HOST_REGION; return !unreadable && uint64(p) + n <= sizeof memory;
+uint8_t *vm_guest_buffer_host_access_ex(uint32 p, uint32 n, int, int *reason, uint32 *, int *) {
+    *reason = guest_reason;
+    return !unreadable && uint64(p) + n <= sizeof memory ? memory + p : nullptr;
 }
 struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
 struct FSItem { uint32 id; };
@@ -129,7 +131,7 @@ static void init() {
     incomplete = reset_in_call = remount_in_call = wrong_fcb = wrong_cnid = false;
     nil_success = bad_pointer = unreadable_after = false;
     forced_result = path_result = 0; calls = removes = 0; fields.clear(); opens.clear();
-    fs_data = 1024; drive_number = 7; memset(memory, 0, sizeof memory);
+    fs_data = 1024; drive_number = 7; guest_reason = VMGB_SERVED_HOST_REGION; memset(memory, 0, sizeof memory);
     extfs_delete_mount = {1, 128, -5, 7};
     WriteMacInt16(128 + vcbFSID, MY_FSID); WriteMacInt16(128 + vcbVRefNum, -5); WriteMacInt16(128 + vcbDrvNum, 7);
     extfs_init_locate_fcb_stub(fs_data + fsLocateFCB); make_file();
@@ -142,6 +144,10 @@ static void check(int16 expected, bool removed) {
 int main(int argc, char **argv) {
     assert(argc == 2); path = std::string(argv[1]) + "/target";
     const Open df{128, 42, 256, 506, false}, rf{128, 42, 512, 514, true};
+    init(); guest_reason = VMGB_SERVED_TRANSLATED; check(noErr, true); assert(calls == 1);
+    init(); guest_reason = VMGB_SERVED_TRANSLATED; opens = {df}; check(fBsyErr, false); assert(calls == 1);
+    init(); guest_reason = VMGB_SERVED_FLAT_NO_MMU; check(paramErr, false); assert(calls == 0);
+    init(); guest_reason = VMGB_REASON_COUNT + 99; check(paramErr, false); assert(calls == 0);
     init(); opens = {df}; check(fBsyErr, false);
     assert(fields.back().kind == "delete-fcb-match" && fields.back().a == 506 && fields.back().c == 0);
     init(); opens = {rf}; check(fBsyErr, false);

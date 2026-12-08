@@ -10,6 +10,11 @@ failure is not yet claimed fixed.
 
 ## File Manager contract
 
+Apple's [PBHDelete reference, File Manager p. 2-189](https://developer.apple.com/library/archive/documentation/mac/pdf/Files/File_Manager.pdf#page=185)
+requires a file to be closed before deletion and specifies `fBsyErr` for an open
+file. POSIX unlink allows an open handle to keep receiving writes after its path
+is removed, so directly forwarding this guest request to unlink loses the path.
+
 Apple's [TN1184](https://developer.apple.com/library/archive/technotes/tn/tn1184.html)
 describes finding an FCB by volume and file number with `UTLocateFCB`. Apple's
 [File System Manager SDK](https://ftpmirror.your.org/pub/misc/apple/ftp.apple.com/developer/Development_Kits/File_System_Manager.sit.hqx)
@@ -57,7 +62,7 @@ file was closed.
 ## Focused evidence and remaining work
 
 `python3 SheepShaver/tools/test_extfs_delete_open.py` passes three tests, including
-28 cases through the actual delete and lookup bodies, the real stub producer,
+32 cases through the actual delete and lookup bodies, the real stub producer,
 an independent Pascal frame decoder and a control that bypasses the busy result
 and must fail. Cases include both forks, either fork left open, neither fork open,
 unrelated FCBs, malformed results, foreign VCBs, unreadable records, reset/remount,
