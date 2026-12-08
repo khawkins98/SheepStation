@@ -70,7 +70,7 @@
     {
       "id": "classic-web-starter",
       "name": "Classic Web Starter",
-      "version": 1,
+      "version": 2,
       "description": "Classic-HTML start page and bookmarks for Netscape Navigator 4.77 and Internet Explorer 5.",
       "folder": "Classic Web Starter",
       "instructions": "Open the Classic Web Starter folder and double-click \"Open Start Page\" (or open \"Start Page.html\" directly), or import \"Bookmarks.html\".",

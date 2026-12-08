@@ -10,6 +10,8 @@ name that does not exist yet:
 
   SheepShaver/tools/sheep classic-software prepare "$HOME/Desktop/Classic Software Payload"
 
+Your host Mac handles the downloads. This works with SheepSSL off in Mac OS 9.
+
 To use the software folder as a disc, copy Get Classic Software from this
 Guest Tools disc to the Mac OS 9 desktop first. Eject Guest Tools and use
 Optical Drive > Insert Folder in SheepStation to select the prepared folder. Then open

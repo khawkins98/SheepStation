@@ -64,7 +64,7 @@ CLASSIC_WEB_URLS = (
     "http://68k.news/",
     "https://example.com/",
     "https://en.wikipedia.org/",
-    "https://macintoshgarden.org/",
+    "http://macintoshgarden.org/",
 )
 
 
@@ -210,7 +210,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(CERT["wizard_entry"], "Install Certificate")
         self.assertEqual(CERT["wizard_mode"], "interactive")
         self.assertEqual(WEB_STARTER["folder"], "Classic Web Starter")
-        self.assertEqual(WEB_STARTER["version"], 1)
+        self.assertEqual(WEB_STARTER["version"], 2)
         for key in gt.WIZARD_FIELDS:
             self.assertNotIn(key, WEB_STARTER)
         self.assertEqual(SET_TZ["folder"], "Set Time Zone")
@@ -559,7 +559,7 @@ class Build(unittest.TestCase):
         )
         self.assertEqual(record["components"], {
             "secure-web-certificate": 1,
-            "classic-web-starter": 1,
+            "classic-web-starter": 2,
             "set-time-zone": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
