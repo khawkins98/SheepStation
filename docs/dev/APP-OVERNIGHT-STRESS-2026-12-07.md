@@ -1509,6 +1509,11 @@ of only the DQE would leave the already published VCB inconsistent.
 
 Using the one actual verified high-slot owner for both records could avoid a
 second driver, but is a proposed design direction, not qualified functionality.
+Later red-team review confirmed that the separate references are deliberate.
+The [locked-session follow-up](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md) then
+reproduced Finder quitting before that high-slot driver opened, so a high-slot
+rebind is not the recommended next step. A single unit62 owner is the candidate
+to investigate; its ordinary app and Restart behavior remain unqualified.
 The generic [disk driver](../../shared/disk.cpp) searches only its host-block
 backend list; it has no special virtual-Unix drive. General Control 1/65 and
 Status 43 run before drive validation; other drive-specific requests generally

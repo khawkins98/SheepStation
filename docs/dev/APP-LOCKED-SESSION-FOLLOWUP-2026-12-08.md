@@ -8,6 +8,14 @@ captured Finder's quit notice while the backend still reported no open driver
 and no extra volumes. The later high-slot driver installation is therefore not
 required for this failure. This does not yet identify the failing guest request.
 
+Latest checked code: `0dac7094`. The diagnostic close-result repair passed
+independent review, ten focused tests, the complete observer gate (17/17), all
+substantive CI jobs, a full package build and a live positive check. Shared
+Folder driver behavior has not been changed. A separate single-driver/Work
+diagnostic cold boot also passed distinct writes and normal shutdown. That
+experiment did not test the proposed owner-first publication order, startup-backed
+Work, Restart or the ordinary app workflow.
+
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
 checks while offline, then specifically requested Astra's design advice. The
@@ -161,7 +169,7 @@ Harness SHA-256:
 Ten offline harness controls passed. Overall I/O health and user-journey
 acceptance are not inferred from the transfer scorer.
 
-## Diagnostic close-result repair in progress
+## Diagnostic close-result repair
 
 The existing opt-in file probe can print PASS despite a failed file close.
 It can also print a seed-read failure followed by the main PASS. An executable
@@ -176,5 +184,155 @@ Folder driver ownership or ordinary app behavior. Initial confirmation passes
 ten tests, including mutations that ignore the close results or continue after
 seed failure. Independent review passed after strengthening the success receipts to require
 read-close and seed-close results. A CR-containing fixture also verified that
-the close status stays before raw payload text on the log line. The final code
-gates and rebuilt live positive check are still pending at this checkpoint.
+the close status stays before raw payload text on the log line. The code gates and rebuilt live positive check subsequently passed, as recorded
+below. This does not turn the earlier C5 unprinted close results into passes.
+
+
+## Rebuilt close-result check
+
+The complete `0dac7094` package passed VERIFY, including both forks of all seven
+Guest Tools helpers. Its engine SHA-256 is
+`6f801a662095b5a3acee8909dce6891748a6ab1bf1fd10afe92c15debc58b569`;
+app executable SHA-256 is
+`917162238bff8610ffc42ccb1acb05c338921e7d3e4c08cd1064dea63f60adcf`.
+The producer function independently matched source SHA-256
+`2c188dbe35d03c73128b1f90aa0c5bcee77e4546e874ce77d0cb0d886ed29b24`.
+All 48 recorded prior bundle files remained unchanged. This is an ad-hoc,
+unnotarized, unpublished build; its source-offer override remains unverified.
+
+A fresh private system-only run on the same installed 9.2.2/v02.28,
+guest-VM-started, 256 MB/Standard arm repeated the pre/post file transfers.
+The new strict parser accepts only the new close-bearing records. Both phases
+returned zero for write-close, read-close and seed-close, with exact 40-byte
+host seed and exact 31-/32-byte host outputs. Missing/new-format fields and
+nonzero closes are rejected by the offline controls.
+
+Root viewed the preserved final PNG bytes: Finder's quit notice remains.
+The diagnostic fix therefore has a live positive control without a Shared
+Folder repair claim. No normal shutdown was requested in this arm; owned
+interrupted cleanup settled and the recorded guest/wrapper were absent.
+The source and binaries were frozen while this functional check overlapped
+the deterministic JIT gate; no performance comparison is made.
+
+Private run: `extfs-private-baseline/system-only-prepost-closed/runs/app-empty-7c4d147f9c204634bfc7d781e19c9ce9`.
+Wrapper 32801, guest 33137, start 1796715477. Final PNG SHA-256:
+`6c7325866e7242739e3dc88811b5e16d3ae09a79a06126450c8fa98407164849`.
+The exact source/build/binary binding is in
+`closed-prepost-root-source-build-binding.json`; the root audit is retained
+beside that run. Harness SHA-256:
+`42b365744e0ed21c38bd81e977d5f8a61378c5c9f1b03c4b225317e995f0140d`.
+Ten offline harness controls passed and independent review cleared this scope.
+
+## Final code checks and remaining access limit
+
+At clean `0dac7094ed6391b890f9462102ba49f19da815f2`,
+`task-observer` passed **17/17**. Source endpoint identity was equal, with zero
+tracked delta. The preserved receipt is `task-observer-0dac7094/invocation.json`.
+It includes 2964 tool tests (19 skipped subcases unmeasured), machine tests,
+177/177 portable tests, the fresh build, lane/inventory checks, docs and ROM-plan
+checks, authoritative plain JIT **1463 passed / 0 failed / score 100**, offline
+E2E **5105 passed / 28 skipped**, and **27 host-integration passes**. All
+substantive CI jobs on that commit passed.
+
+The separate instruction-count comparison retains five different-stream
+exclusions and zero unexplained differences; those five are not passing count
+comparisons. The machine log's five advisory FAIL lines were checked: three
+partial-command ATA summaries and two unsuccessful alternative mapping probes.
+Asserted machine outcomes passed; no failure was suppressed.
+
+The official `make nvram-creator` build also completed. Readiness now confirms
+the default root creator is present and fresh. `sheep doctor --require golden`
+still reports UNMEASURED because the current-user desktop is locked; it now
+names exactly that one golden-path blocker. The golden journey did not run.
+No code gate is rerun for subsequent documentation-only updates.
+
+## Deferred early SIGTRAP collection
+
+A bounded additional search found no matching crash stack for the recorded ATI
+PID 9295/run `20261207-221347.9121` or Standard PID 65406/run
+`20261207-223941.65247`. Saved system logs corroborate those startup PIDs/times,
+but none of 62 SheepShaver reports dated 7–8 December matched them. Reports with
+fresh file times belonged to different earlier processes and SIGABRT; they
+cannot explain these exit-133 observations.
+
+The original temporary run/boot-log paths are now absent, so the exact failed
+binary cannot be fully revalidated from those paths. No attribution to the
+repaired AppKit exit-134 or memory fail-stop is justified. Future owned runs
+should use the existing retain-to option before launch. If the event recurs
+without a report, a separately scoped debugger-controlled spawn can capture the
+first signal and matching image identities. No debugger or new runtime trial
+was performed for this archival search.
+
+
+## Single unit62 with a runtime Work Disk: cold-boot result
+
+The existing engine can serve Unix and a runtime Work Disk through one driver
+on this **diagnostic** arm: installed universal Mac OS 9.2.2, v02.28 ROM,
+guest-controlled VM started, 256 MB/Standard, fresh private system/Work copies
+and native NVRAM. Explicit Classic arming was 0, the existing unit62 admission
+policy was unchanged, and the existing unit62 file probe was 1. This is not the
+ordinary app's Classic1 configuration or a production policy change.
+
+The run first mounted Unix, then opened the existing empty driver at unit62.
+Its one installed/Open/INSTALLED chain matched handle `00041578`, DCE `0060b320`
+and stub `0004d820`, with refnum -63. Unix was drive1, identified independently
+by its volume name, signature `0x4244`, actual DQE/VCB and mount receipt. The
+mount receipt reports FSID25185; queue FSID fields are not exposed by this API
+and remain unmeasured. The host-seed and primary file probe returned zero close
+results and exact bytes.
+
+After 75 seconds with 15 advancing snapshots, one fresh 250 MB Work clone was
+attached to that already-open driver. It mounted as **Overnight Work**, drive2,
+RW, with its own matching DQE/VCB and canonical backend path. It did not exist
+in the pre-attach drive inventory. No second driver was installed.
+
+The guest wrote the same new filename on Unix and Work with different 37-byte
+tokens. Both write receipts show successful create/open/write/close, and both
+stat calls report the expected length and target volume. The host's Unix file
+contained the Unix token. Work stayed attached through the existing qualified
+Shut Down request: stable action control, authentic CUDA POWERDOWN, exit0.
+There was no Force Stop. After settled ownership and a successful empty-handle
+enumeration, the existing read-only parser found the exact Work token in the
+stopped image. Its whole-image hash stayed unchanged across that read.
+
+The driver census contains 67 calls in 13 rows, zero overflow, 32 successful
+Work Prime calls (24 reads, eight writes) and zero Unix Prime calls. The Work
+calls are an in-window positive control because drive2 was created only after
+attachment. Block reads do not prove a guest application reopened the test
+file: post-attach guest file reads remain unmeasured because GuestProbe has no
+read verb. Unix Control23 returned -56 three times and Status43 returned -18
+once; those responses were retained, not replaced with invented successes.
+They did not prevent the measured writes or shutdown.
+
+Root viewed the saved guest-012 and immediate pre-Power PNG bytes: Finder and
+Unix are visible, with no quit notice. The early READY image is blank and is
+not a Finder-health witness. Work's icon is not visible in the immediate
+pre-Power frame; ordinary Finder visibility/opening was not tested. No timing
+or product cause is assigned to that frame. Both later frames have SHA-256
+`039b9483b9c2190cdc2e1f060f881dbb7c0c4f9e03f6283b5335f028f6e4591b`.
+
+Private run: `extfs-private-baseline/single-unit62-coexistence/runs/single62-df28c7ab201c4d6086d56fb577339444`.
+Wrapper76493, guest76766, start1796717099; final lease exit0. The stopped Work
+file's SHA-256 is
+`5c70c8e839d861555fef8715b18509303a8c80880d6a93c389de5f023f043182`.
+The root audit and exact source/build/binary binding are preserved privately.
+Reviewed harness SHA-256:
+`867a9f24bb9fa50b37fb138687429a0193d75ca190bfc4cf13630fc777562b68`.
+Seventeen offline controls passed before execution. Review corrected an
+impossible completion marker, ambiguous lsof failure, a zero-without-liveness
+census and missing stalled-window refusal; original artifacts are preserved.
+
+**What this supports:** one current driver can handle this cold-boot Unix plus
+runtime-Work case on Coherent Memory with guest VM started, including distinct
+durable writes and normal shutdown. It strengthens the single-owner design.
+It does not qualify owner-before-Unix publication, startup-backed Work,
+same-PID Restart, post-attach guest reopen/readback or the ordinary packaged GUI.
+
+Astra's next recommendation remains a default-off candidate: let the ordinary
+app's sole supplementary installer claim free unit62, verify its current
+handle/DCE/stub/Open, then publish Unix on a later outermost idle. Preserve
+current driver responses. Before enabling it, test failed/foreign/partial
+ownership and generation reset offline, then the empty/startup/runtime Work
+matrix, actual file reopen, same-PID Restart and normal shutdown on matched
+private copies. Finally open both volumes and files through the ordinary GUI.
+No such production candidate is implemented in this follow-up.
