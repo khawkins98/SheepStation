@@ -166,6 +166,33 @@ static bool save_trace_enabled()
     static const bool enabled = [] { const char *s = getenv("NS_EXTFS_SAVE_TRACE"); return s && strcmp(s, "1") == 0; }();
     return enabled;
 }
+// Production's compatibility wrapper may deliberately return true with XLATE
+// off or no MMU. A new diagnostic read must instead prove actual host backing.
+static bool save_trace_admission_available()
+{
+#ifdef SHEEPSHAVER
+    return ns_m18_hle_guest_buffer_xlate_on();
+#else
+    return false;
+#endif
+}
+static bool save_trace_fields_ok(int site, uint32 addr, uint32 len, int access)
+{
+    ns_extfs_save_trace::ErrnoGuard saved;
+#ifdef SHEEPSHAVER
+    (void)site;
+    if (!save_trace_admission_available()) return false;
+    if (!len) return true;
+    int reason = -1;
+    uint32 pa = 0;
+    int arch = -1;
+    return vm_guest_buffer_host_access_ex(addr, len, access, &reason, &pa, &arch) &&
+        (reason == VMGB_SERVED_HOST_REGION || reason == VMGB_SERVED_TRANSLATED);
+#else
+    (void)site; (void)addr; (void)len; (void)access;
+    return false;
+#endif
+}
 static void save_trace_field(const char *kind, int64_t a, int64_t b = 0, int64_t c = 0, int64_t d = 0)
 {
     if (save_trace_current) save_trace.field(save_trace_current, kind, a, b, c, d);
@@ -2602,8 +2629,9 @@ static int16 fs_write(uint32 pb)
 	int fd = ReadMacInt32(fcb + fcbCatPos);
 	if (fd < 0) {
 		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
-			WriteMacInt32(pb + ioActCount, ReadMacInt32(pb + ioReqCount));
-			if (save_trace_current) save_trace_field("pseudo-fork-write", ReadMacInt32(pb + ioReqCount));
+			const uint32 requested = ReadMacInt32(pb + ioReqCount);
+			WriteMacInt32(pb + ioActCount, requested);
+			if (save_trace_current) save_trace_field("pseudo-fork-write", requested);
 			return noErr;
 		} else
 			return fnOpnErr;
@@ -2963,10 +2991,10 @@ static uint32 extfs_hfs_pb_extent(uint16 trapWord, bool hfs)
 // layout from a different selector. In particular Close has no name pointer.
 static int save_trace_name(uint32 pointer)
 {
-    if (!pointer || !extfs_fields_ok(EXTFS_SITE(NAME_IN), pointer, 1, VMGB_ACCESS_READ)) return 0;
+    if (!pointer || !save_trace_fields_ok(EXTFS_SITE(NAME_IN), pointer, 1, VMGB_ACCESS_READ)) return 0;
     const uint8 length = ReadMacInt8(pointer);
     if ((uint64)pointer + 1 + length > UINT32_MAX ||
-        !extfs_fields_ok(EXTFS_SITE(NAME_IN), pointer + 1, length, VMGB_ACCESS_READ)) return 0;
+        !save_trace_fields_ok(EXTFS_SITE(NAME_IN), pointer + 1, length, VMGB_ACCESS_READ)) return 0;
     unsigned char name[255];
     for (unsigned i = 0; i < length; ++i) name[i] = ReadMacInt8(pointer + 1 + i);
     return save_trace.classify(name, length);
@@ -2993,11 +3021,16 @@ ExtFSSaveTraceCall ExtFSSaveTraceBegin(uint32 vcb, uint16 selector, uint32 pb, i
     // Unclassified selectors have a separate distinct-selector budget and only
     // boundary receipts. Do not decode their PB or inherit a parent helper ID.
     if (category == 3) { save_trace_current = 0; return call; }
+    if (!save_trace_admission_available()) {
+        save_trace_field("admission-unavailable", 1);
+        save_trace_current = 0;
+        return call;
+    }
     // OpenWD is guest-only in the ordinary handler, hence its production extent
     // is zero. This observer's new reads require their own explicit admission.
     const uint32 extent = trap == kFSMOpenWD ? ioWDDirID + 4 : extfs_hfs_pb_extent(trap, hfs);
     if (extent && ((uint64)pb + extent > UINT64_C(0x100000000) ||
-        !extfs_fields_ok(EXTFS_SITE(HFS_PB), pb, extent, VMGB_ACCESS_READ))) {
+        !save_trace_fields_ok(EXTFS_SITE(HFS_PB), pb, extent, VMGB_ACCESS_READ))) {
         save_trace_field("pb-unreadable", 1); return call;
     }
     switch (trap) {
@@ -3028,20 +3061,35 @@ void ExtFSSaveTraceEnd(ExtFSSaveTraceCall call, int16 result, bool written)
         const uint16 trap = call.selector & 0xf0ff;
         // Re-prove outputs after nested guest execution; never trust the entry
         // admission to still hold after a trap or reset changed guest mappings.
+        const bool hfs = (call.selector & kHFSMask) != 0;
         uint32 field = 0, length = 0;
         if (trap == kFSMOpen || trap == kFSMOpenRF) { field = ioRefNum; length = 2; }
         if (trap == kFSMWrite) { field = ioActCount; length = 4; }
-        if (length && save_trace.may_sample(call.id) && (uint64)call.pb + field + length <= UINT32_MAX &&
-            extfs_fields_ok(EXTFS_SITE(HFS_PB), call.pb + field, length, VMGB_ACCESS_READ))
-            save_trace.field(call.id, trap == kFSMWrite ? "output-actual" : "output-refnum",
-                length == 4 ? ReadMacInt32(call.pb + field) : (int16)ReadMacInt16(call.pb + field));
+        if (trap == kFSMOpenWD || (trap == kFSMGetVol && !hfs)) { field = ioVRefNum; length = 2; }
+        if (length && result != noErr && trap != kFSMWrite)
+            save_trace.field(call.id, "output-unavailable", result);
+        else if (length && save_trace.may_sample(call.id) && (uint64)call.pb + field + length <= UINT64_C(0x100000000) &&
+            save_trace_fields_ok(EXTFS_SITE(HFS_PB), call.pb + field, length, VMGB_ACCESS_READ))
+        {
+            if (trap == kFSMWrite) save_trace.field(call.id, "output-actual", ReadMacInt32(call.pb + field));
+            else save_trace.field(call.id, field == ioRefNum ? "output-refnum" : "output-vref",
+                (int16)ReadMacInt16(call.pb + field));
+        }
         else if (length) save_trace.field(call.id, "output-unreadable", 1);
-        if (result == noErr && save_trace.may_sample(call.id) &&
-            (trap == kFSMOpenWD || trap == kFSMGetWDInfo || trap == kFSMGetVol) &&
-            (uint64)call.pb + ioWDDirID + 4 <= UINT32_MAX &&
-            extfs_fields_ok(EXTFS_SITE(HFS_PB), call.pb, ioWDDirID + 4, VMGB_ACCESS_READ))
-            save_trace.field(call.id, "output-wd", (int16)ReadMacInt16(call.pb + ioVRefNum),
-                (int16)ReadMacInt16(call.pb + ioWDVRefNum), ReadMacInt32(call.pb + ioWDDirID));
+        // Apple File Manager: PBHGetVol pp2-152 returns all three; PBOpenWD
+        // pp2-202 only returns ioVRefNum. Plain GetVol does not return WD fields.
+        const bool hgetvol = trap == kFSMGetVol && hfs;
+        const bool wdinfo = trap == kFSMGetWDInfo;
+        if (hgetvol || wdinfo) {
+            if (result == noErr && save_trace.may_sample(call.id) &&
+                (uint64)call.pb + ioWDDirID + 4 <= UINT64_C(0x100000000) &&
+                save_trace_fields_ok(EXTFS_SITE(HFS_PB), call.pb, ioWDDirID + 4, VMGB_ACCESS_READ)) {
+                if (hgetvol) save_trace.field(call.id, "output-hgetvol", (int16)ReadMacInt16(call.pb + ioVRefNum),
+                    (int16)ReadMacInt16(call.pb + ioWDVRefNum), ReadMacInt32(call.pb + ioWDDirID));
+                else save_trace.field(call.id, "output-wdinfo", (int16)ReadMacInt16(call.pb + ioWDVRefNum),
+                    ReadMacInt32(call.pb + ioWDDirID));
+            } else save_trace.field(call.id, "output-unavailable", result);
+        }
         save_trace.end(call.id, result, written);
     }
     save_trace_current = call.previous;

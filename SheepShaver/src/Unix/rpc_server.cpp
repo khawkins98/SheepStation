@@ -1591,16 +1591,17 @@ static int ns_rpc_handle_mem_read_json(rpc_connection_t *conn) {
 // Host-only one-shot arm: the client must bind the owned lease and peer PID.
 // rpc_dispatch retains its ordinary reply+ACK framing; no guest execution here.
 static int ns_rpc_handle_extfs_save_trace(rpc_connection_t *conn) {
-    char *request = nullptr;
-    // This parser consumes END before state publication and drains malformed or
-    // extra argument frames, unlike the generic typed-varargs decoder.
-    const int error = rpc_method_get_optional_string_arg(conn, &request);
-    if (error != RPC_ERROR_NO_ERROR) { free(request); return error; }
+    char request[64];
+    // Validate exact wire bytes and END before either authorization or state
+    // publication. Refusals leave this persistent connection frame-synchronized.
+    const int error = rpc_method_get_ascii_arg(conn, request, sizeof(request));
+    if (error != RPC_ERROR_NO_ERROR) return error;
+    if (!rpc_peer_is_same_uid(conn)) return RPC_ERROR_GENERIC;
     int action = 0;
     const char *digits = "";
-    if (request && strncmp(request, "arm:", 4) == 0) { action = 1; digits = request + 4; }
-    else if (request && strncmp(request, "status:", 7) == 0) { action = 2; digits = request + 7; }
-    else if (request && strncmp(request, "stop:", 5) == 0) { action = 3; digits = request + 5; }
+    if (strncmp(request, "arm:", 4) == 0) { action = 1; digits = request + 4; }
+    else if (strncmp(request, "status:", 7) == 0) { action = 2; digits = request + 7; }
+    else if (strncmp(request, "stop:", 5) == 0) { action = 3; digits = request + 5; }
     uint64 token = 0;
     bool valid = action && *digits >= '0' && *digits <= '9';
     while (valid && *digits >= '0' && *digits <= '9') {
@@ -1614,7 +1615,6 @@ static int ns_rpc_handle_extfs_save_trace(rpc_connection_t *conn) {
     if (valid && token)
         ExtFSSaveTraceControl(action, (uint32)token, leaf, reply, sizeof(reply));
     else snprintf(reply, sizeof(reply), "{\"status\":\"invalid\"}");
-    free(request);
     return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 

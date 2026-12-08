@@ -29,7 +29,7 @@ def fixture():
     globals_ = s[s.index('#include "extfs_save_trace.h"'):s.index('#define DEBUG 0')]
     op = (ROOT / 'SheepShaver/src/emul_op.cpp').read_text()
     op = op[op.index('case OP_EXTFS_HFS: {'):op.index('case OP_VOLUME_MOUNT:', op.index('case OP_EXTFS_HFS: {'))]
-    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
+    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + body(s, 'static int16 fs_write(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
 
 PRELUDE = r"""
 #include <cassert>
@@ -46,6 +46,9 @@ using uint64=uint64_t; using int16=int16_t; using int32=int32_t;
 #define D(x)
 #define EXTFS_SITE(x) 0
 #define NS_HLE_SITE(x) 0
+#ifndef NS_FIXTURE_FALLBACK
+#define SHEEPSHAVER 1
+#endif
 #define VMGB_ACCESS_READ 1
 #define VMGB_ACCESS_WRITE 2
 #define VMGB_ACCESS_READWRITE 3
@@ -57,11 +60,20 @@ struct M68kRegisters { uint32 d[8]={}, a[8]={}; };
 static unsigned char memory[65536];
 static std::vector<std::pair<uint32,uint32>> admitted;
 static bool deny=false, poison=false, deny_result=false;
+static bool xlate=true;
+static int host_reason=0;
+static unsigned vm_admissions=0;
 static unsigned reads=0;
 static bool extfs_fields_ok(int, uint32 a, uint32 n, int) {
     assert(!poison);
     if (deny || uint64(a)+n>sizeof(memory)) return false;
     admitted.push_back({a,n}); return true;
+}
+enum {VMGB_SERVED_HOST_REGION=0,VMGB_SERVED_TRANSLATED=1,VMGB_SERVED_FLAT_NO_MMU=2};
+static bool ns_m18_hle_guest_buffer_xlate_on() {return xlate;}
+static uint8 *vm_guest_buffer_host_access_ex(uint32 a,uint32 n,int access,int *reason,uint32*,int*) {
+    ++vm_admissions;*reason=host_reason;
+    return extfs_fields_ok(0,a,n,access)?memory+a:nullptr;
 }
 static bool hle_guest_fields_ok_access(int site, uint32 a, uint32 n, int access) {
     if (deny_result && a==0x114) return false;
@@ -101,6 +113,13 @@ static int access(const char*,int) { errno=2;return -1; }
 static int creat(const char*,int) { ++created;errno=create_errno;return create_result; }
 static int close(int) { ++closed;return 0; }
 static int16 errno2oserr() { return -errno; }
+static uint32 find_fcb(uint16) {return 0x800;}
+static int lseek(int,int32,int) {assert(false);return -1;}
+#define SEEK_SET 0
+#define SEEK_END 2
+#define SEEK_CUR 1
+struct ExtfsVmHoldGuard {void hold_if_unmapped(uint32,uint32,int,uint16,const char*) {assert(false);}};
+static long extfs_iobuf_io(int,uint32,uint32,bool) {assert(false);return -1;}
 """
 MAIN = r"""
 static std::string control(int action,uint32 token=17,const char *leaf="i") {
@@ -116,6 +135,17 @@ static void prepare(uint16 selector) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);std::string mode=argv[1];
+    if(mode=="pseudo-off" || mode=="pseudo-unarmed" || mode=="pseudo-armed") {
+        prepare(kFSMWrite);
+        if(mode=="pseudo-armed") {assert(control(1).find("armed")!=std::string::npos);auto c=ExtFSSaveTraceBegin(0x900,kFSMWrite,0x200,0);assert(c.id);}
+        else save_trace_current=0;
+        admitted.push_back({0x200,128});admitted.push_back({0x800,128});
+        WriteMacInt32(0x800+fcbFlNm,1);WriteMacInt32(0x800+fcbCatPos,0xffffffff);
+        WriteMacInt8(0x800+fcbFlags,fcbResourceMask);WriteMacInt32(0x200+ioReqCount,15);
+        reads=0;assert(fs_write(0x200)==0);
+        // Original pseudo branch reads reqCount twice, refnum, FlNm, fd, flags.
+        assert(reads==19);assert(ReadMacInt32(0x200+ioActCount)==15);return 0;
+    }
     if(mode=="off") {
         assert(control(1).find("disabled")!=std::string::npos);
         poison=true;auto call=ExtFSSaveTraceBegin(1,kFSMCreate,0xffffffff,0);assert(!call.id && reads==0);return 0;
@@ -126,7 +156,7 @@ int main(int argc,char **argv) {
         assert(!rec.control(true,1,1,"../private",out,sizeof(out),now));assert(errno==77);
         assert(rec.control(true,1,17,"i",out,sizeof(out),now));
         assert(rec.host_path_class("/PRIVATE", "/PRIVATE/i")==1);
-        assert(rec.host_path_class("/PRIVATE/", "/PRIVATE/sub/i")==1);
+        assert(rec.host_path_class("/PRIVATE/", "/PRIVATE/sub/i")==4);
         assert(rec.host_path_class("/PRIVATE", "/PRIVATE/tmp")==2);
         assert(rec.host_path_class("/PRIVATE", "/PRIVATE-other/i")==3);
         for(int i=0;i<16;++i) {auto id=rec.begin(1,1,0,now);assert(id);rec.end(id,0,true);}
@@ -149,6 +179,13 @@ int main(int argc,char **argv) {
     if(mode=="invalid") {
         assert(control(1).find("already-used")!=std::string::npos);
         auto wrong=control(2,18);assert(wrong.find("refused")!=std::string::npos&&wrong.find("arrivals")==std::string::npos);return 0;
+    }
+    if(mode=="unavailable" || mode=="fallback" || mode=="flat") {
+        if(mode=="unavailable") xlate=false;
+        if(mode=="flat") host_reason=VMGB_SERVED_FLAT_NO_MMU;
+        auto c=ExtFSSaveTraceBegin(0x900,kFSMOpen,0x200,0);assert(c.id&&reads==0);
+        ExtFSSaveTraceEnd(c,0,true);assert(reads==0);
+        if(mode!="flat") assert(vm_admissions==0);return 0;
     }
     prepare(mode=="reset" ? kFSMOpen : kFSMCreate);
     M68kRegisters r;r.a[7]=0x100;
@@ -174,6 +211,18 @@ int main(int argc,char **argv) {
         poison=true;
         auto c=ExtFSSaveTraceBegin(0x900,0xdead,0xffffffff,0);assert(c.id&&reads==0&&save_trace_current==0);
         ExtFSSaveTraceEnd(c,-50,true);assert(save_trace_current==0);return 0;
+    }
+    else if(mode=="sentinel") {
+        prepare(kFSMOpen);WriteMacInt16(0x200+ioRefNum,uint16(-1234));
+        auto c=ExtFSSaveTraceBegin(0x900,kFSMOpen,0x200,0);ExtFSSaveTraceEnd(c,0,true);
+        for(uint16 selector:{uint16(kFSMGetVol),uint16(kFSMGetVol|kHFSMask),uint16(kFSMOpenWD)}) {
+            prepare(selector);auto c=ExtFSSaveTraceBegin(0x900,selector,0x200,0);
+            WriteMacInt16(0x200+ioVRefNum,uint16(-7));WriteMacInt16(0x200+ioWDVRefNum,uint16(-8));WriteMacInt32(0x200+ioWDDirID,77);
+            auto before=reads;ExtFSSaveTraceEnd(c,0,true);
+            assert(reads-before==unsigned(selector==(kFSMGetVol|kHFSMask)?8:2));
+        }
+        prepare(kFSMGetWDInfo);WriteMacInt16(0x200+ioWDVRefNum,uint16(-7));WriteMacInt32(0x200+ioWDDirID,99);
+        c=ExtFSSaveTraceBegin(0x900,kFSMGetWDInfo,0x200,0);ExtFSSaveTraceEnd(c,0,true);return 0;
     }
     else if(mode=="selectors") {
         for(auto selector:{kFSMCreate,kFSMOpen,kFSMOpenRF,kFSMClose,kFSMWrite,kFSMSetVol,kFSMOpenWD,kFSMGetWDInfo,kFSMRename,kFSMCatMove,kFSMDirCreate,kFSMGetVol,kFSMSetEOF}) {
@@ -261,7 +310,7 @@ class ExtFSSaveTraceTest(unittest.TestCase):
     def test_unsafe_admission_and_post_reset_mutations_are_rejected(self):
         original = fixture()
         before = ('if (extent && ((uint64)pb + extent > UINT64_C(0x100000000) ||\n'
-                  '        !extfs_fields_ok(EXTFS_SITE(HFS_PB), pb, extent, VMGB_ACCESS_READ))) {')
+                  '        !save_trace_fields_ok(EXTFS_SITE(HFS_PB), pb, extent, VMGB_ACCESS_READ))) {')
         self.assertIn(before, original)
         variants = [
             (original.replace(before, 'if (false) {', 1), 'unreadable'),
@@ -281,6 +330,29 @@ class ExtFSSaveTraceTest(unittest.TestCase):
         self.assertIn("result=-50 writeback=1", trace)
         self.assertNotIn("pb-unreadable", trace)
 
+    def test_actual_optout_flat_and_unsupported_build_have_no_observer_reads(self):
+        self.assertIn("admission-unavailable", self.run_case("unavailable"))
+        self.assertIn("pb-unreadable", self.run_case("flat"))
+        source=self.work / 'fallback.cpp';source.write_text(fixture())
+        exe=self.work / 'fallback'
+        build=subprocess.run(['c++','-std=c++17','-pthread','-DNS_FIXTURE_FALLBACK','-I',str(INC),str(source),'-o',str(exe)],capture_output=True,text=True,timeout=60)
+        self.assertEqual(build.returncode,0,build.stderr)
+        result=subprocess.run([str(exe),'fallback'],env=dict(os.environ,NS_EXTFS_SAVE_TRACE='1'),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('admission-unavailable',result.stderr)
+
+    def test_actual_pseudo_fork_write_off_unarmed_and_armed_read_parity(self):
+        self.assertEqual(self.run_case('pseudo-off','0'),'')
+        self.assertEqual(self.run_case('pseudo-unarmed'),'')
+        self.assertIn('pseudo-fork-write a=15',self.run_case('pseudo-armed'))
+
+    def test_signed_refnum_and_selector_specific_output_sentinels(self):
+        trace=self.run_case('sentinel')
+        self.assertIn('output-refnum a=-1234',trace)
+        self.assertEqual(trace.count('output-vref a=-7'),2)
+        self.assertIn('output-hgetvol a=-7 b=-8 c=77',trace)
+        self.assertIn('output-wdinfo a=-7 b=99',trace)
+
     def test_wrong_nonce_and_second_arm_refuse(self):
         self.run_case("invalid")
 
@@ -296,6 +368,7 @@ class ExtFSSaveTraceProtocolTest(unittest.TestCase):
         start = cpp.index('static std::atomic<int> g_handler_calls')
         end = cpp.index('static void send_i32', start)
         cpp = cpp[:start] + handler + '\n' + cpp[end:]
+        cpp = cpp.replace('#include "rpc_unix.cpp"', '#define rpc_peer_is_same_uid fixture_real_same_uid\n#include "rpc_unix.cpp"\n#undef rpc_peer_is_same_uid\nstatic std::atomic<bool> deny_uid{false};\nstatic int rpc_peer_is_same_uid(rpc_connection_t *c) {return !deny_uid.load() && fixture_real_same_uid(c);}')
         cpp = cpp.replace('namespace {', 'using int32=int32_t;using uint32=uint32_t;using uint64=uint64_t;\n' + globals_ + '\nnamespace {', 1)
         cpp += PROTOCOL_MAIN
         with tempfile.TemporaryDirectory(prefix='extfs-save-rpc-') as name:
@@ -319,7 +392,7 @@ int main() {
     static const rpc_method_descriptor_t descs[]={{RPC_METHOD_EXTFS_SAVE_TRACE,ns_rpc_handle_extfs_save_trace}};
     assert(rpc_method_add_callbacks(srv,descs,1)==RPC_ERROR_NO_ERROR);
     std::vector<int> results;
-    std::thread worker([&] {for(int i=0;i<11;++i)results.push_back(rpc_dispatch(srv));});
+    std::thread worker([&] {for(int i=0;i<16;++i)results.push_back(rpc_dispatch(srv));});
     int cli=sv[1];
     send_i32(cli,RPC_MESSAGE_START);send_i32(cli,RPC_METHOD_EXTFS_SAVE_TRACE);
     send_i32(cli,RPC_TYPE_INT32);send_i32(cli,1);send_i32(cli,RPC_MESSAGE_END);
@@ -328,6 +401,14 @@ int main() {
     send_i32(cli,RPC_MESSAGE_START);send_i32(cli,RPC_METHOD_EXTFS_SAVE_TRACE);
     send_string_arg(cli,"arm:17:i");send_string_arg(cli,"extra");send_i32(cli,RPC_MESSAGE_END);
     assert(recv_i32(cli)==RPC_MESSAGE_FAILURE);
+    for(const std::string text:{std::string("arm:17:i\0ignored",16), std::string("arm:17:")+char(0x80), std::string("arm:17:i\n"), std::string(4096,'x')}) {
+        send_i32(cli,RPC_MESSAGE_START);send_i32(cli,RPC_METHOD_EXTFS_SAVE_TRACE);
+        send_string_arg(cli,text);send_i32(cli,RPC_MESSAGE_END);assert(recv_i32(cli)==RPC_MESSAGE_FAILURE);
+    }
+    deny_uid.store(true);
+    send_i32(cli,RPC_MESSAGE_START);send_i32(cli,RPC_METHOD_EXTFS_SAVE_TRACE);
+    send_string_arg(cli,"arm:17:i");send_i32(cli,RPC_MESSAGE_END);assert(recv_i32(cli)==RPC_MESSAGE_FAILURE);
+    deny_uid.store(false);
     auto request=[&](const char *text) {
         send_i32(cli,RPC_MESSAGE_START);send_i32(cli,RPC_METHOD_EXTFS_SAVE_TRACE);
         send_string_arg(cli,text);send_i32(cli,RPC_MESSAGE_END);return expect_ok_reply(cli);
@@ -342,9 +423,9 @@ int main() {
     assert(request("stop:17").find(on?"stopped":"disabled")!=std::string::npos);
     assert(request("status:17").find(on?"stopped":"disabled")!=std::string::npos);
     assert(request("stop:17:unexpected").find("invalid")!=std::string::npos);
-    worker.join();assert(results.size()==11);
-    assert(results[0]==RPC_MESSAGE_FAILURE && results[1]==RPC_MESSAGE_FAILURE);
-    for(size_t i=2;i<results.size();++i)assert(results[i]==RPC_METHOD_EXTFS_SAVE_TRACE);
+    worker.join();assert(results.size()==16);
+    for(size_t i=0;i<7;++i)assert(results[i]==RPC_MESSAGE_FAILURE);
+    for(size_t i=7;i<results.size();++i)assert(results[i]==RPC_METHOD_EXTFS_SAVE_TRACE);
     close(cli);rpc_exit(srv);return 0;
 }
 """

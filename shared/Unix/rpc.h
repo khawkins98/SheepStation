@@ -104,6 +104,7 @@ extern int rpc_method_wait_for_reply(rpc_connection_t *connection, ...);
 extern int rpc_method_get_args(rpc_connection_t *connection, ...);
 extern int rpc_method_get_no_args(rpc_connection_t *connection);
 extern int rpc_method_get_optional_string_arg(rpc_connection_t *connection, char **ret);
+extern int rpc_method_get_ascii_arg(rpc_connection_t *connection, char *out, int capacity);
 extern int rpc_method_send_reply(rpc_connection_t *connection, ...);
 extern int rpc_method_send_ack(rpc_connection_t *connection);
 extern int rpc_peer_is_same_uid(rpc_connection_t *connection);

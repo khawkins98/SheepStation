@@ -19,12 +19,17 @@ send method **59** with exactly one string argument:
 The nonce is a positive uint32, supplied by the coordinator. The leaf is 1–31
 printable ASCII characters, with no colon, slash or backslash. It is retained
 only for classification and is never printed. This is observation of the owned
-process, not console-parent impersonation or a guest-input RPC. The existing
-same-user RPC endpoint is used; external lease/peer binding remains mandatory.
+process, not console-parent impersonation or a guest-input RPC. The handler explicitly requires `rpc_peer_is_same_uid` after consuming the whole
+request frame, including on Linux abstract sockets; external lease/peer-PID binding
+remains mandatory. It does not require the console parent PID.
 No filesystem polling, debugger attachment or guest trap arms the observer.
 
-The complete argument frame is validated before state publication. Replies are a
-JSON string followed by the ordinary RPC ACK. Wrong types and extra arguments
+Exactly one required string of 1–63 wire bytes is received into a fixed buffer.
+Embedded NUL, control/high bytes and oversized bodies are rejected after frame
+consumption; no C-prefix grammar or allocation is used. The existing legacy
+string parser is unchanged. The complete argument frame is validated before
+authorization and state publication. Replies are a
+JSON string followed by the ordinary RPC ACK. Wrong UID, invalid ASCII, wrong types and extra arguments
 return FAILURE and leave the persistent stream synchronized. Malformed commands
 return `invalid`; disabled controls return `disabled`; a later arm returns
 `already-used`. A wrong nonce cannot stop or inspect an armed window.
@@ -66,11 +71,13 @@ Numeric fields use fixed labels:
 | host-write | requested bytes | actual host-I/O result | errno on failure | unused |
 | pseudo-fork-write | requested bytes | unused | unused | unused |
 | output-refnum / output-actual | current PB output | unused | unused | unused |
-| output-wd | returned vRefNum | returned WD volume ref | returned dirID | unused |
+| output-vref | returned signed volume/WD ref (OpenWD/plain GetVol) | unused | unused | unused |
+| output-hgetvol | returned signed vRefNum | returned WD volume ref | returned dirID | unused |
+| output-wdinfo | returned WD volume ref | returned dirID | unused | unused |
 
 Name classes are **0 unreadable**, **1 expected leaf**, **2 other**. Resolved path
-classes are **1 expected leaf under configured root**, **2 other under root**,
-**3 outside configured root**. Classification is lexical, not a physical containment or symlink-safety proof.
+classes are **1 expected leaf directly at configured root**, **2 other under
+root**, **3 outside configured root**, **4 expected leaf nested below root**. Classification is lexical, not a physical containment or symlink-safety proof.
 It compares exact bytes without case folding and uses only the just-produced
 successful `full_path` and configured `RootPath`, with no additional stat,
 realpath, file open or stale scratch-path lookup. Temporary names are included as
@@ -85,7 +92,22 @@ existing unsupported-resource-fork branch. These records contain no payload.
 The ordinary Create path still returns its existing result, including its existing
 close semantics; no durability claim is added.
 
-Every observer PB/name read has its own selector-specific span admission.
+The selector-specific output layouts follow Apple's [File Manager reference](https://developer.apple.com/library/archive/documentation/mac/pdf/Files/File_Manager.pdf):
+PBGetVol pp2-150 (PDF page146) returns only its volume/WD reference in ioVRefNum.
+PBHGetVol pp2-152 (PDF page148) returns ioVRefNum, ioWDVRefNum and ioWDDirID;
+PBOpenWD pp2-202 (PDF page198) returns only ioVRefNum, with dirID remaining an
+input; PBGetWDInfo pp2-204–205 (PDF pages200–201) has its own WD outputs. Plain
+GetVol has no WD tuple. Failed/unreadable WD outputs print `output-unavailable`.
+Failed Open/WD outputs remain unavailable. A failed Write's PB actual-count
+output remains a raw observation, not proof that host I/O occurred.
+
+Every observer PB/name read has its own selector-specific span admission. New
+reads require a SHEEPSHAVER build and the HLE translation gate enabled, then a
+real `vm_guest_buffer_host_access_ex(READ)` result of SERVED_HOST_REGION or
+SERVED_TRANSLATED. The production wrapper's compatibility true/FLAT_NO_MMU
+answers are never evidence of host backing for the observer. Unsupported/XLATE-
+off cases print `admission-unavailable`; refused/flat/discontiguous spans remain
+unmeasured, without new observer reads or production-handler behavior changes.
 OpenWD's ordinary handler only forwards its PB to guest code, so its new observer
 reads have an explicit extent independent of the production zero-extent entry.
 Output spans are re-proved after guest execution and skipped once stopped or
@@ -107,9 +129,13 @@ not establish create, write, close, destination, reopen or persistence.
 `python3 -m unittest -v test_extfs_save_trace` from `SheepShaver/tools` compiles
 actual production observer, EmulOp boundary, host-create and RPC-handler bodies.
 It checks literal-off/unarmed no-read parity, fixed budgets, expiry, one-shot and
-nonce rejection, selector spans, nested pairing, reset/refused writeback, host
-create failure errno, path classes, unknown-selector no-read bounds, two unsafe
+nonce rejection, selector spans, nested pairing, reset/refused writeback, unavailable opt-out/fallback/flat
+admission, actual pseudo-fork branch read parity, signed/selector-output sentinels,
+host create failure errno, path classes, unknown-selector no-read bounds, two unsafe
 guard mutations, and real socketpair reply/ACK synchronization
-after malformed and extra argument frames. It uses no ROM, image, mount or GUI.
+after malformed and extra argument frames, embedded NUL/high/control bytes,
+oversized bodies and an injected false same-UID result. The latter checks the
+actual handler refusal after frame consumption; it is not an OS cross-user
+endpoint acceptance test. It uses no ROM, image, mount or GUI.
 These fixtures do not establish a live save result; a full emulator compile and
 the registered observer gate remain required before integration.

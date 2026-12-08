@@ -137,7 +137,10 @@ public:
         if (!n || strncmp(path, root, n) || (n > 1 && path[n] != '/' && path[n])) return 3;
         const char *base = strrchr(path, '/');
         base = base ? base + 1 : path;
-        return strcmp(base, leaf) == 0 ? 1 : 2;
+        const char *relative = path + n;
+        if (*relative == '/') ++relative;
+        if (!strcmp(relative, leaf)) return 1;
+        return strcmp(base, leaf) == 0 ? 4 : 2;
     }
     void end(uint32_t id, int16_t result, bool written) {
         if (!id) return;
