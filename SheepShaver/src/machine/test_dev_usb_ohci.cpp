@@ -106,6 +106,82 @@ static void queue_control(UsbOhci *u, unsigned address, const uint8_t setup[8],
 	UsbOhciFrameTick(u);
 }
 
+static void test_hid_report_dma_transaction(void)
+{
+	// Healthy delivery, first-page failure, and partial write before second-page
+	// failure must converge to the same two reports, without losing a rapid click.
+	for (int failure = -1; failure < 2; ++failure) {
+		UsbOhci u; UsbHidMouse mouse;
+		memset(g_dma, 0, sizeof g_dma);
+		UsbOhciReset(&u, BASE, test_now_ns, NULL);
+		UsbOhciBindMemory(&u, test_memory, NULL);
+		UsbOhciBindHidMouse(&u, &mouse, 0);
+		UsbOhciSetPortConnected(&u, 0, true, false);
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_PES);
+		// Explicit configured-device fixture; enumeration is covered separately.
+		mouse.address = 3;
+		mouse.configured = 1;
+		wr(&u, OHCI_HCCA, HCCA);
+		wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL | 0x04u);
+		for (unsigned i = 0; i < 32; ++i) le32(HCCA + i * 4u, ED);
+		usb_hid_mouse_motion(&mouse, 200, -150);
+		usb_hid_mouse_buttons(&mouse, 1);
+		usb_hid_mouse_buttons(&mouse, 0);
+		const UsbHidMouse before = mouse;
+		const uint32_t tail = TD0 + 0x10u;
+		const uint32_t ed_control = 3u | (1u << 7) | (2u << 11) | (8u << 16);
+		const uint32_t buffer = BUF + 0x300u;
+		if (failure >= 0) {
+			const uint32_t outside = g_dma_base + sizeof g_dma;
+			const uint32_t cbp = failure == 0 ? outside : BUF + 0xfffu;
+			const uint32_t be = failure == 0 ? outside + 2u : outside + 1u;
+			put_td(TD0, 0x03140000u, cbp, tail, be);
+			put_ed(ed_control, TD0, tail, 0);
+			UsbOhciFrameTick(&u);
+			CHECK(u.dma_failures == 1);
+			CHECK(u.tds_completed == 0);
+			CHECK((get32(ED + 8u) & ~0xfu) == TD0);
+			CHECK(memcmp(&mouse, &before, sizeof mouse) == 0);
+			CHECK(mouse.reports_sent == 0 && mouse.button_queue.transitions_out == 0);
+			if (failure == 1)
+				CHECK(g_dma[cbp - g_dma_base] == 1); // partial DMA is not report consumption
+		}
+		UsbHidMouse expected = before;
+		uint8_t expected_report[3];
+		CHECK(usb_hid_mouse_report(&expected, expected_report, 3) == 3);
+		CHECK(expected_report[0] == 1 && (int8_t)expected_report[1] == 127 &&
+		      (int8_t)expected_report[2] == -127);
+		put_td(TD0, 0x03140000u, buffer, tail, buffer + 7u);
+		put_ed(ed_control, TD0, tail, 0);
+		UsbOhciFrameTick(&u);
+		CHECK(memcmp(g_dma + buffer - g_dma_base, expected_report, 3) == 0);
+		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
+		CHECK(mouse.reports_sent == 1 && mouse.button_queue.transitions_out == 1);
+		CHECK(mouse.dx == 73 && mouse.dy == -23 && mouse.last_buttons == 1);
+		CHECK(u.tds_completed == 1);
+
+		CHECK(usb_hid_mouse_report(&expected, expected_report, 3) == 3);
+		CHECK(expected_report[0] == 0 && (int8_t)expected_report[1] == 73 &&
+		      (int8_t)expected_report[2] == -23);
+		put_td(TD0, 0x03140000u, buffer, tail, buffer + 7u);
+		put_ed(ed_control, TD0, tail, 0);
+		UsbOhciFrameTick(&u);
+		CHECK(memcmp(g_dma + buffer - g_dma_base, expected_report, 3) == 0);
+		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
+		CHECK(mouse.reports_sent == 2 && mouse.button_queue.transitions_out == 2);
+		CHECK(mouse.dx == 0 && mouse.dy == 0 && mouse.last_buttons == 0);
+		CHECK(mouse.units_out == 350);
+
+		memset(g_dma + buffer - g_dma_base, 0xa5, 3);
+		put_td(TD0, 0x03140000u, buffer, tail, buffer + 7u);
+		put_ed(ed_control, TD0, tail, 0);
+		UsbOhciFrameTick(&u);
+		CHECK(u.td_naks == 1 && u.tds_completed == 2);
+		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
+		CHECK(g_dma[buffer - g_dma_base] == 0xa5);
+	}
+}
+
 static void test_transfer_engine(void)
 {
 	UsbOhci u; UsbHidMouse mouse;
@@ -699,6 +775,7 @@ int main(void)
 		CHECK(UsbOhciEnumerationPrefixes(NULL, frames, 2) == 0);
 	}
 
+	test_hid_report_dma_transaction();
 	test_transfer_engine();
 	test_mass_storage_bulk_adapter();
 

@@ -264,9 +264,14 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 	}
 
 	if (mouse_target && endpoint == 1 && dir == 2 && m->configured) {
-		int n = usb_hid_mouse_report(m, buf, (int)len);
+		// Report generation consumes motion and button edges. Failed report-buffer
+		// DMA must leave both retryable, including reports_sent, which the frontend
+		// uses to retire absolute corrections. Producers share the OHCI region lock.
+		UsbHidMouse staged = *m;
+		int n = usb_hid_mouse_report(&staged, buf, (int)len);
 		if (n == 0) return TD_NAK;
 		if (!td_buffer_access(u, cbp, be, buf, (size_t)n, 1)) return TD_BAD;
+		*m = staged;
 		*actual = (size_t)n;
 		return TD_ACK;
 	}
