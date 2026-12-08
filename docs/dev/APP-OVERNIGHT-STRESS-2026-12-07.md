@@ -37,6 +37,7 @@ failure is not a product defect until reproduced separately.
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO installer/gameplay PASS on Standard; repaired ATI 8-bit registration/menu/game/map/quit and normal shutdown PASS |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; final rebuilt disc3/report2 insertion and concise report capacities PASS |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
+| Shared Folders | Dedicated host directory, guest read/write and normal lifecycle | Valid path mounts Unix but Finder quit and bus-error shutdown reproduced; disconnected control powers down normally; cause unresolved |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
@@ -1062,5 +1063,124 @@ after asynchronous focus preparation. Existing coordinators add no per-drag
 identity lookup. Engine/DMEnd/consent and focus semantics are unchanged. Thirty-two
 focused cases and Node 26 typecheck passed; receipt/logs are in
 `resolution-approval-restart-*` in the private packet. Failed identity lookup
-retains the old owner and engine refusal. Actual rebuilt modal dismissal/fresh
-Browse acceptance and new full product gates remain pending.
+retains the old owner and engine refusal. Bundled modal dismissal/fresh Browse acceptance subsequently passed on both Standard and ATI below; new full product gates remain pending.
+
+
+### 05:22 bundled restart-approval acceptance
+
+The complete clean 39f6fb76 app passed release/package verification and byte
+comparison of both forks of all seven supplied Guest Tools helpers. Its loaded
+engine identity matches the earlier 583bda6d engine (whole-file hashes differ).
+Raw build/input/identity receipts are `full-candidate-39f6fb76-*`. Inputs were
+recorded after build start and matched previously verified supplied hashes;
+expected prior-bundle hashes came from preserved receipts. Those bundles remained
+unchanged. This is ad-hoc, unpublished, unnotarized, with an unverified source-offer
+override; no release was published.
+
+On installed Dogfood Setup 922 / Standard / v02.28 / 256 MiB / Coherent Memory /
+guest-controlled VM started, parent 92537, guest 92944, wrapper 92785, lease
+`20261208-050642.92785`, root viewed the pending chooser, requested ordinary
+Restart, observed authentic same-PID RESET, and viewed the chooser dismissed.
+A fresh Browse then completed 1152 x 900 x 32 -> 800 x 600 x 32 with authentic
+DMEnd osErr 0, matching nonce-bound guest/host geometry and viewed settled Finder.
+Sampled DSErrCode stayed zero. Native shutdown reached POWERDOWN, NVRAM save and
+exit 0. No forced stop; exception tracing was not armed on this acceptance run.
+
+The original participant-E ATI scenario also passed on the same complete app,
+installed owned imported Mac / ATI / v02.28 / 256 MiB / Coherent Memory /
+guest-controlled VM started. Guest 97017, wrapper 96857, lease
+`20261208-051224.96857` retained its PID through authentic RESET. The viewed pending
+640 x 480 chooser was dismissed; a newly opened chooser and fresh consent changed
+to actual 800 x 600 x 32 with DMEnd osErr 0 and sampled DSErrCode zero. Viewed
+Finder followed, then normal POWERDOWN/NVRAM save/exit 0. The mode-shift Error from
+the old stale-dialog attempt is not relabeled a successful change. These are one
+live regression trial per adapter, plus the focused asynchronous refusal tests.
+Evidence: `39f-live/modal-restart-unarmed/` and `39f-live/modal-restart-ati/`.
+
+### Shared Folder failure and procedural control
+
+The first 39f6fb76 start of original Dogfood with a newly selected dedicated host
+folder displayed the actual yellow Finder unexpectedly-quit notice. Root viewed
+and preserved it; Unix mounted, and the other remembered backends subsequently
+attached. Binding: parent 84183, guest 84701, wrapper 84542, lease
+`20261208-044708.84542`, Standard / v02.28 / installed original restored disk /
+256 MiB / Coherent Memory / guest-controlled VM started. Initial AF0 zero did not
+certify health. Normal Power -> Shut Down reached the qualified default control,
+confirmation and cleared dialog, then stalled with typed AF0=0001 (bus error).
+No drawn bomb appeared. Root ended it via the specifically named product Force
+Stop confirmation; final lease says interrupted. This is not a clean shutdown.
+
+The dedicated directory is canonical, owner-readable/writable, 0755, with a
+regular owned text fixture and ample path-length headroom. The audited printed
+preferences differed from preceding Standard runs only in extfs. Both compared
+boot logs had an empty removable optical drive; a transient Guest Tools label
+before readiness was not actual media insertion. Unix drive1/ref-63 and Work
+later drive2/ref-95 do not demonstrate a drive-number collision. Unit62 remained
+nil under its existing REFUSED-DISK-CLASSIC-ARMED guard; its documented historical
+boundary is relevant, not a measured cause. Old host icon SIGSEGV recurrence is
+not demonstrated: this run's icon buffer was translated/SERVED and the host lived.
+QEMU has no counterpart to this guest ExtFS driver, so no exact oracle was available.
+
+Root disconnected the folder in stopped settings and restarted the same 39f app
+with the existing ExitToShell observer armed, retained for the connected trial.
+Control guest 87724 / wrapper 87564 / lease `20261208-045616.87564` showed no quit
+notice, mounted all four remembered volumes, and completed authentic POWERDOWN /
+exit 0. Reconnecting the exact folder and starting guest 89274 / wrapper 89114 /
+lease `20261208-050058.89114` reproduced the viewed notice, then the same qualified
+shutdown -> AF0=0001 stall and confirmed Force Stop/interrupted outcome. Captured
+control/treatment preference files differ exactly in extfs; both used the same
+parent and observer flags. Guest disks and directory metadata evolve, so this is
+a procedural off/on comparison, not byte-identical interleaved timing evidence.
+The original host folder had gained a Desktop Folder during first use.
+
+The diagnostic control logged a positive admitted-DR/A-line/Finder liveness
+summary with zero observed A9F4 hits, but its first-128 exception printer exhausted
+during anonymous startup (3777 total, 3649 dropped). The connected trial's one
+A9F4 hit preceded READY and the explicit ExtFS guest mount; its unreadable app
+words/zero reported A7 do not identify Finder ownership or the fault origin. Later
+fault absence is unmeasured with that exhausted printer. Enabled observer cost is
+unmeasured; these are not performance or unarmed acceptance claims.
+
+Raw exact leases, logs, images and typed observations are in `39f-live/standard-restart/`,
+`39f-live/extfs-control-1/`, `39f-live/extfs-treatment-1/` and `39f-live/extfs-scout/`.
+Source/config audits are `shared-folder-config-audit-84701.json` and
+`shared-folder-control-87564-config-diff.json`. The feature remains unresolved and
+disconnected for the other journey trials; its failure is not hidden by that setup.
+The later Standard modal trial independently returned to ordinary unarmed healthy
+startup/shutdown after disconnection. A private baseline contains five independent
+COW disk copies for isolated diagnostics, with hashes/inodes and no operational
+reuse of source NVRAM ownership metadata (`extfs-private-baseline/receipt.json`).
+
+### Diagnostic trail and subscription publication followups
+
+Reviewed c01909ca retains a fixed32 atomic rolling exception-context trail under
+the existing default-off ExitToShell trace. It emits bounded ordered snapshots
+on at most eight A9F4 calls and final summary, with independent wrap/drop/miss
+witnesses and explicitly unknown ownership. Existing first-128 output is retained.
+Five production-body cases cover disabled zero effects, gates, wrap/order, output
+caps, busy refusal, empty liveness and concurrent capture; classifier/gate/registry
+checks passed. This is diagnostic only; enabled cost, engine build and live fault
+attribution remained pending at integration. Receipt: `app-exception-trail-receipt.json`.
+
+CI at 39f6fb76 passed machine units and the full e2e harness, including admission
+that previously timed out. Tool CI failed the deliberately old-ps differential
+control on its slow real ps dependency, then emitted a secondary missing-result
+IndexError. f74c5147 makes that dependency controlled using independently parsed
+real /proc/stat parent IDs, preserving old-script query/delay/count, all admission
+results/receipts/owner-byte checks, and candidate zero-query witness. Primary
+failure remains visible when an arm fails. Three actual Linux controls passed;
+this is a deterministic dependency stub, not a loaded-runner performance result.
+
+The other tool failure revealed a real RPC publication race. SUBSCRIBE_EVENTS is
+specified as ACK then event frames, and the Rust client treats ACK as completion;
+eligibility previously became visible only after dispatch had already sent ACK.
+Reviewed 3bd1d334 publishes only after complete empty-frame validation and peer
+authorization, before ACK. The same poll thread later flushes queued events, so
+ACK remains first; role-based disconnect cleanup remains. A controlled pause just
+after dispatch ACK makes the original source fail immediate event eligibility on
+both Linux and macOS, while the fixed path passes eligibility and exact event
+sequence/delivery after release. Malformed/unauthorized subscriptions remain
+ineligible. Three RPC cases passed on each host. Failed socket-send delivery is
+not established by this ordering proof. Original CI and intermediate rejection
+controls remain in `/Users/Shared/macemu/dumps/ci-fixture-races-20261208/` and
+`tool-39f6fb76-failed.log`. New eligible gates/CI are still required.
