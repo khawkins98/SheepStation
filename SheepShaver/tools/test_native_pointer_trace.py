@@ -47,7 +47,8 @@ static void ADBObserveGuestCursor(int,int){++observations;}
 static uint32_t UsbOhciFrameNumber(FakeUsbOhci*){return frame;}
 static void UsbOhciHidMouseWakeup(FakeUsbOhci*){++wakes;}
 enum {USB_OHCI_CORE99_BASE=0xf0000000};
-static bool MMIOBusTryWithRegion(uint32_t address,void(*fn)(void*),void *opaque){
+static uint32_t ns_native_pointer_lock=USB_OHCI_CORE99_BASE;
+static bool MMIOBusTryPinnedRegion(uint32_t address,void(*fn)(void*),void *opaque){
  assert(address==USB_OHCI_CORE99_BASE&&!under_lock);under_lock=true;fn(opaque);under_lock=false;return true;
 }
 static int trace_fprintf(FILE *stream,const char *format,...){

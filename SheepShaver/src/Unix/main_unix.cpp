@@ -4905,6 +4905,7 @@ static void usb_hid_apply_diagnostic_identity(void)
 }
 #include "../../../shared/include/native_pointer_trace.h"
 static NsPointerTrace ns_native_pointer_trace = {};
+static MMIOPinnedRegionLock ns_native_pointer_lock;
 static std::atomic<bool> ns_native_pointer_trace_on{false};
 
 struct UsbHostMouseRoute {
@@ -6533,7 +6534,7 @@ void NsNativePointerTraceDrain(void)
 {
 	if (!ns_native_pointer_trace_on) return;
 	NsNativePointerDrain drain = {};
-	if (MMIOBusTryWithRegion(USB_OHCI_CORE99_BASE, ns_native_pointer_drain_locked, &drain))
+	if (MMIOBusTryPinnedRegion(ns_native_pointer_lock, ns_native_pointer_drain_locked, &drain))
 		ns_native_pointer_print(drain);
 }
 
@@ -6545,7 +6546,7 @@ static void ns_native_pointer_trace_finish(void)
 	// happens only after releasing the bus lock, never on a DMA/exception path.
 	for (unsigned batch = 0; batch <= NS_PTR_ROWS / 32; ++batch) {
 		drain = {}; drain.finish = true;
-		if (!MMIOBusTryWithRegion(USB_OHCI_CORE99_BASE, ns_native_pointer_drain_locked, &drain)) {
+		if (!MMIOBusTryPinnedRegion(ns_native_pointer_lock, ns_native_pointer_drain_locked, &drain)) {
 			fprintf(stderr, "[NATIVE-POINTER] UNMEASURED exit-snapshot-lock-unavailable\n");
 			return;
 		}
@@ -20272,6 +20273,14 @@ int main(int argc, char **argv)
 			usb_mmio.read = usb_ohci_bus_read;
 			usb_mmio.write = usb_ohci_bus_write;
 			ok = newworld_machine.RegisterUSBMMIO(usb_mmio);
+		}
+		if (ok && usb_on && ns_native_pointer_trace_on) {
+			// Capture only after exact OHCI registration, before HostMouseBind/SDL.
+			// OHCI is never unregistered; appended NVRAM regions may come and go
+			// while these observers retain its stable lock through exit drain.
+			if (!MMIOBusPinRegionLock(USB_OHCI_CORE99_BASE, USB_OHCI_REGION_SPAN,
+			                         &ns_native_pointer_lock))
+				fprintf(stderr, "[NATIVE-POINTER] UNMEASURED cold-lock-pin-unavailable\n");
 		}
 		if (ok && usb_on) {
 			fprintf(stderr, "[USB] registered: OHCI region 0x%08x+0x%x, root hub with "

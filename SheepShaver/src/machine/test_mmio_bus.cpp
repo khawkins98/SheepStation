@@ -141,18 +141,24 @@ int main()
 	CHECK(MMIOBusWithRegion(0xF3012002, WR::fn, &token));
 	CHECK(with_region_called == 42);
 	CHECK(!MMIOBusWithRegion(0xF2000000, WR::fn, &token));   // no owning region
-	CHECK(MMIOBusTryWithRegion(0xF3012002, WR::fn, &token));
-	CHECK(!MMIOBusTryWithRegion(0xF2000000, WR::fn, &token));
+	MMIOPinnedRegionLock pin, absent;
+	CHECK(MMIOBusPinRegionLock(0xF3012000, 0x1000, &pin));
+	CHECK(!MMIOBusPinRegionLock(0xF3012002, 1, &absent)); // containing region is insufficient
+	CHECK(MMIOBusTryPinnedRegion(pin, WR::fn, &token));
+	CHECK(!MMIOBusTryPinnedRegion(absent, WR::fn, &token));
+	// The pinned owner outlives unrelated appended/removed NVRAM-like regions.
+	CHECK(MMIOBusRegister(0xF3060000, 0x100, MMIO_TRAPPED, &lazy));
+	CHECK(MMIOBusTryPinnedRegion(pin, WR::fn, &token));
+	CHECK(MMIOBusUnregisterLast(&lazy));
+	CHECK(MMIOBusTryPinnedRegion(pin, WR::fn, &token));
 	struct NonblockingObserver {
 		static void no_call(void *) { assert(false); }
 		static void held(void *opaque) {
-			bool *refused = static_cast<bool *>(opaque);
-			*refused = !MMIOBusTryWithRegion(0xF3012002, no_call, NULL);
+			MMIOPinnedRegionLock *pin = static_cast<MMIOPinnedRegionLock *>(opaque);
+			assert(!MMIOBusTryPinnedRegion(*pin, no_call, NULL));
 		}
 	};
-	bool refused_busy = false;
-	CHECK(MMIOBusWithRegion(0xF3012002, NonblockingObserver::held, &refused_busy));
-	CHECK(refused_busy); // busy observer refuses immediately instead of blocking SDL
+	CHECK(MMIOBusWithRegion(0xF3012002, NonblockingObserver::held, &pin)); // busy observer refuses immediately instead of blocking SDL
 
 
 	/* Firmware-translated aliases must reach the original device with the

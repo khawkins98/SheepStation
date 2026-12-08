@@ -49,7 +49,11 @@ performs the required device reset exactly once, marks the trace unavailable and
 permanently stops attribution; it is not measured success. An accepted powered
 port reset preserves the initialized sink binding while clearing HID guest state.
 Ignored port-reset/disable requests do not create fake transport generations. DMA/exception paths only append fixed records: no allocation or stdio. Periodic SDL service
-uses `MMIOBusTryWithRegion`: a busy or missing region returns immediately without
+uses an exact OHCI lock pinned during cold registration, before HostMouseBind/SDL
+publication. OHCI stays registered through observer exit; unrelated NVRAM region
+append/remove does not change the pin. Polling reads no registry entries, count or
+generation and never falls back to lookup. `MMIOBusTryPinnedRegion` returns
+immediately for an absent or busy pin without
 calling the observer. It copies at most 32 rows under that try-lock, releases it,
 then prints, so it cannot block the SDL frontend behind CPU/DMA work. Exit also drains
 remaining rows, so no additional input event is required. An unavailable exit
@@ -73,7 +77,7 @@ trial records them. This is diagnostic work, not a pointer behavior fix.
 
 Validation of this initial implementation: the native provenance/budget fixture,
 actual OHCI report DMA tests (376 checks), unchanged HID tests (146 checks), host
-input tests, NewWorld reset tests, MMIO try-lock tests (118 checks), and the actual
+input tests, NewWorld reset tests, MMIO pinned-lock lifetime/absence/busy tests (123 checks), and the actual
 Unix route/sampler/deferred-logger fixture passed. The ordinary emulator linked
 successfully as dirty-worktree compile feedback. That binary was not booted and
 is not an accepted runtime candidate. A frozen reviewed candidate and live native

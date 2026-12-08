@@ -968,12 +968,28 @@ bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
 	return true;
 }
 
-bool MMIOBusTryWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
+bool MMIOBusPinRegionLock(uint32_t base, uint32_t size, MMIOPinnedRegionLock *out)
 {
-	const int i = MMIOBusLookup(addr);
-	if (i < 0 || !mmio_region_trylock(&regions[i].lock)) return false;
+	if (!out) return false;
+	*out = MMIOPinnedRegionLock();
+	// Cold-only exact match excludes a containing mac-io region. Registration
+	// must be serialized here; the resulting observer never reads the registry.
+	for (int i = 0; i < n_regions; ++i) {
+		if (regions[i].base == base && regions[i].size == size) {
+			out->lock_ = &regions[i].lock;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &pin,
+                           void (*fn)(void *), void *opaque)
+{
+	mmio_region_lock_t *lock = static_cast<mmio_region_lock_t *>(pin.lock_);
+	if (!lock || !mmio_region_trylock(lock)) return false;
 	fn(opaque);
-	mmio_region_unlock(&regions[i].lock);
+	mmio_region_unlock(lock);
 	return true;
 }
 
