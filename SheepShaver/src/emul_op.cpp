@@ -2486,8 +2486,28 @@ static void idlestat_dump(void)
 
 // Common body of both SynchIdleTime patch variants (they differ only in the
 // register they hand back).  Behaviour is unchanged when NS_IDLE_STAT is unset.
+// Only the opt-in owner experiment suppresses nested idle services. An install
+// trap may run SynchIdleTime again before its DCE/Open witness is complete.
+#if EMULATED_PPC
+extern "C" unsigned ns_m18_cpu_execute_depth(void);
+#endif
+struct NsSharedOwnerIdleGuard {
+	bool &active;
+	bool held;
+	NsSharedOwnerIdleGuard(bool &a, bool enabled) : active(a), held(enabled) { if (held) active = true; }
+	~NsSharedOwnerIdleGuard() { if (held) active = false; }
+};
+
 static void ns_idle_time_service(uint32 caller_a5)
 {
+	static bool owner_idle_active = false;
+	const bool owner_requested = ns_shared_disk_owner_status(g_detected_sysv) != NS_SHARED_OWNER_OFF;
+	if (owner_requested && owner_idle_active) return;
+#if EMULATED_PPC
+	if (owner_requested && ns_m18_cpu_execute_depth() != 1) return;
+#endif
+	NsSharedOwnerIdleGuard owner_guard(owner_idle_active, owner_requested);
+
 	static bool inited = false;
 	if (!inited) {
 		inited = true;
@@ -2521,7 +2541,13 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool extfs_configured = extfs_path && *extfs_path && strcmp(extfs_path, "false") != 0;
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
-	if ((is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
+	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);
+	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
+                                owner_status == NS_SHARED_OWNER_VERIFIED;
+	// Continue below to the Work installer even while Unix waits for its owner.
+	if (owner_status == NS_SHARED_OWNER_FAILED &&
+		g_newworld_extfs_state != EXTFS_IDLE_MOUNTED) g_newworld_extfs_state = EXTFS_IDLE_FAILED;
+	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
 		bool utable_readable = false;
@@ -2556,7 +2582,17 @@ static void ns_idle_time_service(uint32 caller_a5)
 			g_newworld_extfs_state = EXTFS_IDLE_INSTALLING;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install begin seam=next-independent-idle sysv=0x%04x\n",
 			        (unsigned)g_detected_sysv);
-			const bool mounted = InstallExtFS();
+			const uint32 owner_generation = ns_shared_disk_owner_generation();
+			bool mounted = InstallExtFS();
+			if (owner_status != NS_SHARED_OWNER_OFF &&
+				owner_generation != ns_shared_disk_owner_generation()) return;
+			if (mounted && owner_status == NS_SHARED_OWNER_VERIFIED) {
+				int16 drive = 0;
+				char name[32];
+				mounted = DiskFindExtfsVolume(&drive, name, sizeof(name));
+				fprintf(stderr, "[EXTFS-SINGLE-OWNER] Unix %s drive=%d generation-owner=verified\n",
+				mounted ? "PUBLISHED" : "UNVERIFIED", (int)drive);
+			}
 			g_newworld_extfs_state = mounted ? EXTFS_IDLE_MOUNTED : EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install %s\n",
 			        mounted ? "mounted" : "failed-closed");

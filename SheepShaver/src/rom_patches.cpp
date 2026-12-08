@@ -6303,7 +6303,70 @@ static int16 ns_disk_classic_pick_refnum(void)
 // Relocate-and-install `.Disk` at a caller-chosen refnum, then Open it.  Factored out of
 // InstallDiskClassicNW() for #1650, which installs at DiskRefNum (-63) instead of a free unit.
 // The mechanics are unchanged; the caller owns the choice of unit and its justification.
-static uint32 ns_disk_classic_install_at(int16 refnum);
+static uint32 g_shared_owner_generation = 1;
+static uint16 g_shared_owner_sysv = 0;
+static NsSharedOwnerRecord g_shared_owner = { NS_SHARED_OWNER_WAIT, 1, 0, 0, 0 };
+
+uint32 ns_shared_disk_owner_generation(void)
+{
+	return g_shared_owner_generation;
+}
+
+bool ns_shared_disk_owner_requested(void)
+{
+	const char *gate = getenv("NS_EXTFS_SINGLE_DISK_OWNER");
+	if (!gate || strcmp(gate, "1") != 0) return false;
+	const char *extfs = PrefsFindString("extfs");
+	const char *classic = getenv("NS_M18_DISK_CLASSIC");
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	const bool classic_armed = (!classic || !*classic || atoi(classic) != 0) &&
+		((classic && *classic) || (image && *image));
+	return MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
+		strcmp(extfs, "false") != 0 && classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
+}
+
+static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
+{
+	return addr != 0 && (uint64)addr >= RAMBase &&
+		(uint64)addr + bytes <= (uint64)RAMBase + RAMSize;
+}
+
+static bool ns_shared_owner_slot(uint32 *handle, uint32 *dce)
+{
+	const uint32 table = ReadMacInt32(0x11c);
+	const uint32 count = ReadMacInt16(0x1d2);
+	if (count <= 62 || count > 512 || !ns_shared_owner_ram(table, count * 4)) return false;
+	*handle = ReadMacInt32(table + 62 * 4);
+	*dce = 0;
+	if (*handle == 0) return true;
+	if (!ns_shared_owner_ram(*handle, 4)) return false;
+	*dce = ReadMacInt32(*handle);
+	return ns_shared_owner_ram(*dce, dCtlRefNum + 2);
+}
+
+int ns_shared_disk_owner_status(uint16 sysv)
+{
+	g_shared_owner_sysv = sysv;
+	const NsSharedOwnerPhase scope = ns_shared_owner_scope(ns_shared_disk_owner_requested(),
+		true, true, true, true, true, sysv);
+	if (scope != NS_SHARED_OWNER_VERIFIED) return scope;
+	if (g_shared_owner.phase == NS_SHARED_OWNER_VERIFIED) {
+		uint32 handle = 0, dce = 0;
+		const bool readable = ns_shared_owner_slot(&handle, &dce);
+		const uint32 stub = readable && dce ? ReadMacInt32(dce + dCtlDriver) : 0;
+		if (!readable || !dce ||
+		    !ns_shared_owner_dce_flags(ReadMacInt16(dce + dCtlFlags), DiskDriverFlags) ||
+		    (int16)ReadMacInt16(dce + dCtlRefNum) != DiskRefNum ||
+		    !ns_shared_owner_matches(g_shared_owner, g_shared_owner_generation,
+			handle, dce, stub, DiskDrvrRefNum, DiskDriverIsOpen())) {
+			g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+			fprintf(stderr, "[EXTFS-SINGLE-OWNER] FAILED owner changed; further owner operations refused\n");
+		}
+	}
+	return g_shared_owner.phase;
+}
+
+static uint32 ns_disk_classic_install_at(int16 refnum, bool checked = false);
 
 uint32 InstallDiskClassicNW(void)
 {
@@ -6314,9 +6377,14 @@ uint32 InstallDiskClassicNW(void)
 	return ns_disk_classic_install_at(refnum);
 }
 
-static uint32 ns_disk_classic_install_at(int16 refnum)
+static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 {
+	const uint32 generation = g_shared_owner_generation;
+	uint32 initial_handle = 0, initial_dce = 0;
+	if (checked && (!ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	    initial_handle != 0 || !DiskBackendsAwaitFreshRegistration())) return 0;
 	M68kRegisters r;
+	if (checked) memset(&r, 0, sizeof(r));
 	SheepArray<SIZEOF_IOParam> pb_var;
 	const uintptr pb = pb_var.addr();
 
@@ -6338,6 +6406,8 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 			fprintf(stderr, "[DISK-CLASSIC] NewPtrSysClear FAILED - abort\n");
 			return 0;
 		}
+		if (checked && (generation != g_shared_owner_generation ||
+		    (int16)r.d[0] != noErr || !ns_shared_owner_ram((uint32)r.a[0], sizeof(disk_driver)))) return 0;
 		disk_stub = (uint32)r.a[0];
 		Host2Mac_memcpy(disk_stub, disk_driver, sizeof(disk_driver));
 		fprintf(stderr, "[DISK-CLASSIC] relocated .Disk stub to guest RAM 0x%08x (%u bytes)\n",
@@ -6350,16 +6420,33 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 		//     with its name label and an EMPTY ICON BOX (measured, #1009 spike arm B;
 		//     the icon appears in arm C with exactly this relocation).  Same problem and
 		//     same fix as the stub above, so it lives beside it.
-		DiskRelocateIcon();
+		if (checked) {
+			// Check the reset epoch before publishing a pointer returned by a trap.
+			r.d[0] = sizeof(DiskIcon);
+			Execute68kTrap(0xa71e, &r);
+			if (generation != g_shared_owner_generation || (int16)r.d[0] != noErr ||
+			    !ns_shared_owner_ram((uint32)r.a[0], sizeof(DiskIcon))) return 0;
+			Host2Mac_memcpy((uint32)r.a[0], DiskIcon, sizeof(DiskIcon));
+			DiskIconAddr = (uint32)r.a[0];
+		} else {
+			DiskRelocateIcon();
+		}
 	}
+
+	// Allocation traps may re-enter the guest; the originally free slot can change.
+	if (checked && (generation != g_shared_owner_generation ||
+	    !ns_shared_owner_slot(&initial_handle, &initial_dce) || initial_handle != 0)) return 0;
 
 	// 2. Install the driver at the claimed refnum via the real ROM trap (smoke-proven safe
 	//    at this phase - the #42 hang is in the OTHER drivers, not .Disk alone).
 	r.a[0] = disk_stub;
 	r.d[0] = (uint32)DiskDrvrRefNum;
 	Execute68kTrap(0xa43d, &r);		// DrvrInstallRsrvMem()
+	if (checked && (generation != g_shared_owner_generation || (int16)r.d[0] != noErr)) return 0;
 
 	// 3. Point the unit-table DCE at the stub + flags (mirrors InstallDrivers()' .Disk path).
+	uint32 checked_handle = 0, checked_dce = 0;
+	if (checked && (!ns_shared_owner_slot(&checked_handle, &checked_dce) || checked_handle == 0)) return 0;
 	const uint32 unit_handle = ReadMacInt32(ReadMacInt32(0x11c) + (~DiskDrvrRefNum & 0xffff) * 4);
 	if (unit_handle == 0) {
 		// NOTHING IS HALF-INSTALLED HERE. The cell we just read IS the unit table slot
@@ -6377,12 +6464,17 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 	}
 	r.a[0] = unit_handle;
 	Execute68kTrap(0xa029, &r);		// HLock()
-	uint32 dce = ReadMacInt32(r.a[0]);
+	if (checked && (generation != g_shared_owner_generation ||
+	    (int16)r.d[0] != noErr || !ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	    initial_handle != checked_handle || initial_dce != checked_dce ||
+	    (int16)ReadMacInt16(initial_dce + dCtlRefNum) != DiskRefNum ||
+	    (int16)ReadMacInt16(0x220) != noErr)) return 0;
+	uint32 dce = checked ? initial_dce : ReadMacInt32(r.a[0]);
 	WriteMacInt32(dce + dCtlDriver, disk_stub);
 	WriteMacInt16(dce + dCtlFlags, DiskDriverFlags);
 	fprintf(stderr, "[DISK-CLASSIC] installed: refnum=%d unit=%u unitHandle=%08x dce=%08x driver=%08x\n",
 	        (int)DiskDrvrRefNum, (unsigned)(~DiskDrvrRefNum & 0xffff),
-	        (unsigned)r.a[0], (unsigned)dce, (unsigned)disk_stub);
+	        (unsigned)(checked ? checked_handle : r.a[0]), (unsigned)dce, (unsigned)disk_stub);
 
 	// 4. Open('.Disk') - dispatches through the ROM Device Manager into the stub's Open
 	//    EMUL_OP -> DiskOpen() (shared/disk.cpp) -> Execute68kTrap($A04E AddDrive). AddDrive
@@ -6396,8 +6488,24 @@ static uint32 ns_disk_classic_install_at(int16 refnum)
 	        (unsigned)ReadMacInt32(0x308), (unsigned)ReadMacInt32(0x30a),
 	        (unsigned)ReadMacInt16(0x210));
 	Execute68kTrap(0xa000, &r);		// Open()
+	if (checked && generation != g_shared_owner_generation) return 0;
 	const int16 io_result = (int16)ReadMacInt16(pb + ioResult);
 	const int16 opened_refnum = (int16)ReadMacInt16(pb + ioRefNum);
+	if (checked) {
+		uint32 handle = 0, current_dce = 0;
+		const bool same_generation = generation == g_shared_owner_generation;
+		const bool identity = same_generation && ns_shared_owner_slot(&handle, &current_dce) &&
+			handle == checked_handle && current_dce == checked_dce &&
+			ns_shared_owner_dce_flags(ReadMacInt16(current_dce + dCtlFlags), DiskDriverFlags) &&
+			(int16)ReadMacInt16(current_dce + dCtlRefNum) == DiskRefNum &&
+			ReadMacInt32(current_dce + dCtlDriver) == disk_stub;
+		if (!ns_shared_owner_open_admit(same_generation, (int16)r.d[0], io_result,
+		    opened_refnum, DiskDriverIsOpen(), identity,
+		    same_generation && DiskRegisteredVolumesMatchRefNum(DiskRefNum))) return 0;
+		g_shared_owner.handle = handle;
+		g_shared_owner.dce = current_dce;
+		g_shared_owner.stub = disk_stub;
+	}
 	fprintf(stderr, "[DISK-CLASSIC] post-Open d0=%08x ioResult=%d ioRefNum=%d DrvQ[0x308]=%08x [0x30a]=%08x BootDrive[0x210]=%04x\n",
 	        (unsigned)r.d[0], (int)io_result, (int)opened_refnum,
 	        (unsigned)ReadMacInt32(0x308), (unsigned)ReadMacInt32(0x30a),
@@ -6740,6 +6848,11 @@ static time_t g_disk_classic_nw_ready_at = 0;
 
 void ns_disk_classic_nw_install_tick(void)
 {
+	const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
+	const bool shared_owner = owner_status != NS_SHARED_OWNER_OFF;
+	if (shared_owner && (g_shared_owner_sysv == 0 || owner_status == NS_SHARED_OWNER_INSTALLING ||
+		owner_status == NS_SHARED_OWNER_FAILED)) return;
+
 	static const char *image = NULL;
 	static bool read_only = false;
 	static bool extfs_probe = false;
@@ -6800,14 +6913,21 @@ void ns_disk_classic_nw_install_tick(void)
 		const int mount_deadline_seconds = 60;
 		int16 drive = 0;
 		char name[32];
-		if (DiskFindVolumeForRefNum(DiskDrvrRefNum, &drive, name, sizeof(name))) {
+		const bool found = shared_owner
+			? DiskFindMountedVolumeForPath(image, DiskDrvrRefNum, &drive, name, sizeof(name))
+			: DiskFindVolumeForRefNum(DiskDrvrRefNum, &drive, name, sizeof(name));
+		if (found) {
 			fprintf(stderr, "[DISK-CLASSIC] MOUNTED drive=%d refnum=%d name='%s'\n",
 			        (int)drive, (int)DiskDrvrRefNum, name);
 			DiskDumpVolumeQueues("post-mount");
 			g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		} else if (time(NULL) - g_disk_classic_nw_installed_at >= mount_deadline_seconds) {
-			fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no VCB carries refnum %d after %ds\n",
-			        (int)DiskDrvrRefNum, mount_deadline_seconds);
+			if (shared_owner)
+				fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no matching backend-path drive VCB for '%s' after %ds\n",
+				        image, mount_deadline_seconds);
+			else
+				fprintf(stderr, "[DISK-CLASSIC] NOT MOUNTED: no VCB carries refnum %d after %ds\n",
+				        (int)DiskDrvrRefNum, mount_deadline_seconds);
 			DiskDumpVolumeQueues("mount-deadline");
 			g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 		}
@@ -6846,7 +6966,13 @@ void ns_disk_classic_nw_install_tick(void)
 
 	DiskDumpVolumeQueues("pre-install");
 
-	if (extfs_probe)
+	if (shared_owner) {
+		if (!ns_shared_owner_begin(g_shared_owner, g_shared_owner_generation)) return;
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] INSTALLING generation=%u before Unix publication\n",
+			(unsigned)g_shared_owner_generation);
+	}
+	const uint32 owner_generation = g_shared_owner_generation;
+	if (extfs_probe && !shared_owner)
 		ns_disk_classic_extfs_probe("pre-install");
 
 	if (image != NULL) {
@@ -6861,6 +6987,7 @@ void ns_disk_classic_nw_install_tick(void)
 			// detach clears the path and window-open marks released handles.
 			if (DiskDriverIsOpen() || retained.installed || retained.drive != 0 ||
 			    retained.host_window || (read_only && !retained.read_only)) {
+				if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
 				fprintf(stderr, "[DISK-CLASSIC] install ABORTED - retained startup "
 				        "volume is registered, held for host writes, or has incompatible protection\n");
 				return;
@@ -6869,12 +6996,22 @@ void ns_disk_classic_nw_install_tick(void)
 			        "guest driver will register it anew\n", image,
 			        retained.read_only ? "read-only" : "read-write");
 		} else if (!DiskAttachHostVolume(image, read_only)) {
+			if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
 			fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
 			return;
 		}
 	}
 
-	const uint32 stub = InstallDiskClassicNW();
+	const uint32 stub = shared_owner ? ns_disk_classic_install_at((int16)DiskRefNum, true)
+                                  : InstallDiskClassicNW();
+	if (shared_owner) {
+		if (owner_generation != g_shared_owner_generation) return;
+		if (!ns_shared_owner_finish(g_shared_owner, owner_generation, stub != 0)) return;
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] %s generation=%u handle=%08x dce=%08x stub=%08x\n",
+			stub ? "VERIFIED" : "FAILED", (unsigned)g_shared_owner_generation,
+			(unsigned)g_shared_owner.handle, (unsigned)g_shared_owner.dce, (unsigned)g_shared_owner.stub);
+	}
+
 	if (stub == 0) {
 		fprintf(stderr, "[DISK-CLASSIC] install FAILED - see the reason above\n");
 		return;
@@ -6883,7 +7020,7 @@ void ns_disk_classic_nw_install_tick(void)
 	        (unsigned)stub, (int)DiskDrvrRefNum, (unsigned)DiskIconAddr);
 	DiskDumpVolumeQueues("post-install");
 
-	if (extfs_probe)
+	if (extfs_probe && !shared_owner)
 		ns_disk_classic_extfs_probe("post-install");
 
 	if (image == NULL) {
@@ -7377,6 +7514,12 @@ static time_t g_extfs_unit62_mounted_at = 0;
 
 void ns_extfs_disk_unit62_reset(void)
 {
+	++g_shared_owner_generation;
+	if (ns_shared_disk_owner_requested())
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] RESET generation=%u\n", (unsigned)g_shared_owner_generation);
+	g_shared_owner_sysv = 0;
+	g_shared_owner = { NS_SHARED_OWNER_WAIT, g_shared_owner_generation, 0, 0, 0 };
+
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;
 	g_extfs_unit62_mounted_at = 0;
 	g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
@@ -7390,6 +7533,19 @@ void ns_extfs_disk_unit62_reset(void)
 
 void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 {
+	if (ns_shared_disk_owner_status(g_shared_owner_sysv) != NS_SHARED_OWNER_OFF) {
+		// One owner already serves the backend; the legacy empty-backend installer
+		// must never install or probe while Unix is still withheld.
+		static uint32 probed_generation = 0;
+		if (extfs_mounted && g_shared_owner.phase == NS_SHARED_OWNER_VERIFIED &&
+			probed_generation != g_shared_owner_generation) {
+			probed_generation = g_shared_owner_generation;
+			const char *probe = getenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
+			if (probe && atoi(probe) != 0) ns_disk_classic_extfs_probe("single-owner");
+		}
+		return;
+	}
+
 	static bool gate = false;
 	static int probe = 0;
 	static int delay_s = 0;
@@ -8060,7 +8216,10 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 		result.loss_boundary = "none";
 		const uint64 t0 = ns_vol_now_ns();
 		ns_vol_pending_mount = 0;
-		switch (kind) {
+		const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
+		if (owner_status != NS_SHARED_OWNER_OFF && owner_status != NS_SHARED_OWNER_VERIFIED) {
+			result.outcome = NS_VOL_NOT_INSTALLED;
+		} else switch (kind) {
 			case NS_VOL_REQ_ATTACH:       ns_vol_execute_attach(path, read_only, &result); break;
 			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, &result); break;
 			case NS_VOL_REQ_WINDOW_OPEN:  ns_vol_execute_window_open(path, &result); break;

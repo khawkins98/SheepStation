@@ -1,0 +1,56 @@
+# Shared Folder single-driver experiment
+
+`NS_EXTFS_SINGLE_DISK_OWNER=1` is an **off-by-default experiment**, not an enabled
+Shared Folder repair. Its target is the supported NewWorld v02.28 ROM with detected
+Mac OS 9.2.2, a configured shared folder, the existing supplementary classic driver
+already armed, and the unit-62 policy enabled. Other configurations keep their
+existing paths. An unresolved system version waits before either installer publishes.
+
+The candidate installs one `.Disk` driver at unit 62 before mounting Unix. It checks
+the free slot again after allocation, checks trap results and pointer spans, then
+requires the opened refnum -63, the same handle/DCE/stub, and real drive-queue entries
+for every retained or startup backend. Any partial failure stops this generation;
+it does not retry or select another driver slot. Existing host handles and protection
+remain in place across Restart; their guest registration is rebuilt.
+
+Unix waits until a later independent idle call and the verified owner is checked
+again before publication. A nested idle cannot publish or install again. ExtFS still
+uses the guest's AddDrive, InstallFS and PBVolumeMount calls. The post-mount observer
+requires Unix's actual drive, -63 and filesystem ID in both the VCB and drive queue.
+The Work observer uses its backend path and actual drive, because Unix and Work now
+share -63 and queue order cannot distinguish them. A reset invalidates the owner
+record; an old trap return cannot publish a new generation's success.
+
+Receipts use `[EXTFS-SINGLE-OWNER]`: `INSTALLING`, `VERIFIED` or `FAILED` with a
+generation number, `RESET`, and `Unix PUBLISHED` with the actual drive. A verified
+owner is a registration witness, not proof of Finder health, file contents or powerdown.
+No unknown Disk Control/Status responses are changed. No guest queue is edited by
+these observers. No new census is armed; an absent census is unmeasured. The existing
+`NS_M18_DISK_CLASSIC_EXTFS_PROBE=1` runs only after Unix publication with the short
+`single-owner` tag (28-byte leaf name). The old unit-62 probe flag is bypassed in
+this candidate, because that installer must never run a second time.
+
+Offline checks run with `make -C SheepShaver test-extfs-unit62-state` and
+`python3 SheepShaver/tools/test_shared_disk_owner.py`. The latter compiles the actual
+production installer, status/reset/tick, complete idle service and queue observers
+against bounded synthetic RAM and documented trap results. It covers both queue
+orders sharing -63, partial backend registration, invalid spans, unsupported-scope
+routes, nested calls and resets inside allocation/install/lock/Open/mount traps. These checks do
+not establish that a real ROM accepts the candidate's trap order.
+
+Before enabling this path, use fresh owned copies of an installed 9.2.2 medium with
+the exact v02.28 ROM. Compare candidate off/on with empty, startup-backed and runtime
+Work. Verify separate exact file payloads, guest reopen, same-process Restart with
+fresh registration, ordinary app interaction, and authentic guest powerdown. Run the
+applicable emulator and product gates after independent review. GUI acceptance,
+live VM-on/off behavior and successful Restart are **UNMEASURED for this candidate**
+until those trials are recorded.
+
+Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
+and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):
+NewPtr variants and DriverInstallReserveMem return a result word in D0, while
+successful Open also supplies the PB refnum. Only the signed low word is tested;
+nonzero upper words are valid and covered. The DCE must span through its refnum,
+retain the read/write/control/status and lock capabilities, remain open, use a
+direct driver pointer and name -63. The periodic-action and active bits may change.
+The low reserved flag bits are not treated as an ownership contract.

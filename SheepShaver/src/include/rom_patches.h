@@ -151,6 +151,12 @@ extern void NsIiBootDiskReceiptTick(bool ready);
  * fresh InstallExtFS() mount re-arms unit-62 backing instead of leaving drive -63 unbacked. */
 extern void ns_extfs_disk_unit62_tick(bool extfs_mounted);
 extern void ns_extfs_disk_unit62_reset(void);
+/* Default-off, exact 9.2.2/v02.28 experiment. Read-only owner admission (no
+ * guest traps); WAIT and FAILED both leave Unix unpublished. */
+extern bool ns_shared_disk_owner_requested(void);
+extern uint32 ns_shared_disk_owner_generation(void);
+extern int ns_shared_disk_owner_status(uint16 sysv);
+
 
 // #1012 runtime writable volumes.  The RPC layer (main_unix.cpp) may not enter the
 // guest itself -- it runs on the video refresh thread, and every guest trap here has
