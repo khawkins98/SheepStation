@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from test_rpc_multipeer_events import STUB_HEADERS as RPC_TRANSPORT_STUB_HEADERS
+
 ROOT = Path(__file__).resolve().parents[2]
 SHARED_SDL = ROOT / "shared/SDL"
 SHARED_UNIX = ROOT / "shared/Unix"
@@ -49,6 +51,9 @@ inline void idle_resume(void) {}
     "audio.h": "inline void audio_set_main_mute(bool) {}\ninline void audio_set_host_rpc_quiet(bool) {}\n",
     "video.h": "#pragma once\n",
     "adb.h": "#pragma once\n",
+    # Share the transport fixture's abort-on-use host boundary. This test still
+    # compiles the production RPC handler/parser and does not exercise ExtFS.
+    "extfs.h": RPC_TRANSPORT_STUB_HEADERS["extfs.h"],
     "disk.h": r"""#pragma once
 struct DiskVolumeState { char path[256]; int drive; bool read_only; bool installed; bool host_window; unsigned num_blocks; };
 inline bool DiskDriverIsOpen(void) { return false; }

@@ -85,6 +85,17 @@ inline void ADBKeyDown(int code) { g_test_keys.emplace_back(code, true); }
 inline void ADBKeyUp(int code) { g_test_keys.emplace_back(code, false); }
 inline void ns_dr_input_trace_phase_arm(unsigned) {}
 """,
+    # This fixture tests peer/event transport, not guest ExtFS execution. Keep
+    # the real method-59 handler/parser compiled, but fail if its host boundary
+    # is unexpectedly invoked. test_extfs_save_trace covers that method itself.
+    "extfs.h": r"""#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+inline void ExtFSSaveTraceControl(int, uint32_t, const char *, char *, size_t) {
+    std::abort();
+}
+""",
     "disk.h": r"""#pragma once
 struct DiskVolumeState {
     char path[256];
