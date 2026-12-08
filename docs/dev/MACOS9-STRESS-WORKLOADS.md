@@ -256,7 +256,9 @@ and `vcmpgtfp.` still runs through the interpreter for its CR6 update.
 including the rounded intermediate. Its NJ source flush retains the sign of
 zero and the finite nonzero reciprocal roots stay in the normal range.
 Run `make -C SheepShaver test-vnmsubfp-fused test-vcmpgtfp-native test-vrsqrtefp-native`
-for independent exact-result and executed-route checks.
+for independent exact-result and executed-route checks. The expanded exact-route
+receipts are from Apple M5 on macOS. Their FPSCR readback covers the seeded
+rounding mode and zero initial exception flags.
 
 Both expanded workloads ran on an Apple M5 with macOS 27.0 using loaded build
 `macho-loaded-v1:207dca3679896461ff047c70330f68d1c6f58bc849e061cc88ac3328c0aaa0d1`
@@ -308,7 +310,7 @@ poll was scheduled every 0.5 s.
 The maintainer-local expanded receipts and per-arm summaries are under
 `/Users/Shared/macemu/dumps/altivec-fp-3828-rn0fB6/`.
 
-#### Reproducing the phase measurements
+#### Running equivalent phase measurements
 
 Use the `newworld-e2e-v0228` profile, G4, 256 MiB Coherent Memory, and an
 installed Mac OS 9.2.2 seed with guest VM started. Keep each writable image
@@ -328,8 +330,10 @@ Use `ns-boot-lock.sh exclusive --measurement` with `NS_JIT_PHASE_LEDGER=1` and
   first elapsed-time/MegaFlops title. Hash the raw RGB canvas cropped to
   `(4, 42, 636, 440)`. Keep the title-reported time distinct from host timestamps.
 - **Routes and scoring:** The expanded control sets `NS_JIT_SKIP_VAO=47` and
-  `NS_JIT_SKIP_VXO=330,710`. The expanded native arm uses the default routes. A
-  separate `NS_JIT_SKIP_OPC=4` run checks output parity. Join census samples to
+  `NS_JIT_SKIP_VXO=330,710`. The expanded native arm uses the default routes.
+  For the single `vnmsubfp`-only work-count sample, set `NS_JIT_SKIP_VXO=330,710`
+  and leave `NS_JIT_SKIP_VAO` unset. A separate `NS_JIT_SKIP_OPC=4` run checks
+  output parity. Join census samples to
   the CPU-applied profile START and STOP epochs, require valid host retired
   instruction samples and reconcile complete ranked counts before treating
   an absent form as zero. Require exact output parity, clean DSErr and Cuda
