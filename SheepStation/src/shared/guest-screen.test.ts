@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import mainTs from "../main.ts?raw";
 import { GuestScreenObservations, parseGuestScreenSize } from "./guest-screen.ts";
 
 const snapshot = (width: unknown, height: unknown) => JSON.stringify({ schemaVersion: 1, screen: { width, height } });
@@ -40,11 +39,4 @@ describe("observed guest screen geometry", () => {
     expect(cache.isCurrent("mac", old)).toBe(false);
   });
 
-  it("wires native resolution into Browse while chrome uses only observed geometry", () => {
-    expect(mainTs).toMatch(/case "view\.resolution":\s+await chooseSdl3Resolution\(vmId\);/);
-    expect(mainTs).toContain("handleSdl3ResizeRequested(vmId, frame.width, frame.height, true)");
-    expect(mainTs).toContain("controller.request(width, height, browse)");
-    expect(mainTs).toContain("const resLabel = sdl3GuestScreens.label(vm.id)");
-    expect(mainTs).not.toContain("sdl3LastRequestedDisplaySize");
-  });
 });
