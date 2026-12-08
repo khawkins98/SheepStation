@@ -1732,8 +1732,6 @@ exec "$TEST_REAL_PYTHON" "$@"
             token = self.t / "shared/token0"
             owner, inode = (token / "owner").read_text(), token.stat().st_ino
             body = prefix + f'sleep 0.5; rm {running}/$$'
-            waiters = [self.start("shared", body, "--wait", "20", "--refuse-rc", "76",
-                                  "--status-lines") for _ in range(2)]
             # A real, test-owned flock makes the unchanged release refuse. Never
             # remove the residual token: production reclaim must authenticate it.
             fd = self.lock_dir(token)
@@ -1748,6 +1746,12 @@ exec "$TEST_REAL_PYTHON" "$@"
             self.assertTrue(state.startswith("Z"), "winner was not observed exited but unreaped")
             self.assertEqual(token.stat().st_ino, inode)
             self.assertEqual((token / "owner").read_text(), owner)
+            # Start waiter deadlines only after the intentional winner linger and
+            # zombie observation; that staging is not admission work. The winner
+            # stays unreaped and its exact claim remains,
+            # so a serial collector still blocks its first waiter on that zombie.
+            waiters = [self.start("shared", body, "--wait", "20", "--refuse-rc", "76",
+                                  "--status-lines") for _ in range(2)]
             fcntl.flock(fd, fcntl.LOCK_UN)
             # Put a waiting child first, as in the historical failing collection.
             rcs, errs = self.collect_racers([waiters[0], winner, waiters[1]])
