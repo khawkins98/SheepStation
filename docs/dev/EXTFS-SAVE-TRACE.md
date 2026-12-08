@@ -174,4 +174,6 @@ in the VM-on arm, including actual signed -43 lookup before a successful closed
 Delete. Its trace had zero overflow, unknown overflow, unmatched or pending
 records. The same package passed GUI readback after Restart and normal shutdown.
 See the [controlled oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
-Guest-saved VM-off and the complete final branch gate remain unmeasured.
+The later guest-saved VM-off arm passed the same 14 deletion cases with exact
+readback, normal Power and zero incomplete trace counts. The complete final
+branch gate remains unmeasured.

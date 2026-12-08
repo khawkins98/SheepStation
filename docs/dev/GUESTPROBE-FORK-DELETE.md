@@ -6,8 +6,9 @@ storage fix, app feature or live acceptance claim. Source base: `cf6c3a00`.
 The private `8f37d33e` package built and passed seven real 9.2.2/v02.28 Delete
 cases on each of HFS Work and Unix in the guest-controlled VM-on arm, with
 normal shutdown and stopped readback. The guard/probe production bodies are
-byte-identical to the integrated storage candidate. Guest-saved VM-off and the
-final combined-source observer gate remain **UNMEASURED**. See the
+byte-identical to the integrated storage candidate. The later guest-saved VM-off
+arm passed the same 14 cases, for 28 total across On/Off. The final combined-source
+observer gate remains **UNMEASURED**. See the
 [controlled results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
 
 ## Wire and target

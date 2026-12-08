@@ -99,3 +99,12 @@ queued Down → Up-with-motion sequence without an intervening held-motion repor
 See [trial M](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-combined-package-trial-m).
 The candidate is not integrated, and neither its initial button guard nor a
 successful USB transfer establishes the guest's consumed click coordinate.
+
+
+The subsequent private `0b8f66f8` candidate added an intervening physical-held
+motion report. Trial P still moved only 10 by 6 pixels without prepositioning,
+and 147 by 80 after prepositioning, compared with BF5's calibrated 189 by 99.
+A later document double-click also failed. Both owned guests shut down normally.
+These are observed partial movements, not proof of correct guest-consumed event
+positions. The candidate is rejected for promotion; all these pointer behavior
+experiments remain outside the PR. See the [final wrap-up](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#final-wrap-up-default-saved-vm-off-and-rejected-mouse-retest).

@@ -55,8 +55,10 @@ The later [deletion guard](EXTFS-DELETE-OPEN-GUARD.md) passed private GUI
 Save/close/reopen, Restart/readback and normal Power with exact host bytes. The
 [controlled VM-on oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix)
 also passed seven fork-deletion cases on each of Unix and startup Work. The
-guest-saved VM-off arm, automatic app opt-in and complete current code gate
-remain unmeasured. These results do not enable the switch.
+guest-saved VM-off arm subsequently passed the same 14 cases. Automatic app
+opt-in and the complete current code gate remain unmeasured. The corrected BF5
+ordinary default still showed Finder quitting before input in trial N. These
+results do not enable the switch.
 
 Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
 and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):

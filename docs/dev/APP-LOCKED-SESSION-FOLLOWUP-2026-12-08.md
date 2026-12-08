@@ -3,34 +3,32 @@
 ## Current result
 
 **The shared-file deletion guard and corrected mount volume-reference read are
-integrated.** Private builds using the experimental single-owner switch passed
-GUI Save/close/reopen, readback after Restart and normal shutdown with exact host
-bytes. The later [VM-on fork oracle](#controlled-fork-deletion-on-work-and-unix)
-passed seven actual Delete cases on each of HFS Work and Unix, including signed
-closed-file lookup and data/resource-fork refusals. The source bodies match the
-integrated storage change; the final branch-tip package and gate are pending.
+integrated.** Private builds with identical guard/probe bodies passed GUI
+Save/close/reopen, readback after Restart and normal shutdown with exact host
+bytes, using the experimental single-owner switch. Controlled deletion passed
+seven cases on each of HFS Work and Unix with guest virtual memory On and again
+with the guest's saved setting Off: **28 actual deletion cases**. These results
+do not qualify the ordinary default driver path.
 
-**The ordinary default path has not been retested after the mount correction.**
-Older default-path trials reproduced Finder's quit notice before input, including
-one before the supplementary driver opened. One normal shutdown timed out after
-90 seconds and needed confirmed Force Stop. Those outcomes belong to those
-older builds. Reading the correct two-byte volume reference could affect the
-failure, so retest the default before deciding whether the experimental
-single-driver path must be enabled. It remains off by default. Guest-saved VM-off
-and ordinary launch without an inherited switch also remain unmeasured.
+**The corrected ordinary default still fails.** Trial N reproduced Finder's
+quit notice before any guest input on BF5, after the mount correction. Normal
+shutdown timed out after 90 seconds and needed confirmed owned Force Stop.
+The single-owner prototype remains off by default. A separate app opt-in
+candidate is committed locally but is not included or live-validated here.
 
-**The separate mouse candidate is blocked.** First-click and double-click cases
-improved, but two real title-bar drags failed. That behavior change is not
-integrated; source review and a matched earlier-build comparison are in progress.
-The fresh participant's input/recovery failure is preserved separately from the
+**Mouse experiments are held back.** The 8f candidate failed two title-bar drags.
+The later 0b8 candidate moved only part of the requested distance and failed a
+subsequent document double-click. Neither behavior change is integrated.
+The fresh participant's input/recovery failure remains separate from the
 successful informed storage cases.
 
-Last complete code gate: `0dac7094`. Its observer gate passed 17/17. The newer
-`dbbea755` gate stopped at 14/15 on an extracted host-test compilation failure;
-the separate one-file repair passed all 27 host tests. That full gate remains
-failed. Fresh integrated guard/probe checks are queued normally behind another
-owned clean host measurement; no admission override is used. Documentation
-checks and the source parity review passed.
+Focused integrated checks passed: 35 Python tests (including 37 actual deletion
+producer cases), 29 guest-probe host API tests and 27 native host integration
+tests. The last complete code gate remains `0dac7094` (17/17). The newer
+`dbbea755` full gate remains failed at 14/15; the repaired host fixture passing
+27 tests does not turn that full gate into a pass. A fresh final branch package,
+full applicable gate, plain JIT check and final ordinary/golden journeys remain
+pending. The PR stays draft.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
@@ -923,3 +921,37 @@ reconnecting across installation/Assistant/target-boot phases; it is more than
 replacing one screenshot call. The older unused runner's `hmount` discriminator
 must also be removed before that path is used. Ordinary native-window installer
 testing and automatic golden-gate repair remain separate work.
+
+## Final wrap-up: default, saved VM Off and rejected mouse retest
+
+All evidence below is private under `app-overnight-20261207/`. The source cohorts
+are distinct; no final-tip app acceptance is inferred from these builds.
+
+- **N, BF5 ordinary default:** no inherited owner switch, Standard/256 MB,
+  guest VM On, no Work or CD. Finder quit before input; it remained visible after
+  90 seconds. Normal Power failed, then owned Force Stop settled. The retained
+  final lease and `default-gui-n-bf5cd8a3/n-root-final-failure-audit.json`
+  establish cleanup. This supersedes the earlier “default retest pending” status.
+- **N2, BF5 control:** with no Shared Folder, a prepositioned title-bar drag moved
+  about 189 by 99 pixels. An unpositioned drag failed. The participant then used
+  the guest Memory panel to save Off, shut down normally, cold-booted and verified
+  Off again without a pending-change notice. No forced VM-off environment was used.
+- **Saved-Off oracle, 8f:** fresh owned system and Work copies, Standard/256 MB,
+  single-owner switch enabled and guest-controlled VM Off throughout. All seven
+  deletion cases passed on each of Work and Unix, with exact stopped readback and
+  normal Power. Unix's three open-fork deletes returned -47; closed lookup -43
+  then allowed deletion. Trace overflow, unknown overflow, unmatched and pending
+  counts were all zero. Evidence:
+  `fork-delete-oracle-off-8f37d33e/runs/control-e589e4fb3bd54f508feacad41cb9417a/`,
+  including qualification, results and Root's independent final audit. Combined
+  with the earlier On arm, this is 28 cases, not 14 shared across the two states.
+- **P, 0b8 rejected mouse candidate:** two fresh copies, no Shared Folder,
+  Standard/256 MB and guest VM On. The unpositioned drag moved 10 by 6 pixels;
+  the prepositioned drag moved 147 by 80, short of BF5's 189 by 99 control.
+  File menu and Close worked, but the document double-click failed to reopen it.
+  Both guests shut down normally, with final leases, empty disk handles and
+  independent audit in `drag-gui-p-0b8f66f8/root-final-audit.json`. All 14 owned
+  UI-test Macs were stopped. This candidate is not included in the PR.
+
+The reusable [free-form testing guide](EXPLORATORY-APP-TESTING.md) records how to
+repeat the fresh-participant method without prescribing a deterministic route.

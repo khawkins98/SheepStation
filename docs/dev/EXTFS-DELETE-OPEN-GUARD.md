@@ -7,8 +7,8 @@ file whose data or resource fork is still open. The check runs before
 The guard is integrated. The private BF5 package passed one GUI Save/close/reopen
 and normal-shutdown case with exact stopped host bytes. The later private
 `8f37d33e` package passed readback after Restart and the VM-on controlled fork
-oracle described below. Automatic app opt-in, guest-saved VM-off and the final
-combined-source gate remain pending.
+oracle described below. A later guest-saved VM-off arm also passed all 14
+cases. Automatic app opt-in and the final combined-source gate remain pending.
 
 ## File Manager contract
 
@@ -89,5 +89,7 @@ refs with -47 refusals, then -43 lookup with successful removal and Delete 0.
 All result writebacks were observed. Its window had zero overflow, unknown
 overflow, unmatched or pending records. Stopped Work/Unix bytes and normal Power
 also passed. See the [bounded results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
-Guest-saved VM-off and full final gates remain unmeasured. The combined private
+The guest-saved VM-off arm subsequently passed the same 14 cases with normal
+Power, exact readback and zero incomplete trace counts: 28 cases across On/Off.
+Full final gates remain unmeasured. The combined private
 package's separate mouse changes failed dragging and are not integrated.

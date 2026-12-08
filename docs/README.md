@@ -70,6 +70,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
 | [`dev/BOOT-TEST-METHOD.md`](dev/BOOT-TEST-METHOD.md) | Reproducible procedure for testing boot configurations and debugging execution loops. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
+| [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing with fresh narrated subagents and a reusable participant prompt. |
 | [`dev/APP-LAUNCH-DOGFOOD-2026-12-07.md`](dev/APP-LAUNCH-DOGFOOD-2026-12-07.md) | Launch-roundup setup trials, simulated-participant notes, reproduced defects and retests. |
 | [`dev/APP-OVERNIGHT-STRESS-2026-12-07.md`](dev/APP-OVERNIGHT-STRESS-2026-12-07.md) | Overnight feature, SDL3, software and persistence stress campaign with coverage and evidence boundaries. |
 | [`dev/GUEST-REPORT-VOLUME-CAPACITY.md`](dev/GUEST-REPORT-VOLUME-CAPACITY.md) | Guest System Report capacity query, guest decimal formatting, live comparison and limits. |
