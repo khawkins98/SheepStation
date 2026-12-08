@@ -29,8 +29,11 @@ The newer prototype and its bounded results are recorded below and in
 [Shared Folder single-driver experiment](SHARED-FOLDER-SINGLE-OWNER.md).
 Its complete branch-tip gate has not passed: the `dbbea755` run ended 14/15
 after a test-fixture compilation failure. The separate repair passed all 27 host
-tests. Ordinary-app Shared Folder saving still fails; the later trace below
-records creation, writing and removal of the expected file.
+tests. The branch's ordinary-app Shared Folder saving still fails; the later
+trace below records creation, writing and removal of the expected file. A
+separate guard-only build has now passed one GUI Save/close/reopen/shutdown
+case, recorded under [trial K](#guard-only-gui-save-trial-k). That candidate is
+not yet integrated or fully qualified.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
@@ -717,9 +720,10 @@ measured. The diagnostic did not record the file payload itself while it existed
 Both independent reviewers identified a concrete handler mismatch: Apple's
 [PBHDelete contract, p. 2-189](https://developer.apple.com/library/archive/documentation/mac/pdf/Files/File_Manager.pdf#page=185)
 requires `fBsyErr` for an open file, while `fs_delete` proceeds directly to host
-removal. An isolated guard candidate is being prepared using the dispatch volume
-and resolved file ID. Its actual guest lookup, closed/open-fork deletion and GUI
-save/reopen acceptance are still pending; it is not yet a verified fix.
+removal. An isolated guard candidate uses the dispatch volume and resolved file
+ID. The later trial K establishes one live open-data-fork refusal and GUI
+save/reopen result. Controlled closed/open-fork deletion remains pending; this
+does not yet qualify the complete fix.
 
 Root cancelled the Open dialog and used the native Power → Shut Down command.
 The exact lease ended with exit zero and authentic POWERDOWN plus stable Shut
@@ -727,6 +731,56 @@ Down confirmation. Strict `lsof` found no remaining system-image handle. All
 seven UI test Macs were stopped. The frozen private `save-trace-gui-j-dbbea755/`
 packet contains action receipts, window captures, the 220-row save trace,
 pre/post host audits, final lease/launch/prefs/log and Root's final audit.
+
+## Guard-only GUI save trial K
+
+The private `bf5cd8a3` package contains only the open-file deletion guard on top
+of the previous production code. The newer mouse and guest-probe changes are
+excluded. Independent review cleared this build for a private live trial after
+37 actual-producer cases passed. Review also corrected the mount routine to
+read its signed 16-bit volume reference instead of the adjacent 32-bit word.
+The full branch gate has not run on this candidate.
+
+Through the ordinary app, Root duplicated the stopped Input Trace I Mac into
+**Delete Guard K** and selected a new host share in Settings. It used installed
+Mac OS 9.2.2/v02.28, Standard graphics, 256 MB, guest-controlled started VM and
+the experimental single-owner switch. There was no Work Disk or CD. The app,
+guest, slot lease, new system image, ROM and share were bound explicitly to the
+verified package. Unix appeared and its existing `Read me.txt` opened correctly.
+
+Root created a new SimpleText document containing `K-20261208-UNIX`, selected
+Unix in the Save dialog and saved as `k`. The first pointer click on Unix
+missed; a second stationary click selected it. This build does not contain the
+pending pointer behavior fix. The new file existed on the host with all **15
+exact bytes**, SHA-256
+`2d6fe1ceb0e9b868b34144d359acd8601cdf9c0185b7591e726510fb49b70178`.
+
+The trace was armed only after Unix and filename `k` were visible, then stopped
+before reopening. Delete call 36 resolved Unix VCB 11409776, FSID 25185 and
+CNID 30. The guest lookup returned an open data-fork reference, 534, matching
+the earlier successful Open call 18. The same Delete returned **-47
+(`fBsyErr`) with result writeback**, rather than removing the open file as in J.
+This is positive evidence from that call. The whole trace is **incomplete**:
+129 arrivals, six history records and 23 mutations, with zero ordinary
+overflow, unmatched or pending records, but 31 unknown-selector overflow
+events. It cannot exclude other unclassified activity.
+
+Root closed the document, reopened `k` through SimpleText's Open dialog and
+visually confirmed its exact text. Native Power → Shut Down completed normally,
+without Force Stop. The lease recorded exit zero and the log acknowledged
+authentic guest POWERDOWN. All eight UI test Macs were stopped; strict `lsof`
+found no handle to K's system image. The stopped host file still contained the
+same exact 15 bytes.
+
+The private `save-trace-gui-k-bf5cd8a3/` packet retains window captures, raw
+actions, the one-shot binding, sealed stop log, positive-call witness and
+`k-root-final-audit.json`. The trace SHA-256 is
+`f85375a84502c56f26d93cbcc236f8b0bb7231d07b95d491593603052525d795`.
+This passes **one ordinary Save/close/reopen/shutdown case**, not every Shared
+Folder operation. Closed deletion and separate data/resource/both-fork cases
+on real HFS and Unix, both guest VM settings, ordinary app opt-in and final
+combined-source gates remain unmeasured. The default-off prototype has not
+been enabled for ordinary app launches.
 
 ## Separate post-Finder write controls
 

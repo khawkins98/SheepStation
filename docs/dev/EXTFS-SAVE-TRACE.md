@@ -163,5 +163,10 @@ trial recorded creation, writing and deletion of the expected file, with unknown
 selector overflow limiting absence claims. The separate probe recorded exact
 bytes after normal Power, but its final context check did not qualify. See the
 [follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
-None of these observations establishes a Shared Folder save fix or a complete
-branch-tip gate pass.
+A later isolated guard-only package passed one ordinary SimpleText Save,
+close, reopen and normal-shutdown case with exact stopped host bytes. Its
+trace positively matched an open data fork and a -47 Delete refusal, while
+unknown-selector overflow still limits absence claims. See
+[trial K](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#guard-only-gui-save-trial-k).
+The guard is not yet integrated; controlled fork-deletion cases and a complete
+combined-source gate remain unmeasured.

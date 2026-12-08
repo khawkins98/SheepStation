@@ -82,6 +82,11 @@ Unix route/sampler/deferred-logger fixture passed. The ordinary emulator linked
 successfully as dirty-worktree compile feedback. That binary was not booted and
 is not an accepted runtime candidate. The later reviewed `dbbea755` package was
 built, hash-verified and used for the informed GUI J trial. Native trace data was
-collected there; its motion-commit comparison and timing cost remain unmeasured
-pending analysis. See the [follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
+collected there. Analysis found that the first Unix click sent its button-down
+while RawMouse was still at the previous target. A later successful motion
+report left a five-pixel horizontal residual without another correction. A
+second stationary click selected Unix. A completed USB report is not proof of
+the coordinate at which the guest consumed its button event, and there was no
+move-only counterfactual. Observer timing cost remains unmeasured. See the
+[follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
 No pointer behavior fix is included.
