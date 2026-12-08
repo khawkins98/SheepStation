@@ -1184,3 +1184,41 @@ ineligible. Three RPC cases passed on each host. Failed socket-send delivery is
 not established by this ordering proof. Original CI and intermediate rejection
 controls remain in `/Users/Shared/macemu/dumps/ci-fixture-races-20261208/` and
 `tool-39f6fb76-failed.log`. New eligible gates/CI are still required.
+## 05:44 checkpoint: memory trial failure and private harness refusal
+
+Fresh participant F created an independent installed-system duplicate, named
+Overnight Memory Trial, and selected 128 MB with Standard graphics. Two starts
+on the `07009107` bundle exited 134 before the participant observed a guest
+window. The leases were `20261208-052755.39222` and
+`20261208-052832.39998`. Both logs report an HLE translation refusal for
+`07ef4dc0`, followed by the deliberate no-flat-fallback fail-stop. This is not
+an established AppKit failure. F's first attempt is preserved separately from
+any informed continuation.
+
+Source diagnosis identifies the cached physical NKSystemInfo producer address
+being reread through logical translation after guest VM activation. A bounded
+physical-source repair and regression controls are under independent review;
+live acceptance remains pending. The 256 MB original profile is a separate
+control, not a one-variable RAM experiment: lease `20261208-053253.41851`
+reached visibly healthy Finder with all four remembered volumes and sampled
+DSErrCode zero. Its native Mute control changed from unchecked to checked and
+back, with the corresponding visible icon. Physical speaker output remains
+unmeasured. Native Power > Shut Down then completed normally with exit 0.
+
+The first private, hidden Shared Folder treatment refused at the aggregate
+mounted-volume qualification after three successful attachment replies. It
+did not reach its intended observation/shutdown window and does not reproduce
+the Finder failure or bus-error shutdown. Fresh NVRAM ownership and hidden
+SHM capture worked; passive OS samples observed the original control remaining
+foreground and no on-screen window belonging to the private processes. All
+known private processes exited; the private lease ended interrupted. The last
+viewed frame showed Mac OS startup. Exact aggregate replies were not preserved
+by that first harness version, so the failing volume is unknown. A private
+harness correction is being reviewed before any further treatment. Evidence:
+`extfs-private-baseline/runs/treatment-6913aac8f12944508b828b852770b163/`.
+
+Current-source CI passes Rust and frontend units, source contracts, docs audit
+and configure-addressing. Machine units exposed an undeclared diagnostic
+receipt printer in the lane-visibility audit; a narrow declaration correction
+is in progress. These results do not replace the required current-source local
+observer/JIT and product gates, which remain pending.
