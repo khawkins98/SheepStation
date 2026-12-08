@@ -1,4 +1,7 @@
 #include "host_ext_input.hpp"
+#include "../../../shared/include/native_pointer_trace.h"
+
+thread_local NsNativePointerToken ns_native_pointer_token = {};
 
 #include <limits.h>
 

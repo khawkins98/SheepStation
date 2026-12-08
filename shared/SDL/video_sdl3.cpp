@@ -76,6 +76,10 @@
 #include "sdl3_managed_controls.h"
 #include "adb.h"
 #include "ns_input_phase.h"
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+#include "native_pointer_trace.h"
+extern void NsNativePointerTraceDrain(void);
+#endif
 #include "motion_accumulator.h"
 #include "edge_release.h"
 #include "adb_keycodes.h"	// #570: Apple Extended Keyboard II left/right modifier codes
@@ -501,6 +505,10 @@ static bool vnc_input_trace = false;
 // Manual qualification traces only native events delivered to this emulator.
 // It does not install a host-global keyboard or mouse observer.
 static bool host_input_trace = false;
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+static bool native_pointer_trace = false;
+static std::atomic<uint64_t> native_pointer_sequence{1};
+#endif
 
 // Observer state belongs to this event-dispatch lane, not to the guest or USB
 // transport. Sequence association says which native motion preceded a button;
@@ -3861,6 +3869,9 @@ bool VideoInit(bool classic)
 	VNCServerInitFromPrefs();		// start the VNC server if vncserver=true (mirrors video_sdl2.cpp)
 	{ const char *e = getenv("NS_VNC_INPUT_TRACE"); vnc_input_trace = (e && e[0] && e[0] != '0'); }
 	{ const char *e = getenv("NS_HOST_INPUT_TRACE"); host_input_trace = (e && e[0] && e[0] != '0'); }
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+	{ const char *e = getenv("NS_NATIVE_POINTER_TRACE"); native_pointer_trace = ns_native_pointer_trace_enabled(e); }
+#endif
 
 	// Get screen mode from preferences
 	migrate_screen_prefs();
@@ -5482,6 +5493,9 @@ static void deliver_mouse_wheel(bool down)
 
 static void handle_events(void)
 {
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+	if (native_pointer_trace) NsNativePointerTraceDrain();
+#endif
 	release_locked_out_input();
 	handle_quit_dialog_choice();
 	SDL_Event events[10];
@@ -5689,7 +5703,19 @@ static void handle_events(void)
 					SDLVideoConvertHostPointToGuest(&target_x, &target_y);
 					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
 					                         false, target_x, target_y, true);
-					drv->mouse_moved(target_x, target_y);
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+					if (native_pointer_trace && event.motion.which != VNC_SYNTHETIC_INPUT_ID) {
+						uint64_t sequence = native_pointer_sequence.load(std::memory_order_relaxed);
+						while (sequence != UINT64_MAX && !native_pointer_sequence.compare_exchange_weak(
+							sequence, sequence + 1, std::memory_order_relaxed)) { }
+						if (sequence == UINT64_MAX) sequence = 0;
+						const NsNativePointerToken token = { sequence, event.motion.timestamp,
+							event.motion.windowID, event.motion.which, sequence != 0 };
+						NsNativePointerScope scope(token);
+						drv->mouse_moved(target_x, target_y);
+					} else
+#endif
+						drv->mouse_moved(target_x, target_y);
 					SDLVideoRecordAbsoluteMotionTrace(target_x, target_y);
 				}
 				break;

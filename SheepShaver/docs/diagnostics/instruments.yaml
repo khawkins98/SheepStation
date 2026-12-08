@@ -1342,6 +1342,18 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_NATIVE_POINTER_TRACE"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Literal-1, default-off native absolute SDL-to-USB provenance diagnostic. Scoped thread-local native sequence/window/device/event time is consumed by the ordinary USB route, and a fixed sink records already-sampled RawMouse, actual motion/button report bytes only after complete successful DMA, and later RawMouse samples. Capture has separate motion/other-commit, post-motion/other, changed/periodic/unknown budgets and final drop counts; up to 8 native targets, 500 architectural USB frames each, 800 rows total. Duplicate same-target native events never renew the window; untagged/relative/fallback/reset/port events end attribution. No input, button, report or guest-memory behavior is changed. See docs/dev/POINTER-INPUT-TRACE.md."
+    default: "off; only literal 1 enables"
+    output_marker: "[NATIVE-POINTER]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "Native absolute SDL dispatch into a configured NewWorld USB mouse; sampled under the OHCI region lock, printed outside it from periodic SDL service and exit"
+    blind_to: "No causal proof for individual packet origins or guest application click handling; relative/ADB/VNC/RPC routes are not native-target trials; unreadable samples, absent commits, exhausted budgets and stopped clocks do not prove zero motion"
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "target/sample/commit/duplicate/final records plus bounded summary; post_motion requires an actual committed motion packet and a later sampler invocation"
   - name: "NS_HOST_INPUT_TRACE"
     source_anchor: "shared/SDL/video_sdl3.cpp"
     purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff, independent USB button-route snapshots, and main-thread fullscreen toolbar metadata"

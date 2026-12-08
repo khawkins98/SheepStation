@@ -14,6 +14,7 @@
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
 #include "../../../shared/include/usb_hid_mouse.h"
+#include "../../../shared/include/native_pointer_trace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -121,6 +122,10 @@ static void test_hid_report_dma_transaction(void)
 		// Explicit configured-device fixture; enumeration is covered separately.
 		mouse.address = 3;
 		mouse.configured = 1;
+		NsPointerTrace trace = {};
+		NsNativePointerToken token = { 45, 1000, 7, 9, true };
+		ns_pointer_trace_target(&trace, &token, 200, -150, true, 0);
+		mouse.pointer_trace = &trace;
 		wr(&u, OHCI_HCCA, HCCA);
 		wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL | 0x04u);
 		for (unsigned i = 0; i < 32; ++i) le32(HCCA + i * 4u, ED);
@@ -143,6 +148,7 @@ static void test_hid_report_dma_transaction(void)
 			CHECK((get32(ED + 8u) & ~0xfu) == TD0);
 			CHECK(memcmp(&mouse, &before, sizeof mouse) == 0);
 			CHECK(mouse.reports_sent == 0 && mouse.button_queue.transitions_out == 0);
+			CHECK(trace.commits == 0 && trace.committed_report == 0);
 			if (failure == 1)
 				CHECK(g_dma[cbp - g_dma_base] == 1); // partial DMA is not report consumption
 		}
@@ -157,6 +163,13 @@ static void test_hid_report_dma_transaction(void)
 		CHECK(memcmp(g_dma + buffer - g_dma_base, expected_report, 3) == 0);
 		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
 		CHECK(mouse.reports_sent == 1 && mouse.button_queue.transitions_out == 1);
+		CHECK(trace.commits == 1 && trace.committed_report == 1);
+		const NsPointerTraceRecord &committed = trace.rows[trace.used - 1];
+		CHECK(committed.kind == NS_PTR_COMMIT && committed.report_length == 3);
+		CHECK(committed.buttons == expected_report[0] && committed.dx_byte == expected_report[1] &&
+		      committed.dy_byte == expected_report[2]);
+		CHECK(committed.pending_x == 200 && committed.pending_y == -150 &&
+		      committed.remaining_x == 73 && committed.remaining_y == -23);
 		CHECK(mouse.dx == 73 && mouse.dy == -23 && mouse.last_buttons == 1);
 		CHECK(u.tds_completed == 1);
 
@@ -169,6 +182,7 @@ static void test_hid_report_dma_transaction(void)
 		CHECK(memcmp(g_dma + buffer - g_dma_base, expected_report, 3) == 0);
 		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
 		CHECK(mouse.reports_sent == 2 && mouse.button_queue.transitions_out == 2);
+		CHECK(trace.commits == 2 && trace.committed_report == 2);
 		CHECK(mouse.dx == 0 && mouse.dy == 0 && mouse.last_buttons == 0);
 		CHECK(mouse.units_out == 350);
 
@@ -210,6 +224,38 @@ static void test_hid_report_dma_transaction(void)
 			CHECK(mouse.button_queue.overflow_dropped == dropped_before);
 			CHECK(mouse.reports_sent == reports_before + MOUSE_BUTTON_QUEUE_CAPACITY + 2);
 		}
+		wr(&u, OHCI_CMDSTATUS, OHCI_CMDSTATUS_HCR);
+		CHECK(!trace.active && mouse.pointer_trace == &trace);
+		CHECK(trace.rows[trace.used - 1].reason == NS_PTR_RESET);
+		// Ignored reset/disable requests do not create transport generations.
+		token.sequence = 46;
+		ns_pointer_trace_target(&trace, &token, 45, 88, true, 0);
+		const unsigned before_port = trace.generation;
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_CCS); // PES is already clear
+		CHECK(trace.active && trace.generation == before_port);
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_LSDA); // power off: real transition
+		CHECK(!trace.active);
+		token.sequence = 47;
+		ns_pointer_trace_target(&trace, &token, 50, 90, true, 0);
+		const unsigned unpowered = trace.generation;
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_PRS); // ignored while unpowered
+		CHECK(trace.active && trace.generation == unpowered && mouse.pointer_trace == &trace);
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_PPS);
+		wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_PRS); // actual initialized HID reset
+		CHECK(!trace.active && mouse.pointer_trace == &trace && mouse.configured == 0);
+		CHECK(trace.rows[trace.used - 1].reason == NS_PTR_PORT);
+		wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL);
+		for (unsigned tick = 0; tick < 10; ++tick) UsbOhciFrameTick(&u);
+		mouse.address = 3; mouse.configured = 1;
+		token.sequence = 48;
+		ns_pointer_trace_target(&trace, &token, 60, 100, true, 0);
+		wr(&u, OHCI_HCCA, HCCA); wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL | 0x04u);
+		for (unsigned slot = 0; slot < 32; ++slot) le32(HCCA + slot * 4u, ED);
+		usb_hid_mouse_motion(&mouse, 1, 3);
+		put_td(TD0, 0x03140000u, buffer, tail, buffer + 7u); put_ed(ed_control, TD0, tail, 0);
+		UsbOhciFrameTick(&u);
+		CHECK(trace.commits == 1 && trace.rows[trace.used - 1].kind == NS_PTR_COMMIT);
+		CHECK(trace.rows[trace.used - 1].dx_byte == 1 && trace.rows[trace.used - 1].dy_byte == 3);
 	}
 }
 

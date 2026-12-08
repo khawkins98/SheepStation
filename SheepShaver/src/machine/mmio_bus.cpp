@@ -169,12 +169,14 @@ static inline bool mmio_region_lock_destroy(mmio_region_lock_t *l)
 	return true;
 }
 static inline void mmio_region_lock(mmio_region_lock_t *l) { os_unfair_lock_lock(l); }
+static inline bool mmio_region_trylock(mmio_region_lock_t *l) { return os_unfair_lock_trylock(l); }
 static inline void mmio_region_unlock(mmio_region_lock_t *l) { os_unfair_lock_unlock(l); }
 #else
 typedef pthread_mutex_t mmio_region_lock_t;
 static inline void mmio_region_lock_init(mmio_region_lock_t *l) { pthread_mutex_init(l, NULL); }
 static inline bool mmio_region_lock_destroy(mmio_region_lock_t *l) { return pthread_mutex_destroy(l) == 0; }
 static inline void mmio_region_lock(mmio_region_lock_t *l) { pthread_mutex_lock(l); }
+static inline bool mmio_region_trylock(mmio_region_lock_t *l) { return pthread_mutex_trylock(l) == 0; }
 static inline void mmio_region_unlock(mmio_region_lock_t *l) { pthread_mutex_unlock(l); }
 #endif
 
@@ -961,6 +963,15 @@ bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
 	int i = MMIOBusLookup(addr);
 	if (i < 0) return false;
 	mmio_region_lock(&regions[i].lock);
+	fn(opaque);
+	mmio_region_unlock(&regions[i].lock);
+	return true;
+}
+
+bool MMIOBusTryWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
+{
+	const int i = MMIOBusLookup(addr);
+	if (i < 0 || !mmio_region_trylock(&regions[i].lock)) return false;
 	fn(opaque);
 	mmio_region_unlock(&regions[i].lock);
 	return true;

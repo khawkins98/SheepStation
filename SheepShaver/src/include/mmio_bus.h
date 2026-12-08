@@ -224,6 +224,10 @@ extern void mmio_span_census_set_for_test(int on);
 // (fn not called) if no region owns addr. Lock-order rule: fn may take the
 // scheduler queue mutex (device -> queue), never the reverse.
 extern bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque);
+// Capture-only frontend observers must not wait behind guest CPU/DMA work.
+// Returns false without invoking fn when absent or busy. Callback rules and
+// registration lifetime are the same as WithRegion: short, no I/O/nested locks.
+extern bool MMIOBusTryWithRegion(uint32_t addr, void (*fn)(void *), void *opaque);
 
 // Telemetry: per-region atomic counters.
 struct MMIORegionStats {

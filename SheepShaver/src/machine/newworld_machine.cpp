@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "newworld_machine.h"
+#include "../../../shared/include/native_pointer_trace.h"
 #include "event_sched.h"
 
 static const uint32_t kSccCore99Base = 0xF3012000u;
@@ -309,7 +310,9 @@ bool NewWorldMachine::ConfigureUSB(const NewWorldUSBConfig &config)
 		return false;
 	usb_config_ = config;
 	usb_configured_ = true;
-	ResetUSB();
+	// Cold construction precedes HostMouseBind and SDL service. No observer or
+	// host mouse producer can enter this device until publication finishes.
+	ResetUSBState();
 	return true;
 }
 
@@ -317,13 +320,47 @@ void NewWorldMachine::ResetUSB()
 {
 	if (!usb_configured_ || !usb_config_.enabled)
 		return;
+	if (usb_config_.pointer_trace && producers_configured_) {
+		// VideoPauseForRestart excludes SDL, but RPC HostMouseMoved uses another
+		// pthread. Serialize the entire reset, including HID zero/rebind, with it.
+		if (producer_config_.locked_call(USB_OHCI_CORE99_BASE, USBPointerResetLocked, this))
+			return;
+		// A failed locked_call executes no callback. Preserve the required reset
+		// exactly once, but permanently refuse diagnostic attribution afterwards.
+		// Production supplies WithRegion; refusal is not an observed reset epoch.
+		if (!usb_config_.pointer_trace->unavailable)
+			fprintf(stderr, "[NATIVE-POINTER] UNMEASURED warm-reset-lock-unavailable\n");
+		ResetUSBState(true);
+		return;
+	}
+	ResetUSBState();
+}
+
+void NewWorldMachine::USBPointerResetLocked(void *opaque)
+{
+	static_cast<NewWorldMachine *>(opaque)->ResetUSBState();
+}
+
+void NewWorldMachine::ResetUSBState(bool trace_unavailable)
+{
+	if (!usb_configured_ || !usb_config_.enabled)
+		return;
+	const uint16_t prior_frame = usb_config_.pointer_trace
+		? (uint16_t)UsbOhciFrameNumber(&usb_ohci_) : 0;
+	if (usb_config_.pointer_trace) {
+		ns_pointer_trace_invalidate(usb_config_.pointer_trace,
+			trace_unavailable ? NS_PTR_RESET_UNAVAILABLE : NS_PTR_RESET, prior_frame);
+		if (trace_unavailable) usb_config_.pointer_trace->unavailable = true;
+	}
 	UsbOhciReset(&usb_ohci_, USB_OHCI_CORE99_BASE,
 	             usb_config_.now_ns, usb_config_.clock_opaque);
 	UsbOhciSetProducerTrace(&usb_ohci_, usb_config_.producer_trace_enabled);
 	UsbOhciBindMemory(&usb_ohci_, usb_config_.memory,
 	                  usb_config_.memory_opaque);
-	if (usb_config_.hid_mouse_enabled)
+	if (usb_config_.hid_mouse_enabled) {
 		UsbOhciBindHidMouse(&usb_ohci_, &usb_hid_mouse_, 0);
+		usb_hid_mouse_.pointer_trace = usb_config_.pointer_trace;
+	}
 	if (usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) {
 		UsbMassStorageReset(&usb_mass_storage_, &usb_mass_storage_backend_);
 		UsbOhciBindMassStorage(&usb_ohci_, &usb_mass_storage_, 1);

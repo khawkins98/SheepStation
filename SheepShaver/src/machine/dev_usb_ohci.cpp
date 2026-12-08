@@ -15,6 +15,7 @@
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
 #include "../../../shared/include/usb_hid_mouse.h"
+#include "../../../shared/include/native_pointer_trace.h"
 #include <string.h>
 
 /* The controller unit test has no CPU or guest address space.  Production's strong
@@ -276,7 +277,13 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 			return TD_NAK;
 		}
 		if (!td_buffer_access(u, cbp, be, buf, (size_t)n, 1)) return TD_BAD;
+		const int32_t pending_x = m->dx, pending_y = m->dy;
 		*m = staged;
+		// Capture only the bytes whose complete report-buffer DMA succeeded.
+		// No guest reads, allocation or logging are permitted under this lock.
+		if (m->pointer_trace)
+			ns_pointer_trace_commit(m->pointer_trace, buf, (unsigned)n, m->reports_sent,
+				pending_x, pending_y, m->dx, m->dy, (uint16_t)UsbOhciFrameNumber(u));
 		*actual = (size_t)n;
 		return TD_ACK;
 	}
@@ -711,6 +718,10 @@ void UsbOhciSetPortConnected(UsbOhci *u, unsigned port,
 	const uint32_t bit = 1u << port;
 	uint32_t *p = &u->portstatus[port];
 	const bool was_connected = (*p & OHCI_PORT_CCS) != 0;
+	if (!connected && was_connected && u->hid_mouse && port == u->hid_mouse_port &&
+	    ((UsbHidMouse *)u->hid_mouse)->pointer_trace)
+		ns_pointer_trace_invalidate(((UsbHidMouse *)u->hid_mouse)->pointer_trace,
+			NS_PTR_PORT, (uint16_t)UsbOhciFrameNumber(u));
 	if (connected) {
 		u->connected_mask |= bit;
 		*p |= OHCI_PORT_CCS | OHCI_PORT_PPS;
@@ -865,6 +876,9 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			void *memory_opaque = u->memory_opaque;
 			void *hid_mouse = u->hid_mouse;
 			const unsigned hid_mouse_port = u->hid_mouse_port;
+			if (hid_mouse && ((UsbHidMouse *)hid_mouse)->pointer_trace)
+				ns_pointer_trace_invalidate(((UsbHidMouse *)hid_mouse)->pointer_trace,
+					NS_PTR_RESET, (uint16_t)UsbOhciFrameNumber(u));
 			void *mass_storage = u->mass_storage;
 			const unsigned mass_storage_port = u->mass_storage_port;
 			const bool producer_trace_enabled = u->producer_trace_enabled;
@@ -1039,6 +1053,9 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			 * FrameTick later enables the port and publishes PRSC. */
 			if (v & OHCI_PORT_CCS) {              /* ClearPortEnable */
 				if (*p & OHCI_PORT_PES) {
+					if (u->hid_mouse && port == u->hid_mouse_port && ((UsbHidMouse *)u->hid_mouse)->pointer_trace)
+						ns_pointer_trace_invalidate(((UsbHidMouse *)u->hid_mouse)->pointer_trace,
+							NS_PTR_PORT, (uint16_t)UsbOhciFrameNumber(u));
 					*p &= ~OHCI_PORT_PES;
 					*p |= OHCI_PORT_PESC;
 					ohci_latch_rhsc(u);
@@ -1046,14 +1063,23 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			}
 			if ((v & OHCI_PORT_PES) && (*p & OHCI_PORT_CCS)) { /* SetPortEnable */
 				if (!(*p & OHCI_PORT_PES)) {
+					if (u->hid_mouse && port == u->hid_mouse_port && ((UsbHidMouse *)u->hid_mouse)->pointer_trace)
+						ns_pointer_trace_invalidate(((UsbHidMouse *)u->hid_mouse)->pointer_trace,
+							NS_PTR_PORT, (uint16_t)UsbOhciFrameNumber(u));
 					*p |= OHCI_PORT_PES | OHCI_PORT_PESC;
 					u->port_enables++;
 					ohci_latch_rhsc(u);
 				}
 			}
 			if ((v & OHCI_PORT_PRS) && (*p & OHCI_PORT_CCS) && (*p & OHCI_PORT_PPS)) {
-				if (u->hid_mouse != NULL && u->hid_mouse_port == port)
-					usb_hid_mouse_reset((UsbHidMouse *)u->hid_mouse);
+				if (u->hid_mouse != NULL && u->hid_mouse_port == port) {
+					UsbHidMouse *mouse = (UsbHidMouse *)u->hid_mouse;
+					NsPointerTrace *trace = mouse->pointer_trace;
+					if (trace) ns_pointer_trace_invalidate(trace, NS_PTR_PORT,
+						(uint16_t)UsbOhciFrameNumber(u));
+					usb_hid_mouse_reset(mouse);
+					mouse->pointer_trace = trace;
+				}
 				if (u->mass_storage != NULL && u->mass_storage_port == port) {
 					UsbMassStorage *s = (UsbMassStorage *)u->mass_storage;
 					UsbMassStorageReset(s, &s->backend);
@@ -1066,6 +1092,10 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			}
 			if (v & OHCI_PORT_PPS)  *p |= OHCI_PORT_PPS;   /* SetPortPower */
 			if (v & OHCI_PORT_LSDA) {                       /* ClearPortPower */
+				if ((*p & (OHCI_PORT_PPS | OHCI_PORT_PES | OHCI_PORT_PSS | OHCI_PORT_PRS)) &&
+				    u->hid_mouse && port == u->hid_mouse_port && ((UsbHidMouse *)u->hid_mouse)->pointer_trace)
+					ns_pointer_trace_invalidate(((UsbHidMouse *)u->hid_mouse)->pointer_trace,
+						NS_PTR_PORT, (uint16_t)UsbOhciFrameNumber(u));
 				*p &= ~(OHCI_PORT_PPS | OHCI_PORT_PES | OHCI_PORT_PSS | OHCI_PORT_PRS);
 				u->port_reset_frames[port] = 0;
 			}
