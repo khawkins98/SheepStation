@@ -17,8 +17,9 @@ class SDL3MainSyncTest(unittest.TestCase):
         subprocess.run([str(ROOT / 'SheepShaver/tools/ns-measurement-lease.sh'), 'wait'],
                        check=True, timeout=30)
         source = SOURCE.read_text()
-        start = source.index('template <typename Fn>\nstatic bool run_sdl_main_sync(Fn &&fn)\n{')
-        cls.body = source[start:source.index('\n}', start) + 2]
+        start = source.index('static std::atomic<uint64_t> g_sdl_main_sync_inactive_refusals{0};')
+        fn_start = source.index('template <typename Fn>\nstatic bool run_sdl_main_sync(Fn &&fn)\n{', start)
+        cls.body = source[start:source.index('\n}', fn_start) + 2]
         cls.directory = tempfile.TemporaryDirectory(prefix='sdl3-main-sync-')
         cls.addClassCleanup(cls.directory.cleanup)
         cls.binary = cls.compile_body(cls.body, 'production')
@@ -72,6 +73,54 @@ class SDL3MainSyncTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, 'late callback touched an expired callable')
         self.assertTrue('AddressSanitizer' in result.stderr or 'live_tokens' in result.stderr,
                         result.stdout + result.stderr)
+
+    def test_inactive_worker_refusal_log_is_rate_limited(self):
+        driver = FIXTURE.read_text().split('int main(', 1)[0] + r'''
+int main() {
+    active = false;
+    std::thread w1([] {
+        for (int i = 0; i < 10; ++i) {
+            assert(!run_sdl_main_sync([] { ++fn_calls; }));
+            assert(!run_sdl_main_sync([] { fn_calls += 2; }));
+        }
+    });
+    w1.join();
+    assert(fn_calls == 0 && queue_calls == 0);
+    active = true;
+    std::thread w2([] {
+        assert(run_sdl_main_sync([] { assert(SDL_IsMainThread()); ++fn_calls; }));
+    });
+    consume_on_main();
+    w2.join();
+    assert(fn_calls == 1 && queue_calls == 1);
+    active = false;
+    std::thread w3([] {
+        for (int i = 0; i < 5; ++i) {
+            assert(!run_sdl_main_sync([] { ++fn_calls; }));
+        }
+    });
+    w3.join();
+    assert(fn_calls == 1);
+    printf("PASS rate-limit\n");
+}
+'''
+        cpp = Path(self.directory.name) / 'rate_limit.cpp'
+        binary = Path(self.directory.name) / 'rate_limit'
+        cpp.write_text(driver.replace('@PRODUCTION@', self.body))
+        build = subprocess.run(
+            ['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
+             '-fsanitize=address', '-fno-omit-frame-pointer', str(cpp), '-o', str(binary)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS rate-limit', result.stdout)
+        self.assertEqual(
+            result.stderr.count('[VIDEO] main-thread call refused: SDL main loop inactive on worker'),
+            2,
+            result.stderr,
+        )
+        self.assertIn('19 additional inactive worker call(s) refused', result.stderr)
 
 
 if __name__ == '__main__':

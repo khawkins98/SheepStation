@@ -1529,8 +1529,6 @@ static int16 fs_volume_mount(uint32 pb)
 #endif
 	uint32 vcb = ReadMacInt32(fs_data + fsReturn + 2);
 	D(bug("  UTAllocateVCB() returned %d, vcb %08lx, size %d\n", r.d[0], vcb, sysVCBLength));
-	if (r.d[0] & 0xffff)
-		return (int16)r.d[0];
 
 	/* #1958/#2871: the VCB came back from guest code.  Prove all VCB fields
 	 * (including the 28-byte name at vcbVN) resolve BEFORE writing any of them;
@@ -2859,7 +2857,7 @@ static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
 	if (result == fnfErr) return ref == 0 && r.a[0] == 0 ? noErr : paramErr;
 	if (result != noErr) return result;
 	const uint32 fcb = r.a[0];
-	if (!ref || !extfs_delete_record_ok(fcb, fcbVPtr + 4) ||
+	if (ref <= 0 || !extfs_delete_record_ok(fcb, fcbVPtr + 4) ||
 	    ReadMacInt32(fcb + fcbFlNm) != cnid || ReadMacInt32(fcb + fcbVPtr) != vcb)
 		return paramErr;
 	// UTLocateFCB returns the first matching file+volume, regardless of fork.

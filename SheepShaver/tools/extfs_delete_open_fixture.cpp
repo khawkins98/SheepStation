@@ -29,11 +29,14 @@ static constexpr unsigned AL_BLK_SIZE = 512, CLUMP_SIZE = 8192;
 #define EXTFS_SITE(x) 0
 #define EXTFS_VCB_EXTENT (vcbDirCnt + 4)
 static struct stat root_stat;
+#if defined __APPLE__ && defined __MACH__
+// Used only by fs_volume_mount()'s Apple creation-date branch.
 static const char *RootPath = "/unused";
+static uint32 get_creation_time(const char *) { return 0; }
+#endif
 static const char VOLUME_NAME[28] = {4, 'U', 'n', 'i', 'x'};
 static uint32 next_cnid = 16;
 static uint32 TimeToMacTime(time_t value) { return uint32(value); }
-static uint32 get_creation_time(const char *) { return 0; }
 static bool extfs_fields_ok(int, uint32 p, uint32 n, int) { return uint64(p) + n <= 4096; }
 static uint8 memory[4096];
 static bool forbid_reads, unreadable;
@@ -217,6 +220,7 @@ int main(int argc, char **argv) {
     init(); WriteMacInt16(128 + vcbFSID, 0); check(paramErr, false); assert(calls == 0);
     init(); nil_success = true; check(paramErr, false);
     init(); opens = {{128, 42, 256, 0, false}}; check(paramErr, false);
+    init(); opens = {{128, 42, 256, -5, false}}; check(paramErr, false);
     init(); opens = {df}; bad_pointer = true; check(paramErr, false);
     init(); unreadable_after = true; check(paramErr, false);
     init(); incomplete = true; check(paramErr, false);

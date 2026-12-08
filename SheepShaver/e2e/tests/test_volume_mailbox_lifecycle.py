@@ -43,7 +43,8 @@ using uint64 = uint64_t; using uint32 = uint32_t; using int16 = int16_t;
 """]
         for marker in ("enum NsVolumeOutcome", "struct NsVolumeResult"):
             pieces.append(declaration(header, marker) + ";\n")
-        for marker in ("enum NsVolumeRequestKind", "struct NsVolumeRequest"):
+        for marker in ("enum NsVolumeRequestKind", "struct NsVolumeRequest",
+                       "struct NsProbeHeldFork"):
             pieces.append(declaration(source, marker) + ";\n")
         pieces.append("""
 static const int NS_VOL_SLOTS = 4;
@@ -56,6 +57,8 @@ static uint32 ns_vol_boot_generation = 1;
 static int ns_vol_mount_slot = -1;
 static int16 ns_vol_pending_mount = 0;
 static NsVolumeResult ns_vol_mount_result;
+static NsProbeHeldFork ns_probe_held[2];
+static bool ns_probe_uncertain_ref = false;
 static void ns_vol_lifecycle(const NsVolumeRequest &, int, const char *) {}
 """)
         for marker in ("static void ns_vol_request(", "static void ns_vol_complete(",

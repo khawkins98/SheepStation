@@ -166,6 +166,47 @@ int main(){
  call(4);sigusr1_handler(0);sighup_handler(0);e2e_reset_shutdown_state();
  assert(s_shutdown_phase==IDLE&&!host_shutdown_requested&&!host_restart_requested&&!host_quiet);
  call();assert(count(true,0x7f)==1);
+ // Save-Cancel recovery: Finder's Shut Down dialog is confirmed (s_returns_sent==1),
+ // then SimpleText raises "Save changes?" while PH_VERIFY is running. PH_VERIFY
+ // must recognize Finder's dialog cleared (releasing host quiet audio) and enter
+ // PH_DONE instead of bouncing to WAIT. While Save is up, retries stay discarded.
+ // After the user clicks Cancel and the guest runs modal-free for 60 guest ticks
+ // without OP_POWEROFF/RESET, PH_DONE never auto-retries, but a new explicit host
+ // Shut Down succeeds cleanly.
+ fresh();sigusr1_handler(0);call();release();ready();
+ assert(s_shutdown_phase==VERIFY&&s_returns_sent==1&&host_quiet&&count(true,0x24)==1);
+ modal("SimpleText",false);title(0x9028,"Save");ticks(200);call(30);
+ assert(s_shutdown_phase==DONE&&!host_quiet&&!s_done_quiesced);
+ ticks(400);call(5);assert(!s_done_quiesced);
+ sigusr1_handler(0);call();assert(s_shutdown_phase==DONE&&count(true,0x7f)==1&&!host_shutdown_requested);
+ w(0x9d6,0,4);ticks(500);call();assert(!s_done_quiesced);
+ ticks(559);call();assert(!s_done_quiesced);
+ ticks(560);call();assert(s_shutdown_phase==DONE&&s_done_quiesced);
+ call(10);assert(count(true,0x7f)==1&&action_downs==1); // never auto-retries on its own
+ sigusr1_handler(0);call();
+ assert(s_shutdown_phase==HOLD&&s_action_kind==0&&count(true,0x7f)==2&&!s_done_quiesced&&s_returns_sent==0);
+ call(4);assert(!power_held&&count(false,0x7f)==2&&s_shutdown_phase==WAIT);
+ modal("Finder",true);ticks(600);call();call();ticks(630);call();
+ assert(s_shutdown_phase==VERIFY&&s_returns_sent==1&&action_downs==2&&count(true,0x24)==2);
+ // Delayed dismissal after PH_VERIFY bounced to WAIT (authentic dialog still up
+ // at tick 30, then cleared): WAIT routes to PH_DONE and Save-Cancel still recovers.
+ fresh();sigusr1_handler(0);call();release();ready();call(30);
+ assert(s_shutdown_phase==WAIT&&s_returns_sent==1);
+ w(0x9d6,0,4);call(31);assert(s_shutdown_phase==DONE&&!host_quiet&&!s_done_quiesced);
+ ticks(700);call();ticks(760);call();assert(s_done_quiesced);
+ // Once quiesced, an unrelated later modal does not re-wedge explicit Restart,
+ // but lifecycle acknowledgement and generation reset still remain authoritative.
+ modal("PageSetup",false);title(0x9028,"OK");call();assert(s_done_quiesced);
+ power_off_requested=true;sighup_handler(0);call();
+ assert(s_shutdown_phase==DONE&&count(true,0x7f)==1&&!host_restart_requested);
+ power_off_requested=false;sighup_handler(0);call();
+ assert(s_shutdown_phase==HOLD&&s_action_kind==1&&count(true,0x7f)==2);
+ call(4);assert(!power_held&&count(false,0x7f)==2);
+ // Quiesced PH_DONE still retires a queued signal on generation reset.
+ fresh();sigusr1_handler(0);call();release();ready();w(0x9d6,0,4);call(30);
+ ticks(800);call();ticks(860);call();assert(s_shutdown_phase==DONE&&s_done_quiesced);
+ sigusr1_handler(0);e2e_reset_shutdown_state();call();
+ assert(s_shutdown_phase==IDLE&&!host_shutdown_requested&&!s_done_quiesced);
  puts("production power request retry: PASS");
 }
 '''
@@ -179,6 +220,8 @@ class PowerRequestRetry(unittest.TestCase):
         main = (ROOT / "src/Unix/main_unix.cpp").read_text()
         mutants = {
             "confirmed-wait": ("const bool preconfirm = s_returns_sent == 0 &&", "const bool preconfirm ="),
+            "unquiesced-done": ("const bool postconfirm_quiesced = s_shutdown_phase == PH_DONE && s_done_quiesced;",
+                                "const bool postconfirm_quiesced = s_shutdown_phase == PH_DONE;"),
             "short-hold": ("if (++s_shutdown_counter < 4)", "if (++s_shutdown_counter < 3)"),
             "manual-pause": ("s_shutdown_phase == PH_WAIT_DIALOG || s_shutdown_phase == PH_SETTLE_DIALOG)",
                              "s_shutdown_phase == PH_WAIT_DIALOG || s_shutdown_phase == PH_SETTLE_DIALOG || s_shutdown_phase == PH_PAUSED)"),

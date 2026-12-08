@@ -1339,6 +1339,13 @@ static uint32 s_settle_foreign = 0;
 static int s_returns_sent = 0;
 static int s_action_kind = 0; // 0 = shutdown (Return), 1 = restart ('R')
 static ns_shutdown::Dwell s_dialog_dwell;
+// Post-confirm quiesce dwell in PH_DONE: once the guest runs modal-free for 60
+// guest ticks (~1s) without acknowledging OP_POWEROFF/RESET (e.g. user clicked
+// Cancel on an app's Save dialog), allow a future EXPLICIT host request to
+// start a fresh attempt while never auto-retrying on our own.
+static bool s_done_dwell_active = false;
+static uint32 s_done_dwell_start = 0;
+static bool s_done_quiesced = false;
 
 /* #2560: quiet shutdown gate (default-on, opt-out via NS_QUIET_SHUTDOWN=0).
  *
@@ -1403,6 +1410,9 @@ static void e2e_clear_shutdown_state(void)
 	memset(s_dialog_owner, 0, sizeof(s_dialog_owner));
 	s_settle_foreign = 0;
 	s_dialog_dwell.reset();
+	s_done_dwell_active = false;
+	s_done_dwell_start = 0;
+	s_done_quiesced = false;
 }
 
 static void e2e_reset_shutdown_state(void)
@@ -1996,13 +2006,18 @@ static void e2e_check_host_shutdown(void)
 
 	if ((host_restart_requested || host_shutdown_requested) && s_shutdown_phase != PH_IDLE) {
 		// Phase alone is insufficient: VERIFY can return to WAIT after an
-		// action key. Only an unconfirmed attempt may be explicitly replaced;
+		// action key. Only an unconfirmed attempt, or a post-confirm PH_DONE
+		// that has quiesced modal-free without guest shutdown/RESET (such as
+		// after cancelling an app's Save dialog), may be explicitly replaced;
 		// disappearance alone never authorizes another Power press or a key.
 		const bool preconfirm = s_returns_sent == 0 &&
 			(s_shutdown_phase == PH_WAIT_DIALOG || s_shutdown_phase == PH_SETTLE_DIALOG);
-		if (preconfirm) {
-			fprintf(stderr, "[BOOT] explicit host power request supersedes unconfirmed "
-			        "attempt phase=%d old=%s new=%s\n", s_shutdown_phase,
+		const bool postconfirm_quiesced = s_shutdown_phase == PH_DONE && s_done_quiesced;
+		if (preconfirm || postconfirm_quiesced) {
+			fprintf(stderr, "[BOOT] explicit host power request supersedes %s "
+			        "attempt phase=%d old=%s new=%s\n",
+			        postconfirm_quiesced ? "quiesced post-confirm" : "unconfirmed",
+			        s_shutdown_phase,
 			        s_action_kind ? "restart" : "shutdown",
 			        host_restart_requested ? "restart" : "shutdown");
 			e2e_clear_shutdown_state();
@@ -2094,6 +2109,20 @@ static void e2e_check_host_shutdown(void)
 	switch (s_shutdown_phase) {
 	case PH_WAIT_DIALOG:		// gate on the authentic guest dialog becoming actionable
 		if (dialog_up) {
+			// If we returned from PH_VERIFY after confirming once, only an
+			// authentic Shut Down/Restart modal warrants re-settling; a
+			// different app's modal (e.g. SimpleText "Save changes?") means
+			// Finder's dialog already cleared. Route through PH_VERIFY to
+			// emit the cleared transition and release quiet-shutdown audio.
+			if (s_returns_sent > 0) {
+				ns_shutdown::Target reconfirm_target;
+				if (!ns_shutdown::probe(e2e_read_bytes, fw, dialog_items, dialog_default,
+				                        s_action_kind == 1, reconfirm_target)) {
+					s_shutdown_phase = PH_VERIFY;
+					s_shutdown_counter = 29;
+					break;
+				}
+			}
 			// WindowRecord.kind becomes movable-modal before Finder finishes building
 			// the DITL/control list. Confirming on that first edge can dismiss the
 			// half-constructed dialog without ever calling _ShutDown. Require the
@@ -2109,6 +2138,16 @@ static void e2e_check_host_shutdown(void)
 			s_dialog_dwell.reset();
 			s_shutdown_phase = PH_SETTLE_DIALOG;
 			s_shutdown_counter = 0;
+			break;
+		}
+		// Post-confirm WAIT only exists to re-confirm a dialog that was still up
+		// at PH_VERIFY tick 30. If it stays absent across 30 idle callbacks (not
+		// a single foreign-process slice), finish via PH_VERIFY -> PH_DONE.
+		if (s_returns_sent > 0) {
+			if (++s_shutdown_counter >= 30) {
+				s_shutdown_phase = PH_VERIFY;
+				s_shutdown_counter = 29;
+			}
 			break;
 		}
 		// Never send a key to a hidden/half-constructed record. A wrapper timeout is an
@@ -2154,7 +2193,7 @@ static void e2e_check_host_shutdown(void)
                     s_shutdown_counter, s_dialog_dwell.samples);
             fflush(stderr);
             quiet_shutdown_cleanup();
-            s_shutdown_phase = PH_WAIT_DIALOG;
+            s_shutdown_phase = s_returns_sent > 0 ? PH_DONE : PH_WAIT_DIALOG;
             s_shutdown_counter = 0;
             s_dialog_dwell.reset();
             break;
@@ -2215,10 +2254,16 @@ static void e2e_check_host_shutdown(void)
 	}
 	case PH_PAUSED:				// guest UI remains authoritative; VNC supplies real input
 		break;
-	case PH_VERIFY:				// if the dialog didn't clear, the keystroke didn't take -> resend
+	case PH_VERIFY: {			// if the dialog didn't clear, the keystroke didn't take -> resend
 		if (++s_shutdown_counter < 30)		// retry cadence in idle callbacks; not a half-second guarantee
 			break;
-		if (dialog_up && s_returns_sent < 4) {
+		// Only re-send when the authentic Shut Down/Restart modal is still up;
+		// an app's "Save changes?" modal means Finder's dialog already cleared.
+		ns_shutdown::Target still_target;
+		const bool shutdown_modal = dialog_up &&
+			ns_shutdown::probe(e2e_read_bytes, fw, dialog_items, dialog_default,
+			                   s_action_kind == 1, still_target);
+		if (shutdown_modal && s_returns_sent < 4) {
 			fprintf(stderr, "[BOOT] dialog still modal; re-sending action key\n");
 			fflush(stderr);
 			s_shutdown_phase = PH_WAIT_DIALOG; s_shutdown_counter = 0;
@@ -2230,11 +2275,35 @@ static void e2e_check_host_shutdown(void)
 			        s_action_kind == 1 ? "RESET" : "OP_POWEROFF");
 			fflush(stderr);
 			quiet_shutdown_cleanup();
-			s_shutdown_phase = PH_DONE;
+			s_shutdown_phase = PH_DONE; s_shutdown_counter = 0;
 		}
 		break;
-	case PH_DONE:
+	}
+	case PH_DONE: {
+		// Once the guest runs modal-free across 60 guest ticks (~1s) without
+		// acknowledging OP_POWEROFF or RESET (e.g. user clicked Cancel on an
+		// app's Save dialog), re-enable explicit host retries. Never auto-retry.
+		if (s_done_quiesced)
+			break;
+		uint32 ticks = 0;
+		if (dialog_up || !e2e_read_word(0x16a, 4, &ticks)) {
+			s_done_dwell_active = false;
+			break;
+		}
+		if (!s_done_dwell_active) {
+			s_done_dwell_start = ticks;
+			s_done_dwell_active = true;
+			break;
+		}
+		if ((uint32)(ticks - s_done_dwell_start) >= 60) {
+			s_done_quiesced = true;
+			fprintf(stderr, "[BOOT] post-confirm shutdown quiesced without guest %s; "
+			        "explicit host retry re-enabled\n",
+			        s_action_kind == 1 ? "RESET" : "OP_POWEROFF");
+			fflush(stderr);
+		}
 		break;
+	}
 	}
 }
 

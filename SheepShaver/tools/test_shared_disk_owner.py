@@ -256,7 +256,20 @@ int main(int argc,char **argv) {
   assert(g_shared_owner.phase==NS_SHARED_OWNER_WAIT&&g_shared_owner_sysv==0);
   return 0; // every guest read/write after the trap's reset would assert above
  }
- if(excluded){assert(g_shared_owner.phase==NS_SHARED_OWNER_WAIT);assert(legacy_picks==(newworld&&mode!="classic-off"?1u:0u));return 0;}
+ if(excluded){
+  assert(g_shared_owner.phase==NS_SHARED_OWNER_WAIT);
+  assert(legacy_picks==(newworld&&mode!="classic-off"?1u:0u));
+  if(mode=="gate-off"){
+   // Disabled decision is cached per boot generation and invalidated on reset.
+   setenv("NS_EXTFS_SINGLE_DISK_OWNER","1",1);
+   assert(!ns_shared_disk_owner_requested());
+   ns_extfs_disk_unit62_reset();
+   assert(ns_shared_disk_owner_requested());
+   unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+   assert(!ns_shared_disk_owner_requested());
+  }
+  return 0;
+ }
  if(mode=="identity-wait"){assert(trap_count==0&&legacy_picks==0);return 0;}
  if(mode=="success"||mode=="nested"||mode=="lock-a0-clobber"||mode.rfind("status-",0)==0){
   assert(g_shared_owner.phase==NS_SHARED_OWNER_VERIFIED);assert(installed_ref==-63&&installs==1&&opens==1);

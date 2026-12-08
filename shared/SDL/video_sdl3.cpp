@@ -3590,6 +3590,8 @@ static void *g_sdl_main_runloop = NULL;
 
 static constexpr Uint64 SDL_MAIN_SYNC_TIMEOUT_MS = 5000;
 
+static std::atomic<uint64_t> g_sdl_main_sync_inactive_refusals{0};
+
 template <typename Fn>
 static bool run_sdl_main_sync(Fn &&fn)
 {
@@ -3601,8 +3603,20 @@ static bool run_sdl_main_sync(Fn &&fn)
 	// Startup RPC workers must fail closed until the main thread can consume
 	// callbacks; the legitimate main-thread startup path above remains inline.
 	if (!SDLVideoMainLoopActive()) {
-		fprintf(stderr, "[VIDEO] main-thread call refused: SDL main loop inactive on worker\n");
+		// Rate-limit refusal logs: 60 Hz VideoVBL/VideoInterrupt workers can hit
+		// this repeatedly while the SDL main loop is inactive. Log once per
+		// inactive window and report suppressed repeats once the pump is active.
+		if (g_sdl_main_sync_inactive_refusals.fetch_add(1, std::memory_order_relaxed) == 0) {
+			fprintf(stderr, "[VIDEO] main-thread call refused: SDL main loop inactive on worker\n");
+		}
 		return false;
+	}
+	if (g_sdl_main_sync_inactive_refusals.load(std::memory_order_relaxed) != 0) {
+		const uint64_t suppressed = g_sdl_main_sync_inactive_refusals.exchange(0, std::memory_order_acq_rel);
+		if (suppressed > 1) {
+			fprintf(stderr, "[VIDEO] SDL main loop active again (%llu additional inactive worker call(s) refused)\n",
+			        static_cast<unsigned long long>(suppressed - 1));
+		}
 	}
 	struct State {
 		std::mutex mu;

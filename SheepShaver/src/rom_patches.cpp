@@ -6306,6 +6306,9 @@ static int16 ns_disk_classic_pick_refnum(void)
 static uint32 g_shared_owner_generation = 1;
 static uint16 g_shared_owner_sysv = 0;
 static NsSharedOwnerRecord g_shared_owner = { NS_SHARED_OWNER_WAIT, 1, 0, 0, 0 };
+// -1 = unread for current boot generation; 0 = disabled; 1 = enabled (latched
+// once guest sysv is known so idle-tick callers avoid per-tick getenv/prefs).
+static int g_shared_owner_requested = -1;
 
 uint32 ns_shared_disk_owner_generation(void)
 {
@@ -6314,15 +6317,23 @@ uint32 ns_shared_disk_owner_generation(void)
 
 bool ns_shared_disk_owner_requested(void)
 {
+	if (g_shared_owner_requested >= 0)
+		return g_shared_owner_requested != 0;
 	const char *gate = getenv("NS_EXTFS_SINGLE_DISK_OWNER");
-	if (!gate || strcmp(gate, "1") != 0) return false;
+	if (!gate || strcmp(gate, "1") != 0) {
+		g_shared_owner_requested = 0;
+		return false;
+	}
 	const char *extfs = PrefsFindString("extfs");
 	const char *classic = getenv("NS_M18_DISK_CLASSIC");
 	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
 	const bool classic_armed = (!classic || !*classic || atoi(classic) != 0) &&
 		((classic && *classic) || (image && *image));
-	return MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
+	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
 		strcmp(extfs, "false") != 0 && classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
+	if (!requested || g_shared_owner_sysv != 0)
+		g_shared_owner_requested = requested ? 1 : 0;
+	return requested;
 }
 
 static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
@@ -6464,6 +6475,12 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 	}
 	r.a[0] = unit_handle;
 	Execute68kTrap(0xa029, &r);		// HLock()
+	// Fail closed on HLock/Open/post-install anomalies without calling
+	// _DrvrRemove or mutating UTableBase[62]: if a trap reset the guest or
+	// another owner took unit 62, mutating the slot would corrupt guest RAM or
+	// tear down a stranger's driver. Returning 0 latches NS_SHARED_OWNER_FAILED
+	// in the caller, withholding ExtFS publication for this generation while
+	// any unopened DCE stays inert (same rationale as the refnum mismatch below).
 	if (checked && (generation != g_shared_owner_generation ||
 	    (int16)r.d[0] != noErr || !ns_shared_owner_slot(&initial_handle, &initial_dce) ||
 	    initial_handle != checked_handle || initial_dce != checked_dce ||
@@ -7515,9 +7532,10 @@ static time_t g_extfs_unit62_mounted_at = 0;
 void ns_extfs_disk_unit62_reset(void)
 {
 	++g_shared_owner_generation;
+	g_shared_owner_requested = -1;
+	g_shared_owner_sysv = 0;
 	if (ns_shared_disk_owner_requested())
 		fprintf(stderr, "[EXTFS-SINGLE-OWNER] RESET generation=%u\n", (unsigned)g_shared_owner_generation);
-	g_shared_owner_sysv = 0;
 	g_shared_owner = { NS_SHARED_OWNER_WAIT, g_shared_owner_generation, 0, 0, 0 };
 
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;

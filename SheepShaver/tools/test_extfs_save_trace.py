@@ -368,8 +368,21 @@ class ExtFSSaveTraceProtocolTest(unittest.TestCase):
         start = cpp.index('static std::atomic<int> g_handler_calls')
         end = cpp.index('static void send_i32', start)
         cpp = cpp[:start] + handler + '\n' + cpp[end:]
-        cpp = cpp.replace('#include "rpc_unix.cpp"', '#define rpc_peer_is_same_uid fixture_real_same_uid\n#include "rpc_unix.cpp"\n#undef rpc_peer_is_same_uid\nstatic std::atomic<bool> deny_uid{false};\nstatic int rpc_peer_is_same_uid(rpc_connection_t *c) {return !deny_uid.load() && fixture_real_same_uid(c);}')
-        cpp = cpp.replace('namespace {', 'using int32=int32_t;using uint32=uint32_t;using uint64=uint64_t;\n' + globals_ + '\nnamespace {', 1)
+        # Include extfs_save_trace.h before rpc_unix.cpp and enable USE_THREADS
+        # with real <pthread.h> so rpc_unix.cpp never defines a fake
+        # `#define PTHREAD_MUTEX_INITIALIZER 0` that collides with libstdc++ <mutex>.
+        cpp = cpp.replace(
+            '#include "rpc_unix.cpp"',
+            'using int32=int32_t;using uint32=uint32_t;using uint64=uint64_t;\n'
+            + globals_
+            + '\n#include <pthread.h>\n#define USE_THREADS 1\n'
+            '#define rpc_peer_is_same_uid fixture_real_same_uid\n'
+            '#include "rpc_unix.cpp"\n'
+            '#undef rpc_peer_is_same_uid\n'
+            'static std::atomic<bool> deny_uid{false};\n'
+            'static int rpc_peer_is_same_uid(rpc_connection_t *c) {return !deny_uid.load() && fixture_real_same_uid(c);}',
+            1,
+        )
         cpp += PROTOCOL_MAIN
         with tempfile.TemporaryDirectory(prefix='extfs-save-rpc-') as name:
             tmp = Path(name)
