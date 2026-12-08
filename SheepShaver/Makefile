@@ -333,7 +333,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_rage128ps_census_guest_exit test_rage128_3d_caps_contract test_rage128_prim_reject_contract test_rage128_pixel_ledger test_runtime_pc_probe \
 	    test_test_rom test_file_mapping_first_failure test_disk_repair_memory test_fast_appletalk test_installer_psn_fix \
 	    test_boot_progress test_r24_capture test_vm_trail_report test_ss_phase_score test_vmon_census test_apm_driver test_synthetic_ata_driver test_ns_hfs_disk_receipt test_ns_hfs_vm_off_delta \
-	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc \
+	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc test_guest_report_capacity \
 	    test_nk_dr_stack_transition_inventory \
 	    test_nk_dr_stack_transition_runtime_table \
 	    test_nk_dr_stack_transition_observer \

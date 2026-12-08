@@ -78,15 +78,12 @@ int main(void) {
  reset();free_bytes=total_bytes+1;query_volume_capacity(-7,&c);assert(!c.available);
  reset();total_bytes=free_bytes=0;query_volume_capacity(-7,&c);assert(!c.available);
  reset();returned_vref=-8;query_volume_capacity(-7,&c);assert(!c.available);
- reset();total_bytes=6*1024*1024;free_bytes=396*1024;ReportBuf b={0};append_volumes_info(&b);
- assert(strstr(b.data,"405504 bytes free / 6291456 bytes total"));
- assert(strstr(b.data,"legacy result=0 allocBlocks=12288 freeBlocks=99 blockBytes=4096"));
- assert(!strstr(b.data,"48 MB"));
- assert(strstr(b.data,"rawFreeWords=00000000:00063000 rawTotalWords=00000000:00600000"));
+ reset();total_bytes=6352896;free_bytes=405504;ReportBuf b={0};append_volumes_info(&b);
+ assert(!strcmp(b.data,"[Mounted Volumes]\r  - Glider (vRef -7): 405504 bytes free / 6352896 bytes total\r\r"));
  reset();fs_attr=0;memset(&b,0,sizeof b);append_volumes_info(&b);
- assert(strstr(b.data,"Capacity unavailable") && strstr(b.data,"extended not queried") && !calls);
+ assert(!strcmp(b.data,"[Mounted Volumes]\r  - Glider (vRef -7): Capacity unavailable\r\r") && !calls);
  reset();extended_error=-50;memset(&b,0,sizeof b);append_volumes_info(&b);
- assert(strstr(b.data,"Capacity unavailable") && strstr(b.data,"extended result=-50") && strstr(b.data,"byte counts unavailable"));
+ assert(!strcmp(b.data,"[Mounted Volumes]\r  - Glider (vRef -7): Capacity unavailable\r\r"));
  puts("PASS production capacity query/report; runtime guest result UNMEASURED");return 0;
 }
 '''

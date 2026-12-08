@@ -72,6 +72,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/APP-LAUNCH-DOGFOOD-2026-12-07.md`](dev/APP-LAUNCH-DOGFOOD-2026-12-07.md) | Launch-roundup setup trials, simulated-participant notes, reproduced defects and retests. |
 | [`dev/APP-OVERNIGHT-STRESS-2026-12-07.md`](dev/APP-OVERNIGHT-STRESS-2026-12-07.md) | Overnight feature, SDL3, software and persistence stress campaign with coverage and evidence boundaries. |
+| [`dev/GUEST-REPORT-VOLUME-CAPACITY.md`](dev/GUEST-REPORT-VOLUME-CAPACITY.md) | Guest System Report capacity query, guest decimal formatting, live comparison and limits. |
 | [`dev/MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WORKLOADS.md) | Catalogue of demanding period software for stress testing, with measured workloads. |
 | [`dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md) | Getting period Mac software onto a disk image from the host with resource forks intact. |
 | [`dev/HFSUTILS-INVENTORY.md`](dev/HFSUTILS-INVENTORY.md) | Host-side HFS utility usage audit. |

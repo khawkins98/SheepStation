@@ -423,34 +423,10 @@ static void append_volumes_info(ReportBuf *rb)
         rb_printf(rb, "  - %s (vRef %d): ", cname[0] ? cname : "(unnamed)",
                   (int)vp.volumeParam.ioVRefNum);
         if (capacity.available) {
-            rb_printf(rb, "%s bytes free / %s bytes total (PBXGetVolInfoSync)\r",
+            rb_printf(rb, "%s bytes free / %s bytes total\r",
                       free_text, total_text);
         } else {
-            rb_printf(rb, "Capacity unavailable (extended query not qualified)\r");
-        }
-        /* First live comparison keeps authentic raw inputs, not a second exact
-         * capacity claim. Remove this probe detail only after Finder comparison. */
-        rb_printf(rb, "    legacy result=%d allocBlocks=%u freeBlocks=%u blockBytes=%lu\r",
-                  (int)legacy_error, (unsigned)vp.volumeParam.ioVNmAlBlks,
-                  (unsigned)vp.volumeParam.ioVFrBlk, (unsigned long)(UInt32)vp.volumeParam.ioVAlBlkSiz);
-        rb_printf(rb, "    Gestalt result=%d fsAttr=0x%08lX; ",
-                  (int)capacity.gestalt_error, (unsigned long)capacity.fs_attributes);
-        if (capacity.attempted) {
-            rb_printf(rb, "extended result=%d vRef=%d; ",
-                      (int)capacity.extended_error, (int)capacity.returned_vref);
-            if (capacity.extended_error == noErr) {
-                rb_printf(rb, "rawFreeBytes=%s rawTotalBytes=%s\r",
-                          free_text, total_text);
-                rb_printf(rb, "    rawFreeWords=%08lX:%08lX rawTotalWords=%08lX:%08lX\r",
-                          (unsigned long)(capacity.free_bytes >> 32),
-                          (unsigned long)(UInt32)capacity.free_bytes,
-                          (unsigned long)(capacity.total_bytes >> 32),
-                          (unsigned long)(UInt32)capacity.total_bytes);
-            } else {
-                rb_printf(rb, "byte counts unavailable\r");
-            }
-        } else {
-            rb_printf(rb, "extended not queried (capability unavailable)\r");
+            rb_printf(rb, "Capacity unavailable\r");
         }
         count++;
     }
