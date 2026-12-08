@@ -811,7 +811,8 @@ No simultaneous flat-versus-translated serving differential was measured.
 
 Source inspection establishes the serving mechanism: native ATI metadata used
 plain off-thread `ReadMacInt*`, while the typed read guard resolves Coherent
-logical pages and validates each chunk's architectural generation. The proposed
+logical pages and applies the existing per-chunk architectural-generation policy.
+The proposed
 repair shares that existing guarded RAM read branch for native ATI metadata,
 keeps its 12-attempt bound, and requalifies chain/table identities and headers.
 BAR0 VRAM access and strict device-table/256-entry/nonzero-seed requirements

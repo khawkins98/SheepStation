@@ -176,6 +176,8 @@ shared/SDL/vnc_server.cpp
 shared/SDL/vnc_server.h
 shared/SDL/video_sdl3.cpp
 SheepShaver/tools/test_native_input_observer.py
+SheepShaver/tools/test_ati_metadata_read.py
+shared/include/host_logical_ram_read.h
 SheepShaver/tools/native_input_observer_fixture.cpp
 SheepShaver/tools/test_sdl3_main_sync.py
 SheepShaver/tools/sdl3_main_sync_fixture.cpp
