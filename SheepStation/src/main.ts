@@ -71,9 +71,11 @@ import {
   CLASSIC_SOFTWARE_VOLUME_NAME,
   classicSoftwareItemBadges,
   classicSoftwareLinkOutBadge,
+  classicSoftwareOccupiedNotice,
   classicSoftwareSelectionSummary,
   defaultClassicSoftwareSelection,
   groupClassicSoftwareEntries,
+  isOpticalDriveOccupiedError,
   selectedClassicSoftwareIds,
 } from "./shared/classic-software.ts";
 import { ConsoleResizeCoordinator, ConsoleResizeSessions, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
@@ -1459,6 +1461,11 @@ async function showClassicSoftwareModal(
 ): Promise<void> {
   if (document.getElementById("classic-software-modal")) return;
 
+  const mountedPath = vms.find((item) => item.id === vmId)?.runtime_optical_media ?? null;
+  const occupiedNotice = mountedPath
+    ? classicSoftwareOccupiedNotice(discLabelFor(mountedPath) || null)
+    : null;
+
   const overlay = document.createElement("div");
   overlay.id = "classic-software-modal";
   overlay.className = "modal-overlay";
@@ -1472,6 +1479,7 @@ async function showClassicSoftwareModal(
         <button type="button" class="btn-link modal-panel__close" data-action="close-classic-software" aria-label="Close">✕</button>
       </div>
       <p class="classic-software-panel__note">${escapeHtml(CLASSIC_SOFTWARE_MODAL_NOTE)}</p>
+      ${occupiedNotice ? `<p class="classic-software-panel__occupied" role="status">${escapeHtml(occupiedNotice)}</p>` : ""}
       <div class="modal-panel__body classic-software-panel__body" tabindex="0">Loading…</div>
       <div class="classic-software-panel__footer">
         <span class="classic-software-panel__summary" data-classic-software-summary aria-live="polite">Loading…</span>
@@ -1657,29 +1665,181 @@ async function showClassicSoftwareModal(
   body.focus();
 }
 
+interface StagedClassicSoftware {
+  path: string;
+  volume: string;
+  cached: boolean;
+  kind: string;
+  renamed?: NameChange[];
+}
+
+async function finishClassicSoftwareInsert(
+  vmId: string,
+  staged: StagedClassicSoftware,
+  beforeAnnounce?: () => void,
+): Promise<void> {
+  saveDiscTitle(staged.path, CLASSIC_SOFTWARE_VOLUME_NAME);
+  vms = await loadVms();
+  await emit("vm-updated", { id: vmId });
+  void syncSdl3ChromeForVm(vmId);
+  beforeAnnounce?.();
+  showToast(CLASSIC_SOFTWARE_INSERTED_TOAST, "success");
+  reportStagedRenames(staged.renamed);
+}
+
+/**
+ * Guide the user through swapping discs when the Classic Software image is already staged and
+ * cached, but another disc (commonly SheepStation Guest Tools) still occupies the Mac's single
+ * optical drive. Keeps `staged.path` in hand so retrying or force-ejecting never re-downloads.
+ */
+async function showClassicSoftwareSwapModal(
+  vmId: string,
+  staged: StagedClassicSoftware,
+): Promise<boolean> {
+  vms = await loadVms();
+  const currentDiscPath = vms.find((item) => item.id === vmId)?.runtime_optical_media ?? null;
+  const currentDiscName = currentDiscPath ? discLabelFor(currentDiscPath) : null;
+  const currentDiscHtml = currentDiscName
+    ? `<strong>${escapeHtml(currentDiscName)}</strong>`
+    : "the current disc";
+  const mountedSubjectHtml = currentDiscName
+    ? `<strong>${escapeHtml(currentDiscName)}</strong>`
+    : "another disc";
+
+  let inFlight = false;
+  const inserted = await openModal<boolean>({
+    id: "classic-software-swap-modal",
+    title: "Swap Disc to Insert Classic Software",
+    cancelValue: false,
+    describedBy: "classic-software-swap-desc",
+    busy: () => storageBusy ?? (inFlight ? { vmId, label: "Swapping disc…" } : null),
+    body: `
+      <p id="classic-software-swap-desc">Your <strong>${escapeHtml(CLASSIC_SOFTWARE_VOLUME_NAME)}</strong> disc is ready, but ${mountedSubjectHtml} is currently in the optical drive.</p>
+      <p class="ss-text-muted">Eject ${currentDiscHtml} inside Mac OS (press <strong>Command-Y</strong> or drag it to the Trash) and click <strong>Insert Disc</strong>, or click <strong>Force Eject &amp; Insert</strong> if all apps on that disc are already closed.</p>
+      <p class="modal-panel__error classic-software-swap__status" data-modal="status" role="alert" hidden></p>
+      <div class="modal-panel__actions">
+        <button type="button" class="btn btn-secondary" data-modal="cancel">Cancel</button>
+        <button type="button" class="btn btn-secondary" data-modal="force-eject-insert">Force Eject &amp; Insert</button>
+        <button type="button" class="btn btn-primary" data-modal="insert-disc">Insert Disc</button>
+      </div>`,
+    onSubmit: (shell) => {
+      shell.query<HTMLButtonElement>('[data-modal="insert-disc"]')?.click();
+    },
+    wire: (shell) => {
+      const statusEl = shell.query<HTMLElement>('[data-modal="status"]');
+      const cancelBtn = shell.query<HTMLButtonElement>('[data-modal="cancel"]');
+      const forceBtn = shell.query<HTMLButtonElement>('[data-modal="force-eject-insert"]');
+      const insertBtn = shell.query<HTMLButtonElement>('[data-modal="insert-disc"]');
+
+      const setWorking = (working: boolean, mode?: "insert" | "force") => {
+        inFlight = working;
+        if (cancelBtn) cancelBtn.disabled = working;
+        if (forceBtn) {
+          forceBtn.disabled = working;
+          forceBtn.textContent = working && mode === "force" ? "Ejecting & Inserting…" : "Force Eject & Insert";
+        }
+        if (insertBtn) {
+          insertBtn.disabled = working;
+          insertBtn.textContent = working && mode === "insert" ? "Inserting…" : "Insert Disc";
+        }
+      };
+
+      const showStatus = (message: string) => {
+        if (!statusEl) return;
+        statusEl.textContent = message;
+        statusEl.hidden = false;
+      };
+
+      const clearStatus = () => {
+        if (!statusEl) return;
+        statusEl.textContent = "";
+        statusEl.hidden = true;
+      };
+
+      const attemptInsert = async (forceEject: boolean) => {
+        if (inFlight || shell.isBlocked()) return;
+        clearStatus();
+        setWorking(true, forceEject ? "force" : "insert");
+        try {
+          if (forceEject) {
+            await invoke("eject_runtime_optical", { id: vmId });
+          }
+          await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
+          await finishClassicSoftwareInsert(vmId, staged, () => {
+            inFlight = false;
+            shell.resolveWith(true);
+          });
+        } catch (err) {
+          setWorking(false);
+          if (forceEject) {
+            // If eject succeeded before insert failed, refresh library state to match the drive.
+            try {
+              vms = await loadVms();
+              await emit("vm-updated", { id: vmId });
+              void syncSdl3ChromeForVm(vmId);
+            } catch {
+              // Best-effort refresh; keep surfacing the swap error below.
+            }
+          }
+          if (isOpticalDriveOccupiedError(err)) {
+            showStatus(
+              forceEject
+                ? "The drive still reports a disc inserted. Eject it inside Mac OS (Command-Y or drag to the Trash) and click Insert Disc again."
+                : "The previous disc is still in the drive. Eject it inside Mac OS (Command-Y or drag to the Trash), or click Force Eject & Insert.",
+            );
+            shell.focus(forceEject ? insertBtn : forceBtn);
+          } else {
+            const { headline, detail } = humanizeStageError(String(err));
+            showStatus(detail ? `${headline} ${detail}` : headline);
+            shell.focus(insertBtn);
+          }
+        }
+      };
+
+      insertBtn?.addEventListener("click", () => {
+        void attemptInsert(false);
+      });
+      forceBtn?.addEventListener("click", () => {
+        void attemptInsert(true);
+      });
+      return insertBtn;
+    },
+  });
+  if (inserted) {
+    render();
+  }
+  return inserted;
+}
+
 async function stageAndInsertClassicSoftware(
   vmId: string,
   ids: string[],
   closeModal: (origin?: ModalCloseOrigin) => void,
 ): Promise<void> {
   const operationId = crypto.randomUUID();
+  let pendingSwap: StagedClassicSoftware | null = null;
   try {
     await withStorageBusy(
       vmId,
       "Preparing Classic Software…",
       () => withSoftwareProgress(operationId, async () => {
         closeModal("programmatic");
-        const staged = await invoke<{
-          path: string; volume: string; cached: boolean; kind: string; renamed?: NameChange[];
-        }>("stage_classic_software", { operationId, ids });
+        const staged = await invoke<StagedClassicSoftware>("stage_classic_software", { operationId, ids });
         await closeSoftwareCancellation(operationId);
         saveDiscTitle(staged.path, CLASSIC_SOFTWARE_VOLUME_NAME);
         setStorageBusyLabel(`Inserting "${CLASSIC_SOFTWARE_VOLUME_NAME}"…`, "Inserting the disc.");
-        await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
-        vms = await loadVms();
-        await emit("vm-updated", { id: vmId });
-        showToast(CLASSIC_SOFTWARE_INSERTED_TOAST, "success");
-        reportStagedRenames(staged.renamed);
+        try {
+          await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
+        } catch (insertErr) {
+          if (isOpticalDriveOccupiedError(insertErr)) {
+            // Let the busy overlay tear down cleanly before opening the interactive swap dialog
+            // (openModal sits underneath #storage-busy-overlay and blocks clicks while busy).
+            pendingSwap = staged;
+            return;
+          }
+          throw insertErr;
+        }
+        await finishClassicSoftwareInsert(vmId, staged);
       }),
       "Downloading, verifying, and building a Classic Software disc.",
     );
@@ -1694,6 +1854,10 @@ async function stageAndInsertClassicSoftware(
       headline,
       detail,
     });
+    return;
+  }
+  if (pendingSwap) {
+    await showClassicSoftwareSwapModal(vmId, pendingSwap);
   }
 }
 

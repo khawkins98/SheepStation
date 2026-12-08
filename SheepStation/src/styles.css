@@ -754,6 +754,20 @@ body {
   color: var(--ss-text-muted);
   flex-shrink: 0;
 }
+.classic-software-panel__occupied {
+  margin: var(--ss-space-sm) var(--ss-space-lg) 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-radius: var(--ss-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--ss-accent) 35%, var(--ss-border));
+  background: var(--ss-accent-dim);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ss-text);
+  flex-shrink: 0;
+}
+.classic-software-swap__status {
+  margin-top: var(--ss-space-md);
+}
 .classic-software-panel__body {
   display: flex;
   flex-direction: column;

@@ -144,3 +144,48 @@ export function classicSoftwareSelectionSummary(
   const totalSize = formatClassicSoftwareSize(totalBytes);
   return totalSize ? `${countLabel} · ${totalSize}` : countLabel;
 }
+
+const OPTICAL_OCCUPIED_PATTERNS: readonly RegExp[] = [
+  /eject the current disc(?:\s+inside mac os)?\s+before inserting another disc/i,
+  /eject the current disc first/i,
+  /\btray\s+(?:is\s+)?full\b/i,
+];
+
+function errorMessageText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (
+    err !== null &&
+    typeof err === "object" &&
+    "message" in err &&
+    typeof (err as { message: unknown }).message === "string"
+  ) {
+    return (err as { message: string }).message;
+  }
+  return err == null ? "" : String(err);
+}
+
+/**
+ * Detect when `insert_runtime_optical` refused because another disc is still mounted in the
+ * Mac's single optical drive. Deliberately excludes removable/exchange-disk refusals, which
+ * require stopping the Mac rather than ejecting a disc in Mac OS.
+ */
+export function isOpticalDriveOccupiedError(err: unknown): boolean {
+  const message = errorMessageText(err);
+  if (!message) return false;
+  return OPTICAL_OCCUPIED_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+/**
+ * Calm inline notice shown inside `#classic-software-modal` when a disc is already in the drive,
+ * reassuring the user that preparing/caching still runs right away and SheepStation will guide
+ * the disc swap once the image is ready.
+ */
+export function classicSoftwareOccupiedNotice(discName: string | null): string {
+  const trimmed = discName?.trim() ?? "";
+  const subject = trimmed || "A disc";
+  return (
+    `${subject} is currently in the drive. ` +
+    `SheepStation will build your Classic Software disc now and help you swap discs when ready.`
+  );
+}

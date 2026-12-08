@@ -4,10 +4,12 @@ import {
   classicSoftwareItemBadges,
   classicSoftwareKindBadge,
   classicSoftwareLinkOutBadge,
+  classicSoftwareOccupiedNotice,
   classicSoftwareSelectionSummary,
   defaultClassicSoftwareSelection,
   formatClassicSoftwareSize,
   groupClassicSoftwareEntries,
+  isOpticalDriveOccupiedError,
   selectedClassicSoftwareIds,
 } from "./classic-software.ts";
 
@@ -149,6 +151,63 @@ describe("classic software grouping and selection", () => {
     expect(classicSoftwareSelectionSummary(catalog, new Set(["gizmo-theme"]))).toBe("1 item selected · 512 KB");
     expect(classicSoftwareSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "bbedit", "office98"]))).toBe(
       "3 items selected · 8.3 MB",
+    );
+  });
+});
+
+describe("classic software disc-swap helpers", () => {
+  it("recognizes occupied optical drive errors from strings, Error instances, and message objects", () => {
+    expect(
+      isOpticalDriveOccupiedError("Eject the current disc inside Mac OS before inserting another disc"),
+    ).toBe(true);
+    expect(
+      isOpticalDriveOccupiedError(
+        new Error("Eject the current disc inside Mac OS before inserting another disc"),
+      ),
+    ).toBe(true);
+    expect(
+      isOpticalDriveOccupiedError({ message: "Eject the current disc before inserting another disc" }),
+    ).toBe(true);
+    expect(isOpticalDriveOccupiedError("Eject the current disc first.")).toBe(true);
+    expect(isOpticalDriveOccupiedError("Optical tray full")).toBe(true);
+    expect(isOpticalDriveOccupiedError("The tray is full — eject the disc first")).toBe(true);
+  });
+
+  it("does not misclassify removable disk refusals or unrelated failures as an ejectable disc", () => {
+    expect(
+      isOpticalDriveOccupiedError(
+        "The removable disk is in the drive. Disconnect it while this Mac is stopped, and you can put a disc in instead.",
+      ),
+    ).toBe(false);
+    expect(
+      isOpticalDriveOccupiedError(
+        "Disconnect the managed Exchange Disk before inserting a disc; both use device 1",
+      ),
+    ).toBe(false);
+    expect(isOpticalDriveOccupiedError("Optical image is unavailable or incompatible")).toBe(false);
+    expect(isOpticalDriveOccupiedError("__SHEEP_CANCELLED__")).toBe(false);
+    expect(isOpticalDriveOccupiedError("")).toBe(false);
+    expect(isOpticalDriveOccupiedError(null)).toBe(false);
+    expect(isOpticalDriveOccupiedError(undefined)).toBe(false);
+    expect(isOpticalDriveOccupiedError({})).toBe(false);
+  });
+
+  it("formats the inline occupied-drive notice with the disc title or a clean fallback", () => {
+    expect(classicSoftwareOccupiedNotice("SheepStation Guest Tools")).toBe(
+      "SheepStation Guest Tools is currently in the drive. " +
+        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+    );
+    expect(classicSoftwareOccupiedNotice("  Mac OS 9.2.2  ")).toBe(
+      "Mac OS 9.2.2 is currently in the drive. " +
+        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+    );
+    expect(classicSoftwareOccupiedNotice(null)).toBe(
+      "A disc is currently in the drive. " +
+        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+    );
+    expect(classicSoftwareOccupiedNotice("   ")).toBe(
+      "A disc is currently in the drive. " +
+        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
     );
   });
 });
