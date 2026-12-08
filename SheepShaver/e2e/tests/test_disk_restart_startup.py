@@ -4,6 +4,7 @@ This covers the actual idle state machine, duplicate attach guard, retained
 handles, reset and DiskOpen enumeration. It does not claim a live guest mount.
 """
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import pytest
@@ -27,6 +28,10 @@ def test_production_startup_reuses_retained_volumes_after_restart(tmp_path):
     disk = (ROOT / "SheepShaver/src/disk.cpp").read_text()
     rom = (ROOT / "SheepShaver/src/rom_patches.cpp").read_text()
     header = (ROOT / "SheepShaver/src/include/disk.h").read_text()
+    definitions = (ROOT / "SheepShaver/src/include/macos_util.h").read_text(encoding="latin-1")
+    constants = ["dCtlDriver", "dCtlFlags", "dCtlRefNum", "ioNamePtr", "ioPermssn",
+                 "ioResult", "ioRefNum", "SIZEOF_IOParam", "SIZEOF_DrvSts",
+                 "dsQLink", "dsQDrive", "dsQRefNum", "qLink"]
     parts = [r'''
 #include <cassert>
 #include <cstdint>
@@ -37,8 +42,9 @@ def test_production_startup_reuses_retained_volumes_after_restart(tmp_path):
 #include <pthread.h>
 #include <string>
 #include <vector>
+#include "extfs_unit62_state.h"
 #define D(x)
-using uint32=uint32_t;using uint64=uint64_t;using uint8=uint8_t;using int16=int16_t;
+using uint32=uint32_t;using uint64=uint64_t;using uint8=uint8_t;using uint16=uint16_t;using int16=int16_t;
 static int opens=0,closes=0,registrations=0,installs=0,next_drive=1;
 static bool force_read_only=false;
 struct Handle {bool ro;}; static Handle handles[16];
@@ -68,6 +74,32 @@ static bool disk_install_drive(disk_drive_info &info){
 }
 static bool DiskRepresentDrive(int16){assert(false);return false;}
 ''']
+    parts.append("enum {" + ",".join(
+        name + "=" + re.search(r"\b" + name + r"\s*=\s*(\d+)", definitions)[1]
+        for name in constants) + "};\n")
+    parts.append(r'''
+static const uint32 RAMBase=0,RAMSize=65536,ROMBase=0x50000000;
+static uint32 sony_offset=0;
+static const uint8 disk_driver[64]={},DiskIcon[258]={};
+static const uint16 DiskDriverFlags=0x6f04;
+using uintptr=uintptr_t;
+struct M68kRegisters {uint32 a[8],d[8];};
+// This fixture measures the legacy startup/restart route. Keep real owner
+// decisions compiled, and fail loudly if they unexpectedly reach a guest trap
+// or guest-memory boundary; owner installation has its own production fixture.
+static uint16 ReadMacInt16(uint32){assert(false);return 0;}
+static uint32 ReadMacInt32(uint32){assert(false);return 0;}
+static void WriteMacInt8(uint32,uint32){assert(false);}
+static void WriteMacInt16(uint32,uint32){assert(false);}
+static void Host2Mac_memcpy(uint32,const void*,unsigned){assert(false);}
+static uint32 ns_m18_read_68k_lowmem32(uint32 p){return ReadMacInt32(p);}
+static bool ns_m18_queue_pointer_valid(uint32,unsigned){assert(false);return false;}
+static void Execute68kTrap(uint16,M68kRegisters*){assert(false);}
+static uint32 DiskRelocateIcon(){assert(false);return 0;}
+template<unsigned N> struct SheepArray {uint32 addr()const{assert(false);return 0;}};
+struct SheepString {explicit SheepString(const char*){assert(false);}uint32 addr()const{assert(false);return 0;}};
+enum {EMULATOR_ID_2=25185};
+''')
     parts.append(extract(header, "struct DiskVolumeState") + ";\n")
     for signature in (
         "static drive_vec::iterator find_drive_by_path(",
@@ -75,6 +107,9 @@ static bool DiskRepresentDrive(int16){assert(false);return false;}
         "void DiskResetGuestDriverState(", "static void disk_fill_volume_state(",
         "bool DiskVolumeStateForPath(", "int16 DiskOpen(",
         "int DiskInstallPendingDrives(", "bool DiskSetHostWriteWindow(",
+        "static void ns_disk_read_vcb_name(", "static bool disk_find_shared_volume(",
+        "bool DiskBackendsAwaitFreshRegistration(", "bool DiskRegisteredVolumesMatchRefNum(",
+        "bool DiskFindMountedVolumeForPath(",
     ):
         parts.append(extract(disk, signature) + "\n")
     parts.append(extract(rom, "enum DiskClassicNwInstallState") + ";\n")
@@ -82,12 +117,22 @@ static bool DiskRepresentDrive(int16){assert(false);return false;}
 static int g_disk_classic_nw_state=DISK_CLASSIC_NW_UNREAD;
 static time_t g_disk_classic_nw_installed_at=0,g_disk_classic_nw_ready_at=0;
 static bool MachineProfileIsNewWorld(){return true;}
+static bool RomCompatIsV0228(){return true;}
+static bool MachineFrontierGate(const char*){return true;}
+static const char *PrefsFindString(const char*){return "owned-shared";}
 static int DiskGuestHfsVolumeCount(){return 1;}
 static bool DiskFindVolumeForRefNum(int16,int16 *,char *,unsigned){return false;}
 static void DiskDumpVolumeQueues(const char *){}
 static void ns_disk_classic_extfs_probe(const char *){}
 static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());DiskOpen(0,0);return 0x50200000;}
 ''')
+    # Compile the actual owner state and guards; do not replace status with OFF.
+    parts.append(rom[rom.index("static uint32 g_shared_owner_generation"):
+                     rom.index("uint32 ns_shared_disk_owner_generation")])
+    for signature in ("bool ns_shared_disk_owner_requested(", "static bool ns_shared_owner_ram(",
+                      "static bool ns_shared_owner_slot(", "int ns_shared_disk_owner_status(",
+                      "static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)\n{"):
+        parts.append(extract(rom, signature))
     parts.append(extract(rom, "static int ns_disk_classic_env_int(") + "\n")
     parts.append(extract(rom, "void ns_disk_classic_nw_install_tick(") + "\n")
     parts.append(r'''
@@ -101,6 +146,13 @@ static void tick(){ns_disk_classic_nw_install_tick();ns_disk_classic_nw_install_
 static void reset_guest(){DiskResetGuestDriverState(true);next_drive=1;}
 static void fresh(){drives.clear();opens=closes=registrations=installs=0;force_read_only=false;reset_guest();}
 int main(){
+ unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+ // The real owner guard with unresolved OS identity must withhold startup,
+ // then permit the original legacy route once the experiment is off.
+ fresh();configure("startup.dsk",false);setenv("NS_EXTFS_SINGLE_DISK_OWNER","1",1);
+ tick();assert(g_shared_owner_sysv==0 && !opens && !installs);
+ assert(ns_shared_disk_owner_status(0)==NS_SHARED_OWNER_WAIT);
+ unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
  fresh();configure("startup.dsk",false);tick();
  assert(opens==1 && installs==1 && registrations==1 && DiskDriverIsOpen());
  void *startup=drives[0].fh;
@@ -138,7 +190,7 @@ int main(){
 ''')
     cpp, binary = tmp_path / "startup.cpp", tmp_path / "startup"
     cpp.write_text("\n".join(parts))
-    compiled = subprocess.run([compiler, "-std=c++17", "-pthread", str(cpp), "-o", str(binary)],
+    compiled = subprocess.run([compiler, "-std=c++17", "-pthread", "-I", str(ROOT / "SheepShaver/src/include"), str(cpp), "-o", str(binary)],
                               capture_output=True, text=True, timeout=120)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)

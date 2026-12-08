@@ -1854,7 +1854,9 @@ exec "$TEST_REAL_PYTHON" "$@"
         # The production test hook silently continues after 30 seconds. A slow
         # fixture must fail instead of allowing an unobserved removal to proceed.
         text = text.replace(pause, f"""    deadline = time.monotonic() + {HANG_S}
-    while not os.path.exists(release):
+    # Once staging is scored, a later authenticated reclaim must not park at
+    # an unenumerated PID marker (e.g. after a safe release refusal).
+    while not os.path.exists(release) and not os.path.exists(os.path.join(hook, "staging-finished")):
         if time.monotonic() >= deadline:
             raise RuntimeError("reclaim test rendezvous expired")
         time.sleep(0.02)
@@ -1941,6 +1943,7 @@ exec "$TEST_REAL_PYTHON" "$@"
                               "stale unlocked remover never produced overlapping payloads")
             stopped = len(paused())
         finally:
+            (hook / "staging-finished").touch()
             done.touch()
             for pid in paused():
                 (hook / f"go.{pid}").touch()
