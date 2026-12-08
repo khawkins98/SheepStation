@@ -30,8 +30,50 @@ enum {
     kThemeSmallSystemFont = 1,
     kControlEntireControl = 0,
     kControlPushButtonDefaultTag = 'dflt',
+    kInstallButtonWidth = 84,
+    kHostPickerButtonWidth = 140,
+    kQuitButtonWidth = 76,
+    kButtonGap = 8,
     osMask = 1 << osEvt
 };
+
+/* Mixed Mode ProcInfo for the 68k stub below: kRegisterBased, 4-byte result in D0,
+ * 4-byte Pascal string pointer in A0. Retro68's Multiverse.h exposes the register
+ * and size codes but omits the MixedMode.h shift macros. */
+enum {
+    kHostActionResultInfo = (kFourByteCode << 4) | (kRegisterD0 << 6),
+    kHostActionA0Info = (kFourByteCode | (kRegisterA0 << 2)) << 11,
+    kHostActionProcInfo = kRegisterBased | kHostActionResultInfo | kHostActionA0Info
+};
+_Static_assert(TARGET_CPU_PPC && sizeof(void *) == 4 && sizeof(UInt32) == 4,
+               "Mixed Mode 68k stub requires PPC32 CFM");
+_Static_assert(kHostActionProcInfo == 0x00009832,
+               "kRegisterBased | 4B D0 result | 4B A0 param");
+
+/* Reuses SheepShaver's existing OP_DEBUG_STR (M68K_EMUL_OPCODE_BASE 0xfe43 +
+ * OP_DEBUG_STR 36 == 0xfe67) so no new selector is added to the sealed ROM
+ * compatibility plan. Pre-seeding d0 = 0 guarantees a safe false return on
+ * emulators that do not recognize the allowlisted host-action string. */
+static UInt16 kHostActionStub[] = {
+    0x2f08, /* move.l a0,-(sp)  -> [sp+4] after next push = pstr_addr */
+    0x42a7, /* clr.l  -(sp)     -> [sp+0] = dummy return address slot */
+    0x7000, /* moveq  #0,d0     -> default 0 on older emulators */
+    0xfe67, /* M68K_EMUL_OP_DEBUG_STR */
+    0x508f, /* addq.l #8,sp */
+    0x4e75  /* rts */
+};
+
+static Boolean trigger_host_classic_software(void)
+{
+    static Boolean cache_synced = false;
+    static ConstStr255Param const msg = "\p[SHEEPSTATION-ACTION]devices.classicsoftware";
+    if (!cache_synced) {
+        MakeDataExecutable(kHostActionStub, sizeof kHostActionStub);
+        cache_synced = true;
+    }
+    return CallUniversalProc((UniversalProcPtr)(void *)kHostActionStub,
+                             kHostActionProcInfo, msg) == 1;
+}
 
 typedef struct {
     Destination destination;
@@ -62,6 +104,7 @@ typedef struct {
     int first;
     Boolean is_active;
     Boolean can_install;
+    Boolean host_picker_mode;
     Boolean finished;
     Boolean needs_restart;
     const char *installing_title;
@@ -246,14 +289,16 @@ static void draw_installer(const Installer *ui)
     UseThemeFont(kThemeSystemFont, smSystemScript);
     text_line(ui->installing_title != NULL ? "Installing selected software..."
               : ui->finished ? "Installation results"
-                             : "Choose the software to install.",
+              : ui->payload.text == NULL ? "Get Classic Software"
+                                         : "Choose the software to install.",
               kMargin, 11, right, 19);
     UseThemeFont(kThemeSmallSystemFont, smSystemScript);
     if (ui->payload.text == NULL) {
-        text_line("Use SheepStation's classic-software prepare command on the host to create a "
-                  "Classic Software Payload. Mount the prepared disc or use Choose Folder to "
-                  "select a payload folder on a guest disk or shared folder.",
-                  kMargin, kRowTop, right, 68);
+        text_line("Click Choose Software... to pick classic apps, Appearance themes, and "
+                  "add-ons on your host Mac. When finished, eject Guest Tools so SheepStation "
+                  "can insert the Classic Software disc. Or use Choose Folder... to open an "
+                  "existing payload.",
+                  kMargin, kRowTop, right, ui->footer - kRowTop - 12);
         return;
     }
     if (ui->payload.count == 0) {
@@ -378,9 +423,33 @@ static void redraw_now(Installer *ui)
     }
 }
 
+static void layout_action_buttons(Installer *ui, Boolean host_picker)
+{
+    short install_w = host_picker ? kHostPickerButtonWidth : kInstallButtonWidth;
+    short install_x = ui->width - kMargin - install_w;
+    short quit_x = install_x - kButtonGap - kQuitButtonWidth;
+    SetControlTitle(ui->install, host_picker ? "\pChoose Software..." : "\pInstall");
+    SizeControl(ui->install, install_w, 22);
+    MoveControl(ui->install, install_x, ui->footer);
+    MoveControl(ui->quit, quit_x, ui->footer);
+    ui->host_picker_mode = host_picker;
+}
+
+static Boolean request_host_software_picker(Installer *ui)
+{
+    if (trigger_host_classic_software()) return true;
+    gt_alert(kAlertNoteAlert,
+             "\pGet Classic Software",
+             "\pOpen SheepStation's Drive menu and choose Get Classic Software..., "
+             "or click Choose Folder... to select a prepared payload folder.");
+    SetPort(ui->window);
+    return false;
+}
+
 static void refresh(Installer *ui)
 {
     Boolean any_checked = false;
+    Boolean host_picker = (ui->payload.text == NULL);
     for (int i = 0; i < ui->payload.count; ++i) {
         if (ui->payload.rows[i].checked) any_checked = true;
     }
@@ -407,7 +476,6 @@ static void refresh(Installer *ui)
         HideControl(ui->previous);
         HideControl(ui->next);
     }
-    HiliteControl(ui->install, any_checked ? 0 : 255);
     if (ui->finished) {
         HideControl(ui->install);
         HideControl(ui->choose);
@@ -415,6 +483,12 @@ static void refresh(Installer *ui)
         SetControlTitle(ui->quit, "\pDone");
         MoveControl(ui->quit, ui->width - 100, ui->footer);
         set_default_button(ui->quit, true);
+    } else {
+        if (host_picker != ui->host_picker_mode) {
+            layout_action_buttons(ui, host_picker);
+        }
+        HiliteControl(ui->install, (host_picker || any_checked) ? 0 : 255);
+        set_default_button(ui->install, true);
     }
     SetPort(ui->window);
     InvalRect(&ui->window->portRect);
@@ -517,10 +591,14 @@ static Boolean run_installer(Installer *ui)
     ui->previous = make_control(ui, kMargin, ui->footer - 27, 60, 21, "\pPrevious", pushButProc);
     ui->next = make_control(ui, kMargin + 66, ui->footer - 27, 60, 21, "\pNext", pushButProc);
     ui->choose = make_control(ui, kMargin, ui->footer, 112, 22, "\pChoose Folder...", pushButProc);
-    ui->quit = make_control(ui, ui->width - 184, ui->footer, 76, 22, "\pQuit", pushButProc);
-    ui->install = make_control(ui, ui->width - 100, ui->footer, 84, 22, "\pInstall", pushButProc);
+    ui->quit = make_control(ui, ui->width - kMargin - kInstallButtonWidth - kButtonGap - kQuitButtonWidth,
+                            ui->footer, kQuitButtonWidth, 22, "\pQuit", pushButProc);
+    ui->install = make_control(ui, ui->width - kMargin - kInstallButtonWidth,
+                               ui->footer, kInstallButtonWidth, 22, "\pInstall", pushButProc);
     if (ui->previous == NULL || ui->next == NULL || ui->choose == NULL ||
         ui->quit == NULL || ui->install == NULL) goto unavailable;
+    ui->host_picker_mode = false;
+    layout_action_buttons(ui, ui->payload.text == NULL);
     set_default_button(ui->install, true);
     ShowControl(ui->choose);
     ShowControl(ui->quit);
@@ -546,6 +624,9 @@ static Boolean run_installer(Installer *ui)
                 if (ui->finished) {
                     flash_button(ui->quit);
                     done = true;
+                } else if (ui->payload.text == NULL) {
+                    flash_button(ui->install);
+                    if (request_host_software_picker(ui)) done = true;
                 } else if (ui->can_install) {
                     flash_button(ui->install);
                     install_selection(ui);
@@ -578,7 +659,13 @@ static Boolean run_installer(Installer *ui)
 
                 if (control == ui->quit) done = true;
                 else if (control == ui->choose) choose_folder(ui);
-                else if (control == ui->install) install_selection(ui);
+                else if (control == ui->install) {
+                    if (ui->payload.text == NULL) {
+                        if (request_host_software_picker(ui)) done = true;
+                    } else if (ui->can_install) {
+                        install_selection(ui);
+                    }
+                }
                 else if (control == ui->previous) ui->first -= ui->per_page;
                 else if (control == ui->next) ui->first += ui->per_page;
                 else {
