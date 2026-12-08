@@ -482,3 +482,60 @@ and normal chrome polling recomputes the payload and its deduplication key.
 Existing disc-title/console helper tests passed **17/17**, and typecheck passed
 with the supported Node 26 toolchain. Live rebuilt-menu verification is still
 pending; the running independent participant retains the earlier build.
+
+### Fresh participant D: tools discovery and writable-volume persistence
+
+D started from the stopped Mac in a fresh context, with no source or prior findings.
+The 62e23867 full bundle ran parent 42282 and guest 43296, bound to lease
+`20261208-013524.43135` (wrapper 43135/start 1796690124). Arm: v02.28 /
+guest-controlled VM started / installed Dogfood Setup 922 / 256 MiB / Standard.
+The positive VM heap witness is present in the bound boot log.
+
+Help taught D to use Devices → Optical Drive → Insert Guest Tools or CD/DVD
+Settings. After ordinary ejection completed and the drive was empty, neither
+route exposed that action. Root viewed `participant-d/02-no-guest-tools-cd.png`;
+the native menu observation was accessibility-only. Source diagnosis confirmed
+the focused editor omitted the existing group and native menus omitted its
+command. bd7013a6 restores both routes using the shared readiness/status and
+existing insertion path. Unknown status remains disabled, with update/reason
+feedback and bounded concurrent status warmup. Independent source review found no
+blocker; 54 focused checks and supported Node 26 typecheck passed. Native build,
+actual insertion, Network Check and Guest System Report remain pending.
+
+D downloaded and remembered the writable Escape Velocity Override installer,
+reached its real license screen and initially declined under the conservative
+participant brief. The original boundary is preserved. A separately labelled
+informed followup was authorized within the user's ordinary third-party trial
+installation request; no purchase, account or paid commitment is authorized.
+Installer completion is not claimed at this checkpoint.
+
+D imported the supplied CR-text fixture through Insert Folder and opened it in
+SimpleText. Synthetic typing produced an `a` run; Undo removed it and clipboard
+paste produced the intended edit. Save As selected **OvernightLiveMount** as the
+explicit destination. After normal Restart, D opened that volume's one file and
+reopened its edited contents with the original D marker intact. Root viewed the
+actual destination, post-reset folder and reopened-content captures (06–08), and
+the exact bound log records authentic guest RESET with retained Work Disk reuse.
+This verifies a new write specifically to the runtime-mounted volume and
+persistence across same-PID reset, closing the earlier write-coverage gap.
+Further display/window and installer followups are still in progress.
+
+### New CI failures and bounded diagnosis
+
+At e742b49c, CI passed machine, Rust, configure, source, unit and documentation
+jobs, but e2e-harness-units repeated the 60-second admission negative-control
+timeout and also timed out an inherited-slot fixture after 15 seconds. The
+private local cases pass; the exact slow helper remains unknown. e48ff175 adds
+test-only bounded trace-tail/process-tree evidence to the former timeout, retaining
+its deadline, stderr assertions and original TimeoutExpired. Local narrow checks:
+13 passed / one Linux-Bash-only skip. Actual Bash trace routing remains unmeasured
+on this host; inherited-FD transport and the 16 KiB cap were tested independently.
+
+The tools CI failure was separate: its RPC bounds-rejection fixture sent END in a
+later write after invalid arguments. The real server can reject and close before
+that write, producing EPIPE. A 25 ms delayed-END control reproduces the original
+assertion locally. The test-only correction batches the entire frame in one send and requires its
+full length, preserving FAILURE, peer-close, side-effect and healthy-peer checks.
+Ordinary and delayed-receive controls pass; production RPC behavior and timeout
+lengths are unchanged. Raw evidence:
+`ci-e742b49c/`. These CI failures are retained, not relabelled as local passes.
