@@ -30,17 +30,17 @@ failure is not a product defect until reproduced separately.
 
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
-| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration and close/Cancel PASS; keep-running/reopen and multiple owned windows pending |
-| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900 and approved Browse 800 × 600 with authentic DMEnd PASS; direct native chooser fix awaits rebuild |
+| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; multiple owned windows pending |
+| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900, native Browse cancel and explicit 800 × 600 under drag lock with authentic DMEnd PASS |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original window geometry PASS; blank toolbar content after exit reproduced, diagnosis pending |
 | Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO trial installer completed, installed app launched, new pilot reached gameplay and quit normally |
-| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Missing Help-taught routes reproduced and source fixed; rebuilt insertion/helpers pending |
-| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Host-to-guest fixture paste PASS; synthetic typing/pointer limitations retained; reverse clipboard/audio pending |
+| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong report capacities reproduced, correction under investigation |
+| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full source 62e23867 package verification PASS; latest fixes/observers awaiting rebuild |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full dfede5ae package verification PASS; startup/USB corrections awaiting new bundle and live acceptance |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -607,3 +607,120 @@ behavior. Extracted input fixture: eight checks passed; observer/runner inventor
 27 passed. Headless Cocoa fixture verified disabled silence and eight-snapshot
 cap. Independent source reviews found no blocker. Real enabled-observer behavior,
 AppKit cause and pointer attribution remain unmeasured until the new bundle runs.
+
+### 03:25 checkpoint: rebuilt features and a confirmed startup crash
+
+The complete dfede5ae bundle passed package verification, including its engine,
+helper, Python, Guest Tools and SheepSSL payloads. It is an unpublished ad-hoc
+build; the commit-archive source-offer override was explicitly unverified.
+
+On Standard / v02.28 / installed Dogfood Setup 922 / 256 MiB / guest-controlled
+VM, the rebuilt native Devices menu showed the readable staged-disc title,
+disabled Guest Tools insertion while occupied with a reason, and enabled it when
+empty. Actual insertion exposed the guest helper files. Network Check reported
+10.0.2.15 and reached SheepSSL at 10.0.2.2:4430. Guest System Report created and
+opened its Desktop report. The native Display action opened the real Browse
+choice; Cancel preserved 1152 × 900, and explicit 800 × 600 succeeded with Lock
+Resolution enabled, authentic DMEnd and matching guest snapshot geometry. These
+outcomes are bound to guest 8195, lease `20261208-022430.8037`, normal exit 0.
+Evidence: `dfede-unarmed-live/`.
+
+The first armed dfede5ae launch, guest 12806 / wrapper 12648 / lease
+`20261208-024101.12648`, exited **134**. Its preserved exception says AppKit
+`nextEventMatchingMask` must run on the main thread. The stack reaches it from
+SDL window-frame synchronization through the RPC worker. Source diagnosis found
+`run_sdl_main_sync` executed its callback inline on a worker when the main loop
+was inactive or scheduling failed. 10519ab77 now refuses both worker fallback
+paths; the parent can retry frame restoration. Focused ASan/unsafe-mutation
+checks and independent review passed. A new complete bundle and repeated live
+starts remain pending. This measured 134 exception does **not** establish the
+cause of the earlier unresolved 133 exit.
+
+Archive/code search found no matching local exception record. The retained
+trajectory audit returned **UNDETERMINED**, without an eligible QEMU control or
+armed guest landmarks; it is not an oracle pass for a host AppKit/RPC failure.
+The old-bundle retry showed macOS's crash-recovery prompt; choosing Don't Reopen
+allowed Finder to appear. That recovery is separate from fixed-build acceptance.
+
+### Pointer evidence and transactional USB repair
+
+The retry, guest 16668 / wrapper 16510 / lease `20261208-024426.16510`, ran the
+same installed Standard arm, with a positive VM heap witness and sampled
+`$AF0=0000`. Read-only RPC bound the exact lease and peer PID; no input-RPC
+ownership check was bypassed.
+
+A short CUA coordinate click produced native button coordinates (0,0), no new
+motion, and unchanged cursor (4,4). That attempt is a controller delivery limit.
+An Orca foreground click produced the correct SDL/guest target (540,144), but
+Down followed motion by 54.8 ms while the guest observation was (185,104) and USB
+still held correction (177,20). Up followed at 109.9 ms with residual motion;
+the actual image showed an unintended drag selection. A settled same-position
+repeat selected the intended folder. It is a repeated click, not a pure
+move-then-click trial. MTemp ultimately read (533,143), seven pixels from target;
+that is outside the controller's declared one-pixel deadband. MTemp, RawMouse and
+Mouse/event position are distinct observables; the last was unmeasured.
+
+An actual-source offline control proves unchanged RawMouse can leave a residual
+absorbing state after one emitted correction. It does not explain why the live
+last correction produced no observed movement. No gain, retirement or sequencing
+workaround is included. Blocking waits would also obstruct CPU/event paths.
+
+Source inspection separately found HID state consumed before report-buffer DMA
+success. 3cfdbf55 + ffb80dd6 generate against a value copy and commit after a
+successful buffer write. Quiet NAK still commits legitimate overflow maintenance;
+independent review caught that requirement in the first candidate before root
+integration. The final production-device fixture passes **332 checks** and
+rejects both original failed-DMA consumption and the first candidate's quiet-NAK
+regression. Later TD/ED writeback is outside this transaction. No evidence yet
+links DMA failure to the live wrong click or residual. Full build/gates and live
+new-bundle input acceptance remain pending.
+
+### Fullscreen isolated from SDL, clipboard and keep-running recovery
+
+The unarmed dfede5ae run reproduced blank toolbar content after fullscreen, so
+the observer is not required for the failure. Armed retry metadata retained
+nonempty titles/images and visible nonzero custom-view geometry. Lock/Mute symbol
+objects change during normal synchronization; not every image identity persists.
+Minimize/restore did not heal the blank pixels.
+
+A separate, source/hash-bound AppKit-only probe copied the exact production
+controller into an ordinary NSWindow, without SDL, Metal or a guest. Both baseline
+PID 42530 and treatment PID 46401 reproduced blank toolbar button contents after
+fullscreen while content controls and CPU text remained drawn. An explicit
+one-shot custom-view layout/display invalidation did not repair it. Bounded
+ancestor snapshots showed no new collapse, replacement or hidden/alpha change.
+The glass-effect branch is a hypothesis boundary, not a diagnosed OS defect.
+Both probes quit normally. Only windowed captures were taken; no fullscreen
+screenshots. Evidence: `appkit-toolbar-probe-20261208/`.
+
+The original report was selected/opened normally and copied with guest Select All
+and Copy. Host clipboard content was read only after that known copy, checked for
+the report prefix and preserved as `original-system-report-clipboard.txt`.
+This verifies guest-to-host text in addition to the prior host-to-guest fixture.
+The report's legacy capacities disagree with Finder (for example 48 MB versus a
+6 MB Glider volume). An unintegrated extended-query prototype ran through ordinary
+Insert Folder after its MacBinary forks were materialized as a native APPL file.
+It created/opened a report, but displayed zero free bytes and incorrect totals.
+That failed result and its copied text are preserved; ABI and formatter behavior
+are under investigation. A static layout assertion alone did not establish a
+correct live report. No capacity fix is claimed.
+
+Close Window & Keep Running removed the guest's windows while the exact PID/lease
+continued and guest ticks advanced 133662 → 134174. Bring Display to Front restored
+the same window and open report. Subsequent ordinary shutdown produced authentic
+CUDA POWERDOWN, NVRAM save and exit 0. No Force Stop was used. Full final lease/log,
+read-only snapshots and captures are in `dfede-armed-retry/`.
+
+### Latest CI admission fixture followup
+
+At dfede5ae, CI passed Rust, app units, machine, source contracts, configure,
+harness and documentation jobs. Tool units failed an unlocked admission-race
+control: two reclaimers paused, but the fixed observation window saw peak one.
+a78db308 replaces sleeps with removal-boundary rendezvous and an actual flock
+contention witness for the locked arm. Both unlocked payloads must really coexist
+before either can finish; production admission and deadlines are unchanged.
+A controlled four-second payload delay reproduces the old peak-one result and
+passes with the new rendezvous. Independent review found no blocker; root's four
+focused cases passed in 13.689 seconds. The initial root invocation used the wrong
+module path and failed import before tests ran; rerunning from tools corrected
+that invocation. New CI remains pending. Earlier failures are not relabelled.
