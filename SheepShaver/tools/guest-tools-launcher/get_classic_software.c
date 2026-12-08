@@ -68,7 +68,9 @@ typedef struct {
     Payload payload;
 } Installer;
 
-static const char *const destination_labels[] = {"Application", "Extension", "Control panel"};
+static const char *const destination_labels[] = {
+    "Application", "Extension", "Control panel", "Appearance theme"
+};
 static ConstStr255Param const payload_name = "\pClassic Software Payload";
 static Boolean quit_requested;
 
@@ -106,6 +108,7 @@ static Boolean parse_row(char *line, Software *row)
     if (strcmp(fields[1], "app") == 0) row->destination = kApplication;
     else if (strcmp(fields[1], "extension") == 0) row->destination = kExtension;
     else if (strcmp(fields[1], "control-panel") == 0) row->destination = kControlPanel;
+    else if (strcmp(fields[1], "theme") == 0) row->destination = kTheme;
     else return false;
 
     size_t basename_length = strlen(fields[2]);
@@ -119,9 +122,11 @@ static Boolean parse_row(char *line, Software *row)
     row->title = fields[3];
     row->credit = fields[4];
     row->description = fields[5];
-    /* A prepared index can suggest applications. System add-ons always
-     * require an affirmative click in this session. */
-    row->checked = row->destination == kApplication && fields[0][0] == '1';
+    /* A prepared index can suggest applications and Appearance themes (non-patching
+     * files requiring no restart). System add-ons always require an affirmative click
+     * in this session. */
+    row->checked = (row->destination == kApplication || row->destination == kTheme) &&
+                   fields[0][0] == '1';
     return true;
 }
 
@@ -264,7 +269,8 @@ static void draw_installer(const Installer *ui)
                                    : "The selected software has been processed.",
                   kMargin, 32, right, 18);
     } else {
-        text_line("Extensions and control panels may require a restart.", kMargin, 32, right, 18);
+        text_line("Extensions and control panels may require a restart. Themes apply in Appearance.",
+                  kMargin, 32, right, 18);
     }
 
     for (int i = 0; i < ui->per_page && ui->first + i < ui->payload.count; ++i) {
@@ -430,7 +436,7 @@ static void install_selection(Installer *ui)
         memcpy(source.name, row->basename, sizeof row->basename);
         if (classic_install(&source, row->destination, row->outcome, sizeof row->outcome,
                             copy_yield, ui) &&
-            row->destination != kApplication) {
+            (row->destination == kExtension || row->destination == kControlPanel)) {
             ui->needs_restart = true;
         }
     }

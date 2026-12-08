@@ -5,15 +5,18 @@ from the host app:
 
   Devices -> Optical Drive -> Get Classic Software...
 
-Choose the apps and add-ons you want. SheepStation downloads and prepares them
-on your host Mac, then inserts a single self-contained Classic Software disc
-containing both this app and the software payload. Open Get Classic Software on
-that disc to copy items to your Mac OS 9 disk. Your host Mac handles the
-downloads, so this works with SheepSSL off and requires no disc swap.
+Choose the apps, add-ons, and native Mac OS 9 Appearance Manager themes you
+want. SheepStation downloads and prepares them on your host Mac, then inserts
+a single self-contained Classic Software disc containing both this app and the
+software payload. Open Get Classic Software on that disc to copy items to your
+Mac OS 9 disk. Your host Mac handles the downloads, so this works with
+SheepSSL off and requires no disc swap.
 
 Get Classic Software preserves classic Mac files and leaves existing files in
-place. If you install a system extension or control panel, restart Mac OS 9
-when you are ready.
+place. Appearance themes are copied into System Folder:Appearance:Theme Files:
+and are ready to pick in the Appearance Control Panel with no restart. If you
+install a system extension or control panel, restart Mac OS 9 when you are
+ready.
 
 ADVANCED / CLI USAGE
 

@@ -439,8 +439,9 @@ macTron) previews and reversibly disables unused Mac OS 9 services (Multiple Use
 Sharing, and unused iTunes portable device drivers); undo any change with **System Preset → Restore
 Snapshot** or Mac OS 9's **Extensions Manager**. For **Get Classic Software**, **Devices → Optical
 Drive → Get Classic Software…** provides a 1-click workflow that downloads and prepares your
-selected classic apps on the host and inserts a single self-contained Classic Software disc holding
-both the installer app and the software payload (works with SheepSSL off, with no disc swap). See
+selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes on the host and inserts
+a single self-contained Classic Software disc holding both the installer app and the software
+payload (works with SheepSSL off, with no disc swap). See
 [Guest Tools & Setup Wizard](../SheepShaver/docs/USER-HANDBOOK.md#guest-tools--setup-wizard) for
 user steps and reversal paths.
 

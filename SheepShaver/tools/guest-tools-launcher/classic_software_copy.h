@@ -7,7 +7,8 @@
 typedef enum {
     kApplication,
     kExtension,
-    kControlPanel
+    kControlPanel,
+    kTheme
 } Destination;
 
 typedef void (*ClassicCopyYieldFn)(void *ctx);

@@ -5,7 +5,9 @@
 
 enum {
     kOnSystemDisk = -32768,
+    kCreateFolder = true,
     kDontCreateFolder = false,
+    kThemesFolderType = 'thme', /* Folders.h (omitted by Retro68 Multiverse.h) */
     kRootParent = 1,
     kRootDirectory = 2,
     kDirectoryAttribute = 0x10,
@@ -159,25 +161,43 @@ static OSErr remove_stage(FSSpec *item)
     return FSpDelete(item);
 }
 
+static OSErr ensure_subfolder(short volume, long parent, ConstStr255Param name, long *directory)
+{
+    FSSpec folder;
+    OSErr err = FSMakeFSSpec(volume, parent, name, &folder);
+    if (err == fnfErr) {
+        err = FSpDirCreate(&folder, smSystemScript, directory);
+        if (err == noErr) return noErr;
+    }
+    return err == noErr || err == dupFNErr ? classic_folder_id(&folder, directory) : err;
+}
+
 static OSErr find_destination(Destination kind, short *volume, long *directory)
 {
-    if (kind != kApplication) {
+    if (kind == kExtension || kind == kControlPanel) {
         return FindFolder(kOnSystemDisk, kind == kExtension ? kExtensionFolderType
                                                             : kControlPanelFolderType,
                           kDontCreateFolder, volume, directory);
+    }
+
+    if (kind == kTheme) {
+        OSErr err = FindFolder(kOnSystemDisk, kThemesFolderType, kCreateFolder, volume, directory);
+        if (err == noErr) return noErr;
+        /* Fall back cleanly if kThemesFolderType is unavailable on a given Mac OS 9 setup. */
+        long system_folder, appearance_dir;
+        err = FindFolder(kOnSystemDisk, kSystemFolderType, kDontCreateFolder,
+                         volume, &system_folder);
+        if (err != noErr) return err;
+        err = ensure_subfolder(*volume, system_folder, "\pAppearance", &appearance_dir);
+        if (err != noErr) return err;
+        return ensure_subfolder(*volume, appearance_dir, "\pTheme Files", directory);
     }
 
     long system_folder;
     OSErr err = FindFolder(kOnSystemDisk, kSystemFolderType, kDontCreateFolder,
                            volume, &system_folder);
     if (err != noErr) return err;
-    FSSpec apps;
-    err = FSMakeFSSpec(*volume, kRootDirectory, "\pApplications (Mac OS 9)", &apps);
-    if (err == fnfErr) {
-        err = FSpDirCreate(&apps, smSystemScript, directory);
-        if (err == noErr) return noErr;
-    }
-    return err == noErr || err == dupFNErr ? classic_folder_id(&apps, directory) : err;
+    return ensure_subfolder(*volume, kRootDirectory, "\pApplications (Mac OS 9)", directory);
 }
 
 static OSErr create_stage(short volume, FSSpec *stage, long *directory)
