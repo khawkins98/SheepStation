@@ -128,7 +128,7 @@ class SharedOwnerQueues(unittest.TestCase):
             subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT / "src/include"), str(cpp), "-o", str(path / "fixture")],
                            check=True, capture_output=True, text=True, timeout=30)
-            subprocess.run([str(path / "fixture")], check=True)
+            subprocess.run([str(path / "fixture")], check=True, timeout=30)
 
 
 INSTALL_PRELUDE = r'''
