@@ -396,10 +396,10 @@ scripts are under `/Users/Shared/macemu/dumps/imovie-sat.mDkrH4/`.
 
 #### Cross-emulator parity and `clock-frequency` (`--cpuclock`)
 
-SheepStation defaults to `CPUClockSpeed = 100 MHz` in the Open Firmware device
-tree (`SheepShaver/src/Unix/main_unix.cpp`), whereas QEMU 11.0.2 (`-M mac99
--cpu G4`) advertises a faster G4 clock. On the same byte-for-byte saved iMovie
-project (`seed` SHA-256
+SheepStation previously defaulted to `CPUClockSpeed = 100 MHz` in the Open
+Firmware device tree (`SheepShaver/src/Unix/main_unix.cpp`), whereas QEMU 11.0.2
+(`-M mac99 -cpu G4`) advertises a faster G4 clock. On the same byte-for-byte
+saved iMovie project (`seed` SHA-256
 `fa17eb592566ef763a1604363f88a53fd8796a74b12e139e8d0de558311ac75e`), QuickTime
 downgraded horizontal DV/export quality at 100 MHz on both G4 (`361,848` bytes)
 and G3 (`359,320` bytes, `altivec_total=2` boot probes only, `53.62 dB` PSNR vs
@@ -409,10 +409,18 @@ movie whose encoded H.263 video stream (`d1c755a6eb848217c6b1f1d61e7d47d60981b76
 decoded video (`936139d107869cb9dfc53019c7750fc2a3500e048d44d3e4018e30f383669aab`),
 and decoded audio (`4a3cc0df47a5752b051d8130b380fc68aac35492955ee756e8a47797e73badca`)
 matched QEMU 11.0.2 byte-for-byte across native JIT, targeted control, and the
-forced opcode-4 oracle (same loaded build
-`macho-loaded-v1:8a53540cb349b6cadf80edf0047f49a7b4dfbee79adb7f1e744d0279fcb9375e`,
-Mac OS 9.2.2 `v02.28`, 256 MiB Coherent Memory, guest VM started, `1024 × 768`,
-clean `DSErrCode` and powerdown):
+forced opcode-4 oracle (Mac OS 9.2.2 `v02.28`, 256 MiB Coherent Memory, guest VM
+started, `1024 × 768`, clean `DSErrCode` and powerdown).
+
+SheepStation now defaults `CPUClockSpeed` to **900 MHz** while keeping the
+`PowerMac3,1` `100 MHz` system bus and `25 MHz` timebase fixed (including across
+manual `cpuclock` / `--cpuclock` overrides clamped to `100–2000 MHz`, also
+configurable in SheepStation → Mac Settings → Advanced → Processor). Re-testing
+with `TimebaseSpeed` held constant at `25 MHz` confirmed `CPUClockSpeed` alone
+is the switch: default 900 MHz (`default-900-tb25`, `6.41 s / 7.06 s`) matched
+QEMU 11.0.2 byte-for-byte (`396,520` bytes, `d1c755a6eb848217`), while manual
+`--cpuclock 100` (`manual-100-tb25`, `6.33 s / 6.98 s`) reproduced the legacy
+100 MHz output (`361,848` bytes, `073a9b7c3d225fbd`).
 
 | Arm (`--cpuclock` / emulator) | Target fallbacks | CPU-thread host instructions retired | Save to last dark / first bright | 5-minute load before / after | Encoded H.263 SHA-256 (prefix) |
 |---|---:|---:|---:|---:|---|

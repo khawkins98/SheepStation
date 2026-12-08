@@ -2171,7 +2171,7 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	 *   - clock/bus/timebase-frequency + cpu-version come DIRECTLY from the same
 	 *     PVR / CPUClockSpeed / BusClockSpeed / TimebaseSpeed globals that
 	 *     Unix/main_unix.cpp initialises (PVR=0x000c0000 = 7400/G4 w/ AltiVec;
-	 *     CPU=Bus=100 MHz, Timebase=25 MHz by default, cpuclock-pref overridable)
+	 *     CPU=900 MHz, Bus=100 MHz, Timebase=25 MHz by default; cpuclock pref overrides CPU only)
 	 *     and that name_registry.cpp already publishes into the classic NR device
 	 *     tree. This guarantees the OF-CI /cpus node is byte-consistent with the
 	 *     CPU we emulate -- a MISMATCHED cpu-version/timebase would be worse than

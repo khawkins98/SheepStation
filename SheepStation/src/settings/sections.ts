@@ -27,6 +27,7 @@ import {
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { releaseChord } from "../shared/release-chord.ts";
 import { guestVmChoice } from "./guest-vm-choice.ts";
+import { renderCpuClockControls } from "./cpu-clock.ts";
 import { renderSystemArchitectureGroup } from "./system-architecture.ts";
 import {
   guestToolsNotes,
@@ -949,6 +950,10 @@ export function renderSettingsSectionContent(
         </fieldset>`, "advanced-startup")}
       ${/* #2871: one choice of how Mac OS runs; manifest-owned, see settings/system-architecture.ts. */""}
       ${isNewWorld ? settingsEditorGroup("System architecture", renderSystemArchitectureGroup(vm, isRunning), "system-architecture") : ""}
+      ${settingsEditorGroup("Processor", `
+        <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>
+          ${renderCpuClockControls(getPref("cpuclock"), isRunning)}
+        </fieldset>`, "advanced-cpu-clock")}
       ${settingsEditorGroup("Related settings", `
         <div class="settings-editor-link-row"><div><strong>Shared Folders</strong><p class="ss-text-muted">Choose the folder this Mac can access.</p></div><button class="btn btn-secondary" data-action="switch-section" data-section="shared-folder">Shared Folders…</button></div>
         <div class="settings-editor-link-row"><div><strong>Expert mode</strong><p class="ss-text-muted">An app-wide setting that applies to every Mac.</p></div><button class="btn btn-secondary" data-action="open-app-settings">SheepStation Settings…</button></div>

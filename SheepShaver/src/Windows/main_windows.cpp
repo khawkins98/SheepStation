@@ -334,15 +334,18 @@ int main(int argc, char **argv)
 	}
 
 	// Get system info
-	PVR = 0x00040000;			// Default: 604
-	CPUClockSpeed = 100000000;	// Default: 100MHz
+	PVR = 0x000c0000;			// Default: 7400 (with AltiVec)
+	CPUClockSpeed = 900000000;	// Default: 900MHz
 	BusClockSpeed = 100000000;	// Default: 100MHz
 	TimebaseSpeed =  25000000;	// Default:  25MHz
-	PVR = 0x000c0000;			// Default: 7400 (with AltiVec)
 	D(bug("PVR: %08x (assumed)\n", PVR));
 	{
-		int pref_cpu_clock = PrefsFindInt32("cpuclock");
-		if (pref_cpu_clock) CPUClockSpeed = 1000000 * pref_cpu_clock;
+		int32 pref_cpu_clock = PrefsFindInt32("cpuclock");
+		if (pref_cpu_clock > 0) {
+			if (pref_cpu_clock < 100) pref_cpu_clock = 100;
+			if (pref_cpu_clock > 2000) pref_cpu_clock = 2000;
+			CPUClockSpeed = (int64)pref_cpu_clock * 1000000;
+		}
 	}
 
 	// Init system routines

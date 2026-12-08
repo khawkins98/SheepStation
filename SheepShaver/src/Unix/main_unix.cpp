@@ -2473,19 +2473,25 @@ static void get_system_info(void)
 #endif
 
 	PVR = 0x00040000;			// Default: 604
-	CPUClockSpeed = 100000000;	// Default: 100MHz
+	CPUClockSpeed = 100000000;	// Default: 100MHz (non-emulated fallback)
 	BusClockSpeed = 100000000;	// Default: 100MHz
 	TimebaseSpeed =  25000000;	// Default:  25MHz
 
 #if EMULATED_PPC
+	// Default PowerMac3,1 G4 clock to 900 MHz while keeping the authentic
+	// 100 MHz bus / 25 MHz timebase fixed. Reporting 100 MHz caused QuickTime
+	// DV export to drop into a degraded horizontal-ringing mode; keeping bus
+	// and timebase fixed preserves DEC and virtual-clock pacing across manual
+	// --cpuclock overrides (clamped to [100, 2000] MHz so signed 32-bit Hz
+	// Gestalt('pclk') comparisons never overflow).
 	PVR = 0x000c0000;			// Default: 7400 (with AltiVec)
+	CPUClockSpeed = 900000000;	// Default: 900MHz
 	{
-		int pref_cpu_clock = PrefsFindInt32("cpuclock");
-		if (pref_cpu_clock) {
+		int32 pref_cpu_clock = PrefsFindInt32("cpuclock");
+		if (pref_cpu_clock > 0) {
+			if (pref_cpu_clock < 100) pref_cpu_clock = 100;
+			if (pref_cpu_clock > 2000) pref_cpu_clock = 2000;
 			CPUClockSpeed = (int64)pref_cpu_clock * 1000000;
-			// Bus is typically CPU/2 for G4; timebase is bus/4
-			BusClockSpeed = CPUClockSpeed / 2;
-			TimebaseSpeed = BusClockSpeed / 4;
 		}
 	}
 #elif defined(__APPLE__) && defined(__MACH__)
@@ -18636,8 +18642,7 @@ int main(int argc, char **argv)
 	get_system_info();
 
 	// M2: virtual clock init. Must follow get_system_info() so TimebaseSpeed is final
-	// (the cpuclock pref may override the 25 MHz default; initializing earlier would
-	// pin the clock at the fallback rate while the TB/DEC machinery uses the real rate).
+	// (25 MHz on EMULATED_PPC; host-derived on native PowerPC builds).
 	VirtClockInitHost(true);
 	/* #1950 increment 2 NS_VIRT_TB=icount (default off).  After VirtClockInitHost (TimebaseSpeed
 	 * is final and the clock exists) and after ns_virt_tick_init_from_env (it needs the armed

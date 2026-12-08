@@ -159,6 +159,7 @@ import {
 import { shouldResendMenuState } from "./shared/menu-sync.ts";
 import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
+import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
 import { hardwareSummary, renderHardwarePage } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
@@ -3543,6 +3544,7 @@ function bindEvents() {
       // Choosing Custom only reveals the editor. Saving the unchanged preset
       // here would re-render immediately and hide the fields before any edit.
       if (settingId === "setting-screen-preset" && input.value === "custom") return;
+      if (settingId === "setting-cpuclock-preset" && input.value === "custom") return;
 
       // Map DOM element IDs to pref keys + transform
       const mapping: Record<string, [string, (v: string) => string]> = {
@@ -3592,6 +3594,8 @@ function bindEvents() {
         "setting-vncport": ["vncport", (v) => v],
         "setting-nocdrom": ["nocdrom", (v) => v],
         "setting-bootdriver": ["bootdriver", (v) => v],
+        "setting-cpuclock-preset": ["cpuclock", (v) => v],
+        "setting-cpuclock-mhz": ["cpuclock", (v) => String(normalizeCpuClockMhz(v))],
         "setting-jitcache": ["jitcachesize", (v) => v],
         "setting-ignoresegv": ["ignoresegv", (v) => v],
         "setting-ignoreillegal": ["ignoreillegal", (v) => v],
@@ -3711,6 +3715,21 @@ function bindEvents() {
       const customGroup = document.getElementById("custom-res-group");
       if (customGroup) {
         customGroup.style.display = presetSelect.value === "custom" ? "" : "none";
+      }
+    });
+  }
+
+  // Custom reported CPU speed toggle
+  const cpuClockPresetSelect = document.getElementById("setting-cpuclock-preset") as HTMLSelectElement | null;
+  if (cpuClockPresetSelect) {
+    cpuClockPresetSelect.addEventListener("change", () => {
+      const customGroup = document.getElementById("custom-cpuclock-group");
+      if (customGroup) {
+        const showCustom = cpuClockPresetSelect.value === "custom";
+        customGroup.style.display = showCustom ? "" : "none";
+        if (showCustom) {
+          (document.getElementById("setting-cpuclock-mhz") as HTMLInputElement | null)?.focus();
+        }
       }
     });
   }

@@ -4275,6 +4275,15 @@ fn apply_vm_setting_policy(
         return;
     }
     if key == "ramsize" { pf.remove_all(key); }
+    if key == "cpuclock" {
+        // Absent key lets the emulator's default 900 MHz apply cleanly;
+        // deduplicate any prior manual entries before writing an explicit MHz.
+        pf.remove_all(key);
+        if !value.is_empty() && value != "0" {
+            pf.set(key, value);
+        }
+        return;
+    }
     pf.set(key, value);
     if machine_target == "newworld"
         && key == "ether"
@@ -4438,6 +4447,18 @@ fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
             "true" | "false" => Ok(()),
             _ => Err("AltiVec setting must be 'true' or 'false'.".to_string()),
         },
+        "cpuclock" => {
+            if value.is_empty() || value == "0" {
+                return Ok(());
+            }
+            let mhz = value
+                .parse::<u16>()
+                .map_err(|_| "Reported CPU speed must be a whole number in MHz.".to_string())?;
+            if !(100..=2000).contains(&mhz) {
+                return Err("Reported CPU speed must be between 100 MHz and 2000 MHz.".to_string());
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -11747,6 +11768,36 @@ mod main_tests {
             );
         }
         assert!(!crate::vm::is_newworld_profile_owned_pref("altivec"));
+    }
+
+    #[test]
+    fn cpuclock_validation_and_policy_match_emulator_range() {
+        assert!(validate_vm_setting_value("cpuclock", "").is_ok());
+        assert!(validate_vm_setting_value("cpuclock", "0").is_ok());
+        assert!(validate_vm_setting_value("cpuclock", "100").is_ok());
+        assert!(validate_vm_setting_value("cpuclock", "400").is_ok());
+        assert!(validate_vm_setting_value("cpuclock", "900").is_ok());
+        assert!(validate_vm_setting_value("cpuclock", "2000").is_ok());
+        for bad in ["99", "2001", "-100", "fast", "900M"] {
+            assert!(
+                validate_vm_setting_value("cpuclock", bad).is_err(),
+                "cpuclock={bad:?} must be refused"
+            );
+        }
+        assert!(!crate::vm::is_newworld_profile_owned_pref("cpuclock"));
+
+        let mut pf = crate::prefs::PrefsFile::parse("cpuclock 400\ncpuclock 500\n");
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "733");
+        let reparsed = crate::prefs::PrefsFile::parse(&pf.serialize());
+        assert_eq!(reparsed.get_all("cpuclock"), vec!["733"]);
+
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "");
+        let cleared = crate::prefs::PrefsFile::parse(&pf.serialize());
+        assert!(cleared.get_all("cpuclock").is_empty());
+
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "400");
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "0");
+        assert!(crate::prefs::PrefsFile::parse(&pf.serialize()).get_all("cpuclock").is_empty());
     }
 
     #[test]
