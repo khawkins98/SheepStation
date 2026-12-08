@@ -156,6 +156,25 @@ static inline uint8 *extfs_span(int, uint32 addr, uint32, int) { return Mac2Host
 # include "posix_emu.h"
 #endif
 
+#include "extfs_save_trace.h"
+static ns_extfs_save_trace::Recorder save_trace;
+// CPU-only dynamic context, restored even when nested Execute68k enters ExtFS.
+static thread_local uint32 save_trace_current = 0;
+static bool save_trace_enabled()
+{
+    ns_extfs_save_trace::ErrnoGuard saved;
+    static const bool enabled = [] { const char *s = getenv("NS_EXTFS_SAVE_TRACE"); return s && strcmp(s, "1") == 0; }();
+    return enabled;
+}
+static void save_trace_field(const char *kind, int64_t a, int64_t b = 0, int64_t c = 0, int64_t d = 0)
+{
+    if (save_trace_current) save_trace.field(save_trace_current, kind, a, b, c, d);
+}
+void ExtFSSaveTraceControl(int action, uint32 token, const char *leaf, char *reply, size_t size)
+{
+    save_trace.control(save_trace_enabled(), action, token, leaf, reply, size);
+}
+
 #define DEBUG 0
 #include "debug.h"
 
@@ -649,6 +668,7 @@ static void extfs_vm_hold_emit_summary(void);
 
 void ExtFSExit(void)
 {
+	if (save_trace_enabled()) save_trace.stop("exit");
 #ifdef SHEEPSHAVER
 	extfs_vm_hold_emit_summary();
 #endif
@@ -686,6 +706,7 @@ void ExtFSExit(void)
 
 void ExtFSResetForRestart(void)
 {
+	if (save_trace_enabled()) save_trace.stop("restart");
 	fs_data = 0;
 	drive_number = 0;
 	next_cnid = fsUsrCNID;
@@ -1154,6 +1175,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 	int16 status = ReadMacInt16(fs_data + fsReturn);
 	D(bug("  UTDetermineVol() returned %d, status %d\n", r.d[0], status));
 	result = (int16)(r.d[0] & 0xffff);
+	save_trace_field("determine-volume", result, status, dirID);
 
 	if (result == noErr) {
 		switch (status) {
@@ -1209,6 +1231,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 				break;
 		}
 	}
+	save_trace_field("directory", result, result == noErr, result == noErr ? current_dir : 0);
 	return result;
 }
 
@@ -1361,6 +1384,10 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 	// Eat the path
 	if (result == noErr) {
 		get_path_for_fsitem(item);
+		// This is the just-produced successful path, before any nested guest
+        // call can replace the shared scratch buffer. No host lookup or path log.
+        if (save_trace_current) save_trace_field("path-resolved",
+            save_trace.host_path_class(RootPath, full_path), item->id);
 		D(bug("  path %s\n", full_path));
 	}
 	return result;
@@ -2576,6 +2603,7 @@ static int16 fs_write(uint32 pb)
 	if (fd < 0) {
 		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
 			WriteMacInt32(pb + ioActCount, ReadMacInt32(pb + ioReqCount));
+			if (save_trace_current) save_trace_field("pseudo-fork-write", ReadMacInt32(pb + ioReqCount));
 			return noErr;
 		} else
 			return fnOpnErr;
@@ -2610,7 +2638,9 @@ static int16 fs_write(uint32 pb)
 
 	// Write
 	ssize_t actual = extfs_iobuf_io(fd, write_buf_addr, write_count, true);
+	const int write_errno = errno;
 	int16 write_err = errno2oserr();
+	save_trace_field("host-write", write_count, actual, actual < 0 ? write_errno : 0);
 	D(bug("  actual %d\n", actual));
 	WriteMacInt32(pb + ioActCount, actual >= 0 ? actual : 0);
 	uint32 pos = (uint32) lseek(fd, 0, SEEK_CUR);
@@ -2639,6 +2669,8 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 
 	// Create file
 	int fd = creat(full_path, 0666);
+	const int create_errno = errno;
+	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
 	if (fd < 0)
 		return errno2oserr();
 	else {
@@ -2683,7 +2715,9 @@ static int16 fs_delete(uint32 pb, uint32 dirID)
 		return result;
 
 	// Delete file
-	if (!extfs_remove(full_path))
+	const bool removed = extfs_remove(full_path);
+	save_trace_field("host-remove", removed, removed ? 0 : errno);
+	if (!removed)
 		return errno2oserr();
 	else
 		return noErr;
@@ -2719,7 +2753,9 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 
 	// Rename item
 	D(bug("  renaming %s -> %s\n", old_path, full_path));
-	if (!extfs_rename(old_path, full_path))
+	const bool renamed = extfs_rename(old_path, full_path);
+	save_trace_field("host-rename", renamed, renamed ? 0 : errno);
+	if (!renamed)
 		return errno2oserr();
 	else {
 		// The ID of the old file/dir has to stay the same, so we swap the IDs of the FSItems
@@ -2764,7 +2800,9 @@ static int16 fs_cat_move(uint32 pb)
 
 	// Move item
 	D(bug("  moving %s -> %s\n", old_path, full_path));
-	if (!extfs_rename(old_path, full_path))
+	const bool renamed = extfs_rename(old_path, full_path);
+	save_trace_field("host-rename", renamed, renamed ? 0 : errno);
+	if (!renamed)
 		return errno2oserr();
 	else {
 		// The ID of the old file/dir has to stay the same, so we swap the IDs of the FSItems
@@ -2919,6 +2957,94 @@ static uint32 extfs_hfs_pb_extent(uint16 trapWord, bool hfs)
 		case kFSMVolumeMount: return ioVRefNum + 2;
 		default:              return 0;
 	}
+}
+
+// Only these admitted fields are sampled; no observer borrows a larger PB
+// layout from a different selector. In particular Close has no name pointer.
+static int save_trace_name(uint32 pointer)
+{
+    if (!pointer || !extfs_fields_ok(EXTFS_SITE(NAME_IN), pointer, 1, VMGB_ACCESS_READ)) return 0;
+    const uint8 length = ReadMacInt8(pointer);
+    if ((uint64)pointer + 1 + length > UINT32_MAX ||
+        !extfs_fields_ok(EXTFS_SITE(NAME_IN), pointer + 1, length, VMGB_ACCESS_READ)) return 0;
+    unsigned char name[255];
+    for (unsigned i = 0; i < length; ++i) name[i] = ReadMacInt8(pointer + 1 + i);
+    return save_trace.classify(name, length);
+}
+ExtFSSaveTraceCall ExtFSSaveTraceBegin(uint32 vcb, uint16 selector, uint32 pb, int16 fsid)
+{
+    ExtFSSaveTraceCall call = {0, save_trace_current, pb, selector};
+    if (!save_trace_enabled()) return call;
+    ns_extfs_save_trace::ErrnoGuard saved;
+    const uint16 trap = selector & 0xf0ff;
+    const bool hfs = (selector & kHFSMask) != 0;
+    int category = 3;
+    switch (trap) {
+        case kFSMGetVol: case kFSMSetVol: case kFSMOpenWD: case kFSMCloseWD:
+        case kFSMGetWDInfo: category = 1; break;
+        case kFSMCreate: case kFSMOpen: case kFSMOpenRF: case kFSMWrite:
+        case kFSMClose: case kFSMDelete: case kFSMRename: case kFSMCatMove:
+        case kFSMDirCreate: case kFSMSetEOF: category = 2; break;
+    }
+    call.id = save_trace.begin(category, selector, call.previous);
+    save_trace_current = call.id;
+    if (!call.id) return call;
+    save_trace_field("dispatch", vcb, fsid);
+    // Unclassified selectors have a separate distinct-selector budget and only
+    // boundary receipts. Do not decode their PB or inherit a parent helper ID.
+    if (category == 3) { save_trace_current = 0; return call; }
+    // OpenWD is guest-only in the ordinary handler, hence its production extent
+    // is zero. This observer's new reads require their own explicit admission.
+    const uint32 extent = trap == kFSMOpenWD ? ioWDDirID + 4 : extfs_hfs_pb_extent(trap, hfs);
+    if (extent && ((uint64)pb + extent > UINT64_C(0x100000000) ||
+        !extfs_fields_ok(EXTFS_SITE(HFS_PB), pb, extent, VMGB_ACCESS_READ))) {
+        save_trace_field("pb-unreadable", 1); return call;
+    }
+    switch (trap) {
+        case kFSMCreate: case kFSMOpen: case kFSMOpenRF: case kFSMDelete:
+        case kFSMRename: case kFSMCatMove: case kFSMDirCreate:
+        case kFSMOpenWD: case kFSMSetVol:
+            save_trace_field("name-vref", save_trace_name(ReadMacInt32(pb + ioNamePtr)),
+                (int16)ReadMacInt16(pb + ioVRefNum));
+            // HFS variants carry directory IDs. WD selectors use ioWDDirID.
+            if (trap == kFSMOpenWD || (trap == kFSMSetVol && hfs))
+                save_trace_field("input-directory", ReadMacInt32(pb + ioWDDirID));
+            else if (hfs || trap == kFSMCatMove || trap == kFSMDirCreate)
+                save_trace_field("input-directory", ReadMacInt32(pb + ioDirID));
+            if (trap == kFSMRename || trap == kFSMCatMove)
+                save_trace_field("new-name", save_trace_name(ReadMacInt32(pb + (trap == kFSMRename ? ioMisc : ioNewName))));
+            break;
+        case kFSMWrite: case kFSMClose: case kFSMSetEOF:
+            save_trace_field("input-refnum", (int16)ReadMacInt16(pb + ioRefNum)); break;
+        case kFSMGetWDInfo: case kFSMCloseWD:
+            save_trace_field("input-vref", (int16)ReadMacInt16(pb + ioVRefNum)); break;
+    }
+    return call;
+}
+void ExtFSSaveTraceEnd(ExtFSSaveTraceCall call, int16 result, bool written)
+{
+    if (call.id) {
+        ns_extfs_save_trace::ErrnoGuard saved;
+        const uint16 trap = call.selector & 0xf0ff;
+        // Re-prove outputs after nested guest execution; never trust the entry
+        // admission to still hold after a trap or reset changed guest mappings.
+        uint32 field = 0, length = 0;
+        if (trap == kFSMOpen || trap == kFSMOpenRF) { field = ioRefNum; length = 2; }
+        if (trap == kFSMWrite) { field = ioActCount; length = 4; }
+        if (length && save_trace.may_sample(call.id) && (uint64)call.pb + field + length <= UINT32_MAX &&
+            extfs_fields_ok(EXTFS_SITE(HFS_PB), call.pb + field, length, VMGB_ACCESS_READ))
+            save_trace.field(call.id, trap == kFSMWrite ? "output-actual" : "output-refnum",
+                length == 4 ? ReadMacInt32(call.pb + field) : (int16)ReadMacInt16(call.pb + field));
+        else if (length) save_trace.field(call.id, "output-unreadable", 1);
+        if (result == noErr && save_trace.may_sample(call.id) &&
+            (trap == kFSMOpenWD || trap == kFSMGetWDInfo || trap == kFSMGetVol) &&
+            (uint64)call.pb + ioWDDirID + 4 <= UINT32_MAX &&
+            extfs_fields_ok(EXTFS_SITE(HFS_PB), call.pb, ioWDDirID + 4, VMGB_ACCESS_READ))
+            save_trace.field(call.id, "output-wd", (int16)ReadMacInt16(call.pb + ioVRefNum),
+                (int16)ReadMacInt16(call.pb + ioWDVRefNum), ReadMacInt32(call.pb + ioWDDirID));
+        save_trace.end(call.id, result, written);
+    }
+    save_trace_current = call.previous;
 }
 
 // Main dispatch routine

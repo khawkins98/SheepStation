@@ -3765,9 +3765,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			const uint32 parameter = ReadMacInt32(r->a[7] + 10);
 			const uint32 globals = ReadMacInt32(r->a[7] + 6);
 			const uint16 message = ReadMacInt16(r->a[7] + 4);
+			const ExtFSSaveTraceCall trace = ExtFSSaveTraceBegin(hfs_parameter, selector, parameter, message);
 			const int16 result = ExtFSHFS(hfs_parameter, selector, parameter, globals, message);
-			if (!hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_HFS_STACK), result_addr, 2, VMGB_ACCESS_WRITE)) break;
+			if (!hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_HFS_STACK), result_addr, 2, VMGB_ACCESS_WRITE)) {
+				ExtFSSaveTraceEnd(trace, result, false);
+				break;
+			}
 			WriteMacInt16(result_addr, result);
+			ExtFSSaveTraceEnd(trace, result, true);
 			break;
 		}
 
