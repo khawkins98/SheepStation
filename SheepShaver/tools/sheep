@@ -2993,7 +2993,7 @@ def main(argv: list[str] | None = None) -> int:
     cr.set_defaults(func=cmd_catalog_resolve)
 
     classic_software_mod.add_commands(sub.add_parser(
-        "classic-software", help="prepare publisher downloads for Get Classic Software"))
+        "classic-software", help="list, prepare, and stage Classic Software packages"))
 
     # parse_known_args so an unrecognized flag is FORWARDED to the wrapped script rather than
     # dying with an argparse traceback -- `sheep boot -q` and `sheep reap --dry-run` are the
