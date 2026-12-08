@@ -684,7 +684,7 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
         const int send_flags = 0;
 #endif
         ssize_t sent = send(bad_fd, frame, sizeof(frame), send_flags);
-        assert(sent > 0 || errno == EPIPE || errno == ECONNRESET);
+        assert(sent == (ssize_t)sizeof(frame));
         assert(recv_i32(bad_fd) == WIRE_FAILURE);
         int eof_probe = 0;
         ssize_t n = recv(bad_fd, &eof_probe, sizeof(eof_probe), 0);
