@@ -21,10 +21,13 @@ command. No command silently retries a timeout; an uncertain result is not zero.
 | holdfork | drive name df\|rf | PBHOpen `A200` / PBHOpenRF `A20A` | open_err, fileref, fork, vrefnum, generation, volume |
 | releasefork | df\|rf | PBClose `A001` | close_err, fileref, fork, vrefnum, generation, volume |
 
-Errors and successful refnums are signed actual parameter-block results. Failed
+Errors are signed actual parameter-block results. Successful file refs must be
+positive SInt16 values, per Apple's [TN1184, Concrete Advice](https://developer.apple.com/library/archive/technotes/tn/tn1184.html).
+Negative volume/device refs are different and remain valid. Invalid signed file
+refs are reported only on refusal, never retained or sent to Write/Close. Failed
 Open has `fileref=NA`, not an invented reference. Failed Close reports the actual
 attempted ref/status and blocks further mutating probes until Reset; it does not
-retry a possibly reused number. A zero or duplicate successful Open ref is CANNOT-MEASURE and blocks mutation
+retry a possibly reused number. A nonpositive or duplicate successful Open ref is CANNOT-MEASURE and blocks mutation
 until Reset rather than risking a double Close.
 
 The drive must be 1..32767. Its vRef is resolved by real PBHGetVInfo enumeration
@@ -35,6 +38,20 @@ prefix matching the resolved volume. Reject foreign prefixes, nested paths,
 `.`/`..`, slash/backslash and extra arguments. A volume name containing spaces,
 such as Overnight Work, is addressed by its drive plus leaf `q`; the tokenized
 wire has no quoting. The bounded Pascal token is not silently truncated.
+
+Each synchronous diagnostic trap starts with ioResult32767 as a positive pending
+sentinel, before entering the guest. If it is unchanged, the operation reports
+CANNOT-MEASURE, never a zero seeded by PB clearing. Ambiguous mutating results
+block mutation until Reset; an unreturned Close retains ownership and cannot be
+retried. Metadata lookup without a completed receipt is unavailable. Product
+resolver calls do not opt into this diagnostic sentinel. No signed D0 value is
+substituted for the required parameter-block receipt.
+
+The complete cmd file must fit within 511 stored bytes, contain exactly one
+terminal newline, and contain no embedded NUL or additional line. Truncated
+prefixes, unterminated lines and extra newlines refuse before guest execution.
+This bounds stored command bytes, not host file-read duration. Normal legacy
+single-line commands keep their reply shapes.
 
 No new command accepts an FCB/refnum/address from the host. A close selects one
 of the two refs that this actor actually opened. Two simultaneous fork holds
@@ -48,7 +65,9 @@ DF and RF have two total retained slots. Legacy `hold`/`release` share the DF
 slot, preserving their normal create+DF-open/close replies. `holdfork` opens an
 existing target only; it does not Create, truncate or populate a resource fork.
 The existing `write` can seed bytes before holding. It refuses to open a transient
-third ref when both slots are occupied. An uncertain Write close blocks new
+third ref when both slots are occupied. A successful transient Open must also
+return a distinct ref from either retained hold; duplicate results refuse before
+Write/Close and block mutation until Reset. An uncertain Write close blocks new
 mutating operations until Reset rather than concealing a leaked/ambiguous ref.
 
 A nonzero boot generation owns each command and ref. The resolver's optional
@@ -104,7 +123,8 @@ synthetic trap model. It checks selector/PB/vRef/fork binding, exact ACKs, two
 retained slots, signed status propagation, unchanged legacy normal replies,
 no gate-off traps, invalid arguments, uncertain-close refusal, nested idle,
 sequence replay, and immediate reset refusal at each trap before PB access.
-Three removed post-trap epoch guards must fail runtime assertions. The model's
+Six unsafe mutations (epoch guards, pending receipt, duplicate transient ref and
+nonpositive retained ref) must fail runtime assertions. The model's
 File Manager statuses validate the producer, not the real ROM or delete guard.
 `tests/test_disk_probe.py` checks only Python wire validation/helper behavior.
 No fixture launches a guest, mounts an image or supplies a guest address.

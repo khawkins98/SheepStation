@@ -4601,7 +4601,7 @@ records:
     receipt: null
   - name: "NS_M18_DISK_VOLUME_PROBE_DIR"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
-    purpose: "Directory of an explicit, default-off file command channel to the guest File Manager. Existing list/stat/hold/write/release/queues/ping retain normal replies; create/delete/holdfork/releasefork measure actual PBHCreate/PBHDelete/DF/RF Open/Close at the resolved drive's root. At most two retained refs, shared with legacy DF hold, with generation checks before post-trap PB reads and no stale Close across Reset. Actual signed errors are data, not inferred filesystem state. No supplied guest addresses or fabricated results. See docs/dev/GUESTPROBE-FORK-DELETE.md. Gate instrument, not a product path."
+    purpose: "Directory of an explicit, default-off file command channel to the guest File Manager. Existing list/stat/hold/write/release/queues/ping retain normal replies; create/delete/holdfork/releasefork measure actual PBHCreate/PBHDelete/DF/RF Open/Close at the resolved drive's root. At most two positive distinct retained refs, shared with legacy DF hold, with generation checks before post-trap PB reads and no stale Close across Reset. Pending ioResult sentinels refuse unreturned results; complete single-line command bytes are required. Actual signed errors are data, not inferred filesystem state. No supplied guest addresses or fabricated results. See docs/dev/GUESTPROBE-FORK-DELETE.md. Gate instrument, not a product path."
     default: null
     output_marker: null
     output_marker_source_file: null

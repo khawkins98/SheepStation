@@ -30,13 +30,14 @@ def fixture():
     globals_ = source[source.index('enum { ns_probe_ioFDirIndex'):source.index('static void ns_probe_pstr')]
     signatures = ['static void ns_probe_pstr(', 'static void ns_probe_zero_pb(',
         'static bool ns_probe_name_ok(', 'static bool ns_probe_root_name(', 'static bool ns_probe_epoch(',
-        'static bool ns_probe_slots_current(', 'static void ns_probe_list(', 'static void ns_probe_stat(',
+        'static bool ns_probe_completed(', 'static bool ns_probe_slots_current(', 'static void ns_probe_list(', 'static void ns_probe_stat(',
         'static void ns_probe_write(', 'static void ns_probe_file_op(',
         'static void ns_probe_hold_fork(', 'static void ns_probe_hold(',
         'static void ns_probe_release_fork(', 'static void ns_probe_release(',
         'static void ns_probe_publish(', 'void ns_disk_volume_probe_tick(', 'void ns_disk_volume_mount_reset(']
+    pending = re.search(r'static const int16 ns_probe_pending_result = \d+;',source).group(0)
     resolver = function(source, 'static int16 ns_vol_vrefnum_for_drive(')
-    return PRELUDE + enums + volume + GLOBALS + globals_ + TRAPS + resolver + '\n' + '\n'.join(function(source, name) for name in signatures) + MAIN
+    return PRELUDE + enums + volume + GLOBALS + globals_ + pending + TRAPS + resolver + '\n' + '\n'.join(function(source, name) for name in signatures) + MAIN
 
 PRELUDE = r"""
 #include <cassert>
@@ -85,12 +86,18 @@ static std::map<std::string,bool> files;
 static std::map<std::string,unsigned> sizes;
 static std::vector<uint16> traps;
 static int next_ref=42, create_error=0, open_error=0, close_error=0;
-static uint16 reset_on=0;
+static uint16 reset_on=0,unreturned_on=0;
 static bool reenter=false;
 static const char *volname(int drive) {return drive==1?"Unix":drive==2?"Overnight Work":"Boot";}
 static std::string key(int vref,const std::string &name) {return std::to_string(vref)+":"+name;}
 static void Execute68kTrap(uint16 trap,M68kRegisters *r) {
     traps.push_back(trap);const uint32 pb=r->a[0];
+    if(unreturned_on==trap) {
+        unreturned_on=0;r->d[0]=0; // same epoch; side effect may already have happened
+        if(trap==0xa001) {int ref=int16(ReadMacInt16(pb+ioRefNum));refs.erase(ref);refs[ref]={-2,"reused",false};}
+        else if(trap==0xa209) {int vref=int16(ReadMacInt16(pb+ioVRefNum));files[key(vref,pascal(ReadMacInt32(pb+ioNamePtr)))]=false;}
+        return; // ioResult deliberately unchanged
+    }
     if(reset_on==trap) {
         reset_on=0;ns_disk_volume_mount_reset();refs.clear();refs[42]={-2,"reused",false};
         assert(ns_probe_servicing); // reset must not release the active command guard
@@ -155,8 +162,8 @@ static void Execute68kTrap(uint16 trap,M68kRegisters *r) {
 MAIN = r"""
 static long seq=0;
 static std::string directory;
-static std::string command(const std::string &text) {
-    ++seq;{std::ofstream f(directory+"/cmd");f<<seq<<" "<<text<<"\n";}
+static std::string command(const std::string &text, bool newline=true) {
+    ++seq;{std::ofstream f(directory+"/cmd",std::ios::binary);f<<seq<<" "<<text;if(newline)f<<"\n";}
     ns_disk_volume_probe_tick();std::ifstream f(directory+"/ack");std::string ack;std::getline(f,ack);
     auto verb=text.substr(0,text.find(' '));auto prefix=std::to_string(seq)+" "+verb+" ";
     assert(ack.find(prefix)==0);printf("ACK %s\n",ack.c_str());return ack.substr(prefix.size());
@@ -205,15 +212,15 @@ int main(int argc,char **argv) {
     } else if(mode=="failures") {
         create_error=-36;contains(command("create 1 q"),"create_err=-36");create_error=0;
         contains(command("create 1 q"),"create_err=0");open_error=-54;contains(command("holdfork 1 q rf"),"open_err=-54 fileref=NA");assert(refs.empty());open_error=0;
-        next_ref=-1234;contains(command("holdfork 1 q df"),"fileref=-1234");
-        close_error=-36;contains(command("releasefork df"),"close_err=-36 fileref=-1234");
+        next_ref=1234;contains(command("holdfork 1 q df"),"fileref=1234");
+        close_error=-36;contains(command("releasefork df"),"close_err=-36 fileref=1234");
         auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE prior-close-failed");assert(traps.size()==n);
     } else if(mode=="default-resolver") {
         ns_vol_boot_generation=0;char name[32];assert(ns_vol_vrefnum_for_drive(2,name,sizeof(name))==-3);assert(!strcmp(name,"Overnight Work"));
     } else if(mode=="zero-open") {
         contains(command("create 1 q"),"create_err=0");next_ref=0;
-        contains(command("holdfork 1 q df"),"CANNOT-MEASURE zero-success-refnum open_err=0 fileref=0");
-        auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE prior-close-failed");assert(traps.size()==n);
+        contains(command("holdfork 1 q df"),"CANNOT-MEASURE nonpositive-success-refnum open_err=0 fileref=0");
+        auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE uncertain-probe-ref");assert(traps.size()==n);
     } else if(mode=="partial") {
         contains(command("create 1 q"),"create_err=0");contains(command("holdfork 1 q df"),"fileref=42");open_error=-54;
         contains(command("holdfork 1 q rf"),"open_err=-54 fileref=NA");assert(refs.size()==1&&ns_probe_held[0].ref==42&&!ns_probe_held[1].ref);
@@ -222,6 +229,45 @@ int main(int argc,char **argv) {
         contains(command("create 1 q"),"create_err=0");contains(command("holdfork 1 q df"),"fileref=42");next_ref=42;
         contains(command("holdfork 1 q rf"),"CANNOT-MEASURE duplicate-success-refnum open_err=0 fileref=42");
         auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE uncertain-probe-ref");assert(traps.size()==n);
+    } else if(mode=="negative-open"||mode=="negative-write") {
+        files[key(-2,"q")]=true;next_ref=-1234;auto n=traps.size();
+        contains(command(mode=="negative-open"?"holdfork 1 q df":"write 1 q abc"),"CANNOT-MEASURE nonpositive-success-refnum open_err=0 fileref=-1234");
+        for(auto i=n;i<traps.size();++i)assert(traps[i]!=0xa003&&traps[i]!=0xa001);
+        assert(ns_probe_uncertain_ref&&!ns_probe_held[0].ref&&!ns_probe_held[1].ref);
+    } else if(mode=="frame-bounds") {
+        for(auto text:{std::string("delete 1 q\0hidden",17),std::string("delete 1 q\n2 delete 1 other"),std::string("delete 1 q ")+std::string(800,'x')}) {
+            auto n=traps.size();contains(command(text),"CANNOT-MEASURE invalid-command-line");assert(traps.size()==n);
+        }
+        auto n=traps.size();contains(command("delete 1 q",false),"CANNOT-MEASURE invalid-command-line");assert(traps.size()==n);
+    } else if(mode.rfind("pending-",0)==0) {
+        files[key(-2,"q")]=true;std::string verb;
+        if(mode=="pending-create") {unreturned_on=0xa208;verb="create 1 z";}
+        else if(mode=="pending-delete") {unreturned_on=0xa209;verb="delete 1 q";}
+        else if(mode=="pending-df") {unreturned_on=0xa200;verb="holdfork 1 q df";}
+        else if(mode=="pending-rf") {unreturned_on=0xa20a;verb="holdfork 1 q rf";}
+        else if(mode=="pending-close") {contains(command("hold 1 q"),"open_err=0");unreturned_on=0xa001;verb="releasefork df";}
+        else if(mode=="pending-write") {unreturned_on=0xa003;verb="write 1 q abc";}
+        else if(mode=="pending-meta") {unreturned_on=0xa207;verb="create 1 z";}
+        else if(mode=="pending-stat") {unreturned_on=0xa20c;verb="stat 1 q";}
+        else if(mode=="pending-list") {unreturned_on=0xa20c;verb="list 1";}
+        else if(mode=="pending-legacy-create") {unreturned_on=0xa008;verb="hold 1 z";}
+        else if(mode=="pending-legacy-open") {unreturned_on=0xa000;verb="write 1 q abc";}
+        else assert(false);
+        contains(command(verb),"CANNOT-MEASURE");
+        if(mode!="pending-meta"&&mode!="pending-stat"&&mode!="pending-list")assert(ns_probe_uncertain_ref);
+        if(mode=="pending-close") {
+            auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE uncertain-probe-ref");
+            assert(traps.size()==n&&ns_probe_held[0].ref==42);
+            ns_disk_volume_mount_reset();assert(!ns_probe_uncertain_ref&&!ns_probe_held[0].ref);
+            contains(command("create 1 fresh"),"create_err=0");assert(refs.count(42)); // do not close new unrelated owner
+        }
+    } else if(mode=="write-duplicate") {
+        contains(command("hold 1 other"),"fileref=42");contains(command("create 1 q"),"create_err=0");
+        next_ref=42;auto before=traps.size();
+        contains(command("write 1 q abc"),"CANNOT-MEASURE duplicate-success-refnum create_err=-48 open_err=0 fileref=42");
+        for(auto i=before;i<traps.size();++i)assert(traps[i]!=0xa003&&traps[i]!=0xa001);
+        assert(ns_probe_held[0].ref==42&&ns_probe_uncertain_ref);
+        auto n=traps.size();contains(command("releasefork df"),"CANNOT-MEASURE uncertain-probe-ref");assert(traps.size()==n);
     } else if(mode=="write-close-fail") {
         close_error=-36;contains(command("write 1 q abc"),"close_err=-36");auto n=traps.size();
         contains(command("create 1 x"),"CANNOT-MEASURE uncertain-probe-ref");assert(traps.size()==n);
@@ -229,7 +275,8 @@ int main(int argc,char **argv) {
         ns_vol_boot_generation=0;contains(command("create 1 q"),"CANNOT-MEASURE generation-changed");assert(traps.empty());
     } else if(mode=="reset-held") {
         contains(command("hold 1 q"),"open_err=0");auto n=traps.size();ns_disk_volume_mount_reset();
-        refs.clear();refs[42]={-2,"reused",false};contains(command("releasefork df"),"CANNOT-MEASURE no-held-file");assert(refs.count(42)&&traps.size()==n);
+        refs.clear();refs[42]={-2,"reused",false};ns_disk_volume_probe_tick();assert(traps.size()==n); // pre-reset cmd must not replay
+        contains(command("releasefork df"),"CANNOT-MEASURE no-held-file");assert(refs.count(42)&&traps.size()==n);
     } else if(mode=="stale") {
         contains(command("hold 1 q"),"open_err=0");++ns_vol_boot_generation;auto n=traps.size();
         contains(command("releasefork df"),"CANNOT-MEASURE stale-held-refs-discarded");assert(traps.size()==n&&ns_probe_held[0].ref==0);
@@ -311,6 +358,21 @@ class DiskProbeForks(unittest.TestCase):
     def test_actual_signed_failures_and_no_retry_after_failed_close(self):
         self.run_case('failures')
 
+    def test_transient_write_cannot_write_or_close_a_retained_hold_ref(self):
+        self.run_case('write-duplicate')
+
+    def test_successful_file_refs_must_be_positive(self):
+        self.run_case('negative-open')
+        self.run_case('negative-write')
+
+    def test_complete_single_line_required_before_any_guest_trap(self):
+        self.run_case('frame-bounds')
+
+    def test_pending_sentinel_never_becomes_zero_or_releases_ownership(self):
+        for verb in ['create','delete','df','rf','close','write','meta','stat','list','legacy-create','legacy-open']:
+            with self.subTest(verb=verb):
+                self.run_case('pending-'+verb)
+
     def test_uncertain_write_close_blocks_new_mutation_until_reset(self):
         self.run_case('write-close-fail')
 
@@ -351,9 +413,15 @@ class DiskProbeForks(unittest.TestCase):
         write_guard=('Execute68kTrap(0xa003, &r); // PBWrite()\n'
                      '    if (!ns_probe_epoch(generation, out, out_size)) return;')
         self.assertIn(write_guard,original)
+        pending_guard=('WriteMacInt16(pb + ioResult, (uint16)ns_probe_pending_result);\n'
+                       '    Execute68kTrap(create ? 0xa208 : 0xa209, &r);')
+        self.assertIn(pending_guard,original)
         variants=[(original.replace(needle,'if (false)',1),'reset-a207'),
                   (original.replace(open_guard,open_guard.split('\n')[0],1),'reset-a200'),
-                  (original.replace(write_guard,write_guard.split('\n')[0],1),'reset-write-a003')]
+                  (original.replace(write_guard,write_guard.split('\n')[0],1),'reset-write-a003'),
+                  (original.replace(pending_guard,pending_guard.split('\n')[1],1),'pending-delete'),
+                  (original.replace('if (file_ref == ns_probe_held[0].ref || file_ref == ns_probe_held[1].ref)', 'if (false)',1),'write-duplicate'),
+                  (original.replace('if (ref <= 0)', 'if (!ref)',1),'negative-open')]
         for index,(text,mode) in enumerate(variants):
             source=self.root/f'mutant-{index}.cpp';source.write_text(text)
             binary=self.root/f'mutant-{index}'
