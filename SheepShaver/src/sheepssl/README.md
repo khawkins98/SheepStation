@@ -30,11 +30,14 @@ The earlier standalone research bridge (`tools/experimental/sheepssl-bridge/` in
 
 ## Building
 
-SheepSSL is off unless you configure with it, and only builds on macOS:
+SheepSSL is enabled by default on macOS builds with slirp (pass `--without-sheepssl` to omit it,
+or `--with-sheepssl=PREFIX` to use a custom GnuTLS prefix), and only builds on macOS:
 
 ```sh
 cd SheepShaver/src/Unix
-./configure <your usual flags> --with-sheepssl          # or --with-sheepssl=PREFIX
+./configure <your usual flags>                          # enables SheepSSL by default on macOS
+# or: ./configure <your usual flags> --with-sheepssl=PREFIX
+# or: ./configure <your usual flags> --without-sheepssl
 ```
 
 With no `PREFIX`, configure uses `~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1`

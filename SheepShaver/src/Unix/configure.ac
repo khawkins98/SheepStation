@@ -786,11 +786,13 @@ if [[ -n "$CAN_SLIRP" ]]; then
 fi
 AC_SUBST(SLIRP_SRCS)
 
-dnl SheepSSL legacy-TLS bridge in slirp (#3719, #3725 step 2). Opt-in at build
-dnl time, and off at run time unless the `sheepssl` pref or NS_SHEEPSSL says
-dnl otherwise. Without this option nothing below is compiled or linked except
-dnl the pure policy unit (SHEEPSSL_POLICY_SRCS), which only lets a default build
-dnl print "state=off reason=not-built" when someone asks for SheepSSL.
+dnl SheepSSL (#3725, #3757): legacy-TLS bridge inside slirp for classic Mac OS
+dnl browsers. Enabled by default on macOS builds with slirp (use
+dnl --without-sheepssl to omit); disabled by default on non-macOS hosts where
+dnl Network.framework is absent. Without this option nothing below is compiled
+dnl or linked except the pure policy unit (SHEEPSSL_POLICY_SRCS), which lets a
+dnl --without-sheepssl build print "state=off reason=not-built" when someone
+dnl asks for SheepSSL.
 dnl
 dnl Licence (recorded in README.md and #3740): GnuTLS and libtasn1 are taken
 dnl under LGPL-2.1-or-later, gmp and nettle under their GPL-2.0-or-later
@@ -798,12 +800,26 @@ dnl options, so a --with-sheepssl emulator stays GPL-2.0-or-later. Nothing here
 dnl may link OpenSSL (Apache-2.0 is GPLv2-incompatible).
 AC_ARG_WITH(sheepssl,
   AS_HELP_STRING([--with-sheepssl@<:@=PREFIX@:>@],
-    [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=no@:>@]),
-  [WANT_SHEEPSSL=$withval], [WANT_SHEEPSSL=no])
+    [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=yes on macOS with slirp@:>@]),
+  [WANT_SHEEPSSL=$withval], [WANT_SHEEPSSL=auto])
 SHEEPSSL_POLICY_SRCS="../sheepssl/sheepssl_policy.cpp"
 SHEEPSSL_SRCS=""
 SHEEPSSL_CPPFLAGS=""
 SHEEPSSL_LIBS=""
+if [[ "x$WANT_SHEEPSSL" = "xauto" ]]; then
+  case "$host_os" in
+  darwin*)
+    if [[ -n "$CAN_SLIRP" ]]; then
+      WANT_SHEEPSSL=yes
+    else
+      WANT_SHEEPSSL=no
+    fi
+    ;;
+  *)
+    WANT_SHEEPSSL=no
+    ;;
+  esac
+fi
 if [[ "x$WANT_SHEEPSSL" != "xno" ]]; then
   case "$host_os" in
   darwin*) ;;
