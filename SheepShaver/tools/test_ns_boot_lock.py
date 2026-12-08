@@ -642,10 +642,21 @@ if len(args) == 4 and args[:3] == ['-o', 'ppid=', '-p']:
     with open(os.environ['NS_TEST_ANCESTRY_PS_LOG'], 'a') as log:
         log.write(json.dumps(args) + '\\n')
     time.sleep(0.15)
+    # Stub only the external census dependency, using independently parsed kernel
+    # stat data. The real fallback still makes every PATH query and ancestry hop.
+    try:
+        with open("/proc/" + args[3] + "/stat") as status:
+            parent = status.read().rsplit(")", 1)[1].split()[1]
+        assert parent.isdecimal()
+    except (OSError, IndexError, AssertionError):
+        sys.exit(1)
+    print(parent)
+    sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *args])
 ''')
         shim.chmod(0o755)
-        # Force the preserved ps fallback as a latency/behavior mutation control.
+        # Force the preserved ps fallback as a dependency-stubbed mutation control.
+        # This checks query work and admission parity, not real ps runtime latency.
         # All other code is identical, and both arms enter through ns-host-lease.
         legacy = self.t / "fallback-control"
         legacy.mkdir()
@@ -666,7 +677,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *args])
             ("foreign-boot", foreign.pid, os.getpid(), 76),
             ("foreign-host", os.getpid(), foreign.pid, 76),
         ):
-            results = []
+            results = {}
             for arm, front in (("fallback", legacy / "ns-host-lease"),
                                ("candidate", TOOL.parent / "ns-host-lease")):
                 with self.subTest(case=label, arm=arm):
@@ -706,10 +717,14 @@ os.execv({real_ps!r}, [{real_ps!r}, *args])
                     self.assertEqual(bool(calls), arm == "fallback")
                     receipts = [re.sub(r"waited_s=\d+", "waited_s=<elapsed>", line)
                                 for line in result.stderr.splitlines() if line.startswith("[BOOT-ADMISSION]")]
-                    results.append((result.returncode, marker.exists(), receipts))
+                    results[arm] = (result.returncode, marker.exists(), receipts)
                     print(json.dumps({"ancestry_case": label, "arm": arm,
                                       "ancestry_ps_calls": len(calls), "elapsed_s": round(elapsed, 3)}), flush=True)
-            self.assertEqual(results[0], results[1], "optimization changed admission outcome or receipts")
+            # A failed subtest retains its original exception; do not obscure a
+            # timeout or assertion with an unrelated missing-result IndexError.
+            if len(results) == 2:
+                self.assertEqual(results["fallback"], results["candidate"],
+                                 "optimization changed admission outcome or receipts")
 
     def test_hostx_owner_ancestor_is_not_deadlocked(self):
         # #3679: HostExclusiveLease / `ss-slot-boot.sh --exclusive` holds $HOSTX_ROOT/lock
