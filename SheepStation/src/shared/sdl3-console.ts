@@ -116,6 +116,9 @@ export interface Sdl3ChromeState {
   has_disc: boolean;
   optical_label: string | null;
   optical_reason: string | null;
+  guest_tools_enabled: boolean;
+  guest_tools_update_available: boolean;
+  guest_tools_reason: string | null;
   can_use_writable_volumes: boolean;
   has_work_disk: boolean;
   work_disk_on_the_mac: boolean;

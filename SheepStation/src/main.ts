@@ -941,6 +941,7 @@ function loadDiscTitles(): DiscTitleRecord {
 /** `guest_tools_status` per Mac: which components apply, and whether this build has the disc. */
 const guestToolsStatusByVm = new Map<string, GuestToolsStatus>();
 const guestToolsStatusSeq = new Map<string, number>();
+const sdl3GuestToolsStatusPending = new Set<string>();
 
 /** Ask the backend once per Mac per render cycle that needs it; re-render when it answers. */
 async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<GuestToolsStatus | null> {
@@ -2725,6 +2726,15 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   if (!runningVmIds.has(vmId)) return;
   const vm = vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
+  // Native menus also need status when Settings and the parent device menu have
+  // never been opened. Pending status uses the shared disabled/checking state.
+  if (!guestToolsStatusByVm.has(vm.id) && !sdl3GuestToolsStatusPending.has(vm.id)) {
+    // A slow status RPC must not be superseded by every chrome poll. A failed
+    // lookup clears this marker so the next poll can try again.
+    sdl3GuestToolsStatusPending.add(vm.id);
+    void refreshGuestToolsStatus(vm.id, false).finally(() => sdl3GuestToolsStatusPending.delete(vm.id));
+  }
+  const guestTools = guestToolsReadinessFor(vm);
   const writableSupported = writableVolumesFor(vm.id)?.supported ?? false;
   const deviceView = {
     running: true,
@@ -2755,6 +2765,9 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     has_disc: Boolean(vm.runtime_optical_media),
     optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
+    guest_tools_enabled: guestTools.enabled,
+    guest_tools_update_available: guestTools.updateAvailable ?? false,
+    guest_tools_reason: guestTools.reason,
     can_use_writable_volumes: writableSupported,
     has_work_disk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
     work_disk_on_the_mac: Boolean(workDiskVolume(vm.id)?.present),
@@ -2958,6 +2971,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       selectedVmId = vmId;
       await bringLibraryWindowToFront();
       triggerVmAction("show-catalog", vmId);
+      return;
+    case "devices.optical.guesttools":
+      selectedVmId = vmId;
+      await bringLibraryWindowToFront();
+      await insertGuestTools(vmId);
       return;
     case "devices.stage":
     case "devices.insertfolder":

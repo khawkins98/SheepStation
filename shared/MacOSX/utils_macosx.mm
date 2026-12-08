@@ -769,6 +769,19 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 }
 
+- (void)appendGuestToolsToMenu:(NSMenu *)menu state:(NSDictionary *)dict {
+	// Admission and build/update status come from the parent's shared Guest Tools
+	// readiness. Missing initial state stays disabled; insertion rechecks in Rust.
+	BOOL enabled = ssJsonBool(dict, @"guest_tools_enabled", NO);
+	NSString *label = ssJsonBool(dict, @"guest_tools_update_available", NO)
+	    ? @"Insert Guest Tools (Update Available)" : @"Insert Guest Tools";
+	NSString *reason = ssJsonString(dict, @"guest_tools_reason");
+	NSMenuItem *item = [self makeActionItem:label actionId:@"devices.optical.guesttools" enabled:enabled];
+	if ([reason length] > 0) [item setToolTip:reason];
+	[menu addItem:item];
+	if ([reason length] > 0) [menu addItem:[self makeDisabledInfoItem:reason]];
+}
+
 - (void)rebuildSubmenusWithState:(NSDictionary *)dict {
 	NSString *opticalReason = [ssJsonString(dict, @"optical_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	NSString *workDiskReason = [ssJsonString(dict, @"work_disk_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -797,6 +810,8 @@ static SSManagedChromeController *g_managedChrome = nil;
 	} else {
 		[_opticalMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 	}
+
+	[self appendGuestToolsToMenu:_opticalMenu state:dict];
 
 	// 2. Work Disk submenu (parent ALWAYS enabled).
 	[_workDiskParentItem setEnabled:YES];
@@ -844,6 +859,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 		} else {
 			[nextMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 		}
+		[self appendGuestToolsToMenu:nextMenu state:dict];
 		[nextMenu addItem:[NSMenuItem separatorItem]];
 		if ([workDiskReason length] > 0) {
 			[nextMenu addItem:[self makeDisabledInfoItem:workDiskReason]];
