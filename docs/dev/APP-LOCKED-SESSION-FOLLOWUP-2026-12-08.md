@@ -571,3 +571,53 @@ was not Linux pytest collection. The old late-helper wait was demonstrated in
 a private control, while live-owner refusal and unchanged owner bytes remained
 intact. The historical CI schedule is still suspected, not reconstructed.
 Complete CI and the final prototype code gate remain pending.
+
+
+## Diagnostic build and complete-gate retry
+
+Two independently reviewed, default-off diagnostics were combined at `47e034d3`.
+The save observer records one explicitly armed ExtFS call window, actual host
+operations and paired results; it reads only verified-backed or translated guest
+spans. The pointer observer connects native SDL targets, successful USB report
+DMA and later cursor samples. Its nonblocking drain uses the exact OHCI lock
+pinned before frontend startup, so it does not scan a changing device registry.
+Neither is a storage or pointer behavior fix. Their dedicated guides record the
+scope, budgets, missing-evidence rules and inherited RPC availability limit.
+
+Root's combined focused confirmation passed 33 Python/RPC/catalogue tests,
+native-pointer tests, 376 USB-controller checks, 123 MMIO checks and the machine
+reset checks. All 28 nonshared integration paths matched the reviewed commits;
+the three combined metadata files passed source/generated catalogue parity.
+The full app then built and passed package verification, including all seven
+helper forks. All 60 recorded earlier artifact hashes were unchanged. Root
+independently matched the engine and parent executable hashes. These are build
+receipts, not live diagnostic qualification.
+
+The canonical `task-observer` gate at `47e034d3` failed, with **6 of 7 stages passing**. Its 26
+mutation controls, 32 lane tests, 110 declarations and 27 inventory checks
+passed. The full tool aggregate failed in five legacy fixtures missing the new
+diagnostic interfaces: absolute-pointer observation, native input observation,
+product HLE buffers, RPC multipeer and SDL3 managed controls. Build, machine,
+authoritative JIT and E2E stages did not run after this failure. The failed
+source transaction and normal host-lock release are preserved privately under
+`gate-47e034d3/`; no skipped stage is counted as passing.
+
+Three isolated fixture-only repairs were independently reviewed and combined
+at `8eb0c233`. The RPC/managed fixtures share an abort-on-use ExtFS boundary;
+product buffer tests extract the real trace-call ABI and supply the disabled
+observer boundary. Pointer fixtures use the production HID/trace state, retain
+the actual route/sampler and show captured compiler errors. Existing timeout
+bounds, delivery assertions and all unsafe-mutation checks remain intact.
+The whole production source subtrees match `47e034d3` exactly. Root confirmed
+all affected modules together with both enabled diagnostics: **34 tests passed
+in 4.894 seconds**, including 26 absolute parity cases and 1270 synthetic product
+buffer checks. The latter still leaves real guest page permissions unmeasured.
+The complete code gate must be rerun on the repaired checkpoint before live
+qualification. No new guest was started during this gate/build cycle.
+
+The prepared post-Finder control remains PLAN-only. It requires the exact
+qualified source/package/lease and a fresh owned copy, then joins actual
+Create/Open/Write/Close results with exact host bytes. A separate informed GUI
+save will still be needed; neither a named document nor a probe substitutes for
+that workflow. The public Shared Folder path and app-side enablement remain
+unchanged while the experimental switch is disabled.
