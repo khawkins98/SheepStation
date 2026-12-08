@@ -10,7 +10,10 @@ typedef enum {
     kControlPanel
 } Destination;
 
+typedef void (*ClassicCopyYieldFn)(void *ctx);
+
 OSErr classic_folder_id(FSSpec *folder, long *directory);
-Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t capacity);
+Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t capacity,
+                        ClassicCopyYieldFn yield_fn, void *yield_ctx);
 
 #endif

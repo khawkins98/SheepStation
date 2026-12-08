@@ -9,6 +9,10 @@ extern pascal OSErr NavGetDefaultDialogOptions(NavDialogOptions *options);
 extern pascal SInt32 RegisterAppearanceClient(void);
 extern pascal SInt32 CreateRootControl(WindowPtr window, ControlHandle *root);
 extern pascal SInt32 SetThemeWindowBackground(WindowPtr window, UInt16 brush, Boolean redraw);
+extern pascal OSErr SetControlData(ControlHandle inControl, SInt16 inPart,
+                                   ResType inTagName, Size inSize, const void *inData);
+extern pascal OSErr ActivateControl(ControlHandle inControl);
+extern pascal OSErr DeactivateControl(ControlHandle inControl);
 extern pascal SInt32 UseThemeFont(UInt16 font, ScriptCode script);
 
 enum {
@@ -21,8 +25,12 @@ enum {
     kNavAllowMultipleFilesFlag = 1 << 7,
     kRootDirectoryID = 2,
     kThemeBrushDialogBackgroundActive = 1,
+    kThemeBrushDialogBackgroundInactive = 2,
     kThemeSystemFont = 0,
-    kThemeSmallSystemFont = 1
+    kThemeSmallSystemFont = 1,
+    kControlEntireControl = 0,
+    kControlPushButtonDefaultTag = 'dflt',
+    osMask = 1 << osEvt
 };
 
 typedef struct {
@@ -45,14 +53,18 @@ typedef struct {
 
 typedef struct {
     WindowPtr window;
+    ControlHandle root;
     ControlHandle choose, install, quit, previous, next;
     ControlHandle checkbox[kPageRows];
     short width;
     short footer;
     int per_page;
     int first;
+    Boolean is_active;
+    Boolean can_install;
     Boolean finished;
     Boolean needs_restart;
+    const char *installing_title;
     Payload payload;
 } Installer;
 
@@ -227,7 +239,9 @@ static void draw_installer(const Installer *ui)
     short right = ui->width - kMargin;
     ForeColor(blackColor);
     UseThemeFont(kThemeSystemFont, smSystemScript);
-    text_line(ui->finished ? "Installation results" : "Choose the software to install.",
+    text_line(ui->installing_title != NULL ? "Installing selected software..."
+              : ui->finished ? "Installation results"
+                             : "Choose the software to install.",
               kMargin, 11, right, 19);
     UseThemeFont(kThemeSmallSystemFont, smSystemScript);
     if (ui->payload.text == NULL) {
@@ -241,7 +255,11 @@ static void draw_installer(const Installer *ui)
         text_line("This payload contains no software entries.", kMargin, kRowTop, right, 30);
         return;
     }
-    if (ui->finished) {
+    if (ui->installing_title != NULL) {
+        char progress[128];
+        snprintf(progress, sizeof progress, "Installing %s...", ui->installing_title);
+        text_line(progress, kMargin, 32, right, 18);
+    } else if (ui->finished) {
         text_line(ui->needs_restart ? "Restart Mac OS 9 when ready to load the system add-ons."
                                    : "The selected software has been processed.",
                   kMargin, 32, right, 18);
@@ -283,12 +301,84 @@ static ControlHandle make_control(Installer *ui, short x, short y, short w, shor
     return NewControl(ui->window, &bounds, title, false, 0, 0, 1, kind, 0);
 }
 
+static void set_default_button(ControlHandle button, Boolean is_default)
+{
+    if (button != NULL) {
+        SetControlData(button, kControlEntireControl, kControlPushButtonDefaultTag,
+                       sizeof is_default, &is_default);
+    }
+}
+
+static void flash_button(ControlHandle button)
+{
+    long ticks = 0;
+    if (button == NULL) return;
+    HiliteControl(button, inButton);
+    Delay(6, &ticks);
+    HiliteControl(button, 0);
+}
+
+static void handle_update(Installer *ui)
+{
+    BeginUpdate(ui->window);
+    SetPort(ui->window);
+    EraseRect(&ui->window->portRect);
+    draw_installer(ui);
+    UpdateControls(ui->window, ui->window->visRgn);
+    EndUpdate(ui->window);
+}
+
+static void handle_activate(Installer *ui, Boolean active)
+{
+    if (active == ui->is_active) return;
+    ui->is_active = active;
+    SetPort(ui->window);
+    SetThemeWindowBackground(ui->window,
+                             active ? kThemeBrushDialogBackgroundActive
+                                    : kThemeBrushDialogBackgroundInactive,
+                             true);
+    if (ui->root != NULL) {
+        if (active) ActivateControl(ui->root);
+        else DeactivateControl(ui->root);
+    }
+}
+
+/* Yield cooperatively during multi-file copies so Mac OS 9 stays responsive
+ * and repaints this window if uncovered or switched in/out. */
+static void copy_yield(void *ctx)
+{
+    Installer *ui = (Installer *)ctx;
+    EventRecord ev;
+    if (!WaitNextEvent((short)(updateMask | osMask | activMask), &ev, 0, NULL)) return;
+    if (ev.what == updateEvt && (WindowPtr)ev.message == ui->window) {
+        handle_update(ui);
+    } else if (ev.what == activateEvt && (WindowPtr)ev.message == ui->window) {
+        handle_activate(ui, (ev.modifiers & activeFlag) != 0);
+    }
+}
+
+static void redraw_now(Installer *ui)
+{
+    SetPort(ui->window);
+    InvalRect(&ui->window->portRect);
+    for (int i = 0; i < 4; ++i) {
+        EventRecord ev;
+        if (!WaitNextEvent((short)(updateMask | osMask | activMask), &ev, 0, NULL)) break;
+        if (ev.what == updateEvt && (WindowPtr)ev.message == ui->window) {
+            handle_update(ui);
+        } else if (ev.what == activateEvt && (WindowPtr)ev.message == ui->window) {
+            handle_activate(ui, (ev.modifiers & activeFlag) != 0);
+        }
+    }
+}
+
 static void refresh(Installer *ui)
 {
     Boolean any_checked = false;
     for (int i = 0; i < ui->payload.count; ++i) {
         if (ui->payload.rows[i].checked) any_checked = true;
     }
+    ui->can_install = any_checked;
     for (int i = 0; i < ui->per_page; ++i) {
         ControlHandle cb = ui->checkbox[i];
         if (!ui->finished && ui->first + i < ui->payload.count) {
@@ -315,8 +405,10 @@ static void refresh(Installer *ui)
     if (ui->finished) {
         HideControl(ui->install);
         HideControl(ui->choose);
+        set_default_button(ui->install, false);
         SetControlTitle(ui->quit, "\pDone");
         MoveControl(ui->quit, ui->width - 100, ui->footer);
+        set_default_button(ui->quit, true);
     }
     SetPort(ui->window);
     InvalRect(&ui->window->portRect);
@@ -332,13 +424,17 @@ static void install_selection(Installer *ui)
             strcpy(row->outcome, "Skipped.");
             continue;
         }
+        ui->installing_title = row->title;
+        redraw_now(ui);
         FSSpec source = {ui->payload.volume, ui->payload.directory, {0}};
         memcpy(source.name, row->basename, sizeof row->basename);
-        if (classic_install(&source, row->destination, row->outcome, sizeof row->outcome) &&
+        if (classic_install(&source, row->destination, row->outcome, sizeof row->outcome,
+                            copy_yield, ui) &&
             row->destination != kApplication) {
             ui->needs_restart = true;
         }
     }
+    ui->installing_title = NULL;
     InitCursor();
     ui->finished = true;
     ui->first = 0;
@@ -401,10 +497,12 @@ static Boolean run_installer(Installer *ui)
                             (WindowPtr)-1L, true, 0);
     if (ui->window == NULL) return false;
 
+    ui->is_active = true;
     SetPort(ui->window);
     SetThemeWindowBackground(ui->window, kThemeBrushDialogBackgroundActive, false);
-    ControlHandle root;
-    CreateRootControl(ui->window, &root);
+    if (CreateRootControl(ui->window, &ui->root) != noErr) {
+        ui->root = NULL;
+    }
     for (int i = 0; i < ui->per_page; ++i) {
         ui->checkbox[i] = make_control(ui, kMargin, kRowTop + i * kRowHeight,
                                        ui->width - 2 * kMargin, 19, "\p", checkBoxProc);
@@ -417,6 +515,7 @@ static Boolean run_installer(Installer *ui)
     ui->install = make_control(ui, ui->width - 100, ui->footer, 84, 22, "\pInstall", pushButProc);
     if (ui->previous == NULL || ui->next == NULL || ui->choose == NULL ||
         ui->quit == NULL || ui->install == NULL) goto unavailable;
+    set_default_button(ui->install, true);
     ShowControl(ui->choose);
     ShowControl(ui->quit);
     ShowControl(ui->install);
@@ -429,27 +528,40 @@ static Boolean run_installer(Installer *ui)
         EventRecord event;
         if (!WaitNextEvent(everyEvent, &event, 30, NULL)) continue;
         if (event.what == updateEvt && (WindowPtr)event.message == ui->window) {
-            BeginUpdate(ui->window);
-            SetPort(ui->window);
-            EraseRect(&ui->window->portRect);
-            draw_installer(ui);
-            UpdateControls(ui->window, ui->window->visRgn);
-            EndUpdate(ui->window);
+            handle_update(ui);
+        } else if (event.what == activateEvt && (WindowPtr)event.message == ui->window) {
+            handle_activate(ui, (event.modifiers & activeFlag) != 0);
         } else if (event.what == kHighLevelEvent) {
             AEProcessAppleEvent(&event);
             done = quit_requested;
-        } else if (event.what == keyDown &&
-                   ((event.message & charCodeMask) == 27 ||
-                    ((event.modifiers & cmdKey) && (event.message & charCodeMask) == 'q'))) {
-            done = true;
+        } else if (event.what == keyDown) {
+            unsigned char ch = (unsigned char)(event.message & charCodeMask);
+            if (ch == 0x0D || ch == 0x03) {
+                if (ui->finished) {
+                    flash_button(ui->quit);
+                    done = true;
+                } else if (ui->can_install) {
+                    flash_button(ui->install);
+                    install_selection(ui);
+                    refresh(ui);
+                }
+            } else if (ch == 27 ||
+                       ((event.modifiers & cmdKey) && (ch == '.' || ch == 'q' || ch == 'Q'))) {
+                done = true;
+            }
         } else if (event.what == mouseDown) {
             WindowPtr hit;
             short part = FindWindow(event.where, &hit);
-            if (part == inMenuBar) open_apple_menu(event.where);
-            else if (hit != ui->window) continue;
+            if (part == inMenuBar) {
+                open_apple_menu(event.where);
+                SetPort(ui->window);
+            } else if (hit != ui->window) continue;
             else if (part == inGoAway) done = TrackGoAway(hit, event.where);
-            else if (part == inDrag) DragWindow(hit, event.where, &screen);
-            else if (part == inContent && FrontWindow() != hit) SelectWindow(hit);
+            else if (part == inDrag) {
+                Rect drag_bounds = qd.screenBits.bounds;
+                InsetRect(&drag_bounds, 4, 4);
+                DragWindow(hit, event.where, &drag_bounds);
+            } else if (part == inContent && FrontWindow() != hit) SelectWindow(hit);
             else if (part == inContent) {
                 ControlHandle control;
                 Point point = event.where;

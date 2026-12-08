@@ -9,6 +9,7 @@ enum {
     kRootParent = 1,
     kRootDirectory = 2,
     kDirectoryAttribute = 0x10,
+    kHasBeenInited = 0x0100,
     kFinderAliasFlag = 0x8000,
     kMaxCopyDepth = 64
 };
@@ -48,7 +49,8 @@ static OSErr close_fork(short ref, OSErr previous)
     return previous == noErr ? err : previous;
 }
 
-static OSErr copy_fork(FSSpec *source, FSSpec *dest, Boolean resource)
+static OSErr copy_fork(FSSpec *source, FSSpec *dest, Boolean resource,
+                       ClassicCopyYieldFn yield_fn, void *yield_ctx)
 {
     short in, out;
     long remaining;
@@ -69,6 +71,7 @@ static OSErr copy_fork(FSSpec *source, FSSpec *dest, Boolean resource)
             if (err == noErr && actual != chunk) err = ioErr;
         }
         remaining -= chunk;
+        if (yield_fn != NULL) yield_fn(yield_ctx);
     }
 
     err = close_fork(out, err);
@@ -81,13 +84,17 @@ static OSErr copy_finder_info(const CInfoPBRec *from, FSSpec *dest)
     OSErr err = catalog(dest->vRefNum, dest->parID, dest->name, 0, &to);
     if (err != noErr) return err;
 
+    /* Clear kHasBeenInited so Classic Mac OS Finder registers BNDL/icons in
+     * the Desktop DB and assigns fresh positions instead of preserving stale ones. */
     if (is_directory(from)) {
         to.dirInfo.ioDrUsrWds = from->dirInfo.ioDrUsrWds;
+        to.dirInfo.ioDrUsrWds.frFlags &= (uint16_t)~kHasBeenInited;
         to.dirInfo.ioDrFndrInfo = from->dirInfo.ioDrFndrInfo;
         to.dirInfo.ioDrCrDat = from->dirInfo.ioDrCrDat;
         to.dirInfo.ioDrMdDat = from->dirInfo.ioDrMdDat;
     } else {
         to.hFileInfo.ioFlFndrInfo = from->hFileInfo.ioFlFndrInfo;
+        to.hFileInfo.ioFlFndrInfo.fdFlags &= (uint16_t)~kHasBeenInited;
         to.hFileInfo.ioFlXFndrInfo = from->hFileInfo.ioFlXFndrInfo;
         to.hFileInfo.ioFlCrDat = from->hFileInfo.ioFlCrDat;
         to.hFileInfo.ioFlMdDat = from->hFileInfo.ioFlMdDat;
@@ -98,10 +105,12 @@ static OSErr copy_finder_info(const CInfoPBRec *from, FSSpec *dest)
     return PBSetCatInfoSync(&to);
 }
 
-static OSErr copy_item(FSSpec *source, const CInfoPBRec *info, FSSpec *dest, unsigned depth)
+static OSErr copy_item(FSSpec *source, const CInfoPBRec *info, FSSpec *dest, unsigned depth,
+                       ClassicCopyYieldFn yield_fn, void *yield_ctx)
 {
     OSErr err;
     if (depth == kMaxCopyDepth) return paramErr;
+    if (yield_fn != NULL) yield_fn(yield_ctx);
 
     if (is_directory(info)) {
         long new_dir;
@@ -116,15 +125,17 @@ static OSErr copy_item(FSSpec *source, const CInfoPBRec *info, FSSpec *dest, uns
             if (err == fnfErr) return copy_finder_info(info, dest);
             if (err != noErr) return err;
             memcpy(dest_child.name, child.name, sizeof child.name);
-            err = copy_item(&child, &child_info, &dest_child, depth + 1);
+            err = copy_item(&child, &child_info, &dest_child, depth + 1, yield_fn, yield_ctx);
             if (err != noErr) return err;
         }
         return paramErr; /* The Classic File Manager enumeration index is signed 16-bit. */
     }
 
     err = FSpCreate(dest, 0, 0, smSystemScript);
-    if (err == noErr) err = copy_fork(source, dest, false);
-    if (err == noErr && info->hFileInfo.ioFlRLgLen != 0) err = copy_fork(source, dest, true);
+    if (err == noErr) err = copy_fork(source, dest, false, yield_fn, yield_ctx);
+    if (err == noErr && info->hFileInfo.ioFlRLgLen != 0) {
+        err = copy_fork(source, dest, true, yield_fn, yield_ctx);
+    }
     if (err == noErr) err = copy_finder_info(info, dest);
     return err;
 }
@@ -185,7 +196,8 @@ static OSErr create_stage(short volume, FSSpec *stage, long *directory)
     return dupFNErr;
 }
 
-Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t capacity)
+Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t capacity,
+                        ClassicCopyYieldFn yield_fn, void *yield_ctx)
 {
     CInfoPBRec info, existing;
     short volume;
@@ -227,7 +239,7 @@ Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t c
     }
     FSSpec staged = {volume, staging_dir, {0}};
     memcpy(staged.name, source->name, sizeof staged.name);
-    err = copy_item(source, &info, &staged, 0);
+    err = copy_item(source, &info, &staged, 0, yield_fn, yield_ctx);
     Boolean name_collision = false;
     if (err == noErr) {
         CMovePBRec move = {0};

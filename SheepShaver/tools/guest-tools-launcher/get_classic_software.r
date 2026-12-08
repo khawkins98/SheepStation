@@ -9,3 +9,5 @@ resource 'SIZE' (-1) {
     1024 * 1024,
     1024 * 1024
 };
+
+#include "icons/get_classic_software_icon.r"
