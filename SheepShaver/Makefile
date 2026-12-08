@@ -1217,12 +1217,14 @@ test-vnmsubfp-fused: build-ss
 		"$$tmpdir/test-vnmsubfp-fused"
 	@python3 jit-test/run-vector-fp-native.py vnmsubfp
 
-.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native
-test-jit: test-vcmpgtfp-native test-vrsqrtefp-native
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
 test-vcmpgtfp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
 test-vrsqrtefp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vrsqrtefp
+test-vr-ra: build-ss
+	@python3 jit-test/run-vr-ra.py
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss

@@ -3929,6 +3929,47 @@ static bool ra_fp_dirty[RA_FP_NUM_REGS];
 static int  ra_fp_lru[RA_FP_NUM_REGS];
 static int  ra_fp_clock;
 
+/* ---- Intra-block AltiVec VR register allocator (V24-V31) ----
+ * Caches up to 8 live PPC VRs in ARM64 caller-saved V24-V31 (completely disjoint
+ * from V0-V7 AltiVec/FP scratch and V16-V23 scalar FP RA). Eliminates redundant
+ * 128-bit Q-register struct round-trips inside AltiVec blocks (replacing STR Q +
+ * LDR Q pairs with 0-latency MOV Vd.16B, Vs.16B register renames).
+ * Coherence invariants:
+ *  - Every block entry/exit/chain/interp-call/C-observer site calls ra_fp_reset()
+ *    or ra_fp_flush_all(), which delegate to ra_vr_reset() / ra_vr_flush_all().
+ *  - ns_xl_flush_and_clean() flushes and marks dirty VR slots clean before every
+ *    XLATE memory access.
+ *  - Direct PPCR_VR memory helpers (emit_record_cr6_from_vr, emit_stvx_words,
+ *    emit_stve_element) flush the referenced VR first; emit_lvx_words and
+ *    emit_lve_element flush+invalidate the target VR before writing RSTATE.
+ *  - Mid-block C-call wrappers that preserve FP RA without resetting (MMIO slim
+ *    thunk, emit_passive_native_call, pointer_chase_hit, and all full-bank thunks)
+ *    preserve Q16-Q31.
+ * Default ON (=1); NS_JIT_VR_RA=0 is an exact rollback to raw struct LDR/STR Q. */
+#define RA_VR_NUM_REGS  8
+#define RA_VR_FIRST_REG 24   /* V24..V31 */
+static int  ra_vr_ppc_to_host[32];
+static int  ra_vr_host_to_ppc[RA_VR_NUM_REGS];
+static bool ra_vr_dirty[RA_VR_NUM_REGS];
+static int  ra_vr_lru[RA_VR_NUM_REGS];
+static int  ra_vr_clock;
+static int  s_jit_vr_ra = -1;
+static inline bool jit_vr_ra_enabled(void) {
+	if (__builtin_expect(s_jit_vr_ra < 0, 0)) {
+		const char *e = getenv("NS_JIT_VR_RA");
+		const bool from_env = (e && *e);
+		s_jit_vr_ra = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VR-RA] enabled=%d regs=v24..v31 (NS_JIT_VR_RA; %s)\n",
+		        s_jit_vr_ra, from_env ? "env" : "default");
+	}
+	return s_jit_vr_ra != 0;
+}
+static void ra_vr_reset(void);
+static void ra_vr_flush_all(void);
+static void ra_vr_flush_and_clean(void);
+static void ra_vr_flush_reg(int vr_num);
+static void ra_vr_flush_and_invalidate(int vr_num);
+
 /* ---- PPC instruction field extraction ---- */
 static inline uint32_t PPC_OPC(uint32_t op)  { return op >> 26; }
 static inline uint32_t PPC_RD(uint32_t op)   { return (op >> 21) & 0x1F; }
@@ -4457,6 +4498,7 @@ static void ra_fp_reset(void) {
 		ra_fp_lru[i] = 0;
 	}
 	ra_fp_clock = 0;
+	ra_vr_reset();
 }
 static void ra_fp_evict(int slot) {
 	int ppc = ra_fp_host_to_ppc[slot];
@@ -4513,6 +4555,7 @@ static void ra_fp_flush_all(void) {
 	for (int i = 0; i < RA_FP_NUM_REGS; i++)
 		if (ra_fp_host_to_ppc[i] >= 0 && ra_fp_dirty[i])
 			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
+	ra_vr_flush_all();
 }
 
 /* B-prime XLATE overlay: ra_flush_all() plus marking every cached register clean, so the
@@ -4534,6 +4577,7 @@ static void ns_xl_flush_and_clean(void) {
 			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
 			ra_fp_dirty[i] = false;
 		}
+	ra_vr_flush_and_clean();
 }
 
 /* 64-bit GPR access for G5/PPC64 instructions.
@@ -7303,7 +7347,7 @@ static void emit_load_ea_base(int ra_num) {
  * throwaway branch 2026-06-04: all 9 quarantine vectors stayed xfail).
  * Repro vectors live in jit-test/gen-altivec-vectors.py. ========================
  */
-static void emit_load_vr(int qd, int vr_num) {
+static void emit_load_vr_raw(int qd, int vr_num) {
 	uint32_t off = PPCR_VR(vr_num);
 	/* LDR Qt, [Xn, #imm] — 128-bit vector load, unsigned offset scaled by 16.
 	 * NOTE: loads ev_mixed byte order raw (see the KNOWN AltiVec BUG note above). */
@@ -7312,13 +7356,120 @@ static void emit_load_vr(int qd, int vr_num) {
 		jit_prof_compile_vr_q_loads++;
 }
 
-/* Store ARM64 Q register into VR[n]. See the ev_mixed byte-order note on
- * emit_load_vr — a systematic fix would REV32.16B here before the STR Q. */
-static void emit_store_vr(int qs, int vr_num) {
+static void emit_store_vr_raw(int qs, int vr_num) {
 	uint32_t off = PPCR_VR(vr_num);
 	emit32(0x3D800000 | ((off / 16) << 10) | (RSTATE << 5) | qs);
 	if (jit_profile_enabled)
 		jit_prof_compile_vr_q_stores++;
+}
+
+/* ORR Vd.16B, Vs.16B, Vs.16B (128-bit vector register move). */
+static inline void emit_mov_q(int qd, int qs) {
+	if (qd != qs)
+		emit32(0x4EA01C00u | ((uint32_t)qs << 16) | ((uint32_t)qs << 5) | (uint32_t)qd);
+}
+
+static void ra_vr_reset(void) {
+	for (int i = 0; i < 32; i++) ra_vr_ppc_to_host[i] = -1;
+	for (int i = 0; i < RA_VR_NUM_REGS; i++) {
+		ra_vr_host_to_ppc[i] = -1;
+		ra_vr_dirty[i] = false;
+		ra_vr_lru[i] = 0;
+	}
+	ra_vr_clock = 0;
+}
+
+static void ra_vr_evict(int slot) {
+	int ppc = ra_vr_host_to_ppc[slot];
+	if (ppc >= 0) {
+		if (ra_vr_dirty[slot])
+			emit_store_vr_raw(RA_VR_FIRST_REG + slot, ppc);
+		ra_vr_ppc_to_host[ppc] = -1;
+	}
+	ra_vr_host_to_ppc[slot] = -1;
+	ra_vr_dirty[slot] = false;
+}
+
+static int ra_vr_find_lru(void) {
+	int best = 0;
+	for (int i = 1; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_lru[i] < ra_vr_lru[best]) best = i;
+	return best;
+}
+
+static void ra_vr_flush_reg(int vr_num) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0) {
+		int slot = host - RA_VR_FIRST_REG;
+		if (ra_vr_dirty[slot]) {
+			emit_store_vr_raw(host, vr_num);
+			ra_vr_dirty[slot] = false;
+		}
+	}
+}
+
+static void ra_vr_flush_and_invalidate(int vr_num) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0)
+		ra_vr_evict(host - RA_VR_FIRST_REG);
+}
+
+static void ra_vr_flush_all(void) {
+	for (int i = 0; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i])
+			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
+}
+
+static void ra_vr_flush_and_clean(void) {
+	for (int i = 0; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i]) {
+			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
+			ra_vr_dirty[i] = false;
+		}
+}
+
+static void emit_load_vr(int qd, int vr_num) {
+	if (!jit_vr_ra_enabled()) {
+		emit_load_vr_raw(qd, vr_num);
+		return;
+	}
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host < 0) {
+		int slot = -1;
+		for (int i = 0; i < RA_VR_NUM_REGS; i++)
+			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
+		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
+		host = RA_VR_FIRST_REG + slot;
+		emit_load_vr_raw(host, vr_num);
+		ra_vr_ppc_to_host[vr_num] = host;
+		ra_vr_host_to_ppc[slot] = vr_num;
+		ra_vr_dirty[slot] = false;
+	}
+	ra_vr_lru[host - RA_VR_FIRST_REG] = ++ra_vr_clock;
+	emit_mov_q(qd, host);
+}
+
+/* Store ARM64 Q register into VR[n]. See the ev_mixed byte-order note on
+ * emit_load_vr — a systematic fix would REV32.16B here before the STR Q. */
+static void emit_store_vr(int qs, int vr_num) {
+	if (!jit_vr_ra_enabled()) {
+		emit_store_vr_raw(qs, vr_num);
+		return;
+	}
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host < 0) {
+		int slot = -1;
+		for (int i = 0; i < RA_VR_NUM_REGS; i++)
+			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
+		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
+		host = RA_VR_FIRST_REG + slot;
+		ra_vr_ppc_to_host[vr_num] = host;
+		ra_vr_host_to_ppc[slot] = vr_num;
+	}
+	int slot = host - RA_VR_FIRST_REG;
+	ra_vr_dirty[slot] = true;
+	ra_vr_lru[slot] = ++ra_vr_clock;
+	emit_mov_q(host, qs);
 }
 
 static void lazy_flush_cr0(void);
@@ -7329,6 +7480,7 @@ static void lazy_flush_cr0(void);
  * preserve every CR field other than CR6. */
 static void emit_record_cr6_from_vr(uint32_t vr_num)
 {
+	ra_vr_flush_reg((int)vr_num);
 	lazy_flush_cr0();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VR(vr_num));
 	a64_mov_reg(RTMP2, RTMP0); /* RTMP0 = OR; RTMP2 = AND */
@@ -7364,6 +7516,7 @@ static void emit_record_cr6_from_vr(uint32_t vr_num)
  * aligned guest EA and is advanced by four after each word. */
 static void emit_lvx_words(int vd)
 {
+	ra_vr_flush_and_invalidate(vd);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		/* LVX masks EA with ~15u before lane iteration, so every 4-byte lane
 		 * is 4-byte aligned and cannot straddle 2^32. Emit unguarded here
@@ -7716,6 +7869,7 @@ static bool jit_compile_cache_available(size_t *available)
 
 static void emit_stvx_words(int vs)
 {
+	ra_vr_flush_reg(vs);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(vs) + lane * 4);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV W1,W1: PPC word -> raw LE */
@@ -7761,6 +7915,7 @@ static inline void emit_guest_word_store(int value, int ea, unsigned lane = 0,
 }
 static void emit_lve_element(int vd, uint32_t width)
 {
+	ra_vr_flush_and_invalidate(vd);
 	const uint32_t vr_off = PPCR_VR(vd);
 	if (width == 1) {
 		emit_guest_ldrb(RTMP1, RTMP0);
@@ -7784,6 +7939,7 @@ static void emit_lve_element(int vd, uint32_t width)
 
 static void emit_stve_element(int vs, uint32_t width)
 {
+	ra_vr_flush_reg(vs);
 	const uint32_t vr_off = PPCR_VR(vs);
 	emit32(0x12000C02); /* AND W2, W0, #15 (aligned -> ea&15 / ea&14 / ea&12) */
 	if (width == 1) {
@@ -8595,22 +8751,23 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
     int taken=1,bool pc_published=true,uint32_t unpublished_target=0)
 {
     // The raw BTB chain path still uses RTMP2 after the callback. Preserve
-    // all caller-saved scratch GPRs, NZCV and the live FP allocator Q16-Q23.
+    // all caller-saved scratch GPRs, NZCV and the live FP/VR allocators Q16-Q31.
     // ra_fp_flush_all stores dirty values but retains mappings and dirty bits:
-    // later use/reflush must not read callback-clobbered V16-V23 values.
+    // later use/reflush must not read callback-clobbered V16-V31 values.
     // Every pair keeps the native stack 16-byte aligned.
     for (unsigned r=0;r<18;r+=2) a64_stp_pre(r,r+1,A64_SP,-16);
     a64_stp_pre(18,A64_LR,A64_SP,-16);
     emit32(0xD53B4200u | 9u); // MRS x9,NZCV after preserving original x9.
     a64_stp_pre(9,31,A64_SP,-16);
-    for (unsigned q=16;q<24;q+=2)
+    for (unsigned q=16;q<32;q+=2)
         emit32(0xAD800000u | (0x7eu<<15) | ((q+1)<<10) | (31u<<5) | q); // STP Qq,Qq+1,[SP,#-32]!
     if (!begin) {
         if (pc_published) a64_ldr_w_imm(2,RSTATE,PPCR_PC);
         else emit_load_imm32(2,(int32_t)(unpublished_target?unpublished_target:site+4));
-        // -1 consumes the native BCLR selector saved above in original x0;
+        // -1 consumes the native BCLR selector saved above in original x0
+        // (10 GPR/NZCV pairs = 160 B + 8 Q pairs = 256 B -> offset 416);
         // constants name the actual direct taken/not-taken code arm.
-        if (taken<0) a64_ldr_w_imm(3,A64_SP,288);
+        if (taken<0) a64_ldr_w_imm(3,A64_SP,416);
         else emit_load_imm32(3,taken);
         emit_load_imm32(4,pc_published?1:0);
     }
@@ -8619,7 +8776,7 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
         (uintptr_t)&ns_passive_caller_native_complete;
     emit_load_imm64(16,(uint64_t)callback);
     a64_blr(16);
-    for (int q=22;q>=16;q-=2)
+    for (int q=30;q>=16;q-=2)
         emit32(0xACC00000u | (2u<<15) | ((q+1)<<10) | (31u<<5) | q); // LDP Qq,Qq+1,[SP],#32
     a64_ldp_post(9,31,A64_SP,16);
     emit32(0xD51B4200u | 9u); // MSR NZCV,x9 before restoring original x9.
@@ -9939,6 +10096,12 @@ static uint64_t s_ilk_ram_sites = 0;
 static uint64_t &s_ilk_ram_hits_ir0 = s_jit_bc_front_block.ram_hits_ir0;   /* #3218: IR=0 arm hits (not in hits=) */
 static uint64_t s_ilk_ram_miss[JIT_ILK_RAM_MISS_COUNT];
 static uint64_t s_ilk_ram_refused[JIT_ILK_RAM_REFUSE_COUNT];
+/* Taken even-CTR bcctr to RAM targets through the same validated RAM stub
+ * (NS_JIT_JUMP_CACHE_RAM_BCCTR, default ON; =0 is the rollback). */
+#define JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT 1
+static int s_ilk_ram_bcctr_enabled = -1;
+static uint64_t s_ilk_ram_sites_bcctr = 0;
+static uint64_t s_ilk_ram_bcctr_refused[JIT_ILK_RAM_REFUSE_COUNT];
 static uint32_t *s_ilk_ram_stub = NULL;          /* NULL = no stub in this cache generation */
 static uint64_t s_ilk_ram_stub_words = 0;
 static bool s_ilk_ram_stub_selfcheck_failed = false;
@@ -10040,6 +10203,34 @@ static inline bool jit_indirect_lookup_ram_tgt_enabled(void)
 		        JIT_JUMP_CACHE_RAM_DEFAULT);
 	}
 	return s_ilk_ram_enabled >= 1;
+}
+static inline bool jit_indirect_lookup_ram_bcctr_enabled(void)
+{
+	if (__builtin_expect(s_ilk_ram_bcctr_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_JUMP_CACHE_RAM_BCCTR");
+		s_ilk_ram_bcctr_enabled = JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT;
+		if (e && strcmp(e, "1") == 0)
+			s_ilk_ram_bcctr_enabled = 1;
+		else if (e && strcmp(e, "0") == 0)
+			s_ilk_ram_bcctr_enabled = 0;
+		else if (e && *e)
+			fprintf(stderr, "[JIT-ILOOKUP-RAM] ignoring NS_JIT_JUMP_CACHE_RAM_BCCTR='%s' (expected 0 or 1; "
+			        "default %d)\n", e, JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT);
+		const bool ram_on = jit_indirect_lookup_ram_tgt_enabled();
+		const bool nk_copy = jit_ilk_ram_nk_copy_refused();
+		const int effective = s_ilk_ram_bcctr_enabled == 1 && ram_on && jit_indirect_lookup_enabled() &&
+		                      jit_bc_front_enabled && !nk_copy;
+		const char *why = s_ilk_ram_bcctr_enabled != 1 ? ""
+		                : !ram_on ? " refused=ram_off"
+		                : !jit_indirect_lookup_enabled() ? " refused=jump_cache_off"
+		                : !jit_bc_front_enabled ? " refused=front_off"
+		                : nk_copy ? " refused=nk_copy_access" : "";
+		fprintf(stderr, "[JIT-ILOOKUP-RAM] ram_bcctr=%d%s (NS_JIT_JUMP_CACHE_RAM_BCCTR=%d default %d: "
+		        "taken even-CTR bcctr to RAM targets through the validated RAM stub; 1 = on, 0 = off; "
+		        "needs ram_tgt=1)\n",
+		        effective, why, s_ilk_ram_bcctr_enabled, JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT);
+	}
+	return s_ilk_ram_bcctr_enabled == 1;
 }
 /* ---- #3218 RAM jump cache stage 2: the IR=0 arm (NS_JIT_JUMP_CACHE_RAM_IR0) --------------------
  * Design and evidence: docs/planning/2026-11-20-RAM-JUMP-CACHE-STAGE-2.md.  The switch is latched at
@@ -10286,6 +10477,7 @@ static void emit_ilk_ram_stub(void)
 		if (s_ilk_ram_ir0_why == 0)
 			s_ilk_ram_ir0_why = 3;   /* no_stub */
 		jit_ilk_ram_ir0_policy(false, s_ilk_ram_ir0_why);
+		(void)jit_indirect_lookup_ram_bcctr_enabled();
 		return;
 	}
 	JitIlkRamMemoDecode md = jit_ilk_ram_memo_decode();
@@ -10551,6 +10743,7 @@ static void emit_ilk_ram_stub(void)
 	s_ilk_ram_stub = stub;
 	s_ilk_ram_ir0_laid = ir0;
 	jit_ilk_ram_ir0_policy(ir0, s_ilk_ram_ir0_why);
+	(void)jit_indirect_lookup_ram_bcctr_enabled();
 }
 /* Compile-time: may this stage-2 bclr site (already admitted by jit_indirect_lookup_site_ok)
  * call the RAM stub?  Counts one refusal reason per refused site. */
@@ -10573,9 +10766,30 @@ static bool jit_indirect_lookup_ram_tgt_site(void)
 	}
 	return true;
 }
+static bool jit_indirect_lookup_ram_bcctr_site(void)
+{
+	int why = -1;
+	if (!jit_indirect_lookup_ram_bcctr_enabled() || !jit_indirect_lookup_ram_tgt_enabled())
+		why = JIT_ILK_RAM_REFUSE_SWITCH;
+	else if (jit_ilk_ram_nk_copy_refused())
+		why = JIT_ILK_RAM_REFUSE_NK_COPY;
+	else if (!s_xl_jit_emit)
+		why = JIT_ILK_RAM_REFUSE_UNARMED;
+	else if (!jit_bc_front_enabled)
+		why = JIT_ILK_RAM_REFUSE_FRONT_OFF;
+	else if (!s_ilk_ram_stub)
+		why = JIT_ILK_RAM_REFUSE_NO_STUB;
+	if (why >= 0) {
+		++s_ilk_ram_bcctr_refused[why];
+		return false;
+	}
+	return true;
+}
 /* The site, at the stage-2 probe's miss_range.  Returns the CBZ placeholder the caller patches to
- * its range-miss counting code (the stub's miss); a hit leaves here. */
-static uint32_t *emit_ilk_ram_site(int charge)
+ * its range-miss counting code (the stub's miss); a hit leaves here.  For bcctrl (`lk`), LR = pc+4
+ * is written ONLY on the hit path (after CBZ x3, miss); on a miss or shadow-verify prediction, LR
+ * stays untouched so the bridge executes the whole instruction architecturally. */
+static uint32_t *emit_ilk_ram_site(uint32_t pc, bool lk, int charge, bool bcctr_site = false)
 {
 	const int64_t off = (int64_t)((uint8_t *)s_ilk_ram_stub - (uint8_t *)jit_code_ptr);
 	if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
@@ -10585,10 +10799,17 @@ static uint32_t *emit_ilk_ram_site(int charge)
 		emit32(0xD63F0200u);                                           /* BLR x16 */
 	}
 	uint32_t *to_miss = jit_code_ptr; emit32(0);                       /* CBZ x3, miss */
+	if (lk) {
+		emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
+	}
 	if (s_ilk_ram_test_drop != JIT_ILK_RAM_MUT_ICOUNT_HIT)
 		emit_icount_charge(charge);                                /* #1951: x16/x17 only */
 	emit32(0xD61F0000u | (RTMP3 << 5));                               /* BR x3 */
-	++s_ilk_ram_sites;
+	if (bcctr_site)
+		++s_ilk_ram_sites_bcctr;
+	else
+		++s_ilk_ram_sites;
 	return to_miss;
 }
 static uint64_t jit_ilk_ram_mask_misses(void) { return s_ilk_ram_miss[JIT_ILK_RAM_MISS_MASK]; }
@@ -10624,8 +10845,15 @@ static void jit_ilk_ram_report(const char *when)
 	for (int r = JIT_ILK_RAM_MISS_STAGE1_COUNT; r < JIT_ILK_RAM_MISS_COUNT && n > 0 && (size_t)n < sizeof buf; ++r)
 		n += snprintf(buf + n, sizeof buf - n, " miss_%s=%llu", s_ilk_ram_miss_name[r],
 		              (unsigned long long)s_ilk_ram_miss[r]);
-	fprintf(stderr, "%s ir0=%d ir0_refused=%s note=hits-are-not-in-READY-WORK-blocks-nor-JIT-ILOOKUP-hits\n", buf,
-	        (s_ilk_ram_stub && s_ilk_ram_ir0_laid) ? 1 : 0, s_ilk_ram_ir0_refuse_name[s_ilk_ram_ir0_why]);
+	n += snprintf(buf + n, sizeof buf - n, " ir0=%d ir0_refused=%s bcctr_armed=%d sites_bcctr=%llu",
+	              (s_ilk_ram_stub && s_ilk_ram_ir0_laid) ? 1 : 0, s_ilk_ram_ir0_refuse_name[s_ilk_ram_ir0_why],
+	              (s_ilk_ram_bcctr_enabled == 1 && s_ilk_ram_enabled >= 1 && s_ilk_enabled == 1 &&
+	               jit_bc_front_enabled && s_ilk_ram_nk_copy != 1) ? 1 : 0,
+	              (unsigned long long)s_ilk_ram_sites_bcctr);
+	for (int r = 0; r < JIT_ILK_RAM_REFUSE_COUNT && n > 0 && (size_t)n < sizeof buf; ++r)
+		n += snprintf(buf + n, sizeof buf - n, " bcctr_refused_%s=%llu", s_ilk_ram_refuse_name[r],
+		              (unsigned long long)s_ilk_ram_bcctr_refused[r]);
+	fprintf(stderr, "%s note=hits-are-not-in-READY-WORK-blocks-nor-JIT-ILOOKUP-hits\n", buf);
 	jit_ilkv_report(when);   /* #3218 review: only when an arm ran in verify mode */
 }
 #else
@@ -10673,7 +10901,7 @@ extern "C" void ppc_jit_aarch64_ilk_verify_note(uint32_t, int, const void *, int
  *    (`t.flat_chain`, #3493 Step 1), `s_direct_arena_chain_block.chain_table[]` stores direct
  *    `chain_code` pointers kept in step at all arena writers while leaving `jit_bc_entry` intact. */
 static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitIlkTable &t,
-                                    bool ram_tgt = false)
+                                    bool ram_tgt = false, bool ram_bcctr = false)
 {
 	const uint32_t span = t.span;
 	uint32_t *to_range, *to_mask, *to_flags, *to_tag[3] = { NULL, NULL, NULL };
@@ -10763,16 +10991,17 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	uint32_t *to_count[3];
 	uint32_t *miss_range = jit_code_ptr;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	/* #2927 C4 stage 4: a range miss first asks the RAM-target stub (see "TAKEN bclr to IR=1 RAM
-	 * targets" above); its miss joins the range-miss count below with w2 intact, so miss_range=
-	 * keeps meaning "range misses that took today's exit".  bclr sites only (lk is false there). */
-	if (ram_tgt && !lk) {
-		uint32_t *ram_miss = emit_ilk_ram_site(charge);
+	/* #2927 C4 stage 4 + RAM bcctr: a range miss first asks the RAM-target stub;
+	 * its miss joins the range-miss count below with w2 intact, so miss_range=
+	 * keeps meaning "range misses that took today's exit". */
+	if (ram_tgt) {
+		uint32_t *ram_miss = emit_ilk_ram_site(pc, lk, charge, ram_bcctr);
 		const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)ram_miss);
 		*ram_miss = 0xB4000000u | (((off >> 2) & 0x7FFFF) << 5) | RTMP3;   /* CBZ x3 */
 	}
 #else
 	(void)ram_tgt;
+	(void)ram_bcctr;
 #endif
 	a64_movz(RTMP1, JIT_ILK_MISS_RANGE, 0); to_count[0] = jit_code_ptr; emit32(0);
 	uint32_t *miss_mask = jit_code_ptr;
@@ -10815,16 +11044,19 @@ static void emit_indirect_lookup(uint32_t pc, bool lk, int charge, bool bclr_sit
 {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	const bool xl_ram_src = s_xl_jit_emit && pc < 0x50000000u;
-	/* #2927 C4 stage 4: bclr sites may also call the RAM-target stub (bcctr: out of scope). */
-	const bool ram_tgt = bclr_site && !lk && jit_indirect_lookup_ram_tgt_site();
+	/* #2927 C4 stage 4 + RAM bcctr: bclr and even-CTR bcctr sites may call the RAM-target stub. */
+	const bool ram_tgt = bclr_site ? (!lk && jit_indirect_lookup_ram_tgt_site())
+	                               : jit_indirect_lookup_ram_bcctr_site();
+	const bool ram_bcctr = !bclr_site;
 #else
 	const bool xl_ram_src = false;
 	const bool ram_tgt = false;
+	const bool ram_bcctr = false;
 	(void)bclr_site;
 #endif
 	const JitIlkTable rom = { 0x50000000u, jit_indirect_lookup_span(), &g_direct_rom[0],
 	                          xl_ram_src ? &s_ilk_hits_xl_ram : &s_ilk_hits, &s_ilk_miss[0], false };
-	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt);
+	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr);
 }
 /* Stage 3b: arena targets [0x68000000, 0x68100000) from an arena source (see the block above).
  * Stage 3c (`bcctr`): the same table and range, its own hit and miss words. */
@@ -14632,15 +14864,15 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_mov_reg(6, RMEMBASE);
 			emit_load_imm32(0, (int32_t)pc);
 			emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_pointer_chase_hit);
-			/* No FPR flush precedes this call and the skip arms rejoin at done,
-			 * so a dirty cached FPR may live only in V16-V23. The C ABI can clobber
-			 * those, and resetting the FP cache would drop the value on the skip
-			 * arms. Preserve Q16-Q23 across the call instead, as the passive caller
-			 * wrapper does. 128 bytes keeps SP 16-byte aligned. */
-			for (unsigned q = 16; q < 24; q += 2)
+			/* No FPR/VR flush precedes this call and the skip arms rejoin at done,
+			 * so a dirty cached FPR/VR may live only in V16-V31. The C ABI can clobber
+			 * those, and resetting the FP/VR caches would drop the value on the skip
+			 * arms. Preserve Q16-Q31 across the call instead, as the passive caller
+			 * wrapper does. 256 bytes keeps SP 16-byte aligned. */
+			for (unsigned q = 16; q < 32; q += 2)
 				emit32(0xAD800000u | (0x7eu << 15) | ((q + 1) << 10) | (31u << 5) | q); /* STP Qq,Qq+1,[SP,#-32]! */
 			a64_blr(16);
-			for (int q = 22; q >= 16; q -= 2)
+			for (int q = 30; q >= 16; q -= 2)
 				emit32(0xACC00000u | (2u << 15) | ((q + 1) << 10) | (31u << 5) | q); /* LDP Qq,Qq+1,[SP],#32 */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			emit_xl_msr_hoist_reload_if_active();
@@ -17766,16 +17998,17 @@ static uint32_t mmio_add_sp_imm(int imm) {                     /* ADD sp,sp,#imm
 #define MMIO_MSR_NZCV_X9  0xD51B4209u
 
 #define MMIO_FRAME_SUB_LEGACY  624 /* 16-multiple; 240 GPR+NZCV + 24*16 Q = 624 (+16 fp/lr = 640) */
-#define MMIO_FRAME_SUB_SLIM    368 /* 16-multiple; 240 GPR+NZCV +  8*16 Q = 368 (+16 fp/lr = 384) */
+#define MMIO_FRAME_SUB_SLIM    496 /* 16-multiple; 240 GPR+NZCV + 16*16 Q = 496 (+16 fp/lr = 512) */
 #define MMIO_QBASE             240 /* Q region; 8-byte pad at 232 doubles as the NZCV slot */
 #define MMIO_NZCV_SLOT         232
 
-/* #3493 Wave 10 Track 2: slim MMIO thunk saving/restoring only live FP RA
- * registers q16..q23 (4 STP + 4 LDP, 368 B frame) instead of all 24 caller-saved
- * Q registers (624 B frame). Audited safe: A64DecodeMMIOAccess() matches only
- * scalar GPR loads/stores; FP RA allocates strictly v16..v23; v0..v3 are single-
- * instruction ALU scratch (never live across scalar memory ops); v4..v15 and
- * v24..v31 are unused. Default ON (=1); =0 restores legacy 24-Q-reg thunk. */
+/* #3493 Wave 10 Track 2 (widened for VR RA V24..V31): slim MMIO thunk saving/
+ * restoring live FP+VR RA registers q16..q31 (8 STP + 8 LDP, 496 B frame)
+ * instead of all 24 caller-saved Q registers (624 B frame). Audited safe:
+ * A64DecodeMMIOAccess() matches only scalar GPR loads/stores; FP RA allocates
+ * v16..v23 and VR RA allocates v24..v31; v0..v7 are single-instruction ALU
+ * scratch (never live across scalar memory ops); v8..v15 low 64 bits are
+ * callee-saved and unused by RA. Default ON (=1); =0 restores legacy 24-Q-reg. */
 static int s_jit_mmio_slim_thunk = -1;
 static bool jit_mmio_slim_thunk_enabled(void)
 {
@@ -17786,7 +18019,7 @@ static bool jit_mmio_slim_thunk_enabled(void)
 		fprintf(stderr, "[MMIO-THUNK] slim=%d frame=%d qregs=%d (NS_JIT_MMIO_SLIM_THUNK, #3493; %s)\n",
 		        s_jit_mmio_slim_thunk,
 		        s_jit_mmio_slim_thunk ? MMIO_FRAME_SUB_SLIM : MMIO_FRAME_SUB_LEGACY,
-		        s_jit_mmio_slim_thunk ? 8 : 24,
+		        s_jit_mmio_slim_thunk ? 16 : 24,
 		        from_env ? "env" : "default");
 	}
 	return s_jit_mmio_slim_thunk != 0;
@@ -17810,10 +18043,10 @@ static uint32_t *lay_mmio_thunk(void)
 	/* bank x0..x27 (14 STP pairs) + x28 (single STR) */
 	for (int r = 0; r < 28; r += 2) emit32(mmio_stp_x(r, r + 1, r * 8));
 	emit32(mmio_str_x_imm(28, 224));
-	/* bank q16..q23 (slim: live FP RA slots) or q0..q7, q16..q31 (legacy rollback) */
+	/* bank q16..q31 (slim: live FP+VR RA slots) or q0..q7, q16..q31 (legacy rollback) */
 	int qoff = MMIO_QBASE;
 	if (slim) {
-		for (int q = 16; q < 24; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
+		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
 	} else {
 		for (int q = 0; q < 8; q += 2, qoff += 32)   emit32(mmio_stp_q(q, q + 1, qoff));
 		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
@@ -17836,7 +18069,7 @@ static uint32_t *lay_mmio_thunk(void)
 	emit32(mmio_ldr_x_imm(28, 224));
 	qoff = MMIO_QBASE;
 	if (slim) {
-		for (int q = 16; q < 24; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
+		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
 	} else {
 		for (int q = 0; q < 8; q += 2, qoff += 32)   emit32(mmio_ldp_q(q, q + 1, qoff));
 		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
@@ -19064,15 +19297,16 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 #undef APC_FAIL
 }
 
-/* #3493 Wave 10 Track 2: verify full 128-bit q16..q23, caller-saved GPRs, and
- * NZCV survive round-trip through lay_mmio_thunk() under both NS_JIT_MMIO_SLIM_THUNK=1
- * (368 B frame, 4 STP + 4 LDP) and =0 (624 B frame, 12 STP + 12 LDP), and that
- * slim shrinks mmio_thunk_bytes by exactly 64 bytes (16 Q-reg STP/LDP insns). */
+/* #3493 Wave 10 Track 2 (widened for VR RA): verify full 128-bit q16..q31,
+ * caller-saved GPRs, and NZCV survive round-trip through lay_mmio_thunk() under
+ * both NS_JIT_MMIO_SLIM_THUNK=1 (496 B frame, 8 STP + 8 LDP) and =0 (624 B frame,
+ * 12 STP + 12 LDP), and that slim shrinks mmio_thunk_bytes by exactly 32 bytes
+ * (8 Q-reg STP/LDP insns for q0..q7). */
 static void mmio_thunk_selftest_slim_roundtrip(void)
 {
 	const int saved_slim = s_jit_mmio_slim_thunk;
 	size_t bytes_by_mode[2] = { 0, 0 };
-	alignas(16) uint8_t q_in[8 * 16], q_out[8 * 16];
+	alignas(16) uint8_t q_in[16 * 16], q_out[16 * 16];
 	for (unsigned i = 0; i < sizeof(q_in); ++i)
 		q_in[i] = (uint8_t)(0xA1u ^ (i * 13u + 7u));
 	const uint32_t gaddr = mmio_selftest_base + 4u; /* misses dev-ata base guard -> generic thunk */
@@ -19087,8 +19321,8 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 		uint32_t *entry = jit_code_ptr;
 		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
 		/* fn(x0=gaddr, x2=q_in, x3=q_out, x4=out_words[6]):
-		 * Load q16..q23 from [x2], load sentinels into x5..x8, set NZCV=0xA0000000. */
-		for (int q = 16, off = 0; q < 24; q += 2, off += 32)
+		 * Load q16..q31 from [x2], load sentinels into x5..x8, set NZCV=0xA0000000. */
+		for (int q = 16, off = 0; q < 32; q += 2, off += 32)
 			emit32(0xAD400000u | (((uint32_t)(off / 16) & 0x7Fu) << 15) |
 			       ((uint32_t)(q + 1) << 10) | (2u << 5) | (uint32_t)q);
 		emit_load_imm64(5, 0x1111222233334444ull);
@@ -19101,14 +19335,14 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 		a64_ldrh_reg(1, 19, 0);               /* ldrh w1,[x19,w0,uxtw] -> BL thunk */
 		emit32(0x5AC00400u | (1 << 5) | 1);   /* rev16 w1,w1 -> NOP */
 		emit32(MMIO_MRS_X9_NZCV);             /* mrs x9, nzcv */
-		/* Store [w1, x5, x6, x7, x8, nzcv] to [x4, #0..#40] and q16..q23 to [x3]. */
+		/* Store [w1, x5, x6, x7, x8, nzcv] to [x4, #0..#40] and q16..q31 to [x3]. */
 		a64_str_imm(1, 4, 0);
 		a64_str_imm(5, 4, 8);
 		a64_str_imm(6, 4, 16);
 		a64_str_imm(7, 4, 24);
 		a64_str_imm(8, 4, 32);
 		a64_str_imm(9, 4, 40);
-		for (int q = 16, off = 0; q < 24; q += 2, off += 32)
+		for (int q = 16, off = 0; q < 32; q += 2, off += 32)
 			emit32(0xAD000000u | (((uint32_t)(off / 16) & 0x7Fu) << 15) |
 			       ((uint32_t)(q + 1) << 10) | (3u << 5) | (uint32_t)q);
 		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
@@ -19142,8 +19376,8 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 			exit(1);
 		}
 	}
-	if (bytes_by_mode[1] + 64u != bytes_by_mode[0]) {
-		fprintf(stderr, "THUNK-SELFTEST: FAIL (slim bytes=%zu legacy bytes=%zu delta!=64)\n",
+	if (bytes_by_mode[1] + 32u != bytes_by_mode[0]) {
+		fprintf(stderr, "THUNK-SELFTEST: FAIL (slim bytes=%zu legacy bytes=%zu delta!=32)\n",
 		        bytes_by_mode[1], bytes_by_mode[0]);
 		exit(1);
 	}

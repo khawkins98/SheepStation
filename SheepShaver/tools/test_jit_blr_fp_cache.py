@@ -68,7 +68,7 @@ EXEMPT = {
     "emit_routing_call:fn": "saves and restores x0-x30, NZCV, FPCR/FPSR and q0-q31",
     "emit_input_edge_trace:jit_input_edge_capture": "chain exit, after the flush",
     "emit_a0_watch:jit_a0_watch_report": PROLOGUE,
-    "emit_passive_native_call:callback": "saves and restores Q16-Q23 around the call",
+    "emit_passive_native_call:callback": "saves and restores Q16-Q31 around the call",
     "emit_ilk_ram_site:s_ilk_ram_stub": "JIT stub that returns by RET without calling C",
     "emit_pc_sample:ns_m18_pc_sample": PROLOGUE,
     "emit_ext_eoi_dr_stage:ns_ext_eoi_frame_stage": PROLOGUE,
@@ -82,8 +82,8 @@ EXEMPT = {
     "emit_inline_interp_call:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_indirect_observe:ns_jit_indirect_observe": "block exit after the flush; epilogue flushes nothing dirty",
     "emit_gap_target_observe:ns_jit_gap_target_observe_native": "block exit after the flush; epilogue flushes nothing dirty",
-    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q16-Q23 around the call",
-    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q0-q7 and q16-q31",
+    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q16-Q31 around the call",
+    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q16-q31 (slim) or q0-q7 and q16-q31 (legacy)",
     # These four are in the block compiler; ns_xl_prof_maybe_start is just the
     # last column-0 definition above them.
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,

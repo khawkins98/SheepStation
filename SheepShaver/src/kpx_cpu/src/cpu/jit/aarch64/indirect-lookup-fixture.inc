@@ -965,23 +965,188 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			}
 			if (rok) fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] ram-target form=%s PASS\n", rf->name);
 		}
-		if (rok && !ram_only) {   /* bcctr never calls the stub (out of scope) */
-			rf = NULL;
-			S = S_RAM;
-			ppc_jit_aarch64_flush();
-			put(S, 0x4e800420u); seed();
-			begin("bcctr");
-			rok = rcheck(kcompile(TR, KT, TR, tgt) && kcompile(S, (S & 0xfffff000u) | 1u, S, src), "compile");
-			memo_ok(KT);
-			raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_MSR / 4] = IR;
-			raw[PPCR_CTR / 4] = TR; raw[PPCR_LR / 4] = 0x12345678u; raw[PPCR_SPCFLAGS / 4] = 0;
-			const RC a = rsnap();
-			((ppc_jit_entry_fn)(void *)src.code)(regs);
-			raw[PPCR_SPCFLAGS / 4] = saved_flags;
-			rok = rok && rcheck(raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == TR, "miss") &&
-			      rcheck(rmoved(a, -2), "no-ram-counter");
-			end();
+		const int saved_bcctr = s_ilk_ram_bcctr_enabled;
+		if (rok && !ram_only) {   /* RAM-target even-CTR bcctr (NS_JIT_JUMP_CACHE_RAM_BCCTR) */
+			s_ilk_ram_bcctr_enabled = 1;
+			const struct BC { const char *name; uint32_t op; bool rom_src; bool lk; } bcforms[] = {
+				{ "ram-bctr",   0x4e800420u, false, false },
+				{ "ram-bctrl",  0x4e800421u, false, true  },
+				{ "ram-beqctr", 0x4d820420u, false, false },
+				{ "rom-bctr",   0x4e800420u, true,  false },
+			};
+			for (size_t bi = 0; bi < sizeof bcforms / sizeof bcforms[0] && rok; ++bi) {
+				const BC *bf = &bcforms[bi];
+				S = bf->rom_src ? S_ROM : S_RAM;
+				rf = NULL;
+				auto bc_begin = [&](const char *c) {
+					cur = c;
+					fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] RUNNING case=ram-%s-%s\n", bf->name, c);
+					fflush(stderr);
+				};
+				auto bc_end = [&]() {
+					fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] DONE case=ram-%s-%s\n", bf->name, cur);
+				};
+				auto bc_check = [&](bool c, const char *what) {
+					if (!c) {
+						snprintf(why, sizeof why, "ram-%s-%s-%s", bf->name, cur, what);
+						require(false, why);
+					}
+					return c;
+				};
+				auto bc_build = [&]() {
+					ppc_jit_aarch64_flush();
+					put(S, bf->op);
+					seed();
+					const bool t = kcompile(TR, KT, TR, tgt);
+					const bool s = bf->rom_src ? compile(S, src)
+					                           : kcompile(S, (S & 0xfffff000u) | 1u, S, src);
+					memo_ok(KT);
+					return t && s;
+				};
+				auto bc_run = [&](const ppc_jit_block &b, uint32_t target, uint32_t flags,
+				                  uint32_t msr, uint32_t inc = 1) {
+					raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_CR / 4] = CR0_EQ;
+					raw[PPCR_MSR / 4] = msr;
+					raw[PPCR_LR / 4] = 0x12345678u; raw[PPCR_CTR / 4] = target;
+					raw[PPCR_SPCFLAGS / 4] = flags;
+					((ppc_jit_entry_fn)(void *)b.code)(regs);
+					raw[PPCR_SPCFLAGS / 4] = saved_flags;
+					const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
+					return (r4 == inc && npc == (target & ~3u) + 0x100u) ? 1
+					     : (r4 == 0 && npc == (target & ~3u)) ? 0 : -1;
+				};
+				bc_begin("build");
+				const uint64_t sb0 = s_ilk_ram_sites_bcctr;
+				rok = bc_check(bc_build(), "compile") &&
+				      bc_check(s_ilk_ram_sites_bcctr == sb0 + 1, "site-emitted");
+				bc_end();
+				if (rok) {   /* IR=1 hit + LR check for bctrl */
+					bc_begin("hit");
+					const RC a = rsnap();
+					rok = bc_check(bc_run(src, TR, 0, IR) == 1, "hit") &&
+					      bc_check(rmoved(a, -1), "counted") &&
+					      bc_check(raw[PPCR_LR / 4] == (bf->lk ? S + 4u : 0x12345678u), "lr-on-hit");
+					bc_end();
+				}
+				uint32_t bc_hit_regs[PPCR_SPCFLAGS / 4];
+				memcpy(bc_hit_regs, raw, sizeof bc_hit_regs);
+				if (rok) {   /* IR=0 hit */
+					bc_begin("ir0-hit");
+					rok = bc_check(kcompile(TR, ns_xl_ir0_key(TR), TR, tgt), "compile-ir0");
+					const RC a = rsnap();
+					rok = rok && bc_check(bc_run(src, TR, 0, 0) == 1, "hit") &&
+					      bc_check(rmoved(a, -3), "counted") &&
+					      bc_check(raw[PPCR_LR / 4] == (bf->lk ? S + 4u : 0x12345678u), "lr-on-ir0-hit");
+					bc_end();
+					rok = rok && bc_check(kcompile(TR, KT, TR, tgt), "restore-ir1");
+					memo_ok(KT);
+				}
+				if (rok) {   /* odd CTR bypasses stub and reaches bridge */
+					bc_begin("odd-ctr");
+					const RC a = rsnap();
+					raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_CR / 4] = CR0_EQ;
+					raw[PPCR_MSR / 4] = IR; raw[PPCR_LR / 4] = 0x12345678u;
+					raw[PPCR_CTR / 4] = TR | 1u; raw[PPCR_SPCFLAGS / 4] = 0;
+					((ppc_jit_entry_fn)(void *)src.code)(regs);
+					raw[PPCR_SPCFLAGS / 4] = saved_flags;
+					const RC b = rsnap();
+					uint64_t moved = (b.hits - a.hits) + (b.hits_ir0 - a.hits_ir0) + (b.rom_hits - a.rom_hits);
+					for (int i = 0; i < JIT_ILK_RAM_MISS_COUNT; ++i) moved += b.miss[i] - a.miss[i];
+					for (int i = 0; i < 5; ++i) moved += b.rom_miss[i] - a.rom_miss[i];
+					rok = bc_check(moved == 0 && raw[PPCR_GPR(4) / 4] == 0, "bypassed-stub") &&
+					      bc_check(raw[PPCR_LR / 4] == (bf->lk ? S + 4u : 0x12345678u), "lr-by-bridge");
+					bc_end();
+				}
+				if (rok) {   /* negative controls: flags, mask, epoch, icbi */
+					bc_begin("neg-controls");
+					const RC a1 = rsnap();
+					rok = bc_check(bc_run(src, TR, 1u, IR) == 0, "flag-miss") &&
+					      bc_check(rmoved(a1, JIT_ILK_RAM_MISS_FLAGS), "flag-counted") &&
+					      bc_check(raw[PPCR_LR / 4] == (bf->lk ? S + 4u : 0x12345678u), "lr-by-bridge");
+					ns_dispatch_observe_arm(1ull << 31);
+					const RC a2 = rsnap();
+					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "mask-miss") &&
+					      bc_check(rmoved(a2, JIT_ILK_RAM_MISS_MASK), "mask-counted");
+					*mask = 0;
+					g_guest_tlb_fetch_epoch++;
+					const RC a3 = rsnap();
+					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "epoch-miss") &&
+					      bc_check(rmoved(a3, JIT_ILK_RAM_MISS_MEMO_EPOCH), "epoch-counted");
+					memo_ok(KT);
+					ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
+					const RC a4 = rsnap();
+					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "icbi-miss") &&
+					      bc_check(rmoved(a4, JIT_ILK_RAM_MISS_CODE), "icbi-counted");
+					rok = rok && bc_check(kcompile(TR, KT, TR, tgt), "recompile-after-icbi");
+					bc_end();
+				}
+				if (rok && bf->lk) {   /* shadow verify on bctrl: no jump, LR written by bridge, agrees */
+					bc_begin("verify");
+					const int saved_v1 = s_ilk_ram_enabled;
+					s_ilk_ram_enabled = 2;
+					rok = bc_check(bc_build(), "rebuild-verify");
+					jit_bc_entry *ev = rok ? jit_bc_find_entry(TR) : NULL;
+					const RC a = rsnap();
+					const uint64_t p0 = s_ilkv_pred[0];
+					ns_ilk_verify.arm = 0;
+					rok = rok && bc_check(ev && ev->xl_key == KT, "entry") &&
+					      bc_check(bc_run(src, TR, 0, IR) == 0, "no-jump") &&
+					      bc_check(rmoved(a, -2), "miss-only") &&
+					      bc_check(raw[PPCR_LR / 4] == S + 4u, "lr-written-by-bridge") &&
+					      bc_check(s_ilkv_pred[0] == p0 + 1 && ns_ilk_verify.arm == 1 &&
+					               ns_ilk_verify.code == (uint64_t)(uintptr_t)ev->code, "slot");
+					s_ilk_ram_enabled = saved_v1;
+					ns_ilk_verify.arm = 0;
+					rok = rok && bc_check(bc_build(), "restore-after-verify");
+					bc_end();
+				}
+				if (rok) {   /* switch-off rollback: NS_JIT_JUMP_CACHE_RAM_BCCTR=0 disables only bcctr */
+					bc_begin("switch-off");
+					s_ilk_ram_bcctr_enabled = 0;
+					const uint64_t sb1 = s_ilk_ram_sites_bcctr;
+					const uint64_t ref0 = s_ilk_ram_bcctr_refused[JIT_ILK_RAM_REFUSE_SWITCH];
+					rok = bc_check(bc_build(), "compile-off") &&
+					      bc_check(s_ilk_ram_stub != NULL, "stub-still-laid") &&
+					      bc_check(s_ilk_ram_sites_bcctr == sb1 &&
+					               s_ilk_ram_bcctr_refused[JIT_ILK_RAM_REFUSE_SWITCH] == ref0 + 1, "refused-switch");
+					const RC a = rsnap();
+					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "miss-off") &&
+					      bc_check(rmoved(a, -2), "no-ram-counter");
+					((ppc_jit_entry_fn)(void *)tgt.code)(regs);
+					rok = rok && bc_check(memcmp(bc_hit_regs, raw, sizeof bc_hit_regs) == 0,
+					                      "hit-equals-old-exit-then-dispatch");
+					s_ilk_ram_bcctr_enabled = 1;
+					bc_end();
+				}
+				if (rok && ns_icount_armed()) {   /* #1951 icount parity on 3-insn source + 2-insn RAM target */
+					bc_begin("icount");
+					ppc_jit_aarch64_flush();
+					put(S, 0x60000000u); put(S + 4u, 0x60000000u); put(S + 8u, bf->op);
+					seed();
+					const uint64_t sb0_ic = s_ilk_ram_sites_bcctr;
+					rok = bc_check(kcompile(TR, KT, TR, tgt), "tgt") &&
+					      bc_check(bf->rom_src ? compile(S, src) : kcompile(S, (S & 0xfffff000u) | 1u, S, src), "src") &&
+					      bc_check(s_ilk_ram_sites_bcctr == sb0_ic + 1, "site");
+					memo_ok(KT);
+					const RC a1 = rsnap();
+					const uint64_t t0 = ns_icount_state()->total;
+					const int o1 = rok ? bc_run(src, TR, 0, IR) : -1;
+					const uint64_t d1 = ns_icount_state()->total - t0;
+					rok = rok && bc_check(o1 == 1 && rmoved(a1, -1) && d1 == 5u, "ir1-charge") &&
+					      bc_check(raw[PPCR_LR / 4] == (bf->lk ? S + 12u : 0x12345678u), "lr-icount");
+					rok = rok && bc_check(kcompile(TR, ns_xl_ir0_key(TR), TR, tgt), "tgt-ir0");
+					const RC a0 = rsnap();
+					const uint64_t t1 = ns_icount_state()->total;
+					const int o0 = rok ? bc_run(src, TR, 0, 0) : -1;
+					const uint64_t d0 = ns_icount_state()->total - t1;
+					rok = rok && bc_check(o0 == 1 && rmoved(a0, -3) && d0 == 5u, "ir0-charge");
+					put(S, bf->op); put(S + 4u, 0u); put(S + 8u, 0u);
+					bc_end();
+				}
+				if (rok) fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] ram-target bcctr form=%s PASS\n", bf->name);
+			}
 		}
+		s_ilk_ram_bcctr_enabled = saved_bcctr;
 		ppc_jit_aarch64_flush();
 		s_ilk_ram_test_drop = -1;
 		memcpy(memo, saved_memo, sizeof saved_memo);

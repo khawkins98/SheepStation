@@ -157,6 +157,9 @@ assert '[JIT-ILOOKUP-SELFTEST] xlate RAM-source lift PASS' in text
 ram_forms = ('ram-beqlr', 'ram-blr', 'ram-blrl', 'rom-blr')
 for f in ram_forms:
     assert f'[JIT-ILOOKUP-SELFTEST] ram-target form={f} PASS' in text, f
+ram_bcctr_forms = ('ram-bctr', 'ram-bctrl', 'ram-beqctr', 'rom-bctr')
+for f in ram_bcctr_forms:
+    assert f'[JIT-ILOOKUP-SELFTEST] ram-target bcctr form={f} PASS' in text, f
 assert '[JIT-ILOOKUP-SELFTEST] ram-target PASS' in text
 # finding 1: the real C writer's entries were served (not only ns_xl_fc_record-packed ones)
 for f in ram_forms:
@@ -345,3 +348,20 @@ for env_extra, want_ir0, want_refused in (({}, '1', ''), ({'NS_JIT_JUMP_CACHE_RA
     assert exit_line.group(1) == want_ir0, (label, exit_line.group(0))
     print(f'indirect-lookup ram-target IR=0 arm {label} -> ram_ir0={policy.group(1)}{policy.group(2)} '
           f'ir0_refused={exit_line.group(2)} PASS')
+
+# 7. NS_JIT_JUMP_CACHE_RAM_BCCTR from the environment: unset arms it (default ON), "0" disables only
+#    bcctr while keeping bclr armed, and NS_JIT_JUMP_CACHE_RAM=0 or NS_M18_NK_COPY_ACCESS=1 cascades off.
+for env_extra, want_bcctr, want_refused in (({}, '1', ''), ({'NS_JIT_JUMP_CACHE_RAM_BCCTR': '0'}, '0', ''),
+                                            ({'NS_JIT_JUMP_CACHE_RAM': '0'}, '0', ' refused=ram_off'),
+                                            ({'NS_M18_NK_COPY_ACCESS': '1'}, '0', ' refused=nk_copy_access')):
+    rc, text = run({**DEFAULT_PROBE, **env_extra})
+    label = ','.join(f'{k}={v}' for k, v in env_extra.items()) or 'unset'
+    (out / f'ram-bcctr.{label}.log').write_text(text)
+    policy = re.search(r'^\[JIT-ILOOKUP-RAM\] ram_bcctr=(\d)((?: refused=\S+)?) \(', text, re.M)
+    exit_line = re.search(r'^\[JIT-ILOOKUP-RAM\] phase=exit .*? ir0=\d ir0_refused=\S+ bcctr_armed=(\d) '
+                          r'sites_bcctr=\d+ bcctr_refused_switch=\d+ ', text, re.M)
+    assert rc == 0 and policy and exit_line, (label, rc, text[-2000:])
+    assert policy.group(1) == want_bcctr and policy.group(2) == want_refused, (label, policy.group(0))
+    assert exit_line.group(1) == want_bcctr, (label, exit_line.group(0))
+    print(f'indirect-lookup ram-target bcctr {label} -> ram_bcctr={policy.group(1)}{policy.group(2)} '
+          f'bcctr_armed={exit_line.group(1)} PASS')
