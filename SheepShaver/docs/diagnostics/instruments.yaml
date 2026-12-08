@@ -1332,12 +1332,12 @@ records:
     receipt: null
   - name: "NS_HOST_INPUT_TRACE"
     source_anchor: "shared/SDL/video_sdl3.cpp"
-    purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff and independent USB button-route snapshots"
+    purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff, independent USB button-route snapshots, and main-thread fullscreen toolbar metadata"
     default: "off"
-    output_marker: "[HOST-POINTER-MOTION], [HOST-POINTER-BUTTON], [USB-HOST-BUTTON]"
+    output_marker: "[HOST-POINTER-MOTION], [HOST-POINTER-BUTTON], [USB-HOST-BUTTON], [TOOLBAR-STATE]"
     output_marker_source_file: null
     lane_visibility: null
-    blind_to: "Events filtered before SDL dispatch; guest click completion; freshness without a new observation; independent SDL/USB counters do not establish cross-lane identity"
+    blind_to: "Events filtered before SDL dispatch; guest click completion; freshness without a new observation; independent SDL/USB counters do not establish cross-lane identity; AppKit metadata alone does not establish rendered pixels"
     issue: null
     added: null
     superseded_by: null

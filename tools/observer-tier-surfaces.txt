@@ -237,3 +237,6 @@ SheepShaver/tools/test_wp4_dec_frame.py
 SheepShaver/src/include/wp4_program_witness.h
 SheepShaver/tools/test_wp4_program_witness.py
 tools/experimental/wp4-program-stimulus/receipt.py
+
+# Bounded AppKit toolbar lifecycle observation (NS_HOST_INPUT_TRACE)
+shared/MacOSX/utils_macosx.mm

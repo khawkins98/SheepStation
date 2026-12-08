@@ -30,17 +30,17 @@ failure is not a product defect until reproduced separately.
 
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
-| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration PASS; other transitions pending |
-| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup and automatic 1152 × 900 mode change PASS; manual selection pending |
-| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | UNMEASURED |
-| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; all three remembered writable volumes returned after corrected same-PID Restart; note save/reopen on system disk PASS; new LiveMount target write pending |
-| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO downloaded, remembered, launched and played; full installer flow pending |
-| Guest Tools | Insertion, visible helpers, useful ordinary guest action | UNMEASURED |
-| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | UNMEASURED |
-| Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | UNMEASURED |
+| SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration and close/Cancel PASS; keep-running/reopen and multiple owned windows pending |
+| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900 and approved Browse 800 × 600 with authentic DMEnd PASS; direct native chooser fix awaits rebuild |
+| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original window geometry PASS; blank toolbar content after exit reproduced, diagnosis pending |
+| Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
+| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO trial installer completed, installed app launched, new pilot reached gameplay and quit normally |
+| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Missing Help-taught routes reproduced and source fixed; rebuilt insertion/helpers pending |
+| Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Host-to-guest fixture paste PASS; synthetic typing/pointer limitations retained; reverse clipboard/audio pending |
+| Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Baseline 50b93a87 and candidate b13a71bf package verification PASS; newest menu candidate rebuilding |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full source 62e23867 package verification PASS; latest fixes/observers awaiting rebuild |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -539,3 +539,71 @@ full length, preserving FAILURE, peer-close, side-effect and healthy-peer checks
 Ordinary and delayed-receive controls pass; production RPC behavior and timeout
 lengths are unchanged. Raw evidence:
 `ci-e742b49c/`. These CI failures are retained, not relabelled as local passes.
+
+### D completed installation and ordinary shutdown
+
+The informed EVO followup reviewed the remaining free-trial terms, accepted the
+ordinary 30-day installation without payment or registration, and completed Easy
+Install onto the owned system disk. D separately launched the installed EV
+Override application, created a disposable default pilot/ship, and reached actual
+starfield gameplay beyond the main menu. Root reviewed the material captures.
+D quit the game, requested ordinary shutdown, and returned the parent to Stopped.
+The bound lease records **exit_status=0**, with authentic CUDA POWERDOWN and NVRAM
+save. No Force Stop was used. Captures 11–16 and the immutable first-attempt
+boundary remain in `participant-d/`; full final boot/lease are preserved in
+`participant-d-root-observations/`.
+
+D also approved 800 × 600 through the resize/Browse dialog. The bound log confirms
+successful Begin/Set and authentic DMEnd after 300 guest ticks. The toolbar first
+showed the prior host viewport 902 × 702, then settled to 800 × 600. This was a
+transient label problem, not a final wrong-mode result; cropped Finder icon
+positions do not independently establish a framebuffer defect. Source review
+found the native Display & Resolution action opens disabled startup settings.
+The corrected action uses existing explicit Browse/confirmation; automatic drag
+lock remains distinct from deliberate choices. Labels now use validated guest
+snapshot geometry with process-generation protection, never host viewport or
+proposal dimensions. Twenty-nine behavioral tests and Node 26 typecheck passed;
+independent review found no source blocker. Rebuilt live acceptance is pending.
+
+### Informed chooser and storage recovery acceptance
+
+On the full 62e23867 bundle, root selected an empty ISO named with spaces and Ω
+through the real native chooser. The app refused it and disabled Continue.
+Canceling the picker retained the refusal; selecting an independent read-only
+APFS clone of the supported ISO with the same filename characteristics produced
+supported-v02.28 recognition and enabled Continue. Step 3 → Back retained the
+selection and recognition. Cancel → Discard ended setup without another Mac.
+The native controller sometimes reported AX Open failure despite eventual action;
+actual page outcomes were inspected separately. Evidence: `native-chooser-results/`.
+
+Back Up Now on the stopped owned Mac created a 4 GiB copy-on-write system-disk
+backup. Whole-file SHA-256 matched the source, with distinct inodes. Root then
+booted Standard, created two ordinary Desktop folders and shut down normally.
+Restore through the app preserved the newer disk as a rollback backup and selected
+the older backup. Before boot, the active restored disk exactly matched the older
+hash, while the rollback exactly matched the newer hash; installed startup-role
+metadata was retained. A fresh boot showed the two new folders absent, the
+original folder present, and all four remembered volumes remounted after their
+normal 15-second settling period. Both guest runs ended in authentic POWERDOWN /
+exit 0. No disk was mounted on the host. Evidence: `storage-recovery/`, with hashes,
+backup metadata, viewed captures and exact leases/complete logs.
+
+### Fullscreen rendering finding and bounded next observers
+
+During the first recovery-test run (guest 88884, lease
+`20261208-020452.88724`), native fullscreen entry/exit preserved the guest and
+restored the original window dimensions. Fullscreen was observed only through
+AX and read-only RPC; **no fullscreen screenshots** were taken. Bound observations
+show host fullscreen 2560 × 1600, guest 1152 × 900, then windowed host content
+1152 × 900 and advancing guest ticks 6,204 → 8,151, with sampled `$AF0=0000`.
+
+After exit, toolbar button glyphs/titles remained blank while CPU text updated and
+AX names survived. Root reproduced the pixels with both Orca and native
+window-only capture. Cause remains unresolved: no blind toolbar reconstruction or
+redraw fix is claimed. New default-off `NS_HOST_INPUT_TRACE` observers capture at
+most eight AppKit lifecycle snapshots per controller and bounded native pointer /
+USB handoff receipts. They preserve input dispatch and existing lock/guest-read
+behavior. Extracted input fixture: eight checks passed; observer/runner inventory:
+27 passed. Headless Cocoa fixture verified disabled silence and eight-snapshot
+cap. Independent source reviews found no blocker. Real enabled-observer behavior,
+AppKit cause and pointer attribution remain unmeasured until the new bundle runs.
