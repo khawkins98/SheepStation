@@ -7797,7 +7797,8 @@ static uint64 ns_vol_now_ns(void)
 // came back -47 because the boot volume has files open).  Enumerating with
 // ioVolIndex = 1..N and comparing ioVDrvInfo can only ever answer for a volume
 // that really is on our drive.  Returns 0 - never a guess - when none is.
-static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size)
+static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size,
+                                     uint32 expected_generation = 0)
 {
 	if (name != NULL && name_size > 0)
 		name[0] = 0;
@@ -7813,6 +7814,10 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 		WriteMacInt16(pb + ns_vol_ioVolIndex, (uint16)index);
 		r.a[0] = pb;
 		Execute68kTrap(0xa207, &r);		// PBHGetVInfo()
+        // Optional probe ownership only; ordinary product callers retain their
+        // existing resolver contract. Never inspect a discarded probe PB.
+        if (expected_generation && expected_generation != ns_vol_boot_generation)
+            return 0;
 		if ((int16)ReadMacInt16(pb + ioResult) != noErr)
 			break;
 		if ((int16)ReadMacInt16(pb + ns_vol_ioVDrvInfo) != drive)
@@ -8261,7 +8266,8 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 //
 // DEFAULT OFF (NS_M18_DISK_VOLUME_PROBE_DIR unset). This is a measurement
 // surface for the e2e gate, not a product path, and it is deliberately narrow:
-// it can list a volume's root, stat a file, and hold one file open.
+// it can inspect a volume root and measure file/fork operations with at most
+// two retained references. It accepts no guest addresses or injected FS state.
 //
 // WHY IT HAS TO EXIST. Two of the acceptance criteria are statements about the
 // GUEST's view and cannot be measured from the host:
@@ -8292,7 +8298,17 @@ static char ns_probe_dir[512];
 static bool ns_probe_armed = false;
 static bool ns_probe_read_env = false;
 static long ns_probe_last_seq = -1;
-static int16 ns_probe_held_ref = 0;
+// Both oracle forks and legacy hold share these two slots. A reset discards
+// refs without a trap; an old numeric ref must never close a new boot's FCB.
+struct NsProbeHeldFork {
+    int16 ref = 0, drive = 0, vref = 0;
+    uint32 generation = 0;
+    bool close_failed = false;
+    char path[32] = {}, volume[32] = {};
+};
+static NsProbeHeldFork ns_probe_held[2];
+static bool ns_probe_servicing = false;
+static bool ns_probe_uncertain_ref = false;
 
 static void ns_probe_pstr(uint32 addr, const char *name)
 {
@@ -8310,13 +8326,20 @@ static void ns_probe_zero_pb(uint32 pb, unsigned size)
 		WriteMacInt16(pb + i, 0);
 }
 
+// Diagnostic commands share this reset token; definitions follow stat below.
+static bool ns_probe_epoch(uint32 generation, char *out, unsigned size);
+
 // list <drive>: indexed enumeration of the volume root, through the guest's own
 // File Manager. This is what answers "does Mac OS see the host's file?".
 static void ns_probe_list(int drive, char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size)) return;
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0) {
 		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
 		return;
@@ -8342,6 +8365,7 @@ static void ns_probe_list(int drive, char *out, unsigned out_size)
 		WriteMacInt16(pb + ns_probe_ioFDirIndex, (uint16)index);
 		r.a[0] = pb;
 		Execute68kTrap(0xa20c, &r);		// PBHGetFInfo()
+		if (!ns_probe_epoch(generation, out, out_size)) return;
 		if ((int16)ReadMacInt16(pb + ioResult) != noErr)
 			break;
 		unsigned len = ReadMacInt8(name_var.addr());
@@ -8362,9 +8386,13 @@ static void ns_probe_list(int drive, char *out, unsigned out_size)
 // stat <drive> <name>: does the guest see this root-level file, and how big?
 static void ns_probe_stat(int drive, const char *name, char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size)) return;
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0) {
 		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
 		return;
@@ -8381,53 +8409,164 @@ static void ns_probe_stat(int drive, const char *name, char *out, unsigned out_s
 	M68kRegisters r;
 	r.a[0] = pb;
 	Execute68kTrap(0xa20c, &r);		// PBHGetFInfo()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	snprintf(out, out_size, "err=%d lglen=%u volume='%s'",
 	         (int)(int16)ReadMacInt16(pb + ioResult),
 	         (unsigned)ReadMacInt32(pb + ns_probe_ioFlLgLen), volume_name);
 }
 
-// hold <drive> <name>: create if needed, then keep the file OPEN. This is what
-// makes PBUnmountVol answer -47 (B1) on demand.
-static void ns_probe_hold(int drive, const char *name, char *out, unsigned out_size)
+// New oracle verbs accept only representable root-leaf/full-path tokens. The
+// existing channel has no quoting, so spaces require a leaf plus explicit vRef.
+static bool ns_probe_name_ok(int drive, const char *name)
 {
-	if (ns_probe_held_ref != 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE already-holding-fileref-%d",
-		         (int)ns_probe_held_ref);
-		return;
-	}
-	char volume_name[32];
-	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
-	if (vrefnum == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive);
-		return;
-	}
-	SheepArray<SIZEOF_IOParam> pb_var;
-	SheepVar name_var(64);
-	const uint32 pb = pb_var.addr();
-	ns_probe_pstr(name_var.addr(), name);
-	M68kRegisters r;
+    const size_t n = strlen(name);
+    if (drive <= 0 || drive > 32767 || !n || n > 31) return false;
+    for (size_t i = 0; i < n; ++i)
+        if ((unsigned char)name[i] <= 32 || (unsigned char)name[i] > 126) return false;
+    return true;
+}
+// A root leaf is sufficient with the resolved vRef. If an absolute spelling is
+// supplied, it must name that same volume, never override the drive binding.
+static bool ns_probe_root_name(const char *name, const char *volume)
+{
+    const char *leaf = name;
+    const char *colon = strchr(name, ':');
+    if (colon) {
+        if ((size_t)(colon - name) != strlen(volume) || strncmp(name, volume, colon - name) ||
+            !colon[1] || strchr(colon + 1, ':')) return false;
+        leaf = colon + 1;
+    }
+    return strcmp(leaf, ".") && strcmp(leaf, "..") && !strchr(leaf, '/') && !strchr(leaf, '\\');
+}
+static bool ns_probe_epoch(uint32 generation, char *out, unsigned size)
+{
+    if (generation && generation == ns_vol_boot_generation) return true;
+    snprintf(out, size, "CANNOT-MEASURE generation-changed expected=%u current=%u",
+             (unsigned)generation, (unsigned)ns_vol_boot_generation);
+    return false;
+}
+static bool ns_probe_slots_current(uint32 generation, char *out, unsigned size)
+{
+    if (ns_probe_uncertain_ref) {
+        snprintf(out, size, "CANNOT-MEASURE uncertain-probe-ref-until-reset"); return false;
+    }
+    for (const auto &held : ns_probe_held) {
+        if (held.ref && held.generation != generation) {
+            ns_probe_held[0] = {}; ns_probe_held[1] = {};
+            snprintf(out, size, "CANNOT-MEASURE stale-held-refs-discarded");
+            return false;
+        }
+        if (held.close_failed) {
+            snprintf(out, size, "CANNOT-MEASURE prior-close-failed-ref-%d", (int)held.ref);
+            return false;
+        }
+    }
+    return true;
+}
 
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt32(pb + ioNamePtr, name_var.addr());
-	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
-	WriteMacInt8(pb + ioVersNum, 0);
-	r.a[0] = pb;
-	Execute68kTrap(0xa008, &r);		// PBCreate() - dupFNErr is fine
-	const int16 create_err = (int16)ReadMacInt16(pb + ioResult);
+// create/delete <drive> <name>: actual HFS File Manager operations, no fallback
+// volume, synthetic lookup result, supplied guest pointer, or implicit open.
+static void ns_probe_file_op(int drive, const char *name, bool create, char *out, unsigned size)
+{
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_name_ok(drive, name)) {
+        snprintf(out, size, "CANNOT-MEASURE invalid-target"); return;
+    }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    char volume[32];
+    const int16 vref = ns_vol_vrefnum_for_drive((int16)drive, volume, sizeof(volume), generation);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    if (!vref) { snprintf(out, size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive); return; }
+    if (!ns_probe_root_name(name, volume)) { snprintf(out, size, "CANNOT-MEASURE root-name-volume-mismatch"); return; }
+    SheepVar pb_var(ns_probe_SIZEOF_HFileParam), name_var(64);
+    const uint32 pb = pb_var.addr();
+    ns_probe_pstr(name_var.addr(), name);
+    ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+    WriteMacInt32(pb + ioNamePtr, name_var.addr());
+    WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+    WriteMacInt32(pb + ns_probe_ioDirID, 2);
+    M68kRegisters r = {};
+    r.a[0] = pb;
+    Execute68kTrap(create ? 0xa208 : 0xa209, &r); // PBHCreate / PBHDelete
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 result = (int16)ReadMacInt16(pb + ioResult);
+    snprintf(out, size, "%s_err=%d vrefnum=%d generation=%u volume='%s'",
+             create ? "create" : "delete", (int)result, (int)vref, (unsigned)generation, volume);
+}
 
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt32(pb + ioNamePtr, name_var.addr());
-	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
-	WriteMacInt8(pb + ioPermssn, 3);	// fsRdWrPerm
-	WriteMacInt32(pb + ioMisc, 0);
-	r.a[0] = pb;
-	Execute68kTrap(0xa000, &r);		// PBOpen()
-	const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
-	if (open_err == noErr)
-		ns_probe_held_ref = (int16)ReadMacInt16(pb + ioRefNum);
-	snprintf(out, out_size, "create_err=%d open_err=%d fileref=%d volume='%s'",
-	         (int)create_err, (int)open_err, (int)ns_probe_held_ref, volume_name);
+// holdfork opens an existing file only. Legacy hold retains create+DF-open and
+// its reply shape, but shares the DF slot so no third owned FCB can be retained.
+static void ns_probe_hold_fork(int drive, const char *name, int fork, bool legacy,
+                               char *out, unsigned size)
+{
+    const uint32 generation = ns_vol_boot_generation;
+    if (fork < 0 || fork > 1 || !ns_probe_name_ok(drive, name)) {
+        snprintf(out, size, "CANNOT-MEASURE invalid-target-or-fork"); return;
+    }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    if (ns_probe_held[fork].ref) {
+        snprintf(out, size, "CANNOT-MEASURE already-holding-fileref-%d", (int)ns_probe_held[fork].ref); return;
+    }
+    char volume[32];
+    const int16 vref = ns_vol_vrefnum_for_drive((int16)drive, volume, sizeof(volume), generation);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    if (!vref) { snprintf(out, size, "CANNOT-MEASURE no-mounted-volume-on-drive-%d", drive); return; }
+    if (!ns_probe_root_name(name, volume)) { snprintf(out, size, "CANNOT-MEASURE root-name-volume-mismatch"); return; }
+    const auto &other = ns_probe_held[1 - fork];
+    if (other.ref && (other.drive != drive || other.vref != vref || strcmp(other.path, name))) {
+        snprintf(out, size, "CANNOT-MEASURE held-forks-target-differs"); return;
+    }
+    SheepVar pb_var(ns_probe_SIZEOF_HFileParam), name_var(64);
+    const uint32 pb = pb_var.addr();
+    ns_probe_pstr(name_var.addr(), name);
+    M68kRegisters r = {};
+    int16 create_err = noErr;
+    if (legacy) {
+        ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+        WriteMacInt32(pb + ioNamePtr, name_var.addr());
+        WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+        r.a[0] = pb;
+        Execute68kTrap(0xa008, &r); // legacy PBCreate, including dupFNErr behavior
+        if (!ns_probe_epoch(generation, out, size)) return;
+        create_err = (int16)ReadMacInt16(pb + ioResult);
+    }
+    ns_probe_zero_pb(pb, ns_probe_SIZEOF_HFileParam);
+    WriteMacInt32(pb + ioNamePtr, name_var.addr());
+    WriteMacInt16(pb + ioVRefNum, (uint16)vref);
+    WriteMacInt32(pb + ns_probe_ioDirID, 2);
+    WriteMacInt8(pb + ioPermssn, 3); // fsRdWrPerm, no fabricated fork contents
+    r.a[0] = pb;
+    Execute68kTrap(legacy ? 0xa000 : fork ? 0xa20a : 0xa200, &r);
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
+    if (open_err == noErr) {
+        const int16 ref = (int16)ReadMacInt16(pb + ioRefNum);
+        if (!ref) {
+            ns_probe_held[fork].close_failed = true;
+            snprintf(out, size, "CANNOT-MEASURE zero-success-refnum open_err=0 fileref=0"); return;
+        }
+        if (ref == ns_probe_held[1 - fork].ref) {
+            ns_probe_uncertain_ref = true;
+            snprintf(out, size, "CANNOT-MEASURE duplicate-success-refnum open_err=0 fileref=%d", (int)ref); return;
+        }
+        auto &held = ns_probe_held[fork];
+        held.ref = ref; held.drive = (int16)drive; held.vref = vref; held.generation = generation;
+        snprintf(held.path, sizeof(held.path), "%s", name);
+        snprintf(held.volume, sizeof(held.volume), "%s", volume);
+    }
+    if (legacy)
+        snprintf(out, size, "create_err=%d open_err=%d fileref=%d volume='%s'",
+                 (int)create_err, (int)open_err, (int)ns_probe_held[0].ref, volume);
+    else if (open_err != noErr)
+        snprintf(out, size, "open_err=%d fileref=NA fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)open_err, fork ? "rf" : "df", (int)vref, (unsigned)generation, volume);
+    else
+        snprintf(out, size, "open_err=%d fileref=%d fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)open_err, (int)ns_probe_held[fork].ref, fork ? "rf" : "df", (int)vref, (unsigned)generation, volume);
+}
+static void ns_probe_hold(int drive, const char *name, char *out, unsigned size)
+{
+    ns_probe_hold_fork(drive, name, 0, true, out, size);
 }
 
 // write <drive> <name> <payload>: create/open/write/close a tiny ASCII file through
@@ -8437,10 +8576,17 @@ static void ns_probe_hold(int drive, const char *name, char *out, unsigned out_s
 static void ns_probe_write(int drive, const char *name, const char *payload,
 	                       char *out, unsigned out_size)
 {
+    const uint32 generation = ns_vol_boot_generation;
+    if (!ns_probe_epoch(generation, out, out_size) || !ns_probe_slots_current(generation, out, out_size)) return;
+    if (ns_probe_held[0].ref && ns_probe_held[1].ref) {
+        snprintf(out, out_size, "CANNOT-MEASURE held-ref-capacity"); return;
+    }
+
 	char volume_name[32];
 	const int16 vrefnum = ns_vol_vrefnum_for_drive((int16)drive, volume_name,
-	                                               sizeof(volume_name));
+	                                               sizeof(volume_name), generation);
 	const size_t payload_len = strlen(payload);
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	if (vrefnum == 0 || payload_len == 0 || payload_len > 63) {
 		snprintf(out, out_size, "CANNOT-MEASURE invalid-write-target-or-payload");
 		return;
@@ -8458,6 +8604,7 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt8(pb + ioVersNum, 0);
 	r.a[0] = pb;
 	Execute68kTrap(0xa008, &r); // PBCreate(); fresh roots normally return noErr.
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 create_err = (int16)ReadMacInt16(pb + ioResult);
 	if (create_err != noErr && create_err != dupFNErr) {
 		snprintf(out, out_size, "create_err=%d open_err=NA write_err=NA close_err=NA wrote=0",
@@ -8471,6 +8618,7 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt8(pb + ioPermssn, 3); // fsRdWrPerm
 	r.a[0] = pb;
 	Execute68kTrap(0xa000, &r); // PBOpen()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 open_err = (int16)ReadMacInt16(pb + ioResult);
 	if (open_err != noErr) {
 		snprintf(out, out_size, "create_err=%d open_err=%d write_err=NA close_err=NA wrote=0",
@@ -8478,6 +8626,10 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 		return;
 	}
 	const int16 file_ref = (int16)ReadMacInt16(pb + ioRefNum);
+    if (!file_ref) {
+        ns_probe_uncertain_ref = true;
+        snprintf(out, out_size, "CANNOT-MEASURE zero-success-refnum open_err=0 fileref=0"); return;
+    }
 
 	ns_probe_zero_pb(pb, SIZEOF_IOParam);
 	WriteMacInt16(pb + ioRefNum, (uint16)file_ref);
@@ -8487,6 +8639,7 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt32(pb + ioPosOffset, 0);
 	r.a[0] = pb;
 	Execute68kTrap(0xa003, &r); // PBWrite()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 write_err = (int16)ReadMacInt16(pb + ioResult);
 	const uint32 written = ReadMacInt32(pb + ioActCount);
 
@@ -8494,28 +8647,43 @@ static void ns_probe_write(int drive, const char *name, const char *payload,
 	WriteMacInt16(pb + ioRefNum, (uint16)file_ref);
 	r.a[0] = pb;
 	Execute68kTrap(0xa001, &r); // PBClose()
+    if (!ns_probe_epoch(generation, out, out_size)) return;
 	const int16 close_err = (int16)ReadMacInt16(pb + ioResult);
+    if (close_err != noErr) ns_probe_uncertain_ref = true;
 	snprintf(out, out_size, "create_err=%d open_err=%d write_err=%d close_err=%d wrote=%u "
 	         "expected=%u volume='%s'", (int)create_err, (int)open_err, (int)write_err,
 	         (int)close_err, (unsigned)written, (unsigned)payload_len, volume_name);
 }
 
-static void ns_probe_release(char *out, unsigned out_size)
+static void ns_probe_release_fork(int fork, bool legacy, char *out, unsigned size)
 {
-	if (ns_probe_held_ref == 0) {
-		snprintf(out, out_size, "CANNOT-MEASURE no-held-file");
-		return;
-	}
-	SheepArray<SIZEOF_IOParam> pb_var;
-	const uint32 pb = pb_var.addr();
-	ns_probe_zero_pb(pb, SIZEOF_IOParam);
-	WriteMacInt16(pb + ioRefNum, (uint16)ns_probe_held_ref);
-	M68kRegisters r;
-	r.a[0] = pb;
-	Execute68kTrap(0xa001, &r);		// PBClose()
-	snprintf(out, out_size, "close_err=%d fileref=%d",
-	         (int)(int16)ReadMacInt16(pb + ioResult), (int)ns_probe_held_ref);
-	ns_probe_held_ref = 0;
+    const uint32 generation = ns_vol_boot_generation;
+    if (fork < 0 || fork > 1) { snprintf(out, size, "CANNOT-MEASURE invalid-fork"); return; }
+    if (!ns_probe_epoch(generation, out, size) || !ns_probe_slots_current(generation, out, size)) return;
+    const NsProbeHeldFork held = ns_probe_held[fork];
+    if (!held.ref) { snprintf(out, size, "CANNOT-MEASURE no-held-file"); return; }
+    SheepArray<SIZEOF_IOParam> pb_var;
+    const uint32 pb = pb_var.addr();
+    ns_probe_zero_pb(pb, SIZEOF_IOParam);
+    WriteMacInt16(pb + ioRefNum, (uint16)held.ref);
+    M68kRegisters r = {};
+    r.a[0] = pb;
+    Execute68kTrap(0xa001, &r); // only this slot's current-epoch owned ref
+    if (!ns_probe_epoch(generation, out, size)) return;
+    const int16 result = (int16)ReadMacInt16(pb + ioResult);
+    if (legacy)
+        snprintf(out, size, "close_err=%d fileref=%d", (int)result, (int)held.ref);
+    else
+        snprintf(out, size, "close_err=%d fileref=%d fork=%s vrefnum=%d generation=%u volume='%s'",
+                 (int)result, (int)held.ref, fork ? "rf" : "df", (int)held.vref, (unsigned)generation, held.volume);
+    // A failed close can leave ownership ambiguous. Do not retry its numeric
+    // ref or reuse either slot until reset; the coordinator must abandon the run.
+    if (result == noErr) ns_probe_held[fork] = {};
+    else ns_probe_held[fork].close_failed = true;
+}
+static void ns_probe_release(char *out, unsigned size)
+{
+    ns_probe_release_fork(0, true, out, size);
 }
 
 static void ns_probe_publish(const char *body)
@@ -8545,8 +8713,12 @@ void ns_disk_volume_probe_tick(void)
 			        "(gate instrument, #1012)\n", ns_probe_dir);
 		}
 	}
-	if (!ns_probe_armed)
+	if (!ns_probe_armed || ns_probe_servicing)
 		return;
+    // Keep ownership even across nested Reset; only this outer destructor may
+    // release it. Otherwise a reset could admit a second command mid-trap.
+    ns_probe_servicing = true;
+    struct ProbeGuard { ~ProbeGuard() { ns_probe_servicing = false; } } probe_guard;
 
 	// ~20 Hz: fine enough to sequence against a host write without turning the
 	// idle seam into a stat() storm.
@@ -8568,16 +8740,30 @@ void ns_disk_volume_probe_tick(void)
 	fclose(f);
 
 	long seq = -1;
-	char verb[32], a1[64], a2[64], a3[64];
-	verb[0] = a1[0] = a2[0] = a3[0] = 0;
-	const int n = sscanf(line, "%ld %31s %63s %63s %63s", &seq, verb, a1, a2, a3);
+	char verb[32], a1[64], a2[64], a3[64], extra[2];
+	verb[0] = a1[0] = a2[0] = a3[0] = extra[0] = 0;
+	const int n = sscanf(line, "%ld %31s %63s %63s %63s %1s", &seq, verb, a1, a2, a3, extra);
 	if (n < 2 || seq <= ns_probe_last_seq)
 		return;
 	ns_probe_last_seq = seq;
 
 	char body[512];
 	body[0] = 0;
-	if (strcmp(verb, "list") == 0)
+    if (!strcmp(verb, "create") || !strcmp(verb, "delete") || !strcmp(verb, "holdfork") || !strcmp(verb, "releasefork")) {
+        char *end = NULL;
+        const long drive = strtol(a1, &end, 10);
+        const bool fork_hold = !strcmp(verb, "holdfork");
+        const bool fork_release = !strcmp(verb, "releasefork");
+        const int fork = !strcmp(fork_release ? a1 : a3, "df") ? 0 :
+                         !strcmp(fork_release ? a1 : a3, "rf") ? 1 : -1;
+        if ((fork_release && (n != 3 || fork < 0)) ||
+            (!fork_release && (n != (fork_hold ? 5 : 4) || !a1[0] || *end || drive <= 0 || drive > 32767 || (fork_hold && fork < 0))))
+            snprintf(body, sizeof(body), "CANNOT-MEASURE invalid-arguments");
+        else if (fork_release) ns_probe_release_fork(fork, false, body, sizeof(body));
+        else if (fork_hold) ns_probe_hold_fork((int)drive, a2, fork, false, body, sizeof(body));
+        else ns_probe_file_op((int)drive, a2, !strcmp(verb, "create"), body, sizeof(body));
+    }
+    else if (strcmp(verb, "list") == 0)
 		ns_probe_list(atoi(a1), body, sizeof(body));
 	else if (strcmp(verb, "stat") == 0)
 		ns_probe_stat(atoi(a1), a2, body, sizeof(body));
@@ -8664,6 +8850,9 @@ void ns_disk_volume_mount_reset(void)
 {
 	++ns_vol_boot_generation;
 	if (ns_vol_boot_generation == 0) ++ns_vol_boot_generation;
+    // Guest reset invalidates FCB numbers; deliberately do not PBClose them.
+    ns_probe_held[0] = {}; ns_probe_held[1] = {};
+    ns_probe_uncertain_ref = false;
 	if (ns_vol_mount_slot >= 0) {
 		// Restart discards the old guest heap and continuation. Wake a live
 		// caller or clean an abandoned owner; do not dispose an old-heap PB.
