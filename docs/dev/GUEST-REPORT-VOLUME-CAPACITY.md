@@ -35,7 +35,18 @@ Original and decimal-probe reports, bound lease, snapshots and boot log remain i
 private overnight evidence packet. No ROM bytes, guest disk contents or reports are
 committed. This validates the staged query/ABI/formatter on that arm; it does not
 establish every filesystem, a live capacity above 4 GiB, or delivery of the final
-rebuilt Guest Tools disc. Final concise-output helper/disc acceptance remains pending.
+rebuilt Guest Tools disc by that earlier prototype alone.
+
+Final bundled delivery subsequently passed on the complete 74703e6c app, same
+installed Standard/v02.28/guest-controlled-VM-started/256 MiB arm. Native menu
+update readiness and actual disc insertion were observed; the disc-3/component-2
+helper created/opened a concise report with the corrected capacities and no probe
+lines. Its known text was copied back and preserved (993 bytes), with an exact
+lease-bound report-open snapshot at tick 34999 and DSErrCode zero. Guest 54073,
+lease `20261208-035350.53907`, then completed authentic POWERDOWN/exit 0.
+Evidence: private `747-live/standard-1/final-bundled-system-report.txt`, viewed
+captures, final lease/log. Package verification separately byte-compared both
+forks of the embedded report helper with the rebuilt artifact.
 
 `test_guest_report_capacity` exercises the production query and report bodies,
 qualification refusals, wide arithmetic, decimal boundary values and mutation controls.

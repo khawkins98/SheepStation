@@ -32,15 +32,15 @@ failure is not a product defect until reproduced separately.
 | --- | --- | --- |
 | SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; multiple owned windows pending |
 | Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900, native Browse cancel and explicit 800 × 600 under drag lock with authentic DMEnd PASS |
-| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original geometry PASS; isolated visibility differential supports integrated source fix, patched-bundle replay pending |
+| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original geometry PASS; isolated visibility differential and two patched-bundle round trips PASS, menus/geometry retained |
 | Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO trial installer completed, installed app launched, new pilot reached gameplay and quit normally |
-| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; qualified byte-count/decimal source fix reviewed, final Guest Tools disc acceptance pending |
+| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; final rebuilt disc3/report2 insertion and concise report capacities PASS |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 74703e6c package verification PASS with rebuilt report helpers; fixed import/toolbar/report live acceptance in progress |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 583bda6d package verification PASS; 747 toolbar/report live PASS, revised import/ATI live acceptance in progress |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -743,7 +743,7 @@ The packed structure/glue remained unchanged; unsupported guest long-long printf
 was the prototype output defect. The final source removes probe verbosity, keeps
 qualified exact byte counts or Capacity unavailable, registers the regression,
 and increments report component to 2 / disc to 3. Independent review passed.
-Final helper/disc delivery still requires new-bundle acceptance; packaging must
+Final helper/disc delivery was subsequently verified in the 74703e6c run below; packaging must
 use the newly rebuilt seven-helper directory, not the old cached report binary.
 See [the focused report note](GUEST-REPORT-VOLUME-CAPACITY.md).
 
@@ -782,7 +782,7 @@ permission and a read/write-open proof before publication. Import failures now
 use task-appropriate guidance. Reported focused checks: 133 launcher, 23 UI,
 Node 26 typecheck and three actual Rust tests, including APFS clone and forced
 full copy, source SHA/mode preservation and writable owned outputs. Independent
-review found no blocker. Real fixed-bundle import/recovery remains pending.
+review found no blocker. The first fixed-bundle continuation accepted selection but failed at Create; see the creation-path followup below. Import/recovery acceptance remains pending.
 ACL-only permissions, unusual ownership/modes and privileged invocation are not
 established by the ordinary-user 0444 test.
 
@@ -835,5 +835,92 @@ unmeasured. Final lease/log are in `ffb-live/start-2-ati/`.
 The isolated fullscreen visibility differential has been integrated as 95194614:
 AppKit retains ownership of runtime toolbar presentation. Initial setup, fullscreen
 state/menu updates and size restoration remain. Independent review inspected
-both differential captures and found no source blocker. Repeated patched-bundle
-fullscreen acceptance and older supported macOS remain pending.
+both differential captures and found no source blocker. Two patched-bundle round trips subsequently passed below. Older supported macOS
+remains visually unmeasured.
+
+
+### 04:10 checkpoint: fullscreen and final report acceptance
+
+The complete 74703e6c app ran Standard / v02.28 / installed restored Dogfood Setup
+922 / 256 MiB / Coherent Memory / guest-controlled VM, with its positive heap
+witness. Exact binding: parent 47145, guest 54073, wrapper 53907, lease
+`20261208-035350.53907`.
+
+Two fullscreen round trips retained the actual 1152 × 900 × 32 guest screen and
+restored the original host content frame (704,334,1152,900), window 1152 × 940.
+Bound ticks advanced 1,792 → 4,177 → 6,261 → 10,256 → 10,904, sampled DSErrCode
+zero. Both post-exit captures were viewed: all toolbar button glyphs/titles
+remained visible and CPU text updated. Actual Power and Devices menus opened
+and were inspected after the second exit. During fullscreen, AX exposed the
+native toolbar and RPC reported host content 2560 × 1560; permanent absence or
+hover behavior is not claimed. No fullscreen screenshots were taken. Evidence:
+`747-live/standard-1/`.
+
+The native Devices menu showed Guest Tools Update Available, disabled insertion
+with an occupied drive, and enabled insertion after ordinary guest ejection.
+Actual updated disc insertion exposed the helper folders. Guest System Report
+created/replaced and opened a concise report; its copied known text is preserved
+as `final-bundled-system-report.txt` (993 bytes). Glider total/free remained
+6,352,896 / 405,504 bytes; system total 4,293,926,912; the report contained no legacy
+or raw prototype diagnostics. Package verification had independently compared
+both embedded forks of all seven helpers against the supplied artifacts,
+including report component 2 / disc 3. This closes final bundled-report delivery
+for this arm, not every filesystem or capacity above 4 GiB.
+
+The final report-open snapshot at tick 34,999 sampled DSErrCode zero. Ordinary
+quit and shutdown then produced authentic CUDA POWERDOWN, NVRAM save and exit 0.
+Full final lease/log and thirteen viewed windowed feature captures are preserved.
+No Force Stop was used on this pass.
+
+### Creation-path import followup and build integration
+
+E's first informed continuation on 74703e6c accepted the same read-only source at
+selection, reached Review, and failed at Create & Start with the same original
+source writable-target refusal. Root viewed `participant-e/09-create-error-visible.png`.
+No guest/new Mac was created. This is a second preserved failure, not import
+acceptance. E handed back control at the error; root discarded the unfinished
+setup through its ordinary confirmation.
+
+The missing caller was Tauri `create_vm`, which still repeated ordinary --system
+preflight. 7f3d6835 makes selection and creation share source-role preflight.
+The added isolated test invokes the real creation entry, Command child and sheep
+parser/storage checks, with only synthetic ROM discovery/build readiness stubs.
+It reproduces the original permission failure before the correction, then checks
+selection, refusal before allocation, successful creation, writable owned output,
+source byte/mode preservation and no staging residue. Four focused Rust and four
+launcher controls passed; independent review found no blocker. Real creation and
+recovery still require the next informed continuation.
+
+The first e75d2f11 full build failed before packaging because the new video
+metadata reader lacked the canonical PagedMmuEnabled declaration. A private trial
+including the heavy CPU header exposed legacy isfinite macro pollution and also
+failed. 583bda6d instead places the existing C++ gate declaration in its
+lightweight paged-MMU API and imports it from the CPU header. The gate implementation
+is unchanged. Independent review and an actual release-style engine compile/link
+passed; the full 583bda6d bundle then passed package verification with the new
+seven-helper input. No e75 app was produced or used. Failed and successful build
+logs/receipts are retained separately; new ATI 8-bit acceptance remains pending.
+
+### Additional settings and CI observations
+
+On the stopped owned Mac, Shared Folders selected a dedicated host directory
+containing only an owned text fixture. The app retained the selection for the
+next boot; guest Unix-volume access remains unmeasured. No guest disk was mounted
+on the host for this preparation.
+
+A deliberately invalid file with a WAV extension was refused on actual content
+signature, and the previous SheepStation chime remained selected. A generated
+quiet PCM WAV with spaces/Ω in its name was then accepted and copied into the
+owned Mac; the complete copied-file hash matches the source (22,094 bytes).
+Audible playback remains unmeasured. The generic Something Went Wrong framing
+for invalid sound input is a possible polish followup, not a validation failure.
+
+CI at 2fb2fb08 failed the admission timeout again, now with an in-band trace:
+ancestry traversal repeatedly spent several seconds in ps parent queries before
+the unchanged 60-second timeout. The bounded process census also timed out.
+No generic host-load cause or ownership bypass is inferred. A separate port-test
+failure read an empty readiness file during write_text's create/write interval.
+8e9df2ef publishes through a closed temporary file and atomic replacement;
+controlled open-to-write delays 0/0.15 seconds retain SIGTERM/exit/lock checks.
+Three focused cases passed; independent review found no blocker. Remaining
+admission diagnosis and new eligible gates/CI are pending.

@@ -22,7 +22,18 @@ it does not establish a general AppKit compositor diagnosis.
 
 ## Visual regression
 
-Replay on the patched bundled application is **UNRUN** at this note's creation.
+Two round trips on the complete 74703e6c bundled application passed on the
+installed Standard / v02.28 / guest-controlled-VM-started / 256 MiB arm.
+Guest 54073, lease `20261208-035350.53907`, retained guest dimensions and restored
+the original content/window frame. Both viewed post-exit captures retained every
+button glyph/title, CPU text updated, and Power/Devices menus opened normally.
+No fullscreen screenshots were taken. During the observed fullscreen state AX
+exposed the toolbar; permanent absence or hover behavior is not established.
+Exact snapshots, captures and final normal POWERDOWN/exit-0 log are in the private
+overnight packet `747-live/standard-1/`. See the
+[overnight report](APP-OVERNIGHT-STRESS-2026-12-07.md).
+
+For later regressions:
 An actual-controller standalone probe may be compiled without launching it;
 compilation and state getters cannot establish that toolbar pixels are correct.
 Only the operator owning the GUI should enter fullscreen, with no overlapping
