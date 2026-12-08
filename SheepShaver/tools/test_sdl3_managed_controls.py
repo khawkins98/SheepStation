@@ -329,10 +329,17 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
     def test_managed_controls_and_drop_uri(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            sub = tdir / "unix"
-            sub.mkdir()
+            # Preserve production relative includes entirely inside this fixture.
+            sub = tdir / "SheepShaver" / "src" / "Unix"
+            sub.mkdir(parents=True)
+            shared_include = tdir / "shared" / "include"
+            shared_include.mkdir(parents=True)
+            metadata_header = ROOT / "shared" / "include" / "host_logical_ram_read.h"
+            copied_header = shared_include / metadata_header.name
+            shutil.copy2(metadata_header, copied_header)
+            self.assertEqual(copied_header.read_bytes(), metadata_header.read_bytes())
             for name, body in STUB_HEADERS.items():
-                target = tdir if name == "ui_introspect.h" else sub
+                target = sub.parent if name == "ui_introspect.h" else sub
                 (target / name).write_text(body)
             shutil.copy2(SHARED_SDL / "drop_uri.h", sub / "drop_uri.h")
             shutil.copy2(SHARED_SDL / "sdl3_managed_controls.h", sub / "sdl3_managed_controls.h")

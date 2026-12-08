@@ -761,13 +761,20 @@ class RpcMultipeerEventsTest(unittest.TestCase):
     def test_multipeer_and_bidirectional_event_stream(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            sub = tdir / "unix"
-            sub.mkdir()
-            sdl_dir = tdir / "SDL"
+            # Preserve production relative includes entirely inside this fixture.
+            sub = tdir / "SheepShaver" / "src" / "Unix"
+            sub.mkdir(parents=True)
+            shared_include = tdir / "shared" / "include"
+            shared_include.mkdir(parents=True)
+            metadata_header = ROOT / "shared" / "include" / "host_logical_ram_read.h"
+            copied_header = shared_include / metadata_header.name
+            shutil.copy2(metadata_header, copied_header)
+            self.assertEqual(copied_header.read_bytes(), metadata_header.read_bytes())
+            sdl_dir = sub.parent / "SDL"
             sdl_dir.mkdir()
             for name, body in STUB_HEADERS.items():
                 if name == "ui_introspect.h":
-                    target = tdir / name
+                    target = sub.parent / name
                 elif name == "input_lockout.h":
                     target = sdl_dir / name
                 else:
