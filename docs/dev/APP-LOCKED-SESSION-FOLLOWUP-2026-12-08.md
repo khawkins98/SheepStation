@@ -473,3 +473,75 @@ gate/package/GUI checks must use their own exact source and binary identities.
 All substantive CI jobs subsequently passed at the fixture/report tip
 `a223029a`, including tool-units. That receipt predates the new prototype and
 does not qualify its complete code gate.
+
+
+## Packaged app: fresh journey H and informed input check I
+
+The complete experimental app was rebuilt at `86e49ef4` with SDL3, JIT,
+VDE and SheepSSL, without VNC. Package verification and all seven helper
+resource/data forks passed. Its engine differs from the standalone experimental
+engine above: SHA256
+`bcec8ad9494c5280e90c7db7495d1e9ff2afd7123899da559ce77b77b3856bbd`.
+The parent app is SHA256
+`ce586e00a87ac5b15c75baac560ccefa25ca89d994ec491e7bffe522b926953e`.
+It remains ad-hoc signed, unnotarized and unpublished. The explicitly unverified
+source-offer URL is not a verified release tag.
+
+Fresh visual participant H created another 256 MB/Standard Mac through the
+app, connected an owned Shared Folder and attached a separate Work image while
+the guest was running. Finder visibly showed Unix and Overnight Work. Opening
+the supplied host text file displayed its contents in SimpleText. Normal Shut
+Down completed with authentic guest POWERDOWN, exit0 and the app showing this
+Mac stopped; Force Stop was not needed. This is packaged-app evidence beyond
+the earlier standalone trials. The private parent override enabled the
+prototype; it does not prove that the ordinary app default enables it.
+
+H could not confirm saving and reopening a new document. Synthetic text entry
+produced repeated A characters; paste recovered the requested document text.
+A named SimpleText window appeared, but H could not locate the requested file.
+Independent stopped, read-only catalog scans found neither requested filename
+on the system or Work disk, including punctuation-insensitive matching. Strict
+lsof checks were empty, and whole-image hashes were unchanged by inspection.
+The host shared directory also contained no requested document. These checks
+establish absence of those names, not absence of every possible saved file or
+a cause. H did not create the Work document or attempt Restart.
+
+Two interventions are recorded separately from H's actions: root established
+the native folder sheet's parent-window identity without sending its chosen
+path or keys, and reported when another legitimate host test released its lock.
+The first Start refusal is preserved; no competing job was stopped or bypassed.
+Private evidence is under `participant-h/visual-trial/`, `root-launch-binding/`
+and the two stopped-file scan receipts. Independent review confirmed the
+limited GUI/read/power claims.
+
+Root then made a separate copy for informed diagnosis I, preserving H's disks.
+Tracing showed that the controller's text-entry command for `bx` reached SDL as
+two `0x61` symbols, mapped and delivered as Mac key00; SimpleText displayed
+`aa`. Separate physical B and X commands reached SDL as `0x62` and `0x78`,
+mapped and delivered as Mac0b and07, and displayed `bx`. The discrepancy is
+present by SDL symbol delivery; the controller/macOS-to-SDL cause remains open.
+This does not justify changing the guest keyboard mapping.
+
+The first document double-click also arrived during pointer correction. A
+later read-only sample still showed a cursor short of its target. Existing
+logs do not identify the last committed HID packet or Finder's click position,
+so no gain or button-timing fix is claimed. A bounded diagnostic is being
+prepared separately. CPU44 was enabled for I and returned CAPTURED. The cold trials' CPU
+observations remain unmeasured.
+
+In I, the Save dialog visibly entered Unix and accepted the short physical-key
+filename `i`; the named document window then appeared. The host directory and
+subsequent Unix Open dialog did not show that file. This is a reproduced save
+anomaly, with destination resolution and responsibility still under diagnosis.
+The earlier successful file probe uses an absolute Unix path and therefore
+does not qualify Standard File's selected-volume/working-directory route.
+I's Work/Restart recovery remains in progress. Private evidence is under
+`input-calibration-20261208/`; I is an informed recovery, not another fresh
+participant trial.
+
+At `edbb0571`, source-contracts passed after adding the fixture's missing
+30-second compiler timeout. Rust, machine, configure and docs CI also passed.
+Two jobs failed: existing extracted-body restart/reset fixtures no longer
+compile with the new shared-owner dependencies, and a different lock-reclaim
+race test exceeded its 240-second bound. These failures are being investigated;
+no complete current-tip CI or local code-gate pass is claimed.
