@@ -2753,7 +2753,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     can_restart: canRestartMac(vm),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
     has_disc: Boolean(vm.runtime_optical_media),
-    optical_label: vm.runtime_optical_media ? fileName(vm.runtime_optical_media) : null,
+    optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
     can_use_writable_volumes: writableSupported,
     has_work_disk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
