@@ -1416,6 +1416,29 @@ int rpc_method_get_args(rpc_connection_t *connection, ...)
   return error;
 }
 
+// Validate the complete empty argument frame before a handler publishes state.
+// rpc_method_get_args(..., RPC_TYPE_INVALID) leaves END validation to dispatch,
+// which is too late for state that must already be visible when its ACK is sent.
+int rpc_method_get_no_args(rpc_connection_t *connection)
+{
+  if (connection == NULL)
+    return RPC_ERROR_CONNECTION_NULL;
+  if (connection->type != RPC_CONNECTION_SERVER)
+    return RPC_ERROR_CONNECTION_TYPE_MISMATCH;
+  rpc_message_t message;
+  rpc_message_init(&message, connection);
+  int32_t tag = 0;
+  const int error = rpc_message_recv_int32(&message, &tag);
+  if (error != RPC_ERROR_NO_ERROR)
+    return error;
+  if (tag != RPC_MESSAGE_END) {
+    rpc_message_drain_to_end(connection, &message, tag);
+    return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+  }
+  connection->consumed_end = 1;
+  return RPC_ERROR_NO_ERROR;
+}
+
 // Retrieve a single optional string argument (server side) and verify that
 // RPC_MESSAGE_END follows immediately:
 // - 0 args ([END]) or 1 string arg ([STRING, s, END]): consumes END, sets

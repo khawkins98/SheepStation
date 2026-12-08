@@ -91,6 +91,9 @@ inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolum
 
 TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -127,6 +130,19 @@ void jit_fallback_get_json(char *buf, int sz, int) { snprintf(buf, (size_t)sz, "
 void jit_profile_time_get_json(char *buf, int sz, int) { snprintf(buf, (size_t)sz, "{}"); }
 void jit_profile_opcode_mix_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
 void jit_profile_heatmap_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
+}
+
+static std::mutex subscription_mutex;
+static std::condition_variable subscription_cv;
+static bool subscription_ack_sent = false;
+static bool subscription_release = false;
+
+// Pause the copied production poll thread after dispatch has sent the ACK.
+void ns_test_subscription_ack_boundary() {
+    std::unique_lock<std::mutex> lock(subscription_mutex);
+    subscription_ack_sent = true;
+    subscription_cv.notify_one();
+    assert(subscription_cv.wait_for(lock, std::chrono::seconds(5), [] { return subscription_release; }));
 }
 
 namespace {
@@ -286,14 +302,44 @@ static void test_close_requested_return_value(const char *disc_path) {
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
 
+    // Rejected subscriptions must never publish event eligibility.
+    int bad_fd = connect_uds(sock_path);
+    send_i32(bad_fd, -3000);
+    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
+    send_i32(bad_fd, RPC_TYPE_INT32);
+    send_i32(bad_fd, 1);
+    send_i32(bad_fd, -3001);
+    assert(recv_i32(bad_fd) == -3004);
+    close(bad_fd);
+    assert(!ns_rpc_emit_close_requested());
+
+    char foreign_owner[32];
+    snprintf(foreign_owner, sizeof(foreign_owner), "%ld", (long)getpid() + 1);
+    setenv("NS_CONSOLE_OWNER_PID", foreign_owner, 1);
+    bad_fd = connect_uds(sock_path);
+    send_i32(bad_fd, -3000);
+    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
+    send_i32(bad_fd, -3001);
+    assert(recv_i32(bad_fd) == -3004);
+    close(bad_fd);
+    assert(!ns_rpc_emit_close_requested());
+    unsetenv("NS_CONSOLE_OWNER_PID");
+
     int ev_fd = connect_uds(sock_path);
     send_i32(ev_fd, -3000);
     send_i32(ev_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
     send_i32(ev_fd, -3001);
     assert(recv_i32(ev_fd) == -3002);
 
-    // Active subscriber -> true + event delivered.
-    assert(ns_rpc_emit_close_requested());
+    // ACK must establish event eligibility even if the poll thread is descheduled
+    // before its next statement. Force that boundary instead of relying on load.
+    {
+        std::unique_lock<std::mutex> lock(subscription_mutex);
+        assert(subscription_cv.wait_for(lock, std::chrono::seconds(5), [] { return subscription_ack_sent; }));
+        assert(ns_rpc_emit_close_requested());
+        subscription_release = true;
+    }
+    subscription_cv.notify_one();
     assert(recv_string_reply(ev_fd) == "{\"event\":\"close_requested\",\"seq\":1}");
 
     close(ev_fd);
@@ -346,7 +392,12 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             shutil.copy2(SHARED_UNIX / "rpc.h", sub / "rpc.h")
             shutil.copy2(SHARED_UNIX / "rpc_unix.cpp", sub / "rpc_unix.cpp")
             shutil.copy2(SHAVER_UNIX / "rpc_server.h", sub / "rpc_server.h")
-            shutil.copy2(SHAVER_UNIX / "rpc_server.cpp", sub / "rpc_server.cpp")
+            server = (SHAVER_UNIX / "rpc_server.cpp").read_text()
+            boundary = "const int ret = rpc_dispatch(peers[i].conn);"
+            self.assertEqual(server.count(boundary), 1)
+            server = "extern void ns_test_subscription_ack_boundary();\n" + server.replace(
+                boundary, boundary + "\nif (ret == RPC_METHOD_SUBSCRIBE_EVENTS) ns_test_subscription_ack_boundary();")
+            (sub / "rpc_server.cpp").write_text(server)
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
 
             driver = sub / "driver.cpp"

@@ -83,7 +83,7 @@ static std::deque<std::string> ns_rpc_event_queue;
 static uint64_t ns_rpc_event_seq = 0;
 
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
-static bool ns_rpc_subscribe_requested = false;
+static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
 static void ns_rpc_wake_poll_locked(void)
 {
@@ -1586,11 +1586,17 @@ static int ns_rpc_handle_mem_read_json(rpc_connection_t *conn) {
 }
 
 static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
-	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	if (!ns_rpc_authorize_console_peer(conn))
 		return RPC_ERROR_GENERIC;
-	ns_rpc_subscribe_requested = true;
+	if (!ns_rpc_dispatch_peer)
+		return RPC_ERROR_GENERIC;
+	// Publish eligibility before rpc_dispatch sends the subscription ACK. Only
+	// this poll thread flushes queued events, so the ACK still precedes every
+	// event frame; failed dispatch/disconnect uses the normal role-based cleanup.
+	ns_rpc_dispatch_peer->role = NsRpcPeerRole::EventSubscriber;
+	ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 	return RPC_ERROR_NO_ERROR;
 }
 
@@ -1859,13 +1865,11 @@ static void *ns_rpc_poll_main(void *) {
 						drop_peer[i] = true;
 					continue;
 				}
-				ns_rpc_subscribe_requested = false;
+				ns_rpc_dispatch_peer = &peers[i];
 				const int ret = rpc_dispatch(peers[i].conn);
+				ns_rpc_dispatch_peer = nullptr;
 				if (ret < 0) {
 					drop_peer[i] = true;
-				} else if (ns_rpc_subscribe_requested) {
-					peers[i].role = NsRpcPeerRole::EventSubscriber;
-					ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 				}
 			} else if (revents & POLLHUP) {
 				drop_peer[i] = true;
