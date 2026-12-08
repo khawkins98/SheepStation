@@ -89,7 +89,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 384u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_IMPLICIT, "vaddcuw" }, /* 17 */
 	{ 4u, 10u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vaddfp" }, /* 18 */
 	{ 4u, 768u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vaddsbs" }, /* 19 */
-	{ 4u, 832u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vaddshs" }, /* 20 */
+	{ 4u, 832u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vaddshs" }, /* 20 */
 	{ 4u, 896u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vaddsws" }, /* 21 */
 	{ 4u, 0u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vaddubm" }, /* 22 */
 	{ 4u, 512u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vaddubs" }, /* 23 */
@@ -146,7 +146,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 66u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmaxuh" }, /* 74 */
 	{ 4u, 130u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmaxuw" }, /* 75 */
 	{ 4u, 32u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_EXPLICIT, "vmhaddshs" }, /* 76 */
-	{ 4u, 33u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_EXPLICIT, "vmhraddshs" }, /* 77 */
+	{ 4u, 33u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vmhraddshs" }, /* 77 */
 	{ 4u, 1098u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vminfp" }, /* 78 */
 	{ 4u, 770u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vminsb" }, /* 79 */
 	{ 4u, 834u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vminsh" }, /* 80 */
@@ -221,7 +221,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 1408u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_IMPLICIT, "vsubcuw" }, /* 149 */
 	{ 4u, 74u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vsubfp" }, /* 150 */
 	{ 4u, 1792u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vsubsbs" }, /* 151 */
-	{ 4u, 1856u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vsubshs" }, /* 152 */
+	{ 4u, 1856u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vsubshs" }, /* 152 */
 	{ 4u, 1920u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vsubsws" }, /* 153 */
 	{ 4u, 1024u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vsububm" }, /* 154 */
 	{ 4u, 1536u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vsububs" }, /* 155 */

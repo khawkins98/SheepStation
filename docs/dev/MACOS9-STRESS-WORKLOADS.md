@@ -350,10 +350,82 @@ Use `ns-boot-lock.sh exclusive --measurement` with `NS_JIT_PHASE_LEDGER=1` and
 | Fractal staged ATAPI disc | `5fbab0fb7c21fd123e96e21fdea597ab2750327fd2e3b115c95c46f5efb0f577` |
 | Fractal RGB canvas output | `bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` |
 
-Fixed-input video profiling remains open in [#3828](https://github.com/khawkins98/NewSheep/issues/3828).
-Final Cut Pro 3 installation media was unavailable. The available app seeds had
-QuickTime Player, and a separate DV playback probe provided code attribution
-with playback progress still unmeasured.
+### iMovie 2.0.1 signed halfword AltiVec
+
+The iMovie 2.0.1 workload uses a five-second, 149-frame NTSC DV fixture on a
+single-clip timeline. Import the raw DV stream, then choose File → Export
+Movie → QuickTime → CD-ROM Movie, Medium. The installed app requires a display
+of at least 800 × 600. The runs used 1024 × 768. A playback profile matched the
+hot signed halfword instructions to QuickTime Authoring. This supplies the
+fixed-input video workload for [#3828](https://github.com/khawkins98/NewSheep/issues/3828).
+
+The ARM64 JIT lowers `vmhraddshs`, `vsubshs`, and `vaddshs` with sticky
+VSCR[SAT] preserved. For `vmhraddshs`, it rounds the widened product, adds
+the accumulator and then clamps. The existing arithmetic matrices verify
+the lanes, rounding ties, aliases, VSCR and CR through the native and forced
+interpreter routes.
+
+The Apple M5 measurements used the working diff on `78ec70c0`, loaded build
+`macho-loaded-v1:8a53540cb349b6cadf80edf0047f49a7b4dfbee79adb7f1e744d0279fcb9375e`,
+the G4 model, Mac OS 9.2.2, ROM `v02.28`, 256 MiB Coherent Memory, and guest
+VM started. Each arm used a private clone of the same installed disk with
+the saved project. The run order was control, native, native, control, then
+the forced opcode-4 oracle.
+
+| Pair | Target interpreter calls, control → native | CPU-thread host instructions retired, decrease | Save to visible completion, control → native |
+|---|---:|---:|---:|
+| 1 | 36,848,424 → 10 | 21.15 billion | 7.81 s → 7.16 s |
+| 2 | 36,848,706 → 2 | 21.80 billion | 7.93 s → 7.40 s |
+
+For the targeted control, set `NS_JIT_SKIP_VXO=832,1856` and
+`NS_JIT_SKIP_VAO=33`. The reference run sets `NS_JIT_SKIP_OPC=4`.
+Use the native defaults for the other arms. Capture retired instructions and
+fallback deltas from the acknowledged START and STOP epochs with
+`NS_JIT_PHASE_LEDGER=1` and `NS_ALTIVEC_FALLBACK_CENSUS=1`. Record Save and
+the first visible return to the timeline after the export screen. The
+completion polling brackets were 0.64–0.70 s. The retired instruction window
+also includes the completion checks before the stop request.
+
+All five arms powered down with clean DSErrCode. The 75 encoded H.263 video
+frames and stereo IMA ADPCM packets matched the forced opcode-4 reference.
+Decoded video and audio hashes also matched after a complete decode.
+The synthetic source SHA-256 is
+`a4e23e9b9d536d9b1a67f47067843a207a31c997598ec64d91a39ab1f4b64026`.
+The maintainer-local receipts, launch records, and exact action and scoring
+scripts are under `/Users/Shared/macemu/dumps/imovie-sat.mDkrH4/`.
+
+#### Cross-emulator parity and `clock-frequency` (`--cpuclock`)
+
+SheepStation defaults to `CPUClockSpeed = 100 MHz` in the Open Firmware device
+tree (`SheepShaver/src/Unix/main_unix.cpp`), whereas QEMU 11.0.2 (`-M mac99
+-cpu G4`) advertises a faster G4 clock. On the same byte-for-byte saved iMovie
+project (`seed` SHA-256
+`fa17eb592566ef763a1604363f88a53fd8796a74b12e139e8d0de558311ac75e`), QuickTime
+downgraded horizontal DV/export quality at 100 MHz on both G4 (`361,848` bytes)
+and G3 (`359,320` bytes, `altivec_total=2` boot probes only, `53.62 dB` PSNR vs
+100 MHz G4 vs `25.71 dB` vs QEMU). Setting `--cpuclock 400` or `--cpuclock 900`
+eliminated the horizontal ringing and produced a **396,520-byte** QuickTime
+movie whose encoded H.263 video stream (`d1c755a6eb848217c6b1f1d61e7d47d60981b76e7b06bdfb5a4af76c99833228`),
+decoded video (`936139d107869cb9dfc53019c7750fc2a3500e048d44d3e4018e30f383669aab`),
+and decoded audio (`4a3cc0df47a5752b051d8130b380fc68aac35492955ee756e8a47797e73badca`)
+matched QEMU 11.0.2 byte-for-byte across native JIT, targeted control, and the
+forced opcode-4 oracle (same loaded build
+`macho-loaded-v1:8a53540cb349b6cadf80edf0047f49a7b4dfbee79adb7f1e744d0279fcb9375e`,
+Mac OS 9.2.2 `v02.28`, 256 MiB Coherent Memory, guest VM started, `1024 × 768`,
+clean `DSErrCode` and powerdown):
+
+| Arm (`--cpuclock` / emulator) | Target fallbacks | CPU-thread host instructions retired | Save to last dark / first bright | 5-minute load before / after | Encoded H.263 SHA-256 (prefix) |
+|---|---:|---:|---:|---:|---|
+| QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | 6.20 s / 6.64 s | 2.25 / 2.24 | `d1c755a6eb848217` |
+| SheepStation G4 native (`--cpuclock 900`) | 5 | 167.85 billion | 6.54 s / 7.20 s | 2.08 / 2.07 | `d1c755a6eb848217` |
+| SheepStation G4 native (`--cpuclock 400`) | 4 | 165.93 billion | 6.87 s / 7.55 s | 1.85 / 1.90 | `d1c755a6eb848217` |
+| SheepStation G4 control (`--cpuclock 900`, `NS_JIT_SKIP_VXO=832,1856 NS_JIT_SKIP_VAO=33`) | 36,848,751 | 186.49 billion | 7.80 s / 8.50 s | 2.12 / 2.21 | `d1c755a6eb848217` |
+| SheepStation G4 oracle (`--cpuclock 900`, `NS_JIT_SKIP_OPC=4`) | 36,856,806 | 530.07 billion | 23.21 s / 23.91 s | 2.31 / 2.37 | `d1c755a6eb848217` |
+
+These single-run clock-matched checks live under `/Users/Shared/macemu/dumps/imovie-diag-diff/`
+and pair with the QEMU run under `/Users/Shared/macemu/dumps/imovie-qemu.Ixi4Nb/`.
+QEMU's guest VM state was unmeasured, and completion polling used VNC on QEMU
+vs native shared-memory capture (~0.66–0.70 s cadence) on SheepStation.
 
 ## Roadmap ties
 - **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild

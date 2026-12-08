@@ -1326,7 +1326,8 @@ def saturated_add_cases():
                 after[vd] = b''.join(value.to_bytes(width, 'big', signed=signed)
                                      for value in clamped)
                 yield from sat_binary_state_cases(
-                    'add', op, xo, partition, profile, images, after, sums != clamped)
+                    'add', op, xo, partition, profile, images, after, sums != clamped,
+                    default_bridge=op != 'vaddshs')
 
 
 SAT_ADD_CASES = list(saturated_add_cases())
@@ -1382,7 +1383,8 @@ def saturated_subtract_cases():
                 after[vd] = b''.join(value.to_bytes(width, 'big', signed=signed)
                                      for value in clamped)
                 yield from sat_binary_state_cases(
-                    'sub', op, xo, partition, profile, images, after, differences != clamped)
+                    'sub', op, xo, partition, profile, images, after, differences != clamped,
+                    default_bridge=op != 'vsubshs')
 
 
 SAT_SUB_CASES = list(saturated_subtract_cases())
@@ -1530,8 +1532,11 @@ def sat_mul_case(op, xo, profile, partition, images):
     after = dict(images)
     after[vd] = sat_lane_bytes(clamped, width, signed)
     target = va(vd, va_reg, vb_reg, vc_reg, xo)
+    native = op == 'vmhraddshs'
     yield from sat_state_cases('mul', op, target, partition, profile, images, after,
-                               values != clamped)
+                               values != clamped, default_bridge=not native,
+                               skip_env='NS_JIT_SKIP_VAO' if native else None,
+                               skip_value=xo if native else None)
 
 
 def saturated_multiply_cases():

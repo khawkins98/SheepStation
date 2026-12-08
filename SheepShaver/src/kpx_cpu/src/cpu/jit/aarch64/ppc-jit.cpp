@@ -7688,6 +7688,56 @@ static void emit_vmsumuhm(int va, int vb, int vc, int vd)
 	emit_store_vr(3, vd);
 }
 
+/* v2 holds the clamped result and v3 the same result with wrapping lanes.
+ * A difference sets sticky guest VSCR[SAT], preserving NJ and lazy CR0.
+ * Host FPSR.QC is sticky across guest instructions and is not a guest flag. */
+static void emit_store_vr_with_sat(int vd)
+{
+	emit_store_vr(2, vd);
+	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
+	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
+	emit32(0x1E260060); /* FMOV   w0, s3 (RTMP0) */
+	uint32_t *skip_sat = jit_code_ptr;
+	emit32(0x34000000 | RTMP0); /* CBZ w0, done (patched below; preserves NZCV) */
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
+	emit32(0x32000021); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
+	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+}
+
+/* Raw VR storage permutes halfword lanes equally in all operands. A
+ * lane-wise operation can use that order directly, including the result. */
+static void emit_vsat_halfword(int va, int vb, int vd, bool subtract)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(subtract ? 0x4E612C02u : 0x4E610C02u); /* SQSUB/SQADD v2.8H, v0.8H, v1.8H */
+	emit32(subtract ? 0x6E618403u : 0x4E618403u); /* SUB/ADD     v3.8H, v0.8H, v1.8H */
+	emit_store_vr_with_sat(vd);
+}
+
+/* Round the full product before adding vC, then saturate only the final
+ * result. In particular -32768 * -32768 rounds to +32768, which vC
+ * may bring back into range without setting SAT. The raw halfword
+ * permutation is the same in all three operands and the result. */
+static void emit_vmhraddshs(int va, int vb, int vc, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit_load_vr(2, vc);
+	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
+	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
+	emit32(0x4F312463); /* SRSHR   v3.4S, v3.4S, #15 */
+	emit32(0x4F312484); /* SRSHR   v4.4S, v4.4S, #15 */
+	emit32(0x0E621063); /* SADDW   v3.4S, v3.4S, v2.4H */
+	emit32(0x4E621084); /* SADDW2  v4.4S, v4.4S, v2.8H */
+	emit32(0x0E614862); /* SQXTN   v2.4H, v3.4S */
+	emit32(0x4E614882); /* SQXTN2  v2.8H, v4.4S */
+	emit32(0x0E612863); /* XTN     v3.4H, v3.4S */
+	emit32(0x4E612883); /* XTN2    v3.8H, v4.4S */
+	emit_store_vr_with_sat(vd);
+}
+
 /* #3239 Phase 2A: vsum4ubs vD, vA, vB (VX 4/1544, ALTIVECPEM Rev. 3 p. 6-170).
  *
  * WHY (technical): Each 32-bit lane i sums the four unsigned bytes of vA.w[i]
@@ -7715,16 +7765,7 @@ static void emit_vsum4ubs(int va, int vb, int vd)
 	emit32(0x6E602800); /* UADDLP v0.4S, v0.8H  (4-byte unsigned sums in [0..1020]) */
 	emit32(0x6EA10C02); /* UQADD  v2.4S, v0.4S, v1.4S (clamped result) */
 	emit32(0x4EA18403); /* ADD    v3.4S, v0.4S, v1.4S (wrapping comparison) */
-	emit_store_vr(2, vd);
-	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
-	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
-	emit32(0x1E260060); /* FMOV   w0, s3 (RTMP0) */
-	uint32_t *skip_sat = jit_code_ptr;
-	emit32(0x34000000 | RTMP0); /* CBZ w0, done (patched below; preserves NZCV) */
-	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	emit32(0x32000021); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
-	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+	emit_store_vr_with_sat(vd);
 }
 
 /* #3239 Phase 2A: vsumsws vD, vA, vB (VX 4/1928, ALTIVECPEM Rev. 3 p. 6-166).
@@ -15430,21 +15471,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 1410: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsw SRHADD.4S */
 		/* (removed dead cases 1794/1858/1922: duplicate vavg handlers at non-existent
 		   XOs — the real vavgs* are 1282/1346/1410 above; no PPC op decodes to these.) */
-		/* #1260: the interpreter sets sticky VSCR[SAT] when these adds clamp a lane.
-		 * NEON SQADD/UQADD has no guest-visible SAT state, so compiling the arithmetic
-		 * natively produced a correct vector while falsely leaving SAT low. Fall back
-		 * until native code also preserves that architectural side effect. This is
-		 * deliberately limited to the six add cases below; SAT on subtract, pack and
-		 * sum instructions, plus VSCR[NJ]/denormals, remain separate work. */
-		case 768: return false; /* vaddsbs -- interpreter owns sticky VSCR[SAT] */
-		case 832: return false; /* vaddshs -- interpreter owns sticky VSCR[SAT] */
-		case 896: return false; /* vaddsws -- interpreter owns sticky VSCR[SAT] */
-		/* #1260: current NEON saturating-subtraction emitters compute vector lanes
-		 * but do not publish the guest's sticky VSCR[SAT] side effect. Keep the whole six-op
-		 * family in the interpreter until native code can preserve SAT. */
-		case 1792: return false; /* vsubsbs -- interpreter owns sticky VSCR[SAT] */
-		case 1856: return false; /* vsubshs -- interpreter owns sticky VSCR[SAT] */
-		case 1920: return false; /* vsubsws -- interpreter owns sticky VSCR[SAT] */
+		/* Preserve sticky VSCR[SAT] on the signed halfword forms.
+		 * The other widths and unsigned forms use the interpreter (#1260). */
+		case 832: emit_vsat_halfword(va, vb, vd, false); return true; /* vaddshs */
+		case 1856: emit_vsat_halfword(va, vb, vd, true); return true; /* vsubshs */
+		case 768: return false; /* vaddsbs */
+		case 896: return false; /* vaddsws */
+		case 1792: return false; /* vsubsbs */
+		case 1920: return false; /* vsubsws */
 		case 512: return false; /* vaddubs -- interpreter owns sticky VSCR[SAT] */
 		case 576: return false; /* vadduhs -- interpreter owns sticky VSCR[SAT] */
 		case 640: return false; /* vadduws -- interpreter owns sticky VSCR[SAT] */
@@ -15637,8 +15671,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		/* vmhaddshs/vmhraddshs/vmladduhm + remaining vmsum* (VA-form XOs
-		 * 32,33,34,36,37,40,41): all emitted WRONG native code -- these vmsum*
+		case 33: emit_vmhraddshs(va, vb, vc, vd); return true;
+		/* vmhaddshs/vmladduhm + remaining vmsum* (VA-form XOs
+		 * 32,34,36,37,40,41): all emitted WRONG native code -- these vmsum*
 		 * variants are horizontal multiply-SUMS (no NEON equivalent as coded),
 		 * vmhadd* used a bogus FMLA approx, and vmladduhm had swapped operands (vA*vC+vB, not vA*vB+vC).
 		 * Some XO labels were also scrambled (37/38/40/41). Routed to the interpreter (correct) until
@@ -15647,7 +15682,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * BROKEN (no ev_mixed REV32 normalize + no index mask -> per-word byte reversal and
 		 * zeros for index>=32); fixed to approach-B (REV32 x3 + AND 0x1F + TBL + REV32) below.
 		 * Repro vectors vperm_* in gen-altivec-vectors.py. */
-		case 32: case 33: case 34: case 36: case 37: case 40: case 41:
+		case 32: case 34: case 36: case 37: case 40: case 41:
 			return false; /* interp fallback (remaining vmhadd/vmladd/vmsum variants) */
 		default: return false;
 		}

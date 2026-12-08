@@ -102,12 +102,12 @@ def main():
         )
         sys.exit(1)
 
-    # #1260 deliberately routes this bounded saturating-add family through the
-    # interpreter: it is the only engine that records sticky VSCR[SAT]. Keep this
-    # source contract alongside the generated mfvscr readback vectors. Without it,
-    # someone could restore the old NEON emitters and retain result-only coverage
-    # while silently dropping the status side effect again.
-    sat_fallback_xos = (512, 576, 640, 768, 832, 896)
+    # #1260 deliberately keeps unlowered saturating-add forms on the interpreter
+    # because it records sticky VSCR[SAT]. Keep this source contract alongside
+    # the generated mfvscr readback vectors so no one restores a status-dropping
+    # NEON emitter. vaddshs (832) and vsubshs (1856) now record sticky VSCR[SAT]
+    # natively via emit_vsat_halfword(); verify those two routes explicitly too.
+    sat_fallback_xos = (512, 576, 640, 768, 896)
     for xo in sat_fallback_xos:
         if not re.search(r'\bcase\s+%d\s*:\s*return\s+false\s*;' % xo, block):
             sys.stderr.write(
@@ -116,8 +116,20 @@ def main():
             )
             sys.exit(1)
 
-    print("ALTIVEC-XO-GUARD: OK (%d vxo cases, all decodable; %d VX/VXR decode XOs; #1260 SAT fallback=6)"
-          % (len(vxo_cases), len(vx_xos)))
+    sat_native_routes = (
+        (832, r'\bcase\s+832\s*:\s*emit_vsat_halfword\s*\(\s*va\s*,\s*vb\s*,\s*vd\s*,\s*false\s*\)\s*;\s*return\s+true\s*;'),
+        (1856, r'\bcase\s+1856\s*:\s*emit_vsat_halfword\s*\(\s*va\s*,\s*vb\s*,\s*vd\s*,\s*true\s*\)\s*;\s*return\s+true\s*;'),
+    )
+    for xo, pattern in sat_native_routes:
+        if not re.search(pattern, block):
+            sys.stderr.write(
+                "ALTIVEC-XO-GUARD: FAIL -- #1260 requires XO %d to lower via "
+                "emit_vsat_halfword() so sticky VSCR[SAT] stays recorded\n" % xo
+            )
+            sys.exit(1)
+
+    print("ALTIVEC-XO-GUARD: OK (%d vxo cases, all decodable; %d VX/VXR decode XOs; #1260 SAT fallback=%d, native-sat=%d)"
+          % (len(vxo_cases), len(vx_xos), len(sat_fallback_xos), len(sat_native_routes)))
     sys.exit(0)
 
 
