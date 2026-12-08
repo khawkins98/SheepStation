@@ -2,42 +2,35 @@
 
 ## Current result
 
-**The desktop is now unlocked. A fresh ordinary-app trial reproduced the Finder
-quit notice before any guest input.** Shared Folder read/write and Restart
-checks were not reached. Normal shutdown did not finish within 90 seconds;
-the app's confirmed Force Stop succeeded, leaving all four test Macs stopped.
-A default-off single-driver prototype is now included in this branch. Three
-private cold-boot cases passed file checks and normal power-off: Shared Folder
-alone, with startup Work, and with runtime-attached Work. This is not yet an
-enabled ordinary-app repair; launch without an inherited experimental switch
-still needs confirmation.
+**The shared-file deletion guard and corrected mount volume-reference read are
+integrated.** Private builds using the experimental single-owner switch passed
+GUI Save/close/reopen, readback after Restart and normal shutdown with exact host
+bytes. The later [VM-on fork oracle](#controlled-fork-deletion-on-work-and-unix)
+passed seven actual Delete cases on each of HFS Work and Unix, including signed
+closed-file lookup and data/resource-fork refusals. The source bodies match the
+integrated storage change; the final branch-tip package and gate are pending.
 
-**Shared Folder is still broken. Finder can quit before the supplementary disk
-driver opens.** A new private test delayed that driver for 180 seconds, then
-captured Finder's quit notice while the backend still reported no open driver
-and no extra volumes. The later high-slot driver installation is therefore not
-required for this failure. This does not yet identify the failing guest request.
+**The ordinary default path has not been retested after the mount correction.**
+Older default-path trials reproduced Finder's quit notice before input, including
+one before the supplementary driver opened. One normal shutdown timed out after
+90 seconds and needed confirmed Force Stop. Those outcomes belong to those
+older builds. Reading the correct two-byte volume reference could affect the
+failure, so retest the default before deciding whether the experimental
+single-driver path must be enabled. It remains off by default. Guest-saved VM-off
+and ordinary launch without an inherited switch also remain unmeasured.
 
-Last complete code gate: `0dac7094`. The diagnostic close-result repair passed
-independent review, ten focused tests, the complete observer gate (17/17), all
-substantive CI jobs, a full package build and a live positive check. Shared
-Folder behavior with the new switch unset has not been changed. An earlier single-driver/Work
-diagnostic cold boot also passed distinct writes and normal shutdown. That
-experiment did not test the proposed owner-first publication order, startup-backed
-Work, Restart or the ordinary app workflow.
+**The separate mouse candidate is blocked.** First-click and double-click cases
+improved, but two real title-bar drags failed. That behavior change is not
+integrated; source review and a matched earlier-build comparison are in progress.
+The fresh participant's input/recovery failure is preserved separately from the
+successful informed storage cases.
 
-The newer prototype and its bounded results are recorded below and in
-[Shared Folder single-driver experiment](SHARED-FOLDER-SINGLE-OWNER.md).
-Its complete branch-tip gate has not passed: the `dbbea755` run ended 14/15
-after a test-fixture compilation failure. The separate repair passed all 27 host
-tests. The default Shared Folder path still lets Finder quit. The earlier
-prototype's Save trace below records creation, writing and removal of the
-expected file. A
-separate guard-only build passed one GUI Save/close/reopen/shutdown case,
-recorded under [trial K](#guard-only-gui-save-trial-k). The guard and its fork
-probe are now integrated. A later combined private package also passed GUI
-Restart/readback and the [VM-on fork oracle](#controlled-fork-deletion-on-work-and-unix).
-The app's automatic single-owner choice and final combined gate remain pending.
+Last complete code gate: `0dac7094`. Its observer gate passed 17/17. The newer
+`dbbea755` gate stopped at 14/15 on an extracted host-test compilation failure;
+the separate one-file repair passed all 27 host tests. That full gate remains
+failed. Fresh integrated guard/probe checks are queued normally behind another
+owned clean host measurement; no admission override is used. Documentation
+checks and the source parity review passed.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
