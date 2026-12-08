@@ -27,6 +27,10 @@ Further work: [locked-session follow-up](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.
 records the independent red team, delayed-driver falsification and proposed
 single-owner design. The different Unix/high-slot references below are deliberate
 in the existing design; they are not proof that a rebind was omitted.
+After the desktop was unlocked, a fresh ordinary-app trial again showed Finder's
+quit notice before guest input. Normal shutdown stalled and confirmed Force
+Stop succeeded. The follow-up also records the later golden test's missing-VNC
+harness failure; neither Shared Folder nor the complete golden journey passed.
 
 ## Morning checkpoint, 07:36
 

@@ -2,6 +2,13 @@
 
 ## Current result
 
+**The desktop is now unlocked. A fresh ordinary-app trial reproduced the Finder
+quit notice before any guest input.** Shared Folder read/write and Restart
+checks were not reached. Normal shutdown did not finish within 90 seconds;
+the app's confirmed Force Stop succeeded, leaving all four test Macs stopped.
+A default-off single-driver candidate is being developed in a separate
+worktree; it is not yet a verified repair or part of this branch.
+
 **Shared Folder is still broken. Finder can quit before the supplementary disk
 driver opens.** A new private test delayed that driver for 180 seconds, then
 captured Finder's quit notice while the backend still reported no open driver
@@ -19,8 +26,9 @@ Work, Restart or the ordinary app workflow.
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
 checks while offline, then specifically requested Astra's design advice. The
-locked desktop prevents ordinary interactive tests; it does not prevent builds,
-source review or owned hidden-copy diagnostics. No unlock was attempted.
+desktop was locked during the investigations below. The user then unlocked it,
+allowing the fresh trial recorded at the end of this report. No automated
+unlock was attempted.
 
 ## Independent review
 
@@ -336,3 +344,44 @@ ownership and generation reset offline, then the empty/startup/runtime Work
 matrix, actual file reopen, same-PID Restart and normal shutdown on matched
 private copies. Finally open both volumes and files through the ordinary GUI.
 No such production candidate is implemented in this follow-up.
+
+## Unlocked ordinary-app trial and golden test
+
+After the user unlocked the desktop, a fresh participant used the complete
+`0dac7094` app through its visible interface. It duplicated Dogfood Setup 922
+as **Shared Folder Solo 256**, kept memory at 256 MB and Work Disk uncreated,
+and connected the dedicated `shared-solo256` host directory through Settings.
+Standard graphics was selected through accessibility controls; the graphics
+dialog was not captured in the corresponding screenshot.
+
+The first guest frame already shows Finder's unexpectedly-quit notice and
+the Unix icon. This precedes the participant's first guest input. Two attempts
+to open Unix produced unexpected targets; controller versus product
+responsibility remains unresolved. The participant stopped pointer attempts.
+No seed file was opened, document saved or Restart verified. Root independently
+viewed the exact saved settings, first guest and final stopped PNG bytes, and
+confirmed that the host directory still contains only its original 79-byte
+Read me.txt. The requested output file does not exist.
+
+Normal shutdown requested through the app did not finish within 90 seconds.
+The participant then used the named copy's confirmed Force Stop. The final
+Library frame shows all four Macs stopped; originals were never started or
+settings-edited during the trial. Private notes and frames are under
+`participant-g/unlocked-trial/`, with separate root audits. The earlier locked
+attempt and initially blank entry capture remain preserved as failed setup
+evidence, separate from the successful entry capture.
+
+The canonical golden gate then ran on clean report tip `7da5645b`. Readiness
+and real-wizard creation passed. The install stage stopped because slot prefs
+did not publish a VNC port; doctor had reported this build was not linked to
+libvncserver. This is a harness prerequisite failure, not a completed installer
+verdict. Overall: **GATES golden FAIL, 1/2 gates**. The private
+`golden-7da-unlocked/` packet retains the gate receipt and bounded journey
+logs, reports and frames. No installer acceptance is claimed.
+
+Latest-tip CI also failed one lock-race fixture: its last waiter exceeded a
+20-second admission budget. Other substantive jobs passed. Three isolated
+focused attempts subsequently passed (Linux twice, macOS once). The fixture
+starts waiters before intentionally staging a zombie and checking its retained
+claim; scheduling during that staging is a suspected cause, not a reproduced
+explanation of the CI run. A separate test-only repair is being evaluated.
