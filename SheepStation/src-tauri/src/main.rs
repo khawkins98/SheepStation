@@ -2482,6 +2482,11 @@ fn insert_guest_tools(id: String, state: State<AppState>) -> Result<VmProfile, S
     vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
 }
 
+#[tauri::command]
+fn set_guest_tools_prompt_dismissed(id: String, dismissed: bool) -> Result<VmProfile, String> {
+    vm::set_guest_tools_prompt_dismissed(&id, dismissed)
+}
+
 /// Build or reuse this host's disc from the shipped bundle (shared by the command and the
 /// `--acceptance insert-guest-tools` seam, so a live lane measures the same code).
 fn prepare_guest_tools_disc() -> Result<guest_tools::EnsuredDisc, String> {
@@ -14049,6 +14054,7 @@ macro_rules! silicon_sheep_invoke_handler {
             eject_runtime_optical,
             guest_tools_status,
             insert_guest_tools,
+            set_guest_tools_prompt_dismissed,
             get_writable_volumes,
             resolve_writable_volume_path,
             create_work_disk,

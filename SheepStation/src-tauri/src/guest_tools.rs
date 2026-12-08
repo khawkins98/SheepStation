@@ -335,25 +335,55 @@ pub fn locate_template_image() -> Result<PathBuf, String> {
     bundle.verified_template_path()
 }
 
+fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
+    if exe.starts_with(dir) {
+        return true;
+    }
+    match (fs::canonicalize(exe), fs::canonicalize(dir)) {
+        (Ok(exe_canon), Ok(dir_canon)) => exe_canon.starts_with(dir_canon),
+        _ => false,
+    }
+}
+
 /// Where the bundle lives. Release: `Contents/Resources/guest-tools` (package-release.py).
-/// `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds fall back to the
-/// checkout's `SheepShaver/tools/make-guest-tools-disc.py --release-bundle` output.
+/// `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds — including
+/// release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
+/// `package-release.py` stages `Contents/Resources/guest-tools` — fall back to the checkout's
+/// `SheepShaver/tools/make-guest-tools-disc.py --release-bundle` output. Installed or relocated
+/// release apps never fall back to the build checkout.
 pub fn locate_bundle_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(explicit) = std::env::var("NS_GUEST_TOOLS_BUNDLE") {
+    let explicit = std::env::var("NS_GUEST_TOOLS_BUNDLE").ok();
+    let exe = std::env::current_exe().ok();
+    locate_bundle_dir_with(
+        explicit.as_deref(),
+        exe.as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        cfg!(any(test, debug_assertions)),
+    )
+}
+
+fn locate_bundle_dir_with(
+    explicit: Option<&str>,
+    exe: Option<&Path>,
+    manifest_dir: &Path,
+    allow_dev_fallback: bool,
+) -> Option<PathBuf> {
+    if let Some(explicit) = explicit {
         if !explicit.is_empty() {
             return Some(PathBuf::from(explicit));
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    let mut candidates = Vec::new();
+    if let Some(exe) = exe {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("../Resources/guest-tools"));
         }
     }
-    #[cfg(any(test, debug_assertions))]
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/build/guest-tools/bundle"),
-    );
+    let target_dir = manifest_dir.join("target");
+    let in_checkout_target = exe.map(|p| exe_inside_dir(p, &target_dir)).unwrap_or(false);
+    if allow_dev_fallback || in_checkout_target {
+        candidates.push(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"));
+    }
     candidates.into_iter().find(|p| p.join(BUNDLE_RECORD).is_file())
 }
 
@@ -1709,6 +1739,55 @@ mod tests {
         assert_ne!(d2.path, d1.path);
         assert!(holding_older_disc(Some(&d1.path.to_string_lossy()), &out, Some(&tz_bundle)));
         assert!(!holding_older_disc(Some(&d2.path.to_string_lossy()), &out, Some(&tz_bundle)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locate_bundle_dir_prefers_override_then_packaged_then_checkout_target_only() {
+        let root = tempdir("locate-bundle");
+        let manifest_dir = root.join("SheepStation/src-tauri");
+        let checkout_bundle = root.join("SheepShaver/build/guest-tools/bundle");
+        fs::create_dir_all(&checkout_bundle).unwrap();
+        fs::write(checkout_bundle.join(BUNDLE_RECORD), b"{}").unwrap();
+
+        // 1. Explicit override wins even when nothing exists there.
+        assert_eq!(
+            locate_bundle_dir_with(Some("/custom/bundle"), None, &manifest_dir, false),
+            Some(PathBuf::from("/custom/bundle"))
+        );
+
+        // 2. Dev release bundle inside Cargo's target/ falls back to checkout bundle when
+        //    Contents/Resources/guest-tools has not been staged yet.
+        let dev_app = manifest_dir.join("target/release/bundle/macos/SheepStation.app/Contents");
+        let dev_exe = dev_app.join("MacOS/SheepStation");
+        fs::create_dir_all(dev_exe.parent().unwrap()).unwrap();
+        fs::write(&dev_exe, b"").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+        );
+
+        // 3. Packaged Contents/Resources/guest-tools ALWAYS wins over the checkout fallback.
+        let packaged = dev_app.join("Resources/guest-tools");
+        fs::create_dir_all(&packaged).unwrap();
+        fs::write(packaged.join(BUNDLE_RECORD), b"{}").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            Some(dev_exe.parent().unwrap().join("../Resources/guest-tools"))
+        );
+
+        // 4. Installed / relocated release app outside target/ NEVER leaks the checkout bundle.
+        let installed_exe = root.join("Applications/SheepStation.app/Contents/MacOS/SheepStation");
+        fs::create_dir_all(installed_exe.parent().unwrap()).unwrap();
+        fs::write(&installed_exe, b"").unwrap();
+        assert_eq!(locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, false), None);
+
+        // 5. Debug/test builds still fall back even when exe is outside target/.
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, true),
+            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

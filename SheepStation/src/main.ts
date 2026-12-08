@@ -57,7 +57,12 @@ import {
   formatMb,
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
-import { guestToolsInsertedMessage, guestToolsReadiness, type GuestToolsStatus } from "./shared/guest-tools.ts";
+import {
+  guestToolsInsertedMessage,
+  guestToolsReadiness,
+  shouldPromptGuestTools,
+  type GuestToolsStatus,
+} from "./shared/guest-tools.ts";
 import {
   CLASSIC_SOFTWARE_ADDONS_NOTE,
   CLASSIC_SOFTWARE_INSERTED_TOAST,
@@ -957,6 +962,8 @@ function loadDiscTitles(): DiscTitleRecord {
 const guestToolsStatusByVm = new Map<string, GuestToolsStatus>();
 const guestToolsStatusSeq = new Map<string, number>();
 const sdl3GuestToolsStatusPending = new Set<string>();
+const guestToolsPromptedThisSession = new Set<string>();
+let guestToolsPromptOpen = false;
 
 /** Ask the backend once per Mac per render cycle that needs it; re-render when it answers. */
 async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<GuestToolsStatus | null> {
@@ -968,9 +975,73 @@ async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<G
     const before = JSON.stringify(guestToolsStatusByVm.get(vmId) ?? null);
     guestToolsStatusByVm.set(vmId, status);
     if (rerender && before !== JSON.stringify(status)) render();
+    maybePromptGuestTools(vmId);
     return status;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Offer Guest Tools once per session when an installed Mac is running without ever having seen
+ * the disc. Skipped in automated UI-test builds and whenever another modal or storage action is
+ * already active so it never interrupts another dialog.
+ */
+function maybePromptGuestTools(vmId: string): void {
+  if (import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1") return;
+  if (isSettingsWindow || isAssistantWindow || currentView !== "library") return;
+  if (guestToolsPromptOpen || storageBusy || document.querySelector(".modal-overlay")) return;
+  const vm = vms.find((candidate) => candidate.id === vmId);
+  if (!vm) return;
+  const status = guestToolsStatusByVm.get(vmId);
+  if (!shouldPromptGuestTools(vm, runningVmIds.has(vmId), status, guestToolsPromptedThisSession.has(vmId))) {
+    return;
+  }
+  void showGuestToolsPrompt(vm);
+}
+
+async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
+  guestToolsPromptedThisSession.add(vm.id);
+  guestToolsPromptOpen = true;
+  const promptState: { checkbox: HTMLInputElement | null } = { checkbox: null };
+  try {
+    await bringLibraryWindowToFront();
+    if (!runningVmIds.has(vm.id)) return;
+    const choice = await openModal<"insert" | "not-now">({
+      id: "guest-tools-prompt-modal",
+      title: `Set Up Guest Tools for ${vm.name}?`,
+      describedBy: "guest-tools-prompt-desc",
+      cancelValue: "not-now",
+      busy: () => storageBusy,
+      body: `
+        <div id="guest-tools-prompt-desc">
+          <p>Guest Tools installs the SheepStation certificate for <code>https://</code> browsing and syncs this Mac's time zone.</p>
+          <p>It also includes System Preset and Get Classic Software on one disc you can run inside Mac OS.</p>
+        </div>
+        <label class="guest-tools-prompt-remember"><input type="checkbox" id="guest-tools-dont-ask"> Don't ask again for this Mac</label>
+        <div class="modal-panel__actions">
+          <button class="btn btn-secondary" data-modal="cancel">Not Now</button>
+          <button class="btn btn-primary" data-modal="insert">Insert Guest Tools</button>
+        </div>`,
+      wire: (shell) => {
+        promptState.checkbox = shell.query<HTMLInputElement>("#guest-tools-dont-ask");
+        return wireModalChoice(shell, "insert", "insert");
+      },
+    });
+    if (promptState.checkbox?.checked) {
+      try {
+        await invoke("set_guest_tools_prompt_dismissed", { id: vm.id, dismissed: true });
+        vms = await loadVms();
+        await emit("vm-updated", { id: vm.id });
+      } catch (err) {
+        showToast(`Could not save your Guest Tools preference. ${String(err)}`, "error", 8000);
+      }
+    }
+    if (choice === "insert") {
+      await insertGuestTools(vm.id);
+    }
+  } finally {
+    guestToolsPromptOpen = false;
   }
 }
 
@@ -3006,6 +3077,8 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     // lookup clears this marker so the next poll can try again.
     sdl3GuestToolsStatusPending.add(vm.id);
     void refreshGuestToolsStatus(vm.id, false).finally(() => sdl3GuestToolsStatusPending.delete(vm.id));
+  } else if (guestToolsStatusByVm.has(vm.id)) {
+    maybePromptGuestTools(vm.id);
   }
   const guestTools = guestToolsReadinessFor(vm);
   const writableSupported = writableVolumesFor(vm.id)?.supported ?? false;

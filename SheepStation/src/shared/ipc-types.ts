@@ -122,6 +122,8 @@ export interface VmProfile {
     disc_version: number;
     components: Record<string, number>;
   } | null;
+  /** User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt. */
+  guest_tools_prompt_dismissed?: boolean;
   /** #3814/#3815: per-profile console transport field (legacy `"novnc"` migrates to `"sdl3"` on backend load). */
   console_transport?: "sdl3" | null;
 }

@@ -3004,7 +3004,8 @@ textarea.input { resize: vertical; min-height: 50px; }
 .newclassic-snapshot__summary { margin: 0 0 6px; color: var(--ss-text-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .newclassic-snapshot__actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .newclassic-snapshot__actions .btn { white-space: normal; max-width: 100%; text-align: start; }
-.graphics-start-remember { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.graphics-start-remember,
+.guest-tools-prompt-remember { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
 
 .resolution-preview { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 16px 0; }
 .resolution-preview__item { flex: 1; min-width: 0; display: grid; gap: 4px; text-align: center; font-variant-numeric: tabular-nums; }
