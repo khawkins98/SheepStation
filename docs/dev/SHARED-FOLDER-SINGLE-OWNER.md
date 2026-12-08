@@ -42,12 +42,17 @@ Before enabling this path, use fresh owned copies of an installed 9.2.2 medium w
 the exact v02.28 ROM. Compare candidate off/on with empty, startup-backed and runtime
 Work. Verify separate exact file payloads, guest reopen, same-process Restart with
 fresh registration, ordinary app interaction, and authentic guest powerdown. Run the
-applicable emulator and product gates after independent review. GUI acceptance,
-live VM-on/off behavior and successful Restart are **UNMEASURED for this candidate**
-until those trials are recorded. The [first private trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#first-single-driver-prototype-trials)
+applicable emulator and product gates after independent review. The
+[first private trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#first-single-driver-prototype-trials)
 passed file checks and authentic power-off with empty, startup-backed and runtime
-Work. Their standalone build/configuration, switch-off Finder-quit control and
-remaining GUI/Restart limits are recorded there; they do not enable this switch.
+Work. Their standalone configuration and switch-off Finder-quit control are
+recorded there. The later
+[packaged-app trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#packaged-app-fresh-journey-h-and-informed-input-check-i)
+showed both volumes, read the host seed and shut down normally. Informed recovery
+saved and reopened a Work document after same-process Restart, with fresh driver
+registration. Ordinary Shared Folder saving still failed to establish persistence.
+VM-on/off variations, fresh-start Work attachment and the complete current code
+gate remain unmeasured. These results do not enable the switch.
 
 Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
 and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):

@@ -535,7 +535,19 @@ subsequent Unix Open dialog did not show that file. This is a reproduced save
 anomaly, with destination resolution and responsibility still under diagnosis.
 The earlier successful file probe uses an absolute Unix path and therefore
 does not qualify Standard File's selected-volume/working-directory route.
-I's Work/Restart recovery remains in progress. Private evidence is under
+I's informed recovery then saved a separate document on Overnight Work,
+closed and reopened it, performed normal Restart in the same guest process,
+and reopened the exact text again. Unix and Work returned, and the host seed
+reopened from Unix. The log shows generation2 reset, a newly verified driver
+and Unix publication after Work. Normal Shut Down completed with authentic
+POWERDOWN and exit0; root viewed the final stopped app. A strict stopped,
+read-only disk check independently found `/wi`, exactly the 15 bytes
+`I-20261208-WORK`, SHA256
+`6bb32b8c541371cdb7c4f5a558a665ca45ffc56cf8e7e6082fa10c5d59793f74`.
+The requested Unix filename `i` was absent from both inspected catalogs, as
+well as the host folder. The Unix save anomaly remains unresolved; Work
+persistence does not qualify Shared Folder saving. Fresh-start attachment
+with this packaged prototype was not tested. Private evidence is under
 `input-calibration-20261208/`; I is an informed recovery, not another fresh
 participant trial.
 
@@ -545,3 +557,17 @@ Two jobs failed: existing extracted-body restart/reset fixtures no longer
 compile with the new shared-owner dependencies, and a different lock-reclaim
 race test exceeded its 240-second bound. These failures are being investigated;
 no complete current-tip CI or local code-gate pass is claimed.
+
+
+A fixture-only repair was then independently reviewed and integrated at
+`54b1f229`. The startup/reset tests now compile the actual owner state, guards
+and checked installer dependencies. The copied lock-test hook closes its staging
+phase after the required witnesses, allowing later authenticated cleanup to
+finish; production locks and all time bounds are unchanged. Root confirmed all
+four tests in the two E2E files (1.02 seconds) and all four locked/unlocked race
+controls (13.031 seconds), under the normal shared host lock. Linux compiled
+and ran the two affected test bodies and passed the four race controls; this
+was not Linux pytest collection. The old late-helper wait was demonstrated in
+a private control, while live-owner refusal and unchanged owner bytes remained
+intact. The historical CI schedule is still suspected, not reconstructed.
+Complete CI and the final prototype code gate remain pending.

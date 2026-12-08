@@ -32,8 +32,11 @@ quit notice before guest input. Normal shutdown stalled and confirmed Force
 Stop succeeded. The follow-up also records the later golden test's missing-VNC
 harness failure; neither Shared Folder nor the complete golden journey passed.
 The later default-off driver prototype passed three private cold-boot file and
-power checks; its ordinary-app and Restart acceptance remain pending in that
-follow-up. The public app's Shared Folder behavior is unchanged by that switch.
+power checks. Its rebuilt app then showed both volumes, read the host seed and
+shut down normally. An informed Work-file save/reopen also survived Restart.
+Ordinary Shared Folder saving still failed to establish persistence; the
+follow-up records that diagnosis. The public app's Shared Folder behavior is
+unchanged while the switch remains disabled.
 
 ## Morning checkpoint, 07:36
 
