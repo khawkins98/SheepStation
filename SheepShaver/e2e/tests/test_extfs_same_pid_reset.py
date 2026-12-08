@@ -345,13 +345,17 @@ static FSItem *first_fs_item = nullptr;
 static FSItem *last_fs_item = nullptr;
 static char RootPath[64] = "/tmp/shared-folder";
 static bool ready = true;
-// This reset fixture exercises the observer-disabled path. Any unguarded stop
-// must fail rather than silently replacing the production reset behavior.
-static bool save_trace_enabled() {{ return false; }}
-struct DisabledSaveTrace {{
-    void stop(const char *) {{ assert(false && "disabled save trace must not stop"); }}
+// Exercise the real reset body's observer guard and exact restart reason.
+static bool trace_enabled = false;
+static unsigned trace_stop_calls = 0;
+static bool save_trace_enabled() {{ return trace_enabled; }}
+struct ResetSaveTrace {{
+    void stop(const char *reason) {{
+        assert(trace_enabled && std::strcmp(reason, "restart") == 0);
+        ++trace_stop_calls;
+    }}
 }};
-static DisabledSaveTrace save_trace;
+static ResetSaveTrace save_trace;
 
 {extfs_fn}
 
@@ -466,6 +470,15 @@ int main() {{
     assert(first_fs_item->next == root);
     assert(root->next == nullptr);
     assert(last_fs_item == root);
+    assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
+    assert(trace_stop_calls == 0); // disabled resets must not stop the observer
+
+    trace_enabled = true;
+    ExtFSResetForRestart();
+    assert(trace_stop_calls == 1); // enabled reset stops exactly once with "restart"
+    assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
+    assert(first_fs_item == root_parent && root_parent->next == root);
+    assert(last_fs_item == root && root->next == nullptr);
     assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
 
     // Cleanup sentinels
