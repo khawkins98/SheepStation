@@ -666,14 +666,29 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
             {RPC_METHOD_INPUT_KEY, 0x00, 2},
         }) {
         int bad_fd = connect_uds(sock_path);
-        send_i32(bad_fd, WIRE_START);
-        send_i32(bad_fd, bad.method);
-        send_i32(bad_fd, RPC_TYPE_INT32);
-        send_i32(bad_fd, bad.a);
-        send_i32(bad_fd, RPC_TYPE_INT32);
-        send_i32(bad_fd, bad.b);
-        send_i32(bad_fd, WIRE_END);
+        // Argument validation can reject immediately after bad.b, before the
+        // dispatcher consumes END. Queue the whole frame together so that the
+        // expected peer close cannot race a separate send_i32(WIRE_END).
+        uint32_t frame[7] = {
+            htonl((uint32_t)WIRE_START),
+            htonl((uint32_t)bad.method),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl((uint32_t)bad.a),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl((uint32_t)bad.b),
+            htonl((uint32_t)WIRE_END),
+        };
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(bad_fd, frame, sizeof(frame), send_flags);
+        assert(sent > 0 || errno == EPIPE || errno == ECONNRESET);
         assert(recv_i32(bad_fd) == WIRE_FAILURE);
+        int eof_probe = 0;
+        ssize_t n = recv(bad_fd, &eof_probe, sizeof(eof_probe), 0);
+        assert(n == 0 || (n < 0 && (errno == ECONNRESET || errno == EPIPE)));
         close(bad_fd);
     }
 
