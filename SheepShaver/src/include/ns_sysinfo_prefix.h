@@ -22,15 +22,17 @@ inline NsSystemInfoPrefix NsReadSystemInfoArenaPrefix(const volatile uint32_t *w
 	        __builtin_bswap32(words[2])};
 }
 
-template<class SourceAddress>
-inline bool NsRepairSystemInfoArenaPrefix(uint32_t *arena, const NsSystemInfoPrefix &expected,
-                                        SourceAddress source_address)
+inline bool NsRepairSystemInfoArenaPrefix(uint32_t *arena, const NsSystemInfoPrefix &expected)
 {
 	// Equality after the normal PPC writes is enough to skip the arena write.
 	// A separate or stale view still gets the original 12-byte repair.
 	if (NsReadSystemInfoArenaPrefix(arena) == expected)
 		return false;
-	memcpy(arena, source_address(), 3u * sizeof(uint32_t));
+	// Copy the same validated snapshot as the public view. Re-reading a source
+	// pointer here could cross physical/logical domains or observe newer values.
+	const uint32_t captured_bytes[] = {__builtin_bswap32(expected.physical),
+	        __builtin_bswap32(expected.usable), __builtin_bswap32(expected.logical)};
+	memcpy(arena, captured_bytes, 3u * sizeof(uint32_t));
 	return true;
 }
 
