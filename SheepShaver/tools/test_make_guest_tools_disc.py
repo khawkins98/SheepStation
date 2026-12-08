@@ -196,7 +196,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 2)
+        self.assertEqual(MANIFEST["disc_version"], 3)
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -249,7 +249,7 @@ class Manifest(unittest.TestCase):
         self.assertIn("Apple Menu Items", text)
 
         self.assertEqual(SYS_REPORT["name"], "Guest System Report")
-        self.assertEqual(SYS_REPORT["version"], 1)
+        self.assertEqual(SYS_REPORT["version"], 2)
         self.assertEqual(SYS_REPORT["folder"], "Guest System Report")
         self.assertEqual(SYS_REPORT["wizard_order"], 50)
         self.assertIs(SYS_REPORT["wizard_default"], False)
@@ -562,7 +562,7 @@ class Build(unittest.TestCase):
             "set-time-zone": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
-            "guest-system-report": 1,
+            "guest-system-report": 2,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
         files = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())

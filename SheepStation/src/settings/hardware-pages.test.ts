@@ -3,6 +3,7 @@ import type { VmProfile } from "../shared/ipc-types.ts";
 import { getPref } from "./prefs-cache.ts";
 import { hardwareSummary, renderHardwarePage } from "./hardware-pages.ts";
 import type { SettingsRenderContext } from "./sections.ts";
+import type { GuestToolsStatus } from "../shared/guest-tools.ts";
 
 vi.mock("./prefs-cache.ts", () => ({ getPref: vi.fn(() => ""), getPrefs: () => [] }));
 beforeAll(() => {
@@ -17,6 +18,33 @@ const context: SettingsRenderContext = { developerTools: false, mediaCheck: null
 const page = (key: string, running = false) => renderHardwarePage(mac, running, key, context);
 
 describe("focused hardware editors", () => {
+  it("offers Guest Tools in CD/DVD Settings with shared readiness and update reasons", () => {
+    const installed = { ...mac, storage_topology: "native-separate-v1" as const, newworld_boot_role: "installed" as const };
+    const status: GuestToolsStatus = {
+      available: true, unavailableReason: null, volumeName: "SheepStation Guest Tools",
+      discVersion: 2, components: [], updateAvailable: false, seenDiscVersion: null,
+      updatedComponents: [], holdingOlderDisc: false,
+    };
+    const optical = (vm = installed, running = true, guestTools = status) =>
+      renderHardwarePage(vm, running, "optical", { ...context, guestTools });
+    expect(optical()).toContain('data-action="insert-guest-tools"');
+    expect(optical()).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+    for (const html of [
+      optical({ ...installed, runtime_optical_media: "/tmp/current.iso" }),
+      optical(installed, false),
+      optical({ ...installed, exchange_disk: "/tmp/exchange.dsk" }),
+      renderHardwarePage({ ...installed, machine_target: "oldworld" }, true, "optical", { ...context, guestTools: status }),
+      optical(installed, true, { ...status, available: false, unavailableReason: "Disc unavailable in this build" }),
+      renderHardwarePage(installed, true, "optical", context),
+      renderHardwarePage(installed, true, "optical", { ...context, guestTools: null }),
+    ]) {
+      expect(html).toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+      expect(html).toContain('id="guest-tools-reason"');
+    }
+    expect(optical({ ...installed, runtime_optical_media: "/tmp/current.iso" })).toContain("Eject the current disc first.");
+    expect(optical(installed, true, { ...status, updateAvailable: true })).toContain('id="guest-tools-update"');
+  });
+
   it("keeps identity, memory and PRAM edits on distinct pages", () => {
     expect(page("general")).toContain('id="setting-name"');
     expect(page("general")).toContain("&lt;test&gt;");

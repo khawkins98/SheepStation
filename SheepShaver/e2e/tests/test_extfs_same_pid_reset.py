@@ -45,18 +45,25 @@ def test_compiled_disk_and_unit62_reset_behavior(tmp_path):
         pytest.skip("no host C++ compiler available")
 
     disk_fn = _extract_fn(DISK_CPP.read_text(), "void DiskResetGuestDriverState(bool clear_relocated_icon)")
-    unit62_fn = _extract_fn(ROM_PATCHES.read_text(), "void ns_extfs_disk_unit62_reset(void)")
+    rom_source = ROM_PATCHES.read_text()
+    unit62_fn = _extract_fn(rom_source, "void ns_extfs_disk_unit62_reset(void)")
+    owner_globals = rom_source[rom_source.index("static uint32 g_shared_owner_generation"):
+                               rom_source.index("uint32 ns_shared_disk_owner_generation")]
+    owner_requested = _extract_fn(rom_source, "bool ns_shared_disk_owner_requested(void)")
 
     harness = f"""
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <string>
 #include <vector>
+#include "extfs_unit62_state.h"
 
 typedef uint32_t uint32;
+typedef uint16_t uint16;
 typedef int16_t int16;
 typedef uint8_t uint8;
 
@@ -115,6 +122,14 @@ static time_t g_disk_classic_nw_installed_at = 0;
 static time_t g_disk_classic_nw_ready_at = 0;
 static uint32 sony_offset = 0;
 
+// Host configuration boundaries only; owner eligibility/reset is production code.
+static bool MachineProfileIsNewWorld() {{ return sony_offset == 0; }}
+static bool RomCompatIsV0228() {{ return true; }}
+static bool MachineFrontierGate(const char *) {{ return true; }}
+static const char *PrefsFindString(const char *) {{ return "owned-shared"; }}
+{owner_globals}
+{owner_requested}
+
 {disk_fn}
 
 {_extract_fn(DISK_CPP.read_text(), "static void disk_fill_volume_state(const disk_drive_info &info, DiskVolumeState *out)")}
@@ -124,6 +139,8 @@ static uint32 sony_offset = 0;
 {unit62_fn}
 
 int main() {{
+    setenv("NS_EXTFS_SINGLE_DISK_OWNER", "1", 1);
+    setenv("NS_M18_DISK_CLASSIC", "1", 1);
     // 1. NewWorld (sony_offset == 0): DiskIconAddr, drives[] status/num/to_be_mounted,
     //    and StartLib/Gestalt statics must all be cleared across same-PID Restart.
     sony_offset = 0;
@@ -144,7 +161,16 @@ int main() {{
     drives.push_back({{&dummy_fh, "/tmp/attached.dsk", 8, 0x00401000u, 1024, false, true, false}});
     drives.push_back({{nullptr, "/tmp/detached.dsk", 9, 0x00402000u, 2048, false, true, false}});
 
+    const uint32 previous_owner_generation = g_shared_owner_generation;
+    g_shared_owner_sysv = 0x0922;
+    g_shared_owner = {{NS_SHARED_OWNER_VERIFIED, previous_owner_generation, 1, 2, 3}};
+
     ns_extfs_disk_unit62_reset();
+
+    assert(g_shared_owner_generation == previous_owner_generation + 1);
+    assert(g_shared_owner_sysv == 0 && g_shared_owner.phase == NS_SHARED_OWNER_WAIT);
+    assert(g_shared_owner.generation == g_shared_owner_generation);
+    assert(!g_shared_owner.handle && !g_shared_owner.dce && !g_shared_owner.stub);
 
     assert(!disk_driver_opened);
     assert(!acc_run_called);
@@ -198,7 +224,7 @@ int main() {{
     cpp = tmp_path / "test_reset.cpp"
     exe = tmp_path / "test_reset"
     cpp.write_text(harness)
-    subprocess.run([cxx, "-std=c++17", "-Wall", "-Werror", str(cpp), "-o", str(exe)],
+    subprocess.run([cxx, "-std=c++17", "-Wall", "-Werror", "-I", str(REPO / "SheepShaver/src/include"), str(cpp), "-o", str(exe)],
                    check=True, timeout=120)
     subprocess.run([str(exe)], check=True, timeout=30)
 
@@ -215,7 +241,11 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
     hw_key_reset_fn = _extract_fn(adb_src, "static void hw_key_reset_queue(void)\n{")
     hw_key_drop_owed_fn = _extract_fn(adb_src, "static void hw_key_drop_owed_on_reset(void)\n{")
     adb_fn = _extract_fn(adb_src, "void ADBResetForRestart(void)\n{")
-    extfs_fn = _extract_fn(EXTFS_CPP.read_text(), "void ExtFSResetForRestart(void)")
+    extfs_source = EXTFS_CPP.read_text()
+    extfs_fn = _extract_fn(extfs_source, "void ExtFSResetForRestart(void)")
+    delete_state = extfs_source[extfs_source.index("struct ExtFSDeleteMount {"):
+                                extfs_source.index("static void extfs_init_locate_fcb_stub")]
+
 
     harness = f"""
 #include <cassert>
@@ -223,6 +253,7 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
 #include <cstring>
 
 typedef uint8_t uint8;
+typedef int16_t int16;
 typedef uint32_t uint32;
 typedef uint64_t uint64;
 
@@ -319,6 +350,18 @@ static FSItem *first_fs_item = nullptr;
 static FSItem *last_fs_item = nullptr;
 static char RootPath[64] = "/tmp/shared-folder";
 static bool ready = true;
+{delete_state}
+// Exercise the real reset body's observer guard and exact restart reason.
+static bool trace_enabled = false;
+static unsigned trace_stop_calls = 0;
+static bool save_trace_enabled() {{ return trace_enabled; }}
+struct ResetSaveTrace {{
+    void stop(const char *reason) {{
+        assert(trace_enabled && std::strcmp(reason, "restart") == 0);
+        ++trace_stop_calls;
+    }}
+}};
+static ResetSaveTrace save_trace;
 
 {extfs_fn}
 
@@ -401,7 +444,10 @@ int main() {{
     fs_data = 0x12345678u;
     drive_number = 5;
     next_cnid = 42;
+    extfs_delete_mount = {{7, 0x345600u, -5, 5}};
     ExtFSResetForRestart();
+    assert(extfs_delete_mount.epoch == 8);
+    assert(extfs_delete_mount.vcb == 0 && extfs_delete_mount.vref == 0 && extfs_delete_mount.drive == 0);
     assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
     assert(first_fs_item == nullptr && last_fs_item == nullptr);
 
@@ -433,6 +479,15 @@ int main() {{
     assert(first_fs_item->next == root);
     assert(root->next == nullptr);
     assert(last_fs_item == root);
+    assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
+    assert(trace_stop_calls == 0); // disabled resets must not stop the observer
+
+    trace_enabled = true;
+    ExtFSResetForRestart();
+    assert(trace_stop_calls == 1); // enabled reset stops exactly once with "restart"
+    assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
+    assert(first_fs_item == root_parent && root_parent->next == root);
+    assert(last_fs_item == root && root->next == nullptr);
     assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
 
     // Cleanup sentinels

@@ -1907,3 +1907,78 @@ bool DiskFindVolumeForRefNum(int16 refnum, int16 *drive_out, char *name, unsigne
 	}
 	return false;
 }
+
+// These observers validate the complete fields they consume, including vcbFSID
+// at +76. The older refnum observer cannot distinguish Unix from Work at -63.
+static bool disk_find_shared_volume(int16 wanted_drive, int16 refnum, bool unix_volume,
+                                   int16 *drive_out, char *name, unsigned name_size)
+{
+	if (name && name_size) name[0] = 0;
+	uint32 vcb = ns_m18_read_68k_lowmem32(0x0358);
+	for (int n = 0; n < 128 && ns_m18_queue_pointer_valid(vcb, 78); ++n) {
+		const int16 drive = (int16)ReadMacInt16(vcb + 0x48);
+		if (ns_shared_volume_matches(drive, (int16)ReadMacInt16(vcb + 0x4a),
+			ReadMacInt16(vcb + 8), ReadMacInt16(vcb + 76),
+				unix_volume ? drive : wanted_drive, refnum, unix_volume, EMULATOR_ID_2)) {
+			if (drive_out) *drive_out = drive;
+			if (name) ns_disk_read_vcb_name(vcb, name, name_size);
+			return true;
+		}
+		vcb = ReadMacInt32(vcb + qLink);
+	}
+	return false;
+}
+
+bool DiskBackendsAwaitFreshRegistration(void)
+{
+	if (disk_driver_opened) return false;
+	for (drive_vec::const_iterator info = drives.begin(); info != drives.end(); ++info)
+		if (info->fh && (info->status != 0 || info->num > 0 || info->host_window)) return false;
+	return true;
+}
+
+bool DiskRegisteredVolumesMatchRefNum(int16 refnum)
+{
+	for (drive_vec::const_iterator info = drives.begin(); info != drives.end(); ++info) {
+		if (!info->fh) continue;
+		if (info->host_window || info->num <= 0 ||
+			!ns_m18_queue_pointer_valid(info->status, SIZEOF_DrvSts)) return false;
+		uint32 dqe = ns_m18_read_68k_lowmem32(0x030a);
+		bool found = false;
+		for (int n = 0; n < 128 && ns_m18_queue_pointer_valid(dqe, dsQRefNum - dsQLink + 2); ++n) {
+			if (dqe == info->status + dsQLink &&
+				(int16)ReadMacInt16(dqe + dsQDrive - dsQLink) == info->num &&
+				(int16)ReadMacInt16(dqe + dsQRefNum - dsQLink) == refnum) {
+				found = true; break;
+			}
+			dqe = ReadMacInt32(dqe + qLink);
+		}
+		if (!found) return false;
+	}
+	return true;
+}
+
+bool DiskFindMountedVolumeForPath(const char *path, int16 refnum,
+                                 int16 *drive_out, char *name, unsigned name_size)
+{
+	DiskVolumeState state;
+	return DiskVolumeStateForPath(path, &state) && state.installed &&
+		disk_find_shared_volume(state.drive, refnum, false, drive_out, name, name_size);
+}
+
+bool DiskFindExtfsVolume(int16 *drive_out, char *name, unsigned name_size)
+{
+	int16 drive = 0;
+	if (!disk_find_shared_volume(0, DiskRefNum, true, &drive, name, name_size)) return false;
+	uint32 dqe = ns_m18_read_68k_lowmem32(0x030a);
+	for (int n = 0; n < 128 && ns_m18_queue_pointer_valid(dqe, dsQFSID - dsQLink + 2); ++n) {
+		if ((int16)ReadMacInt16(dqe + dsQDrive - dsQLink) == drive &&
+			(int16)ReadMacInt16(dqe + dsQRefNum - dsQLink) == DiskRefNum &&
+				ReadMacInt16(dqe + dsQFSID - dsQLink) == EMULATOR_ID_2) {
+			if (drive_out) *drive_out = drive;
+			return true;
+		}
+		dqe = ReadMacInt32(dqe + qLink);
+	}
+	return false;
+}

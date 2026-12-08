@@ -22,24 +22,26 @@ SRCS     = rom-inspect.cpp
 TEST     = test_rom_compat_plan
 NATIVE_PROFILE_TEST = rom-inspect-native-profile
 STUB_TEST = test_scrap_import_stub
+MOUNT_TEST = test_volume_mount_stub
 
 .PHONY: all clean run test
 
 all: rom-inspect
 
-rom-inspect: rom-inspect.cpp $(TRAMP_SRC) ../src/include/rom_decode.hpp ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
+rom-inspect: rom-inspect.cpp $(TRAMP_SRC) ../src/include/rom_decode.hpp ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/volume_mount_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ rom-inspect.cpp $(TRAMP_SRC)
 
-$(TEST): test_rom_compat_plan.cpp $(TRAMP_SRC) ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
+$(TEST): test_rom_compat_plan.cpp $(TRAMP_SRC) ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/volume_mount_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ test_rom_compat_plan.cpp $(TRAMP_SRC)
 
-$(NATIVE_PROFILE_TEST): rom-inspect.cpp $(TRAMP_SRC) ../src/include/rom_decode.hpp ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
+$(NATIVE_PROFILE_TEST): rom-inspect.cpp $(TRAMP_SRC) ../src/include/rom_decode.hpp ../src/include/rom_identity_digest.hpp ../src/include/rom_compat_plan.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/volume_mount_stub_bytes.hpp ../src/include/emul_op_catalog.h ../src/include/newworld_ram_capacity.h
 	$(CXX) $(filter-out -DROM_INSPECT_EMULATED_PPC=%,$(CXXFLAGS)) \
 		-DROM_INSPECT_EMULATED_PPC=0 $(INCLUDES) -o $@ rom-inspect.cpp $(TRAMP_SRC)
 
-test: rom-inspect $(TEST) $(NATIVE_PROFILE_TEST) $(STUB_TEST)
+test: rom-inspect $(TEST) $(NATIVE_PROFILE_TEST) $(STUB_TEST) $(MOUNT_TEST)
 	./$(TEST)
 	./$(STUB_TEST)
+	./$(MOUNT_TEST)
 	@grep -q 'rom_compat_build_stage2_slice6(decoded' rom-inspect.cpp
 	@grep -q 'rom_compat_apply_private_image(plan, decoded' rom-inspect.cpp
 	@! grep -q 'rom_compat_build_stage2_slice5(decoded' rom-inspect.cpp
@@ -49,11 +51,23 @@ test: rom-inspect $(TEST) $(NATIVE_PROFILE_TEST) $(STUB_TEST)
 	@./rom-inspect >/dev/null 2>&1; rc=$$?; test $$rc -eq 2
 
 # #3741: offline 68k model of the GetScrap staged-import replay stub.
-$(STUB_TEST): test_scrap_import_stub.cpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/emul_op_catalog.h
+$(STUB_TEST): test_scrap_import_stub.cpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/volume_mount_stub_bytes.hpp ../src/include/emul_op_catalog.h
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ test_scrap_import_stub.cpp
 
 run: rom-inspect
 	./rom-inspect $(ROM)
 
 clean:
-	rm -f rom-inspect $(TEST) $(NATIVE_PROFILE_TEST) $(STUB_TEST)
+	rm -f rom-inspect $(TEST) $(NATIVE_PROFILE_TEST) $(STUB_TEST) $(MOUNT_TEST) test_rom_cutover_manifest
+
+$(MOUNT_TEST): test_volume_mount_stub.cpp ../src/include/volume_mount_stub_bytes.hpp ../src/include/emul_op_catalog.h
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ test_volume_mount_stub.cpp
+
+# Full exact-identity/postimage guard regression; proprietary ROMs stay external.
+# Usage: make test-cutover-manifests ROMS='"/path/to/ROM" ...'
+.PHONY: test-cutover-manifests
+test-cutover-manifests: test_rom_cutover_manifest
+	./test_rom_cutover_manifest $(ROMS)
+
+test_rom_cutover_manifest: test_rom_cutover_manifest.cpp $(TRAMP_SRC) ../src/include/rom_compat_plan.hpp ../src/include/trampoline_loader.h ../src/include/emul_op_catalog.h ../src/include/volume_mount_stub_bytes.hpp ../src/include/newworld_nk_layout.h ../src/include/rom_decode.hpp ../src/include/rom_identity_digest.hpp ../src/include/adb_hle_callback_bytes.hpp ../src/include/scrap_import_stub_bytes.hpp ../src/include/newworld_ram_capacity.h
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ test_rom_cutover_manifest.cpp $(TRAMP_SRC)

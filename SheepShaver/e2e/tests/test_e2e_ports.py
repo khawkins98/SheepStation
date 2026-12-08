@@ -284,7 +284,8 @@ def test_ports_cli_holds_flock_across_child_and_propagates_exit_code(wd_root, tm
     assert _lock_is_free(wd_root, port), "lock remained held after CLI exited"
 
 
-def test_ports_cli_forwards_sigterm_and_releases_lock(wd_root, tmp_path):
+@pytest.mark.parametrize("publication_delay", [0, 0.15])
+def test_ports_cli_forwards_sigterm_and_releases_lock(wd_root, tmp_path, publication_delay):
     ready = tmp_path / "ready"
     got_sigterm = tmp_path / "sigterm"
     child_script = tmp_path / "wait_child.py"
@@ -295,13 +296,20 @@ def test_ports_cli_forwards_sigterm_and_releases_lock(wd_root, tmp_path):
         "    Path(sys.argv[2]).write_text('term')\n"
         "    raise SystemExit(143)\n"
         "signal.signal(signal.SIGTERM, on_term)\n"
-        "Path(sys.argv[1]).write_text(os.environ['TAURI_WEBDRIVER_PORT'])\n"
+        # Existence must certify complete content: CI observed the empty file
+        # between write_text's create and write. Delay that boundary deliberately.
+        "ready = Path(sys.argv[1])\n"
+        "pending = ready.with_suffix('.tmp')\n"
+        "with pending.open('w') as stream:\n"
+        "    time.sleep(float(sys.argv[3]))\n"
+        "    stream.write(os.environ['TAURI_WEBDRIVER_PORT'])\n"
+        "pending.replace(ready)\n"
         "time.sleep(30)\n"
     )
     e2e_dir = Path(__file__).resolve().parents[1]
     wrapper = subprocess.Popen(
         [sys.executable, "-m", "sse2e.ports", "--", sys.executable, str(child_script),
-         str(ready), str(got_sigterm)],
+         str(ready), str(got_sigterm), str(publication_delay)],
         env={**os.environ, "PYTHONPATH": str(e2e_dir)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

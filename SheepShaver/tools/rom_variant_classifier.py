@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """ROM Variant Classifier Tool (#436 v02.13 derivation witness).
 
-Audits arbitrary NewWorld Mac OS ROM files against the 87 planned compatibility
+Audits arbitrary NewWorld Mac OS ROM files against the 88 planned compatibility
 sites, categorizing every site into Category (a) exact match, Category (b) derived,
 Category (c) drifted/unmapped, or Category (d) non-derivable.
 
 Produces versioned, deterministic JSON reports (schema_version: "issue436-slice1-v1").
 
 Exit codes:
-  0: Admitted ROM (100% 87/87 matched, valid admission manifest)
+  0: Admitted ROM (100% 88/88 matched, valid admission manifest)
   5: Valid NewWorld ROM, but un-admitted (drifted/unmapped sites present)
   1 or 2: Input error (file missing, empty, truncated, or undecodable)
 """
@@ -273,7 +273,7 @@ def classify_rom_file(rom_path: Path, output_json: bool = False, json_out_path: 
                     "status": "matched" if cat in ("a", "b") else ("missing" if diff == "missing-site" else ("non-derivable" if cat == "d" else "drifted")),
                 })
 
-    total_sites = 87
+    total_sites = len(site_details)
     matched_sites = cat_a + cat_b
     coverage_percent = round((matched_sites / float(total_sites)) * 100.0, 2)
 

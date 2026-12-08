@@ -58,7 +58,8 @@ import {
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
 import { guestToolsInsertedMessage, guestToolsReadiness, type GuestToolsStatus } from "./shared/guest-tools.ts";
-import { ConsoleResizeCoordinator, resizeInProgress, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
+import { ConsoleResizeCoordinator, ConsoleResizeSessions, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
+import { GuestScreenObservations } from "./shared/guest-screen.ts";
 import { renderDisclosure } from "./shared/disclosure.ts";
 import { JIT_CACHE_NOTICE, shouldShowJitCacheNotice } from "./shared/jit-cache-notice.ts";
 import {
@@ -287,10 +288,10 @@ const sdl3CpuPctByVm = new Map<string, number>();
 const sdl3LastChromeJsonByVm = new Map<string, string>();
 const sdl3WindowTitleByVm = new Map<string, string>();
 const sdl3RestoredFrameVms = new Set<string>();
-const sdl3ResizeCoordinators = new Map<string, ConsoleResizeCoordinator>();
+const sdl3ResizeSessions = new ConsoleResizeSessions();
 const sdl3ResizeStateByVm = new Map<string, DisplayResizeState | null>();
-const sdl3LastRequestedDisplaySize = new Map<string, string>();
-const sdl3FrontAppInFlight = new Set<string>();
+const sdl3GuestScreens = new GuestScreenObservations();
+const sdl3FrontAppInFlight = new Map<string, symbol>();
 const sdl3ClosePendingVms = new Set<string>();
 let isAssistantWindow = false;
 let assistantCloseAuthorized = false;
@@ -941,6 +942,7 @@ function loadDiscTitles(): DiscTitleRecord {
 /** `guest_tools_status` per Mac: which components apply, and whether this build has the disc. */
 const guestToolsStatusByVm = new Map<string, GuestToolsStatus>();
 const guestToolsStatusSeq = new Map<string, number>();
+const sdl3GuestToolsStatusPending = new Set<string>();
 
 /** Ask the backend once per Mac per render cycle that needs it; re-render when it answers. */
 async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<GuestToolsStatus | null> {
@@ -1893,7 +1895,7 @@ function renderLibrary(): string {
         </div>
         ${recovery.trim() ? `<div class="library-recovery">${recovery}</div>` : ""}
       </div>
-      <div class="cc-detail">
+      <div class="cc-detail${selected && runningVmIds.has(selected.id) ? " cc-detail--running" : ""}" data-scroll-key="${selected ? escapeAttr(selected.id) : ""}">
         <div class="cc-toolbar" role="toolbar" aria-label="Library tools"><button class="btn btn-secondary" data-action="wizard"${blockedWhenNoEngine()}>New Mac…</button></div>
         ${renderDetailPane()}
         <div class="library-utilities" role="toolbar" aria-label="Library utilities">
@@ -1965,7 +1967,7 @@ function renderDetailPane(): string {
           : ""}
         ${canWorkDisk ? `<button class="btn btn-secondary" data-action="work-disk-attach" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
-        <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Stage Software…</button>
+        <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>
       </div>
     </section>`;
 }
@@ -1982,7 +1984,8 @@ function renderBootMediaStatus(): string {
   const creating = wizardState.targetDiskMode === "create";
   if (!wizardState.mediaDetail) return bootMediaPrompt(creating);
   if (wizardState.mediaReady === false) {
-    const refusal = describeMediaRefusal(wizardState.mediaDetail);
+    const refusal = describeMediaRefusal(wizardState.mediaDetail,
+      wizardState.targetDiskMode === "existing" ? "import" : "installer");
     return `<strong>${escapeHtml(refusal.headline)}</strong>
       <p class="media-refusal__guidance">${escapeHtml(refusal.guidance)}${refusal.linkGuide
         ? ` <a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Which installer works?</a>`
@@ -2495,6 +2498,9 @@ function saveConsoleWindowState(vmId: string, state: ConsoleWindowState) {
 }
 
 function showConsoleResizeConfirmation(plan: DisplayResizeState, signal: AbortSignal): Promise<boolean | DisplayResizeChoice | "browse"> {
+  // Focus preparation can finish after Restart disposed this owner. Do not let
+  // an aborted modal replace a newer run's dialog with the same DOM id.
+  if (signal.aborted) return Promise.resolve(false);
   const choices = plan.choices?.length ? plan.choices : [{ width: plan.targetWidth, height: plan.targetHeight, bits: plan.targetBits ?? 0 }];
   let selected = choices.find((c) => c.width === plan.targetWidth && c.height === plan.targetHeight) ?? choices[0];
   const submit = (shell: ModalShell<boolean | DisplayResizeChoice | "browse">) => {
@@ -2648,10 +2654,14 @@ async function captureSdl3WindowFrame(vmId: string): Promise<void> {
 }
 
 async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
-  if (sdl3FrontAppInFlight.has(vm.id) || !runningVmIds.has(vm.id)) return;
-  sdl3FrontAppInFlight.add(vm.id);
+  if (!runningVmIds.has(vm.id)) return;
+  const generation = sdl3GuestScreens.token(vm.id);
+  if (sdl3FrontAppInFlight.get(vm.id) === generation) return;
+  sdl3FrontAppInFlight.set(vm.id, generation);
   try {
     const raw = await invoke<string>("rpc_ui_snapshot", { id: vm.id });
+    if (!runningVmIds.has(vm.id) || !sdl3GuestScreens.isCurrent(vm.id, generation)) return;
+    sdl3GuestScreens.observe(vm.id, generation, raw);
     const frontApp = parseUiSnapshotFrontApp(raw);
     const prevFront = consoleFrontAppByVm.get(vm.id) ?? null;
     consoleFrontAppByVm.set(vm.id, frontApp);
@@ -2668,7 +2678,7 @@ async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
   } catch {
     // RPC may still be initializing or shutting down; retain safe state.
   } finally {
-    sdl3FrontAppInFlight.delete(vm.id);
+    if (sdl3FrontAppInFlight.get(vm.id) === generation) sdl3FrontAppInFlight.delete(vm.id);
   }
 }
 
@@ -2698,7 +2708,7 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
     }
     if (decision === "shutdown") {
       await invoke("request_guest_shutdown", { id: vm.id });
-      showToast("Asking Mac OS to shut down…", "info", 4000);
+      showToast("Shut down requested…", "info", 4000);
       return;
     }
     if (decision === "force-stop") {
@@ -2725,6 +2735,15 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   if (!runningVmIds.has(vmId)) return;
   const vm = vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
+  // Native menus also need status when Settings and the parent device menu have
+  // never been opened. Pending status uses the shared disabled/checking state.
+  if (!guestToolsStatusByVm.has(vm.id) && !sdl3GuestToolsStatusPending.has(vm.id)) {
+    // A slow status RPC must not be superseded by every chrome poll. A failed
+    // lookup clears this marker so the next poll can try again.
+    sdl3GuestToolsStatusPending.add(vm.id);
+    void refreshGuestToolsStatus(vm.id, false).finally(() => sdl3GuestToolsStatusPending.delete(vm.id));
+  }
+  const guestTools = guestToolsReadinessFor(vm);
   const writableSupported = writableVolumesFor(vm.id)?.supported ?? false;
   const deviceView = {
     running: true,
@@ -2734,11 +2753,9 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   };
   const reason = (kind: DeviceKind) =>
     deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
-  const saved = loadConsoleWindowState(vm.id);
-  const lastSize = sdl3LastRequestedDisplaySize.get(vm.id);
-  const resLabel = lastSize
-    ? lastSize.replace("x", "×")
-    : (saved ? `${saved.width}×${saved.height}` : "Display");
+  // Host viewport and resize proposal dimensions are not guest geometry. The
+  // existing snapshot poll also follows changes made in guest Monitors directly.
+  const resLabel = sdl3GuestScreens.label(vm.id);
   const openMacs = [...runningVmIds]
     .map((candidateId) => vms.find((candidate) => candidate.id === candidateId))
     .filter((candidate): candidate is VmProfile => Boolean(candidate))
@@ -2753,8 +2770,11 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     can_restart: canRestartMac(vm),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
     has_disc: Boolean(vm.runtime_optical_media),
-    optical_label: vm.runtime_optical_media ? fileName(vm.runtime_optical_media) : null,
+    optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
+    guest_tools_enabled: guestTools.enabled,
+    guest_tools_update_available: guestTools.updateAvailable ?? false,
+    guest_tools_reason: guestTools.reason,
     can_use_writable_volumes: writableSupported,
     has_work_disk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
     work_disk_on_the_mac: Boolean(workDiskVolume(vm.id)?.present),
@@ -2772,30 +2792,37 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   }
 }
 
-function handleSdl3ResizeRequested(vmId: string, width: number, height: number): void {
-  if (!runningVmIds.has(vmId) || sdl3ResolutionLocked.has(vmId)) return;
-  let controller = sdl3ResizeCoordinators.get(vmId);
-  if (!controller) {
-    controller = new ConsoleResizeCoordinator({
+async function handleSdl3ResizeRequested(vmId: string, width: number, height: number, browse = false): Promise<void> {
+  if (!mayRequestDisplayResize(runningVmIds.has(vmId), sdl3ResolutionLocked.has(vmId), browse)) return;
+  const existing = sdl3ResizeSessions.get(vmId);
+  if (existing) { existing.request(width, height, browse); return; }
+  // Bind once at coordinator creation, not on each physical drag. Restart
+  // disposes this owner, so the next request must acquire a fresh run identity.
+  const token = sdl3ResizeSessions.beginRequest(vmId);
+  let runId: number;
+  try {
+    const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
+    runId = runs[vmId]?.runId;
+  } catch { return; }
+  if (!mayRequestDisplayResize(runningVmIds.has(vmId), sdl3ResolutionLocked.has(vmId), browse)) return;
+  const controller = sdl3ResizeSessions.forRun(vmId, token, runId, () =>
+    new ConsoleResizeCoordinator({
       rpc: async (action, ticket, w = 0, h = 0) =>
         parseDisplayResizeState(await invoke<string>("rpc_display_resize", { id: vmId, action, ticket, width: w, height: h })),
       unchanged: (state) => {
         if (state.viewportWidth === state.currentWidth && state.viewportHeight === state.currentHeight) return;
         showToast(
-          `Mac resolution unchanged (${state.currentWidth} × ${state.currentHeight}). Choose another size in Mac Settings → Display.`,
+          `Mac resolution unchanged (${state.currentWidth} × ${state.currentHeight}). Use Display & Resolution to choose another size.`,
           "info",
           5000,
         );
       },
-      current: () => runningVmIds.has(vmId),
+      current: () => runningVmIds.has(vmId) && sdl3ResizeSessions.isCurrent(vmId, runId),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       update: (state) => {
         if (state) sdl3ResizeStateByVm.set(vmId, state);
         else sdl3ResizeStateByVm.delete(vmId);
         updateSdl3ResizePresentation(vmId, state);
-        if (state && (state.phase === "complete" || state.phase === "idle")) {
-          sdl3LastRequestedDisplaySize.set(vmId, `${state.currentWidth}x${state.currentHeight}`);
-        }
       },
       fail: (message) => showToast(message.replace(/^Error: /, ""), "error"),
       askApproval: async (plan, signal) => {
@@ -2805,18 +2832,26 @@ function handleSdl3ResizeRequested(vmId: string, width: number, height: number):
         await thisWindow.show().catch(() => {});
         await thisWindow.unminimize().catch(() => {});
         await thisWindow.setFocus().catch(() => {});
-        const approved = await showConsoleResizeConfirmation(plan, signal);
-        const keepsCurrent = typeof approved === "object"
-          && approved.width === plan.currentWidth && approved.height === plan.currentHeight;
-        if ((!approved || keepsCurrent) && sdl3LastRequestedDisplaySize.get(vmId) === `${plan.viewportWidth}x${plan.viewportHeight}`) {
-          sdl3LastRequestedDisplaySize.delete(vmId);
-        }
-        return approved;
+        return showConsoleResizeConfirmation(plan, signal);
       },
-    });
-    sdl3ResizeCoordinators.set(vmId, controller);
+    }));
+  controller?.request(width, height, browse);
+}
+
+async function chooseSdl3Resolution(vmId: string): Promise<void> {
+  if (!runningVmIds.has(vmId)) return;
+  const generation = sdl3GuestScreens.token(vmId);
+  try {
+    // Viewport is proposal context only. Browse still requires a fresh driver
+    // catalogue, explicit confirmation and authentic DMEnd completion.
+    const frame = await invoke<WindowFrame>("get_vm_window_frame", { id: vmId });
+    if (!runningVmIds.has(vmId) || !sdl3GuestScreens.isCurrent(vmId, generation)) return;
+    await handleSdl3ResizeRequested(vmId, frame.width, frame.height, true);
+  } catch {
+    if (runningVmIds.has(vmId) && sdl3GuestScreens.isCurrent(vmId, generation)) {
+      showToast("The Mac's display is not available yet. Try again after its desktop appears.", "error");
+    }
   }
-  controller.request(width, height);
 }
 
 async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<void> {
@@ -2886,7 +2921,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       triggerVmAction("toggle-sdl3-resolution-lock", vmId);
       return;
     case "view.resolution":
-      await openMacSettings(vmId, "display");
+      await chooseSdl3Resolution(vmId);
       return;
     case "view.fullscreen":
     case "toggle_fullscreen":
@@ -2908,7 +2943,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "mac.shutdown":
       try {
         await invoke("request_guest_shutdown", { id: vmId });
-        showToast("Asking Mac OS to shut down…", "info", 4000);
+        showToast("Shut down requested…", "info", 4000);
       } catch (err) {
         showToast(`Could not shut down this Mac: ${String(err)}`, "error", 8000);
       }
@@ -2958,6 +2993,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       selectedVmId = vmId;
       await bringLibraryWindowToFront();
       triggerVmAction("show-catalog", vmId);
+      return;
+    case "devices.optical.guesttools":
+      selectedVmId = vmId;
+      await bringLibraryWindowToFront();
+      await insertGuestTools(vmId);
       return;
     case "devices.stage":
     case "devices.insertfolder":
@@ -3013,7 +3053,7 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       await handleSdl3CloseRequested(id);
       break;
     case "resize_requested":
-      handleSdl3ResizeRequested(id, event.width, event.height);
+      await handleSdl3ResizeRequested(id, event.width, event.height);
       break;
     case "files_dropped":
       await handleSdl3FilesDropped(id, event.paths);
@@ -3117,7 +3157,7 @@ async function refreshVdeLaunchReport(id: string): Promise<void> {
 }
 
 function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
-  const discLabel = vm.runtime_optical_media ? fileName(vm.runtime_optical_media) : "No disc inserted";
+  const discLabel = vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc inserted";
   const activityAttrs = (kind: "system" | "exchange" | "optical") => {
     const saved = consoleDeviceActivitySnapshot.get(`${vm.id}:${kind}`);
     const events = saved?.events ?? 0;
@@ -3363,13 +3403,14 @@ function render() {
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
-  // Polls can rebuild Settings while someone reads a long page. Preserve each
-  // independent scroller; reset the editor only when its selected section changes.
+  // Polls rebuild Settings and the running Mac's long control column. Preserve each
+  // independent scroller; reset when its selected section or Mac changes.
   // Restoring the old legacy .settings-content alone missed the new hardware pane.
-  const scrollPositions = [".settings-content", ".console-settings__nav", ".console-settings__pane", ".cc-list"]
+  const scrollPositions = [".settings-content", ".console-settings__nav", ".console-settings__pane", ".cc-list", ".cc-detail"]
     .map((selector) => {
       const node = document.querySelector<HTMLElement>(selector);
-      return { selector, top: node?.scrollTop ?? 0, section: node?.dataset.settingsSection };
+      return { selector, top: node?.scrollTop ?? 0, section: node?.dataset.settingsSection,
+        key: node?.dataset.scrollKey };
     });
   switch (currentView) {
     case "library":
@@ -3390,7 +3431,9 @@ function render() {
   // Before focus restore, so the focus() below (preventScroll) is not fighting a later jump.
   for (const saved of scrollPositions) {
     const pane = document.querySelector<HTMLElement>(saved.selector);
-    if (pane && pane.dataset.settingsSection === saved.section) pane.scrollTop = saved.top;
+    if (pane && pane.dataset.settingsSection === saved.section && pane.dataset.scrollKey === saved.key) {
+      pane.scrollTop = saved.top;
+    }
   }
   void syncMacMenu();
   syncAdmissionCountdown();
@@ -4690,7 +4733,7 @@ async function handleAction(e: Event) {
           await requestGuestRestart(powerVm.id);
         } else if (decision === "shutdown") {
           await invoke("request_guest_shutdown", { id });
-          showToast("Classic Mac OS is shutting down…", "info", 5000);
+          showToast("Shut down requested…", "info", 5000);
         } else if (await askConfirm({
           id: "force-stop-confirm",
           title: `Force Stop “${powerVm.name}”?`,
@@ -4877,7 +4920,7 @@ async function handleAction(e: Event) {
       // action did nothing at all for a New World Mac.
       try {
         await invoke("request_guest_shutdown", { id });
-        showToast("Asking Mac OS to shut down…", "info", 4000);
+        showToast("Shut down requested…", "info", 4000);
         render();
       } catch (err) {
         console.error("Failed to request guest shutdown:", err);
@@ -6292,10 +6335,9 @@ const runningPoller = new RunningPoller({
       sdl3LastChromeJsonByVm.delete(id);
       sdl3WindowTitleByVm.delete(id);
       sdl3RestoredFrameVms.delete(id);
-      sdl3ResizeCoordinators.get(id)?.dispose();
-      sdl3ResizeCoordinators.delete(id);
+      sdl3ResizeSessions.clear(id);
       sdl3ResizeStateByVm.delete(id);
-      sdl3LastRequestedDisplaySize.delete(id);
+      sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
       consoleActivityLastByVm.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
@@ -6580,7 +6622,7 @@ function showConsoleCloseDecision(
 async function requestGuestRestart(id: string): Promise<void> {
   const runId = await invoke<number>("request_guest_restart", { id });
   if (id) guestVmRuntimeStatusByVm.restartPending(id, runId);
-  showToast("Classic Mac OS is restarting…", "info", 5000);
+  showToast("Restart requested…", "info", 5000);
 }
 
 function showConsolePowerDecision(vm: VmProfile, opener?: HTMLElement | null): Promise<ConsolePowerDecision> {
@@ -7235,8 +7277,15 @@ async function init() {
     render();
   });
   listen("vm-samepid-restarted", async (event) => {
+    const payload = event.payload as { id?: string; runId?: number };
+    if (payload?.id) {
+      try {
+        const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
+        sdl3ResizeSessions.restarted(payload, runs[payload.id]?.runId);
+      } catch { /* Without current owner identity, retain the engine's fail-closed refusal. */ }
+    }
     await handleLibrarySamePidRestart(
-      event.payload as { id?: string; runId?: number },
+      payload,
       selectedVmId,
       {
         refreshLaunchTimes,
@@ -7255,6 +7304,7 @@ async function init() {
 
   listen<{ id?: string; launchId?: number }>("vm-process-started", (event) => {
     const { id, launchId } = event.payload ?? {};
+    if (id && typeof launchId === "number") sdl3GuestScreens.begin(id);
     if (id && typeof launchId === "number" && vdeLaunchNoticeFor(id).observe({ launchId, detail: null }) && currentView === "library" && selectedVmId === id) {
       render();
     }

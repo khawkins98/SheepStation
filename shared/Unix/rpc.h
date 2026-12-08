@@ -102,7 +102,9 @@ extern int rpc_method_remove_callbacks(rpc_connection_t *connection, const rpc_m
 extern int rpc_method_invoke(rpc_connection_t *connection, int method, ...);
 extern int rpc_method_wait_for_reply(rpc_connection_t *connection, ...);
 extern int rpc_method_get_args(rpc_connection_t *connection, ...);
+extern int rpc_method_get_no_args(rpc_connection_t *connection);
 extern int rpc_method_get_optional_string_arg(rpc_connection_t *connection, char **ret);
+extern int rpc_method_get_ascii_arg(rpc_connection_t *connection, char *out, int capacity);
 extern int rpc_method_send_reply(rpc_connection_t *connection, ...);
 extern int rpc_method_send_ack(rpc_connection_t *connection);
 extern int rpc_peer_is_same_uid(rpc_connection_t *connection);
@@ -195,6 +197,7 @@ enum {
   RPC_METHOD_INPUT_POINTER    = 56, // (int32 x, int32 y) -> ACK
   RPC_METHOD_INPUT_BUTTON     = 57, // (int32 button [0=left,1=right,2=middle], int32 down [0|1]) -> ACK
   RPC_METHOD_INPUT_KEY        = 58, // (int32 mac_keycode [0..0x7f], int32 down [0|1]) -> ACK
+  RPC_METHOD_EXTFS_SAVE_TRACE = 59, // (string arm:<nonce>:<leaf>|status:<nonce>|stop:<nonce>) -> JSON + ACK
 };
 
 // C2.0: server-side connection for receiving launcher commands

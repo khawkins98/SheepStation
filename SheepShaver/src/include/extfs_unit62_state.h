@@ -162,6 +162,79 @@ static inline bool ns_unit62_verdict_leaves_extfs_unbacked(NsUnit62Verdict v)
 	       v == NS_UNIT62_REFUSE_UTABLE;
 }
 
+/* Default-off single-owner experiment. Identity WAIT is distinct from OFF: the
+	* caller must not publish Unix or select the old high-slot route while OS identity
+	* is unresolved. No member below claims that a trap or queue publication succeeded. */
+enum NsSharedOwnerPhase {
+	NS_SHARED_OWNER_OFF, NS_SHARED_OWNER_WAIT, NS_SHARED_OWNER_INSTALLING,
+	NS_SHARED_OWNER_VERIFIED, NS_SHARED_OWNER_FAILED
+};
+
+static inline NsSharedOwnerPhase ns_shared_owner_scope(bool gate, bool newworld,
+	bool exact_rom, bool extfs, bool classic_armed, bool unit62_policy, uint16_t sysv)
+{
+	if (!gate || !newworld || !exact_rom || !extfs || !classic_armed || !unit62_policy)
+		return NS_SHARED_OWNER_OFF;
+	if (sysv == 0) return NS_SHARED_OWNER_WAIT;
+	return sysv == 0x0922 ? NS_SHARED_OWNER_VERIFIED : NS_SHARED_OWNER_OFF;
+}
+
+struct NsSharedOwnerRecord {
+	NsSharedOwnerPhase phase;
+	uint32_t generation, handle, dce, stub;
+};
+
+static inline bool ns_shared_owner_matches(const NsSharedOwnerRecord &r,
+	uint32_t generation, uint32_t handle, uint32_t dce, uint32_t stub,
+	int16_t refnum, bool opened)
+{
+	return r.phase == NS_SHARED_OWNER_VERIFIED && r.generation == generation &&
+		r.handle != 0 && r.dce != 0 && r.stub != 0 && r.handle == handle &&
+		r.dce == dce && r.stub == stub && refnum == -63 && opened;
+}
+
+/* Device Manager DCE: capabilities occupy the high byte; dOpened/dRAMBased
+ * are bits 5/6 of the low byte (macos_util.h). DiskControl(1) clears the
+ * 0x2000 periodic-action bit, so it is deliberately not part of this mask.
+ * drvrActive (0x80) changes during dispatch and is not ownership evidence. */
+static inline bool ns_shared_owner_dce_flags(uint16_t flags, uint16_t installed_flags)
+{
+ return (flags & 0x4f00) == (installed_flags & 0x4f00) &&
+  (flags & 0x0020) != 0 && (flags & 0x0040) == 0;
+}
+
+static inline bool ns_shared_owner_open_admit(bool same_generation, int16_t trap_error,
+	int16_t io_error, int16_t opened_refnum, bool opened, bool identity, bool backends)
+{
+	return same_generation && trap_error == 0 && io_error == 0 &&
+		opened_refnum == -63 && opened && identity && backends;
+}
+
+static inline bool ns_shared_owner_begin(NsSharedOwnerRecord &r, uint32_t generation)
+{
+	if (r.phase != NS_SHARED_OWNER_WAIT || r.generation != generation) return false;
+	r.phase = NS_SHARED_OWNER_INSTALLING;
+	return true;
+}
+
+static inline bool ns_shared_owner_finish(NsSharedOwnerRecord &r, uint32_t generation, bool ok)
+{
+	if (r.generation != generation || r.phase != NS_SHARED_OWNER_INSTALLING) return false;
+	r.phase = ok ? NS_SHARED_OWNER_VERIFIED : NS_SHARED_OWNER_FAILED;
+	return true;
+}
+
+/* Match a mounted volume by its actual drive as well as driver. Unix and Work
+	* deliberately share -63 in the experiment; queue order must not select a sibling. */
+static inline bool ns_shared_volume_matches(int16_t drive, int16_t refnum,
+	uint16_t signature, uint16_t fsid, int16_t expected_drive,
+	int16_t expected_refnum, bool unix_volume, uint16_t extfs_fsid)
+{
+	return drive > 0 && drive == expected_drive && refnum == expected_refnum &&
+		(signature == 0x4244 || signature == 0x482b) &&
+		(unix_volume ? fsid == extfs_fsid : fsid != extfs_fsid);
+}
+
 /* ---------------------------------------------------------------------------
  * .Disk call census.  Counts every Prime/Control/Status the host .Disk backend answers,
  * keyed by (kind, ioVRefNum, csCode, result).  Prime rows use csCode 0 = read, 1 = write.

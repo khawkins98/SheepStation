@@ -2352,14 +2352,14 @@ describe("SheepStation packaged WebView", () => {
       await browser.waitUntil(async () => {
         restartToastText = await browser.execute(() => [...document.querySelectorAll("#toast-container .toast")]
           .map((toast) => toast.textContent || "").join("\n"));
-        return restartToastText.includes("Classic Mac OS is restarting") ||
+        return restartToastText.includes("Restart requested") ||
           restartToastText.includes("Could not apply the power action");
       }, {
         timeout: 5_000,
         interval: 50,
         timeoutMsg: "Console Restart did not report its supervisor request result",
       });
-      expect(restartToastText).toContain("Classic Mac OS is restarting");
+      expect(restartToastText).toContain("Restart requested");
 
       // WHY split these waits: accepting the click or publishing another log is
       // not proof that Classic Mac OS consumed Restart. The run must first record

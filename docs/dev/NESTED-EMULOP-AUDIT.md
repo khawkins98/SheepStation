@@ -37,6 +37,21 @@ certify their measured snapshot. See [storage #3770](https://github.com/khawkins
 [New Classic Ethernet #3767](https://github.com/khawkins98/NewSheep/pull/3767)
 and [SheepSSL #3725](https://github.com/khawkins98/NewSheep/pull/3725).
 
+## Runtime mount continuation prototype (2026-12-07)
+
+The exact v02.28 runtime mount path now stages `PBMountVol` into a separate
+[guest stub](../../SheepShaver/src/include/volume_mount_stub_bytes.hpp) after a
+depth-1 idle EmulOp returns. Guest allocation and disposal also run there; host
+callbacks only fill the drive field, record the trap result, and restore the
+saved continuation. Request and boot-generation ownership protect the mailbox
+across host timeout and Restart. Other volume verbs and driver installation
+retain their nested calls and the classifications below.
+
+Offline byte-model, lifecycle and ROM-plan checks cover this prototype. Live
+VM-on/off mount, file access and Restart/shutdown acceptance remains
+**UNMEASURED**. The measured async `_Read` wait does not identify its completion
+producer or establish an IRQ root cause.
+
 ## Source classifications
 
 “Resident” describes calls expected to return without allocation or a wait in the

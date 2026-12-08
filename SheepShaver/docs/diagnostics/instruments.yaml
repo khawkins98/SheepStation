@@ -1172,6 +1172,32 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_EXTFS_SAVE_TRACE"
+    source_anchor: "shared/extfs.cpp"
+    purpose: "Literal-1, default-off, host-only ExtFS save investigation. Dedicated same-UID RPC 59 accepts at most 63 exact-byte ASCII payload bytes (no embedded NUL; malformed draining is not duration-bounded) before one arm per process; the owned client supplies a nonce and expected leaf. A fixed 120-second window admits at most 16 WD/volume calls, 128 mutation calls and 8 distinct unclassified selector calls (no PB decode), paired at the admitted OP_EXTFS_HFS boundary with nested IDs, return error and result-writeback status. New guest reads require XLATE-on and actual HOST_REGION/TRANSLATED admission, never compatibility flat success. Records selector-specific fields, actual volume/directory resolution, exact-root versus nested resolved-path classification, create/write/remove/rename results and refnums; never logs document contents, names or host paths. See docs/dev/EXTFS-SAVE-TRACE.md."
+    default: "0; only literal 1 permits an explicit RPC arm"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[EXTFS-SAVE]"
+    output_marker_source_file: "shared/include/extfs_save_trace.h"
+    lane_visibility: "Admitted OP_EXTFS_HFS entries and their nested ExtFS helpers after explicit arm; first arrival includes unclassified selectors. Host RPC control performs no guest execution."
+    blind_to: "File Manager calls routed elsewhere, rejected EmulOp stacks, Standard File reply state, pre-arm calls, expired or overflowing windows; no trace alone is not evidence that the guest issued no save."
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "armed token=N; first-arrival; entry id/parent/selector; fixed numeric fields; result/writeback; summary arrivals/history/mutations/overflow/unmatched/pending/expired"
+  - name: "NS_EXTFS_SINGLE_DISK_OWNER"
+    source_anchor: "SheepShaver/src/rom_patches.cpp"
+    purpose: "Single-owner .Disk mode for NewWorld v02.28 and detected Mac OS 9.2.2, configured ExtFS, an already armed supplementary classic driver, and enabled unit-62 policy. Installs and verifies one .Disk owner at unit 62 before publishing Unix; startup and runtime Work share this owner. Waits for system identity, refuses partial installation or changed ownership without retry, and resets registration witnesses on same-PID Restart. The standalone engine remains default-off. The SheepStation app launch path enables NS_EXTFS_SINGLE_DISK_OWNER=1 for qualified installed native Coherent shared-folder boots using the 9.2.2/v02.28 target contract (including historical missing/empty optional targets), preserving explicit per-launch and inherited opt-outs; live default-path acceptance is to be verified on the rebuilt app. See docs/dev/SHARED-FOLDER-SINGLE-OWNER.md."
+    default: "0; only literal 1 enables"
+    output_marker: "[EXTFS-SINGLE-OWNER]"
+    output_marker_source_file: null
+    lane_visibility: null
+    blind_to: "No live guest acceptance established by the offline fixtures."
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "INSTALLING / VERIFIED / FAILED generation=N; Unix PUBLISHED only after actual matching VCB and DQE."
   - name: "NS_EXTFS_DISK_UNIT62"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
     purpose: "[#1650](https://github.com/khawkins98/NewSheep/issues/1650) fix gate: on NewWorld, once ExtFS has mounted and Unit Table slot 62 is empty, install and open the HLE `.Disk` driver at DiskRefNum (-63) from the idle seam, restoring upstream's invariant that ExtFS's drive-queue refNum names a live driver. Refused unless the `.Disk` backend holds no drives and the [#1010](https://github.com/khawkins98/NewSheep/issues/1010) supplementary install is not armed. Also arms the `.Disk` call census printed at exit. Graduated NewWorld-default selector since [#1858](https://github.com/khawkins98/NewSheep/issues/1858) (MachineFrontierGate; paravirtual off): absent/empty = on for NewWorld, `0`/`off`/`false`/`no` = off. Off also disarms NS_LOWMEM_ZERO_CANONICAL, which requires it ([#1909](https://github.com/khawkins98/NewSheep/issues/1909))."
@@ -1330,14 +1356,26 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_NATIVE_POINTER_TRACE"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Literal-1, default-off native absolute SDL-to-USB provenance diagnostic. Scoped thread-local native sequence/window/device/event time is consumed by the ordinary USB route, and a fixed sink records already-sampled RawMouse, actual motion/button report bytes only after complete successful DMA, and later RawMouse samples. Capture has separate motion/other-commit, post-motion/other, changed/periodic/unknown budgets and final drop counts; up to 8 native targets, 500 architectural USB frames each, 800 rows total. Duplicate same-target native events never renew the window; untagged/relative/fallback/reset/port events end attribution. No input, button, report or guest-memory behavior is changed. See docs/dev/POINTER-INPUT-TRACE.md."
+    default: "off; only literal 1 enables"
+    output_marker: "[NATIVE-POINTER]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "Native absolute SDL dispatch into a configured NewWorld USB mouse; sampled under the OHCI region lock, printed outside it from periodic SDL service and exit"
+    blind_to: "No causal proof for individual packet origins or guest application click handling; relative/ADB/VNC/RPC routes are not native-target trials; unreadable samples, absent commits, exhausted budgets and stopped clocks do not prove zero motion"
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "target/sample/commit/duplicate/final records plus bounded summary; post_motion requires an actual committed motion packet and a later sampler invocation"
   - name: "NS_HOST_INPUT_TRACE"
     source_anchor: "shared/SDL/video_sdl3.cpp"
-    purpose: "Native SDL keyboard/mouse receipt, excluding synthetic VNC events"
-    default: null
-    output_marker: null
+    purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff, independent USB button-route snapshots, and main-thread fullscreen toolbar metadata"
+    default: "off"
+    output_marker: "[HOST-POINTER-MOTION], [HOST-POINTER-BUTTON], [USB-HOST-BUTTON], [TOOLBAR-STATE]"
     output_marker_source_file: null
     lane_visibility: null
-    blind_to: null
+    blind_to: "Events filtered before SDL dispatch; guest click completion; freshness without a new observation; independent SDL/USB counters do not establish cross-lane identity; AppKit metadata alone does not establish rendered pixels"
     issue: null
     added: null
     superseded_by: null
@@ -4563,7 +4601,7 @@ records:
     receipt: null
   - name: "NS_M18_DISK_VOLUME_PROBE_DIR"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
-    purpose: "Directory of a file-based command channel that asks the GUEST's File Manager what it sees on a `.Disk` volume (`list`/`stat`/`hold`/`write`/`release`), so [#1012](https://github.com/khawkins98/NewSheep/issues/1012)'s guest-visibility, B1, and [#1650](https://github.com/khawkins98/NewSheep/issues/1650) ExtFS guest-write criteria can be measured. Gate instrument, not a product path."
+    purpose: "Directory of an explicit, default-off file command channel to the guest File Manager. Existing list/stat/hold/write/release/queues/ping retain normal replies; create/delete/holdfork/releasefork measure actual PBHCreate/PBHDelete/DF/RF Open/Close at the resolved drive's root. At most two positive distinct retained refs, shared with legacy DF hold, with generation checks before post-trap PB reads and no stale Close across Reset. Pending ioResult sentinels refuse unreturned results; complete single-line command bytes are required. Actual signed errors are data, not inferred filesystem state. No supplied guest addresses or fabricated results. See docs/dev/GUESTPROBE-FORK-DELETE.md. Gate instrument, not a product path."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -4875,16 +4913,30 @@ records:
     receipt: "Range/low/CTE rows emit observation plus pc_provenance=UNKNOWN fault_origin=UNKNOWN caller=UNKNOWN. SYSERR stack slices have frame_format=UNKNOWN. Existing budgets and guest reads unchanged; no new authenticity witness."
   - name: "NS_M18_EXIT_TO_SHELL_TRACE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Capture-only `_ExitToShell`, application `_DisplayDispatch` request/result, terminal synchronous 68k exception (excluding normal A/F-line dispatch), EventQueue production/departure, and Deus Ex event-trap return census, with readable A-line liveness"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
+    purpose: "Capture-only `_ExitToShell`, application `_DisplayDispatch` request/result, terminal synchronous 68k exception (excluding normal A/F-line dispatch), EventQueue production/departure, and Deus Ex event-trap return census, with readable A-line liveness. Retains the latest 32 admitted terminal frame-builder contexts independently of the original first-128 printer."
+    default: "off; nonempty value whose first character is not 0 enables"
+    output_marker: "[EXIT-TO-SHELL], [EXIT-TO-SHELL-SUMMARY], [APP-TERMINAL-EXCEPTION], [APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9, derived from prepush R6 format/vector word masked with 0xffc. R7 is derived later and retained only as raw context. Ordered snapshots on readable A9F4 hits, final summary, and one explicitly gated CPU-snapshot request; no new execution lane."
+    blind_to: "PPC/native and out-of-arena exceptions; contexts older than the rolling 32; A9F4 context dumps after the first eight; hard exits without the final summary. CurApName words do not authenticate Process Manager ownership or prove app termination."
     issue: null
     added: null
     superseded_by: null
-    receipt: null
+    receipt: "vector_source=r6-format-vector-prepush identifies corrected admission and labeling, with raw R6/R7 preserved. The classifier requires corrected summary provenance and per-record R6 mask agreement; missing, legacy or mismatched vector evidence is INVALID-VECTOR/UNMEASURED. Earlier R7-based selection, counts and labels cannot be reinterpreted as a corrected census. First-128 prints and dropped counter remain independent. Ring reports total, wrapped, capture_dropped, exit_dump_dropped and snapshot_misses; changing snapshots emit UNAVAILABLE without rows. All context ownership is UNKNOWN, including Finder-name hints. Empty trail cannot establish absence without live/readable/A-line positive control; coverage remains the admitted DR lane only."
+  - name: "NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    purpose: "Expose the retained terminal exception ring once on an explicit read-only RPC44 CPU-state request, independently of a later A9F4 or graceful exit. Requires NS_M18_EXIT_TO_SHELL_TRACE capture already armed."
+    default: "off; exact 1 enables"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    lane_visibility: "Receipt-only read of the existing atomic host ring on RPC44; adds no capture lane or guest reads. One process-wide request allowance, separate from the eight A9F4 dumps and final summary."
+    blind_to: "All original capture-lane gaps; overwritten contexts; process ownership. Busy snapshot consumes the one-shot and emits UNAVAILABLE. A request before trace capture arms emits nothing and does not consume it. RPC44 JSON and authorization are unchanged; its ordinary DISABLED response does not imply absence of the independently emitted ring dump."
+    issue: null
+    added: null
+    superseded_by: null
+    receipt: "trigger=cpu-snapshot with coherent chronological rows or bounded writer-active refusal; all ownership UNKNOWN. Request after independently observed failure and bind the log to the exact owned lease. This diagnostic neither confirms app termination nor repairs a fault."
   - name: "NS_M18_EXT_EOI_AUDIT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Display IACK/slot-4/EOI summary and bounded event ring"

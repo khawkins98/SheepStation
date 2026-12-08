@@ -68,6 +68,8 @@ pub struct VolumeStatus {
     #[serde(default)]
     pub elapsed_ms: u32,
     #[serde(default)]
+    pub loss_boundary: String,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -114,9 +116,20 @@ impl VolumeStatus {
     }
 
     /// A ready-made user sentence. The emulator supplies one for every non-ok
-    /// outcome, so this prefers its wording and only fills in when it is absent --
-    /// the two halves cannot then drift apart.
+    /// outcome, so this normally prefers its wording and fills in when absent.
+    /// Timeout is the compatibility exception: older engines promised unchanged
+    /// media after a serviced request, which the host cannot establish.
     pub fn sentence(&self) -> String {
+        if self.outcome == OUTCOME_TIMEOUT {
+            // Older engines say the disk was unchanged even after the guest owned the
+            // request and opened it. Only the explicit pre-service boundary proves no
+            // guest action began; it still does not undo a file created by the app.
+            return if self.loss_boundary == "not-serviced" {
+                "Mac OS did not start this disk action before the request timed out. Try again when the Mac responds.".to_string()
+            } else {
+                "Mac OS did not respond in time. The disk action may still be in progress. Wait for the Mac to respond and check the disk before trying again.".to_string()
+            };
+        }
         if let Some(error) = self
             .error
             .as_deref()
@@ -134,11 +147,6 @@ impl VolumeStatus {
             OUTCOME_DRIVER_NOT_INSTALLED => {
                 "Mac OS is not ready for a new disk yet. Wait for the desktop, then try again."
                     .to_string()
-            }
-            // A timeout is a statement about the Process Manager idle seam, not about
-            // the volume, and the UI must say so rather than blame the disk.
-            OUTCOME_TIMEOUT => {
-                "Mac OS did not respond in time. The disk was left as it was.".to_string()
             }
             "" => "The Mac did not say what happened to this disk.".to_string(),
             other => format!("The Mac refused this disk ({}).", other),
@@ -2048,6 +2056,28 @@ mod tests {
         let parsed = status(r#"{"ok":false,"outcome":"timeout"}"#);
         assert!(parsed.sentence().contains("did not respond in time"));
         assert!(!parsed.busy());
+    }
+
+    #[test]
+    fn a_timeout_preserves_the_guest_service_boundary_over_old_engine_wording() {
+        for boundary in [None, Some("serviced-without-framed-reply"), Some("unknown")] {
+            let mut reply = serde_json::json!({
+                "ok": false, "outcome": "timeout",
+                "error": "Mac OS did not respond in time. The disk was left as it was."
+            });
+            if let Some(boundary) = boundary {
+                reply["loss_boundary"] = boundary.into();
+            }
+            let parsed = status(&reply.to_string());
+            let result: VolumeActionResult = parsed.into();
+            assert!(!result.ok);
+            assert!(result.message.contains("may still be in progress"));
+            assert!(!result.message.contains("left as it was"));
+        }
+        let parsed = status(r#"{"ok":false,"outcome":"timeout","loss_boundary":"not-serviced","error":"The disk was left as it was."}"#);
+        assert_eq!(parsed.loss_boundary, "not-serviced");
+        assert!(parsed.sentence().contains("did not start this disk action"));
+        assert!(!parsed.sentence().contains("left as it was"));
     }
 
     #[test]

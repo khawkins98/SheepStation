@@ -112,6 +112,13 @@ struct DiskVolumeState {
 extern int DiskVolumeCount(void);
 extern bool DiskVolumeStateAt(int index, DiskVolumeState *out);
 extern bool DiskVolumeStateForPath(const char *path, DiskVolumeState *out);
+/* Read-only registration/VCB witnesses for the single-owner experiment. */
+extern bool DiskRegisteredVolumesMatchRefNum(int16 refnum);
+extern bool DiskBackendsAwaitFreshRegistration(void);
+extern bool DiskFindMountedVolumeForPath(const char *path, int16 refnum,
+                                        int16 *drive_out, char *name, unsigned name_size);
+extern bool DiskFindExtfsVolume(int16 *drive_out, char *name, unsigned name_size);
+
 
 /* True once DiskOpen() has run, i.e. the guest's Device Manager holds this
  * driver open and a runtime attach can be completed. */

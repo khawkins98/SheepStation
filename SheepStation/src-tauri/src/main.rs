@@ -600,6 +600,132 @@ fn build_native_newworld_command_with_transport(
     Ok(command)
 }
 
+const SINGLE_DISK_OWNER_ENV: &str = "NS_EXTFS_SINGLE_DISK_OWNER";
+
+/// Derive only the installed native boot's Shared Folder policy. Preflight and
+/// installer commands keep their original inputs; engine admission still checks
+/// the detected OS and the actual guest driver ownership before publishing Unix.
+fn installed_shared_folder_boot_env(
+    profile: &VmProfile,
+    enforced_prefs: &prefs::PrefsFile,
+    resolved_rom: Option<&vm::MediaRom>,
+    explicit: &HashMap<String, String>,
+    inherited: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut vars = explicit.clone();
+    // Materialize the winner in the final wrapper arguments. This also makes an
+    // inherited opt-out visible and prevents the app default from replacing it.
+    if let Some(value) = explicit
+        .get(SINGLE_DISK_OWNER_ENV)
+        .or_else(|| inherited.get(SINGLE_DISK_OWNER_ENV))
+    {
+        vars.insert(SINGLE_DISK_OWNER_ENV.into(), value.clone());
+        return vars;
+    }
+    // The generic command builder omits empty diagnostic values, so an empty
+    // per-launch entry does not override an inherited parent value in the child.
+    let effective = |key: &str| {
+        explicit
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .or_else(|| inherited.get(key))
+            .map(String::as_str)
+    };
+    // The classic installer uses atoi: accept ordinary numeric on values; an
+    // unrecognised spelling does not justify silently opting this app boot in.
+    let classic_enabled = effective("NS_M18_DISK_CLASSIC")
+        .is_none_or(|value| value.is_empty() || value.parse::<i32>().is_ok_and(|n| n != 0));
+    let classic_armed = classic_enabled
+        && (effective("NS_M18_DISK_CLASSIC").is_some_and(|value| !value.is_empty())
+            || effective("NS_M18_DISK_CLASSIC_IMAGE").is_some_and(|value| !value.is_empty()));
+    // MachineFrontierGate's documented NewWorld opt-outs; absent/empty is on.
+    let unit62_enabled = effective("NS_EXTFS_DISK_UNIT62").is_none_or(|value| {
+        !["0", "off", "false", "no"]
+            .iter()
+            .any(|off| value.eq_ignore_ascii_case(off))
+    });
+    let resolved_v0228 = resolved_rom.is_some_and(|binding| {
+        binding.family == "v02.28"
+            && media_rom_env(binding).is_ok_and(|expected| {
+                explicit
+                    .keys()
+                    .filter(|key| key.starts_with("NS_SHEEP_ROM_"))
+                    .count()
+                    == 1
+                    && expected
+                        .iter()
+                        .all(|(key, value)| explicit.get(key) == Some(value))
+            })
+    });
+    let shared = enforced_prefs.get_all("extfs");
+    let connected = matches!(shared.as_slice(), [path] if !path.is_empty() && *path != "false");
+    if profile.is_native_separate_newworld()
+        && profile.is_installed_newworld()
+        && profile
+            .system_disk
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
+        && system_architecture::effective(profile) == system_architecture::COHERENT
+        // NativeTarget preserves the 9.2.2-only contract of historical Macs
+        // whose optional target is missing/empty; this is not ROM/name OS inference.
+        && native_target::NativeTarget::declared(profile.os_target.as_deref())
+            == Ok(native_target::NativeTarget::MacOs922)
+        && resolved_v0228
+        && connected
+        && classic_armed
+        && unit62_enabled
+    {
+        vars.insert(SINGLE_DISK_OWNER_ENV.into(), "1".into());
+    }
+    vars
+}
+
+/// Actual Command seam shared by spawn_vm and launch-policy tests. The caller
+/// has resolved the ROM and enforced this Mac's prefs before reaching --system.
+#[allow(clippy::too_many_arguments)]
+fn build_installed_native_newworld_command_with_transport(
+    sheep: &str,
+    emulator: &str,
+    optical: Option<&str>,
+    system: &str,
+    exchange: Option<&str>,
+    vm_dir: &Path,
+    profile: &VmProfile,
+    enforced_prefs: &prefs::PrefsFile,
+    resolved_rom: Option<&vm::MediaRom>,
+    explicit: &HashMap<String, String>,
+    inherited: &HashMap<String, String>,
+    transport: vm::ConsoleTransport,
+    window_title: &str,
+) -> Result<Command, String> {
+    let vars = installed_shared_folder_boot_env(
+        profile,
+        enforced_prefs,
+        resolved_rom,
+        explicit,
+        inherited,
+    );
+    let mut command = build_native_newworld_command_with_transport(
+        "boot",
+        sheep,
+        emulator,
+        optical,
+        None,
+        Some(system),
+        exchange,
+        Some(vm_dir),
+        Some(&vars),
+        transport,
+        window_title,
+    )?;
+    // The generic builder omits empty diagnostic values. Here an explicit empty
+    // owner value must override a nonempty inherited value, so forward it once.
+    if vars.get(SINGLE_DISK_OWNER_ENV).is_some_and(String::is_empty) {
+        command.args(["--setenv", &format!("{SINGLE_DISK_OWNER_ENV}=")]);
+    }
+    Ok(command)
+}
+
 fn ofci_bootpath(partition: u32) -> String {
     format!("/pci/mac-io/ata-3/ata-disk@0:{}", partition)
 }
@@ -1222,7 +1348,9 @@ fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
         }
         if native {
             if request.target_disk_mode == "existing" {
-                run_native_newworld_preflight(None, None, Some(source), None, Some(&env))?;
+                // Creation rechecks the same read-only original as selection;
+                // writable launch admission applies only to the later owned copy.
+                run_system_import_preflight(source, &env)?;
             } else {
                 run_native_newworld_preflight(Some(source), None, None, None, Some(&env))?;
             }
@@ -1594,6 +1722,7 @@ fn preflight_newworld_media(
         Some(rom) => resolve_rom_file(rom)?,
         None => resolve_media_rom(&path)?,
     };
+    validate_fresh_installer_rom(&binding.family, rom_override.as_deref())?;
     run_native_newworld_preflight(
         Some(&path),
         None,
@@ -1608,9 +1737,60 @@ fn preflight_newworld_media(
     ))
 }
 
+fn validate_fresh_installer_rom(family: &str, rom_override: Option<&str>) -> Result<(), String> {
+    // The ordinary Fresh Install flow promises 9.2.2 and defaults to native PRAM,
+    // which requires v02.28. General ROM discovery also admits older diagnostic
+    // families; accepting those here mislabels 9.2.1 and fails later at Create.
+    // Explicit advanced ROM choices and existing-disk import keep their contracts.
+    // This checks the ROM family, not the identity of every file on the installer.
+    if rom_override.is_none_or(|path| path.is_empty()) && family != "v02.28" {
+        return Err(format!(
+            "Unsupported installer ROM {family}. Choose the universal Mac OS 9.2.2 installer with its v02.28 ROM. Older media requires an explicit advanced ROM choice."
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn check_system_disk_preformat(path: String) -> vm::SystemDiskPreformatCheck {
     vm::check_system_disk_preformat(&path)
+}
+
+fn build_system_import_preflight_command(
+    sheep: &str,
+    emulator: &str,
+    source: &str,
+    env_vars: &HashMap<String, String>,
+) -> Result<Command, String> {
+    // The original is input to a copy, never a launch backend. There is deliberately
+    // no action parameter: this source role must not create a boot command.
+    let mut command = build_native_newworld_command(
+        "preflight", sheep, emulator, None, None, None, None, None, Some(env_vars),
+    )?;
+    command.args(["--import-source", source]);
+    Ok(command)
+}
+
+fn run_system_import_preflight(source: &str, env_vars: &HashMap<String, String>) -> Result<(), String> {
+    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
+    let emulator = find_emulator_binary()?;
+    let mut command = build_system_import_preflight_command(
+        &sheep,
+        &emulator,
+        source,
+        env_vars,
+    )?;
+    let check = command
+        .output()
+        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
+    if !check.status.success() {
+        return Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        ).trim().to_string());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1619,13 +1799,7 @@ fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) ->
         Some(rom) => resolve_rom_file(rom)?,
         None => resolve_media_rom(&path)?,
     };
-    run_native_newworld_preflight(
-        None,
-        None,
-        Some(&path),
-        None,
-        Some(&media_rom_env(&binding)?),
-    )?;
+    run_system_import_preflight(&path, &media_rom_env(&binding)?)?;
     vm::import_plan(&path)
 }
 
@@ -4521,23 +4695,11 @@ fn apply_auto_confirm_repair_env(
     }
 }
 
-/// Hand the HLE `.Disk` driver its first volume, for a Mac that owns writable volumes.
-///
-/// ONE mechanism, not two. `NS_M18_DISK_CLASSIC` defaults ON in the emulator (#1012), and
-/// what actually causes an install is the IMAGE: a boot with no image installs nothing, so
-/// simply naming a volume here is the whole of "arm this Mac". Nothing sets the flag on
-/// the ordinary path, and a Mac with no writable volumes contributes no environment at all
-/// -- exactly as before the default flipped.
-///
-/// The driver installs at the Process Manager idle seam, and everything after the first
-/// volume is attached over RPC -- so ONE volume goes in through the launch environment (the
-/// driver has to be open before anything can be attached, and the first volume riding along
-/// costs nothing) and the rest arrive at runtime.
-///
-/// A volume handed over to the host is deliberately NOT presented: while handed over it is
-/// not on the Mac. When that leaves nothing to present but the Mac still owns volumes, the
-/// flag IS set explicitly -- that is the emulator's opt-in for installing the driver empty,
-/// and without it a "Put Back" mid-session would have no driver to put the disk back into.
+/// Arm one supplementary `.Disk` instance on an eligible installed NewWorld Mac.
+/// The driver starts empty when no launch volume is available, so runtime attach
+/// still works. Startup Work is verified before it enters the launch environment;
+/// later volumes use RPC. Shared Folder's unit-62 choice is made only after the
+/// native installed boot has resolved its ROM and enforced its prefs.
 fn apply_writable_volumes_env(
     id: &str,
     profile: &VmProfile,
@@ -4576,8 +4738,9 @@ fn apply_writable_volumes_env_with_verifier(
                 .or_insert_with(|| "1".to_string());
         }
     }
-    // Option 1A: explicitly arm `.Disk` at launch on every eligible NewWorld Mac so unit
-    // -95/-96 claims a clean high slot above ExtFS (-63) whether empty or Work-Disk backed.
+    // Keep the backend available for later Work attach even when it starts empty.
+    // The installed native boot's Shared Folder policy chooses the single unit-62
+    // owner when eligible; other paths retain the engine's existing slot policy.
     env_vars
         .entry("NS_M18_DISK_CLASSIC".to_string())
         .or_insert_with(|| "1".to_string());
@@ -5020,16 +5183,29 @@ fn spawn_vm(
                     env_vars.as_ref(),
                 )
                 .map_err(|detail| format!("Native NewWorld preflight failed:\n{}", detail))?;
-                build_native_newworld_command_with_transport(
-                    "boot",
+                let enforced_prefs = prefs::load_prefs(&vm_dir.join("prefs"))?;
+                let inherited_policy: HashMap<String, String> = [
+                    SINGLE_DISK_OWNER_ENV,
+                    "NS_M18_DISK_CLASSIC",
+                    "NS_M18_DISK_CLASSIC_IMAGE",
+                    "NS_EXTFS_DISK_UNIT62",
+                ]
+                .into_iter()
+                .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_string(), value)))
+                .collect();
+                let empty_env = HashMap::new();
+                build_installed_native_newworld_command_with_transport(
                     &sheep,
                     &emulator,
                     optical,
-                    None,
-                    Some(system),
+                    system,
                     exchange,
-                    Some(&vm_dir),
-                    env_vars.as_ref(),
+                    &vm_dir,
+                    &profile,
+                    &enforced_prefs,
+                    rom_selection.as_ref().map(|(binding, _)| binding),
+                    env_vars.as_ref().unwrap_or(&empty_env),
+                    &inherited_policy,
                     console_transport,
                     &initial_window_title,
                 )?
@@ -8738,9 +8914,8 @@ mod main_tests {
         apply_writable_volumes_env_with_verifier(id, profile, env, |_| Ok(())).unwrap();
     }
 
-    /// Option 1A (#1009): an eligible NewWorld Mac with no writable disks arms `.Disk`
-    /// empty at launch so it takes unit -95/-96 cleanly separated from ExtFS (-63). An
-    /// ineligible Mac (OldWorld or uninstalled NewWorld installer) contributes no `.Disk` env.
+    /// An eligible NewWorld Mac starts the backend empty when no Work volume is
+    /// present. Ineligible OldWorld and installer Macs contribute no `.Disk` env.
     #[test]
     fn an_eligible_mac_with_no_writable_volumes_arms_option_1a() {
         let profile = eligible_profile_from_json(serde_json::json!({}));
@@ -9654,6 +9829,131 @@ mod main_tests {
     }
 
     #[test]
+    fn create_vm_import_uses_readable_original_and_publishes_writable_copy() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::create_vm_import_uses_readable_original_and_publishes_writable_copy_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated creation with process-wide launcher environment"]
+    fn create_vm_import_uses_readable_original_and_publishes_writable_copy_isolated_worker() {
+        let root = std::env::temp_dir().join(format!("ss-create-import-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let library = root.join("library");
+        fs::create_dir(&library).unwrap();
+        let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
+        let real_sheep = tools.join("sheep");
+        let source = root.join("Installed Mac Ω with spaces.dsk");
+        let bare = root.join("fixture.hfs");
+        let mut bytes = vec![0u8; 24 * 512];
+        bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+        bytes[1024..1026].copy_from_slice(b"BD");
+        bytes[1024 + 0x24] = 7;
+        bytes[1024 + 0x25..1024 + 0x2c].copy_from_slice(b"Fixture");
+        bytes[1024 + 0x5c..1024 + 0x60].copy_from_slice(&2u32.to_be_bytes());
+        fs::write(&bare, bytes).unwrap();
+        let wrapped = std::process::Command::new(&real_sheep)
+            .args(["media", "wrap"]).arg(&bare).arg("--output").arg(&source)
+            .arg("--writable").output().unwrap();
+        assert!(wrapped.status.success(), "{}", String::from_utf8_lossy(&wrapped.stderr));
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        let original = fs::read(&source).unwrap();
+        let rom = root.join("fixture.rom");
+        fs::write(&rom, b"synthetic ROM identity fixture, never executed").unwrap();
+        fs::write(root.join("rom.json"), serde_json::to_vec(&serde_json::json!({
+            "path": rom, "family": "v02.28", "asset": "rom-newworld-922",
+            "sha256": "synthetic-test", "md5": "synthetic-test", "source_path": source,
+            "source_size": original.len(), "source_mtime_ns": 1, "filesystem": "hfs",
+            "catalog_path": "ROM", "partition_index": 6,
+            "partition_offset_bytes": 512, "partition_size_bytes": 512
+        })).unwrap()).unwrap();
+        // Stub only ROM identity and host asset/build readiness. Storage inspection,
+        // CLI argument parsing, Tauri creation and copy publication remain production code.
+        let script = format!(r#"#!{python}
+import importlib.machinery, importlib.util, json, os, pathlib, sys
+from unittest import mock
+root = pathlib.Path(__file__).parent
+tools = pathlib.Path({tools})
+sys.path.insert(0, str(tools))
+with (root / 'calls.jsonl').open('a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
+if sys.argv[1] == 'rom-from-media':
+    print((root / 'rom.json').read_text())
+    sys.exit(0)
+spec = importlib.util.spec_from_loader('import_cli', importlib.machinery.SourceFileLoader('import_cli', str(tools / 'sheep')))
+cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cli)
+if sys.argv[1] == 'preflight':
+    assert os.environ.get('NS_SHEEP_ROM_NEWWORLD_922') == json.loads((root / 'rom.json').read_text())['path']
+    with mock.patch.object(cli, 'preflight_boot', return_value=None if (root / 'refuse').exists() else object()):
+        sys.exit(cli.main(sys.argv[1:]))
+sys.exit(cli.main(sys.argv[1:]))
+"#, python = crate::python_runtime::interpreter().display(),
+            tools = serde_json::to_string(&tools).unwrap());
+        let sheep = root.join("sheep");
+        fs::write(&sheep, &script).unwrap();
+        fs::set_permissions(&sheep, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = root.join("SheepShaver");
+        crate::vm::write_test_script(&engine, "#!/bin/sh\nexit 99\n");
+        std::env::set_var("NS_SHEEP_CLI", &sheep);
+        std::env::set_var("NS_SLOT_BINARY", &engine);
+        crate::vm::test_with_library_root(&library, || {
+            let plan = super::preflight_newworld_system_disk(source.to_string_lossy().into_owned(), None).unwrap();
+            assert!(plan.can_complete_safely);
+            let request = || serde_json::from_value::<crate::vm::CreateVmRequest>(serde_json::json!({
+                "name": "Imported Mac", "romPath": "", "ramMb": 256, "osTarget": "macos922",
+                "machineTarget": "newworld", "diskMode": "existing", "diskSizeGb": 0,
+                "diskPath": "", "cdPath": "", "screen": "win/800/600",
+                "targetDiskMode": "existing", "targetDiskPath": source,
+                "confirmedFullCopy": true, "nativeNvram": false
+            })).unwrap();
+            fs::write(root.join("refuse"), b"refuse before creation").unwrap();
+            assert!(super::create_vm(request()).is_err());
+            assert!(crate::vm::list_profiles().is_empty());
+            assert_eq!(fs::read_dir(&library).unwrap().count(), 0, "refused preflight must not allocate a bundle or manifest");
+            fs::remove_file(root.join("refuse")).unwrap();
+            let profile = super::create_vm(request()).expect("actual Tauri create orchestration must accept the read-only original");
+            let managed = std::path::PathBuf::from(profile.system_disk.as_ref().unwrap());
+            assert_ne!(managed, source);
+            assert_eq!(fs::read(&managed).unwrap(), original);
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+            std::fs::OpenOptions::new().read(true).write(true).open(&managed).unwrap();
+            assert_eq!(crate::vm::list_profiles().len(), 1);
+            assert!(!managed.parent().unwrap().join(".system.dsk.importing").exists());
+            let calls: Vec<Vec<String>> = fs::read_to_string(root.join("calls.jsonl")).unwrap()
+                .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let preflights: Vec<_> = calls.iter().filter(|args| args[0] == "preflight").collect();
+            assert_eq!(preflights.len(), 3, "selection, refused creation, successful creation");
+            for args in preflights {
+                assert!(args.windows(2).any(|pair| pair == ["--import-source", source.to_str().unwrap()]));
+                assert!(!args.iter().any(|arg| ["boot", "--system", "--target", "--exchange"].contains(&arg.as_str())));
+            }
+        });
+        fs::remove_dir_all(&root).unwrap();
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn system_import_preflight_preserves_source_role_and_rom_environment() {
+        let source = "/readonly/Installed Mac Ω with spaces.dsk";
+        let vars = HashMap::from([
+            ("NS_SHEEP_ROM_NEWWORLD_922".into(), "/admitted.rom".into()),
+        ]);
+        let command = super::build_system_import_preflight_command(
+            "/sheep", "/owned-engine", source, &vars,
+        ).unwrap();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["preflight", "--profile", "newworld-native-product-v0228", "--import-source", source]);
+        let env: HashMap<_, _> = command.get_envs().filter_map(|(key, value)| {
+            value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        }).collect();
+        assert_eq!(env.get("NS_SLOT_BINARY").map(String::as_str), Some("/owned-engine"));
+        assert_eq!(env.get("NS_SHEEP_ROM_NEWWORLD_922").map(String::as_str), Some("/admitted.rom"));
+    }
+
+    #[test]
     fn media_rom_command_uses_matching_profile_and_preflight_environment() {
         let vars = std::collections::HashMap::from([(
             "NS_SHEEP_ROM_NEWWORLD_922".to_string(),
@@ -10533,6 +10833,494 @@ mod main_tests {
             .any(|pair| { pair == ["--exchange", "/tmp/Test Native Mac.sheepvm/exchange.dsk"] }));
     }
 
+    fn shared_owner_app_profile(extra: serde_json::Value) -> super::VmProfile {
+        let mut fields = serde_json::json!({
+            "storage_topology": "native-separate-v1",
+            "system_disk": "/tmp/test.sheepvm/system.dsk",
+            "disk_paths": ["/tmp/test.sheepvm/system.dsk"],
+            "newworld_boot_role": "installed",
+            "os_target": "macos922"
+        });
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        profile_from_json(fields)
+    }
+
+    fn shared_owner_app_env(rom: &super::vm::MediaRom) -> HashMap<String, String> {
+        let mut vars = super::media_rom_env(rom).unwrap();
+        vars.insert("NS_M18_DISK_CLASSIC".into(), "1".into());
+        vars
+    }
+
+    fn shared_owner_app_command(
+        profile: &super::VmProfile,
+        pf: &crate::prefs::PrefsFile,
+        rom: Option<&super::vm::MediaRom>,
+        explicit: &HashMap<String, String>,
+        inherited: &HashMap<String, String>,
+    ) -> std::process::Command {
+        super::build_installed_native_newworld_command_with_transport(
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            Some("/tmp/runtime.iso"),
+            "/tmp/test.sheepvm/system.dsk",
+            Some("/tmp/test.sheepvm/exchange.dsk"),
+            Path::new("/tmp/test.sheepvm"),
+            profile,
+            pf,
+            rom,
+            explicit,
+            inherited,
+            crate::vm::ConsoleTransport::Sdl3,
+            "Test Mac",
+        )
+        .unwrap()
+    }
+
+    fn shared_owner_app_values(command: &std::process::Command) -> Vec<String> {
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let prefix = format!("{}=", super::SINGLE_DISK_OWNER_ENV);
+        args.iter()
+            .enumerate()
+            .filter_map(|(index, arg)| {
+                arg.strip_prefix(&prefix).map(|value| {
+                    let separator = args.iter().position(|a| a == "--").expect("wrapper separator");
+                    assert!(index > separator);
+                    assert_eq!(args[index - 1], "--setenv");
+                    value.to_string()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_owner_app_connected_empty_and_startup_work_emit_one_wrapper_optin() {
+        let rom = rom_receipt_fixture().selection;
+        let inherited = HashMap::new();
+        for work in [false, true] {
+            let profile = shared_owner_app_profile(if work {
+                serde_json::json!({
+                    "writable_volumes": [writable_volume_json("work-disk", "/tmp/owned-work.dsk", serde_json::json!({}))]
+                })
+            } else {
+                serde_json::json!({})
+            });
+            // Start from only the resolved ROM env so this also verifies apply_writable_volumes_env
+            // arms NS_M18_DISK_CLASSIC=1 for both empty and startup Work launches.
+            let mut vars = super::media_rom_env(&rom).unwrap();
+            apply_writable_volumes_env("test.sheepvm", &profile, &mut vars);
+            let command = shared_owner_app_command(
+                &profile,
+                &crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n"),
+                Some(&rom),
+                &vars,
+                &inherited,
+            );
+            assert_eq!(shared_owner_app_values(&command), ["1"]);
+            let args: Vec<_> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                &args[..5],
+                [
+                    "boot",
+                    "--profile",
+                    "newworld-native-product-v0228",
+                    "--optical",
+                    "/tmp/runtime.iso"
+                ]
+            );
+            assert!(args
+                .windows(2)
+                .any(|p| p == ["--system", "/tmp/test.sheepvm/system.dsk"]));
+            assert!(args
+                .windows(2)
+                .any(|p| p == ["--prefs", "/tmp/test.sheepvm/prefs"]));
+            assert!(args
+                .windows(2)
+                .any(|p| p == ["--exchange", "/tmp/test.sheepvm/exchange.dsk"]));
+            assert!(args.iter().any(|a| a == "NS_M18_DISK_CLASSIC=1"));
+            assert_eq!(
+                args.iter()
+                    .any(|a| a == "NS_M18_DISK_CLASSIC_IMAGE=/tmp/owned-work.dsk"),
+                work
+            );
+            assert!(command.get_envs().any(|(key, value)| {
+                key == "NS_SHEEP_ROM_NEWWORLD_922"
+                    && value == Some(std::ffi::OsStr::new("/cache/rom"))
+            }));
+        }
+    }
+
+    #[test]
+    fn shared_owner_app_disconnect_and_reconnect_use_current_enforced_prefs() {
+        let profile = shared_owner_app_profile(serde_json::json!({}));
+        let rom = rom_receipt_fixture().selection;
+        let vars = shared_owner_app_env(&rom);
+        let inherited = HashMap::new();
+        for (text, expected) in [
+            ("extfs /tmp/owned-shared\n", vec!["1"]),
+            ("extfs false\n", vec![]),
+            ("", vec![]),
+            ("extfs\n", vec![]),
+            ("extfs /tmp/owned-shared\n", vec!["1"]),
+            ("extfs /tmp/a\nextfs /tmp/b\n", vec![]),
+        ] {
+            let command = shared_owner_app_command(
+                &profile,
+                &crate::prefs::PrefsFile::parse(text),
+                Some(&rom),
+                &vars,
+                &inherited,
+            );
+            assert_eq!(shared_owner_app_values(&command), expected, "prefs={text:?}");
+        }
+    }
+
+    #[test]
+    fn shared_owner_app_explicit_then_parent_then_default_precedence_preserves_optouts() {
+        let profile = shared_owner_app_profile(serde_json::json!({}));
+        let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+        let rom = rom_receipt_fixture().selection;
+        for (explicit_value, inherited_value, expected) in [
+            (None, None, "1"),
+            (Some("0"), None, "0"),
+            (None, Some("0"), "0"),
+            (None, Some(""), ""),
+            (Some("0"), Some("1"), "0"),
+            (Some("1"), Some("0"), "1"),
+            (None, Some("1"), "1"),
+            (Some(""), Some("1"), ""),
+        ] {
+            let mut vars = shared_owner_app_env(&rom);
+            let mut inherited = HashMap::new();
+            if let Some(value) = explicit_value {
+                vars.insert(super::SINGLE_DISK_OWNER_ENV.into(), value.into());
+            }
+            if let Some(value) = inherited_value {
+                inherited.insert(super::SINGLE_DISK_OWNER_ENV.into(), value.into());
+            }
+            let command = shared_owner_app_command(&profile, &pf, Some(&rom), &vars, &inherited);
+            assert_eq!(shared_owner_app_values(&command), [expected]);
+        }
+        for key in ["NS_M18_DISK_CLASSIC", "NS_EXTFS_DISK_UNIT62"] {
+            let mut vars = shared_owner_app_env(&rom);
+            vars.insert(key.into(), "0".into());
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &pf,
+                Some(&rom),
+                &vars,
+                &HashMap::new()
+            ))
+            .is_empty());
+            // An explicit owner=1 is retained, but cannot override the engine's policy guard.
+            vars.insert(super::SINGLE_DISK_OWNER_ENV.into(), "1".into());
+            assert_eq!(
+                shared_owner_app_values(&shared_owner_app_command(
+                    &profile,
+                    &pf,
+                    Some(&rom),
+                    &vars,
+                    &HashMap::new()
+                )),
+                ["1"]
+            );
+            let inherited = HashMap::from([(key.into(), "0".into())]);
+            let mut vars = shared_owner_app_env(&rom);
+            vars.remove(key); // no per-launch winner: the inherited policy must control
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &pf,
+                Some(&rom),
+                &vars,
+                &inherited
+            ))
+            .is_empty());
+            // An empty per-launch entry is omitted by the generic command builder, so the
+            // child still inherits the parent's opt-out; do not generate an opt-in.
+            vars.insert(key.into(), String::new());
+            if key == "NS_M18_DISK_CLASSIC" {
+                vars.insert("NS_M18_DISK_CLASSIC_IMAGE".into(), "/tmp/owned-work.dsk".into());
+            }
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &pf,
+                Some(&rom),
+                &vars,
+                &inherited
+            ))
+            .is_empty());
+        }
+        for off in ["off", "FALSE", "No"] {
+            let mut vars = shared_owner_app_env(&rom);
+            vars.insert("NS_EXTFS_DISK_UNIT62".into(), off.into());
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &pf,
+                Some(&rom),
+                &vars,
+                &HashMap::new()
+            ))
+            .is_empty());
+        }
+    }
+
+    #[test]
+    fn shared_owner_app_does_not_generate_optin_outside_the_exact_installed_contract() {
+        let rom = rom_receipt_fixture().selection;
+        let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+        let vars = shared_owner_app_env(&rom);
+        for extra in [
+            serde_json::json!({"newworld_boot_role": "installer"}),
+            serde_json::json!({"newworld_boot_role": "target-pending"}),
+            serde_json::json!({"newworld_boot_role": null}),
+            serde_json::json!({"storage_topology": null}),
+            serde_json::json!({"machine_target": "oldworld"}),
+            serde_json::json!({"system_architecture": "newclassic"}),
+            serde_json::json!({"os_target": "macos921"}),
+            serde_json::json!({"os_target": "not-a-supported-target"}),
+            serde_json::json!({"system_disk": ""}),
+        ] {
+            let profile = shared_owner_app_profile(extra.clone());
+            assert!(
+                shared_owner_app_values(&shared_owner_app_command(
+                    &profile,
+                    &pf,
+                    Some(&rom),
+                    &vars,
+                    &HashMap::new()
+                ))
+                .is_empty(),
+                "{extra}"
+            );
+        }
+        let profile = shared_owner_app_profile(serde_json::json!({}));
+        let unarmed = super::media_rom_env(&rom).unwrap();
+        assert!(shared_owner_app_values(&shared_owner_app_command(
+            &profile,
+            &pf,
+            Some(&rom),
+            &unarmed,
+            &HashMap::new()
+        ))
+        .is_empty());
+        let mut old_rom = rom.clone();
+        old_rom.family = "v02.27".into();
+        old_rom.asset = "rom-newworld".into();
+        let old_vars = shared_owner_app_env(&old_rom);
+        assert!(shared_owner_app_values(&shared_owner_app_command(
+            &profile,
+            &pf,
+            Some(&old_rom),
+            &old_vars,
+            &HashMap::new()
+        ))
+        .is_empty());
+        // A contradictory launch path/family cannot use cached v02.28 metadata to opt in.
+        assert!(shared_owner_app_values(&shared_owner_app_command(
+            &profile,
+            &pf,
+            Some(&rom),
+            &old_vars,
+            &HashMap::new()
+        ))
+        .is_empty());
+        assert!(shared_owner_app_values(&shared_owner_app_command(
+            &profile,
+            &pf,
+            None,
+            &vars,
+            &HashMap::new()
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn shared_owner_app_historical_missing_target_keeps_the_qualified_922_contract() {
+        let rom = rom_receipt_fixture().selection;
+        let vars = shared_owner_app_env(&rom);
+        let connected = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+        let disconnected = crate::prefs::PrefsFile::parse("extfs false\n");
+        let mut old_rom = rom.clone();
+        old_rom.family = "v02.27".into();
+        old_rom.asset = "rom-newworld".into();
+        let old_vars = shared_owner_app_env(&old_rom);
+        for target in [serde_json::Value::Null, serde_json::json!("")] {
+            let profile = shared_owner_app_profile(serde_json::json!({"os_target": target.clone()}));
+            assert_eq!(
+                shared_owner_app_values(&shared_owner_app_command(
+                    &profile,
+                    &connected,
+                    Some(&rom),
+                    &vars,
+                    &HashMap::new()
+                )),
+                ["1"]
+            );
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &disconnected,
+                Some(&rom),
+                &vars,
+                &HashMap::new()
+            ))
+            .is_empty());
+            assert!(shared_owner_app_values(&shared_owner_app_command(
+                &profile,
+                &connected,
+                Some(&old_rom),
+                &old_vars,
+                &HashMap::new()
+            ))
+            .is_empty());
+            for extra in [
+                serde_json::json!({"newworld_boot_role": "target-pending"}),
+                serde_json::json!({"system_architecture": "newclassic"}),
+                serde_json::json!({"storage_topology": null}),
+            ] {
+                let mut fields = extra;
+                fields["os_target"] = target.clone();
+                let excluded = shared_owner_app_profile(fields);
+                assert!(shared_owner_app_values(&shared_owner_app_command(
+                    &excluded,
+                    &connected,
+                    Some(&rom),
+                    &vars,
+                    &HashMap::new()
+                ))
+                .is_empty());
+            }
+            for key in ["NS_M18_DISK_CLASSIC", "NS_EXTFS_DISK_UNIT62"] {
+                let mut disabled = vars.clone();
+                disabled.insert(key.into(), "0".into());
+                assert!(shared_owner_app_values(&shared_owner_app_command(
+                    &profile,
+                    &connected,
+                    Some(&rom),
+                    &disabled,
+                    &HashMap::new()
+                ))
+                .is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn shared_owner_app_conflicting_rom_inputs_cannot_generate_an_optin() {
+        let profile = shared_owner_app_profile(serde_json::json!({}));
+        let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+        let rom = rom_receipt_fixture().selection;
+        let mut vars = shared_owner_app_env(&rom);
+        vars.insert("NS_SHEEP_ROM_NEWWORLD".into(), "/tmp/other-rom".into());
+        let result = super::build_installed_native_newworld_command_with_transport(
+            "/bundle/sheep",
+            "/bin/SheepShaver",
+            None,
+            "/tmp/test.sheepvm/system.dsk",
+            None,
+            Path::new("/tmp/test.sheepvm"),
+            &profile,
+            &pf,
+            Some(&rom),
+            &vars,
+            &HashMap::new(),
+            crate::vm::ConsoleTransport::Sdl3,
+            "Test",
+        );
+        assert!(result
+            .unwrap_err()
+            .contains("only one NewWorld ROM override"));
+        let mut vars = shared_owner_app_env(&rom);
+        vars.insert(
+            "NS_SHEEP_ROM_NEWWORLD_922".into(),
+            "/tmp/unresolved-rom".into(),
+        );
+        assert!(shared_owner_app_values(&shared_owner_app_command(
+            &profile,
+            &pf,
+            Some(&rom),
+            &vars,
+            &HashMap::new()
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_builders() {
+        let dir = Path::new("/tmp/test.sheepvm");
+        let vars = shared_owner_app_env(&rom_receipt_fixture().selection);
+        let commands = [
+            build_native_newworld_command(
+                "preflight",
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                None,
+                None,
+                Some("/tmp/system.dsk"),
+                None,
+                None,
+                Some(&vars),
+            )
+            .unwrap(),
+            build_native_newworld_command(
+                "boot",
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                Some("/tmp/install.iso"),
+                Some("/tmp/target.dsk"),
+                None,
+                None,
+                Some(dir),
+                Some(&vars),
+            )
+            .unwrap(),
+            build_newworld_boot_command(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/source.iso",
+                dir,
+                Some(&vars),
+            )
+            .unwrap(),
+            build_newworld_persistent_boot_command(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/combined.dsk",
+                None,
+                6,
+                dir,
+                Some(&vars),
+            )
+            .unwrap(),
+            crate::system_architecture::build_newclassic_boot_command(
+                "/bundle/sheep",
+                "/bin/SheepShaver",
+                "/tmp/system.dsk",
+                dir,
+                Some(&vars),
+            ),
+            build_direct_emulator_command(
+                Path::new("/bin/SheepShaver"),
+                dir,
+                crate::vm::ConsoleTransport::Sdl3,
+                "OldWorld",
+            ),
+        ];
+        for command in commands {
+            assert!(shared_owner_app_values(&command).is_empty());
+            assert!(!command
+                .get_envs()
+                .any(|(key, _)| key == super::SINGLE_DISK_OWNER_ENV));
+        }
+    }
+
     /// #2979: every app boot asks sheep for the bounded, reported admission wait, as a sheep
     /// option (before `--`, never forwarded to the slot wrapper); preflights take no token.
     #[test]
@@ -11392,6 +12180,19 @@ mod main_tests {
 
         let _ = fs::remove_dir_all(&root);
         crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn fresh_installer_requires_922_unless_rom_is_explicit() {
+        assert!(super::validate_fresh_installer_rom("v02.28", None).is_ok());
+        for family in ["v02.24", "v02.27"] {
+            for automatic in [None, Some("")] {
+                let error = super::validate_fresh_installer_rom(family, automatic).unwrap_err();
+                assert!(error.contains("Unsupported installer ROM"));
+                assert!(error.contains(family));
+            }
+            assert!(super::validate_fresh_installer_rom(family, Some("/chosen/ROM")).is_ok());
+        }
     }
 
     fn rom_receipt_fixture() -> super::RomLaunchReceipt {

@@ -4,6 +4,11 @@
 #include <cstdio>
 #include <cstring>
 #include "usb_hid_mouse.h"
+#include "native_pointer_trace.h"
+// Clock boundary is unreachable with the diagnostic sink disabled in these
+// parity controls. Enabled capture is covered by test_native_pointer_trace.
+static int usb_ohci;
+static uint32_t UsbOhciFrameNumber(int *) { assert(false); return 0; }
 using uint32 = uint32_t;
 static int lock_token;
 static void *mouse_lock = &lock_token;

@@ -275,6 +275,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 	g_force_altivec_done = false;
 	ns_extfs_disk_unit62_reset();
+	ns_disk_volume_mount_reset();
 	CDROMRemount(); // for System 7.x
 	TimerReset();
 	ns_m18_disk_newworld_mount_reset();
@@ -1338,6 +1339,13 @@ static uint32 s_settle_foreign = 0;
 static int s_returns_sent = 0;
 static int s_action_kind = 0; // 0 = shutdown (Return), 1 = restart ('R')
 static ns_shutdown::Dwell s_dialog_dwell;
+// Post-confirm quiesce dwell in PH_DONE: once the guest runs modal-free for 60
+// guest ticks (~1s) without acknowledging OP_POWEROFF/RESET (e.g. user clicked
+// Cancel on an app's Save dialog), allow a future EXPLICIT host request to
+// start a fresh attempt while never auto-retrying on our own.
+static bool s_done_dwell_active = false;
+static uint32 s_done_dwell_start = 0;
+static bool s_done_quiesced = false;
 
 /* #2560: quiet shutdown gate (default-on, opt-out via NS_QUIET_SHUTDOWN=0).
  *
@@ -1390,14 +1398,38 @@ static void quiet_shutdown_cleanup(void)
 	}
 }
 
-static void e2e_reset_shutdown_state(void)
+// State cleanup is also used when an explicit pre-confirm retry supersedes an
+// attempt. That retry still owns the pending signal intent until admission.
+static void e2e_clear_shutdown_state(void)
 {
 	quiet_shutdown_cleanup();
 	s_shutdown_phase = 0;
 	s_shutdown_counter = 0;
 	s_returns_sent = 0;
 	s_action_kind = 0;
+	memset(s_dialog_owner, 0, sizeof(s_dialog_owner));
+	s_settle_foreign = 0;
 	s_dialog_dwell.reset();
+	s_done_dwell_active = false;
+	s_done_dwell_start = 0;
+	s_done_quiesced = false;
+}
+
+static void e2e_reset_shutdown_state(void)
+{
+	// Retire intent belonging to an active old generation, including requests
+	// queued during flush/confirmation. Initial boot may already have a queued
+	// host request while this machine is idle; preserve that request.
+	if (s_shutdown_phase != 0) {
+		if (host_restart_requested || host_shutdown_requested) {
+			fprintf(stderr, "[BOOT] queued host power request retired on generation reset phase=%d\n",
+			        s_shutdown_phase);
+			fflush(stderr);
+		}
+		host_restart_requested = 0;
+		host_shutdown_requested = 0;
+	}
+	e2e_clear_shutdown_state();
 }
 
 // Is the host shutdown/restart machine dormant? The repair confirmer must not send Return
@@ -1958,12 +1990,56 @@ static void e2e_check_host_shutdown(void)
 		return;
 	}
 
+	// The owed HOLD release above precedes all request handling, including
+	// unreadable observation and lifecycle acknowledgement. Never start another
+	// Power sequence after the guest has acknowledged this operation.
+	if (power_off_requested || restart_requested) {
+		if (host_restart_requested || host_shutdown_requested) {
+			fprintf(stderr, "[BOOT] host power request discarded after lifecycle acknowledgement\n");
+			fflush(stderr);
+		}
+		host_restart_requested = 0;
+		host_shutdown_requested = 0;
+		quiet_shutdown_cleanup();
+		return;
+	}
+
+	if ((host_restart_requested || host_shutdown_requested) && s_shutdown_phase != PH_IDLE) {
+		// Phase alone is insufficient: VERIFY can return to WAIT after an
+		// action key. Only an unconfirmed attempt, or a post-confirm PH_DONE
+		// that has quiesced modal-free without guest shutdown/RESET (such as
+		// after cancelling an app's Save dialog), may be explicitly replaced;
+		// disappearance alone never authorizes another Power press or a key.
+		const bool preconfirm = s_returns_sent == 0 &&
+			(s_shutdown_phase == PH_WAIT_DIALOG || s_shutdown_phase == PH_SETTLE_DIALOG);
+		const bool postconfirm_quiesced = s_shutdown_phase == PH_DONE && s_done_quiesced;
+		if (preconfirm || postconfirm_quiesced) {
+			fprintf(stderr, "[BOOT] explicit host power request supersedes %s "
+			        "attempt phase=%d old=%s new=%s\n",
+			        postconfirm_quiesced ? "quiesced post-confirm" : "unconfirmed",
+			        s_shutdown_phase,
+			        s_action_kind ? "restart" : "shutdown",
+			        host_restart_requested ? "restart" : "shutdown");
+			e2e_clear_shutdown_state();
+		} else {
+			// Confirmation/flush and manual pause remain authoritative. Do not
+			// carry a conflicting queued request into the next boot generation.
+			fprintf(stderr, "[BOOT] host power request discarded phase=%d action_keys_sent=%d; "
+			        "existing operation remains authoritative\n", s_shutdown_phase, s_returns_sent);
+			fflush(stderr);
+			host_restart_requested = 0;
+			host_shutdown_requested = 0;
+		}
+	}
+
 	if (s_shutdown_phase != PH_IDLE)
 		keypath_accumulate();
 
 	if (s_shutdown_phase == PH_IDLE) {
 		if (host_restart_requested) {
+			// Existing Restart precedence for coalesced bits, not last-wins.
 			host_restart_requested = 0;
+			host_shutdown_requested = 0;
 			s_action_kind = 1;
 			power_release_held_modifiers();	// #2502 mitigation, logged; before the Power key
 			ns_nm_queue_request();	// #3175: queue snapshot precedes the request marker
@@ -1977,6 +2053,7 @@ static void e2e_check_host_shutdown(void)
 		}
 		if (host_shutdown_requested) {
 			host_shutdown_requested = 0;
+			host_restart_requested = 0;
 			s_action_kind = 0;
 			power_release_held_modifiers();	// #2502 mitigation, logged; before the Power key
 			ns_nm_queue_request();	// #3175: queue snapshot precedes the request marker
@@ -2032,6 +2109,20 @@ static void e2e_check_host_shutdown(void)
 	switch (s_shutdown_phase) {
 	case PH_WAIT_DIALOG:		// gate on the authentic guest dialog becoming actionable
 		if (dialog_up) {
+			// If we returned from PH_VERIFY after confirming once, only an
+			// authentic Shut Down/Restart modal warrants re-settling; a
+			// different app's modal (e.g. SimpleText "Save changes?") means
+			// Finder's dialog already cleared. Route through PH_VERIFY to
+			// emit the cleared transition and release quiet-shutdown audio.
+			if (s_returns_sent > 0) {
+				ns_shutdown::Target reconfirm_target;
+				if (!ns_shutdown::probe(e2e_read_bytes, fw, dialog_items, dialog_default,
+				                        s_action_kind == 1, reconfirm_target)) {
+					s_shutdown_phase = PH_VERIFY;
+					s_shutdown_counter = 29;
+					break;
+				}
+			}
 			// WindowRecord.kind becomes movable-modal before Finder finishes building
 			// the DITL/control list. Confirming on that first edge can dismiss the
 			// half-constructed dialog without ever calling _ShutDown. Require the
@@ -2047,6 +2138,16 @@ static void e2e_check_host_shutdown(void)
 			s_dialog_dwell.reset();
 			s_shutdown_phase = PH_SETTLE_DIALOG;
 			s_shutdown_counter = 0;
+			break;
+		}
+		// Post-confirm WAIT only exists to re-confirm a dialog that was still up
+		// at PH_VERIFY tick 30. If it stays absent across 30 idle callbacks (not
+		// a single foreign-process slice), finish via PH_VERIFY -> PH_DONE.
+		if (s_returns_sent > 0) {
+			if (++s_shutdown_counter >= 30) {
+				s_shutdown_phase = PH_VERIFY;
+				s_shutdown_counter = 29;
+			}
 			break;
 		}
 		// Never send a key to a hidden/half-constructed record. A wrapper timeout is an
@@ -2092,7 +2193,7 @@ static void e2e_check_host_shutdown(void)
                     s_shutdown_counter, s_dialog_dwell.samples);
             fflush(stderr);
             quiet_shutdown_cleanup();
-            s_shutdown_phase = PH_WAIT_DIALOG;
+            s_shutdown_phase = s_returns_sent > 0 ? PH_DONE : PH_WAIT_DIALOG;
             s_shutdown_counter = 0;
             s_dialog_dwell.reset();
             break;
@@ -2153,10 +2254,16 @@ static void e2e_check_host_shutdown(void)
 	}
 	case PH_PAUSED:				// guest UI remains authoritative; VNC supplies real input
 		break;
-	case PH_VERIFY:				// if the dialog didn't clear, the keystroke didn't take -> resend
+	case PH_VERIFY: {			// if the dialog didn't clear, the keystroke didn't take -> resend
 		if (++s_shutdown_counter < 30)		// retry cadence in idle callbacks; not a half-second guarantee
 			break;
-		if (dialog_up && s_returns_sent < 4) {
+		// Only re-send when the authentic Shut Down/Restart modal is still up;
+		// an app's "Save changes?" modal means Finder's dialog already cleared.
+		ns_shutdown::Target still_target;
+		const bool shutdown_modal = dialog_up &&
+			ns_shutdown::probe(e2e_read_bytes, fw, dialog_items, dialog_default,
+			                   s_action_kind == 1, still_target);
+		if (shutdown_modal && s_returns_sent < 4) {
 			fprintf(stderr, "[BOOT] dialog still modal; re-sending action key\n");
 			fflush(stderr);
 			s_shutdown_phase = PH_WAIT_DIALOG; s_shutdown_counter = 0;
@@ -2168,11 +2275,35 @@ static void e2e_check_host_shutdown(void)
 			        s_action_kind == 1 ? "RESET" : "OP_POWEROFF");
 			fflush(stderr);
 			quiet_shutdown_cleanup();
-			s_shutdown_phase = PH_DONE;
+			s_shutdown_phase = PH_DONE; s_shutdown_counter = 0;
 		}
 		break;
-	case PH_DONE:
+	}
+	case PH_DONE: {
+		// Once the guest runs modal-free across 60 guest ticks (~1s) without
+		// acknowledging OP_POWEROFF or RESET (e.g. user clicked Cancel on an
+		// app's Save dialog), re-enable explicit host retries. Never auto-retry.
+		if (s_done_quiesced)
+			break;
+		uint32 ticks = 0;
+		if (dialog_up || !e2e_read_word(0x16a, 4, &ticks)) {
+			s_done_dwell_active = false;
+			break;
+		}
+		if (!s_done_dwell_active) {
+			s_done_dwell_start = ticks;
+			s_done_dwell_active = true;
+			break;
+		}
+		if ((uint32)(ticks - s_done_dwell_start) >= 60) {
+			s_done_quiesced = true;
+			fprintf(stderr, "[BOOT] post-confirm shutdown quiesced without guest %s; "
+			        "explicit host retry re-enabled\n",
+			        s_action_kind == 1 ? "RESET" : "OP_POWEROFF");
+			fflush(stderr);
+		}
 		break;
+	}
 	}
 }
 
@@ -2424,8 +2555,28 @@ static void idlestat_dump(void)
 
 // Common body of both SynchIdleTime patch variants (they differ only in the
 // register they hand back).  Behaviour is unchanged when NS_IDLE_STAT is unset.
+// Only the opt-in owner experiment suppresses nested idle services. An install
+// trap may run SynchIdleTime again before its DCE/Open witness is complete.
+#if EMULATED_PPC
+extern "C" unsigned ns_m18_cpu_execute_depth(void);
+#endif
+struct NsSharedOwnerIdleGuard {
+	bool &active;
+	bool held;
+	NsSharedOwnerIdleGuard(bool &a, bool enabled) : active(a), held(enabled) { if (held) active = true; }
+	~NsSharedOwnerIdleGuard() { if (held) active = false; }
+};
+
 static void ns_idle_time_service(uint32 caller_a5)
 {
+	static bool owner_idle_active = false;
+	const bool owner_requested = ns_shared_disk_owner_status(g_detected_sysv) != NS_SHARED_OWNER_OFF;
+	if (owner_requested && owner_idle_active) return;
+#if EMULATED_PPC
+	if (owner_requested && ns_m18_cpu_execute_depth() != 1) return;
+#endif
+	NsSharedOwnerIdleGuard owner_guard(owner_idle_active, owner_requested);
+
 	static bool inited = false;
 	if (!inited) {
 		inited = true;
@@ -2459,7 +2610,13 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool extfs_configured = extfs_path && *extfs_path && strcmp(extfs_path, "false") != 0;
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
-	if ((is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
+	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);
+	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
+                                owner_status == NS_SHARED_OWNER_VERIFIED;
+	// Continue below to the Work installer even while Unix waits for its owner.
+	if (owner_status == NS_SHARED_OWNER_FAILED &&
+		g_newworld_extfs_state != EXTFS_IDLE_MOUNTED) g_newworld_extfs_state = EXTFS_IDLE_FAILED;
+	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
 		bool utable_readable = false;
@@ -2494,7 +2651,17 @@ static void ns_idle_time_service(uint32 caller_a5)
 			g_newworld_extfs_state = EXTFS_IDLE_INSTALLING;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install begin seam=next-independent-idle sysv=0x%04x\n",
 			        (unsigned)g_detected_sysv);
-			const bool mounted = InstallExtFS();
+			const uint32 owner_generation = ns_shared_disk_owner_generation();
+			bool mounted = InstallExtFS();
+			if (owner_status != NS_SHARED_OWNER_OFF &&
+				owner_generation != ns_shared_disk_owner_generation()) return;
+			if (mounted && owner_status == NS_SHARED_OWNER_VERIFIED) {
+				int16 drive = 0;
+				char name[32];
+				mounted = DiskFindExtfsVolume(&drive, name, sizeof(name));
+				fprintf(stderr, "[EXTFS-SINGLE-OWNER] Unix %s drive=%d generation-owner=verified\n",
+				mounted ? "PUBLISHED" : "UNVERIFIED", (int)drive);
+			}
 			g_newworld_extfs_state = mounted ? EXTFS_IDLE_MOUNTED : EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install %s\n",
 			        mounted ? "mounted" : "failed-closed");
@@ -2508,7 +2675,6 @@ static void ns_idle_time_service(uint32 caller_a5)
 	ns_m18_disk_newworld_mount_tick();	// #332: selector-reviewed event-loop seam
 	ns_disk_classic_nw_install_tick();	// #1010: NewWorld native-display .Disk install (default OFF)
 	NsIiBootDiskReceiptTick(g_ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
-	ns_disk_volume_service_tick();	// #1012: runtime volume attach/detach + coherence window
 	ns_disk_volume_probe_tick();	// #1012: guest-side volume probe (gate instrument, default OFF)
 	e2e_check_host_shutdown();	// inject Power key (with dwell) if host asked (A5)
 	/* #2851 PK-8: newclassic posts no 68k interrupt level, so OP_IRQ's
@@ -3668,20 +3834,31 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			const uint32 parameter = ReadMacInt32(r->a[7] + 10);
 			const uint32 globals = ReadMacInt32(r->a[7] + 6);
 			const uint16 message = ReadMacInt16(r->a[7] + 4);
+			const ExtFSSaveTraceCall trace = ExtFSSaveTraceBegin(hfs_parameter, selector, parameter, message);
 			const int16 result = ExtFSHFS(hfs_parameter, selector, parameter, globals, message);
-			if (!hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_HFS_STACK), result_addr, 2, VMGB_ACCESS_WRITE)) break;
+			if (!hle_guest_fields_ok_access(NS_HLE_SITE(EXTFS_HFS_STACK), result_addr, 2, VMGB_ACCESS_WRITE)) {
+				ExtFSSaveTraceEnd(trace, result, false);
+				break;
+			}
 			WriteMacInt16(result_addr, result);
+			ExtFSSaveTraceEnd(trace, result, true);
 			break;
 		}
+
+		case OP_VOLUME_MOUNT:
+			ns_disk_volume_mount_step(r);
+			break;
 
 		case OP_IDLE_TIME:
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
+			ns_disk_volume_service_tick(r);
 			break;
 
 		case OP_IDLE_TIME_2:
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
+			ns_disk_volume_service_tick(r);
 			break;
 
 		case OP_POWEROFF:			// Guest Mac OS shut down (Special > Shut Down)

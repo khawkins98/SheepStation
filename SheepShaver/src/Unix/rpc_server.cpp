@@ -37,6 +37,7 @@
 #include "video.h"
 #include "adb.h"
 #include "disk.h"
+#include "extfs.h"
 #include "rom_patches.h"
 #include "timer.h"
 #include "machine_profile.h"
@@ -83,7 +84,7 @@ static std::deque<std::string> ns_rpc_event_queue;
 static uint64_t ns_rpc_event_seq = 0;
 
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
-static bool ns_rpc_subscribe_requested = false;
+static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
 static void ns_rpc_wake_poll_locked(void)
 {
@@ -1382,7 +1383,9 @@ static int ns_rpc_handle_runtime_pc_probe(rpc_connection_t *conn) {
 
 extern "C" void ns_cpu_state_snapshot_json(char *, int);
 static int ns_rpc_handle_cpu_state_snapshot(rpc_connection_t *conn) {
-	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+	// An argument-bearing frame must not consume the optional diagnostic one-shot
+	// before dispatch performs its trailing-END check.
+	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	char buf[4096];
 	ns_cpu_state_snapshot_json(buf, sizeof(buf));
@@ -1585,12 +1588,48 @@ static int ns_rpc_handle_mem_read_json(rpc_connection_t *conn) {
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 
+// Host-only one-shot arm: the client must bind the owned lease and peer PID.
+// rpc_dispatch retains its ordinary reply+ACK framing; no guest execution here.
+static int ns_rpc_handle_extfs_save_trace(rpc_connection_t *conn) {
+    char request[64];
+    // Validate exact wire bytes and END before either authorization or state
+    // publication. Refusals leave this persistent connection frame-synchronized.
+    const int error = rpc_method_get_ascii_arg(conn, request, sizeof(request));
+    if (error != RPC_ERROR_NO_ERROR) return error;
+    if (!rpc_peer_is_same_uid(conn)) return RPC_ERROR_GENERIC;
+    int action = 0;
+    const char *digits = "";
+    if (strncmp(request, "arm:", 4) == 0) { action = 1; digits = request + 4; }
+    else if (strncmp(request, "status:", 7) == 0) { action = 2; digits = request + 7; }
+    else if (strncmp(request, "stop:", 5) == 0) { action = 3; digits = request + 5; }
+    uint64 token = 0;
+    bool valid = action && *digits >= '0' && *digits <= '9';
+    while (valid && *digits >= '0' && *digits <= '9') {
+        token = token * 10 + (*digits++ - '0');
+        if (token > UINT32_MAX) valid = false;
+    }
+    const char *leaf = "";
+    if (action == 1 && *digits == ':') leaf = digits + 1;
+    else if (action == 1 || *digits) valid = false;
+    char reply[512];
+    if (valid && token)
+        ExtFSSaveTraceControl(action, (uint32)token, leaf, reply, sizeof(reply));
+    else snprintf(reply, sizeof(reply), "{\"status\":\"invalid\"}");
+    return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
 static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
-	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	if (!ns_rpc_authorize_console_peer(conn))
 		return RPC_ERROR_GENERIC;
-	ns_rpc_subscribe_requested = true;
+	if (!ns_rpc_dispatch_peer)
+		return RPC_ERROR_GENERIC;
+	// Publish eligibility before rpc_dispatch sends the subscription ACK. Only
+	// this poll thread flushes queued events, so the ACK still precedes every
+	// event frame; failed dispatch/disconnect uses the normal role-based cleanup.
+	ns_rpc_dispatch_peer->role = NsRpcPeerRole::EventSubscriber;
+	ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 	return RPC_ERROR_NO_ERROR;
 }
 
@@ -1677,6 +1716,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_MOUSE_MOTION_REL, ns_rpc_handle_mouse_motion_rel },
 	{ RPC_METHOD_MOUSE_REL_MODE, ns_rpc_handle_mouse_rel_mode },
 	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_input_trace_phase },
+	{ RPC_METHOD_EXTFS_SAVE_TRACE, ns_rpc_handle_extfs_save_trace },
 	{ RPC_METHOD_INPUT_CURSOR_POINT, ns_rpc_handle_input_cursor_point },
 	{ RPC_METHOD_WINDOW_VISIBLE, ns_rpc_handle_window_visible },
 	{ RPC_METHOD_DISPLAY_SIZE,   ns_rpc_handle_display_size },
@@ -1859,13 +1899,11 @@ static void *ns_rpc_poll_main(void *) {
 						drop_peer[i] = true;
 					continue;
 				}
-				ns_rpc_subscribe_requested = false;
+				ns_rpc_dispatch_peer = &peers[i];
 				const int ret = rpc_dispatch(peers[i].conn);
+				ns_rpc_dispatch_peer = nullptr;
 				if (ret < 0) {
 					drop_peer[i] = true;
-				} else if (ns_rpc_subscribe_requested) {
-					peers[i].role = NsRpcPeerRole::EventSubscriber;
-					ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 				}
 			} else if (revents & POLLHUP) {
 				drop_peer[i] = true;

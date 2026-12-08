@@ -14,15 +14,55 @@ const NOT_HFS =
   "sheep rom-from-media: Cannot read the boot media's ROM: not an HFS 'BD' volume at base 0 (signature 0x0000)";
 const NO_SPACE =
   "The 4.00 GiB Mac OS system disk can consume its full logical size. SheepStation also reserves "
-  + "0.25 GiB for logs and safe completion, but only 1.20 GiB is available. Free space before creating this Mac.";
+  + "0.25 GiB for logs and safe completion, but only 1.20 GiB is available. Free space or choose a smaller disk before creating this Mac.";
+const STORAGE_PROBE_ERROR =
+  "Could not measure available storage for /Users/example/Library/Application Support/SheepStation/VMs: Permission denied (os error 13)";
 
 describe("describeMediaRefusal", () => {
+  it.each([
+    "sheep: unusable launch storage: target is not writable: /Imported Ω.dsk (Permission denied)",
+    NOT_HFS,
+    WRONG_ROM,
+    STORAGE_PROBE_ERROR,
+  ])("keeps import refusal context and actual detail: %s", (raw) => {
+    const r = describeMediaRefusal(raw, "import");
+    expect(r.headline).toContain("system disk for import");
+    expect(r.guidance).toContain("original file has not been changed");
+    expect(r.guidance).not.toContain("install CD");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(describeMediaRefusal(raw).mechanism);
+  });
+  it("gives copy-capacity guidance for imports", () => {
+    const r = describeMediaRefusal("Import refused: worst-case copy plus safety headroom requires 4 GiB", "import");
+    expect(r.headline).toContain("free space to copy");
+    expect(r.guidance).toContain("Free up space");
+    expect(r.linkGuide).toBe(false);
+  });
+  it.each([
+    "sheep: timed out resolving profile 'newworld-native-product-v0228' after 60s",
+    "sheep: could not resolve profile 'newworld-native-product-v0228': unavailable",
+    "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
+    "Failed to run native NewWorld preflight: Permission denied",
+  ])("does not blame the installer for a launcher failure: %s", (raw) => {
+    const r = describeMediaRefusal(raw);
+    expect(r.headline).toBe("SheepStation couldn't finish checking launch prerequisites.");
+    expect(r.guidance).toContain("Choose it again to retry");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(raw);
+  });
   it("names a non-9.2.2 installer in plain words and says what to choose instead", () => {
     const r = describeMediaRefusal(WRONG_ROM);
     expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
     expect(r.guidance).toContain("universal Mac OS 9.2.2 install CD image");
     expect(r.guidance).toContain("MacOS9Lives");
     expect(r.linkGuide).toBe(true);
+  });
+
+  it("explains an admitted older ROM refused by the ordinary fresh-install flow", () => {
+    const r = describeMediaRefusal("Unsupported installer ROM v02.24. Choose the universal Mac OS 9.2.2 installer with its v02.28 ROM.");
+    expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
+    expect(r.linkGuide).toBe(true);
+    expect(r.mechanism).toContain("v02.24");
   });
 
   it("explains a non-bootable disc such as a game CD", () => {
@@ -41,6 +81,14 @@ describe("describeMediaRefusal", () => {
     const r = describeMediaRefusal(NO_SPACE);
     expect(r.headline).toBe("There is not enough free space on this computer for a new Mac.");
     expect(r.linkGuide).toBe(false);
+  });
+
+  it("does not blame the installer when checking host free storage fails", () => {
+    const r = describeMediaRefusal(STORAGE_PROBE_ERROR);
+    expect(r.headline).toBe("SheepStation couldn't check free storage on this Mac.");
+    expect(r.guidance).toContain("installer file may be fine");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(STORAGE_PROBE_ERROR);
   });
 
   it("asks the user to wait out a file that is still changing", () => {

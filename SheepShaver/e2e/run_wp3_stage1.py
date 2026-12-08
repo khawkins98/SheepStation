@@ -121,7 +121,7 @@ def check_runtime(log: str, arm: str) -> None:
     cutover = lines("[ROM-COMPAT-CUTOVER]")
     if (len(identity) != 1 or f"container-md5={ROM_MD5} (v02.28)" not in identity[0]
             or len(cutover) != 1
-            or not cutover[0].startswith("[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 87/87, ")
+            or not cutover[0].startswith("[ROM-COMPAT-CUTOVER] COMMITTED: sealed plan 88/88, ")
             or "legacy-mutators=skipped, identity=ecc6f29a," not in cutover[0]
             or "[ROM-COMPAT-PARITY]" in log
             or log.index(cutover[0]) >= log.index("[SYSV] osVersion=0x0922 ")):

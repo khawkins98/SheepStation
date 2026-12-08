@@ -60,8 +60,11 @@ enum {	// Selectors for EMUL_OP opcodes
 	OP_EXTFS_COMM, OP_EXTFS_HFS, OP_IDLE_TIME, OP_IDLE_TIME_2,
 	OP_POWEROFF,
 	OP_IRQ_NW,  // new opcodes go here (append only — inserting before existing entries shifts their values)
+	OP_VOLUME_MOUNT, // runtime mount continuation (host-only steps)
 	OP_MAX
 };
+static_assert(OP_VOLUME_MOUNT == M68K_EMUL_SELECTOR_VOLUME_MOUNT,
+	"runtime mount stub selector must match the catalog");
 static_assert(OP_MAX == M68K_EMUL_OP_SELECTOR_COUNT,
 	"update M68K_EMUL_OP_SELECTOR_COUNT when appending an EmulOp selector");
 static_assert(OP_ADBOP == M68K_EMUL_SELECTOR_ADBOP &&

@@ -3,6 +3,7 @@
 
 Every test runs against private temp roots, never the real /tmp/ns-boot-lock."""
 import os
+import json
 import re
 import select
 import shlex
@@ -564,6 +565,166 @@ class BootLock(unittest.TestCase):
         p = self.start("shared", f"touch {self.t}/ran", "--wait", "3")
         self.assertEqual(p.wait(HANG_S), 0, p.stderr.read())
         self.assertTrue((self.t / "ran").exists())
+
+    def test_linux_status_parser_refuses_incomplete_or_ambiguous_parent(self):
+        # Execute the production function, not a second parser. The existing prefix
+        # fixture ends before dispatch/bootstrap, so input cannot authorize a lease.
+        prefix = TOOL.read_text().split("# Internal: one locked reclaim step", 1)[0]
+        program = prefix + '''
+result=unset
+linux_parent_from_status 42 result || exit 17
+printf '%s\n' "$result"
+'''
+        script = self.t / "status-parser.sh"
+        script.write_text(program)
+        valid = "Name:\todd ) name (\\n\nPid:\t42\nPPid:\t7\nState:\tS (sleeping)\n"
+        for label, data, expected in (
+            ("valid", valid, "7\n"),
+            ("root-parent", "Pid: 42\nPPid: 0\n", "0\n"),
+            ("missing-pid", "PPid: 7\n", None),
+            ("wrong-pid", "Pid: 43\nPPid: 7\n", None),
+            ("missing-parent", "Pid: 42\n", None),
+            ("duplicate-pid", valid + "Pid: 42\n", None),
+            ("duplicate-parent", valid + "PPid: 8\n", None),
+            ("bad-parent", "Pid: 42\nPPid: unknown\n", None),
+            ("extra-parent", "Pid: 42\nPPid: 7 8\n", None),
+            ("self-parent", "Pid: 42\nPPid: 42\n", None),
+            ("negative-parent", "Pid: 42\nPPid: -1\n", None),
+        ):
+            with self.subTest(label=label):
+                result = subprocess.run(["bash", str(script)], input=data, env=self.env,
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0 if expected is not None else 17, result.stderr)
+                self.assertEqual(result.stdout, expected or "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "real Linux /proc required")
+    def test_linux_status_reads_real_odd_name_and_refuses_gone_process(self):
+        child = subprocess.Popen([sys.executable, "-c", """
+import ctypes, sys
+ctypes.CDLL(None).prctl(15, b'odd ) name (', 0, 0, 0)
+print('READY', flush=True)
+sys.stdin.read()
+"""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.procs.append(child)
+        ready, _, _ = select.select([child.stdout], [], [], 30)
+        self.assertTrue(ready)
+        self.assertEqual(child.stdout.readline(), "READY\n")
+        prefix = TOOL.read_text().split("# Internal: one locked reclaim step", 1)[0]
+        program = prefix + f'''
+result=unset
+linux_parent_from_status {child.pid} result 2>/dev/null </proc/{child.pid}/status || exit 17
+printf '%s\n' "$result"
+'''
+        script = self.t / "real-status-parser.sh"
+        script.write_text(program)
+        self.assertIn("odd ) name (", Path(f"/proc/{child.pid}/status").read_text())
+        alive = subprocess.run(["bash", str(script)], env=self.env, text=True,
+                               capture_output=True, timeout=30)
+        self.assertEqual(alive.returncode, 0, alive.stderr)
+        self.assertEqual(alive.stdout.strip(), str(os.getpid()))
+        child.stdin.close()
+        child.wait(timeout=30)
+        gone = subprocess.run(["bash", str(script)], env=self.env, text=True,
+                              capture_output=True, timeout=30)
+        self.assertEqual(gone.returncode, 17)
+        self.assertEqual(gone.stdout, "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "real Linux ancestry required")
+    def test_linux_ancestry_preserves_admission_without_delayed_ps_queries(self):
+        real_ps = shutil.which("ps")
+        shim_dir = self.t / "ps-shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "ps"
+        shim.write_text(f'''#!{sys.executable}
+import json, os, sys, time
+args = sys.argv[1:]
+if len(args) == 4 and args[:3] == ['-o', 'ppid=', '-p']:
+    with open(os.environ['NS_TEST_ANCESTRY_PS_LOG'], 'a') as log:
+        log.write(json.dumps(args) + '\\n')
+    time.sleep(0.15)
+    # Stub only the external census dependency, using independently parsed kernel
+    # stat data. The real fallback still makes every PATH query and ancestry hop.
+    try:
+        with open("/proc/" + args[3] + "/stat") as status:
+            parent = status.read().rsplit(")", 1)[1].split()[1]
+        assert parent.isdecimal()
+    except (OSError, IndexError, AssertionError):
+        sys.exit(1)
+    print(parent)
+    sys.exit(0)
+os.execv({real_ps!r}, [{real_ps!r}, *args])
+''')
+        shim.chmod(0o755)
+        # Force the preserved ps fallback as a dependency-stubbed mutation control.
+        # This checks query work and admission parity, not real ps runtime latency.
+        # All other code is identical, and both arms enter through ns-host-lease.
+        legacy = self.t / "fallback-control"
+        legacy.mkdir()
+        source = TOOL.read_text()
+        branch = 'if [[ "$OSTYPE" == linux* ]]; then'
+        self.assertEqual(source.count(branch), 1)
+        (legacy / TOOL.name).write_text(source.replace(branch, "if false; then"))
+        (legacy / TOOL.name).chmod(0o755)
+        for name in ("ns-host-lease", "ns_lease_reclaim.py"):
+            shutil.copy2(TOOL.parent / name, legacy / name)
+        foreign = subprocess.Popen(["sleep", "300"])
+        self.procs.append(foreign)
+        for label, boot_owner, host_owner, expected in (
+            ("boot-ancestor", os.getpid(), None, 0),
+            ("host-ancestor", None, os.getpid(), 0),
+            ("both-ancestor", os.getpid(), os.getpid(), 0),
+            ("sibling", None, foreign.pid, 76),
+            ("foreign-boot", foreign.pid, os.getpid(), 76),
+            ("foreign-host", os.getpid(), foreign.pid, 76),
+        ):
+            results = {}
+            for arm, front in (("fallback", legacy / "ns-host-lease"),
+                               ("candidate", TOOL.parent / "ns-host-lease")):
+                with self.subTest(case=label, arm=arm):
+                    root = self.t / f"{label}-{arm}"
+                    root.mkdir()
+                    lock, host = root / "lock", root / "hostx" / "lock"
+                    owners = {}
+                    if boot_owner is not None:
+                        lock.mkdir()
+                        owners[lock / "owner"] = f"pid={boot_owner}\nmode=exclusive\n".encode()
+                    if host_owner is not None:
+                        host.mkdir(parents=True)
+                        owners[host / "owner_pid"] = f"{host_owner}\n".encode()
+                        owners[host / "token"] = b"controlled-live-holder\n"
+                    for path, data in owners.items():
+                        path.write_bytes(data)
+                    marker, queries = root / "ran", root / "queries"
+                    env = {**self.env, "NS_BOOT_ADMITTED": "",
+                           # A container's BASH_ENV can reset PATH before the shim
+                           # runs. Both arms need the same controlled executable lookup.
+                           "BASH_ENV": "",
+                           "NS_BOOT_LOCK_ROOT": str(lock), "NS_HOST_EXCLUSIVE_ROOT": str(root / "hostx"),
+                           "NS_BOOT_SHARED_ROOT": str(root / "shared"),
+                           "NS_BOOT_LOCK_RECLAIMS": str(root / "reclaims"),
+                           "NS_TEST_ANCESTRY_PS_LOG": str(queries),
+                           "PATH": str(shim_dir) + os.pathsep + os.environ["PATH"]}
+                    started = time.monotonic()
+                    result = subprocess.run([str(front), "shared", "--wait", "0", "--refuse-rc", "76",
+                                             "--status-lines", "--", "touch", str(marker)],
+                                            env=env, text=True, capture_output=True, timeout=30)
+                    elapsed = time.monotonic() - started
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(marker.exists(), expected == 0)
+                    self.assertEqual("via=parent" in result.stderr, expected == 0)
+                    self.assertEqual({p: p.read_bytes() for p in owners}, owners)
+                    calls = queries.read_text().splitlines() if queries.exists() else []
+                    self.assertEqual(bool(calls), arm == "fallback")
+                    receipts = [re.sub(r"waited_s=\d+", "waited_s=<elapsed>", line)
+                                for line in result.stderr.splitlines() if line.startswith("[BOOT-ADMISSION]")]
+                    results[arm] = (result.returncode, marker.exists(), receipts)
+                    print(json.dumps({"ancestry_case": label, "arm": arm,
+                                      "ancestry_ps_calls": len(calls), "elapsed_s": round(elapsed, 3)}), flush=True)
+            # A failed subtest retains its original exception; do not obscure a
+            # timeout or assertion with an unrelated missing-result IndexError.
+            if len(results) == 2:
+                self.assertEqual(results["fallback"], results["candidate"],
+                                 "optimization changed admission outcome or receipts")
 
     def test_hostx_owner_ancestor_is_not_deadlocked(self):
         # #3679: HostExclusiveLease / `ss-slot-boot.sh --exclusive` holds $HOSTX_ROOT/lock
@@ -1571,8 +1732,6 @@ exec "$TEST_REAL_PYTHON" "$@"
             token = self.t / "shared/token0"
             owner, inode = (token / "owner").read_text(), token.stat().st_ino
             body = prefix + f'sleep 0.5; rm {running}/$$'
-            waiters = [self.start("shared", body, "--wait", "20", "--refuse-rc", "76",
-                                  "--status-lines") for _ in range(2)]
             # A real, test-owned flock makes the unchanged release refuse. Never
             # remove the residual token: production reclaim must authenticate it.
             fd = self.lock_dir(token)
@@ -1587,6 +1746,12 @@ exec "$TEST_REAL_PYTHON" "$@"
             self.assertTrue(state.startswith("Z"), "winner was not observed exited but unreaped")
             self.assertEqual(token.stat().st_ino, inode)
             self.assertEqual((token / "owner").read_text(), owner)
+            # Start waiter deadlines only after the intentional winner linger and
+            # zombie observation; that staging is not admission work. The winner
+            # stays unreaped and its exact claim remains,
+            # so a serial collector still blocks its first waiter on that zombie.
+            waiters = [self.start("shared", body, "--wait", "20", "--refuse-rc", "76",
+                                  "--status-lines") for _ in range(2)]
             fcntl.flock(fd, fcntl.LOCK_UN)
             # Put a waiting child first, as in the historical failing collection.
             rcs, errs = self.collect_racers([waiters[0], winner, waiters[1]])
@@ -1677,10 +1842,51 @@ exec "$TEST_REAL_PYTHON" "$@"
         tool.chmod(0o755)
         return tool
 
-    def stage_stale_verify(self, tool, *extra):
+    def rendezvous_tool(self, tool):
+        """Keep the real reclaim boundary, with fail-closed waits and a lock witness."""
+        text = tool.read_text()
+        pause = """    for _ in range(300):
+        if os.path.exists(release):
+            break
+        time.sleep(0.1)
+"""
+        self.assertEqual(text.count(pause), 1, "reclaim pause seam moved")
+        # The production test hook silently continues after 30 seconds. A slow
+        # fixture must fail instead of allowing an unobserved removal to proceed.
+        text = text.replace(pause, f"""    deadline = time.monotonic() + {HANG_S}
+    # Once staging is scored, a later authenticated reclaim must not park at
+    # an unenumerated PID marker (e.g. after a safe release refusal).
+    while not os.path.exists(release) and not os.path.exists(os.path.join(hook, "staging-finished")):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("reclaim test rendezvous expired")
+        time.sleep(0.02)
+""")
+        if self.BATCH_LOCK_LINE in text:
+            self.assertEqual(text.count(self.BATCH_LOCK_LINE), 2)
+            # Observe the reclaim flock's real EWOULDBLOCK, not the later release
+            # flock. The other helper remains parked inside this critical section.
+            text = text.replace(self.BATCH_LOCK_LINE, """        try:
+            fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if action != "mark-dead":
+                hook = os.environ["NS_BOOT_LOCK_TEST_PAUSE_DIR"]
+                with open(os.path.join(hook, "contended.%d" % os.getpid()), "w"):
+                    pass
+            raise
+""".rstrip(), 1)
+        staged = self.t / "rendezvous" / "ns-boot-lock.sh"
+        staged.parent.mkdir()
+        staged.write_text(text)
+        staged.chmod(0o755)
+        return staged
+
+    def stage_stale_verify(self, tool, *extra, unlocked=False, payload_delay=None):
         """Stop each reclaimer of one dead token between its re-verify and its rm (the test hook);
-        release the first, let its payload start, then release any second one that also got that
-        far. Returns (peak, reclaimers stopped there). CI run 43671200460 is this interleaving."""
+        rendezvous both unlocked helpers there (or witness actual lock contention), release the
+        first and observe its payload before releasing the stale second. Returns (peak, paused
+        reclaimers). CI run 47961749482 observed stopped=2 but peak=1: the old fixed sleeps
+        could release payloads before a slow second helper/payload joined them."""
+        tool = self.rendezvous_tool(tool)
         self.env["NS_BOOT_SHARED_MAX"] = "1"
         self.env["NS_BOOT_LOCK_GRACE_S"] = "1"
         hook = self.t / "hook"
@@ -1692,6 +1898,8 @@ exec "$TEST_REAL_PYTHON" "$@"
         done = self.t / "done"
         body = (f'touch {running}/$$; ls {running} | wc -l >> {counts}; '
                 f'while [ ! -e {done} ]; do sleep 0.05; done; rm {running}/$$')
+        if payload_delay is not None:
+            body = f'sleep {payload_delay}; ' + body
         procs = []
         for _ in range(2):
             # ADMIT_S + HANG_S, not ADMIT_S: the test holds the first payload open across
@@ -1706,21 +1914,41 @@ exec "$TEST_REAL_PYTHON" "$@"
 
         def paused():
             return sorted(p.name.split(".")[1] for p in hook.glob("paused.*"))
-        end = time.monotonic() + HANG_S
-        while time.monotonic() < end and not paused():
-            time.sleep(0.02)
-        self.assertTrue(paused(), "no reclaimer reached the re-verify")
-        time.sleep(1.5)  # let the other reclaimer finish its grace and reach the same point
-        (hook / f"go.{paused()[0]}").touch()
-        self.assertTrue(self.wait_for(counts), "the first reclaimer's payload never ran")
-        for pid in paused():
-            (hook / f"go.{pid}").touch()
-        # Time for a stale second reclaimer to remove the live token, claim and start its payload.
-        time.sleep(3)
-        stopped = len(paused())
-        done.touch()
-        for p in procs:
-            self.assertEqual(p.wait(timeout=ADMIT_S + 2 * HANG_S), 0, p.stderr.read())
+        def await_witness(predicate, message):
+            end = time.monotonic() + HANG_S
+            while time.monotonic() < end:
+                if predicate():
+                    return
+                self.assertTrue(all(p.poll() is None for p in procs),
+                                "a staged contender exited before " + message)
+                time.sleep(0.02)
+            self.fail(message)
+
+        try:
+            await_witness(lambda: len(paused()) >= (2 if unlocked else 1),
+                          "reclaimers did not reach the removal rendezvous")
+            if not unlocked:
+                await_witness(lambda: any(hook.glob("contended.*")),
+                              "second reclaimer never contended on the held token lock")
+            first = paused()[0]
+            (hook / f"go.{first}").touch()
+            await_witness(lambda: counts.exists() and bool(counts.read_text().strip()),
+                          "first reclaimer's payload never ran")
+            for pid in paused():
+                if pid != first:
+                    (hook / f"go.{pid}").touch()
+            if unlocked:
+                # Both payload markers must coexist BEFORE done can release either.
+                await_witness(lambda: self.peak_of(counts) == 2,
+                              "stale unlocked remover never produced overlapping payloads")
+            stopped = len(paused())
+        finally:
+            (hook / "staging-finished").touch()
+            done.touch()
+            for pid in paused():
+                (hook / f"go.{pid}").touch()
+        rcs, errs = self.collect_racers(procs)
+        self.assertEqual(rcs, [0, 0], "\n".join(errs))
         return self.peak_of(counts), stopped
 
     def test_a_verify_cannot_go_stale_before_its_removal(self):
@@ -1737,9 +1965,16 @@ exec "$TEST_REAL_PYTHON" "$@"
     def test_control_without_the_lock_the_staged_race_double_admits(self):
         # The same staging against this script with only the flock removed: the witness must see
         # the CI failure, or the two tests above prove nothing.
-        peak, stopped = self.stage_stale_verify(self.unlocked_tool(), "--status-lines")
+        peak, stopped = self.stage_stale_verify(self.unlocked_tool(), "--status-lines", unlocked=True)
         self.assertEqual(stopped, 2)
         self.assertEqual(peak, 2)
+
+    def test_staged_unlocked_race_waits_for_a_slow_second_payload(self):
+        # Controlled latency exceeds the removed 3-second observation sleep. This
+        # does not change admission deadlines: overlap, not elapsed time, is scored.
+        peak, stopped = self.stage_stale_verify(
+            self.unlocked_tool(), "--status-lines", unlocked=True, payload_delay=4)
+        self.assertEqual((peak, stopped), (2, 2))
 
     def stress_reclaimers(self, cap, reclaimers, rounds):
         # One dead token (slot 0); every other slot is held live by this test process for the

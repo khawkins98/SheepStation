@@ -76,6 +76,10 @@
 #include "sdl3_managed_controls.h"
 #include "adb.h"
 #include "ns_input_phase.h"
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+#include "native_pointer_trace.h"
+extern void NsNativePointerTraceDrain(void);
+#endif
 #include "motion_accumulator.h"
 #include "edge_release.h"
 #include "adb_keycodes.h"	// #570: Apple Extended Keyboard II left/right modifier codes
@@ -501,6 +505,95 @@ static bool vnc_input_trace = false;
 // Manual qualification traces only native events delivered to this emulator.
 // It does not install a host-global keyboard or mouse observer.
 static bool host_input_trace = false;
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+static bool native_pointer_trace = false;
+static std::atomic<uint64_t> native_pointer_sequence{1};
+#endif
+
+// Observer state belongs to this event-dispatch lane, not to the guest or USB
+// transport. Sequence association says which native motion preceded a button;
+// it does not certify that the guest reached that motion's target.
+struct HostPointerTraceMotion {
+	uint64 sequence = 0, timestamp = 0;
+	uint32 window = 0, device = 0;
+	int x = 0, y = 0;
+	bool relative = false, dispatched = false, logged = false;
+};
+static HostPointerTraceMotion host_pointer_trace_motion;
+
+static bool host_pointer_trace_take(bool motion)
+{
+	if (!host_input_trace)
+		return false;
+	static unsigned motions = 0, buttons = 0;
+	static bool truncated = false;
+	unsigned &count = motion ? motions : buttons;
+	if (count < (motion ? 64u : 16u)) {
+		++count;
+		return true;
+	}
+	if (!truncated) {
+		truncated = true;
+		fprintf(stderr, "[HOST-POINTER] truncated lane=%s caps=64-motion,16-button; other lane retains its own budget\n",
+		        motion ? "motion" : "button");
+	}
+	return false;
+}
+
+static void host_pointer_trace_moved(const SDL_MouseMotionEvent &event,
+                                    float raw_x, float raw_y, float raw_dx, float raw_dy,
+                                    bool relative, int x, int y, bool dispatched)
+{
+	if (!host_input_trace || event.which == VNC_SYNTHETIC_INPUT_ID)
+		return;
+	HostPointerTraceMotion &last = host_pointer_trace_motion;
+	++last.sequence;
+	last.timestamp = event.timestamp;
+	last.window = event.windowID;
+	last.device = event.which;
+	last.x = x; last.y = y;
+	last.relative = relative; last.dispatched = dispatched;
+	last.logged = host_pointer_trace_take(true);
+	if (!last.logged)
+		return;
+	fprintf(stderr, "[HOST-POINTER-MOTION] stage=before-handoff native_seq=%llu event_ns=%llu window=%u device=%u grab=%d "
+	        "raw=(%.3f,%.3f) raw_delta=(%.3f,%.3f) render=(%.3f,%.3f) render_delta=(%.3f,%.3f) "
+	        "handoff=%s value=(%d,%d) handoff_selected=%d\n",
+	        (unsigned long long)last.sequence, (unsigned long long)event.timestamp,
+	        (unsigned)event.windowID, (unsigned)event.which, relative ? 1 : 0,
+	        raw_x, raw_y, raw_dx, raw_dy, event.x, event.y, event.xrel, event.yrel,
+	        relative ? "relative-delta" : "guest-target", x, y, dispatched ? 1 : 0);
+}
+
+static void host_pointer_trace_button(const SDL_MouseButtonEvent &event,
+                                     unsigned guest_button, bool down, bool grabbed,
+                                     bool dispatched)
+{
+	if (event.which == VNC_SYNTHETIC_INPUT_ID || !host_pointer_trace_take(false))
+		return;
+	int guest_x = 0, guest_y = 0;
+	uint32 guest_sequence = 0;
+	// This getter copies the existing observation under mouse_lock; it reads no
+	// guest memory and releases that lock before HostMouseDown/Up can enter USB.
+	const bool guest_valid = ADBGetGuestCursor(&guest_x, &guest_y, &guest_sequence);
+	const HostPointerTraceMotion &last = host_pointer_trace_motion;
+	const bool same_source = last.sequence && last.window == event.windowID &&
+	                         last.device == event.which && last.relative == grabbed;
+	const bool age_valid = last.sequence && event.timestamp >= last.timestamp;
+	fprintf(stderr, "[HOST-POINTER-BUTTON] stage=before-handoff event_ns=%llu window=%u device=%u grab=%d "
+	        "raw=(%.3f,%.3f) down=%d sdl=%u mac=%u handoff_selected=%d "
+	        "last_native_seq=%llu last_motion_logged=%d same_source_mode=%d motion_age_valid=%d motion_age_ns=%llu "
+	        "last_handoff=%s last_value=(%d,%d) last_dispatched=%d "
+	        "guest_valid=%d guest_seq=%u guest=(%d,%d) guest_age=unmeasured\n",
+	        (unsigned long long)event.timestamp, (unsigned)event.windowID, (unsigned)event.which,
+	        grabbed ? 1 : 0, event.x, event.y, down ? 1 : 0, (unsigned)event.button,
+	        guest_button, dispatched ? 1 : 0, (unsigned long long)last.sequence,
+	        last.logged ? 1 : 0, same_source ? 1 : 0, age_valid ? 1 : 0,
+	        (unsigned long long)(age_valid ? event.timestamp - last.timestamp : 0),
+	        !last.sequence ? "unobserved" : (last.relative ? "relative-delta" : "guest-target"),
+	        last.x, last.y, last.dispatched ? 1 : 0, guest_valid ? 1 : 0,
+	        (unsigned)guest_sequence, guest_x, guest_y);
+}
 
 // Mutex to protect SDL events
 static SDL_Mutex *sdl_events_lock = NULL;
@@ -511,11 +604,6 @@ static SDL_Mutex *sdl_events_lock = NULL;
 static SDL_Mutex *sdl_palette_lock = NULL;
 #define LOCK_PALETTE SDL_LockMutex(sdl_palette_lock)
 #define UNLOCK_PALETTE SDL_UnlockMutex(sdl_palette_lock)
-
-// Mutex to protect frame buffer
-static SDL_Mutex *frame_buffer_lock = NULL;
-#define LOCK_FRAME_BUFFER SDL_LockMutex(frame_buffer_lock)
-#define UNLOCK_FRAME_BUFFER SDL_UnlockMutex(frame_buffer_lock)
 
 // Previously set gamma tables
 static uint16 last_gamma_red[256];
@@ -3142,6 +3230,16 @@ struct native_window_visibility_request {
 	bool visible;
 };
 
+static void show_and_raise_window_on_main(SDL_Window *window)
+{
+	// Show/raise alone leaves a minimized Machine window in the Dock. Restore
+	// only that state: SDL_RestoreWindow also unmaximizes maximized windows.
+	if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
+		SDL_RestoreWindow(window);
+	SDL_ShowWindow(window);
+	SDL_RaiseWindow(window);
+}
+
 static void SDLCALL apply_native_window_visibility_on_main(void *userdata)
 {
 	native_window_visibility_request *request =
@@ -3152,8 +3250,7 @@ static void SDLCALL apply_native_window_visibility_on_main(void *userdata)
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 			ensure_managed_chrome_installed_on_main(sdl_window);
 #endif
-			SDL_ShowWindow(sdl_window);
-			SDL_RaiseWindow(sdl_window);
+			show_and_raise_window_on_main(sdl_window);
 		} else {
 			SDL_HideWindow(sdl_window);
 		}
@@ -3328,8 +3425,7 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 		const bool wayland = sdl_video_driver_is_wayland();
 		if (wayland && !token.empty())
 			setenv("XDG_ACTIVATION_TOKEN", token.c_str(), 1);
-		SDL_ShowWindow(sdl_window);
-		SDL_RaiseWindow(sdl_window);
+		show_and_raise_window_on_main(sdl_window);
 		if (wayland && !token.empty())
 			unsetenv("XDG_ACTIVATION_TOKEN");
 #ifdef SDL_PLATFORM_MACOS
@@ -3462,8 +3558,12 @@ bool SDL_monitor_desc::video_open(void)
 	// Initialize VideoRefresh function
 	VideoRefreshInit();
 
-	// Lock down frame buffer
-	LOCK_FRAME_BUFFER;
+	// Do not hold a framebuffer mutex for the display lifetime: initial open
+	// can run on the main thread, while a guest mode change closes/reopens on
+	// the CPU thread. That close cannot release the first thread's lock, so
+	// reopen deadlocks. SDL3 has no legacy Ctrl-Tab lock consumer; staging and
+	// presentation use sdl_update_video_mutex, and video_close joins redraw
+	// before destroying the driver.
 
 	// Start redraw/input thread
 #ifndef USE_CPU_EMUL_SERVICES
@@ -3490,12 +3590,33 @@ static void *g_sdl_main_runloop = NULL;
 
 static constexpr Uint64 SDL_MAIN_SYNC_TIMEOUT_MS = 5000;
 
+static std::atomic<uint64_t> g_sdl_main_sync_inactive_refusals{0};
+
 template <typename Fn>
 static bool run_sdl_main_sync(Fn &&fn)
 {
-	if (SDL_IsMainThread() || !SDLVideoMainLoopActive()) {
+	if (SDL_IsMainThread()) {
 		fn();
 		return true;
+	}
+	// An inactive pump does not transfer SDL/Cocoa ownership to its caller.
+	// Startup RPC workers must fail closed until the main thread can consume
+	// callbacks; the legitimate main-thread startup path above remains inline.
+	if (!SDLVideoMainLoopActive()) {
+		// Rate-limit refusal logs: 60 Hz VideoVBL/VideoInterrupt workers can hit
+		// this repeatedly while the SDL main loop is inactive. Log once per
+		// inactive window and report suppressed repeats once the pump is active.
+		if (g_sdl_main_sync_inactive_refusals.fetch_add(1, std::memory_order_relaxed) == 0) {
+			fprintf(stderr, "[VIDEO] main-thread call refused: SDL main loop inactive on worker\n");
+		}
+		return false;
+	}
+	if (g_sdl_main_sync_inactive_refusals.load(std::memory_order_relaxed) != 0) {
+		const uint64_t suppressed = g_sdl_main_sync_inactive_refusals.exchange(0, std::memory_order_acq_rel);
+		if (suppressed > 1) {
+			fprintf(stderr, "[VIDEO] SDL main loop active again (%llu additional inactive worker call(s) refused)\n",
+			        static_cast<unsigned long long>(suppressed - 1));
+		}
 	}
 	struct State {
 		std::mutex mu;
@@ -3526,12 +3647,11 @@ static bool run_sdl_main_sync(Fn &&fn)
 	}, st, false)) {
 		st->release();
 		st->release();
-		if (SDLVideoMainLoopActive()) {
-			fprintf(stderr, "[VIDEO] SDL_RunOnMainThread failed (%s); running inline\n",
-			        SDL_GetError());
-		}
-		fn();
-		return true;
+		// Scheduling failure is not permission to run window work on a worker.
+		// Keep the same rule on every SDL3 platform, including during teardown.
+		fprintf(stderr, "[VIDEO] SDL_RunOnMainThread failed (%s); main-thread call refused\n",
+		        SDL_GetError());
+		return false;
 	}
 	SDLVideoWakeMainLoop();
 	bool completed = false;
@@ -3732,8 +3852,6 @@ bool VideoInit(bool classic)
 		return false;
 	if ((sdl_palette_lock = SDL_CreateMutex()) == NULL)
 		return false;
-	if ((frame_buffer_lock = SDL_CreateMutex()) == NULL)
-		return false;
 
 	// Init keycode translation
 	keycode_init();
@@ -3765,6 +3883,9 @@ bool VideoInit(bool classic)
 	VNCServerInitFromPrefs();		// start the VNC server if vncserver=true (mirrors video_sdl2.cpp)
 	{ const char *e = getenv("NS_VNC_INPUT_TRACE"); vnc_input_trace = (e && e[0] && e[0] != '0'); }
 	{ const char *e = getenv("NS_HOST_INPUT_TRACE"); host_input_trace = (e && e[0] && e[0] != '0'); }
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+	{ const char *e = getenv("NS_NATIVE_POINTER_TRACE"); native_pointer_trace = ns_native_pointer_trace_enabled(e); }
+#endif
 
 	// Get screen mode from preferences
 	migrate_screen_prefs();
@@ -4059,10 +4180,6 @@ void SDL_monitor_desc::video_close(void)
 #endif
 	redraw_thread_active = false;
 
-	// Unlock frame buffer
-	UNLOCK_FRAME_BUFFER;
-	D(bug(" frame buffer unlocked\n"));
-
 	// Close display
 	delete drv;
 	drv = NULL;
@@ -4084,10 +4201,6 @@ void VideoExit(void)
 	// ExitAll()), so without this the second pass double-destroys already-freed mutexes. On SDL3
 	// (os_unfair_lock-backed mutexes) that aborts: "os_unfair_lock is corrupt" in pthread_mutex_destroy
 	// during the E2E shutdown. The existing `if (lock)` guards already intend idempotency; complete it.
-	if (frame_buffer_lock) {
-		SDL_DestroyMutex(frame_buffer_lock);
-		frame_buffer_lock = NULL;
-	}
 	if (sdl_palette_lock) {
 		SDL_DestroyMutex(sdl_palette_lock);
 		sdl_palette_lock = NULL;
@@ -4231,11 +4344,6 @@ void VideoVBL(void)
 		present_sdl_video();
 	});
 
-	// Temporarily give up frame buffer lock (this is the point where
-	// we are suspended when the user presses Ctrl-Tab)
-	UNLOCK_FRAME_BUFFER;
-	LOCK_FRAME_BUFFER;
-
 	// Execute the legacy host-driven VBL only when the generated guest PEF
 	// does not own its DriverServices timer. Presentation above remains a host
 	// backend responsibility in both cases; the VSL service has one cadence
@@ -4265,11 +4373,6 @@ void VideoInterrupt(void)
 	run_sdl_main_sync([]() {
 		present_sdl_video();
 	});
-
-	// Temporarily give up frame buffer lock (this is the point where
-	// we are suspended when the user presses Ctrl-Tab)
-	UNLOCK_FRAME_BUFFER;
-	LOCK_FRAME_BUFFER;
 }
 #endif
 
@@ -5404,6 +5507,9 @@ static void deliver_mouse_wheel(bool down)
 
 static void handle_events(void)
 {
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+	if (native_pointer_trace) NsNativePointerTraceDrain();
+#endif
 	release_locked_out_input();
 	handle_quit_dialog_choice();
 	SDL_Event events[10];
@@ -5431,14 +5537,16 @@ static void handle_events(void)
 				const unsigned guest_button = button == SDL_BUTTON_LEFT ? 0 :
 				                              button == SDL_BUTTON_RIGHT ? 1 :
 				                              button == SDL_BUTTON_MIDDLE ? 2 : 3;
-				if (guest_buttons.update(guest_button, vnc, down)) {
+				const bool dispatched = guest_buttons.update(guest_button, vnc, down);
+				host_pointer_trace_button(event.button, guest_button, down, mouse_grabbed, dispatched);
+				if (dispatched) {
 					// Trace the handoff to ADB/USB. A received RFB event alone
 					// does not show that its transition reached the guest.
 					#ifdef SHEEPSHAVER
 					if (vnc)
 						NSATIRepaintLedgerMarkAction(down ? "mouse-down" : "mouse-up", button);
 					#endif
-					if (vnc ? vnc_input_trace : host_input_trace)
+					if (vnc && vnc_input_trace)
 						fprintf(stderr, "[input] %s mouse %s sdl=%u mac=%u\n",
 						        vnc ? "VNC" : "SDL", down ? "down" : "up", button, guest_button);
 					(down ? HostMouseDown : HostMouseUp)(guest_button);
@@ -5482,6 +5590,8 @@ static void handle_events(void)
 				// often fractional -- hence the accumulators below are not
 				// optional: hoisting without them would deepen the very loss this
 				// change exists to fix.
+				const float raw_x = event.motion.x;
+				const float raw_y = event.motion.y;
 				const float raw_xrel = event.motion.xrel;
 				const float raw_yrel = event.motion.yrel;
 				// #2660: VNC motion is already in staging-surface pixels (the
@@ -5504,6 +5614,8 @@ static void handle_events(void)
 					motion_trace_record(event.motion.timestamp,
 					                    raw_xrel, raw_yrel,
 					                    event.motion.xrel, event.motion.yrel, dx, dy);
+					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
+					                         true, dx, dy, dx || dy);
 					// Most events now carry pure fraction; delivering (0,0) would
 					// only cost a needless ADB interrupt per event.
 					if (dx || dy)
@@ -5603,7 +5715,21 @@ static void handle_events(void)
 					int target_x = (int)event.motion.x;
 					int target_y = (int)event.motion.y;
 					SDLVideoConvertHostPointToGuest(&target_x, &target_y);
-					drv->mouse_moved(target_x, target_y);
+					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
+					                         false, target_x, target_y, true);
+#if defined(SHEEPSHAVER) && !defined(WIN32)
+					if (native_pointer_trace && event.motion.which != VNC_SYNTHETIC_INPUT_ID) {
+						uint64_t sequence = native_pointer_sequence.load(std::memory_order_relaxed);
+						while (sequence != UINT64_MAX && !native_pointer_sequence.compare_exchange_weak(
+							sequence, sequence + 1, std::memory_order_relaxed)) { }
+						if (sequence == UINT64_MAX) sequence = 0;
+						const NsNativePointerToken token = { sequence, event.motion.timestamp,
+							event.motion.windowID, event.motion.which, sequence != 0 };
+						NsNativePointerScope scope(token);
+						drv->mouse_moved(target_x, target_y);
+					} else
+#endif
+						drv->mouse_moved(target_x, target_y);
 					SDLVideoRecordAbsoluteMotionTrace(target_x, target_y);
 				}
 				break;
@@ -6293,84 +6419,212 @@ static void ns_bridge_refresh_clut(uint32 pm)
  * can move while we copy; rechecking the complete identity afterward rejects
  * a torn table. In plain terms, a plausible Mac palette must never repaint the
  * guest with colors it did not publish. */
+static inline uint32 ns_bridge_read_lowmem32(uint32 addr);
+extern "C" uint64 ns_m18_natmem_emu_base;
+
+// Only native ATI metadata uses this reader. VRAM remains on the BAR0 path.
+// A page's architectural generation is checked independently; published object
+// identities are also checked after the complete walk below.
+#if EMULATED_PPC
+#include "paged_mmu.h"
+#include "paged_mmu_live.h"
+#include "host_mapping_probe.h"
+#include "mmio_bus.h"
+#include "../include/host_logical_ram_read.h"
+extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
+extern "C" int ns_xlate_host_thread_pa(uint32_t, uint32_t *) __attribute__((weak));
+struct NsAtiMetadataReadOps {
+    bool (*is_mmio)(uint32_t, uint32_t);
+    int (*xlate_host_thread_pa)(uint32_t, uint32_t *);
+    bool (*try_arch_state)(void *);
+    bool (*arch_state_matches)(const void *);
+    bool (*read_phys_bytes)(uint32_t, uint32_t, uint8_t *);
+    bool (*read_low_bytes)(uint32_t, uint32_t, uint8_t *);
+};
+#endif
+static bool ns_ati_read_metadata_bytes(uint32 ea, uint32 len, uint8 *out)
+{
+    if (!out || !len || (ea & 1u) || ea < 0x100u ||
+        (uint64_t)ea + len > 0x100000000ULL)
+        return false;
+#if EMULATED_PPC
+    if (&ns_xlate_armed && ns_xlate_armed) {
+        if (!ns_xlate_host_thread_pa) return false;
+        const NsAtiMetadataReadOps ops = {
+            [](uint32_t a, uint32_t n) {
+                if (mmio_bus_active && MMIOBusSpanIntersects(a, n)) return true;
+                for (uint32_t i = 0; i < n; ++i)
+                    if (vm_is_mmio(a + i)) return true;
+                return false;
+            },
+            ns_xlate_host_thread_pa,
+            [](void *st) { return pml_live_try_arch_state((paged_mmu_arch_state_t *)st) != 0; },
+            [](const void *st) { return pml_live_arch_state_matches((const paged_mmu_arch_state_t *)st) != 0; },
+            [](uint32_t a, uint32_t n, uint8_t *dst) {
+                if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), n)) return false;
+                for (uint32_t i = 0; i < n; ++i) dst[i] = (uint8_t)vm_phys_read_memory_1(a + i);
+                return true;
+            },
+            [](uint32_t a, uint32_t n, uint8_t *dst) {
+                const uintptr_t host = (ns_s1_low_armed != 0 && ns_m18_natmem_emu_base != 0)
+                    ? (uintptr_t)(ns_m18_natmem_emu_base + a)
+                    : (uintptr_t)(VMBaseDiff + vm_wrap_address(a));
+                if (!ns_bridge_span_ok(a, n) || !ns_host_span_readable(host, n)) return false;
+                for (uint32_t i = 0; i < n; ++i) dst[i] = *(const uint8_t *)(host + i);
+                return true;
+            }
+        };
+        uint32 done = 0;
+        while (done < len) {
+            const uint32 cur = ea + done;
+            const uint32 n = std::min(len - done, 0x1000u - (cur & 0xfffu));
+            if (!host_logical_ram_read_page<paged_mmu_arch_state_t>(
+                    RAMBase, RAMSize, PagedMmuEnabled(), ops,
+                    [](uint32_t a, uint32_t n) { return ns_bridge_span_ok(a, n); },
+                    cur, n, out + done)) return false;
+            done += n;
+        }
+        return true;
+    }
+#endif
+    // Preserve the established unarmed view, including its acquired low alias.
+    if (!ns_bridge_span_ok(ea, len)) return false;
+    for (uint32 i = 0; i < len; ++i) out[i] = ReadMacInt8(ea + i);
+    return true;
+}
+static uint32 ns_ati_metadata_u32(const uint8 *p)
+{
+    return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
+}
+static uint16 ns_ati_metadata_u16(const uint8 *p)
+{
+    return ((uint16)p[0] << 8) | p[1];
+}
+static bool ns_ati_read_metadata_u32(uint32 ea, uint32 *out)
+{
+    // Keep the native path's established low-memory view before XLATE arms.
+    if (ea == 0x08a4u &&
+#if EMULATED_PPC
+        !(&ns_xlate_armed && ns_xlate_armed)
+#else
+        true
+#endif
+    ) {
+        *out = ns_bridge_read_lowmem32(ea);
+        return true;
+    }
+    uint8 b[4];
+    if (!ns_ati_read_metadata_bytes(ea, sizeof(b), b)) return false;
+    *out = ns_ati_metadata_u32(b);
+    return true;
+}
+struct NsAtiPixmapMetadata {
+    uint32 gdH, gd, pmH, pm;
+    uint8 header[50];
+};
+static bool ns_ati_read_pixmap_metadata(NsAtiPixmapMetadata *m)
+{
+    if (!ns_ati_read_metadata_u32(0x08a4, &m->gdH) || !m->gdH ||
+        !ns_ati_read_metadata_u32(m->gdH, &m->gd) || !m->gd ||
+        (uint64_t)m->gd + 0x19u > 0xffffffffu ||
+        !ns_ati_read_metadata_u32(m->gd + 0x16, &m->pmH) || !m->pmH ||
+        !ns_ati_read_metadata_u32(m->pmH, &m->pm) || !m->pm)
+        return false;
+    return ns_ati_read_metadata_bytes(m->pm, sizeof(m->header), m->header);
+}
+static bool ns_ati_pixmap_metadata_unchanged(const NsAtiPixmapMetadata &m)
+{
+    NsAtiPixmapMetadata after;
+    return ns_ati_read_pixmap_metadata(&after) &&
+           m.gdH == after.gdH && m.gd == after.gd &&
+           m.pmH == after.pmH && m.pm == after.pm &&
+           memcmp(m.header, after.header, sizeof(m.header)) == 0;
+}
+
 static bool ns_ati_read_live_clut(uint32 pm, uint32_t out[256], uint32 *seed_out)
 {
-	uint32 ctH = 0, ct = 0, seed = 0;
-	int flags = -1, size = -1;
-	auto fail = [&](const char *why) {
-		static const char *last_why = NULL;
-		if (last_why != why) {
-			last_why = why;
-			fprintf(stderr,
-			        "[ATI-CLUT] unavailable: %s pm=0x%08x ctH=0x%08x "
-			        "ct=0x%08x seed=0x%08x flags=0x%04x size=%d\n",
-			        why, pm, ctH, ct, seed, flags & 0xffff, size);
-		}
-		return false;
-	};
-	if (!ns_bridge_span_ok((uint64_t)pm + 0x2a, 4))
-		return fail("pmTable-field");
-	ctH = ReadMacInt32(pm + 0x2a);
-	if (!ctH || !ns_bridge_span_ok(ctH, 4))
-		return fail("pmTable-handle");
-	ct = ReadMacInt32(ctH);
-	if (!ct || !ns_bridge_span_ok(ct, 8u + 256u * 8u))
-		return fail("color-table-extent");
-	seed = ReadMacInt32(ct + 0x00);
-	flags = (int16)ReadMacInt16(ct + 0x04);
-	size = (int16)ReadMacInt16(ct + 0x06);
-	if (!seed)
-		return fail("zero-seed");
-	if (size != 255)
-		return fail("entry-count");
-	if ((flags & 0x8000) == 0)
-		return fail("not-device-table");
-	/* QuickDraw changes ctSeed when it rewrites the table. Cache only the full
-	 * relocatable identity so steady 8-bit scanout pays four scalar reads, not
-	 * 256 ColorSpec walks; ignoring the handle could reuse colors after a move. */
-	static bool cached = false;
-	static uint32 cached_ctH = 0, cached_ct = 0, cached_seed = 0;
-	static uint32_t cached_palette[256];
-	if (cached && ctH == cached_ctH && ct == cached_ct && seed == cached_seed) {
-		memcpy(out, cached_palette, sizeof(cached_palette));
-		*seed_out = seed;
-		return true;
-	}
+    uint32 ctH = 0, ct = 0, seed = 0;
+    int flags = -1, size = -1;
+    auto fail = [&](const char *why) {
+        static const char *last_why = NULL;
+        if (last_why != why) {
+            last_why = why;
+            fprintf(stderr,
+                    "[ATI-CLUT] unavailable: %s pm=0x%08x ctH=0x%08x "
+                    "ct=0x%08x seed=0x%08x flags=0x%04x size=%d\n",
+                    why, pm, ctH, ct, seed, flags & 0xffff, size);
+        }
+        return false;
+    };
+    if ((uint64_t)pm + 0x2du > 0xffffffffu ||
+        !ns_ati_read_metadata_u32(pm + 0x2a, &ctH))
+        return fail("pmTable-field");
+    if (!ctH || !ns_ati_read_metadata_u32(ctH, &ct))
+        return fail("pmTable-handle");
+    uint8 header[8];
+    if (!ct || !ns_ati_read_metadata_bytes(ct, sizeof(header), header))
+        return fail("color-table-header");
+    seed = ns_ati_metadata_u32(header);
+    flags = (int16)ns_ati_metadata_u16(header + 4);
+    size = (int16)ns_ati_metadata_u16(header + 6);
+    if (!seed)
+        return fail("zero-seed");
+    if (size != 255)
+        return fail("entry-count");
+    if ((flags & 0x8000) == 0)
+        return fail("not-device-table");
+    /* QuickDraw changes ctSeed when it rewrites the table. Cache only the full
+     * relocatable identity so steady 8-bit scanout requalifies metadata, not
+     * 256 ColorSpec walks; ignoring the handle could reuse colors after a move. */
+    static bool cached = false;
+    static uint32 cached_ctH = 0, cached_ct = 0, cached_seed = 0;
+    static uint32_t cached_palette[256];
+    auto identity_unchanged = [&]() {
+        uint32 after_ctH = 0, after_ct = 0;
+        uint8 after_header[8];
+        return ns_ati_read_metadata_u32(pm + 0x2a, &after_ctH) && after_ctH == ctH &&
+               ns_ati_read_metadata_u32(ctH, &after_ct) && after_ct == ct &&
+               ns_ati_read_metadata_bytes(ct, sizeof(after_header), after_header) &&
+               memcmp(header, after_header, sizeof(header)) == 0;
+    };
+    if (cached && ctH == cached_ctH && ct == cached_ct && seed == cached_seed) {
+        if (!identity_unchanged()) return fail("changed-during-copy");
+        memcpy(out, cached_palette, sizeof(cached_palette));
+        *seed_out = seed;
+        return true;
+    }
 
-	for (unsigned i = 0; i < 256; ++i) {
-		const uint32 entry = ct + 8 + i * 8;
-		/* Inside Macintosh says a screen GDevice sets ctFlags bit 15 and
-		 * repurposes ColorSpec.value for matching/protection data. Array
-		 * position is therefore the pixel index; requiring unique value fields
-		 * rejected this measured table at entries 0/1, both value zero. */
-		const uint16 red = ReadMacInt16(entry + 2);
-		const uint16 green = ReadMacInt16(entry + 4);
-		const uint16 blue = ReadMacInt16(entry + 6);
-		out[i] = ((uint32_t)(red >> 8) << 24) |
-		         ((uint32_t)(green >> 8) << 16) |
-		         ((uint32_t)(blue >> 8) << 8) | 0xffu;
-	}
-
-	if (ReadMacInt32(pm + 0x2a) != ctH || ReadMacInt32(ctH) != ct ||
-	    ReadMacInt32(ct + 0x00) != seed ||
-	    (int16)ReadMacInt16(ct + 0x04) != flags ||
-	    (int16)ReadMacInt16(ct + 0x06) != 255)
-		return fail("changed-during-copy");
-	*seed_out = seed;
-	memcpy(cached_palette, out, sizeof(cached_palette));
-	cached_ctH = ctH;
-	cached_ct = ct;
-	cached_seed = seed;
-	cached = true;
-	static uint32 last_seed = 0;
-	if (last_seed != seed) {
-		last_seed = seed;
-		fprintf(stderr,
-		        "[ATI-CLUT] guest palette LIVE: entries=256 seed=0x%08x "
-		        "ctH=0x%08x ct=0x%08x sample=%08x/%08x/%08x\n",
-		        seed, ctH, ct, out[0], out[1], out[255]);
-	}
-	return true;
+    uint8 table[256 * 8];
+    if ((uint64_t)ct + 8u > 0xffffffffu ||
+        !ns_ati_read_metadata_bytes(ct + 8u, sizeof(table), table))
+        return fail("color-table-extent");
+    for (unsigned i = 0; i < 256; ++i) {
+        // A screen device table uses array position as index; value is matching data.
+        const uint8 *entry = table + i * 8;
+        const uint16 red = ns_ati_metadata_u16(entry + 2);
+        const uint16 green = ns_ati_metadata_u16(entry + 4);
+        const uint16 blue = ns_ati_metadata_u16(entry + 6);
+        out[i] = ((uint32_t)(red >> 8) << 24) |
+                 ((uint32_t)(green >> 8) << 16) |
+                 ((uint32_t)(blue >> 8) << 8) | 0xffu;
+    }
+    if (!identity_unchanged())
+        return fail("changed-during-copy");
+    *seed_out = seed;
+    memcpy(cached_palette, out, sizeof(cached_palette));
+    cached_ctH = ctH;
+    cached_ct = ct;
+    cached_seed = seed;
+    cached = true;
+    static uint32 last_seed = 0;
+    if (last_seed != seed) {
+        last_seed = seed;
+        fprintf(stderr,
+                "[ATI-CLUT] guest palette LIVE: entries=256 seed=0x%08x "
+                "ctH=0x%08x ct=0x%08x sample=%08x/%08x/%08x\n",
+                seed, ctH, ct, out[0], out[1], out[255]);
+    }
+    return true;
 }
 
 // #328 debug (A/B result: VNC bound, boot unperturbed, frame stayed all-black
@@ -6872,29 +7126,21 @@ static bool ns_ati_native_scanout_tick(void)
 		last_indexed_clut_seed = 0;
 	}
 
-	uint32 gdH = ns_bridge_read_lowmem32(0x08A4);       // MainDevice
-	if (!gdH || !ns_bridge_span_ok(gdH, 4))
-		return s_ati_native_scanout_active;
-	uint32 gd = ReadMacInt32(gdH);
-	if (!gd || !ns_bridge_span_ok(gd, 1) || !ns_bridge_span_ok((uint64_t)gd + 0x16, 4))
-		return s_ati_native_scanout_active;
-	uint32 pmH = ReadMacInt32(gd + 0x16);               // gdPMap
-	if (!pmH || !ns_bridge_span_ok(pmH, 4))
-		return s_ati_native_scanout_active;
-	uint32 pm = ReadMacInt32(pmH);
-	if (!pm || !ns_bridge_span_ok(pm, 0x26))
-		return s_ati_native_scanout_active;
-
-	const uint32 base = ReadMacInt32(pm + 0x00);
-	const int row_bytes = (int)(ReadMacInt16(pm + 0x04) & 0x3fff);
-	const int top = (int16)ReadMacInt16(pm + 0x06);
-	const int left = (int16)ReadMacInt16(pm + 0x08);
-	const int bottom = (int16)ReadMacInt16(pm + 0x0a);
-	const int right = (int16)ReadMacInt16(pm + 0x0c);
-	const int pixel_type = (int16)ReadMacInt16(pm + 0x1e);
-	const int pixel_size = (int16)ReadMacInt16(pm + 0x20);
-	const int cmp_count = (int16)ReadMacInt16(pm + 0x22);
-	const int cmp_size = (int16)ReadMacInt16(pm + 0x24);
+    NsAtiPixmapMetadata metadata;
+    if (!ns_ati_read_pixmap_metadata(&metadata))
+        return s_ati_native_scanout_active;
+    const uint32 pm = metadata.pm;
+    const uint8 *ph = metadata.header;
+    const uint32 base = ns_ati_metadata_u32(ph);
+    const int row_bytes = ns_ati_metadata_u16(ph + 4) & 0x3fff;
+    const int top = (int16)ns_ati_metadata_u16(ph + 6);
+    const int left = (int16)ns_ati_metadata_u16(ph + 8);
+    const int bottom = (int16)ns_ati_metadata_u16(ph + 10);
+    const int right = (int16)ns_ati_metadata_u16(ph + 12);
+    const int pixel_type = (int16)ns_ati_metadata_u16(ph + 0x1e);
+    const int pixel_size = (int16)ns_ati_metadata_u16(ph + 0x20);
+    const int cmp_count = (int16)ns_ati_metadata_u16(ph + 0x22);
+    const int cmp_size = (int16)ns_ati_metadata_u16(ph + 0x24);
 	const int width = right - left;
 	const int height = bottom - top;
 	const AtiScanoutDescriptor descriptor = {
@@ -6920,6 +7166,8 @@ static bool ns_ati_native_scanout_tick(void)
 	const bool is_indexed8 = ati_scanout_is_measured_indexed8(descriptor);
 	const bool has_live_indexed_clut = is_indexed8 &&
 	    ns_ati_read_live_clut(pm, indexed_clut, &indexed_clut_seed);
+    if (!ns_ati_pixmap_metadata_unchanged(metadata))
+        return s_ati_native_scanout_active;
 	(void)has_live_indexed_clut;
 	(void)indexed_clut_seed;
 	/* These are the formats measured at the mechanism site. Bail loudly on

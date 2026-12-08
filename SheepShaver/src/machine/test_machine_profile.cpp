@@ -658,17 +658,10 @@ int main()
 		__builtin_bswap32(expected.logical), 0xffffffffu
 	};
 	uint32_t arena_words[] = {live_words[0], live_words[1], live_words[2], 0x12345678u};
-	unsigned source_reads = 0;
-	const auto source = [&] {
-		++source_reads;
-		return live_words;
-	};
-	CHECK(!NsRepairSystemInfoArenaPrefix(arena_words, expected, source));
-	CHECK(source_reads == 0);
+	CHECK(!NsRepairSystemInfoArenaPrefix(arena_words, expected));
 	for (unsigned word = 0; word < 3; ++word) {
 		arena_words[word] = 0;
-		CHECK(NsRepairSystemInfoArenaPrefix(arena_words, expected, source));
-		CHECK(source_reads == word + 1);
+		CHECK(NsRepairSystemInfoArenaPrefix(arena_words, expected));
 		CHECK(NsReadSystemInfoArenaPrefix(arena_words) == expected);
 		CHECK(arena_words[3] == 0x12345678u);
 	}

@@ -1054,7 +1054,7 @@ def apply_implicit_default(args, command: str = "boot") -> int | None:
         custom_passthrough = False
     except ValueError:
         custom_passthrough = True
-    if any(getattr(args, name, None) for name in ("rom", "media", "optical", "system")):
+    if any(getattr(args, name, None) for name in ("rom", "media", "optical", "system", "import_source")):
         # A typed medium or ROM goes through select_boot_profile's ordinary path.
         return None
     given = [f"--{name}" for name in ("target", "exchange") if getattr(args, name, None)]
@@ -1093,9 +1093,9 @@ def apply_implicit_default(args, command: str = "boot") -> int | None:
 
 
 def require_nonempty_selectors(args):
-    for option in ("profile", "rom"):
+    for option in ("profile", "rom", "import_source"):
         if getattr(args, option, None) == "":
-            raise ValueError(f"--{option} was supplied empty; choose a value or omit the option")
+            raise ValueError(f"--{option.replace('_', '-')} was supplied empty; choose a value or omit the option")
 
 
 def ordinary_passthrough(tokens):
@@ -1404,9 +1404,24 @@ def optical_startup_bootpath(prof, args, info: media_mod.MediaInfo,
     return f"/pci/mac-io/ata-3/atapi-disk@0:{info.partition_index}"
 
 
-def system_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
-    """Resolve a persistent device-0 disk and prove it has an ATA driver map."""
-    path = target_path(value)
+def system_path(value: str | None, *, import_source: bool = False) -> tuple[Path, media_mod.MediaInfo] | None:
+    """Prove ATA geometry; only preflight's import source may be host read-only.
+
+    Import never attaches this file. Boot and ordinary diagnostics keep the
+    writable backend contract; only the later VM-owned copy may gain permission.
+    """
+    if import_source and value:
+        path = Path(value).expanduser().resolve()
+        try:
+            size = path.stat().st_size
+            if not path.is_file() or not size or size % 512:
+                raise ValueError(f"import source must be a non-empty sector-aligned regular file: {path}")
+            with path.open("rb"):
+                pass
+        except OSError as exc:
+            raise ValueError(f"cannot read import source '{path}': {exc.strerror or exc}") from exc
+    else:
+        path = target_path(value)
     if path is None:
         return None
     try:
@@ -1417,6 +1432,8 @@ def system_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
         raise ValueError(
             f"system disk is {info.kind}, not an ATA hard disk: {info.path} has no "
             "Apple_Driver_ATA partition")
+    if import_source and info.partition_locked is not False:
+        raise ValueError(f"import source must have an unlocked ATA/APM system partition: {path}")
     return path, info
 
 
@@ -1580,7 +1597,14 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     try:
         optical = optical_path(getattr(args, "optical", None))
         target = target_path(getattr(args, "target", None))
-        system_info = system_path(getattr(args, "system", None))
+        import_source = getattr(args, "import_source", None)
+        if import_source:
+            if any(getattr(args, key, None) for key in ("system", "target", "exchange", "optical", "media")):
+                raise ValueError("--import-source cannot be combined with launch storage")
+            # Retain system topology/profile checks without certifying a writable
+            # backend for the original. This selector exists only on preflight.
+            args.system = import_source
+        system_info = system_path(getattr(args, "system", None), import_source=bool(import_source))
         system = system_info[0] if system_info else None
         exchange_info = exchange_path(getattr(args, "exchange", None))
         exchange = exchange_info[0] if exchange_info else None
@@ -2857,6 +2881,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="validate a writable ATA device-1 installer target")
     pf.add_argument("--system", metavar="DISK",
                     help="validate a writable persistent ATA device-0 system disk")
+    pf.add_argument("--import-source", metavar="DISK",
+                    help="inspect a readable ATA system disk for copying, never for attachment")
     pf.add_argument("--exchange", metavar="DISK",
                     help="validate a formatted writable ATA/APM HFS exchange disk for device 1")
     pf.add_argument("--env", action="append", metavar="K=V",
@@ -2996,6 +3022,10 @@ def main(argv: list[str] | None = None) -> int:
     # obvious things to type, and a front door should not punish them. Only boot/reap forward;
     # for the others an unknown flag is a genuine mistake worth reporting.
     args, unknown = ap.parse_known_args(argv)
+    if args.cmd != "preflight" and any(
+            token.split("=", 1)[0] == "--import-source"
+            for token in unknown + list(getattr(args, "passthrough", None) or [])):
+        ap.error("--import-source is preflight-only; it cannot attach a disk")
     if unknown:
         if args.cmd in ("boot", "reap"):
             args.passthrough = _forward_in_argv_order(

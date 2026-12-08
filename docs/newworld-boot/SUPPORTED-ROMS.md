@@ -36,9 +36,27 @@ make
 python3 ../tools/rom_variant_classifier.py "/path/to/Mac OS ROM"
 ```
 
-An exact admitted container reports 87/87, `ADMITTED`, and exits 0. A valid but unsupported ROM
+An exact admitted container reports 88/88, `ADMITTED`, and exits 0. A valid but unsupported ROM
 reports `UN-ADMITTED` and exits 5; malformed or undecodable input uses a different nonzero code.
 SheepShaver performs the same complete-identity admission before mutation or guest launch.
+
+`--compat-plan` checks the private transaction, which is not sufficient to test
+the separate production postimage pin. After changing ROM patch bytes or the
+EmulOp catalog, run the owned-ROM acceptance regression for every affected
+admitted identity:
+
+```bash
+make -C SheepShaver/rom-inspect test-cutover-manifests ROMS='"/path/to/Mac OS ROM"'
+```
+
+This uses the production mirror-manifest guard, checks private apply, and rejects
+stale pins, corrupted mirrors and mismatched source identities. For exact v02.27
+it also checks the existing experimental 128 MiB profile; exact v02.28 checks
+Coherent 64/128/512 MiB through the existing canonical normalization. These checks
+do not establish guest boot or lifecycle acceptance. The appended mount EmulOp
+changed the high-ROM dispatcher row and required regenerated postimage pins;
+source identity and admission scope remain unchanged. Runtime publications remain
+nine; the current v02.28 default plan has 88 sites and 1,637 writes.
 
 ## ⚠ Support is a ROM x SYSTEM x VM-STATE pairing, not a ROM property
 
@@ -189,8 +207,8 @@ retained. This remains a default-off witness, not support.
 
 The Mac OS ROM from Mac OS 9.1 media decodes to NanoKernel `v02.21` (`0x0221000b`); source
 container MD5 `5e9a959067e1261d19427f983dd10162`, decoded SHA-256
-`30015cda600dcb387ff6a87a226885dafc3b2f22ee90e8958443c115a3b76cf7`. It now classifies **87 of
-87 sites, `ADMITTED`, exit 0** and has an exact Trampoline manifest row. Admission closed the two
+`30015cda600dcb387ff6a87a226885dafc3b2f22ee90e8958443c115a3b76cf7`. It now classifies **88 of
+88 sites, `ADMITTED`, exit 0** and has an exact Trampoline manifest row. Admission closed the two
 former refusals without enumerating unsafe preimages:
 
 - `nk-ee-riser-space` derives a unique largest PPC-NOP reservation that is skipped by the

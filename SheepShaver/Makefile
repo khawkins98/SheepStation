@@ -325,7 +325,7 @@ TOOL_UNITTEST_RUNNER ?=
 test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness test-pragmatic-controls
 	@cd tools && NS_HOST_EXCLUSIVE_ROOT=/tmp/ns-tool-units-no-host-lease NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT=/tmp/ns-tool-units-no-boot-lock NS_BOOT_SHARED_ROOT=/tmp/ns-tool-units-boot-shared NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT=/tmp/ns-tool-units-gates-lock $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v \
 	    test_ss_screen_verdict test_ss_visual_capture_region \
-	    test_input_phase test_input_phase_sdl test_input_lockout_sdl test_env_catalogue_parity test_paged_read_phase test_vm_verify_exit_contract test_cursor_lowmem_exit_contract test_exit_ramdump_order test_exit_dump_guest_reads test_usb_absolute_observation test_timed_ram_dump test_exc_range_receipt test_decode_trace test_cfm_contract_launch_owner test_sdl2_mainthread_contract test_sdl2_finder_handoff \
+	    test_input_phase test_input_phase_sdl test_input_lockout_sdl test_env_catalogue_parity test_paged_read_phase test_vm_verify_exit_contract test_cursor_lowmem_exit_contract test_exit_ramdump_order test_exit_dump_guest_reads test_usb_absolute_observation test_native_input_observer test_timed_ram_dump test_exc_range_receipt test_decode_trace test_cfm_contract_launch_owner test_sdl2_mainthread_contract test_sdl3_main_sync test_sdl2_finder_handoff \
 	    test_sheep_assets test_sheep_profiles test_sheep_preflight test_sheep_boot_argv test_sheep_doctor_remedies test_sheep_media test_sheep_preformat test_sheep_runs test_rom_media test_rom_media_overflow test_rom_media_partitions test_ss_determinism_diff test_ns_load_ab \
 	    test_display_gate_consistency test_native_display_modes test_video_call_context test_graduated_gate_consistency test_jit_observer_gate_consistency test_jit_blr_fp_cache test_dispatch_observe_mask_source test_ss_fastpath \
 	    test_interp_trace_gate_consistency test_cpu_state_snapshot test_native_transition_producer test_passive_caller_observer passive-caller-native-fixture.test_native_fixture passive-caller-chain-fixture.test_chain_core passive-caller-chain-fixture.test_native_chain test_actual_tail_scalar test_wp4_dec_frame test_wp4_program_witness test_lodr_value_journal test_wp4_follow_observer test_fatal_exit_dumps test_guest_instruction_mmu_scope test_nk_dr_boundary_state_scope \
@@ -333,7 +333,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_rage128ps_census_guest_exit test_rage128_3d_caps_contract test_rage128_prim_reject_contract test_rage128_pixel_ledger test_runtime_pc_probe \
 	    test_test_rom test_file_mapping_first_failure test_disk_repair_memory test_fast_appletalk test_installer_psn_fix \
 	    test_boot_progress test_r24_capture test_vm_trail_report test_ss_phase_score test_vmon_census test_apm_driver test_synthetic_ata_driver test_ns_hfs_disk_receipt test_ns_hfs_vm_off_delta \
-	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc \
+	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc test_guest_report_capacity \
 	    test_nk_dr_stack_transition_inventory \
 	    test_nk_dr_stack_transition_runtime_table \
 	    test_nk_dr_stack_transition_observer \
@@ -350,7 +350,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_chrp_transition_custody test_chrp_transition_preexec test_ss_slot_retain \
 	    test_qemu_postret_wiring test_vm_caller_continuation test_vm_execution_map \
 	    test_vm_execution_map_sheep_wiring test_ui_auth test_selection_auth test_bridge_operands test_checkload_emulop_guard test_mem_scan_safe test_process_census \
-	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown \
+	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_extfs_save_trace test_extfs_probe_closes test_disk_probe_forks test_extfs_delete_open test_shared_disk_owner test_native_pointer_trace test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown test_power_request_retry \
 	    test_fmc_lanes_core test_saverec_return \
 	    test_sigsegv_fault_path test_cpu_fault_null_snapshot \
 	    test_ramtop_band_guard \
@@ -358,7 +358,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ns_measurement_lease test_ss_measurement_lease test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_ns_lease_reclaim test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
 	    test_slot_stale_profile_guard \
-	    test_slot_boot_dry_run test_rpc_optional_arg test_rpc_server_mem test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool
+	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool
 
 # The two suites that hold QMP sockets and open frame files, run with
 # ResourceWarning fatal: a leaked descriptor there is a real defect in the
@@ -1936,7 +1936,10 @@ gate-rom-support-table:
 # level-1 delivery decision points, transcribed from measured disasm. (The broader
 # src/machine suite is CI-gated separately via `make check-portable` / #319; this
 # gate runs only the targeted S4 model.)
-gate-model-tests:
+test-sysinfo-physical-source:
+	@python3 tools/test_sysinfo_physical_source.py
+
+gate-model-tests: test-sysinfo-physical-source
 	@$(MAKE) -s -C src/machine test_s4_cgrp_gate
 	@./src/machine/test_s4_cgrp_gate
 	@$(MAKE) -s -C src/machine test_disk_mount_state

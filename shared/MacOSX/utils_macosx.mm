@@ -19,6 +19,7 @@
  */
 
 #include <Cocoa/Cocoa.h>
+#include <objc/runtime.h>
 #include "sysdeps.h"
 #include "my_sdl.h"
 #include "utils_macosx.h"
@@ -155,6 +156,29 @@ static BOOL ssJsonBool(NSDictionary *dict, NSString *key, BOOL fallback) {
 	return fallback;
 }
 
+// Observer-only AppKit state: no drawing/layout requests or image contents.
+static void ssTraceToolbarView(const char *role, NSView *view) {
+	NSRect frame = [view frame], bounds = [view bounds];
+	fprintf(stderr, "[TOOLBAR-STATE] view role=%s ptr=%p class=%s window=%p super=%p "
+	        "frame=%.1f,%.1f,%.1f,%.1f bounds=%.1f,%.1f,%.1f,%.1f hidden=%d alpha=%.3f\n",
+	        role, (void *)view, view ? class_getName([view class]) : "nil", (void *)[view window],
+	        (void *)[view superview], frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+	        bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height,
+	        (int)[view isHidden], (double)[view alphaValue]);
+	if ([view isKindOfClass:[NSButton class]]) {
+		NSButton *button = (NSButton *)view;
+		NSImage *image = [button image];
+		NSSize size = [image size];
+		NSCell *cell = [button cell];
+		fprintf(stderr, "[TOOLBAR-STATE] button=%p title='%s' image=%p image_size=%.1f,%.1f "
+		        "image_position=%ld enabled=%d state=%ld cell=%p cell_class=%s cell_title='%s' cell_image=%p\n",
+		        (void *)button, [[button title] UTF8String], (void *)image, size.width, size.height,
+		        (long)[button imagePosition], (int)[button isEnabled], (long)[button state],
+		        (void *)cell, cell ? class_getName([cell class]) : "nil",
+		        [[cell title] UTF8String], (void *)[cell image]);
+	}
+}
+
 @interface SSManagedChromeController : NSObject <NSToolbarDelegate> {
 	NSWindow *_window;
 	NSToolbar *_toolbar;
@@ -198,6 +222,7 @@ static BOOL ssJsonBool(NSDictionary *dict, NSString *key, BOOL fallback) {
 	NSString *_macName;
 	NSString *_resolutionLabel;
 	NSSize _preFullscreenContentSize;
+	unsigned _toolbarTraceSnapshots;
 }
 
 - (instancetype)initWithWindow:(NSWindow *)window callbacks:(const NSManagedChromeCallbacks *)callbacks;
@@ -208,6 +233,7 @@ static BOOL ssJsonBool(NSDictionary *dict, NSString *key, BOOL fallback) {
 - (void)setCpuPercent:(int)cpuPct;
 - (void)setFullscreenHidden:(BOOL)fullscreen;
 - (void)setResolutionLocked:(BOOL)locked;
+- (void)traceToolbarState:(const char *)phase;
 @end
 
 static SSManagedChromeController *g_managedChrome = nil;
@@ -227,6 +253,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 		_macName = [@"SheepStation Machine" retain];
 		_resolutionLabel = [@"Display" retain];
 		_preFullscreenContentSize = NSZeroSize;
+		_toolbarTraceSnapshots = 0;
 	}
 	return self;
 }
@@ -461,7 +488,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[devicesMenu addItem:_sharedFolderParentItem];
 
 	[devicesMenu addItem:[NSMenuItem separatorItem]];
-	[devicesMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+	[devicesMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
 	[devicesBarItem setSubmenu:devicesMenu];
 	[bar addItem:devicesBarItem];
 
@@ -647,6 +674,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 
 - (void)windowWillEnterFullScreen:(NSNotification *)note {
 	(void)note;
+	[self traceToolbarState:"will-enter"];
 	if (_window && (([_window styleMask] & NSWindowStyleMaskFullScreen) == 0)) {
 		_preFullscreenContentSize = [[_window contentView] bounds].size;
 	}
@@ -655,6 +683,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 - (void)windowDidEnterFullScreen:(NSNotification *)note {
 	(void)note;
 	[self setFullscreenHidden:YES];
+	[self traceToolbarState:"did-enter"];
 }
 
 - (void)windowDidExitFullScreen:(NSNotification *)note {
@@ -662,6 +691,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	const NSSize restoreSize = _preFullscreenContentSize;
 	_preFullscreenContentSize = NSZeroSize;
 	[self setFullscreenHidden:NO];
+	[self traceToolbarState:"did-exit"];
 	if (restoreSize.width > 0.0 && restoreSize.height > 0.0) {
 		[self retain];
 		dispatch_async(dispatch_get_main_queue(), ^{
@@ -671,10 +701,48 @@ static SSManagedChromeController *g_managedChrome = nil;
 				if (!NSEqualSizes(cur, restoreSize)) {
 					[_window setContentSize:restoreSize];
 				}
+				[self traceToolbarState:"after-deferred-restore"];
 			}
 			[self release];
 		});
+	} else {
+		[self traceToolbarState:"after-restore-not-scheduled"];
 	}
+}
+
+- (void)traceToolbarState:(const char *)phase {
+	// Two fullscreen round trips at most. Read getters only: repainting or
+	// rebuilding here would erase the post-transition failure being measured.
+	const char *trace = getenv("NS_HOST_INPUT_TRACE");
+	if (!trace || !trace[0] || trace[0] == '0' || ![NSThread isMainThread] ||
+	    _toolbarTraceSnapshots >= 8) return;
+	const unsigned snapshot = ++_toolbarTraceSnapshots;
+	fprintf(stderr, "[TOOLBAR-STATE] snapshot=%u limit=8 phase=%s controller=%p window=%p "
+	        "toolbar=%p installed_toolbar=%p visible=%d display_mode=%ld items=%lu fullscreen=%d\n",
+	        snapshot, phase, (void *)self, (void *)_window, (void *)_toolbar, (void *)[_window toolbar],
+	        (int)[_toolbar isVisible], (long)[_toolbar displayMode], (unsigned long)[[_toolbar items] count],
+	        (int)(([_window styleMask] & NSWindowStyleMaskFullScreen) != 0));
+	for (NSToolbarItem *item in [_toolbar items]) {
+		NSString *identifier = [item itemIdentifier];
+		NSView *retained = nil;
+		if ([identifier isEqualToString:SSToolbarLockResId]) retained = _lockResolutionButton;
+		else if ([identifier isEqualToString:SSToolbarResolutionId]) retained = _resolutionButton;
+		else if ([identifier isEqualToString:SSToolbarMuteId]) retained = _muteButton;
+		else if ([identifier isEqualToString:SSToolbarPointerId]) retained = _pointerButton;
+		else if ([identifier isEqualToString:SSToolbarCpuId]) retained = _cpuLabel;
+		else if ([identifier isEqualToString:SSToolbarLibraryId]) retained = _libraryButton;
+		NSView *installed = [item view];
+		NSImage *image = [item image];
+		NSSize size = [image size];
+		fprintf(stderr, "[TOOLBAR-STATE] item id='%s' ptr=%p class=%s installed_view=%p retained_view=%p "
+		        "same_view=%d label='%s' title='%s' image=%p image_size=%.1f,%.1f\n",
+		        [identifier UTF8String], (void *)item, class_getName([item class]), (void *)installed,
+		        (void *)retained, (int)(installed == retained), [[item label] UTF8String],
+		        [[item title] UTF8String], (void *)image, size.width, size.height);
+		ssTraceToolbarView("installed", installed);
+		if (retained && retained != installed) ssTraceToolbarView("retained", retained);
+	}
+	if (snapshot == 8) fprintf(stderr, "[TOOLBAR-STATE] snapshot limit reached; observer stops for this controller\n");
 }
 
 - (void)setFullscreenHidden:(BOOL)fullscreen {
@@ -684,9 +752,9 @@ static SSManagedChromeController *g_managedChrome = nil;
 		_preFullscreenContentSize = [[_window contentView] bounds].size;
 	}
 	_fullscreen = fullscreen;
-	if (_toolbar) {
-		[_toolbar setVisible:!fullscreen];
-	}
+	// AppKit owns fullscreen toolbar presentation. Toggling visibility here
+	// left button content blank after exit in an AppKit-only macOS 27 witness.
+	// Keep fullscreen state and size restoration independent of that visibility.
 	if (!fullscreen && _window &&
 	    (([_window styleMask] & NSWindowStyleMaskFullScreen) == 0) &&
 	    _preFullscreenContentSize.width > 0.0 && _preFullscreenContentSize.height > 0.0) {
@@ -769,6 +837,19 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 }
 
+- (void)appendGuestToolsToMenu:(NSMenu *)menu state:(NSDictionary *)dict {
+	// Admission and build/update status come from the parent's shared Guest Tools
+	// readiness. Missing initial state stays disabled; insertion rechecks in Rust.
+	BOOL enabled = ssJsonBool(dict, @"guest_tools_enabled", NO);
+	NSString *label = ssJsonBool(dict, @"guest_tools_update_available", NO)
+	    ? @"Insert Guest Tools (Update Available)" : @"Insert Guest Tools";
+	NSString *reason = ssJsonString(dict, @"guest_tools_reason");
+	NSMenuItem *item = [self makeActionItem:label actionId:@"devices.optical.guesttools" enabled:enabled];
+	if ([reason length] > 0) [item setToolTip:reason];
+	[menu addItem:item];
+	if ([reason length] > 0) [menu addItem:[self makeDisabledInfoItem:reason]];
+}
+
 - (void)rebuildSubmenusWithState:(NSDictionary *)dict {
 	NSString *opticalReason = [ssJsonString(dict, @"optical_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	NSString *workDiskReason = [ssJsonString(dict, @"work_disk_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -798,6 +879,8 @@ static SSManagedChromeController *g_managedChrome = nil;
 		[_opticalMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 	}
 
+	[self appendGuestToolsToMenu:_opticalMenu state:dict];
+
 	// 2. Work Disk submenu (parent ALWAYS enabled).
 	[_workDiskParentItem setEnabled:YES];
 	[_workDiskMenu removeAllItems];
@@ -824,39 +907,57 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 	[_sharedFolderMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
 
-	// Rebuild toolbar Devices popup menu cleanly.
+	// Populate a detached menu: refilling one already attached to NSMenuToolbarItem
+	// lets AppKit hide its first real item as the popup title. Assign only after
+	// every item is present, leaving any menu currently being tracked untouched.
 	if (_toolbarDevicesMenu) {
-		[_toolbarDevicesMenu removeAllItems];
+		NSMenu *nextMenu = [[NSMenu alloc] initWithTitle:@"Devices"];
+		[nextMenu setAutoenablesItems:NO];
 		if ([opticalReason length] > 0) {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:opticalReason]];
+			[nextMenu addItem:[self makeDisabledInfoItem:opticalReason]];
 		} else if (canUseOptical) {
-			[_toolbarDevicesMenu addItem:[self makeActionItem:@"Insert Optical Disc…" actionId:@"devices.optical.insert" enabled:YES]];
+			[nextMenu addItem:[self makeActionItem:@"Insert Optical Disc…" actionId:@"devices.optical.insert" enabled:YES]];
 			if (hasDisc) {
 				NSString *ejectTitle = ([opticalLabel length] > 0)
 				    ? [NSString stringWithFormat:@"Eject %@", opticalLabel]
 				    : @"Eject Optical Disc";
-				[_toolbarDevicesMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
+				[nextMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
 			}
+			[nextMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];
 		} else {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
+			[nextMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 		}
-		[_toolbarDevicesMenu addItem:[NSMenuItem separatorItem]];
+		[self appendGuestToolsToMenu:nextMenu state:dict];
+		[nextMenu addItem:[NSMenuItem separatorItem]];
 		if ([workDiskReason length] > 0) {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:workDiskReason]];
+			[nextMenu addItem:[self makeDisabledInfoItem:workDiskReason]];
 		} else if (canUseWritable) {
 			if (workDiskOnMac) {
-				[_toolbarDevicesMenu addItem:[self makeActionItem:@"Open Work Disk" actionId:@"devices.workdisk.open" enabled:YES]];
+				[nextMenu addItem:[self makeActionItem:@"Open Work Disk" actionId:@"devices.workdisk.open" enabled:YES]];
 			} else {
-				[_toolbarDevicesMenu addItem:[self makeActionItem:(hasWorkDisk ? @"Attach Work Disk" : @"Create Work Disk…")
+				[nextMenu addItem:[self makeActionItem:(hasWorkDisk ? @"Attach Work Disk" : @"Create Work Disk…")
 				                                         actionId:@"devices.workdisk.attach"
 				                                          enabled:YES]];
 			}
 		} else {
-			[_toolbarDevicesMenu addItem:[self makeDisabledInfoItem:@"Work Disk Unavailable"]];
+			[nextMenu addItem:[self makeDisabledInfoItem:@"Work Disk Unavailable"]];
 		}
-		[_toolbarDevicesMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
-		[_toolbarDevicesMenu addItem:[NSMenuItem separatorItem]];
-		[_toolbarDevicesMenu addItem:[self makeActionItem:@"Stage Software…" actionId:@"devices.stage" enabled:YES]];
+		[nextMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
+		[nextMenu addItem:[NSMenuItem separatorItem]];
+		[nextMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
+
+		// Initial seeding precedes toolbar creation. Later syncs replace every
+		// installed Devices item before releasing our ownership of the old menu.
+		if (@available(macOS 10.15, *)) {
+			for (NSToolbarItem *item in [_toolbar items]) {
+				if ([[item itemIdentifier] isEqualToString:SSToolbarDevicesId] &&
+				    [item isKindOfClass:[NSMenuToolbarItem class]]) {
+					[(NSMenuToolbarItem *)item setMenu:nextMenu];
+				}
+			}
+		}
+		[_toolbarDevicesMenu release];
+		_toolbarDevicesMenu = nextMenu;
 	}
 
 	// Rebuild Window menu open Macs list.

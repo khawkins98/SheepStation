@@ -18,8 +18,11 @@ PREFIX=r'''
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-using uint8=uint8_t;using uint16=uint16_t;using uint32=uint32_t;using int16=int16_t;
+#define EMULATED_PPC 0
+using uint8=uint8_t;using uint16=uint16_t;using uint32=uint32_t;using uint64=uint64_t;using int16=int16_t;
 static uint32 RAMBase=0x10000000,RAMSize=4096;static uint8 ram[4096];static unsigned reads;
+static uint64 ns_m18_natmem_emu_base=0;
+static uint8 ReadMacInt8(uint32 a){assert(a>=RAMBase&&uint64_t(a)+1<=uint64_t(RAMBase)+RAMSize);reads++;return ram[a-RAMBase];}
 static uint16 ReadMacInt16(uint32 a){assert(a>=RAMBase&&uint64_t(a)+2<=uint64_t(RAMBase)+RAMSize);reads++;a-=RAMBase;return uint16(ram[a])<<8|ram[a+1];}
 static uint32 ReadMacInt32(uint32 a){return uint32(ReadMacInt16(a))<<16|ReadMacInt16(a+2);}
 static void put16(uint32 a,uint16 v){a-=RAMBase;ram[a]=v>>8;ram[a+1]=v;}
@@ -44,9 +47,19 @@ int main(){
 '''
 class ClutBoundsTest(unittest.TestCase):
  def test_actual_readers_and_mutants(self):
-  parts=[function('static inline bool ns_bridge_span_ok('),function('static void ns_bridge_refresh_clut('),function('static bool ns_ati_read_live_clut(')]
+  # This bounds fixture runs the production unarmed reader. The separate
+  # test_ati_metadata_read fixture exercises its actual Coherent mapping branch.
+  parts=[function(marker) for marker in (
+   'static inline bool ns_bridge_span_ok(',
+   'static inline uint32 ns_bridge_read_lowmem32(uint32 addr)\n{',
+   'static bool ns_ati_read_metadata_bytes(',
+   'static uint32 ns_ati_metadata_u32(',
+   'static uint16 ns_ati_metadata_u16(',
+   'static bool ns_ati_read_metadata_u32(',
+   'static void ns_bridge_refresh_clut(',
+   'static bool ns_ati_read_live_clut(')]
   code=PREFIX+'\n'.join(parts)+MAIN
-  mutations=[('ns_bridge_span_ok(ct, 8u + (uint64_t)n * 8u)','ns_bridge_span_ok(ct, 8u + 255u * 8u + 2u)'),('ns_bridge_span_ok(ct, 8u + 256u * 8u)','ns_bridge_span_ok(ct, 8u + 255u * 8u + 2u)')]
+  mutations=[('ns_bridge_span_ok(ct, 8u + (uint64_t)n * 8u)','ns_bridge_span_ok(ct, 8u + 255u * 8u + 2u)'),('ns_ati_read_metadata_bytes(ct + 8u, sizeof(table), table)','ns_ati_read_metadata_bytes(ct + 8u, 255u * 8u + 2u, table)')]
   with tempfile.TemporaryDirectory() as td:
    src,exe=Path(td)/'clut.cpp',Path(td)/'clut'
    for mutation in [None]+mutations:

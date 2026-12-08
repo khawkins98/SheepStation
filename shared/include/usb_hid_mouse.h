@@ -104,6 +104,7 @@ typedef struct {
 	uint64_t units_in, units_out, reports_sent;
 	uint64_t units_superseded; /* pending target correction replaced/retired */
 	uint64_t clamped_reports;  /* an axis exceeded the 8-bit field this poll */
+	struct NsPointerTrace *pointer_trace; /* optional observer; never touched by report generation */
 } UsbHidMouse;
 
 /* ---------------------------------------------------------------------------

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import mainTs from "../main.ts?raw";
+import nativeChrome from "../../../shared/MacOSX/utils_macosx.mm?raw";
 import {
   buildRestoredConsoleWindowState,
   buildSdl3ChromePayload,
@@ -12,6 +14,16 @@ import {
 } from "./sdl3-console.ts";
 
 describe("sdl3 console helpers", () => {
+  it("routes both native Guest Tools menus through parent readiness and insertion", () => {
+    expect(mainTs).toContain("const guestTools = guestToolsReadinessFor(vm);");
+    expect(mainTs).toContain("guest_tools_enabled: guestTools.enabled");
+    expect(mainTs).toMatch(/case "devices\.optical\.guesttools":[\s\S]*?await insertGuestTools\(vmId\);/);
+    expect(nativeChrome).toContain('[self appendGuestToolsToMenu:_opticalMenu state:dict]');
+    expect(nativeChrome).toContain('[self appendGuestToolsToMenu:nextMenu state:dict]');
+    expect(nativeChrome).toContain('ssJsonBool(dict, @"guest_tools_enabled", NO)');
+    expect(nativeChrome).toContain('actionId:@"devices.optical.guesttools" enabled:enabled');
+  });
+
   it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {
     expect(isSdl3StageablePath("/Users/alice/Downloads/ClarisWorks.sit")).toBe(true);
     expect(isSdl3StageablePath("/Users/alice/Downloads/Games.ISO")).toBe(true);
@@ -74,6 +86,9 @@ describe("sdl3 console helpers", () => {
       has_disc: true,
       optical_label: "Games.iso",
       optical_reason: null,
+      guest_tools_enabled: false,
+      guest_tools_update_available: true,
+      guest_tools_reason: "Eject the current disc first.",
       can_use_writable_volumes: true,
       has_work_disk: true,
       work_disk_on_the_mac: false,
@@ -85,6 +100,11 @@ describe("sdl3 console helpers", () => {
     const decoded = JSON.parse(payload) as { resolution_locked: boolean; open_macs: { id: string }[] };
     expect(decoded.resolution_locked).toBe(true);
     expect(decoded.open_macs).toEqual([{ id: "mac-1", name: "Mac OS 9.2.2" }]);
+    expect(JSON.parse(payload)).toMatchObject({
+      guest_tools_enabled: false,
+      guest_tools_update_available: true,
+      guest_tools_reason: "Eject the current disc first.",
+    });
 
     expect(parseSdl3CpuPercent("blocks=42 pool=10 cpu_pct=37")).toBe(37);
     expect(parseSdl3CpuPercent('{"cpu_pct":128.4}')).toBe(128);
