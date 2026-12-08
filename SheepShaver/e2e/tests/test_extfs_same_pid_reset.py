@@ -345,6 +345,13 @@ static FSItem *first_fs_item = nullptr;
 static FSItem *last_fs_item = nullptr;
 static char RootPath[64] = "/tmp/shared-folder";
 static bool ready = true;
+// This reset fixture exercises the observer-disabled path. Any unguarded stop
+// must fail rather than silently replacing the production reset behavior.
+static bool save_trace_enabled() {{ return false; }}
+struct DisabledSaveTrace {{
+    void stop(const char *) {{ assert(false && "disabled save trace must not stop"); }}
+}};
+static DisabledSaveTrace save_trace;
 
 {extfs_fn}
 
