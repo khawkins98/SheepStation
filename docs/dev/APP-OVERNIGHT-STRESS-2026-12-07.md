@@ -447,3 +447,38 @@ The unchanged private-root case passes locally in 1.60 seconds; the stuck helper
 and a CI-specific cause remain unmeasured. The failed-job rerun then passed on the same source (`run_attempt=2`), without a
 timeout increase or product-code change. Its original cause remains unmeasured. Raw logs:
 `ci-5ca823b5/`. Fresh eligible gates and CI for the new code remain pending.
+
+### Completed local gates for the power candidate
+
+The full `task-observer` invocation at clean **e742b49c** passed **16/16**
+stages with CI steps explicitly enabled locally. This includes fresh build,
+177/177 portable tests, ROM-plan checks, authoritative plain JIT **1,463 passed,
+zero failed, score 100**, offline **5,097 passed / 27 retained-fixture skips**,
+and host integration **27 passed**. Machine suite aggregate: 32 ALL PASS;
+five advisory FAIL strings remain advisory, rather than a failed aggregate.
+
+The preceding attempt at 5702c084 stopped at runner inventory because the new
+retry regression was absent from `test-tools-ci`. e742b49c adds that registration;
+its inventory passed 27 checks and its aggregate-import regression passed,
+including six rejected unsafe mutations. No host lock or gate was bypassed.
+
+`product-smoke` at clean **5702c084** passed **3/3** stages, including the
+release-style build and real surface tour. Its only subsequent code delta is the
+test-runner registration; the receipt is not relabelled as e742b49c. Complete
+receipts and logs are retained under `task-observer-e742b49c/` and
+`product-smoke-5702c084/` in the private evidence root. These local results do not
+replace CI: the new pushed tip has repeated an admission-test timeout, under
+investigation. Further independent visual trials continue on the built
+62e23867 production source; later commits so far change reports/test registration.
+
+### Optical title consistency followup
+
+The informed native-menu captures exposed an opaque staged SHA filename in the
+Eject label. Source diagnosis found that native chrome and console device status
+used `fileName()` while other surfaces used the existing remembered title lookup.
+Both now use `discLabelFor()`, retaining filename fallback for unknown media.
+Independent review found no source blocker: title saves precede insertion/update,
+and normal chrome polling recomputes the payload and its deduplication key.
+Existing disc-title/console helper tests passed **17/17**, and typecheck passed
+with the supported Node 26 toolchain. Live rebuilt-menu verification is still
+pending; the running independent participant retains the earlier build.

@@ -3117,7 +3117,7 @@ async function refreshVdeLaunchReport(id: string): Promise<void> {
 }
 
 function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
-  const discLabel = vm.runtime_optical_media ? fileName(vm.runtime_optical_media) : "No disc inserted";
+  const discLabel = vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc inserted";
   const activityAttrs = (kind: "system" | "exchange" | "optical") => {
     const saved = consoleDeviceActivitySnapshot.get(`${vm.id}:${kind}`);
     const events = saved?.events ?? 0;
