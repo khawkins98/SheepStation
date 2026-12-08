@@ -24,15 +24,24 @@ request frame, including on Linux abstract sockets; external lease/peer-PID bind
 remains mandatory. It does not require the console parent PID.
 No filesystem polling, debugger attachment or guest trap arms the observer.
 
-Exactly one required string of 1–63 wire bytes is received into a fixed buffer.
-Embedded NUL, control/high bytes and oversized bodies are rejected after frame
-consumption; no C-prefix grammar or allocation is used. The existing legacy
-string parser is unchanged. The complete argument frame is validated before
-authorization and state publication. Replies are a
-JSON string followed by the ordinary RPC ACK. Wrong UID, invalid ASCII, wrong types and extra arguments
-return FAILURE and leave the persistent stream synchronized. Malformed commands
-return `invalid`; disabled controls return `disabled`; a later arm returns
-`already-used`. A wrong nonce cannot stop or inspect an armed window.
+Exactly one required string of 1–63 wire bytes is accepted into a 64-byte buffer
+including its terminator. Embedded NUL, control/high bytes and oversized bodies
+are refused. This bounds accepted command storage and the capture records below;
+it does **not** bound peer read duration. Draining malformed or oversized input
+inherits peer-dependent poll-thread duration. Truncated or otherwise invalid
+framing does not have an arbitrary recovery guarantee. The shared legacy parser
+policy remains unchanged for this narrow private diagnostic.
+
+For complete finite frames, validation precedes authorization and state
+publication. Successful replies are a JSON string followed by the ordinary RPC
+ACK. Wrong UID, invalid ASCII, wrong types and extra arguments return FAILURE.
+The socketpair fixtures demonstrate alignment for their tested finite frames;
+they do not run the production peer lifecycle. The production poll loop closes a
+peer after a negative dispatch result, including RPC_MESSAGE_FAILURE. A caller
+must reconnect after failure, then recheck its owned lease/peer binding before
+issuing another control. Syntactically malformed ASCII commands return `invalid`;
+disabled controls return `disabled`; a later arm returns `already-used`. A wrong
+nonce cannot stop or inspect an armed window.
 
 One successful arm is allowed **per process**, including across same-PID Restart.
 Use three separate launches for a no-save control, a known-good Work control, and
@@ -132,10 +141,19 @@ It checks literal-off/unarmed no-read parity, fixed budgets, expiry, one-shot an
 nonce rejection, selector spans, nested pairing, reset/refused writeback, unavailable opt-out/fallback/flat
 admission, actual pseudo-fork branch read parity, signed/selector-output sentinels,
 host create failure errno, path classes, unknown-selector no-read bounds, two unsafe
-guard mutations, and real socketpair reply/ACK synchronization
-after malformed and extra argument frames, embedded NUL/high/control bytes,
-oversized bodies and an injected false same-UID result. The latter checks the
+guard mutations, and real socketpair reply/ACK alignment for tested finite
+malformed/extra argument frames, embedded NUL/high/control bytes, oversized
+bodies and an injected false same-UID result. The latter checks the
 actual handler refusal after frame consumption; it is not an OS cross-user
 endpoint acceptance test. It uses no ROM, image, mount or GUI.
 These fixtures do not establish a live save result; a full emulator compile and
 the registered observer gate remain required before integration.
+
+## Review status
+
+Independent source review of `9bccc4cf` cleared the authority, selector-ABI and
+genuine-admission blockers for a **private owned control**. Accepted command
+storage and capture-count bounds do not establish a bound on malformed-peer
+read duration. The shared parser policy and production peer-close behavior are
+unchanged. Full emulator compilation, observer gate and live acceptance remain
+**UNMEASURED**; this clearance is not integration or save-behavior acceptance.
