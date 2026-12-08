@@ -27,7 +27,7 @@ owner is a registration witness, not proof of Finder health, file contents or po
 No unknown Disk Control/Status responses are changed. No guest queue is edited by
 these observers. No new census is armed; an absent census is unmeasured. The existing
 `NS_M18_DISK_CLASSIC_EXTFS_PROBE=1` runs only after Unix publication with the short
-`single-owner` tag (28-byte leaf name). The old unit-62 probe flag is bypassed in
+`single-owner` tag (29-byte leaf name). The old unit-62 probe flag is bypassed in
 this candidate, because that installer must never run a second time.
 
 Offline checks run with `make -C SheepShaver test-extfs-unit62-state` and
