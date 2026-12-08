@@ -32,15 +32,15 @@ failure is not a product defect until reproduced separately.
 | --- | --- | --- |
 | SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; multiple owned windows pending |
 | Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900, native Browse cancel and explicit 800 × 600 under drag lock with authentic DMEnd PASS |
-| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original window geometry PASS; blank toolbar content after exit reproduced, diagnosis pending |
+| Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original geometry PASS; isolated visibility differential supports integrated source fix, patched-bundle replay pending |
 | Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
 | Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO trial installer completed, installed app launched, new pilot reached gameplay and quit normally |
-| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong report capacities reproduced, correction under investigation |
+| Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; qualified byte-count/decimal source fix reviewed, final Guest Tools disc acceptance pending |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full dfede5ae package verification PASS; startup/USB corrections awaiting new bundle and live acceptance |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 74703e6c package verification PASS with rebuilt report helpers; fixed import/toolbar/report live acceptance in progress |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -794,18 +794,27 @@ old Finder pixels while bound snapshots showed EV Override and advancing ticks
 through 23,380, with sampled DSErrCode zero. This is a stale display, not a healthy
 gameplay pass. The native diagnostic reports an unavailable zero-seed, size-zero
 CLUT followed by unsupported live PixMap. Source inspection distinguishes the
-causes: the indexed PixMap tuple is already accepted, but no qualified 256-entry
-palette was available. The ATI model has no emulated DAC palette producer.
-A synthetic palette or removal of validation is not a verified repair.
+causes: the indexed PixMap tuple is already accepted, but the native reader did
+not qualify the table it read. A subsequent exact-bound typed guest read found an
+authentic full active palette: same handle, a different table pointer, nonzero
+seed 2017, device flag and 256 stable entries. Its 17 transactions read 2,328
+bytes with lease/peer checks before and after each. The earlier conclusion that
+this arm needed a DAC producer is withdrawn; the guest already publishes the
+required table. Source review identifies off-thread flat metadata access while
+RPC uses qualified Coherent translation. A simultaneous flat-versus-translated
+live read is still unmeasured. No synthetic palette or dropped validation is
+justified. Evidence: `ati97232-readonly.json`.
 
 The ordinary native resolution chooser remained reachable, but preserved the
 current 8-bit depth in all choices; it could not restore 16-bit colour through
 that route. Root canceled without changing modes. Physical Escape and Quit did
 not dismiss the guest registration prompt; no Return or hidden registration
-control was activated. The exact guest remains owned for bounded read-only
-palette diagnosis at this checkpoint. The rendering failure is reproduced here;
-regression against an earlier build and a complete palette fix are unmeasured.
-No shutdown or clean exit is claimed for this second run yet.
+control was activated. After that bounded read-only diagnosis handed ownership back, root preserved the
+full run and used the product's specifically named Force Stop confirmation. The
+lease records **interrupted**, not authentic POWERDOWN or exit 0. No hidden
+registration control was activated. The rendering failure is reproduced here;
+regression against an earlier build and the qualified-read repair remain
+unmeasured. Final lease/log are in `ffb-live/start-2-ati/`.
 
 The isolated fullscreen visibility differential has been integrated as 95194614:
 AppKit retains ownership of runtime toolbar presentation. Initial setup, fullscreen
