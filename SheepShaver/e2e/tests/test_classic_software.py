@@ -24,7 +24,7 @@ def write_classic_file(path, finder_info):
     path.write_bytes(b"data fork")
     (path / "..namedfork" / "rsrc").write_bytes(b"resource fork")
     subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.FinderInfo", finder_info.hex(), path],
-                   check=True)
+                   check=True, timeout=10)
 
 
 @pytest.fixture
@@ -133,6 +133,6 @@ def test_racing_empty_destination_is_not_replaced(tmp_path, archives, monkeypatc
 
 def test_cli_refuses_existing_destination(tmp_path):
     result = subprocess.run([sys.executable, "-m", "sheeplib.classic_software", "prepare", tmp_path],
-                            capture_output=True, text=True, cwd=TOOLS)
+                            capture_output=True, text=True, cwd=TOOLS, timeout=10)
     assert result.returncode == 1
     assert "destination already exists" in result.stderr
