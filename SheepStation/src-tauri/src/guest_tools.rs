@@ -1180,7 +1180,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 3);
+        assert_eq!(manifest.disc_version, 4);
         assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
         assert_eq!(
             manifest.wizard,
@@ -1203,6 +1203,13 @@ mod tests {
         assert!(cert.instructions.as_deref().unwrap().contains("Install Certificate"));
         // The program is one artifact among the files, not assumed to be the only one.
         assert!(cert.files.iter().any(|f| f.artifact.as_deref() == Some("install-certificate")));
+        let desktop = manifest.components.iter().find(|c| c.id == "desktop-setup").unwrap();
+        assert_eq!(desktop.folder, "Desktop Setup");
+        assert_eq!(desktop.wizard_order, Some(45));
+        assert_eq!(desktop.wizard_default, Some(false));
+        assert_eq!(desktop.wizard_entry.as_deref(), Some("Desktop Setup"));
+        assert_eq!(desktop.wizard_mode.as_deref(), Some("interactive"));
+        assert!(desktop.files.iter().any(|f| f.artifact.as_deref() == Some("desktop-setup")));
         let preset = manifest.components.iter().find(|c| c.id == "system-preset").unwrap();
         assert_eq!(preset.folder, "System Preset");
         assert_eq!(preset.wizard_order, Some(55));

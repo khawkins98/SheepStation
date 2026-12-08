@@ -100,6 +100,7 @@ ARTIFACT_FILENAMES = {
     "set-time-zone": "SetTimeZone.bin",
     "network-check": "NetworkCheck.bin",
     "shared-folder-helper": "SharedFolderHelper.bin",
+    "desktop-setup": "DesktopSetup.bin",
     "get-classic-software": "GetClassicSoftware.bin",
     "guest-system-report": "GuestSystemReport.bin",
     "system-preset": "SystemPreset.bin",

@@ -56,6 +56,7 @@ WEB_STARTER = next(c for c in MANIFEST["components"] if c["id"] == "classic-web-
 SET_TZ = next(c for c in MANIFEST["components"] if c["id"] == "set-time-zone")
 NET = next(c for c in MANIFEST["components"] if c["id"] == "network-check")
 SHARED = next(c for c in MANIFEST["components"] if c["id"] == "shared-folder-helper")
+DESKTOP_SETUP = next(c for c in MANIFEST["components"] if c["id"] == "desktop-setup")
 SYS_REPORT = next(c for c in MANIFEST["components"] if c["id"] == "guest-system-report")
 SYS_PRESET = next(c for c in MANIFEST["components"] if c["id"] == "system-preset")
 CLASSIC_SW = next(c for c in MANIFEST["components"] if c["id"] == "get-classic-software")
@@ -214,7 +215,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 3)
+        self.assertEqual(MANIFEST["disc_version"], 4)
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -297,12 +298,35 @@ class Manifest(unittest.TestCase):
         self.assertEqual(preset_files["Read Me"]["creator"], "ttxt")
         self.assertEqual(preset_files["Read Me"]["line_endings"], "cr")
 
+        self.assertEqual(DESKTOP_SETUP["name"], "Desktop Setup")
+        self.assertEqual(DESKTOP_SETUP["version"], 1)
+        self.assertEqual(DESKTOP_SETUP["folder"], "Desktop Setup")
+        self.assertEqual(DESKTOP_SETUP["wizard_order"], 45)
+        self.assertIs(DESKTOP_SETUP["wizard_default"], False)
+        self.assertEqual(DESKTOP_SETUP["wizard_entry"], "Desktop Setup")
+        self.assertEqual(DESKTOP_SETUP["wizard_mode"], "interactive")
+        self.assertLessEqual(len(DESKTOP_SETUP["description"]), gt.WIZARD_SUMMARY_MAX)
+        desktop_files = {f["name"]: f for f in DESKTOP_SETUP["files"]}
+        self.assertEqual(desktop_files["Desktop Setup"]["artifact"], "desktop-setup")
+        self.assertEqual(desktop_files["Desktop Setup"]["type"], "APPL")
+        self.assertEqual(desktop_files["Desktop Setup"]["creator"], "NSGT")
+        for jpg in (
+            "SheepStation Daylight.jpg",
+            "SheepStation Arrival.jpg",
+            "SheepStation Pale Moon.jpg",
+            "SheepStation Silicon.jpg",
+        ):
+            self.assertEqual(desktop_files[jpg]["type"], "JPEG")
+            self.assertEqual(desktop_files[jpg]["creator"], "ogle")
+            self.assertEqual(desktop_files[jpg]["line_endings"], "binary")
+
         index_text = gt.wizard_index(MANIFEST).decode("ascii")
         self.assertIn("ITEM|10|1|interactive|secure-web-certificate|", index_text)
         self.assertIn("ITEM|20|1|run|set-time-zone|Set Time Zone|Set Time Zone|Set Time Zone|-|",
                       index_text)
         self.assertIn("ITEM|30|1|interactive|network-check|", index_text)
         self.assertIn("ITEM|40|1|run|shared-folder-helper|", index_text)
+        self.assertIn("ITEM|45|0|interactive|desktop-setup|", index_text)
         self.assertIn("ITEM|50|0|run|guest-system-report|", index_text)
         self.assertIn("ITEM|55|0|interactive|system-preset|", index_text)
         self.assertIn("ITEM|60|0|interactive|get-classic-software|", index_text)
@@ -583,6 +607,7 @@ class Build(unittest.TestCase):
         self.assertEqual(
             sorted(record["artifacts"]),
             [
+                "desktop-setup",
                 "get-classic-software",
                 "guest-system-report",
                 "install-certificate",
@@ -600,6 +625,7 @@ class Build(unittest.TestCase):
             "set-time-zone": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
+            "desktop-setup": 1,
             "guest-system-report": 2,
             "system-preset": 1,
             "get-classic-software": 1,
@@ -618,6 +644,13 @@ class Build(unittest.TestCase):
         self.assertNotIn(b"\n", files[("Set Time Zone", "Read Me")])
         self.assertIn(("Network Check", "Network Check"), files)
         self.assertIn(("Shared Folder Helper", "Shared Folder Helper"), files)
+        self.assertIn(("Desktop Setup", "Desktop Setup"), files)
+        self.assertIn(("Desktop Setup", "Read Me"), files)
+        self.assertNotIn(b"\n", files[("Desktop Setup", "Read Me")])
+        self.assertTrue(files[("Desktop Setup", "SheepStation Daylight.jpg")].startswith(b"\xff\xd8\xff"))
+        self.assertTrue(files[("Desktop Setup", "SheepStation Arrival.jpg")].startswith(b"\xff\xd8\xff"))
+        self.assertTrue(files[("Desktop Setup", "SheepStation Pale Moon.jpg")].startswith(b"\xff\xd8\xff"))
+        self.assertTrue(files[("Desktop Setup", "SheepStation Silicon.jpg")].startswith(b"\xff\xd8\xff"))
         self.assertIn(("Setup Guest Tools",), files)
         self.assertIn(("Guest Tools Index",), files)
         self.assertIn(("Guest System Report", "Guest System Report"), files)
@@ -627,6 +660,7 @@ class Build(unittest.TestCase):
         self.assertIn(b"ITEM|20|1|run|set-time-zone|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|30|1|interactive|network-check|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|45|0|interactive|desktop-setup|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|50|0|run|guest-system-report|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|55|0|interactive|system-preset|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|60|0|interactive|get-classic-software|", files[("Guest Tools Index",)])

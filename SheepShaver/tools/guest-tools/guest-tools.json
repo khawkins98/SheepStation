@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 3,
+  "disc_version": 4,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -189,6 +189,61 @@
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "desktop-setup",
+      "name": "Desktop Setup",
+      "version": 1,
+      "description": "Adds Classic Mac web links, tidies default Desktop aliases reversibly, and installs SheepStation wallpapers.",
+      "folder": "Desktop Setup",
+      "wizard_order": 45,
+      "wizard_default": false,
+      "wizard_entry": "Desktop Setup",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Desktop Setup folder and double-click \"Desktop Setup\" to add Classic Mac Links, tidy stock Desktop aliases, and set a SheepStation wallpaper.",
+      "files": [
+        {
+          "name": "Desktop Setup",
+          "artifact": "desktop-setup",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "desktop-setup/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        },
+        {
+          "name": "SheepStation Daylight.jpg",
+          "source": "desktop-setup/sheepstation-daylight.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Arrival.jpg",
+          "source": "desktop-setup/sheepstation-arrival.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Pale Moon.jpg",
+          "source": "desktop-setup/sheepstation-pale-moon.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Silicon.jpg",
+          "source": "desktop-setup/sheepstation-silicon.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
         }
       ]
     },

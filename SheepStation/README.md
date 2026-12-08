@@ -433,8 +433,12 @@ attached for the next start: a disc in the drive at startup makes the ROM try to
 disc goes in through the same runtime insert the Software Library uses. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**Network Check**, **Shared Folder Helper**, **Guest System Report**, **System Preset**, and
-**Get Classic Software**). **System Preset** (credited to Mac OS 9 Lives contributors DieHard and
+**Network Check**, **Shared Folder Helper**, **Desktop Setup**, **Guest System Report**, **System
+Preset**, and **Get Classic Software**). **Desktop Setup** optionally adds a `Classic Mac Links`
+folder on the Desktop (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, and SheepStation),
+reversibly moves stock Mac OS 9 Desktop aliases into `Unused Desktop Items`, and installs four
+SheepStation wallpapers into `System Folder:Appearance:Desktop Pictures:` while setting your
+chosen Desktop picture. **System Preset** (credited to Mac OS 9 Lives contributors DieHard and
 macTron) previews and reversibly disables unused Mac OS 9 services (Multiple Users, USB Printer
 Sharing, and unused iTunes portable device drivers); undo any change with **System Preset → Restore
 Snapshot** or Mac OS 9's **Extensions Manager**. For **Get Classic Software**, **Devices → Optical
