@@ -175,6 +175,8 @@ shared/adb.cpp
 shared/SDL/vnc_server.cpp
 shared/SDL/vnc_server.h
 shared/SDL/video_sdl3.cpp
+SheepShaver/tools/test_native_input_observer.py
+SheepShaver/tools/native_input_observer_fixture.cpp
 shared/include/ns_input_phase.h
 shared/include/ns_input_phase_transport.h
 SheepShaver/src/include/ns_input_phase.h

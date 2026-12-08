@@ -502,6 +502,91 @@ static bool vnc_input_trace = false;
 // It does not install a host-global keyboard or mouse observer.
 static bool host_input_trace = false;
 
+// Observer state belongs to this event-dispatch lane, not to the guest or USB
+// transport. Sequence association says which native motion preceded a button;
+// it does not certify that the guest reached that motion's target.
+struct HostPointerTraceMotion {
+	uint64 sequence = 0, timestamp = 0;
+	uint32 window = 0, device = 0;
+	int x = 0, y = 0;
+	bool relative = false, dispatched = false, logged = false;
+};
+static HostPointerTraceMotion host_pointer_trace_motion;
+
+static bool host_pointer_trace_take(bool motion)
+{
+	if (!host_input_trace)
+		return false;
+	static unsigned motions = 0, buttons = 0;
+	static bool truncated = false;
+	unsigned &count = motion ? motions : buttons;
+	if (count < (motion ? 64u : 16u)) {
+		++count;
+		return true;
+	}
+	if (!truncated) {
+		truncated = true;
+		fprintf(stderr, "[HOST-POINTER] truncated lane=%s caps=64-motion,16-button; other lane retains its own budget\n",
+		        motion ? "motion" : "button");
+	}
+	return false;
+}
+
+static void host_pointer_trace_moved(const SDL_MouseMotionEvent &event,
+                                    float raw_x, float raw_y, float raw_dx, float raw_dy,
+                                    bool relative, int x, int y, bool dispatched)
+{
+	if (!host_input_trace || event.which == VNC_SYNTHETIC_INPUT_ID)
+		return;
+	HostPointerTraceMotion &last = host_pointer_trace_motion;
+	++last.sequence;
+	last.timestamp = event.timestamp;
+	last.window = event.windowID;
+	last.device = event.which;
+	last.x = x; last.y = y;
+	last.relative = relative; last.dispatched = dispatched;
+	last.logged = host_pointer_trace_take(true);
+	if (!last.logged)
+		return;
+	fprintf(stderr, "[HOST-POINTER-MOTION] stage=before-handoff native_seq=%llu event_ns=%llu window=%u device=%u grab=%d "
+	        "raw=(%.3f,%.3f) raw_delta=(%.3f,%.3f) render=(%.3f,%.3f) render_delta=(%.3f,%.3f) "
+	        "handoff=%s value=(%d,%d) handoff_selected=%d\n",
+	        (unsigned long long)last.sequence, (unsigned long long)event.timestamp,
+	        (unsigned)event.windowID, (unsigned)event.which, relative ? 1 : 0,
+	        raw_x, raw_y, raw_dx, raw_dy, event.x, event.y, event.xrel, event.yrel,
+	        relative ? "relative-delta" : "guest-target", x, y, dispatched ? 1 : 0);
+}
+
+static void host_pointer_trace_button(const SDL_MouseButtonEvent &event,
+                                     unsigned guest_button, bool down, bool grabbed,
+                                     bool dispatched)
+{
+	if (event.which == VNC_SYNTHETIC_INPUT_ID || !host_pointer_trace_take(false))
+		return;
+	int guest_x = 0, guest_y = 0;
+	uint32 guest_sequence = 0;
+	// This getter copies the existing observation under mouse_lock; it reads no
+	// guest memory and releases that lock before HostMouseDown/Up can enter USB.
+	const bool guest_valid = ADBGetGuestCursor(&guest_x, &guest_y, &guest_sequence);
+	const HostPointerTraceMotion &last = host_pointer_trace_motion;
+	const bool same_source = last.sequence && last.window == event.windowID &&
+	                         last.device == event.which && last.relative == grabbed;
+	const bool age_valid = last.sequence && event.timestamp >= last.timestamp;
+	fprintf(stderr, "[HOST-POINTER-BUTTON] stage=before-handoff event_ns=%llu window=%u device=%u grab=%d "
+	        "raw=(%.3f,%.3f) down=%d sdl=%u mac=%u handoff_selected=%d "
+	        "last_native_seq=%llu last_motion_logged=%d same_source_mode=%d motion_age_valid=%d motion_age_ns=%llu "
+	        "last_handoff=%s last_value=(%d,%d) last_dispatched=%d "
+	        "guest_valid=%d guest_seq=%u guest=(%d,%d) guest_age=unmeasured\n",
+	        (unsigned long long)event.timestamp, (unsigned)event.windowID, (unsigned)event.which,
+	        grabbed ? 1 : 0, event.x, event.y, down ? 1 : 0, (unsigned)event.button,
+	        guest_button, dispatched ? 1 : 0, (unsigned long long)last.sequence,
+	        last.logged ? 1 : 0, same_source ? 1 : 0, age_valid ? 1 : 0,
+	        (unsigned long long)(age_valid ? event.timestamp - last.timestamp : 0),
+	        !last.sequence ? "unobserved" : (last.relative ? "relative-delta" : "guest-target"),
+	        last.x, last.y, last.dispatched ? 1 : 0, guest_valid ? 1 : 0,
+	        (unsigned)guest_sequence, guest_x, guest_y);
+}
+
 // Mutex to protect SDL events
 static SDL_Mutex *sdl_events_lock = NULL;
 #define LOCK_EVENTS SDL_LockMutex(sdl_events_lock)
@@ -5418,14 +5503,16 @@ static void handle_events(void)
 				const unsigned guest_button = button == SDL_BUTTON_LEFT ? 0 :
 				                              button == SDL_BUTTON_RIGHT ? 1 :
 				                              button == SDL_BUTTON_MIDDLE ? 2 : 3;
-				if (guest_buttons.update(guest_button, vnc, down)) {
+				const bool dispatched = guest_buttons.update(guest_button, vnc, down);
+				host_pointer_trace_button(event.button, guest_button, down, mouse_grabbed, dispatched);
+				if (dispatched) {
 					// Trace the handoff to ADB/USB. A received RFB event alone
 					// does not show that its transition reached the guest.
 					#ifdef SHEEPSHAVER
 					if (vnc)
 						NSATIRepaintLedgerMarkAction(down ? "mouse-down" : "mouse-up", button);
 					#endif
-					if (vnc ? vnc_input_trace : host_input_trace)
+					if (vnc && vnc_input_trace)
 						fprintf(stderr, "[input] %s mouse %s sdl=%u mac=%u\n",
 						        vnc ? "VNC" : "SDL", down ? "down" : "up", button, guest_button);
 					(down ? HostMouseDown : HostMouseUp)(guest_button);
@@ -5469,6 +5556,8 @@ static void handle_events(void)
 				// often fractional -- hence the accumulators below are not
 				// optional: hoisting without them would deepen the very loss this
 				// change exists to fix.
+				const float raw_x = event.motion.x;
+				const float raw_y = event.motion.y;
 				const float raw_xrel = event.motion.xrel;
 				const float raw_yrel = event.motion.yrel;
 				// #2660: VNC motion is already in staging-surface pixels (the
@@ -5491,6 +5580,8 @@ static void handle_events(void)
 					motion_trace_record(event.motion.timestamp,
 					                    raw_xrel, raw_yrel,
 					                    event.motion.xrel, event.motion.yrel, dx, dy);
+					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
+					                         true, dx, dy, dx || dy);
 					// Most events now carry pure fraction; delivering (0,0) would
 					// only cost a needless ADB interrupt per event.
 					if (dx || dy)
@@ -5590,6 +5681,8 @@ static void handle_events(void)
 					int target_x = (int)event.motion.x;
 					int target_y = (int)event.motion.y;
 					SDLVideoConvertHostPointToGuest(&target_x, &target_y);
+					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
+					                         false, target_x, target_y, true);
 					drv->mouse_moved(target_x, target_y);
 					SDLVideoRecordAbsoluteMotionTrace(target_x, target_y);
 				}

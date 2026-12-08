@@ -1332,12 +1332,12 @@ records:
     receipt: null
   - name: "NS_HOST_INPUT_TRACE"
     source_anchor: "shared/SDL/video_sdl3.cpp"
-    purpose: "Native SDL keyboard/mouse receipt, excluding synthetic VNC events"
-    default: null
-    output_marker: null
+    purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff and independent USB button-route snapshots"
+    default: "off"
+    output_marker: "[HOST-POINTER-MOTION], [HOST-POINTER-BUTTON], [USB-HOST-BUTTON]"
     output_marker_source_file: null
     lane_visibility: null
-    blind_to: null
+    blind_to: "Events filtered before SDL dispatch; guest click completion; freshness without a new observation; independent SDL/USB counters do not establish cross-lane identity"
     issue: null
     added: null
     superseded_by: null

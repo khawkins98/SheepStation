@@ -4917,12 +4917,43 @@ static bool usb_mouse_selected = false;
 static bool usb_mouse_auto = false;
 
 enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
+struct UsbHostMouseButtonTrace {
+	bool captured = false, refreshed = false, relative = false;
+	bool target_valid = false, guest_valid = false;
+	int target_x = 0, target_y = 0, guest_x = 0, guest_y = 0;
+	int32_t pending_x = 0, pending_y = 0;
+	uint8_t buttons = 0;
+	uint64_t motion_events = 0;
+};
 struct UsbHostMouseCall {
 	UsbHostMouseRoute *route;
 	UsbHostMouseOp op;
 	int x, y, button;
 	bool relative, down, fallback;
+	UsbHostMouseButtonTrace *trace = nullptr;
 };
+
+static unsigned usb_host_mouse_button_trace_take(void)
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_HOST_INPUT_TRACE");
+		return value && value[0] && value[0] != '0';
+	}();
+	if (!enabled)
+		return 0;
+	// Calls may come from SDL or authenticated RPC threads. Saturate rather than
+	// wrapping, and claim the single truncation receipt with the same atomic.
+	static std::atomic<unsigned> records{0};
+	unsigned count = records.load(std::memory_order_relaxed);
+	while (count <= 16) {
+		if (records.compare_exchange_strong(count, count + 1, std::memory_order_relaxed)) {
+			if (count == 16)
+				fprintf(stderr, "[USB-HOST-BUTTON] truncated cap=16 independent-of-SDL-lane\n");
+			return count < 16 ? count + 1 : 0;
+		}
+	}
+	return 0;
+}
 
 static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 {
@@ -6102,12 +6133,19 @@ static void usb_host_mouse_locked(void *opaque)
 		const uint8_t bit = (uint8_t)(1u << c->button);
 		if (c->down) r->buttons |= bit;
 		else         r->buttons &= (uint8_t)~bit;
-		usb_host_mouse_refresh_absolute(r);
+		const bool refreshed = usb_host_mouse_refresh_absolute(r);
 		usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
 		r->button_events++;
+		if (c->trace) {
+			// Copy only state the normal button path already refreshed, under its
+			// existing region lock. No observer guest read or nested mouse_lock.
+			*c->trace = { true, refreshed, r->relative, r->absolute_valid, r->guest_valid,
+			              r->absolute_x, r->absolute_y, r->guest_x, r->guest_y,
+			              usb_hid_mouse.dx, usb_hid_mouse.dy, r->buttons, r->motion_events };
+		}
 		return;
 	}
 
@@ -6187,14 +6225,41 @@ static void usb_host_mouse_motion(void *opaque, int x, int y, bool relative)
 
 static void usb_host_mouse_button(void *opaque, int button, bool down)
 {
+	const unsigned trace_record = usb_host_mouse_button_trace_take();
+	UsbHostMouseButtonTrace trace;
 	UsbHostMouseCall c = { (UsbHostMouseRoute *)opaque, USB_HOST_BUTTON,
 	                       0, 0, button, false, down, false };
-	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c))
+	if (trace_record)
+		c.trace = &trace;
+	const bool locked = MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c);
+	if (!locked)
 		c.route->lock_failures++;
 	else if (c.fallback) {
 		usb_host_mouse_finish_fallback();
 		if (down) ADBMouseDown(button);
 		else      ADBMouseUp(button);
+	}
+	if (trace_record) {
+		struct timespec now = {};
+		const bool clock_valid = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+		const uint64_t monotonic_ns = (uint64_t)now.tv_sec * UINT64_C(1000000000) +
+		                              (uint64_t)now.tv_nsec;
+		// Printing happens after the region lock and any normal fallback delivery.
+		// route_motion_events is a USB counter, NOT SDL's native motion sequence.
+		fprintf(stderr, "[USB-HOST-BUTTON] lane_seq=%u clock_valid=%d monotonic_ns=%llu "
+		        "button=%d down=%d lock_acquired=%d fallback=%d snapshot_valid=%d "
+		        "relative=%d target_valid=%d target=(%d,%d) guest_valid=%d guest=(%d,%d) guest_refreshed=%d "
+		        "buttons=%u pending_motion=(%d,%d) correction_pending=%d pending_kind=%s route_motion_events=%llu guest_age=unmeasured\n",
+		        trace_record, clock_valid ? 1 : 0, (unsigned long long)monotonic_ns,
+		        button, down ? 1 : 0, locked ? 1 : 0, c.fallback ? 1 : 0, trace.captured ? 1 : 0,
+		        trace.relative ? 1 : 0, trace.target_valid ? 1 : 0, trace.target_x, trace.target_y,
+		        trace.guest_valid ? 1 : 0, trace.guest_x, trace.guest_y, trace.refreshed ? 1 : 0,
+		        (unsigned)trace.buttons, (int)trace.pending_x, (int)trace.pending_y,
+		        trace.captured && !trace.relative && trace.target_valid && trace.refreshed && trace.guest_valid
+		            ? ((trace.pending_x || trace.pending_y) ? 1 : 0) : -1,
+		        !trace.captured ? "unmeasured" : trace.relative ? "relative-delta" :
+		            (trace.refreshed && trace.guest_valid ? "absolute-correction" : "unclassified"),
+		        (unsigned long long)trace.motion_events);
 	}
 }
 
