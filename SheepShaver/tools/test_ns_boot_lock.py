@@ -3,6 +3,7 @@
 
 Every test runs against private temp roots, never the real /tmp/ns-boot-lock."""
 import os
+import json
 import re
 import select
 import shlex
@@ -564,6 +565,151 @@ class BootLock(unittest.TestCase):
         p = self.start("shared", f"touch {self.t}/ran", "--wait", "3")
         self.assertEqual(p.wait(HANG_S), 0, p.stderr.read())
         self.assertTrue((self.t / "ran").exists())
+
+    def test_linux_status_parser_refuses_incomplete_or_ambiguous_parent(self):
+        # Execute the production function, not a second parser. The existing prefix
+        # fixture ends before dispatch/bootstrap, so input cannot authorize a lease.
+        prefix = TOOL.read_text().split("# Internal: one locked reclaim step", 1)[0]
+        program = prefix + '''
+result=unset
+linux_parent_from_status 42 result || exit 17
+printf '%s\n' "$result"
+'''
+        script = self.t / "status-parser.sh"
+        script.write_text(program)
+        valid = "Name:\todd ) name (\\n\nPid:\t42\nPPid:\t7\nState:\tS (sleeping)\n"
+        for label, data, expected in (
+            ("valid", valid, "7\n"),
+            ("root-parent", "Pid: 42\nPPid: 0\n", "0\n"),
+            ("missing-pid", "PPid: 7\n", None),
+            ("wrong-pid", "Pid: 43\nPPid: 7\n", None),
+            ("missing-parent", "Pid: 42\n", None),
+            ("duplicate-pid", valid + "Pid: 42\n", None),
+            ("duplicate-parent", valid + "PPid: 8\n", None),
+            ("bad-parent", "Pid: 42\nPPid: unknown\n", None),
+            ("extra-parent", "Pid: 42\nPPid: 7 8\n", None),
+            ("self-parent", "Pid: 42\nPPid: 42\n", None),
+            ("negative-parent", "Pid: 42\nPPid: -1\n", None),
+        ):
+            with self.subTest(label=label):
+                result = subprocess.run(["bash", str(script)], input=data, env=self.env,
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0 if expected is not None else 17, result.stderr)
+                self.assertEqual(result.stdout, expected or "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "real Linux /proc required")
+    def test_linux_status_reads_real_odd_name_and_refuses_gone_process(self):
+        child = subprocess.Popen([sys.executable, "-c", """
+import ctypes, sys
+ctypes.CDLL(None).prctl(15, b'odd ) name (', 0, 0, 0)
+print('READY', flush=True)
+sys.stdin.read()
+"""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.procs.append(child)
+        ready, _, _ = select.select([child.stdout], [], [], 30)
+        self.assertTrue(ready)
+        self.assertEqual(child.stdout.readline(), "READY\n")
+        prefix = TOOL.read_text().split("# Internal: one locked reclaim step", 1)[0]
+        program = prefix + f'''
+result=unset
+linux_parent_from_status {child.pid} result 2>/dev/null </proc/{child.pid}/status || exit 17
+printf '%s\n' "$result"
+'''
+        script = self.t / "real-status-parser.sh"
+        script.write_text(program)
+        self.assertIn("odd ) name (", Path(f"/proc/{child.pid}/status").read_text())
+        alive = subprocess.run(["bash", str(script)], env=self.env, text=True,
+                               capture_output=True, timeout=30)
+        self.assertEqual(alive.returncode, 0, alive.stderr)
+        self.assertEqual(alive.stdout.strip(), str(os.getpid()))
+        child.stdin.close()
+        child.wait(timeout=30)
+        gone = subprocess.run(["bash", str(script)], env=self.env, text=True,
+                              capture_output=True, timeout=30)
+        self.assertEqual(gone.returncode, 17)
+        self.assertEqual(gone.stdout, "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "real Linux ancestry required")
+    def test_linux_ancestry_preserves_admission_without_delayed_ps_queries(self):
+        real_ps = shutil.which("ps")
+        shim_dir = self.t / "ps-shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "ps"
+        shim.write_text(f'''#!{sys.executable}
+import json, os, sys, time
+args = sys.argv[1:]
+if len(args) == 4 and args[:3] == ['-o', 'ppid=', '-p']:
+    with open(os.environ['NS_TEST_ANCESTRY_PS_LOG'], 'a') as log:
+        log.write(json.dumps(args) + '\\n')
+    time.sleep(0.15)
+os.execv({real_ps!r}, [{real_ps!r}, *args])
+''')
+        shim.chmod(0o755)
+        # Force the preserved ps fallback as a latency/behavior mutation control.
+        # All other code is identical, and both arms enter through ns-host-lease.
+        legacy = self.t / "fallback-control"
+        legacy.mkdir()
+        source = TOOL.read_text()
+        branch = 'if [[ "$OSTYPE" == linux* ]]; then'
+        self.assertEqual(source.count(branch), 1)
+        (legacy / TOOL.name).write_text(source.replace(branch, "if false; then"))
+        (legacy / TOOL.name).chmod(0o755)
+        for name in ("ns-host-lease", "ns_lease_reclaim.py"):
+            shutil.copy2(TOOL.parent / name, legacy / name)
+        foreign = subprocess.Popen(["sleep", "300"])
+        self.procs.append(foreign)
+        for label, boot_owner, host_owner, expected in (
+            ("boot-ancestor", os.getpid(), None, 0),
+            ("host-ancestor", None, os.getpid(), 0),
+            ("both-ancestor", os.getpid(), os.getpid(), 0),
+            ("sibling", None, foreign.pid, 76),
+            ("foreign-boot", foreign.pid, os.getpid(), 76),
+            ("foreign-host", os.getpid(), foreign.pid, 76),
+        ):
+            results = []
+            for arm, front in (("fallback", legacy / "ns-host-lease"),
+                               ("candidate", TOOL.parent / "ns-host-lease")):
+                with self.subTest(case=label, arm=arm):
+                    root = self.t / f"{label}-{arm}"
+                    root.mkdir()
+                    lock, host = root / "lock", root / "hostx" / "lock"
+                    owners = {}
+                    if boot_owner is not None:
+                        lock.mkdir()
+                        owners[lock / "owner"] = f"pid={boot_owner}\nmode=exclusive\n".encode()
+                    if host_owner is not None:
+                        host.mkdir(parents=True)
+                        owners[host / "owner_pid"] = f"{host_owner}\n".encode()
+                        owners[host / "token"] = b"controlled-live-holder\n"
+                    for path, data in owners.items():
+                        path.write_bytes(data)
+                    marker, queries = root / "ran", root / "queries"
+                    env = {**self.env, "NS_BOOT_ADMITTED": "",
+                           # A container's BASH_ENV can reset PATH before the shim
+                           # runs. Both arms need the same controlled executable lookup.
+                           "BASH_ENV": "",
+                           "NS_BOOT_LOCK_ROOT": str(lock), "NS_HOST_EXCLUSIVE_ROOT": str(root / "hostx"),
+                           "NS_BOOT_SHARED_ROOT": str(root / "shared"),
+                           "NS_BOOT_LOCK_RECLAIMS": str(root / "reclaims"),
+                           "NS_TEST_ANCESTRY_PS_LOG": str(queries),
+                           "PATH": str(shim_dir) + os.pathsep + os.environ["PATH"]}
+                    started = time.monotonic()
+                    result = subprocess.run([str(front), "shared", "--wait", "0", "--refuse-rc", "76",
+                                             "--status-lines", "--", "touch", str(marker)],
+                                            env=env, text=True, capture_output=True, timeout=30)
+                    elapsed = time.monotonic() - started
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(marker.exists(), expected == 0)
+                    self.assertEqual("via=parent" in result.stderr, expected == 0)
+                    self.assertEqual({p: p.read_bytes() for p in owners}, owners)
+                    calls = queries.read_text().splitlines() if queries.exists() else []
+                    self.assertEqual(bool(calls), arm == "fallback")
+                    receipts = [re.sub(r"waited_s=\d+", "waited_s=<elapsed>", line)
+                                for line in result.stderr.splitlines() if line.startswith("[BOOT-ADMISSION]")]
+                    results.append((result.returncode, marker.exists(), receipts))
+                    print(json.dumps({"ancestry_case": label, "arm": arm,
+                                      "ancestry_ps_calls": len(calls), "elapsed_s": round(elapsed, 3)}), flush=True)
+            self.assertEqual(results[0], results[1], "optimization changed admission outcome or receipts")
 
     def test_hostx_owner_ancestor_is_not_deadlocked(self):
         # #3679: HostExclusiveLease / `ss-slot-boot.sh --exclusive` holds $HOSTX_ROOT/lock
