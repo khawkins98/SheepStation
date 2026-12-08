@@ -1,0 +1,518 @@
+#include "guest_tools_common.h"
+#include "classic_software_copy.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Multiverse.h omits these exports from NavigationLib and AppearanceLib. */
+extern pascal OSErr NavGetDefaultDialogOptions(NavDialogOptions *options);
+extern pascal SInt32 RegisterAppearanceClient(void);
+extern pascal SInt32 CreateRootControl(WindowPtr window, ControlHandle *root);
+extern pascal SInt32 SetThemeWindowBackground(WindowPtr window, UInt16 brush, Boolean redraw);
+extern pascal SInt32 UseThemeFont(UInt16 font, ScriptCode script);
+
+enum {
+    kMaxIndexBytes = 64 * 1024,
+    kMaxRows = 256,
+    kPageRows = 3,
+    kRowHeight = 82,
+    kRowTop = 55,
+    kMargin = 16,
+    kNavAllowMultipleFilesFlag = 1 << 7,
+    kRootDirectoryID = 2,
+    kThemeBrushDialogBackgroundActive = 1,
+    kThemeSystemFont = 0,
+    kThemeSmallSystemFont = 1
+};
+
+typedef struct {
+    Destination destination;
+    Str31 basename;
+    const char *title;
+    const char *credit;
+    const char *description;
+    Boolean checked;
+    char outcome[144];
+} Software;
+
+typedef struct {
+    char *text;
+    Software *rows;
+    int count;
+    short volume;
+    long directory;
+} Payload;
+
+typedef struct {
+    WindowPtr window;
+    ControlHandle choose, install, quit, previous, next;
+    ControlHandle checkbox[kPageRows];
+    short width;
+    short footer;
+    int per_page;
+    int first;
+    Boolean finished;
+    Boolean needs_restart;
+    Payload payload;
+} Installer;
+
+static const char *const destination_labels[] = {"Application", "Extension", "Control panel"};
+static ConstStr255Param const payload_name = "\pClassic Software Payload";
+static Boolean quit_requested;
+
+static char *next_line(char **cursor)
+{
+    char *line = *cursor;
+    char *end = strpbrk(line, "\r\n");
+    if (end == NULL) {
+        *cursor = line + strlen(line);
+    } else {
+        char newline = *end;
+        *end++ = '\0';
+        if (newline == '\r' && *end == '\n') ++end;
+        *cursor = end;
+    }
+    return line;
+}
+
+static Boolean parse_row(char *line, Software *row)
+{
+    char *fields[6];
+    for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        fields[i] = line;
+        char *separator = strchr(line, '|');
+        if (i == 5) {
+            if (separator != NULL) return false;
+        } else {
+            if (separator == NULL) return false;
+            *separator = '\0';
+            line = separator + 1;
+        }
+    }
+
+    if (strcmp(fields[0], "0") != 0 && strcmp(fields[0], "1") != 0) return false;
+    if (strcmp(fields[1], "app") == 0) row->destination = kApplication;
+    else if (strcmp(fields[1], "extension") == 0) row->destination = kExtension;
+    else if (strcmp(fields[1], "control-panel") == 0) row->destination = kControlPanel;
+    else return false;
+
+    size_t basename_length = strlen(fields[2]);
+    if (basename_length == 0 || basename_length > 31 || strpbrk(fields[2], ":/\\") != NULL ||
+        strcmp(fields[2], ".") == 0 || strcmp(fields[2], "..") == 0 ||
+        fields[3][0] == '\0' || fields[4][0] == '\0' ||
+        fields[5][0] == '\0') return false;
+
+    row->basename[0] = (unsigned char)basename_length;
+    memcpy(row->basename + 1, fields[2], basename_length);
+    row->title = fields[3];
+    row->credit = fields[4];
+    row->description = fields[5];
+    /* A prepared index can suggest applications. System add-ons always
+     * require an affirmative click in this session. */
+    row->checked = row->destination == kApplication && fields[0][0] == '1';
+    return true;
+}
+
+static void release_payload(Payload *payload)
+{
+    free(payload->rows);
+    free(payload->text);
+    memset(payload, 0, sizeof *payload);
+}
+
+static const char *load_payload(short volume, long directory, Payload *current)
+{
+    Payload candidate = {0};
+    FSSpec index;
+    size_t size;
+    candidate.volume = volume;
+    candidate.directory = directory;
+    if (FSMakeFSSpec(volume, directory, "\pClassic Software Index", &index) != noErr) {
+        return "Choose the folder containing Classic Software Index.";
+    }
+
+    /* One extra byte beyond the limit lets the bounded reader detect truncation. */
+    candidate.text = malloc(kMaxIndexBytes + 2);
+    candidate.rows = calloc(kMaxRows, sizeof *candidate.rows);
+    const char *problem = "There is not enough memory to read this payload.";
+    if (candidate.text == NULL || candidate.rows == NULL) goto invalid;
+
+    problem = "The Classic Software Index could not be read.";
+    if (gt_read_file_text(&index, candidate.text, kMaxIndexBytes + 2, &size) != noErr) goto invalid;
+    problem = "The index exceeds 64 KB or 256 items.";
+    if (size > kMaxIndexBytes) goto invalid;
+    problem = "The index is malformed or uses an unsupported format.";
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char byte = (unsigned char)candidate.text[i];
+        if ((byte < ' ' && byte != '\r' && byte != '\n') || byte == 0x7f) goto invalid;
+    }
+    char *cursor = candidate.text;
+    if (strcmp(next_line(&cursor), "SHEEPSTATION-CLASSIC-SOFTWARE/1") != 0) goto invalid;
+    while (*cursor != '\0') {
+        if (candidate.count == kMaxRows) {
+            problem = "The index exceeds 64 KB or 256 items.";
+            goto invalid;
+        }
+        if (!parse_row(next_line(&cursor), &candidate.rows[candidate.count])) goto invalid;
+        ++candidate.count;
+    }
+
+    release_payload(current);
+    *current = candidate;
+    return NULL;
+
+invalid:
+    release_payload(&candidate);
+    return problem;
+}
+
+static short mounted_payload_volume(void)
+{
+    short match = 0;
+    for (short i = 1; i < INT16_MAX; ++i) {
+        HParamBlockRec pb = {0};
+        Str255 name;
+        pb.volumeParam.ioNamePtr = name;
+        pb.volumeParam.ioVolIndex = i;
+        if (PBHGetVInfoSync(&pb) != noErr) break;
+        if (name[0] == payload_name[0] && memcmp(name + 1, payload_name + 1, name[0]) == 0) {
+            if (match != 0) return 0; /* The chooser disambiguates identically named volumes. */
+            match = pb.volumeParam.ioVRefNum;
+        }
+    }
+    return match;
+}
+
+static void show_problem(const char *problem)
+{
+    Str255 explanation;
+    gt_cstr_to_pstr(problem, explanation);
+    gt_alert(kAlertStopAlert, "\pCould not open the Classic Software payload.", explanation);
+}
+
+static OSErr select_payload(FSSpec *folder)
+{
+    NavDialogOptions options;
+    NavReplyRecord reply = {0};
+    OSErr err = NavGetDefaultDialogOptions(&options);
+    if (err != noErr) return err;
+    options.dialogOptionFlags &= ~kNavAllowMultipleFilesFlag;
+    gt_cstr_to_pstr("Choose Classic Software Payload", options.windowTitle);
+    gt_cstr_to_pstr("Select the folder containing Classic Software Index.", options.message);
+    err = NavChooseFolder(NULL, &reply, &options, NULL, NULL, NULL);
+    if (err != noErr) return err;
+    if (reply.validRecord) {
+        AEKeyword keyword;
+        DescType type;
+        long length;
+        err = AEGetNthPtr(&reply.selection, 1, typeFSS, &keyword, &type,
+                          folder, sizeof *folder, &length);
+        if (err == noErr && length != sizeof *folder) err = paramErr;
+    } else {
+        err = userCanceledErr;
+    }
+    NavDisposeReply(&reply);
+    return err;
+}
+
+static void text_line(const char *text, short left, short top, short right, short height)
+{
+    Rect bounds;
+    SetRect(&bounds, left, top, right, top + height);
+    TETextBox((Ptr)text, (long)strlen(text), &bounds, teJustLeft);
+}
+
+static void draw_installer(const Installer *ui)
+{
+    short right = ui->width - kMargin;
+    ForeColor(blackColor);
+    UseThemeFont(kThemeSystemFont, smSystemScript);
+    text_line(ui->finished ? "Installation results" : "Choose the software to install.",
+              kMargin, 11, right, 19);
+    UseThemeFont(kThemeSmallSystemFont, smSystemScript);
+    if (ui->payload.text == NULL) {
+        text_line("Use SheepStation's classic-software prepare command on the host to create a "
+                  "Classic Software Payload. Mount the prepared disc or use Choose Folder to "
+                  "select a payload folder on a guest disk or shared folder.",
+                  kMargin, kRowTop, right, 68);
+        return;
+    }
+    if (ui->payload.count == 0) {
+        text_line("This payload contains no software entries.", kMargin, kRowTop, right, 30);
+        return;
+    }
+    if (ui->finished) {
+        text_line(ui->needs_restart ? "Restart Mac OS 9 when ready to load the system add-ons."
+                                   : "The selected software has been processed.",
+                  kMargin, 32, right, 18);
+    } else {
+        text_line("Extensions and control panels may require a restart.", kMargin, 32, right, 18);
+    }
+
+    for (int i = 0; i < ui->per_page && ui->first + i < ui->payload.count; ++i) {
+        const Software *row = &ui->payload.rows[ui->first + i];
+        short top = kRowTop + i * kRowHeight;
+        short detail_left = kMargin + 19;
+        if (ui->finished) {
+            UseThemeFont(kThemeSystemFont, smSystemScript);
+            text_line(row->title, kMargin, top, right, 19);
+            UseThemeFont(kThemeSmallSystemFont, smSystemScript);
+            text_line(row->outcome, kMargin, top + 39, right, 41);
+            detail_left = kMargin;
+        } else {
+            text_line(row->description, detail_left, top + 42, right, 36);
+        }
+        char credit[256];
+        snprintf(credit, sizeof credit, "%s | Source: %s",
+                 destination_labels[row->destination], row->credit);
+        text_line(credit, detail_left, top + 20, right, 20);
+    }
+
+    int last = ui->first + ui->per_page;
+    if (last > ui->payload.count) last = ui->payload.count;
+    char page[64];
+    snprintf(page, sizeof page, "Items %d-%d of %d", ui->first + 1, last, ui->payload.count);
+    text_line(page, kMargin + 139, ui->footer - 23, right, 18);
+}
+
+static ControlHandle make_control(Installer *ui, short x, short y, short w, short h,
+                                  ConstStr255Param title, short kind)
+{
+    Rect bounds;
+    SetRect(&bounds, x, y, x + w, y + h);
+    return NewControl(ui->window, &bounds, title, false, 0, 0, 1, kind, 0);
+}
+
+static void refresh(Installer *ui)
+{
+    Boolean any_checked = false;
+    for (int i = 0; i < ui->payload.count; ++i) {
+        if (ui->payload.rows[i].checked) any_checked = true;
+    }
+    for (int i = 0; i < ui->per_page; ++i) {
+        ControlHandle cb = ui->checkbox[i];
+        if (!ui->finished && ui->first + i < ui->payload.count) {
+            const Software *row = &ui->payload.rows[ui->first + i];
+            Str255 title;
+            gt_cstr_to_pstr(row->title, title);
+            SetControlTitle(cb, title);
+            SetControlValue(cb, row->checked);
+            ShowControl(cb);
+        } else {
+            HideControl(cb);
+        }
+    }
+    if (ui->payload.count > ui->per_page) {
+        ShowControl(ui->previous);
+        ShowControl(ui->next);
+        HiliteControl(ui->previous, ui->first > 0 ? 0 : 255);
+        HiliteControl(ui->next, ui->first + ui->per_page < ui->payload.count ? 0 : 255);
+    } else {
+        HideControl(ui->previous);
+        HideControl(ui->next);
+    }
+    HiliteControl(ui->install, any_checked ? 0 : 255);
+    if (ui->finished) {
+        HideControl(ui->install);
+        HideControl(ui->choose);
+        SetControlTitle(ui->quit, "\pDone");
+        MoveControl(ui->quit, ui->width - 100, ui->footer);
+    }
+    SetPort(ui->window);
+    InvalRect(&ui->window->portRect);
+}
+
+static void install_selection(Installer *ui)
+{
+    CursHandle watch = GetCursor(watchCursor);
+    if (watch != NULL) SetCursor(*watch);
+    for (int i = 0; i < ui->payload.count; ++i) {
+        Software *row = &ui->payload.rows[i];
+        if (!row->checked) {
+            strcpy(row->outcome, "Skipped.");
+            continue;
+        }
+        FSSpec source = {ui->payload.volume, ui->payload.directory, {0}};
+        memcpy(source.name, row->basename, sizeof row->basename);
+        if (classic_install(&source, row->destination, row->outcome, sizeof row->outcome) &&
+            row->destination != kApplication) {
+            ui->needs_restart = true;
+        }
+    }
+    InitCursor();
+    ui->finished = true;
+    ui->first = 0;
+}
+
+static void choose_folder(Installer *ui)
+{
+    FSSpec folder;
+    OSErr err = select_payload(&folder);
+    if (err == userCanceledErr) return;
+    if (err != noErr) {
+        show_problem("Mac OS could not select the payload folder.");
+        return;
+    }
+    long directory;
+    const char *problem = classic_folder_id(&folder, &directory) == noErr
+        ? load_payload(folder.vRefNum, directory, &ui->payload)
+        : "Choose the folder or disc containing Classic Software Index.";
+    if (problem != NULL) show_problem(problem);
+    else ui->first = 0;
+    SetPort(ui->window);
+}
+
+static void open_apple_menu(Point where)
+{
+    long choice = MenuSelect(where);
+    short item = (short)(choice & 0xFFFF);
+    if ((choice >> 16) == 128 && item > 0) {
+        Str255 name;
+        GetMenuItemText(GetMenuHandle(128), item, name);
+        OpenDeskAcc(name);
+    }
+    HiliteMenu(0);
+}
+
+static pascal OSErr handle_quit(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    (void)event;
+    (void)reply;
+    (void)refcon;
+    quit_requested = true;
+    return noErr;
+}
+
+static Boolean run_installer(Installer *ui)
+{
+    const Rect screen = qd.screenBits.bounds;
+    int available_rows = (screen.bottom - screen.top - 169) / kRowHeight;
+    ui->per_page = available_rows < kPageRows ? available_rows : kPageRows;
+    if (ui->per_page < 1) ui->per_page = 1;
+    ui->width = screen.right - screen.left - 20;
+    if (ui->width > 540) ui->width = 540;
+    ui->footer = kRowTop + ui->per_page * kRowHeight + 27;
+    short height = ui->footer + 38;
+    short top = screen.top + 26 + (screen.bottom - screen.top - 26 - height) / 2;
+    short left = screen.left + (screen.right - screen.left - ui->width) / 2;
+    Rect bounds;
+    SetRect(&bounds, left, top, left + ui->width, top + height);
+    ui->window = NewCWindow(NULL, &bounds, "\pGet Classic Software", false, movableDBoxProc,
+                            (WindowPtr)-1L, true, 0);
+    if (ui->window == NULL) return false;
+
+    SetPort(ui->window);
+    SetThemeWindowBackground(ui->window, kThemeBrushDialogBackgroundActive, false);
+    ControlHandle root;
+    CreateRootControl(ui->window, &root);
+    for (int i = 0; i < ui->per_page; ++i) {
+        ui->checkbox[i] = make_control(ui, kMargin, kRowTop + i * kRowHeight,
+                                       ui->width - 2 * kMargin, 19, "\p", checkBoxProc);
+        if (ui->checkbox[i] == NULL) goto unavailable;
+    }
+    ui->previous = make_control(ui, kMargin, ui->footer - 27, 60, 21, "\pPrevious", pushButProc);
+    ui->next = make_control(ui, kMargin + 66, ui->footer - 27, 60, 21, "\pNext", pushButProc);
+    ui->choose = make_control(ui, kMargin, ui->footer, 112, 22, "\pChoose Folder...", pushButProc);
+    ui->quit = make_control(ui, ui->width - 184, ui->footer, 76, 22, "\pQuit", pushButProc);
+    ui->install = make_control(ui, ui->width - 100, ui->footer, 84, 22, "\pInstall", pushButProc);
+    if (ui->previous == NULL || ui->next == NULL || ui->choose == NULL ||
+        ui->quit == NULL || ui->install == NULL) goto unavailable;
+    ShowControl(ui->choose);
+    ShowControl(ui->quit);
+    ShowControl(ui->install);
+    refresh(ui);
+    ShowWindow(ui->window);
+    SelectWindow(ui->window);
+
+    Boolean done = false;
+    while (!done) {
+        EventRecord event;
+        if (!WaitNextEvent(everyEvent, &event, 30, NULL)) continue;
+        if (event.what == updateEvt && (WindowPtr)event.message == ui->window) {
+            BeginUpdate(ui->window);
+            SetPort(ui->window);
+            EraseRect(&ui->window->portRect);
+            draw_installer(ui);
+            UpdateControls(ui->window, ui->window->visRgn);
+            EndUpdate(ui->window);
+        } else if (event.what == kHighLevelEvent) {
+            AEProcessAppleEvent(&event);
+            done = quit_requested;
+        } else if (event.what == keyDown &&
+                   ((event.message & charCodeMask) == 27 ||
+                    ((event.modifiers & cmdKey) && (event.message & charCodeMask) == 'q'))) {
+            done = true;
+        } else if (event.what == mouseDown) {
+            WindowPtr hit;
+            short part = FindWindow(event.where, &hit);
+            if (part == inMenuBar) open_apple_menu(event.where);
+            else if (hit != ui->window) continue;
+            else if (part == inGoAway) done = TrackGoAway(hit, event.where);
+            else if (part == inDrag) DragWindow(hit, event.where, &screen);
+            else if (part == inContent && FrontWindow() != hit) SelectWindow(hit);
+            else if (part == inContent) {
+                ControlHandle control;
+                Point point = event.where;
+                SetPort(hit);
+                GlobalToLocal(&point);
+                if (FindControl(point, hit, &control) == 0 ||
+                    TrackControl(control, point, NULL) == 0) continue;
+
+                if (control == ui->quit) done = true;
+                else if (control == ui->choose) choose_folder(ui);
+                else if (control == ui->install) install_selection(ui);
+                else if (control == ui->previous) ui->first -= ui->per_page;
+                else if (control == ui->next) ui->first += ui->per_page;
+                else {
+                    for (int i = 0; i < ui->per_page; ++i) {
+                        if (control == ui->checkbox[i]) {
+                            Software *row = &ui->payload.rows[ui->first + i];
+                            row->checked = !row->checked;
+                            break;
+                        }
+                    }
+                }
+                if (!done) refresh(ui);
+            }
+        }
+    }
+    DisposeWindow(ui->window);
+    return true;
+
+unavailable:
+    DisposeWindow(ui->window);
+    return false;
+}
+
+int main(void)
+{
+    Installer ui = {0};
+    FSSpec sibling;
+    gt_init_toolbox();
+    RegisterAppearanceClient();
+    /* Finder's Restart and Shut Down send a normal Quit Apple event. */
+    AEEventHandlerUPP quit_handler = NewAEEventHandlerUPP(handle_quit);
+    if (quit_handler != NULL) {
+        AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, quit_handler, 0, false);
+    }
+    const char *problem = NULL;
+    long directory;
+    if (gt_document_beside_me(payload_name, &sibling) == noErr) {
+        problem = classic_folder_id(&sibling, &directory) == noErr
+            ? load_payload(sibling.vRefNum, directory, &ui.payload)
+            : "Classic Software Payload beside this application must be a folder.";
+    } else {
+        short volume = mounted_payload_volume();
+        if (volume != 0) problem = load_payload(volume, kRootDirectoryID, &ui.payload);
+    }
+    if (problem != NULL) show_problem(problem);
+    if (!run_installer(&ui)) {
+        gt_alert(kAlertStopAlert, "\pCould not open Get Classic Software.", NULL);
+    }
+    if (quit_handler != NULL) {
+        AERemoveEventHandler(kCoreEventClass, kAEQuitApplication, quit_handler, false);
+        DisposeAEEventHandlerUPP(quit_handler);
+    }
+    release_payload(&ui.payload);
+    return 0;
+}
