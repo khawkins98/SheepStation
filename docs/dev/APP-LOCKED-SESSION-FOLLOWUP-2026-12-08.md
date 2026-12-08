@@ -384,4 +384,14 @@ Latest-tip CI also failed one lock-race fixture: its last waiter exceeded a
 focused attempts subsequently passed (Linux twice, macOS once). The fixture
 starts waiters before intentionally staging a zombie and checking its retained
 claim; scheduling during that staging is a suspected cause, not a reproduced
-explanation of the CI run. A separate test-only repair is being evaluated.
+explanation of the CI run.
+
+A test-only repair now starts those waiters after genuine zombie observation
+and unchanged owner/inode checks, before releasing the fixture's private lock.
+The 20-second bounds, real release-refusal receipt and capacity assertions stay
+unchanged. With a controlled 22-second staging delay, the old fixture fails and
+the repaired fixture passes. A deliberately serial collector still fails, so
+the test continues to detect the original collection bug. Independent review
+found no blocker; root's focused confirmation passed in 2.907 seconds. This
+proves a fixture weakness, not the exact historical CI schedule. No production
+lock code changed. Evidence: `ci-tip-7da/STAGING-REPAIR.md` privately.
