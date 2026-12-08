@@ -24,6 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "../../../shared/include/host_logical_ram_read.h"
 
 struct RpcMemGuardState {
 	uint32_t ram_base;
@@ -153,53 +154,11 @@ static inline bool rpc_guard_read_chunk(const RpcMemGuardState &st,
 	if (rpc_in_host_aperture(st, cur, chunk))
 		return ops.read_phys_bytes && ops.read_phys_bytes(cur, chunk, out);
 
-	if (st.xlate_armed) {
-		uint8_t page_buf[4096];
-		// S1a lowmem (r == 0) never consults BAT/SR/HTAB, so arch_state churn cannot stale
-		// its mapping; bumped retries keep paged reads (r > 0) resilient to brief rfi/MSR bursts.
-		for (int attempt = 0; attempt < 12; ++attempt) {
-			ArchState arch_st{};
-			const bool check_arch = st.paged_mmu_enabled && ops.try_arch_state && ops.arch_state_matches;
-			const bool have_arch = check_arch && ops.try_arch_state(&arch_st);
-
-			uint32_t pa = 0;
-			const int r = ops.xlate_host_thread_pa ? ops.xlate_host_thread_pa(cur, &pa) : -1;
-			if (r < 0)
-				return false; // Never fall back to flat ReadMacInt* / Mac2HostAddr on refusal.
-
-			bool read_ok = false;
-			if (r > 0) {
-				if (!rpc_span_inside(st.ram_base, st.ram_size, pa, chunk))
-					return false;
-				if (ops.is_mmio && ops.is_mmio(pa, chunk))
-					return false;
-				read_ok = ops.read_phys_bytes && ops.read_phys_bytes(pa, chunk, page_buf);
-			} else {
-				// r == 0: low-memory < 0x3000 S1a alias, must still be backed.
-				if (!rpc_lowmem_backed(st, cur, chunk))
-					return false;
-				read_ok = ops.read_low_bytes
-					? ops.read_low_bytes(cur, chunk, page_buf)
-					: (ops.read_phys_bytes && ops.read_phys_bytes(cur, chunk, page_buf));
-			}
-			if (!read_ok)
-				return false;
-
-			if (r > 0 && check_arch) {
-				if (have_arch) {
-					if (!ops.arch_state_matches(&arch_st))
-						continue;
-				} else {
-					ArchState after_st{};
-					if (ops.try_arch_state(&after_st))
-						continue;
-				}
-			}
-			memcpy(out, page_buf, chunk);
-			return true;
-		}
-		return false;
-	}
+	if (st.xlate_armed)
+		return host_logical_ram_read_page<ArchState>(
+			st.ram_base, st.ram_size, st.paged_mmu_enabled, ops,
+			[&](uint32_t a, uint32_t n) { return rpc_lowmem_backed(st, a, n); },
+			cur, chunk, out);
 
 	if (st.data_translation_on) {
 		uint8_t page_buf[4096];

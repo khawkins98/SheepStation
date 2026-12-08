@@ -6379,84 +6379,212 @@ static void ns_bridge_refresh_clut(uint32 pm)
  * can move while we copy; rechecking the complete identity afterward rejects
  * a torn table. In plain terms, a plausible Mac palette must never repaint the
  * guest with colors it did not publish. */
+static inline uint32 ns_bridge_read_lowmem32(uint32 addr);
+extern "C" uint64 ns_m18_natmem_emu_base;
+
+// Only native ATI metadata uses this reader. VRAM remains on the BAR0 path.
+// A page's architectural generation is checked independently; published object
+// identities are also checked after the complete walk below.
+#if EMULATED_PPC
+#include "paged_mmu.h"
+#include "paged_mmu_live.h"
+#include "host_mapping_probe.h"
+#include "mmio_bus.h"
+#include "../include/host_logical_ram_read.h"
+extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
+extern "C" int ns_xlate_host_thread_pa(uint32_t, uint32_t *) __attribute__((weak));
+struct NsAtiMetadataReadOps {
+    bool (*is_mmio)(uint32_t, uint32_t);
+    int (*xlate_host_thread_pa)(uint32_t, uint32_t *);
+    bool (*try_arch_state)(void *);
+    bool (*arch_state_matches)(const void *);
+    bool (*read_phys_bytes)(uint32_t, uint32_t, uint8_t *);
+    bool (*read_low_bytes)(uint32_t, uint32_t, uint8_t *);
+};
+#endif
+static bool ns_ati_read_metadata_bytes(uint32 ea, uint32 len, uint8 *out)
+{
+    if (!out || !len || (ea & 1u) || ea < 0x100u ||
+        (uint64_t)ea + len > 0x100000000ULL)
+        return false;
+#if EMULATED_PPC
+    if (&ns_xlate_armed && ns_xlate_armed) {
+        if (!ns_xlate_host_thread_pa) return false;
+        const NsAtiMetadataReadOps ops = {
+            [](uint32_t a, uint32_t n) {
+                if (mmio_bus_active && MMIOBusSpanIntersects(a, n)) return true;
+                for (uint32_t i = 0; i < n; ++i)
+                    if (vm_is_mmio(a + i)) return true;
+                return false;
+            },
+            ns_xlate_host_thread_pa,
+            [](void *st) { return pml_live_try_arch_state((paged_mmu_arch_state_t *)st) != 0; },
+            [](const void *st) { return pml_live_arch_state_matches((const paged_mmu_arch_state_t *)st) != 0; },
+            [](uint32_t a, uint32_t n, uint8_t *dst) {
+                if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), n)) return false;
+                for (uint32_t i = 0; i < n; ++i) dst[i] = (uint8_t)vm_phys_read_memory_1(a + i);
+                return true;
+            },
+            [](uint32_t a, uint32_t n, uint8_t *dst) {
+                const uintptr_t host = (ns_s1_low_armed != 0 && ns_m18_natmem_emu_base != 0)
+                    ? (uintptr_t)(ns_m18_natmem_emu_base + a)
+                    : (uintptr_t)(VMBaseDiff + vm_wrap_address(a));
+                if (!ns_bridge_span_ok(a, n) || !ns_host_span_readable(host, n)) return false;
+                for (uint32_t i = 0; i < n; ++i) dst[i] = *(const uint8_t *)(host + i);
+                return true;
+            }
+        };
+        uint32 done = 0;
+        while (done < len) {
+            const uint32 cur = ea + done;
+            const uint32 n = std::min(len - done, 0x1000u - (cur & 0xfffu));
+            if (!host_logical_ram_read_page<paged_mmu_arch_state_t>(
+                    RAMBase, RAMSize, PagedMmuEnabled(), ops,
+                    [](uint32_t a, uint32_t n) { return ns_bridge_span_ok(a, n); },
+                    cur, n, out + done)) return false;
+            done += n;
+        }
+        return true;
+    }
+#endif
+    // Preserve the established unarmed view, including its acquired low alias.
+    if (!ns_bridge_span_ok(ea, len)) return false;
+    for (uint32 i = 0; i < len; ++i) out[i] = ReadMacInt8(ea + i);
+    return true;
+}
+static uint32 ns_ati_metadata_u32(const uint8 *p)
+{
+    return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
+}
+static uint16 ns_ati_metadata_u16(const uint8 *p)
+{
+    return ((uint16)p[0] << 8) | p[1];
+}
+static bool ns_ati_read_metadata_u32(uint32 ea, uint32 *out)
+{
+    // Keep the native path's established low-memory view before XLATE arms.
+    if (ea == 0x08a4u &&
+#if EMULATED_PPC
+        !(&ns_xlate_armed && ns_xlate_armed)
+#else
+        true
+#endif
+    ) {
+        *out = ns_bridge_read_lowmem32(ea);
+        return true;
+    }
+    uint8 b[4];
+    if (!ns_ati_read_metadata_bytes(ea, sizeof(b), b)) return false;
+    *out = ns_ati_metadata_u32(b);
+    return true;
+}
+struct NsAtiPixmapMetadata {
+    uint32 gdH, gd, pmH, pm;
+    uint8 header[50];
+};
+static bool ns_ati_read_pixmap_metadata(NsAtiPixmapMetadata *m)
+{
+    if (!ns_ati_read_metadata_u32(0x08a4, &m->gdH) || !m->gdH ||
+        !ns_ati_read_metadata_u32(m->gdH, &m->gd) || !m->gd ||
+        (uint64_t)m->gd + 0x19u > 0xffffffffu ||
+        !ns_ati_read_metadata_u32(m->gd + 0x16, &m->pmH) || !m->pmH ||
+        !ns_ati_read_metadata_u32(m->pmH, &m->pm) || !m->pm)
+        return false;
+    return ns_ati_read_metadata_bytes(m->pm, sizeof(m->header), m->header);
+}
+static bool ns_ati_pixmap_metadata_unchanged(const NsAtiPixmapMetadata &m)
+{
+    NsAtiPixmapMetadata after;
+    return ns_ati_read_pixmap_metadata(&after) &&
+           m.gdH == after.gdH && m.gd == after.gd &&
+           m.pmH == after.pmH && m.pm == after.pm &&
+           memcmp(m.header, after.header, sizeof(m.header)) == 0;
+}
+
 static bool ns_ati_read_live_clut(uint32 pm, uint32_t out[256], uint32 *seed_out)
 {
-	uint32 ctH = 0, ct = 0, seed = 0;
-	int flags = -1, size = -1;
-	auto fail = [&](const char *why) {
-		static const char *last_why = NULL;
-		if (last_why != why) {
-			last_why = why;
-			fprintf(stderr,
-			        "[ATI-CLUT] unavailable: %s pm=0x%08x ctH=0x%08x "
-			        "ct=0x%08x seed=0x%08x flags=0x%04x size=%d\n",
-			        why, pm, ctH, ct, seed, flags & 0xffff, size);
-		}
-		return false;
-	};
-	if (!ns_bridge_span_ok((uint64_t)pm + 0x2a, 4))
-		return fail("pmTable-field");
-	ctH = ReadMacInt32(pm + 0x2a);
-	if (!ctH || !ns_bridge_span_ok(ctH, 4))
-		return fail("pmTable-handle");
-	ct = ReadMacInt32(ctH);
-	if (!ct || !ns_bridge_span_ok(ct, 8u + 256u * 8u))
-		return fail("color-table-extent");
-	seed = ReadMacInt32(ct + 0x00);
-	flags = (int16)ReadMacInt16(ct + 0x04);
-	size = (int16)ReadMacInt16(ct + 0x06);
-	if (!seed)
-		return fail("zero-seed");
-	if (size != 255)
-		return fail("entry-count");
-	if ((flags & 0x8000) == 0)
-		return fail("not-device-table");
-	/* QuickDraw changes ctSeed when it rewrites the table. Cache only the full
-	 * relocatable identity so steady 8-bit scanout pays four scalar reads, not
-	 * 256 ColorSpec walks; ignoring the handle could reuse colors after a move. */
-	static bool cached = false;
-	static uint32 cached_ctH = 0, cached_ct = 0, cached_seed = 0;
-	static uint32_t cached_palette[256];
-	if (cached && ctH == cached_ctH && ct == cached_ct && seed == cached_seed) {
-		memcpy(out, cached_palette, sizeof(cached_palette));
-		*seed_out = seed;
-		return true;
-	}
+    uint32 ctH = 0, ct = 0, seed = 0;
+    int flags = -1, size = -1;
+    auto fail = [&](const char *why) {
+        static const char *last_why = NULL;
+        if (last_why != why) {
+            last_why = why;
+            fprintf(stderr,
+                    "[ATI-CLUT] unavailable: %s pm=0x%08x ctH=0x%08x "
+                    "ct=0x%08x seed=0x%08x flags=0x%04x size=%d\n",
+                    why, pm, ctH, ct, seed, flags & 0xffff, size);
+        }
+        return false;
+    };
+    if ((uint64_t)pm + 0x2du > 0xffffffffu ||
+        !ns_ati_read_metadata_u32(pm + 0x2a, &ctH))
+        return fail("pmTable-field");
+    if (!ctH || !ns_ati_read_metadata_u32(ctH, &ct))
+        return fail("pmTable-handle");
+    uint8 header[8];
+    if (!ct || !ns_ati_read_metadata_bytes(ct, sizeof(header), header))
+        return fail("color-table-header");
+    seed = ns_ati_metadata_u32(header);
+    flags = (int16)ns_ati_metadata_u16(header + 4);
+    size = (int16)ns_ati_metadata_u16(header + 6);
+    if (!seed)
+        return fail("zero-seed");
+    if (size != 255)
+        return fail("entry-count");
+    if ((flags & 0x8000) == 0)
+        return fail("not-device-table");
+    /* QuickDraw changes ctSeed when it rewrites the table. Cache only the full
+     * relocatable identity so steady 8-bit scanout requalifies metadata, not
+     * 256 ColorSpec walks; ignoring the handle could reuse colors after a move. */
+    static bool cached = false;
+    static uint32 cached_ctH = 0, cached_ct = 0, cached_seed = 0;
+    static uint32_t cached_palette[256];
+    auto identity_unchanged = [&]() {
+        uint32 after_ctH = 0, after_ct = 0;
+        uint8 after_header[8];
+        return ns_ati_read_metadata_u32(pm + 0x2a, &after_ctH) && after_ctH == ctH &&
+               ns_ati_read_metadata_u32(ctH, &after_ct) && after_ct == ct &&
+               ns_ati_read_metadata_bytes(ct, sizeof(after_header), after_header) &&
+               memcmp(header, after_header, sizeof(header)) == 0;
+    };
+    if (cached && ctH == cached_ctH && ct == cached_ct && seed == cached_seed) {
+        if (!identity_unchanged()) return fail("changed-during-copy");
+        memcpy(out, cached_palette, sizeof(cached_palette));
+        *seed_out = seed;
+        return true;
+    }
 
-	for (unsigned i = 0; i < 256; ++i) {
-		const uint32 entry = ct + 8 + i * 8;
-		/* Inside Macintosh says a screen GDevice sets ctFlags bit 15 and
-		 * repurposes ColorSpec.value for matching/protection data. Array
-		 * position is therefore the pixel index; requiring unique value fields
-		 * rejected this measured table at entries 0/1, both value zero. */
-		const uint16 red = ReadMacInt16(entry + 2);
-		const uint16 green = ReadMacInt16(entry + 4);
-		const uint16 blue = ReadMacInt16(entry + 6);
-		out[i] = ((uint32_t)(red >> 8) << 24) |
-		         ((uint32_t)(green >> 8) << 16) |
-		         ((uint32_t)(blue >> 8) << 8) | 0xffu;
-	}
-
-	if (ReadMacInt32(pm + 0x2a) != ctH || ReadMacInt32(ctH) != ct ||
-	    ReadMacInt32(ct + 0x00) != seed ||
-	    (int16)ReadMacInt16(ct + 0x04) != flags ||
-	    (int16)ReadMacInt16(ct + 0x06) != 255)
-		return fail("changed-during-copy");
-	*seed_out = seed;
-	memcpy(cached_palette, out, sizeof(cached_palette));
-	cached_ctH = ctH;
-	cached_ct = ct;
-	cached_seed = seed;
-	cached = true;
-	static uint32 last_seed = 0;
-	if (last_seed != seed) {
-		last_seed = seed;
-		fprintf(stderr,
-		        "[ATI-CLUT] guest palette LIVE: entries=256 seed=0x%08x "
-		        "ctH=0x%08x ct=0x%08x sample=%08x/%08x/%08x\n",
-		        seed, ctH, ct, out[0], out[1], out[255]);
-	}
-	return true;
+    uint8 table[256 * 8];
+    if ((uint64_t)ct + 8u > 0xffffffffu ||
+        !ns_ati_read_metadata_bytes(ct + 8u, sizeof(table), table))
+        return fail("color-table-extent");
+    for (unsigned i = 0; i < 256; ++i) {
+        // A screen device table uses array position as index; value is matching data.
+        const uint8 *entry = table + i * 8;
+        const uint16 red = ns_ati_metadata_u16(entry + 2);
+        const uint16 green = ns_ati_metadata_u16(entry + 4);
+        const uint16 blue = ns_ati_metadata_u16(entry + 6);
+        out[i] = ((uint32_t)(red >> 8) << 24) |
+                 ((uint32_t)(green >> 8) << 16) |
+                 ((uint32_t)(blue >> 8) << 8) | 0xffu;
+    }
+    if (!identity_unchanged())
+        return fail("changed-during-copy");
+    *seed_out = seed;
+    memcpy(cached_palette, out, sizeof(cached_palette));
+    cached_ctH = ctH;
+    cached_ct = ct;
+    cached_seed = seed;
+    cached = true;
+    static uint32 last_seed = 0;
+    if (last_seed != seed) {
+        last_seed = seed;
+        fprintf(stderr,
+                "[ATI-CLUT] guest palette LIVE: entries=256 seed=0x%08x "
+                "ctH=0x%08x ct=0x%08x sample=%08x/%08x/%08x\n",
+                seed, ctH, ct, out[0], out[1], out[255]);
+    }
+    return true;
 }
 
 // #328 debug (A/B result: VNC bound, boot unperturbed, frame stayed all-black
@@ -6958,29 +7086,21 @@ static bool ns_ati_native_scanout_tick(void)
 		last_indexed_clut_seed = 0;
 	}
 
-	uint32 gdH = ns_bridge_read_lowmem32(0x08A4);       // MainDevice
-	if (!gdH || !ns_bridge_span_ok(gdH, 4))
-		return s_ati_native_scanout_active;
-	uint32 gd = ReadMacInt32(gdH);
-	if (!gd || !ns_bridge_span_ok(gd, 1) || !ns_bridge_span_ok((uint64_t)gd + 0x16, 4))
-		return s_ati_native_scanout_active;
-	uint32 pmH = ReadMacInt32(gd + 0x16);               // gdPMap
-	if (!pmH || !ns_bridge_span_ok(pmH, 4))
-		return s_ati_native_scanout_active;
-	uint32 pm = ReadMacInt32(pmH);
-	if (!pm || !ns_bridge_span_ok(pm, 0x26))
-		return s_ati_native_scanout_active;
-
-	const uint32 base = ReadMacInt32(pm + 0x00);
-	const int row_bytes = (int)(ReadMacInt16(pm + 0x04) & 0x3fff);
-	const int top = (int16)ReadMacInt16(pm + 0x06);
-	const int left = (int16)ReadMacInt16(pm + 0x08);
-	const int bottom = (int16)ReadMacInt16(pm + 0x0a);
-	const int right = (int16)ReadMacInt16(pm + 0x0c);
-	const int pixel_type = (int16)ReadMacInt16(pm + 0x1e);
-	const int pixel_size = (int16)ReadMacInt16(pm + 0x20);
-	const int cmp_count = (int16)ReadMacInt16(pm + 0x22);
-	const int cmp_size = (int16)ReadMacInt16(pm + 0x24);
+    NsAtiPixmapMetadata metadata;
+    if (!ns_ati_read_pixmap_metadata(&metadata))
+        return s_ati_native_scanout_active;
+    const uint32 pm = metadata.pm;
+    const uint8 *ph = metadata.header;
+    const uint32 base = ns_ati_metadata_u32(ph);
+    const int row_bytes = ns_ati_metadata_u16(ph + 4) & 0x3fff;
+    const int top = (int16)ns_ati_metadata_u16(ph + 6);
+    const int left = (int16)ns_ati_metadata_u16(ph + 8);
+    const int bottom = (int16)ns_ati_metadata_u16(ph + 10);
+    const int right = (int16)ns_ati_metadata_u16(ph + 12);
+    const int pixel_type = (int16)ns_ati_metadata_u16(ph + 0x1e);
+    const int pixel_size = (int16)ns_ati_metadata_u16(ph + 0x20);
+    const int cmp_count = (int16)ns_ati_metadata_u16(ph + 0x22);
+    const int cmp_size = (int16)ns_ati_metadata_u16(ph + 0x24);
 	const int width = right - left;
 	const int height = bottom - top;
 	const AtiScanoutDescriptor descriptor = {
@@ -7006,6 +7126,8 @@ static bool ns_ati_native_scanout_tick(void)
 	const bool is_indexed8 = ati_scanout_is_measured_indexed8(descriptor);
 	const bool has_live_indexed_clut = is_indexed8 &&
 	    ns_ati_read_live_clut(pm, indexed_clut, &indexed_clut_seed);
+    if (!ns_ati_pixmap_metadata_unchanged(metadata))
+        return s_ati_native_scanout_active;
 	(void)has_live_indexed_clut;
 	(void)indexed_clut_seed;
 	/* These are the formats measured at the mechanism site. Bail loudly on

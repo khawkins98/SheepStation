@@ -793,27 +793,42 @@ arm at 1280 × 1024. It switched the guest to 8-bit colour. The host retained th
 old Finder pixels while bound snapshots showed EV Override and advancing ticks
 through 23,380, with sampled DSErrCode zero. This is a stale display, not a healthy
 gameplay pass. The native diagnostic reports an unavailable zero-seed, size-zero
-CLUT followed by unsupported live PixMap. Source inspection distinguishes the
-causes: the indexed PixMap tuple is already accepted, but the native reader did
-not qualify the table it read. A subsequent exact-bound typed guest read found an
-authentic full active palette: same handle, a different table pointer, nonzero
-seed 2017, device flag and 256 stable entries. Its 17 transactions read 2,328
-bytes with lease/peer checks before and after each. The earlier conclusion that
-this arm needed a DAC producer is withdrawn; the guest already publishes the
-required table. Source review identifies off-thread flat metadata access while
-RPC uses qualified Coherent translation. A simultaneous flat-versus-translated
-live read is still unmeasured. No synthetic palette or dropped validation is
-justified. Evidence: `ati97232-readonly.json`.
+CLUT followed by unsupported live PixMap. The indexed PixMap tuple is already
+accepted; the native host-thread reader did not obtain a qualified palette.
+The earlier inference that this arm needed a DAC palette producer is withdrawn:
+subsequent owner-bound typed reads found a full authentic active screen table.
+A synthetic palette or removal of validation is not a verified repair.
+
+On the same installed Dogfood Mac OS 9.2.2/v02.28, 256 MiB Coherent guest-VM-on
+arm, 17 read-only transactions verified the exact lease and RPC peer before and
+after each transaction (2328 guest bytes total, private packet
+`ati97232-readonly.json` under the overnight dump directory). The same PixMap
+`0x0012f9b0` and table handle `0x000432ac` resolved through typed reads to table
+`0x010285f0`, seed 2017, flags `0x8000`, size 255. All 256 entries were read;
+header and the complete published GDevice/PixMap chain remained stable across
+checks. The older scanout log instead named table `0x00f55630` with zero header.
+No simultaneous flat-versus-translated serving differential was measured.
+
+Source inspection establishes the serving mechanism: native ATI metadata used
+plain off-thread `ReadMacInt*`, while the typed read guard resolves Coherent
+logical pages and validates each chunk's architectural generation. The proposed
+repair shares that existing guarded RAM read branch for native ATI metadata,
+keeps its 12-attempt bound, and requalifies chain/table identities and headers.
+BAR0 VRAM access and strict device-table/256-entry/nonzero-seed requirements
+remain. Per-chunk generation validation is not an atomic whole-PixMap snapshot.
+Offline production-body fixtures cover remapped and split pages, generation
+retry/refusal, unmapped/MMIO refusal, corrupt pointers, table/chain mutation and
+unarmed parity. Fixed-bundle 8-bit pixels and normal application use remain
+required live acceptance; this source repair alone is not a gameplay pass.
 
 The ordinary native resolution chooser remained reachable, but preserved the
 current 8-bit depth in all choices; it could not restore 16-bit colour through
 that route. Root canceled without changing modes. Physical Escape and Quit did
 not dismiss the guest registration prompt; no Return or hidden registration
-control was activated. After that bounded read-only diagnosis handed ownership back, root preserved the
-full run and used the product's specifically named Force Stop confirmation. The
-lease records **interrupted**, not authentic POWERDOWN or exit 0. No hidden
-registration control was activated. The rendering failure is reproduced here;
-regression against an earlier build and the qualified-read repair remain
+control was activated. After bounded read-only diagnosis handed ownership back,
+root preserved the full run and used the product's specifically named Force Stop
+confirmation. The lease records **interrupted**, not authentic POWERDOWN or exit
+0. Regression against an earlier build and fixed-bundle 8-bit acceptance remain
 unmeasured. Final lease/log are in `ffb-live/start-2-ati/`.
 
 The isolated fullscreen visibility differential has been integrated as 95194614:
