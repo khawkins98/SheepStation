@@ -64,6 +64,10 @@ static void reset(void) {
  total_bytes=UINT64_C(4294967296);free_bytes=UINT64_C(3221225472);
 }
 int main(void) {
+ char number[21];
+ volume_bytes_decimal(0,number);assert(!strcmp(number,"0"));
+ volume_bytes_decimal(UINT64_MAX,number);assert(!strcmp(number,"18446744073709551615"));
+ volume_bytes_decimal(UINT64_C(4294967299),number);assert(!strcmp(number,"4294967299"));
  GTVolumeCapacity c;reset();query_volume_capacity(-7,&c);
  assert(c.available && c.attempted && calls==1 && c.total_bytes==total_bytes && c.free_bytes==free_bytes);
  reset();total_bytes=UINT64_C(0x180000007);free_bytes=UINT64_C(0x100000003);query_volume_capacity(-7,&c);
@@ -78,6 +82,7 @@ int main(void) {
  assert(strstr(b.data,"405504 bytes free / 6291456 bytes total"));
  assert(strstr(b.data,"legacy result=0 allocBlocks=12288 freeBlocks=99 blockBytes=4096"));
  assert(!strstr(b.data,"48 MB"));
+ assert(strstr(b.data,"rawFreeWords=00000000:00063000 rawTotalWords=00000000:00600000"));
  reset();fs_attr=0;memset(&b,0,sizeof b);append_volumes_info(&b);
  assert(strstr(b.data,"Capacity unavailable") && strstr(b.data,"extended not queried") && !calls);
  reset();extended_error=-50;memset(&b,0,sizeof b);append_volumes_info(&b);
@@ -93,8 +98,10 @@ class GuestReportCapacity(unittest.TestCase):
         constants = source[source.index("enum {\n    kGTXGetVolInfoSelector"):source.index("_Static_assert(kGTVolumeProcInfo")]
         query = source[source.index("typedef struct GTVolumeCapacity"):source.index("enum { kOnSystemDisk")]
         report = source[source.index("static void append_volumes_info"):source.index("static void append_timezone_info")]
+        self.assertNotIn("%ll", report, "pinned guest newlib has no long-long printf support")
         production = constants + query + report
         mutants = {
+            "decimal digits": ("value % 10ULL", "value % 8ULL"),
             "D1 glue": ("kGTVolumeD0Info | kGTVolumeD1Info | kGTVolumeA0Info", "kGTVolumeD0Info | kGTVolumeA0Info"),
             "capability": ("!(out->fs_attributes & (1UL << kGTSupports2TBVolumesBit))", "0"),
             "wide totals": ("xp.total_bytes.hi << 32", "xp.total_bytes.hi << 16"),

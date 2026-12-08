@@ -71,6 +71,22 @@ typedef struct GTVolumeCapacity {
     unsigned long long total_bytes, free_bytes;
 } GTVolumeCapacity;
 
+/* The pinned Retro68 newlib disables _WANT_IO_LONG_LONG. Passing a 64-bit
+ * value to %llu therefore consumes the wrong argument words in the guest even
+ * though the host fixture's libc accepts it. Decimal conversion here uses no
+ * variadic 64-bit arguments; 20 digits plus NUL cover all unsigned 64-bit values. */
+static void volume_bytes_decimal(unsigned long long value, char out[21])
+{
+    char reversed[20];
+    unsigned n = 0, i;
+    do {
+        reversed[n++] = (char)('0' + value % 10ULL);
+        value /= 10ULL;
+    } while (value);
+    for (i = 0; i < n; ++i) out[i] = reversed[n - i - 1];
+    out[n] = '\0';
+}
+
 static void query_volume_capacity(short vref, GTVolumeCapacity *out)
 {
     GTXVolumeParam xp;
@@ -391,6 +407,7 @@ static void append_volumes_info(ReportBuf *rb)
         char cname[256];
         GTVolumeCapacity capacity;
         OSErr legacy_error;
+        char total_text[21], free_text[21];
 
         memset(&vp, 0, sizeof vp);
         memset(vname, 0, sizeof vname);
@@ -401,11 +418,13 @@ static void append_volumes_info(ReportBuf *rb)
 
         gt_pstr_to_cstr(vname, cname, sizeof cname);
         query_volume_capacity(vp.volumeParam.ioVRefNum, &capacity);
+        volume_bytes_decimal(capacity.total_bytes, total_text);
+        volume_bytes_decimal(capacity.free_bytes, free_text);
         rb_printf(rb, "  - %s (vRef %d): ", cname[0] ? cname : "(unnamed)",
                   (int)vp.volumeParam.ioVRefNum);
         if (capacity.available) {
-            rb_printf(rb, "%llu bytes free / %llu bytes total (PBXGetVolInfoSync)\r",
-                      capacity.free_bytes, capacity.total_bytes);
+            rb_printf(rb, "%s bytes free / %s bytes total (PBXGetVolInfoSync)\r",
+                      free_text, total_text);
         } else {
             rb_printf(rb, "Capacity unavailable (extended query not qualified)\r");
         }
@@ -420,8 +439,13 @@ static void append_volumes_info(ReportBuf *rb)
             rb_printf(rb, "extended result=%d vRef=%d; ",
                       (int)capacity.extended_error, (int)capacity.returned_vref);
             if (capacity.extended_error == noErr) {
-                rb_printf(rb, "rawFreeBytes=%llu rawTotalBytes=%llu\r",
-                          capacity.free_bytes, capacity.total_bytes);
+                rb_printf(rb, "rawFreeBytes=%s rawTotalBytes=%s\r",
+                          free_text, total_text);
+                rb_printf(rb, "    rawFreeWords=%08lX:%08lX rawTotalWords=%08lX:%08lX\r",
+                          (unsigned long)(capacity.free_bytes >> 32),
+                          (unsigned long)(UInt32)capacity.free_bytes,
+                          (unsigned long)(capacity.total_bytes >> 32),
+                          (unsigned long)(UInt32)capacity.total_bytes);
             } else {
                 rb_printf(rb, "byte counts unavailable\r");
             }
