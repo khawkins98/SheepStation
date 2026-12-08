@@ -724,3 +724,91 @@ passes with the new rendezvous. Independent review found no blocker; root's four
 focused cases passed in 13.689 seconds. The initial root invocation used the wrong
 module path and failed import before tests ran; rerunning from tools corrected
 that invocation. New CI remains pending. Earlier failures are not relabelled.
+
+### 03:45 checkpoint: two repaired-bundle starts and qualified report values
+
+The complete ffb80dd6 bundle passed package verification. Its first ordinary
+Standard start, parent 75105 / guest 75600 / wrapper 75439 / lease
+`20261208-032713.75439`, reached Finder and normal POWERDOWN / exit 0. Arm:
+v02.28 / installed restored Dogfood Setup 922 / 256 MiB / Coherent Memory /
+guest-controlled VM, with the positive heap witness. Full lease/log, viewed
+captures and nonce-bound snapshots are in `ffb-live/start-1/`.
+
+The corrected decimal-report prototype ran through ordinary folder insertion,
+created/opened a report and copied its known text back to macOS. Exact totals and
+free bytes now agree with independent Finder checks: system 4,293,926,912 total /
+3,725,262,848 free; LiveMount 67,076,096 / 65,359,872; Glider PRO 6,352,896 /
+405,504 (Finder 6 MB / 396 K). Raw 32-bit words corroborated the decimal strings.
+The packed structure/glue remained unchanged; unsupported guest long-long printf
+was the prototype output defect. The final source removes probe verbosity, keeps
+qualified exact byte counts or Capacity unavailable, registers the regression,
+and increments report component to 2 / disc to 3. Independent review passed.
+Final helper/disc delivery still requires new-bundle acceptance; packaging must
+use the newly rebuilt seven-helper directory, not the old cached report binary.
+See [the focused report note](GUEST-REPORT-VOLUME-CAPACITY.md).
+
+A second ordinary ffb80dd6 start selected ATI, guest 97232 / wrapper 96965 / lease
+`20261208-033634.96965`, on the same installed v02.28 / 256 MiB / guest-controlled
+VM-started arm. Two early worker calls hit the new inactive-main-loop refusal
+in-band; the guest subsequently reached actual Finder. Thus the repaired refusal
+path was reached live, not inferred from absence of another exception. The earlier
+133 exit still has no attributed cause.
+
+Native Browse changed 640 × 480 at 32 bits to 1280 × 1024 at 16 bits. Actual guest
+PixMap, nonce-bound screen geometry, viewed Finder and authentic DMEnd success
+agree; the host's converted RGBA surface is not used as a guest-depth witness.
+Initial incomplete Desktop drawing at tick 1008 was a transitional capture;
+settled Finder was viewed at tick 2321. No startup failure is inferred from that
+first image.
+
+### Fresh participant E exposed a read-only import failure
+
+E received only a neutral saved-Mac task, an immutable 4 GiB installed-system
+clone with spaces/Ω in its name, and a stopped-library entry screenshot. The app
+promised to copy the source without using/changing it, then refused the 0444
+source at step 2 as target not writable. It also incorrectly advised selecting an
+installer CD. Root separately viewed `participant-e/02-import-refused.png`.
+E preserved the first attempt, explored visible Help, discarded setup and handed
+back the stopped library without creating a Mac. ATI work, note recovery and
+report collection on an imported Mac were **not completed** by this trial.
+Help observations are not successful network/report measurements.
+
+Source diagnosis found the original passed as writable --system to launch
+preflight; clone/copy also retained source permissions without making its owned
+system copy writable. 74703e6c adds an explicitly preflight-only readable
+--import-source role, preserving normal writable launch admission and existing
+media/profile/ROM checks. Only the verified owned staging copy gains owner-write
+permission and a read/write-open proof before publication. Import failures now
+use task-appropriate guidance. Reported focused checks: 133 launcher, 23 UI,
+Node 26 typecheck and three actual Rust tests, including APFS clone and forced
+full copy, source SHA/mode preservation and writable owned outputs. Independent
+review found no blocker. Real fixed-bundle import/recovery remains pending.
+ACL-only permissions, unusual ownership/modes and privileged invocation are not
+established by the ordinary-user 0444 test.
+
+### ATI game palette boundary and safe recovery investigation
+
+The installed EV Override application was launched normally on the second ATI
+arm at 1280 × 1024. It switched the guest to 8-bit colour. The host retained the
+old Finder pixels while bound snapshots showed EV Override and advancing ticks
+through 23,380, with sampled DSErrCode zero. This is a stale display, not a healthy
+gameplay pass. The native diagnostic reports an unavailable zero-seed, size-zero
+CLUT followed by unsupported live PixMap. Source inspection distinguishes the
+causes: the indexed PixMap tuple is already accepted, but no qualified 256-entry
+palette was available. The ATI model has no emulated DAC palette producer.
+A synthetic palette or removal of validation is not a verified repair.
+
+The ordinary native resolution chooser remained reachable, but preserved the
+current 8-bit depth in all choices; it could not restore 16-bit colour through
+that route. Root canceled without changing modes. Physical Escape and Quit did
+not dismiss the guest registration prompt; no Return or hidden registration
+control was activated. The exact guest remains owned for bounded read-only
+palette diagnosis at this checkpoint. The rendering failure is reproduced here;
+regression against an earlier build and a complete palette fix are unmeasured.
+No shutdown or clean exit is claimed for this second run yet.
+
+The isolated fullscreen visibility differential has been integrated as 95194614:
+AppKit retains ownership of runtime toolbar presentation. Initial setup, fullscreen
+state/menu updates and size restoration remain. Independent review inspected
+both differential captures and found no source blocker. Repeated patched-bundle
+fullscreen acceptance and older supported macOS remain pending.
