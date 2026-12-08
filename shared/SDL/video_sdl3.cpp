@@ -3585,9 +3585,16 @@ static constexpr Uint64 SDL_MAIN_SYNC_TIMEOUT_MS = 5000;
 template <typename Fn>
 static bool run_sdl_main_sync(Fn &&fn)
 {
-	if (SDL_IsMainThread() || !SDLVideoMainLoopActive()) {
+	if (SDL_IsMainThread()) {
 		fn();
 		return true;
+	}
+	// An inactive pump does not transfer SDL/Cocoa ownership to its caller.
+	// Startup RPC workers must fail closed until the main thread can consume
+	// callbacks; the legitimate main-thread startup path above remains inline.
+	if (!SDLVideoMainLoopActive()) {
+		fprintf(stderr, "[VIDEO] main-thread call refused: SDL main loop inactive on worker\n");
+		return false;
 	}
 	struct State {
 		std::mutex mu;
@@ -3618,12 +3625,11 @@ static bool run_sdl_main_sync(Fn &&fn)
 	}, st, false)) {
 		st->release();
 		st->release();
-		if (SDLVideoMainLoopActive()) {
-			fprintf(stderr, "[VIDEO] SDL_RunOnMainThread failed (%s); running inline\n",
-			        SDL_GetError());
-		}
-		fn();
-		return true;
+		// Scheduling failure is not permission to run window work on a worker.
+		// Keep the same rule on every SDL3 platform, including during teardown.
+		fprintf(stderr, "[VIDEO] SDL_RunOnMainThread failed (%s); main-thread call refused\n",
+		        SDL_GetError());
+		return false;
 	}
 	SDLVideoWakeMainLoop();
 	bool completed = false;
