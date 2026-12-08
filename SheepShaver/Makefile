@@ -1407,6 +1407,14 @@ endif
 test-scalar-fp-availability: build-ss
 	python3 jit-test/run-scalar-fp-availability.py
 
+# Verify native AArch64 scalar FP lowering (opcodes 59 & 63, Rc=0), rollback, and FP-RA preservation.
+.PHONY: test-scalar-fp-native
+ifneq ($(NS_HARNESS_BATCH),1)
+test-jit: test-scalar-fp-native
+endif
+test-scalar-fp-native: build-ss
+	python3 jit-test/run-scalar-fp-native.py
+
 # #3166: separate exception-enabled corpus for exact scalar underflow.
 .PHONY: test-scalar-fp-exact-underflow
 test-scalar-fp-exact-underflow: build-ss

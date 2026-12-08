@@ -99,6 +99,7 @@ extern "C" NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {0, 0, 0, 0};
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <time.h>
 
@@ -4679,6 +4680,360 @@ static void emit_fp_store_single_convert(int fs)
 	*normal_done = 0x14000000 | (jit_code_ptr - normal_done);
 	*denorm_done = 0x14000000 | (jit_code_ptr - denorm_done);
 }
+
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+/* Native AArch64 scalar FP lowering (opcodes 59 and 63, Rc == 0) for builds
+ * without PPC_ENABLE_FPU_EXCEPTIONS.  Latched rollback switch: NS_JIT_SCALAR_FP=0
+ * restores the #889 interpreter bridge for all newly lowered forms without
+ * affecting pre-existing fmr/fabs/fneg/fnabs/fsel. */
+static bool jit_scalar_fp_enabled(void)
+{
+	static int latched = -1;
+	if (__builtin_expect(latched < 0, 0)) {
+		const char *env = getenv("NS_JIT_SCALAR_FP");
+		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	}
+	return latched != 0;
+}
+
+enum JitFpSlowKind : uint32_t {
+	JIT_FP_SLOW_FRSP    = 0,
+	JIT_FP_SLOW_FADDS   = 1,
+	JIT_FP_SLOW_FSUBS   = 2,
+	JIT_FP_SLOW_FMULS   = 3,
+	JIT_FP_SLOW_FDIVS   = 4,
+	JIT_FP_SLOW_FMADDS  = 5,
+	JIT_FP_SLOW_FMSUBS  = 6,
+	JIT_FP_SLOW_FNMADDS = 7,
+	JIT_FP_SLOW_FNMSUBS = 8,
+	JIT_FP_SLOW_FADD    = 9,
+	JIT_FP_SLOW_FSUB    = 10,
+	JIT_FP_SLOW_FMUL    = 11,
+	JIT_FP_SLOW_FDIV    = 12,
+	JIT_FP_SLOW_FMADD   = 13,
+	JIT_FP_SLOW_FMSUB   = 14,
+	JIT_FP_SLOW_FNMADD  = 15,
+	JIT_FP_SLOW_FNMSUB  = 16,
+};
+
+static inline bool jit_fp_exact_finite_binary32(double value)
+{
+	uint64_t bits;
+	memcpy(&bits, &value, sizeof(bits));
+	bits &= (UINT64_C(1) << 63) - 1;
+	if (bits == 0)
+		return true;
+	const int exponent = (int)(bits >> 52) - 1023;
+	if (exponent < -149 || exponent > 127)
+		return false;
+	const int low_bits = exponent < -126 ? -97 - exponent : 29;
+	return (bits & ((UINT64_C(1) << low_bits) - 1)) == 0;
+}
+
+static inline void jit_fp_set_fprf(uint32_t *fpscr, int fc, bool negative)
+{
+	/* Matches powerpc_cpu::fp_classify() bit-for-bit on FPSCR[FPRF] (bits 16..12). */
+	uint32_t fprf = 0;
+	switch (fc) {
+	case FP_NAN:
+		fprf = 0x11u; /* C | FU */
+		break;
+	case FP_ZERO:
+		fprf = negative ? 0x12u : 0x02u; /* (C if -0) | FE */
+		break;
+	case FP_INFINITE:
+		fprf = negative ? 0x09u : 0x05u; /* (FL|FG) | FU */
+		break;
+	case FP_SUBNORMAL:
+		fprf = negative ? 0x18u : 0x14u; /* C | (FL|FG) */
+		break;
+	default: /* FP_NORMAL */
+		fprf = negative ? 0x08u : 0x04u; /* FL|FG */
+		break;
+	}
+	*fpscr = (*fpscr & ~0x0001f000u) | (fprf << 12);
+}
+
+static inline bool jit_fp_fused_special(bool subtract, bool negate,
+                                        double a, double b, double c,
+                                        uint64_t *result_out)
+{
+	/* Exact mirror of ppc_fused_special_result() in ppc-execute.cpp:
+	 * PEM §§3.3.1.7 and 3.3.6.1.1 select a NaN in architectural register
+	 * order frA, frB, frC without negating it, and evaluate frA * frC +/- frB. */
+	const uint64_t infinity = UINT64_C(0x7ff0000000000000);
+	const uint64_t sign     = UINT64_C(0x8000000000000000);
+	const uint64_t quiet    = UINT64_C(0x0008000000000000);
+	uint64_t a_bits, b_bits, c_bits;
+	memcpy(&a_bits, &a, sizeof(a_bits));
+	memcpy(&b_bits, &b, sizeof(b_bits));
+	memcpy(&c_bits, &c, sizeof(c_bits));
+	const uint64_t a_abs = a_bits & ~sign;
+	const uint64_t b_abs = b_bits & ~sign;
+	const uint64_t c_abs = c_bits & ~sign;
+	if (a_abs < infinity && b_abs < infinity && c_abs < infinity)
+		return false;
+
+	if (a_abs > infinity || b_abs > infinity || c_abs > infinity) {
+		const uint64_t selected = a_abs > infinity ? a_bits :
+		                          b_abs > infinity ? b_bits : c_bits;
+		*result_out = selected | quiet;
+		return true;
+	}
+
+	const bool invalid_product =
+		(a_abs == infinity && c_abs == 0) || (a_abs == 0 && c_abs == infinity);
+	const bool infinite_product = (a_abs == infinity) || (c_abs == infinity);
+	const uint64_t product_sign = (a_bits ^ c_bits) & sign;
+	const uint64_t addend_sign = (b_bits & sign) ^ (subtract ? sign : 0);
+	if (invalid_product ||
+	    (infinite_product && b_abs == infinity && product_sign != addend_sign)) {
+		*result_out = infinity | quiet;
+	} else {
+		*result_out = infinity | ((infinite_product ? product_sign : addend_sign) ^
+		                          (negate ? sign : 0));
+	}
+	return true;
+}
+
+extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
+                                      double a, double b, double c)
+{
+	uint32_t *fpscr = reinterpret_cast<uint32_t *>(
+		static_cast<uint8_t *>(regs) + PPCR_FPSCR);
+	const bool ni = (*fpscr & 0x4u) != 0;
+
+	if (kind == JIT_FP_SLOW_FRSP) {
+		float d = (float)a;
+		if (ni && fpclassify(d) == FP_SUBNORMAL)
+			d = copysignf(0.0f, d);
+		jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+		return (double)d;
+	}
+
+	const bool is_single = (kind >= JIT_FP_SLOW_FADDS && kind <= JIT_FP_SLOW_FNMSUBS);
+	const bool is_fused = (kind >= JIT_FP_SLOW_FMADDS && kind <= JIT_FP_SLOW_FNMSUBS) ||
+	                      (kind >= JIT_FP_SLOW_FMADD && kind <= JIT_FP_SLOW_FNMSUB);
+
+	if (is_fused) {
+		const uint32_t foff = is_single ? (kind - JIT_FP_SLOW_FMADDS) : (kind - JIT_FP_SLOW_FMADD);
+		const bool subtract = (foff & 1u) != 0; /* fmsub / fnmsub */
+		const bool negate = (foff >= 2u);       /* fnmadd / fnmsub */
+		uint64_t spec_bits = 0;
+		if (jit_fp_fused_special(subtract, negate, a, b, c, &spec_bits)) {
+			double d;
+			memcpy(&d, &spec_bits, sizeof(d));
+			jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+			return d;
+		}
+		if (is_single) {
+			float r;
+			if (jit_fp_exact_finite_binary32(a) &&
+			    jit_fp_exact_finite_binary32(b) &&
+			    jit_fp_exact_finite_binary32(c)) {
+				const float addend = (float)b;
+				r = fmaf((float)a, (float)c, subtract ? -addend : addend);
+			} else {
+				r = (float)fma(a, c, subtract ? -b : b);
+			}
+			if (negate) {
+				const volatile float rounded = r;
+				r = -rounded;
+			}
+			if (ni && fpclassify(r) == FP_SUBNORMAL)
+				r = copysignf(0.0f, r);
+			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
+			return (double)r;
+		} else {
+			double r = fma(a, c, subtract ? -b : b);
+			if (negate) {
+				const volatile double rounded = r;
+				r = -rounded;
+			}
+			if (ni && fpclassify(r) == FP_SUBNORMAL)
+				r = copysign(0.0, r);
+			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
+			return r;
+		}
+	}
+
+	/* Non-fused binary single (FADDS..FDIVS) or double (FADD..FDIV). */
+	const uint32_t boff = is_single ? (kind - JIT_FP_SLOW_FADDS) : (kind - JIT_FP_SLOW_FADD);
+	double raw;
+	switch (boff) {
+	case 0: raw = a + b; break;
+	case 1: raw = a - b; break;
+	case 2: raw = a * b; break;
+	default: raw = a / b; break;
+	}
+	double d = is_single ? (double)(float)raw : raw;
+	if (isnan(d)) {
+		/* PEM §3.3.1.7 selects frA before the second source and preserves the
+		 * full 64-bit FPR NaN payload with quiet bit set (even for opcode 59). */
+		const uint64_t magnitude = UINT64_C(0x7fffffffffffffff);
+		const uint64_t infinity  = UINT64_C(0x7ff0000000000000);
+		const uint64_t quiet     = UINT64_C(0x0008000000000000);
+		uint64_t first, second;
+		memcpy(&first, &a, sizeof(first));
+		memcpy(&second, &b, sizeof(second));
+		const uint64_t selected = (first & magnitude) > infinity ? first : second;
+		if ((selected & magnitude) > infinity) {
+			const uint64_t q = selected | quiet;
+			memcpy(&d, &q, sizeof(d));
+		}
+	}
+	if (ni) {
+		if (!is_single) {
+			if (fpclassify(d) == FP_SUBNORMAL)
+				d = copysign(0.0, d);
+		} else if (!isnan(d)) {
+			const float sf = (float)d;
+			if (fpclassify(sf) == FP_SUBNORMAL)
+				d = copysign(0.0, d);
+		}
+	}
+	if (is_single) {
+		const float sf = (float)d;
+		jit_fp_set_fprf(fpscr, fpclassify(sf), signbit(sf) != 0);
+	} else {
+		jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+	}
+	return d;
+}
+
+extern "C" void ns_jit_fp_slow_tramp(void);
+#if defined(__APPLE__)
+#define NS_JIT_FP_SYM(x) "_" #x
+#else
+#define NS_JIT_FP_SYM(x) #x
+#endif
+/* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
+ * Preserves FP RA (Q16..Q23) and VR RA (Q24..Q31) across the C call so the
+ * JIT block continues without flushing registers or exiting. */
+__asm__(
+	".text\n"
+	".p2align 4\n"
+	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
+	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
+	"	sub sp, sp, #272\n"
+	"	stp x29, x30, [sp, #0]\n"
+	"	stp q16, q17, [sp, #16]\n"
+	"	stp q18, q19, [sp, #48]\n"
+	"	stp q20, q21, [sp, #80]\n"
+	"	stp q22, q23, [sp, #112]\n"
+	"	stp q24, q25, [sp, #144]\n"
+	"	stp q26, q27, [sp, #176]\n"
+	"	stp q28, q29, [sp, #208]\n"
+	"	stp q30, q31, [sp, #240]\n"
+	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
+	"	ldp q16, q17, [sp, #16]\n"
+	"	ldp q18, q19, [sp, #48]\n"
+	"	ldp q20, q21, [sp, #80]\n"
+	"	ldp q22, q23, [sp, #112]\n"
+	"	ldp q24, q25, [sp, #144]\n"
+	"	ldp q26, q27, [sp, #176]\n"
+	"	ldp q28, q29, [sp, #208]\n"
+	"	ldp q30, q31, [sp, #240]\n"
+	"	ldp x29, x30, [sp, #0]\n"
+	"	add sp, sp, #272\n"
+	"	ret\n");
+#undef NS_JIT_FP_SYM
+
+static void emit_scalar_fp_update_fprf_from_w1(void)
+{
+	a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+	emit32(0x33141000u | (RTMP1 << 5) | RTMP3); /* BFI W3, W1, #12, #5 */
+	a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+}
+
+static void emit_scalar_fp_call_slow(uint32_t kind, int hA, int hB, int hC)
+{
+	emit_fmov_d(0, hA);
+	if (hB >= 0) emit_fmov_d(1, hB);
+	if (hC >= 0) emit_fmov_d(2, hC);
+	a64_movz(0, (uint16_t)kind, 0);
+	a64_mov_reg(1, RSTATE);
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_fp_slow_tramp);
+	a64_blr(16);
+}
+
+/* Classify double result in D0, update FPSCR[FPRF], handle +/-0.0 inline,
+ * delegate subnormal/Inf/NaN to ns_jit_fp_slow_tramp, then move D0 -> D(hD).
+ * Input regs hA/hB/hC MUST remain unmodified until done:. */
+static void emit_scalar_fp_finish_double(int hD, uint32_t kind, int hA, int hB, int hC)
+{
+	emit32(0x9E660000u | (0u << 5) | RTMP0);           /* FMOV X0, D0 */
+	emit32(0xD374F800u | (RTMP0 << 5) | RTMP1);        /* UBFX X1, X0, #52, #11 */
+	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
+	emit32(0x711FF41Fu | (RTMP1 << 5));                /* CMP W1, #0x7FD */
+	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
+
+	/* Normal finite double: FPRF = 0x04 (+normal) or 0x08 (-normal). */
+	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
+	a64_movz(RTMP2, 4, 0);
+	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
+
+	/* Special: handle exact +/-0.0 inline; subnormal/Inf/NaN take slow_c. */
+	*special = 0x54000008u | (((uint32_t)(jit_code_ptr - special) & 0x7FFFFu) << 5);
+	emit32(0x9240F800u | (RTMP0 << 5) | RTMP1);        /* AND X1, X0, #0x7FFFFFFFFFFFFFFF */
+	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ X1, slow_c */
+	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
+	a64_movz(RTMP2, 2, 0);
+	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
+
+	*slow_c = 0xB5000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+	emit_scalar_fp_call_slow(kind, hA, hB, hC);
+
+	*done_norm = 0x14000000u | ((uint32_t)(jit_code_ptr - done_norm) & 0x03FFFFFFu);
+	*done_zero = 0x14000000u | ((uint32_t)(jit_code_ptr - done_zero) & 0x03FFFFFFu);
+	emit_fmov_d(hD, 0);
+}
+
+/* Classify binary32 result in S0, widen normal or +/-0.0 to D0 and update
+ * FPSCR[FPRF] inline; delegate binary32 subnormal/Inf/NaN (and optional
+ * pre_slow_branch non-exact fused inputs) to ns_jit_fp_slow_tramp. */
+static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, int hC,
+                                         uint32_t *pre_slow_branch)
+{
+	emit32(0x1E260000u | (0u << 5) | RTMP0);           /* FMOV W0, S0 */
+	emit32(0x53177800u | (RTMP0 << 5) | RTMP1);        /* UBFX W1, W0, #23, #8 */
+	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
+	emit32(0x7103F41Fu | (RTMP1 << 5));                /* CMP W1, #0xFD */
+	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
+
+	/* Normal finite single: widen S0 -> D0, FPRF = 0x04 or 0x08. */
+	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
+	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
+	a64_movz(RTMP2, 4, 0);
+	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
+
+	/* Special: handle exact +/-0.0f inline; subnormal/Inf/NaN take slow_c. */
+	*special = 0x54000008u | (((uint32_t)(jit_code_ptr - special) & 0x7FFFFu) << 5);
+	emit32(0x12007800u | (RTMP0 << 5) | RTMP1);        /* AND W1, W0, #0x7FFFFFFF */
+	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ W1, slow_c */
+	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
+	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
+	a64_movz(RTMP2, 2, 0);
+	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
+
+	if (pre_slow_branch)
+		*pre_slow_branch = 0x54000001u | (((uint32_t)(jit_code_ptr - pre_slow_branch) & 0x7FFFFu) << 5); /* B.NE */
+	*slow_c = 0x35000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+	emit_scalar_fp_call_slow(kind, hA, hB, hC);
+
+	*done_norm = 0x14000000u | ((uint32_t)(jit_code_ptr - done_norm) & 0x03FFFFFFu);
+	*done_zero = 0x14000000u | ((uint32_t)(jit_code_ptr - done_zero) & 0x03FFFFFFu);
+	emit_fmov_d(hD, 0);
+}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
 /* B2 step 4 (W2): the arena 68LC040 emulator's data base. Published by
  * ns_m18_build_natmem_emu() in main_unix.cpp (0 unless the centralized NewWorld
@@ -16073,11 +16428,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (op & 1)
 			return false; /* every valid Rc/dot form records CR1 */
 		switch (xo10) {
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
 		case 0:   /* fcmpu: updates FPSCR[FPCC] and invalid summaries */
 		case 32:  /* fcmpo: updates FPSCR[FPCC] and invalid summaries */
 		case 12:  /* frsp: updates FPRF and exception summaries */
 		case 14:  /* fctiw: updates conversion exception summaries */
 		case 15:  /* fctiwz: updates conversion exception summaries */
+#endif
 		case 22:  /* fsqrt: absent from the emulated 750 decoder; preserve invalid-op behavior */
 		case 583: /* mffs: Rc semantics share this bounded family */
 		case 134: /* mtfsfi: derived summaries, CR1, and RN */
@@ -16089,9 +16446,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		default:
 			break;
 		}
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
 		if (xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 || xo5 == 25 ||
 		    xo5 == 26 || xo5 == 28 || xo5 == 29 || xo5 == 30 || xo5 == 31)
 			return false; /* arithmetic/frsqrte update FPSCR; fsqrt stays model-illegal */
+#else
+		if (xo5 == 22 || xo5 == 26)
+			return false; /* fsqrt is model-illegal; frsqrte stays bridged */
+#endif
 		uint32_t frd = PPC_RD(op);
 		uint32_t fra = PPC_RA(op);
 		uint32_t frb = (op >> 11) & 0x1F;
@@ -16120,11 +16482,67 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1E614000 | (hD << 5) | hD); /* FNEG D(hD),D(hD) */
 			return true; }
 
-		/* fcmpu (xo 0) and fcmpo (xo 32) have no native form: the #889 FPSCR boundary
-		 * above delegates both to the interpreter, which sets FPSCR[FPCC] and writes
-		 * FU (0b0001) for an unordered compare.  The native cases removed here were
-		 * unreachable and wrong on both counts (NaN gave LT, fcmpu ORed in XER[SO]),
-		 * so lifting that delegation needs a new emitter, not a revert (#2206). */
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		case 0:  /* fcmpu crfD,frA,frB */
+		case 32: /* fcmpo crfD,frA,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			uint32_t crfd = (op >> 23) & 7u;
+			int hA = ra_fp_load(fra);
+			int hB = ra_fp_load(frb);
+			/* FCMP sets NZCV: LT=(1000)->MI, EQ=(0110)->EQ, GT=(0010), UN=(0011)->VS. */
+			emit32(0x1E602000u | (hB << 16) | (hA << 5)); /* FCMP D(hA), D(hB) */
+			a64_movz(RTMP1, 8, 0);
+			a64_movz(RTMP2, 4, 0);
+			emit32(0x1A804000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W2, MI */
+			a64_movz(RTMP1, 2, 0);
+			emit32(0x1A800000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, EQ */
+			a64_movz(RTMP1, 1, 0);
+			emit32(0x1A806000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, VS */
+			/* Update FPSCR[FPCC] (bits 15..12, preserving bit 16 = FPRF[C]). */
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			emit32(0x33140C00u | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #12, #4 */
+			a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			/* Update CR[crfD] (4 bits at lsb = (7 - crfd) * 4). */
+			uint32_t lsb = (7u - crfd) * 4u;
+			uint32_t immr = (32u - lsb) & 31u;
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_CR);
+			emit32(0x33000C00u | (immr << 16) | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #lsb, #4 */
+			a64_str_w_imm(RTMP3, RSTATE, PPCR_CR);
+			return true; }
+
+		case 12: /* frsp frD,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			int hB = ra_fp_load(frb);
+			int hD = ra_fp_store(frd);
+			emit32(0x1E624000u | (hB << 5) | 0u); /* FCVT S0, D(hB) */
+			emit_scalar_fp_finish_single(hD, JIT_FP_SLOW_FRSP, hB, -1, -1, NULL);
+			return true; }
+
+		case 14: /* fctiw frD,frB */
+		case 15: /* fctiwz frD,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			int hB = ra_fp_load(frb);
+			int hD = ra_fp_store(frd);
+			/* Round under FPCR.RMode (fctiw) or toward zero (fctiwz), then test
+			 * non-NaN and exact int32 range against PEM D.4.2 / ppc-execute.cpp. */
+			emit32(((xo10 == 14) ? 0x1E67C000u : 0x1E65C000u) | (hB << 5) | 0u); /* FRINTI/FRINTZ D0, D(hB) */
+			emit32(0x9E780000u | (0u << 5) | RTMP0);         /* FCVTZS X0, D0 */
+			emit32(0x93407C00u | (RTMP0 << 5) | RTMP1);      /* SXTW X1, W0 */
+			emit32(0x1E602000u | (0u << 16) | (0u << 5));    /* FCMP D0, D0 (VS iff NaN) */
+			emit32(0xFA407000u | (RTMP1 << 16) | (RTMP0 << 5)); /* CCMP X0, X1, #0, VC */
+			uint32_t *done = jit_code_ptr; emit32(0);        /* B.EQ done */
+			/* Saturate/NaN: +Inf/>INT32_MAX -> 0x000000007fffffff, else 0x0000000080000000. */
+			emit32(0x1E602008u | (hB << 5));                 /* FCMP D(hB), #0.0 */
+			emit32(0x52B00000u | RTMP0);                     /* MOVZ W0, #0x8000, LSL #16 */
+			emit32(0x12B00000u | RTMP1);                     /* MOVN W1, #0x8000, LSL #16 */
+			emit32(0x9A80C000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL X0, X1, X0, GT */
+			*done = 0x54000000u | (((uint32_t)(jit_code_ptr - done) & 0x7FFFFu) << 5);
+			emit32(0x9E670000u | (RTMP0 << 5) | hD);         /* FMOV D(hD), X0 */
+			return true; }
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
 		case 23: /* fsel frD,frA,frC,frB — if frA >= 0 then frC else frB (zero-copy FP RA) */
 		{	int hA = ra_fp_load(fra); int hC = ra_fp_load(frc); int hB = ra_fp_load(frb);
@@ -16134,17 +16552,60 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1E600C00 | (hB << 16) | (0xA << 12) | (hC << 5) | hD);
 			return true; }
 		
-		default: break; /* everything else is interpreted (below) */
+		default: break; /* check A-form double arithmetic below */
 		}
 
-		/* Everything past this point is interpreted.  Every XO the #889 boundary above
-		 * delegates had a native body here that could never run; those bodies predated
-		 * the FPSCR work, so they were deleted rather than kept as a trap for whoever
-		 * next lifts an entry from the boundary (#2236).  The same deletion removed
-		 * fctid/fctidz/fcfid (XO 814/815/846): they sat in a switch on the 5-bit XO,
-		 * so they never matched, and the interpreter does not implement them either.
-		 * Making any of these native needs a new emitter checked against the QEMU
-		 * FPSCR oracle in jit-test/run.sh, not a revert. */
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		/* A-form double arithmetic (5-bit XO; disjoint from all opcode-63 X-forms). */
+		if (jit_scalar_fp_enabled()) {
+			switch (xo5) {
+			case 21: /* fadd frD,frA,frB */
+			case 20: /* fsub frD,frA,frB */
+			case 25: /* fmul frD,frA,frC */
+			case 18: /* fdiv frD,frA,frB */
+			{	lazy_flush_cr0();
+				int hA = ra_fp_load(fra);
+				int hR = ra_fp_load(xo5 == 25 ? frc : frb);
+				int hD = ra_fp_store(frd);
+				uint32_t base_op = (xo5 == 21) ? 0x1E602800u :
+				                   (xo5 == 20) ? 0x1E603800u :
+				                   (xo5 == 25) ? 0x1E600800u : 0x1E601800u;
+				uint32_t kind = (xo5 == 21) ? JIT_FP_SLOW_FADD :
+				                (xo5 == 20) ? JIT_FP_SLOW_FSUB :
+				                (xo5 == 25) ? JIT_FP_SLOW_FMUL : JIT_FP_SLOW_FDIV;
+				emit32(base_op | (hR << 16) | (hA << 5) | 0u); /* FADD/FSUB/FMUL/FDIV D0, D(hA), D(hR) */
+				emit_scalar_fp_finish_double(hD, kind, hA, hR, -1);
+				return true; }
+
+			case 29: /* fmadd  frD,frA,frC,frB */
+			case 28: /* fmsub  frD,frA,frC,frB */
+			case 31: /* fnmadd frD,frA,frC,frB */
+			case 30: /* fnmsub frD,frA,frC,frB */
+			{	lazy_flush_cr0();
+				const bool subtract = (xo5 == 28 || xo5 == 30);
+				const bool negate = (xo5 == 31 || xo5 == 30);
+				int hA = ra_fp_load(fra);
+				int hB = ra_fp_load(frb);
+				int hC = ra_fp_load(frc);
+				int hD = ra_fp_store(frd);
+				if (subtract)
+					emit32(0x1E614000u | (hB << 5) | 1u); /* FNEG D1, D(hB) */
+				else
+					emit_fmov_d(1, hB);
+				/* FMADD D0, D(hA), D(hC), D1 = (frA * frC) +/- frB */
+				emit32(0x1F400000u | (hC << 16) | (1u << 10) | (hA << 5) | 0u);
+				if (negate)
+					emit32(0x1E614000u | (0u << 5) | 0u); /* FNEG D0, D0 (post-round) */
+				uint32_t kind = (xo5 == 29) ? JIT_FP_SLOW_FMADD :
+				                (xo5 == 28) ? JIT_FP_SLOW_FMSUB :
+				                (xo5 == 31) ? JIT_FP_SLOW_FNMADD : JIT_FP_SLOW_FNMSUB;
+				emit_scalar_fp_finish_double(hD, kind, hA, hB, hC);
+				return true; }
+
+			default: break;
+			}
+		}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 		return false;
 	}
 
@@ -16340,19 +16801,84 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 59: /* single-precision FP ops */
 	{
 		uint32_t xo5 = (op >> 1) & 0x1F;
-		/* Same #889 boundary as opcode 63. Single arithmetic and fres are
-		 * FPSCR-producing in the interpreter; dot forms also record CR1. fsqrts,
-		 * like fsqrt above, is absent from the emulated 750 decoder, so routing it
-		 * through that decoder preserves invalid-op behavior instead of advertising
-		 * a host-only numeric instruction with no architectural FPSCR contract. */
-		if ((op & 1) || xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 ||
+		/* Same #889 boundary as opcode 63: dot forms record CR1, fres stays
+		 * bridged, fsqrts stays model-illegal, and exception-enabled builds
+		 * delegate all opcode-59 forms to the interpreter. */
+		if (op & 1)
+			return false;
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
+		if (xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 ||
 		    xo5 == 24 || xo5 == 25 || xo5 == 28 || xo5 == 29 ||
 		    xo5 == 30 || xo5 == 31)
 			return false;
-		/* No native single-precision form remains: every case the switch here held
-		 * (fadds..fnmsubs, fres) is delegated above, so the bodies were unreachable and
-		 * were deleted (#2236).  A new native form needs a new emitter and the QEMU
-		 * FPSCR oracle, not a revert. */
+#else
+		if (!jit_scalar_fp_enabled() || xo5 == 22 || xo5 == 24)
+			return false;
+		uint32_t frd = PPC_RD(op);
+		uint32_t fra = PPC_RA(op);
+		uint32_t frb = (op >> 11) & 0x1F;
+		uint32_t frc = (op >> 6) & 0x1F;
+		switch (xo5) {
+		case 21: /* fadds frD,frA,frB */
+		case 20: /* fsubs frD,frA,frB */
+		case 25: /* fmuls frD,frA,frC */
+		case 18: /* fdivs frD,frA,frB */
+		{	lazy_flush_cr0();
+			int hA = ra_fp_load(fra);
+			int hR = ra_fp_load(xo5 == 25 ? frc : frb);
+			int hD = ra_fp_store(frd);
+			uint32_t base_op = (xo5 == 21) ? 0x1E602800u :
+			                   (xo5 == 20) ? 0x1E603800u :
+			                   (xo5 == 25) ? 0x1E600800u : 0x1E601800u;
+			uint32_t kind = (xo5 == 21) ? JIT_FP_SLOW_FADDS :
+			                (xo5 == 20) ? JIT_FP_SLOW_FSUBS :
+			                (xo5 == 25) ? JIT_FP_SLOW_FMULS : JIT_FP_SLOW_FDIVS;
+			/* Evaluate in binary64 then narrow to binary32 (matches execute_fp_arith
+			 * bit-for-bit on all inputs and avoids double rounding on binary32 operands). */
+			emit32(base_op | (hR << 16) | (hA << 5) | 0u);
+			emit32(0x1E624000u | (0u << 5) | 0u); /* FCVT S0, D0 */
+			emit_scalar_fp_finish_single(hD, kind, hA, hR, -1, NULL);
+			return true; }
+
+		case 29: /* fmadds  frD,frA,frC,frB */
+		case 28: /* fmsubs  frD,frA,frC,frB */
+		case 31: /* fnmadds frD,frA,frC,frB */
+		case 30: /* fnmsubs frD,frA,frC,frB */
+		{	lazy_flush_cr0();
+			const bool subtract = (xo5 == 28 || xo5 == 30);
+			const bool negate = (xo5 == 31 || xo5 == 30);
+			int hA = ra_fp_load(fra);
+			int hB = ra_fp_load(frb);
+			int hC = ra_fp_load(frc);
+			int hD = ra_fp_store(frd);
+			/* Verify all three inputs round-trip through binary32 (also rejects NaN).
+			 * Any Inf input passes round-trip here and then hits the exponent==0xFF
+			 * special branch in emit_scalar_fp_finish_single -> slow_c. */
+			emit32(0x1E624000u | (hA << 5) | 1u); /* FCVT S1, D(hA) */
+			emit32(0x1E624000u | (hB << 5) | 2u); /* FCVT S2, D(hB) */
+			emit32(0x1E624000u | (hC << 5) | 3u); /* FCVT S3, D(hC) */
+			emit32(0x1E22C000u | (1u << 5) | 4u); /* FCVT D4, S1 */
+			emit32(0x1E22C000u | (2u << 5) | 5u); /* FCVT D5, S2 */
+			emit32(0x1E22C000u | (3u << 5) | 6u); /* FCVT D6, S3 */
+			emit32(0x1E602000u | (hA << 16) | (4u << 5)); /* FCMP D4, D(hA) */
+			emit32(0x1E600400u | (hB << 16) | (5u << 5)); /* FCCMP D5, D(hB), #0, EQ */
+			emit32(0x1E600400u | (hC << 16) | (6u << 5)); /* FCCMP D6, D(hC), #0, EQ */
+			uint32_t *non_exact = jit_code_ptr; emit32(0); /* B.NE slow_c */
+			if (subtract)
+				emit32(0x1E214000u | (2u << 5) | 2u); /* FNEG S2, S2 */
+			/* FMADD S0, S1, S3, S2 = single-rounded (frA * frC) +/- frB */
+			emit32(0x1F000000u | (3u << 16) | (2u << 10) | (1u << 5) | 0u);
+			if (negate)
+				emit32(0x1E214000u | (0u << 5) | 0u); /* FNEG S0, S0 (post-round) */
+			uint32_t kind = (xo5 == 29) ? JIT_FP_SLOW_FMADDS :
+			                (xo5 == 28) ? JIT_FP_SLOW_FMSUBS :
+			                (xo5 == 31) ? JIT_FP_SLOW_FNMADDS : JIT_FP_SLOW_FNMSUBS;
+			emit_scalar_fp_finish_single(hD, kind, hA, hB, hC, non_exact);
+			return true; }
+
+		default: break;
+		}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 		return false;
 	}
 

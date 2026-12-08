@@ -13008,3 +13008,17 @@ records:
     added: "2026-12-04"
     superseded_by: null
     receipt: null
+  - name: "NS_JIT_SCALAR_FP"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_scalar_fp_enabled"
+    purpose: "Native AArch64 scalar FP lowering for non-record (Rc=0) opcode-59 single arithmetic (fadds/fsubs/fmuls/fdivs/fmadds/fmsubs/fnmadds/fnmsubs) and opcode-63 forms (fcmpu/fcmpo/frsp/fctiw/fctiwz and double arithmetic fadd..fnmsub) in builds with !PPC_ENABLE_FPU_EXCEPTIONS, preserving exact FPSCR[FPRF/FPCC]/CR/NI/RN/NaN semantics via an inline hot path for normal finite and +/-0.0 results plus a register-preserving cold trampoline (ns_jit_fp_slow_tramp) for subnormals/Inf/NaN/non-binary32 fused inputs. Literal 0 is the rollback restoring the #889 interpreter bridge for all 21 newly lowered forms while leaving pre-existing fmr/fabs/fneg/fnabs/fsel unchanged. Latched at first compile."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT (!PPC_ENABLE_FPU_EXCEPTIONS builds)"
+    blind_to: "Rc=1 record forms, fres/frsqrte, FPSCR control ops (mffs/mtfs*/mcrfs), and PPC_ENABLE_FPU_EXCEPTIONS=1 builds (all stay bridged)"
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-scalar-fp-{availability,fused,conversions,compare,arithmetic-classes,ni}.py"

@@ -78,6 +78,7 @@ EXEMPT = {
     "emit_virt_tick_body_entry:ppc_jit_aarch64_virt_tick_crossed": PROLOGUE,
     "emit_chrp_relocated_entry_observer:callback": PROLOGUE,
     "emit_fptb_native_note:ns_fptb_jit_tramp": "trampoline saves and restores q0-q31",
+    "emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp": "trampoline saves and restores q16-q31",
     "emit_inline_interp_call:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_indirect_observe:ns_jit_indirect_observe": "block exit after the flush; epilogue flushes nothing dirty",
     "emit_gap_target_observe:ns_jit_gap_target_observe_native": "block exit after the flush; epilogue flushes nothing dirty",
@@ -199,6 +200,9 @@ class JitBlrFpCacheTest(unittest.TestCase):
         self.assertIn("ns_ea_wrap_stub", self.text)
         wrap_body = bodies["emit_ea_wrap_cold_call:ns_ea_wrap_stub"]
         self.assertIn("ns_ea_wrap_stub", wrap_body)
+        fp_slow_body = bodies["emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp"]
+        self.assertIn("ns_jit_fp_slow_tramp", fp_slow_body)
+        self.assertIn("stp q30, q31", self.text)
 
     def test_block_start_reset_follows_the_prologue_hooks(self):
         prologue = self.text.index("&ppc_sacrifice_vm_decision_hit")

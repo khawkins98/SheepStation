@@ -84,7 +84,15 @@ def fixture(word, mode):
 
 
 def native_form(name):
-    return name in ("fmr","fabs","fneg","fnabs","fsel-c0") or (name.startswith(("lf","stf")) and not name.startswith("stfiwx"))
+    return (
+        name in (
+            "fmr", "fabs", "fneg", "fnabs", "fsel-c0",
+            "frsp", "fctiw", "fctiwz", "fcmpu", "fcmpo",
+            "fadd", "fadds", "fsub", "fsubs", "fmul", "fmuls", "fdiv", "fdivs",
+            "fmadd", "fmadds", "fmsub", "fmsubs", "fnmadd", "fnmadds", "fnmsub", "fnmsubs",
+        )
+        or (name.startswith(("lf", "stf")) and not name.startswith("stfiwx"))
+    )
 
 
 FP_REFUSAL = re.compile(

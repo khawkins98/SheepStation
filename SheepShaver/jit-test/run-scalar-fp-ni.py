@@ -66,7 +66,7 @@ def samples(precision, sign, minimum, unit):
         yield "frsp", "min-normal", (0, sign * minimum, 0), sign * minimum
 
 
-def fixture(op, label, precision, source, exact, minimum, unit, mode, ni, record, *, nan_bits=None):
+def fixture(op, label, precision, source, exact, minimum, unit, mode, ni, record, *, nan_bits=None, exceptions=False):
     rn_ni = mode | (NI if ni else 0)
     setup = [*LOAD(FUSED["CR_SEED"]), 0x7C6FF120,
              0xFC00110C, 0xFF80010C | rn_ni << 12]
@@ -107,21 +107,21 @@ def fixture(op, label, precision, source, exact, minimum, unit, mode, ni, record
         "name": f"{form}-{label}-sign{'-' if exact < 0 else '+'}-ni{int(ni)}-rn{mode}-rc{record}",
         "target": target,
         "target_pc": FUSED["START"] + 4 * len(setup),
-        "default_bridge": True,
+        "default_bridge": bool(record or exceptions),
         "words": " ".join(f"{word:08x}" for word in (*setup, target, *readback)),
         "expected": expected,
         "record": record,
     }
 
 
-def programs():
+def programs(exceptions=False):
     for precision, sign in product((24, 53), (1, -1)):
         exponent = -126 if precision == 24 else -1022
         minimum = Fraction(2) ** exponent
         unit = minimum * Fraction(2) ** (1 - precision)
         for (op, label, sources, exact), mode, ni, record in product(
                 samples(precision, sign, minimum, unit), range(4), (False, True), (0, 1)):
-            yield fixture(op, label, precision, sources, exact, minimum, unit, mode, ni, record)
+            yield fixture(op, label, precision, sources, exact, minimum, unit, mode, ni, record, exceptions=exceptions)
 
     # A binary32 conversion drops bit zero of this quiet NaN. The NI
     # subnormal rule leaves the opcode-59 NaN result's FPR payload intact.
@@ -130,7 +130,7 @@ def programs():
         minimum = Fraction(2) ** -126
         yield fixture("fadd", f"nan-payload-{'negative' if negative else 'positive'}",
                       24, (0, 1, 0), 0, minimum, minimum / 2**23,
-                      mode, ni, record, nan_bits=bits)
+                      mode, ni, record, nan_bits=bits, exceptions=exceptions)
 
 
 def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=False):
@@ -178,7 +178,7 @@ def main():
     parser.add_argument("--exceptions", action="store_true", help="require the exception-enabled build")
     args = parser.parse_args()
     jobs = conformance_pool.resolve_jobs()
-    cases = list(programs())
+    cases = list(programs(args.exceptions))
     routes = ("interpreter", "jit")
     binary = args.binary.resolve()
     failures = 0
