@@ -42,9 +42,12 @@ class NativeInputObserverTest(unittest.TestCase):
         cpp = Path(cls.directory.name) / 'fixture.cpp'
         cls.binary = Path(cls.directory.name) / 'fixture'
         cpp.write_text(fixture)
-        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+        compiled = subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                        '-I', str(ROOT / 'shared/include'),
                         str(cpp), '-o', str(cls.binary)],
-                       check=True, capture_output=True, timeout=120)
+                       capture_output=True, text=True, timeout=120)
+        if compiled.returncode:
+            raise AssertionError(compiled.stdout + compiled.stderr)
 
     def run_case(self, mode):
         env = dict(os.environ)

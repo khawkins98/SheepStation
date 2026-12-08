@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include "usb_hid_mouse.h"
+#include "native_pointer_trace.h"
+thread_local NsNativePointerToken ns_native_pointer_token = {};
 
 using uint32 = uint32_t;
 using uint64 = uint64_t;
@@ -38,9 +41,10 @@ static int unlocked_fprintf(FILE *stream, const char *format, ...) {
 enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
 @USB_STRUCTURES@
 static UsbHostMouseRoute route{};
-struct Hid { int32_t dx = 0, dy = 0; unsigned buttons = 0; };
-static Hid usb_hid_mouse;
+static UsbHidMouse usb_hid_mouse;
 static int usb_ohci;
+// These existing observer tests keep native pointer capture disabled.
+static uint32_t UsbOhciFrameNumber(int *) { assert(false); return 0; }
 static constexpr unsigned USB_OHCI_CORE99_BASE = 0;
 static bool acquire_region = true, use_fallback = false, refreshed = true;
 static unsigned refreshes = 0, enqueues = 0, wakes = 0, fallbacks = 0, adb_buttons = 0;
@@ -61,10 +65,13 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r) {
     }
     return refreshed;
 }
-static void usb_hid_mouse_buttons(Hid *m, unsigned buttons) { ++enqueues; m->buttons = buttons; }
+static void counted_mouse_buttons(UsbHidMouse *m, unsigned buttons) {
+    ++enqueues; usb_hid_mouse_buttons(m, buttons);
+}
+#define usb_hid_mouse_buttons counted_mouse_buttons
 static void UsbOhciHidMouseWakeup(int *) { ++wakes; }
-static void usb_hid_mouse_replace_motion(Hid *m, int x, int y) { m->dx = x; m->dy = y; }
-static void usb_hid_mouse_motion(Hid *, int, int) { assert(false); }
+static void forbidden_mouse_motion(UsbHidMouse *, int, int) { assert(false); }
+#define usb_hid_mouse_motion forbidden_mouse_motion
 static uint32_t ns_m18_bootstate_read32(uint32_t) { assert(false); return 0; }
 static void ADBObserveGuestCursor(int, int) { assert(false); }
 static void usb_host_mouse_finish_fallback() { ++fallbacks; }
