@@ -752,9 +752,9 @@ static SSManagedChromeController *g_managedChrome = nil;
 		_preFullscreenContentSize = [[_window contentView] bounds].size;
 	}
 	_fullscreen = fullscreen;
-	if (_toolbar) {
-		[_toolbar setVisible:!fullscreen];
-	}
+	// AppKit owns fullscreen toolbar presentation. Toggling visibility here
+	// left button content blank after exit in an AppKit-only macOS 27 witness.
+	// Keep fullscreen state and size restoration independent of that visibility.
 	if (!fullscreen && _window &&
 	    (([_window styleMask] & NSWindowStyleMaskFullScreen) == 0) &&
 	    _preFullscreenContentSize.width > 0.0 && _preFullscreenContentSize.height > 0.0) {
