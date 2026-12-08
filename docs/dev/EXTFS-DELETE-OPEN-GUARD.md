@@ -1,12 +1,14 @@
 # Refuse deletion while a shared file is open
 
-This candidate makes ExtFS return `fBsyErr` (-47) when the guest tries to delete a
+This change makes ExtFS return `fBsyErr` (-47) when the guest tries to delete a
 file whose data or resource fork is still open. The check runs before
 `extfs_remove`, which can remove both the file and its metadata helpers.
 
-It is an isolated source candidate. It has not been validated by a fresh app
-save/reopen, host-byte comparison and normal guest shutdown. The observed save
-failure is not yet claimed fixed.
+The guard is integrated. The private BF5 package passed one GUI Save/close/reopen
+and normal-shutdown case with exact stopped host bytes. The later private
+`8f37d33e` package passed readback after Restart and the VM-on controlled fork
+oracle described below. Automatic app opt-in, guest-saved VM-off and the final
+combined-source gate remain pending.
 
 ## File Manager contract
 
@@ -26,8 +28,9 @@ The guide's page 3-27 says `fnfErr` but prints -38. Static inspection of the SDK
 FSM 1.2 selector-2 implementation resolved this conflict: no matching file and VCB
 returns -43 (`fnfErr`); a match returns zero and sets both outputs. The guard
 accepts **only -43**, with the initialized output slots still zero, as a negative
-lookup. It refuses -38, -51 and all other errors. Actual 9.2.2 open/closed behavior
-still needs a controlled live witness; an offline trap fixture cannot prove it.
+lookup. It refuses -38, -51 and all other errors. The later controlled 9.2.2
+VM-on trial independently witnessed -43 before successful deletion of an
+existing closed file; this result does not come from the offline trap model.
 No SDK bytes or disassembly are included in this repository.
 
 ## Checks before host removal
@@ -75,10 +78,16 @@ use that published binding. A control restoring the incorrect long read must
 fail. Disabled tracing performs no extra FCB flag-byte read. The existing actual
 ADB/ExtFS restart-reset fixture also passes. The configured production `extfs.o` compiles.
 
-The synthetic trap deliberately supplies the documented old-SDK result. It does
-not establish that a real 9.2.2 trap returns the same result or that Finder will
-handle the refusal as expected. Before integration or a fix claim, independently
-review the source and run an owned v02.28 app trial that positively records the
-open-file refusal, closes both forks, permits deletion, saves and reopens the
-intended file, compares host bytes, and shuts down normally. Full gates remain
-unmeasured for this candidate.
+The synthetic trap deliberately supplies the documented old-SDK result; it is
+not a real-ROM oracle. Independent source review and later owned v02.28 trials
+supplied the separate runtime evidence: open-file refusal during GUI Save,
+Save/close/reopen, exact host bytes and normal Power, then Restart/readback.
+The controlled VM-on oracle passed seven Delete cases each on HFS Work and
+Unix: DF only, both forks, RF remaining, both closed, unrelated DF, RF opened
+first, and that RF closed. Unix's actual trace paired positive current DF/RF
+refs with -47 refusals, then -43 lookup with successful removal and Delete 0.
+All result writebacks were observed. Its window had zero overflow, unknown
+overflow, unmatched or pending records. Stopped Work/Unix bytes and normal Power
+also passed. See the [bounded results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
+Guest-saved VM-off and full final gates remain unmeasured. The combined private
+package's separate mouse changes failed dragging and are not integrated.

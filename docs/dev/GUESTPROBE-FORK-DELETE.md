@@ -3,8 +3,12 @@
 This diagnostic extends the existing `NS_M18_DISK_VOLUME_PROBE_DIR` actor. It
 measures actual File Manager results on a disposable owned volume; it is not a
 storage fix, app feature or live acceptance claim. Source base: `cf6c3a00`.
-Fresh emulator compilation, observer gate and real 9.2.2/v02.28 measurements are
-**UNMEASURED** for this extension until performed on its final integrated source.
+The private `8f37d33e` package built and passed seven real 9.2.2/v02.28 Delete
+cases on each of HFS Work and Unix in the guest-controlled VM-on arm, with
+normal shutdown and stopped readback. The guard/probe production bodies are
+byte-identical to the integrated storage candidate. Guest-saved VM-off and the
+final combined-source observer gate remain **UNMEASURED**. See the
+[controlled results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
 
 ## Wire and target
 

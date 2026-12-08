@@ -168,5 +168,10 @@ close, reopen and normal-shutdown case with exact stopped host bytes. Its
 trace positively matched an open data fork and a -47 Delete refusal, while
 unknown-selector overflow still limits absence claims. See
 [trial K](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#guard-only-gui-save-trial-k).
-The guard is not yet integrated; controlled fork-deletion cases and a complete
-combined-source gate remain unmeasured.
+The guard and fork probe are now integrated. The combined private `8f37d33e`
+package then passed all seven controlled Delete cases on both HFS Work and Unix
+in the VM-on arm, including actual signed -43 lookup before a successful closed
+Delete. Its trace had zero overflow, unknown overflow, unmatched or pending
+records. The same package passed GUI readback after Restart and normal shutdown.
+See the [controlled oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
+Guest-saved VM-off and the complete final branch gate remain unmeasured.

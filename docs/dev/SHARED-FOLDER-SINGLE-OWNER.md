@@ -50,9 +50,13 @@ recorded there. The later
 [packaged-app trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#packaged-app-fresh-journey-h-and-informed-input-check-i)
 showed both volumes, read the host seed and shut down normally. Informed recovery
 saved and reopened a Work document after same-process Restart, with fresh driver
-registration. Ordinary Shared Folder saving still failed to establish persistence.
-VM-on/off variations, fresh-start Work attachment and the complete current code
-gate remain unmeasured. These results do not enable the switch.
+registration. Those earlier trials did not establish Shared Folder persistence.
+The later [deletion guard](EXTFS-DELETE-OPEN-GUARD.md) passed private GUI
+Save/close/reopen, Restart/readback and normal Power with exact host bytes. The
+[controlled VM-on oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix)
+also passed seven fork-deletion cases on each of Unix and startup Work. The
+guest-saved VM-off arm, automatic app opt-in and complete current code gate
+remain unmeasured. These results do not enable the switch.
 
 Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
 and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):

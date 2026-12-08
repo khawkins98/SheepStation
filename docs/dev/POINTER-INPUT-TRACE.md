@@ -90,3 +90,12 @@ the coordinate at which the guest consumed its button event, and there was no
 move-only counterfactual. Observer timing cost remains unmeasured. See the
 [follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
 No pointer behavior fix is included.
+
+The later private `8f37d33e` candidate improved two first-click cases, but failed
+two actual title-bar drags and is blocked for promotion. Its eight-target trace
+budget exhausted during the first drag; per-row zero drop counts do not make
+that gesture's final reports measured. Source review separately identified a
+queued Down → Up-with-motion sequence without an intervening held-motion report.
+See [trial M](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-combined-package-trial-m).
+The candidate is not integrated, and neither its initial button guard nor a
+successful USB transfer establishes the guest's consumed click coordinate.

@@ -9,7 +9,8 @@ the app's confirmed Force Stop succeeded, leaving all four test Macs stopped.
 A default-off single-driver prototype is now included in this branch. Three
 private cold-boot cases passed file checks and normal power-off: Shared Folder
 alone, with startup Work, and with runtime-attached Work. This is not yet an
-enabled ordinary-app repair; Restart and GUI confirmation remain unmeasured.
+enabled ordinary-app repair; launch without an inherited experimental switch
+still needs confirmation.
 
 **Shared Folder is still broken. Finder can quit before the supplementary disk
 driver opens.** A new private test delayed that driver for 180 seconds, then
@@ -29,11 +30,14 @@ The newer prototype and its bounded results are recorded below and in
 [Shared Folder single-driver experiment](SHARED-FOLDER-SINGLE-OWNER.md).
 Its complete branch-tip gate has not passed: the `dbbea755` run ended 14/15
 after a test-fixture compilation failure. The separate repair passed all 27 host
-tests. The branch's ordinary-app Shared Folder saving still fails; the later
-trace below records creation, writing and removal of the expected file. A
-separate guard-only build has now passed one GUI Save/close/reopen/shutdown
-case, recorded under [trial K](#guard-only-gui-save-trial-k). That candidate is
-not yet integrated or fully qualified.
+tests. The default Shared Folder path still lets Finder quit. The earlier
+prototype's Save trace below records creation, writing and removal of the
+expected file. A
+separate guard-only build passed one GUI Save/close/reopen/shutdown case,
+recorded under [trial K](#guard-only-gui-save-trial-k). The guard and its fork
+probe are now integrated. A later combined private package also passed GUI
+Restart/readback and the [VM-on fork oracle](#controlled-fork-deletion-on-work-and-unix).
+The app's automatic single-owner choice and final combined gate remain pending.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
@@ -781,6 +785,112 @@ Folder operation. Closed deletion and separate data/resource/both-fork cases
 on real HFS and Unix, both guest VM settings, ordinary app opt-in and final
 combined-source gates remain unmeasured. The default-off prototype has not
 been enabled for ordinary app launches.
+
+## Fresh participant L: input boundary
+
+A fresh-context participant received a neutral task and no suspected defects or
+routes. On the BF5 package, it independently duplicated a Mac, named it Journey
+L, connected a new supplied share, booted and read its seed in SimpleText. It
+viewed window captures and recorded concise expectations, actions and results.
+
+Automated `type-text` produced repeated lowercase A characters instead of the
+requested text. During recovery, a failed Cancel left the Save dialog active;
+paste then inserted older clipboard text into its filename. The participant
+mistakenly issued Save despite the visible filename dialog. Root's stopped host
+audit found an unintended file containing 17 lowercase A bytes; required `l`
+was absent. This is an input/recovery boundary, not evidence that correct file
+contents were lost. Unrelated clipboard text is omitted from this report.
+
+The participant stopped normally after choosing Don't Save at the guest prompt.
+The lease ended zero with authentic POWERDOWN, all nine UI Macs were stopped,
+and strict `lsof` found no system-image handle. Root independently viewed the
+typing, paste, save-prompt and stopped-library captures. Correct Save/reopen,
+Restart and display checks were not reached. The private `fresh-journey-l/`
+packet preserves the original brief, notes, raw actions, viewed images and
+`root-host-and-stop-audit.json`.
+
+## Informed combined-package trial M
+
+Clean private package `8f37d33e` combines the reviewed BF5 guard, fork probes and
+mouse candidate. Focused producer checks, the full app build, package verification
+and all seven helper-fork comparisons passed. Root independently matched both
+executables' full and loaded identities. The app automatic opt-in is excluded.
+
+A fresh Pointer M copy used the same installed 9.2.2/v02.28, Standard 256 MB,
+guest-controlled started VM, experimental owner switch and no Work/CD. Both a
+persistent host clipboard token plus separate Cmd+V and ordinary automation
+`paste-text` worked in the verified SimpleText editor. L's old clipboard result
+therefore remains unresolved; no clipboard code fix is claimed.
+
+One long-distance click selected the intended desktop note, verified by opening
+it. The first click on Unix in the Save dialog selected the row without the
+stationary retry needed by K. SimpleText saved `m`, closed and reopened it, then
+reopened it after normal native Restart. A double-click opened the correct file
+after Restart. The owner reset and republished Unix at generation 2 in the same
+guest PID. Normal Shut Down completed without Force Stop. The stopped host file
+held all 15 exact bytes, `M-20261208-TOOL`, SHA-256
+`8acf573b3d913ec6a11157f26b99ec00c20fcd458ddcae2aa308a7ecbd58a54f`.
+Strict `lsof` found no remaining system handle; all ten UI Macs were stopped.
+
+**The pointer candidate is blocked for promotion.** Two title-bar drags left the
+document window unmoved, including a retry after positioning the pointer near
+the starting point. The observed target-2 USB prefix held buttons up while
+correcting, unlike J's early Down. Its window ended at 509 OHCI frames with
+RawMouse `(466,210)` versus target `(451,208)`; frames are not host milliseconds.
+The eight-target observer budget exhausted during the first drag, so it cannot
+establish eventual Down/Up timing or timeout as the cause. Source review found
+a separate ordering counterexample: queued Down can be followed by Up carrying
+the displacement, with no report of movement while held. A repair and matched
+earlier-build drag comparison are pending. No gain or timeout tuning is justified
+by these observations alone.
+
+The private `pointer-gui-m-8f37d33e/` packet retains the first attempts, clipboard
+controls, two drag failures, Restart/readback captures and `m-root-final-audit.json`.
+Another unrelated workload ran concurrently; no timing/performance claim is made.
+Resolution and fullscreen were not attempted in this run. The pointer changes
+are not integrated; the guard and probe production bodies are byte-identical
+between this package and the integrated storage candidate.
+
+## Controlled fork deletion on Work and Unix
+
+The private `8f37d33e` VM-on oracle completed **seven actual guest File Manager
+cases on each volume**, on fresh system/Work copies and an empty share. It used
+installed 9.2.2/v02.28, Standard 256 MB, Coherent Memory, guest-controlled started
+VM and one verified disk owner. Work was drive 1/vRef -3; Unix was drive 2/vRef
+-2. Their queue identities and signed volume refs were checked independently;
+only Unix has a traced dispatch VCB address. The Work VCB address is unmeasured.
+
+| Held state at Delete | Work | Unix |
+| --- | --- | --- |
+| Data fork only | -47 | -47 |
+| Data and resource forks | -47 | -47 |
+| Resource fork remains after data Close | -47 | -47 |
+| Both forks closed | 0 | 0 |
+| A different file's data fork open | 0 | 0 |
+| Resource fork opened first | -47 | -47 |
+| That resource fork closed | 0 | 0 |
+
+The Unix trace pairs calls 9/12/15/18 to VCB 11984864, FSID 25185 and CNID 27.
+Data ref 58 and resource ref 78 came from successful controlled Opens. Calls
+9/12 matched the data fork; call 15 matched the remaining resource fork, each
+returning -47 with writeback and no host removal. After both Closes, call 18
+reported actual lookup **-43**, host removal success and Delete **0** with
+writeback. This validates the signed no-match result on the installed 9.2.2 ROM;
+it is not inferred from later file absence.
+
+The single trace stopped before expiry with 68 arrivals, four history records,
+eight mutations and zero overflow, unknown overflow, unmatched or pending records.
+The whole private protocol qualified, including normal Power/exit zero, settled
+owned process groups, unchanged baselines, deleted `q` and exact surviving
+19-byte `r` payloads on both stopped volumes. Root independently read the four
+raw Delete witnesses and repeated the read-only Work and Unix byte checks.
+No image was mounted on the host.
+
+Evidence is under private `fork-delete-oracle-8f37d33e/runs/`
+`control-2201755e62fc44b6b8bddc54f3d151ba/`, including the frozen runbook/runner,
+per-command ACK/log brackets, final log, `qualification.json` and
+`root-independent-final-audit.json`. The guest-saved VM-off arm, automatic app
+opt-in, final branch gate and broader pointer acceptance remain unmeasured.
 
 ## Separate post-Finder write controls
 
