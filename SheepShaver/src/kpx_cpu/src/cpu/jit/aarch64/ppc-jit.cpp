@@ -17928,12 +17928,20 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 				mmio_site_id_lookups++;
 				mmio_site_id_hits++;
 				direct->hits++;
-				const uint32_t access_pc =
-					(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? entry->guest_pc : 0u;
-				const char *const access_kind =
-					(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? "direct" :
-					(entry->guest_pc_status == MMIO_SITE_PC_AMBIGUOUS) ? "ambiguous" : "unmapped";
-				MMIOAccessPCScope pc_scope(access_pc, access_kind);
+				/* Only push/pop thread-local access PC on the 16-bit direct
+				 * path when a 16-bit PC consumer (trace/ring/selftest) is armed;
+				 * 8-bit ATA Status and 32-bit OpenPIC always take the routes below. */
+				MMIOAccessPCState pc_saved;
+				const bool push_pc = __builtin_expect(
+					__atomic_load_n(&ns_device_access_pc_16b_consumers, __ATOMIC_RELAXED) != 0, 0);
+				if (push_pc) {
+					const uint32_t access_pc =
+						(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? entry->guest_pc : 0u;
+					const char *const access_kind =
+						(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? "direct" :
+						(entry->guest_pc_status == MMIO_SITE_PC_AMBIGUOUS) ? "ambiguous" : "unmapped";
+					ns_device_access_pc_push(access_pc, access_kind, &pc_saved);
+				}
 				if (acc.is_load) {
 					const uint16_t arch = (uint16_t)MMIOBusReadResolved(
 						direct->region_index, direct->registry_generation, gaddr, 2u);
@@ -17946,6 +17954,8 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 						direct->region_index, direct->registry_generation, gaddr, 2u,
 						(uint64_t)__builtin_bswap16(raw));
 				}
+				if (push_pc)
+					ns_device_access_pc_pop(&pc_saved);
 				return;
 			}
 		}
@@ -19187,6 +19197,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 {
 #define APC_FAIL(...) do { fprintf(stderr, "THUNK-SELFTEST: FAIL (access-pc: "); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, ")\n"); exit(1); } while (0)
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
 	if (require_direct && !mmio_site_direct_enabled())
 		APC_FAIL("require_direct=1 but mmio_site_direct_enabled() is false");
 	ppc_jit_aarch64_flush();
@@ -19498,6 +19512,10 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
  * counters, MMIOAccessPCScope attribution, and census-armed fallback. */
 static void mmio_thunk_selftest_fast_dispatch(void)
 {
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
 	const int saved_fast = s_jit_mmio_fast_dispatch;
 	const int saved_id = mmio_site_id_mode;
 	const int saved_direct = mmio_site_direct_mode;

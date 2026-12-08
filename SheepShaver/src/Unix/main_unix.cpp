@@ -14378,6 +14378,7 @@ static bool pic_trace_on()
 	if (cached < 0) {
 		const char *e = getenv("NS_PIC_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached != 0;
 }
@@ -14432,6 +14433,7 @@ static __attribute__((noinline)) unsigned ata_trace_limit_parse_cold()
 	const char *e = getenv("NS_M18_ATA_TRACE");
 	unsigned v = (e && *e && strcmp(e, "0") != 0) ? (unsigned)strtoul(e, NULL, 0) : 0u;
 	if (v == 1u) v = 256u;
+	if (v) ns_device_access_pc_16b_consumer_acquire();
 	ata_trace_limit_cached = v;
 	return v;
 }
@@ -14537,8 +14539,10 @@ static bool ata_cmd_ring_enabled()
 			if (n == 1u) n = 64u;
 			if (n > ATA_CMD_RING_CAP) n = ATA_CMD_RING_CAP;
 			ata_cmd_ring_limit = n;
-			if (ata_cmd_ring_limit)
+			if (ata_cmd_ring_limit) {
+				ns_device_access_pc_16b_consumer_acquire();
 				atexit(ata_cmd_ring_dump);
+			}
 		}
 	}
 	return ata_cmd_ring_limit != 0;
@@ -14644,8 +14648,10 @@ static __attribute__((noinline)) bool ata_access_ring_parse_cold()
 		if (n == 1u) n = 64u;
 		if (n > ATA_ACCESS_RING_CAP) n = ATA_ACCESS_RING_CAP;
 		ata_access_ring_limit = n;
-		if (ata_access_ring_limit)
+		if (ata_access_ring_limit) {
+			ns_device_access_pc_16b_consumer_acquire();
 			atexit(ata_access_ring_dump);
+		}
 	}
 	// Report the effective limit on the first taskfile callback. An absent
 	// exit dump alone cannot distinguish recording off from a lost drain.
@@ -14726,36 +14732,18 @@ static uint64_t ata_pmac_bus_value(uint32_t addr, unsigned size, uint64_t value)
 	return value;
 }
 
-static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
+static __attribute__((noinline)) uint64_t ata_bus_read_slow(
+	void *opaque, uint32_t addr, unsigned size, uint32_t off, bool record_access)
 {
-	const uint32_t off = addr - ATA_CORE99_BASE;
-	const bool record_access = ata_access_ring_enabled();
-	// #3242: fast path for PIO Data-port reads when diagnostics are inactive;
-	// skips stack zeroing of AtaAccessRingRecord and publishes console LED
-	// activity only when sector/ATAPI counters actually change.
-	if (__builtin_expect(off == ATA_REG_DATA && !record_access && !ata_trace_limit(), 1)) {
-		const uint64_t prev_rd = ata.sectors_read;
-		const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-		const uint64_t prev_ejects = ata.atapi.guest_ejects;
-		const uint64_t value = ata_pmac_bus_value(addr, size, AtaRead(opaque, addr, size));
-		if (__builtin_expect(ata.sectors_read != prev_rd ||
-		                     ata.atapi.blocks_read != prev_atapi_rd ||
-		                     ata.atapi.guest_ejects != prev_ejects, 0))
-			ns_console_publish_shared_ata_activity();
-		return value;
-	}
 	AtaAccessRingRecord access;
 	if (record_access)
 		access = ata_access_ring_begin(off, size, false, 0);
-	const uint64_t prev_rd = ata.sectors_read;
-	const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-	const uint64_t prev_ejects = ata.atapi.guest_ejects;
+	const uint64_t prev_act = ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects;
 	const uint64_t value = ata_pmac_bus_value(addr, size, AtaRead(opaque, addr, size));
 	if (record_access)
 		ata_access_ring_finish(access, value);
 	if (off == ATA_REG_DATA &&
-	    (ata.sectors_read != prev_rd || ata.atapi.blocks_read != prev_atapi_rd ||
-	     ata.atapi.guest_ejects != prev_ejects))
+	    (ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act)
 		ns_console_publish_shared_ata_activity();
 	unsigned n;
 	if (__builtin_expect(ata_trace_take(&n), 0))
@@ -14765,6 +14753,25 @@ static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
 		        ns_device_access_guest_pc(NULL), (unsigned)ata.status, (unsigned)ata.cur_cmd,
 		        ata.data_idx, ata.data_len);
 	return value;
+}
+
+static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	const uint32_t off = addr - ATA_CORE99_BASE;
+	const bool record_access = ata_access_ring_enabled();
+	// #3242: fast path for PIO Data-port reads when diagnostics are inactive;
+	// cold path is noinline so steady-state 16-bit PIO avoids a 224B stack frame.
+	if (__builtin_expect(off == ATA_REG_DATA && !record_access && !ata_trace_limit(), 1)) {
+		const uint64_t prev_act = ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects;
+		const uint64_t raw = AtaRead(opaque, addr, size);
+		const uint64_t value = (size == 2) ? (uint64_t)__builtin_bswap16((uint16_t)raw)
+		                     : (size == 4) ? (uint64_t)__builtin_bswap32((uint32_t)raw)
+		                                   : raw;
+		if (__builtin_expect((ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act, 0))
+			ns_console_publish_shared_ata_activity();
+		return value;
+	}
+	return ata_bus_read_slow(opaque, addr, size, off, record_access);
 }
 
 /* ============================================================================
@@ -15150,26 +15157,9 @@ static void ata_caller_record(uint32_t base, uint8_t command)
 	ata_caller_total++;
 }
 
-static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+static __attribute__((noinline)) void ata_bus_write_slow(
+	void *opaque, uint32_t addr, unsigned size, uint64_t value, uint32_t off, bool record_access)
 {
-	const uint32_t off = addr - ATA_CORE99_BASE;
-	const bool record_access = ata_access_ring_enabled();
-	// #3242: fast path for PIO Data-port writes when diagnostics are inactive.
-	// Avoids zero-initializing AtaAccessRingRecord / AtaCmdRingRecord on every
-	// 2-byte word and publishes console LED activity only when a sector flushes
-	// or an ATAPI counter changes (256x fewer publishes per 512-byte sector).
-	if (__builtin_expect(off == ATA_REG_DATA && !record_access &&
-	                     !ata_epoch_pending_write.armed && !ata_trace_limit(), 1)) {
-		const uint64_t prev_wr = ata.sectors_written;
-		const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-		const uint64_t prev_ejects = ata.atapi.guest_ejects;
-		AtaWrite(opaque, addr, size, ata_pmac_bus_value(addr, size, value));
-		if (__builtin_expect(ata.sectors_written != prev_wr ||
-		                     ata.atapi.blocks_read != prev_atapi_rd ||
-		                     ata.atapi.guest_ejects != prev_ejects, 0))
-			ns_console_publish_shared_ata_activity();
-		return;
-	}
 	uint64_t command_ordinal = 0;
 	uint8_t command_seccount = 0;
 	uint32_t command_lba = 0;
@@ -15220,9 +15210,7 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 	    off == ATA_REG_DATA && ata.cur_cmd == ATA_CMD_WRITE_SECTORS &&
 	    ata.sectors_left == 0 && ata.data_len != 0 &&
 	    ata.data_idx + size >= ata.data_len;
-	const uint64_t prev_wr = ata.sectors_written;
-	const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-	const uint64_t prev_ejects = ata.atapi.guest_ejects;
+	const uint64_t prev_act = ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects;
 	AtaWrite(opaque, addr, size, ata_pmac_bus_value(addr, size, value));
 	if (__builtin_expect(pending_final_sector, 0)) {
 		if (ata.cur_cmd == 0 &&
@@ -15242,8 +15230,7 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 		ata_access_ring_finish(access, value);
 	if (off == ATA_REG_COMMAND ||
 	    (off == ATA_REG_DATA &&
-	     (ata.sectors_written != prev_wr || ata.atapi.blocks_read != prev_atapi_rd ||
-	      ata.atapi.guest_ejects != prev_ejects)))
+	     (ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act))
 		ns_console_publish_shared_ata_activity();
 	if (__builtin_expect(record_command, 0)) {
 		record.status_after = ata.status;
@@ -15258,6 +15245,26 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 		        n, addr - ATA_CORE99_BASE, size, (unsigned long long)value,
 		        ns_device_access_guest_pc(NULL), (unsigned)ata.status, (unsigned)ata.cur_cmd,
 		        ata.data_idx, ata.data_len);
+}
+
+static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	const uint32_t off = addr - ATA_CORE99_BASE;
+	const bool record_access = ata_access_ring_enabled();
+	// #3242: fast path for PIO Data-port writes when diagnostics are inactive;
+	// cold path is noinline so steady-state 16-bit PIO avoids a large stack frame.
+	if (__builtin_expect(off == ATA_REG_DATA && !record_access &&
+	                     !ata_epoch_pending_write.armed && !ata_trace_limit(), 1)) {
+		const uint64_t prev_act = ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects;
+		const uint64_t swapped = (size == 2) ? (uint64_t)__builtin_bswap16((uint16_t)value)
+		                       : (size == 4) ? (uint64_t)__builtin_bswap32((uint32_t)value)
+		                                     : value;
+		AtaWrite(opaque, addr, size, swapped);
+		if (__builtin_expect((ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act, 0))
+			ns_console_publish_shared_ata_activity();
+		return;
+	}
+	ata_bus_write_slow(opaque, addr, size, value, off, record_access);
 }
 
 // Same MacIO IDE aperture byte-order contract as ata_pmac_bus_value (see its
@@ -15289,6 +15296,7 @@ static unsigned atapi_trace_limit()
 		const char *e = getenv("NS_M18_ATAPI_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? (unsigned)strtoul(e, NULL, 0) : 0u;
 		if (cached == 1u) cached = 256u;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached;
 }

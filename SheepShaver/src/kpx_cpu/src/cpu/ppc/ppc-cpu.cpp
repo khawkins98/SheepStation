@@ -13862,9 +13862,8 @@ static void ns_vm_selector_census_arm(void)
 	s_dr_arena_hook_armed = 1;
 }
 
-static inline void ns_vm_selector_census_observe(powerpc_registers *r, uint32_t bpc)
+static __attribute__((noinline)) void ns_vm_selector_census_observe_armed(powerpc_registers *r, uint32_t bpc)
 {
-	if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;
 	if (s_vm_sel_census_state != 1) {
 		/* #2235: UI-AUTH armed without the census.  Same arena band and call as the
 		 * census path below; nothing else runs, so the census's own counters and
@@ -14026,6 +14025,16 @@ static inline void ns_vm_selector_census_observe(powerpc_registers *r, uint32_t 
 			        (uint32_t)r->gpr[9],
 			        (uint32_t)r->gpr[16], (uint32_t)r->gpr[17], (uint32_t)r->gpr[24]);
 	}
+}
+
+static inline __attribute__((always_inline)) void ns_vm_selector_census_observe(
+	powerpc_registers *r, uint32_t bpc)
+{
+	if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;
+	if (__builtin_expect(s_vm_sel_census_state != 1 &&
+	                     (bpc < 0x68000000u || bpc >= 0x68100000u), true))
+		return;
+	ns_vm_selector_census_observe_armed(r, bpc);
 }
 
 /* ---------------------------------------------------------------------------

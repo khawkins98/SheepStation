@@ -1661,7 +1661,7 @@ int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
 	return ATA_DMA_OK;
 }
 
-static uint32_t data_read(AtaDevice *d, unsigned size)
+static __attribute__((noinline)) uint32_t data_read_cold(AtaDevice *d, unsigned size)
 {
 	if (__builtin_expect(atapi_selected(d), 0) &&
 	    d->cur_cmd == ATA_CMD_PACKET && !d->atapi_packet_phase) {
@@ -1679,7 +1679,7 @@ static uint32_t data_read(AtaDevice *d, unsigned size)
 		return value;
 	}
 	// Serve `size` bytes (2 or 4) from the FIFO, little-endian.
-	const unsigned observed_index=d->data_idx;
+	const unsigned observed_index = d->data_idx;
 	uint32_t v = 0;
 	if (__builtin_expect(d->data_idx + size <= d->data_len && (size == 2 || size == 4), 1)) {
 		const uint8_t *src = d->buf + d->data_idx;
@@ -1819,14 +1819,9 @@ static void data_write(AtaDevice *d, unsigned size, uint32_t value)
 // ---------------------------------------------------------------------------
 // MMIODevice trampolines
 
-uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
+static __attribute__((noinline)) uint64_t ata_read_taskfile_cold(
+	AtaDevice *d, uint32_t off, unsigned size)
 {
-	AtaDevice *d = (AtaDevice *)opaque;
-	uint32_t off = addr - d->base;
-	d->reads++;
-
-	if (off == ATA_REG_DATA)
-		return data_read(d, (size >= 2) ? size : 2);   // 16/32-bit FIFO
 	if (off == ATA_REG_TIMING) {
 		d->timing_reads++;
 		if (size != 4)
@@ -1863,6 +1858,33 @@ uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
 		latch_warn(d, "ata: read of unknown taskfile offset");
 		return 0xFFu;
 	}
+}
+
+uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
+{
+	AtaDevice *d = (AtaDevice *)opaque;
+	const uint32_t off = addr - d->base;
+	d->reads++;
+
+	if (__builtin_expect(off == ATA_REG_DATA, 1)) {
+		const unsigned eff = (size >= 2) ? size : 2;
+		const unsigned idx = d->data_idx;
+		// Frameless leaf fast path for steady-state mid-sector 16/32-bit PIO
+		// Data-port reads: avoids spilling callee-saved registers when neither
+		// sector drain, ATAPI packet mode, nor diagnostics are active.
+		if (__builtin_expect(!atapi_selected(d) && (eff == 2 || eff == 4) &&
+		                     idx + eff < d->data_len && !s_pio_obs.enabled &&
+		                     d->atapi_media_irq_deferred == 0, 1)) {
+			const uint8_t *src = d->buf + idx;
+			uint32_t v = (uint32_t)src[0] | ((uint32_t)src[1] << 8);
+			if (eff == 4)
+				v |= ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+			d->data_idx = idx + eff;
+			return v;
+		}
+		return data_read_cold(d, eff);
+	}
+	return ata_read_taskfile_cold(d, off, size);
 }
 
 void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)

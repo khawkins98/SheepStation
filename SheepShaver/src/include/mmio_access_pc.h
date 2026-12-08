@@ -204,6 +204,14 @@ void     ns_device_access_pc_push(uint32_t pc, const char *kind,
                                   MMIOAccessPCState *saved);
 void     ns_device_access_pc_pop(const MMIOAccessPCState *saved);
 
+/* Refcount of armed diagnostics/selftests that read ns_device_access_guest_pc()
+ * during 16-bit steady-state direct-guarded MMIO (ATA PIO Data port). When zero,
+ * the 16-bit direct fast path skips thread-local push/pop while 8-bit/32-bit
+ * and non-direct routes continue pushing unconditionally. */
+extern volatile uint32_t ns_device_access_pc_16b_consumers;
+void     ns_device_access_pc_16b_consumer_acquire(void);
+void     ns_device_access_pc_16b_consumer_release(void);
+
 #ifdef __cplusplus
 }
 

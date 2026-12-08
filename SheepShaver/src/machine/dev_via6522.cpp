@@ -559,12 +559,16 @@ extern "C" __attribute__((weak)) uint32_t ns_device_access_guest_pc(const char *
 	if (out_kind) *out_kind = "none";
 	return 0;
 }
+extern "C" __attribute__((weak)) void ns_device_access_pc_16b_consumer_acquire(void)
+{
+}
 static bool via_trace_on()
 {
 	static int cached = -1;
 	if (cached < 0) {
 		const char *e = getenv("NS_VIA_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached != 0;
 }

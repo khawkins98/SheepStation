@@ -114,6 +114,18 @@ extern "C" void ns_m18_irq_trace(const char *stage, uint32_t val, uint32_t aux)
  * instruction PC without arming NS_DOBS_TRACK_PC. */
 static thread_local MMIOAccessPCState s_mmio_access_pc = { 0, NULL, false };
 
+extern "C" volatile uint32_t ns_device_access_pc_16b_consumers = 0;
+
+extern "C" void ns_device_access_pc_16b_consumer_acquire(void)
+{
+	__atomic_add_fetch(&ns_device_access_pc_16b_consumers, 1u, __ATOMIC_RELAXED);
+}
+
+extern "C" void ns_device_access_pc_16b_consumer_release(void)
+{
+	__atomic_sub_fetch(&ns_device_access_pc_16b_consumers, 1u, __ATOMIC_RELAXED);
+}
+
 extern "C" void ns_device_access_pc_push(uint32_t pc, const char *kind,
                                          MMIOAccessPCState *saved)
 {
@@ -811,19 +823,10 @@ void mmio_mac2host_abort(uint32_t addr)
 static MMIOBusIdleSleepFn s_idle_sleep_fn = NULL;   // #1981; written once at init
 void MMIOBusSetIdleSleep(MMIOBusIdleSleepFn fn) { s_idle_sleep_fn = fn; }
 
-static uint64_t region_read(MMIORegion *r, uint32_t addr, unsigned size)
+static __attribute__((noinline)) void region_read_post_cold(
+	const MMIORegion *r, uint32_t addr, unsigned size, uint64_t v, uint32_t streak)
 {
-	mmio_region_lock(&r->lock);
-	uint64_t v = r->dev->read(r->dev->opaque, addr, size);
-	r->stats.reads++;
-	bool idle = r->dev->read_is_idle && r->dev->read_is_idle(r->dev->opaque, addr, v);
-	uint32_t streak = idle ? ++r->idle_streak : (r->idle_streak = 0);
-	if (idle && streak >= MMIO_IDLE_THRESHOLD) { r->idle_streak = 0; r->stats.idle_sleeps++; }
-	else streak = 0;   // local streak is nonzero only when we crossed the threshold this call (doubles as the post-unlock sleep flag)
-	mmio_region_unlock(&r->lock);
-	// #3242: s_mmio_pc_trace initializes lazily from -1 on the first access;
-	// checking != 0 inline avoids an out-of-line call on every PIO word when off.
-	if (__builtin_expect(s_mmio_pc_trace != 0, 0))
+	if (s_mmio_pc_trace != 0)
 		mmio_pc_trace_emit(r->dev->name, addr, r->base, size, 0, v);   // S37 Instrument A
 	if (streak) {
 		if (s_idle_sleep_fn)
@@ -831,6 +834,25 @@ static uint64_t region_read(MMIORegion *r, uint32_t addr, unsigned size)
 		else
 			usleep(MMIO_IDLE_SLEEP_US);   // outside the lock; the power-management hook (§2b)
 	}
+}
+
+static uint64_t region_read(MMIORegion *r, uint32_t addr, unsigned size)
+{
+	mmio_region_lock(&r->lock);
+	uint64_t v = r->dev->read(r->dev->opaque, addr, size);
+	r->stats.reads++;
+	uint32_t streak = 0;
+	if (__builtin_expect(r->dev->read_is_idle != NULL, 0)) {
+		bool idle = r->dev->read_is_idle(r->dev->opaque, addr, v);
+		streak = idle ? ++r->idle_streak : (r->idle_streak = 0);
+		if (idle && streak >= MMIO_IDLE_THRESHOLD) { r->idle_streak = 0; r->stats.idle_sleeps++; }
+		else streak = 0;   // nonzero only when we crossed the threshold this call
+	}
+	mmio_region_unlock(&r->lock);
+	// #3242: s_mmio_pc_trace initializes lazily from -1 on the first access;
+	// checking != 0 inline avoids an out-of-line call on every PIO word when off.
+	if (__builtin_expect(s_mmio_pc_trace != 0 || streak != 0, 0))
+		region_read_post_cold(r, addr, size, v, streak);
 	return v;
 }
 
