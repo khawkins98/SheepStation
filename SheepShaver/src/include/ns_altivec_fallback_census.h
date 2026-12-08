@@ -119,7 +119,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 1158u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vcmpequw." }, /* 47 */
 	{ 4u, 454u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vcmpgefp" }, /* 48 */
 	{ 4u, 1478u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_IMPLICIT, "vcmpgefp." }, /* 49 */
-	{ 4u, 710u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vcmpgtfp" }, /* 50 */
+	{ 4u, 710u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vcmpgtfp" }, /* 50 */
 	{ 4u, 1734u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_IMPLICIT, "vcmpgtfp." }, /* 51 */
 	{ 4u, 774u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vcmpgtsb" }, /* 52 */
 	{ 4u, 1798u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_IMPLICIT, "vcmpgtsb." }, /* 53 */
@@ -196,7 +196,7 @@ static inline const struct NsAltivecFormDesc *ns_altivec_form_table(void)
 	{ 4u, 4u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vrlb" }, /* 124 */
 	{ 4u, 68u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vrlh" }, /* 125 */
 	{ 4u, 132u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vrlw" }, /* 126 */
-	{ 4u, 330u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vrsqrtefp" }, /* 127 */
+	{ 4u, 330u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vrsqrtefp" }, /* 127 */
 	{ 4u, 42u, NS_ALTIVEC_KIND_VA, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vsel" }, /* 128 */
 	{ 4u, 452u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_EXPLICIT, "vsl" }, /* 129 */
 	{ 4u, 260u, NS_ALTIVEC_KIND_VX, NS_ALTIVEC_ROUTE_NATIVE_FORCED, "vslb" }, /* 130 */

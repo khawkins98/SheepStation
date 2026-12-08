@@ -7877,7 +7877,7 @@ static void emit_vfp_nj_flush(int vreg, int vmask01, int vtmp)
 }
 
 /* #3239 Phase 2D: binary vector-FP ops (vaddfp 4/10, vsubfp 4/74, vmaxfp
- * 4/1034, vminfp 4/1098, vcmpgefp 4/454).
+ * 4/1034, vminfp 4/1098, vcmpgefp 4/454, vcmpgtfp 4/710).
  *
  * WHY (technical): Preserves exact ALTIVECPEM Rev. 3 semantics:
  *   1. VSCR[NJ] (bit 16 at PPCR_VSCR=1304) flushes denormal inputs before the
@@ -7907,7 +7907,7 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 	emit_vfp_nj_flush(1, 5, 4);
 	*skip_nj_in = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_in) << 5) | RTMP0;
 
-	emit32(op_v2_v0_v1); /* FADD/FSUB/FMAX/FMIN/FCMGE v2.4S, v0.4S, v1.4S */
+	emit32(op_v2_v0_v1); /* Arithmetic or ordered comparison into v2.4S */
 
 	if (flush_result) {
 		uint32_t *skip_nj_out = jit_code_ptr;
@@ -7930,6 +7930,25 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 	}
 }
 
+static void emit_vrsqrtefp(int vb, int vd)
+{
+	emit_load_vr(0, vb);
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
+	uint32_t *skip_nj = jit_code_ptr;
+	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj (preserves NZCV) */
+	emit32(0x4F006425u);        /* MOVI v5.4S, #0x01, LSL #24 */
+	emit_vfp_nj_flush(0, 5, 4);
+	*skip_nj = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj) << 5) | RTMP0;
+
+	// Match op_vrsqrtefp's float sqrt intermediate and float division.
+	// Even the largest finite positive input yields a normal reciprocal
+	// (at least 2^-64), so NJ cannot change the result of these two steps.
+	emit32(0x6EA1F801u); /* FSQRT v1.4S, v0.4S */
+	emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
+	emit32(0x6E21FC41u); /* FDIV  v1.4S, v2.4S, v1.4S */
+	emit_store_vr(1, vd);
+}
+
 /* #3239 Phase 2D: vmaddfp vD, vA, vB, vC (VA 4/46, ALTIVECPEM Rev. 3 p. 6-71).
  *
  * WHY (technical): Computes RndToNearFP32(vA * vC + vB) in a single fused
@@ -7945,6 +7964,8 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
  *
  * The vnmsubfp form (VA 4/47, p. 6-109) shares the NJ and input-NaN
  * handling. Its arithmetic rounds (A*C)-B once, then flips the sign.
+ * Host rounding follows the C++ interpreter's fmaf, including scalar FPSCR
+ * changes inherited by both routes. The manual specifies nearest rounding.
  *
  * Encodings verified with Apple clang/objdump. Scratch v0-v7, RTMP0. */
 static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtract)
@@ -15329,7 +15350,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 1034: emit_vfp_binary(va, vb, vd, 0x4E21F402u, false, true); return true; /* vmaxfp FMAX.4S + NJ-in + NaN A->B */
 		case 1098: emit_vfp_binary(va, vb, vd, 0x4EA1F402u, false, true); return true; /* vminfp FMIN.4S + NJ-in + NaN A->B */
 		case 266: return false; /* vrefp: host estimate is not interpreter-equivalent */
-		case 330: return false; /* vrsqrtefp: host estimate is not interpreter-equivalent */
+		case 330: emit_vrsqrtefp(vb, vd); return true;
 		/* vexptefp (XO 394 = 2^x) and vlogefp (XO 458 = log2 x) were emitting FRINTN/FRINTZ
 		 * -- a plain round-to-integer, the WRONG function (proven RED by av_vexptefp/av_vlogefp
 		 * on the REAL XOs, 2026-07-07). NEON has no exp2/log2; route to the interpreter (which
@@ -15390,15 +15411,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * (ppc-decode.cpp): vrfin=522 vrfiz=586 vrfip=650 vrfim=714; vcmpgefp=454 vcmpgtfp=710.
 		 * Was: 522 ran FRINTP (vrfip's mode) but 522 is vrfin; 586 ran FRINTM but is vrfiz;
 		 * 454 ran FCMGT but is vcmpgefp; vcmpgefp's FCMGE sat at the dead XO 966. Fixed 2026-06-07.
-		 * Vector-FP compares remain interpreted: VSCR[NJ] flushes denormal inputs
-		 * before the comparison, and the dot forms also own CR6. Directional rounds
-		 * likewise need NJ flushing; raw NEON has neither guest-visible contract. */
+		 * The non-record vcmpgefp and vcmpgtfp apply VSCR[NJ] to both inputs.
+		 * The record forms still delegate CR6 to the interpreter. */
 		case 522: emit_load_vr(0,vb); emit32(0x4E218800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfin FRINTN: ISA ties-to-even, independent of VSCR[NJ] */
 		case 586: emit_load_vr(0,vb); emit32(0x4EA19800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfiz FRINTZ (toward zero) */
 		case 650: return false; /* vrfip -- interpreter owns VSCR[NJ] */
 		case 714: return false; /* vrfim -- interpreter owns VSCR[NJ] */
 		case 454: emit_vfp_binary(va, vb, vd, 0x6E21E402u, false, false); return true; /* vcmpgefp FCMGE.4S + NJ-in */
-		case 710: return false; /* vcmpgtfp -- interpreter owns VSCR[NJ] */
+		case 710: emit_vfp_binary(va, vb, vd, 0x6EA1E402u, false, false); return true; /* vcmpgtfp FCMGT.4S + NJ-in */
 		case 774: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsb CMGT.16B (signed) */
 		case 838: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsh */
 		case 902: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsw */

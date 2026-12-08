@@ -2756,7 +2756,7 @@ TEST_ORDER+=(av_vlogefp_nj1_neg_input)
 # vrefp finite non-powers: characterize exact interpreter/JIT mismatch
 T_exp_vrefp_finite="3C604040 60630000 90610600 3C6040A0 60630000 90610604 3C604120 60630000 90610608 3C603F00 60630000 9061060C 38600600 7C2118CE 1040090A 38600600 7C4119CE 80A10600 80C10604 80E10608 8101060C"
 TEST_ORDER+=(exp_vrefp_finite)
-# vrsqrtefp finite non-powers: characterize exact interpreter/JIT mismatch
+# vrsqrtefp finite non-powers: exact interpreter/JIT parity
 T_exp_vrsqrtefp_finite="3C604040 60630000 90610600 3C6040A0 60630000 90610604 3C604120 60630000 90610608 3C603F00 60630000 9061060C 38600600 7C2118CE 1040094A 38600600 7C4119CE 80A10600 80C10604 80E10608 8101060C"
 TEST_ORDER+=(exp_vrsqrtefp_finite)
 # vcmpequw. all-equal -> CR6=8, all other seeded CR fields preserved

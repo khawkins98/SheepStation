@@ -182,13 +182,23 @@ Genuine application-code AltiVec + CarbonLib 1.6 + `RPC_METHOD_UI_SNAPSHOT` (`id
   - **Arm 2 — G4 `NS_JIT_SKIP_OPC=4` C++ interpreter oracle** (`emu_pid=54177`, `start=1796179196`): `PASS (exit=0)`, `Elapsed Time: 90.8 seconds - Achieving 148.6 MegaFlops` (`render_wall_s=97.139s`), **bit-identical fractal canvas** `sha256=bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` (**8.25x** guest-reported AltiVec NEON JIT speedup over opcode-4 interpreter), `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` delta ready->shutdown `altivec_total=2968897783` (`explicit=439013800`, `native_forced=2529814856`, `unknown_op4=0`; app PCs `0f75d0dc` `vmaddfp`, `0f75d418` `vnmsubfp`, `0f75d1f0` `vsubfp`, `0f75d2a4` `vcmpgtfp`).
   - **Arm 3 — `--cpu-model g3` (`NS_CPU_MODEL=g3`, paired on `#3599` commit `1f4730c6`, `emu_pid=60730`, `start=1796179472`):** `PASS (exit=0)`, `Elapsed Time: 336.6 seconds - Achieving 42.3 MegaFlops` (`render_wall_s=236.329s`, **30.6x** guest-elapsed / **28.9x** MegaFlops speedup for G4 NEON JIT over G3 scalar), fractal canvas `sha256=1825b3eec542d5035ac498bf875f71a6435534e6bc5340f2e678a0483df0a86b` (visually equivalent Mandelbrot render via IEEE-754 double scalar FPU loop vs float32 `vlogefp`/`vnmsubfp` AltiVec smooth coloring), `[CPU-MODEL] model=g3 pvr=0x00080000 of_node=/cpus/PowerPC,750@0`, `[EXC] PROGRAM delivered #1: srr0=00f113dc word=7c00488e -> entry=00f14b80`, `[FORCE_AV] features=0x00000003 vectorBit(0x10)=clear`, `rpcCensus` & `aboutDialogText` & Wave 2c OCR `COMPLETE`/`confirmed=True`, `[ALTIVEC-CENSUS]` `ready=2`/`shutdown=2`/`exit=2` (`delta=0`, `unknown_op4=0`), clean `POWERDOWN`.
 
-### G4 `vnmsubfp` qualification
+### Initial G4 `vnmsubfp` qualification
 
 The ARM64 JIT lowers VA XO 47 with one fused binary32 difference and a separate sign
 inversion. It shares the ternary VSCR[NJ] and input-NaN handling with `vmaddfp`.
 `make -C SheepShaver test-vnmsubfp-fused` checks all four output lanes and the VSCR
 in paired native and forced-interpreter runs. Its dispatch witness checks the emitted
 fused sequence at the target PC and an executed interpreter bridge in the control.
+Both routes inherit host rounding changes from scalar FPSCR writes. This is
+interpreter parity, with a known difference from the manual's fixed nearest
+rounding. The focused gate exercises all four rounding modes and both NJ modes,
+including ties, exact cancellation and directed overflow and underflow.
+
+The initial results below are precommit qualification for `1ae7bdd62df3` on
+base `8ac82dc5d97a`, loaded build
+`macho-loaded-v1:fc188ecde21e204de673829647a62296926107e8b5cf0919a471409466a3ea81`.
+The original order was control 1, native 1, native 2, control 2, then the
+opcode-4 oracle. This matrix isolates VA XO 47 before the two additional lowerings.
 
 **VERIFIED, iTunes 2.0.4.** Two exclusive pairs used the same G4 JIT build based on
 `8ac82dc5d97a`, Mac OS 9.2.2 ROM v02.28, 256 MiB Coherent Memory, guest VM started,
@@ -202,13 +212,14 @@ with the fast path live. The control set only `NS_JIT_SKIP_VAO=47`. A separate
 | `vnmsubfp` interpreter bridges | 46,250,207 → 0 | 46,250,191 → 0 |
 | `vrsqrtefp` interpreter bridges | 25,789,356 → 25,789,357 | 25,789,345 → 25,789,353 |
 | `vrefp` interpreter bridges | 267,032 → 267,032 | 267,032 → 267,032 |
-| Total interpreter bridges avoided | 46,337,769 | 46,274,718 |
+| Observed total interpreter bridge decrease | 46,337,769 | 46,274,718 |
 | Host instructions retired | 181.69B → 146.17B | 181.48B → 146.71B |
 | Encode wall time | 8.67 s → 7.50 s | 9.00 s → 8.15 s |
 
 Both pairs and the interpreter oracle emitted identical MP3 and decoded WAV files,
 with clean DSErr and powerdown. One-minute host load ranged from 1.95 to 2.65
-across the paired phase endpoints. The completion poll took roughly 0.6 s per
+and five-minute load from 2.65 to 3.12 across the paired phase endpoints.
+The completion poll took roughly 0.6 s per
 sample, which limits the precision of the observed 0.85–1.16 s latency differences.
 The maintainer-local receipts are under `/Users/Shared/macemu/dumps/vnmsubfp-3828-VoEh1M/`.
 
@@ -222,15 +233,123 @@ from the app launch request through the first completed render title.
 | `vnmsubfp` interpreter bridges | 218,952,720 → 0 | 218,952,705 → 0 |
 | `vcmpgtfp` interpreter bridges | 218,753,493 → 218,753,479 | 218,753,475 → 218,753,481 |
 | `vlogefp` interpreter bridges | 337,812 → 337,814 | 337,812 → 337,812 |
-| Total interpreter bridges avoided | 218,968,371 | 219,510,475 |
+| Observed total interpreter bridge decrease | 218,968,371 | 219,510,475 |
 | Host instructions retired | 376.98B → 213.58B | 376.97B → 212.81B |
-| Render wall time | 17.57 s → 13.51 s | 17.53 s → 12.40 s |
+| Driver launch-to-return wall time | 17.57 s → 13.51 s | 17.53 s → 12.40 s |
 | Guest-reported render time | 10.6 s → 5.8 s | 10.6 s → 5.8 s |
 
 Both pairs and the forced opcode-4 oracle produced canvas SHA-256
 `bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` with clean
-DSErr and powerdown. One-minute host load ranged from 2.20 to 2.97 across the
-paired phase endpoints. The render-title poll was scheduled every 0.5 s.
+DSErr and powerdown. One-minute host load ranged from 2.20 to 2.97 and
+five-minute load from 2.60 to 2.77 across the paired phase endpoints. The driver
+wall interval includes Finder/UI activity, polling and the phase start/stop RPCs
+and receipt writes. The guest title values are independent. The render-title poll
+was scheduled every 0.5 s.
+
+### Expanded G4 vector FP lowering
+
+The expanded build adds non-record `vcmpgtfp` (VX XO 710) and `vrsqrtefp`
+(VX XO 330). The comparison applies the shared VSCR[NJ] source flush before A
+lanes are compared with B lanes by `FCMGT`. Unordered or equal lanes produce zero,
+and `vcmpgtfp.` still runs through the interpreter for its CR6 update.
+`vrsqrtefp` follows the interpreter's binary32 square root and binary32 division,
+including the rounded intermediate. Its NJ source flush retains the sign of
+zero and the finite nonzero reciprocal roots stay in the normal range.
+Run `make -C SheepShaver test-vnmsubfp-fused test-vcmpgtfp-native test-vrsqrtefp-native`
+for independent exact-result and executed-route checks.
+
+Both expanded workloads ran on an Apple M5 with macOS 27.0 using loaded build
+`macho-loaded-v1:207dca3679896461ff047c70330f68d1c6f58bc849e061cc88ac3328c0aaa0d1`
+from base `1ae7bdd62df3`. Both used the lightweight phase ledger, ROM v02.28,
+256 MiB Coherent Memory and Mac OS 9.2.2 with guest VM started. Exclusive order
+for each workload was control 1, native 1, control 2, native 2, then the
+`vnmsubfp`-only work-count sample and the forced opcode-4 correctness oracle.
+
+**VERIFIED, expanded iTunes 2.0.4.** Each arm used a private clone of the
+same installed seed and encoded the same 30-second Audion fixture at 160 kbps.
+
+| Encode window | Pair 1, all three off → on | Pair 2, all three off → on |
+|---|---:|---:|
+| `vnmsubfp` bridges | 46,250,182 → 0 | 46,250,197 → 0 |
+| `vrsqrtefp` bridges | 25,789,346 → 0 | 25,789,353 → 0 |
+| Observed total bridge decrease | 72,131,130 | 72,110,127 |
+| Host instructions retired | 181.36B → 130.13B | 181.58B → 130.45B |
+| Choose-to-completion wall time | 9.15 s → 7.69 s | 8.89 s → 7.51 s |
+
+Across paired phase endpoints, one-minute load ranged from 1.89 to 3.48
+and five-minute load from 2.29 to 2.86. Median completion-poll intervals
+ranged from 0.60 s to 0.63 s across the four paired arms.
+The `vnmsubfp`-only arm had 25,789,360 reciprocal square root bridges and
+retired 146.25B host instructions. All six arms used the live fast path and
+produced the same MP3 and decoded WAV as the original qualification, including
+the forced opcode-4 oracle. DSErr and powerdown were clean.
+
+**VERIFIED, expanded Fractal Carbon 1.3.** Each arm used a private clone of the
+same installed CarbonLib 1.6 seed.
+
+| Render window | Pair 1, all three off → on | Pair 2, all three off → on |
+|---|---:|---:|
+| `vnmsubfp` bridges | 218,952,720 → 0 | 218,952,728 → 0 |
+| Non-record `vcmpgtfp` bridges | 218,753,522 → 0 | 218,753,507 → 0 |
+| Observed total bridge decrease | 438,267,138 | 437,661,043 |
+| Host instructions retired | 378.16B → 89.66B | 377.26B → 88.48B |
+| Host wall time from applied start to title | 17.48 s → 8.45 s | 17.29 s → 8.34 s |
+| Driver launch-to-return wall time | 18.15 s → 9.12 s | 17.96 s → 9.01 s |
+| Guest-reported render time | 10.9 s → 2.3 s | 11.0 s → 2.3 s |
+
+The `vnmsubfp`-only arm had 218,753,482 comparison bridges and retired 213.34B
+host instructions. All six arms used the live fast path and produced the same
+canvas as the original qualification, including the forced opcode-4 oracle.
+DSErr and powerdown were clean. Across the paired endpoints, one-minute load
+ranged from 3.02 to 3.79 and five-minute load from 3.19 to 3.39. The host
+wall window ends before the stop RPC and its receipt writes. The title
+poll was scheduled every 0.5 s.
+
+The maintainer-local expanded receipts and per-arm summaries are under
+`/Users/Shared/macemu/dumps/altivec-fp-3828-rn0fB6/`.
+
+#### Reproducing the phase measurements
+
+Use the `newworld-e2e-v0228` profile, G4, 256 MiB Coherent Memory, and an
+installed Mac OS 9.2.2 seed with guest VM started. Keep each writable image
+private and start each arm from a fresh clone of the same stopped seed. Match the
+loaded build ID from the slot launch receipt and bind each driver's live
+emulator PID, start and run directory to the boot and shutdown receipts.
+Use `ns-boot-lock.sh exclusive --measurement` with `NS_JIT_PHASE_LEDGER=1` and
+`NS_ALTIVEC_FALLBACK_CENSUS=1`. Require the fast path's `LIVE` exit receipt.
+
+- **iTunes 2.0.4:** Use the installed app and the same 30-second Audion AIFF.
+  At 160 kbps MP3, start the phase immediately before Choose. Require a live
+  conversion banner and stop at the first observation of the completed second
+  song, with a 1:00 total time and the conversion banner cleared. Check the
+  extracted MP3 and its non-silent decoded WAV.
+- **AltiVec Fractal Carbon 1.3:** Use the same app disc, CarbonLib 1.6 and the
+  installed system seed. Start before the Finder launch action and stop at the
+  first elapsed-time/MegaFlops title. Hash the raw RGB canvas cropped to
+  `(4, 42, 636, 440)`. Keep the title-reported time distinct from host timestamps.
+- **Routes and scoring:** The expanded control sets `NS_JIT_SKIP_VAO=47` and
+  `NS_JIT_SKIP_VXO=330,710`. The expanded native arm uses the default routes. A
+  separate `NS_JIT_SKIP_OPC=4` run checks output parity. Join census samples to
+  the CPU-applied profile START and STOP epochs, require valid host retired
+  instruction samples and reconcile complete ranked counts before treating
+  an absent form as zero. Require exact output parity, clean DSErr and Cuda
+  powerdown. Compare elapsed time within the same load and sampling context.
+
+| Input or output identity | SHA-256 |
+|---|---|
+| iTunes stopped installed seed | `a871ff4d643418cce5d7a3a04aa1cc3168b377689d7418066797960bf88bd73f` |
+| iTunes staged ATAPI disc | `56edebc459459f1882d7ab8066f2f3b1594e30cb5b6408ee90f68f457c54bf50` |
+| Audion AIFF fixture | `ad32163b8c6d4881831ada077713611b8b763e1a4a9fec88e5bc9594874ee908` |
+| iTunes MP3 output | `d8d3cbd0e53aa4b3951c18e09e2759a8c001af6c7ccd46332d7c9971171d9682` |
+| iTunes decoded WAV | `0fca44df7196a92878e2ce80edaec080fa176d653486deaf3f2e684098304d81` |
+| Fractal stopped CarbonLib 1.6 seed | `634509be4ca51a684e560ddf5d79ee84a91e18868a4cf3e58e357a104fdf5a9b` |
+| Fractal staged ATAPI disc | `5fbab0fb7c21fd123e96e21fdea597ab2750327fd2e3b115c95c46f5efb0f577` |
+| Fractal RGB canvas output | `bcbc5cad5ee391e01240ead3ecff49eaf6b4e24748a46d16ab1e2f29b43fc098` |
+
+Fixed-input video profiling remains open in [#3828](https://github.com/khawkins98/NewSheep/issues/3828).
+Final Cut Pro 3 installation media was unavailable. The available app seeds had
+QuickTime Player, and a separate DV playback probe provided code attribution
+with playback progress still unmeasured.
 
 ## Roadmap ties
 - **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild

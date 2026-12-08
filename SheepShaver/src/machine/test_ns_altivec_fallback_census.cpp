@@ -63,9 +63,9 @@ static void test_inventory_completeness_and_routes()
 	}
 	/* Keep the route totals in the NS_ALTIVEC_FALLBACK_CENSUS index in sync. */
 	assert(NS_ALTIVEC_FORM_COUNT == 172);
-	assert(by_route[NS_ALTIVEC_ROUTE_EXPLICIT] == 41);
+	assert(by_route[NS_ALTIVEC_ROUTE_EXPLICIT] == 39);
 	assert(by_route[NS_ALTIVEC_ROUTE_IMPLICIT] == 24);
-	assert(by_route[NS_ALTIVEC_ROUTE_NATIVE_FORCED] == 107);
+	assert(by_route[NS_ALTIVEC_ROUTE_NATIVE_FORCED] == 109);
 }
 
 static void test_route_classification_and_vxr_record_split()
@@ -74,6 +74,12 @@ static void test_route_classification_and_vxr_record_split()
 
 	const int i_vnmsubfp = find_form_index("vnmsubfp");
 	assert(i_vnmsubfp >= 0 && t[i_vnmsubfp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+	const int i_vcmpgtfp = find_form_index("vcmpgtfp");
+	assert(i_vcmpgtfp >= 0 && t[i_vcmpgtfp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+	const int i_vcmpgtfp_rc = find_form_index("vcmpgtfp.");
+	assert(i_vcmpgtfp_rc >= 0 && t[i_vcmpgtfp_rc].route == NS_ALTIVEC_ROUTE_IMPLICIT);
+	const int i_vrsqrtefp = find_form_index("vrsqrtefp");
+	assert(i_vrsqrtefp >= 0 && t[i_vrsqrtefp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
 
 	/* Explicit fallbacks */
 	const int i_vaddubs = find_form_index("vaddubs");

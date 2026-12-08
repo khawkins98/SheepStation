@@ -846,7 +846,7 @@ p("av_vlogefp_nj1_neg_input",nj_explog(458,_LOG_NEG_SUB,0x10000),"vlogefp NJ=1: 
 # architectural error bound, but the current harness compares exact REGDUMPs.
 _F_EST=[0x40400000,0x40A00000,0x41200000,0x3F000000] # 3,5,10,0.5
 p("exp_vrefp_finite", _lw4fv(1,_F_EST)+[vx(2,0,1,266)]+grab4(), "vrefp finite non-powers: characterize exact interpreter/JIT mismatch")
-p("exp_vrsqrtefp_finite", _lw4fv(1,_F_EST)+[vx(2,0,1,330)]+grab4(), "vrsqrtefp finite non-powers: characterize exact interpreter/JIT mismatch")
+p("exp_vrsqrtefp_finite", _lw4fv(1,_F_EST)+[vx(2,0,1,330)]+grab4(), "vrsqrtefp finite non-powers: exact interpreter/JIT parity")
 # vcmpequw. RECORD form (Rc=1 -> vxo = 0x400|134 = 1158): native CR6
 # reduction must distinguish all true (8), all false (2), and mixed (0).
 p("av_vcmpequw_rec_true", [lis(3,0xA5A5), ori(3,0x5A5A), mtcrf_all(3), vspltisb(0,5), vx(2,0,0,1158), mfcr(5)], "vcmpequw. all-equal -> CR6=8, all other seeded CR fields preserved")
@@ -2022,7 +2022,7 @@ def fp_compare_cases():
                         target = vx(vd, a, b, xo + 1024 * record)
                         final_cr = (cr & ~0xf0) | (field << 4) if record else cr
                         suffix = '_record' if record else ''
-                        native = (op == 'vcmpgefp' and not record)
+                        native = op in ('vcmpgefp', 'vcmpgtfp') and not record
                         yield dict(name=f'av_fp_compare_{op}{suffix}_{alias}_{profile}_{vscr:x}',
                                    op=op + ('.' if record else ''), default_bridge=not native,
                                    skip_env='NS_JIT_SKIP_VXO' if native else None,
@@ -2496,8 +2496,11 @@ def vector_estimate_cases():
                             else:
                                 del case['expected'][gpr]
                                 bounds[gpr] = value
+                        native = op == 'vrsqrtefp'
                         yield dict(name=f'av_fp_estimate_{op}_{profile}_{vb}_{vscr:x}',
-                                   op=op, default_bridge=True, bounds=bounds, **case)
+                                   op=op, default_bridge=not native, bounds=bounds,
+                                   skip_env='NS_JIT_SKIP_VXO' if native else None,
+                                   skip_value=xo if native else None, **case)
 
 
 FP_ESTIMATE_CASES = list(vector_estimate_cases())

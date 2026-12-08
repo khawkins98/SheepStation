@@ -1215,7 +1215,14 @@ test-vnmsubfp-fused: build-ss
 		$(CXX) -std=c++11 -O2 -I./src/kpx_cpu/include -I./src/kpx_cpu/src \
 		-o "$$tmpdir/test-vnmsubfp-fused" jit-test/test-vnmsubfp-fused.cpp && \
 		"$$tmpdir/test-vnmsubfp-fused"
-	@python3 jit-test/run-vnmsubfp-native.py
+	@python3 jit-test/run-vector-fp-native.py vnmsubfp
+
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native
+test-vcmpgtfp-native: build-ss
+	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
+test-vrsqrtefp-native: build-ss
+	@python3 jit-test/run-vector-fp-native.py vrsqrtefp
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss
