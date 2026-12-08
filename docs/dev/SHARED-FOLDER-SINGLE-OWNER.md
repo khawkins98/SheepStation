@@ -1,7 +1,10 @@
-# Shared Folder single-driver experiment
+# Shared Folder single-driver mode
 
-`NS_EXTFS_SINGLE_DISK_OWNER=1` is an **off-by-default experiment**, not an enabled
-Shared Folder repair. Its target is the supported NewWorld v02.28 ROM with detected
+The standalone engine keeps `NS_EXTFS_SINGLE_DISK_OWNER` **off by default**.
+The SheepStation app launch path now enables `NS_EXTFS_SINGLE_DISK_OWNER=1` for
+qualified installed native-separate Coherent 9.2.2/v02.28 shared-folder boots;
+live default-path acceptance is to be verified on the rebuilt app. Its target is
+the supported NewWorld v02.28 ROM with detected
 Mac OS 9.2.2, a configured shared folder, the existing supplementary classic driver
 already armed, and the unit-62 policy enabled. Other configurations keep their
 existing paths. An unresolved system version waits before either installer publishes.
@@ -55,10 +58,9 @@ The later [deletion guard](EXTFS-DELETE-OPEN-GUARD.md) passed private GUI
 Save/close/reopen, Restart/readback and normal Power with exact host bytes. The
 [controlled VM-on oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix)
 also passed seven fork-deletion cases on each of Unix and startup Work. The
-guest-saved VM-off arm subsequently passed the same 14 cases. Automatic app
-opt-in and the complete current code gate remain unmeasured. The corrected BF5
-ordinary default still showed Finder quitting before input in trial N. These
-results do not enable the switch.
+guest-saved VM-off arm subsequently passed the same 14 cases. The corrected BF5
+ordinary default still showed Finder quitting before input in trial N. Live
+default-path acceptance on the rebuilt app remains to be verified.
 
 Trap checks follow Apple's [Memory Manager, pp. 2-36--2-38](https://developer.apple.com/library/archive/documentation/mac/pdf/Memory/Memory_Manager.pdf#page=34)
 and [Device Manager, pp. 1-57 and 1-84--1-85](https://developer.apple.com/library/archive/documentation/mac/pdf/Devices/Device_Manager.pdf#page=82):
@@ -68,3 +70,37 @@ nonzero upper words are valid and covered. The DCE must span through its refnum,
 retain the read/write/control/status and lock capabilities, remain open, use a
 direct driver pointer and name -63. The periodic-action and active bits may change.
 The low reserved flag bits are not treated as an ownership contract.
+
+## App launch policy
+
+The SheepStation app launch path derives a boot-only value after resolving the
+actual ROM and enforcing this Mac's prefs. It generates
+`NS_EXTFS_SINGLE_DISK_OWNER=1` only for a Coherent, installed native-separate
+Mac using the 9.2.2 target contract (including historical Macs with a missing or
+empty optional target), with a resolved v02.28 ROM matching the final ROM
+environment, exactly one active Shared Folder preference, and the existing
+classic/unit-62 policies enabled. Startup Work and an empty Work backend use the
+same path. Disconnecting Shared Folder removes the generated opt-in on the next
+launch; reconnecting derives it again.
+
+A supplied per-launch value wins over an inherited parent value, which wins over
+the eligible app default. Explicit `0` and even an explicit empty value remain
+opt-outs, and an empty per-launch `NS_M18_DISK_CLASSIC` or
+`NS_EXTFS_DISK_UNIT62` value falls through to the inherited parent environment
+that the child process receives. The winner appears once in the wrapper
+arguments after `--`. The app does not generate this value for preflight,
+installer, target-pending, source-only, combined-disk, New Classic, OldWorld, or
+other ROM/declared OS paths. The standalone engine remains default-off, and any
+explicit opt-in remains subject to the engine's own detected-OS and ownership
+checks.
+
+The seven `shared_owner_app_*` Rust tests in `SheepStation/src-tauri/src/main.rs`
+inspect the actual production `Command` arguments and environment, with injected
+parent values instead of mutating the test process environment. They cover
+connection changes, empty and startup Work, opt-out precedence (including empty
+overrides and inherited policy fallthrough), contradictory policies, and
+excluded launch paths. Missing/empty historical targets retain the existing
+9.2.2-only compatibility contract; malformed and explicit 9.2.1 targets remain
+excluded. This does not infer the installed OS from the ROM or Mac name: the
+engine still requires the actual guest `SYSV` 9.2.2 guard. Live default-path
+GUI/Restart acceptance is to be verified on the rebuilt app.
