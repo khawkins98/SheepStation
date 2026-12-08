@@ -179,6 +179,37 @@ static void test_hid_report_dma_transaction(void)
 		CHECK(u.td_naks == 1 && u.tds_completed == 2);
 		CHECK(memcmp(&mouse, &expected, sizeof mouse) == 0);
 		CHECK(g_dma[buffer - g_dma_base] == 0xa5);
+
+		if (failure == -1) {
+			// An overflowed queue can drain to its current state. The next quiet
+			// NAK clears needs_convergence even though it emits no report. Losing
+			// that maintenance would cause the following rapid click to overflow
+			// again and disappear without ever reaching the guest.
+			const uint64_t reports_before = mouse.reports_sent;
+			for (unsigned edge = 0; edge < MOUSE_BUTTON_QUEUE_CAPACITY + 2; ++edge)
+				usb_hid_mouse_buttons(&mouse, edge % 2 == 0 ? 1 : 0);
+			CHECK(mouse.button_queue.needs_convergence && mouse.button_queue.current == 0);
+			auto poll_buttons = [&]() {
+				memset(g_dma + buffer - g_dma_base, 0xa5, 3);
+				put_td(TD0, 0x03140000u, buffer, tail, buffer + 7u);
+				put_ed(ed_control, TD0, tail, 0);
+				UsbOhciFrameTick(&u);
+				return g_dma[buffer - g_dma_base];
+			};
+			for (unsigned edge = 0; edge < MOUSE_BUTTON_QUEUE_CAPACITY; ++edge)
+				CHECK(poll_buttons() == (edge % 2 == 0 ? 1 : 0));
+			CHECK(mouse.button_queue.count == 0 && mouse.button_queue.needs_convergence);
+			CHECK(poll_buttons() == 0xa5); // no DMA on the quiet NAK
+			CHECK(!mouse.button_queue.needs_convergence);
+			CHECK(mouse.reports_sent == reports_before + MOUSE_BUTTON_QUEUE_CAPACITY);
+			const uint64_t dropped_before = mouse.button_queue.overflow_dropped;
+			usb_hid_mouse_buttons(&mouse, 1);
+			usb_hid_mouse_buttons(&mouse, 0);
+			CHECK(poll_buttons() == 1);
+			CHECK(poll_buttons() == 0);
+			CHECK(mouse.button_queue.overflow_dropped == dropped_before);
+			CHECK(mouse.reports_sent == reports_before + MOUSE_BUTTON_QUEUE_CAPACITY + 2);
+		}
 	}
 }
 

@@ -9,6 +9,9 @@ Endpoint 1 now generates against a copy of `UsbHidMouse` and commits that copy o
 after the report-buffer write succeeds. The existing OHCI region lock already
 excludes concurrent host-input mutations. This bounds the transaction to report
 buffer DMA; it does not add rollback for subsequent TD/ED completion writeback.
+Quiet NAKs still commit queue maintenance, such as clearing an exhausted overflow
+convergence flag, because they attempt no report-buffer DMA. Discarding that state
+would make subsequent rapid clicks disappear under a stale overflow flag.
 
 `test_dev_usb_ohci` covers first-page failure, partial write followed by second-page
 failure, retry, rapid Down/Up preservation, clamped-motion carry, complete healthy

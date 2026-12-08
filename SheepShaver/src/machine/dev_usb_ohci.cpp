@@ -269,7 +269,12 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 		// uses to retire absolute corrections. Producers share the OHCI region lock.
 		UsbHidMouse staged = *m;
 		int n = usb_hid_mouse_report(&staged, buf, (int)len);
-		if (n == 0) return TD_NAK;
+		if (n == 0) {
+			// A quiet report can retire overflow-convergence bookkeeping. No DMA
+			// is attempted on NAK, so preserve that normal queue maintenance.
+			*m = staged;
+			return TD_NAK;
+		}
 		if (!td_buffer_access(u, cbp, be, buf, (size_t)n, 1)) return TD_BAD;
 		*m = staged;
 		*actual = (size_t)n;
