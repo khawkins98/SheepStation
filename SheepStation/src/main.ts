@@ -1984,7 +1984,8 @@ function renderBootMediaStatus(): string {
   const creating = wizardState.targetDiskMode === "create";
   if (!wizardState.mediaDetail) return bootMediaPrompt(creating);
   if (wizardState.mediaReady === false) {
-    const refusal = describeMediaRefusal(wizardState.mediaDetail);
+    const refusal = describeMediaRefusal(wizardState.mediaDetail,
+      wizardState.targetDiskMode === "existing" ? "import" : "installer");
     return `<strong>${escapeHtml(refusal.headline)}</strong>
       <p class="media-refusal__guidance">${escapeHtml(refusal.guidance)}${refusal.linkGuide
         ? ` <a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Which installer works?</a>`

@@ -2530,6 +2530,14 @@ fn import_native_system_disk(
             );
         }
         inspect_native_system_disk(&staged)?;
+        // Clone/copy retains the original's read-only mode. Change only the owned
+        // stage, then prove the writable backend contract before publishing it.
+        let mut permissions = fs::metadata(&staged).map_err(|e| e.to_string())?.permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        fs::set_permissions(&staged, permissions)
+            .map_err(|e| format!("Could not make the VM-owned system copy writable: {}", e))?;
+        OpenOptions::new().read(true).write(true).open(&staged)
+            .map_err(|e| format!("The VM-owned system copy is not writable: {}", e))?;
         fs::rename(&staged, &destination)
             .map_err(|e| format!("Could not publish the managed system disk: {}", e))?;
         Ok(())
@@ -8578,48 +8586,59 @@ mod tests {
 
     #[test]
     fn native_newworld_import_copies_validates_and_records_provenance() {
-        with_temp_dir(|dir| {
-            let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
-            std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
-            let source = writable_ata_fixture(dir, "Imported System");
-            let before = disk_sha256(&source).unwrap();
-            let mut req = sample_request();
-            req.machine_target = "newworld".to_string();
-            req.os_target = "macos922".to_string();
-            req.disk_mode = "existing".to_string();
-            req.disk_path = String::new();
-            req.target_disk_mode = "existing".to_string();
-            req.target_disk_path = source.to_string_lossy().into_owned();
-            req.storage_topology.clear();
-            req.confirmed_full_copy = true;
+        for force_full_copy in [false, true] {
+            with_temp_dir(|dir| {
+                let sheep_cli =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
+                let fixture = writable_ata_fixture(dir, "Imported System");
+                let source = dir.join("Installed Mac Ω with spaces.dsk");
+                fs::rename(fixture, &source).unwrap();
+                fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+                let before = disk_sha256(&source).unwrap();
+                let mut req = sample_request();
+                req.machine_target = "newworld".to_string();
+                req.os_target = "macos922".to_string();
+                req.disk_mode = "existing".to_string();
+                req.disk_path = String::new();
+                req.target_disk_mode = "existing".to_string();
+                req.target_disk_path = source.to_string_lossy().into_owned();
+                req.storage_topology.clear();
+                req.confirmed_full_copy = true;
 
-            let profile = create_profile(&req).unwrap();
-            let managed = PathBuf::from(profile.system_disk.as_ref().unwrap());
-            assert!(managed.starts_with(vm_dir_for(&profile.id)));
-            assert_ne!(
-                managed.canonicalize().unwrap(),
-                source.canonicalize().unwrap()
-            );
-            assert_eq!(disk_sha256(&managed).unwrap(), before);
-            assert_eq!(disk_sha256(&source).unwrap(), before);
-            assert_eq!(
-                profile.disk_paths,
-                vec![managed.to_string_lossy().into_owned()]
-            );
-            assert_eq!(profile.installer_media, None);
-            assert_eq!(
-                profile.newworld_boot_role.as_deref(),
-                Some(NEWWORLD_BOOT_TARGET_PENDING)
-            );
-            let provenance = profile.system_disk_import.unwrap();
-            assert_eq!(provenance.source_sha256, before);
-            assert_eq!(provenance.volume, "Imported System");
-            assert!(
-                provenance.copy_method == "copy-on-write clone"
-                    || provenance.copy_method == "full copy"
-            );
-        });
+                *TEST_FORCE_CLONE_ERROR.lock().unwrap() = force_full_copy;
+                let created = create_profile(&req);
+                *TEST_FORCE_CLONE_ERROR.lock().unwrap() = false;
+                let profile = created.unwrap();
+                let managed = PathBuf::from(profile.system_disk.as_ref().unwrap());
+                assert!(managed.starts_with(vm_dir_for(&profile.id)));
+                assert_ne!(
+                    managed.canonicalize().unwrap(),
+                    source.canonicalize().unwrap()
+                );
+                assert_eq!(disk_sha256(&managed).unwrap(), before);
+                assert_eq!(disk_sha256(&source).unwrap(), before);
+                assert_eq!(fs::metadata(&source).unwrap().permissions().mode() & 0o777, 0o444);
+                assert_ne!(fs::metadata(&managed).unwrap().permissions().mode() & 0o200, 0);
+                OpenOptions::new().read(true).write(true).open(&managed).unwrap();
+                assert_eq!(
+                    profile.disk_paths,
+                    vec![managed.to_string_lossy().into_owned()]
+                );
+                assert_eq!(profile.installer_media, None);
+                assert_eq!(
+                    profile.newworld_boot_role.as_deref(),
+                    Some(NEWWORLD_BOOT_TARGET_PENDING)
+                );
+                let provenance = profile.system_disk_import.unwrap();
+                assert_eq!(provenance.source_sha256, before);
+                assert_eq!(provenance.volume, "Imported System");
+                #[cfg(target_os = "macos")]
+                assert_eq!(provenance.copy_method, if force_full_copy { "full copy" } else { "copy-on-write clone" });
+                #[cfg(not(target_os = "macos"))]
+                assert_eq!(provenance.copy_method, "full copy");
+            });
+        }
     }
 
     #[test]

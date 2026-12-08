@@ -20,6 +20,25 @@ const STORAGE_PROBE_ERROR =
 
 describe("describeMediaRefusal", () => {
   it.each([
+    "sheep: unusable launch storage: target is not writable: /Imported Ω.dsk (Permission denied)",
+    NOT_HFS,
+    WRONG_ROM,
+    STORAGE_PROBE_ERROR,
+  ])("keeps import refusal context and actual detail: %s", (raw) => {
+    const r = describeMediaRefusal(raw, "import");
+    expect(r.headline).toContain("system disk for import");
+    expect(r.guidance).toContain("original file has not been changed");
+    expect(r.guidance).not.toContain("install CD");
+    expect(r.linkGuide).toBe(false);
+    expect(r.mechanism).toBe(describeMediaRefusal(raw).mechanism);
+  });
+  it("gives copy-capacity guidance for imports", () => {
+    const r = describeMediaRefusal("Import refused: worst-case copy plus safety headroom requires 4 GiB", "import");
+    expect(r.headline).toContain("free space to copy");
+    expect(r.guidance).toContain("Free up space");
+    expect(r.linkGuide).toBe(false);
+  });
+  it.each([
     "sheep: timed out resolving profile 'newworld-native-product-v0228' after 60s",
     "sheep: could not resolve profile 'newworld-native-product-v0228': unavailable",
     "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",

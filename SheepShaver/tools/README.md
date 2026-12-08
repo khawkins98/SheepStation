@@ -420,6 +420,13 @@ secondary ATA and USB mass-storage image overrides also require an explicit prof
 Ordinary launches use this checkout's measured engine and their typed storage roles;
 diagnostic observer variables remain available.
 
+For SheepStation's copy-before-use import, `sheep preflight --import-source DISK`
+checks a readable ATA/APM system image with an unlocked system partition, retaining
+the ROM and profile checks. This selector is preflight-only and cannot be passed to
+`boot` or combined with launch storage. A host read-only original is valid input;
+the app verifies its managed copy and makes only that copy writable before publishing
+it. Ordinary `--system`, `--target` and `--exchange` still require writable files.
+
 The actual launch/lease explicitly declares the one selected family cache key and one
 `NS_SHEEP_BOOT_ROM_BINDING_B64` token, bounded to
 16 KiB. Its URL-safe base64 decodes to JSON schema `standalone-media-rom/1`: `role`,

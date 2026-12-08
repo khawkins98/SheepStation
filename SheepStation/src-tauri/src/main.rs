@@ -1628,19 +1628,45 @@ fn check_system_disk_preformat(path: String) -> vm::SystemDiskPreformatCheck {
     vm::check_system_disk_preformat(&path)
 }
 
+fn build_system_import_preflight_command(
+    sheep: &str,
+    emulator: &str,
+    source: &str,
+    env_vars: &HashMap<String, String>,
+) -> Result<Command, String> {
+    // The original is input to a copy, never a launch backend. There is deliberately
+    // no action parameter: this source role must not create a boot command.
+    let mut command = build_native_newworld_command(
+        "preflight", sheep, emulator, None, None, None, None, None, Some(env_vars),
+    )?;
+    command.args(["--import-source", source]);
+    Ok(command)
+}
+
 #[tauri::command]
 fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) -> Result<vm::ImportPlan, String> {
     let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
         Some(rom) => resolve_rom_file(rom)?,
         None => resolve_media_rom(&path)?,
     };
-    run_native_newworld_preflight(
-        None,
-        None,
-        Some(&path),
-        None,
-        Some(&media_rom_env(&binding)?),
+    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
+    let emulator = find_emulator_binary()?;
+    let mut command = build_system_import_preflight_command(
+        &sheep,
+        &emulator,
+        &path,
+        &media_rom_env(&binding)?,
     )?;
+    let check = command
+        .output()
+        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
+    if !check.status.success() {
+        return Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        ).trim().to_string());
+    }
     vm::import_plan(&path)
 }
 
@@ -9666,6 +9692,24 @@ mod main_tests {
             "runtime_optical_media": "/other.iso"
         }));
         assert_eq!(super::media_rom_source(&profile).unwrap(), "/combined.dsk");
+    }
+
+    #[test]
+    fn system_import_preflight_preserves_source_role_and_rom_environment() {
+        let source = "/readonly/Installed Mac Ω with spaces.dsk";
+        let vars = HashMap::from([
+            ("NS_SHEEP_ROM_NEWWORLD_922".into(), "/admitted.rom".into()),
+        ]);
+        let command = super::build_system_import_preflight_command(
+            "/sheep", "/owned-engine", source, &vars,
+        ).unwrap();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["preflight", "--profile", "newworld-native-product-v0228", "--import-source", source]);
+        let env: HashMap<_, _> = command.get_envs().filter_map(|(key, value)| {
+            value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        }).collect();
+        assert_eq!(env.get("NS_SLOT_BINARY").map(String::as_str), Some("/owned-engine"));
+        assert_eq!(env.get("NS_SHEEP_ROM_NEWWORLD_922").map(String::as_str), Some("/admitted.rom"));
     }
 
     #[test]

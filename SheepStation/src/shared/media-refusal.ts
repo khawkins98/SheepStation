@@ -37,8 +37,22 @@ const CLI_PREFIX = /^sheep\s+[a-z-]+(?:\s+[a-z-]+)?\s*:\s*/i;
 const WANT_922 =
   "Choose the universal Mac OS 9.2.2 install CD image (.iso, .toast, .cdr or .dmg).";
 
-export function describeMediaRefusal(raw: unknown): MediaRefusal {
+export function describeMediaRefusal(raw: unknown, context: "installer" | "import" = "installer"): MediaRefusal {
   const mechanism = String(raw ?? "").replace(CLI_PREFIX, "").trim() || "No detail was reported.";
+
+  // Import checks describe a readable original and a future managed copy. Installer
+  // advice would misidentify both the user's task and a host permission failure.
+  if (context === "import") {
+    const capacity = /Free space.*before importing|worst-case copy plus safety headroom/i.test(mechanism);
+    return {
+      headline: capacity ? "There is not enough free space to copy this system disk."
+        : "SheepStation couldn't finish checking this system disk for import.",
+      guidance: capacity ? "Free up space on this computer, then try importing again."
+        : "The original file has not been changed. Check the detail below before retrying; SheepStation needs to read the source and create a writable copy in its library.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
 
   // Launcher setup can fail after ROM discovery succeeded. Keep those failures separate
   // from media refusals so a valid installer does not send the user hunting for another ISO.
