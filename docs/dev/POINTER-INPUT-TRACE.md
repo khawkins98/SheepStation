@@ -80,5 +80,8 @@ actual OHCI report DMA tests (376 checks), unchanged HID tests (146 checks), hos
 input tests, NewWorld reset tests, MMIO pinned-lock lifetime/absence/busy tests (123 checks), and the actual
 Unix route/sampler/deferred-logger fixture passed. The ordinary emulator linked
 successfully as dirty-worktree compile feedback. That binary was not booted and
-is not an accepted runtime candidate. A frozen reviewed candidate and live native
-input comparison remain required. No pointer behavior fix is included.
+is not an accepted runtime candidate. The later reviewed `dbbea755` package was
+built, hash-verified and used for the informed GUI J trial. Native trace data was
+collected there; its motion-commit comparison and timing cost remain unmeasured
+pending analysis. See the [follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
+No pointer behavior fix is included.

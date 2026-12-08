@@ -27,7 +27,10 @@ Work, Restart or the ordinary app workflow.
 
 The newer prototype and its bounded results are recorded below and in
 [Shared Folder single-driver experiment](SHARED-FOLDER-SINGLE-OWNER.md).
-Its complete branch-tip gates and ordinary-app acceptance are still pending.
+Its complete branch-tip gate has not passed: the `dbbea755` run ended 14/15
+after a test-fixture compilation failure. The separate repair passed all 27 host
+tests. Ordinary-app Shared Folder saving still fails; the later trace below
+records creation, writing and removal of the expected file.
 
 This follows the [overnight campaign](APP-OVERNIGHT-STRESS-2026-12-07.md).
 The user authorized independent red-team review, further fixes and confirmation
@@ -615,9 +618,151 @@ buffer checks. The latter still leaves real guest page permissions unmeasured.
 The complete code gate must be rerun on the repaired checkpoint before live
 qualification. No new guest was started during this gate/build cycle.
 
-The prepared post-Finder control remains PLAN-only. It requires the exact
+At that checkpoint, the prepared post-Finder control was PLAN-only. It required the exact
 qualified source/package/lease and a fresh owned copy, then joins actual
 Create/Open/Write/Close results with exact host bytes. A separate informed GUI
 save will still be needed; neither a named document nor a probe substitutes for
 that workflow. The public Shared Folder path and app-side enablement remain
 unchanged while the experimental switch is disabled.
+
+## Matching package and final host-fixture repair
+
+The complete `dbbea755` package passed verification, including all seven helper
+forks and preservation of all 66 recorded earlier artifacts. Root independently
+matched both executable SHA-256 values. The engine is
+`16cb8483367a33988a6bf51ab6aebe7fa78a0ad80b62468714d68bc069ae3764`,
+loaded-v1 `c899a37623d001a764128c5fd61e47063013541f7b4d9bcf0a7f41639cde5254`.
+The app/native creator is
+`56962082935ab75c3712c70393df85afa1069ec4a46f1469f71097ff2589cb5a`.
+SDL3, JIT, VDE and SheepSSL are enabled; VNC is absent. The package remains
+ad-hoc signed, unnotarized and unpublished, with the recorded unverified source
+offer override. These build facts do not establish GUI acceptance.
+
+The canonical `task-observer` transaction at clean `dbbea755` **FAILED 14/15**.
+Its tool aggregate passed 2985 tests, with 19 skipped subcases unmeasured.
+Build, machine, docs, lint and link stages passed. Plain authoritative JIT
+passed **1463/1463, zero failures, score 100**. Its separate instruction-count
+comparison had 1458 matching cases and five declared different-stream exclusions.
+Offline E2E passed **5105**, with **28 skipped**. The final host stage passed
+26 tests and failed to compile one extracted reset fixture: it lacked the new
+save-trace definitions. The reset assertions did not run in that failed case.
+Portable-machine and ROM-plan checks were deferred to CI and remain locally
+unmeasured. The five machine advisory FAIL lines were inspected: the existing
+partial ATA command trajectories and unsuccessful alternative mapping attempts.
+No additional unexpected failure was found.
+
+The fixture-only repair is `60462fa5` followed by `d95126cc`. It retains the
+actual reset body and all previous ADB/ExtFS assertions. Disabled tracing must
+make no stop call; enabled tracing must stop exactly once with reason `restart`.
+The normal complete host target at clean `d95126cc` passed **all 27 original
+selected IDs** in 84.47 seconds, with normal measurement/shared-lock admission.
+Root reviewed the complete 20-line change and verified that every other tracked
+path, mode and blob matches `dbbea755`. This separate success does not turn the
+original complete gate into a pass. A complete gate at the repair tip is
+**UNMEASURED**. The failed transaction and all raw artifacts are preserved in
+the private `gate-dbbea755/` packet.
+
+Before the live diagnostics, Astra and an independent reviewer checked a new
+private admission procedure. It binds the original failed receipt, the exact
+fixture repair and full 27-case host rerun, and the original clean `dbbea755`
+tooling/package identities. It does not certify a branch or permit promotion.
+The original full-PASS coordinators remain unchanged and refuse the failed gate.
+The final bundled code still requires its applicable complete gate.
+
+## Informed GUI save trial J
+
+This was an informed diagnostic trial, not another fresh-participant session.
+Root launched the verified package as app PID 29367 with explicit owner, save,
+pointer and existing host-input diagnostic flags. Through the UI, Root duplicated
+the stopped I Mac, named the copy **Save Trace J**, and selected a new owned
+`shared-j-dbbea755` host folder containing the unchanged 50-byte host seed.
+Settings showed Standard graphics, 256 MB, no Work Disk and no CD. The duplicate
+received its own system image and fresh native PRAM identity.
+
+Guest PID 38280, wrapper 38111 and
+`/tmp/ss-slots/slot0/runs/20261208-141536.38111` were bound by the exact lease,
+process births, app ancestry, executable identities, effective media/prefs and
+owner generation before and after each diagnostic operation. The installed
+9.2.2/v02.28 guest on its private `restored-1796691804-2f5395d8.dsk` copy used
+guest-controlled **started VM**, Standard graphics and 256 MB. Unix appeared
+without a Work volume. Root opened the host seed in
+SimpleText, created a blank document and visually verified `J-20261208-UNIX`.
+
+After the Save dialog drew, Root armed nonce 3979315733 for leaf `j`, entered
+the filename with a physical J key, chose Desktop, selected Unix and opened it.
+The first click on the Unix row did not select it; a stationary repeat did.
+Root viewed the Unix popup and seed listing before a separate Return activated
+Save. The document then showed title `j` and the expected text. The trace was
+stopped before expiry, before the later Open dialog, to isolate the save window.
+
+**Save/reopen failed.** Neither the selected host root nor a recursive host scan
+contained `j`. After closing the named document, SimpleText's Unix Open dialog
+listed only the seed. The trace gives positive operation evidence:
+
+| Call | Observed operation |
+| --- | --- |
+| 12 | HCreate resolves root `j`, item 30, and host creation succeeds. |
+| 23, 24 | HOpen data ref 506 and resource ref 514 resolve the same item. |
+| 25 | Host write to ref 506 reports 15 requested and 15 written, errno zero. |
+| 39 | HDelete resolves the same root item, host removal succeeds, and result/writeback are zero/true. |
+
+The earlier resource ref 486 was closed in call 21. No classified Close for
+506/514 appears before call 39. There were 24 mutation and eight history records,
+with no ordinary overflow, unmatched or pending records. However, **two distinct
+unknown selector types exceeded their separate capacity**. Thus this is not a
+complete absence proof or a measurement of every way an FCB can change. Exact
+fork liveness at deletion and SimpleText's reason for requesting it were not
+measured. The diagnostic did not record the file payload itself while it existed.
+
+Both independent reviewers identified a concrete handler mismatch: Apple's
+[PBHDelete contract, p. 2-189](https://developer.apple.com/library/archive/documentation/mac/pdf/Files/File_Manager.pdf#page=185)
+requires `fBsyErr` for an open file, while `fs_delete` proceeds directly to host
+removal. An isolated guard candidate is being prepared using the dispatch volume
+and resolved file ID. Its actual guest lookup, closed/open-fork deletion and GUI
+save/reopen acceptance are still pending; it is not yet a verified fix.
+
+Root cancelled the Open dialog and used the native Power → Shut Down command.
+The exact lease ended with exit zero and authentic POWERDOWN plus stable Shut
+Down confirmation. Strict `lsof` found no remaining system-image handle. All
+seven UI test Macs were stopped. The frozen private `save-trace-gui-j-dbbea755/`
+packet contains action receipts, window captures, the 220-row save trace,
+pre/post host audits, final lease/launch/prefs/log and Root's final audit.
+
+## Separate post-Finder write controls
+
+Both hidden controls used installed 9.2.2/v02.28 with guest-controlled started
+VM, Standard graphics and 256 MB, on separate fresh copies of the preserved
+`restored-1796691804-2f5395d8.dsk` baseline (SHA-256
+`f78d3844547baa98b13d1359533af0050cb59142021d03d746eac030b72f9619`).
+There was no Work volume. The first control used an empty share. It
+stopped **before arming or writing** when a metadata sample named Control Strip
+Extension after two advancing Finder samples. The sample had no modal indicator
+and readable zero DSErrCode. Normal Power ended with guest exit zero and settled
+custody; the baseline, ROM and prefs hashes stayed unchanged. Its complete
+outcome remains **UNMEASURED**, not a write failure.
+
+A separately reviewed revision required bounded pairs of advancing quiet Finder
+samples before and after arming. On a new copy, control
+`d0ce57a0e9c240c7a5f34d55093224aa` issued exactly one acknowledged guest write.
+Create/Open/Write/Close all returned zero, with **37 of 37 bytes**. The selected
+trace calls were 6/7/10/11, ref 1470, FSID 25185; both Create/Open volume
+determinations were actual full-path status 1. The stopped window had four
+mutations, no pending/unmatched/expired/overflow records and no unknown overflow.
+Root independently read the regular, single-link host file after normal Power:
+37 exact expected bytes, SHA-256
+`75335591eb1cfdf40ba32f283ed9167deb17105d66d09d01a868bc74e9195523`.
+The baseline, ROM and prefs stayed unchanged and both custody groups settled.
+
+The whole revision-2 control remains **UNMEASURED** because its final immediate
+post-write metadata sample named a background process rather than Finder. The
+positive file-operation, trace and after-Power byte observations above remain
+separate measured facts, not a promoted protocol PASS. This is a guest probe,
+not Standard File Save, guest reopening, Restart or crash-durability acceptance.
+Both original attempts and the private root partial-positive audit are retained.
+
+The deferred golden installer test still requires VNC. A separate read-only
+review found that porting it requires preserving app-owned console access and
+reconnecting across installation/Assistant/target-boot phases; it is more than
+replacing one screenshot call. The older unused runner's `hmount` discriminator
+must also be removed before that path is used. Ordinary native-window installer
+testing and automatic golden-gate repair remain separate work.

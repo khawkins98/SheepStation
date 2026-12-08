@@ -155,5 +155,13 @@ Independent source review of `9bccc4cf` cleared the authority, selector-ABI and
 genuine-admission blockers for a **private owned control**. Accepted command
 storage and capture-count bounds do not establish a bound on malformed-peer
 read duration. The shared parser policy and production peer-close behavior are
-unchanged. Full emulator compilation, observer gate and live acceptance remain
-**UNMEASURED**; this clearance is not integration or save-behavior acceptance.
+unchanged. At that review, full compilation, the observer gate and live acceptance
+were unmeasured. The later packaged `dbbea755` build compiled and passed package
+verification; its complete observer transaction failed 14/15 on an extracted host
+fixture. The separate fixture repair passed all 27 host tests. A private GUI
+trial recorded creation, writing and deletion of the expected file, with unknown
+selector overflow limiting absence claims. The separate probe recorded exact
+bytes after normal Power, but its final context check did not qualify. See the
+[follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
+None of these observations establishes a Shared Folder save fix or a complete
+branch-tip gate pass.
