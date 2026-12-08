@@ -31,16 +31,16 @@ failure is not a product defect until reproduced separately.
 | Area | Intended outcomes | Status |
 | --- | --- | --- |
 | SDL3 window lifecycle | Close/cancel, keep running/reopen, minimize/restore, multiple owned windows | Corrected minimize/Bring Display restoration, close/Cancel and keep-running/reopen PASS; multiple owned windows pending |
-| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | ATI baseline desktop; corrected Standard startup, automatic 1152 × 900, native Browse cancel and explicit 800 × 600 under drag lock with authentic DMEnd PASS |
+| Resolution and display | Explicit choices, cancel/confirm, resize/lock, Standard/ATI across clean shutdown/start | Standard automatic 1152 × 900, Browse cancel and explicit 800 × 600 under drag lock PASS; ATI fresh Browse 1280 × 1024 × 16 with authentic DMEnd PASS |
 | Fullscreen | Enter/exit without losing guest or normal geometry; AX-only while fullscreen | Enter/exit and original geometry PASS; isolated visibility differential and two patched-bundle round trips PASS, menus/geometry retained |
 | Guest media | Insert/eject supported discs, invalid-media refusal, guest writable disk persistence | Startup/live mount PASS; four remembered writable volumes remounted; new edited LiveMount file survived authentic same-PID Restart |
-| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO trial installer completed, installed app launched, new pilot reached gameplay and quit normally |
+| Software | Obtain/stage a reputable catalogue title, launch/install in guest, save/reopen work | Glider PRO played; informed EVO installer/gameplay PASS on Standard; repaired ATI 8-bit registration/menu/game/map/quit and normal shutdown PASS |
 | Guest Tools | Insertion, visible helpers, useful ordinary guest action | Rebuilt native insertion, Network Check/service reachability and report creation/opening PASS; wrong capacities reproduced; final rebuilt disc3/report2 insertion and concise report capacities PASS |
 | Clipboard/input/audio | Own fixture text both ways, pointer release, mute/unmute, ordinary guest input | Own text both ways PASS; bounded trace distinguishes controller position failure from premature guest USB click; audio pending |
 | Storage recovery | Duplicate, backup/restore, cancellation and retention of owned data | Backup/restore, rollback hash preservation and guest-visible rollback PASS; Duplicate pending |
 | Repeated lifecycle | Owned installed Mac startup/restart/shutdown, liveness and persistence checkpoints | Corrected installed same-PID RESET, note persistence and normal POWERDOWN PASS; six further three-minute installer cycles PASS |
 | Long-run workload | Sustained ordinary guest work with authenticated periodic checkpoints | UNMEASURED |
-| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 583bda6d package verification PASS; 747 toolbar/report live PASS, revised import/ATI live acceptance in progress |
+| Release bundle | Built-in helper/engine and SheepSSL paths, without dependence on checkout | Full 583bda6d package verification PASS; 747 toolbar/report and 583 read-only import/recovery plus ATI 8-bit use/normal shutdown PASS |
 | Regression/fixes | Reproduce clear failures, review bounded fixes, retest original tasks and eligible gates | In progress |
 
 ## Measurement plan
@@ -924,3 +924,100 @@ failure read an empty readiness file during write_text's create/write interval.
 controlled open-to-write delays 0/0.15 seconds retain SIGTERM/exit/lock checks.
 Three focused cases passed; independent review found no blocker. Remaining
 admission diagnosis and new eligible gates/CI are pending.
+
+### Participant E: actual import and restart recovery
+
+The second informed continuation uses complete bundle 583bda6d, parent 5474,
+guest 7635, wrapper 7477, lease `20261208-041254.7477`. The same immutable
+read-only source now passed selection and actual creation, then reached Finder
+with ATI / v02.28 / installed universal 9.2.2 / 256 MiB / Coherent Memory /
+guest-controlled VM started. Its positive heap witness appears in the bound log.
+Root observed a distinct owned 4 GiB system inode, mode 0644; the original remains
+0444. The confirmation authorizes a full copy if cloning is unavailable; its
+wording alone does not establish which method actually ran.
+
+The participant's first save was incomplete, exposed by the unsaved-document
+prompt on Restart. The preserved recovery saved through that prompt, completed
+authentic same-PID RESET, and reopened the document with exact text
+`Participant E saved Mac trial`. Root independently viewed
+`participant-e/14-note-recovered-content.png`. Controller-generated repeated
+characters, wrong turns and the failed initial save remain in the notes; the
+recovered result does not replace them.
+
+A resolution chooser opened before Restart remained behind the guest window.
+Confirming its old 800 x 600 choice after Restart produced the visible generic
+screen-change error and retained 640 x 480. Root viewed
+`participant-e/16-resolution-error.png`; this is not a fresh post-restart
+mode-change failure. A fresh chooser and the hidden/retained-dialog recovery need
+separate evaluation. The participant subsequently viewed System Profiler (9.2.2,
+256 MiB built-in / 257 MiB virtual) and the app-created bug-report ZIP through
+Show Files. Network connectivity was not verified. Later unsaved document input
+was discarded at the shutdown prompt, preserving the already verified saved
+note. Root verified authentic POWERDOWN, NVRAM save and exit 0. The complete final
+lease/log and the original source's unchanged SHA/0444 mode are preserved in
+`participant-e-root-observations/`. The agent handed back both Macs stopped.
+
+### CI manifest assertion followup
+
+The 2fb2fb08 Rust job also failed `the_shipped_manifest_is_valid`: its hardcoded
+disc-version assertion still expected 2 after the deliberate component-2/disc-3
+report update. The job reports 496 passed, one failed and 101 ignored. Its full
+failure log is retained as `rust-2fb2fb08-failed.log`. Updating this assertion to
+the shipped version does not change disc generation or the product. The exact
+focused test passed (one passed, zero failed); independent review confirmed the
+deliberate manifest bump and found no blocker. A full new Rust suite/CI result
+remains pending.
+
+### Linux ancestry CI repair
+
+d37f7e5a replaces only Linux ancestry-edge ps/tr subprocesses with builtin reads
+of fixed `/proc/PID/status` paths. Unique numeric Pid/PPid fields must match the
+queried process; malformed, missing, unreadable and self-parent records fail
+closed. Every present lock must still pass the original ancestry predicate.
+There is no cross-check cache, timeout extension, lock bypass or ownership change;
+Darwin keeps the original ps path. Kernel proc documentation identifies the
+fields; the actual production-script differential supplies the behavioral check.
+
+An isolated Linux container (uid 1000, network disabled, read-only source, no
+guest assets) passed eight controls. Six real-holder scenarios compared exact
+old 583bda6d source against the candidate with delayed/counted ancestry-only ps
+queries: old counts 1/1/2/4/4/6, candidate zero throughout. Return status, run
+markers, normalized receipts and owner bytes matched. Elapsed times are
+diagnostic, not a loaded-runner performance claim. Six Darwin fallback/parser
+controls passed; independent review found no blocker. Receipt and original logs
+are `linux-lease-ancestry-receipt.json` and the Linux/Darwin differential logs in
+the private packet. The unchanged larger Linux pytest parametrization and full
+new CI remain unmeasured.
+
+### 04:28 ATI 8-bit bundled acceptance
+
+Root cold-started the stopped owned imported Mac through the complete 583bda6d
+app. Binding: parent 5474, guest 25910, wrapper 25731, lease
+`20261208-042352.25731`, ATI / v02.28 / imported installed universal 9.2.2 /
+256 MiB / Coherent Memory / guest-controlled VM started. A fresh native Browse
+choice changed 640 x 480 x 32 to 1280 x 1024 x 16, with actual PixMap/snapshot
+geometry, viewed settled Finder and authentic DMEnd osErr 0. The gray surface
+captured before deferred End completed was transitional, not a failure.
+
+The installed EV Override then changed to actual 8-bit color. The authentic
+256-entry CLUT was qualified live and its palette fades rendered; actual viewed
+pixels showed the registration dialog, animated title/menu, existing disposable
+pilot, gameplay and map. Root selected the visible Not Yet trial control, entered
+the ship, opened its map with M, closed through the visible Done control, and
+quit through the game's ordinary confirmation. No registration/purchase, hidden
+control, synthetic palette or guest-memory write was used. Sampled ticks advanced
+5,727 -> 6,690 -> 8,856 -> 9,926 -> 12,225 -> 13,849 with DSErrCode zero.
+Transient palette qualification refusals occurred during table transitions;
+subsequent live entries and rendered output were observed, not a zero-refusal
+claim. Synthetic clicks sometimes required a settled second click; earlier
+pointer-ordering/residual concerns remain unresolved.
+
+Viewed Finder returned after ordinary game quit. Native Power -> Shut Down then
+completed authentic POWERDOWN, NVRAM save and exit 0. The first generic Stopped
+wait matched the other Mac and was not a success witness; the exact imported-Mac
+wait and final lease/log established the outcome. A following Return attempt
+was refused because the guest had already exited, so it delivered no input.
+No Force Stop was used. This is functional acceptance on the imported owned
+copy, not an interleaved timing/mechanism comparison against the earlier disk.
+Full lease/log, nonce-bound snapshots and twelve viewed windowed captures are
+preserved in `583-live/ati-import/`.
