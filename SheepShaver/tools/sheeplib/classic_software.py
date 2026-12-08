@@ -178,6 +178,186 @@ PACKAGES: tuple[Package, ...] = (
         support=None,
     ),
     Package(
+        id="resedit",
+        title="ResEdit 2.1.3",
+        kind="app",
+        credit="Apple (via Internet Archive)",
+        description="Classic Apple resource, icon, and Type/Creator editor.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_207025_ResEdit/resedit.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=645965,
+        sha256="ed1fd4ad22d07983857a64fee00f85cf9ce31473327320a03e3c5a7670438f10",
+        folder="Apple ResEdit 2.1.3",
+        app="ResEdit 2.1.3",
+        finder_identity=b"APPLRSED",
+        support=("About ResEdit 2.1.3", "Examples"),
+    ),
+    Package(
+        id="tattletech",
+        title="TattleTech 2.84",
+        kind="app",
+        credit="John Mancino (via Internet Archive)",
+        description="Classic Mac hardware, memory, extension, and system profiler.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_207028_TattleTech/tattletech.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=385308,
+        sha256="22844479951d7d39e9e1817ecd9fa91a2c429621a7bc72e949dffe87ba23ccd8",
+        folder="TattleTech 2.84ƒ",
+        publish_name="TattleTech 2.84",
+        app="TattleTech 2.84",
+        finder_identity=b"APPLTt\x83k",
+        # Debug Support/ contains control-character filenames; omit it from the
+        # curated payload so staging and HFS copy stay clean.
+        support=("TattleTech 2.84 READ ME",),
+    ),
+    Package(
+        id="fetch",
+        title="Fetch 4.0.3",
+        kind="app",
+        credit="Fetch Softworks (via Internet Archive)",
+        description="Classic Mac FTP client for transferring files.",
+        source="internet-archive",
+        license="Shareware ($25)",
+        url="https://archive.org/download/tucows_206633_Fetch/fetchftp.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=1310958,
+        sha256="4ab5c3cb0138ffa04c14d160a487b4406c93f72fbd1c5ec8d2957c0b528e1c59",
+        folder="Fetch 4.0.3 Folder",
+        publish_name="Fetch 4.0.3",
+        app="Fetch 4.0.3",
+        finder_identity=b"APPLFTCh",
+        support=("Fetch 4.0.3 ReadMe", "Fetch Example Scripts"),
+    ),
+    Package(
+        id="tex-edit",
+        title="Tex-Edit 2.7.2",
+        kind="app",
+        credit="Tom Bender",
+        description="Lightweight classic styled-text editor for Mac OS 9.",
+        source="publisher",
+        license="Freeware",
+        url="https://www.tex-edit.com/software/tex-edit2.7.2.sit.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=263703,
+        sha256="7c6d6e433b0abb38a5a527d9f2adba36ca078ff7c63259501d8b5f7d1efe20ff",
+        folder="Tex-Edit 2.7.2",
+        app="Tex-Edit",
+        finder_identity=b"APPLTBB5",
+        support=("ASCII Fonts", "Revision History", "Tex-Edit Reference",
+                 "Welcome to Tex-Edit!"),
+    ),
+    Package(
+        id="theme-glassworks-granite",
+        title="GlassWorks Granite 1.0",
+        kind="theme",
+        credit="Riverbed Software (via Internet Archive)",
+        description="Glossy graphite/granite native Appearance theme. No restart needed.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204262_GlassWorks_Granite/gwgranite.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=727492,
+        sha256="fb5218176af2fae1aa1e178ebdc8d6031b4bcd00a914e0aef622554cbef42ce0",
+        folder="GlassWorks Granite",
+        app="GlassWorks Granite",
+        finder_identity=b"thmeRBSW",
+    ),
+    Package(
+        id="theme-aerial",
+        title="Aerial 1.1",
+        kind="theme",
+        credit="Aisys (via Internet Archive)",
+        description="Clean, crisp native Appearance Manager theme. No restart needed.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204260_Aerial/aerial.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=1409657,
+        sha256="3369ed80e323c2c6edaa7550e967bf400d5396c5d23368765b3e355d814c6b42",
+        folder="aerial1.1 Folder",
+        subpath="put in Themes folder",
+        app="Aerial",
+        finder_identity=b"thmeaisy",
+    ),
+    Package(
+        id="theme-tubular-sky",
+        title="Tubular Sky Paper 1.0",
+        kind="theme",
+        credit="Laine D. Lee / Eric Lob (via Internet Archive)",
+        description="Paper native theme with OS X-style traffic-light window controls.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204276_Tubular_Sky/TubularSky.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=451165,
+        sha256="c1fdcacdcba4b580aa5a50a217c6627566bbb54904c550b7125e462ff7b79f87",
+        folder="Tubular_Sky_Paper",
+        app="Tubular Sky Paper",
+        finder_identity=b"thmejthm",
+    ),
+    Package(
+        id="theme-blueberry-paper",
+        title="Blueberry Paper 1.0",
+        kind="theme",
+        credit="Laine D. Lee / Eric Lob (via Internet Archive)",
+        description="iMac Blueberry Paper native Appearance theme. No restart needed.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204270_Blueberry_Paper/blueberry.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=211798,
+        sha256="ffb6f8eadc1d3f535eb37dcc23fb7a3e8f49f2bcec4846db0f0b552345156860",
+        folder="blueberry_paper Folder",
+        app="Blueberry Paper",
+        finder_identity=b"thmejthm",
+    ),
+    Package(
+        id="theme-canditech",
+        title="CandiTech 1.0",
+        kind="theme",
+        credit="Dennis Norrgard / MacThemes (via Internet Archive)",
+        description="High-contrast purple-tech native theme with multiple variations.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204268_CandiTech/CandiTech.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=258765,
+        sha256="e35dd5a2633b72ca23625e3294e0054d40371607cf6970e5f22fd20c1f8c88c6",
+        folder="CandiTech",
+        app="CandiTech",
+        finder_identity=b"thmeTHEM",
+    ),
+    Package(
+        id="theme-dsg",
+        title="DSG Theme 1.0",
+        kind="theme",
+        credit="DS Group (via Internet Archive)",
+        description="Dark futuristic metallic chrome native Appearance theme.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_204259_DSGTheme/DSGTheme.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=192189,
+        sha256="ed4a79c6aa67724420a2217ce0a765a180e75797202f729020a4c1ae91d2822e",
+        folder="DSGTheme",
+        app="DSG Theme",
+        finder_identity=b"thmeDSGt",
+    ),
+    Package(
         id="finderpop",
         title="FinderPop 1.9.2",
         kind="control-panel",
@@ -229,6 +409,108 @@ PACKAGES: tuple[Package, ...] = (
         finder_identity=b"cdevgreg",
     ),
     Package(
+        id="smart-scroll",
+        title="Smart Scroll 3.7.3",
+        kind="control-panel",
+        credit="Marc Moini (via Internet Archive)",
+        description="Proportional thumbs, live scrolling, double arrows, and scroll speed control for legacy and OS 9 apps. Restart required.",
+        source="internet-archive",
+        license="Shareware",
+        url="https://archive.org/download/tucows_206900_Smart_Scroll/smartscroll.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=205423,
+        sha256="a87f8907da0b97d8b905f0a9fcd8fada4ea19f3ee7f074194ceb8246793adce2",
+        folder="Smart Scroll 3.7.3",
+        app="Smart Scroll",
+        finder_identity=b"cdevMMB2",
+    ),
+    Package(
+        id="window-monkey",
+        title="Window Monkey 1.3.1",
+        kind="control-panel",
+        credit="Tiger Technologies (via Internet Archive)",
+        description="Adds a universal Window menu to every app and custom Finder window backgrounds. Restart required.",
+        source="internet-archive",
+        license="Shareware ($19.95)",
+        url="https://archive.org/download/tucows_204229_Window_Monkey/windowmonkey.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=635865,
+        sha256="2287f48a33304f7a1ffcd648d73f5e1780a5fa6f572a30877460f66b1cba9eeb",
+        folder="Window Monkey 1.3.1",
+        app="Window Monkey",
+        finder_identity=b"cdevPoco",
+    ),
+    Package(
+        id="behierarchic",
+        title="BeHierarchic 4.2",
+        kind="control-panel",
+        credit="Fabien Octave (via Internet Archive)",
+        description="Supercharges the Apple Menu with deep hierarchical browsing and recent items. Restart required.",
+        source="internet-archive",
+        license="Shareware ($10)",
+        url="https://archive.org/download/tucows_207287_BeHierarchic/behierarchic.hqx",
+        selectable=True,
+        default_selected=False,
+        size_bytes=424469,
+        sha256="0c26bec996945ea51a09c4a0209d269082be36010d346a3c48e3a1279d6744b4",
+        folder="BeHierarchic4.2",
+        app="BeHierarchic",
+        finder_identity=b"APPCBeHr",
+    ),
+    Package(
+        id="dialog-view",
+        title="Dialog View 2.3.3",
+        kind="control-panel",
+        credit="James W. Walker (via Internet Archive)",
+        description="Resizes and customizes legacy System 7 Standard File Open/Save dialogs. Restart required.",
+        source="internet-archive",
+        license="Shareware ($10)",
+        url="https://archive.org/download/tucows_206912_Dialog_View/dialogview.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=144691,
+        sha256="63a38e6092f9b0abe6390bef1e0378f73e42fdf0dd90dc8184f0abcf9af30917",
+        folder="Dialog View 2.3.3 ƒ",
+        app="Dialog View",
+        finder_identity=b"cdevDlgV",
+    ),
+    Package(
+        id="okey-dokey-pro",
+        title="Okey Dokey Pro 2.0.3",
+        kind="control-panel",
+        credit="Dan Walkowski (via Internet Archive)",
+        description="Automatically presses the default button in modal dialogs after a short delay. Restart required.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_206895_Okey_Dokey_Pro/okeydokeypro.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=29873,
+        sha256="c90dfd710625e6c5fe42165d5246ae8ef72b96a26a1b9198d9a741776ac78340",
+        folder="Okey Dokey Pro 2 Folder",
+        app="Okey Dokey Pro",
+        finder_identity=b"cdevOKEY",
+    ),
+    Package(
+        id="smaller-font-smoothing",
+        title="SmallerFontSmoothing 1.0.1",
+        kind="extension",
+        credit="Steven Bytnar (via Internet Archive)",
+        description="Freeware patch allowing Mac OS 9's native font smoothing below 12 pt. Restart required.",
+        source="internet-archive",
+        license="Freeware",
+        url="https://archive.org/download/tucows_206979_SmallerFontSmoothing/smallerfontsmoothing.sit",
+        selectable=True,
+        default_selected=False,
+        size_bytes=57147,
+        sha256="100e123315d41804bd9d4599a0472b2908bfde1b43ee50deaa14135982bee509",
+        folder="SmallerFontSmoothing",
+        app="SmallerFontSmoothing",
+        finder_identity=b"INITFntH",
+    ),
+    Package(
         id="carbonlib",
         title="CarbonLib 1.6.1",
         kind="link-out",
@@ -261,6 +543,114 @@ PACKAGES: tuple[Package, ...] = (
         source="macintosh-garden",
         license="Freeware",
         url="http://macintoshgarden.org/apps/bbedit-lite-612",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="snitch",
+        title="Snitch 2.6.5",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Edit file Type, Creator, and Finder flags directly inside Finder's Get Info window (installer).",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/snitch",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="default-folder",
+        title="Default Folder 3.1.5",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Enhances legacy and Navigation Services Open/Save dialogs with Favorites and Recent folders (installer).",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/default-folder",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="kaleidoscope",
+        title="Kaleidoscope 2.3.1",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Classic full UI theme engine with thousands of community schemes (installer).",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/kaleidoscope",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="dragthing",
+        title="DragThing",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Beloved classic Mac dock and launcher. DragThing 2.9 installs on stock Mac OS 9; DragThing 4.6.1 requires CarbonLib 1.6+.",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/dragthing",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="action-files",
+        title="ACTION Files 1.5.4",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Replaces legacy System 7 Open/Save dialogs with resizable Platinum file browsers (installer).",
+        source="macintosh-garden",
+        license="Commercial",
+        url="http://macintoshgarden.org/apps/action-files",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="action-menus",
+        title="ACTION Menus 1.0.3",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Customizable menus, color-coded items, and hierarchical Apple menu tools (installer).",
+        source="macintosh-garden",
+        license="Commercial",
+        url="http://macintoshgarden.org/apps/action-menus",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="scrollability",
+        title="Scrollability",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Adds Photoshop-style grabber-hand scrolling to classic Mac OS 8/9 applications.",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/scrollability",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="popchar",
+        title="PopChar",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Quick menu-bar corner palette for inserting special MacRoman characters and symbols.",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/popchar",
+        selectable=False,
+        default_selected=False,
+    ),
+    Package(
+        id="snapz-pro-2",
+        title="Snapz Pro 2",
+        kind="link-out",
+        credit="Hosted by Macintosh Garden",
+        description="Classic Mac OS screenshot and QuickTime screen recording utility.",
+        source="macintosh-garden",
+        license="Shareware",
+        url="http://macintoshgarden.org/apps/snapz-pro-2",
         selectable=False,
         default_selected=False,
     ),
@@ -585,6 +975,9 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
     if not package.folder or not package.app or not package.finder_identity:
         raise catalog.CatalogError(f"{package.title}: incomplete package metadata")
 
+    if package.kind not in ("app", "control-panel", "extension", "theme"):
+        raise catalog.CatalogError(f"{package.title}: unsupported package kind {package.kind!r}")
+
     archive = _fetch_archive(package, work, cache_dir=cache_dir, progress=progress)
 
     extracted = work / "extracted"
@@ -593,8 +986,17 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
     if folder != extracted / package.folder or folder.is_symlink():
         raise software_stage.StageError(f"{package.title}: unexpected archive layout")
 
-    if package.kind in ("control-panel", "extension"):
-        item = folder / package.app
+    if package.subpath is not None:
+        target_dir = folder / package.subpath
+        if (target_dir.is_symlink() or not target_dir.is_dir()
+                or not target_dir.resolve().is_relative_to(folder.resolve())):
+            raise software_stage.StageError(
+                f"{package.title}: missing expected subfolder {package.subpath!r}")
+    else:
+        target_dir = folder
+
+    if package.kind in ("control-panel", "extension", "theme"):
+        item = target_dir / package.app
         if item.is_symlink() or not item.is_file():
             raise software_stage.StageError(
                 f"{package.title}: missing expected {package.kind} {package.app!r}")
@@ -604,20 +1006,12 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
                 f"{package.title}: missing {package.kind} Finder info or resource fork")
         target_name = _validate_basename(package.publish_name or package.app, package.title)
         item.rename(payload / target_name)
-        # System add-ons are always unchecked by default in Get Classic Software.
-        return "|".join(("0", package.kind, target_name, package.title,
+        # Native Appearance Manager themes require zero restart and zero system
+        # patching when explicitly chosen on the host, so they are pre-selected.
+        # Control panels and extensions always stay unchecked until affirmed in-guest.
+        selected_flag = "1" if package.kind == "theme" else "0"
+        return "|".join((selected_flag, package.kind, target_name, package.title,
                          package.credit, package.description))
-
-    if package.kind != "app":
-        raise catalog.CatalogError(f"{package.title}: unsupported package kind {package.kind!r}")
-
-    if package.subpath is not None:
-        target_dir = folder / package.subpath
-        if target_dir.is_symlink() or not target_dir.is_dir():
-            raise software_stage.StageError(
-                f"{package.title}: missing expected subfolder {package.subpath!r}")
-    else:
-        target_dir = folder
 
     entries = list(software_stage._walk_tree(target_dir))
     top_names = {path.name for path, _ in entries if path.parent == target_dir}
@@ -813,7 +1207,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(entries))
         return 0
-    header = f"{'ID':<18} {'KIND':<14} {'DEFAULT':<8} {'SIZE':>8}  {'TITLE':<24} {'SOURCE'}"
+    header = f"{'ID':<26} {'KIND':<14} {'DEFAULT':<8} {'SIZE':>8}  {'TITLE':<26} {'SOURCE'}"
     print(header)
     print("-" * len(header))
     for item in entries:
@@ -822,8 +1216,8 @@ def cmd_list(args: argparse.Namespace) -> int:
             else ("no" if item["selectable"] else "link-out")
         )
         print(
-            f"{item['id']:<18} {item['kind']:<14} {default_label:<8} "
-            f"{_format_size(item['size_bytes']):>8}  {item['title']:<24} {item['source']}"
+            f"{item['id']:<26} {item['kind']:<14} {default_label:<8} "
+            f"{_format_size(item['size_bytes']):>8}  {item['title']:<26} {item['source']}"
         )
     return 0
 

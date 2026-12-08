@@ -195,28 +195,30 @@ def archives(monkeypatch):
 
     def unpack(archive: Path, into: Path) -> Path:
         package = next(
-            pkg for pkg in packages
+            pkg for pkg in classic.PACKAGES
             if pkg.selectable and archive.name.endswith(pkg.url.rsplit("/", 1)[-1])
         )
         folder = into / package.folder
         folder.mkdir()
 
-        if package.kind in ("control-panel", "extension"):
-            write_classic_file(folder / package.app, package.finder_identity + bytes(24))
-            (folder / "Read Me").write_text("control panel docs")
+        if package.subpath:
+            target_root = folder / package.subpath
+            target_root.mkdir(parents=True)
+            (folder / "Outer ReadMe.txt").write_text("outside promoted subpath")
+        else:
+            target_root = folder
+
+        if package.kind in ("control-panel", "extension", "theme"):
+            write_classic_file(target_root / package.app, package.finder_identity + bytes(24))
+            (folder / "Read Me").write_text("single-file package docs")
             (folder / "Extras").mkdir()
             (folder / "Extras" / "Bonus").touch()
             return folder
 
-        target_root = folder / package.subpath if package.subpath else folder
-        if package.subpath:
-            target_root.mkdir()
-            (folder / "Outer ReadMe.txt").write_text("outside promoted subpath")
-
         write_classic_file(target_root / package.app, package.finder_identity + bytes(24))
         if package.support is not None:
             for item in package.support:
-                if item in {"Edges", "Plug-Ins"}:
+                if item in {"Edges", "Plug-Ins", "Examples", "Fetch Example Scripts", "ASCII Fonts"}:
                     (target_root / item).mkdir()
                     write_classic_file(target_root / item / "Support", SUPPORT_FINDER_INFO)
                     (target_root / item / ".DS_Store").touch()
@@ -225,6 +227,10 @@ def archives(monkeypatch):
             for extra in ("TWAIN Support for Classic MacOS", "Goodies", "Unwanted Extras"):
                 (target_root / extra).mkdir()
                 (target_root / extra / "Installer").touch()
+            if package.id == "tattletech":
+                debug_dir = target_root / "Debug Support"
+                debug_dir.mkdir()
+                (debug_dir / "bad\x01name").touch()
         else:
             # Unfiltered curated subfolder (e.g., Classilla): keep everything except .DS_Store.
             (target_root / "Components").mkdir()
@@ -248,6 +254,13 @@ def archives(monkeypatch):
     return download, classic.software_stage._unpack
 
 
+ALL_LINKOUT_IDS = (
+    "carbonlib", "liteswitch", "bbedit-lite",
+    "snitch", "default-folder", "kaleidoscope", "dragthing",
+    "action-files", "action-menus", "scrollability", "popchar", "snapz-pro-2",
+)
+
+
 def test_list_json_schema_and_linkout_entries():
     result = subprocess.run(
         [sys.executable, "-m", "sheeplib.classic_software", "list", "--json"],
@@ -255,12 +268,22 @@ def test_list_json_schema_and_linkout_entries():
     )
     assert result.returncode == 0, result.stderr
     items = json.loads(result.stdout)
-    assert len(items) == 12
+    assert len(items) == 37
     by_id = {item["id"]: item for item in items}
     assert set(by_id) == {
+        # Apps (10)
         "graphicconverter", "audion", "maczip", "soundapp", "icab", "classilla",
+        "resedit", "tattletech", "fetch", "tex-edit",
+        # Themes (6)
+        "theme-glassworks-granite", "theme-aerial", "theme-tubular-sky",
+        "theme-blueberry-paper", "theme-canditech", "theme-dsg",
+        # Control panels (8)
         "finderpop", "power-windows", "smoothtype",
-        "carbonlib", "liteswitch", "bbedit-lite",
+        "smart-scroll", "window-monkey", "behierarchic", "dialog-view", "okey-dokey-pro",
+        # Extensions (1)
+        "smaller-font-smoothing",
+        # Link-outs (12)
+        *ALL_LINKOUT_IDS,
     }
     for item in items:
         assert set(item) == EXPECTED_LIST_KEYS
@@ -268,15 +291,30 @@ def test_list_json_schema_and_linkout_entries():
     defaults = [item["id"] for item in items if item["default_selected"]]
     assert defaults == ["graphicconverter", "audion", "maczip", "soundapp"]
 
+    themes = [item for item in items if item["kind"] == "theme"]
+    assert {item["id"] for item in themes} == {
+        "theme-glassworks-granite", "theme-aerial", "theme-tubular-sky",
+        "theme-blueberry-paper", "theme-canditech", "theme-dsg",
+    }
+    assert all(item["selectable"] and not item["default_selected"] for item in themes)
+
     control_panels = [item for item in items if item["kind"] == "control-panel"]
-    assert {item["id"] for item in control_panels} == {"finderpop", "power-windows", "smoothtype"}
+    assert {item["id"] for item in control_panels} == {
+        "finderpop", "power-windows", "smoothtype",
+        "smart-scroll", "window-monkey", "behierarchic", "dialog-view", "okey-dokey-pro",
+    }
     assert all(item["selectable"] and not item["default_selected"] for item in control_panels)
 
+    extensions = [item for item in items if item["kind"] == "extension"]
+    assert {item["id"] for item in extensions} == {"smaller-font-smoothing"}
+    assert all(item["selectable"] and not item["default_selected"] for item in extensions)
+
     linkouts = [item for item in items if item["kind"] == "link-out"]
-    assert {item["id"] for item in linkouts} == {"carbonlib", "liteswitch", "bbedit-lite"}
+    assert {item["id"] for item in linkouts} == set(ALL_LINKOUT_IDS)
     assert all(
         not item["selectable"] and not item["default_selected"]
         and item["source"] == "macintosh-garden"
+        and item["size_bytes"] is None
         for item in linkouts
     )
 
@@ -286,10 +324,55 @@ def test_list_json_schema_and_linkout_entries():
     )
     assert plain.returncode == 0
     assert "graphicconverter" in plain.stdout
+    assert "theme-aerial" in plain.stdout
+    assert "smaller-font-smoothing" in plain.stdout
     assert "carbonlib" in plain.stdout
 
 
-@pytest.mark.parametrize("bad_id", ["carbonlib", "liteswitch", "bbedit-lite", "not-a-package"])
+def test_all_catalog_metadata_encodes_cleanly_for_macroman_index():
+    seen_ids: set[str] = set()
+    for pkg in classic.PACKAGES:
+        assert pkg.id not in seen_ids, f"duplicate package id: {pkg.id}"
+        seen_ids.add(pkg.id)
+
+        for field_name in ("title", "credit", "description", "license"):
+            value = getattr(pkg, field_name)
+            assert value, f"{pkg.id}.{field_name} must be non-empty"
+            assert not any(ch in value for ch in ("|", "\r", "\n")), (
+                f"{pkg.id}.{field_name} contains index delimiter/newline: {value!r}"
+            )
+            value.encode("mac_roman")
+
+        for opt_name in ("publish_name", "app"):
+            value = getattr(pkg, opt_name)
+            if value is not None:
+                assert not any(ch in value for ch in ("|", "\r", "\n")), (
+                    f"{pkg.id}.{opt_name} contains index delimiter/newline: {value!r}"
+                )
+                value.encode("mac_roman")
+
+        if pkg.selectable:
+            assert pkg.kind in ("app", "theme", "control-panel", "extension")
+            assert pkg.sha256 and len(pkg.sha256) == 64
+            int(pkg.sha256, 16)
+            assert isinstance(pkg.size_bytes, int) and pkg.size_bytes > 0
+            assert pkg.finder_identity and len(pkg.finder_identity) == 8
+            assert pkg.folder and pkg.app
+            if pkg.kind == "app":
+                published = pkg.publish_name or (
+                    Path(pkg.subpath).name if pkg.subpath else pkg.folder
+                )
+            else:
+                published = pkg.publish_name or pkg.app
+            classic._validate_basename(published, pkg.title)
+            classic._validate_basename(pkg.app, pkg.title)
+        else:
+            assert pkg.kind == "link-out"
+            assert not pkg.default_selected
+            assert pkg.size_bytes is None
+
+
+@pytest.mark.parametrize("bad_id", [*ALL_LINKOUT_IDS, "not-a-package"])
 def test_linkout_and_unknown_ids_never_download(tmp_path, archives, bad_id):
     download, unpack = archives
     destination = tmp_path / "Classic Software"
@@ -346,15 +429,20 @@ def test_prepared_index_curation_and_forks(tmp_path, archives):
 
 def test_control_panel_single_file_extraction(tmp_path, archives):
     destination = tmp_path / "Control Panels"
-    cp_ids = ["finderpop", "power-windows", "smoothtype"]
+    cp_ids = [
+        "finderpop", "power-windows", "smoothtype",
+        "smart-scroll", "window-monkey", "behierarchic", "dialog-view", "okey-dokey-pro",
+    ]
     classic.prepare(destination, ids=cp_ids)
 
     index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
     header, *rows = index.splitlines()
     assert header == "SHEEPSTATION-CLASSIC-SOFTWARE/1"
-    assert len(rows) == 3
+    assert len(rows) == len(cp_ids)
     assert {path.name for path in destination.iterdir()} == {
-        "Classic Software Index", "FinderPop", "Power Windows", "SmoothType",
+        "Classic Software Index",
+        "FinderPop", "Power Windows", "SmoothType",
+        "Smart Scroll", "Window Monkey", "BeHierarchic", "Dialog View", "Okey Dokey Pro",
     }
 
     by_id = {pkg.id: pkg for pkg in classic.PACKAGES}
@@ -369,6 +457,133 @@ def test_control_panel_single_file_extraction(tmp_path, archives):
         assert item.read_bytes() == b"data fork"
         assert (item / "..namedfork" / "rsrc").read_bytes() == b"resource fork"
         assert classic.software_stage._finder_info(item) == pkg.finder_identity + bytes(24)
+
+
+def test_theme_single_file_extraction_and_nested_subpath(tmp_path, archives):
+    destination = tmp_path / "Themes"
+    theme_ids = [
+        "theme-glassworks-granite", "theme-aerial", "theme-tubular-sky",
+        "theme-blueberry-paper", "theme-canditech", "theme-dsg",
+    ]
+    classic.prepare(destination, ids=theme_ids)
+
+    index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
+    header, *rows = index.splitlines()
+    assert header == "SHEEPSTATION-CLASSIC-SOFTWARE/1"
+    assert len(rows) == len(theme_ids)
+    assert {path.name for path in destination.iterdir()} == {
+        "Classic Software Index",
+        "GlassWorks Granite", "Aerial", "Tubular Sky Paper",
+        "Blueberry Paper", "CandiTech", "DSG Theme",
+    }
+
+    by_id = {pkg.id: pkg for pkg in classic.PACKAGES}
+    for row, pkg_id in zip(rows, theme_ids):
+        pkg = by_id[pkg_id]
+        selected, kind, basename, title, credit, description = row.split("|")
+        # Native Appearance Manager themes require no restart or system patching,
+        # so they are pre-selected ("1") in the index when explicitly staged.
+        assert (selected, kind, basename, title, credit) == (
+            "1", "theme", pkg.app, pkg.title, pkg.credit)
+        assert description == pkg.description
+        item = destination / basename
+        assert item.is_file()
+        assert item.read_bytes() == b"data fork"
+        assert (item / "..namedfork" / "rsrc").read_bytes() == b"resource fork"
+        assert classic.software_stage._finder_info(item) == pkg.finder_identity + bytes(24)
+
+
+def test_extension_single_file_extraction(tmp_path, archives):
+    destination = tmp_path / "Extensions"
+    classic.prepare(destination, ids=["smaller-font-smoothing"])
+
+    index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
+    header, *rows = index.splitlines()
+    assert header == "SHEEPSTATION-CLASSIC-SOFTWARE/1"
+    assert len(rows) == 1
+    selected, kind, basename, title, credit, description = rows[0].split("|")
+    assert (selected, kind, basename, title, credit) == (
+        "0", "extension", "SmallerFontSmoothing",
+        "SmallerFontSmoothing 1.0.1", "Steven Bytnar (via Internet Archive)",
+    )
+    assert "font smoothing" in description
+    assert {path.name for path in destination.iterdir()} == {
+        "Classic Software Index", "SmallerFontSmoothing",
+    }
+    item = destination / "SmallerFontSmoothing"
+    assert item.is_file()
+    assert item.read_bytes() == b"data fork"
+    assert (item / "..namedfork" / "rsrc").read_bytes() == b"resource fork"
+    assert classic.software_stage._finder_info(item) == b"INITFntH" + bytes(24)
+
+
+def test_theme_rejects_missing_resource_fork_without_publishing(tmp_path, archives, monkeypatch):
+    destination = tmp_path / "Bad Theme"
+    fork_bytes = classic.software_stage._resource_fork_bytes
+    monkeypatch.setattr(classic.software_stage, "_resource_fork_bytes",
+                        lambda path: 0 if path.name == "Aerial" else fork_bytes(path))
+    with pytest.raises(classic.software_stage.StageError, match=r"Aerial.*resource fork"):
+        classic.prepare(destination, ids=["theme-aerial"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_single_file_subpath_supported_for_control_panels_and_extensions(tmp_path, archives, monkeypatch):
+    patched = tuple(
+        replace(pkg, subpath="nested/subdir") if pkg.id == "smaller-font-smoothing" else pkg
+        for pkg in classic.PACKAGES
+    )
+    monkeypatch.setattr(classic, "PACKAGES", patched)
+    destination = tmp_path / "Nested Extension"
+    classic.prepare(destination, ids=["smaller-font-smoothing"])
+    index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
+    assert "0|extension|SmallerFontSmoothing|" in index
+    assert (destination / "SmallerFontSmoothing").is_file()
+
+
+def test_wave2_apps_curation_and_tattletech_omits_debug_support(tmp_path, archives):
+    destination = tmp_path / "Wave2 Apps"
+    app_ids = ["resedit", "tattletech", "fetch", "tex-edit"]
+    classic.prepare(destination, ids=app_ids)
+
+    index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
+    header, *rows = index.splitlines()
+    assert header == "SHEEPSTATION-CLASSIC-SOFTWARE/1"
+    assert [row.split("|")[:3] for row in rows] == [
+        ["1", "app", "Apple ResEdit 2.1.3"],
+        ["1", "app", "TattleTech 2.84"],
+        ["1", "app", "Fetch 4.0.3"],
+        ["1", "app", "Tex-Edit 2.7.2"],
+    ]
+    assert {path.name for path in destination.iterdir()} == {
+        "Classic Software Index",
+        "Apple ResEdit 2.1.3", "TattleTech 2.84", "Fetch 4.0.3", "Tex-Edit 2.7.2",
+    }
+
+    tattle_dir = destination / "TattleTech 2.84"
+    assert {p.name for p in tattle_dir.iterdir()} == {
+        "TattleTech 2.84", "TattleTech 2.84 READ ME",
+    }
+    assert not (tattle_dir / "Debug Support").exists()
+    assert classic.software_stage._finder_info(tattle_dir / "TattleTech 2.84")[:8] == b"APPLTt\x83k"
+
+    resedit_dir = destination / "Apple ResEdit 2.1.3"
+    assert {p.name for p in resedit_dir.iterdir()} == {
+        "ResEdit 2.1.3", "About ResEdit 2.1.3", "Examples",
+    }
+    assert classic.software_stage._finder_info(resedit_dir / "ResEdit 2.1.3")[:8] == b"APPLRSED"
+
+    fetch_dir = destination / "Fetch 4.0.3"
+    assert {p.name for p in fetch_dir.iterdir()} == {
+        "Fetch 4.0.3", "Fetch 4.0.3 ReadMe", "Fetch Example Scripts",
+    }
+    assert classic.software_stage._finder_info(fetch_dir / "Fetch 4.0.3")[:8] == b"APPLFTCh"
+
+    tex_dir = destination / "Tex-Edit 2.7.2"
+    assert {p.name for p in tex_dir.iterdir()} == {
+        "Tex-Edit", "ASCII Fonts", "Revision History",
+        "Tex-Edit Reference", "Welcome to Tex-Edit!",
+    }
+    assert classic.software_stage._finder_info(tex_dir / "Tex-Edit")[:8] == b"APPLTBB5"
 
 
 def test_subpath_promotion_and_publish_name_rename(tmp_path, archives):
@@ -660,7 +875,7 @@ def test_sheep_cli_list_json():
     )
     assert result.returncode == 0, result.stderr
     items = json.loads(result.stdout)
-    assert len(items) == 12
+    assert len(items) == 37
     assert all(set(item) == EXPECTED_LIST_KEYS for item in items)
 
 
