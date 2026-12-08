@@ -4705,6 +4705,9 @@ static bool ata_dbdma_bind_on = false;
 // #2524 (NS_M18_ATAPI_DMA default ON, =0 rolls back): the embedded CD advertises MWDMA and
 // a DMA PACKET's data moves through the bound DBDMA engine (dev_ata.h).
 static bool ata_atapi_dma_on = false;
+// Fixed-disk Multiword DMA prototype (NS_M18_ATA_DISK_DMA, default OFF):
+// fixed disks advertise MWDMA 0-2 and run READ/WRITE DMA through DBDMA.
+static bool ata_disk_dma_on = false;
 
 // #367: native PIO ATAPI transport (env-gated NS_M18_DEV_ATAPI, default OFF).
 // Deliberately its OWN aperture/device for now rather than sharing dev_ata's bus
@@ -15466,31 +15469,62 @@ static int gmac_memory(void *opaque, uint32_t physical_addr,
 }
 
 static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
-                               uint32_t guest_addr, uint16_t request,
-                               int is_last, uint16_t *residual)
+                               uint32_t guest_addr, uint32_t request,
+                               int is_last, uint32_t *residual)
 {
 	(void)is_last;
 	AtaDevice *dev = (AtaDevice *)opaque;
-	if (ata_atapi_dma_on) {
-		/* #2524: a DMA-mode PACKET data-in phase is served as one bulk copy
-		 * (AtaAtapiDmaRead), written to guest memory through ata_dbdma_memory and
-		 * so through the NK split-gap device-coherence route. No DMA phase yet ->
-		 * NOT_READY: the channel waits at this descriptor and dev_ata kicks it when
-		 * the PACKET's data phase begins (QEMU macio.c "waiting for data"). The
-		 * older disk bridge below is reached only with NS_M18_ATA_DBDMA_BIND too. */
+	if (ata_atapi_dma_on || ata_disk_dma_on) {
+		/* #2524 + fixed-disk MWDMA prototype: move active DMA phase in bulk
+		 * through ata_dbdma_memory (preserving the NK split-gap coherence
+		 * route). When neither fixed-disk nor packet DMA has an active data
+		 * phase, return NOT_READY so the channel stays ACTIVE until the device
+		 * kicks it. The older PIO bridge below runs only with NS_M18_ATA_DBDMA_BIND. */
 		static uint8_t dma_local[65536];
-		if (!output) {
+		if (ata_disk_dma_on && AtaDiskDmaActive(dev)) {
+			if (request > sizeof(dma_local))
+				return -1;
+			uint32_t moved = 0;
+			int rc;
+			if (output) {
+				if (AtaDiskDmaActive(dev) != 2)
+					return -1;
+				if (DbdmaReadGuest(chan, guest_addr, dma_local, request))
+					return -1;
+				rc = AtaDiskDmaWrite(dev, dma_local, request, &moved);
+			} else {
+				rc = AtaDiskDmaRead(dev, dma_local, request, &moved);
+				if (rc == ATA_DMA_OK && moved &&
+				    DbdmaWriteGuest(chan, guest_addr, dma_local, moved))
+					return -1;
+			}
+			if (rc == ATA_DMA_OK) {
+				*residual = request - moved;
+				ns_console_publish_shared_ata_activity();
+				return DBDMA_XFER_OK;
+			}
+			if (rc == ATA_DMA_NOT_READY)
+				return DBDMA_XFER_NOT_READY;
+			return -1;
+		}
+		if (ata_atapi_dma_on && !output) {
+			if (request > sizeof(dma_local))
+				return -1;
 			uint32_t moved = 0;
 			const int rc = AtaAtapiDmaRead(dev, dma_local, request, &moved);
 			if (rc == ATA_DMA_OK) {
 				if (moved && DbdmaWriteGuest(chan, guest_addr, dma_local, moved))
 					return -1;
-				*residual = (uint16_t)(request - moved);
+				*residual = request - moved;
 				ns_console_publish_shared_ata_activity();
 				return DBDMA_XFER_OK;
 			}
 			if (rc != ATA_DMA_NOT_READY)
 				return -1;
+		} else if (ata_disk_dma_on) {
+			uint32_t moved = 0;
+			(void)(output ? AtaDiskDmaWrite(dev, NULL, 0, &moved)
+			              : AtaDiskDmaRead(dev, NULL, 0, &moved));
 		}
 		if (!ata_dbdma_bind_on)
 			return DBDMA_XFER_NOT_READY;
@@ -15508,14 +15542,14 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 		// OUTPUT descriptor: memory -> device (e.g. WRITE SECTORS payload).
 		if (DbdmaReadGuest(chan, guest_addr, local, request))
 			return -1;
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			uint16_t word = (uint16_t)local[i] | ((uint16_t)local[i + 1] << 8);
 			AtaWrite(dev, ATA_CORE99_BASE + ATA_REG_DATA, 2, word);
 		}
 		ns_console_publish_shared_ata_activity();
 	} else {
 		// INPUT descriptor: device -> memory (e.g. READ SECTORS payload).
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			const uint32_t word = (uint32_t)AtaRead(dev, ATA_CORE99_BASE + ATA_REG_DATA, 2);
 			local[i] = (uint8_t)word;
 			local[i + 1] = (uint8_t)(word >> 8);
@@ -16316,8 +16350,8 @@ static void ns_newworld_configure_storage(bool shared_atapi_requested,
 	config.standalone_atapi_enabled = atapi_on;
 	config.standalone_atapi_base = standalone_atapi_base;
 	config.dbdma_enabled = ata_on || atapi_on;
-	config.dbdma_bind_enabled = ata_dbdma_bind_on || ata_atapi_dma_on;
-	if (ata_atapi_dma_on) {
+	config.dbdma_bind_enabled = ata_dbdma_bind_on || ata_atapi_dma_on || ata_disk_dma_on;
+	if (ata_atapi_dma_on || ata_disk_dma_on) {
 		config.ata_dma_kick = nw_ata_dma_kick;
 		config.dbdma_irq = nw_ata_dbdma_irq;
 	}
@@ -19853,6 +19887,7 @@ int main(int argc, char **argv)
 			const char *dbdma_bind_env = getenv("NS_M18_ATA_DBDMA_BIND");
 			ata_dbdma_bind_on = dbdma_bind_env && dbdma_bind_env[0] && dbdma_bind_env[0] != '0';
 			ata_atapi_dma_on = ata_on && AtaAtapiDmaRequested();   // #2524
+			ata_disk_dma_on = ata_on && AtaDiskDmaRequested();
 		}
 		/* Diagnostic-only override for the standalone model's temporary private
 		 * aperture. It may target the shared ata-3 address only when dev_ata is off. */
@@ -20037,6 +20072,9 @@ int main(int argc, char **argv)
 		if (ok && ata_atapi_dma_on)
 			fprintf(stderr, "[ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on] "
 			        "(#2524; descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
+		if (ok && ata_disk_dma_on)
+			fprintf(stderr, "[ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA=1] "
+			        "(descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
 		if (ok && (ata_on || atapi_on) && ata_dbdma_bind_on)
 			fprintf(stderr, "[ATA-DBDMA] bound to guest RAM + dev_ata Data port "
 			        "[NS_M18_ATA_DBDMA_BIND] (#449 exploration, unmeasured "

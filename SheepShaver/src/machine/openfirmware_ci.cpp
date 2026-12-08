@@ -570,6 +570,13 @@ static bool ofci_atapi_dma_on(void)
 	 * Only an explicit "1" or unset is on; "0" and refused values stay level. */
 	return !e || strcmp(e, "1") == 0;
 }
+static bool ofci_ata_disk_dma_on(void)
+{
+	const char *e = getenv("NS_M18_ATA_DISK_DMA");
+	/* Default off; must agree with dev_ata.cpp disk_dma_from_env().
+	 * Only an explicit "1" is on; unset, "0" and refused values stay off. */
+	return e && strcmp(e, "1") == 0;
+}
 static const uint8_t CELL_TWO_IC[4]  = {0,0,0,2};   /* #interrupt-cells = 2 */
 static const uint8_t CELL_ZERO_IC[4] = {0,0,0,0};   /* #address-cells   = 0 */
 static const uint8_t IRQ_ENET[4]     = {0,0,0,0x1c};
@@ -2826,7 +2833,8 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	 * that faults at guest 0x64040000 — see ofci_compat_drivers_on(). #194 disk. */
 	if (ofci_compat_drivers_on())
 		node_add_str(ata, "compatible", "keylargo-ata");
-	const uint8_t *irq_ide2 = ofci_atapi_dma_on() ? IRQ_IDE2_DMA_EDGE : IRQ_IDE2;   /* #2524 */
+	const uint8_t *irq_ide2 = (ofci_atapi_dma_on() || ofci_ata_disk_dma_on())
+	    ? IRQ_IDE2_DMA_EDGE : IRQ_IDE2;   /* #2524 */
 	if (ofci_aapl_interrupts_on() && ofci_ic_cells2_on())   /* #284: {src,sense} pairs */
 		node_add_cells(ata, "AAPL,interrupts", irq_ide2, 16);
 	else if (ofci_aapl_interrupts_on())

@@ -80,8 +80,8 @@ struct DbdmaChannel;
 typedef int (*DbdmaMemoryFn)(void *opaque, uint32_t guest_addr, void *buf,
                              size_t len, int write);
 typedef int (*DbdmaTransferFn)(DbdmaChannel *d, void *opaque, int output,
-                               uint32_t guest_addr, uint16_t request,
-                               int is_last, uint16_t *residual);
+                               uint32_t guest_addr, uint32_t request,
+                               int is_last, uint32_t *residual);
 typedef void (*DbdmaIRQFn)(void *opaque);
 
 struct DbdmaChannel {
@@ -115,7 +115,7 @@ struct DbdmaChannel {
 	uint64_t kicks;             // device-side restarts
 	uint8_t  executing;         // re-entrancy guard for the synchronous executor
 	uint8_t  waiting;           // completion held by a WAIT condition
-	uint16_t wait_residual;     // residual of the held completion
+	uint32_t wait_residual;     // residual of the held completion
 };
 
 extern void DbdmaReset(DbdmaChannel *d, uint32_t base);

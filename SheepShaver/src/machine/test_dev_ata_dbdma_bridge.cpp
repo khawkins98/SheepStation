@@ -68,8 +68,8 @@ static int fake_guest_memory(void *opaque, uint32_t addr, void *buf, size_t len,
 
 // --- The bridge under test: same shape as main_unix.cpp's ata_dbdma_transfer ---
 static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
-                               uint32_t guest_addr, uint16_t request,
-                               int is_last, uint16_t *residual)
+                               uint32_t guest_addr, uint32_t request,
+                               int is_last, uint32_t *residual)
 {
 	(void)is_last;
 	AtaDevice *dev = (AtaDevice *)opaque;
@@ -81,12 +81,12 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 	if (output) {
 		if (DbdmaReadGuest(chan, guest_addr, local, request))
 			return -1;
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			uint16_t word = (uint16_t)local[i] | ((uint16_t)local[i + 1] << 8);
 			AtaWrite(dev, ATA_BASE + ATA_REG_DATA, 2, word);
 		}
 	} else {
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			const uint32_t word = (uint32_t)AtaRead(dev, ATA_BASE + ATA_REG_DATA, 2);
 			local[i] = (uint8_t)word;
 			local[i + 1] = (uint8_t)(word >> 8);

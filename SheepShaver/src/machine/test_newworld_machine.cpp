@@ -84,7 +84,7 @@ static void fake_usb_write(void *opaque, uint32_t addr, unsigned size,
 }
 static int fake_dbdma_memory(void *, uint32_t, void *, size_t, int) { return 0; }
 static int fake_dbdma_transfer(DbdmaChannel *, void *, int, uint32_t,
-	                           uint16_t request, int, uint16_t *residual)
+	                           uint32_t request, int, uint32_t *residual)
 {
 	*residual = request;
 	return 0;

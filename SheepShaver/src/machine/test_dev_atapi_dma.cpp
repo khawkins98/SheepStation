@@ -54,19 +54,21 @@ static int ram(void *, uint32_t addr, void *buf, size_t len, int write)
 
 // Same shape as main_unix.cpp's NS_M18_ATAPI_DMA branch.
 static int atapi_dma_transfer(DbdmaChannel *chan, void *opaque, int output,
-                              uint32_t guest_addr, uint16_t request, int,
-                              uint16_t *residual)
+                              uint32_t guest_addr, uint32_t request, int,
+                              uint32_t *residual)
 {
 	static uint8_t local[65536];
 	AtaDevice *dev = (AtaDevice *)opaque;
 	if (output)
 		return DBDMA_XFER_NOT_READY;
+	if (request > sizeof(local))
+		return -1;
 	uint32_t moved = 0;
 	const int rc = AtaAtapiDmaRead(dev, local, request, &moved);
 	if (rc == ATA_DMA_NOT_READY) return DBDMA_XFER_NOT_READY;
 	if (rc != ATA_DMA_OK) return -1;
 	if (moved && DbdmaWriteGuest(chan, guest_addr, local, moved)) return -1;
-	*residual = (uint16_t)(request - moved);
+	*residual = request - moved;
 	return DBDMA_XFER_OK;
 }
 
