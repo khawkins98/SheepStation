@@ -25218,8 +25218,12 @@ static inline bool ns_m18_current_app_is_deus_ex(void)
 	       ns_m18_zone_rdword(0x914u) == 0x73204578u;
 }
 
-static inline bool ns_m18_is_terminal_exception_vector(uint32_t vector_offset)
+static inline bool ns_m18_is_terminal_exception_vector(uint32_t format_vector)
 {
+	/* At the admitted d7cc prepush boundary r6 already owns the format/vector
+	 * word. The DR only computes r7 = r6 & 0xffc at d7d4, AFTER this hook.
+	 * Using r7 here selected stale scratch values, not exception vectors. */
+	const uint32_t vector_offset = format_vector & 0xffcu;
 	/* The DR frame builder also carries ordinary A-line and F-line dispatch
 	 * through vectors 10/11. Those are instruction classes, not evidence that
 	 * an application terminated; admitting them makes DisplayDispatch and the
@@ -25229,8 +25233,9 @@ static inline bool ns_m18_is_terminal_exception_vector(uint32_t vector_offset)
 	       (vector_offset & 3u) == 0u;
 }
 
-/* Anonymous startup exceptions exhaust the original first-128 printer before
- * Finder. Retain the last 32 admitted frame-builder contexts independently.
+/* A first-128 printer alone cannot retain a later event of interest. Keep the
+ * last 32 admitted frame-builder contexts independently. Earlier R7-based
+ * selection also admitted ordinary A-lines; those old counts are not a census.
  * One CPU writer; atomic cells and a sequentially consistent odd/even epoch
  * let final-summary readers refuse a changing snapshot rather than mix records.
  * This is context capture, not proof that an exception terminated an app.
@@ -25239,13 +25244,13 @@ static inline bool ns_m18_is_terminal_exception_vector(uint32_t vector_offset)
 static void ns_m18_exit_exception_record(uint64_t seq, powerpc_registers *r, uint32_t bpc)
 {
 	if (s_exit_shell_trace_state != 1 || !ns_dr_r24_live(bpc) ||
-	    bpc != 0x6806d7ccu || !ns_m18_is_terminal_exception_vector(r->gpr[7])) return;
+	    bpc != 0x6806d7ccu || !ns_m18_is_terminal_exception_vector(r->gpr[6])) return;
 	const uint32_t app0 = ns_m18_zone_rdword(0x910u), app1 = ns_m18_zone_rdword(0x914u);
 	s_exit_exception_epoch.fetch_add(1);
 	const uint64_t total = s_exit_exception_total.load() + 1;
 	NSExitExceptionAtomicContext &out = s_exit_exception_trail[(total - 1) % NS_EXIT_EXCEPTION_TRAIL_CAP];
 	out.seq.store(seq); out.app0.store(app0); out.app1.store(app1);
-	out.vector.store(r->gpr[7] / 4u); out.fault_pc.store(r->gpr[24]);
+	out.vector.store((r->gpr[6] & 0xffcu) / 4u); out.fault_pc.store(r->gpr[24]);
 	out.a7.store(r->gpr[1]); out.r6.store(r->gpr[6]); out.r7.store(r->gpr[7]); out.bpc.store(bpc);
 	s_exit_exception_total.store(total);
 	s_exit_exception_epoch.fetch_add(1);
@@ -25291,7 +25296,8 @@ static void ns_m18_exit_exception_dump(bool final_summary, bool explicit_cpu = f
 	const uint64_t wrapped = total - count;
 	fprintf(stderr, "[APP-EXCEPTION-TRAIL] dump_id=%llu trigger=%s snapshot=CONSISTENT capacity=%u entries=%u "
 	        "total=%llu wrapped=%llu capture_dropped=0 exit_dump_dropped=%llu snapshot_misses=%llu "
-	        "ordering=oldest-to-newest ownership=UNKNOWN unknown_ownership=%u lane=admitted-dr-frame-builder\n",
+	        "ordering=oldest-to-newest ownership=UNKNOWN unknown_ownership=%u lane=admitted-dr-frame-builder "
+	        "vector_source=r6-format-vector-prepush\n",
 	        (unsigned long long)dump_id, trigger, NS_EXIT_EXCEPTION_TRAIL_CAP, count, (unsigned long long)total,
 	        (unsigned long long)wrapped, (unsigned long long)dump_dropped,
 	        (unsigned long long)s_exit_exception_snapshot_misses.load(), count);
@@ -25299,7 +25305,7 @@ static void ns_m18_exit_exception_dump(bool final_summary, bool explicit_cpu = f
 		const NSExitExceptionContext &r = records[(wrapped + i) % NS_EXIT_EXCEPTION_TRAIL_CAP];
 		const char *hint = r.app0 == 0x0646696eu && (r.app1 & 0xffffff00u) == 0x64657200u ? "Finder-name" : "unqualified";
 		fprintf(stderr, "[APP-EXCEPTION-CONTEXT] dump_id=%llu trigger=%s index=%u seq=%llu app0=%08x app1=%08x "
-		        "vector=%u fault_pc=%08x a7=%08x a7_source=frame-builder-r1 r6=%08x r7=%08x bpc=%08x "
+		        "vector=%u vector_source=r6-format-vector-prepush fault_pc=%08x a7=%08x a7_source=frame-builder-r1-prepush r6=%08x r7=%08x bpc=%08x "
 		        "ownership=UNKNOWN name_hint=%s\n", (unsigned long long)dump_id, trigger, i, (unsigned long long)r.seq, r.app0, r.app1,
 		        r.vector, r.fault_pc, r.a7, r.r6, r.r7, r.bpc, hint);
 	}
@@ -25336,7 +25342,7 @@ static void ns_m18_exit_shell_summary(void)
 	        "deus_key_departures=%llu "
 	        "event_calls=%llu event_returns=%llu deus_key_returns=%llu "
 	        "finder_live=%llu deus_live=%llu "
-	        "positive_control=%s\n",
+	        "positive_control=%s vector_source=r6-format-vector-prepush\n",
 	        (unsigned long long)s_exit_shell_live,
 	        (unsigned long long)s_exit_shell_readable,
 	        (unsigned long long)s_exit_shell_aline,
@@ -25395,11 +25401,10 @@ static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
 	if (s_exit_shell_trace_state != 1 || !ns_dr_r24_live(bpc)) return;
 
 	const uint32_t pc = r->gpr[24];
-	/* The admitted DR's exact frame-builder is the guest-owned exception
-	 * boundary (ADDRESS-CODEX.md), before the vector target replaces r24. r7
-	 * is the byte offset used by `lwzx r24,r28,r7`. */
+	/* The admitted DR's prepush frame-builder precedes both r7's derivation
+	 * at d7d4 and r24's replacement by the vector target at d7d8. */
 	if (bpc == 0x6806d7ccu &&
-	    ns_m18_is_terminal_exception_vector(r->gpr[7])) {
+	    ns_m18_is_terminal_exception_vector(r->gpr[6])) {
 		const uint64_t seq = ++s_exit_shell_exceptions;
 		ns_m18_exit_exception_record(seq, r, bpc);
 		if (seq > 128u) {
@@ -25407,10 +25412,10 @@ static inline void ns_m18_exit_shell_check(powerpc_registers *r, uint32_t bpc)
 		} else {
 		fprintf(stderr,
 		        "[APP-TERMINAL-EXCEPTION] seq=%llu app0=%08x app1=%08x "
-		        "vector=%u fault_pc=%08x a7=%08x r6=%08x r7=%08x bpc=%08x\n",
+		        "vector=%u vector_source=r6-format-vector-prepush fault_pc=%08x a7=%08x r6=%08x r7=%08x bpc=%08x\n",
 		        (unsigned long long)seq,
 		        ns_m18_zone_rdword(0x910u), ns_m18_zone_rdword(0x914u),
-		        r->gpr[7] / 4u, pc, r->gpr[1], r->gpr[6], r->gpr[7], bpc);
+		        (r->gpr[6] & 0xffcu) / 4u, pc, r->gpr[1], r->gpr[6], r->gpr[7], bpc);
 		}
 	}
 	s_exit_shell_live++;

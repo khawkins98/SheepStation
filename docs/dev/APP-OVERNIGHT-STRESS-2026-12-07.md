@@ -1318,3 +1318,39 @@ The first attempt's two fail-stops remain preserved separately. The source
 repair now has live startup/lifecycle/persistence acceptance at 128 and 512 MB;
 full eligible gates remain pending. Evidence: `participant-f/informed7c3c-*`
 and `7c3c-live/{memory128-first,memory512-cold,original256-concurrent}/`.
+
+### Exception-vector diagnostic correction; Shared Folder cause unresolved
+
+The private 70a treatment reproduced the viewed Finder quit notice and failed
+the all-four-mounted predicate. Its explicit ring dump retained 3776 selected
+records versus 3771 at that run's earlier A9F4 dump: five new records, with
+Finder-name hints and UNKNOWN process ownership. The separate disconnected
+control mounted all four disks, advanced through 75 seconds, and shut down
+normally with authentic POWERDOWN/exit 0. Its later exit dump also retained
+3776 selected records and the same raw PC/A7/R6/R7 tail pattern. These are
+different observation windows, not a matched-time exception comparison.
+
+Archive/source review then found the diagnostic used R7 too early. At the
+admitted prepush frame-builder hook, R6 holds the format/vector word; the DR
+derives R7 only after that hook. Thus the old vector labels, selection counts,
+and dropped totals are **INVALID-VECTOR / UNMEASURED**. Ordinary A-line entries
+could consume the old budget. Raw records remain preserved unchanged; their
+biased selection cannot be retroactively converted into a corrected census.
+
+The diagnostic correction derives the vector from `R6 & 0xffc`, retains raw
+R6/R7, and emits `vector_source=r6-format-vector-prepush`. Scope remains vectors
+2 through 9 at the same admitted hook, with unchanged caps, no new guest reads
+or writes, and UNKNOWN ownership. It is not a Finder or ExtFS repair. The old
+private treatment never reached normal Power, so it adds no shutdown AF01
+measurement. QEMU has no counterpart to this ExtFS HLE driver. Corrected
+full-engine compilation and live capture remain pending.
+
+The classifier also requires corrected summary provenance and per-record R6
+mask agreement. Old, missing or mismatched vector evidence fails closed as
+INVALID-VECTOR / UNMEASURED, including an old summary with no printed exceptions;
+no old zero is promoted to a passing census.
+
+Private evidence: `extfs-private-baseline/runs/treatment-8ee810e4ae8d4ec490ccb735a039e10a/`
+and `control-f1dcf3602dc04ec6ab42fd616071283d/`. The preserved frames, exact
+identities and source/configuration differences remain authoritative for their
+individual observations; no cause is assigned from these old vector labels.

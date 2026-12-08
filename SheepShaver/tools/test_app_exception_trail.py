@@ -68,7 +68,7 @@ static void observe(powerpc_registers &regs, uint32_t bpc) {
 int main(int argc,char **argv) {
     assert(argc==2);
     powerpc_registers regs={};
-    regs.gpr[7]=8; regs.gpr[24]=0x123456; regs.gpr[1]=0x45678;
+    regs.gpr[6]=8; regs.gpr[7]=40; regs.gpr[24]=0x123456; regs.gpr[1]=0x45678;
     if(!strcmp(argv[1],"off")) {
         for(unsigned i=0;i<200;i++) observe(regs,0x6806d7cc);
         ns_m18_exit_exception_record(1,&regs,0x6806d7cc);
@@ -85,6 +85,24 @@ int main(int argc,char **argv) {
     }
     observe(regs,0); // Resolve the real gate but do not enter any observer lane.
     assert(final_summary && !reads && !s_exit_exception_total.load());
+    if(!strcmp(argv[1],"vector-source")) {
+        // The prepush producer is R6; R7 is deliberately inconsistent scratch.
+        for(uint32_t ordinary: {0x28u,0x2cu,0xe028u,0xf02cu}) {
+            regs.gpr[6]=ordinary; regs.gpr[7]=8;
+            unsigned before=reads;
+            ns_m18_exit_exception_record(1,&regs,0x6806d7cc);
+            assert(reads==before && !s_exit_exception_total.load());
+            observe(regs,0x6806d7cc);
+            assert(!s_exit_shell_exceptions && !s_exit_exception_total.load());
+        }
+        regs.gpr[6]=0xe008; regs.gpr[7]=40; observe(regs,0x6806d7cc);
+        regs.gpr[6]=0xf024; regs.gpr[7]=0; observe(regs,0x6806d7cc);
+        NSExitExceptionContext records[32]={}; uint64_t total=0;
+        assert(ns_m18_exit_exception_snapshot(records,total) && total==2);
+        assert(records[0].vector==2 && records[0].r6==0xe008 && records[0].r7==40);
+        assert(records[1].vector==9 && records[1].r6==0xf024 && records[1].r7==0);
+        final_summary(); return 0;
+    }
     if(!strcmp(argv[1],"cpu-disabled")) {
         for(unsigned i=0;i<20;i++) ns_m18_exit_exception_cpu_snapshot_request();
         assert(!reads && !s_exit_exception_cpu_dump_requested.load() && !s_exit_exception_dump_id.load());
@@ -116,8 +134,8 @@ int main(int argc,char **argv) {
         std::thread writer([&]() {
             while(!go.load()) {}
             for(unsigned i=1;i<=10000;i++) {
-                regs.gpr[7]=8; regs.gpr[24]=0x100000+i;
-                regs.gpr[1]=0x200000+i; regs.gpr[6]=0x300000+i;
+                regs.gpr[7]=40; regs.gpr[24]=0x100000+i;
+                regs.gpr[1]=0x200000+i; regs.gpr[6]=(i<<12)|8;
                 ns_m18_exit_exception_record(i,&regs,0x6806d7cc);
                 if(i==5000) { midpoint.store(true); while(!resume.load()) {} }
             }
@@ -133,8 +151,8 @@ int main(int argc,char **argv) {
             for(const auto &record:records) if(record.seq) {
                 seqs[count++]=record.seq;
                 assert(record.fault_pc==0x100000+record.seq);
-                assert(record.a7==0x200000+record.seq && record.r6==0x300000+record.seq);
-                assert(record.vector==2 && record.r7==8 && record.bpc==0x6806d7cc);
+                assert(record.a7==0x200000+record.seq && record.r6==((record.seq<<12)|8));
+                assert(record.vector==2 && record.r7==40 && record.bpc==0x6806d7cc);
             }
             assert(count==(total<32?total:32));
             std::sort(seqs,seqs+count);
@@ -148,8 +166,8 @@ int main(int argc,char **argv) {
         final_summary(); return 0;
     }
     for(unsigned i=1;i<=140;i++) {
-        regs.gpr[7]=4*((i%8)+2); regs.gpr[24]=0x100000+i;
-        regs.gpr[1]=0x200000+i; regs.gpr[6]=0x300000+i;
+        regs.gpr[7]=40; regs.gpr[24]=0x100000+i;
+        regs.gpr[1]=0x200000+i; regs.gpr[6]=(i<<12)|(4*((i%8)+2));
         if(i==129) { app_words[0]=0x0646696e; app_words[1]=0x64657200; }
         observe(regs,0x6806d7cc);
     }
@@ -164,9 +182,9 @@ int main(int argc,char **argv) {
         assert(s_exit_exception_dump_id.load()==1 && !s_exit_exception_exit_requests.load());
     }
     for(uint32_t vector: {0u,4u,40u,44u,48u}) {
-        regs.gpr[7]=vector; observe(regs,0x6806d7cc);
+        regs.gpr[6]=vector; regs.gpr[7]=8; observe(regs,0x6806d7cc);
     }
-    regs.gpr[7]=8;
+    regs.gpr[6]=8;
     observe(regs,0x6806d7d0); // Correct arena, wrong frame-builder site.
     observe(regs,0x50300000); // Not the admitted DR arena.
     assert(s_exit_exception_total.load()==140);
@@ -197,8 +215,9 @@ class AppExceptionTrail(unittest.TestCase):
                  "ns_m18_exit_exception_cpu_snapshot_request",
                  "ns_m18_exit_shell_summary", "ns_m18_exit_shell_check"]
         fixture = root / "fixture.cpp"
-        fixture.write_text(PRELUDE + globals_ + macros + "\n" +
-                           "\n".join(function(source, name) for name in names) + DRIVER)
+        cls.fixture_source = PRELUDE + globals_ + macros + "\n" + "\n".join(function(source, name) for name in names) + DRIVER
+        cls.compiler = compiler
+        fixture.write_text(cls.fixture_source)
         cls.binary = root / "fixture"
         built = subprocess.run([compiler, "-std=c++14", "-Wall", "-Wextra", "-Werror",
                                 "-Wno-unused-variable", "-pthread", str(fixture), "-o", str(cls.binary)],
@@ -242,7 +261,7 @@ class AppExceptionTrail(unittest.TestCase):
             for seq, line in zip(range(109,141), chunk):
                 self.assertIn(f"fault_pc={0x100000+seq:08x}", line)
                 self.assertIn(f"a7={0x200000+seq:08x}", line)
-                self.assertIn(f"r6={0x300000+seq:08x}", line)
+                self.assertIn(f"r6={(seq<<12)|(4*((seq%8)+2)):08x}", line)
         self.assertIn("total=140 wrapped=108 capture_dropped=0 exit_dump_dropped=12", headers[-1])
         self.assertIn("unknown_ownership=32", headers[-1])
         self.assertTrue(any("exception_dropped=12" in line and "positive_control=PASS" in line for line in lines))
@@ -263,6 +282,37 @@ class AppExceptionTrail(unittest.TestCase):
         lines = self.run_fixture("concurrent")
         self.assertTrue(any("total=10000 wrapped=9968" in line for line in lines))
         self.assertEqual(sum(line.startswith("[APP-EXCEPTION-CONTEXT]") for line in lines), 32)
+
+    def test_prepush_r6_format_word_controls_admission_and_rendered_vector(self):
+        lines = self.run_fixture("vector-source")
+        first = [line for line in lines if line.startswith("[APP-TERMINAL-EXCEPTION]")]
+        rows = [line for line in lines if line.startswith("[APP-EXCEPTION-CONTEXT]")]
+        self.assertEqual([int(re.search(r"\bvector=(\d+)", line)[1]) for line in first], [2, 9])
+        self.assertEqual([int(re.search(r"\bvector=(\d+)", line)[1]) for line in rows], [2, 9])
+        self.assertTrue(all("vector_source=r6-format-vector-prepush" in line for line in first + rows))
+        self.assertIn("r6=0000e008 r7=00000028", rows[0])
+        self.assertIn("r6=0000f024 r7=00000000", rows[1])
+
+    def test_stale_r7_admission_and_vector_mutations_are_rejected(self):
+        changes = {
+            "admission": ("ns_m18_is_terminal_exception_vector(r->gpr[6])",
+                          "ns_m18_is_terminal_exception_vector(r->gpr[7])"),
+            "vector": ("out.vector.store((r->gpr[6] & 0xffcu) / 4u)",
+                       "out.vector.store((r->gpr[7] & 0xffcu) / 4u)"),
+        }
+        for name, (old, new) in changes.items():
+            with self.subTest(mutation=name):
+                self.assertIn(old, self.fixture_source)
+                root = Path(self.temp.name)
+                cpp, binary = root / (name + ".cpp"), root / name
+                cpp.write_text(self.fixture_source.replace(old, new))
+                built = subprocess.run([self.compiler, "-std=c++14", "-pthread", str(cpp), "-o", str(binary)],
+                                       capture_output=True, text=True, timeout=30)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                env = dict(os.environ, NS_M18_EXIT_TO_SHELL_TRACE="1")
+                result = subprocess.run([str(binary), "vector-source"], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_explicit_cpu_trigger_requires_both_flags_and_strict_opt_in(self):
         for on_cpu in (None, "", "0", "00", "true", "2"):

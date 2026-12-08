@@ -4879,12 +4879,12 @@ records:
     default: "off; nonempty value whose first character is not 0 enables"
     output_marker: "[EXIT-TO-SHELL], [EXIT-TO-SHELL-SUMMARY], [APP-TERMINAL-EXCEPTION], [APP-EXCEPTION-TRAIL], [APP-EXCEPTION-CONTEXT]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9. Ordered snapshots on readable A9F4 hits, final summary, and one explicitly gated CPU-snapshot request; no new execution lane."
+    lane_visibility: "Existing DR arena callbacks; terminal ring admits only bpc=0x6806d7cc and synchronous vectors 2 through 9, derived from prepush R6 format/vector word masked with 0xffc. R7 is derived later and retained only as raw context. Ordered snapshots on readable A9F4 hits, final summary, and one explicitly gated CPU-snapshot request; no new execution lane."
     blind_to: "PPC/native and out-of-arena exceptions; contexts older than the rolling 32; A9F4 context dumps after the first eight; hard exits without the final summary. CurApName words do not authenticate Process Manager ownership or prove app termination."
     issue: null
     added: null
     superseded_by: null
-    receipt: "Original first-128 exception prints and dropped counter remain independent. Ring reports total, wrapped, capture_dropped, exit_dump_dropped and snapshot_misses; changing snapshots emit UNAVAILABLE without rows. All context ownership is UNKNOWN, including Finder-name hints. Empty trail cannot establish absence without the original live/readable/A-line positive control; its coverage remains the admitted DR lane only."
+    receipt: "vector_source=r6-format-vector-prepush identifies corrected admission and labeling, with raw R6/R7 preserved. The classifier requires corrected summary provenance and per-record R6 mask agreement; missing, legacy or mismatched vector evidence is INVALID-VECTOR/UNMEASURED. Earlier R7-based selection, counts and labels cannot be reinterpreted as a corrected census. First-128 prints and dropped counter remain independent. Ring reports total, wrapped, capture_dropped, exit_dump_dropped and snapshot_misses; changing snapshots emit UNAVAILABLE without rows. All context ownership is UNKNOWN, including Finder-name hints. Empty trail cannot establish absence without live/readable/A-line positive control; coverage remains the admitted DR lane only."
   - name: "NS_M18_EXIT_EXCEPTION_ON_CPU_SNAPSHOT"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "Expose the retained terminal exception ring once on an explicit read-only RPC44 CPU-state request, independently of a later A9F4 or graceful exit. Requires NS_M18_EXIT_TO_SHELL_TRACE capture already armed."
