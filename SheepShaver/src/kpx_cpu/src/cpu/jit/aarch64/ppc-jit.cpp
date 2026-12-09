@@ -6868,6 +6868,18 @@ static void emit_and_imm32(int wd, int wn, uint32_t mask, int scratch) {
 	}
 }
 
+/* Flag-setting ANDS Wd, Wn, #mask (sets N/Z from result, C=0, V=0).
+ * Used by andi./andis. so CR0 update needs no trailing CMP Wn, #0. */
+static void emit_ands_imm32(int wd, int wn, uint32_t mask, int scratch) {
+	uint32_t enc;
+	if (a64_encode_logical_imm(mask, false, &enc)) {
+		emit32(0x72000000 | enc | (wn << 5) | wd); /* ANDS Wd, Wn, #mask */
+	} else {
+		emit_load_imm32(scratch, (int32_t)mask);
+		emit32(0x6A000000 | (scratch << 16) | (wn << 5) | wd); /* ANDS Wd, Wn, Wscratch */
+	}
+}
+
 /* ADD Wd, Wn, #simm — optimize 32-bit addition with immediate.
  * Emits 1 instruction when simm == 0 (MOV) or |simm| <= 4095 (ADD/SUB imm12).
  * Falls back to emit_load_imm32 + ADD Wd, Wn, Wm (2-3 insns) for larger immediates.
@@ -6965,38 +6977,180 @@ static bool cr0w_enabled(void) {
 	return s_cr0w_enabled == 1;
 }
 
-static void emit_update_cr0(int result_reg) {
-	/* Optimized CR0 construction (B1): CSET + shifted ADD + BFI.
-	 * Technique inspired by Dolphin JitArm64_SystemRegisters.cpp which avoids
-	 * loading constants for LT/GT/EQ by using CSET (0/1 from condition flags)
-	 * and building the nibble arithmetically: 8*LT + 4*GT + 2*EQ + SO.
-	 * BFI inserts the 4-bit nibble into bits 31:28 of CR in one instruction,
-	 * replacing the old LSL + load-mask + AND + ORR sequence.
-	 * All intermediate ops use ADD (not ADDS) to preserve NZCV from the CMP.
-	 * 11 instructions total (was 19). */
+/* Intra-block live-NZCV state for compare/record-form + conditional branch fusion,
+ * and dead-CR-field mask for intra-block dead-CR elision.
+ *
+ * Contract for NZCV fusion:
+ *  - s_live_nzcv_code_ptr records jit_code_ptr immediately after the CR-writing
+ *    instruction finished emitting (emit_cr_field_from_nzcv_core preserves NZCV).
+ *  - A following branch may branch directly on NZCV only when
+ *    jit_code_ptr == s_live_nzcv_code_ptr (proving zero ARM64 instructions,
+ *    including pre-instruction observers or flushes, ran in between) and the
+ *    branch tests a non-SO bit of s_live_nzcv_crd.
+ *  - JIT_NZCV_RESULT_NZ comes from ADDS/SUBS/NEGS where V may be 1 on signed
+ *    overflow, so only LT (MI, N==1) and EQ (Z==1) and their complements fuse;
+ *    GT/LE fall back to CR bit test. CMP #0 and ANDS/BICS guarantee V==0, so
+ *    they publish JIT_NZCV_SIGNED_CMP and fuse all six signed predicates.
+ *  - Architectural CR[crd] is STILL materialized by the producer whenever live,
+ *    so fall-through and taken targets always observe exact PPC CR + XER.SO.
+ *
+ * Contract for dead-CR elision:
+ *  - s_dead_cr_mask bit crd is set by compile_block() only after proving that
+ *    every intervening instruction up to an unconditional overwrite of crd is
+ *    natively compiled, non-faulting, non-branching, non-CR-reading, within the
+ *    same XLATE page and well inside code-cache headroom. */
+enum JitNzcvKind {
+	JIT_NZCV_NONE = 0,
+	JIT_NZCV_SIGNED_CMP,
+	JIT_NZCV_UNSIGNED_CMP,
+	JIT_NZCV_RESULT_NZ
+};
+static JitNzcvKind s_live_nzcv_kind = JIT_NZCV_NONE;
+static uint32_t s_live_nzcv_crd = 0;
+static uint32_t *s_live_nzcv_code_ptr = NULL;
+static uint8_t s_dead_cr_mask = 0;
+static bool s_jit_skip_any_armed = false;
 
-	/* 1. CMP result with 0 — sets NZCV */
-	emit32(0x7100001F | (result_reg << 5)); /* CMP Wn, #0 */
+static inline int jit_live_nzcv_branch_cond(uint32_t bi) {
+	if (s_live_nzcv_kind == JIT_NZCV_NONE || jit_code_ptr != s_live_nzcv_code_ptr)
+		return -1;
+	if ((bi >> 2) != s_live_nzcv_crd)
+		return -1;
+	switch (s_live_nzcv_kind) {
+	case JIT_NZCV_SIGNED_CMP:
+		switch (bi & 3u) {
+		case 0: return 0xB; /* LT (N != V) */
+		case 1: return 0xC; /* GT (Z == 0 && N == V) */
+		case 2: return 0x0; /* EQ (Z == 1) */
+		default: return -1; /* SO not in NZCV */
+		}
+	case JIT_NZCV_UNSIGNED_CMP:
+		switch (bi & 3u) {
+		case 0: return 0x3; /* CC/LO (unsigned <) */
+		case 1: return 0x8; /* HI (unsigned >) */
+		case 2: return 0x0; /* EQ */
+		default: return -1;
+		}
+	case JIT_NZCV_RESULT_NZ:
+		switch (bi & 3u) {
+		case 0: return 0x4; /* MI (N == 1, ignores V) */
+		case 2: return 0x0; /* EQ (Z == 1) */
+		default: return -1; /* GT/LE depend on V; SO not in NZCV */
+		}
+	default:
+		return -1;
+	}
+}
 
-	/* 2. Build nibble = 8*LT + 4*GT + 2*EQ + SO via CSET + shifted ADD */
-	emit32(0x1A9F07E0 | (0xA << 12) | RTMP0); /* CSET RTMP0, LT (inv=GE=0xA) */
-	emit32(0x1A9F07E0 | (0xD << 12) | RTMP1); /* CSET RTMP1, GT (inv=LE=0xD) */
-	emit32(0x0B000000 | (RTMP0 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP2); /* ADD RTMP2, RTMP1, RTMP0 LSL #1 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP0); /* CSET RTMP0, EQ (inv=NE=0x1) */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	emit_read_xer_so(RTMP0); /* LDRB RTMP0, [RSTATE, #XER_SO] */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
+/* Classify whether a PPC instruction is a guaranteed-native, non-faulting,
+ * non-exiting, non-CR-reading integer op for intra-block dead-CR lookahead.
+ * Sets *killed_cr_mask to the bitmask of CR fields unconditionally overwritten. */
+static inline bool ppc_op_cr_scan(uint32_t sop, uint8_t *killed_cr_mask) {
+	*killed_cr_mask = 0;
+	const uint32_t opc = sop >> 26;
+	switch (opc) {
+	case 7:  /* mulli */
+	case 8:  /* subfic */
+	case 12: /* addic */
+	case 14: /* addi */
+	case 15: /* addis */
+	case 24: /* ori */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+		return true;
+	case 10: /* cmpli */
+	case 11: /* cmpi */
+		*killed_cr_mask = (uint8_t)(1u << ((sop >> 23) & 7u));
+		return true;
+	case 13: /* addic. */
+	case 28: /* andi. */
+	case 29: /* andis. */
+		*killed_cr_mask = 1u;
+		return true;
+	case 20: /* rlwimi / rlwimi. */
+	case 21: /* rlwinm / rlwinm. */
+	case 23: /* rlwnm / rlwnm. */
+		if (sop & 1u) *killed_cr_mask = 1u;
+		return true;
+	case 31: {
+		const uint32_t xo = (sop >> 1) & 0x3FFu;
+		switch (xo) {
+		case 0:  /* cmp */
+		case 32: /* cmpl */
+			*killed_cr_mask = (uint8_t)(1u << ((sop >> 23) & 7u));
+			return true;
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 11:  /* mulhwu */
+		case 24:  /* slw */
+		case 26:  /* cntlzw */
+		case 28:  /* and */
+		case 40:  /* subf */
+		case 60:  /* andc */
+		case 75:  /* mulhw */
+		case 104: /* neg */
+		case 124: /* nor */
+		case 136: /* subfe */
+		case 138: /* adde */
+		case 200: /* subfze */
+		case 202: /* addze */
+		case 232: /* subfme */
+		case 234: /* addme */
+		case 235: /* mullw */
+		case 266: /* add */
+		case 284: /* eqv */
+		case 316: /* xor */
+		case 412: /* orc */
+		case 444: /* or */
+		case 476: /* nand */
+		case 536: /* srw */
+		case 792: /* sraw */
+		case 824: /* srawi */
+		case 922: /* extsh */
+		case 954: /* extsb */
+			if (sop & 1u) *killed_cr_mask = 1u;
+			return true;
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
 
-	/* 3. Merge nibble into CR0 (bits 31:28) with BFI — replaces LSL+AND+ORR.
-	 * BFI Wd, Wn, #lsb, #width: immr = (-lsb MOD 32), imms = width-1 */
+/* Core 9-instruction CR-field write from live NZCV (replaces 10-instruction
+ * 3xCSET + 3xADD chain). Maps mutually exclusive (LT, GT, EQ) -> shift (2, 1, 0)
+ * via CSET + CSINC, then (2 << shift) yields (8, 4, 2) | XER.SO. Preserves NZCV.
+ * Caller guarantees lt_cond and EQ are mutually exclusive (holds for signed LT,
+ * unsigned CC, and MI on any 32-bit flag-setting op). */
+static void emit_cr_field_from_nzcv_core(uint32_t crd, uint32_t lt_cond) {
+	a64_movz(RTMP1, 2, 0);                                                 /* MOV W1, #2 */
+	emit32(0x1A9F07E0 | ((lt_cond ^ 1u) << 12) | RTMP0);                   /* CSET W0, lt_cond */
+	emit32(0x1A800400 | (RTMP0 << 16) | (0x0u << 12) | (RTMP0 << 5) | RTMP2); /* CSINC W2, W0, W0, EQ */
+	emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP2);             /* LSLV W2, W1, W2 -> {8,4,2} */
+	emit_read_xer_so(RTMP0);                                               /* LDRB W0, [RSTATE, #XER_SO] */
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2);             /* ORR W2, W2, W0 */
+	uint32_t lsb = (7u - crd) * 4u;
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-	emit32(0x33000000 | (4 << 16) | (3 << 10) | (RTMP2 << 5) | RTMP0); /* BFI RTMP0, RTMP2, #28, #4 */
+	emit32(0x33000000 | (((32u - lsb) & 31u) << 16) | (3u << 10) | (RTMP2 << 5) | RTMP0); /* BFI */
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+}
+
+/* Update CR0 from live N/Z flags (already set by ADDS/SUBS/ANDS/BICS/NEGS/CMP #0).
+ * Uses MI (N==1) so V=1 on signed arithmetic overflow never corrupts CR0.LT/GT.
+ * 9 instructions total (was 11 with trailing CMP Wn, #0). */
+static void emit_update_cr0_from_nz(bool flags_clean_v) {
+	const bool cr0w = __builtin_expect(cr0w_enabled(), false);
+	if (!cr0w && (s_dead_cr_mask & 1u) != 0)
+		return;
+	emit_cr_field_from_nzcv_core(0, 0x4u /* MI: N==1, ignores V */);
 
 	/* NS_JIT_CR0W_LOG: log (compile_pc, CR) when 68k r24 in [lo,hi). RTMP0/1/2 are free here
-	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is not relied on after this
-	 * (lazy_cr0 is dead). Default-OFF -> zero emitted code unless the env window is set. */
-	if (__builtin_expect(cr0w_enabled(), false)) {
+	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is clobbered when logging,
+	 * so live-NZCV fusion is only published when !cr0w. */
+	if (cr0w) {
 		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_GPR(24));          /* W0 = r24 */
 		emit_load_imm32(RTMP1, (int32_t)s_cr0w_lo);          /* W1 = lo */
 		emit32(0x4B010000 | (RTMP0 << 5) | RTMP0);           /* SUB W0, W0, W1 */
@@ -7025,7 +7179,18 @@ static void emit_update_cr0(int result_reg) {
 		*skip2 = 0x54000002 | (((o2 >> 2) & 0x7FFFF) << 5);  /* B.HS */
 		int32_t o1 = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 		*skip = 0x54000002 | (((o1 >> 2) & 0x7FFFF) << 5);   /* B.HS */
+	} else {
+		s_live_nzcv_kind = flags_clean_v ? JIT_NZCV_SIGNED_CMP : JIT_NZCV_RESULT_NZ;
+		s_live_nzcv_crd = 0;
+		s_live_nzcv_code_ptr = jit_code_ptr;
 	}
+}
+
+static void emit_update_cr0(int result_reg) {
+	if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0)
+		return;
+	emit32(0x7100001F | (result_reg << 5)); /* CMP Wn, #0 (sets N,Z; V=0) */
+	emit_update_cr0_from_nz(true);
 }
 
 
@@ -12676,6 +12841,10 @@ static void emit_materialize_cr0(void) {
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 }
 
 /* Mark CR0 as pending — the result in 'reg' will be used to compute CR0 later.
@@ -12716,23 +12885,21 @@ static void lazy_flush_cr0(void) {
  * Clobbers RTMP0-2; NZCV is preserved (CSET/ADD/LDRB/BFI do not set flags). */
 static void emit_cr_field_from_nzcv(uint32_t crd, uint32_t lt_cond, uint32_t gt_cond)
 {
+	(void)gt_cond;
 	if (lazy_cr0_valid) {
 		fprintf(stderr, "PPC-JIT-A64: CR field write with lazy CR0 pending (flush before the compare)\n");
 		abort();
 	}
-	/* CSET Wd, cond == CSINC Wd, WZR, WZR, invert(cond); invert flips bit 0. */
-	emit32(0x1A9F07E0 | ((lt_cond ^ 1) << 12) | RTMP0); /* CSET RTMP0, lt_cond */
-	emit32(0x1A9F07E0 | ((gt_cond ^ 1) << 12) | RTMP1); /* CSET RTMP1, gt_cond */
-	emit32(0x0B000000 | (RTMP0 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP2); /* ADD RTMP2, RTMP1, RTMP0 LSL #1 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP0); /* CSET RTMP0, EQ */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	emit_read_xer_so(RTMP0);
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	/* BFI Wd, Wn, #lsb, #4: immr = (32 - lsb) % 32, imms = 3.  crd 0 is CR bits 31:28. */
-	uint32_t lsb = (7 - crd) * 4;
-	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-	emit32(0x33000000 | (((32 - lsb) & 31) << 16) | (3 << 10) | (RTMP2 << 5) | RTMP0); /* BFI RTMP0, RTMP2, #lsb, #4 */
-	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	emit_cr_field_from_nzcv_core(crd, lt_cond);
+	if (lt_cond == 0xBu) {
+		s_live_nzcv_kind = JIT_NZCV_SIGNED_CMP;
+		s_live_nzcv_crd = crd;
+		s_live_nzcv_code_ptr = jit_code_ptr;
+	} else if (lt_cond == 0x3u) {
+		s_live_nzcv_kind = JIT_NZCV_UNSIGNED_CMP;
+		s_live_nzcv_crd = crd;
+		s_live_nzcv_code_ptr = jit_code_ptr;
+	}
 }
 
 /* Get ARM64 reg for writing PPC GPR n (marks dirty, allocates if needed) */
@@ -13221,6 +13388,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				fprintf(stderr, "[JIT] NS_JIT_SKIP_OPC: opcodes");
 				for (int i = 0; i < 64; i++) if (skip_opc[i]) fprintf(stderr, " %d", i);
 				fprintf(stderr, " forced to interpreter\n");
+				s_jit_skip_any_armed = true;
 			}
 		}
 		if (skip_opc[opc]) return false;
@@ -13245,6 +13413,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				fprintf(stderr, "[JIT] NS_JIT_SKIP_XO: XO31 sub-opcodes");
 				for (int i = 0; i < 1024; i++) if (skip_xo[i]) fprintf(stderr, " %d", i);
 				fprintf(stderr, " forced to interpreter\n");
+				s_jit_skip_any_armed = true;
 			}
 		}
 		uint32_t xo = (op >> 1) & 0x3FF;
@@ -13450,8 +13619,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	{
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
-		emit_and_imm32(hA, hS, (uint32_t)uimm, RTMP0);
-		lazy_update_cr0(hA); /* andi. always updates CR0 */
+		if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0) {
+			emit_and_imm32(hA, hS, (uint32_t)uimm, RTMP0);
+		} else {
+			emit_ands_imm32(hA, hS, (uint32_t)uimm, RTMP0);
+			emit_update_cr0_from_nz(true); /* ANDS sets N,Z with V=0 */
+		}
 		return true;
 	}
 
@@ -13459,8 +13632,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	{
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
-		emit_and_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
-		lazy_update_cr0(hA);
+		if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0) {
+			emit_and_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
+		} else {
+			emit_ands_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
+			emit_update_cr0_from_nz(true);
+		}
 		return true;
 	}
 
@@ -13484,6 +13661,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 0: /* cmp (cmpw crD,rA,rB) — signed compare */
 		{
 			uint32_t crd = (op >> 23) & 0x7;
+			if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 			int hA = ra_load(ra); int hB = ra_load(rb);
 			lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
 			emit32(0x6B000000 | (hB << 16) | (hA << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
@@ -13492,20 +13670,32 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 266: /* add / add. */
 		{	int hA = ra_load(ra); int hB = ra_load(rb); int hD = ra_store(rd);
-			emit32(0x0B000000 | (hB << 16) | (hA << 5) | hD); /* ADD Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x0B000000 | (hB << 16) | (hA << 5) | hD); /* ADD Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 40: /* subf (rD = rB - rA) */
 		{	int hB = ra_load(rb); int hA = ra_load(ra); int hD = ra_store(rd);
-			emit32(0x4B000000 | (hA << 16) | (hB << 5) | hD); /* SUB */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x4B000000 | (hA << 16) | (hB << 5) | hD); /* SUB */
+			}
 			return true;
 		}
 		case 28: /* and */
 		{	int hS = ra_load(PPC_RS(op)); int hB = ra_load(rb); int hA = ra_store(ra);
-			emit32(0x0A000000 | (hB << 16) | (hS << 5) | hA); /* AND Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hA);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6A000000 | (hB << 16) | (hS << 5) | hA); /* ANDS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(true);
+			} else {
+				emit32(0x0A000000 | (hB << 16) | (hS << 5) | hA); /* AND Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 444: /* or / or. (also mr) */
@@ -13522,8 +13712,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 104: /* neg / neg. */
 		{	int hA = ra_load(ra); int hD = ra_store(rd);
-			emit32(0x4B0003E0 | (hA << 16) | hD); /* NEG Wd,Wm */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6B0003E0 | (hA << 16) | hD); /* NEGS Wd,Wm */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x4B0003E0 | (hA << 16) | hD); /* NEG Wd,Wm */
+			}
 			return true;
 		}
 		case 26: /* cntlzw */
@@ -13848,6 +14042,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 32: /* cmpl (cmplw crD,rA,rB) — unsigned compare */
 		{
 			uint32_t crd = (op >> 23) & 0x7;
+			if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 			int hA = ra_load(ra); int hB = ra_load(rb);
 			lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
 			emit32(0x6B000000 | (hB << 16) | (hA << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
@@ -13978,7 +14173,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 136: /* subfe rD,rA,rB (rD = ~rA + rB + CA; CA = carry-out) */
@@ -13994,7 +14189,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (RTMP0 << 5) | hD); /* ADCS W(hD), W0, W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 10: /* addc rD,rA,rB (set CA) */
@@ -14002,7 +14197,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -14027,7 +14222,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ca_from_carry();
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -14037,7 +14232,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ca_from_carry();
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -14046,7 +14241,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -14055,7 +14250,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -14065,7 +14260,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_movz(RTMP0, 0, 0);
 			emit32(0x6B000000 | (hA << 16) | (RTMP0 << 5) | hD); /* SUBS W(hD),0,W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		}
@@ -14081,7 +14276,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (hA << 5) | hD); /* ADCS W(hD), W(hA), W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 234: /* addme rD,rA (rD = rA + CA - 1, set CA) */
@@ -14108,7 +14303,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD), W(hA), CA */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 232: /* subfme rD,rA (rD = ~rA + CA - 1, set CA) */
@@ -14134,7 +14329,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (RTMP1 << 16) | (RTMP0 << 5) | hD); /* ADDS W(hD), ~rA, CA */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 476: /* nand rA,rS,rB → rA = ~(rS & rB) */
@@ -14160,8 +14355,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 60: /* andc rA,rS,rB */
 		{	int hS = ra_load(PPC_RS(op)); int hB = ra_load(rb); int hA = ra_store(ra);
-			emit32(0x0A200000 | (hB << 16) | (hS << 5) | hA); /* BIC Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hA);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6A200000 | (hB << 16) | (hS << 5) | hA); /* BICS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(true);
+			} else {
+				emit32(0x0A200000 | (hB << 16) | (hS << 5) | hA); /* BIC Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 412: /* orc rA,rS,rB */
@@ -14464,15 +14663,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		/* Cache-prefetch hints have no architectural result and the interpreter
-		 * decodes both through execute_nop(). Preserve the fallback's unchained
-		 * block boundary and state publication, but omit its decode and call. */
+		/* Cache-prefetch hints have no architectural result and never fault;
+		 * the interpreter decodes both through execute_nop(). Emit zero host
+		 * instructions (like sync/eieio below) instead of forcing an unchained
+		 * C-dispatcher exit: Mac OS 9 ROM BlockMove (0x500f4e00/0x500f4e14)
+		 * executes dcbt/dcbtst on every copy, which previously caused ~11.7M/s
+		 * jNK C dispatches during MacBench 5.0 Processor. */
 		case 246:  /* dcbtst — data cache block touch for store */
 		case 278:  /* dcbt   — data cache block touch */
-			lazy_flush_cr0();
-			emit_unchained_epilogue_with_pc(pc + 4);
-			if (all_paths_exit)
-				*all_paths_exit = true;
 			return true;
 
 		/* dcbf is also an interpreter no-op in the cacheless CPU model. Keep its
@@ -15268,6 +15466,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 10: /* cmpli (cmplwi) crD,rA,UIMM */
 	{
 		uint32_t crd = (op >> 23) & 0x7;
+		if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 		ra = PPC_RA(op); uimm = PPC_UIMM(op);
 		int hA_cmpli = ra_load(ra);
 		lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
@@ -15279,6 +15478,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 11: /* cmpi (cmpwi) crD,rA,SIMM */
 	{
 		uint32_t crd = (op >> 23) & 0x7;
+		if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 		ra = PPC_RA(op); simm = PPC_SIMM(op);
 		int hA_cmpi = ra_load(ra);
 		lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
@@ -15396,9 +15596,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (no_ctr_test && !no_cond_test) {
 			/* Pure conditional branch: test CR[BI] only, no CTR */
 			uint32_t bit_pos = 31 - bi;
-			emit_save_lr_if_link(pc, lk);
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+			bool branch_if_set = cond_bit_val;
 			/* NS_JIT_CR_TRACE: runtime store of the CR this branch tests (gated r24). */
 			if (!s_crtrace_checked) {
 				s_crtrace_checked = 1;
@@ -15408,7 +15606,40 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 					if (c) s_crtrace_r24 = (uint32_t)strtoul(c + 1, NULL, 16);
 					atexit(crtrace_dump_atexit); }
 			}
-			if (s_crtrace_pc && pc == s_crtrace_pc) {
+			const bool crtrace_here = (s_crtrace_pc && pc == s_crtrace_pc);
+			/* Compare/rc1 + bc NZCV fusion: if the immediately preceding instruction
+			 * produced live NZCV for this CR field (zero intervening ARM64 insns) and
+			 * this BI bit maps directly to an ARM64 condition code, branch with a single
+			 * B.cond without reloading PPCR_CR or breaking store-to-load forwarding. */
+			const int fused_cond = (!crtrace_here && !passive_native_emission.active)
+			    ? jit_live_nzcv_branch_cond(bi) : -1;
+			emit_save_lr_if_link(pc, lk);
+			lazy_flush_cr0();
+			if (fused_cond >= 0) {
+				const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
+				const uint32_t skip_cond = taken_cond ^ 1u;
+				uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+				if (target_code) {
+					int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
+					if (offset >= -(1 << 20) && offset < (1 << 20)) {
+						emit32(0x54000000u | (((offset >> 2) & 0x7FFFF) << 5) | taken_cond); /* B.<taken_cond> */
+						return true;
+					}
+				}
+				uint32_t *skip_loc = jit_code_ptr;
+				const uint8_t r24_skip_saved = gs_r24_save();
+				emit32(0); /* placeholder B.<skip_cond> */
+				emit_epilogue_with_pc(target_pc); /* taken path */
+				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+				*skip_loc = 0x54000000u | (((skip_off >> 2) & 0x7FFFF) << 5) | skip_cond;
+				gs_r24_restore(r24_skip_saved);
+				emit_epilogue_with_pc(pc + 4, 0); /* not-taken path */
+				if (all_paths_exit)
+					*all_paths_exit = true;
+				return true;
+			}
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+			if (crtrace_here) {
 				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_GPR(24));   /* RTMP1 = r24 */
 				emit_load_imm32(RTMP2, s_crtrace_r24);
 				emit32(0x6B00001F | (RTMP2 << 16) | (RTMP1 << 5)); /* CMP RTMP1, RTMP2 */
@@ -15421,15 +15652,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				emit32(0xB9000000 | (RTMP1 << 5) | RTMP2);     /* STR RTMP2, [RTMP1] */
 				int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)bne_loc);
 				*bne_loc = 0x54000001 | (((off >> 2) & 0x7FFFF) << 5); /* B.NE skip */
-				/* RTMP0 still holds CR; RTMP1/RTMP2 are recomputed by the code below. */
+				/* RTMP0 still holds CR; RTMP1/RTMP2 are free below. */
 			}
-			if (bit_pos) {
-				emit_load_imm32(RTMP1, bit_pos);
-				emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSR */
-			}
-			emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
-			/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
-			bool branch_if_set = cond_bit_val;
 			/* Forward-only: backward intra-block branches bypass the spcflags poll
 			 * (poll is before insn_code_offset[0], not in find_forward_code_for_pc range).
 			 * A backward branch must return to the dispatcher so the poll runs. */
@@ -15437,6 +15661,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (target_code) {
 				int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 				if (offset >= -(1 << 20) && offset < (1 << 20)) { /* 19-bit signed ±1MB */
+                    emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP0 << 5) | RTMP0); /* UBFX W0,W0,#bit_pos,#1 */
                     uint32_t *const passive_forward_start=jit_code_ptr;
                     emit_passive_native_forward(target_pc,branch_if_set);
                     offset=(int32_t)((uint8_t*)target_code-(uint8_t*)jit_code_ptr);
@@ -15450,33 +15675,22 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
                     // Insertion can move this transfer outside signed range.
                     // Rewind its tentative receipt before the ordinary exit.
                     jit_code_ptr=passive_forward_start;
+                    a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 				}
 			}
-			if (branch_if_set) {
-				uint32_t *skip_loc = jit_code_ptr;
-				const uint8_t r24_skip_saved = gs_r24_save();
-				emit32(0); /* placeholder CBZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				gs_r24_restore(r24_skip_saved);
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
-			} else {
-				uint32_t *skip_loc = jit_code_ptr;
-				const uint8_t r24_skip_saved = gs_r24_save();
-				emit32(0); /* placeholder CBNZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				gs_r24_restore(r24_skip_saved);
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
-			}
+			/* TBZ/TBNZ directly tests bit_pos of RTMP0 (CR), eliminating MOVZ+LSRV+AND.
+			 * The skipped taken epilogue is ~20-80 instructions, well inside TBZ ±32 KiB. */
+			uint32_t *skip_loc = jit_code_ptr;
+			const uint8_t r24_skip_saved = gs_r24_save();
+			emit32(0); /* placeholder TBZ/TBNZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = (branch_if_set ? 0x36000000u : 0x37000000u) |
+			            ((bit_pos & 0x1Fu) << 19) | (((skip_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+			gs_r24_restore(r24_skip_saved);
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
 			if (all_paths_exit)
 				*all_paths_exit = true;
 			return true;
@@ -15513,13 +15727,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			uint32_t bit_pos = 31 - bi;
 			lazy_flush_cr0();
 			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
-			emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-			if (!cond_bit_val) {
-				/* Invert: branch if CR[BI]=0 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
-			}
+			emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP1 << 5) | RTMP1); /* UBFX W1,W1,#bit_pos,#1 */
+			if (!cond_bit_val)
+				emit32(0x52000000u | (RTMP1 << 5) | RTMP1); /* EOR W1, W1, #1 */
 
 			/* Branch if ctr_ok AND cond_ok */
 			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
@@ -15619,37 +15829,39 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * Unarmed code retains the original emitted order. */
 			if (lk && !gap_observe) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
 
-			/* RTMP0 = branch decision (1=taken, 0=fall through). */
-			a64_movz(RTMP0, 1, 0);
+			/* Fast path for condition-only bclr (no CTR test) with ilk or indirect_ft
+			 * (covers hot arena threaded-dispatch `bgelr cr2` and ROM/RAM conditional returns):
+			 * skip materializing RTMP0 = 0/1 via MOVZ+UBFX+EOR+MOV+CBZ and test CR[BI]
+			 * directly with LDR CR + TBZ/TBNZ to not_taken (saves 6-7 ARM64 insns). */
+			const bool bclr_direct_tbz = no_ctr_test && !no_cond_test && (ilk || indirect_ft);
 
-			if (!no_ctr_test) {
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
-				if (ctr_eq_zero)
-					emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
-				else
-					emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
-			}
+			if (!bclr_direct_tbz) {
+				/* RTMP0 = branch decision (1=taken, 0=fall through). */
+				a64_movz(RTMP0, 1, 0);
 
-			if (!no_cond_test) {
-				uint32_t bit_pos = 31 - bi;
-				lazy_flush_cr0();
-				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-				if (bit_pos) {
-					emit_load_imm32(RTMP3, bit_pos);
-					emit32(0x1AC02400 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */
+				if (!no_ctr_test) {
+					a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+					emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+					a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+					emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+					if (ctr_eq_zero)
+						emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
+					else
+						emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
 				}
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				if (!cond_bit_val) {
-					emit_load_imm32(RTMP3, 1);
-					emit32(0x4A000000 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+
+				if (!no_cond_test) {
+					uint32_t bit_pos = 31 - bi;
+					lazy_flush_cr0();
+					a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+					emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP1 << 5) | RTMP1); /* UBFX W1,W1,#bit_pos,#1 */
+					if (!cond_bit_val)
+						emit32(0x52000000u | (RTMP1 << 5) | RTMP1); /* EOR W1, W1, #1 */
+					if (!no_ctr_test)
+						emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
+					else
+						a64_mov_reg(RTMP0, RTMP1);
 				}
-				if (!no_ctr_test)
-					emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
-				else
-					a64_mov_reg(RTMP0, RTMP1);
 			}
 
 			/* The hardcoded v02.27 "BTB fast path" that used to sit here (bclr 0x68067f80 and
@@ -15660,18 +15872,21 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * hits were counted on the v02.27 lanes before deletion (the stage 3b PR). */
 
 			if (ilk) {
-				/* #2927 C4 stage 2 / 3b.  RTMP0 = decision, RTMP2 = LR & ~3; LR (LK) and CTR are
-				 * final.  Taken: probe (a hit leaves here); a miss falls through to today's
-				 * exit with PC = LR.  Not taken: stage 1's exit when it is on, else today's
-				 * unchained exit at pc+4 (what the CSEL path below emits).  Branch always
-				 * (BO=1x1xx) has no not-taken arm. */
+				/* #2927 C4 stage 2 / 3b.  RTMP0 = decision (or CR if bclr_direct_tbz),
+				 * RTMP2 = LR & ~3; LR (LK) and CTR are final.  Taken: probe (a hit leaves
+				 * here); a miss falls through to today's exit with PC = LR.  Not taken:
+				 * stage 1's exit when it is on, else today's unchained exit at pc+4. */
 				const bool always = no_cond_test && no_ctr_test;
 				uint32_t *not_taken = NULL;
 				uint8_t r24_ilk_nt_saved = GS_R24_NONE;
 				if (!always) {
+					if (bclr_direct_tbz) {
+						lazy_flush_cr0();
+						a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+					}
 					not_taken = jit_code_ptr;
 					r24_ilk_nt_saved = gs_r24_save();
-					emit32(0); /* placeholder CBZ RTMP0, not_taken */
+					emit32(0); /* placeholder TBZ/TBNZ or CBZ RTMP0, not_taken */
 				}
 				/* REQUIRED before the probe: a hit enters the target at chain_code, past its
 				 * prologue. In legacy mode an arena target reloads r24 from RSTATE, so
@@ -15699,7 +15914,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_ret();
 				if (not_taken) {
 					const int32_t nt_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)not_taken);
-					*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+					if (bclr_direct_tbz) {
+						const uint32_t bit_pos = 31u - bi;
+						*not_taken = (cond_bit_val ? 0x36000000u : 0x37000000u) |
+						             ((bit_pos & 0x1Fu) << 19) |
+						             (((nt_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+					} else {
+						*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+					}
 					gs_r24_restore(r24_ilk_nt_saved);
 					if (indirect_ft) {
 						emit_indirect_not_taken_exit(pc + 4);
@@ -15713,13 +15935,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				return true;
 			}
 			if (indirect_ft) {
-				/* RTMP0 = decision, RTMP2 = LR & ~3; LR (LK) and CTR are already final.
-				 * Taken: today's exit with PC = LR.  Not taken: emit_indirect_not_taken_exit.
-				 * ra_flush_all() is emitted per arm: it stores dirty cached GPRs but leaves
-				 * the allocator's compile-time state unchanged, so both arms see the same. */
+				/* RTMP0 = decision (or CR if bclr_direct_tbz), RTMP2 = LR & ~3. */
+				if (bclr_direct_tbz) {
+					lazy_flush_cr0();
+					a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+				}
 				uint32_t *not_taken = jit_code_ptr;
 				const uint8_t r24_ft_nt_saved = gs_r24_save();
-				emit32(0); /* placeholder CBZ RTMP0, not_taken */
+				emit32(0); /* placeholder TBZ/TBNZ or CBZ RTMP0, not_taken */
 				ra_flush_all();
 				a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit();   /* #1951: the bclr executed */
@@ -15732,7 +15955,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
 				a64_ret();
 				const int32_t nt_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)not_taken);
-				*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+				if (bclr_direct_tbz) {
+					const uint32_t bit_pos = 31u - bi;
+					*not_taken = (cond_bit_val ? 0x36000000u : 0x37000000u) |
+					             ((bit_pos & 0x1Fu) << 19) |
+					             (((nt_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+				} else {
+					*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+				}
 				gs_r24_restore(r24_ft_nt_saved);
 				emit_indirect_not_taken_exit(pc + 4);
 				s_indirect_ft_sites_bclr++;
@@ -16407,7 +16637,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		int hD = ra_store(rd);
 		emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),SIMM */
 		emit_write_xer_ca_from_carry();
-		lazy_update_cr0(hD);
+		emit_update_cr0_from_nz(false);
 		return true;
 	}
 
@@ -19236,6 +19466,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	a64_mov_reg(RMEMBASE, A64_X1);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	ra_reset();
 	ra_fp_reset();
 	bool all_exit = false;
@@ -19373,6 +19607,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	a64_mov_reg(RMEMBASE, A64_X1);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	ra_reset();
 	ra_fp_reset();
 	if (!compile_one(op_nop, block_pc2 + 0u, &all_exit) ||
@@ -24168,6 +24406,10 @@ bool ppc_jit_aarch64_compile_body(
 	jit_fatal_pending_overflow = false;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -24554,11 +24796,53 @@ bool ppc_jit_aarch64_compile_body(
 				}
 				if (i + 1 >= compile_insn_limit)
 					reached_insn_limit = true;
+				s_live_nzcv_kind = JIT_NZCV_NONE;
+				s_live_nzcv_code_ptr = NULL;
 				continue;
 			}
 		}
 #endif
+		/* Intra-block dead-CR lookahead: if the current op is a pure CR-writing
+		 * integer op and a subsequent pure non-faulting op in the same block/page
+		 * unconditionally overwrites the same CR field before any read/exit/fault,
+		 * set s_dead_cr_mask so the CR write is skipped safely. */
+		s_dead_cr_mask = 0;
+		{
+			uint8_t cur_cr_write = 0;
+			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start);
+			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
+			if (!vm_data_deopt && !cr0w_enabled() && !s_jit_skip_any_armed &&
+			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    emitted_bytes + 4096u < byte_lim &&
+			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0) {
+				uint32_t scan_pc = cur_pc + 4u;
+				for (int step = 1; step <= 16 && (i + step) < compile_insn_limit; ++step, scan_pc += 4u) {
+					if (s_max_insns > 0 && (n_compiled + step) >= s_max_insns) break;
+					if (jit_chain_break_target(scan_pc)) break;
+					if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) &&
+					    (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+						break;
+#endif
+					const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+					if (!sp) break;
+					const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+					                     ((uint32_t)sp[2] << 8) | sp[3];
+					if (sop == 0) break;
+					uint8_t killed = 0;
+					if (!ppc_op_cr_scan(sop, &killed)) break;
+					if (killed & cur_cr_write) {
+						s_dead_cr_mask = (uint8_t)(killed & cur_cr_write);
+						break;
+					}
+				}
+			}
+		}
 		if (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits)) {
+			s_dead_cr_mask = 0;
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
 			if (dbg) fprintf(stderr, "JIT-DBG %08x: compile_one FALLBACK->inline-interp at +%#x op=%08x (opc=%u xo=%u)\n",
 			                 pc, (unsigned)(cur_pc - pc), op, op >> 26, (op >> 1) & 0x3FF);
 			jit_total_miss++;
@@ -24593,7 +24877,12 @@ bool ppc_jit_aarch64_compile_body(
 			/* complete stays true */
 			break;
 		}
+		s_dead_cr_mask = 0;
 		if (!compile_one_exits) emit_2043_pio_instruction(cur_pc,op,1);
+		if (jit_code_ptr != s_live_nzcv_code_ptr) {
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
+		}
 		insn_code_end[insn_count - 1] = jit_code_ptr;
 		if (!compile_one_exits)
 			gs_r24_commit_insn();
@@ -26125,6 +26414,10 @@ ppc_jit_aarch64_compile_canonical(
 	jit_fatal_pending_overflow = false;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -26188,10 +26481,15 @@ ppc_jit_aarch64_compile_canonical(
 			all_paths_exit = true;
 		const bool vm_data_deopt = vm_data_access && !scalar_terminated &&
 			(subpage_shadow || !session->data_real_mode());
+		s_dead_cr_mask = 0;
 		const bool native = scalar_terminated ||
 			(!vm_data_deopt && compile_one(op, cur_pc, &all_paths_exit));
 		if (native && !scalar_terminated && !all_paths_exit)
 			emit_2043_pio_instruction(cur_pc,op,1);
+		if (!native || scalar_terminated || jit_code_ptr != s_live_nzcv_code_ptr) {
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
+		}
 		/* #1249: same audit as the main block loop -- this canonical-block
 		 * compiler is a second acceptance point for a natively compiled word. */
 		if (native)

@@ -885,6 +885,24 @@ TEST_ORDER+=(dcbf_basic)
 T_sync_basic="7C0004AC 60000000"
 TEST_ORDER+=(sync_basic)
 
+# --- rc=1 CR0 overflow/dead-CR0/NZCV-branch-fusion + mid-block dcbt/dcbtst ---
+T_rc1_add_dot_signed_ovf="3C607FFF 6063FFFF 38800001 38C00000 7CA32215 41810008 38C6000A 7CA32215 41800008 38C60064 38C60001"
+TEST_ORDER+=(rc1_add_dot_signed_ovf)
+T_rc1_subf_dot_signed_ovf="3C608000 38800001 38C00000 7CA41851 41810008 38C60064 38C60007"
+TEST_ORDER+=(rc1_subf_dot_signed_ovf)
+T_rc1_neg_dot_minint_ovf="3C608000 38C00000 7CA300D1 41800008 38C60064 38C60003"
+TEST_ORDER+=(rc1_neg_dot_minint_ovf)
+T_rc1_dead_cr0_chain_so="3C607FFF 6063FFFF 38800001 7CE32614 3860000A 38800005 7CA32215 7CA52215 7CA52851"
+TEST_ORDER+=(rc1_dead_cr0_chain_so)
+T_cmp_bc_fused_fallthrough_cr="3860FFFB 38C00000 2D03FFFB 4188000C 418A0008 38C60064 38C6002A"
+TEST_ORDER+=(cmp_bc_fused_fallthrough_cr)
+T_cmpl_bc_fused_unsigned="3C608000 60630005 38C00000 2883000A 41850008 38C60064 2883000A 41840008 38C60013"
+TEST_ORDER+=(cmpl_bc_fused_unsigned)
+T_andis_dot_bc_fused="3C608000 38C00000 74648000 41800008 38C60064 38C60009"
+TEST_ORDER+=(andis_dot_bc_fused)
+T_dcbt_dcbtst_midblock_cr="38600100 38800100 38A00040 38C00000 2C850080 7C032051 7C001A2C 7C0021EC 41820008 38C60064 41840008 38C600C8 38C60037"
+TEST_ORDER+=(dcbt_dcbtst_midblock_cr)
+
 
 # ============================================================
 # FUZZING VECTORS — edge cases, boundary values, corner cases
