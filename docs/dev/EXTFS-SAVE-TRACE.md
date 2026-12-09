@@ -162,18 +162,18 @@ fixture. The separate fixture repair passed all 27 host tests. A private GUI
 trial recorded creation, writing and deletion of the expected file, with unknown
 selector overflow limiting absence claims. The separate probe recorded exact
 bytes after normal Power, but its final context check did not qualify. See the
-[follow-up report](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
+[follow-up report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#informed-gui-save-trial-j).
 A later isolated guard-only package passed one ordinary SimpleText Save,
 close, reopen and normal-shutdown case with exact stopped host bytes. Its
 trace positively matched an open data fork and a -47 Delete refusal, while
 unknown-selector overflow still limits absence claims. See
-[trial K](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#guard-only-gui-save-trial-k).
+[trial K](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#guard-only-gui-save-trial-k).
 The guard and fork probe are now integrated. The combined private `8f37d33e`
 package then passed all seven controlled Delete cases on both HFS Work and Unix
 in the VM-on arm, including actual signed -43 lookup before a successful closed
 Delete. Its trace had zero overflow, unknown overflow, unmatched or pending
 records. The same package passed GUI readback after Restart and normal shutdown.
-See the [controlled oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
+See the [controlled oracle](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
 The later guest-saved VM-off arm passed the same 14 deletion cases with exact
 readback, normal Power and zero incomplete trace counts. The complete final
 branch gate remains unmeasured.

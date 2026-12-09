@@ -149,12 +149,13 @@ stop, plus completed goals, blocks and surprising behavior.
   development archive), not in the public repository. Never commit
   maintainer-local host paths (`/Users/...`), ROM bytes, SDK extracts or guest
   disk contents.
-- **Reviewable summary.** Commit only concise summaries, reproduced findings or
-  methodology updates under `docs/dev/` and link them from the PR. Keep
-  observations, suspected causes, verified fixes, informed retests and
-  `UNMEASURED` limits clearly separated.
+- **Reviewable summary.** Put the session summary in the PR or issue, not in a new
+  `docs/dev/` journal (CONTRIBUTING: no session journals). Move only durable
+  contracts or methods into the doc that owns them. Keep observations, suspected
+  causes, verified fixes, informed retests and `UNMEASURED` limits clearly separated.
 
-Examples from the December 2026 launch campaign:
-[initial dogfood](APP-LAUNCH-DOGFOOD-2026-12-07.md),
-[overnight stress](APP-OVERNIGHT-STRESS-2026-12-07.md) and
-[locked-session follow-up](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md).
+Examples from the December 2026 launch campaign (removed from the tree once their
+findings landed; permalinks):
+[initial dogfood](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LAUNCH-DOGFOOD-2026-12-07.md),
+[overnight stress](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-OVERNIGHT-STRESS-2026-12-07.md) and
+[locked-session follow-up](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md).

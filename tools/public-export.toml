@@ -393,7 +393,6 @@ paths = [
   "docs/planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md",
   "docs/planning/2026-11-23-WP4-HANDOFF.md",
   "docs/planning/2026-11-27-COHERENT-VM-ON-DESIGN.md",
-  "docs/planning/2026-12-06-SDL3-CONSOLE-ARCHITECTURE-PLAN.md",
   "docs/newworld-boot/I3347-SAME-PID-RESTART.md",
 ]
 
@@ -459,7 +458,6 @@ reviewed_public = [
   "docs/newworld-boot/SUPPORTED-ROMS.md",
   "docs/newworld-boot/USB-OHCI.md",
   "docs/newworld-boot/addresses.tsv",
-  "docs/newworld-boot/boot-cycle.md",
   "docs/newworld-boot/execution-layers.md",
   "docs/newworld-boot/fixtures/",
   "docs/newworld-boot/glossary-and-sources.md",
@@ -467,11 +465,8 @@ reviewed_public = [
   "docs/newworld-boot/nanokernel.md",
   "docs/planning/2026-11-07-GATE-POLICY.md",
   "docs/planning/EPICYCLE-DECISION.md",
-  "docs/planning/HOST-GUEST-CHANNELS.md",
-  "docs/planning/JIT-STYLE-DECISION.md",
   "docs/planning/MACHINE-LAYER-PLAN.md",
   "docs/planning/RUNTIME-OPTICAL-DRIVER-LOAD.md",
-  "docs/planning/SheepShaver-AARCH64_JIT_PLAN.md",
   "docs/planning/machine/CORE99-MACHINE-DESCRIPTION.md",
   "docs/planning/newsheep/ASSETS-AND-TOOLING.md",
   "docs/planning/newsheep/ORACLE-STRATEGY.md",

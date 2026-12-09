@@ -1,7 +1,10 @@
-# SheepShaver ARM64 JIT Benchmarks
+# SheepStation ARM64 JIT benchmarks
 
-Performance data for the macOS ARM64 JIT. Tests use Mac OS 8.6 Internal Edition,
-the OldWorld ROM, and 256 MB RAM.
+Performance data for the macOS ARM64 JIT. Unless a section says otherwise, the figures come from
+the 2026 Mac OS 8.6 Internal Edition / OldWorld ROM / 256 MB setup, which is now
+[softly deprecated](newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). They show
+relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should not be quoted as
+9.2.2 numbers.
 
 > This file covers **performance** (speed). For **correctness/functional**
 > testing — the `NS_JIT_VERIFY` differential oracle, FP/AltiVec conformance

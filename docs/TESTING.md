@@ -969,6 +969,21 @@ and an explicit false observer-perturbation claim in `timing.json`.
 
 ---
 
+### Fullscreen toolbar round trip (manual)
+
+Run after changing the SheepStation Machine window's toolbar or fullscreen handling. macOS 27
+once left toolbar buttons blank after leaving fullscreen while the CPU text kept updating; the fix
+leaves toolbar visibility to AppKit (`setFullscreenHidden:` in
+`SheepShaver/src/MacOSX/utils_macosx.mm`). Only the operator who owns the GUI should do this, with
+no other guest or probe driving input, and take no fullscreen screenshots.
+
+1. Capture the windowed toolbar and note the guest content size and window frame.
+2. Enter and exit fullscreen twice.
+3. After each exit, check button images and titles, the Power and Devices menus and the CPU label,
+   and compare the restored content size and window frame.
+4. Repeat on the real bundled app even if a standalone probe passes; compiling a probe does not show
+   the toolbar pixels are right. Older supported macOS versions are visually UNMEASURED.
+
 ## Run-to-run determinism runs: the input pin set ([#1938](https://github.com/khawkins98/NewSheep/issues/1938) Stage 0)
 
 A determinism run boots the **same binary on the same medium twice** and compares what the

@@ -6,10 +6,10 @@ It is ratified “hardware beneath the sequence,” alongside VIA, Cuda, OpenPIC
 
 ## Why it exists
 
-HEAVY never mounts a disk, so the System-RAM connect issuer never publishes NameRegistryLib,
-`$ABE9` stays a stub, and boot parks at `0x68067ed4`. `dev_ata` backs the OF-CI
-`.../ata-3@20000/disk@1` node so the ROM's pre-ndrv 68k ATA Manager mounts a real volume,
-avoiding the CFM/`$ABE9` circularity.
+`dev_ata` backs the OF-CI `.../ata-3@20000/disk@1` node so the ROM's pre-ndrv 68k ATA Manager
+mounts a real volume. It was introduced to break a CFM/`$ABE9` circularity: without a mounted disk
+the System-RAM connect issuer never published NameRegistryLib, `$ABE9` stayed a stub, and boot
+parked at `0x68067ed4` (historical; that wall is closed).
 
 **FORGE LINE (hard):** this transport never host-writes NR/CFM/`[0x1da4]`. It serves real
 blocks from a real HFS image; the guest's own DeviceMgr/FileMgr does the mount.

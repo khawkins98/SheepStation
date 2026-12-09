@@ -214,6 +214,41 @@ then behaves exactly as before. Limits: TLS on ports other than 443 is not inter
 TCP is not observed (a name resolved that way yields a dotted-address certificate and a guest
 name warning); guest-to-host aliases (`10.0.2.x`) are never intercepted except the CA port.
 
+## Host-call Ethernet (`NS_2853_*`, [#2853](https://github.com/khawkins98/NewSheep/issues/2853))
+
+The experimental host-call Ethernet driver is opt-in under **Mac Settings → Networking →
+Ethernet adapter** for Coherent 9.2.2 Macs with separate storage and automatic ROM `v02.28`;
+otherwise Macs use GMAC. Switches are listed in [DIAGNOSTIC-INDEX](DIAGNOSTIC-INDEX.md)
+(`NS_2853_ETHER_NDRV`, `NS_2853_GUEST_IMPORTS`, `NS_2853_PCI_PEF`); runtime lines carry
+`[ETHER-NDRV]`. The 2026-12-03 feasibility measurements (base `c96ea3218`: PCI interrupt
+handler installed, DHCP, Finder, token-verified TCP/HTTP through slirp, AppleTalk Echo through
+VDE, zero GMAC register accesses) are in the
+[spike report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/ETHERNET-NDRV-SPIKE.md).
+
+**Reproduce the PCI arm.** The generator uses LLVM's PowerPC assembler, object reader and object
+copier, and checks the original PEF digest and that no assembly relocations are unresolved:
+
+```sh
+trial_dir=$(mktemp -d)
+python3 SheepShaver/tools/ether-ndrv/build.py "$trial_dir/ethernet.pef"
+make -C SheepShaver e2e-net-fetch-922 SYSTEM=/path/to/installed-922.dsk \
+  E2E_NET_FETCH_ARGS="--ether-pci-pef $trial_dir/ethernet.pef"
+```
+
+**Reproduce the installer discovery run.** Build with `make -C SheepShaver build-ss`, then use a
+fresh label and retention directory each time. Arm A omits `NS_2853_ETHER_NDRV`; arm C adds
+`--env NS_2853_REFUSE_NULL_CFM=1`; for the PCI driver add
+`--env NS_2853_PCI_PEF=/absolute/path/to/ethernet.pef --env NS_2853_GUEST_IMPORTS=1`.
+
+```sh
+retention_dir=$(mktemp -d)
+SheepShaver/tools/ns-boot-lock.sh shared --purpose "#2853 discovery" -- \
+  SheepShaver/tools/sheep boot --profile newworld-native-product-v0228 \
+  --optical "$(SheepShaver/tools/sheep resolve iso-922)" --timeout 100 \
+  --label "i2853-$(uuidgen)" --env NS_ETHER_DLPI_TRACE=1 --env NS_UI_AUTH=1 \
+  --env NS_TERM_DUMP=1 --env NS_2853_ETHER_NDRV=1 -- --retain-to "$retention_dir"
+```
+
 ## Canonical IJIT cache route census (`NS_IJIT_ROUTE_CENSUS`)
 
 `NS_IJIT_ROUTE_CENSUS=1` enables a default-off, count-only census for [#1164](https://github.com/khawkins98/NewSheep/issues/1164).

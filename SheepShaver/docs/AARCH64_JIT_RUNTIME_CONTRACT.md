@@ -5,6 +5,47 @@
 This contract defines what compiled code, dispatch, and fallbacks may assume about state at every
 boundary. It is not a bring-up diary or frontier log. A booting workload does not excuse a violation.
 
+## Design rules
+
+Prefer explicit architectural state, bounded block-local optimization, and observable helper and
+fallback boundaries over hidden cross-block state. Add sophistication only after the simpler design
+is correct, measured and insufficient. The expensive JIT failures so far came from invisible
+ownership: stale flags, registers assumed live across helpers, source/destination aliasing, cache
+targets surviving invalidation, and host state mistaken for guest state. A locally redundant load or
+writeback is cheaper than silent corruption that appears many blocks later.
+
+1. Architectural state has one owner and is materialized at every externally visible boundary.
+2. Load all guest sources before assigning or storing a destination.
+3. Flush lazy flags and registers before interpreter fallback, helper calls that observe them,
+   block exits, exceptions and code-cache transitions.
+4. Treat helper calls as ABI barriers unless a documented contract proves otherwise.
+5. Register allocation begins block-local. Cross-block pinning requires an explicit chain-entry,
+   invalidation, exception and fallback ABI.
+6. A gate is an experiment or rollout mechanism, not the final design. Give it a default, evidence
+   and a retirement condition.
+7. Keep the interpreter as the semantic oracle, while accounting for replay artifacts such as
+   guest-memory RMW and timer starvation.
+8. Verify emitted machine instructions and use non-vacuous differential operands.
+
+Block boundaries remain the default coherence point. Preserve Mixed Mode, MMU, `icbi`/`isync` and
+interpreter-fallback semantics; do not turn a frequent branch into a native fast path without
+proving its full transition contract. Measure execution-weighted cost before adding persistent
+state, and prefer changes that stay easy to disable, inspect and compare against the interpreter.
+
+**Acceptance.** Every handler loads all sources before destination allocation, preserves helper-call
+ABI state, flushes lazy architectural state before reads and exits, and has a non-vacuous
+differential vector. Boot success never substitutes for opcode parity, and synthetic time or forged
+guest state never qualifies a JIT result. Coverage counts belong to the harness (`make
+harness-count`, `NS_HARNESS_BATCH=1 make test-jit`).
+
+**Open directions.** Rare or complex opcode coverage only when a real workload or differential
+vector needs it; lazy CR0 only after its flush and scratch hazards are closed; tighter fallback and
+invalidation contracts without hiding state from diagnostics. The fixed two-target indirect cache
+investigated in [#451](https://github.com/khawkins98/NewSheep/issues/451) was rejected by PR
+[#470](https://github.com/khawkins98/NewSheep/issues/470); any successor starts with
+target-distribution and miss-cost data. Dispatch thinning is tracked in
+[`CPU-DISPATCH-THINNING`](../../docs/planning/2026-11-12-CPU-DISPATCH-THINNING.md).
+
 ---
 
 ## Scope
