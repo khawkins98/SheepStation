@@ -91,7 +91,8 @@ dispatch-thinning work. Record: docs/planning/EPICYCLE-DECISION.md.
 That is only the tip of the list. The fuller catalogue of emulators,
 reverse-engineering work, and Old/New World ROM documentation this project
 leaned on lives in docs/newworld-boot/glossary-and-sources.md ("Sources we
-leaned on") and the README's "Lineage, license, and acknowledgments" section.
+leaned on") and on the website's credits page
+(https://khawkins98.github.io/SheepStation/credits.html).
 
 Test data
 ---------

@@ -53,8 +53,10 @@ direct-addressing model, and Mac-side services.
 
 ### Verification highlights
 
-These figures were moved here from the root README when it was slimmed down. Each one is a snapshot
-of the named audit, not a live gate result. See [TESTING.md](TESTING.md) for the gates that run now.
+Point-in-time audit results, not live gate output; [TESTING.md](TESTING.md) owns the gates that
+run now. The AltiVec figures have no in-repo audit report (the website's
+[How it works](https://khawkins98.github.io/SheepStation/architecture.html) page carries the same
+summary), so treat them as an unsourced snapshot until one is linked.
 
 - **Coherent Memory:** emulator and guest share one view of every page with ROM `v02.28`, enabling
   guest-controlled Virtual Memory (~11% extra host instructions when VM is active) and in-place
@@ -66,7 +68,8 @@ of the named audit, not a live gate result. See [TESTING.md](TESTING.md) for the
     interpreter, 3 no-op hints); 24,602 comparisons across 10,980 test programs, 21 bugs fixed.
   - **Scalar floating point:** 82 forms across 71,657 comparisons, 24 defects fixed against the
     PowerPC manuals ([details](#scalar-powerpc-floating-point-fidelity)).
-  - **Integer:** 1,000/1,000 randomized integer, CR, and XER programs verified against Unicorn.
+  - **Integer:** 1,000/1,000 randomized integer, CR, and XER programs verified against Unicorn
+    ([validation record](../SheepShaver/jit-test/PPC-DIFFERENTIAL-VALIDATION.md)).
 - **Native SDL3 Console + Tauri app:** the Tauri supervisor manages the Library while each running
   Mac renders in an isolated SDL3/Metal helper (`SheepStation Machine.app`), removing
   `libvncserver` and OpenSSL from the emulator engine.

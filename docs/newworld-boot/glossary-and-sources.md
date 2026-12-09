@@ -32,7 +32,7 @@
 
 `[EXT-DOC]` — published / external. Per-finding citations live in
 [`../planning/newsheep/reference-study/EXTERNAL-DOC-ORACLE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-07/planning/newsheep/reference-study/EXTERNAL-DOC-ORACLE.md);
-README acknowledgments in the repo root [`README.md`](../../README.md).
+the short project-level credits are in [`COPYRIGHT`](../../COPYRIGHT) and the root [`README.md`](../../README.md#lineage-and-credits).
 
 | Source | What it gave us |
 |---|---|

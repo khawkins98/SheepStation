@@ -9,8 +9,9 @@
 **A classic Mac. With rocket boots.** Mac OS 9.2.2, at home on Apple silicon.
 
 SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu) that runs Mac OS
-9.2.2 natively in a macOS app. It keeps SheepShaver's lightweight, host-integrated design, adds a
-PowerPC-to-ARM64 JIT, and boots Apple's real New World startup ROM.
+9.2.2 in a native macOS app. Classic SheepShaver stopped at Mac OS 9.0.4; SheepStation keeps its
+lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Apple's real New World
+startup ROM.
 
 <p align="center">
   <img src="website/assets/console-native-about.webp" alt="Mac OS 9.2.2 About This Computer running inside a native SheepStation macOS window with Virtual Memory enabled" width="640">
@@ -44,12 +45,15 @@ PowerPC-to-ARM64 JIT, and boots Apple's real New World startup ROM.
 
 SheepStation is built around **one** target: Mac OS 9.2.2 on Apple silicon, with tight macOS
 integration. Older releases (Old World 8.6–9.0.4 and other New World pairings) remain under
-Advanced on a [best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy);
-only the pairings in [`SUPPORTED-ROMS.md`](docs/newworld-boot/SUPPORTED-ROMS.md) are verified.
+Advanced on a [best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
+Only universal 9.2.2 with its own `v02.28` ROM is supported; other ROMs must be listed in
+[`SUPPORTED-ROMS.md`](docs/newworld-boot/SUPPORTED-ROMS.md) to start at all.
 
 If you need many guest operating systems or cycle-accurate Power Mac hardware, use
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) instead. The
 [comparison page](https://khawkins98.github.io/SheepStation/compare.html) sets the two side by side.
+SheepStation runs on macOS only for now (its asset-free JIT tests also run on Linux ARM64); for
+Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit).
 
 ## Install
 
@@ -66,18 +70,17 @@ Anyway**. Known issues are in the [release notes](docs/ALPHA-RELEASE-NOTES.md#kn
 <a id="standalone-sheepshaver"></a>
 ## Build from source
 
-Building and running the offline tests need no Apple ROMs or Mac OS media. In short:
+Building and running the offline tests need no Apple ROMs or Mac OS media. Follow
+[Getting Started](docs/GETTING-STARTED.md#configure-and-build) for the toolchain and the one-time
+`configure` step; after that, the everyday loop from the repository root is:
 
 ```sh
-brew bundle --file=Brewfile          # install build dependencies
-# configure once: the exact command is in Getting Started (linked below)
-make -C SheepShaver build            # build the emulator engine
 make -C SheepShaver doctor           # check build state, assets and runnable test tiers
-make -C SheepShaver test-jit         # asset-free JIT gate; expect score=100
+make -C SheepShaver build            # build the emulator engine
+make -C SheepShaver test-jit         # asset-free JIT gate (~3 min); expect a final score=100
 ```
 
-[Getting Started](docs/GETTING-STARTED.md#1-build-and-offline-tests) has the full toolchain and
-the exact `configure` command. To build the app itself, see the
+ To build the app itself, see the
 [SheepStation app README](SheepStation/README.md#release-app-with-a-built-in-engine).
 
 ## Documentation
@@ -103,8 +106,8 @@ contribution: reproducible claims, reviewable code, and test receipts describing
 
 SheepStation descends from [`cebix/macemu`](https://github.com/cebix/macemu) →
 [`kanjitalk755/macemu`](https://github.com/kanjitalk755/macemu) →
-[`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit). It was developed as *NewSheep*
-(engine) and *SiliconSheep* (app), which is why `NS_*` and `ns-*` names still appear
+[`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit). Its internal codename is *NewSheep*
+and the app's earlier name was *SiliconSheep*, which is why `NS_*` and `ns-*` names still appear
 ([glossary](docs/GLOSSARY.md#the-project-and-its-tools)).
 
 Thanks to Christian Bauer, Gwenolé Beauchesne, Marc Hellwig and the macemu contributors,
@@ -114,8 +117,19 @@ QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPY
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/).
 
-## License
+## License and trademarks
 
 SheepStation is free software under the **GNU General Public License, version 2 or later**
-([`COPYING`](COPYING)). Bundled third-party components and their licenses are listed in
-[`COPYRIGHT`](COPYRIGHT) and the [SheepSSL README](SheepShaver/src/sheepssl/README.md).
+([`COPYING`](COPYING)): you are free to use, study, modify, fork and redistribute it under those
+terms. Every bundled third-party component and its license is listed in the
+[bundled component licence closure](SheepStation/README.md#bundled-component-licence-closure-3740).
+The SheepSSL HTTPS bridge links GnuTLS, libtasn1, GMP and Nettle under licenses compatible with
+that, so the engine stays GPL-2.0-or-later with no OpenSSL
+([SheepSSL README](SheepShaver/src/sheepssl/README.md)).
+
+"SheepStation" and the SheepStation logo are trademarks of Ken Hawkins. The GPL covers the code,
+not the name: if you distribute a modified version, please give it a different name so it isn't
+mistaken for official SheepStation releases.
+
+SheepStation is an independent project. It is not affiliated with or endorsed by Apple Inc. or
+the original SheepShaver authors and maintainers. Mac OS and Macintosh are trademarks of Apple Inc.

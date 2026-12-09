@@ -44,7 +44,7 @@ ID signed or notarised ([#2548](https://github.com/khawkins98/NewSheep/issues/25
 Build the emulator and development app from the repository root:
 
 ```bash
-# After running the configure block in ../README.md (a fresh clone has no generated Makefile)
+# After running the configure block in ../docs/GETTING-STARTED.md#configure-and-build (a fresh clone has no generated Makefile)
 cd SheepShaver
 make build-ss
 

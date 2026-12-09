@@ -1,7 +1,7 @@
 # Documentation map
 
 This page says which document owns which fact. Start with the [root README](../README.md) for
-Mac OS 9.2.2 setup and scope. SheepStation's product focus is thin, fast 9.2.2 emulation, guest
+what SheepStation is and where each topic lives. SheepStation's product focus is thin, fast 9.2.2 emulation, guest
 execution optimizations and ATI graphics. Other Classic Mac OS releases are
 [softly deprecated, best effort](newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
 
@@ -11,7 +11,7 @@ records and evidence ledgers live in the private development archive, which is s
 
 > **Where to go first**
 >
-> - **"How do I run Mac OS 9.2.2?"** → the [root README](../README.md) and
+> - **"How do I run Mac OS 9.2.2?"** → the [setup guide](https://khawkins98.github.io/SheepStation/setup.html) and
 >   [SheepStation README](../SheepStation/README.md), then the
 >   [user handbook](../SheepShaver/docs/USER-HANDBOOK.md).
 > - **"What do I need to install?"** → [`GETTING-STARTED.md`](GETTING-STARTED.md); the 9.2.2
@@ -122,6 +122,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Fact | Single source of truth | Enforced by |
 |---|---|---|
 | What the project is working on now | [`dev/HANDOFF.md`](dev/HANDOFF.md) RIGHT NOW box | convention |
+| Exact `configure`/build command and shared-ccache flags | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) (`sheeplib/readiness.py` `CONFIGURE_REMEDY` mirrors it) | convention |
 | `NS_*` environment variables (coverage) | [`../SheepShaver/docs/DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md) | `tools/env_inventory.py check` |
 | Diagnostic instruments (blindspots, workflow) | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md) | convention |
 | Tool scripts — which tool answers which question | [`../SheepShaver/tools/README.md`](../SheepShaver/tools/README.md) | convention |
