@@ -21,7 +21,8 @@ they have worked in testing, but your mileage may vary; the
 - [Networking](#networking): [internet](#connect-mac-os-922-to-the-internet),
   [secure websites (SheepSSL)](#secure-websites-sheepssl), [VDE](#vde-virtual-distributed-ethernet)
 - [Guest Tools & Setup Wizard](#guest-tools--setup-wizard)
-- [Troubleshooting](#troubleshooting)
+- [Troubleshooting](#troubleshooting), including
+  [bug reports and personal information](#bug-reports-and-personal-information)
 
 **Reference**
 
@@ -645,6 +646,28 @@ only that exact PID with `SIGTERM` first (`ss-reap.sh` repairs stale leases whil
 wrappers). If `pgrep` is empty yet `?`-hangs persist after many session launches, macOS's
 graphics/VBL timer has degraded — **log out/in or restart**. The E2E harness preflights its image
 and refuses (never kills) a held process.
+
+### Bug reports and personal information
+
+**Create Bug Report…** (from Help or the selected Mac's actions) saves a ZIP in the Mac's VM
+folder. SheepStation substitutes `<redacted-path>` for absolute Unix paths in the exported profile
+and prefs values, including media paths and their filenames. The source profile, prefs and logs
+stay intact.
+
+The report also masks the emulator path and looks for literal paths in the boot log, graphics
+summary, inspector snapshot and other free-form text. It recognizes paths from the profile and
+prefs, the current home, VM and run folders, and conventional host roots such as `/Users`,
+`/Volumes` and `/private`. It masks a complete configured filename even when it contains quote or
+bracket characters. Quotes, parentheses, angle brackets, square brackets and braces can frame a
+value; for other framed filenames, the first closing character ends the value. If an unquoted
+filename could continue after a space or punctuation, masking can extend to the end of the line.
+Web URLs keep their internal semicolons and end at their surrounding frame. A file-open warning can
+still show a recognized system error such as `Permission denied`.
+
+Review the whole ZIP before attaching it. Arbitrary paths outside those roots, escaped or encoded
+paths, VM and volume labels, other log content, and anything visible in screenshots can still
+disclose personal information. Logs opened directly through **Show VM Files** or a `sheep boot` run
+directory are the original files; remove personal information from any copy you share.
 
 ## Prefs Reference
 

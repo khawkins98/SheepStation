@@ -10,9 +10,8 @@ You are responsible for having the right to use the software you supply.
 
 ## The accepted image
 
-The supported path, the default for SheepStation, bare `sheep boot` and `make e2e`, is built and
-tested against one image, the logical asset `iso-922` in
-[`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml):
+SheepStation, bare `sheep boot` and `make e2e` are built and tested against one image, the
+logical asset `iso-922` in [`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml):
 
 | Property | Value |
 |---|---|
@@ -22,23 +21,22 @@ tested against one image, the logical asset `iso-922` in
 | Staging name | `assets/macos-922-universal.iso` (repository root), or set `NS_SHEEP_ISO_922` |
 | ROM inside | `Mac OS ROM`, NanoKernel v02.28 family: 2,782,462 bytes, MD5 `d69b40cf8fe0fa00c98c75dd41e888d4` (asset `rom-newworld-922`) |
 
-**No separate ROM is needed.** The tools read the v02.28 ROM from the installer. Do not go
-looking for a ROM file for the supported path.
+**No separate ROM is needed.** The tools read the v02.28 ROM from the installer.
 
 ### Other Mac OS 9 installers and the driver-update correction
 
-The emulator corrects a timing bug in Apple's installer that otherwise leaves many
-installs stuck at "Updating Apple hard disk drivers" ([#3245](https://github.com/khawkins98/NewSheep/issues/3245);
-user-facing notes in the [handbook](../SheepShaver/docs/USER-HANDBOOK.md#troubleshooting)). It
-recognises the installer by its exact code. That code is identical on the accepted image and on
-the US Mac OS 9.0.4, 9.1 and 9.2.1 installers; only the accepted image has been installed with it.
-A translated or machine-specific disc whose installer differs gets no correction and can hang
-there. The coverage table is in
-[`DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#installer-psn-publish-ns_nw_installer_psn_fix-3245).
+The emulator corrects a timing bug in Apple's installer that otherwise leaves many installs
+stuck at "Updating Apple hard disk drivers"
+([#3245](https://github.com/khawkins98/NewSheep/issues/3245);
+[handbook](../SheepShaver/docs/USER-HANDBOOK.md#troubleshooting)). It recognises the installer by
+its exact code, which is identical on the accepted image and the US Mac OS 9.0.4, 9.1 and 9.2.1
+installers; only the accepted image has been installed with it. A translated or machine-specific
+disc with a different installer gets no correction and can hang there
+([coverage table](../SheepShaver/docs/DIAGNOSTICS.md#installer-psn-publish-ns_nw_installer_psn_fix-3245)).
 
 ## How the tools check it
 
-There are two checks, and they answer different questions.
+There are two different checks.
 
 - **`sheep doctor` checks the image file.** It resolves `iso-922` and compares the size. The MD5 is
   also compared under `sheep doctor --deep`, and always under `sheep doctor --require golden`
@@ -58,8 +56,8 @@ tools/rom-from-media.py --media /path/to/candidate.iso --info   # reports the RO
 
 ## Where to get it
 
-Apple released Mac OS 9.2.2 in December 2001 as a free update for Mac OS 9.2.1. Apple does not
-offer Mac OS 9.2.2 installers today.
+Apple released Mac OS 9.2.2 in December 2001 as a free update for Mac OS 9.2.1 and no longer
+offers its installers.
 
 Images described as the **Mac OS 9.2.2 Universal** install CD are commonly found on community
 software-preservation archives, for example the
@@ -72,7 +70,7 @@ Watch for modified community builds. The **2013 "MacOS9Lives" edition** of the 9
 disc carries a different, later Mac OS ROM and is not the accepted image. Automatic ROM selection
 refuses it.
 
-Whether a particular copy is licensed for your use depends on where it came from. That
+Whether a particular copy is licensed for your use depends on where it came from; that
 judgement is yours. The project takes no position on any third-party site.
 
 ## Imaging your own CD
