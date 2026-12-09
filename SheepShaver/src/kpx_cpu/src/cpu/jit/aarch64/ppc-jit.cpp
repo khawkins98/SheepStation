@@ -5961,7 +5961,7 @@ enum {
 };
 static int s_xl_seq_coalesce_mutant = SEQ_COAL_MUT_NONE;
 static uint64_t s_xl_seq_runs = 0, s_xl_seq_ops_saved = 0,
-                s_xl_seq_update_pairs = 0, s_xl_seq_refused = 0;
+                s_xl_seq_update_pairs = 0, s_xl_seq_alu_bridged = 0, s_xl_seq_refused = 0;
 static inline bool jit_seq_span_coalesce_enabled(void)
 {
 	if (__builtin_expect(s_xl_seq_coalesce < 0, 0)) {
@@ -23491,6 +23491,11 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	        per(s_xl_hot_cold_cold_bytes, s_xl_hot_cold_sites),
 	        (unsigned long long)s_xl_hot_cold_slow_stub, (unsigned long long)s_xl_hot_cold_miss_bl,
 	        (unsigned long long)s_xl_hot_cold_refused);
+	fprintf(stderr, "[XL-SEQ-COALESCE] REPORT armed=%d runs=%llu ops_saved=%llu update_pairs=%llu "
+	        "alu_bridged=%llu refused=%llu\n",
+	        s_xl_seq_coalesce, (unsigned long long)s_xl_seq_runs, (unsigned long long)s_xl_seq_ops_saved,
+	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_alu_bridged,
+	        (unsigned long long)s_xl_seq_refused);
 }
 extern "C" void ppc_jit_aarch64_xlate_counts(uint64_t out[8])
 {
@@ -24493,11 +24498,26 @@ static void ns_xl_sampler_report(void) {}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 /* E1d: arm the default-off census and sampler (first armed RAM-PC dispatch, CPU thread). */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+enum SeqAluKind : uint8_t {
+	SEQ_ALU_NONE = 0,
+	SEQ_ALU_ADDI,
+	SEQ_ALU_ADDIS,
+	SEQ_ALU_ORI,
+	SEQ_ALU_ORIS,
+	SEQ_ALU_XORI,
+	SEQ_ALU_XORIS,
+	SEQ_ALU_ADD,
+	SEQ_ALU_SUBF,
+	SEQ_ALU_AND,
+	SEQ_ALU_OR,
+	SEQ_ALU_XOR,
+};
 struct SeqSpanItem {
 	uint32_t op, pc;
-	uint32_t opc, rd, ra;
+	uint32_t opc, rd, ra, rb;
 	int32_t simm;
 	uint32_t width;
+	SeqAluKind alu_kind;
 	bool is_store, is_update, sign_ext;
 };
 
@@ -24506,24 +24526,170 @@ static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 	const uint32_t opc = op >> 26;
 	const uint32_t ra = PPC_RA(op);
 	if (ra == 0) return false;
+	it = {};
 	it.op = op;
 	it.pc = pc;
 	it.opc = opc;
 	it.rd = PPC_RD(op);
 	it.ra = ra;
 	it.simm = (int32_t)(int16_t)(op & 0xffffu);
-	it.sign_ext = false;
 	switch (opc) {
 	case 32: it.width = 4; it.is_store = false; it.is_update = false; return true; /* lwz */
 	case 33: it.width = 4; it.is_store = false; it.is_update = true;  return true; /* lwzu */
 	case 34: it.width = 1; it.is_store = false; it.is_update = false; return true; /* lbz */
+	case 35: it.width = 1; it.is_store = false; it.is_update = true;  return true; /* lbzu */
 	case 40: it.width = 2; it.is_store = false; it.is_update = false; return true; /* lhz */
+	case 41: it.width = 2; it.is_store = false; it.is_update = true;  return true; /* lhzu */
 	case 42: it.width = 2; it.is_store = false; it.is_update = false; it.sign_ext = true; return true; /* lha */
+	case 43: it.width = 2; it.is_store = false; it.is_update = true;  it.sign_ext = true; return true; /* lhau */
 	case 36: it.width = 4; it.is_store = true;  it.is_update = false; return true; /* stw */
 	case 37: it.width = 4; it.is_store = true;  it.is_update = true;  return true; /* stwu */
 	case 38: it.width = 1; it.is_store = true;  it.is_update = false; return true; /* stb */
+	case 39: it.width = 1; it.is_store = true;  it.is_update = true;  return true; /* stbu */
 	case 44: it.width = 2; it.is_store = true;  it.is_update = false; return true; /* sth */
+	case 45: it.width = 2; it.is_store = true;  it.is_update = true;  return true; /* sthu */
 	default: return false;
+	}
+}
+
+/* Decode pure, non-flag-writing, non-memory integer ALU ops that can safely bridge gaps
+ * between same-base loads/stores without touching base_ra, CR0, XER, or NZCV. */
+static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_ra, SeqSpanItem &it)
+{
+	const uint32_t opc = op >> 26;
+	it = {};
+	it.op = op;
+	it.pc = pc;
+	it.opc = opc;
+	switch (opc) {
+	case 14: /* addi rD, rA, simm (rA==0 -> li) */
+		it.alu_kind = SEQ_ALU_ADDI;
+		it.rd = PPC_RD(op);
+		it.ra = PPC_RA(op);
+		it.simm = (int32_t)(int16_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 15: /* addis rD, rA, simm (rA==0 -> lis) */
+		it.alu_kind = SEQ_ALU_ADDIS;
+		it.rd = PPC_RD(op);
+		it.ra = PPC_RA(op);
+		it.simm = (int32_t)(int16_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 24: /* ori rA, rS, uimm */
+	case 25: /* oris rA, rS, uimm */
+	case 26: /* xori rA, rS, uimm */
+	case 27: /* xoris rA, rS, uimm */
+		it.alu_kind = (opc == 24) ? SEQ_ALU_ORI : (opc == 25) ? SEQ_ALU_ORIS :
+		              (opc == 26) ? SEQ_ALU_XORI : SEQ_ALU_XORIS;
+		it.rd = PPC_RA(op); /* destination is rA */
+		it.ra = PPC_RS(op); /* source is rS */
+		it.simm = (int32_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 31: {
+		if ((op & 1u) != 0) return false; /* Rc=1 writes CR0 */
+		const uint32_t xo = (op >> 1) & 0x3ffu;
+		switch (xo) {
+		case 266: /* add rD, rA, rB (OE=0 because xo=266, not 778) */
+			it.alu_kind = SEQ_ALU_ADD;
+			it.rd = PPC_RD(op); it.ra = PPC_RA(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		case 40:  /* subf rD, rA, rB (OE=0; computes rB - rA) */
+			it.alu_kind = SEQ_ALU_SUBF;
+			it.rd = PPC_RD(op); it.ra = PPC_RA(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		case 28:  /* and rA, rS, rB */
+		case 444: /* or rA, rS, rB */
+		case 316: /* xor rA, rS, rB */
+			it.alu_kind = (xo == 28) ? SEQ_ALU_AND : (xo == 444) ? SEQ_ALU_OR : SEQ_ALU_XOR;
+			it.rd = PPC_RA(op); it.ra = PPC_RS(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
+
+/* Emit a bridged pure ALU op using only RTMP1/RTMP2/RTMP3 (preserving X10/RSHADOW_BASE,
+ * hA, RA cache layout, and hardware NZCV).  If flush_for_later_mem is true (on keep: before
+ * a subsequent memory op that could slow-exit), also stores dirty cached hD to RSTATE. */
+static void emit_seq_span_alu(const SeqSpanItem &it, bool flush_for_later_mem)
+{
+	if (it.op == 0x60000000u) /* nop (ori 0,0,0) */
+		return;
+	auto read_gpr_to = [](uint32_t ppc_r, int tmp_reg) -> int {
+		int h = ra_ppc_to_host[ppc_r];
+		if (h >= 0) return h;
+		a64_ldr_w_imm(tmp_reg, RSTATE, PPCR_GPR(ppc_r));
+		return tmp_reg;
+	};
+	switch (it.alu_kind) {
+	case SEQ_ALU_ADDI:
+		if (it.ra == 0) {
+			emit_load_imm32(RTMP1, it.simm);
+		} else {
+			int hs = read_gpr_to(it.ra, RTMP1);
+			emit_add_imm32(RTMP1, hs, it.simm);
+		}
+		break;
+	case SEQ_ALU_ADDIS: {
+		const int32_t imm = (int32_t)((uint32_t)it.simm << 16);
+		if (it.ra == 0) {
+			emit_load_imm32(RTMP1, imm);
+		} else {
+			int hs = read_gpr_to(it.ra, RTMP1);
+			emit_add_imm32(RTMP1, hs, imm);
+		}
+		break;
+	}
+	case SEQ_ALU_ORI:
+	case SEQ_ALU_ORIS:
+	case SEQ_ALU_XORI:
+	case SEQ_ALU_XORIS: {
+		int hs = read_gpr_to(it.ra, RTMP1);
+		const uint32_t uimm = (it.alu_kind == SEQ_ALU_ORIS || it.alu_kind == SEQ_ALU_XORIS)
+			? ((uint32_t)(it.simm & 0xffff) << 16) : (uint32_t)(it.simm & 0xffff);
+		if (uimm == 0u) {
+			if (hs != RTMP1) a64_mov_reg(RTMP1, hs);
+		} else {
+			emit_load_imm32(RTMP2, (int32_t)uimm);
+			const uint32_t base_op = (it.alu_kind == SEQ_ALU_ORI || it.alu_kind == SEQ_ALU_ORIS)
+				? 0x2A000000u : 0x4A000000u; /* ORR / EOR */
+			emit32(base_op | ((uint32_t)RTMP2 << 16) | ((uint32_t)hs << 5) | (uint32_t)RTMP1);
+		}
+		break;
+	}
+	case SEQ_ALU_ADD:
+	case SEQ_ALU_SUBF:
+	case SEQ_ALU_AND:
+	case SEQ_ALU_OR:
+	case SEQ_ALU_XOR: {
+		int h1 = read_gpr_to(it.ra, RTMP1);
+		int h2 = read_gpr_to(it.rb, RTMP2);
+		if (it.alu_kind == SEQ_ALU_ADD)
+			emit32(0x0B000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_SUBF)
+			/* PPC subf rD, rA, rB = rB - rA -> SUB W1, h2(rB), h1(rA) */
+			emit32(0x4B000000u | ((uint32_t)h1 << 16) | ((uint32_t)h2 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_AND)
+			emit32(0x0A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_OR)
+			emit32(0x2A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else
+			emit32(0x4A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		break;
+	}
+	default:
+		return;
+	}
+	int hD = ra_ppc_to_host[it.rd];
+	if (hD >= 0) {
+		a64_mov_reg(hD, RTMP1);
+		if (flush_for_later_mem)
+			a64_str_w_imm(hD, RSTATE, PPCR_GPR(it.rd));
+	} else {
+		a64_str_w_imm(RTMP1, RSTATE, PPCR_GPR(it.rd));
 	}
 }
 
@@ -24547,6 +24713,8 @@ static inline bool seq_span_pc_has_observer(uint32_t pc, uint32_t op)
 	    pc == 0x3f8b7154u || pc == 0x3f8b72acu || pc == 0x3f8b73d4u)
 		return true;
 	if (wp4_native_site(pc) || jit_rage128ps_selected_sink_store_enabled(pc))
+		return true;
+	if (s_sfx_queue_probe_enabled && jit_sfx_process_probe_matches_runtime(pc, op))
 		return true;
 	if (jit_chain_break_target(pc))
 		return true;
@@ -24579,7 +24747,6 @@ static int try_emit_seq_span_coalesce(
 	if (!it0.is_store && it0.rd == it0.ra)
 		return 0;
 	const bool lanes = jit_xlate_multi_lanes_refused(it0.is_store) ||
-	                   ns_edp_stage6_armed != 0 ||
 	                   seq_span_skip_env_armed() ||
 	                   jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
 	                   jit_pointer_chase_armed ||
@@ -24594,8 +24761,13 @@ static int try_emit_seq_span_coalesce(
 	int32_t d_max_end = it0.simm + (int32_t)it0.width;
 	out_run[0] = it0;
 	int run_len = 1;
+	int last_mem_idx = 0;
+	int mem_count = 1;
+	int alu_gap = 0, alu_total = 0;
 	bool has_update = false;
-	const int max_run = 32;
+	/* Bound run length when deferred hot/cold sites are already pending so the keep:
+	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
+	const int max_run = (s_xl_cold_count > 0) ? 16 : 32;
 	for (int k = 1; k < max_run; ++k) {
 		if (cur_i + k >= max_insns) break;
 		if (insn_count + k > PPC_JIT_AARCH64_MAX_BLOCK_INSNS) break;
@@ -24609,34 +24781,39 @@ static int try_emit_seq_span_coalesce(
 		if (nop == 0u) break;
 		if (seq_span_pc_has_observer(npc, nop)) break;
 		SeqSpanItem itk = {};
-		if (!seq_span_decode(nop, npc, itk) || itk.ra != ra) break;
-		const bool store_ok = (itk.is_store == is_store) ||
-		                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
-		                       !is_store && itk.is_store && !itk.is_update);
-		if (!store_ok) break;
-		if (itk.is_update) {
-			/* Pattern 2: non-update lwz/stw immediately followed by update lwzu/stwu. */
-			const bool pair_ok = (k == 1) &&
-				((it0.opc == 32 && itk.opc == 33 && itk.rd != ra && itk.rd != it0.rd) ||
-				 (it0.opc == 36 && itk.opc == 37));
-			if (!pair_ok) break;
-		} else if (!itk.is_store && itk.rd == ra) {
-			break;
-		}
-		const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
-		const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
-		                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
-		const uint32_t nspan = (uint32_t)(nd_max_end - nd_min);
-		if (nspan == 0u || nspan > 0x80u) break;
-		out_run[run_len++] = itk;
-		d_min = nd_min;
-		d_max_end = nd_max_end;
-		if (itk.is_update) {
-			has_update = true;
+		if (seq_span_decode(nop, npc, itk) && itk.ra == ra) {
+			const bool store_ok = (itk.is_store == is_store) ||
+			                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
+			                       !is_store && itk.is_store && !itk.is_update);
+			if (!store_ok) break;
+			if (!itk.is_store && itk.rd == ra) break;
+			const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
+			const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
+			                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
+			const uint32_t nspan = (uint32_t)(nd_max_end - nd_min);
+			if (nspan == 0u || nspan > 0x80u) break;
+			out_run[run_len++] = itk;
+			last_mem_idx = run_len - 1;
+			++mem_count;
+			alu_gap = 0;
+			d_min = nd_min;
+			d_max_end = nd_max_end;
+			if (itk.is_update) {
+				has_update = true;
+				break;
+			}
+		} else if (alu_gap < 2 && alu_total < 4 && seq_span_decode_alu(nop, npc, ra, itk)) {
+			out_run[run_len++] = itk;
+			++alu_gap;
+			++alu_total;
+		} else {
 			break;
 		}
 	}
-	if (run_len < 2) return 0;
+	/* Trim any trailing bridged ALU ops after the final memory op. */
+	run_len = last_mem_idx + 1;
+	if (mem_count < 2) return 0;
+	int alu_count = run_len - mem_count;
 	const uint32_t span = (uint32_t)(d_max_end - d_min);
 	if (ns_xl_overlay_forced_slow(RTMP0, span)) {
 		++s_xl_seq_refused;
@@ -24644,7 +24821,7 @@ static int try_emit_seq_span_coalesce(
 	}
 	if (lazy_cr0_valid) {
 		for (int k = 0; k < run_len; ++k) {
-			if (!out_run[k].is_store) {
+			if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
 				int hR = ra_ppc_to_host[out_run[k].rd];
 				if (hR >= 0 && hR == lazy_cr0_reg) { emit_materialize_cr0(); break; }
 			}
@@ -24656,6 +24833,19 @@ static int try_emit_seq_span_coalesce(
 	}
 	int hA = ra_load(ra);
 	emit_add_imm32(RTMP0, hA, d_min);
+	uint32_t *stage6_straddle_br = NULL;
+	if (ns_edp_stage6_armed != 0 && span > 1u &&
+	    __builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_SPAN_PAGE, 1)) {
+		/* Under Stage 6 EDP, never pass a page-straddling coalesced span to
+		 * ns_xlate_jit_miss (two separate ops straddling 0x68fff000/0x69000000
+		 * would falsely trigger ns_edp_stage6_reject_span).  Route any 4 KiB
+		 * crossing (or 32-bit wrap) to per-op keep: without touching NZCV. */
+		emit32(0x11000000u | ((span - 1u) << 10) | ((uint32_t)RTMP0 << 5) | RSHADOW_TMP); /* ADD W11,W0,#(span-1) */
+		emit32(0x4A000000u | ((uint32_t)RTMP0 << 16) | (RSHADOW_TMP << 5) | RSHADOW_TMP); /* EOR W11,W11,W0 */
+		emit32(0x530C7C00u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                           /* LSR W11,W11,#12 */
+		stage6_straddle_br = jit_code_ptr;
+		emit32(0x35000000u | RSHADOW_TMP);                                                /* CBNZ W11,keep */
+	}
 	const uint32_t probe_width =
 		__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_DROP_SPAN_PAGE, 0)
 		? out_run[0].width : span;
@@ -24669,6 +24859,10 @@ static int try_emit_seq_span_coalesce(
 	emit32(0x8B204000u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | RSHADOW_BASE);
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
+		if (it.alu_kind != SEQ_ALU_NONE) {
+			emit_seq_span_alu(it, false);
+			continue;
+		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
 		const uint32_t off = (uint32_t)(it.simm - d_min); /* 0..127 -> fits 9-bit LDUR/STUR */
 		if (!it.is_store) {
@@ -24708,6 +24902,8 @@ static int try_emit_seq_span_coalesce(
 	if (__builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_KEEP_NZCV, 1))
 		emit32(0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
 	uint32_t *keep = jit_code_ptr;
+	if (stage6_straddle_br)
+		*stage6_straddle_br |= (((uint32_t)(keep - stage6_straddle_br)) & 0x7ffffu) << 5;
 	if (fh.to_keep[0])
 		*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
 	if (fh.to_keep[1])
@@ -24718,6 +24914,11 @@ static int try_emit_seq_span_coalesce(
 	const uint32_t saved_icount = jit_icount_pos;
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
+		if (it.alu_kind != SEQ_ALU_NONE) {
+			/* Flush cached hD to RSTATE because out_run[run_len-1] is always a later mem op. */
+			emit_seq_span_alu(it, true);
+			continue;
+		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
 		/* Advance per-insn XLATE/icount metadata so any slow exit on k >= 1
 		 * re-executes out_run[k] (not out_run[0]) with accurate icount. */
@@ -24765,7 +24966,7 @@ static int try_emit_seq_span_coalesce(
 	uint32_t *done = jit_code_ptr;
 	*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	for (int k = 0; k < run_len; ++k) {
-		if (!out_run[k].is_store) {
+		if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
 			int hR = ra_ppc_to_host[out_run[k].rd];
 			if (hR >= 0) {
 				ra_dirty[hR - RA_FIRST_REG] = true;
@@ -24774,14 +24975,15 @@ static int try_emit_seq_span_coalesce(
 		}
 	}
 	if (has_update) {
-		/* Pattern 2 update: write rA = rA + d2 strictly AFTER done:. */
-		emit_add_imm32(hA, hA, out_run[1].simm);
+		/* Pattern 2 update: write rA = rA + d_last strictly AFTER done:. */
+		emit_add_imm32(hA, hA, out_run[run_len - 1].simm);
 		ra_dirty[hA - RA_FIRST_REG] = true;
 		gs_r24_note_store((int)ra, hA);
 		++s_xl_seq_update_pairs;
 	}
 	++s_xl_seq_runs;
-	s_xl_seq_ops_saved += (uint64_t)(run_len - 1);
+	s_xl_seq_ops_saved += (uint64_t)(mem_count - 1);
+	s_xl_seq_alu_bridged += (uint64_t)alu_count;
 	return run_len;
 }
 #endif
