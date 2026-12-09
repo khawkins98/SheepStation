@@ -5,9 +5,17 @@ NanoKernel, the 68k emulator and the devices they talk to. These are engine refe
 contributors; users want the [User Handbook](../../SheepShaver/docs/USER-HANDBOOK.md) instead.
 [`docs/README.md`](../README.md) says which document owns which fact.
 
-Pages that describe a past investigation say so in their own status line. Anything that a source
-comment, test or tool cites is a live contract, so check the code before treating a claim as
-historical.
+Several pages grew out of 2026 boot investigations and may contradict a newer measurement; trust a
+page's own status line where it has one, and [`docs/dev/HANDOFF.md`](../dev/HANDOFF.md) for what is
+current. Anything a source comment, test or tool cites is a live contract, so check the code before
+treating a claim as historical.
+
+The emulated machine is a PowerMac3,1-compatible hybrid (UniversalInfo `0x3035`), not a chip-accurate
+model; it deliberately keeps Cuda (`via-cuda`) rather than the real machine's `via-pmu-99`. See
+[`CORE99-MACHINE-DESCRIPTION.md`](../planning/machine/CORE99-MACHINE-DESCRIPTION.md). The retired
+[boot-cycle page](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/newworld-boot/boot-cycle.md) has the stage-by-stage boot order
+(Open Firmware → Trampoline → NanoKernel → 68k launch → Toolbox) with diagrams, from the 2026-06
+LIGHT-default era.
 
 **Start here**
 

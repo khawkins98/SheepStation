@@ -602,10 +602,11 @@ content-addressed cache pipeline. See [`docs/FORK-ECOSYSTEM.md`](../docs/FORK-EC
 macemu fork landscape (including `mihaip/macemu`).
 
 `hfsutils` is not globally retired: Work Disks, Exchange Disks, Library copies and `sheep stage`
-use native HFS+ mounts via `SheepShaver/tools/native-hfsplus.py`, but diagnostic/oracle media
+use macOS-only native HFS+ mounts via `SheepShaver/tools/native-hfsplus.py`, but diagnostic/oracle media
 preparation (`qemu-rig.sh`, `ss-rage128ps-game-census.py`, `run_newworld_workload.py`,
-`run_modifier_fidelity.py`), e2e/test fixtures, and the legacy HFS-only `install-hfs-tree.py` still
-use HFS Standard via hfsutils ([#1018](https://github.com/khawkins98/NewSheep/issues/1018)).
+`run_modifier_fidelity.py`), e2e/test fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
+[`HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](../docs/dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md)) still use HFS
+Standard via hfsutils ([#1018](https://github.com/khawkins98/NewSheep/issues/1018)).
 
 ## Feature Plan
 

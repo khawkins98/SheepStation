@@ -1,10 +1,12 @@
 # SheepStation public alpha: release notes and known issues
 
-> **Status:** Active · **Created:** 2026-10-22 · **Owner:** the maintainer publishes each release; each known issue below links its own tracking issue
-> **Why this doc exists:** one plain-language page for someone downloading the alpha: what it
-> supports, how to open it, and what can still go wrong and what to do about it.
-> **Retire or rewrite when:** the next release replaces the alpha. Each known issue links its
-> tracking issue; when that issue closes, remove its entry here in the same PR.
+<!--
+**Status:** Active · **Created:** 2026-10-22 · **Owner:** the maintainer publishes each release; each known issue below links its own tracking issue
+**Why this doc exists:** one plain-language page for someone downloading the alpha: what it
+supports, how to open it, and what can still go wrong and what to do about it.
+**Retire or rewrite when:** the next release replaces the alpha. Each known issue links its
+tracking issue; when that issue closes, remove its entry here in the same PR.
+-->
 
 > **Latest private pre-release: `v0.1.0-alpha.3`** (2026-12-02, replacing `v0.1.0-alpha.2`). The
 > download is `SiliconSheep.app` in a zip; it contains no Apple ROMs or Mac OS media.
@@ -48,28 +50,31 @@ Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) are still in the app 
 - **Virtual Memory follows Mac OS.** With **Follow Mac OS** (the default, in **Mac Settings → Mac
   Memory**), universal Mac OS 9.2.2 at 128, 256 or 512 MB uses the setting in Mac OS's own Memory
   control panel, which a fresh install turns on. Virtual Memory uses about 11% more host CPU
-  instructions. At 64 MB, under experimental New Classic, or with other ROMs it stays off unless
-  you turn it on where supported. You can choose **On** or **Off** per Mac.
+  instructions. It is always off at 64 MB and under experimental New Classic. With a ROM other than
+  9.2.2's own, it is off unless you choose **On**. You can choose **On** or **Off** per Mac.
 - **Restart in place.** **Special → Restart** restarts New World Macs in the same window, keeping
   PRAM and the **Startup Disk** choice. Old World and New Classic Macs shut down cleanly instead.
 - **Mac Settings in its own window**, with options that don't apply to 9.2.2 hidden (your saved
   settings are kept).
 - **ATI graphics follow the window size.** With **Follow Window Size**, the ATI Rage 128 Pro Ps
-  changes resolution as you resize the window (within the modes Mac OS's ATI driver offers). RAM
-  choices are 64, 128, 256 and 512 MB.
-- **Software Update no longer stalls Shut Down.** At launch, the app offers to turn off Mac OS
+  changes resolution as you resize the window (within the modes Mac OS's ATI driver offers). 3D is
+  experimental and varies by title.
+- **Help with Software Update stalling Shut Down.** At launch, the app offers to turn off Mac OS
   9.2.2's weekly Software Update check (**Turn Off** / **Not Now** / **Don't Ask Again**), and it
   explains a Shut Down that has stalled for 60 seconds, offering **Force Stop**.
 - **Streaming sound.** Uncompressed audio streams play, with Virtual Memory on or off: AIFF and MP3
   in Panic Audion 3.0.2 Classic, and uncompressed QuickTime sound. Compressed QuickTime sound is
   still silent (see [Known issues](#known-issues)).
-- **Faster vector and floating-point code.** More AltiVec instructions run as native Apple silicon
-  code (AltiVec is on by default), plus 24 PowerPC floating-point correctness fixes.
+- **More native vector code and floating-point fixes.** More AltiVec instructions run as native
+  Apple silicon code (AltiVec is on by default), and 24 PowerPC floating-point results were
+  corrected. These are correctness and efficiency changes; Photoshop filter timing did not
+  measurably change.
 - **Installer no longer hangs at "Updating Apple hard disk drivers".** It pauses for about 10
   seconds and continues.
 - **No Homebrew needed** for Work Disk, Exchange Disk or Software Library unpacking; the app
   carries its own tools and licence notices (`GPL-2.0-or-later`).
-- **Measured speed-ups** in the JIT and disk access.
+- **Less work in the JIT and disk access**, measured as fewer host instructions and cycles (see
+  [Details for developers](#details-for-developers)); this is not a wall-clock speed claim.
 
 Carried forward from `alpha.1` and `alpha.2`: PRAM settings that persist, NAT networking (IE 5 can
 load HTTP pages), pre-formatted 2–32 GiB install disks, fast CD startup without the 25-second
@@ -109,8 +114,10 @@ The alpha is signed ad hoc, not notarised with an Apple Developer ID
 ([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so macOS blocks the first
 double-click on a downloaded copy with **"SiliconSheep.app" Not Opened**. Click **Done**, then
 open **System Settings → Privacy & Security** and click **Open Anyway**. The full steps, and a
-Terminal (`xattr`) alternative, are in
+Terminal alternative, are in
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
+For `alpha.3`, use the old name in the Terminal command:
+`xattr -dr com.apple.quarantine /Applications/SiliconSheep.app`.
 
 ## Known issues
 
@@ -122,6 +129,8 @@ Terminal (`xattr`) alternative, are in
 | **Pausing a playing QuickTime sound lets up to about half a second more play.** | Nothing to do; same fix as above. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Panic Audion 3.0.2 Classic** can crash if you encode an MP3 and then open a file in the same session (an Audion bug; it happens on QEMU too). | Quit and reopen Audion between encoding and opening or playing tracks. | [#3536](https://github.com/khawkins98/NewSheep/issues/3536) |
 | macOS says the app "could not be verified" the first time you open it. | Follow [Opening the app the first time](#opening-the-app-the-first-time). Developer ID signing and Apple notarisation aren't done yet. | [#2548](https://github.com/khawkins98/NewSheep/issues/2548) |
+
+| With a **Shared Folder** connected (it is off by default), Finder may quit before you do anything, and **Shut Down** then times out after 90 seconds. Seen on a test build on 8 December; not yet confirmed fixed. | Use **Force Stop** to recover. To move files, use a **Work Disk** instead, or remove the folder in **Mac Settings → Shared Folders**. | Not yet tracked publicly ([evidence](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#final-wrap-up-default-saved-vm-off-and-rejected-mouse-retest)) |
 
 Other limits:
 
@@ -166,8 +175,10 @@ us if you needed to.
 Choose **Help → Create Bug Report…** in the app (or **Create Bug Report** in a Mac's **Actions**
 menu). It collects screenshots and logs into a zip file. Open an issue at
 [SheepStation issues on GitHub](https://github.com/khawkins98/sheepstation/issues), attach the zip,
-and say which Mac and macOS version you used and what you were doing when it went wrong. More
-answers are in the [FAQ](FAQ.md).
+and say which Mac and macOS version you used and what you were doing when it went wrong. Before
+attaching it, open the zip and check it for anything personal: SheepStation masks common personal
+details, but not everything ([what it collects](../SheepShaver/docs/USER-HANDBOOK.md#bug-reports-and-personal-information)).
+More answers are in the [FAQ](FAQ.md).
 
 ## Details for developers
 
@@ -226,3 +237,20 @@ no need for Homebrew `hfsutils` or system `unar` (`#3534`, `#3565`, `#3660`). ma
 | ATI picture following the Mac's resolution | `NS_ATI_HOST_FOLLOW_GUEST=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_HOST_FOLLOW_GUEST=0` |
 | ATI 2D drawing at more resolutions and depths | `NS_ATI_2D_GENERAL=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_2D_GENERAL=0` |
 | Pre-formatted Fresh Install disk (creates a blank disk instead) | `NS_PREFORMAT_SYSTEM_DISK=0` | In the environment that **creates** the disk: the environment the app runs in, or `sheep media create --preformat-from`. It has no effect on `sheep boot`. |
+
+**Unresolved observations from launch testing (7–8 December 2026).** None has a public issue yet;
+evidence is in the [overnight report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-OVERNIGHT-STRESS-2026-12-07.md) and
+[follow-up](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md).
+
+- **Intermittent exit 133 (SIGTRAP) early in startup**, with no matching crash report; a retry
+  reached Finder. Cause unknown. Launch with the retain-to option so a recurrence keeps its logs; a
+  separately scoped debugger-controlled spawn can capture the first signal.
+- **Default Shared Folder path:** Finder quits before input and Shut Down needs Force Stop (the
+  user-facing row is in [Known issues](#known-issues)). Rebinding the `Unix` driver to the high slot
+  is not the recommended fix; a single unit-62 owner is the candidate
+  ([SHARED-FOLDER-SINGLE-OWNER](dev/SHARED-FOLDER-SINGLE-OWNER.md)).
+- **Window title** may name a background app briefly instead of the foreground one.
+- **A pasted Save filename** was ignored once (the file was saved under a content-derived name);
+  cause unresolved.
+- **The RPC dispatcher ignores ACK send/flush errors** (predates the launch work); behaviour on send
+  failure is unmeasured.

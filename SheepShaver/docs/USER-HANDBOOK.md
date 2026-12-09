@@ -695,7 +695,7 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 | `title` | string | `SheepShaver` | Window title so concurrent runs stay distinguishable (JIT stats suffix appended; overridden per run by `NS_WINDOW_TITLE`) |
 | `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
 | `mousegrabscale` | int | 150 | Captured/relative mouse speed percentage, clamped to 25–400 (`150` = 1.5×; ungrabbed/absolute unchanged) |
-| `mouseedgerelease` | bool | true | Release captured input by pushing pointer off a screen edge (see below) |
+| `mouseedgerelease` | bool | true | Release captured input by pushing pointer off a screen edge (see [Display, resolution and input](#display-resolution-and-input)) |
 | `mouseedgedwell` | int | 250 | Sticky edge dwell (ms) before pushing counts, preventing accidental release on fast arrival |
 | `mouseedgepush` | int | 80 | Required push strength in guest pixels (pressure drains continuously, requiring sustained speed rather than resting pressure) |
 | `adbpollhz` | int | 0 | **Advanced.** NewWorld ADB poll rate in Hz (`0` = device autopoll ~91 Hz, recommended; nonzero values clamp at device rate to slow polling, or `-1` to disable; lower values degrade input — see `DIAGNOSTICS.md`) |

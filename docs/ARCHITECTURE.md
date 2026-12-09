@@ -861,8 +861,8 @@ Diagram, lifecycle, switches, measured scope and doc map:
 
 ## App and display processes
 
-SheepStation runs as two cooperating processes per running Mac, the same one-worker-per-VM model as
-UTM, Parallels and VirtualBox ([#3816](https://github.com/khawkins98/NewSheep/issues/3816)):
+SheepStation runs one supervisor app plus one engine process per running Mac, the same
+one-worker-per-VM model as UTM, Parallels and VirtualBox ([#3816](https://github.com/khawkins98/NewSheep/issues/3816)):
 
 - **SheepStation (Tauri)** is the supervisor: Library, setup, settings, media and Work Disk
   management, software staging, boot admission, Guest Tools and update banners, confirmation dialogs,
@@ -881,8 +881,8 @@ would add a dependency and license surface, have no VoiceOver support, and confl
 and keyboard capture. B1's authenticated shared-memory frame snapshot (`METHOD_CONSOLE_FRAME`)
 survived the switch and feeds Library thumbnails, bug-report screenshots and e2e capture.
 
-In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB, n=1 per
-arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,
+In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB Coherent,
+guest VM off, Rage128Ps at 800×600×32, a 10 s Finder title-bar drag, n=1 per arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,
 with about 356 MiB less memory and 25 percentage points less CPU. Dropping noVNC also let release
 builds ship `--without-vnc`, with no `libvncserver` or OpenSSL
 ([#3740](https://github.com/khawkins98/NewSheep/issues/3740)). The full plan, measurements and
@@ -890,16 +890,22 @@ retired Metal prototypes are in the [SDL3 console plan](https://github.com/khawk
 
 ## Host–guest boundary
 
-The host reaches the guest without guest cooperation through ADB key and mouse injection (drained
-on the 60 Hz VBL tick), direct guest-RAM reads and writes (`ReadMacInt*`/`WriteMacInt*`,
+The host reaches the guest without guest cooperation through keyboard injection (ADB, drained on the
+60 Hz VBL tick) and pointer input through the emulated USB OHCI HID mouse, the New World default
+([`USB-OHCI.md`](newworld-boot/USB-OHCI.md); `mousebus=adb` is the fallback), direct guest-RAM reads and writes (`ReadMacInt*`/`WriteMacInt*`,
 `Mac2HostAddr`), ROM and A-trap patches that vector to host C++ through EmulOps, timer-queue
 replacement, and staged media inserted through the ATAPI media-change path (drag-and-drop and the
 file picker share `stageAndInsert()`). The guest reaches the host only by hitting a patched trap:
 clipboard `GetScrap`/`PutScrap`, ExtFS calls on the `Unix` volume, `OP_IDLE_TIME` from
 `SynchIdleTime`, `DebugStr`, and QuickDraw acceleration hooks. Clipboard behaviour and its test
-lane are in [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md); low-memory globals the host
-reads (window list, `CurApName`, menu list and others) are in
-[`UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md).
+lane are in [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md). The `styl` export names
+only the fixed classic font families, and the export still calls the Script Manager
+(`MacDefaultTextEncoding`) nested inside `OP_PUT_SCRAP`. Low-memory globals the host reads for UI
+state are in [`UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md); a wider table of
+readable globals (`CurApName`, `MenuList`, `Time` and others) is in the retired
+[host–guest channels reference](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/HOST-GUEST-CHANNELS.md#3-guest-os-structures-readable-from-host).
+A new host call is a new EmulOp selector: an enum entry in `emul_op.h`, a handler in `emul_op.cpp`
+and a patch site in `rom_patches.cpp`.
 
 Limits that hold without a guest agent:
 
@@ -909,8 +915,8 @@ Limits that hold without a guest agent:
   function pointers (CFM imports, C++ vtables in shared libraries) are not, without patching every
   call site; Mixed Mode 68k trap dispatch is fully interceptable.
 - There is no guest-to-host interrupt; polling from `OP_IDLE_TIME` is the only async-like pattern.
-- A disk image has one writer at a time. Host-side staging happens while the Mac is stopped (the
-  Managed Exchange Disk workflow, [#951](https://github.com/khawkins98/NewSheep/issues/951)/[#956](https://github.com/khawkins98/NewSheep/issues/956)).
+- A reusable exchange image has one writer at a time, so host-side staging into it happens while
+  the Mac is stopped (the Managed Exchange Disk workflow, [#951](https://github.com/khawkins98/NewSheep/issues/951)/[#956](https://github.com/khawkins98/NewSheep/issues/956)).
 - Host files lose HFS-specific metadata (resource forks, Finder flags) unless ExtFS maps it to
   xattrs or sidecars; the mapping is incomplete.
 - Printing would need a whole replacement printer driver backed by EmulOps.

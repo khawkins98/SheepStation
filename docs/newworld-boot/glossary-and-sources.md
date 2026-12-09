@@ -51,5 +51,4 @@ the short project-level credits are in [`COPYRIGHT`](../../COPYRIGHT) and the ro
 | **68kMLA "Picking apart the NewWorld ROM"** ([thread](https://68kmla.org/bb/threads/picking-apart-the-newworld-rom.4101/)) | Community RE of the parcel/CFM-fragment boot model — `[HEARSAY/secondary]`, cross-checked against tbxi + our disasm. |
 
 ## Open / unconfirmed
-- Add diagrams cross-referenced from the boot-cycle + nanokernel pages as they land.
 - Promote terms here as the unified-model synthesis settles the canonical vocabulary.

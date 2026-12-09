@@ -15,7 +15,7 @@ The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.
 ## Install and open the app
 
 A release app carries its own emulator engine, libraries and Python, so it needs no source
-checkout or Homebrew. It is arm64-only and needs a recent macOS (see the
+checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
 [release notes](../docs/ALPHA-RELEASE-NOTES.md#what-works)). To build the app yourself, see
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
@@ -231,8 +231,8 @@ and `sheep media inspect`, `wrap`, and `create` CLI equivalents.
 | Action | What it accepts | Where writes go |
 |---|---|---|
 | **Import** in the Library | A SheepShaver preferences file | Imports configuration; it is not a disk-image importer |
-| NewWorld guided **Mac OS 9.2.2 installer** | A compatible CD/APM ISO | ISO stays read-only; guest writes go to the VM-owned 4 GiB `system.dsk` |
-| NewWorld guided **Import Existing System Disk** | A writable bootable ATA/APM disk | A verified clone/copy becomes VM-owned `system.dsk`; the selected source is never attached or changed |
+| NewWorld guided **Mac OS 9.2.2 installer** | A compatible CD/APM ISO | ISO stays read-only; guest writes go to the Mac's own system disk (2–32 GiB, default 4 GiB, named after the Mac) |
+| NewWorld guided **Import Existing System Disk** | A writable bootable ATA/APM disk | A verified clone/copy becomes the Mac's own system disk; the selected source is never attached or changed |
 | **Mac Settings → Shared Folders** (`Choose Shared Folder…`) | One explicit host directory | Appears in the guest as `Unix`; guest writes and deletes immediately affect only that selected folder (including symlink targets) |
 | Existing legacy NewWorld media VM | Its previously recorded HFS/APM/ISO source | Compatibility wrapper/copy behavior is preserved |
 | OldWorld **Use Existing** / Add Disk | A directly attached disk image | The selected file itself is writable and must not be shared by running VMs |

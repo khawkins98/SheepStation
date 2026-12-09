@@ -47,7 +47,7 @@ room for it. Your installer file is never changed or copied onto that disk.
 
 - When Setup finishes, choose **Special → Shut Down** inside Mac OS.
 - In SheepStation, choose **Eject Installer CD…** (or **Actions → Finish Installation…**), then
-  **Eject CD & Start Mac**. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
+  **Eject CD & Start Mac**. The installed system starts automatically. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
   the Finder from its own disk.
 - If the installed system does not start, choose **Boot Installer Again** to repair it. If you
   moved the installer file, choose **Mac Settings → Storage & Recovery → Choose Another
@@ -391,7 +391,7 @@ Limits:
   example `brew install vde`), run `vde_switch -s /tmp/vde.ctl --nostdin` in Terminal and leave it
   open. If the Console reports a connection failure, start the switch or check the endpoint and its
   permissions, then shut down and start the Mac again.
-- **New Classic** has experimental Internet (NAT) on command-line runs only; VDE/AppleTalk and
+- **New Classic** has experimental Internet (NAT) on command-line runs; VDE/AppleTalk and
   app-launched New Classic networking are unverified. Use **Coherent Memory** for supported
   networking.
 

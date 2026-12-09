@@ -178,10 +178,8 @@ and dirty writeback to `[RSTATE, #PPCR_GPR(n)]` (`ra_evict` / `ra_flush_all()`; 
 pre-allocate `r24` into `x21` per P8). Active FP register allocation (P5b) similarly caches up to 8
 FPRs in `V16`–`V23` (`emit_load_fpr` / `emit_store_fpr`, flushed by `ra_fp_flush_all()` inside
 `ra_flush_all()`). (`emit_load_gpr64` / `emit_store_gpr64` bypass the integer RA and are unreachable
-on 32-bit Mac OS 8/9.) The JIT translates PPC to ARM64 on demand; both allocators are on by default
-in `ppc-jit.cpp`: GPR (`ra_load`/`ra_store`, callee-saved `x21`–`x28`, LRU eviction, block-exit
-flush) and FP (`ra_fp_load`/`ra_fp_store`, `V16`–`V23`). Handlers not yet converted to the RA stay
-coherent via `emit_load_gpr`/`emit_store_gpr` and `emit_load_fpr`/`emit_store_fpr`.
+on 32-bit Mac OS 8/9.) Both allocators are on by default in `ppc-jit.cpp` (`ra_load`/`ra_store` and
+`ra_fp_load`/`ra_fp_store`), with a flush at every block exit.
 
 **Contract**: At every block boundary, inline interpreter bridge (`emit_inline_interp_call`), and
 C helper `BLR` across which host registers are not preserved, all cached GPRs and FPRs are flushed

@@ -341,8 +341,6 @@ Performance acceptance and boot discipline live in
 
 ### Quick commands
 
-Moved from the User Handbook:
-
 - **Quick A/B (no boot):**
   ```bash
   cd SheepShaver/rom-harness

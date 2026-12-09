@@ -34,20 +34,22 @@ startup ROM.
 - **Behaves like a real Mac.** Virtual Memory from the Memory control panel, in-place Restart, and
   PRAM settings that persist.
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
-- **Graphics and sound.** ATI Rage 128 Pro graphics that follow the window size, and Mac sound
-  through your Mac, startup chime included.
-- **Files and the web.** A Work Disk that keeps resource forks, a Software Library, and HTTPS
-  browsing in Netscape and IE through SheepSSL.
+- **Graphics and sound.** ATI Rage 128 Pro graphics that follow the window size (3D is
+  experimental and varies by title), and Mac sound through your Mac, startup chime included.
+- **Files and the web.** A Work Disk that keeps resource forks, a Software Library, and
+  experimental HTTPS browsing in Netscape and IE through SheepSSL.
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
 
 ## Is SheepStation right for you?
 
 SheepStation is built around **one** target: Mac OS 9.2.2 on Apple silicon, with tight macOS
-integration. Older releases (Old World 8.6–9.0.4 and other New World pairings) remain under
-Advanced on a [best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
-Only universal 9.2.2 with its own `v02.28` ROM is supported; other ROMs must be listed in
-[`SUPPORTED-ROMS.md`](docs/newworld-boot/SUPPORTED-ROMS.md) to start at all.
+integration. Older releases (Old World System 7.5 through Mac OS 9.0.4, and other New World
+pairings) remain under Advanced on a
+[best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). Only
+universal 9.2.2 with its own `v02.28` ROM is supported. New World ROMs must be listed in
+[`SUPPORTED-ROMS.md`](docs/newworld-boot/SUPPORTED-ROMS.md) to start, and a listed ROM does not make
+every OS and media pairing supported: unlisted combinations are unverified even if they boot.
 
 If you need many guest operating systems or cycle-accurate Power Mac hardware, use
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html) instead. The
@@ -57,9 +59,10 @@ Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/mace
 
 ## Install
 
-Download the app and follow the [setup guide](https://khawkins98.github.io/SheepStation/setup.html).
-Releases are published on [GitHub Releases](https://github.com/khawkins98/sheepstation/releases)
-(`v1.0.0-rc.1` coming soon).
+There is no public download yet: the first public build, `v1.0.0-rc.1`, is coming soon on
+[GitHub Releases](https://github.com/khawkins98/sheepstation/releases). Until then you can
+[build from source](#build). Once a build is out, download it and follow the
+[setup guide](https://khawkins98.github.io/SheepStation/setup.html).
 
 <a id="requirements"></a>
 **Requirements:** an Apple silicon Mac running **macOS Tahoe 26.2 or later**. Pre-release builds
@@ -80,16 +83,16 @@ make -C SheepShaver build            # build the emulator engine
 make -C SheepShaver test-jit         # asset-free JIT gate (~3 min); expect a final score=100
 ```
 
- To build the app itself, see the
+To build the app itself, see the
 [SheepStation developer guide](SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app).
 
 ## Documentation
 
 - [Website](https://khawkins98.github.io/SheepStation/): features, setup guide, and
   [how it works](https://khawkins98.github.io/SheepStation/architecture.html)
-- [App handbook](SheepStation/README.md) and [FAQ](docs/FAQ.md): using SheepStation day to day
-- [User Handbook](SheepShaver/docs/USER-HANDBOOK.md): engine preferences, networking,
-  troubleshooting
+- [App guide](SheepStation/README.md) and [FAQ](docs/FAQ.md): using the SheepStation app day to day
+- [User Handbook](SheepShaver/docs/USER-HANDBOOK.md): settings in depth, networking and SheepSSL,
+  PRAM, troubleshooting, and command-line use
 - [Architecture](docs/ARCHITECTURE.md) and [Testing](docs/TESTING.md): how the engine works and
   how it is verified
 - [Documentation map](docs/README.md): which document covers what
@@ -121,10 +124,11 @@ QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPY
 
 SheepStation is free software under the **GNU General Public License, version 2 or later**
 ([`COPYING`](COPYING)): you are free to use, study, modify, fork and redistribute it under those
-terms. Every bundled third-party component and its license is listed in the
-[bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740).
-The SheepSSL HTTPS bridge links GnuTLS, libtasn1, GMP and Nettle under licenses compatible with
-that, so the engine stays GPL-2.0-or-later with no OpenSSL
+terms. Bundled third-party components and their licenses are summarised in the
+[bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740),
+and release apps carry the full list. The SheepSSL HTTPS bridge statically links GnuTLS and
+libtasn1 (LGPL-2.1-or-later) and GMP and Nettle (GPL-2.0-or-later), so the engine stays
+GPL-2.0-or-later with no OpenSSL
 ([SheepSSL README](SheepShaver/src/sheepssl/README.md)).
 
 "SheepStation" and the SheepStation logo are trademarks of Ken Hawkins. The GPL covers the code,

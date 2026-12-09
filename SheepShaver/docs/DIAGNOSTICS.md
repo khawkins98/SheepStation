@@ -217,8 +217,9 @@ name warning); guest-to-host aliases (`10.0.2.x`) are never intercepted except t
 ## Host-call Ethernet (`NS_2853_*`, [#2853](https://github.com/khawkins98/NewSheep/issues/2853))
 
 The experimental host-call Ethernet driver is opt-in under **Mac Settings → Networking →
-Ethernet adapter** for Coherent 9.2.2 Macs with separate storage and automatic ROM `v02.28`;
-otherwise Macs use GMAC. Switches are listed in [DIAGNOSTIC-INDEX](DIAGNOSTIC-INDEX.md)
+Ethernet adapter**, offered for Coherent 9.2.2 Macs with separate storage and automatic ROM
+`v02.28`; every Mac uses GMAC unless that setting is changed. Same-process Restart, faulted
+teardown and AFP are unqualified on this driver. Switches are listed in [DIAGNOSTIC-INDEX](DIAGNOSTIC-INDEX.md)
 (`NS_2853_ETHER_NDRV`, `NS_2853_GUEST_IMPORTS`, `NS_2853_PCI_PEF`); runtime lines carry
 `[ETHER-NDRV]`. The 2026-12-03 feasibility measurements (base `c96ea3218`: PCI interrupt
 handler installed, DHCP, Finder, token-verified TCP/HTTP through slirp, AppleTalk Echo through
@@ -235,8 +236,14 @@ make -C SheepShaver e2e-net-fetch-922 SYSTEM=/path/to/installed-922.dsk \
   E2E_NET_FETCH_ARGS="--ether-pci-pef $trial_dir/ethernet.pef"
 ```
 
+**Repeat the AppleTalk wire check.** Start a private VDE switch, run
+`python3 SheepShaver/tools/ether-ndrv/aep_peer.py SOCKET ARTIFACT_DIRECTORY`, attach the PCI guest
+to the same switch through its VDE backend, and open AppleTalk from **Control Panels**. The peer
+records its random challenge before observing traffic and emits the Echo reply frame as hex on
+success (measured once: all 16 challenge bytes returned, zero GMAC accesses).
+
 **Reproduce the installer discovery run.** Build with `make -C SheepShaver build-ss`, then use a
-fresh label and retention directory each time. Arm A omits `NS_2853_ETHER_NDRV`; arm C adds
+fresh label and retention directory each time. The command below is arm B; arm A omits `NS_2853_ETHER_NDRV`; arm C adds
 `--env NS_2853_REFUSE_NULL_CFM=1`; for the PCI driver add
 `--env NS_2853_PCI_PEF=/absolute/path/to/ethernet.pef --env NS_2853_GUEST_IMPORTS=1`.
 
