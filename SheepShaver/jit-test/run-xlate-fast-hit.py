@@ -334,6 +334,7 @@ assert ool_on and ool_on.group(1) == '1' and int(ool_on.group(2)) > 0 and int(oo
 for c in (
     'ool-legacy/vm-shadow-and-regs',
     'ool-legacy/edp-redirect',
+    'ool-legacy/s1-lowmem-view',
     'ool-legacy/far-blr-and-e2e-edp',
 ):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])

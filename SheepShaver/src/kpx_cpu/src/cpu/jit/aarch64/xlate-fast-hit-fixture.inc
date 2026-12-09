@@ -1634,6 +1634,55 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				ool_edp_ok &= (out[0] == MEMB && out[1] == 0x60000000ull &&
 				               ns_edp_redirect_count[NS_EDP_REDIRECT_W_J_LEGACY_NATMEM + lane][0] == c0 + 2u);
 			}
+			/* 1c. S1a low-memory view (bit 12 of W17: ea < s1::LOW_END -> DR=1: EMUB, DR=0: JIT_MEM_BASE) */
+			bool ool_s1_ok = true;
+			ns_m18_vm_shadow_active_flag = 0;
+			ns_m18_natmem_emu_base = EMUB;
+			ns_edp_redirect_jit_base = 0;
+			const uint32_t s1_desc = 4u | (1u << 12);
+			{
+				uint64_t out[4] = {};
+				/* ea < LOW_END, DR=1 -> EMUB (even when RMEMBASE == MEMB) */
+				raw[PPCR_MSR / 4] = 0x0010u;
+				call_stub(0x00001000u, s1_desc, 0xA0000000ull, MEMB, regs, out);
+				ool_s1_ok &= (out[0] == EMUB && out[1] == 0xA0000000ull &&
+				              out[2] == 0xCAFEBABEull && out[3] == want_xor);
+				/* ea < LOW_END, DR=0 -> JIT_MEM_BASE (even when RMEMBASE == EMUB) */
+				raw[PPCR_MSR / 4] = 0x0000u;
+				call_stub(s1::LOW_END - 4u, s1_desc, 0x50000000ull, EMUB, regs, out);
+				ool_s1_ok &= (out[0] == (uint64_t)JIT_MEM_BASE && out[1] == 0x50000000ull &&
+				              out[2] == 0xCAFEBABEull && out[3] == want_xor);
+				/* ea >= LOW_END, DR=1 and DR=0 -> keeps RMEMBASE */
+				raw[PPCR_MSR / 4] = 0x0010u;
+				call_stub(s1::LOW_END, s1_desc, 0x30000000ull, MEMB, regs, out);
+				ool_s1_ok &= (out[0] == MEMB && out[1] == 0x30000000ull);
+				raw[PPCR_MSR / 4] = 0x0000u;
+				call_stub(s1::LOW_END, s1_desc, 0x60000000ull, EMUB, regs, out);
+				ool_s1_ok &= (out[0] == EMUB && out[1] == 0x60000000ull);
+				/* bit 12 clear -> S1a inactive, keeps RMEMBASE even below LOW_END */
+				raw[PPCR_MSR / 4] = 0x0010u;
+				call_stub(0x00001000u, 4u, 0x90000000ull, MEMB, regs, out);
+				ool_s1_ok &= (out[0] == MEMB && out[1] == 0x90000000ull);
+			}
+			/* End-to-end compile under ns_s1_jit_mode=1 must NOT refuse OOL legacy */
+			{
+				const int saved_s1_mode = ns_s1_jit_mode;
+				const uint64_t s1_sites0 = ns_s1_jit_sites;
+				const uint64_t ool_sites0 = s_xl_ool_legacy_sites;
+				const uint64_t ool_ref0 = s_xl_ool_legacy_refused;
+				ns_s1_jit_mode = 1;
+				put(CODE, D(32, 3, 4, 0));
+				put(CODE + 4u, 0x4E800020u);
+				ppc_jit_aarch64_flush();
+				ppc_jit_block s1b = {};
+				ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+				ool_s1_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &s1b) && s1b.code != NULL;
+				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+				ool_s1_ok &= (s_xl_ool_legacy_sites > ool_sites0 &&
+				              s_xl_ool_legacy_refused == ool_ref0 &&
+				              ns_s1_jit_sites > s1_sites0);
+				ns_s1_jit_mode = saved_s1_mode;
+			}
 			/* Restore globals */
 			ns_m18_vm_shadow_active_flag = saved_shadow_flag;
 			ns_m18_vm_shadow_geometry = saved_geom;
@@ -1653,6 +1702,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=ool-legacy/edp-redirect\n");
 			} else {
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=ool-legacy/edp-redirect PASS\n");
+			}
+			if (!ool_s1_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=ool-legacy/s1-lowmem-view\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=ool-legacy/s1-lowmem-view PASS\n");
 			}
 		} else {
 			mh_ok = false;

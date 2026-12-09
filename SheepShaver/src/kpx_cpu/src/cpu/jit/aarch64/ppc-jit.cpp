@@ -5983,10 +5983,11 @@ static inline int ppc_op_xlate_mem_weight(uint32_t op)
  * Move it into one pure-AArch64 leaf stub laid once per code-cache generation (s_xl_legacy_stub),
  * called with BL (+/-128 MiB) or ADRP+ADD+BLR / imm64+BLR fallback.
  * CONTRACT: entry expects X9 = saved NZCV, X16 = zero-extended 32-bit EA,
- * W17 = width | (lane << 8) | (edp_armed << 10) | (stage6 << 11), X19 = RMEMBASE, X20 = RSTATE.
+ * W17 = width | (lane << 8) | (edp_armed << 10) | (stage6 << 11) | (s1_on << 12),
+ * X19 = RMEMBASE, X20 = RSTATE.
  * Exit sets X10 = selected base, restores NZCV from X9, and clobbers only X9/X10/X11/X16/X17
  * (preserves X0..X8, W12/RSHADOW_MSR, X13..X15, X18..X29, Q0..Q31, FPSR, FPCR; caller saves X30).
- * NOT used when diagnostic/legacy lanes (shadow_census, shadow_jit_probe, S1, FMC) are armed or
+ * NOT used when diagnostic lanes (shadow_census, shadow_jit_probe, FMC) are armed or
  * outside fast_hit (overlay and non-XLATE paths stay unchanged). */
 #ifndef NS_JIT_XLATE_OOL_LEGACY_DEFAULT
 #define NS_JIT_XLATE_OOL_LEGACY_DEFAULT 1
@@ -6294,7 +6295,7 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 		xl_legacy = jit_code_ptr;
 		if (ns_xl_ool_legacy_enabled()) {
 			if (s_xl_legacy_stub != NULL && !shadow_census && !shadow_jit_probe &&
-			    ns_s1_jit_mode == 0 && ns_fl_jit_armed == 0) {
+			    ns_fl_jit_armed == 0) {
 				ool_legacy = true;
 			} else {
 				++s_xl_ool_legacy_refused;
@@ -6322,7 +6323,11 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 		const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
 		const uint32_t lane = s_edp_redirect_emit_lane & 3u;
 		const uint32_t stage6 = (edp_on && ns_edp_stage6_armed && width > 1u) ? 1u : 0u;
-		const uint32_t desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) | (stage6 << 11);
+		const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+		const uint32_t desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) |
+		                      (stage6 << 11) | (s1_on << 12);
+		if (s1_on)
+			ns_s1_jit_sites++;
 		if (edp_on)
 			ns_edp_redirect_jit_emitted++;
 		emit32(0xF81F0FFEu);                                       /* STR X30,[SP,#-16]! */
@@ -11131,7 +11136,7 @@ static void emit_xl_legacy_stub(void)
 	s_xl_legacy_stub = NULL;
 	s_xl_legacy_stub_words = 0;
 	if (!jit_cache_base || !jit_cache_wp ||
-	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 512)
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 768)
 		return;
 	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
 		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
@@ -11166,8 +11171,22 @@ static void emit_xl_legacy_stub(void)
 	uint32_t *fallback = jit_code_ptr;
 	emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                     /* MOV X10,X19 */
 
-	/* 2. W-J EDP redirect + Stage 6 edge-crossing reject (when bit 10 of W17 is set). */
+	/* 1b. S1a low-memory view (when bit 12 of W17 is set; exact match to emit_shadow_base). */
 	uint32_t *after_shadow = jit_code_ptr;
+	uint32_t *s1_off = jit_code_ptr; emit32(0);                                /* TBZ W17,#12,after_s1 */
+	emit_load_imm32(RSHADOW_TMP, (int32_t)s1::LOW_END);
+	emit32(0x6B00001Fu | (RSHADOW_TMP << 16) | (16u << 5));                    /* CMP W16,W11 */
+	uint32_t *s1_high = jit_code_ptr; emit32(0);                               /* B.HS after_s1 */
+	emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP); /* LDR W11,[RSTATE,#MSR] */
+	uint32_t *s1_dr0 = jit_code_ptr; emit32(0);                                /* TBZ W11,#4,s1_phys */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_natmem_emu_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_BASE);                   /* LDR X10,[X11] */
+	uint32_t *s1_alias_done = jit_code_ptr; emit32(0);                         /* B after_s1 */
+	uint32_t *s1_phys = jit_code_ptr;
+	emit_load_imm64(RSHADOW_BASE, (uint64_t)JIT_MEM_BASE);
+
+	/* 2. W-J EDP redirect + Stage 6 edge-crossing reject (when bit 10 of W17 is set). */
+	uint32_t *after_s1 = jit_code_ptr;
 	uint32_t *edp_off = jit_code_ptr; emit32(0);                               /* TBZ W17,#10,done_restore */
 	emit_load_imm32(RSHADOW_TMP, (int32_t)NS_EDP_REDIRECT_FORGE_EDP);
 	emit32(0x4B000000u | (RSHADOW_TMP << 16) | (16u << 5) | RSHADOW_TMP);      /* SUB W11,W16,W11 */
@@ -11218,6 +11237,10 @@ static void emit_xl_legacy_stub(void)
 	*below           = 0x54000000u | off19(below, fallback) | A64_CC_LS;
 	*above           = 0x54000000u | off19(above, fallback) | A64_CC_CS;
 	*selected        = 0x14000000u | ((uint32_t)(after_shadow - selected) & 0x03ffffffu);
+	*s1_off          = 0x36000000u | (12u << 19) | off14(s1_off, after_s1) | 17u;
+	*s1_high         = 0x54000000u | off19(s1_high, after_s1) | A64_CC_CS;
+	*s1_dr0          = 0x36000000u | (4u << 19) | off14(s1_dr0, s1_phys) | RSHADOW_TMP;
+	*s1_alias_done   = 0x14000000u | ((uint32_t)(after_s1 - s1_alias_done) & 0x03ffffffu);
 	*edp_off         = 0x36000000u | (10u << 19) | off14(edp_off, done_restore) | 17u;
 	*edp_outside     = 0x54000000u | off19(edp_outside, outside) | A64_CC_HI;
 	*edp_inactive    = 0xB4000000u | off19(edp_inactive, done_restore) | RSHADOW_TMP;
