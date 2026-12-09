@@ -189,6 +189,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-swatch{display:inline-block;width:14px;height:10px;border:1px solid #00000026}
 .bench-swatch-ours{background:linear-gradient(#427699,#2b526d)}
 .bench-swatch-ref{background:linear-gradient(#bcc6cf,#98a5b0)}
+.bench-swatch-vintage{background:linear-gradient(#c68642,#9b6127)}
 .bench-direction{font-weight:bold;text-transform:uppercase;letter-spacing:.7px;font-size:11px;color:var(--site-accent)}
 .bench-group{padding:16px 18px 18px;border-bottom:1px solid #ddd}
 .bench-group:last-of-type{border-bottom:0}
@@ -204,6 +205,8 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-bar{display:block;height:100%;min-width:4px}
 .bench-bar-ours{background:linear-gradient(#44799c,#29506b);box-shadow:inset 0 1px 0 #ffffff40}
 .bench-bar-ref{background:linear-gradient(#bfc9d2,#95a3af);box-shadow:inset 0 1px 0 #ffffff4d}
+.bench-bar-vintage{background:linear-gradient(#c68642,#9b6127);box-shadow:inset 0 1px 0 #ffffff40}
+.bench-panel-vintage .bench-row{grid-template-columns:minmax(225px,285px) minmax(0,1fr) minmax(96px,auto)}
 .bench-val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--site-ink)}
 .bench-val-ours{font-weight:bold;color:var(--site-accent)}
 .bench-panel .bench-note{margin:8px 0 0;font-size:11px;color:#555;line-height:1.45;max-width:none}
@@ -244,7 +247,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   .mast{align-items:flex-start;flex-direction:column;gap:3px}
   .mast nav{gap:20px}
   .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair,.bench-secondary-grid{grid-template-columns:1fr;gap:25px}
-  .bench-row,.bench-secondary-grid .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
+  .bench-row,.bench-secondary-grid .bench-row,.bench-panel-vintage .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
   .bench-track{grid-column:1/-1;order:3}
   .bench-group-meta{display:block;margin:2px 0 0}
   .hybrid-hero .copy{padding:15px 0 30px}
