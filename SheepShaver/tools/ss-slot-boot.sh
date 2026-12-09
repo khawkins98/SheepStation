@@ -818,6 +818,11 @@ _wt_branch_ref() {
 # test, which cannot uninstall the host's CLT; nothing else should set it.
 _ns_git_skip_reason() {
     local d g dev
+    # A built app may still sit inside a worktree whose .git points into Documents.
+    # Git then asks for the app's macOS folder access, blocking read-only preflight on
+    # optional title/provenance work. Bundles are artifacts, not checkout witnesses,
+    # even when their development engine was discovered outside the bundle.
+    case "${BASH_SOURCE[0]}" in *.app/Contents/*) echo app-bundle; return 0 ;; esac
     if [[ -z "${GIT_DIR:-}" ]]; then
         d="$(cd "$1" 2>/dev/null && pwd -P)" || d=""
         while [[ -n "$d" && ! -e "$d/.git" ]]; do

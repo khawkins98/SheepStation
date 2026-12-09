@@ -37,13 +37,38 @@ const CLI_PREFIX = /^sheep\s+[a-z-]+(?:\s+[a-z-]+)?\s*:\s*/i;
 const WANT_922 =
   "Choose the universal Mac OS 9.2.2 install CD image (.iso, .toast, .cdr or .dmg).";
 
-export function describeMediaRefusal(raw: unknown): MediaRefusal {
+export function describeMediaRefusal(raw: unknown, context: "installer" | "import" = "installer"): MediaRefusal {
   const mechanism = String(raw ?? "").replace(CLI_PREFIX, "").trim() || "No detail was reported.";
+
+  // Import checks describe a readable original and a future managed copy. Installer
+  // advice would misidentify both the user's task and a host permission failure.
+  if (context === "import") {
+    const capacity = /Free space.*before importing|worst-case copy plus safety headroom/i.test(mechanism);
+    return {
+      headline: capacity ? "There is not enough free space to copy this system disk."
+        : "SheepStation couldn't finish checking this system disk for import.",
+      guidance: capacity ? "Free up space on this computer, then try importing again."
+        : "The original file has not been changed. Check the detail below before retrying; SheepStation needs to read the source and create a writable copy in its library.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
+  // Launcher setup can fail after ROM discovery succeeded. Keep those failures separate
+  // from media refusals so a valid installer does not send the user hunting for another ISO.
+  if (/timed out resolving profile|could not resolve profile|launcher runtime not found|Failed to run native NewWorld preflight/i.test(mechanism)) {
+    return {
+      headline: "SheepStation couldn't finish checking launch prerequisites.",
+      guidance: "Your installer file may be fine. Choose it again to retry. If this keeps happening, reopen SheepStation and include the detail below in a bug report.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
 
   // rom_media._identity / identify: the disc boots, but its Mac OS ROM is not the one 9.2.2
   // ships. In practice that is another Mac OS version, a machine-specific restore CD, or a
   // modified 9.2.2 build (MacOS9Lives carries a later ROM; docs/INSTALLER-MEDIA.md).
-  if (/Unsupported or ambiguous NewWorld ROM|not yet qualified for/i.test(mechanism)) {
+  if (/Unsupported or ambiguous NewWorld ROM|Unsupported installer ROM|not yet qualified for/i.test(mechanism)) {
     return {
       headline: "This disc image is not the universal Mac OS 9.2.2 installer.",
       guidance:
@@ -79,12 +104,24 @@ export function describeMediaRefusal(raw: unknown): MediaRefusal {
   }
 
   // vm.rs check_native_system_capacity (new disk) and the import plan's capacity refusal.
-  if (/Free space before (?:creating this Mac|importing)/i.test(mechanism)) {
+  if (/Free space(?:\s+or choose a smaller disk)?\s+before (?:creating this Mac|importing)/i.test(mechanism)) {
     return {
       headline: "There is not enough free space on this computer for a new Mac.",
       guidance:
         "Free up space on your startup disk (empty the Trash, or move large files elsewhere), "
         + "then try again.",
+      mechanism,
+      linkGuide: false,
+    };
+  }
+
+  // vm.rs available_space: host storage inspection failed; do not blame the user's installer file.
+  if (/Could not measure available storage/i.test(mechanism)) {
+    return {
+      headline: "SheepStation couldn't check free storage on this Mac.",
+      guidance:
+        "Your installer file may be fine, but SheepStation could not inspect free space in its "
+        + "library folder. Check folder permissions and try again.",
       mechanism,
       linkGuide: false,
     };

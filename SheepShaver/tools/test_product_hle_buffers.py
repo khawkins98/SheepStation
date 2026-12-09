@@ -37,6 +37,7 @@ def bodies():
     finfo += mac[mac.index('struct ext2type {'):mac.index('// Get emulated Finder info',mac.index('struct ext2type {'))]
     finfo += '\n' + function(mac,'void get_finfo(') + '\n' + function(mac,'void set_finfo(')
     return {
+        'trace':function((INC/'extfs.h').read_text(),'struct ExtFSSaveTraceCall')+';',
         'intent':function(vm,'uint8_t *vm_guest_buffer_host_access_ex('),
         'guard':function(guard,'static inline bool hle_guest_fields_ok_access('),
         'cases':'\n'.join(function(emul,s) for s in ['case OP_EXTFS_COMM: {','case OP_EXTFS_HFS: {']),
@@ -91,6 +92,12 @@ static uint8 *Mac2HostAddr(uint32){throw std::runtime_error("unsized-borrow");}
 struct M68kRegisters {uint32 a[8];};
 enum {OP_EXTFS_COMM=1,OP_EXTFS_HFS};
 static unsigned calls;static uint32 seen[5];static unsigned mode;static M68kRegisters *current;
+/* TRACE */
+// Explicit disabled-diagnostic boundary: no guest reads, result writes or nested
+// dispatch. Enabled observer behavior is covered by test_extfs_save_trace; the
+// real EmulOp guards/handlers below must still enforce all buffer invariants.
+static ExtFSSaveTraceCall ExtFSSaveTraceBegin(uint32,uint16 selector,uint32 pb,int16){return {0,0,pb,selector};}
+static void ExtFSSaveTraceEnd(ExtFSSaveTraceCall call,int16,bool){CHECK(call.id==0);}
 static void nested(){++calls;if(mode==1)pages[2]=0x9000;if(mode==2){denied=true;denied_page=2;}current->a[7]=0x3333;}
 static int16 ExtFSComm(uint16 m,uint32 p,uint32 g){seen[0]=m;seen[1]=p;seen[2]=g;nested();return -42;}
 static int16 ExtFSHFS(uint32 h,uint16 s,uint32 p,uint32 g,uint16 m){seen[0]=h;seen[1]=s;seen[2]=p;seen[3]=g;seen[4]=m;nested();return -43;}

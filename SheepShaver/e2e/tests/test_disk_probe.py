@@ -98,3 +98,45 @@ def test_write_file_uses_a_bounded_ascii_payload(tmp_path: Path):
 def test_write_file_rejects_unrepresentable_protocol_payload(tmp_path: Path, payload: bytes):
     with pytest.raises(ValueError):
         GuestProbe(tmp_path).write_file(1, "U62.TXT", payload)
+
+
+@pytest.mark.parametrize("method,args,verb,wire", [
+    ("create_file", (2, "q"), "create", (2, "q")),
+    ("delete_file", (1, "Unix:q"), "delete", (1, "Unix:q")),
+    ("hold_fork", (2, "q", "rf"), "holdfork", (2, "q", "rf")),
+    ("release_fork", ("df",), "releasefork", ("df",)),
+])
+def test_fork_oracle_helpers_emit_exact_protocol(tmp_path, method, args, verb, wire):
+    probe = GuestProbe(tmp_path)
+    observed = []
+    def call(actual, *values, timeout):
+        observed.append((actual, values, timeout))
+        return ProbeReply(7, actual, "actual-result-fixture")
+    probe.call = call
+    result = getattr(probe, method)(*args, timeout=3.0)
+    assert observed == [(verb, wire, 3.0)]
+    assert result.body == "actual-result-fixture"
+
+
+@pytest.mark.parametrize("drive,name", [(0,"q"),(32768,"q"),(True,"q"),(1,""),
+    (1,"x"*32),(1,"has space"),(1,"é"),(1,"Unix:q:more"),(1,":q"),
+    (1,"Unix:"),(1,".."),(1,"Unix:.."),(1,"a/b")])
+def test_fork_oracle_helpers_refuse_unrepresentable_targets(tmp_path, drive, name):
+    probe = GuestProbe(tmp_path)
+    def forbid(*args, **kwargs):
+        pytest.fail("invalid target reached command publication")
+    probe.call = forbid
+    for method in (probe.create_file, probe.delete_file):
+        with pytest.raises(ValueError):
+            method(drive, name)
+
+
+def test_fork_oracle_checks_fork_and_reply_verb(tmp_path):
+    probe = GuestProbe(tmp_path)
+    with pytest.raises(ValueError):
+        probe.hold_fork(1, "q", "both")
+    with pytest.raises(ValueError):
+        probe.release_fork("both")
+    probe.call = lambda *a, **k: ProbeReply(1, "other", "not the requested operation")
+    with pytest.raises(ProbeUnavailable, match="expected"):
+        probe.delete_file(1, "q")

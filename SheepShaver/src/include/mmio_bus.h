@@ -224,6 +224,24 @@ extern void mmio_span_census_set_for_test(int on);
 // (fn not called) if no region owns addr. Lock-order rule: fn may take the
 // scheduler queue mutex (device -> queue), never the reverse.
 extern bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque);
+// A capture-only observer may pin an exact region lock during serialized cold
+// registration, before frontend publication. The owner must keep this region
+// registered until all observers detach. Unrelated append/remove-last is safe:
+// polling uses only the pinned lock, never registry count/entries or generation.
+// This is not a device-address resolution token and never falls back to lookup.
+class MMIOPinnedRegionLock {
+public:
+	MMIOPinnedRegionLock() : lock_(NULL) {}
+private:
+	void *lock_;
+	friend bool MMIOBusPinRegionLock(uint32_t, uint32_t, MMIOPinnedRegionLock *);
+	friend bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &, void (*)(void *), void *);
+};
+extern bool MMIOBusPinRegionLock(uint32_t base, uint32_t size, MMIOPinnedRegionLock *out);
+// Refuses absent/busy pins without invoking fn. Callback: short, no I/O/nested
+// locks. The frontend must never block behind CPU/DMA ownership of this lock.
+extern bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &pin,
+                                  void (*fn)(void *), void *opaque);
 
 // Telemetry: per-region atomic counters.
 struct MMIORegionStats {

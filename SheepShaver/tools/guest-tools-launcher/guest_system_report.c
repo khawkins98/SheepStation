@@ -17,6 +17,98 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+/* Apple FL08 (https://developer.apple.com/library/archive/qa/fl/fl08.html):
+ * PBHGetVInfo's compatibility counts cannot establish modern volume capacity.
+ * XVolumeParam appends two byte totals to HVolumeParam; version replaces its
+ * reserved long at offset 24. Apple Files.h and big-endian MacTypes.h define
+ * the packed-2 layout below. Retro68's Multiverse.h omits the extended API.
+ * This declaration is deliberately limited to this helper's PPC32 CFM target. */
+#pragma pack(push, 2)
+typedef struct GTVolumeWide { UInt32 hi, lo; } GTVolumeWide;
+typedef struct GTXVolumeParam {
+    HVolumeParam legacy;
+    GTVolumeWide total_bytes;
+    GTVolumeWide free_bytes;
+} GTXVolumeParam;
+#pragma pack(pop)
+
+_Static_assert(TARGET_CPU_PPC && sizeof(void *) == 4, "volume query requires PPC32 CFM");
+_Static_assert(__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__, "volume byte totals require big-endian PPC");
+_Static_assert(sizeof(long) == 4 && sizeof(UInt32) == 4 && sizeof(OSErr) == 2, "FL07 scalar widths");
+_Static_assert(sizeof(HVolumeParam) == 122, "HVolumeParam size");
+_Static_assert(__builtin_offsetof(HVolumeParam, ioCompletion) == 12, "completion offset");
+_Static_assert(__builtin_offsetof(HVolumeParam, pfiller2) == 24, "XVolumeParam version offset");
+_Static_assert(sizeof(GTVolumeWide) == 8, "UnsignedWide size");
+_Static_assert(__builtin_offsetof(GTVolumeWide, lo) == 4, "big-endian UnsignedWide low word");
+_Static_assert(__builtin_offsetof(GTXVolumeParam, total_bytes) == 122, "total bytes offset");
+_Static_assert(__builtin_offsetof(GTXVolumeParam, free_bytes) == 130, "free bytes offset");
+_Static_assert(sizeof(GTXVolumeParam) == 138, "XVolumeParam size");
+
+/* Apple FL07 (https://developer.apple.com/library/archive/qa/fl/fl07.html):
+ * the synchronous FSDispatch call must describe D0 selector, D1 trap word and
+ * A0 parameter pointer as THREE four-byte arguments. Omitting D1 can invoke an
+ * asynchronous trap with a stack parameter block. MixedMode.h's register fields
+ * start at bit 11 and occupy five bits (size then register) per argument.
+ * The import is present in the pinned InterfaceLib, but absent from its header. */
+extern long CallOSTrapUniversalProc(UniversalProcPtr trap, ProcInfoType info, ...);
+enum {
+    kGTXGetVolInfoSelector = 0x0012,
+    kGTSupports2TBVolumesBit = 5, /* Apple Gestalt.h: gestaltFSSupports2TBVols */
+    kGTVolumeResultInfo = kTwoByteCode << 4,
+    kGTVolumeD0Info = (kFourByteCode | (kRegisterD0 << 2)) << 11,
+    kGTVolumeD1Info = (kFourByteCode | (kRegisterD1 << 2)) << 16,
+    kGTVolumeA0Info = (kFourByteCode | (kRegisterA0 << 2)) << 21,
+    kGTVolumeProcInfo = kRegisterBased | kGTVolumeResultInfo |
+        kGTVolumeD0Info | kGTVolumeD1Info | kGTVolumeA0Info
+};
+_Static_assert(kGTVolumeProcInfo == 0x02671822, "FL07 synchronous volume ProcInfo");
+
+typedef struct GTVolumeCapacity {
+    OSErr gestalt_error, extended_error;
+    long fs_attributes;
+    Boolean attempted, available;
+    short returned_vref;
+    unsigned long long total_bytes, free_bytes;
+} GTVolumeCapacity;
+
+/* The pinned Retro68 newlib disables _WANT_IO_LONG_LONG. Passing a 64-bit
+ * value to %llu therefore consumes the wrong argument words in the guest even
+ * though the host fixture's libc accepts it. Decimal conversion here uses no
+ * variadic 64-bit arguments; 20 digits plus NUL cover all unsigned 64-bit values. */
+static void volume_bytes_decimal(unsigned long long value, char out[21])
+{
+    char reversed[20];
+    unsigned n = 0, i;
+    do {
+        reversed[n++] = (char)('0' + value % 10ULL);
+        value /= 10ULL;
+    } while (value);
+    for (i = 0; i < n; ++i) out[i] = reversed[n - i - 1];
+    out[n] = '\0';
+}
+
+static void query_volume_capacity(short vref, GTVolumeCapacity *out)
+{
+    GTXVolumeParam xp;
+    memset(out, 0, sizeof *out);
+    out->gestalt_error = Gestalt(gestaltFSAttr, &out->fs_attributes);
+    if (out->gestalt_error != noErr ||
+        !(out->fs_attributes & (1UL << kGTSupports2TBVolumesBit))) return;
+    memset(&xp, 0, sizeof xp); /* synchronous completion=nil, ioXVersion=0 */
+    xp.legacy.ioVRefNum = vref;
+    xp.legacy.ioVolIndex = 0; /* query the exact volume just enumerated */
+    out->attempted = true;
+    out->extended_error = (OSErr)CallOSTrapUniversalProc(
+        GetOSTrapAddress(_FSDispatch), kGTVolumeProcInfo,
+        (UInt32)kGTXGetVolInfoSelector, (UInt32)_FSDispatch, &xp);
+    out->returned_vref = xp.legacy.ioVRefNum;
+    if (out->extended_error != noErr) return;
+    out->total_bytes = ((unsigned long long)xp.total_bytes.hi << 32) | xp.total_bytes.lo;
+    out->free_bytes = ((unsigned long long)xp.free_bytes.hi << 32) | xp.free_bytes.lo;
+    out->available = out->returned_vref == vref && out->total_bytes > 0 &&
+        out->free_bytes <= out->total_bytes;
+}
+
 enum { kOnSystemDisk = -32768 };
 enum { kDontCreateFolder = false };
 
@@ -313,27 +405,29 @@ static void append_volumes_info(ReportBuf *rb)
         HParamBlockRec vp;
         Str255 vname;
         char cname[256];
-        unsigned long long blk_size;
-        unsigned long total_mb;
-        unsigned long free_mb;
+        GTVolumeCapacity capacity;
+        OSErr legacy_error;
+        char total_text[21], free_text[21];
 
         memset(&vp, 0, sizeof vp);
         memset(vname, 0, sizeof vname);
         vp.volumeParam.ioNamePtr = vname;
         vp.volumeParam.ioVolIndex = index;
-        if (PBHGetVInfoSync(&vp) != noErr) break;
+        legacy_error = PBHGetVInfoSync(&vp);
+        if (legacy_error != noErr) break;
 
         gt_pstr_to_cstr(vname, cname, sizeof cname);
-        blk_size = (vp.volumeParam.ioVAlBlkSiz > 0)
-                       ? (unsigned long long)(unsigned long)vp.volumeParam.ioVAlBlkSiz
-                       : 0ULL;
-        total_mb = (unsigned long)(((unsigned long long)vp.volumeParam.ioVNmAlBlks * blk_size) /
-                                   (1024ULL * 1024ULL));
-        free_mb = (unsigned long)(((unsigned long long)vp.volumeParam.ioVFrBlk * blk_size) /
-                                  (1024ULL * 1024ULL));
-        rb_printf(rb, "  - %s: %lu MB free / %lu MB total (vRef %d)\r",
-                  cname[0] ? cname : "(unnamed)", free_mb, total_mb,
+        query_volume_capacity(vp.volumeParam.ioVRefNum, &capacity);
+        volume_bytes_decimal(capacity.total_bytes, total_text);
+        volume_bytes_decimal(capacity.free_bytes, free_text);
+        rb_printf(rb, "  - %s (vRef %d): ", cname[0] ? cname : "(unnamed)",
                   (int)vp.volumeParam.ioVRefNum);
+        if (capacity.available) {
+            rb_printf(rb, "%s bytes free / %s bytes total\r",
+                      free_text, total_text);
+        } else {
+            rb_printf(rb, "Capacity unavailable\r");
+        }
         count++;
     }
     if (count == 0) {

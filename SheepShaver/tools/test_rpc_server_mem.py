@@ -34,6 +34,7 @@ static uint8_t arena_mem[0x4000];    // 16 KiB mock PK arena
 static uint64_t mock_gen = 1;
 static int mock_churn_countdown = 0; // if > 0, bump mock_gen inside arch_state_matches
 static bool mock_fail_match_always = false;
+static unsigned mock_matches = 0;
 static unsigned mock_low_reads = 0;
 static unsigned mock_phys_reads = 0;
 static int mock_xlate_mode = 0; // 0 = map 0x10000->0x50000, 0x11000->0x20000; 1 = refuse >=0x11000
@@ -89,6 +90,7 @@ static bool mock_try_arch(void *buf) {
 
 static bool mock_match_arch(const void *buf) {
     const auto *st = (const MockArchState *)buf;
+    ++mock_matches;
     if (mock_fail_match_always) return false;
     if (mock_churn_countdown > 0) {
         --mock_churn_countdown;
@@ -264,9 +266,17 @@ int main() {
         assert(rpc_guard_read_bytes<MockArchState>(st, ops, 0x10000u, 1u, buf));
         assert(buf[0] == 0x42);
 
-        mock_fail_match_always = true; // churn across all 3 attempts -> fail closed
+        mock_fail_match_always = true; // Coherent lane retains 12 bounded attempts.
+        const unsigned before_matches = mock_matches;
         assert(!rpc_guard_read_bytes<MockArchState>(st, ops, 0x10000u, 1u, buf));
+        assert(mock_matches - before_matches == 12);
         mock_fail_match_always = false;
+        // A resolver's low-alias answer is insufficient without caller-owned backing.
+        st.ram_size = 0;
+        st.lowmem_aperture_size = 0;
+        const unsigned before_low = mock_low_reads;
+        assert(!rpc_guard_read_bytes<MockArchState>(st, ops, 0x1000u, 2u, buf));
+        assert(mock_low_reads == before_low);
     }
 
     // 8. Non-XLATE data_translation_on path & PA-bounds check

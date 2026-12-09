@@ -138,8 +138,8 @@ POSITIVE_LOG="$(result_log "$POSITIVE_OUT")"
 [[ -f "$POSITIVE_LOG" ]] || {
 	die_status 4 "INCONCLUSIVE: accepted probe log was not recorded"
 }
-ARMED='[ROM-COMPAT-PARITY] ARMED: sealed plan 87/87, private writes=1636, runtime publications=9, source/container/profile exact'
-PASS='[ROM-COMPAT-PARITY] PASS: production/private byte+runtime parity bytes=5242880 mismatches=0 writes=1636 publications=9'
+ARMED='[ROM-COMPAT-PARITY] ARMED: sealed plan 88/88, private writes=1637, runtime publications=9, source/container/profile exact'
+PASS='[ROM-COMPAT-PARITY] PASS: production/private byte+runtime parity bytes=5242880 mismatches=0 writes=1637 publications=9'
 COMPLETE='[ROM-COMPAT-PARITY] diagnostic complete; exiting before guest execution'
 assert_exact_once "$POSITIVE_LOG" "$ARMED" ARMED 3
 assert_exact_once "$POSITIVE_LOG" "$PASS" PASS 3

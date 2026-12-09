@@ -43,6 +43,7 @@
 #include "emul_op_catalog.h"
 #include "adb_hle_callback_bytes.hpp"
 #include "scrap_import_stub_bytes.hpp"
+#include "volume_mount_stub_bytes.hpp"
 #include "trampoline_loader.h"
 #include "newworld_ram_capacity.h"
 
@@ -220,6 +221,9 @@ struct RomCompatProfile {
 			"time-manager-patch-space", "patch_68k/NewWorld Time Manager stubs", 0x2fd240, 0x40, 0x40});
 		active_allocations.push_back(RomCompatAllocationRecipe{
 			"irq-post-patch-space", "patch_nanokernel/from-emulator IRQ post leg", 0x2fd280, 0x40, 0x40});
+		active_allocations.push_back(RomCompatAllocationRecipe{
+			"volume-mount-patch-space", "runtime PBMountVol continuation",
+			kVolumeMountStubOffset, kVolumeMountStubValidation, kVolumeMountStubSize});
 	}
 };
 
@@ -699,6 +703,7 @@ static inline const RomCompatAllocationGeometry *rom_compat_required_allocation_
 		{"zero-scrap-patch-space",   0x40,  0x08},
 		{"put-scrap-patch-space",    0x40,  0x08},
 		{"get-scrap-patch-space",   0x100,  0xa0},
+		{"volume-mount-patch-space", kVolumeMountStubValidation, kVolumeMountStubSize},
 		{"address-map-patch-space", 0x128, 0x128},
 		{"time-manager-patch-space", 0x40,  0x40},
 		{"irq-post-patch-space",     0x40,  0x40}
@@ -735,6 +740,7 @@ static inline std::vector<std::string> rom_compat_slice2_required_sites()
 		"zero-scrap-patch-space",
 		"put-scrap-patch-space",
 		"get-scrap-patch-space",
+		"volume-mount-patch-space",
 		"address-map-patch-space",
 		"time-manager-patch-space",
 		"irq-post-patch-space",
@@ -2191,7 +2197,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice2(
 
 	rom_compat_validate_overlaps(sites, errors);
 	return RomCompatibilityPlan(sites, errors, "stage2-slice2",
-	                            17, rom_compat_slice2_required_sites());
+	                            18, rom_compat_slice2_required_sites());
 }
 
 static inline bool rom_compat_find_unique_site_pattern(
@@ -2902,7 +2908,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice3(
 
 	rom_compat_validate_overlaps(sites, errors);
 	return RomCompatibilityPlan(sites, errors, "stage2-slice3",
-	                            30, rom_compat_slice3_required_sites());
+	                            31, rom_compat_slice3_required_sites());
 }
 
 static inline const RomCompatSite *rom_compat_named_site(
@@ -3179,7 +3185,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 	if (rom == NULL || rom_size < 0x400000) {
 		rom_compat_error(errors, "nkboot-input", ROM_COMPAT_INPUT_RANGE,
 		                 "decoded ROM does not cover the 4 MiB NewWorld image");
-		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 44,
+		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 45,
 		                            rom_compat_slice4_required_sites());
 	}
 	const bool reset_valid = profile.reset_offset == 0x2a ||
@@ -3213,7 +3219,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 	    profile.cafpm_stub_reservation != 0x88) {
 		rom_compat_error(errors, "nkboot-profile", ROM_COMPAT_INPUT_RANGE,
 		                 "boot profile geometry is outside the modeled NewWorld contract");
-		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 44,
+		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 45,
 		                            rom_compat_slice4_required_sites());
 	}
 
@@ -3225,7 +3231,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 	if (sub_kdp_base < pgdesc_size) {
 		rom_compat_error(errors, "nkboot-profile", ROM_COMPAT_INPUT_RANGE,
 		                 "kernel-data geometry underflows the page-descriptor pool");
-		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 44,
+		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 45,
 		                            rom_compat_slice4_required_sites());
 	}
 	const uint32_t kmem_base = (sub_kdp_base - pgdesc_size) & ~0xffffu;
@@ -3234,7 +3240,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 	if (kmem_end < kmem_base || ((kmem_end - kmem_base) & 0xffffu) != 0) {
 		rom_compat_error(errors, "nkboot-profile", ROM_COMPAT_INPUT_RANGE,
 		                 "kernel-memory geometry cannot be represented by the boot lis sequence");
-		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 44,
+		return RomCompatibilityPlan(sites, errors, "stage2-slice4", 45,
 		                            rom_compat_slice4_required_sites());
 	}
 	const uint32_t kmem_total = kmem_end - kmem_base;
@@ -4109,7 +4115,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 
 	rom_compat_validate_overlaps(sites, errors);
 	return RomCompatibilityPlan(sites, errors, "stage2-slice4",
-	                            44, rom_compat_slice4_required_sites());
+	                            45, rom_compat_slice4_required_sites());
 }
 
 static inline bool rom_compat_all_words_are(const uint8_t *rom, size_t rom_size,
@@ -4163,7 +4169,7 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice5(
 		rom, rom_size, rom_container, rom_container_size, profile);
 	std::vector<RomCompatSite> sites(slice4.sites().begin(), slice4.sites().end());
 	std::vector<RomCompatError> errors(slice4.errors().begin(), slice4.errors().end());
-	static const size_t required_count = 52;
+	static const size_t required_count = 53;
 
 	if (rom == NULL || rom_size < 0x400000) {
 		return RomCompatibilityPlan(sites, errors, "stage2-slice5", required_count,
@@ -4418,7 +4424,7 @@ inline RomCompatibilityPlan rom_compat_build_stage2_slice6(
 		rom, rom_size, rom_container, rom_container_size, profile);
 	std::vector<RomCompatSite> sites(slice5.sites().begin(), slice5.sites().end());
 	std::vector<RomCompatError> errors(slice5.errors().begin(), slice5.errors().end());
-	static const size_t required_count = 87;
+	static const size_t required_count = 88;
 
 	if (rom == NULL || rom_size != 0x400000) {
 		rom_compat_error(errors, "patch68k-default-profile", ROM_COMPAT_INPUT_RANGE,
@@ -4462,6 +4468,7 @@ inline RomCompatibilityPlan rom_compat_build_stage2_slice6(
 		owner_at("zero-scrap-patch-space", 0x2fcf80) &&
 		owner_at("put-scrap-patch-space", 0x2fcfc0) &&
 		owner_at("get-scrap-patch-space", 0x2fd000) &&
+		owner_at("volume-mount-patch-space", kVolumeMountStubOffset) &&
 		owner_at("address-map-patch-space", 0x2fd118) &&
 		owner_at("time-manager-patch-space", 0x2fd240) &&
 		owner_at("irq-post-patch-space", 0x2fd280);
@@ -5500,6 +5507,16 @@ inline RomCompatibilityPlan rom_compat_build_stage2_slice6(
 		}
 	}
 
+	{
+		RomCompatSite *space = rom_compat_named_site(sites, "volume-mount-patch-space");
+		if (space != NULL) {
+			const std::vector<uint8_t> stub = VolumeMountStubBytes(
+				rom_compat_emul_opcode(M68K_EMUL_SELECTOR_VOLUME_MOUNT));
+			space->writes.push_back(rom_compat_write(rom, kVolumeMountStubOffset,
+				(uint32_t)stub.size(), stub));
+		}
+	}
+
 	/* Clipboard traps redirect through reserved stubs. ZeroScrap and PutScrap
 	 * keep 8-byte `EMUL_OP; JMP <ROM>` stubs; GetScrap (#3741) owns the longer
 	 * staged-import replay stub, whose guest calls run at the trap's own depth
@@ -5743,6 +5760,20 @@ static inline bool rom_compat_coherent_ram_mirror_manifest_matches(
         actual != TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M) return false;
     return rom_compat_normalize_coherent_ram_mirror(mirror, plan.sites(), profile) &&
         rom_compat_fnv1a64(mirror.data(), mirror.size()) == TRAMP_MIRROR_FNV1A64_V0228;
+}
+
+// Production cutover and owned-ROM regression use the same exact postimage
+// guard. Private apply alone validates the plan's internally derived checksum;
+// it does not establish agreement with the separately pinned identity manifest.
+static inline bool rom_compat_cutover_mirror_manifest_matches(
+    const RomCompatibilityPlan &plan, const TrampRomIdentity *identity)
+{
+    const RomCompatProfile &profile = plan.profile_snapshot();
+    if (profile.coherent_guest_pagemap)
+        return rom_compat_coherent_ram_mirror_manifest_matches(plan, identity);
+    const uint64_t expected = tramp_rom_identity_post_plan_mirror_fnv1a64(
+        identity, profile.experimental_128m_pmdt);
+    return expected != 0 && plan.expected_high_memory_mirror_fnv1a64() == expected;
 }
 
 #ifdef TRAMPOLINE_LOADER_STANDALONE_TEST

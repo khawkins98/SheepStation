@@ -109,6 +109,9 @@ short()  { _md5_string "$1" | cut -c1-12; }
 # the git calls would have produced anyway.
 _ns_git_skip_reason() {
     local d g dev
+    # Match the wrapper: a bundle inside a worktree must not read protected checkout
+    # metadata just to describe an artifact, including an external development engine.
+    case "${BASH_SOURCE[0]}" in *.app/Contents/*) echo app-bundle; return 0 ;; esac
     if [[ -z "${GIT_DIR:-}" ]]; then
         d="$(cd "$1" 2>/dev/null && pwd -P)" || d=""
         while [[ -n "$d" && ! -e "$d/.git" ]]; do

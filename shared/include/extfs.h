@@ -30,6 +30,13 @@ extern bool InstallExtFS(void);
 extern int16 ExtFSComm(uint16 message, uint32 paramBlock, uint32 globalsPtr);
 extern int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsPtr, int16 fsid);
 
+// Diagnostic only. Begin runs after the EmulOp stack admission; it separately
+// proves only selector-specific PB/name fields. End records refused writeback.
+struct ExtFSSaveTraceCall { uint32 id, previous, pb; uint16 selector; };
+extern ExtFSSaveTraceCall ExtFSSaveTraceBegin(uint32 vcb, uint16 selector, uint32 pb, int16 fsid);
+extern void ExtFSSaveTraceEnd(ExtFSSaveTraceCall call, int16 result, bool written);
+extern void ExtFSSaveTraceControl(int action, uint32 token, const char *leaf, char *reply, size_t size);
+
 // System specific and internal functions/data
 extern void extfs_init(void);
 extern void extfs_exit(void);

@@ -1416,6 +1416,29 @@ int rpc_method_get_args(rpc_connection_t *connection, ...)
   return error;
 }
 
+// Validate the complete empty argument frame before a handler publishes state.
+// rpc_method_get_args(..., RPC_TYPE_INVALID) leaves END validation to dispatch,
+// which is too late for state that must already be visible when its ACK is sent.
+int rpc_method_get_no_args(rpc_connection_t *connection)
+{
+  if (connection == NULL)
+    return RPC_ERROR_CONNECTION_NULL;
+  if (connection->type != RPC_CONNECTION_SERVER)
+    return RPC_ERROR_CONNECTION_TYPE_MISMATCH;
+  rpc_message_t message;
+  rpc_message_init(&message, connection);
+  int32_t tag = 0;
+  const int error = rpc_message_recv_int32(&message, &tag);
+  if (error != RPC_ERROR_NO_ERROR)
+    return error;
+  if (tag != RPC_MESSAGE_END) {
+    rpc_message_drain_to_end(connection, &message, tag);
+    return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+  }
+  connection->consumed_end = 1;
+  return RPC_ERROR_NO_ERROR;
+}
+
 // Retrieve a single optional string argument (server side) and verify that
 // RPC_MESSAGE_END follows immediately:
 // - 0 args ([END]) or 1 string arg ([STRING, s, END]): consumes END, sets
@@ -1472,6 +1495,58 @@ int rpc_method_get_optional_string_arg(rpc_connection_t *connection, char **ret)
 	*ret = str;
   else
 	free(str);
+  return RPC_ERROR_NO_ERROR;
+}
+
+// One REQUIRED bounded printable-ASCII string, validated through END before
+// publication. No allocation, no C-prefix truncation: embedded NUL/control/high
+// bytes and oversized bodies are rejected after draining their complete frame.
+// This is opt-in for small host controls; legacy string decoding is unchanged.
+int rpc_method_get_ascii_arg(rpc_connection_t *connection, char *out, int capacity)
+{
+  if (!connection) return RPC_ERROR_CONNECTION_NULL;
+  if (connection->type != RPC_CONNECTION_SERVER) return RPC_ERROR_CONNECTION_TYPE_MISMATCH;
+  if (!out || capacity < 1) return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+  out[0] = 0;
+  rpc_message_t message;
+  rpc_message_init(&message, connection);
+  int32_t tag = 0;
+  int error = rpc_message_recv_int32(&message, &tag);
+  if (error != RPC_ERROR_NO_ERROR) return error;
+  if (tag != RPC_TYPE_STRING) {
+    rpc_message_drain_to_end(connection, &message, tag);
+    return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+  }
+  int32_t length = 0;
+  error = rpc_message_recv_int32(&message, &length);
+  if (error != RPC_ERROR_NO_ERROR) return error;
+  bool valid = length > 0 && length < capacity;
+  unsigned char chunk[128];
+  int32_t remaining = length > 0 ? length : 0;
+  int offset = 0;
+  while (remaining > 0) {
+    const int count = remaining > (int)sizeof(chunk) ? (int)sizeof(chunk) : remaining;
+    error = _rpc_message_recv_bytes(&message, chunk, count);
+    if (error != RPC_ERROR_NO_ERROR) return error;
+    if (valid) {
+      for (int i = 0; i < count; ++i) {
+        if (chunk[i] < 32 || chunk[i] > 126) valid = false;
+        out[offset + i] = (char)chunk[i];
+      }
+      offset += count;
+    }
+    remaining -= count;
+  }
+  error = rpc_message_recv_int32(&message, &tag);
+  if (error != RPC_ERROR_NO_ERROR) return error;
+  if (tag != RPC_MESSAGE_END) {
+    rpc_message_drain_to_end(connection, &message, tag);
+    out[0] = 0;
+    return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+  }
+  connection->consumed_end = 1;
+  if (!valid) { out[0] = 0; return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH; }
+  out[offset] = 0;
   return RPC_ERROR_NO_ERROR;
 }
 

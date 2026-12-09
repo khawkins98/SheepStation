@@ -1126,7 +1126,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 2);
+        assert_eq!(manifest.disc_version, 3);
         assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
         assert_eq!(
             manifest.wizard,

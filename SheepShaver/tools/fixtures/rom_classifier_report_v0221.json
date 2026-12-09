@@ -46,9 +46,9 @@
     }
   },
   "summary": {
-    "total_sites": 87,
-    "matched_sites": 87,
-    "category_a_exact": 63,
+    "total_sites": 88,
+    "matched_sites": 88,
+    "category_a_exact": 64,
     "category_b_derived": 24,
     "category_c_drifted": 0,
     "category_d_non_derivable": 0,
@@ -143,6 +143,16 @@
       "address_space": "decoded-rom",
       "expected_offset_hex": "0x002fd000",
       "observed_offset_hex": "0x002fd000",
+      "preimage_diff": "match",
+      "derivation": "profile-allocation+filler-validation",
+      "status": "matched"
+    },
+    {
+      "name": "volume-mount-patch-space",
+      "category": "a",
+      "address_space": "decoded-rom",
+      "expected_offset_hex": "0x002fd900",
+      "observed_offset_hex": "0x002fd900",
       "preimage_diff": "match",
       "derivation": "profile-allocation+filler-validation",
       "status": "matched"

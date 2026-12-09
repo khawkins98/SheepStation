@@ -48,9 +48,10 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
             cpp = Path(directory) / 'fixture.cpp'
             binary = Path(directory) / 'fixture'
             cpp.write_text(self.fixture.replace('@CANDIDATE@', body))
-            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            compiled = subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             '-include', 'initializer_list', '-I', str(ROOT / 'shared/include'),
-                            str(cpp), '-o', str(binary)], check=True, capture_output=True, timeout=120)
+                            str(cpp), '-o', str(binary)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             return subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
 
     def test_production_body_and_original_behavior(self):
@@ -70,9 +71,9 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
         self.assertNotEqual(self.run_body(body).returncode, 0)
 
     def test_unavailable_origin_publication_control_fails(self):
-        body = self.body.replace('\tif (raw_mouse == 0xffffffffu)\n\t\treturn false;',
-                                '\tif (raw_mouse == 0xffffffffu) {\n'
-                                '\t\tADBObserveGuestCursor(0, 0); return false;\n\t}')
+        unavailable = '\tif (raw_mouse == 0xffffffffu) {\n'
+        self.assertIn(unavailable, self.body)
+        body = self.body.replace(unavailable, unavailable + '\t\tADBObserveGuestCursor(0, 0);\n', 1)
         self.assertNotEqual(self.run_body(body).returncode, 0)
 
 

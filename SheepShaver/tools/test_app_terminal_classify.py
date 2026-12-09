@@ -8,12 +8,12 @@ SOURCE = (Path(__file__).resolve().parents[1] /
           "src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
 APP = "app0=07444320 app1=44656d6f"
 SUMMARY = ("[EXIT-TO-SHELL-SUMMARY] armed=1 live=9 readable=9 aline=2 "
-           "dm_lost=0 exception_dropped=0 positive_control=PASS\n")
+           "dm_lost=0 exception_dropped=0 positive_control=PASS vector_source=r6-format-vector-prepush\n")
 REQUEST = f"[APP-DISPLAY-REQUEST] seq=1 {APP} selector=00000001 pc=00123456\n"
 RESULT_ZERO = (f"[APP-DISPLAY-RESULT] seq=1 {APP} selector=00000001 "
                "result=00000000 pc=00123458\n")
 EXCEPTION = (f"[APP-TERMINAL-EXCEPTION] seq=1 {APP} vector=4 "
-             "fault_pc=00123456 a7=00130000 r6=00000010 r7=00000010 "
+             "vector_source=r6-format-vector-prepush fault_pc=00123456 a7=00130000 r6=00000010 r7=00000010 "
              "bpc=6806d7cc\n")
 
 
@@ -50,6 +50,23 @@ assert "LATEST_DISPLAY_ERROR_PRECEDES_EXIT_TO_SHELL" in r.stdout, r.stdout
 assert "exceptions=0" in r.stdout, r.stdout
 r = run(SUMMARY + EXCEPTION)
 assert r.returncode == 0 and "EXCEPTION" in r.stdout, r.stdout
+for old_summary in (SUMMARY.replace(" vector_source=r6-format-vector-prepush", ""),
+                    SUMMARY.replace("vector_source=r6-format-vector-prepush", "vector_source=r7")):
+    assert_unmeasured(old_summary + f"[EXIT-TO-SHELL] hit=1 {APP}\n", "invalid-vector-summary")
+r = run(SUMMARY + EXCEPTION.replace("r6=00000010", "r6=0000e010").replace("r7=00000010", "r7=00000028"))
+assert r.returncode == 0 and "EXCEPTION" in r.stdout, r.stdout
+for invalid_vector in (
+    EXCEPTION.replace("vector_source=r6-format-vector-prepush ", ""),
+    EXCEPTION.replace("vector_source=r6-format-vector-prepush", "vector_source=r7"),
+    EXCEPTION.replace("r6=00000010", "r6=00000008"),
+    EXCEPTION.replace("r6=00000010", "r6=00000028"),
+    EXCEPTION.replace("bpc=6806d7cc", "bpc=6806d7d0"),
+    EXCEPTION.replace("vector=4", "vector=1"),
+    EXCEPTION.replace("vector=4", "vector=10"),
+    EXCEPTION.replace("vector=4", "vector=999"),
+):
+    assert_unmeasured(SUMMARY + invalid_vector, "invalid-vector-records")
+    assert "source_status=INVALID-VECTOR" in run(SUMMARY + invalid_vector).stdout
 r = run(f"[EXIT-TO-SHELL] hit=1 {APP}\n")
 assert r.returncode == 2 and "UNMEASURED" in r.stdout, r.stdout
 r = run(SUMMARY + f"[APP-DISPLAY-REQUEST] {APP} selector=00000001\n")
@@ -105,9 +122,6 @@ assert_unmeasured(
 for bad_exception in (
     EXCEPTION.replace("seq=1", "seq=bad"),
     EXCEPTION.replace("vector=4", "vector=bad"),
-    EXCEPTION.replace("vector=4", "vector=1"),
-    EXCEPTION.replace("vector=4", "vector=10"),
-    EXCEPTION.replace("vector=4", "vector=999"),
     EXCEPTION.replace("app0=07444320 ", ""),
     EXCEPTION.replace("app1=44656d6f ", ""),
     EXCEPTION.replace("fault_pc=00123456 ", ""),
@@ -123,8 +137,8 @@ for bad_exception in (
                       "malformed-exception-records")
 for fragment in ("opcode == 0xaadbu", "pc == s_exit_shell_dm_resume",
                  "bpc == 0x6806d7ccu",
-                 "ns_m18_is_terminal_exception_vector(r->gpr[7])",
+                 "ns_m18_is_terminal_exception_vector(r->gpr[6])",
                  "vector_offset <= 36u", "opcode != 0xa9f4u",
                  "positive_control=%s"):
     assert fragment in SOURCE, fragment
-print("PASS: app terminal classifier (42 parser cases, 7 capture contracts)")
+print("PASS: app terminal classifier (new R6 source, old/mismatched refusal; 7 structural capture contracts)")

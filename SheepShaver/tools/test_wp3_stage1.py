@@ -98,6 +98,7 @@ using uint8 = uint8_t;
 enum { PH_IDLE, PH_HOLD_POWER, PH_WAIT_DIALOG, PH_SETTLE_DIALOG, PH_PAUSED, PH_VERIFY, PH_DONE };
 static int s_shutdown_phase, s_shutdown_counter, s_returns_sent, s_action_kind;
 static bool host_shutdown_requested = true;
+static bool host_restart_requested = false;
 static bool front_visible = true;
 static uint8 s_dialog_owner[32] = {6, 'F', 'i', 'n', 'd', 'e', 'r'};
 static unsigned s_settle_foreign;
@@ -270,7 +271,22 @@ int main(int argc, char **argv) {
         CHECK(s_shutdown_phase == PH_WAIT_DIALOG);
         s_shutdown_phase = PH_SETTLE_DIALOG;
         s_dialog_dwell.reset();  // existing WAIT reacquires the dialog/dwell
-        title("shut Down");      // same length, wrong bytes, still a live default button
+        title("shut Down");      // same length, wrong bytes: readiness must refuse input
+        shutdown_tick();
+        fake_ticks += 30;
+        shutdown_tick();
+        CHECK(s_returns_sent == 1 && s_shutdown_phase == PH_SETTLE_DIALOG);
+        CHECK(s_dialog_dwell.samples == 0);
+        // Preserve the observer's unqualified-title diagnostic coverage without
+        // asking the production input gate to send Return to a refused target.
+        ns_shutdown::Target refused_target = s_dialog_dwell.target;
+        CHECK(e2e_read_bytes(0x3200, refused_target.action_control.bytes,
+                            sizeof(refused_target.action_control.bytes)));
+        fprintf(stderr, "FIXTURE unqualified action observation only\n");
+        wp3_observe_shutdown_action(refused_target, 2);
+        fprintf(stderr, "FIXTURE unqualified observation ended without key\n");
+        CHECK(s_returns_sent == 1);
+        title("Shut Down");
         shutdown_tick();
         fake_ticks += 30;
         shutdown_tick();
@@ -510,7 +526,7 @@ class Wp3Stage1(unittest.TestCase):
         events = self.shutdown_events(r)
         self.assertEqual([(n, p["seq"], p["shutdownOrdinal"]) for n, p in events], [
             ("shutdown-request", 1, 1), ("shutdown-action", 2, 1),
-            ("shutdown-action", 3, 1), ("exit", 4, 1),
+            ("shutdown-action", 3, 1), ("shutdown-action", 4, 1), ("exit", 5, 1),
         ])
         self.assertLess(r.stderr.index("[WP3-PHASE] shutdown-request"),
                         r.stderr.index("FIXTURE ADB down 7f"))
@@ -518,20 +534,24 @@ class Wp3Stage1(unittest.TestCase):
                         r.stderr.index("[WP3-PHASE] exit"))
         returns = [i for i, line in enumerate(r.stderr.splitlines()) if line == "FIXTURE ADB down 24"]
         self.assertEqual(len(returns), 2)
-        for i, (_, row) in enumerate(events[1:3], 1):
+        for i, (_, row) in enumerate((events[1], events[3]), 1):
             lines = r.stderr.splitlines()
             self.assertEqual((row["actionAttempt"], row["targetWindow"], row["targetControl"]),
                              (i, "00002000", "00003300"))
             passive = (f"[BOOT] WP3 shutdown-action pid={row['pid']} actionAttempt={i} "
                        "targetWindow=00002000 targetControl=00003300 status=")
             self.assertEqual(lines[returns[i - 1] - 1],
-                             passive + ("qualified" if i == 1 else "unexpected-action-title"))
+                             passive + "qualified")
             self.assertTrue(lines[returns[i - 1] - 2].startswith("[WP3-PHASE] shutdown-action "))
         self.assertEqual(events[1][1]["status"], "captured")
         self.assertIn("dec", events[1][1])
         self.assertEqual(events[2][1]["status"], "unavailable")
         self.assertEqual(events[2][1]["reason"], "unexpected-action-title")
         self.assertNotIn("dec", events[2][1])
+        self.assertEqual(events[3][1]["status"], "captured")
+        refused = r.stderr.split("FIXTURE unqualified action observation only", 1)[1].split(
+            "FIXTURE unqualified observation ended without key", 1)[0]
+        self.assertNotIn("FIXTURE ADB", refused)
         self.assertIn("FIXTURE foreign process PSN 2 named Finder sees no dialog", r.stderr)
         self.assertNotIn("shutdown-confirmed", r.stderr)
 
@@ -539,11 +559,13 @@ class Wp3Stage1(unittest.TestCase):
         r = self.check_fixture("shutdown", tripwire="0", ui_auth="1")
         self.assertEqual(self.shutdown_events(r), [])
         passive = [line for line in r.stderr.splitlines() if line.startswith("[BOOT] WP3 ")]
-        self.assertEqual(len(passive), 2)
+        self.assertEqual(len(passive), 3)
         self.assertIn("actionAttempt=1 targetWindow=00002000 targetControl=00003300 status=qualified",
                       passive[0])
         self.assertIn("actionAttempt=2", passive[1])
         self.assertTrue(passive[1].endswith("status=unexpected-action-title"))
+        self.assertIn("actionAttempt=2", passive[2])
+        self.assertTrue(passive[2].endswith("status=qualified"))
         for ui_auth in ("0", "yes"):
             r = self.check_fixture("shutdown", tripwire="0", ui_auth=ui_auth)
             self.assertEqual(self.shutdown_events(r), [])

@@ -4912,6 +4912,11 @@ static void usb_hid_apply_diagnostic_identity(void)
 		}
 	}
 }
+#include "../../../shared/include/native_pointer_trace.h"
+static NsPointerTrace ns_native_pointer_trace = {};
+static MMIOPinnedRegionLock ns_native_pointer_lock;
+static std::atomic<bool> ns_native_pointer_trace_on{false};
+
 struct UsbHostMouseRoute {
 	uint8_t buttons;
 	bool relative;
@@ -4926,12 +4931,43 @@ static bool usb_mouse_selected = false;
 static bool usb_mouse_auto = false;
 
 enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
+struct UsbHostMouseButtonTrace {
+	bool captured = false, refreshed = false, relative = false;
+	bool target_valid = false, guest_valid = false;
+	int target_x = 0, target_y = 0, guest_x = 0, guest_y = 0;
+	int32_t pending_x = 0, pending_y = 0;
+	uint8_t buttons = 0;
+	uint64_t motion_events = 0;
+};
 struct UsbHostMouseCall {
 	UsbHostMouseRoute *route;
 	UsbHostMouseOp op;
 	int x, y, button;
 	bool relative, down, fallback;
+	UsbHostMouseButtonTrace *trace = nullptr;
 };
+
+static unsigned usb_host_mouse_button_trace_take(void)
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_HOST_INPUT_TRACE");
+		return value && value[0] && value[0] != '0';
+	}();
+	if (!enabled)
+		return 0;
+	// Calls may come from SDL or authenticated RPC threads. Saturate rather than
+	// wrapping, and claim the single truncation receipt with the same atomic.
+	static std::atomic<unsigned> records{0};
+	unsigned count = records.load(std::memory_order_relaxed);
+	while (count <= 16) {
+		if (records.compare_exchange_strong(count, count + 1, std::memory_order_relaxed)) {
+			if (count == 16)
+				fprintf(stderr, "[USB-HOST-BUTTON] truncated cap=16 independent-of-SDL-lane\n");
+			return count < 16 ? count + 1 : 0;
+		}
+	}
+	return 0;
+}
 
 static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 {
@@ -4956,6 +4992,9 @@ static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 	usb_host_mouse_route.absolute_valid = false;
 	usb_host_mouse_route.guest_valid = false;
 	usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	if (usb_hid_mouse.pointer_trace)
+		ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_FALLBACK,
+			(uint16_t)UsbOhciFrameNumber(&usb_ohci));
 	call->fallback = true;
 }
 
@@ -6064,8 +6103,12 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	if (r->relative || !r->absolute_valid)
 		return false;
 	const uint32_t raw_mouse = ns_m18_bootstate_read32(0x082cu);
-	if (raw_mouse == 0xffffffffu)
+	if (raw_mouse == 0xffffffffu) {
+		if (usb_hid_mouse.pointer_trace)
+			ns_pointer_trace_sample(usb_hid_mouse.pointer_trace, false, 0, 0,
+				usb_hid_mouse.dx, usb_hid_mouse.dy, (uint16_t)UsbOhciFrameNumber(&usb_ohci));
 		return false;
+	}
 	const int guest_y = (int)(int16_t)(raw_mouse >> 16);
 	const int guest_x = (int)(int16_t)(raw_mouse & 0xffffu);
 	/* Publish the already-read RawMouse to the transport-independent observer,
@@ -6075,8 +6118,12 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	 * Absolute frame refresh can add mouse_lock contention at ~1kHz plus host
 	 * events (relative sampling is ~100Hz); its cost is unmeasured. */
 	ADBObserveGuestCursor(guest_x, guest_y);
-	if (r->guest_valid && guest_x == r->guest_x && guest_y == r->guest_y)
+	if (r->guest_valid && guest_x == r->guest_x && guest_y == r->guest_y) {
+		if (usb_hid_mouse.pointer_trace)
+			ns_pointer_trace_sample(usb_hid_mouse.pointer_trace, true, guest_x, guest_y,
+				usb_hid_mouse.dx, usb_hid_mouse.dy, (uint16_t)UsbOhciFrameNumber(&usb_ohci));
 		return true;
+	}
 	r->guest_x = guest_x;
 	r->guest_y = guest_y;
 	r->guest_valid = true;
@@ -6085,6 +6132,9 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	                                 r->absolute_x - guest_x),
 	                             usb_hid_mouse_absolute_correction(
 	                                 r->absolute_y - guest_y));
+	if (usb_hid_mouse.pointer_trace)
+		ns_pointer_trace_sample(usb_hid_mouse.pointer_trace, true, guest_x, guest_y,
+			usb_hid_mouse.dx, usb_hid_mouse.dy, (uint16_t)UsbOhciFrameNumber(&usb_ohci));
 	return true;
 }
 
@@ -6098,6 +6148,9 @@ static void usb_host_mouse_locked(void *opaque)
 			return;
 	}
 	if (c->op == USB_HOST_MODE) {
+		if (usb_hid_mouse.pointer_trace)
+			ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_MODE,
+				(uint16_t)UsbOhciFrameNumber(&usb_ohci));
 		r->relative = c->relative;
 		r->absolute_valid = false;
 		r->guest_valid = false;
@@ -6111,15 +6164,34 @@ static void usb_host_mouse_locked(void *opaque)
 		const uint8_t bit = (uint8_t)(1u << c->button);
 		if (c->down) r->buttons |= bit;
 		else         r->buttons &= (uint8_t)~bit;
-		usb_host_mouse_refresh_absolute(r);
+		const bool refreshed = usb_host_mouse_refresh_absolute(r);
 		usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
 		r->button_events++;
+		if (c->trace) {
+			// Copy only state the normal button path already refreshed, under its
+			// existing region lock. No observer guest read or nested mouse_lock.
+			*c->trace = { true, refreshed, r->relative, r->absolute_valid, r->guest_valid,
+			              r->absolute_x, r->absolute_y, r->guest_x, r->guest_y,
+			              usb_hid_mouse.dx, usb_hid_mouse.dy, r->buttons, r->motion_events };
+		}
 		return;
 	}
 
+	if (usb_hid_mouse.pointer_trace) {
+		if (c->relative) {
+			ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_MODE,
+				(uint16_t)UsbOhciFrameNumber(&usb_ohci));
+		} else {
+			NsNativePointerToken token = {};
+			const bool native = ns_native_pointer_take(&token);
+			ns_pointer_trace_target(usb_hid_mouse.pointer_trace, native ? &token : NULL,
+				c->x, c->y, usb_hid_mouse.configured != 0,
+				(uint16_t)UsbOhciFrameNumber(&usb_ohci));
+		}
+	}
 	if (!c->relative) {
 		/* VNC/ungrabbed coordinates are a TARGET, while USB HID reports relative
 		 * motion and Mac OS applies its own tracking curve. Measure each event from
@@ -6196,14 +6268,41 @@ static void usb_host_mouse_motion(void *opaque, int x, int y, bool relative)
 
 static void usb_host_mouse_button(void *opaque, int button, bool down)
 {
+	const unsigned trace_record = usb_host_mouse_button_trace_take();
+	UsbHostMouseButtonTrace trace;
 	UsbHostMouseCall c = { (UsbHostMouseRoute *)opaque, USB_HOST_BUTTON,
 	                       0, 0, button, false, down, false };
-	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c))
+	if (trace_record)
+		c.trace = &trace;
+	const bool locked = MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c);
+	if (!locked)
 		c.route->lock_failures++;
 	else if (c.fallback) {
 		usb_host_mouse_finish_fallback();
 		if (down) ADBMouseDown(button);
 		else      ADBMouseUp(button);
+	}
+	if (trace_record) {
+		struct timespec now = {};
+		const bool clock_valid = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+		const uint64_t monotonic_ns = (uint64_t)now.tv_sec * UINT64_C(1000000000) +
+		                              (uint64_t)now.tv_nsec;
+		// Printing happens after the region lock and any normal fallback delivery.
+		// route_motion_events is a USB counter, NOT SDL's native motion sequence.
+		fprintf(stderr, "[USB-HOST-BUTTON] lane_seq=%u clock_valid=%d monotonic_ns=%llu "
+		        "button=%d down=%d lock_acquired=%d fallback=%d snapshot_valid=%d "
+		        "relative=%d target_valid=%d target=(%d,%d) guest_valid=%d guest=(%d,%d) guest_refreshed=%d "
+		        "buttons=%u pending_motion=(%d,%d) correction_pending=%d pending_kind=%s route_motion_events=%llu guest_age=unmeasured\n",
+		        trace_record, clock_valid ? 1 : 0, (unsigned long long)monotonic_ns,
+		        button, down ? 1 : 0, locked ? 1 : 0, c.fallback ? 1 : 0, trace.captured ? 1 : 0,
+		        trace.relative ? 1 : 0, trace.target_valid ? 1 : 0, trace.target_x, trace.target_y,
+		        trace.guest_valid ? 1 : 0, trace.guest_x, trace.guest_y, trace.refreshed ? 1 : 0,
+		        (unsigned)trace.buttons, (int)trace.pending_x, (int)trace.pending_y,
+		        trace.captured && !trace.relative && trace.target_valid && trace.refreshed && trace.guest_valid
+		            ? ((trace.pending_x || trace.pending_y) ? 1 : 0) : -1,
+		        !trace.captured ? "unmeasured" : trace.relative ? "relative-delta" :
+		            (trace.refreshed && trace.guest_valid ? "absolute-correction" : "unclassified"),
+		        (unsigned long long)trace.motion_events);
 	}
 }
 
@@ -6398,8 +6497,79 @@ static void ns_gmac_report(void)
 // the ADB +/-63 ceiling rather than raising it (and is what a real NewWorld Mac
 // used -- the 1998 iMac had no ADB port at all), but it is only worth building if
 // a driver is there to enumerate it.
+struct NsNativePointerDrain {
+	NsPointerTraceRecord records[32];
+	unsigned count, targets, dropped_targets, total;
+	bool finish;
+};
+
+static void ns_native_pointer_drain_locked(void *opaque)
+{
+	NsNativePointerDrain *d = (NsNativePointerDrain *)opaque;
+	if (d->finish)
+		ns_pointer_trace_finish(&ns_native_pointer_trace, NS_PTR_SHUTDOWN,
+			(uint16_t)UsbOhciFrameNumber(&usb_ohci));
+	while (d->count < 32 && ns_native_pointer_trace.drained < ns_native_pointer_trace.used)
+		d->records[d->count++] = ns_native_pointer_trace.rows[ns_native_pointer_trace.drained++];
+	d->targets = ns_native_pointer_trace.targets;
+	d->dropped_targets = ns_native_pointer_trace.dropped_targets;
+	d->total = ns_native_pointer_trace.used;
+}
+
+static void ns_native_pointer_print(const NsNativePointerDrain &d)
+{
+	static const char *kind[] = { "target", "sample", "commit", "duplicate", "final" };
+	static const char *reason[] = { "window", "superseded", "untagged", "mode", "fallback", "reset", "port", "shutdown", "reset-unavailable" };
+	for (unsigned i = 0; i < d.count; ++i) {
+		const NsPointerTraceRecord &r = d.records[i];
+		fprintf(stderr, "[NATIVE-POINTER] kind=%s order=%llu target_seq=%llu native_seq=%llu "
+			"event_ns=%llu window=%u device=%u transport_generation=%u frame=%u elapsed=%u "
+			"target=%d,%d raw_valid=%d raw=%d,%d observation=%llu post_commit=%d post_motion=%d "
+			"report=%llu motion_report=%llu length=%u bytes=%02x,%02x,%02x dx=%d dy=%d "
+			"pending=%d,%d remaining=%d,%d reason=%s dropped_commits=%u dropped_motion=%u dropped_other=%u dropped_samples=%u duplicates=%u\n",
+			kind[r.kind], (unsigned long long)r.order, (unsigned long long)r.target_sequence,
+			(unsigned long long)r.native_sequence, (unsigned long long)r.event_ns,
+			r.window, r.device, r.generation, r.frame, r.elapsed, r.target_x, r.target_y,
+			(int)r.raw_valid, r.raw_x, r.raw_y, (unsigned long long)r.observation,
+			(int)r.post_commit, (int)r.post_motion, (unsigned long long)r.report, (unsigned long long)r.motion_report,
+			r.report_length, r.buttons, r.dx_byte, r.dy_byte, (int)(int8_t)r.dx_byte,
+			(int)(int8_t)r.dy_byte, r.pending_x, r.pending_y, r.remaining_x, r.remaining_y,
+			r.kind == NS_PTR_FINAL ? reason[r.reason] : "-", r.dropped_commits,
+			r.dropped_motion, r.dropped_other, r.dropped_samples, r.duplicates);
+	}
+}
+
+void NsNativePointerTraceDrain(void)
+{
+	if (!ns_native_pointer_trace_on) return;
+	NsNativePointerDrain drain = {};
+	if (MMIOBusTryPinnedRegion(ns_native_pointer_lock, ns_native_pointer_drain_locked, &drain))
+		ns_native_pointer_print(drain);
+}
+
+static void ns_native_pointer_trace_finish(void)
+{
+	if (!ns_native_pointer_trace_on) return;
+	NsNativePointerDrain drain = {};
+	// Exit needs no following host event. Each snapshot is protected; printing
+	// happens only after releasing the bus lock, never on a DMA/exception path.
+	for (unsigned batch = 0; batch <= NS_PTR_ROWS / 32; ++batch) {
+		drain = {}; drain.finish = true;
+		if (!MMIOBusTryPinnedRegion(ns_native_pointer_lock, ns_native_pointer_drain_locked, &drain)) {
+			fprintf(stderr, "[NATIVE-POINTER] UNMEASURED exit-snapshot-lock-unavailable\n");
+			return;
+		}
+		ns_native_pointer_print(drain);
+		if (drain.count < 32) break;
+	}
+	fprintf(stderr, "[NATIVE-POINTER] summary targets=%u target_cap=%u records=%u cap=%u "
+		"dropped_targets=%u no-guest-health-or-causation-verdict\n",
+		drain.targets, NS_PTR_TARGETS, drain.total, NS_PTR_ROWS, drain.dropped_targets);
+}
+
 static void ns_usb_ohci_report(void)
 {
+	ns_native_pointer_trace_finish();
 	static const char *hcfs_name[4] = { "RESET", "RESUME", "OPERATIONAL", "SUSPEND" };
 	const uint32_t hcfs = (usb_ohci.last_hcfs >> 6) & 3u;
 	fprintf(stderr, "[USB-GATE] OHCI accesses: reads=%llu writes=%llu resets=%u "
@@ -20125,6 +20295,12 @@ int main(int argc, char **argv)
 				MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE");
 			usb.producer_trace_enabled =
 				producer_trace != NULL && producer_trace[0] != '0';
+			const char *pointer_trace = getenv("NS_NATIVE_POINTER_TRACE");
+			ns_native_pointer_trace_on = ns_native_pointer_trace_enabled(pointer_trace);
+			usb.pointer_trace = ns_native_pointer_trace_on ? &ns_native_pointer_trace : NULL;
+			if (ns_native_pointer_trace_on)
+				fprintf(stderr, "[NATIVE-POINTER] armed target_cap=%u frame_window=%u record_cap=%u literal-1-only\n",
+					NS_PTR_TARGETS, NS_PTR_WINDOW_FRAMES, NS_PTR_ROWS);
 			usb.hid_low_speed = usb_hid_low_speed;
 			usb.hid_attach_ticks = usb_hid_attach_ticks;
 			usb.mass_storage_attach_ticks = 10;
@@ -20148,6 +20324,14 @@ int main(int argc, char **argv)
 			usb_mmio.read = usb_ohci_bus_read;
 			usb_mmio.write = usb_ohci_bus_write;
 			ok = newworld_machine.RegisterUSBMMIO(usb_mmio);
+		}
+		if (ok && usb_on && ns_native_pointer_trace_on) {
+			// Capture only after exact OHCI registration, before HostMouseBind/SDL.
+			// OHCI is never unregistered; appended NVRAM regions may come and go
+			// while these observers retain its stable lock through exit drain.
+			if (!MMIOBusPinRegionLock(USB_OHCI_CORE99_BASE, USB_OHCI_REGION_SPAN,
+			                         &ns_native_pointer_lock))
+				fprintf(stderr, "[NATIVE-POINTER] UNMEASURED cold-lock-pin-unavailable\n");
 		}
 		if (ok && usb_on) {
 			fprintf(stderr, "[USB] registered: OHCI region 0x%08x+0x%x, root hub with "

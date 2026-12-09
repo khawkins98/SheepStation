@@ -396,11 +396,11 @@ int main(void)
 	CHECK(!v24->toolbox_uses_lzss_property);
 	CHECK(v27->trampoline_fnv1a64 == TRAMP_ASSET_FNV1A64_V0227);
 	CHECK(v27->experimental_128m_pmdt_mirror_fnv1a64 ==
-	      UINT64_C(0xc32b0ceaae642913));
+	      TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27, false) ==
 	      TRAMP_MIRROR_FNV1A64_V0227);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27, true) ==
-	      UINT64_C(0xc32b0ceaae642913));
+	      TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28, true) == 0);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28, false, true) ==
 	      TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M);

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "newworld_machine.h"
+#include "../../../shared/include/native_pointer_trace.h"
 #include "event_sched.h"
 
 static uint64_t fake_via_now(void *) { return 123; }
@@ -656,7 +657,9 @@ static void test_usb_lifecycle()
 	char storage_path[] = "/tmp/newsheep-machine-usb-msd-XXXXXX";
 	make_image(storage_path, USB_MSD_BLOCK_SIZE * 2u);
 	uint64_t now_ns = 1000000;
+	static NsPointerTrace pointer_trace = {};
 	NewWorldUSBConfig config = {};
+	config.pointer_trace = &pointer_trace;
 	config.enabled = true;
 	config.hid_mouse_enabled = true;
 	config.mass_storage_enabled = true;
@@ -700,7 +703,12 @@ static void test_usb_lifecycle()
 	now_ns += 1000000;
 	assert(!machine.USBFrameTick());
 	assert(UsbOhciFrameNumber(&machine.usb_ohci()) == 1);
+	NsNativePointerToken token = { 1, 1000, 7, 9, true };
+	ns_pointer_trace_target(&pointer_trace, &token, 45, 88, true, 1);
+	assert(pointer_trace.active);
 	machine.ResetUSB();
+	assert(!pointer_trace.active && machine.usb_hid_mouse().pointer_trace == &pointer_trace);
+	assert(pointer_trace.rows[pointer_trace.used - 1].reason == NS_PTR_RESET);
 	assert(machine.usb_ohci().control == OHCI_HCFS_RESET);
 	assert((machine.usb_ohci().portstatus[0] & OHCI_PORT_CCS) == 0);
 	assert(machine.usb_ohci().memory == fake_usb_memory);
@@ -710,6 +718,43 @@ static void test_usb_lifecycle()
 	/* Reset intentionally withdraws IRQ like the other machine devices; the
 	 * frontend rebinds after the shared PCI/OpenPIC wire has been reset. */
 	assert(machine.usb_ohci().irq_fn == NULL);
+	// Warm diagnostic reset uses the same injected region lock as RPC/input.
+	NewWorldDisplayConfig no_display = {};
+	assert(machine.ConfigureDisplay(no_display));
+	EventScheduler scheduler;
+	static unsigned warm_calls = 0;
+	static bool warm_allow = true;
+	NewWorldProducerConfig producers = {};
+	producers.scheduler = &scheduler;
+	producers.now_ns = fake_usb_now;
+	producers.clock_opaque = &now_ns;
+	producers.locked_call = [](uint32_t addr, void (*fn)(void *), void *opaque) -> bool {
+		assert(addr == USB_OHCI_CORE99_BASE); ++warm_calls;
+		if (!warm_allow) return false;
+		fn(opaque); return true;
+	};
+	assert(machine.ConfigureProducers(producers));
+	unsigned generation = pointer_trace.generation;
+	token.sequence = 2;
+	ns_pointer_trace_target(&pointer_trace, &token, 90, 100, true, 0);
+	machine.usb_ohci().control = OHCI_HCFS_OPERATIONAL;
+	machine.ResetUSB();
+	assert(warm_calls == 1 && pointer_trace.generation == generation + 1);
+	assert(!pointer_trace.active && !pointer_trace.unavailable);
+	assert(machine.usb_hid_mouse().pointer_trace == &pointer_trace);
+	// Refusal executes no callback, but required device reset still happens once.
+	warm_allow = false; generation = pointer_trace.generation; token.sequence = 3;
+	ns_pointer_trace_target(&pointer_trace, &token, 120, 130, true, 0);
+	machine.usb_ohci().control = OHCI_HCFS_OPERATIONAL;
+	machine.usb_hid_mouse().reports_sent = 99;
+	machine.ResetUSB();
+	assert(warm_calls == 2 && pointer_trace.generation == generation + 1);
+	assert(pointer_trace.unavailable && !pointer_trace.active);
+	assert(pointer_trace.rows[pointer_trace.used - 1].reason == NS_PTR_RESET_UNAVAILABLE);
+	assert(machine.usb_ohci().control == OHCI_HCFS_RESET && machine.usb_hid_mouse().reports_sent == 0);
+	token.sequence = 4;
+	ns_pointer_trace_target(&pointer_trace, &token, 140, 150, true, 0);
+	assert(!pointer_trace.active); // unavailable reset never becomes measured success
 	machine.StopStorage();
 	assert(machine.usb_ohci().mass_storage == NULL);
 	assert(machine.usb_mass_storage().backend.opaque == NULL);
