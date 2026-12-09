@@ -200,7 +200,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 		const uint32_t saved_s1_low = ns_s1_low_armed;
 		const uint32_t IR = 0x20u, PR = 0x4000u;
 		const uint32_t TR = base + 0x00320000u, W2 = TR + 0x100u, PB = base + 0x00340000u;
-		const uint32_t TR2 = TR ^ 0x00010004u;               /* other page, same front slot */
+		const uint32_t TR2 = TR ^ ((1u << JIT_BC_FRONT_SHIFT_LO) | (1u << JIT_BC_FRONT_SHIFT_HI)); /* other page, same front slot */
 		const uint32_t NR = ROMB + ROMSZ;                    /* above the ROM span: a stub call */
 		const uint32_t KT = (TR & 0xfffff000u) | 1u, KB = (PB & 0xfffff000u) | 1u;
 		uint32_t *memo = (uint32_t *)ns_xlate_jit_fetch_memo_entry(TR);

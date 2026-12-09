@@ -44,16 +44,18 @@ public:
 	static const size_t kMaxEntries = 4u * 1024u * 1024u;
 
 	MMIOGuestPCSiteMap()
-		: entries_(NULL), count_(0), capacity_(0), overflowed_(false) {}
+		: entries_(NULL), count_(0), staged_count_(0), capacity_(0), overflowed_(false) {}
 
 	~MMIOGuestPCSiteMap() { destroy(); }
 
 	void clear() {
+		staged_count_ = 0;
 		__atomic_store_n(&count_, (size_t)0, __ATOMIC_RELEASE);
 		overflowed_ = false;
 	}
 
 	void destroy() {
+		staged_count_ = 0;
 		__atomic_store_n(&count_, (size_t)0, __ATOMIC_RELEASE);
 		free(entries_);
 		entries_ = NULL;
@@ -63,8 +65,12 @@ public:
 
 	/* Roll back an aborted compile transaction to saved mark n.  Relies on
 	 * monotonic bump allocation (every site emitted after mark n was appended
-	 * at index >= n, with no out-of-order memmove inserts below n). */
+	 * at index >= n, with no out-of-order memmove inserts below n).  When
+	 * entries were only recorded via record_staged() and never published,
+	 * staged_count_ drops back to n without issuing a release barrier. */
 	void truncate(size_t n) {
+		if (n < staged_count_)
+			staged_count_ = n;
 		const size_t cur = __atomic_load_n(&count_, __ATOMIC_RELAXED);
 		if (n < cur)
 			__atomic_store_n(&count_, n, __ATOMIC_RELEASE);
@@ -74,16 +80,30 @@ public:
 		return __atomic_load_n(&count_, __ATOMIC_ACQUIRE);
 	}
 
+	size_t staged_count() const { return staged_count_; }
+
 	size_t capacity() const { return capacity_; }
 
 	bool overflowed() const { return overflowed_; }
 
-	/* Compile-time only (CPU thread).  Never called from Mach exception thread. */
-	bool record(uintptr_t host_site, uint32_t guest_pc) {
+	/* Compile-time staged append (CPU thread inside jit_mmio_site_pc_tx).
+	 * Defers the __ATOMIC_RELEASE count_ publication until publish() at block
+	 * commit so hot compilation avoids a release-store barrier per emitted
+	 * load/store instruction while keeping Mach-exception visibility atomic
+	 * per committed block.  Does not change standalone record() semantics. */
+	bool record_staged(uintptr_t host_site, uint32_t guest_pc) {
 		if (!host_site)
 			return false;
-		const size_t n = __atomic_load_n(&count_, __ATOMIC_RELAXED);
-		/* Fast path: strictly monotonic host_site append during bump compilation. */
+		const size_t n = staged_count_;
+		/* Hot fast path: strictly monotonic append with available capacity. */
+		if (__builtin_expect(n > 0 && host_site > entries_[n - 1].host_site && n < capacity_, 1)) {
+			MMIOSitePCEntry &e = entries_[n];
+			e.host_site = host_site;
+			e.guest_pc = guest_pc;
+			e.ambiguous = 0;
+			staged_count_ = n + 1;
+			return true;
+		}
 		if (n > 0) {
 			MMIOSitePCEntry &tail = entries_[n - 1];
 			if (host_site == tail.host_site) {
@@ -92,7 +112,7 @@ public:
 				return true;
 			}
 			if (host_site > tail.host_site)
-				return append_entry(host_site, guest_pc);
+				return append_staged(host_site, guest_pc);
 			/* Out-of-order insert or duplicate at an earlier host address. */
 			size_t lo = 0, hi = n;
 			while (lo < hi) {
@@ -113,10 +133,29 @@ public:
 			entries_[lo].host_site = host_site;
 			entries_[lo].guest_pc = guest_pc;
 			entries_[lo].ambiguous = 0;
-			__atomic_store_n(&count_, n + 1, __ATOMIC_RELEASE);
+			staged_count_ = n + 1;
+			/* If an out-of-order insert shifted already-published entries, publish
+			 * immediately so count_ never exposes a truncated tail. */
+			if (lo < __atomic_load_n(&count_, __ATOMIC_RELAXED))
+				__atomic_store_n(&count_, staged_count_, __ATOMIC_RELEASE);
 			return true;
 		}
-		return append_entry(host_site, guest_pc);
+		return append_staged(host_site, guest_pc);
+	}
+
+	/* Publish staged entries with a single release store (block commit). */
+	void publish() {
+		const size_t cur = __atomic_load_n(&count_, __ATOMIC_RELAXED);
+		if (staged_count_ != cur)
+			__atomic_store_n(&count_, staged_count_, __ATOMIC_RELEASE);
+	}
+
+	/* Compile-time only (CPU thread).  Never called from Mach exception thread. */
+	bool record(uintptr_t host_site, uint32_t guest_pc) {
+		if (!record_staged(host_site, guest_pc))
+			return false;
+		publish();
+		return true;
 	}
 
 	/* Read-only O(log N) lookup.  Mach §2g safe under the single-CPU-thread /
@@ -168,19 +207,20 @@ private:
 		return true;
 	}
 
-	bool append_entry(uintptr_t host_site, uint32_t guest_pc) {
-		const size_t n = __atomic_load_n(&count_, __ATOMIC_RELAXED);
+	bool append_staged(uintptr_t host_site, uint32_t guest_pc) {
+		const size_t n = staged_count_;
 		if (!ensure_capacity(n + 1))
 			return false;
 		entries_[n].host_site = host_site;
 		entries_[n].guest_pc = guest_pc;
 		entries_[n].ambiguous = 0;
-		__atomic_store_n(&count_, n + 1, __ATOMIC_RELEASE);
+		staged_count_ = n + 1;
 		return true;
 	}
 
 	MMIOSitePCEntry *entries_;
 	size_t           count_;
+	size_t           staged_count_;
 	size_t           capacity_;
 	bool             overflowed_;
 };
