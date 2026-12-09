@@ -51,8 +51,9 @@ New since the alphas:
   can open modern `https://` sites through SheepSSL; see
   [Secure websites](#secure-websites-sheepssl) below.
 - **SheepStation Guest Tools.** **Insert Guest Tools** mounts a disc with a **Setup Guest Tools**
-  wizard that installs the web certificate, sets the time zone, checks the network, helps with a
-  Shared Folder and makes a system report. The app tells you when newer tools are available.
+  wizard and tools to install the web certificate, start classic web browsing (Classic Web
+  Starter), set the time zone, check the network, help with a Shared Folder and make a system
+  report. The app tells you when newer tools are available.
 - **Mac window titles follow the front application**, and Mac OS 9.2.2 Macs can attach extra
   writable disks.
 - **Experimental SheepStation Ethernet adapter** in **Mac Settings → Networking**, alongside the
@@ -125,6 +126,7 @@ alternative, are in
 | **Some QuickTime movies play without sound**: those with compressed audio, such as Apple's "Sample Movie". | Uncompressed QuickTime sound and Panic Audion AIFF/MP3 playback work. A fix is planned after rc.1. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Pausing a playing QuickTime sound lets up to about half a second more play.** | Nothing to do; same fix as above. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Panic Audion 3.0.2 Classic** can crash if you encode an MP3 and then open a file in the same session (an Audion bug; it happens on QEMU too). | Quit and reopen Audion between encoding and opening or playing tracks. | [#3536](https://github.com/khawkins98/NewSheep/issues/3536) |
+| **A Mac occasionally quits early in startup** before Mac OS appears (seen twice in launch testing, with no crash report). | Start the Mac again; it started normally on retry. If it keeps happening, make a bug report. | Not yet tracked publicly (see [Details for developers](#details-for-developers)) |
 | macOS says the app "could not be verified" the first time you open it. | Follow [Opening the app the first time](#opening-the-app-the-first-time). Developer ID signing and Apple notarisation aren't done yet. | [#2548](https://github.com/khawkins98/NewSheep/issues/2548) |
 | With a **Shared Folder** connected (it is off by default), Finder may quit before you do anything, and **Shut Down** then times out after 90 seconds. Seen on a test build on 8 December; not yet confirmed fixed. | Use **Force Stop** to recover. To move files, use a **Work Disk** instead, or remove the folder in **Mac Settings → Shared Folders**. | Not yet tracked publicly ([evidence](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#final-wrap-up-default-saved-vm-off-and-rejected-mouse-retest)) |
 

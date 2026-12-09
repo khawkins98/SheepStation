@@ -435,7 +435,8 @@ explicit choices persist across migration.
 
 **SheepSSL secure web (experimental)** in `Mac Settings → Networking` lets Netscape and IE5 open
 `https://` pages through Internet (NAT). It is per Mac: **Automatic** (on, the default), **On** or
-**Off**, and a change takes effect at the next start; with **None** or **VDE Bridge** it is
+**Off** (the text under the setting shows what Automatic currently means), and a change takes
+effect at the next start; with **None** or **VDE Bridge** it is
 unavailable. Each browser needs the SheepStation certificate installed once, from **Insert Guest
 Tools** (see [Guest Tools](#guest-tools)). Setup, limits and troubleshooting are in the handbook's
 [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).

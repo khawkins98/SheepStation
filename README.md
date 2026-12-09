@@ -133,7 +133,8 @@ GPL-2.0-or-later with no OpenSSL
 
 "SheepStation" and the SheepStation logo are trademarks of Ken Hawkins. The GPL covers the code,
 not the name: if you distribute a modified version, please give it a different name so it isn't
-mistaken for official SheepStation releases.
+mistaken for official SheepStation releases. This is a trademark request, not an additional
+condition on the GPL.
 
 SheepStation is an independent project. It is not affiliated with or endorsed by Apple Inc. or
 the original SheepShaver authors and maintainers. Mac OS and Macintosh are trademarks of Apple Inc.
