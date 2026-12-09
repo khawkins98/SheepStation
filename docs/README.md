@@ -111,7 +111,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | **Assets and gate policy** | [`planning/newsheep/ASSETS-AND-TOOLING.md`](planning/newsheep/ASSETS-AND-TOOLING.md); what local gate tiers leave to CI is [`planning/2026-11-07-GATE-POLICY.md`](planning/2026-11-07-GATE-POLICY.md). |
 | **Optical driver** | [`planning/RUNTIME-OPTICAL-DRIVER-LOAD.md`](planning/RUNTIME-OPTICAL-DRIVER-LOAD.md): the ROM loads it once, at boot, from the medium. |
 | **Tooling** | [`../SheepShaver/tools/README.md`](../SheepShaver/tools/README.md), grouped by symptom. Check here before writing a new probe. |
-| **Diagnostics** | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md): log formats, env vars, anomaly matrix. |
+| **Diagnostics** | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md): log formats, env vars (including the developer quick reference), anomaly matrix, RPC guest memory inspection, research observers. |
 | **UI introspection** | [`../SheepShaver/docs/UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md): `RPC_METHOD_UI_SNAPSHOT` and Mac OS 9 UI inspection contracts. |
 | **E2E harness** | [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md): what each gate proves and how to run it. |
 
@@ -144,6 +144,10 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | How to run sub-agents (roles, team makeups, rules, and reusable swarm gate/merge prompt block) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#working-with-agents) ([swarm gate/merge discipline](dev/HOW-WE-WORK.md#gate-rebase-and-merge-discipline-for-swarms-and-orchestrators)) | convention |
 | Native NVRAM layer: components, lifecycle, switches, measured scope, and which NVRAM doc is current | [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md) (byte formats and contracts stay in the `NVRAM-*.md` docs it maps) | convention |
 | What a user sees from PRAM/NVRAM (per-Mac setting, Duplicate, damaged store, reset) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings) | convention |
+| Prefs keys, user-facing per-run `NS_*` overrides, and runtime behavior users see (display, networking, SheepSSL, Guest Tools, shutdown) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md) | convention |
+| `configure` flags, compile cache, video backend (SDL3/SDL2) and VDE build notes | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) | convention |
+| Developer `NS_*` quick reference, RPC guest memory inspection, physical write observer usage | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#developer-environment-variables-quick-reference) | convention |
+| Benchmark quick commands and the Speedometer baseline | [`BENCHMARKS.md`](BENCHMARKS.md#quick-commands) | convention |
 
 **"Convention" means no checker binds the row.** `tools/gates.sh docs` runs `check_doc_links.py`,
 `check_no_conflict_markers.py`, `check_claim_references.py`, `check_handoff_freshness.py` and

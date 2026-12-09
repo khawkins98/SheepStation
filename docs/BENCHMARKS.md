@@ -336,6 +336,27 @@ Performance acceptance and boot discipline live in
    cleanly. Confirm desktop/error state with `SheepShaver/tools/ss-visual-capture.py` /
    `ss-screen-verdict.py` (reading `DSErrCode [$AF0]` alongside pixels).
 
+### Quick commands
+
+Moved from the User Handbook:
+
+- **Quick A/B (no boot):**
+  ```bash
+  cd SheepShaver/rom-harness
+  make bench BARGS=--save-baseline=/tmp/before.txt   # before a change
+  # ... make your codegen change, rebuild ...
+  make bench BARGS=--compare=/tmp/before.txt          # after — shows % deltas
+  ```
+- **In-guest Speedometer 4.02:** tracks Benchmark Mix (integer ALU), Dhrystones, and CPU score.
+  Baseline (2026-06-03, Mac OS 8.6 on Apple Silicon): Benchmark Mix `634`, Dhrystones/sec `1,475K`,
+  CPU score `64.2`.
+- **E2E:** `make e2e` is the supported 9.2.2 boot-to-shutdown smoke (`make e2e-oldworld` runs
+  softly deprecated 8.6); `make e2e-bench` / `make e2e-newworld-bench` drive Speedometer over VNC
+  (see [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md)). `make e2e-bench` extracts
+  Speedometer's report via `hfsutils` (`brew install hfsutils`) into gitignored
+  `SheepShaver/e2e/artifacts/benchmark-history/` (`report.txt`/`scores.csv` + `history.csv`) and
+  prints deltas (collect-and-report only; never fails the run).
+
 ## History
 
 | Date | Config | Boot (HD) | Boot (ISO) | Notes |

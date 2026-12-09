@@ -3033,6 +3033,96 @@ for names, first source locations, defaults, markers, lane declarations, blind s
 links, supersession, and receipts. The manual sections above and below retain selection and
 construct-validity guidance; they do not duplicate the wide inventory.
 
+### Developer environment variables (quick reference)
+
+Moved from the User Handbook: a curated list of the developer switches contributors reach for
+most often. It is not the inventory: [DIAGNOSTIC-INDEX.md](DIAGNOSTIC-INDEX.md) is generated and
+checked and wins on any disagreement. User-facing per-run overrides (`NS_USE_JIT=0`,
+`NS_ARCHITECTURE`, `NS_M18_GUEST_VM_OFF`, `NS_WINDOW_TITLE`, `NS_M18_AUDIO_REFILL=0`) are in the
+[User Handbook](USER-HANDBOOK.md#environment-variables).
+
+| Variable | Description |
+|----------|-------------|
+| `NS_WP3=<stages>` | CPU-contract stage selector (`ns_wp3.h`). `no-dec-ipl-copy`, `line`, `apply`, `trap-latch`, and `rfi-latch` are **default ON** (`line` and `apply` permanent; `NS_WP3=none` retired in [#3340](https://github.com/khawkins98/NewSheep/issues/3340) and refuses startup). Stage 6 `edp-one-page` auto-arms under Coherent VM-on (opt-in under VM-off); Stage 8 `irp-one-page` is opt-in. Comma-separated lists override defaults; unknown, empty, duplicate, or conflicting (`no-dec-ipl-copy`/`edp-one-page` with `NS_M18_EDP_REDIRECT=1`) values refuse startup. See [bounds](#wp3-cpu-contract-experiment-default-off). |
+| `NS_READY_CPU=1` | Developer-only, default-off: prints emulator CPU seconds (`[READY-CPU]`) and JIT work counters (`[READY-WORK]` C dispatches; `[JIT-ILOOKUP] hits=` ROM jumps skipping dispatcher) at `[READY]` for busy-host timing comparisons. |
+| `NS_IJIT_ROUTE_CENSUS=1` | Developer-only, default-off: counts eligible postpublication canonical IJIT cache lookups and hit routes (exit report separates no lookup from no hit; does not measure CPU time or Finder progress). See [canonical IJIT cache route census](#canonical-ijit-cache-route-census-ns_ijit_route_census). |
+| `NS_UI_AUTH=1` | Developer-only, default-off: bounded reads of opaque UI candidates and current ROM window. Requires Darwin (no census since [#2235](https://github.com/khawkins98/NewSheep/issues/2235); default on in `heavy-finder-v0227-vmon`); read failures stay unavailable, not absent alerts. See [measurement scope and limitations](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1419-WINDOW-AUTH.md). |
+| `NS_UI_SELECTION=1` | Developer-only, default-off: candidate producer capture (requires `UI_AUTH` + caller continuation). Bounds interpreter handler pairs and source-frame candidates without identifying an error from a cell value ([measured selection campaign](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1419-SELECTION-PROVENANCE.md)). |
+| `NS_UI_SOURCE_ROUTE=1` | Developer-only, default-off: current source/frame route capture after authenticated survey return (requires `UI_AUTH` + continuation; mutually exclusive with `UI_SELECTION`; selected accessor backing is not architectural PA). See [measured scope and refusals](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1440-SOURCE-FRAME-ROUTE.md). |
+| `NS_JIT_NO_HEARTBEAT=1` | Suppress periodic heartbeat, diagnostic-log, boot-stall, and HOT-PC/HOT-68K output (exact `1` only; explicitly armed ring/memory dumps and periodic seeds stay live). |
+| `NS_JIT_VERIFY=1` | Differential verify: re-run every JIT block through interpreter and compare. Extremely slow. |
+| `NS_JIT_NO_ROM=1` | Keep ROM interpreter-only, JIT only RAM |
+| `NS_M18_DR_STACK_TRANSITIONS=1` | Developer-only exact-`v02.27` stack/context census (default off, observe-only; incomplete/rejected evidence reports `INCONCLUSIVE`). |
+| `NS_JIT_NO_CHAIN=1` | Disable block chaining |
+| `NS_JIT_TRACE_RING=1` | Enable block-level execution history ring |
+| `NS_JIT_CACHE_KB=N` | Override code cache size in KB (default 262144 = 256 MB) |
+| `NS_JIT_DIAG_LOG=/path` | Write diagnostic evidence verbatim to an explicit durable path (does not update `/tmp/jit_diag.log`). See [Diagnostic-log retention](#diagnostic-log-retention). |
+| `NS_JIT_PROFILE=/path` | Write execution profile on clean shutdown (hot blocks + `[JIT-COMPILED-MIX]` per-class op counts incl. `AltiVec=N`) |
+| `NS_FORCE_ALTIVEC=1`/`=0` | Dev override for the `altivec` pref (force AltiVec advertisement on/off regardless of prefs) |
+| `NS_TIME_MODE=deterministic`/`host`/`clamp` | Guest-time preset ([#2036](https://github.com/khawkins98/NewSheep/issues/2036)): `deterministic` (work-paced), `host` (wall time), or `clamp` (default). Explicit time switches override it with `[TIME-MODE] UNSUPPORTED`. |
+| `NS_DUMP_ROM=/path` | Dump full decompressed post-patch ROM image at startup for offline disassembly (NewWorld `.rom` files are compressed). |
+| `NS_PROBE_PC=0xADDR[:fields][;…]` | No-recompile register/memory dump at block-entry PCs (`rN`, `[0xADDR]`, or omit for full dump; logarithmic sampling; up to 8 PCs, 16 fields each). See [Which tool for which question](#which-tool-for-which-question) for examples and [probe blindness](#-which-engine-runs-your-code--probe-blindness-read-before-trusting-a-silent-probe) for limits. |
+| `NS_SEED_MEM=…` | No-recompile guest-memory poke: immediate `0xADDR=0xVAL` (at NW-trampoline-end) or PC-triggered `0xPC:0xADDR=0xVAL` (first JIT visit of `0xPC`); up to 16 semicolon-separated 32-bit writes; MMIO refused. See the [instrument index](DIAGNOSTIC-INDEX.md). |
+| `NS_ROM_LENIENT=1` | **ROM porting tool.** Force lenient `PatchROM()` mode on unadmitted `ROMTYPE_NEWWORLD` (no-op on OldWorld): pattern misses log `[ROMPATCH] SKIP <name>` and continue instead of aborting. Sealed-manifest families auto-use bounded relocated search; 9.0.4 G4 ROM auto-enables by checksum. See [ROM patching diagnostics](#rom-patching-diagnostics-rompatch). |
+| `NS_ROM_PATCH_TRACE=1` | **ROM porting tool.** Log every `find_rom_data` search as `[ROMPATCH] find_rom_data [...] -> HIT/RELOCATED/MISS` (zero cost when unset; pair with `NS_ROM_LENIENT=1`). |
+| `NS_ROM_NO_904=1` | Opt out of checksum auto-detected 9.0.4 lenient mode (does not disable manual `NS_ROM_LENIENT=1`). |
+| `NS_ROM_COMPAT_PARITY=/absolute/container` | **Developer safety gate.** Re-decode container, apply [#391](https://github.com/khawkins98/NewSheep/issues/391)'s sealed plan + 4 modeled mutators, require exact 4 MiB equality, and exit before guest run (does not widen ROM support; prefer `make test-rom-patch-parity`). |
+| `NS_GUEST_DATA_MMU=1` | **Test-harness-only (inert in production).** Gates canonical Effective data-MMU route only in synthetic `v02.27` opcode tests (`jit-test/run-data-mmu.sh` / `run-instruction-mmu.sh`), not `guest_dsi_live.cpp`. |
+| `NS_M18_AUDIO_NATIVE_PASSTHROUGH=1` | Legacy silent escape hatch resuming native `PlaySourceBuffer` without mirroring PCM (differential diagnosis only; superseded by default refill). |
+
+## RPC guest memory inspection
+
+A running SheepShaver exposes a C2.0 RPC server at `/tmp/sheepshaver-<pid>` (`rpc.h`) for live
+inspection without lldb:
+
+| Method (id) | Args | Reply |
+|---|---|---|
+| `mem_search` (23) | `(uint32 value, uint32 start, uint32 end)` — `0` defaults to full RAM | `{"matches":["0x..."],"count":N,"truncated":bool}` (max 1000 hits) |
+| `mem_read_json` (24) | `(uint32 addr, uint32 count)` — `count=0` defaults to 64, max 4096 | `{"addr":"0x...","hex":"word0 word1 ..."}` (4-byte aligned, big-endian) |
+| `input_trace_phase` (40) | `(int32 phase)` | ACK. Advances gated input-trace phase marker so captures cover the test window rather than filling from boot (observation-only). |
+| `input_cursor_point` (41) | `()` | `"x,y"` — guest's **current** cursor point via dual-page low-mem view (deliberately a point, not cumulative min/max bounds which caused a retracted FROZEN verdict in [#1128](https://github.com/khawkins98/NewSheep/issues/1128); read-only). |
+
+`mem_search`/`mem_read_json` validate RAM/ROM/kernel bounds (`mem_read_json` returns `0xDEADC0DE` for
+unmapped addresses) and have no standalone CLI wrapper (consumed over Unix socket by Inspector or
+scripts).
+
+## Physical write observer range
+
+*(Developer and research observers — off by default, not for ordinary guest runs.)*
+
+- **`NS_LOWMEM_WRITE_OBS=1` / `NS_LOWMEM_WRITE_OBS_END`:** `=1` prints stderr summaries; a file path
+  writes per-page reports. `NS_LOWMEM_WRITE_OBS_END=01000000` extends the exclusive physical upper
+  bound through the NanoKernel window (default `00eff000`). Parsed once at arming as hex digits
+  (optional `0x`/`0X`) within `00eff000..01000000` inclusive; empty, signed, whitespace, junk,
+  overflowing, or out-of-range values refuse with a receipt (end knob alone does not arm). Counts
+  assign to write start page; pre-bomb bitmap clips spans at the end. Perturbs timing, misses
+  flat/legacy-JIT inline stores, and does not replace `NS_M18_NK_WINDOW_GUARD`; zero counts need a
+  phase-local positive witness (`consulted` counts alone do not certify). See
+  [diagnostic index](DIAGNOSTIC-INDEX.md).
+- **`NS_INPUT_PHASE_RUN`:** Requires a 32-char lowercase hex token for bounded ordered VNC/SDL3
+  keyboard-phase receipts on hardware ADB; requires a separate genuine guest endpoint, refuses
+  contamination/incomplete coverage, and does not prove app completion
+  ([ordered phase accounting](#ordered-keyboard-phase-accounting-default-off)).
+- **`NS_M18_ACTUAL_TAIL_SCALAR=1`:** Retains bounded history of interpreted `SUBPAGE` tail scalar
+  buffers with backing pointers and DR-local controls; establishes neither 68k opcode, branch
+  producer, nor successful mapping
+  ([accessor observation contract](#actual-detached-tail-scalar-buffer-observer)).
+- **`NS_NATIVE_TRANSITION_OBSERVER=1`:** Requires `NS_NATIVE_TRANSITION_NONCE` (16–64 ASCII
+  letters, digits, `_`, or `-`; invalid identity refuses). Latches at first architectural register
+  setter; records pre/post `MSR`, `SDR1`, `SR0..15`, and initialized `BAT0..3` at the shared MSR
+  setter and interpreted `SDR1` assignment with PID/CPU and ordered packets (`BAT4..7` uninitialized
+  and never read). Emits ≤128 ordinary + 3 reserved first-edge/nonzero records plus exit
+  coverage/drop summary (missing summary = incomplete). Proves neither native ownership nor VM
+  activity; data/fetch/HLE/device coverage unmeasured; changes no policy; timing cost unmeasured.
+- **`NS_PASSIVE_CALLER_OBSERVER=1`:** Requires independent `NS_PASSIVE_CALLER_NONCE` (16–64 ASCII
+  letters, digits, `_`, or `-`; invalid identity refuses). Records bounded writer/branch window
+  without changing serving policy; caller readiness, native ownership, and runtime coverage stay
+  unmeasured; nonce does not replace slot/build/media identity
+  ([passive caller observer contract](PASSIVE-CALLER-OBSERVER.md)).
+- **`NS_TEST_PRAGMATIC=1`:** Private synthetic opcode fixture (`_STATE`/`_MEMORY`) owned by the
+  [bounded CPU differential driver](../jit-test/PPC-DIFFERENTIAL.md); runs before prefs/device
+  startup and is not a guest launch setting.
+
 ## Instruments (caveats are load-bearing)
 
 > **★ The canonical tooling matrix — "which tool for which question" + the per-tool BLINDSPOT column +
@@ -6130,8 +6220,8 @@ separate contracts. No additional guest reads or selection are introduced.
 `NS_LOWMEM_WRITE_OBS_END=01000000` covers physical `[0,0x01000000)`, including the
 NK window, when `NS_LOWMEM_WRITE_OBS` is armed. Unset keeps the original exclusive
 `00eff000` bound and original output. Strict parsing and refusal receipts are in
-[the instrument catalogue](DIAGNOSTIC-INDEX.md); the
-[User Handbook](USER-HANDBOOK.md#physical-write-observer-range) owns usage.
+[the instrument catalogue](DIAGNOSTIC-INDEX.md); usage is under
+[Physical write observer range](#physical-write-observer-range).
 The per-page report is sparse (only starting pages with hits); the byte bitmap
 clips cross-end spans safely and can cover subsequent pages without assigning
 those pages another hit. Widening coverage adds no writer lane and does not replace
