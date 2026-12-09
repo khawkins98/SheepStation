@@ -742,7 +742,8 @@ handlers stay coherent via `emit_load_*`/`emit_store_*`.
   QuickTime and iMovie from dropping to 1995-era 100 MHz quality paths.
 - **Disk Transfer Mode (NewWorld Macs, **Mac Settings → Advanced → Storage bus**):** Selects how the
   KeyLargo ATA/ATAPI bus moves data between Mac OS 9 and disk/CD images:
-  - **Automatic:** Follows SheepStation's defaults.
+  - **Automatic:** Follows SheepStation's defaults (Multiword DMA enabled for both hard drives and
+    CD-ROMs on NewWorld Macs).
   - **DMA — Hard disk & CD-ROM (fastest):** Enables Multiword DMA (DBDMA) for both fixed hard disks
     (`NS_M18_ATA_DISK_DMA=1`) and optical drives (`NS_M18_ATAPI_DMA=1`), transferring up to 128 KiB
     per interrupt on Apple Drive Setup disks (`Apple_Driver_ATA`).

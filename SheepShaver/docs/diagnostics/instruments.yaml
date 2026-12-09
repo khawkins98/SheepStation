@@ -10994,8 +10994,8 @@ records:
     receipt: "Once per process at the first AtaReset: [ATAPI-DMA] on source=default (or source=NS_M18_ATAPI_DMA=1 when set) ... or [ATAPI-DMA] REFUSED NS_M18_ATAPI_DMA=<v> ... (then PIO only); silent when =0. The emulator prints [ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on]. Exit summaries append [ATAPI-SHARED] dma=on mwdma=N dma_cmds=N dma_bytes=N and [ATA] atapi_dma=on dma_not_ready=N; [ATA-DBDMA] always carries starts/desc/bytes plus irqs/branches/not_ready/kicks."
   - name: "NS_M18_ATA_DISK_DMA"
     source_anchor: "SheepShaver/src/include/dev_ata.h"
-    purpose: "Fixed-disk Multiword DMA prototype (DEFAULT OFF): when set to 1, fixed disks on the shared dev_ata taskfile advertise Multiword DMA 0-2 in IDENTIFY (words 49/53/63/64-68), accept SET FEATURES 03 MWDMA 0-2 and PIO 0-4, and execute READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel (0xF3008800) with atomic write commit on exact full completion and a single completion INTRQ. Unset or 0 keeps fixed disks PIO-only and byte-identical."
-    default: "off"
+    purpose: "Fixed-disk Multiword DMA 0-2 (DEFAULT ON, =0 PIO rollback): when unset or 1, fixed disks on the shared dev_ata taskfile advertise Multiword DMA 0-2 in IDENTIFY (words 49/53/63/64-68), accept SET FEATURES 03 MWDMA 0-2 and PIO 0-4, and execute READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel (0xF3008800) with atomic write commit on exact full completion and a single completion INTRQ. Setting 0 restores PIO-only fixed disks."
+    default: "on"
     output_marker: "[ATA-DISK-DMA]"
     output_marker_source_file: "SheepShaver/src/machine/dev_ata.cpp"
     lane_visibility: "Fixed disks on the shared dev_ata taskfile (NS_M18_DEV_ATA), plus the ATA DBDMA channel and edge-sensed IDE1 OF interrupt cell when enabled. Read at every AtaReset; the receipt prints once per process."
@@ -11003,7 +11003,7 @@ records:
     issue: null
     added: "2026-12-08"
     superseded_by: null
-    receipt: "Once per process when enabled or invalid: [ATA-DISK-DMA] on source=NS_M18_ATA_DISK_DMA=1 ... or [ATA-DISK-DMA] REFUSED NS_M18_ATA_DISK_DMA=<v> ... (then PIO only); silent when unset or 0. The emulator prints [ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA=1]. Exit summaries append [ATA] disk_dma=on mwdma=M/S read_dma=N write_dma=N dma_sec_rd=N dma_sec_wr=N disk_dma_not_ready=N disk_dma_aborts=N."
+    receipt: "Once per process when enabled or invalid: [ATA-DISK-DMA] on source=NS_M18_ATA_DISK_DMA=default (or =1) ... or [ATA-DISK-DMA] REFUSED NS_M18_ATA_DISK_DMA=<v> ... (then PIO only); silent when =0. The emulator prints [ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA on]. Exit summaries append [ATA] disk_dma=on mwdma=M/S read_dma=N write_dma=N dma_sec_rd=N dma_sec_wr=N disk_dma_not_ready=N disk_dma_aborts=N."
   - name: "NS_M18_ATA_SLAVE_IMAGE"
     source_anchor: "SheepShaver/src/include/dev_ata.h"
     purpose: null

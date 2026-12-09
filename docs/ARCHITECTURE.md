@@ -179,16 +179,16 @@ share that controller and DBDMA engine (`dev_dbdma.cpp`), matching real Power Ma
 - **ATAPI optical DMA (`NS_M18_ATAPI_DMA`, default ON):** CD-ROM `PACKET` reads stream directly into
   physical guest RAM through DBDMA scatter-gather descriptors (physical bus addresses supplied by
   Mac OS `PrepareMemoryForIO`, compatible with both VM-off and Coherent VM-on).
-- **Fixed-disk Multiword DMA 0–2 (`NS_M18_ATA_DISK_DMA`, currently opt-in `=1`, default OFF pending
-  full clean-install write-verify soak):** When enabled, `IDENTIFY DEVICE` advertises MWDMA0–2
-  (words 49, 53, 63, 64–68), `SET FEATURES` accepts modes `0x20..0x22`, and `READ DMA`
-  (`0xC8`/`0xC9`) / `WRITE DMA` (`0xCA`/`0xCB`) move up to 128 KiB per command across DBDMA
-  scatter-gather chains with a single completion interrupt. `dev_dbdma.cpp` decodes Apple DBDMA
-  `reqCount == 0` as 65,536 bytes. To protect HFS+ volume integrity under VM-on scatter-gather,
-  `WRITE DMA` stages the entire command into a 128 KiB buffer and commits atomically via one
-  `file_write_sectors()` call only upon exact full transfer completion; any abort, `SRST`,
-  drive-select change, or reset discards uncommitted bytes cleanly. Shared-bus routing isolates
-  active ATAPI DMA and fixed-disk DMA strictly by selected device.
+- **Fixed-disk Multiword DMA 0–2 (`NS_M18_ATA_DISK_DMA`, default ON; `=0` PIO rollback):** Fixed
+  disks advertise MWDMA0–2 in `IDENTIFY DEVICE` (words 49, 53, 63, 64–68), accept `SET FEATURES`
+  modes `0x20..0x22`, and execute `READ DMA` (`0xC8`/`0xC9`) and `WRITE DMA` (`0xCA`/`0xCB`)
+  moving up to 128 KiB per command across DBDMA scatter-gather chains with a single completion
+  interrupt. `dev_dbdma.cpp` decodes Apple DBDMA `reqCount == 0` as 65,536 bytes. To protect HFS+
+  volume integrity under VM-on scatter-gather, `WRITE DMA` stages the entire command into a 128 KiB
+  buffer and commits atomically via one `file_write_sectors()` call only upon exact full transfer
+  completion; any abort, `SRST`, drive-select change, or reset discards uncommitted bytes cleanly.
+  Shared-bus routing isolates active ATAPI DMA and fixed-disk DMA strictly by selected device, and
+  DBDMA MMIO accesses serialize under `ATA_CORE99_BASE` (`DBDMA -> ATA -> OPENPIC` lock order).
 - **Guest partition driver requirement:** Disks initialized by Apple Drive Setup (or
   `sheep media create --preformat-from`) carry Apple's `Apple_Driver_ATA`, which negotiates MWDMA2
   automatically; synthetic disks carrying SheepShaver's `atadisk.s` remain on PIO (`0x20`/`0x30`)

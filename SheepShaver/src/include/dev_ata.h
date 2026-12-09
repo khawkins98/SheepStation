@@ -402,13 +402,13 @@ extern void AtaBindDmaKick(AtaDevice *d, void (*kick)(void *), void *opaque);
 extern int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved);
 extern int AtaAtapiDmaActive(const AtaDevice *d);
 
-// NS_M18_ATA_DISK_DMA (default OFF): fixed-disk Multiword DMA 0-2 prototype.
-// When enabled ("1"), fixed disks advertise MWDMA 0-2 in IDENTIFY, accept
-// SET FEATURES 0x03 MWDMA 0-2 / PIO 0-4, and execute READ/WRITE DMA
-// (0xC8-0xCB) through the KeyLargo ATA DBDMA channel. Unset or "0" is
-// byte-identical to PIO-only fixed disks.
+// NS_M18_ATA_DISK_DMA (default ON; "0" = PIO-only rollback): fixed-disk
+// Multiword DMA 0-2. When enabled (unset or "1"), fixed disks advertise MWDMA
+// 0-2 in IDENTIFY, accept SET FEATURES 0x03 MWDMA 0-2 / PIO 0-4, and execute
+// READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel. "0"
+// restores PIO-only fixed disks cleanly.
 #define ATA_ENV_DISK_DMA "NS_M18_ATA_DISK_DMA"
-#define ATA_DISK_DMA_DEFAULT 0
+#define ATA_DISK_DMA_DEFAULT 1
 /* Single source of truth for NS_M18_ATA_DISK_DMA policy shared by dev_ata.cpp
  * and openfirmware_ci.cpp (header-only so standalone OF-CI tests need no link
  * dependency on dev_ata.cpp). Only "1" or (when ATA_DISK_DMA_DEFAULT != 0)

@@ -20270,7 +20270,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "[ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on] "
 			        "(#2524; descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
 		if (ok && ata_disk_dma_on)
-			fprintf(stderr, "[ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA=1] "
+			fprintf(stderr, "[ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA on] "
 			        "(descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
 		if (ok && (ata_on || atapi_on) && ata_dbdma_bind_on)
 			fprintf(stderr, "[ATA-DBDMA] bound to guest RAM + dev_ata Data port "
@@ -21510,8 +21510,7 @@ static void *emul_func(void *arg)
 #if EMULATED_PPC
 		const ns_term_drain::CpuAction drain_action =
 		    term_drain.cpu_on_unwind([](const ns_term_drain::Result &res) {
-			    if (MachineProfileIsNewClassic())
-				    ns_ui_auth_owner_final();
+			    ns_ui_auth_owner_final();
 			    ready_for_signals = false;
 			    ns_term_dump_emit_receipt(res);
 			    exit(1);   // CPU quiesced before Quit() destroys RAM; atexit runs on CPU thread
@@ -21620,13 +21619,14 @@ static void *emul_func(void *arg)
 		break;
 	}
 
-	/* #2851 PK-8: newclassic's CPU loop has ended (guest POWERDOWN, or a host
-	 * quit); publish the UI-AUTH snapshot now, from the owner thread, because the
-	 * atexit reporter that asks for it runs after this thread stops polling and
-	 * would otherwise refuse with SNAPSHOT UNAVAILABLE. No-op unless NS_UI_AUTH=1. */
+	/* #2851 PK-8 + SDL3 worker thread: the CPU loop has ended (guest POWERDOWN,
+	 * or a host quit); publish the final UI-AUTH snapshot now, from the owner
+	 * thread, because on SDL3 builds (where emul_func runs on a dedicated CPU
+	 * worker thread joined by thread 0) and on New Classic, the atexit reporter
+	 * runs on thread 0 after this thread stops polling and would otherwise
+	 * time out with SNAPSHOT UNAVAILABLE. No-op unless NS_UI_AUTH=1. */
 #if EMULATED_PPC
-	if (MachineProfileIsNewClassic())
-		ns_ui_auth_owner_final();
+	ns_ui_auth_owner_final();
 #endif
 
 	// We're no longer ready to receive signals

@@ -615,6 +615,23 @@ Fixed-disk MWDMA cut ATA MMIO reads by **-99.98%** (`9.99M` → `1,918–1,966`)
 per-sector OpenPIC IRQs, removing **400k–575k NanoKernel KCalls (-27% to -35%)** and ~16–21B host
 retired instructions.
 
+### Mac OS 9.2.2 Clean Install + Same-PID Restart (2 GiB Drive Setup Disk, `7a52c22a`)
+
+Full end-to-end Mac OS 9.2.2 Universal clean install (`macos-922-uni.iso` → fresh 2 GiB
+`Apple_Driver_ATA` disk) + Startup Disk + same-PID Restart + Setup Assistant + authentic CUDA
+Powerdown, comparing PIO (`NS_M18_ATA_DISK_DMA=0`) vs. Multiword DMA (`NS_M18_ATA_DISK_DMA=1`, now
+default ON):
+
+| Metric | PIO (`=0`) | MWDMA (`=1`, default ON) | Delta |
+|---|---:|---:|---:|
+| Bytes written to host disk | `337,948,160 B` | **`337,948,160 B`** | Exact byte match |
+| Offline HFS+ counters (`fileCount`, `folderCount`, `freeBlocks`, `VM Storage`) | baseline | **all delta `0`** (`99.93%` of 657k written sectors identical) | Clean HFS+ |
+| Installer copy phase (wall / emulator CPU) | `81.97 s` / `46.62 s` | **`69.65 s` / `32.76 s`** | **`-15.0%` wall / `-29.7%` CPU** |
+| Gen 1 boot from fresh disk (wall / guest ticks) | `16.28 s` / `17.7 s` | **`14.52 s` / `15.1 s`** | **`-10.8%` wall** |
+| Total host insns retired (install + restart) | `1,289.66 B` | **`954.51 B`** | **`-26.0%`** (`-335.15 B`) |
+| Interpreter bridges / NanoKernel `sc` / `delivered_ext` | `110.10 M` / `1.45 M` / `1.90 M` | **`62.83 M` / `609.9 k` / `244.7 k`** | **`-42.9%` / `-58.0%` / `-87.1%`** |
+| ATA MMIO ops (Gen 0 install / Gen 1 boot) | `199.89 M` / `31.74 M` | **`959.6 k` / `215.7 k`** | **`-99.52%` / `-99.32%`** |
+
 ### iTunes 2.0.4 MP3 Encode (30 s AIFF → 160 kbps MP3) & AltiVec Fractal Carbon 1.3
 
 | Workload & configuration | Bridges | Host insns retired (CPU) | Wall / guest metric | Output parity |

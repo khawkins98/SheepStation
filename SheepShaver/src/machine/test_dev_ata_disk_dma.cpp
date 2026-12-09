@@ -251,11 +251,11 @@ static void fill_pattern(uint8_t *p, size_t len, uint32_t seed)
 
 static void test_flag_off_parity(void)
 {
-	// Env parsing: unset -> OFF, "0" -> OFF, refused value -> OFF, "1" -> ON.
+	// Env parsing: unset -> ON (default), "1" -> ON, "0" -> OFF, refused value -> OFF.
 	unsetenv(ATA_ENV_DISK_DMA);
-	CHECK(!AtaDiskDmaRequested());
+	CHECK(AtaDiskDmaRequested());
 	AtaReset(&g_dev, ATA_BASE, NULL);
-	CHECK(g_dev.disk_dma == 0);
+	CHECK(g_dev.disk_dma == 1);
 
 	setenv(ATA_ENV_DISK_DMA, "0", 1);
 	CHECK(!AtaDiskDmaRequested());
