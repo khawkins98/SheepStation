@@ -180,6 +180,7 @@
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
 #include "dev_ati_rage128_probe.h" // #331: ATI-only BAR2 traffic census
+#include "ati_r128_raster.h"       // shared 8/16/32 bpp span fill helpers
 #include "ati_pm4_host_renderer.h" // #888: optional decoded-PM4 host backend
 #include "../disk_repair.h"        // src/ (not src/include/) — quoted include, no -I.. in this build
 #include "../guest_ptr_bounds.h"   // #1179: guest_ptr_ok/guest_range_ok floor the RAMBase==0 null gap
@@ -10314,11 +10315,11 @@ struct AtiPixelLedgerWriter {
 	    uint32_t source_word = 0, uint32_t pixel_bytes = 4u)
 	    : kind(writer_kind), source_kind(sk), armed(false)
 	{
+		if (!ati_pixel_ledger_enabled() || !fb_aperture_mapped)
+			return;
 		memset(before, 0, sizeof(before));
 		memset(source, 0, sizeof(source));
 		memset(overlaps, 0, sizeof(overlaps));
-		if (!ati_pixel_ledger_enabled() || !fb_aperture_mapped)
-			return;
 		armed = true;
 		const uint8_t *vram = (const uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 		for (unsigned i = 0; i < 4; ++i) {
@@ -10449,14 +10450,12 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
-	for (uint32_t row = 0; row < height; ++row) {
-		uint8_t *pixel = dst + (uint64_t)row * pitch_bytes;
-		for (uint32_t column = 0; column < width; ++column, pixel += 4u) {
-			pixel[0] = 0u;
-			pixel[1] = (uint8_t)(color >> 16);
-			pixel[2] = (uint8_t)(color >> 8);
-			pixel[3] = (uint8_t)color;
-		}
+	const uint64_t total_pixels = (uint64_t)width * height;
+	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+		ati_r128_fill_span(dst, (uint32_t)total_pixels, 4u, color);
+	} else {
+		for (uint32_t row = 0; row < height; ++row)
+			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width, 4u, color);
 	}
 	pixel_ledger.accepted();
 	return true;
@@ -10489,16 +10488,14 @@ static bool ati_pm4_fill_any(void *, uint32_t byte_offset, uint32_t pitch_pixels
 	    "pm4-2d-fill-any", byte_offset, (uint32_t)pitch_bytes, bytes_per_pixel,
 	    x, y, width, height);
 	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
-	for (uint32_t row = 0; row < height; ++row) {
-		uint8_t *pixel = dst + (uint64_t)row * pitch_bytes;
-		if (bytes_per_pixel == 1u) {
-			memset(pixel, (int)(color & 0xffu), width);
-			continue;
-		}
-		for (uint32_t column = 0; column < width; ++column, pixel += 2u) {
-			pixel[0] = (uint8_t)(color >> 8);
-			pixel[1] = (uint8_t)color;
-		}
+	const uint32_t fill_color = bytes_per_pixel == 1u ? (color & 0xffu) : (color & 0xffffu);
+	const uint64_t total_pixels = (uint64_t)width * height;
+	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+		ati_r128_fill_span(dst, (uint32_t)total_pixels, bytes_per_pixel, fill_color);
+	} else {
+		for (uint32_t row = 0; row < height; ++row)
+			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width,
+			                   bytes_per_pixel, fill_color);
 	}
 	return true;
 }
@@ -10542,54 +10539,63 @@ static bool ati_pm4_default_hostdata(
 	const uint64_t staged_bytes = (uint64_t)(bottom - top) * row_bytes;
 	if (last > PCI_ATI_DISPLAY_APER_SIZE || staged_bytes > SIZE_MAX)
 		return false;
-	std::unique_ptr<uint8_t[]> staged(new (std::nothrow)
-	    uint8_t[(size_t)staged_bytes]);
-	if (!staged)
-		return false;
-	/* HOST_DATA_SWAP_16/32 canonicalizes each CP dword once. Stage every output
-	 * byte before touching VRAM, then copy only the explicit scissor intersection;
-	 * an allocation/bounds failure therefore cannot leave a persuasive half-menu. */
-	/* #2660: pixels are consumed from each host-data dword starting at its
-	 * least significant end (the card's little-endian pixel order), after the
-	 * DP_DATATYPE swap. For one 32-bit pixel per dword that is the whole word;
-	 * for 16 bpp it is the low half first and for 8 bpp the low byte first.
-	 * Taking the high half first, as this sink once did for every depth,
-	 * exchanged each pair of 16-bit pixels: measured as mirrored-pair text
-	 * in Thousands at 800x600. Each pixel is then stored big-endian, the
-	 * classic Mac VRAM order the native PixMap scans out. */
-	for (uint32_t y = top; y < bottom; ++y) {
-		for (uint32_t x = left; x < right; ++x) {
-			const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
-			const uint64_t source_byte = pixel_index * bytes_per_pixel;
-			const uint32_t value = ati_r100_swap_dword(
-			    words[source_byte / 4u], host_swap);
-			const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
-			const uint32_t pixel = bytes_per_pixel == 4u ? value
-			    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
-			    : (value >> shift) & 0xffu;
-			const uint64_t output_byte =
-			    ((uint64_t)(y - top) * (right - left) + (x - left)) *
-			        bytes_per_pixel;
-			for (uint32_t byte = 0u; byte < bytes_per_pixel; ++byte)
-				staged[output_byte + byte] = (uint8_t)(pixel >>
-				    ((bytes_per_pixel - 1u - byte) * 8u));
-		}
-	}
+	/* Gate heap staging and before/after FNV-1a readback hashing behind
+	 * diagnostic flags so normal 2D HOSTDATA blits copy directly into VRAM
+	 * after all bounds checks succeed. */
+	static const bool hostdata_readback_env =
+	    MachineEnvFlag("NS_M18_RAGE128PS_HOSTDATA_READBACK");
+	const bool verify_readback = hostdata_readback_env ||
+	    ati_pixel_ledger_enabled();
 	uint8_t *vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 	AtiRage128DefaultHostdataResult measured = {};
-	measured.expected_hash = measured.before_hash = measured.after_hash =
-	    UINT64_C(14695981039346656037);
-	measured.bytes_compared = staged_bytes;
-	for (uint32_t row = 0u; row < bottom - top; ++row) {
-		uint8_t *dst = vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
-		    (uint64_t)left * bytes_per_pixel;
-		const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
-		for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
-			measured.expected_hash ^= src[byte];
-			measured.expected_hash *= UINT64_C(1099511628211);
-			measured.before_hash ^= dst[byte];
-			measured.before_hash *= UINT64_C(1099511628211);
-			measured.bytes_changed += dst[byte] != src[byte] ? 1u : 0u;
+	std::unique_ptr<uint8_t[]> staged;
+	if (verify_readback) {
+		staged.reset(new (std::nothrow) uint8_t[(size_t)staged_bytes]);
+		if (!staged)
+			return false;
+		/* HOST_DATA_SWAP_16/32 canonicalizes each CP dword once. Stage every output
+		 * byte before touching VRAM, then copy only the explicit scissor intersection;
+		 * an allocation/bounds failure therefore cannot leave a persuasive half-menu. */
+		/* #2660: pixels are consumed from each host-data dword starting at its
+		 * least significant end (the card's little-endian pixel order), after the
+		 * DP_DATATYPE swap. For one 32-bit pixel per dword that is the whole word;
+		 * for 16 bpp it is the low half first and for 8 bpp the low byte first.
+		 * Taking the high half first, as this sink once did for every depth,
+		 * exchanged each pair of 16-bit pixels: measured as mirrored-pair text
+		 * in Thousands at 800x600. Each pixel is then stored big-endian, the
+		 * classic Mac VRAM order the native PixMap scans out. */
+		for (uint32_t y = top; y < bottom; ++y) {
+			for (uint32_t x = left; x < right; ++x) {
+				const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
+				const uint64_t source_byte = pixel_index * bytes_per_pixel;
+				const uint32_t value = ati_r100_swap_dword(
+				    words[source_byte / 4u], host_swap);
+				const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
+				const uint32_t pixel = bytes_per_pixel == 4u ? value
+				    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
+				    : (value >> shift) & 0xffu;
+				const uint64_t output_byte =
+				    ((uint64_t)(y - top) * (right - left) + (x - left)) *
+				        bytes_per_pixel;
+				for (uint32_t byte = 0u; byte < bytes_per_pixel; ++byte)
+					staged[output_byte + byte] = (uint8_t)(pixel >>
+					    ((bytes_per_pixel - 1u - byte) * 8u));
+			}
+		}
+		measured.expected_hash = measured.before_hash = measured.after_hash =
+		    UINT64_C(14695981039346656037);
+		measured.bytes_compared = staged_bytes;
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			uint8_t *dst = vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			    (uint64_t)left * bytes_per_pixel;
+			const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
+			for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
+				measured.expected_hash ^= src[byte];
+				measured.expected_hash *= UINT64_C(1099511628211);
+				measured.before_hash ^= dst[byte];
+				measured.before_hash *= UINT64_C(1099511628211);
+				measured.bytes_changed += dst[byte] != src[byte] ? 1u : 0u;
+			}
 		}
 	}
 	/* The Ps Finder path uses this default-destination packet family for menu
@@ -10606,26 +10612,60 @@ static bool ati_pm4_default_hostdata(
 	    dst_offset, (uint32_t)pitch_bytes, left, top,
 	    right - left, bottom - top, 0u, 0u, 0u, 0u, 0u,
 	    bytes_per_pixel);
-	for (uint32_t row = 0u; row < bottom - top; ++row)
-		memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
-		           (uint64_t)left * bytes_per_pixel,
-		       staged.get() + (uint64_t)row * row_bytes, (size_t)row_bytes);
-	for (uint32_t row = 0u; row < bottom - top; ++row) {
-		const uint8_t *dst = vram + dst_offset +
-		    (uint64_t)(top + row) * pitch_bytes + (uint64_t)left * bytes_per_pixel;
-		const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
-		for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
-			measured.after_hash ^= dst[byte];
-			measured.after_hash *= UINT64_C(1099511628211);
-			measured.mismatched_bytes += dst[byte] != src[byte] ? 1u : 0u;
+	if (verify_readback) {
+		for (uint32_t row = 0u; row < bottom - top; ++row)
+			memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			           (uint64_t)left * bytes_per_pixel,
+			       staged.get() + (uint64_t)row * row_bytes, (size_t)row_bytes);
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			const uint8_t *dst = vram + dst_offset +
+			    (uint64_t)(top + row) * pitch_bytes + (uint64_t)left * bytes_per_pixel;
+			const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
+			for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
+				measured.after_hash ^= dst[byte];
+				measured.after_hash *= UINT64_C(1099511628211);
+				measured.mismatched_bytes += dst[byte] != src[byte] ? 1u : 0u;
+			}
 		}
+	} else {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		/* host_swap == bytes_per_pixel / 2 is validated above: on a little-endian
+		 * host the swap + big-endian VRAM store is the identity on `(const uint8_t *)words`
+		 * for 8, 16, and 32 bpp. */
+		const uint8_t *src_bytes = (const uint8_t *)words;
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			const uint64_t src_off =
+			    ((uint64_t)(top + row - dst_y) * width + (left - dst_x)) *
+			    bytes_per_pixel;
+			memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			           (uint64_t)left * bytes_per_pixel,
+			       src_bytes + src_off, (size_t)row_bytes);
+		}
+#else
+		for (uint32_t y = top; y < bottom; ++y) {
+			uint8_t *dst = vram + dst_offset + (uint64_t)y * pitch_bytes +
+			    (uint64_t)left * bytes_per_pixel;
+			for (uint32_t x = left; x < right; ++x, dst += bytes_per_pixel) {
+				const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
+				const uint64_t source_byte = pixel_index * bytes_per_pixel;
+				const uint32_t value = ati_r100_swap_dword(
+				    words[source_byte / 4u], host_swap);
+				const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
+				const uint32_t pixel = bytes_per_pixel == 4u ? value
+				    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
+				    : (value >> shift) & 0xffu;
+				ati_r128_store_pixel(dst, bytes_per_pixel, pixel);
+			}
+		}
+#endif
 	}
 	*result = measured;
-	const bool accepted = measured.after_hash == measured.expected_hash &&
-	    measured.mismatched_bytes == 0u;
-	/* Only a successful immediate readback is an accepted device write. This
-	 * preserves the ledger's distinction between an attempted sink and bytes the
-	 * emulator actually committed. */
+	const bool accepted = !verify_readback ||
+	    (measured.after_hash == measured.expected_hash &&
+	     measured.mismatched_bytes == 0u);
+	/* Only a successful immediate readback is an accepted device write when
+	 * readback verification is armed; otherwise the bounds-validated VRAM copy
+	 * above commits directly. */
 	if (accepted)
 		pixel_ledger.accepted();
 	return accepted;
