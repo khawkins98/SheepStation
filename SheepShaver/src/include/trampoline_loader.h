@@ -55,17 +55,23 @@
 #define TRAMP_ROM_CHECKSUM_V0221 0xe20aa0d0u
 #define TRAMP_ROM_CHECKSUM_V0224 0xed26a1efu
 #define TRAMP_ROM_CHECKSUM_V0227 0xec86128eu
+#define TRAMP_ROM_CHECKSUM_V0227_881 0xec96aeb6u
 #define TRAMP_ROM_CHECKSUM_V0228 0xecc6f29au
+#define TRAMP_ROM_CHECKSUM_V0228_1021 0xecb73ad5u
 #define TRAMP_ROM_DECODED_SHA256_V0213 "6aaa3be0f4783c70b2690e6621e54d4eef5e0068598bd27e32f1c466dca2fcbb"
 #define TRAMP_ROM_DECODED_SHA256_V0221 "30015cda600dcb387ff6a87a226885dafc3b2f22ee90e8958443c115a3b76cf7"
 #define TRAMP_ROM_DECODED_SHA256_V0224 "8f38dceae5a81e307995ef33f9cfa435661eac5b13b6c9b5797a5d9f75880496"
 #define TRAMP_ROM_DECODED_SHA256_V0227 "0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8"
+#define TRAMP_ROM_DECODED_SHA256_V0227_881 "5a4a92ebc0d2fb65a9ff450f9a3e13fb7c6162eadf5fc873c85c83ad4d0227ee"
 #define TRAMP_ROM_DECODED_SHA256_V0228 "7d40a03654aadaec731e98ae797b219f613284cb54ac7722b6c03aaa3f9f6fb7"
+#define TRAMP_ROM_DECODED_SHA256_V0228_1021 "ec75f96093f4643b354879ac59ae75ab8b4e6956d1f6306e310932f49e1f0305"
 #define TRAMP_ROM_CONTAINER_MD5_V0213 "97fae52ee255e1dc98d50ed77042804c"
 #define TRAMP_ROM_CONTAINER_MD5_V0221 "5e9a959067e1261d19427f983dd10162"
 #define TRAMP_ROM_CONTAINER_MD5_V0224 "f97d43821fea307578697a64b1705f8b"
 #define TRAMP_ROM_CONTAINER_MD5_V0227 "66210b4f71df8a580eb175f52b9d0f88"
+#define TRAMP_ROM_CONTAINER_MD5_V0227_881 "fed4f785146d859d3c1b7fca42c07d9a"
 #define TRAMP_ROM_CONTAINER_MD5_V0228 "d69b40cf8fe0fa00c98c75dd41e888d4"
+#define TRAMP_ROM_CONTAINER_MD5_V0228_1021 "9dfbd3d5e43706ae44dfde03dd4ad6a0"
 #define TRAMP_ASSET_SIZE_V0213   74552u
 #define TRAMP_ASSET_SIZE_V0221   81112u
 #define TRAMP_ASSET_SIZE_V0224   94144u
@@ -83,9 +89,13 @@
 #define TRAMP_MIRROR_FNV1A64_V0224 0xef8d9b32a3076ca3ULL
 #define TRAMP_MIRROR_FNV1A64_V0227 0xea616d535c4d767dULL
 #define TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M 0xed65e7e1fe61c737ULL
+#define TRAMP_MIRROR_FNV1A64_V0227_881 0x190e275b5b9b620eULL
 #define TRAMP_MIRROR_FNV1A64_V0228 0x1c021a571a2b32a9ULL
 // Exact source/closed-plan derivation for the 512 MiB Coherent aperture profile.
 #define TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M 0xbc5ee7460a3b0a58ULL
+// Exact closed-plan postimages for MacOS9Lives 10.2.1 (NanoKernel v02.28).
+#define TRAMP_MIRROR_FNV1A64_V0228_1021 0xf8198f813de3d4ccULL
+#define TRAMP_MIRROR_FNV1A64_V0228_1021_COHERENT_512M 0x86ac395b257c4eadULL
 
 /* NanoKernel v02.21 (the Mac OS ROM shipped with Mac OS 9.1) uses the measured
  * launch geometry below. Its exact decoded/container/ELF identities and the
@@ -123,9 +133,15 @@ static inline uint64_t tramp_rom_identity_post_plan_mirror_fnv1a64(
 {
 	if (identity == NULL)
 		return 0;
-	if (coherent_512m)
-		return !experimental_128m_pmdt && identity->rom_checksum == TRAMP_ROM_CHECKSUM_V0228
-			? TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M : 0;
+	if (coherent_512m) {
+		if (experimental_128m_pmdt)
+			return 0;
+		if (identity->rom_checksum == TRAMP_ROM_CHECKSUM_V0228)
+			return TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M;
+		if (identity->rom_checksum == TRAMP_ROM_CHECKSUM_V0228_1021)
+			return TRAMP_MIRROR_FNV1A64_V0228_1021_COHERENT_512M;
+		return 0;
+	}
 	return experimental_128m_pmdt ?
 		identity->experimental_128m_pmdt_mirror_fnv1a64 :
 		identity->post_plan_mirror_fnv1a64;

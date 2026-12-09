@@ -364,16 +364,24 @@ int main(void)
 	const TrampRomIdentity *v21 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0221);
 	const TrampRomIdentity *v24 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0224);
 	const TrampRomIdentity *v27 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0227);
+	const TrampRomIdentity *v27_881 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0227_881);
 	const TrampRomIdentity *v28 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0228);
+	const TrampRomIdentity *v28_1021 = tramp_rom_identity_for_test(TRAMP_ROM_CHECKSUM_V0228_1021);
 	CHECK(v13 != NULL && strcmp(v13->family, "v02.13") == 0);
 	CHECK(v21 != NULL && strcmp(v21->family, "v02.21") == 0);
 	CHECK(v24 != NULL && strcmp(v24->family, "v02.24") == 0);
 	CHECK(v27 != NULL && strcmp(v27->family, "v02.27") == 0);
+	CHECK(v27_881 != NULL && strcmp(v27_881->family, "v02.27") == 0);
 	CHECK(v28 != NULL && strcmp(v28->family, "v02.28") == 0);
+	CHECK(v28_1021 != NULL && strcmp(v28_1021->family, "v02.28") == 0);
 	CHECK(strcmp(v13->rom_decoded_sha256, TRAMP_ROM_DECODED_SHA256_V0213) == 0);
 	CHECK(strcmp(v24->rom_decoded_sha256, TRAMP_ROM_DECODED_SHA256_V0224) == 0);
 	CHECK(strcmp(v27->rom_file_md5, TRAMP_ROM_CONTAINER_MD5_V0227) == 0);
+	CHECK(strcmp(v27_881->rom_decoded_sha256, TRAMP_ROM_DECODED_SHA256_V0227_881) == 0);
+	CHECK(strcmp(v27_881->rom_file_md5, TRAMP_ROM_CONTAINER_MD5_V0227_881) == 0);
 	CHECK(strcmp(v28->rom_decoded_sha256, TRAMP_ROM_DECODED_SHA256_V0228) == 0);
+	CHECK(strcmp(v28_1021->rom_decoded_sha256, TRAMP_ROM_DECODED_SHA256_V0228_1021) == 0);
+	CHECK(strcmp(v28_1021->rom_file_md5, TRAMP_ROM_CONTAINER_MD5_V0228_1021) == 0);
 	CHECK(v13->trampoline_size == TRAMP_ASSET_SIZE_V0213);
 	CHECK(v13->trampoline_fnv1a64 == TRAMP_ASSET_FNV1A64_V0213);
 	CHECK(v13->post_plan_mirror_fnv1a64 == TRAMP_MIRROR_FNV1A64_V0213);
@@ -401,10 +409,28 @@ int main(void)
 	      TRAMP_MIRROR_FNV1A64_V0227);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27, true) ==
 	      TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M);
+	CHECK(v27_881->trampoline_size == TRAMP_ASSET_SIZE_V0227);
+	CHECK(v27_881->trampoline_fnv1a64 == TRAMP_ASSET_FNV1A64_V0227);
+	CHECK(v27_881->post_plan_mirror_fnv1a64 == TRAMP_MIRROR_FNV1A64_V0227_881);
+	CHECK(v27_881->experimental_128m_pmdt_mirror_fnv1a64 == 0);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27_881, false) ==
+	      TRAMP_MIRROR_FNV1A64_V0227_881);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27_881, true) == 0);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27_881, false, true) == 0);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28, true) == 0);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28, false, true) ==
 	      TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28, true, true) == 0);
+	CHECK(v28_1021->trampoline_size == TRAMP_ASSET_SIZE_V0228);
+	CHECK(v28_1021->trampoline_fnv1a64 == TRAMP_ASSET_FNV1A64_V0228);
+	CHECK(v28_1021->post_plan_mirror_fnv1a64 == TRAMP_MIRROR_FNV1A64_V0228_1021);
+	CHECK(v28_1021->experimental_128m_pmdt_mirror_fnv1a64 == 0);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28_1021, false) ==
+	      TRAMP_MIRROR_FNV1A64_V0228_1021);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28_1021, true) == 0);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28_1021, false, true) ==
+	      TRAMP_MIRROR_FNV1A64_V0228_1021_COHERENT_512M);
+	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v28_1021, true, true) == 0);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(v27, false, true) == 0);
 	CHECK(tramp_rom_identity_post_plan_mirror_fnv1a64(NULL, true) == 0);
 	CHECK(v28->trampoline_size == TRAMP_ASSET_SIZE_V0228);
@@ -452,18 +478,26 @@ int main(void)
 	CHECK(TrampolineLoaderBindRomIdentity(
 		decoded_rom, ROM_DECODE_SIZE, rom_container, rom_len) == exact);
 	CHECK(TrampolineLoaderActiveRomIsExactV0227() ==
-	      (selected_checksum == TRAMP_ROM_CHECKSUM_V0227));
+	      (selected_checksum == TRAMP_ROM_CHECKSUM_V0227 ||
+	       selected_checksum == TRAMP_ROM_CHECKSUM_V0227_881));
 	/* #1151: the v02.24 row carries the same exact-identity authority, and the
-	 * two are mutually exclusive -- no ROM may claim both families. */
+	 * families are mutually exclusive -- no ROM may claim more than one family. */
 	CHECK(TrampolineLoaderActiveRomIsExactV0224() ==
 	      (selected_checksum == TRAMP_ROM_CHECKSUM_V0224));
+	CHECK(TrampolineLoaderActiveRomIsExactV0228() ==
+	      (selected_checksum == TRAMP_ROM_CHECKSUM_V0228 ||
+	       selected_checksum == TRAMP_ROM_CHECKSUM_V0228_1021));
 	CHECK(!(TrampolineLoaderActiveRomIsExactV0224() &&
 	        TrampolineLoaderActiveRomIsExactV0227()));
+	CHECK(!(TrampolineLoaderActiveRomIsExactV0228() &&
+	        (TrampolineLoaderActiveRomIsExactV0224() ||
+	         TrampolineLoaderActiveRomIsExactV0227())));
 	/* A failed full-image admission clears the active row. A prior v02.27 bind
 	 * cannot leak authority across a second boot or malformed input. */
 	CHECK(TrampolineLoaderBindRomIdentity(NULL, 0, NULL, 0) == NULL);
 	CHECK(!TrampolineLoaderActiveRomIsExactV0227());
 	CHECK(!TrampolineLoaderActiveRomIsExactV0224());
+	CHECK(!TrampolineLoaderActiveRomIsExactV0228());
 	CHECK(TrampolineLoaderBindRomIdentity(
 		decoded_rom, ROM_DECODE_SIZE, rom_container, rom_len) == exact);
 	uint32_t prcl_off = 0, prcl_size = 0;
@@ -545,7 +579,10 @@ int main(void)
 	CHECK(tramp_asset_matches_rom_identity(selected, asset, len));
 	CHECK(!tramp_asset_matches_rom_identity(NULL, asset, len));
 	CHECK(!tramp_asset_matches_rom_identity(selected, asset, len - 1));
-	if (selected_checksum == TRAMP_ROM_CHECKSUM_V0228) {
+	const bool is_v0228 =
+		selected_checksum == TRAMP_ROM_CHECKSUM_V0228 ||
+		selected_checksum == TRAMP_ROM_CHECKSUM_V0228_1021;
+	if (is_v0228) {
 		CHECK(!tramp_asset_matches_rom_identity(v27, asset, len));
 	} else {
 		CHECK(!tramp_asset_matches_rom_identity(v28, asset, len));
@@ -576,10 +613,10 @@ int main(void)
 	CHECK(exec != NULL);
 	const uint32_t expected_data_filesz = selected_checksum == TRAMP_ROM_CHECKSUM_V0213 ?
 		0x5438u : (selected_checksum == TRAMP_ROM_CHECKSUM_V0221 ? 0x5bd8u :
-		 (selected_checksum == TRAMP_ROM_CHECKSUM_V0228 ? 0x6c08u : TRAMP_DATA_FILESZ));
+		 (is_v0228 ? 0x6c08u : TRAMP_DATA_FILESZ));
 	const uint32_t expected_data_memsz = selected_checksum == TRAMP_ROM_CHECKSUM_V0213 ?
 		0x164e8u : (selected_checksum == TRAMP_ROM_CHECKSUM_V0221 ? 0x17200u :
-		 (selected_checksum == TRAMP_ROM_CHECKSUM_V0228 ? 0x19968u : TRAMP_DATA_MEMSZ));
+		 (is_v0228 ? 0x19968u : TRAMP_DATA_MEMSZ));
 	const uint32_t expected_exec_filesz = selected_checksum == TRAMP_ROM_CHECKSUM_V0213 ?
 		0xcd78u : (selected_checksum == TRAMP_ROM_CHECKSUM_V0221 ? 0xdfd8u :
 		 TRAMP_EXEC_FILESZ);

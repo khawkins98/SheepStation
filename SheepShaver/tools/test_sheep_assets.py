@@ -541,6 +541,60 @@ class SizeCandidateSearch(unittest.TestCase):
         self.assertFalse(assets.gates_supported_path(
             assets.AssetSpec(name="x", tier=assets.TIER_SUPPORTED, optional=True)))
 
+    def test_override_assets_admitted_only_via_explicit_env(self):
+        primary = b"PRIMARY_ROM_BYTES"
+        sibling = b"SIBLING_ROM_BYTES_1021"
+        manifest = write(self.root / "override.toml", f"""
+version = 1
+[defaults]
+md5_max_bytes = 1048576
+
+[assets.rom-primary]
+filename = "primary.rom"
+env = ["SHEEP_TEST_OVERRIDE_PRIMARY"]
+size = {len(primary)}
+md5 = "{hashlib.md5(primary).hexdigest()}"
+override_assets = ["rom-sibling"]
+
+[assets.rom-sibling]
+filename = "sibling.rom"
+size = {len(sibling)}
+md5 = "{hashlib.md5(sibling).hexdigest()}"
+""".encode())
+        repo_assets = self.root / "repo-assets"
+        user_cfg = self.root / "user.toml"
+        sib_file = write(self.root / "sibling.rom", sibling)
+        prev = os.environ.pop("SHEEP_TEST_OVERRIDE_PRIMARY", None)
+        try:
+            # Explicit env override accepts declared sibling identity cleanly.
+            os.environ["SHEEP_TEST_OVERRIDE_PRIMARY"] = str(sib_file)
+            res = assets.resolve_all(["rom-primary"], manifest_path=manifest,
+                                     user_config_path=user_cfg, repo_assets_dir=repo_assets)["rom-primary"]
+            self.assertTrue(res.ok)
+            self.assertEqual(res.source, assets.SOURCE_ENV)
+            self.assertEqual(res.path, sib_file)
+
+            # Staged file with sibling bytes is NOT accepted without explicit env.
+            os.environ.pop("SHEEP_TEST_OVERRIDE_PRIMARY", None)
+            write(repo_assets / "primary.rom", sibling)
+            res2 = assets.resolve_all(["rom-primary"], manifest_path=manifest,
+                                      user_config_path=user_cfg, repo_assets_dir=repo_assets)["rom-primary"]
+            self.assertFalse(res2.ok)
+            self.assertEqual(res2.source, assets.SOURCE_REPO)
+        finally:
+            if prev is None:
+                os.environ.pop("SHEEP_TEST_OVERRIDE_PRIMARY", None)
+            else:
+                os.environ["SHEEP_TEST_OVERRIDE_PRIMARY"] = prev
+
+        bad_manifest = write(self.root / "bad_override.toml", b"""
+version = 1
+[assets.rom-primary]
+override_assets = ["rom-does-not-exist"]
+""")
+        with self.assertRaises(assets.ManifestError):
+            assets.load_manifest(bad_manifest)
+
 
 if __name__ == "__main__":
     unittest.main()

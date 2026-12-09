@@ -10,8 +10,8 @@ You are responsible for having the right to use the software you supply.
 
 ## The accepted image
 
-SheepStation, bare `sheep boot` and `make e2e` are built and tested against one image, the
-logical asset `iso-922` in [`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml):
+SheepStation, bare `sheep boot` and `make e2e` are built and CI-tested against one gold-standard
+image, the logical asset `iso-922` in [`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml):
 
 | Property | Value |
 |---|---|
@@ -21,7 +21,12 @@ logical asset `iso-922` in [`SheepShaver/tools/assets.toml`](../SheepShaver/tool
 | Staging name | `assets/macos-922-universal.iso` (repository root), or set `NS_SHEEP_ISO_922` |
 | ROM inside | `Mac OS ROM`, NanoKernel v02.28 family: 2,782,462 bytes, MD5 `d69b40cf8fe0fa00c98c75dd41e888d4` (asset `rom-newworld-922`) |
 
-**No separate ROM is needed.** The tools read the v02.28 ROM from the installer.
+**No separate ROM is needed.** The tools read the `v02.28` ROM from the installer. Other admitted
+Mac OS 9.2 ROM variants — including Mac OS ROM `10.2.1` (`v02.28`, used by MacOS9Lives "Unsupported
+G4s") and `v02.27` 9.2.2 discs (`9.0.1` / `8.8.1`, via `sheep boot --optical` or manual ROM
+selection) — appear to work just as well for booting, though the universal 9.2.2 image above remains
+the gold standard tested end-to-end (full `Mac OS Install`, native NVRAM, and VM-on). See
+[`SUPPORTED-ROMS.md`](newworld-boot/SUPPORTED-ROMS.md) for the exact admitted ROM table.
 
 ### Other Mac OS 9 installers and the driver-update correction
 
@@ -66,9 +71,16 @@ software-preservation archives, for example the
 particular download. Uploads of the same disc can differ byte for byte, so **check the MD5
 above before use**, or at least confirm the ROM identity with `rom-from-media.py --info`.
 
-Watch for modified community builds. The **2013 "MacOS9Lives" edition** of the 9.2.2 Universal
-disc carries a different, later Mac OS ROM and is not the accepted image. Automatic ROM selection
-refuses it.
+Watch for compressed downloads and modified community builds:
+
+- **Compressed archives (`.zip`, `.7z`, `.rar`, `.sit`, etc.):** Extract the archive first and
+  select the `.iso`, `.toast`, `.cdr`, or `.dmg` image inside. SheepStation refuses compressed
+  archives with a reminder to unpack them.
+- **Modified community builds:** The **MacOS9Lives "Unsupported G4s"** 9.2.2 image carries Mac OS
+  ROM `10.2.1` (MD5 `9dfbd3d5e43706ae44dfde03dd4ad6a0`), which shares the exact `v02.28` NanoKernel
+  and is admitted for booting, **but** it installs via Drive Setup + Apple Software Restore rather
+  than `Mac OS Install` and is not the pinned golden-path image. Other modified builds carrying
+  unrecognized ROMs are refused by automatic ROM selection.
 
 Whether a particular copy is licensed for your use depends on where it came from; that
 judgement is yours. The project takes no position on any third-party site.

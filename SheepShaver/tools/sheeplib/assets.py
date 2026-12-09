@@ -85,6 +85,10 @@ class AssetSpec:
     # maintainer disks) and is reported as optional, never as a boot blocker. Default advanced,
     # so a newly declared asset cannot silently start blocking newcomers.
     tier: str = "advanced"
+    # Additional exact sibling assets admitted ONLY when passed via an explicit env override
+    # (never via staged/legacy/cache/derive_from fallback). Keeps default universal v02.28
+    # resolution unchanged while allowing explicit v02.28 sibling ROMs through shared profiles.
+    override_assets: tuple[str, ...] = ()
 
 
 TIER_SUPPORTED = "supported"
@@ -207,6 +211,7 @@ def load_manifest(path: Path | None = None) -> tuple[dict[str, AssetSpec], int]:
             optional=bool(body.get("optional", False)),
             derive_from=str(body.get("derive_from", "")),
             tier=str(body.get("tier", TIER_ADVANCED)),
+            override_assets=tuple(body.get("override_assets", ())),
         )
     if not specs:
         raise ManifestError(f"asset manifest declares no [assets.*] entries: {path}")
@@ -217,6 +222,10 @@ def load_manifest(path: Path | None = None) -> tuple[dict[str, AssetSpec], int]:
         if spec.derive_from and spec.derive_from not in specs:
             raise ManifestError(f"asset '{spec.name}' derives from undeclared asset "
                                 f"'{spec.derive_from}' in {path}")
+        for alt in spec.override_assets:
+            if alt not in specs:
+                raise ManifestError(f"asset '{spec.name}' allows undeclared override asset "
+                                    f"'{alt}' in {path}")
     return specs, md5_max
 
 
@@ -319,6 +328,12 @@ def resolve(name: str, *, specs: dict[str, AssetSpec] | None = None, md5_max: in
     for cand, source in _candidates(spec, user_paths, repo_assets_dir):
         if cand.is_file():
             problems, md5_checked = _check_identity(spec, cand, md5_max, deep)
+            if problems and source == SOURCE_ENV and spec.override_assets:
+                for alt_name in spec.override_assets:
+                    alt_problems, alt_md5 = _check_identity(specs[alt_name], cand, md5_max, deep)
+                    if not alt_problems:
+                        problems, md5_checked = [], alt_md5
+                        break
             return Resolution(spec=spec, path=cand, source=source,
                               problems=problems, md5_checked=md5_checked)
         if source == SOURCE_ENV:

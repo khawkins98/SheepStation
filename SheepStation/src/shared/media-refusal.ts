@@ -65,16 +65,16 @@ export function describeMediaRefusal(raw: unknown, context: "installer" | "impor
     };
   }
 
-  // rom_media._identity / identify: the disc boots, but its Mac OS ROM is not the one 9.2.2
-  // ships. In practice that is another Mac OS version, a machine-specific restore CD, or a
-  // modified 9.2.2 build (MacOS9Lives carries a later ROM; docs/INSTALLER-MEDIA.md).
+  // rom_media._identity / identify: the disc boots, but its Mac OS ROM is not one the fresh
+  // 9.2.2 flow admits (e.g. another Mac OS version, a machine-specific restore CD, or an
+  // unrecognized modified build; docs/INSTALLER-MEDIA.md).
   if (/Unsupported or ambiguous NewWorld ROM|Unsupported installer ROM|not yet qualified for/i.test(mechanism)) {
     return {
-      headline: "This disc image is not the universal Mac OS 9.2.2 installer.",
+      headline: "This disc image is not a supported Mac OS 9.2.2 installer.",
       guidance:
-        "Its Mac OS ROM is a different version, which usually means another Mac OS release "
-        + "(such as 8.6, 9.0.4 or 9.1), a CD made for one specific Mac model, or a modified "
-        + `9.2.2 build such as the 2013 "MacOS9Lives" edition. ${WANT_922}`,
+        "Its Mac OS ROM is an unsupported or older version, which usually means another Mac OS release "
+        + "(such as 8.6, 9.0.4, 9.1 or 9.2.1), a CD made for one specific Mac model, or an unrecognized "
+        + `modified build. ${WANT_922}`,
       mechanism,
       linkGuide: true,
     };
@@ -124,6 +124,22 @@ export function describeMediaRefusal(raw: unknown, context: "installer" | "impor
         + "library folder. Check folder permissions and try again.",
       mechanism,
       linkGuide: false,
+    };
+  }
+
+  // rom_media.extract: archive magic bytes (ZIP, 7z, RAR, StuffIt, tar, gzip, bzip2, XZ).
+  // Users often download a Mac OS 9.2.2 CD wrapped in a .zip or .7z and pick it directly.
+  if (/\barchive,\s+not a disk image\b/i.test(mechanism)) {
+    const isTar = /\btar archive\b/i.test(mechanism);
+    return {
+      headline: isTar
+        ? "This file is an archive, not a disc image."
+        : "This file is a compressed archive, not a disc image.",
+      guidance:
+        "Extract the archive first (double-click it in Finder, or use an archive utility for .7z, .rar or .sit files), "
+        + "then choose the Mac OS 9.2.2 disc image inside (.iso, .toast, .cdr or .dmg).",
+      mechanism,
+      linkGuide: true,
     };
   }
 

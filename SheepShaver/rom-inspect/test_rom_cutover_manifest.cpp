@@ -66,7 +66,8 @@ int main(int argc,char **argv)
    RomCompatProfile p;p.ram_size=0x08000000;p.experimental_128m_pmdt=true;
    ok=check(rom,container,identity,p,"experimental-128M")&&ok;
   }
-  if(identity->rom_checksum==TRAMP_ROM_CHECKSUM_V0228){
+  if(identity->rom_checksum==TRAMP_ROM_CHECKSUM_V0228 ||
+     identity->rom_checksum==TRAMP_ROM_CHECKSUM_V0228_1021){
    const uint32_t capacities[]={0x04000000,0x08000000,0x20000000};
    for(uint32_t capacity:capacities){
     RomCompatProfile p;p.ram_size=capacity;p.coherent_guest_pagemap=true;

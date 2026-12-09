@@ -4099,7 +4099,13 @@ static inline RomCompatibilityPlan rom_compat_build_stage2_slice4(
 			const uint32_t expected = v0213 ? versioned_sites[i].v0213_offset :
 				(v0221 ? versioned_sites[i].v0221_offset :
 				 (v24 ? versioned_sites[i].v24_offset : versioned_sites[i].later_offset));
-			if (site == NULL || site->offset != expected)
+			/* ROM 8.8.1 carries the exact v02.27 NanoKernel with the earlier
+			 * 68k ADB completion offset (0x0097e2); keep v02.28 pinned to 0x0098a2. */
+			const bool v0227_881_adb =
+				nk_version_word == 0x0227000c &&
+				strcmp(versioned_sites[i].name, "adb-native-completion") == 0 &&
+				site != NULL && site->offset == 0x0097e2;
+			if (site == NULL || (site->offset != expected && !v0227_881_adb))
 				versioned_sites_valid = false;
 		}
 		if (cafpm_target == NULL || strcmp(cafpm_target, expected_cafpm) != 0 ||
@@ -4434,14 +4440,20 @@ inline RomCompatibilityPlan rom_compat_build_stage2_slice6(
 	}
 
 	const RomCompatSite *completion = rom_compat_named_site(sites, "adb-native-completion");
-	const bool v24 = completion != NULL && completion->offset == 0x97e2;
+	const RomCompatSite *v2p = rom_compat_named_site(sites, "nk-virt2phys");
+	const bool v24 = completion != NULL && completion->offset == 0x97e2 &&
+		(v2p == NULL || v2p->offset == 0x314440);
 	const bool later = completion != NULL && completion->offset == 0x98a2;
+	/* ROM 8.8.1 pairs the exact v02.27 NanoKernel (nk-virt2phys=0x314420)
+	 * with the earlier 68k ADB completion veneer at 0x97e2. */
+	const bool v27_adb97e2 = completion != NULL && completion->offset == 0x97e2 &&
+		v2p != NULL && v2p->offset == 0x314420;
 	const RomCompatSite *trampoline = rom_compat_named_site(sites, "trampoline-elf");
 	const char *trampoline_schema = trampoline == NULL ? NULL :
 		rom_compat_named_fact(*trampoline, "schema");
 	const bool v28 = later && trampoline_schema != NULL &&
 		strcmp(trampoline_schema, "v02.28") == 0;
-	const bool v27 = later && trampoline_schema != NULL &&
+	const bool v27 = (later || v27_adb97e2) && trampoline_schema != NULL &&
 		strcmp(trampoline_schema, "v02.24/v02.27") == 0;
 	const bool v0213 = completion != NULL && completion->offset == 0x10b96 &&
 		trampoline_schema != NULL && strcmp(trampoline_schema, "v02.13") == 0;
@@ -5735,7 +5747,11 @@ static inline bool rom_compat_coherent_ram_mirror_manifest_matches(
 {
     const RomCompatProfile &profile = plan.profile_snapshot();
     const std::vector<uint8_t> &source = plan.decoded_source_snapshot();
-    if (!identity || identity->rom_checksum != TRAMP_ROM_CHECKSUM_V0228 ||
+    const bool admitted_v0228 = identity &&
+        strcmp(identity->family, "v02.28") == 0 &&
+        (identity->rom_checksum == TRAMP_ROM_CHECKSUM_V0228 ||
+         identity->rom_checksum == TRAMP_ROM_CHECKSUM_V0228_1021);
+    if (!admitted_v0228 ||
         !plan.complete() || !plan.trusted_for_private_apply() || source.size() != 0x400000)
         return false;
     std::vector<uint8_t> mirror(source.begin() + 0x300000, source.end());
@@ -5756,10 +5772,12 @@ static inline bool rom_compat_coherent_ram_mirror_manifest_matches(
     if (!actual || actual != plan.expected_high_memory_mirror_fnv1a64()) return false;
     // Retain the original independently derived 512 MiB pin as a regression
     // constraint; new capacities use the same three-field contract, not new pins.
+    const uint64_t expected_512m =
+        tramp_rom_identity_post_plan_mirror_fnv1a64(identity, false, true);
     if (profile.ram_size == 0x20000000u &&
-        actual != TRAMP_MIRROR_FNV1A64_V0228_COHERENT_512M) return false;
+        (!expected_512m || actual != expected_512m)) return false;
     return rom_compat_normalize_coherent_ram_mirror(mirror, plan.sites(), profile) &&
-        rom_compat_fnv1a64(mirror.data(), mirror.size()) == TRAMP_MIRROR_FNV1A64_V0228;
+        rom_compat_fnv1a64(mirror.data(), mirror.size()) == identity->post_plan_mirror_fnv1a64;
 }
 
 // Production cutover and owned-ROM regression use the same exact postimage

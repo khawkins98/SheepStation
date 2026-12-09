@@ -32,8 +32,11 @@ ROM file: SheepStation reads the ROM from the installer and checks it before cre
 - **If you own the CD**, image it with Disk Utility (File → New Image → Image from the CD, Format
   "DVD/CD master") and choose the resulting `.cdr` file.
 - **If you download a copy**, software-preservation archives often list it as "Mac OS 9.2.2
-  Universal". Copies differ, so check yours. The 2013 "MacOS9Lives" edition and CDs made for one
-  specific Mac model carry a different ROM and are refused.
+  Universal" (extract `.zip`/`.7z` archives first). The universal 9.2.2 image is the gold standard
+  and our automated test target; other admitted Mac OS 9.2 ROM variants (such as the MacOS9Lives
+  "Unsupported G4s" `10.2.1` disc, which installs via Drive Setup + Apple Software Restore, and
+  `v02.27` 9.2.2 discs via CLI or manual ROM selection) also work well, while unrecognized or
+  corrupted builds are refused.
 
 You are responsible for having the right to use the software you supply. The
 [installer guide](https://github.com/khawkins98/sheepstation/blob/main/docs/INSTALLER-MEDIA.md)
