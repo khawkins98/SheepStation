@@ -160,6 +160,7 @@ import { shouldResendMenuState } from "./shared/menu-sync.ts";
 import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
 import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
+import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
 import { hardwareSummary, renderHardwarePage } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
@@ -3567,6 +3568,7 @@ function bindEvents() {
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
         "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
         "setting-host-3d-backend": ["host_3d_backend", (v) => v === "cpu" ? "cpu" : "auto"],
+        "setting-disk-transfer-mode": ["disk_transfer_mode", normalizeDiskTransferMode],
         "setting-auto_confirm_repair": ["auto_confirm_repair", (v) => v],
         "setting-init_grab": ["init_grab", (v) => v],
         "setting-mousewheelmode": ["mousewheelmode", (v) => v],

@@ -216,6 +216,12 @@ pub struct VmProfile {
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_3d_backend: Option<String>,
+    /// Per-Mac NewWorld KeyLargo ATA/ATAPI transfer mode (Settings -> Advanced -> Storage bus):
+    /// None ("auto") defers to the emulator defaults; Some("dma") sets NS_M18_ATA_DISK_DMA=1
+    /// and NS_M18_ATAPI_DMA=1; Some("cd-dma") sets disk PIO + CD DMA; Some("pio") forces PIO
+    /// on both hard disk and optical drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_transfer_mode: Option<String>,
     // None inherits the emulator's own default (on). Only an explicit Some(false) opt-out is
     // pushed into the launch env, so every existing VM config keeps working with no migration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2830,6 +2836,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         r100_graphics: false,
         graphics_policy_version: 1,
         host_3d_backend: None,
+        disk_transfer_mode: None,
         auto_confirm_repair: None,
         guest_virtual_memory: None,
         system_architecture: None,
@@ -3063,6 +3070,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         r100_graphics: false,
         graphics_policy_version: 1,
         host_3d_backend: None,
+        disk_transfer_mode: None,
         auto_confirm_repair: None,
         guest_virtual_memory: None,
         system_architecture: None,
@@ -3917,6 +3925,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
         host_3d_backend: source.host_3d_backend.clone(),
+        disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
         // Hardware intent, like the adapter above: a copy of a Mac runs the same way.
         guest_virtual_memory: source.guest_virtual_memory,
@@ -5879,6 +5888,7 @@ mod tests {
             r100_graphics: false,
             graphics_policy_version: 1,
             host_3d_backend: None,
+            disk_transfer_mode: None,
             auto_confirm_repair: None,
             guest_virtual_memory: None,
             system_architecture: None,

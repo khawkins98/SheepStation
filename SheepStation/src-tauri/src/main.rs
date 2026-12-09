@@ -269,6 +269,44 @@ fn apply_host_3d_backend_env(
     }
 }
 
+const ATA_DISK_DMA_ENV: &str = "NS_M18_ATA_DISK_DMA";
+const ATAPI_DMA_ENV: &str = "NS_M18_ATAPI_DMA";
+
+fn apply_disk_transfer_mode_env(
+    newworld_ata: bool,
+    mode: Option<&str>,
+    env_vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    // Manifest choice owns both ATA/ATAPI DMA switches so stale overlays cannot diverge
+    // from Mac Settings. Old World and New Classic launches scrub both keys cleanly.
+    env_vars.remove(ATA_DISK_DMA_ENV);
+    env_vars.remove(ATAPI_DMA_ENV);
+    if !newworld_ata {
+        return Ok(());
+    }
+    match mode {
+        None | Some("auto") => Ok(()),
+        Some("dma") => {
+            env_vars.insert(ATA_DISK_DMA_ENV.to_string(), "1".to_string());
+            env_vars.insert(ATAPI_DMA_ENV.to_string(), "1".to_string());
+            Ok(())
+        }
+        Some("cd-dma") => {
+            env_vars.insert(ATA_DISK_DMA_ENV.to_string(), "0".to_string());
+            env_vars.insert(ATAPI_DMA_ENV.to_string(), "1".to_string());
+            Ok(())
+        }
+        Some("pio") => {
+            env_vars.insert(ATA_DISK_DMA_ENV.to_string(), "0".to_string());
+            env_vars.insert(ATAPI_DMA_ENV.to_string(), "0".to_string());
+            Ok(())
+        }
+        Some(value) => Err(format!(
+            "Invalid disk transfer mode '{value}'; expected 'auto', 'dma', 'cd-dma', or 'pio'."
+        )),
+    }
+}
+
 const ROM_SELECTION_KEYS: &[&str] = &[
     "NS_SHEEP_ROM_NEWWORLD_921", "NS_SHEEP_ROM_NEWWORLD", "NS_SHEEP_ROM_NEWWORLD_922",
 ];
@@ -4131,6 +4169,30 @@ fn update_vm_setting_for_state(
         }
         return vm::update_metadata(id, |vm| vm.host_3d_backend = backend.clone());
     }
+    if key == "disk_transfer_mode" {
+        let mode = match value {
+            "auto" => None,
+            "dma" | "cd-dma" | "pio" => Some(value.to_string()),
+            _ => {
+                return Err(
+                    "Disk transfer mode must be 'auto', 'dma', 'cd-dma', or 'pio'.".to_string(),
+                )
+            }
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing its disk transfer mode.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        let profile = vm::get_profile(id)?;
+        if profile.machine_target != "newworld" {
+            return Err(
+                "Disk transfer mode is available only for New World Macs using the KeyLargo ATA bus."
+                    .to_string(),
+            );
+        }
+        return vm::update_metadata(id, |vm| vm.disk_transfer_mode = mode.clone());
+    }
     if key == "ati_graphics" {
         let enabled = match value {
             "true" => true,
@@ -4900,6 +4962,11 @@ fn spawn_vm(
         apply_host_3d_backend_env(
             profile.machine_target == "newworld" && profile.ati_graphics,
             profile.host_3d_backend.as_deref(),
+            &mut resolved_env_vars,
+        )?;
+        apply_disk_transfer_mode_env(
+            profile.machine_target == "newworld",
+            profile.disk_transfer_mode.as_deref(),
             &mut resolved_env_vars,
         )?;
         apply_guest_vm_env(
@@ -11798,6 +11865,43 @@ mod main_tests {
         apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "400");
         apply_vm_setting_policy(&mut pf, "newworld", "cpuclock", "0");
         assert!(crate::prefs::PrefsFile::parse(&pf.serialize()).get_all("cpuclock").is_empty());
+    }
+
+    #[test]
+    fn disk_transfer_mode_env_maps_all_modes_and_scrubs_stale_overlays() {
+        let mut vars = HashMap::new();
+        vars.insert(super::ATA_DISK_DMA_ENV.to_string(), "1".to_string());
+        vars.insert(super::ATAPI_DMA_ENV.to_string(), "0".to_string());
+        vars.insert("NS_JIT_VERIFY".to_string(), "1".to_string());
+
+        // Automatic (None / Some("auto")) scrubs both keys so emulator defaults apply.
+        super::apply_disk_transfer_mode_env(true, None, &mut vars).unwrap();
+        assert!(!vars.contains_key(super::ATA_DISK_DMA_ENV));
+        assert!(!vars.contains_key(super::ATAPI_DMA_ENV));
+        assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
+
+        // Full DMA sets both fixed-disk MWDMA and ATAPI CD-ROM DMA to 1.
+        super::apply_disk_transfer_mode_env(true, Some("dma"), &mut vars).unwrap();
+        assert_eq!(vars.get(super::ATA_DISK_DMA_ENV).map(String::as_str), Some("1"));
+        assert_eq!(vars.get(super::ATAPI_DMA_ENV).map(String::as_str), Some("1"));
+
+        // Mixed CD-ROM DMA sets disk PIO (0) and CD-ROM DMA (1).
+        super::apply_disk_transfer_mode_env(true, Some("cd-dma"), &mut vars).unwrap();
+        assert_eq!(vars.get(super::ATA_DISK_DMA_ENV).map(String::as_str), Some("0"));
+        assert_eq!(vars.get(super::ATAPI_DMA_ENV).map(String::as_str), Some("1"));
+
+        // Compatibility PIO forces both to 0.
+        super::apply_disk_transfer_mode_env(true, Some("pio"), &mut vars).unwrap();
+        assert_eq!(vars.get(super::ATA_DISK_DMA_ENV).map(String::as_str), Some("0"));
+        assert_eq!(vars.get(super::ATAPI_DMA_ENV).map(String::as_str), Some("0"));
+
+        // Old World / New Classic scrubs both keys regardless of stored mode.
+        super::apply_disk_transfer_mode_env(false, Some("dma"), &mut vars).unwrap();
+        assert!(!vars.contains_key(super::ATA_DISK_DMA_ENV));
+        assert!(!vars.contains_key(super::ATAPI_DMA_ENV));
+
+        // Unknown values fail closed.
+        assert!(super::apply_disk_transfer_mode_env(true, Some("udma66"), &mut vars).is_err());
     }
 
     #[test]
