@@ -1697,15 +1697,19 @@ void ns_rpc_emit_focus_changed(bool focused) {
 	});
 }
 
-void ns_rpc_emit_menu_action(const char *action) {
+bool ns_rpc_emit_guest_menu_action(const char *action) {
 	if (!ns_rpc_running.load(std::memory_order_acquire) ||
 	    ns_rpc_subscriber_count.load(std::memory_order_acquire) <= 0)
-		return;
+		return false;
 	const std::string escaped = ns_json_escape_str(action ? action : "");
-	ns_rpc_enqueue_event([&escaped](uint64_t seq) {
+	return ns_rpc_enqueue_event([&escaped](uint64_t seq) {
 		return "{\"event\":\"menu_action\",\"seq\":" + std::to_string(seq) +
 		       ",\"action\":\"" + escaped + "\"}";
 	});
+}
+
+void ns_rpc_emit_menu_action(const char *action) {
+	(void)ns_rpc_emit_guest_menu_action(action);
 }
 
 static rpc_method_descriptor_t ns_rpc_methods[] = {

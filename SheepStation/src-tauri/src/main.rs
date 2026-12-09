@@ -1883,8 +1883,8 @@ fn run_sheep_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, St
     parse_last_json_line(&stdout, &command_desc)
 }
 
-#[derive(Default)]
-struct StageOperations(Mutex<HashMap<String, StageOperation>>);
+#[derive(Default, Clone)]
+struct StageOperations(Arc<Mutex<HashMap<String, StageOperation>>>);
 
 struct StageOperation {
     pgid: Option<i32>,
@@ -2010,11 +2010,17 @@ struct StageProgress {
     phase: String,
     completed: Option<u64>,
     total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_total: Option<u64>,
 }
 
 fn parse_stage_progress(line: &str) -> Option<StageProgress> {
     let json = line.strip_prefix("SHEEP_PROGRESS ")?;
-    let progress: StageProgress = serde_json::from_str(json).ok()?;
+    let mut progress: StageProgress = serde_json::from_str(json).ok()?;
     // Unknown versions and impossible counters fail closed as indeterminate.
     // Passing them through would let a malformed producer manufacture >100% UI.
     if progress.version != 1 || progress.total == Some(0)
@@ -2022,12 +2028,24 @@ fn parse_stage_progress(line: &str) -> Option<StageProgress> {
     {
         return None;
     }
+    if progress.item.as_deref().map(str::trim).is_some_and(str::is_empty) {
+        progress.item = None;
+    }
+    let valid_item_bounds = match (progress.item_index, progress.item_total) {
+        (None, None) => true,
+        (Some(index), Some(total)) => index >= 1 && total >= 1 && index <= total,
+        _ => false,
+    };
+    if !valid_item_bounds {
+        progress.item_index = None;
+        progress.item_total = None;
+    }
     Some(progress)
 }
 
 fn run_sheep_operation<T: serde::de::DeserializeOwned>(
     window: tauri::WebviewWindow,
-    operations: State<StageOperations>,
+    operations: StageOperations,
     operation_id: String,
     args: Vec<String>,
 ) -> Result<T, String> {
@@ -2101,6 +2119,22 @@ fn run_sheep_operation<T: serde::de::DeserializeOwned>(
     parse_last_json_line(&stdout, &command_desc)
 }
 
+/// Run a cancellable `sheep` staging/fetch subprocess on Tokio's blocking pool so the
+/// Tauri/AppKit main thread never blocks (blocking on the main thread freezes WKWebView
+/// painting, triggers the macOS beachball, and starves `cancel_software_operation`).
+async fn run_sheep_operation_async<T: serde::de::DeserializeOwned + Send + 'static>(
+    window: tauri::WebviewWindow,
+    operations: StageOperations,
+    operation_id: String,
+    args: Vec<String>,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_sheep_operation(window, operations, operation_id, args)
+    })
+    .await
+    .map_err(|e| format!("software operation worker failed: {e}"))?
+}
+
 #[tauri::command]
 fn cancel_software_operation(operation_id: String, operations: State<StageOperations>) -> Result<bool, String> {
     #[cfg(feature = "ui-test")]
@@ -2122,15 +2156,15 @@ fn cancel_software_operation(operation_id: String, operations: State<StageOperat
 }
 
 #[tauri::command]
-fn stage_software(window: tauri::WebviewWindow, operations: State<StageOperations>,
-                  operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
+async fn stage_software(window: tauri::WebviewWindow, operations: State<'_, StageOperations>,
+                        operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
     // `volume_name`, when given, is forwarded as `sheep stage --volume-name` so the disc
     // that lands on the guest's desktop is stamped with the same name the app displays
     // (the catalogue entry's title, or the dropped/picked file's name) instead of always
     // falling back to the content-hash cache filename -- see shared/disc-titles.ts on the
     // JS side, which is the single place that decides what name a title resolves to.
-    run_sheep_operation(window, operations, operation_id,
-        stage_software_args(path, volume_name, &staged_cache_dir()))
+    let args = stage_software_args(path, volume_name, &staged_cache_dir());
+    run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
 /// `sheep stage` arguments. #3712: always name the cache this app reports and clears
@@ -2151,6 +2185,61 @@ fn catalog_resolve_args(id: String, cache_dir: &Path) -> Vec<String> {
          "--cache-dir".into(), cache_dir.to_string_lossy().into_owned()]
 }
 
+/// `sheep classic-software stage` arguments; same cache rule as `stage_software_args` (#3712).
+/// Passing the verified Guest Tools template lets `sheep` copy the Classic Mac OS installer
+/// directly onto the staged disc; omitting it in a dev checkout lets `sheep` fall back to
+/// auto-discovering `GetClassicSoftware.bin`.
+fn classic_software_stage_args(
+    ids: Vec<String>,
+    cache_dir: &Path,
+    template: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec!["classic-software".into(), "stage".into()];
+    if !ids.is_empty() {
+        args.push("--ids".into());
+        args.extend(ids);
+    }
+    args.extend([
+        "--cache-dir".into(),
+        cache_dir.to_string_lossy().into_owned(),
+    ]);
+    if let Some(template_path) = template {
+        args.extend([
+            "--guest-tools-template".into(),
+            template_path.to_string_lossy().into_owned(),
+        ]);
+    }
+    args.extend([
+        "--volume-name".into(),
+        "Classic Software".into(),
+        "--json".into(),
+        "--progress-json".into(),
+    ]);
+    args
+}
+
+fn validate_classic_software_ids(ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
+        return Err("Choose at least one Classic Software item to prepare.".into());
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClassicSoftwareEntry {
+    id: String,
+    title: String,
+    kind: String,
+    credit: String,
+    description: String,
+    default_selected: bool,
+    license: String,
+    size_bytes: Option<u64>,
+    source: String,
+    url: String,
+    selectable: bool,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CatalogEntry {
     id: String,
@@ -2168,8 +2257,38 @@ enum CatalogResolution {
 }
 
 #[tauri::command]
-fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
-    run_sheep_json(&["catalog", "list", "--json"])
+async fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| run_sheep_json(&["catalog", "list", "--json"]))
+        .await
+        .map_err(|e| format!("could not list catalog: {e}"))?
+}
+
+#[tauri::command]
+async fn list_classic_software() -> Result<Vec<ClassicSoftwareEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| run_sheep_json(&["classic-software", "list", "--json"]))
+        .await
+        .map_err(|e| format!("could not list classic software: {e}"))?
+}
+
+#[tauri::command]
+async fn stage_classic_software(
+    window: tauri::WebviewWindow,
+    operations: State<'_, StageOperations>,
+    operation_id: String,
+    ids: Vec<String>,
+) -> Result<StagedMedia, String> {
+    validate_classic_software_ids(&ids)?;
+    let ops = operations.inner().clone();
+    let cache_dir = staged_cache_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Fail closed if a Guest Tools bundle is present but corrupted or tampered; only proceed
+        // without a template when no bundle directory exists at all (`Ok(None)`).
+        let template = guest_tools::locate_template_image()?;
+        let args = classic_software_stage_args(ids, &cache_dir, template.as_deref());
+        run_sheep_operation(window, ops, operation_id, args)
+    })
+    .await
+    .map_err(|e| format!("could not stage classic software: {e}"))?
 }
 
 /// #2207: the host-wide board of emulator runs (`sheep runs --json`, schema sheep-runs/1),
@@ -2191,10 +2310,10 @@ async fn list_host_runs() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<StageOperations>,
-                         operation_id: String, id: String) -> Result<CatalogResolution, String> {
-    run_sheep_operation(window, operations, operation_id,
-        catalog_resolve_args(id, &staged_cache_dir()))
+async fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<'_, StageOperations>,
+                               operation_id: String, id: String) -> Result<CatalogResolution, String> {
+    let args = catalog_resolve_args(id, &staged_cache_dir());
+    run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
 #[tauri::command]
@@ -2403,6 +2522,11 @@ fn insert_guest_tools(id: String, state: State<AppState>) -> Result<VmProfile, S
         current.rom_selection.as_ref(),
     )?;
     vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
+}
+
+#[tauri::command]
+fn set_guest_tools_prompt_dismissed(id: String, dismissed: bool) -> Result<VmProfile, String> {
+    vm::set_guest_tools_prompt_dismissed(&id, dismissed)
 }
 
 /// Build or reuse this host's disc from the shipped bundle (shared by the command and the
@@ -2897,6 +3021,118 @@ fn attach_library_volume(
     )
 }
 
+/// Mount a staged Classic Software HFS+ image as a read-only, session-only `#1012` `.Disk`
+/// volume so it coexists directly beside SheepStation Guest Tools in the optical drive.
+/// Runs off the Tauri/AppKit main thread (`spawn_blocking`) because volume detach/attach
+/// RPCs can block up to `VOLUME_RPC_TIMEOUT` on the guest Process Manager idle seam.
+fn attach_classic_software_volume_impl(
+    state: &AppState,
+    id: &str,
+    source_path: &str,
+    label: &str,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(state, id, |storage_lock| {
+        let is_running = state
+            .running
+            .lock()
+            .map(|running| running.contains_key(id))
+            .unwrap_or(false);
+        if !is_running {
+            return Err("This Mac is not running.".to_string());
+        }
+
+        let prior_profile = vm::get_profile(id)?;
+        let prior_paths: HashSet<String> = prior_profile
+            .writable_volumes
+            .iter()
+            .map(|volume| volume.path.clone())
+            .collect();
+        let stale_candidates: Vec<String> = prior_profile
+            .writable_volumes
+            .iter()
+            .filter(|volume| {
+                volume.kind == vm::WRITABLE_VOLUME_LIBRARY
+                    && volume.session_only
+                    && volume.read_only
+                    && volume.label == label
+            })
+            .map(|volume| volume.path.clone())
+            .collect();
+
+        let (_, record) = vm::materialize_writable_image_with_lock(
+            id,
+            source_path,
+            vm::WRITABLE_VOLUME_LIBRARY,
+            label,
+            true,
+            true,
+            storage_lock,
+        )?;
+        let newly_materialized = !prior_paths.contains(&record.path);
+
+        // Best-effort detach and prune any prior idle session-only Classic Software volume
+        // with the same label so repeated runs in one session stay tidy on the desktop.
+        for old_path in stale_candidates {
+            if old_path == record.path {
+                continue;
+            }
+            if let Ok(detached) = detach_writable_volume_for_state(id, &old_path, state) {
+                if detached.ok {
+                    let _ = vm::remove_session_only_volume_with_lock(id, &old_path, storage_lock);
+                }
+            }
+        }
+
+        let attached = attach_recorded_volume(state, id, &record);
+        let cleanup_new = || {
+            if newly_materialized {
+                let _ = vm::remove_session_only_volume_with_lock(id, &record.path, storage_lock);
+            }
+        };
+        match attached {
+            Ok(res) if res.outcome == "offline" => {
+                cleanup_new();
+                Err("This Mac stopped before Classic Software could mount.".to_string())
+            }
+            Ok(res) if !res.ok => {
+                cleanup_new();
+                Ok(res)
+            }
+            Ok(res) => {
+                let still_running = state
+                    .running
+                    .lock()
+                    .map(|running| running.contains_key(id))
+                    .unwrap_or(false);
+                if !still_running {
+                    let _ = vm::prune_session_only_volumes_with_lock(id, storage_lock);
+                    return Err("This Mac stopped before Classic Software could mount.".to_string());
+                }
+                Ok(res)
+            }
+            Err(err) => {
+                cleanup_new();
+                Err(err)
+            }
+        }
+    })
+}
+
+#[tauri::command]
+async fn attach_classic_software_volume(
+    id: String,
+    source_path: String,
+    label: String,
+    app: tauri::AppHandle,
+) -> Result<volumes::VolumeActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        attach_classic_software_volume_impl(&state, &id, &source_path, &label)
+    })
+    .await
+    .map_err(|e| format!("could not attach Classic Software volume: {e}"))?
+}
+
 fn attach_local_writable_volume_for_state(
     id: &str,
     source_path: &str,
@@ -2995,7 +3231,7 @@ fn attach_writable_volume(
                 .to_string(),
         );
     }
-    if !record.attach_at_start {
+    if !record.session_only && !record.attach_at_start {
         record.attach_at_start = true;
         vm::replace_writable_volume(&id, &record)?;
     }
@@ -8247,11 +8483,48 @@ mod main_tests {
             r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":2,"total":4}"#)
             .unwrap();
         assert_eq!(valid.total, Some(4));
+        assert_eq!(valid.item, None);
+        assert_eq!(valid.item_index, None);
+        assert_eq!(valid.item_total, None);
+        let with_item = super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":2,"total":4,"item":"Audion 3.0.2","itemIndex":2,"itemTotal":4}"#)
+            .unwrap();
+        assert_eq!(with_item.item.as_deref(), Some("Audion 3.0.2"));
+        assert_eq!(with_item.item_index, Some(2));
+        assert_eq!(with_item.item_total, Some(4));
+        let bad_item_bounds = super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"verify","completed":null,"total":null,"item":"   ","itemIndex":5,"itemTotal":4}"#)
+            .unwrap();
+        assert_eq!(bad_item_bounds.item, None);
+        assert_eq!(bad_item_bounds.item_index, None);
+        assert_eq!(bad_item_bounds.item_total, None);
         assert!(super::parse_stage_progress(
             r#"SHEEP_PROGRESS {"version":2,"phase":"fetch","completed":2,"total":4}"#).is_none());
         assert!(super::parse_stage_progress(
             r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":5,"total":4}"#).is_none());
         assert!(super::parse_stage_progress("human stderr").is_none());
+    }
+
+    #[test]
+    fn stage_operations_clone_shares_cancellation_state_across_worker_threads() {
+        let operations = super::StageOperations::default();
+        let worker_ops = operations.clone();
+        super::begin_stage_operation(&operations, "async-stage").unwrap();
+        let claimed = std::thread::spawn(move || {
+            super::claim_stage_child(&worker_ops, "async-stage", 7777).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(claimed);
+        let mut signalled = Vec::new();
+        assert!(super::request_stage_cancellation(
+            &operations,
+            "async-stage",
+            |pgid| { signalled.push(pgid); Ok(()) },
+        ).unwrap());
+        assert_eq!(signalled, vec![7777]);
+        super::release_stage_child(&operations, "async-stage", 7777).unwrap();
+        super::finish_stage_operation(&operations, "async-stage").unwrap();
     }
 
     #[test]
@@ -13959,16 +14232,20 @@ macro_rules! silicon_sheep_invoke_handler {
             close_software_cancellation,
             finish_software_operation,
             list_catalog,
+            list_classic_software,
+            stage_classic_software,
             list_host_runs,
             resolve_catalog_entry,
             insert_runtime_optical,
             eject_runtime_optical,
             guest_tools_status,
             insert_guest_tools,
+            set_guest_tools_prompt_dismissed,
             get_writable_volumes,
             resolve_writable_volume_path,
             create_work_disk,
             attach_library_volume,
+            attach_classic_software_volume,
             attach_local_writable_volume,
             attach_writable_volume,
             detach_writable_volume,
@@ -14703,6 +14980,64 @@ mod tests {
             let at = resolve.iter().position(|a| a == "--cache-dir").expect("--cache-dir");
             assert_eq!(resolve[at + 1], cache.to_string_lossy());
         });
+    }
+
+    #[test]
+    fn test_classic_software_stage_args_and_validation() {
+        let cache = Path::new("/tmp/staged-cache");
+        let template = Path::new("/tmp/guest-tools/sheepstation-guest-tools-template.img");
+
+        let with_template = classic_software_stage_args(
+            vec!["graphicconverter".into(), "stuffit".into()],
+            cache,
+            Some(template),
+        );
+        assert_eq!(
+            with_template,
+            vec![
+                "classic-software",
+                "stage",
+                "--ids",
+                "graphicconverter",
+                "stuffit",
+                "--cache-dir",
+                "/tmp/staged-cache",
+                "--guest-tools-template",
+                "/tmp/guest-tools/sheepstation-guest-tools-template.img",
+                "--volume-name",
+                "Classic Software",
+                "--json",
+                "--progress-json",
+            ]
+        );
+
+        let without_template = classic_software_stage_args(
+            vec!["graphicconverter".into()],
+            cache,
+            None,
+        );
+        assert_eq!(
+            without_template,
+            vec![
+                "classic-software",
+                "stage",
+                "--ids",
+                "graphicconverter",
+                "--cache-dir",
+                "/tmp/staged-cache",
+                "--volume-name",
+                "Classic Software",
+                "--json",
+                "--progress-json",
+            ]
+        );
+        assert!(!without_template.iter().any(|a| a == "--guest-tools-template"));
+
+        let empty_ids = classic_software_stage_args(vec![], cache, None);
+        assert!(!empty_ids.iter().any(|a| a == "--ids"));
+        assert!(validate_classic_software_ids(&[]).is_err());
+        assert!(validate_classic_software_ids(&["   ".into()]).is_err());
+        assert!(validate_classic_software_ids(&["graphicconverter".into()]).is_ok());
     }
 
     // #3712: for a normal launch the cache is unchanged -- the same folder `sheep stage` used by

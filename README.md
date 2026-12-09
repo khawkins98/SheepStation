@@ -127,8 +127,9 @@ cd ../..  # now in SheepShaver/
 make build
 ```
 
-> Add `--with-sheepssl` to `./configure` if you want the opt-in HTTPS bridge on a local engine
-> build (fetches and builds pinned static GnuTLS; see
+> On macOS, `./configure` enables the SheepSSL HTTPS bridge (`--with-sheepssl`) by default
+> (reusing or building the pinned static GnuTLS stack under
+> `~/Library/Caches/SheepStation/sheepssl-deps/`; pass `--without-sheepssl` to omit it, and see
 > [`SheepShaver/src/sheepssl/README.md`](SheepShaver/src/sheepssl/README.md)). Re-run `autogen.sh`
 > and `configure` whenever `configure.ac` or a `Makefile.in` changes (remove
 > `SheepShaver/src/Unix/obj` first). For `ns-ccache`, `--media`, and direct vs. slot diagnostics,

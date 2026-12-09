@@ -17,12 +17,14 @@ void ns_rpc_exit_server(void);
 
 // Thread-safe reverse event emitters (SDL3/main/redraw -> subscribed Tauri
 // event-stream peer). No-op when the server is stopped or no peer subscribed.
-// ns_rpc_emit_close_requested returns true iff queued to >= 1 active EventSubscriber.
+// ns_rpc_emit_close_requested and ns_rpc_emit_guest_menu_action return true
+// iff queued to >= 1 active EventSubscriber.
 bool ns_rpc_emit_close_requested(void);
 void ns_rpc_emit_resize_requested(int width, int height);
 void ns_rpc_emit_files_dropped(const char *const *paths, size_t count);
 void ns_rpc_emit_focus_changed(bool focused);
 void ns_rpc_emit_menu_action(const char *action);
+bool ns_rpc_emit_guest_menu_action(const char *action);
 
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size);
 int ns_runtime_optical_eject(char *status, size_t status_size);

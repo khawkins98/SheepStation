@@ -39,3 +39,18 @@ add_guest_tool(SetupGuestTools
 add_guest_tool(OpenStartPage
     open_start_page.c
     open_start_page.r)
+
+add_guest_tool(GetClassicSoftware
+    get_classic_software.c
+    classic_software_copy.c
+    get_classic_software.r)
+target_link_libraries(GetClassicSoftware NavigationLib)
+
+add_guest_tool(SystemPreset
+    system_preset.c
+    system_preset.r)
+
+add_guest_tool(DesktopSetup
+    desktop_setup.c
+    desktop_setup.r)
+target_link_libraries(DesktopSetup ObjectSupportLib)

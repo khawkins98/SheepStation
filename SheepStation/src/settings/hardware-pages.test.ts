@@ -85,7 +85,15 @@ describe("focused hardware editors", () => {
   });
   it("keeps installer-only optical profiles on their existing recovery route", () => {
     expect(page("optical")).not.toContain('data-action="insert-runtime-optical"');
+    expect(page("optical")).not.toContain('data-action="show-catalog"');
+    expect(page("optical")).not.toContain('data-action="show-classic-software"');
     expect(page("optical")).toContain('data-section="system-disk"');
+    const installed: VmProfile = { ...mac, storage_topology: "native-separate-v1",
+      newworld_boot_role: "installed", system_disk: "/managed/system.dsk", disk_paths: ["/managed/system.dsk"] };
+    const opticalHtml = renderHardwarePage(installed, false, "optical", context);
+    expect(opticalHtml).toContain('data-action="show-catalog"');
+    expect(opticalHtml).toContain("Software Library…");
+    expect(opticalHtml).not.toContain('data-action="show-classic-software"');
   });
   it("puts managed disk operations on their owning pages and preserves runtime locks", () => {
     const installed: VmProfile = { ...mac, storage_topology: "native-separate-v1",

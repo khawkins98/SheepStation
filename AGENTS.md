@@ -109,8 +109,8 @@ prints `SCREEN-VERDICT-DSERR:` — if that says `unmeasured`, this warning still
 ## 5. Measuring and claiming
 
 [`docs/dev/HOW-WE-WORK.md`](docs/dev/HOW-WE-WORK.md) is binding (fresh builds, arm naming,
-in-band witnesses, oracle-first differentials, no-forging, one-PR-one-claim). PR protocol and
-preflight live in [`CONTRIBUTING.md`](CONTRIBUTING.md#required-pr-protocol). Update every stale
+in-band witnesses, oracle-first differentials, no-forging, one coherent outcome per landing PR).
+PR protocol and preflight live in [`CONTRIBUTING.md`](CONTRIBUTING.md#required-pr-protocol). Update every stale
 claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 [`docs/dev/FALSIFICATION-LEDGER.md`](docs/dev/FALSIFICATION-LEDGER.md) and
 [`docs/newworld-boot/ADDRESS-CODEX.md`](docs/newworld-boot/ADDRESS-CODEX.md).

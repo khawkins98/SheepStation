@@ -671,9 +671,11 @@ setup steps read from `Guest Tools Index`:
   - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **Shared Folder Helper**,
     and **Guest System Report**. The wizard launches the tool, waits cooperatively while you answer
     its dialogs, and advances automatically as soon as that tool quits.
-  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate** and **Network
-    Check**. The wizard launches the tool and waits at a prompt so you can complete browser
-    certificate dialogs or adjust **TCP/IP** before choosing **Next** (or stopping the wizard).
+  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate**, **Network
+    Check**, **Desktop Setup**, **System Preset**, and **Get Classic Software**. The wizard launches
+    the tool and waits at a prompt so you can complete browser certificate dialogs, adjust
+    **TCP/IP**, personalize your Desktop, preview or apply extension presets, or choose and copy
+    classic software before choosing **Next** (or stopping the wizard).
 - When the selected steps finish, **Setup Guest Tools** shows a summary of which components ran and
   which were skipped or failed.
 
@@ -692,7 +694,10 @@ directly.
 | **Set Time Zone** | Reads the host-generated `Host Time Zone` file (`SHEEPSTATION-TIMEZONE/1`), compares your Mac's current setting with the host's GMT offset and Daylight Saving Time, and updates `WriteLocation` (preserving latitude/longitude) on confirmation. | Checked (`run`) |
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
 | **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
+| **Desktop Setup** | Personalizes your Mac OS 9 Desktop: creates a `Classic Mac Links` Desktop folder of native Internet Location shortcuts (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, SheepStation, and SheepStation Secure Web), reversibly moves stock Mac OS 9 Desktop aliases (`Register with Apple`, `Browse the Internet`, `Mail`, `QuickTime Player`) into `Unused Desktop Items`, and installs four SheepStation artworks into `System Folder:Appearance:Desktop Pictures:` while setting your chosen wallpaper via Appearance. | Unchecked (`interactive`) |
 | **Guest System Report** | Read-only diagnostic tool that writes `SheepStation System Report.txt` (`SimpleText`) on your Desktop after confirmation, recording Mac OS version, machine type, Virtual Memory/RAM, display mode, Open Transport IP/DNS, mounted volumes, and time zone GMT offset/DST. | Unchecked (`run`) |
+| **System Preset** | Reversibly disables unused Mac OS 9 services for a single-user Mac (Multiple Users, USB Printer Sharing, and unused iTunes portable device drivers), previewing every file before moving active items to `(Disabled)` folders and recording moved items in `System Folder:Preferences:SheepStation Preset Snapshot`. Credited to Mac OS 9 Lives contributors DieHard and macTron. | Unchecked (`interactive`) |
+| **Get Classic Software** | Copies selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes (`System Folder:Appearance:Theme Files:`) to Mac OS 9. For a 1-click flow without swapping discs, choose **Devices → Optical Drive → Software Library…** in SheepStation: the host downloads and prepares your selections and inserts a single self-contained Classic Software disc containing both this app and the payload (works with SheepSSL off). Advanced users can also stage/prepare on the host (`sheep classic-software stage` / `prepare`) or open a payload folder via **Choose Folder**. | Unchecked (`interactive`) |
 
 ### Guest Tools updates
 
@@ -722,7 +727,14 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
 - **Shared Folder Helper:** drag any `Unix` alias from your Desktop or `System Folder:Apple Menu
   Items` to the Trash; to disconnect the shared folder itself, clear **Shared Folders** in **Mac
   Settings** while the Mac is stopped.
+- **Desktop Setup:** open **Desktop Setup** and click **Restore Tidied** to move stock Desktop
+  aliases back out of `Unused Desktop Items`; drag `Classic Mac Links` to the Trash to remove the
+  link folder; or switch or clear the Desktop picture in **Apple menu → Control Panels → Appearance
+  → Desktop**.
 - **Guest System Report:** drag `SheepStation System Report.txt` from your Desktop to the Trash.
+- **System Preset:** open **System Preset** and click **Restore Snapshot** to move every recorded
+  item still in `(Disabled)` back to its active folder (then restart Mac OS 9), or re-enable any
+  item individually in **Apple menu → Control Panels → Extensions Manager**.
 
 ## Performance
 

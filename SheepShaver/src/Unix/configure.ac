@@ -786,11 +786,13 @@ if [[ -n "$CAN_SLIRP" ]]; then
 fi
 AC_SUBST(SLIRP_SRCS)
 
-dnl SheepSSL legacy-TLS bridge in slirp (#3719, #3725 step 2). Opt-in at build
-dnl time, and off at run time unless the `sheepssl` pref or NS_SHEEPSSL says
-dnl otherwise. Without this option nothing below is compiled or linked except
-dnl the pure policy unit (SHEEPSSL_POLICY_SRCS), which only lets a default build
-dnl print "state=off reason=not-built" when someone asks for SheepSSL.
+dnl SheepSSL (#3725, #3757): legacy-TLS bridge inside slirp for classic Mac OS
+dnl browsers. Enabled by default on macOS builds with slirp (use
+dnl --without-sheepssl to omit); disabled by default on non-macOS hosts where
+dnl Network.framework is absent. Without this option nothing below is compiled
+dnl or linked except the pure policy unit (SHEEPSSL_POLICY_SRCS), which lets a
+dnl --without-sheepssl build print "state=off reason=not-built" when someone
+dnl asks for SheepSSL.
 dnl
 dnl Licence (recorded in README.md and #3740): GnuTLS and libtasn1 are taken
 dnl under LGPL-2.1-or-later, gmp and nettle under their GPL-2.0-or-later
@@ -798,41 +800,59 @@ dnl options, so a --with-sheepssl emulator stays GPL-2.0-or-later. Nothing here
 dnl may link OpenSSL (Apache-2.0 is GPLv2-incompatible).
 AC_ARG_WITH(sheepssl,
   AS_HELP_STRING([--with-sheepssl@<:@=PREFIX@:>@],
-    [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=no@:>@]),
-  [WANT_SHEEPSSL=$withval], [WANT_SHEEPSSL=no])
+    [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=yes on macOS with slirp@:>@]),
+  [WANT_SHEEPSSL=$withval], [WANT_SHEEPSSL=auto])
 SHEEPSSL_POLICY_SRCS="../sheepssl/sheepssl_policy.cpp"
 SHEEPSSL_SRCS=""
 SHEEPSSL_CPPFLAGS=""
 SHEEPSSL_LIBS=""
-if [[ "x$WANT_SHEEPSSL" != "xno" ]]; then
+if test "x$WANT_SHEEPSSL" = "xauto"; then
+  case "$host_os" in
+  darwin*)
+    if test -n "$CAN_SLIRP"; then
+      WANT_SHEEPSSL=yes
+    else
+      WANT_SHEEPSSL=no
+    fi
+    ;;
+  *)
+    WANT_SHEEPSSL=no
+    ;;
+  esac
+fi
+if test "x$WANT_SHEEPSSL" != "xno"; then
   case "$host_os" in
   darwin*) ;;
   *) AC_MSG_ERROR([--with-sheepssl needs macOS: the bridge's upstream side is Network.framework]) ;;
   esac
-  if [[ -z "$CAN_SLIRP" ]]; then
+  if test -z "$CAN_SLIRP"; then
     AC_MSG_ERROR([--with-sheepssl needs the slirp backend, which this host cannot build])
   fi
   SHEEPSSL_DEPS_ROOT="${SHEEPSSL_DEPS_ROOT:-$HOME/Library/Caches/SheepStation/sheepssl-deps}"
-  if [[ "x$WANT_SHEEPSSL" = "xyes" ]]; then
+  if test "x$WANT_SHEEPSSL" = "xyes"; then
     SHEEPSSL_PREFIX="$SHEEPSSL_DEPS_ROOT/gnutls-3.8.14-p1"
   else
     SHEEPSSL_PREFIX="$WANT_SHEEPSSL"
   fi
-  sheepssl_expected=`sh ../sheepssl/build-gnutls.sh --expected-stamp`
+  sheepssl_expected=`sh "$srcdir/../sheepssl/build-gnutls.sh" --expected-stamp`
   sheepssl_stamp="$SHEEPSSL_PREFIX/share/sheepssl-deps.stamp"
-  if [[ ! -f "$sheepssl_stamp" && "x$WANT_SHEEPSSL" = "xyes" ]]; then
+  if test ! -f "$sheepssl_stamp" && test "x$WANT_SHEEPSSL" = "xyes"; then
     AC_MSG_NOTICE([building the SheepSSL GnuTLS stack into $SHEEPSSL_PREFIX (log: config-sheepssl-deps.log)])
-    sh ../sheepssl/build-gnutls.sh "$SHEEPSSL_DEPS_ROOT/dl" "$SHEEPSSL_DEPS_ROOT/build" "$SHEEPSSL_PREFIX" \
+    sh "$srcdir/../sheepssl/build-gnutls.sh" "$SHEEPSSL_DEPS_ROOT/dl" "$SHEEPSSL_DEPS_ROOT/build" "$SHEEPSSL_PREFIX" \
       > config-sheepssl-deps.log 2>&1 ||
       AC_MSG_ERROR([building the SheepSSL GnuTLS stack failed; see config-sheepssl-deps.log])
   fi
   AC_MSG_CHECKING([for the SheepSSL GnuTLS stack in $SHEEPSSL_PREFIX])
-  if [[ ! -f "$sheepssl_stamp" ]] || [[ "`cat "$sheepssl_stamp"`" != "$sheepssl_expected" ]]; then
+  sheepssl_actual=""
+  if test -f "$sheepssl_stamp"; then
+    sheepssl_actual=`cat "$sheepssl_stamp"`
+  fi
+  if test ! -f "$sheepssl_stamp" || test -z "$sheepssl_expected" || test "x$sheepssl_actual" != "x$sheepssl_expected"; then
     AC_MSG_RESULT([no])
-    AC_MSG_ERROR([$sheepssl_stamp is missing or is not "$sheepssl_expected"; build it with: sh ../sheepssl/build-gnutls.sh DL BUILD $SHEEPSSL_PREFIX])
+    AC_MSG_ERROR([$sheepssl_stamp is missing or is not "$sheepssl_expected"; build it with: sh "$srcdir/../sheepssl/build-gnutls.sh" DL BUILD $SHEEPSSL_PREFIX])
   fi
   for sheepssl_lib in libgnutls.a libhogweed.a libnettle.a libtasn1.a libgmp.a; do
-    if [[ ! -f "$SHEEPSSL_PREFIX/lib/$sheepssl_lib" ]]; then
+    if test ! -f "$SHEEPSSL_PREFIX/lib/$sheepssl_lib"; then
       AC_MSG_RESULT([no])
       AC_MSG_ERROR([$SHEEPSSL_PREFIX/lib/$sheepssl_lib is missing])
     fi

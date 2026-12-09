@@ -140,7 +140,7 @@ export function volumeHostAccessLabel(
 export function volumeKindLabel(volume: WritableVolumeView): string {
   if (volume.kind === "work-disk") return "work disk";
   if (volume.kind === "local") return "writable disk";
-  return "disc · writable copy";
+  return volume.readOnly ? "disc" : "disc · writable copy";
 }
 
 export function formatVolumeSize(bytes: number): string {

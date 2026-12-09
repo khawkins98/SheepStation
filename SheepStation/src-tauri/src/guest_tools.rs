@@ -309,27 +309,91 @@ impl Bundle {
     fn template_path(&self) -> PathBuf {
         self.dir.join(&self.record.template)
     }
+
+    /// Return the template image path after verifying it exists and matches the bundle's recorded
+    /// SHA-256, so callers never hand a missing or tampered template to `sheep classic-software`.
+    pub fn verified_template_path(&self) -> Result<PathBuf, String> {
+        let path = self.template_path();
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("Guest Tools template is missing: {e}"))?;
+        if sha256_hex(&bytes) != self.record.template_sha256 {
+            return Err(
+                "Guest Tools template does not match its bundle record; reinstall SheepStation"
+                    .into(),
+            );
+        }
+        Ok(path)
+    }
+}
+
+/// Locate the shipped Guest Tools template image (verified against its bundle record) so
+/// `sheep classic-software stage` can embed the Classic Mac OS installer app onto the staged disc.
+///
+/// Returns `Ok(None)` only when no Guest Tools bundle directory exists (for example, an
+/// unpackaged dev build). When a bundle directory is present, any manifest, bundle-record, or
+/// template SHA-256 verification error is returned as `Err(...)` so callers fail closed rather
+/// than falling back to an unverified template.
+pub fn locate_template_image() -> Result<Option<PathBuf>, String> {
+    locate_template_image_in(locate_bundle_dir().as_deref())
+}
+
+fn locate_template_image_in(dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let bundle = Bundle::load(dir)?;
+    Ok(Some(bundle.verified_template_path()?))
+}
+
+fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
+    if exe.starts_with(dir) {
+        return true;
+    }
+    match (fs::canonicalize(exe), fs::canonicalize(dir)) {
+        (Ok(exe_canon), Ok(dir_canon)) => exe_canon.starts_with(dir_canon),
+        _ => false,
+    }
 }
 
 /// Where the bundle lives. Release: `Contents/Resources/guest-tools` (package-release.py).
-/// `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds fall back to the
-/// checkout's `SheepShaver/tools/make-guest-tools-disc.py --release-bundle` output.
+/// `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds — including
+/// release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
+/// `package-release.py` stages `Contents/Resources/guest-tools` — fall back to the checkout's
+/// `SheepShaver/tools/make-guest-tools-disc.py --release-bundle` output. Installed or relocated
+/// release apps never fall back to the build checkout.
 pub fn locate_bundle_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(explicit) = std::env::var("NS_GUEST_TOOLS_BUNDLE") {
+    let explicit = std::env::var("NS_GUEST_TOOLS_BUNDLE").ok();
+    let exe = std::env::current_exe().ok();
+    locate_bundle_dir_with(
+        explicit.as_deref(),
+        exe.as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        cfg!(any(test, debug_assertions)),
+    )
+}
+
+fn locate_bundle_dir_with(
+    explicit: Option<&str>,
+    exe: Option<&Path>,
+    manifest_dir: &Path,
+    allow_dev_fallback: bool,
+) -> Option<PathBuf> {
+    if let Some(explicit) = explicit {
         if !explicit.is_empty() {
             return Some(PathBuf::from(explicit));
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    let mut candidates = Vec::new();
+    if let Some(exe) = exe {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("../Resources/guest-tools"));
         }
     }
-    #[cfg(any(test, debug_assertions))]
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/build/guest-tools/bundle"),
-    );
+    let target_dir = manifest_dir.join("target");
+    let in_checkout_target = exe.map(|p| exe_inside_dir(p, &target_dir)).unwrap_or(false);
+    if allow_dev_fallback || in_checkout_target {
+        candidates.push(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"));
+    }
     candidates.into_iter().find(|p| p.join(BUNDLE_RECORD).is_file())
 }
 
@@ -1126,7 +1190,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 3);
+        assert_eq!(manifest.disc_version, 4);
         assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
         assert_eq!(
             manifest.wizard,
@@ -1149,6 +1213,27 @@ mod tests {
         assert!(cert.instructions.as_deref().unwrap().contains("Install Certificate"));
         // The program is one artifact among the files, not assumed to be the only one.
         assert!(cert.files.iter().any(|f| f.artifact.as_deref() == Some("install-certificate")));
+        let desktop = manifest.components.iter().find(|c| c.id == "desktop-setup").unwrap();
+        assert_eq!(desktop.folder, "Desktop Setup");
+        assert_eq!(desktop.wizard_order, Some(45));
+        assert_eq!(desktop.wizard_default, Some(false));
+        assert_eq!(desktop.wizard_entry.as_deref(), Some("Desktop Setup"));
+        assert_eq!(desktop.wizard_mode.as_deref(), Some("interactive"));
+        assert!(desktop.files.iter().any(|f| f.artifact.as_deref() == Some("desktop-setup")));
+        let preset = manifest.components.iter().find(|c| c.id == "system-preset").unwrap();
+        assert_eq!(preset.folder, "System Preset");
+        assert_eq!(preset.wizard_order, Some(55));
+        assert_eq!(preset.wizard_default, Some(false));
+        assert_eq!(preset.wizard_entry.as_deref(), Some("System Preset"));
+        assert_eq!(preset.wizard_mode.as_deref(), Some("interactive"));
+        assert!(preset.files.iter().any(|f| f.artifact.as_deref() == Some("system-preset")));
+        let classic = manifest.components.iter().find(|c| c.id == "get-classic-software").unwrap();
+        assert_eq!(classic.folder, "Get Classic Software");
+        assert_eq!(classic.wizard_order, Some(60));
+        assert_eq!(classic.wizard_default, Some(false));
+        assert_eq!(classic.wizard_entry.as_deref(), Some("Get Classic Software"));
+        assert_eq!(classic.wizard_mode.as_deref(), Some("interactive"));
+        assert!(classic.files.iter().any(|f| f.artifact.as_deref() == Some("get-classic-software")));
     }
 
     #[test]
@@ -1537,9 +1622,39 @@ mod tests {
     fn template_tamper_is_refused() {
         let root = tempdir("tamper");
         let bundle = write_bundle(&root.join("b"), &manifest_json());
+        assert_eq!(bundle.verified_template_path().unwrap(), root.join("b/t.img"));
         fs::write(root.join("b/t.img"), b"x").unwrap();
         let err = ensure_disc(&bundle, &root.join("out"), &HostInputs::default(), &HashSet::new()).unwrap_err();
         assert!(err.contains("does not match"), "{err}");
+        let verify_err = bundle.verified_template_path().unwrap_err();
+        assert!(verify_err.contains("does not match"), "{verify_err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locate_template_image_in_allows_absent_bundle_and_fails_closed_on_tamper() {
+        // No bundle directory (unpackaged dev build) -> Ok(None).
+        assert_eq!(locate_template_image_in(None).unwrap(), None);
+
+        let root = tempdir("locate-template");
+        let bundle_dir = root.join("bundle");
+        write_bundle(&bundle_dir, &manifest_json());
+
+        // Intact bundle -> Ok(Some(template_path)).
+        assert_eq!(
+            locate_template_image_in(Some(&bundle_dir)).unwrap(),
+            Some(bundle_dir.join("t.img"))
+        );
+
+        // Tampered template bytes -> Err(...) (fail closed, never fall back to Ok(None)).
+        fs::write(bundle_dir.join("t.img"), b"tampered-bytes").unwrap();
+        let err = locate_template_image_in(Some(&bundle_dir)).unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+
+        // Corrupted/missing bundle directory passed explicitly -> Err(...).
+        let missing_dir = root.join("missing");
+        assert!(locate_template_image_in(Some(&missing_dir)).is_err());
+
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1668,6 +1783,55 @@ mod tests {
         assert_ne!(d2.path, d1.path);
         assert!(holding_older_disc(Some(&d1.path.to_string_lossy()), &out, Some(&tz_bundle)));
         assert!(!holding_older_disc(Some(&d2.path.to_string_lossy()), &out, Some(&tz_bundle)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locate_bundle_dir_prefers_override_then_packaged_then_checkout_target_only() {
+        let root = tempdir("locate-bundle");
+        let manifest_dir = root.join("SheepStation/src-tauri");
+        let checkout_bundle = root.join("SheepShaver/build/guest-tools/bundle");
+        fs::create_dir_all(&checkout_bundle).unwrap();
+        fs::write(checkout_bundle.join(BUNDLE_RECORD), b"{}").unwrap();
+
+        // 1. Explicit override wins even when nothing exists there.
+        assert_eq!(
+            locate_bundle_dir_with(Some("/custom/bundle"), None, &manifest_dir, false),
+            Some(PathBuf::from("/custom/bundle"))
+        );
+
+        // 2. Dev release bundle inside Cargo's target/ falls back to checkout bundle when
+        //    Contents/Resources/guest-tools has not been staged yet.
+        let dev_app = manifest_dir.join("target/release/bundle/macos/SheepStation.app/Contents");
+        let dev_exe = dev_app.join("MacOS/SheepStation");
+        fs::create_dir_all(dev_exe.parent().unwrap()).unwrap();
+        fs::write(&dev_exe, b"").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+        );
+
+        // 3. Packaged Contents/Resources/guest-tools ALWAYS wins over the checkout fallback.
+        let packaged = dev_app.join("Resources/guest-tools");
+        fs::create_dir_all(&packaged).unwrap();
+        fs::write(packaged.join(BUNDLE_RECORD), b"{}").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            Some(dev_exe.parent().unwrap().join("../Resources/guest-tools"))
+        );
+
+        // 4. Installed / relocated release app outside target/ NEVER leaks the checkout bundle.
+        let installed_exe = root.join("Applications/SheepStation.app/Contents/MacOS/SheepStation");
+        fs::create_dir_all(installed_exe.parent().unwrap()).unwrap();
+        fs::write(&installed_exe, b"").unwrap();
+        assert_eq!(locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, false), None);
+
+        // 5. Debug/test builds still fall back even when exe is outside target/.
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, true),
+            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

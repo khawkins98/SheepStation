@@ -9,6 +9,7 @@ import {
   guestToolsNotes,
   guestToolsReadiness,
   guestToolsUpdateCue,
+  shouldPromptGuestTools,
   type GuestToolsStatus,
 } from "./guest-tools.ts";
 import { deviceMenuItems, renderDeviceMenuHtml } from "./device-menus.ts";
@@ -94,6 +95,34 @@ describe("Insert Guest Tools readiness", () => {
     expect(guestToolsReadiness(mac(), true, undefined)).toEqual({ enabled: false, reason: GUEST_TOOLS_CHECKING });
     const missing = guestToolsReadiness(mac(), true, status(true, { available: false, unavailableReason: "No disc in this build." }));
     expect(missing).toEqual({ enabled: false, reason: "No disc in this build." });
+  });
+});
+
+describe("shouldPromptGuestTools", () => {
+  it("returns true for an unseen, running, installed Mac with an empty drive", () => {
+    expect(shouldPromptGuestTools(mac(), true, status(), false)).toBe(true);
+  });
+
+  it("returns false when Guest Tools was already inserted before", () => {
+    expect(shouldPromptGuestTools(mac(), true, status(true, { seenDiscVersion: 1 }), false)).toBe(false);
+  });
+
+  it("returns false when the user dismissed the prompt for this Mac", () => {
+    expect(shouldPromptGuestTools(mac({ guest_tools_prompt_dismissed: true }), true, status(), false)).toBe(false);
+  });
+
+  it("returns false when already prompted in this session", () => {
+    expect(shouldPromptGuestTools(mac(), true, status(), true)).toBe(false);
+  });
+
+  it("returns false when the Mac is stopped, tray is full, bundle is missing, or status is pending", () => {
+    expect(shouldPromptGuestTools(mac(), false, status(), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac({ runtime_optical_media: "/tmp/other.iso" }), true, status(), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, status(true, { available: false }), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, null, false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, undefined, false)).toBe(false);
+    expect(shouldPromptGuestTools(mac({ newworld_boot_role: "installer" }), true, status(), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac({ exchange_disk: "/tmp/x.dsk" }), true, status(), false)).toBe(false);
   });
 });
 

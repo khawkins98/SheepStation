@@ -211,7 +211,25 @@ reader-first structure, template, local preflight, and CI enforcement. Comments 
 messages should explain any important attempted-and-reverted approach, but a PR description must
 describe the final branch rather than replay the session chronologically.
 
-### Stacked PRs: retarget the child before merging the parent
+### Integrate related work before landing on main
+
+Use one PR to land one coherent, user-visible outcome on `main`. A single branch
+can carry several reviewable commits. For larger efforts, open a parent integration
+PR against `main` and target the component PRs at the parent branch. Review and
+merge those into the parent branch as they finish. Link the component PRs in the
+parent body and describe the integrated behavior and remaining limitations there.
+
+Review the full parent diff, run the applicable combined branch-tip gates, and
+require green CI on the integrated tip. Squash-merge the parent so the outcome
+lands as one commit on `main`. Independent outcomes can use separate landing PRs
+when they need independent review, validation, or rollback.
+
+<a id="stacked-prs-retarget-the-child-before-merging-the-parent"></a>
+
+### Stacked PRs that land separately
+
+For a stack explicitly intended to land as separate commits on `main`, retarget
+its child before merging the parent.
 
 If PR B is opened against PR A's branch rather than `main`, **retarget B to `main` before
 merging A**, with `gh pr edit <B> --base main`. Only then merge A.
@@ -233,9 +251,9 @@ Recovering a lost child, if this happens anyway:
 
 ### Batch merges: test the tree that will land
 
-Single PRs land one at a time, waiting for `main`'s CI to go green before merging an unrelated
-follow-up. Any wave, stack, or swarm of `>= 2` PRs targeting disjoint or cleanly stacked work
-defaults to a maintainer-signed-off [merge train](#merge-train-for-a-signed-off-batch) once each
+Single landing PRs land one at a time, waiting for `main`'s CI to go green before merging an unrelated
+follow-up. When two or more PRs are intentionally landing separately on `main` as a batch, use a
+maintainer-signed-off [merge train](#merge-train-for-a-signed-off-batch) once each
 PR is independently red-teamed and CI-green at its tip (`tools/pr_checks_green.py`), so the
 combined tree is certified once at the end instead of waiting on intermediate `main` CI. A clean
 trial-merge proves only that Git found no textual conflict; it does not show that the combined

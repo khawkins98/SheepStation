@@ -71,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sheeplib import assets as assets_mod  # noqa: E402
 from sheeplib import baseline as baseline_mod  # noqa: E402
 from sheeplib import catalog as catalog_mod  # noqa: E402
+from sheeplib import classic_software as classic_software_mod  # noqa: E402
 from sheeplib import dumps as dumps_mod  # noqa: E402
 from sheeplib import golden_path as golden_path_mod  # noqa: E402
 from sheeplib import media as media_mod  # noqa: E402
@@ -3016,6 +3017,9 @@ def main(argv: list[str] | None = None) -> int:
     cr.add_argument("--progress-json", action="store_true",
                     help="emit versioned JSON-lines progress on stderr")
     cr.set_defaults(func=cmd_catalog_resolve)
+
+    classic_software_mod.add_commands(sub.add_parser(
+        "classic-software", help="list, prepare, and stage Classic Software packages"))
 
     # parse_known_args so an unrecognized flag is FORWARDED to the wrapped script rather than
     # dying with an argparse traceback -- `sheep boot -q` and `sheep reap --dry-run` are the

@@ -458,7 +458,9 @@ The distinct lease mechanisms and CPU units are owned by README-slots below.
 
 ## Claiming
 
-**One PR = one measured claim.** A newly exposed wall gets its own issue, not a wider PR.
+**One landing PR = one coherent outcome with measured evidence.** Related components can
+have focused review PRs against an integration branch. Review and gate the combined parent
+before its single squash commit on `main`. Give a newly exposed independent wall its own issue.
 
 **Consolidate before a PR.** A stack of diagnostic branches is evidence, not a reviewable claim.
 Move gates default-off onto one clean branch from `main`, put instruments in separate PRs, and run
@@ -516,7 +518,7 @@ be added. More than that and gates, the host lock and the lead's attention becom
 | Situation | Team | Why |
 |---|---|---|
 | Stuck problem, investigate before building | Archivist first; then an analyst, an oracle engineer and an architect scout in parallel; then one reviewer on the shape decision | The archivist's brief stops the others re-deriving known facts; the three questions do not depend on each other. On 2026-11-12 this wave decoded the mechanism of v2's stall (cause SUSPECTED), built the 9.2.2 QEMU ladder and named the measurement that closed Epicycle, with no implementer started |
-| Small implementation stream | One to three implementers, one worktree and one PR each; one red-team reviewer per PR who did not write it; a writer at the end | Each claim lands separately and is checked by someone without the author's assumptions |
+| Small implementation stream | One to three implementers with separate worktrees and focused review PRs; an independent reviewer; a writer at the end | Related changes come together in one landing PR with evidence for the combined outcome |
 | Harvest or cleanup sweep | One analyst to inventory (read-only); then implementers for the items worth a PR; one reviewer | The inventory decides what is worth doing; most of a large branch usually is not (four fixes from about 80k lines on 2026-11-12) |
 
 **Operating rules.**
@@ -583,9 +585,10 @@ Standing rules when an orchestrator or lead drives multiple concurrent PRs:
 - **(c) Ban swarm-wide rebase storms.** When an unrelated PR lands on `main`, keep already-gated,
   reviewed, `MERGEABLE` branches at their verified tip instead of rebasing and re-gating the
   swarm ([re-verifying rules](../../CONTRIBUTING.md#re-verifying-when-main-moves)).
-- **(d) Use signed-off merge trains for multi-PR waves.** Once `>= 2` PRs in a disjoint or cleanly
-  stacked wave are independently red-teamed and CI-green (`tools/pr_checks_green.py`), land them
-  via a maintainer-signed-off [merge train](../../CONTRIBUTING.md#merge-train-for-a-signed-off-batch).
+- **(d) Integrate related PRs before landing.** Merge component PRs into an integration branch
+  and gate the combined parent. For two or more independently reviewed, CI-green PRs
+  intentionally landing separately on `main` as a batch, use a maintainer-signed-off
+  [merge train](../../CONTRIBUTING.md#merge-train-for-a-signed-off-batch).
 
 Copy-pasteable prompt block (drop verbatim into multi-agent / swarm orchestrator briefs):
 
@@ -598,7 +601,7 @@ Copy-pasteable prompt block (drop verbatim into multi-agent / swarm orchestrator
 4. **Never re-gate on PR-body edits, doc edits, or unrelated `main` movement.** PR-body edits do not change `HEAD`; `.md` edits are verified with `tools/gates.sh docs` (~2s, no lock) on doc-only branches or the five doc scripts on code branches (if a `.md` commit advances `HEAD`, keep the prior code-gate `<old-SHA>` receipt alongside the new-SHA doc `PASS`). Keep an already-gated, reviewed, `MERGEABLE` tip as-is when unrelated PRs land on `main` (`CONTRIBUTING.md#re-verifying-when-main-moves`).
 5. **Resolve only bounded mechanical conflicts with `git merge origin/main`.** Never rebase or force-push a reviewed branch. Only if a conflict hits dual `SheepShaver/docs/diagnostics/instruments.yaml` entries, regenerated `SheepShaver/docs/DIAGNOSTIC-INDEX.md`, independent `Makefile` list/target additions, independent doc/table rows, or independent adjacent-line additions in non-CPU/non-JIT test scripts: merge `origin/main`, keep both additions (or regenerate `DIAGNOSTIC-INDEX.md` with `python3 tools/env_inventory.py emit > SheepShaver/docs/DIAGNOSTIC-INDEX.md`), verify zero conflict markers (`tools/gates.sh docs` on doc-only PRs, or `python3 tools/check_no_conflict_markers.py` on code PRs), and run cheap targeted sanity (`make -C SheepShaver build-ss` if C++ touched + focused tests for conflicted files) without re-running `task`/`task-observer`/`product-smoke`. **Hard stop:** any conflict in `kpx_cpu/`, `machine/`, `emul_op.cpp`, ROM/MMU logic, or any non-additive edit requires a full branch-tip gate at the new SHA.
 6. **Preserve exact-SHA receipt honesty.** Record the exact gated base commit and tip SHA in `## Branch-tip gates`. After a mechanical conflict merge, keep the pre-conflict receipt SHA and append a `Post-conflict reconciliation` line naming the new SHA, conflicted path(s), focused sanity `PASS` lines, and explicitly marking the heavy gate `UNMEASURED at <new-SHA> (carried from reviewed tip <old-SHA>; mechanical conflict only)`. Never claim an unrun or skipped gate passed.
-7. **Land `>= 2`-PR waves via signed-off merge train.** Once each member is independently red-teamed and CI-green (`tools/pr_checks_green.py <PR> --expect-head <SHA>`) at its tip, land via a maintainer-signed-off merge train (`CONTRIBUTING.md#merge-train-for-a-signed-off-batch`): order any already-up-to-date PR first (so `tree-dedupe.yml` skips its redundant `main` CI run), merge members `2..N` back-to-back with mechanical `git merge origin/main` without intermediate `main` CI waits, and certify once on final `main` (running the `newworld-native-product-v0228` integration boot only if the batch touched emulator runtime, ROM/boot, device, or app-launch code).
+7. **Land related work through one integration PR.** Review component PRs against the integration branch, gate the combined parent, and squash-merge the parent to `main`. For a batch of PRs intentionally landing separately on `main`, use the maintainer-signed-off merge train in `CONTRIBUTING.md#merge-train-for-a-signed-off-batch`.
 
 **BANNED ANTI-PATTERNS:**
 - Swarm-wide rebase/re-gate storms whenever an unrelated PR lands on `main`.

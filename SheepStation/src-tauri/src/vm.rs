@@ -345,6 +345,10 @@ pub struct VmProfile {
     /// surface a non-intrusive update cue when a newer Guest Tools bundle ships.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_tools_seen: Option<crate::guest_tools::SeenGuestTools>,
+    /// User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt.
+    /// Written as absence when false so older manifests remain untouched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest_tools_prompt_dismissed: bool,
     /// #3814/#3815: per-profile console transport field kept for manifest compatibility;
     /// legacy `"novnc"` values deserialize onto `ConsoleTransport::Sdl3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1206,6 +1210,29 @@ pub(crate) fn prune_session_only_volumes_with_lock(
     for path in &stale_paths {
         remove_bundle_owned_volume_image(id, path);
     }
+    Ok(updated)
+}
+
+/// Remove one detached session-only volume record and its bundle-owned image.
+/// Deliberately refuses to remove persistent (`session_only == false`) volumes.
+pub(crate) fn remove_session_only_volume_with_lock(
+    id: &str,
+    path: &str,
+    _storage_lock: &StorageLock,
+) -> Result<VmProfile, String> {
+    let profile = get_profile(id)?;
+    let removable = profile
+        .writable_volumes
+        .iter()
+        .any(|volume| volume.session_only && volume.path == path);
+    if !removable {
+        return Ok(profile);
+    }
+    let updated = mutate_writable_volumes(id, |volumes| {
+        volumes.retain(|volume| !(volume.session_only && volume.path == path));
+        Ok(())
+    })?;
+    remove_bundle_owned_volume_image(id, path);
     Ok(updated)
 }
 
@@ -2926,6 +2953,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         native_nvram_device,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
 
@@ -3159,6 +3187,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         native_nvram_device: None,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
 
@@ -3851,6 +3880,19 @@ pub fn set_guest_tools_seen(
     Ok(updated)
 }
 
+pub fn set_guest_tools_prompt_dismissed(id: &str, dismissed: bool) -> Result<VmProfile, String> {
+    let mut vms = load_manifest();
+    let vm = vms
+        .iter_mut()
+        .find(|v| v.id == id)
+        .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    vm.guest_tools_prompt_dismissed = dismissed;
+    vm.last_modified = Some(now_timestamp());
+    let updated = vm.clone();
+    save_manifest_checked(&vms)?;
+    Ok(updated)
+}
+
 /// Replace the immutable source of a plain NewWorld media VM. Installer/installed VMs own a
 /// persistent combined disk whose partition-role metadata is specific to that exact file; changing
 /// only `disk_paths` would disconnect the installed system and leave internally inconsistent state.
@@ -4025,6 +4067,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
         guest_tools_seen: source.guest_tools_seen,
+        guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
         console_transport: source.console_transport,
     };
 
@@ -6014,6 +6057,7 @@ mod tests {
             native_nvram_device: None,
             native_nvram_disabled: false,
             guest_tools_seen: None,
+            guest_tools_prompt_dismissed: false,
             console_transport: None,
         };
         save_test_manifest(&[profile.clone()]).unwrap();
@@ -7941,6 +7985,21 @@ mod tests {
             assert_eq!(updated.guest_tools_seen.as_ref(), Some(&seen));
             assert_eq!(get_profile(&profile.id).unwrap().guest_tools_seen, Some(seen.clone()));
             assert!(set_guest_tools_seen("missing.sheepvm", seen).is_err());
+        });
+    }
+
+    #[test]
+    fn guest_tools_prompt_dismissed_persists_on_profile_and_roundtrips() {
+        with_temp_dir(|_| {
+            let profile = small_native_profile();
+            assert!(!profile.guest_tools_prompt_dismissed);
+            let dismissed = set_guest_tools_prompt_dismissed(&profile.id, true).unwrap();
+            assert!(dismissed.guest_tools_prompt_dismissed);
+            assert!(get_profile(&profile.id).unwrap().guest_tools_prompt_dismissed);
+            let cleared = set_guest_tools_prompt_dismissed(&profile.id, false).unwrap();
+            assert!(!cleared.guest_tools_prompt_dismissed);
+            assert!(!get_profile(&profile.id).unwrap().guest_tools_prompt_dismissed);
+            assert!(set_guest_tools_prompt_dismissed("missing.sheepvm", true).is_err());
         });
     }
 

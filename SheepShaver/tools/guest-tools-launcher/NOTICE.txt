@@ -8,6 +8,9 @@ These programs are on the SheepStation Guest Tools disc:
 - Shared Folder Helper
 - Guest System Report
 - Open Start Page
+- Get Classic Software
+- System Preset
+- Desktop Setup
 
 Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
 same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68
@@ -15,8 +18,7 @@ same licence as SheepStation (GNU GPL version 2 or later). They are built with R
 
   ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b
 
-The linker includes these runtime pieces from that toolchain in each program (read from the
-link map of this build: archive members, nothing else is linked statically):
+The launcher programs use these runtime libraries and import stubs from the toolchain:
 
 - Retro68 libretrocrt (ppcstart, malloc, syscalls, qdglobals, consolehooks).
   Copyright Wolfgang Thaller and Retro68 contributors. GNU General Public License version 3
@@ -24,12 +26,13 @@ link map of this build: archive members, nothing else is linked statically):
   under Section 7 of GPL version 3 (as stated in each libretro source file).
 - GCC libgcc (__main, _ctors). Copyright Free Software Foundation. GNU General Public
   License version 3 or later with the GCC Runtime Library Exception, version 3.1.
-- newlib libc (memcpy, memset, strlen, strncpy, atexit, exit, errno, impure). Copyright The
+- newlib libc. Copyright The
   Regents of the University of California, Red Hat, Inc. and others; BSD-style licences, see
   newlib's COPYING.NEWLIB.
-- Import stubs for InterfaceLib and AppearanceLib, generated from Retro68's Multiversal
-  Interfaces. These contain no code; the functions are Mac OS's own, in the guest's ROM and
-  System Folder.
+- Import stubs for InterfaceLib and AppearanceLib, NavigationLib in Get Classic Software,
+  and ObjectSupportLib in Desktop Setup, generated from Retro68's Multiversal Interfaces.
+  These contain no code; the functions are Mac OS's own, in the guest's ROM and System
+  Folder.
 
 The GCC Runtime Library Exception lets a program compiled with GCC carry these runtime pieces
 under the program's own licence terms. The full texts are in the GCC and newlib sources:
