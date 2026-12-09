@@ -17,11 +17,11 @@ export interface SoftwareLibraryTabSpec {
 }
 
 export const SOFTWARE_LIBRARY_TABS: readonly SoftwareLibraryTabSpec[] = [
-  { id: "apps", label: "Apps & Utilities", selectable: true },
+  { id: "apps", label: "Apps", selectable: true },
   { id: "themes", label: "Themes", selectable: true },
-  { id: "addons", label: "System Add-ons", selectable: true },
+  { id: "addons", label: "Add-ons", selectable: true },
   { id: "games", label: "Games", selectable: false },
-  { id: "links", label: "More Classics", selectable: false },
+  { id: "links", label: "More", selectable: false },
 ];
 
 export function isSelectableSoftwareTab(tab: SoftwareLibraryTab): boolean {
@@ -61,7 +61,7 @@ export const CLASSIC_SOFTWARE_LINKS_NOTE =
   "downloaded file onto your Mac window or use Insert Disc.";
 
 export const CLASSIC_SOFTWARE_INSERTED_TOAST =
-  "Classic Software disc inserted — double-click Get Classic Software on the Mac OS 9 desktop.";
+  "Classic Software disc inserted — open it on the Mac OS 9 desktop and double-click Get Classic Software.";
 
 /**
  * Partition manifest entries into the dialog's four sections.
@@ -219,9 +219,9 @@ export function classicSoftwareTabSelectionSummary(
 
   let countLabel = `${chosen.length} selected`;
   if (categories.length === 2) {
-    countLabel = `${chosen.length} selected across ${categories[0]} & ${categories[1]}`;
+    countLabel = `${chosen.length} selected (${categories[0]}, ${categories[1]})`;
   } else if (categories.length === 3) {
-    countLabel = `${chosen.length} selected across ${categories[0]}, ${categories[1]} & ${categories[2]}`;
+    countLabel = `${chosen.length} selected (${categories[0]}, ${categories[1]}, ${categories[2]})`;
   }
 
   const totalBytes = chosen.reduce(
@@ -287,8 +287,5 @@ export function isOpticalDriveOccupiedError(err: unknown): boolean {
 export function classicSoftwareOccupiedNotice(discName: string | null): string {
   const trimmed = discName?.trim() ?? "";
   const subject = trimmed || "A disc";
-  return (
-    `${subject} is currently in the drive. ` +
-    `SheepStation will build your Classic Software disc now and help you swap discs when ready.`
-  );
+  return `${subject} is in the drive — SheepStation will build the disc now and guide the swap.`;
 }

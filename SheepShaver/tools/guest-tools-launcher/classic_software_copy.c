@@ -272,7 +272,11 @@ Boolean classic_install(FSSpec *source, Destination kind, char *status, size_t c
     }
     OSErr cleanup = remove_stage(&stage);
     if (err == noErr) {
-        snprintf(status, capacity, "Installed.");
+        const char *where = kind == kApplication ? "Applications (Mac OS 9)"
+            : kind == kTheme ? "Appearance > Theme Files"
+            : kind == kControlPanel ? "Control Panels"
+            : "Extensions";
+        snprintf(status, capacity, "Installed to %s.", where);
     } else if (name_collision) {
         snprintf(status, capacity, "Skipped. An item with this name already exists.");
     } else {

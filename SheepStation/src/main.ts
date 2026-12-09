@@ -1842,7 +1842,8 @@ async function finishClassicSoftwareInsert(
 /**
  * Guide the user through swapping discs when the Classic Software image is already staged and
  * cached, but another disc (commonly SheepStation Guest Tools) still occupies the Mac's single
- * optical drive. Keeps `staged.path` in hand so retrying or force-ejecting never re-downloads.
+ * optical drive. Keeps `staged.path` in hand so retrying never re-downloads, and requires ejecting
+ * inside Mac OS first so Finder unmounts the previous volume cleanly without error -50.
  */
 async function showClassicSoftwareSwapModal(
   vmId: string,
@@ -1864,14 +1865,13 @@ async function showClassicSoftwareSwapModal(
     title: "Swap Disc to Insert Classic Software",
     cancelValue: false,
     describedBy: "classic-software-swap-desc",
-    busy: () => storageBusy ?? (inFlight ? { vmId, label: "Swapping disc…" } : null),
+    busy: () => storageBusy ?? (inFlight ? { vmId, label: "Inserting disc…" } : null),
     body: `
       <p id="classic-software-swap-desc">Your <strong>${escapeHtml(CLASSIC_SOFTWARE_VOLUME_NAME)}</strong> disc is ready, but ${mountedSubjectHtml} is currently in the optical drive.</p>
-      <p class="ss-text-muted">Eject ${currentDiscHtml} inside Mac OS (press <strong>Command-Y</strong> or drag it to the Trash) and click <strong>Insert Disc</strong>, or click <strong>Force Eject &amp; Insert</strong> if all apps on that disc are already closed.</p>
+      <p class="ss-text-muted">First eject ${currentDiscHtml} inside Mac OS 9 (select it on the desktop and press <strong>Command-Y</strong>, or drag it to the Trash), then click <strong>Insert Disc</strong>.</p>
       <p class="modal-panel__error classic-software-swap__status" data-modal="status" role="alert" hidden></p>
       <div class="modal-panel__actions">
         <button type="button" class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button type="button" class="btn btn-secondary" data-modal="force-eject-insert">Force Eject &amp; Insert</button>
         <button type="button" class="btn btn-primary" data-modal="insert-disc">Insert Disc</button>
       </div>`,
     onSubmit: (shell) => {
@@ -1880,19 +1880,14 @@ async function showClassicSoftwareSwapModal(
     wire: (shell) => {
       const statusEl = shell.query<HTMLElement>('[data-modal="status"]');
       const cancelBtn = shell.query<HTMLButtonElement>('[data-modal="cancel"]');
-      const forceBtn = shell.query<HTMLButtonElement>('[data-modal="force-eject-insert"]');
       const insertBtn = shell.query<HTMLButtonElement>('[data-modal="insert-disc"]');
 
-      const setWorking = (working: boolean, mode?: "insert" | "force") => {
+      const setWorking = (working: boolean) => {
         inFlight = working;
         if (cancelBtn) cancelBtn.disabled = working;
-        if (forceBtn) {
-          forceBtn.disabled = working;
-          forceBtn.textContent = working && mode === "force" ? "Ejecting & Inserting…" : "Force Eject & Insert";
-        }
         if (insertBtn) {
           insertBtn.disabled = working;
-          insertBtn.textContent = working && mode === "insert" ? "Inserting…" : "Insert Disc";
+          insertBtn.textContent = working ? "Inserting…" : "Insert Disc";
         }
       };
 
@@ -1908,14 +1903,11 @@ async function showClassicSoftwareSwapModal(
         statusEl.hidden = true;
       };
 
-      const attemptInsert = async (forceEject: boolean) => {
+      const attemptInsert = async () => {
         if (inFlight || shell.isBlocked()) return;
         clearStatus();
-        setWorking(true, forceEject ? "force" : "insert");
+        setWorking(true);
         try {
-          if (forceEject) {
-            await invoke("eject_runtime_optical", { id: vmId });
-          }
           await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
           await finishClassicSoftwareInsert(vmId, staged, () => {
             inFlight = false;
@@ -1923,23 +1915,11 @@ async function showClassicSoftwareSwapModal(
           });
         } catch (err) {
           setWorking(false);
-          if (forceEject) {
-            // If eject succeeded before insert failed, refresh library state to match the drive.
-            try {
-              vms = await loadVms();
-              await emit("vm-updated", { id: vmId });
-              void syncSdl3ChromeForVm(vmId);
-            } catch {
-              // Best-effort refresh; keep surfacing the swap error below.
-            }
-          }
           if (isOpticalDriveOccupiedError(err)) {
             showStatus(
-              forceEject
-                ? "The drive still reports a disc inserted. Eject it inside Mac OS (Command-Y or drag to the Trash) and click Insert Disc again."
-                : "The previous disc is still in the drive. Eject it inside Mac OS (Command-Y or drag to the Trash), or click Force Eject & Insert.",
+              "The previous disc is still mounted. Select it inside Mac OS 9 and press Command-Y (or drag it to the Trash), then click Insert Disc again.",
             );
-            shell.focus(forceEject ? insertBtn : forceBtn);
+            shell.focus(insertBtn);
           } else {
             const { headline, detail } = humanizeStageError(String(err));
             showStatus(detail ? `${headline} ${detail}` : headline);
@@ -1949,10 +1929,7 @@ async function showClassicSoftwareSwapModal(
       };
 
       insertBtn?.addEventListener("click", () => {
-        void attemptInsert(false);
-      });
-      forceBtn?.addEventListener("click", () => {
-        void attemptInsert(true);
+        void attemptInsert();
       });
       return insertBtn;
     },

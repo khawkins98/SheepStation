@@ -723,7 +723,7 @@ static OSErr set_desktop_picture_via_appearance(SetupUI *ui, const FSSpec *selec
     AliasHandle alias = NULL;
     AEDesc alias_desc = {typeNull, NULL};
     AEDesc pos_desc = {typeNull, NULL};
-    DescType scale_enum = 'scal';
+    DescType fill_enum = 'fill';
     OSErr err = noErr;
 
     running = gt_running_process('apcp', &ap_psn);
@@ -774,7 +774,7 @@ static OSErr set_desktop_picture_via_appearance(SetupUI *ui, const FSSpec *selec
     if (alias != NULL) DisposeHandle((Handle)alias);
 
     if (err == noErr) {
-        err = AECreateDesc(typeEnumerated, &scale_enum, sizeof scale_enum, &pos_desc);
+        err = AECreateDesc(typeEnumerated, &fill_enum, sizeof fill_enum, &pos_desc);
     }
 
     if (err == noErr) {

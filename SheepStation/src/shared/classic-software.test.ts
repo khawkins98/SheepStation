@@ -164,10 +164,10 @@ describe("classic software grouping and selection", () => {
     expect(classicSoftwareTabSelectionSummary(catalog, new Set())).toBe("No items selected");
     expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc"]))).toBe("1 selected · 6.3 MB");
     expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc", "gizmo-theme"]))).toBe(
-      "2 selected across Apps & Themes · 6.8 MB",
+      "2 selected (Apps, Themes) · 6.8 MB",
     );
     expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "windowshade", "office98"]))).toBe(
-      "3 selected across Apps, Themes & Add-ons · 6.9 MB",
+      "3 selected (Apps, Themes, Add-ons) · 6.9 MB",
     );
     expect(classicSoftwarePrepareButtonLabel(0)).toBe("Prepare & Insert Disc");
     expect(classicSoftwarePrepareButtonLabel(4)).toBe("Prepare & Insert Disc (4)");
@@ -180,11 +180,11 @@ describe("classic software grouping and selection", () => {
   it("defines the five unified Software Library tabs and initial-tab defaults", () => {
     expect(SOFTWARE_LIBRARY_TABS.map((t) => t.id)).toEqual(["apps", "themes", "addons", "games", "links"]);
     expect(SOFTWARE_LIBRARY_TABS.map((t) => t.label)).toEqual([
-      "Apps & Utilities",
+      "Apps",
       "Themes",
-      "System Add-ons",
+      "Add-ons",
       "Games",
-      "More Classics",
+      "More",
     ]);
     expect(isSelectableSoftwareTab("apps")).toBe(true);
     expect(isSelectableSoftwareTab("themes")).toBe(true);
@@ -255,20 +255,16 @@ describe("classic software disc-swap helpers", () => {
 
   it("formats the inline occupied-drive notice with the disc title or a clean fallback", () => {
     expect(classicSoftwareOccupiedNotice("SheepStation Guest Tools")).toBe(
-      "SheepStation Guest Tools is currently in the drive. " +
-        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+      "SheepStation Guest Tools is in the drive — SheepStation will build the disc now and guide the swap.",
     );
     expect(classicSoftwareOccupiedNotice("  Mac OS 9.2.2  ")).toBe(
-      "Mac OS 9.2.2 is currently in the drive. " +
-        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+      "Mac OS 9.2.2 is in the drive — SheepStation will build the disc now and guide the swap.",
     );
     expect(classicSoftwareOccupiedNotice(null)).toBe(
-      "A disc is currently in the drive. " +
-        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+      "A disc is in the drive — SheepStation will build the disc now and guide the swap.",
     );
     expect(classicSoftwareOccupiedNotice("   ")).toBe(
-      "A disc is currently in the drive. " +
-        "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
+      "A disc is in the drive — SheepStation will build the disc now and guide the swap.",
     );
   });
 });
@@ -290,5 +286,7 @@ describe("unified Software Library modal wiring", () => {
     );
     expect(mainTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab);");
     expect(mainTs).toContain("initialSelection: ids,");
+    // Swap modal must never offer Force Eject & Insert underneath a mounted Finder volume (-50).
+    expect(mainTs).not.toContain("force-eject-insert");
   });
 });
