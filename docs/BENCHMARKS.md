@@ -641,4 +641,5 @@ default ON):
 | **iTunes 2.0.4** — Shared-bus `NS_M18_ATA_DISK_DMA=1` + `NS_M18_ATAPI_DMA=1` | **1.81M** | **58.85B** (`2.58 s`) | `3.79–4.37 s` (`63.9 MB` DBDMA, `0` errors) | Byte-identical |
 | **iTunes 2.0.4** — QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `11.34–11.66 s` (`~2.7×` slower) | `603,433 B`, PCM `SNR=55.27 dB` vs. SS |
 | **Fractal Carbon 1.3** — AltiVec off → Stage 2 JIT (`4f479902`) | `2.49M` | `94.63B` | `10.9–11.0 s` → `2.3 s` (`5,744.2 MegaFlops`) | Exact canvas (`bcbc5cad...`) |
-| **Fractal Carbon 1.3** — Stage 3 JIT (`0c4425c0`) | unmeasured | unmeasured | **`2.2 s` (`6,089.7 MegaFlops`)** | Exact canvas (`bcbc5cad...`) |
+| **Fractal Carbon 1.3** — Stage 3 JIT (`0c4425c0`) | unmeasured | unmeasured | **`2.2 s` (`6,089.7 MegaFlops`, `~15.8×` faster than QEMU)** | Exact canvas (`bcbc5cad...`) |
+| **Fractal Carbon 1.3** — QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `34.8 s` (`387.7 MegaFlops`) | 100% pixel-identical (all 251,441 non-cursor pixels) |
