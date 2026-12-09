@@ -185,7 +185,7 @@ primary licence texts, not legal advice.
     Local development builds that opt into `--with-vnc` are not distributed and remain
     licence-neutral.
 - **Canonical inventory:** See
-  [Bundled component licence closure](../SheepStation/README.md#bundled-component-licence-closure-3740)
+  [Bundled component licence closure](../SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740)
   for the per-component licence table and the separate-process (aggregation) boundary between
   `SheepShaver` and the Tauri `SheepStation` executable.
 

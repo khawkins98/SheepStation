@@ -137,7 +137,7 @@ Which of these your change must pass is set by
 need a ROM file: the v02.28 Mac OS ROM is read from the installer. Where to find the installer,
 and how it is verified, is on [INSTALLER-MEDIA.md](INSTALLER-MEDIA.md).
 
-**SheepStation (the app).** Build it as its [README](../SheepStation/README.md#using-sheepstation)
+**SheepStation (the app).** Build it as its [developer guide](../SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app)
 describes (`make build-ss`, then `pnpm install && pnpm build` in `SheepStation/`), open the app,
 choose **New Mac → Mac OS 9.2.2**, and select the installer. The app checks the
 ROM inside it before creating anything.
@@ -149,8 +149,8 @@ without a checkout, Homebrew, or Python 3.11+. Its minimum macOS comes from the 
 `minos` among bundled binaries (macOS Tahoe 26.2 as of release packaging), and license notices live
 in `Contents/Resources/Licenses/`. Because pre-release builds are ad-hoc signed rather than
 notarized with a Developer ID, macOS quarantines downloaded copies and blocks the first double-click
-with **"SheepStation.app" Not Opened** — follow the one-time Gatekeeper steps (and see packaging
-details) in [Release app with a built-in engine](../SheepStation/README.md#release-app-with-a-built-in-engine).
+with **"SheepStation.app" Not Opened** — follow the one-time [Gatekeeper steps](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper)
+(packaging details: [Release app with a built-in engine](../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)).
 A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.1`), and a
 GPL source offer that resolves (checked before the engine build so a missing tag or offer fails in
 seconds). To test a downloaded copy on a second, clean Mac, follow

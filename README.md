@@ -81,7 +81,7 @@ make -C SheepShaver test-jit         # asset-free JIT gate (~3 min); expect a fi
 ```
 
  To build the app itself, see the
-[SheepStation app README](SheepStation/README.md#release-app-with-a-built-in-engine).
+[SheepStation developer guide](SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app).
 
 ## Documentation
 
@@ -122,7 +122,7 @@ QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPY
 SheepStation is free software under the **GNU General Public License, version 2 or later**
 ([`COPYING`](COPYING)): you are free to use, study, modify, fork and redistribute it under those
 terms. Every bundled third-party component and its license is listed in the
-[bundled component licence closure](SheepStation/README.md#bundled-component-licence-closure-3740).
+[bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740).
 The SheepSSL HTTPS bridge links GnuTLS, libtasn1, GMP and Nettle under licenses compatible with
 that, so the engine stays GPL-2.0-or-later with no OpenSSL
 ([SheepSSL README](SheepShaver/src/sheepssl/README.md)).
