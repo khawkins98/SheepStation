@@ -6085,7 +6085,7 @@ struct XlColdScope {
 	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; }
 	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; }
 };
-static size_t xl_cold_entry_max_bytes(bool arena_pin);
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed);
 static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
@@ -6094,7 +6094,7 @@ static void emit_xl_miss_tramp(void);
 static void emit_xl_slow_exit_stub(void);
 static void emit_xl_miss_call(void)
 {
-	if (s_xl_miss_tramp) {
+	if (ns_xl_hot_cold_enabled() && s_xl_miss_tramp) {
 		const int64_t off = (int64_t)((uint8_t *)s_xl_miss_tramp - (uint8_t *)jit_code_ptr);
 		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
 			emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_miss_tramp */
@@ -6332,7 +6332,7 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 		                          !shadow_census && !shadow_jit_probe &&
 		                          ns_fl_jit_armed == 0;
 		bool defer_cold = false;
-		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active);
+		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed);
 		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 			const size_t hot_span = (s_xl_cold_count > 0)
 			    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -12905,11 +12905,21 @@ static int xl_get_icount_pos(void)
 	return jit_icount_pos;
 }
 /* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
- * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across slow-stub and inline-interp
- * fallback modes. */
-static size_t xl_cold_entry_max_bytes(bool arena_pin)
+ * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
+ * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed)
 {
-	if (s_xl_slow_exit_stub && !ns_icount_armed() && ns_fptb_tag_bridge == 0)
+	auto in_bl_margin = [](const uint32_t *stub) -> bool {
+		if (!stub) return false;
+		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
+		/* Leave 128 KiB margin inside +/-128 MiB for the block body + deferred cold tails. */
+		return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
+	};
+	if (cur_flushed && !ns_icount_armed() && ns_fptb_tag_bridge == 0 &&
+	    s_xl_ool_legacy_force_far == 0 &&
+	    in_bl_margin(s_xl_miss_tramp) &&
+	    in_bl_margin(s_xl_slow_exit_stub) &&
+	    in_bl_margin(s_xl_legacy_stub))
 		return arena_pin ? 160u : 144u;
 	return 384u;
 }
@@ -12970,7 +12980,7 @@ static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_fl
 	}
 	const bool fptb_tag = (__builtin_expect(ns_fptb_tag_bridge != 0, 0) &&
 	                       ns_fptb_op_is_fp8(cur_op, NULL, NULL, NULL));
-	if (s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag) {
+	if (ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag) {
 		const int64_t off = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
 		/* Account for up to 4 instructions (16 B) emitted before B s_xl_slow_exit_stub. */
 		if (off >= -(int64_t)0x07fffff0 && off < (int64_t)0x07fffff0) {
@@ -25702,10 +25712,23 @@ bool ppc_jit_aarch64_compile_body(
 		s_dead_cr_mask = 0;
 		{
 			uint8_t cur_cr_write = 0;
-			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start);
+			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    + xl_cold_pending_bytes()
+#endif
+			    ;
+			const bool xl_cold_near_tbz_split =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    (s_xl_cold_count > 0 &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+			         xl_cold_pending_bytes() + 8192u >= 28672u);
+#else
+			    false;
+#endif
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
 			if (!vm_data_deopt && !cr0w_enabled() && !s_jit_skip_any_armed &&
 			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    !xl_cold_near_tbz_split &&
 			    emitted_bytes + 4096u < byte_lim &&
 			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0) {
 				uint32_t scan_pc = cur_pc + 4u;

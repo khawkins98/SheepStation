@@ -368,9 +368,10 @@ for c in ('hot-cold/tight-multi-access', 'hot-cold/tbz-range-cap', 'hot-cold/s1-
 rc_hc_off, text_hc_off = run({'NS_JIT_XLATE_HOT_COLD': '0'})
 (out / 'hot-cold-off.log').write_text(text_hc_off)
 m_hc_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_hc_off)
-hc_off = re.search(r'\[JIT-XLFH-SELFTEST\] hot_cold armed=(\d+) sites=(\d+)', text_hc_off)
+hc_off = re.search(r'\[JIT-XLFH-SELFTEST\] hot_cold armed=(\d+) sites=(\d+) hot_bytes_per_site=[\d.]+ '
+                   r'cold_bytes_per_site=[\d.]+ slow_stub=(\d+) miss_bl=(\d+)', text_hc_off)
 assert rc_hc_off == 0 and m_hc_off and m_hc_off.group(1) == m_hc_off.group(2) and m_hc_off.group(3) == '0', (rc_hc_off, text_hc_off[-2000:])
-assert hc_off and hc_off.group(1) == '0' and hc_off.group(2) == '0', (hc_off and hc_off.groups())
+assert hc_off and hc_off.group(1) == '0' and hc_off.group(2) == '0' and hc_off.group(3) == '0' and hc_off.group(4) == '0', (hc_off and hc_off.groups())
 print(f'xlate-fast-hit hot-cold: PASS (default armed=1 sites={hc_on.group(2)} hot={hc_on.group(3)}B '
       f'cold={hc_on.group(4)}B total={fh.group(4)}B slow_stub={hc_on.group(5)} miss_bl={hc_on.group(6)}, =0 armed=0)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')
