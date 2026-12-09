@@ -528,6 +528,43 @@ Campaign scripts and receipts live under `/Users/Shared/macemu/dumps/pr8-campaig
 via `imovie_bench.py`, `itunes_bench.py`, and `fractal_bench.py` under
 `ns-boot-lock.sh exclusive --measurement`.
 
+### Stage 3 & Stage 4: Remaining H.263 AltiVec Ops, MMIO/Dispatch Trims, and Opt-In Fixed-Disk ATA MWDMA
+
+Three further commits landed on `khawkins98/altivec-vnmsubfp`:
+
+- **Stage 3 (`b7d19f6f` + `f0602384`, binary SHA-256 `0c4425c05d7781145c127118cf56da13724a17e0c4e7f7b9cfcb541b9abe1f41`):**
+  1. Lowered the top 8 remaining iMovie 2.0.1 H.263 AltiVec ops to ARM64 NEON with exact sticky `VSCR[SAT]` and VR RA compatibility: `vmsumshs` (`4/41`), `vmhaddshs` (`4/32`), `vmladduhm` (`4/34`), `vpkshus` (`4/270`), `vpkswss` (`4/462`), `vavgub` (`4/1026`), `vsum4shs` (`4/1608`), and `vsum2sws` (`4/1672`).
+  2. Trimmed steady-state 16-bit ATA PIO and dispatch overhead surfaced by a passive Mach cycle profile of Stage 2 iMovie (`/Users/Shared/macemu/dumps/ata-pio-cycle-profile-20261209-000438/REPORT.md`): refcount-gated `MMIOAccessPC` push/pop on the 16-bit direct-guarded path, split `ns_vm_selector_census_observe` into an `always_inline` guard + `noinline` armed body, split slow diagnostic paths out of `ata_bus_read`/`ata_bus_write`, made `AtaRead`'s mid-sector FIFO hit a frameless leaf, and skipped `idle_streak` writes in `region_read` when `read_is_idle == NULL`.
+- **Stage 4 (`8b24206e`, binary SHA-256 `39e798bd1c769697182085cf5c1eb8d201ca0fc49a19e8edd12262bdd3355912`):**
+  Fixed the Apple DBDMA `reqCount == 0` (65,536-byte) decoding bug in `dev_dbdma.cpp` and added opt-in fixed-disk KeyLargo ATA MWDMA (`NS_M18_ATA_DISK_DMA=1`, default OFF `0`): `IDENTIFY` MWDMA0–2 advertisement, `SET FEATURES` `0x20..0x22`, `READ DMA` (`0xC8`/`0xC9`), `WRITE DMA` (`0xCA`/`0xCB`) with atomic 128 KiB staged write commits, shared-bus ATA+ATAPI DMA coexistence, and 181 unit checks in `test_dev_ata_disk_dma`.
+
+**VERIFIED, Stage 3 & Stage 4 iMovie 2.0.1 (`1024 × 768`, 5 s NTSC DV → CD-ROM Movie Medium H.263):**
+Every arm below powered down cleanly (`exit_code=0`, `DSErrCode` clean, `vm_started=true`, `state=LIVE`, zero `[ATA-ERR]` / `[ATA-DBDMA]` failures) and matched QEMU 11.0.2 byte-for-byte (`396,520` B, raw H.263 `d1c755a6eb848217...`). Offline `ns_hfs_disk_receipt.py` confirmed clean HFS+ volume structure after both Stage 4 MWDMA runs.
+
+| Stage & arm | Binary / toggles | Bridges (AltiVec) | Host insns retired (CPU) | Save → last dark / first bright (black-screen) | ATA MMIO reads / KCalls |
+|---|---|---:|---:|---:|---:|
+| Stage 3 `control-no8av` | `0c4425c0`, skip 8 new AV ops | 12,819,578 (5,567,769) | 111.07B (`5.38 s`) | 4.293 s / 4.899 s (2.458 s) | 9,993,162 / 1,635,839 |
+| Stage 3 `native-1` | `0c4425c0`, default (PIO) | 7,876,647 (35,783) | 111.61B (`5.49 s`) | 4.318 s / 4.952 s (2.465 s) | 9,993,162 / 1,795,096 |
+| Stage 3 `native-2` | `0c4425c0`, default (PIO) | 7,464,139 (35,283) | 108.32B (`5.34 s`) | 4.302 s / 4.920 s (2.464 s) | 9,993,120 / 1,678,781 |
+| Disk-DMA proto `pio-control` | `abe2871f`, `NS_M18_ATA_DISK_DMA=0` | 11,481,020 (5,566,580) | 112.86B (`5.41 s`) | 4.298 s / 4.934 s (2.455 s) | 9,976,693 / 1,658,086 |
+| Disk-DMA proto `mwdma-1` | `abe2871f`, `NS_M18_ATA_DISK_DMA=1` (load `1.72`) | 11,076,204 (5,566,464) | 91.27B (`4.24 s`) | **3.091 s / 3.722 s (1.246 s)** | **1,918 / 1,082,987** |
+| Disk-DMA proto `mwdma-2` | `abe2871f`, `NS_M18_ATA_DISK_DMA=1` (load `3.10`) | 11,077,039 (5,566,527) | 95.79B (`5.35 s`) | 4.095 s / 4.787 s (2.014 s) | 1,956 / 1,195,681 |
+| Stage 4 `pio-1` | `39e798bd`, `NS_M18_ATA_DISK_DMA=0` | 6,872,518 (36,411) | 105.82B (`5.84 s`) | 4.655 s / 5.297 s (2.634 s) | 9,993,160 / 1,521,731 |
+| Stage 4 `mwdma-1` | `39e798bd`, `NS_M18_ATA_DISK_DMA=1` | **5,261,307 (36,903)** | **89.62B** (`5.96 s`) | 4.689 s / 5.390 s (2.314 s) | **1,966 / 1,123,248** |
+| Stage 4 `mwdma-2` | `39e798bd`, `NS_M18_ATA_DISK_DMA=1` | **5,229,220 (35,819)** | **90.06B** (`5.87 s`) | 4.619 s / 5.351 s (2.393 s) | **1,966 / 1,111,746** |
+
+Why fixed-disk MWDMA cut retired instructions by **~15–21B (-15% to -19%)** even though direct ATA PIO (`c.mmio_ata_non_io` + `gen.ata_pio_loop` + `gen.sync_io_trampoline` + `stub.mmio_thunk`) was only `4.96%` of active Mach-sampled cycles: PIO raised one OpenPIC IRQ per 512-byte sector (~39.3k IRQs during export), cascading into **~400k–575k extra NanoKernel KCalls (-27% to -35%)** and 68k Deferred Task work that landed in `gen.nk_kcall` (`13.63%`) and `gen.68k_arena` (`13.52%`).
+
+**VERIFIED, Stage 3 & Stage 4 iTunes 2.0.4 (30 s AIFF → 160 kbps MP3) & Fractal Carbon 1.3:**
+- **Stage 3 iTunes (`0c4425c0`, PIO disk + ATAPI DMA):** `native-1` `59.65B` (`2.51 s` CPU, `1.94M` bridges, `3.735 s / 4.305 s` wall); `native-2` `60.19B` (`2.56 s` CPU, `1.98M` bridges, `3.732 s / 4.306 s` wall); both exact MP3 (`d8d3cbd0...`) and WAV (`0fca44df...`) parity.
+- **Stage 4 iTunes shared-bus coexistence (`39e798bd`, `NS_M18_ATA_DISK_DMA=1` + `NS_M18_ATAPI_DMA=1`):** `58.85B` retired insns (`2.58 s` CPU, `1.81M` bridges, `3.793 s / 4.373 s` wall), `read_dma=7471`, `write_dma=445`, `63.9 MB` across `33,495` DBDMA descriptors with `0` errors/failures, exact MP3 & WAV parity.
+- **Stage 3 Fractal Carbon 1.3 (`0c4425c0`):** `Elapsed Time: 2.2 seconds - Achieving 6089.7 MegaFlops`, `renderWallS = 8.969 s`, exact canvas SHA-256 `bcbc5cad...`.
+
+**Promotion criteria before making `NS_M18_ATA_DISK_DMA=1` default-ON:**
+1. Full Mac OS 9.2.2 clean install under `NS_M18_ATA_DISK_DMA=1` verified offline against a PIO install across all written sectors (VM-off and VM-on).
+2. Same-PID Restart + Sleep/Wake + multi-run large-file Finder copy SHA-256 soak (verifying `Apple_Driver_ATA` re-negotiation and zero HFS+ regressions).
+3. Note: images initialized with Apple Drive Setup (`Apple_Driver_ATA`) negotiate MWDMA2 automatically; synthetic disks created with `SheepShaver/tools/ata-driver/atadisk.s` remain on PIO (`0x20`/`0x30`) until `atadisk.s` is updated.
+
 ## Roadmap ties
 - **A2/A3** (AltiVec correctness + "AltiVec under real software"): the AltiVec picks are the in-the-wild
   validation path — run under `NS_JIT_VERIFY`.
