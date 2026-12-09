@@ -206,6 +206,145 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
                  "retarget-new-target")) return false;
     fprintf(stderr, "[JIT-CONTENT-REUSE-SELFTEST] case=retarget PASS\n");
 
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    /* xlate-s1: relocated high virtual EA (> ramsize) with ns_s1_jit_mode=1,
+     * ns_xlate_armed=1, cross-page xl_guard=1 literal retarget, and key switch. */
+    {
+        const uint32_t old_xl = ns_xlate_armed, old_s1 = ns_s1_jit_mode;
+        const int old_cross = s_xl_cross_enabled;
+        ns_xlate_armed = 1; ns_s1_jit_mode = 1; s_xl_cross_enabled = 1;
+        ppc_jit_aarch64_flush();
+        const uint32_t PA_X1 = base + 0x00310000u, PA_X2 = base + 0x00311000u;
+        const uint32_t PA_Y1 = base + 0x00312000u, PA_Y2 = base + 0x00313000u;
+        const uint32_t EA_PX = 0x3f000000u, EA_PY = 0x3f001000u;
+        const uint32_t EA_X = EA_PX + 0xff8u, EA_Y = EA_PY, EA_W = EA_PY + 0x800u;
+        const uint32_t KX1 = PA_X1 | 1u, KX2 = PA_X2 | 1u, KY1 = PA_Y1 | 1u, KY2 = PA_Y2 | 1u;
+        const uint32_t IR = 0x20u;
+        uint32_t *memo = (uint32_t *)ns_xlate_jit_fetch_memo_entry(EA_Y);
+        auto set_memo = [&](uint32_t tag, uint32_t key) {
+            memo[0] = tag; memo[1] = key;
+            memo[2] = (uint32_t)g_guest_tlb_fetch_epoch;
+            memo[3] = ((uint32_t)(g_guest_tlb_fetch_epoch >> 32) & 0xffffu) << 16 | (2u << 8) | 2u;
+        };
+        auto compile_xl = [&](uint32_t ea, uint32_t pa_page, uint32_t key, ppc_jit_block &blk) {
+            blk = {};
+            ppc_jit_aarch64_xlate_prepare(ea, key, ram + (pa_page - base));
+            const bool ok = ppc_jit_aarch64_compile(ea, ram, size, &blk) && blk.code && blk.complete;
+            ppc_jit_aarch64_xlate_done(ea, key);
+            return ok;
+        };
+        auto run_xl = [&](const ppc_jit_block &blk) {
+            raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
+            raw[PPCR_PC / 4] = EA_X; raw[PPCR_MSR / 4] = IR;
+            ((ppc_jit_entry_fn)(void *)blk.code)(regs);
+            return std::make_pair(raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
+        };
+        put(PA_X1 + 0xff8u, 0x38630003u); /* addi r3,r3,3 */
+        put(PA_X1 + 0xffcu, branch(EA_X + 4u, EA_Y));
+        put(PA_X2 + 0xff8u, 0x38630009u); /* addi r3,r3,9 (alternate frame at same EA) */
+        put(PA_X2 + 0xffcu, branch(EA_X + 4u, EA_Y));
+        put(PA_Y1, 0x38840004u);          /* addi r4,r4,4 */
+        put(PA_Y1 + 4u, branch(EA_Y + 4u, EA_W));
+        put(PA_Y2, 0x38840008u);          /* addi r4,r4,8 (remapped target frame) */
+        put(PA_Y2 + 4u, branch(EA_Y + 4u, EA_W));
+
+        auto restore_xl = [&]() {
+            ns_xlate_armed = old_xl; ns_s1_jit_mode = old_s1; s_xl_cross_enabled = old_cross;
+            ppc_jit_aarch64_flush();
+        };
+        ppc_jit_block y1 = {}, x1 = {}, x1b = {}, y2 = {}, x1c = {}, x2 = {}, x1d = {};
+        if (!require(compile_xl(EA_Y, PA_Y1, KY1, y1) && compile_xl(EA_X, PA_X1, KX1, x1), "xlate-compile")) {
+            restore_xl(); return false;
+        }
+        set_memo(EA_PY | 1u, KY1);
+        auto xr = run_xl(x1);
+        if (!require(xr.first == 3 && xr.second == 4 && raw[PPCR_PC / 4] == EA_W, "xlate-baseline")) {
+            restore_xl(); return false;
+        }
+        /* Invalidate & revive under same key (unchanged bytes). */
+        const uint64_t xh0 = jit_cr.hits, xm0 = jit_cr.shadow_match;
+        ppc_jit_aarch64_invalidate_range(EA_X, EA_X + 8u);
+        uint32_t *const xwp = jit_cache_wp;
+        if (!require(compile_xl(EA_X, PA_X1, KX1, x1b) &&
+                     (on ? (x1b.code == x1.code && jit_cache_wp == xwp && jit_cr.hits == xh0 + 1)
+                         : (x1b.code != x1.code)), "xlate-revive")) {
+            restore_xl(); return false;
+        }
+        if (shadow && !require(jit_cr.shadow_match == xm0 + 1 &&
+                               (jit_cr.shadow_mismatch_shape + jit_cr.shadow_mismatch_word +
+                                jit_cr.shadow_mismatch_sites) == 0, "xlate-shadow")) {
+            restore_xl(); return false;
+        }
+        xr = run_xl(x1b);
+        if (!require(xr.first == 3 && xr.second == 4 && raw[PPCR_PC / 4] == EA_W, "xlate-revive-run")) {
+            restore_xl(); return false;
+        }
+        /* Remap cross-page target Y to KY2 while X is dormant: revive must update literal. */
+        ppc_jit_aarch64_invalidate_range(EA_X, EA_X + 8u);
+        ppc_jit_aarch64_invalidate_range(EA_Y, EA_Y + 8u);
+        if (!require(compile_xl(EA_Y, PA_Y2, KY2, y2) && compile_xl(EA_X, PA_X1, KX1, x1c) &&
+                     (!on || x1c.code == x1.code), "xlate-cross-retarget-compile")) {
+            restore_xl(); return false;
+        }
+        set_memo(EA_PY | 1u, KY1); /* stale key in memo must NOT chain */
+        xr = run_xl(x1c);
+        const bool stale_refused = xr.first == 3 && xr.second == 0 && raw[PPCR_PC / 4] == EA_Y;
+        set_memo(EA_PY | 1u, KY2); /* new key in memo MUST chain to y2 */
+        xr = run_xl(x1c);
+        const bool new_chained = xr.first == 3 && xr.second == 8 && raw[PPCR_PC / 4] == EA_W;
+        if (!require(stale_refused && new_chained, "xlate-cross-lit-retarget")) {
+            restore_xl(); return false;
+        }
+        /* Key switch at EA_X: KX1 -> KX2 compiles fresh, then KX2 -> KX1 revives x1. */
+        const uint64_t xh1 = jit_cr.hits;
+        if (!require(compile_xl(EA_X, PA_X2, KX2, x2) && x2.code != x1.code, "xlate-key-switch")) {
+            restore_xl(); return false;
+        }
+        xr = run_xl(x2);
+        if (!require(xr.first == 9 && xr.second == 8 && raw[PPCR_PC / 4] == EA_W, "xlate-key-switch-run")) {
+            restore_xl(); return false;
+        }
+        if (!require(compile_xl(EA_X, PA_X1, KX1, x1d) &&
+                     (!on || (x1d.code == x1.code && jit_cr.hits == xh1 + 1)), "xlate-key-switch-back")) {
+            restore_xl(); return false;
+        }
+        xr = run_xl(x1d);
+        if (!require(xr.first == 3 && xr.second == 8 && raw[PPCR_PC / 4] == EA_W, "xlate-key-switch-back-run")) {
+            restore_xl(); return false;
+        }
+        /* Intra-page cross-key refusal on revive: EA_A (KX1) branches to same-page EA_B.
+         * While EA_A is dormant, EA_B is compiled under another key (KX2). Reviving EA_A
+         * under KX1 must NOT chain directly into EA_B's KX2 body. */
+        const uint32_t EA_A = EA_PX + 0x100u, EA_B = EA_PX + 0x200u, EA_C = EA_PX + 0x300u;
+        put(PA_X1 + 0x100u, 0x38630002u); /* addi r3,r3,2 */
+        put(PA_X1 + 0x104u, branch(EA_A + 4u, EA_B));
+        put(PA_X1 + 0x200u, 0x38840005u); /* addi r4,r4,5 (KX1 frame) */
+        put(PA_X1 + 0x204u, branch(EA_B + 4u, EA_C));
+        put(PA_X2 + 0x200u, 0x3884000bu); /* addi r4,r4,11 (KX2 frame - wrong key!) */
+        put(PA_X2 + 0x204u, branch(EA_B + 4u, EA_C));
+        ppc_jit_block b1 = {}, a1 = {}, b2 = {}, a1b = {};
+        if (!require(compile_xl(EA_B, PA_X1, KX1, b1) && compile_xl(EA_A, PA_X1, KX1, a1), "xlate-intra-setup")) {
+            restore_xl(); return false;
+        }
+        ppc_jit_aarch64_invalidate_range(EA_A, EA_A + 8u);
+        ppc_jit_aarch64_invalidate_range(EA_B, EA_B + 8u);
+        if (!require(compile_xl(EA_B, PA_X2, KX2, b2) && compile_xl(EA_A, PA_X1, KX1, a1b) &&
+                     (!on || a1b.code == a1.code), "xlate-intra-revive")) {
+            restore_xl(); return false;
+        }
+        raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
+        raw[PPCR_PC / 4] = EA_A; raw[PPCR_MSR / 4] = IR;
+        ((ppc_jit_entry_fn)(void *)a1b.code)(regs);
+        if (!require(raw[PPCR_GPR(3) / 4] == 2 && raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == EA_B,
+                     "xlate-intrapage-cross-key-refused")) {
+            restore_xl(); return false;
+        }
+
+        restore_xl();
+        fprintf(stderr, "[JIT-CONTENT-REUSE-SELFTEST] case=xlate-s1 PASS\n");
+    }
+#endif
+
     if (armed) {
         uint64_t missed = 0;
         for (auto m : jit_cr.miss) missed += m;

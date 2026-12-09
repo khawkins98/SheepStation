@@ -513,7 +513,7 @@ static int jit_content_reuse_site_n = 0;
 static bool jit_content_reuse_site_lost = false;
 static JitContentReuseSiteNote jit_content_reuse_sites[JIT_CONTENT_REUSE_MAX_SITES];
 static void jit_content_reuse_on_flush(void);
-static void jit_content_reuse_forget_pc(uint32_t pc);
+static void jit_content_reuse_forget_pc(uint32_t pc, uint32_t xl_key = 0xffffffffu);
 /* Returns the EFFECTIVE mode label: "1", "shadow" or "0" (after refusal). */
 static const char *jit_content_reuse_init(void);
 
@@ -2070,7 +2070,7 @@ static void jit_bc_invalidate_pc(uint32_t pc) {
             jit_retry_tail_forget(pc);
 			/* This path unlinks without a retire, so no dormant or live
 			 * content-reuse record may outlive the unlinked slot. */
-			jit_content_reuse_forget_pc(pc);
+			jit_content_reuse_forget_pc(pc, jit_bc_pool[idx].xl_key);
 			jit_bc_pool[idx].code = NULL;
 			if (pc >= 0x68000000u && pc < 0x68100000u &&
 			    __builtin_expect(s_arena_flat_mutant != ARENA_FLAT_MUT_DROP_INVAL_PC, 1))
@@ -23115,11 +23115,15 @@ struct JitContentReuseContext {
     JitRetainedBodyContext body; /* body.generation is always zero here */
     const uint8_t *ram; size_t ram_size;
     uint32_t insn_limit; size_t reserve;
+    uint32_t fptb_tag;
+    bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
+    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, dr0_compact;
+    bool complete_split, icount;
 };
 struct JitContentReuseRecord {
-    uint32_t pc;
+    uint32_t pc, xl_key;
     uint8_t state, reason;
-    bool complete;
+    bool complete, stub_near;
     uint16_t ctx, nsites, n_words;
     uint32_t words_off, sites_off, mmio_n;
     uint64_t generation;
@@ -23145,8 +23149,44 @@ static struct {
     uint64_t sites_reverted, sites_released, sites_repatched;
 } jit_cr = {};
 
-static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc) {
-    return &jit_cr_table[(pc >> 2) & (JIT_CR_TABLE - 1u)];
+static inline uint32_t jit_cr_current_xl_key(uint32_t pc) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    return ns_xl_insert_key(pc);
+#else
+    (void)pc;
+    return 0xffffffffu;
+#endif
+}
+static inline bool jit_cr_xl_fetch_active(uint32_t pc) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    return s_xl_jit_emit && s_xl_fetch_page != 0xffffffffu &&
+           s_xl_compile_key != 0xffffffffu && pc < 0x50000000u &&
+           (pc & 0xfffff000u) == s_xl_fetch_page;
+#else
+    (void)pc;
+    return false;
+#endif
+}
+static inline bool jit_cr_stubs_near(const uint32_t *at) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    if (!s_xl_jit_emit || !at) return true;
+    auto near = [&](const uint32_t *stub) -> bool {
+        if (!stub) return false;
+        const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)at);
+        return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
+    };
+    return near(s_xl_miss_tramp) && near(s_xl_slow_exit_stub) &&
+           near(s_xl_legacy_stub) && near(s_xl_ea_wrap_tramp);
+#else
+    (void)at;
+    return true;
+#endif
+}
+static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc, uint32_t xl_key = 0xffffffffu) {
+    uint32_t h = (pc >> 2);
+    if (xl_key != 0xffffffffu)
+        h ^= (xl_key * 0x9e3779b1u) >> 12;
+    return &jit_cr_table[h & (JIT_CR_TABLE - 1u)];
 }
 static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size_t size)
 {
@@ -23156,6 +23196,23 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.ram = ram; c.ram_size = size;
     const auto policy = jit_compile_emission_policy();
     c.insn_limit = (uint32_t)policy.instructions; c.reserve = policy.reserve;
+    c.complete_split = jit_complete_split_blocks_enabled();
+    c.icount = ns_icount_armed();
+    c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    c.xl_emit = s_xl_jit_emit;
+    if (s_xl_jit_emit) {
+        c.xl_fast_hit = ns_xl_fast_hit_enabled();
+        c.xl_fast_tight = ns_xl_fast_tight_enabled();
+        c.xl_hot_cold = ns_xl_hot_cold_enabled();
+        c.xl_ool_legacy = ns_xl_ool_legacy_enabled();
+        c.xl_seq_coalesce = jit_seq_span_coalesce_enabled();
+        c.xl_cross_chain = ns_xl_cross_chain_enabled();
+        c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
+        c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
+        c.dr0_compact = ns_dr0_keep_compact_enabled();
+    }
+#endif
     return c;
 }
 static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
@@ -23163,7 +23220,15 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
 {
     return jit_retained_body_same_context(a.body, b.body) &&
         a.ram == b.ram && a.ram_size == b.ram_size &&
-        a.insn_limit == b.insn_limit && a.reserve == b.reserve;
+        a.insn_limit == b.insn_limit && a.reserve == b.reserve &&
+        a.fptb_tag == b.fptb_tag &&
+        a.xl_emit == b.xl_emit && a.xl_fast_hit == b.xl_fast_hit &&
+        a.xl_fast_tight == b.xl_fast_tight &&
+        a.xl_hot_cold == b.xl_hot_cold && a.xl_ool_legacy == b.xl_ool_legacy &&
+        a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
+        a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
+        a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
+        a.icount == b.icount;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
 static int jit_content_reuse_intern(const JitContentReuseContext &c)
@@ -23186,11 +23251,11 @@ static void jit_content_reuse_on_flush(void)
     jit_cr_shadow_pending = NULL;
     if (jit_content_reuse_mode != JIT_CR_OFF) jit_cr.arena_resets++;
 }
-static void jit_content_reuse_forget_pc(uint32_t pc)
+static void jit_content_reuse_forget_pc(uint32_t pc, uint32_t xl_key)
 {
     if (!jit_cr_table) return;
-    JitContentReuseRecord *r = jit_cr_slot(pc);
-    if (r->pc == pc) r->state = JIT_CR_EMPTY;
+    JitContentReuseRecord *r = jit_cr_slot(pc, xl_key);
+    if (r->pc == pc && r->xl_key == xl_key) r->state = JIT_CR_EMPTY;
 }
 static bool jit_content_reuse_mmio_overlap(const uint32_t *code, const uint32_t *end)
 {
@@ -23260,8 +23325,8 @@ template <class RevertFn>
 static void jit_content_reuse_retire(jit_bc_entry *e, RevertFn &&revert)
 {
     if (jit_content_reuse_mode == JIT_CR_OFF || !e->code) return;
-    JitContentReuseRecord *r = jit_cr_slot(e->pc);
-    if (r->pc != e->pc || r->state != JIT_CR_LIVE) return;
+    JitContentReuseRecord *r = jit_cr_slot(e->pc, e->xl_key);
+    if (r->pc != e->pc || r->xl_key != e->xl_key || r->state != JIT_CR_LIVE) return;
     if (r->code != e->code || r->generation != jit_cache_generation_load()) {
         r->state = JIT_CR_EMPTY;
         return;
@@ -23272,7 +23337,7 @@ static void jit_content_reuse_retire(jit_bc_entry *e, RevertFn &&revert)
     if (jit_content_reuse_mmio_overlap(r->code, r->end)) reason = 1; // CR-MUTATION:mmio
     uint32_t *sites = jit_cr_arena + r->sites_off;
     for (unsigned i = 0; i < r->nsites; ++i) {
-        const uint32_t off = sites[3 * i], target = sites[3 * i + 1];
+        const uint32_t off = sites[3 * i] & 0x00FFFFFFu, target = sites[3 * i + 1];
         const int idx = (int)sites[3 * i + 2];
         jit_chain_site *s = (idx >= 0 && idx < chain_site_pool_next) ? &chain_site_pool[idx] : NULL;
         if (!s || !s->active || s->owner_code != r->code || s->owner_pc != e->pc ||
@@ -23306,8 +23371,10 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
 {
     jit_cr_shadow_pending = NULL;
     if (jit_content_reuse_mode == JIT_CR_OFF) return false;
-    JitContentReuseRecord *r = jit_cr_slot(pc);
-    if (r->pc != pc || (r->state != JIT_CR_DORMANT && r->state != JIT_CR_DORMANT_INELIGIBLE))
+    const uint32_t xl_key = jit_cr_current_xl_key(pc);
+    JitContentReuseRecord *r = jit_cr_slot(pc, xl_key);
+    if (r->pc != pc || r->xl_key != xl_key ||
+        (r->state != JIT_CR_DORMANT && r->state != JIT_CR_DORMANT_INELIGIBLE))
         return false;
     jit_cr.lookups++;
     /* (a) Generation first: a flush rewound the code cache and the arena. */
@@ -23323,14 +23390,27 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         !jit_content_reuse_same_context(jit_cr_contexts[r->ctx], jit_content_reuse_context(ram, size)))
         return jit_content_reuse_miss(JIT_CR_MISS_CONTEXT);
     const uint32_t n = r->n_words;
-    const uint32_t base = jit_ram_guest_base(ram);
-    if (n == 0 || pc < base || (uint64_t)pc - base + 4ull * n > size)
-        return jit_content_reuse_miss(JIT_CR_MISS_LENGTH);
-    const uint8_t *p0 = jit_fetch_ptr(pc, ram, size);
-    if (!p0 || p0 != r->fetch0 || p0 != ram + (pc - base) ||
-        jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) != p0 + 4u * (n - 1u) ||
-        !jit_content_reuse_range_ok(pc, n))
-        return jit_content_reuse_miss(JIT_CR_MISS_FETCH_PTR);
+    const uint8_t *p0 = NULL;
+    if (jit_cr_xl_fetch_active(pc)) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+        if (n == 0 || ((pc + 4u * (n - 1u)) & 0xfffff000u) != s_xl_fetch_page)
+            return jit_content_reuse_miss(JIT_CR_MISS_LENGTH);
+        p0 = jit_fetch_ptr(pc, ram, size);
+        if (!p0 || p0 != r->fetch0 || p0 != s_xl_fetch_host + (pc & 0xfffu) ||
+            jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) != p0 + 4u * (n - 1u) ||
+            !jit_content_reuse_range_ok(pc, n))
+            return jit_content_reuse_miss(JIT_CR_MISS_FETCH_PTR);
+#endif
+    } else {
+        const uint32_t base = jit_ram_guest_base(ram);
+        if (n == 0 || pc < base || (uint64_t)pc - base + 4ull * n > size)
+            return jit_content_reuse_miss(JIT_CR_MISS_LENGTH);
+        p0 = jit_fetch_ptr(pc, ram, size);
+        if (!p0 || p0 != r->fetch0 || p0 != ram + (pc - base) ||
+            jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) != p0 + 4u * (n - 1u) ||
+            !jit_content_reuse_range_ok(pc, n))
+            return jit_content_reuse_miss(JIT_CR_MISS_FETCH_PTR);
+    }
     /* (c) exact source equality, including the terminating zero word. */
     jit_cr.bytes_validated += 4ull * n; jit_cr.words_validated += n;
     if (memcmp(jit_cr_arena + r->words_off, p0, 4u * n) != 0) // CR-MUTATION:memcmp
@@ -23345,7 +23425,7 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
     }
     uint32_t *sites = jit_cr_arena + r->sites_off;
     for (unsigned i = 0; i < r->nsites; ++i)
-        if (r->code[sites[3 * i]] != JIT_EPILOGUE_FIRST_LDP)
+        if (r->code[sites[3 * i] & 0x00FFFFFFu] != JIT_EPILOGUE_FIRST_LDP)
             return jit_content_reuse_miss(JIT_CR_MISS_OUTGOING);
     if (jit_content_reuse_mode == JIT_CR_SHADOW) {
         /* Would hit. Compile fresh (today's behaviour) and compare at publish. */
@@ -23359,9 +23439,12 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
     {
         jit_chain_owner_compile_scope owner(pc, r->code);
         for (; registered < (int)r->nsites; ++registered) {
+            const uint32_t off = sites[3 * registered] & 0x00FFFFFFu;
+            const uint8_t xl_guard = (uint8_t)(sites[3 * registered] >> 24);
             jit_chain_site *s = record_chain_site(sites[3 * registered + 1],
-                                                  r->code + sites[3 * registered]);
+                                                  r->code + off);
             if (!s) break;
+            s->xl_guard = xl_guard;
             sites[3 * registered + 2] = (uint32_t)(s - chain_site_pool);
         }
     }
@@ -23372,7 +23455,8 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
     }
     /* Patch now only where the compile-time emitter would have chained:
      * a live complete target with a chain entry, in B range, not a refused
-     * skip-poll self loop. Others relink lazily via patch_chain_sites. */
+     * skip-poll self loop, and satisfying XLATE same-key / cross-guard rules.
+     * Others relink lazily via patch_chain_sites. */
     uint32_t *lo = NULL, *hi = NULL;
     for (unsigned i = 0; i < r->nsites; ++i) {
         jit_chain_site *s = &chain_site_pool[sites[3 * i + 2]];
@@ -23380,9 +23464,27 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         const struct jit_bc_entry *t = jit_bc_lookup(target);
         if (!t || !t->complete || !t->chain_code || jit_chain_refuse_skip_poll_self(pc, target))
             continue;
+        uint32_t *lit_loc = NULL;
+        uint32_t lit_val = 0;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+        if (s_xl_jit_emit && (pc < 0x50000000u || target < 0x50000000u)) {
+            if (s->xl_guard != 0) {
+                if (!ns_xl_cross_target_key_ok(s->xl_guard, target, t->xl_key))
+                    continue;
+                if (s->xl_guard == 1) {
+                    lit_loc = s->patch_loc + JIT_XL_CROSS_LIT_WORDS;
+                    lit_val = t->xl_key;
+                }
+            } else {
+                if ((pc & 0xfffff000u) != (target & 0xfffff000u) ||
+                    s_xl_compile_key == 0xffffffffu || t->xl_key != s_xl_compile_key) continue; // CR-MUTATION:xl-intrapage-key
+            }
+        }
+#endif
         ptrdiff_t off = 0;
         if (!jit_b_imm26_reachable(s->patch_loc, t->chain_code, &off)) continue;
         if (!lo) jit_cache_begin_write();
+        if (lit_loc) { *lit_loc = lit_val; if (!lo || lit_loc < lo) lo = lit_loc; if (!hi || lit_loc > hi) hi = lit_loc; } // CR-MUTATION:xl-cross-lit
         *s->patch_loc = jit_encode_b_imm26(off);
         if (!lo || s->patch_loc < lo) lo = s->patch_loc;
         if (!hi || s->patch_loc > hi) hi = s->patch_loc;
@@ -23437,7 +23539,10 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
             fprintf(stderr, "[JIT-CONTENT-REUSE-SHADOW] MISMATCH kind=%s pc=%08x index=%ld dormant=%08x fresh=%08x dormant_len=%ld fresh_len=%ld\n",
                     kind, pc, index, a, b, (long)(r->end - r->code), (long)(end - code));
     };
-    if (r->generation != jit_cache_generation_load()) { jit_cr.shadow_skipped++; return; }
+    if (r->generation != jit_cache_generation_load() || r->stub_near != jit_cr_stubs_near(code)) {
+        jit_cr.shadow_skipped++;
+        return;
+    }
     if (r->n_words != n || r->complete != complete || (r->end - r->code) != (end - code)) {
         jit_cr.shadow_mismatch_shape++;
         report("shape", -1, r->n_words, (uint32_t)n);
@@ -23445,9 +23550,14 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
     }
     const uint32_t *sites = jit_cr_arena + r->sites_off;
     bool same_sites = r->nsites == jit_content_reuse_site_n && !jit_content_reuse_site_lost;
-    for (int i = 0; same_sites && i < jit_content_reuse_site_n; ++i)
-        same_sites = sites[3 * i] == (uint32_t)(jit_content_reuse_sites[i].patch_loc - code) &&
+    for (int i = 0; same_sites && i < jit_content_reuse_site_n; ++i) {
+        const uint8_t fg = (jit_content_reuse_sites[i].idx >= 0 &&
+                            jit_content_reuse_sites[i].idx < chain_site_pool_next)
+            ? chain_site_pool[jit_content_reuse_sites[i].idx].xl_guard : 0u;
+        same_sites = (sites[3 * i] & 0x00FFFFFFu) == (uint32_t)(jit_content_reuse_sites[i].patch_loc - code) &&
+                     (uint8_t)(sites[3 * i] >> 24) == fg &&
                      sites[3 * i + 1] == jit_content_reuse_sites[i].target_pc;
+    }
     if (!same_sites) {
         jit_cr.shadow_mismatch_sites++;
         report("sites", -1, r->nsites, (uint32_t)jit_content_reuse_site_n);
@@ -23458,7 +23568,17 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
     const uint64_t bytes = 4ull * (uint64_t)len;
     for (long k = 0; k < len; ++k) {
         bool site = false;
-        for (unsigned i = 0; i < r->nsites && !site; ++i) site = sites[3 * i] == (uint32_t)k;
+        for (unsigned i = 0; i < r->nsites && !site; ++i) {
+            const uint32_t soff = sites[3 * i] & 0x00FFFFFFu;
+            const uint8_t sg = (uint8_t)(sites[3 * i] >> 24);
+            site = soff == (uint32_t)k;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+            if (sg == 1u && soff + JIT_XL_CROSS_LIT_WORDS == (uint32_t)k)
+                site = true; /* mutable target-key literal patched on link */
+#else
+            (void)sg;
+#endif
+        }
         if (site) continue; /* compared in restored form: dormant LDP vs fresh LDP or B */
         const uint32_t wa = r->code[k], wb = code[k];
         uint64_t ta = 0, tb = 0; uint32_t ka = 0, kb = 0;
@@ -23485,34 +23605,42 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
     int n, uint32_t end_pc, bool complete, uint32_t *code, uint32_t *end, uint32_t *chain)
 {
     if (jit_content_reuse_mode == JIT_CR_OFF) return;
+    const uint32_t xl_key = jit_cr_current_xl_key(pc);
     if (jit_cr_shadow_pending) {
-        if (jit_cr_shadow_pending->pc == pc)
+        if (jit_cr_shadow_pending->pc == pc && jit_cr_shadow_pending->xl_key == xl_key)
             jit_content_reuse_shadow_compare(jit_cr_shadow_pending, pc, code, end, n, complete);
         jit_cr_shadow_pending = NULL;
     }
-    JitContentReuseRecord *r = jit_cr_slot(pc);
+    JitContentReuseRecord *r = jit_cr_slot(pc, xl_key);
     auto refuse = [&](JitContentReuseRefuse why) {
         jit_cr.refuse[why]++;
-        if (r->pc == pc) r->state = JIT_CR_EMPTY;
+        if (r->pc == pc && r->xl_key == xl_key) r->state = JIT_CR_EMPTY;
     };
-    const uint32_t base = jit_ram_guest_base(ram);
     if (n <= 0 || n > PPC_JIT_AARCH64_MAX_BLOCK_INSNS || end_pc != pc + 4u * (uint32_t)n)
         return refuse(JIT_CR_REFUSE_SHAPE);
     const uint8_t *p0 = jit_fetch_ptr(pc, ram, size);
-    bool scope = !s_jit_compile_policy && ns_s1_jit_mode == 0 &&
-        jit_retry_tail_slot(pc) < 0 && pc != JIT_RETRY_SC_PC &&
-        pc >= base && (uint64_t)pc - base + 4ull * n <= size &&
-        p0 && p0 == ram + (pc - base) &&
-        jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) == p0 + 4u * (n - 1u) &&
-        jit_content_reuse_range_ok(pc, (uint32_t)n);
+    bool scope = false;
+    if (jit_cr_xl_fetch_active(pc)) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+        scope = !s_jit_compile_policy &&
+            jit_retry_tail_slot(pc) < 0 && pc != JIT_RETRY_SC_PC &&
+            ((pc + 4u * (n - 1u)) & 0xfffff000u) == s_xl_fetch_page &&
+            p0 && p0 == s_xl_fetch_host + (pc & 0xfffu) &&
+            jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) == p0 + 4u * (n - 1u) &&
+            jit_content_reuse_range_ok(pc, (uint32_t)n);
+#endif
+    } else {
+        const uint32_t base = jit_ram_guest_base(ram);
+        scope = !s_jit_compile_policy && ns_s1_jit_mode == 0 &&
+            jit_retry_tail_slot(pc) < 0 && pc != JIT_RETRY_SC_PC &&
+            pc >= base && (uint64_t)pc - base + 4ull * n <= size &&
+            p0 && p0 == ram + (pc - base) &&
+            jit_fetch_ptr(pc + 4u * (n - 1u), ram, size) == p0 + 4u * (n - 1u) &&
+            jit_content_reuse_range_ok(pc, (uint32_t)n);
+    }
     if (!scope) {
-        /* The configured mode alone is not reach evidence. Coherent Memory
-         * activates the low alias, which this older capture contract excludes;
-         * name that exclusion once rather than imply that mode=on saved work.
-         * Do not relax the guard: translated fetch/context reuse needs its own
-         * correctness proof. The aggregate scope counter remains authoritative. */
         static bool low_alias_reported = false;
-        if (ns_s1_jit_mode != 0 && !low_alias_reported) {
+        if (ns_s1_jit_mode != 0 && !jit_cr_xl_fetch_active(pc) && !low_alias_reported) {
             low_alias_reported = true;
             fprintf(stderr, "[JIT-CONTENT-REUSE] capture-scope-excluded reason=low-memory-alias "
                     "pc=%08x mode=%s -- configured-on does not establish reuse hits\n",
@@ -23522,13 +23650,18 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
     }
     if (jit_content_reuse_site_lost) return refuse(JIT_CR_REFUSE_SITES);
     jit_bc_entry *e = jit_bc_find_entry(pc);
-    if (!e || e->code != code) return refuse(JIT_CR_REFUSE_SHAPE);
+    if (!e || e->code != code || e->xl_key != xl_key) return refuse(JIT_CR_REFUSE_SHAPE);
+    for (int i = 0; i < jit_content_reuse_site_n; ++i) {
+        const ptrdiff_t soff = jit_content_reuse_sites[i].patch_loc - code;
+        if (soff < 0 || soff >= (1L << 24)) return refuse(JIT_CR_REFUSE_SHAPE);
+    }
     const int ctx = jit_content_reuse_intern(jit_content_reuse_context(ram, size));
     if (ctx < 0) return refuse(JIT_CR_REFUSE_CONTEXT_FULL);
     const uint32_t need = (uint32_t)n + 3u * (uint32_t)jit_content_reuse_site_n;
     if (need > JIT_CR_ARENA_WORDS - jit_cr_arena_next) return refuse(JIT_CR_REFUSE_ARENA_FULL);
-    if (r->pc != pc && r->state != JIT_CR_EMPTY) jit_cr.collisions++;
-    r->pc = pc; r->state = JIT_CR_LIVE; r->reason = 0; r->complete = complete;
+    if ((r->pc != pc || r->xl_key != xl_key) && r->state != JIT_CR_EMPTY) jit_cr.collisions++;
+    r->pc = pc; r->xl_key = xl_key; r->state = JIT_CR_LIVE; r->reason = 0;
+    r->complete = complete; r->stub_near = jit_cr_stubs_near(code);
     r->ctx = (uint16_t)ctx; r->n_words = (uint16_t)n;
     r->nsites = (uint16_t)jit_content_reuse_site_n;
     r->generation = jit_cache_generation_load();
@@ -23538,9 +23671,13 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
         jit_cr_arena[jit_cr_arena_next++] = __builtin_bswap32(jit_content_reuse_words[i]);
     r->sites_off = jit_cr_arena_next;
     for (int i = 0; i < jit_content_reuse_site_n; ++i) {
-        jit_cr_arena[jit_cr_arena_next++] = (uint32_t)(jit_content_reuse_sites[i].patch_loc - code);
+        const uint32_t soff = (uint32_t)(jit_content_reuse_sites[i].patch_loc - code);
+        const int sidx = jit_content_reuse_sites[i].idx;
+        const uint8_t xl_guard = (sidx >= 0 && sidx < chain_site_pool_next)
+            ? chain_site_pool[sidx].xl_guard : 0u;
+        jit_cr_arena[jit_cr_arena_next++] = (soff & 0x00FFFFFFu) | ((uint32_t)xl_guard << 24);
         jit_cr_arena[jit_cr_arena_next++] = jit_content_reuse_sites[i].target_pc;
-        jit_cr_arena[jit_cr_arena_next++] = (uint32_t)jit_content_reuse_sites[i].idx;
+        jit_cr_arena[jit_cr_arena_next++] = (uint32_t)sidx;
     }
     if (jit_cr_arena_next > jit_cr_arena_high) jit_cr_arena_high = jit_cr_arena_next;
     jit_cr.captures++;
@@ -23632,6 +23769,7 @@ static const char *jit_content_reuse_init(void)
               "NS_JIT_INDIRECT_PROFILE", "NS_JIT_DUMP_ARM64", "NS_LOG_PPCF", "NS_JIT_DEBUG_PC",
               "NS_JIT_EMIT_DIGEST", "NS_JIT_INVALIDATION_SHADOW_AUDIT", "NS_SACRIFICE_VM_DECISION",
               "NS_JIT_CHAIN_WATCH", "NS_JIT_CHAIN_BREAK_PC", "NS_JIT_CHAIN_OWNER_PROFILE",
+              "NS_JIT_COMPILE_CENSUS",
               "NS_JIT_CR_TRACE", "NS_JIT_CR0W_LOG", "NS_JIT_PROFILE_PC", "NS_JIT_PROFILE_DISASM",
               "NS_JIT_PHASE_AUTO", "NS_JIT_PHASE_SPAN", "NS_JIT_PHASE_PC", "NS_JIT_MAX_INSNS",
               "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO", "NS_JIT_SKIP_XO19", "NS_JIT_SKIP_XO63",
@@ -23667,7 +23805,7 @@ static const char *jit_content_reuse_init(void)
           }
       }
       fprintf(stderr, "[JIT-CONTENT-REUSE] requested=%s effective=%s refused_by=%s source=%s "
-              "scope=ordinary-RAM-main-compile invalidation=honored default=on\n",
+              "scope=ordinary-RAM-and-XLATE-main-compile invalidation=honored default=on\n",
               requested == JIT_CR_ON ? "1" : requested == JIT_CR_SHADOW ? "shadow" : "0",
               jit_content_reuse_mode == JIT_CR_ON ? "1" :
               jit_content_reuse_mode == JIT_CR_SHADOW ? "shadow" : "0",
