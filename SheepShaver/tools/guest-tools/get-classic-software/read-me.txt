@@ -3,7 +3,7 @@ Get Classic Software
 The easiest way to install classic Mac software in SheepStation is directly
 from the host app:
 
-  Devices -> Optical Drive -> Get Classic Software...
+  Devices -> Optical Drive -> Software Library...
 
 Choose the apps, add-ons, and native Mac OS 9 Appearance Manager themes you
 want. SheepStation downloads and prepares them on your host Mac, then inserts

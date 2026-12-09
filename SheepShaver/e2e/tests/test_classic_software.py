@@ -883,4 +883,19 @@ def test_cli_refuses_existing_destination(tmp_path):
     result = subprocess.run([sys.executable, "-m", "sheeplib.classic_software", "prepare", str(tmp_path)],
                             capture_output=True, text=True, cwd=TOOLS, timeout=10)
     assert result.returncode == 1
+    assert result.stderr.startswith("sheep classic-software prepare: ")
     assert "destination already exists" in result.stderr
+
+
+def test_sheep_cli_stage_error_uses_sheep_prefix(tmp_path):
+    missing_launcher = tmp_path / "missing-launcher.bin"
+    result = subprocess.run(
+        [
+            sys.executable, str(TOOLS / "sheep"), "classic-software", "stage",
+            "--ids", "maczip", "--launcher", str(missing_launcher),
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith("sheep classic-software stage: ")
+    assert "launcher not found" in result.stderr

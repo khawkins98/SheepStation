@@ -379,6 +379,21 @@ static void handle_update(Installer *ui)
     EndUpdate(ui->window);
 }
 
+static void sync_button_hilite(Installer *ui)
+{
+    if (ui->payload.count > ui->per_page) {
+        if (ui->previous != NULL) {
+            HiliteControl(ui->previous, ui->first > 0 ? 0 : 255);
+        }
+        if (ui->next != NULL) {
+            HiliteControl(ui->next, ui->first + ui->per_page < ui->payload.count ? 0 : 255);
+        }
+    }
+    if (!ui->finished && ui->install != NULL) {
+        HiliteControl(ui->install, (ui->payload.text == NULL || ui->can_install) ? 0 : 255);
+    }
+}
+
 static void handle_activate(Installer *ui, Boolean active)
 {
     if (active == ui->is_active) return;
@@ -389,8 +404,13 @@ static void handle_activate(Installer *ui, Boolean active)
                                     : kThemeBrushDialogBackgroundInactive,
                              true);
     if (ui->root != NULL) {
-        if (active) ActivateControl(ui->root);
-        else DeactivateControl(ui->root);
+        if (active) {
+            ActivateControl(ui->root);
+            /* Re-apply per-control disabled hiliting after root activation restores children. */
+            sync_button_hilite(ui);
+        } else {
+            DeactivateControl(ui->root);
+        }
     }
 }
 
@@ -440,7 +460,7 @@ static Boolean request_host_software_picker(Installer *ui)
     if (trigger_host_classic_software()) return true;
     gt_alert(kAlertNoteAlert,
              "\pGet Classic Software",
-             "\pOpen SheepStation's Drive menu and choose Get Classic Software..., "
+             "\pOpen Devices -> Optical Drive -> Software Library... in SheepStation, "
              "or click Choose Folder... to select a prepared payload folder.");
     SetPort(ui->window);
     return false;
@@ -666,8 +686,16 @@ static Boolean run_installer(Installer *ui)
                         install_selection(ui);
                     }
                 }
-                else if (control == ui->previous) ui->first -= ui->per_page;
-                else if (control == ui->next) ui->first += ui->per_page;
+                else if (control == ui->previous) {
+                    if (ui->first > 0) {
+                        ui->first -= ui->per_page;
+                        if (ui->first < 0) ui->first = 0;
+                    }
+                } else if (control == ui->next) {
+                    if (ui->first + ui->per_page < ui->payload.count) {
+                        ui->first += ui->per_page;
+                    }
+                }
                 else {
                     for (int i = 0; i < ui->per_page; ++i) {
                         if (control == ui->checkbox[i]) {

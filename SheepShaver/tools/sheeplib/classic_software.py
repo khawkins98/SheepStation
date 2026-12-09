@@ -1237,7 +1237,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             OSError, subprocess.CalledProcessError) as exc:
         detail = (exc.stderr or "").strip() or str(exc) if isinstance(
             exc, subprocess.CalledProcessError) else str(exc)
-        print(f"classic-software prepare: {detail}", file=sys.stderr)
+        print(f"sheep classic-software prepare: {detail}", file=sys.stderr)
         return 1
     print(destination)
     return 0
@@ -1260,7 +1260,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
             RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         detail = (exc.stderr or "").strip() or str(exc) if isinstance(
             exc, subprocess.CalledProcessError) else str(exc)
-        print(f"classic-software stage: {detail}", file=sys.stderr)
+        print(f"sheep classic-software stage: {detail}", file=sys.stderr)
         return 1
 
     if args.json:
@@ -1324,7 +1324,7 @@ def main() -> int:
     try:
         return args.func(args)
     except KeyboardInterrupt:
-        print("\nclassic-software: interrupted", file=sys.stderr)
+        print("\nsheep classic-software: interrupted", file=sys.stderr)
         return 130
 
 

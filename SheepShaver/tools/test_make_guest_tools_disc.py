@@ -142,7 +142,7 @@ class ReadMeContent(unittest.TestCase):
 
     def test_get_classic_software_read_me_covers_one_click_cli_and_credits(self):
         text = source_text("Read Me", CLASSIC_SW)
-        for needle in ("Devices -> Optical Drive -> Get Classic Software...",
+        for needle in ("Devices -> Optical Drive -> Software Library...",
                        "SheepSSL off", "classic-software stage", "classic-software prepare",
                        "Choose Folder", "Lemke Software", "Panic", "Dirk Haase",
                        "Norman Franke", "Alexander Clauss", "Cameron Kaiser",
@@ -665,7 +665,7 @@ class Build(unittest.TestCase):
         self.assertIn(b"ITEM|55|0|interactive|system-preset|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|60|0|interactive|get-classic-software|", files[("Guest Tools Index",)])
         self.assertIn(("Get Classic Software", "Get Classic Software"), files)
-        self.assertIn(b"Devices -> Optical Drive -> Get Classic Software...",
+        self.assertIn(b"Devices -> Optical Drive -> Software Library...",
                       files[("Get Classic Software", "Read Me")])
         self.assertIn(b"classic-software prepare", files[("Get Classic Software", "Read Me")])
         self.assertNotIn(b"classic-web-starter", files[("Guest Tools Index",)])
