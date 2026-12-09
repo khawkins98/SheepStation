@@ -1,6 +1,7 @@
 #include "guest_tools_common.h"
 #include "classic_software_copy.h"
 
+#include <Processes.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -32,8 +33,10 @@ enum {
     kControlPushButtonDefaultTag = 'dflt',
     kInstallButtonWidth = 84,
     kHostPickerButtonWidth = 140,
+    kSecondaryHostButtonWidth = 124,
     kQuitButtonWidth = 76,
     kButtonGap = 8,
+    kPollIntervalTicks = 30,
     osMask = 1 << osEvt
 };
 
@@ -96,7 +99,7 @@ typedef struct {
 typedef struct {
     WindowPtr window;
     ControlHandle root;
-    ControlHandle choose, install, quit, previous, next;
+    ControlHandle choose, choose_host, install, quit, previous, next;
     ControlHandle checkbox[kPageRows];
     short width;
     short footer;
@@ -105,7 +108,9 @@ typedef struct {
     Boolean is_active;
     Boolean can_install;
     Boolean host_picker_mode;
+    Boolean has_sibling_payload;
     Boolean waiting_for_host;
+    short ignore_volume;
     Boolean finished;
     Boolean needs_restart;
     const char *installing_title;
@@ -225,7 +230,15 @@ invalid:
     return problem;
 }
 
-static Boolean find_mounted_payload(short *out_volume, long *out_directory)
+static Boolean volume_still_mounted(short vref)
+{
+    if (vref == 0) return false;
+    HParamBlockRec pb = {0};
+    pb.volumeParam.ioVRefNum = vref;
+    return PBHGetVInfoSync(&pb) == noErr;
+}
+
+static Boolean find_mounted_payload(short ignore_volume, short *out_volume, long *out_directory)
 {
     short best_vol = 0;
     long best_dir = 0;
@@ -238,6 +251,7 @@ static Boolean find_mounted_payload(short *out_volume, long *out_directory)
         if (PBHGetVInfoSync(&pb) != noErr) break;
 
         short vref = pb.volumeParam.ioVRefNum;
+        if (ignore_volume != 0 && vref == ignore_volume) continue;
         long dir = 0;
         FSSpec folder_spec, index_spec;
         if (FSMakeFSSpec(vref, kRootDirectoryID, payload_name, &folder_spec) == noErr &&
@@ -257,6 +271,16 @@ static Boolean find_mounted_payload(short *out_volume, long *out_directory)
     *out_volume = best_vol;
     *out_directory = best_dir;
     return true;
+}
+
+static void bring_to_front(WindowPtr window)
+{
+    ProcessSerialNumber psn;
+    if (GetCurrentProcess(&psn) == noErr) {
+        SetFrontProcess(&psn);
+    }
+    SelectWindow(window);
+    ShowWindow(window);
 }
 
 static void show_problem(const char *problem)
@@ -314,8 +338,8 @@ static void draw_installer(const Installer *ui)
     if (ui->payload.text == NULL) {
         text_line(ui->waiting_for_host
                       ? "Pick the software you want in SheepStation's Software Library on your "
-                        "host Mac, then click Prepare & Mount. This window will load your "
-                        "selection automatically as soon as it is ready."
+                        "host Mac. This window loads it automatically when ready. (If "
+                        "SheepStation asks you to eject Guest Tools, quit this window first.)"
                       : "Click Choose Software... to pick classic apps, Appearance themes, and "
                         "add-ons on your host Mac. When ready, SheepStation mounts them here "
                         "automatically. Or use Choose Folder... to open an existing payload.",
@@ -520,6 +544,7 @@ static void refresh(Installer *ui)
     if (ui->finished) {
         HideControl(ui->install);
         HideControl(ui->choose);
+        HideControl(ui->choose_host);
         set_default_button(ui->install, false);
         SetControlTitle(ui->quit, "\pDone");
         MoveControl(ui->quit, ui->width - 100, ui->footer);
@@ -527,6 +552,11 @@ static void refresh(Installer *ui)
     } else {
         if (host_picker != ui->host_picker_mode) {
             layout_action_buttons(ui, host_picker);
+        }
+        if (!host_picker && !ui->has_sibling_payload) {
+            ShowControl(ui->choose_host);
+        } else {
+            HideControl(ui->choose_host);
         }
         HiliteControl(ui->install, (host_picker || any_checked) ? 0 : 255);
         set_default_button(ui->install, true);
@@ -577,6 +607,7 @@ static void choose_folder(Installer *ui)
     if (problem != NULL) show_problem(problem);
     else {
         ui->waiting_for_host = false;
+        ui->ignore_volume = 0;
         ui->first = 0;
     }
     SetPort(ui->window);
@@ -635,12 +666,14 @@ static Boolean run_installer(Installer *ui)
     ui->previous = make_control(ui, kMargin, ui->footer - 27, 60, 21, "\pPrevious", pushButProc);
     ui->next = make_control(ui, kMargin + 66, ui->footer - 27, 60, 21, "\pNext", pushButProc);
     ui->choose = make_control(ui, kMargin, ui->footer, 112, 22, "\pChoose Folder...", pushButProc);
+    ui->choose_host = make_control(ui, kMargin + 112 + kButtonGap, ui->footer,
+                                   kSecondaryHostButtonWidth, 22, "\pChoose Software...", pushButProc);
     ui->quit = make_control(ui, ui->width - kMargin - kInstallButtonWidth - kButtonGap - kQuitButtonWidth,
                             ui->footer, kQuitButtonWidth, 22, "\pQuit", pushButProc);
     ui->install = make_control(ui, ui->width - kMargin - kInstallButtonWidth,
                                ui->footer, kInstallButtonWidth, 22, "\pInstall", pushButProc);
     if (ui->previous == NULL || ui->next == NULL || ui->choose == NULL ||
-        ui->quit == NULL || ui->install == NULL) goto unavailable;
+        ui->choose_host == NULL || ui->quit == NULL || ui->install == NULL) goto unavailable;
     ui->host_picker_mode = false;
     layout_action_buttons(ui, ui->payload.text == NULL);
     set_default_button(ui->install, true);
@@ -651,24 +684,49 @@ static Boolean run_installer(Installer *ui)
     ShowWindow(ui->window);
     SelectWindow(ui->window);
 
+    unsigned long last_poll_ticks = TickCount();
     Boolean done = false;
     while (!done) {
         EventRecord event;
-        Boolean got_event = WaitNextEvent(everyEvent, &event, 30, NULL);
-        if (ui->waiting_for_host && ui->payload.text == NULL) {
-            short mounted_vol = 0;
-            long mounted_dir = 0;
-            if (find_mounted_payload(&mounted_vol, &mounted_dir)) {
-                const char *problem = load_payload(mounted_vol, mounted_dir, &ui->payload);
-                ui->waiting_for_host = false;
-                if (problem != NULL) {
-                    show_problem(problem);
-                } else {
-                    ui->first = 0;
+        Boolean got_event = WaitNextEvent(everyEvent, &event, kPollIntervalTicks, NULL);
+        unsigned long now_ticks = TickCount();
+        if (now_ticks - last_poll_ticks >= kPollIntervalTicks) {
+            last_poll_ticks = now_ticks;
+            if (ui->waiting_for_host && ui->payload.text == NULL) {
+                short mounted_vol = 0;
+                long mounted_dir = 0;
+                if (find_mounted_payload(ui->ignore_volume, &mounted_vol, &mounted_dir)) {
+                    const char *problem = load_payload(mounted_vol, mounted_dir, &ui->payload);
+                    ui->waiting_for_host = false;
+                    ui->ignore_volume = 0;
+                    if (problem != NULL) {
+                        show_problem(problem);
+                    } else {
+                        ui->finished = false;
+                        ui->first = 0;
+                    }
+                    refresh(ui);
+                    bring_to_front(ui->window);
                 }
-                refresh(ui);
-                SelectWindow(ui->window);
-                ShowWindow(ui->window);
+            } else if (ui->payload.text != NULL && !ui->has_sibling_payload &&
+                       ui->installing_title == NULL && !volume_still_mounted(ui->payload.volume)) {
+                /* Host detached our previous session volume (e.g. swapped in a newer
+                 * Classic Software selection). Reload the replacement if mounted, or
+                 * clear the stale vRefNum so Install cannot fail on an unmounted volume. */
+                short mounted_vol = 0;
+                long mounted_dir = 0;
+                if (find_mounted_payload(0, &mounted_vol, &mounted_dir) &&
+                    load_payload(mounted_vol, mounted_dir, &ui->payload) == NULL) {
+                    ui->finished = false;
+                    ui->first = 0;
+                    refresh(ui);
+                    bring_to_front(ui->window);
+                } else {
+                    release_payload(&ui->payload);
+                    ui->finished = false;
+                    ui->first = 0;
+                    refresh(ui);
+                }
             }
         }
         if (!got_event) continue;
@@ -723,6 +781,14 @@ static Boolean run_installer(Installer *ui)
 
                 if (control == ui->quit) done = true;
                 else if (control == ui->choose) choose_folder(ui);
+                else if (control == ui->choose_host) {
+                    if (request_host_software_picker(ui)) {
+                        ui->ignore_volume = ui->payload.volume;
+                        release_payload(&ui->payload);
+                        ui->waiting_for_host = true;
+                        ui->first = 0;
+                    }
+                }
                 else if (control == ui->install) {
                     if (ui->payload.text == NULL) {
                         if (request_host_software_picker(ui)) {
@@ -777,13 +843,14 @@ int main(void)
     const char *problem = NULL;
     long directory;
     if (gt_document_beside_me(payload_name, &sibling) == noErr) {
+        ui.has_sibling_payload = true;
         problem = classic_folder_id(&sibling, &directory) == noErr
             ? load_payload(sibling.vRefNum, directory, &ui.payload)
             : "Classic Software Payload beside this application must be a folder.";
     } else {
         short volume = 0;
         long mounted_dir = 0;
-        if (find_mounted_payload(&volume, &mounted_dir)) {
+        if (find_mounted_payload(0, &volume, &mounted_dir)) {
             problem = load_payload(volume, mounted_dir, &ui.payload);
         }
     }

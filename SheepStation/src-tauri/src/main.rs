@@ -3023,18 +3023,31 @@ fn attach_library_volume(
 
 /// Mount a staged Classic Software HFS+ image as a read-only, session-only `#1012` `.Disk`
 /// volume so it coexists directly beside SheepStation Guest Tools in the optical drive.
-/// Best-effort detaches and prunes any prior idle session-only Classic Software volume
-/// with the same label so repeated runs in one session stay tidy on the Mac OS 9 desktop.
-#[tauri::command]
-fn attach_classic_software_volume(
-    id: String,
-    source_path: String,
-    label: String,
-    state: State<AppState>,
+/// Runs off the Tauri/AppKit main thread (`spawn_blocking`) because volume detach/attach
+/// RPCs can block up to `VOLUME_RPC_TIMEOUT` on the guest Process Manager idle seam.
+fn attach_classic_software_volume_impl(
+    state: &AppState,
+    id: &str,
+    source_path: &str,
+    label: &str,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let incoming = vm::resolve_writable_volume_destination(&id, &source_path, &label).ok();
-    if let Ok(profile) = vm::get_profile(&id) {
-        let stale_paths: Vec<String> = profile
+    with_vm_storage_lease(state, id, |storage_lock| {
+        let is_running = state
+            .running
+            .lock()
+            .map(|running| running.contains_key(id))
+            .unwrap_or(false);
+        if !is_running {
+            return Err("This Mac is not running.".to_string());
+        }
+
+        let prior_profile = vm::get_profile(id)?;
+        let prior_paths: HashSet<String> = prior_profile
+            .writable_volumes
+            .iter()
+            .map(|volume| volume.path.clone())
+            .collect();
+        let stale_candidates: Vec<String> = prior_profile
             .writable_volumes
             .iter()
             .filter(|volume| {
@@ -3042,29 +3055,82 @@ fn attach_classic_software_volume(
                     && volume.session_only
                     && volume.read_only
                     && volume.label == label
-                    && incoming.as_deref() != Some(volume.path.as_str())
             })
             .map(|volume| volume.path.clone())
             .collect();
-        for old_path in stale_paths {
-            if let Ok(detached) = detach_writable_volume_for_state(&id, &old_path, &state) {
+
+        let (_, record) = vm::materialize_writable_image_with_lock(
+            id,
+            source_path,
+            vm::WRITABLE_VOLUME_LIBRARY,
+            label,
+            true,
+            true,
+            storage_lock,
+        )?;
+        let newly_materialized = !prior_paths.contains(&record.path);
+
+        // Best-effort detach and prune any prior idle session-only Classic Software volume
+        // with the same label so repeated runs in one session stay tidy on the desktop.
+        for old_path in stale_candidates {
+            if old_path == record.path {
+                continue;
+            }
+            if let Ok(detached) = detach_writable_volume_for_state(id, &old_path, state) {
                 if detached.ok {
-                    let _ = with_vm_storage_lease(&state, &id, |storage_lock| {
-                        vm::remove_session_only_volume_with_lock(&id, &old_path, storage_lock)
-                    });
+                    let _ = vm::remove_session_only_volume_with_lock(id, &old_path, storage_lock);
                 }
             }
         }
-    }
-    attach_copied_writable_image(
-        &state,
-        &id,
-        &source_path,
-        vm::WRITABLE_VOLUME_LIBRARY,
-        &label,
-        true,
-        true,
-    )
+
+        let attached = attach_recorded_volume(state, id, &record);
+        let cleanup_new = || {
+            if newly_materialized {
+                let _ = vm::remove_session_only_volume_with_lock(id, &record.path, storage_lock);
+            }
+        };
+        match attached {
+            Ok(res) if res.outcome == "offline" => {
+                cleanup_new();
+                Err("This Mac stopped before Classic Software could mount.".to_string())
+            }
+            Ok(res) if !res.ok => {
+                cleanup_new();
+                Ok(res)
+            }
+            Ok(res) => {
+                let still_running = state
+                    .running
+                    .lock()
+                    .map(|running| running.contains_key(id))
+                    .unwrap_or(false);
+                if !still_running {
+                    let _ = vm::prune_session_only_volumes_with_lock(id, storage_lock);
+                    return Err("This Mac stopped before Classic Software could mount.".to_string());
+                }
+                Ok(res)
+            }
+            Err(err) => {
+                cleanup_new();
+                Err(err)
+            }
+        }
+    })
+}
+
+#[tauri::command]
+async fn attach_classic_software_volume(
+    id: String,
+    source_path: String,
+    label: String,
+    app: tauri::AppHandle,
+) -> Result<volumes::VolumeActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        attach_classic_software_volume_impl(&state, &id, &source_path, &label)
+    })
+    .await
+    .map_err(|e| format!("could not attach Classic Software volume: {e}"))?
 }
 
 fn attach_local_writable_volume_for_state(
@@ -3165,7 +3231,7 @@ fn attach_writable_volume(
                 .to_string(),
         );
     }
-    if !record.attach_at_start {
+    if !record.session_only && !record.attach_at_start {
         record.attach_at_start = true;
         vm::replace_writable_volume(&id, &record)?;
     }

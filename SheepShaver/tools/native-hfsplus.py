@@ -364,12 +364,6 @@ def build(source: Path, image: Path, size: int, name: str):
             attach(image, state)
             mountpoint = Path(json.loads(state.read_text())["mountpoint"])
             _run(["/usr/bin/ditto", "--rsrc", "--extattr", str(source), str(mountpoint)])
-            # Hide macOS's auto-created .fseventsd folder from Classic Mac OS Finder
-            # (which displays leading-dot folders unless the HFS+ kIsInvisible flag is set).
-            fseventsd = mountpoint / ".fseventsd"
-            if fseventsd.exists():
-                subprocess.run(["/usr/bin/chflags", "hidden", str(fseventsd)],
-                               capture_output=True, check=False)
         except Exception as original:
             try:
                 detach(state)

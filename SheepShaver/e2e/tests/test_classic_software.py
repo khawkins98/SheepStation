@@ -872,6 +872,19 @@ def test_package_errors_always_prefix_package_title(tmp_path, archives, monkeypa
         classic.prepare(tmp_path / "out", ids=["maczip"], cache_dir=tmp_path / "cache")
 
 
+def test_host_global_oserror_is_not_prefixed_with_package_title(tmp_path, archives, monkeypatch):
+    import errno
+    monkeypatch.setattr(
+        classic.software_stage,
+        "_unpack",
+        mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device")),
+    )
+    with pytest.raises(OSError) as exc_info:
+        classic.prepare(tmp_path / "out", ids=["maczip"], cache_dir=tmp_path / "cache")
+    assert exc_info.value.errno == errno.ENOSPC
+    assert not str(exc_info.value).startswith("MacZip 1.06:")
+
+
 def test_resolve_launcher_auto_discovery_order(tmp_path, monkeypatch):
     fake_module = tmp_path / "SheepShaver" / "tools" / "sheeplib" / "classic_software.py"
     fake_module.parent.mkdir(parents=True)

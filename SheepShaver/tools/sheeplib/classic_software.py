@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import json
 import os
 import shutil
@@ -1189,8 +1190,16 @@ def prepare(
                     package, package_work, payload, cache_dir=cache_dir, progress=pkg_progress))
             except (catalog.CatalogError, software_stage.StageError, ValueError, RuntimeError,
                     OSError, subprocess.CalledProcessError) as exc:
-                if isinstance(exc, OSError) and str(exc) == "cancelled":
-                    raise
+                if isinstance(exc, OSError):
+                    if str(exc) == "cancelled":
+                        raise
+                    # Host-global filesystem/storage failures (disk full, read-only volume,
+                    # permission denied) are not package-specific and must not trigger
+                    # "Continue Without <Item>" recovery in the app.
+                    if exc.errno in {
+                        errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM,
+                    }:
+                        raise
                 detail = (exc.stderr or "").strip() or str(exc) if isinstance(
                     exc, subprocess.CalledProcessError) else str(exc)
                 prefix = f"{package.title}: "

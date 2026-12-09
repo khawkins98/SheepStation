@@ -1852,7 +1852,6 @@ async function finishClassicSoftwareInsert(
   saveDiscTitle(staged.path, CLASSIC_SOFTWARE_VOLUME_NAME);
   vms = await loadVms();
   await emit("vm-updated", { id: vmId });
-  void syncSdl3ChromeForVm(vmId);
   beforeAnnounce?.();
   showToast(CLASSIC_SOFTWARE_INSERTED_TOAST, "success");
   reportStagedRenames(staged.renamed);
@@ -1883,6 +1882,7 @@ async function showClassicSoftwareSwapModal(
     : "another disc";
 
   let inFlight = false;
+  let retryQueued = false;
   let inserted = false;
   try {
     inserted = await openModal<boolean>({
@@ -1893,7 +1893,7 @@ async function showClassicSoftwareSwapModal(
       busy: () => storageBusy ?? (inFlight ? { vmId, label: "Inserting disc…" } : null),
       body: `
         <p id="classic-software-swap-desc">Your <strong>${escapeHtml(CLASSIC_SOFTWARE_VOLUME_NAME)}</strong> disc is ready, but ${mountedSubjectHtml} is currently in the optical drive.</p>
-        <p class="ss-text-muted">Eject ${currentDiscHtml} inside Mac OS 9 (select it on the desktop and press <strong>Command-Y</strong>, or drag it to the Trash) — SheepStation will insert Classic Software automatically, or click <strong>Insert Disc</strong>.</p>
+        <p class="ss-text-muted">Quit any open app from ${currentDiscHtml} (such as <strong>Get Classic Software</strong>), then eject it inside Mac OS 9 (select it on the desktop and press <strong>Command-Y</strong>, or drag it to the Trash). SheepStation will insert Classic Software automatically, or click <strong>Insert Disc</strong>.</p>
         <p class="modal-panel__error classic-software-swap__status" data-modal="status" role="alert" hidden></p>
         <div class="modal-panel__actions">
           <button type="button" class="btn btn-secondary" data-modal="cancel">Cancel</button>
@@ -1930,6 +1930,7 @@ async function showClassicSoftwareSwapModal(
 
         const attemptInsert = async () => {
           if (inFlight || shell.isBlocked()) return;
+          retryQueued = false;
           clearStatus();
           setWorking(true);
           try {
@@ -1941,8 +1942,13 @@ async function showClassicSoftwareSwapModal(
           } catch (err) {
             setWorking(false);
             if (isOpticalDriveOccupiedError(err)) {
+              if (retryQueued) {
+                retryQueued = false;
+                void attemptInsert();
+                return;
+              }
               showStatus(
-                "The previous disc is still mounted. Select it inside Mac OS 9 and press Command-Y (or drag it to the Trash), then click Insert Disc again.",
+                "The previous disc is still mounted. Quit any app running from it (such as Get Classic Software), eject it in Mac OS 9 with Command-Y or the Trash, then click Insert Disc again.",
               );
               shell.focus(insertBtn);
             } else {
@@ -1954,6 +1960,10 @@ async function showClassicSoftwareSwapModal(
         };
 
         pendingOpticalSwapRetryByVm.set(vmId, () => {
+          if (inFlight) {
+            retryQueued = true;
+            return;
+          }
           void attemptInsert();
         });
         insertBtn?.addEventListener("click", () => {
@@ -2045,22 +2055,25 @@ async function stageAndInsertClassicSoftware(
             `Mounting "${CLASSIC_SOFTWARE_VOLUME_NAME}"…`,
             "Attaching the volume to your Mac.",
           );
-          const result = await invoke<VolumeActionResult>("attach_classic_software_volume", {
-            id: vmId,
-            sourcePath: staged.path,
-            label: CLASSIC_SOFTWARE_VOLUME_NAME,
-          });
-          if (!result.ok) {
-            throw new Error(result.message || "Could not mount Classic Software on your Mac.");
+          try {
+            const result = await invoke<VolumeActionResult>("attach_classic_software_volume", {
+              id: vmId,
+              sourcePath: staged.path,
+              label: CLASSIC_SOFTWARE_VOLUME_NAME,
+            });
+            if (result.ok) {
+              vms = await loadVms();
+              await refreshWritableVolumes(vmId);
+              await emit("vm-updated", { id: vmId });
+              mountedDirect = true;
+              showToast(CLASSIC_SOFTWARE_MOUNTED_TOAST, "success", 8000);
+              reportStagedRenames(staged.renamed);
+              return;
+            }
+          } catch {
+            // Fall through to the optical drive path below rather than discarding the
+            // already-staged image with a misleading preparation error.
           }
-          vms = await loadVms();
-          await refreshWritableVolumes(vmId);
-          await emit("vm-updated", { id: vmId });
-          void syncSdl3ChromeForVm(vmId, true);
-          mountedDirect = true;
-          showToast(CLASSIC_SOFTWARE_MOUNTED_TOAST, "success", 8000);
-          reportStagedRenames(staged.renamed);
-          return;
         }
 
         setStorageBusyLabel(`Inserting "${CLASSIC_SOFTWARE_VOLUME_NAME}"…`, "Inserting the disc.");
@@ -2086,8 +2099,8 @@ async function stageAndInsertClassicSoftware(
     }
     const humanized = humanizeStageError(String(err));
     const failedItem = identifyFailedClassicSoftwareItem(err, entries, ids);
-    if (failedItem && ids.length > 1) {
-      const remainingIds = ids.filter((id) => id !== failedItem.entry.id);
+    const remainingIds = failedItem ? ids.filter((id) => id !== failedItem.entry.id) : [];
+    if (failedItem && remainingIds.length > 0) {
       const decision = await showClassicSoftwarePartialFailureModal(
         failedItem,
         remainingIds.length,
@@ -4084,7 +4097,8 @@ async function pollConsoleDeviceActivity(vmId: string) {
   const sdl3LibraryActive = !isSettingsWindow
     && !isAssistantWindow
     && currentView === "library";
-  if (consoleActivityPollBusy || !sdl3LibraryActive || selectedVmId !== vmId || !runningVmIds.has(vmId)) return;
+  const hasPendingSwap = pendingOpticalSwapRetryByVm.has(vmId);
+  if (consoleActivityPollBusy || !sdl3LibraryActive || (selectedVmId !== vmId && !hasPendingSwap) || !runningVmIds.has(vmId)) return;
   consoleActivityPollBusy = true;
   try {
     const counters = parseConsoleDeviceCounters(await invoke("rpc_get_stats", { id: vmId }) as string);
@@ -6778,8 +6792,6 @@ async function handleAction(e: Event) {
         await invoke("eject_runtime_optical", { id });
         vms = await loadVms();
         await emit("vm-updated", { id });
-        void refreshGuestToolsStatus(id, false);
-        void syncSdl3ChromeForVm(id, true);
         showToast("Disc ejected", "success");
         render();
       } catch (err) {
@@ -8211,8 +8223,14 @@ async function init() {
       void pollConsoleDeviceActivity(selectedVmId);
     }
     setInterval(() => {
-      if (currentView === "library" && selectedVmId && runningVmIds.has(selectedVmId)) {
+      if (currentView !== "library") return;
+      if (selectedVmId && runningVmIds.has(selectedVmId)) {
         void pollConsoleDeviceActivity(selectedVmId);
+      }
+      for (const swapVmId of pendingOpticalSwapRetryByVm.keys()) {
+        if (swapVmId !== selectedVmId && runningVmIds.has(swapVmId)) {
+          void pollConsoleDeviceActivity(swapVmId);
+        }
       }
     }, 250);
   }
