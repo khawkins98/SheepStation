@@ -7,8 +7,8 @@
 >
 > **Sourcing rule (binding):** every address/IRQ row cites its source (file:line or URL).
 > Anything that could not be sourced is in §5 Open questions — never guessed. This project
-> has flip-flopped on device identities three times (see `SPIKE-S3-STALL-DEVICE-PROBE.md`
-> header); an honest gap beats a confident wrong address.
+> has flip-flopped on device identities three times (the
+> `SPIKE-S3-STALL-DEVICE-PROBE.md` header, now in the private archive); an honest gap beats a confident wrong address.
 >
 > **QEMU citations:** fetched 2026-06-10 from `master`
 > (https://raw.githubusercontent.com/qemu/qemu/master/hw/ppc/mac_newworld.c,

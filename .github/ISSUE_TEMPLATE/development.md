@@ -35,9 +35,8 @@ labels: ""
 <!-- See CONTRIBUTING.md#issues-priorities-and-scope. -->
 
 - **Priority:** `P0-now` / `P1-next` / `P2-later` / `P3-someday`
-- **Milestone:** boot rung 1-7, or none for cross-cutting work
-- **Labels:** domain labels
-- **Dependencies:** `Blocked by #N` / `Part of #N`, plus `blocked` when applicable
+- **Labels:** one `scope:` label (product / research / tooling) plus a type (`enhancement`, `bug`, ...)
+- **Dependencies:** `Blocked by #N` / `Part of #N`, plus `status: blocked` when applicable
 
 ## Status / definition of done
 

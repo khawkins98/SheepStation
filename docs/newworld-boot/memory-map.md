@@ -9,11 +9,10 @@ and (the part that bit us repeatedly) **which are fixed seeds vs NK-computed at 
 (exhaustive offset table) · [`../planning/newsheep/reference-study/producer-contract/KDP-CONTEXT-MODEL.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-07/planning/newsheep/reference-study/producer-contract/KDP-CONTEXT-MODEL.md)
 (the SDR1/KDP model, proven from Elliot Nunn's NanoKernel source).
 
-> **Frontier note (2026-07-11):** the KDP/dispatch walls this page grew up around (`dr68k=0`, the
-> EmulOp F-line bridge, the `0x68067ed4`/[#101](https://github.com/khawkins98/NewSheep/issues/101) park) are all **cleared** — [#101](https://github.com/khawkins98/NewSheep/issues/101) was a JIT `vperm` bug
-> (PR [#200](https://github.com/khawkins98/NewSheep/issues/200)). The current frontier is **[#201](https://github.com/khawkins98/NewSheep/issues/201)** (accl / MemMgr park `0x50035fd0`, boot-ladder rung 3, CFM
-> bootstrap; see [`CFM-BOOT-CLOSURE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/CFM-BOOT-CLOSURE.md)). The addresses/fixed-vs-dynamic tables
-> below remain the durable KDP reference; inline "current wall" mentions dated 2026-06 are historical.
+> **Status note:** the KDP/dispatch walls this page grew up around (`dr68k=0`, the EmulOp F-line
+> bridge, the `0x68067ed4` park, [#101](https://github.com/khawkins98/NewSheep/issues/101), [#201](https://github.com/khawkins98/NewSheep/issues/201)) are all closed. The address and
+> fixed-vs-dynamic tables below remain the durable KDP reference; inline "current wall" mentions
+> dated 2026-06 are historical.
 
 ---
 

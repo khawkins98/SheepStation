@@ -1,10 +1,8 @@
 # CFM / MixedMode / RoutineDescriptor / NameRegistry — documented-contract reference
 
-> **Status (2026-07-11):** durable spec reference — still current. Orientation only: the **[#101](https://github.com/khawkins98/NewSheep/issues/101)**
-> `$ABE9`/NameRegistry park this note grew up alongside is **CLOSED** (it was a JIT `vperm` bug, fixed
-> PR [#200](https://github.com/khawkins98/NewSheep/issues/200)). The live CFM work is now the **[#201](https://github.com/khawkins98/NewSheep/issues/201)** boot-ladder **rung-3 CFM bootstrap** — the ROM's 68k
-> connect client building its pre-mount **root closure** (see [`CFM-BOOT-CLOSURE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/CFM-BOOT-CLOSURE.md)).
-> The PEF/CFM/RoutineDescriptor/NameRegistry contracts below are unchanged and apply to both.
+> **Status:** durable spec reference, still current. The [#101](https://github.com/khawkins98/NewSheep/issues/101) and [#201](https://github.com/khawkins98/NewSheep/issues/201) CFM boot walls
+> this note grew up alongside are both closed; the PEF/CFM/RoutineDescriptor/NameRegistry contracts
+> below are unchanged.
 
 **Purpose.** The [#101](https://github.com/khawkins98/NewSheep/issues/101) CFM-continuation work has been hand-disassembling CFM, PEF,
 RoutineDescriptor, MixedMode, and NameRegistry internals as if they were undocumented. Most

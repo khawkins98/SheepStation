@@ -1,18 +1,36 @@
-# SheepShaver macOS arm64 — User Handbook
+# SheepStation User Handbook
 
-Runtime and command-line handbook for SheepStation's SheepShaver backend on Apple Silicon Macs.
+For people running Mac OS 9.2.2 with SheepStation on an Apple Silicon Mac who want to know how a
+setting behaves, or who launch the SheepShaver engine from the command line. **Prefer a GUI?**
+[SheepStation](../../SheepStation/README.md) provides first-run setup, VM library, settings, and
+**Inspector**; this handbook covers CLI, prefs, and runtime behavior.
+
 **Mac OS 9.2.2** is the recommended product setup (thin emulation, execution optimizations, ATI
 graphics). Other Classic Mac OS releases are
 [softly deprecated and less tested](../../docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy):
-they have worked in testing, but your mileage may vary; the legacy setup below stays available.
+they have worked in testing, but your mileage may vary; the
+[legacy setup](#legacy-standalone-oldworld-setup-softly-deprecated) stays available.
 
-> **Prefer a GUI?** [SheepStation](../../SheepStation/README.md) provides first-run setup, VM
-> library, settings, and **Inspector**; this handbook covers CLI, prefs, and runtime behavior.
+**Using SheepStation**
 
-| Audience | Start at | Covers |
-|---|---|---|
-| **Using / Running** | [Recommended 9.2.2 setup](#recommended-mac-os-922-setup) · [System architecture](#system-architecture) · [New Classic](#new-classic-experimental) · [Legacy OldWorld](#legacy-standalone-oldworld-setup-softly-deprecated) · [Prefs Reference](#prefs-reference) · [PRAM & NVRAM](#pram-and-nvram-settings) · [Networking](#networking) · [Guest Tools & Setup Wizard](#guest-tools--setup-wizard) · [Troubleshooting](#troubleshooting) | Product setup, prefs keys, display/input, shutdown/Restart, PRAM behavior, NAT/VDE, Guest Tools disc & setup wizard, user troubleshooting |
-| **Building, Testing & Internals** | [Building from Source](#building-from-source) · [Performance](#performance) · [Environment Variables](#environment-variables) · [RPC Inspection](#rpc-guest-memory-inspection) · [Benchmarking](#benchmarking) · [Physical write observer range](#physical-write-observer-range) | Autotools/SDL3 build, JIT & diagnostic `NS_*` switches, RPC memory inspection, benchmarks, research observers ([DIAGNOSTICS.md](DIAGNOSTICS.md), [DIAGNOSTIC-INDEX.md](DIAGNOSTIC-INDEX.md), [e2e/README.md](../e2e/README.md)) |
+- [Recommended Mac OS 9.2.2 setup](#recommended-mac-os-922-setup)
+- [Shutdown and Restart](#shutdown-and-restart), including
+  [starting several Macs at once](#starting-several-macs-at-once)
+- [Display, resolution and input](#display-resolution-and-input)
+- [PRAM and NVRAM settings](#pram-and-nvram-settings)
+- [Networking](#networking): [internet](#connect-mac-os-922-to-the-internet),
+  [secure websites (SheepSSL)](#secure-websites-sheepssl), [VDE](#vde-virtual-distributed-ethernet)
+- [Guest Tools & Setup Wizard](#guest-tools--setup-wizard)
+- [Troubleshooting](#troubleshooting), including
+  [bug reports and personal information](#bug-reports-and-personal-information)
+
+**Reference**
+
+- [Prefs Reference](#prefs-reference) (syntax, keys, [environment variables](#environment-variables))
+- [System architecture](#system-architecture), including [New Classic](#new-classic-experimental)
+- [Legacy standalone OldWorld setup (softly deprecated)](#legacy-standalone-oldworld-setup-softly-deprecated)
+- [Building, testing and engine internals](#building-testing-and-engine-internals): where the
+  developer material lives
 
 ## Recommended Mac OS 9.2.2 setup
 
@@ -23,133 +41,46 @@ OS's Memory control panel at 128, 256, and 512 MB (fresh/unconfigured 9.2.2 disk
 and stays off at 64 MB; override per Mac in **Mac Settings → Mac Memory** (**Follow Mac OS**,
 **On**, or **Off**; VM costs ~11% more host CPU work). Standalone launches use the same default: set
 `NS_M18_GUEST_VM_OFF=1` to keep VM off (logged on `[VM-STATE] policy=`). For standalone setup, see
-the [root README](../../README.md#standalone-sheepshaver) and [launcher guide](../tools/README.md);
+[Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) and the [launcher guide](../tools/README.md);
 bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM.
 
-## New Classic (experimental)
+## Shutdown and Restart
 
-Opt-in architecture modelled on Apple's Classic environment: runs the retail Mac OS 9.2.2 ROM
-(`v02.28`) with **no NanoKernel, no Open Firmware/Trampoline, and no emulated device models**. A
-host PseudoKernel handles 68k kernel and Multiprocessing calls while the host handles disk, video,
-PRAM, Egret/Cuda power, the 60 Hz tick, and ADB input directly.
+- **Special > Shut Down:** Cleanly exits, runs cleanup, and prints JIT coverage/missed-opcode summary.
+- **Special > Restart:** On NewWorld profiles, resets in-process in the same PID
+  (`ns_newworld_reset_machine()`, `[RESTART-POLICY] mode=same-pid source=default`), keeping process,
+  Console, and native NVRAM wire intact ([#3360](https://github.com/khawkins98/NewSheep/issues/3360); exits 70 if durability/runtime reopen fails, [#3512](https://github.com/khawkins98/NewSheep/issues/3512)).
+  The `#460` exit-75 relaunch loop and `NS_NEWWORLD_RESTART` are retired. OldWorld and New Classic
+  stop cleanly on Restart.
+- **Closing the window:** Triggers a clean exit.
+- **Force quit:** Verify the exact owned PID (`emu_pid` in slot lease, or executable/args/image for
+  direct runs) and send `SIGTERM` first; escalate that same PID only if needed. Never kill by
+  process name.
 
-Enable via `architecture newclassic` in prefs, `NS_ARCHITECTURE=newclassic`, **Mac Settings →
-Advanced → System architecture** ([details](#system-architecture)), `machine newclassic`, or the
-launcher profiles (which boot private per-run copies):
+### Software Update and Shut Down
 
-```sh
-SheepShaver/tools/sheep boot --profile newclassic-iso-922    # 9.2.2 installer CD, read-only
-SheepShaver/tools/sheep boot --profile newclassic-disk-922   # private copy of an installed 9.2.2 disk
-```
+Mac OS 9.2.2 enables a weekly Software Update check on first boot whose background run can dismiss
+the Shut Down dialog without shutting down
+([#3013](https://github.com/khawkins98/NewSheep/issues/3013)). SheepStation clears that weekly day
+in Mac OS's `Software Update Preferences` on first stopped shutdown after install (recording the
+original in `software-update-schedule.json`; re-enable in guest **Control Panels > Software
+Update**). Pre-existing/imported stopped 9.2.2 Macs prompt on startup (**Turn Off**, **Not Now**,
+or **Don't Ask Again**).
 
-Both profiles attach the boot disk via the `.Disk` driver (`NS_II_BOOT_DISK_HLE=1`, image in
-`NS_M18_ATA_IMAGE`; read-only unless `NS_PK_DISK_RW=1`). SheepStation's launch
-(`newclassic-product-v0228 --system DISK`) writes the Mac's real disk after taking an APFS
-snapshot (see [System architecture](#system-architecture)); run by hand, make your own copy first.
+### Starting several Macs at once
 
-Measured on [#2851](https://github.com/khawkins98/NewSheep/issues/2851): boots installer CD and installed 9.2.2 disk to Finder with extensions on, opens
-apps, passes 30-minute idle, Disk First Aid, Shut Down sound, and clean Shut Down; mouse movement,
-clicks, double-clicks, and drags work in SheepStation and VNC. With no display interrupt, the host
-runs the cursor task on the 60 Hz tick (`[PK-DEV] cursor task`). Reached Finder in ~0.55× the
-default architecture's CPU time (measured on PK-13 before WP3/WP4). Subsequent updates added
-host-side AltiVec vector-register save/restore across context switches ([#3728](https://github.com/khawkins98/NewSheep/issues/3728)), ExtFS shared folder
-with unit-62 Shut Down safety ([#3747](https://github.com/khawkins98/NewSheep/issues/3747)), single-volume runtime `.Disk` attach ([#3750](https://github.com/khawkins98/NewSheep/issues/3750)), and paravirtual
-`slirp` Ethernet (DHCP/HTTP/Shut Down verified on `newclassic-disk-922`, [#3767](https://github.com/khawkins98/NewSheep/issues/3767)).
+SheepStation runs up to 3 Macs concurrently. Starting another (or during a solo dev test) shows
+**Waiting for another Mac to shut down…** (or **Waiting for a test run on this computer…**) with
+**Cancel Start** and remaining time, waiting up to ~1 minute before reporting **did not start**.
+After an unexpected quit, a full slot pool shows **Clearing up after a Mac that quit
+unexpectedly…** and may wait up to a minute (or need **Retry Start**); slots held by another host
+login require restarting the computer. Launcher failures quote the last launcher line. CLI
+`sheep boot` keeps a 2-hour `NS_HOST_WAIT` default; only the app caps waits at 1 minute
+([#2979](https://github.com/khawkins98/NewSheep/issues/2979)).
 
-Known gaps ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)):
+<a id="changing-the-guest-resolution"></a>
 
-- no ATI Rage 128 acceleration (not in New Classic's device tree);
-- no USB; VDE/AppleTalk networking and SheepStation app-launched ExtFS/Ethernet remain unverified;
-- guest virtual memory unavailable;
-- mounts only the first HFS partition; no CD drive (`.AppleCD`);
-- broad app compatibility remains unverified (Photoshop 7.0.1 VM-off still faults at `0x55590000`,
-  ruled out as a vector-register clobber bug);
-- 60 Hz tick averages 60 Hz but jitters (strict clock checks fail);
-- unserved kernel calls stop with `[PK] UNIMPLEMENTED`; a 68k dead-spin or 60 s without new 68k
-  progress stops with `[PK] PARK`.
-
-New Classic switches (all default on there): `NS_PK_VBL=0` (VBL rail),
-`NS_PK_ALT_PREEMPT=0|delay` (preemption), `NS_PK_ARENA_JIT=0` (run 68k emulator in interpreter),
-`NS_PK_ROM_HISHADOW=0` (ROM high window). See [DIAGNOSTIC-INDEX](DIAGNOSTIC-INDEX.md) under
-`NS_PK_*`.
-
-## Legacy standalone OldWorld setup (softly deprecated)
-
-Direct SheepShaver/prefs recipe for Mac OS through 9.0.4 (for NewWorld 9.2.1–9.2.2, use
-SheepStation or `SheepShaver/tools/sheep` with a NewWorld profile). SheepStation automatically
-discovers `v02.28` from boot media (with optional overrides in **Advanced: use a different ROM** and
-**Mac Settings → ROM & Compatibility**; `v02.24`/`v02.27` still need supported manual overrides and
-do not widen OS/VM pairings — see
-[SheepStation task guide](../../SheepStation/README.md#automatic-newworld-rom-selection)). OldWorld
-follows the supplied-ROM setup below:
-
-1. **Get a ROM**: You need an OldWorld Power Mac ROM (e.g., `Mac OS ROM 1.1`).
-   Place it somewhere accessible, e.g., `/Users/Shared/macemu/`.
-
-2. **Get a disk image**: Create one with `dd` or use an existing `.dsk` file
-   with Mac OS 8.1–9.x installed.
-
-3. **Configure** `~/.sheepshaver_prefs`:
-   ```
-   # ROM and disk
-   rom /Users/Shared/macemu/Mac OS ROM 1.1.rom
-   disk /Users/Shared/macemu/macos86.dsk
-
-   # Hardware
-   ramsize 256M
-   screen win/1024/768
-   nosound false
-
-   # Networking (outbound NAT via slirp)
-   ether slirp
-
-   # Boot from hard disk (not CD)
-   bootdriver 0
-   nocdrom true
-   ```
-
-4. **Run**: `./SheepShaver` from `src/Unix/`.
-
-## Prefs Reference
-
-### Syntax
-
-One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` suffixes and `0x` hex.
-
-### Common Settings
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `rom` | path | — | Path to OldWorld PPC ROM file |
-| `disk` | path | — | Path to disk image (repeat for multiple disks) |
-| `ramsize` | int | 16M | Guest RAM size (e.g., `256M`) |
-| `screen` | string | `win/640/480` | Display: `win/W/H` or `dga/W/H` |
-| `nosound` | bool | false | Disable audio |
-| `nocdrom` | bool | false | Disable CD-ROM |
-| `bootdriver` | int | 0 | Boot device: `0` = hard disk, `-62` = CD-ROM |
-| `ether` | string | — | Network: `slirp` for NAT, an interface name, or `vde:<dest>` for a VDE switch (see Networking) |
-| `sheepssl` | string | (unset = `auto`, on by default) | SheepSSL secure websites for Navigator 4.77 and IE5 (`on`, `off`, or `auto`; `true`/`false` accepted), in builds configured `--with-sheepssl` and only with `ether slirp`. `auto` follows the build default (`SHEEPSSL_PRODUCT_DEFAULT_ON`, `1` in `--with-sheepssl` builds; `#3757`); `NS_SHEEPSSL=0`/`1`/`auto` overrides per run. See [Secure websites (SheepSSL)](#secure-websites-sheepssl). |
-| `vncserver` | bool | false | Start a VNC server **in addition to** the SDL window (remote viewing and the supported guest-image capture path) |
-| `nogui` | bool | false | Skip the settings (prefs editor) window at launch, and show guest `DebugStr` messages as a host warning. Does **not** hide the video window — see callout below |
-| `jitcachesize` | int | 256M | JIT code cache size (virtual memory, no cost until used) |
-| `vncport` | int | 5900 | VNC server port |
-| `title` | string | `SheepShaver` | Window title so concurrent runs stay distinguishable (JIT stats suffix appended; overridden per run by `NS_WINDOW_TITLE`) |
-| `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
-| `mousegrabscale` | int | 150 | Captured/relative mouse speed percentage, clamped to 25–400 (`150` = 1.5×; ungrabbed/absolute unchanged) |
-| `mouseedgerelease` | bool | true | Release captured input by pushing pointer off a screen edge (see below) |
-| `mouseedgedwell` | int | 250 | Sticky edge dwell (ms) before pushing counts, preventing accidental release on fast arrival |
-| `mouseedgepush` | int | 80 | Required push strength in guest pixels (pressure drains continuously, requiring sustained speed rather than resting pressure) |
-| `adbpollhz` | int | 0 | **Advanced.** NewWorld ADB poll rate in Hz (`0` = device autopoll ~91 Hz, recommended; nonzero values clamp at device rate to slow polling, or `-1` to disable; lower values degrade input — see `DIAGNOSTICS.md`) |
-| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled SheepStation Console or native guest-window resizes via nearest mode (enabled on new Rage128Ps Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
-| `video_mode_list` | string | `legacy` | Available resolutions: `legacy` caps pre-[#632](https://github.com/khawkins98/NewSheep/issues/632) list below startup size; `full` advertises every host-fitting catalogue mode (new SheepStation VMs use `full`) |
-| `altivec` | bool | true | Advertise AltiVec (`'ppcf'` gestalt; JIT always compiles AltiVec→NEON, OldWorld lacks gestalt without it). Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) — see caveat below |
-| `autorepair` | bool | true | Auto-confirm completed unclean-shutdown "Disk First Aid" alert via ADB Return (never dismisses an in-progress repair; override with `NS_AUTO_CONFIRM_REPAIR=0`; see `DIAGNOSTICS.md` for logs and tick-thread polling) |
-
-SheepStation has no BIN/CUE parser; native NewWorld ATAPI accepts read-only, 2,048-byte-aligned ISOs
-(`--with-bincue` was a stale BasiliskII option and is removed; multi-track BIN/CUE needs a separate
-tested backend).
-
-### Changing the guest resolution
+## Display, resolution and input
 
 `screen` sets boot resolution. `video_mode_list full` advertises every host-fitting catalogue mode
 (`640x480–1600x1200`) for live switching in **Monitors** without restarting; `legacy` caps the list
@@ -191,6 +122,8 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   Keyboard → Captured Mouse Speed**) is a linear multiplier; `SDL_MOUSE_RELATIVE_SPEED_SCALE` is
   an advanced override.
 
+<a id="window-settings-dialog-and-capture"></a>
+
 > **Window, settings dialog and capture are three separate controls ([#1849](https://github.com/khawkins98/NewSheep/issues/1849)).** `nogui true` only
 > skips the settings dialog, never making a run headless. The native SDL guest window hides when
 > `NS_SDL_HIDE_WINDOW=1` is set (window only; e2e lanes set it via `NS_E2E_HIDE_WINDOW=1`) or when
@@ -199,85 +132,6 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 > pixels via VNC (`vncserver true`): native macOS window captures of the SDL window can fail
 > (`could not create image from window`) while visible. `[WINDOW] intent` and `[WINDOW] created`
 > log requested vs SDL flags, not on-screen presence.
-
-> **`altivec` caveat.** The AArch64 JIT compiles PPC AltiVec to ARM NEON regardless of this pref
-> (including 18 hot forms nativised in [#3239](https://github.com/khawkins98/NewSheep/issues/3239); others use the interpreter bridge). `altivec` only
-> controls SheepShaver's OldWorld `'ppcf'` Gestalt shim (`emul_op.cpp`, verified on OldWorld:
-> AltiVec Fractal Carbon runs its vector kernel through the JIT); NewWorld ROMs register `'ppcf'`
-> directly regardless of `altivec false`. Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) ([#1260](https://github.com/khawkins98/NewSheep/issues/1260)/[#1249](https://github.com/khawkins98/NewSheep/issues/1249) closed; real lazy
-> `MSR[VEC]` switching default on since [#2079](https://github.com/khawkins98/NewSheep/issues/2079)). Under New Classic, AltiVec registers are not saved
-> across MP task switches. Where available, SheepStation calls this setting **AltiVec Gestalt
-> Shim** under **Mac Settings → Advanced → Expert Settings** (with **Expert mode** on).
-> For the detected Mac OS 9.2.2 ROM in Coherent Memory, Settings explains that the ROM advertises
-> AltiVec directly. Report vector-app issues on [#2087](https://github.com/khawkins98/NewSheep/issues/2087) (dev override:
-> `NS_FORCE_ALTIVEC=1`/`=0` for the Gestalt shim).
-
-## System architecture
-
-The `architecture` setting selects how Mac OS 9.2.2 runs; startup logs report it on `[ARCHITECTURE]`:
-
-| Value | Name | What it is |
-|---|---|---|
-| `coherent` | **Coherent Memory** (default) | Every Mac memory access goes through one translation that follows Mac OS's own page tables, so the emulator and Mac OS always agree on where memory is. |
-| `newclassic` | **New Classic** (experimental) | A rebuilt, lightweight kernel like Apple's Classic environment, with no NanoKernel, Open Firmware or emulated devices ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)). Fast, but ATI acceleration, networking, guest Virtual Memory and other features are missing. It needs a boot disk served through `.Disk`; see [New Classic](#new-classic-experimental). |
-
-Coherent Memory is the default (runs 9.2.2 with VM on or off; other NewWorld ROMs run with VM off
-best-effort; legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and falls back to Coherent at startup). From CLI/prefs,
-use `architecture newclassic` or `NS_ARCHITECTURE=newclassic`.
-
-**In SheepStation**, set per Mac while stopped in **Mac Settings → Advanced → System architecture**
-(unset = Coherent Memory, saved per Mac and copied by **Duplicate**; `newclassic` writes
-`architecture` for `source=pref` while Coherent writes `source=default`; SheepStation ignores
-`NS_ARCHITECTURE`). New Classic is offered only for installed 9.2.2 system disks with VM off and
-launches via `newclassic-product-v0228` attaching the Mac's **own system disk** read-write through
-`.Disk` (CD/DVD, work/removable disks, shared folder, ATI graphics, and remembered PRAM stay
-unattached; PRAM store stays untouched for Coherent; see [New Classic](#new-classic-experimental)).
-
-**New Classic APFS snapshots (since 2026-11-07):** New Classic writes the real disk, so SheepStation
-takes an instant APFS clone (`newclassic-snapshot.dsk`) before each start and refuses to launch if
-the volume lacks APFS or free space (no un-snapshotted writes or slow full copy):
-
-- **One snapshot per Mac:** each New Classic start replaces the previous snapshot (guest Restart
-  keeps the current session's snapshot).
-- **Revert:** shut down, choose **Mac Settings → Advanced → System architecture → Revert to before
-  last New Classic session…**, and confirm; restores the snapshot and discards later changes
-  (including Coherent edits), consuming the snapshot.
-- **Delete Snapshot…** removes it without touching the disk. Coherent starts leave it untouched;
-  **Duplicate** does not copy it. Not a backup (same volume — use **Back Up** in Storage).
-
-## Shutdown and Restart
-
-- **Special > Shut Down:** Cleanly exits, runs cleanup, and prints JIT coverage/missed-opcode summary.
-- **Special > Restart:** On NewWorld profiles, resets in-process in the same PID
-  (`ns_newworld_reset_machine()`, `[RESTART-POLICY] mode=same-pid source=default`), keeping process,
-  Console, and native NVRAM wire intact ([#3360](https://github.com/khawkins98/NewSheep/issues/3360); exits 70 if durability/runtime reopen fails, [#3512](https://github.com/khawkins98/NewSheep/issues/3512)).
-  The `#460` exit-75 relaunch loop and `NS_NEWWORLD_RESTART` are retired. OldWorld and New Classic
-  stop cleanly on Restart.
-- **Closing the window:** Triggers a clean exit.
-- **Force quit:** Verify the exact owned PID (`emu_pid` in slot lease, or executable/args/image for
-  direct runs) and send `SIGTERM` first; escalate that same PID only if needed. Never kill by
-  process name.
-
-### Software Update and Shut Down
-
-Mac OS 9.2.2 enables a weekly Software Update check on first boot whose background run can dismiss
-the Shut Down dialog without shutting down
-([#3013](https://github.com/khawkins98/NewSheep/issues/3013)). SheepStation clears that weekly day
-in Mac OS's `Software Update Preferences` on first stopped shutdown after install (recording the
-original in `software-update-schedule.json`; re-enable in guest **Control Panels > Software
-Update**). Pre-existing/imported stopped 9.2.2 Macs prompt on startup (**Turn Off**, **Not Now**,
-or **Don't Ask Again**).
-
-### Starting several Macs at once
-
-SheepStation runs up to 3 Macs concurrently. Starting another (or during a solo dev test) shows
-**Waiting for another Mac to shut down…** (or **Waiting for a test run on this computer…**) with
-**Cancel Start** and remaining time, waiting up to ~1 minute before reporting **did not start**.
-After an unexpected quit, a full slot pool shows **Clearing up after a Mac that quit
-unexpectedly…** and may wait up to a minute (or need **Retry Start**); slots held by another host
-login require restarting the computer. Launcher failures quote the last launcher line. CLI
-`sheep boot` keeps a 2-hour `NS_HOST_WAIT` default; only the app caps waits at 1 minute
-([#2979](https://github.com/khawkins98/NewSheep/issues/2979)).
 
 ## PRAM and NVRAM settings
 
@@ -634,7 +488,7 @@ VDE support is compiled out and `vde`/`vde:` prefs are ignored (`configure` prin
 Example — remote TAP over ssh:
 
 ```
-sheepshaver --ether 'vde:cmd://ssh root@server vde_plug tap://tap0'
+./SheepShaver --ether 'vde:cmd://ssh root@server vde_plug tap://tap0'
 ```
 
 ## Guest Tools & Setup Wizard
@@ -671,9 +525,11 @@ setup steps read from `Guest Tools Index`:
   - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **Shared Folder Helper**,
     and **Guest System Report**. The wizard launches the tool, waits cooperatively while you answer
     its dialogs, and advances automatically as soon as that tool quits.
-  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate** and **Network
-    Check**. The wizard launches the tool and waits at a prompt so you can complete browser
-    certificate dialogs or adjust **TCP/IP** before choosing **Next** (or stopping the wizard).
+  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate**, **Network
+    Check**, **Desktop Setup**, **System Preset**, and **Get Classic Software**. The wizard launches
+    the tool and waits at a prompt so you can complete browser certificate dialogs, adjust
+    **TCP/IP**, personalize your Desktop, preview or apply extension presets, or choose and copy
+    classic software before choosing **Next** (or stopping the wizard).
 - When the selected steps finish, **Setup Guest Tools** shows a summary of which components ran and
   which were skipped or failed.
 
@@ -692,7 +548,10 @@ directly.
 | **Set Time Zone** | Reads the host-generated `Host Time Zone` file (`SHEEPSTATION-TIMEZONE/1`), compares your Mac's current setting with the host's GMT offset and Daylight Saving Time, and updates `WriteLocation` (preserving latitude/longitude) on confirmation. | Checked (`run`) |
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
 | **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
+| **Desktop Setup** | Personalizes your Mac OS 9 Desktop: creates a `Classic Mac Links` Desktop folder of native Internet Location shortcuts (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, SheepStation, and SheepStation Secure Web), reversibly moves stock Mac OS 9 Desktop aliases (`Register with Apple`, `Browse the Internet`, `Mail`, `QuickTime Player`) into `Unused Desktop Items`, and installs four SheepStation artworks into `System Folder:Appearance:Desktop Pictures:` while setting your chosen wallpaper via Appearance. | Unchecked (`interactive`) |
 | **Guest System Report** | Read-only diagnostic tool that writes `SheepStation System Report.txt` (`SimpleText`) on your Desktop after confirmation, recording Mac OS version, machine type, Virtual Memory/RAM, display mode, Open Transport IP/DNS, mounted volumes, and time zone GMT offset/DST. | Unchecked (`run`) |
+| **System Preset** | Reversibly disables unused Mac OS 9 services for a single-user Mac (Multiple Users, USB Printer Sharing, and unused iTunes portable device drivers), previewing every file before moving active items to `(Disabled)` folders and recording moved items in `System Folder:Preferences:SheepStation Preset Snapshot`. Credited to Mac OS 9 Lives contributors DieHard and macTron. | Unchecked (`interactive`) |
+| **Get Classic Software** | Copies selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes (`System Folder:Appearance:Theme Files:`) to Mac OS 9. For a 1-click flow without swapping discs, choose **Devices → Optical Drive → Software Library…** in SheepStation: the host downloads and prepares your selections and inserts a single self-contained Classic Software disc containing both this app and the payload (works with SheepSSL off). Advanced users can also stage/prepare on the host (`sheep classic-software stage` / `prepare`) or open a payload folder via **Choose Folder**. | Unchecked (`interactive`) |
 
 ### Guest Tools updates
 
@@ -722,16 +581,20 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
 - **Shared Folder Helper:** drag any `Unix` alias from your Desktop or `System Folder:Apple Menu
   Items` to the Trash; to disconnect the shared folder itself, clear **Shared Folders** in **Mac
   Settings** while the Mac is stopped.
+- **Desktop Setup:** open **Desktop Setup** and click **Restore Tidied** to move stock Desktop
+  aliases back out of `Unused Desktop Items`; drag `Classic Mac Links` to the Trash to remove the
+  link folder; or switch or clear the Desktop picture in **Apple menu → Control Panels → Appearance
+  → Desktop**.
 - **Guest System Report:** drag `SheepStation System Report.txt` from your Desktop to the Trash.
+- **System Preset:** open **System Preset** and click **Restore Snapshot** to move every recorded
+  item still in `(Disabled)` back to its active folder (then restart Mac OS 9), or re-enable any
+  item individually in **Apple menu → Control Panels → Extensions Manager**.
 
 ## Performance
 
-The JIT translates PPC to ARM64 on demand. GPR (`ra_load`/`ra_store`, caching up to 8 PPC GPRs
-in callee-saved ARM64 `x21`–`x28`), scalar FP (`ra_fp_load`/`ra_fp_store`, caching up to 8 PPC FPRs
-in `V16`–`V23`), and intra-block AltiVec VR (`V24`–`V31`, `NS_JIT_VR_RA`) register allocators are on
-by default in `ppc-jit.cpp`, alongside native ARM64 scalar FP (`NS_JIT_SCALAR_FP`), NEON AltiVec
-lowering, and keyed RAM indirect branch caching (`NS_JIT_JUMP_CACHE_RAM_BCCTR`). Unconverted
-handlers stay coherent via `emit_load_*`/`emit_store_*`.
+The ARM64 JIT translates PowerPC code on demand, with register allocation for integer, scalar
+floating-point, and AltiVec vector registers, direct NEON lowering for common AltiVec operations,
+and native ARM64 lowering for common scalar floating-point instructions.
 
 ### Reported CPU Speed & Disk Transfer Mode (Mac Settings → Advanced)
 
@@ -740,136 +603,20 @@ handlers stay coherent via `emit_load_*`/`emit_store_*`.
   plus custom MHz). The JIT always runs at full host speed, and the 100 MHz system bus and 25 MHz
   timebase stay fixed so guest timers are unaffected. Defaulting to 900 MHz prevents apps such as
   QuickTime and iMovie from dropping to 1995-era 100 MHz quality paths.
-- **Disk Transfer Mode (NewWorld Macs, **Mac Settings → Advanced → Storage bus**):** Selects how the
+- **Disk Transfer Mode (NewWorld Macs, Mac Settings → Advanced → Storage bus):** Selects how the
   KeyLargo ATA/ATAPI bus moves data between Mac OS 9 and disk/CD images:
   - **Automatic:** Follows SheepStation's defaults (Multiword DMA enabled for both hard drives and
     CD-ROMs on NewWorld Macs).
-  - **DMA — Hard disk & CD-ROM (fastest):** Enables Multiword DMA (DBDMA) for both fixed hard disks
+  - **DMA: Hard disk & CD-ROM (fastest):** Enables Multiword DMA (DBDMA) for both fixed hard disks
     (`NS_M18_ATA_DISK_DMA=1`) and optical drives (`NS_M18_ATAPI_DMA=1`), transferring up to 128 KiB
     per interrupt on Apple Drive Setup disks (`Apple_Driver_ATA`).
-  - **Mixed — CD-ROM DMA, Hard disk PIO:** Keeps optical drives on DBDMA and hard drives on PIO.
-  - **PIO — Compatibility:** Forces Programmed I/O on both hard drives and optical drives for
+  - **Mixed: CD-ROM DMA, Hard disk PIO:** Keeps optical drives on DBDMA and hard drives on PIO.
+  - **PIO: Compatibility:** Forces Programmed I/O on both hard drives and optical drives for
     troubleshooting.
-
-### Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `NS_USE_JIT=0` | Force interpreter mode (JIT is on by default) |
-| `NS_WP3=<stages>` | CPU-contract stage selector (`ns_wp3.h`). `no-dec-ipl-copy`, `line`, `apply`, `trap-latch`, and `rfi-latch` are **default ON** (`line` and `apply` permanent; `NS_WP3=none` retired in [#3340](https://github.com/khawkins98/NewSheep/issues/3340) and refuses startup). Stage 6 `edp-one-page` auto-arms under Coherent VM-on (opt-in under VM-off); Stage 8 `irp-one-page` is opt-in. Comma-separated lists override defaults; unknown, empty, duplicate, or conflicting (`no-dec-ipl-copy`/`edp-one-page` with `NS_M18_EDP_REDIRECT=1`) values refuse startup. See [bounds](DIAGNOSTICS.md#wp3-cpu-contract-experiment-default-off). |
-| `NS_ARCHITECTURE=coherent`/`newclassic` | System architecture; overrides the `architecture` pref ([details](#system-architecture)). Unset = Coherent Memory (VM on or off; Routed retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) Phase C); `newclassic` selects New Classic (experimental). Logged as `[ARCHITECTURE]`. |
-| `NS_M18_GUEST_VM_OFF` | Guest Virtual Memory policy. Unset = Mac OS decides on supported 9.2.2 (`v02.28`, Coherent, 128/256/512 MB) and VM stays off elsewhere; `0` = Mac OS decides; any other value (`1`) = keep VM off. Logged as `[VM-STATE] policy=` ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). |
-| `NS_READY_CPU=1` | Developer-only, default-off: prints emulator CPU seconds (`[READY-CPU]`) and JIT work counters (`[READY-WORK]` C dispatches; `[JIT-ILOOKUP] hits=` ROM jumps skipping dispatcher) at `[READY]` for busy-host timing comparisons. |
-| `NS_IJIT_ROUTE_CENSUS=1` | Developer-only, default-off: counts eligible postpublication canonical IJIT cache lookups and hit routes (exit report separates no lookup from no hit; does not measure CPU time or Finder progress). See [canonical IJIT cache route census](DIAGNOSTICS.md#canonical-ijit-cache-route-census-ns_ijit_route_census). |
-| `NS_UI_AUTH=1` | Developer-only, default-off: bounded reads of opaque UI candidates and current ROM window. Requires Darwin (no census since [#2235](https://github.com/khawkins98/NewSheep/issues/2235); default on in `heavy-finder-v0227-vmon`); read failures stay unavailable, not absent alerts. See [measurement scope and limitations](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1419-WINDOW-AUTH.md). |
-| `NS_UI_SELECTION=1` | Developer-only, default-off: candidate producer capture (requires `UI_AUTH` + caller continuation). Bounds interpreter handler pairs and source-frame candidates without identifying an error from a cell value ([measured selection campaign](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1419-SELECTION-PROVENANCE.md)). |
-| `NS_UI_SOURCE_ROUTE=1` | Developer-only, default-off: current source/frame route capture after authenticated survey return (requires `UI_AUTH` + continuation; mutually exclusive with `UI_SELECTION`; selected accessor backing is not architectural PA). See [measured scope and refusals](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I1440-SOURCE-FRAME-ROUTE.md). |
-| `NS_WINDOW_TITLE=text` | Per-run window title; beats `title` pref (`ss-slot-boot.sh` sets it from `--label` as `slot N · #issue · branch · label`; e2e sets `e2e · #issue · branch · script`). Empty = unset. |
-| `NS_JIT_NO_HEARTBEAT=1` | Suppress periodic heartbeat, diagnostic-log, boot-stall, and HOT-PC/HOT-68K output (exact `1` only; explicitly armed ring/memory dumps and periodic seeds stay live). |
-| `NS_JIT_VERIFY=1` | Differential verify: re-run every JIT block through interpreter and compare. Extremely slow. |
-| `NS_JIT_NO_ROM=1` | Keep ROM interpreter-only, JIT only RAM |
-| `NS_M18_DR_STACK_TRANSITIONS=1` | Developer-only exact-`v02.27` stack/context census (default off, observe-only; incomplete/rejected evidence reports `INCONCLUSIVE`). |
-| `NS_JIT_NO_CHAIN=1` | Disable block chaining |
-| `NS_JIT_TRACE_RING=1` | Enable block-level execution history ring |
-| `NS_JIT_CACHE_KB=N` | Override code cache size in KB (default 262144 = 256 MB) |
-| `NS_JIT_DIAG_LOG=/path` | Write diagnostic evidence verbatim to an explicit durable path (does not update `/tmp/jit_diag.log`). See `DIAGNOSTICS.md` “Diagnostic-log retention.” |
-| `NS_JIT_PROFILE=/path` | Write execution profile on clean shutdown (hot blocks + `[JIT-COMPILED-MIX]` per-class op counts incl. `AltiVec=N`) |
-| `NS_FORCE_ALTIVEC=1`/`=0` | Dev override for the `altivec` pref (force AltiVec advertisement on/off regardless of prefs) |
-| `NS_TIME_MODE=deterministic`/`host`/`clamp` | Guest-time preset ([#2036](https://github.com/khawkins98/NewSheep/issues/2036)): `deterministic` (work-paced), `host` (wall time), or `clamp` (default). Explicit time switches override it with `[TIME-MODE] UNSUPPORTED`. |
-| `NS_DUMP_ROM=/path` | Dump full decompressed post-patch ROM image at startup for offline disassembly (NewWorld `.rom` files are compressed). |
-| `NS_PROBE_PC=0xADDR[:fields][;…]` | No-recompile register/memory dump at block-entry PCs (`rN`, `[0xADDR]`, or omit for full dump; logarithmic sampling; up to 8 PCs, 16 fields each). See `DIAGNOSTICS.md` env-var table for examples. |
-| `NS_SEED_MEM=…` | No-recompile guest-memory poke: immediate `0xADDR=0xVAL` (at NW-trampoline-end) or PC-triggered `0xPC:0xADDR=0xVAL` (first JIT visit of `0xPC`); up to 16 semicolon-separated 32-bit writes; MMIO refused. See `DIAGNOSTICS.md`. |
-| `NS_ROM_LENIENT=1` | **ROM porting tool.** Force lenient `PatchROM()` mode on unadmitted `ROMTYPE_NEWWORLD` (no-op on OldWorld): pattern misses log `[ROMPATCH] SKIP <name>` and continue instead of aborting. Sealed-manifest families auto-use bounded relocated search; 9.0.4 G4 ROM auto-enables by checksum. See `DIAGNOSTICS.md`. |
-| `NS_ROM_PATCH_TRACE=1` | **ROM porting tool.** Log every `find_rom_data` search as `[ROMPATCH] find_rom_data [...] -> HIT/RELOCATED/MISS` (zero cost when unset; pair with `NS_ROM_LENIENT=1`). |
-| `NS_ROM_NO_904=1` | Opt out of checksum auto-detected 9.0.4 lenient mode (does not disable manual `NS_ROM_LENIENT=1`). |
-| `NS_ROM_COMPAT_PARITY=/absolute/container` | **Developer safety gate.** Re-decode container, apply [#391](https://github.com/khawkins98/NewSheep/issues/391)'s sealed plan + 4 modeled mutators, require exact 4 MiB equality, and exit before guest run (does not widen ROM support; prefer `make test-rom-patch-parity`). |
-| `NS_GUEST_DATA_MMU=1` | **Test-harness-only (inert in production).** Gates canonical Effective data-MMU route only in synthetic `v02.27` opcode tests (`jit-test/run-data-mmu.sh` / `run-instruction-mmu.sh`), not `guest_dsi_live.cpp`. |
-| `NS_M18_AUDIO_REFILL=0` | Opt-out for NewWorld's default callback-backed AWACS `moreRtn` PCM refill (an empty `SoundParamBlock` carrying `moreRtn` reaches SDL; `0` isolates callback regressions and may hang/mute double-buffered games; `=1` enables on legacy profiles). |
-| `NS_M18_AUDIO_NATIVE_PASSTHROUGH=1` | Legacy silent escape hatch resuming native `PlaySourceBuffer` without mirroring PCM (differential diagnosis only; superseded by default refill). |
-
-### RPC Guest Memory Inspection
-
-A running SheepShaver exposes a C2.0 RPC server at `/tmp/sheepshaver-<pid>` (`rpc.h`) for live
-inspection without lldb:
-
-| Method (id) | Args | Reply |
-|---|---|---|
-| `mem_search` (23) | `(uint32 value, uint32 start, uint32 end)` — `0` defaults to full RAM | `{"matches":["0x..."],"count":N,"truncated":bool}` (max 1000 hits) |
-| `mem_read_json` (24) | `(uint32 addr, uint32 count)` — `count=0` defaults to 64, max 4096 | `{"addr":"0x...","hex":"word0 word1 ..."}` (4-byte aligned, big-endian) |
-| `input_trace_phase` (40) | `(int32 phase)` | ACK. Advances gated input-trace phase marker so captures cover the test window rather than filling from boot (observation-only). |
-| `input_cursor_point` (41) | `()` | `"x,y"` — guest's **current** cursor point via dual-page low-mem view (deliberately a point, not cumulative min/max bounds which caused a retracted FROZEN verdict in [#1128](https://github.com/khawkins98/NewSheep/issues/1128); read-only). |
-
-`mem_search`/`mem_read_json` validate RAM/ROM/kernel bounds (`mem_read_json` returns `0xDEADC0DE` for
-unmapped addresses) and have no standalone CLI wrapper (consumed over Unix socket by Inspector or
-scripts).
-
-### Benchmarking
-
-- **Quick A/B (no boot):**
-  ```bash
-  cd SheepShaver/rom-harness
-  make bench BARGS=--save-baseline=/tmp/before.txt   # before a change
-  # ... make your codegen change, rebuild ...
-  make bench BARGS=--compare=/tmp/before.txt          # after — shows % deltas
-  ```
-- **In-guest Speedometer 4.02:** tracks Benchmark Mix (integer ALU), Dhrystones, and CPU score.
-  Baseline (2026-06-03, Mac OS 8.6 on Apple Silicon): Benchmark Mix `634`, Dhrystones/sec `1,475K`,
-  CPU score `64.2`.
-- **E2E:** `make e2e` is the supported 9.2.2 boot-to-shutdown smoke (`make e2e-oldworld` runs
-  softly deprecated 8.6); `make e2e-bench` / `make e2e-newworld-bench` drive Speedometer over VNC
-  (see `SheepShaver/e2e/README.md`). `make e2e-bench` extracts Speedometer's report via `hfsutils`
-  (`brew install hfsutils`) into gitignored `SheepShaver/e2e/artifacts/benchmark-history/`
-  (`report.txt`/`scores.csv` + `history.csv`) and prints deltas (collect-and-report only; never fails
-  the run).
-
-### Diagnosing a "?" boot disk
-
-A flashing **`?` floppy** means classic Mac OS found no bootable System, possibly because another
-SheepShaver holds the same writable image:
-
-```bash
-pgrep -lf SheepShaver       # inspect executable paths and arguments; do not kill by name
-```
-
-Match slot PIDs via `/tmp/ss-slots/slotN/lease` (or executable/args/image for direct runs) and stop
-only that exact PID with `SIGTERM` first (`ss-reap.sh` repairs stale leases while sparing healthy
-wrappers). If `pgrep` is empty yet `?`-hangs persist after many session launches, macOS's
-graphics/VBL timer has degraded — **log out/in or restart**. The E2E harness preflights its image
-and refuses (never kills) a held process.
-
-## Building from Source
-
-```bash
-cd SheepShaver/src/Unix
-NO_CONFIGURE=1 ./autogen.sh
-./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
-            --without-gtk --without-x --without-esd --with-vdeplug
-cd ../..
-make build
-```
-
-`--with-vdeplug` (default yes) needs `vdeplug` (`brew install vde`). If `configure` reports
-`VDE support ...... : no`, pass `CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib`.
-
-### Video backend (SDL3 default, SDL2 opt-out)
-
-`configure` defaults to **SDL 3.x** (`sdl3` pkg-config module; `brew install sdl3`, tested with `3.4.10`). Opt out to SDL2
-(`brew install sdl2`) with `--with-sdl2`:
-
-```bash
-./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
-            --without-gtk --without-x --without-esd --with-sdl2
-```
-
-> **SDL3 is boot-verified.** Links `libSDL3.0.dylib`; Mac OS 8.6 boots to Finder (verified
-> 2026-06-04). Report display issues and fall back with `--with-sdl2` if needed.
-
-See repo `README.md` (Build / Prerequisites) and `CONTRIBUTING.md` for full build commands, test
-harness usage, and debugging workflow.
 
 ## Troubleshooting
 
-- **Black screen on boot:** Check ROM/disk paths and machine family match. Direct quick-start prefs
+- **Black screen on boot:** Check ROM/disk paths and machine family match. Direct-launch prefs ([legacy setup](#legacy-standalone-oldworld-setup-softly-deprecated))
   require an OldWorld ROM; for NewWorld, use SheepStation or `sheep preflight`.
 - **Mac OS 9 installer pauses (~10 s) or hangs at "Updating Apple hard disk drivers":** Fast
   emulated Macs can finish Apple's Drive Setup / CleanupApp helper before the installer checks it
@@ -909,39 +656,245 @@ harness usage, and debugging workflow.
   Verify the exact owned PID and send `SIGTERM` first (escalating only that PID). Never kill by
   name. `ss-reap.sh` cleans orphaned slot leases while leaving healthy wrappers alone.
 
-## Physical write observer range
+### Diagnosing a "?" boot disk
 
-*(Developer and research observers — off by default, not for ordinary guest runs.)*
+A flashing **`?` floppy** means classic Mac OS found no bootable System, possibly because another
+SheepShaver holds the same writable image:
 
-- **`NS_LOWMEM_WRITE_OBS=1` / `NS_LOWMEM_WRITE_OBS_END`:** `=1` prints stderr summaries; a file path
-  writes per-page reports. `NS_LOWMEM_WRITE_OBS_END=01000000` extends the exclusive physical upper
-  bound through the NanoKernel window (default `00eff000`). Parsed once at arming as hex digits
-  (optional `0x`/`0X`) within `00eff000..01000000` inclusive; empty, signed, whitespace, junk,
-  overflowing, or out-of-range values refuse with a receipt (end knob alone does not arm). Counts
-  assign to write start page; pre-bomb bitmap clips spans at the end. Perturbs timing, misses
-  flat/legacy-JIT inline stores, and does not replace `NS_M18_NK_WINDOW_GUARD`; zero counts need a
-  phase-local positive witness (`consulted` counts alone do not certify). See
-  [diagnostic index](DIAGNOSTIC-INDEX.md).
-- **`NS_INPUT_PHASE_RUN`:** Requires a 32-char lowercase hex token for bounded ordered VNC/SDL3
-  keyboard-phase receipts on hardware ADB; requires a separate genuine guest endpoint, refuses
-  contamination/incomplete coverage, and does not prove app completion
-  ([ordered phase accounting](DIAGNOSTICS.md#ordered-keyboard-phase-accounting-default-off)).
-- **`NS_M18_ACTUAL_TAIL_SCALAR=1`:** Retains bounded history of interpreted `SUBPAGE` tail scalar
-  buffers with backing pointers and DR-local controls; establishes neither 68k opcode, branch
-  producer, nor successful mapping
-  ([accessor observation contract](DIAGNOSTICS.md#actual-detached-tail-scalar-buffer-observer)).
-- **`NS_NATIVE_TRANSITION_OBSERVER=1`:** Requires `NS_NATIVE_TRANSITION_NONCE` (16–64 ASCII
-  letters, digits, `_`, or `-`; invalid identity refuses). Latches at first architectural register
-  setter; records pre/post `MSR`, `SDR1`, `SR0..15`, and initialized `BAT0..3` at the shared MSR
-  setter and interpreted `SDR1` assignment with PID/CPU and ordered packets (`BAT4..7` uninitialized
-  and never read). Emits ≤128 ordinary + 3 reserved first-edge/nonzero records plus exit
-  coverage/drop summary (missing summary = incomplete). Proves neither native ownership nor VM
-  activity; data/fetch/HLE/device coverage unmeasured; changes no policy; timing cost unmeasured.
-- **`NS_PASSIVE_CALLER_OBSERVER=1`:** Requires independent `NS_PASSIVE_CALLER_NONCE` (16–64 ASCII
-  letters, digits, `_`, or `-`; invalid identity refuses). Records bounded writer/branch window
-  without changing serving policy; caller readiness, native ownership, and runtime coverage stay
-  unmeasured; nonce does not replace slot/build/media identity
-  ([passive caller observer contract](PASSIVE-CALLER-OBSERVER.md)).
-- **`NS_TEST_PRAGMATIC=1`:** Private synthetic opcode fixture (`_STATE`/`_MEMORY`) owned by the
-  [bounded CPU differential driver](../jit-test/PPC-DIFFERENTIAL.md); runs before prefs/device
-  startup and is not a guest launch setting.
+```bash
+pgrep -lf SheepShaver       # inspect executable paths and arguments; do not kill by name
+```
+
+Match slot PIDs via `/tmp/ss-slots/slotN/lease` (or executable/args/image for direct runs) and stop
+only that exact PID with `SIGTERM` first (`ss-reap.sh` repairs stale leases while sparing healthy
+wrappers). If `pgrep` is empty yet `?`-hangs persist after many session launches, macOS's
+graphics/VBL timer has degraded — **log out/in or restart**. The E2E harness preflights its image
+and refuses (never kills) a held process.
+
+### Bug reports and personal information
+
+**Create Bug Report…** (from Help or the selected Mac's actions) saves a ZIP in the Mac's VM
+folder. SheepStation substitutes `<redacted-path>` for absolute Unix paths in the exported profile
+and prefs values, including media paths and their filenames. The source profile, prefs and logs
+stay intact.
+
+The report also masks the emulator path and looks for literal paths in the boot log, graphics
+summary, inspector snapshot and other free-form text. It recognizes paths from the profile and
+prefs, the current home, VM and run folders, and conventional host roots such as `/Users`,
+`/Volumes` and `/private`. It masks a complete configured filename even when it contains quote or
+bracket characters. Quotes, parentheses, angle brackets, square brackets and braces can frame a
+value; for other framed filenames, the first closing character ends the value. If an unquoted
+filename could continue after a space or punctuation, masking can extend to the end of the line.
+Web URLs keep their internal semicolons and end at their surrounding frame. A file-open warning can
+still show a recognized system error such as `Permission denied`.
+
+Review the whole ZIP before attaching it. Arbitrary paths outside those roots, escaped or encoded
+paths, VM and volume labels, other log content, and anything visible in screenshots can still
+disclose personal information. Logs opened directly through **Show VM Files** or a `sheep boot` run
+directory are the original files; remove personal information from any copy you share.
+
+## Prefs Reference
+
+### Syntax
+
+One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` suffixes and `0x` hex.
+
+### Common Settings
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `rom` | path | — | Path to the Mac OS ROM file (OldWorld, or a NewWorld `Mac OS ROM`) |
+| `disk` | path | — | Path to disk image (repeat for multiple disks) |
+| `ramsize` | int | 16M | Guest RAM size (e.g., `256M`) |
+| `screen` | string | `win/640/480` | Display: `win/W/H` or `dga/W/H` |
+| `nosound` | bool | false | Disable audio |
+| `nocdrom` | bool | false | Disable CD-ROM |
+| `bootdriver` | int | 0 | Boot device: `0` = hard disk, `-62` = CD-ROM |
+| `ether` | string | — | Network: `slirp` for NAT, an interface name, or `vde:<dest>` for a VDE switch (see Networking) |
+| `sheepssl` | string | (unset = `auto`, on by default) | SheepSSL secure websites for Navigator 4.77 and IE5 (`on`, `off`, or `auto`; `true`/`false` accepted), in builds configured `--with-sheepssl` and only with `ether slirp`. `auto` follows the build default (`SHEEPSSL_PRODUCT_DEFAULT_ON`, `1` in `--with-sheepssl` builds; `#3757`); `NS_SHEEPSSL=0`/`1`/`auto` overrides per run. See [Secure websites (SheepSSL)](#secure-websites-sheepssl). |
+| `vncserver` | bool | false | Start a VNC server **in addition to** the SDL window (remote viewing and the supported guest-image capture path) |
+| `nogui` | bool | false | Skip the settings (prefs editor) window at launch, and show guest `DebugStr` messages as a host warning. Does **not** hide the video window — see [the window callout](#window-settings-dialog-and-capture) |
+| `jitcachesize` | int | 256M | JIT code cache size (virtual memory, no cost until used) |
+| `vncport` | int | 5900 | VNC server port |
+| `title` | string | `SheepShaver` | Window title so concurrent runs stay distinguishable (JIT stats suffix appended; overridden per run by `NS_WINDOW_TITLE`) |
+| `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
+| `mousegrabscale` | int | 150 | Captured/relative mouse speed percentage, clamped to 25–400 (`150` = 1.5×; ungrabbed/absolute unchanged) |
+| `mouseedgerelease` | bool | true | Release captured input by pushing pointer off a screen edge (see [Display, resolution and input](#display-resolution-and-input)) |
+| `mouseedgedwell` | int | 250 | Sticky edge dwell (ms) before pushing counts, preventing accidental release on fast arrival |
+| `mouseedgepush` | int | 80 | Required push strength in guest pixels (pressure drains continuously, requiring sustained speed rather than resting pressure) |
+| `adbpollhz` | int | 0 | **Advanced.** NewWorld ADB poll rate in Hz (`0` = device autopoll ~91 Hz, recommended; nonzero values clamp at device rate to slow polling, or `-1` to disable; lower values degrade input — see `DIAGNOSTICS.md`) |
+| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled SheepStation Console or native guest-window resizes via nearest mode (enabled on new Rage128Ps Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
+| `video_mode_list` | string | `legacy` | Available resolutions: `legacy` caps pre-[#632](https://github.com/khawkins98/NewSheep/issues/632) list below startup size; `full` advertises every host-fitting catalogue mode (new SheepStation VMs use `full`) |
+| `altivec` | bool | true | Advertise AltiVec (`'ppcf'` gestalt; JIT always compiles AltiVec→NEON, OldWorld lacks gestalt without it). Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) — see caveat below |
+| `autorepair` | bool | true | Auto-confirm completed unclean-shutdown "Disk First Aid" alert via ADB Return (never dismisses an in-progress repair; override with `NS_AUTO_CONFIRM_REPAIR=0`; see `DIAGNOSTICS.md` for logs and tick-thread polling) |
+
+SheepStation has no BIN/CUE parser; native NewWorld ATAPI accepts read-only, 2,048-byte-aligned ISOs
+(`--with-bincue` was a stale BasiliskII option and is removed; multi-track BIN/CUE needs a separate
+tested backend).
+
+> **`altivec` caveat.** The AArch64 JIT compiles PPC AltiVec to ARM NEON regardless of this pref
+> (including 18 hot forms nativised in [#3239](https://github.com/khawkins98/NewSheep/issues/3239); others use the interpreter bridge). `altivec` only
+> controls SheepShaver's OldWorld `'ppcf'` Gestalt shim (`emul_op.cpp`, verified on OldWorld:
+> AltiVec Fractal Carbon runs its vector kernel through the JIT); NewWorld ROMs register `'ppcf'`
+> directly regardless of `altivec false`. Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) ([#1260](https://github.com/khawkins98/NewSheep/issues/1260)/[#1249](https://github.com/khawkins98/NewSheep/issues/1249) closed; real lazy
+> `MSR[VEC]` switching default on since [#2079](https://github.com/khawkins98/NewSheep/issues/2079)). Under New Classic, AltiVec registers are not saved
+> across MP task switches. Where available, SheepStation calls this setting **AltiVec Gestalt
+> Shim** under **Mac Settings → Advanced → Expert Settings** (with **Expert mode** on).
+> For the detected Mac OS 9.2.2 ROM in Coherent Memory, Settings explains that the ROM advertises
+> AltiVec directly. Report vector-app issues on [#2087](https://github.com/khawkins98/NewSheep/issues/2087) (dev override:
+> `NS_FORCE_ALTIVEC=1`/`=0` for the Gestalt shim).
+
+### Environment variables
+
+Per-run overrides for standalone and `sheep boot` launches. Developer-only and diagnostic `NS_*`
+switches (JIT, ROM porting, probes, observers) are in
+[DIAGNOSTICS.md](DIAGNOSTICS.md#developer-environment-variables-quick-reference); the complete
+generated inventory is [DIAGNOSTIC-INDEX.md](DIAGNOSTIC-INDEX.md).
+
+| Variable | Description |
+|----------|-------------|
+| `NS_USE_JIT=0` | Force interpreter mode (JIT is on by default) |
+| `NS_ARCHITECTURE=coherent`/`newclassic` | System architecture; overrides the `architecture` pref ([details](#system-architecture)). Unset = Coherent Memory (VM on or off; Routed retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) Phase C); `newclassic` selects New Classic (experimental). Logged as `[ARCHITECTURE]`. |
+| `NS_M18_GUEST_VM_OFF` | Guest Virtual Memory policy. Unset = Mac OS decides on supported 9.2.2 (`v02.28`, Coherent, 128/256/512 MB) and VM stays off elsewhere; `0` = Mac OS decides; any other value (`1`) = keep VM off. Logged as `[VM-STATE] policy=` ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). |
+| `NS_WINDOW_TITLE=text` | Per-run window title; beats `title` pref (`ss-slot-boot.sh` sets it from `--label` as `slot N · #issue · branch · label`; e2e sets `e2e · #issue · branch · script`). Empty = unset. |
+| `NS_M18_AUDIO_REFILL=0` | Opt-out for NewWorld's default callback-backed AWACS `moreRtn` PCM refill (an empty `SoundParamBlock` carrying `moreRtn` reaches SDL; `0` isolates callback regressions and may hang/mute double-buffered games; `=1` enables on legacy profiles). |
+
+## System architecture
+
+The `architecture` setting selects how Mac OS 9.2.2 runs; startup logs report it on `[ARCHITECTURE]`:
+
+| Value | Name | What it is |
+|---|---|---|
+| `coherent` | **Coherent Memory** (default) | Every Mac memory access goes through one translation that follows Mac OS's own page tables, so the emulator and Mac OS always agree on where memory is. |
+| `newclassic` | **New Classic** (experimental) | A rebuilt, lightweight kernel like Apple's Classic environment, with no NanoKernel, Open Firmware or emulated devices ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)). Fast, but ATI acceleration, networking, guest Virtual Memory and other features are missing. It needs a boot disk served through `.Disk`; see [New Classic](#new-classic-experimental). |
+
+Coherent Memory is the default (runs 9.2.2 with VM on or off; other NewWorld ROMs run with VM off
+best-effort; legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and falls back to Coherent at startup). From CLI/prefs,
+use `architecture newclassic` or `NS_ARCHITECTURE=newclassic`.
+
+**In SheepStation**, set per Mac while stopped in **Mac Settings → Advanced → System architecture**
+(unset = Coherent Memory, saved per Mac and copied by **Duplicate**; `newclassic` writes
+`architecture` for `source=pref` while Coherent writes `source=default`; SheepStation ignores
+`NS_ARCHITECTURE`). New Classic is offered only for installed 9.2.2 system disks with VM off and
+launches via `newclassic-product-v0228` attaching the Mac's **own system disk** read-write through
+`.Disk` (CD/DVD, work/removable disks, shared folder, ATI graphics, and remembered PRAM stay
+unattached; PRAM store stays untouched for Coherent; see [New Classic](#new-classic-experimental) below).
+
+### New Classic (experimental)
+
+Opt-in architecture modelled on Apple's Classic environment: runs the retail Mac OS 9.2.2 ROM
+(`v02.28`) with **no NanoKernel, no Open Firmware/Trampoline, and no emulated device models**. A
+host PseudoKernel handles 68k kernel and Multiprocessing calls while the host handles disk, video,
+PRAM, Egret/Cuda power, the 60 Hz tick, and ADB input directly.
+
+Enable via `architecture newclassic` in prefs, `NS_ARCHITECTURE=newclassic`, **Mac Settings →
+Advanced → System architecture** (described above), `machine newclassic`, or the
+launcher profiles (which boot private per-run copies):
+
+```sh
+SheepShaver/tools/sheep boot --profile newclassic-iso-922    # 9.2.2 installer CD, read-only
+SheepShaver/tools/sheep boot --profile newclassic-disk-922   # private copy of an installed 9.2.2 disk
+```
+
+Both profiles attach the boot disk via the `.Disk` driver (`NS_II_BOOT_DISK_HLE=1`, image in
+`NS_M18_ATA_IMAGE`; read-only unless `NS_PK_DISK_RW=1`). SheepStation's launch
+(`newclassic-product-v0228 --system DISK`) writes the Mac's real disk after taking an APFS
+snapshot (see [New Classic APFS snapshots](#new-classic-apfs-snapshots)); run by hand, make your own copy first.
+
+Measured on [#2851](https://github.com/khawkins98/NewSheep/issues/2851): boots installer CD and installed 9.2.2 disk to Finder with extensions on, opens
+apps, passes 30-minute idle, Disk First Aid, Shut Down sound, and clean Shut Down; mouse movement,
+clicks, double-clicks, and drags work in SheepStation and VNC. With no display interrupt, the host
+runs the cursor task on the 60 Hz tick (`[PK-DEV] cursor task`). Reached Finder in ~0.55× the
+default architecture's CPU time (measured on PK-13 before WP3/WP4). Subsequent updates added
+host-side AltiVec vector-register save/restore across context switches ([#3728](https://github.com/khawkins98/NewSheep/issues/3728)), ExtFS shared folder
+with unit-62 Shut Down safety ([#3747](https://github.com/khawkins98/NewSheep/issues/3747)), single-volume runtime `.Disk` attach ([#3750](https://github.com/khawkins98/NewSheep/issues/3750)), and paravirtual
+`slirp` Ethernet (DHCP/HTTP/Shut Down verified on `newclassic-disk-922`, [#3767](https://github.com/khawkins98/NewSheep/issues/3767)).
+
+Known gaps ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)):
+
+- no ATI Rage 128 acceleration (not in New Classic's device tree);
+- no USB; VDE/AppleTalk networking and SheepStation app-launched ExtFS/Ethernet remain unverified;
+- guest virtual memory unavailable;
+- mounts only the first HFS partition; no CD drive (`.AppleCD`);
+- broad app compatibility remains unverified (Photoshop 7.0.1 VM-off still faults at `0x55590000`,
+  ruled out as a vector-register clobber bug);
+- 60 Hz tick averages 60 Hz but jitters (strict clock checks fail);
+- unserved kernel calls stop with `[PK] UNIMPLEMENTED`; a 68k dead-spin or 60 s without new 68k
+  progress stops with `[PK] PARK`.
+
+New Classic switches (all default on there): `NS_PK_VBL=0` (VBL rail),
+`NS_PK_ALT_PREEMPT=0|delay` (preemption), `NS_PK_ARENA_JIT=0` (run 68k emulator in interpreter),
+`NS_PK_ROM_HISHADOW=0` (ROM high window). See [DIAGNOSTIC-INDEX](DIAGNOSTIC-INDEX.md) under
+`NS_PK_*`.
+
+#### New Classic APFS snapshots
+
+Since 2026-11-07: New Classic writes the real disk, so SheepStation takes an instant APFS clone
+(`newclassic-snapshot.dsk`) before each start and refuses to launch if the volume lacks APFS or
+free space (no un-snapshotted writes or slow full copy):
+
+- **One snapshot per Mac:** each New Classic start replaces the previous snapshot (guest Restart
+  keeps the current session's snapshot).
+- **Revert:** shut down, choose **Mac Settings → Advanced → System architecture → Revert to before
+  last New Classic session…**, and confirm; restores the snapshot and discards later changes
+  (including Coherent edits), consuming the snapshot.
+- **Delete Snapshot…** removes it without touching the disk. Coherent starts leave it untouched;
+  **Duplicate** does not copy it. Not a backup (same volume — use **Back Up** in Storage).
+
+## Legacy standalone OldWorld setup (softly deprecated)
+
+Direct SheepShaver/prefs recipe for Mac OS through 9.0.4 (for NewWorld 9.2.1–9.2.2, use
+SheepStation or `SheepShaver/tools/sheep` with a NewWorld profile). SheepStation automatically
+discovers `v02.28` from boot media (with optional overrides in **Advanced: use a different ROM** and
+**Mac Settings → ROM & Compatibility**; `v02.24`/`v02.27` still need supported manual overrides and
+do not widen OS/VM pairings — see
+[SheepStation task guide](../../SheepStation/README.md#automatic-newworld-rom-selection)). OldWorld
+follows the supplied-ROM setup below:
+
+1. **Get a ROM**: You need an OldWorld Power Mac ROM (e.g., `Mac OS ROM 1.1`).
+   Place it somewhere accessible, e.g., `/Users/Shared/macemu/`.
+
+2. **Get a disk image**: Create one with `dd` or use an existing `.dsk` file
+   with Mac OS 8.1–9.x installed.
+
+3. **Configure** `~/.sheepshaver_prefs`:
+   ```
+   # ROM and disk
+   rom /Users/Shared/macemu/Mac OS ROM 1.1.rom
+   disk /Users/Shared/macemu/macos86.dsk
+
+   # Hardware
+   ramsize 256M
+   screen win/1024/768
+   nosound false
+
+   # Networking (outbound NAT via slirp)
+   ether slirp
+
+   # Boot from hard disk (not CD)
+   bootdriver 0
+   nocdrom true
+   ```
+
+4. **Run**: `./SheepShaver` from `src/Unix/`.
+
+## Building, testing and engine internals
+
+This material moved out of the handbook to the documents that own it:
+
+- <a id="building-from-source"></a><a id="video-backend-sdl3-default-sdl2-opt-out"></a>**Building
+  from source**, including the SDL3/SDL2 video backend and VDE build notes:
+  [Getting Started, configure and build](../../docs/GETTING-STARTED.md#configure-and-build). Gate
+  selection, test harness usage and debugging workflow: [CONTRIBUTING.md](../../CONTRIBUTING.md)
+  and [docs/TESTING.md](../../docs/TESTING.md).
+- <a id="performance"></a>**JIT register allocators** (GPR and FP): the
+  [AArch64 JIT runtime contract](AARCH64_JIT_RUNTIME_CONTRACT.md#4-gpr--fp-register-model).
+- **Developer environment variables**:
+  [DIAGNOSTICS.md](DIAGNOSTICS.md#developer-environment-variables-quick-reference) (user-facing
+  ones are [above](#environment-variables)).
+- <a id="rpc-guest-memory-inspection"></a>**RPC guest memory inspection**:
+  [DIAGNOSTICS.md](DIAGNOSTICS.md#rpc-guest-memory-inspection).
+- <a id="physical-write-observer-range"></a>**Physical write observer range** and the other
+  default-off research observers: [DIAGNOSTICS.md](DIAGNOSTICS.md#physical-write-observer-range).
+- <a id="benchmarking"></a>**Benchmarking** (`make bench` A/B, Speedometer baseline,
+  `make e2e-bench`): [BENCHMARKS.md](../../docs/BENCHMARKS.md#quick-commands).

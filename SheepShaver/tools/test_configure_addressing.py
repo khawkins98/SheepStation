@@ -9,6 +9,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -85,6 +86,12 @@ class ConfigureAddressingContract(unittest.TestCase):
         (cls.root / "MacOSX").mkdir()
         shutil.copy2(UNIX_SOURCE.parent / "MacOSX/Info.plist.in",
                      cls.root / "MacOSX/Info.plist.in")
+        # Copy the SheepSSL stamp script and patch so out-of-tree --with-sheepssl
+        # configure contract tests resolve $srcdir/../sheepssl/build-gnutls.sh.
+        (cls.root / "sheepssl").mkdir()
+        for name in ("build-gnutls.sh", "gnutls-sslv2-hello-resume.patch"):
+            shutil.copy2(UNIX_SOURCE.parent / "sheepssl" / name,
+                         cls.root / "sheepssl" / name)
         for tool in ("aclocal", "autoheader", "autoconf", "awk", "cc", "c++"):
             if shutil.which(tool) is None:
                 raise AssertionError(f"configure-addressing test requires host tool: {tool}")
@@ -167,9 +174,11 @@ class ConfigureAddressingContract(unittest.TestCase):
 
     @classmethod
     def run_configure(cls, value, *, real_compiler, allocator_offset=None,
-                      timeout=CONFIGURE_TIMEOUT_S, extra_args=()):
+                      timeout=CONFIGURE_TIMEOUT_S, extra_args=(), extra_env=None):
         build = Path(tempfile.mkdtemp(dir=cls.root, prefix="build-"))
         env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
         log = None
         if not real_compiler:
             env.update({"CC": "/usr/bin/false", "CXX": "/usr/bin/false"})
@@ -182,10 +191,17 @@ class ConfigureAddressingContract(unittest.TestCase):
                 "CONFIGURE_ADDRESSING_CANONICAL_OFFSET": CANONICAL_OFFSET,
                 "CONFIGURE_ADDRESSING_WRAPPER_LOG": str(log),
             })
+        has_sheepssl_opt = any(
+            arg == "--with-sheepssl"
+            or arg.startswith("--with-sheepssl=")
+            or arg == "--without-sheepssl"
+            for arg in extra_args
+        )
+        sheepssl_args = () if has_sheepssl_opt else ("--without-sheepssl",)
         args = [
             str(cls.configure), "--enable-addressing=" + value,
             "--without-gtk", "--without-esd", "--without-vdeplug",
-            "--disable-sdl-audio", "--disable-jit", *extra_args,
+            "--disable-sdl-audio", "--disable-jit", *sheepssl_args, *extra_args,
         ]
         got = subprocess.run(
             args, cwd=build, env=env, text=True, capture_output=True, timeout=timeout)
@@ -279,6 +295,51 @@ class ConfigureAddressingContract(unittest.TestCase):
         self.assertNotIn("-lvncserver", makefile)
         config_h = (build / "config.h").read_text(encoding="utf-8")
         self.assertNotIn("#define HAVE_LIBVNCSERVER", config_h)
+
+    @unittest.skipUnless(sys.platform == "darwin", "SheepSSL configure path requires macOS")
+    def test_sheepssl_out_of_tree_configure_finds_build_script_without_bracket_error(self):
+        expected_stamp = subprocess.check_output(
+            ["sh", str(self.root / "sheepssl/build-gnutls.sh"), "--expected-stamp"],
+            text=True, timeout=30,
+        ).strip()
+        self.assertTrue(expected_stamp.startswith("sheepssl-deps "))
+
+        # 1. Valid synthetic prefix under SHEEPSSL_DEPS_ROOT via default --with-sheepssl
+        # exercises the `WANT_SHEEPSSL=yes` branch and verifies out-of-tree `$srcdir`
+        # lookup plus portable POSIX `test` checks without `[: missing ']'`.
+        deps_root = self.root / "fake-sheepssl-deps"
+        prefix = deps_root / "gnutls-3.8.14-p1"
+        (prefix / "share").mkdir(parents=True)
+        (prefix / "lib").mkdir(parents=True)
+        (prefix / "share/sheepssl-deps.stamp").write_text(expected_stamp + "\n", encoding="utf-8")
+        for lib in ("libgnutls.a", "libhogweed.a", "libnettle.a", "libtasn1.a", "libgmp.a"):
+            (prefix / "lib" / lib).write_bytes(b"")
+
+        build, _, got = self.run_configure(
+            "direct," + CANONICAL_OFFSET, real_compiler=True,
+            allocator_offset=CANONICAL_OFFSET,
+            extra_args=("--with-sheepssl",),
+            extra_env={"SHEEPSSL_DEPS_ROOT": str(deps_root)},
+        )
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertNotIn("missing ']'", got.stderr)
+        self.assertNotIn("No such file or directory", got.stderr)
+        self.assertIn("#define ENABLE_SHEEPSSL 1",
+                      (build / "config.h").read_text(encoding="utf-8").splitlines())
+
+        # 2. Missing stamp at an explicit --with-sheepssl=PREFIX fails cleanly with the
+        # expected stamp computed from `$srcdir/../sheepssl/build-gnutls.sh` and no shell
+        # syntax errors or stray `cat` errors.
+        missing_prefix = self.root / "missing-sheepssl-prefix"
+        _, _, missing_got = self.run_configure(
+            "direct," + CANONICAL_OFFSET, real_compiler=True,
+            allocator_offset=CANONICAL_OFFSET,
+            extra_args=(f"--with-sheepssl={missing_prefix}",),
+        )
+        self.assertNotEqual(missing_got.returncode, 0)
+        self.assertNotIn("missing ']'", missing_got.stderr)
+        self.assertNotIn("No such file or directory", missing_got.stderr)
+        self.assertIn(expected_stamp, missing_got.stderr)
 
 
 def _direct_probe_test(literal):

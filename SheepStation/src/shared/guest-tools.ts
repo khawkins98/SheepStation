@@ -82,6 +82,22 @@ export function guestToolsReadiness(
   return { enabled: true, reason: null };
 }
 
+/**
+ * Whether to offer the first-run Guest Tools prompt for a running Mac this session.
+ * Only prompts when the disc can actually be inserted right now, this Mac has never had Guest Tools
+ * inserted, the user has not opted out for this Mac, and this session has not already prompted.
+ */
+export function shouldPromptGuestTools(
+  vm: VmProfile,
+  running: boolean,
+  status: GuestToolsStatus | null | undefined,
+  promptedThisSession: boolean,
+): boolean {
+  if (!running || promptedThisSession || vm.guest_tools_prompt_dismissed) return false;
+  if (!status || status.seenDiscVersion != null) return false;
+  return guestToolsReadiness(vm, running, status).enabled;
+}
+
 export interface GuestToolsNote {
   component: string;
   text: string;

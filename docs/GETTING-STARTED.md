@@ -49,19 +49,28 @@ New to the project's vocabulary (v02.28, NewWorld, `iso-922`, golden path, UNMEA
 
 **Needs:** the toolchain above. No ROM, no Mac OS media, no guest boot.
 
-Configure and build with the block in the
-[root README](../README.md#standalone-sheepshaver), which owns the exact `configure` flags and the
-shared-ccache setup. In short, from the repository root:
+<a id="configure-and-build"></a>
+This block owns the exact `configure` flags and the shared-ccache setup (the root README links
+here rather than repeating them). Install Xcode Command Line Tools (`xcode-select --install`), then
+from the repository root:
 
 ```sh
 brew bundle --file=Brewfile
 cd SheepShaver/src/Unix
 NO_CONFIGURE=1 ./autogen.sh
-./configure ...           # the full flag list is in README.md
+./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
+  --without-gtk --without-x --without-esd --with-vdeplug \
+  CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib \
+  CC="$PWD/../../tools/ns-ccache gcc" CXX="$PWD/../../tools/ns-ccache g++"
 cd ../..                  # SheepShaver/
 make build
 make doctor
 ```
+
+On macOS, `./configure` enables the SheepSSL HTTPS bridge (`--with-sheepssl`) by default, reusing
+or building the pinned static GnuTLS stack under `~/Library/Caches/SheepStation/sheepssl-deps/`.
+Pass `--without-sheepssl` to omit it; see
+[`SheepShaver/src/sheepssl/README.md`](../SheepShaver/src/sheepssl/README.md).
 
 **Configure and compile-cache details:**
 
@@ -81,6 +90,14 @@ make doctor
   an object). `sheep doctor` reports `compile-cache`, and `ccache -s` shows the hit rate. The native
   NVRAM creator (`make -C SheepShaver nvram-creator`) uses a separate content-keyed cache rather
   than a shared `CARGO_TARGET_DIR` (see [TESTING.md](TESTING.md#native-nvram-on-the-ordinary-922-lanes)).
+- **Video backend (SDL3 default, SDL2 opt-out).** `configure` defaults to **SDL 3.x** (`sdl3`
+  pkg-config module; `brew install sdl3`, tested with `3.4.10`). SDL3 is boot-verified: it links
+  `libSDL3.0.dylib`, and Mac OS 8.6 boots to Finder (verified 2026-06-04). Report display issues
+  and fall back by adding `--with-sdl2` to the `configure` line above (`brew install sdl2`).
+- **VDE.** `--with-vdeplug` (default yes) needs `vdeplug` (`brew install vde`). If `configure`
+  reports `VDE support ...... : no`, pass `CPPFLAGS=-I/opt/homebrew/include
+  LDFLAGS=-L/opt/homebrew/lib` (already in the block above). VDE use is in the
+  [User Handbook](../SheepShaver/docs/USER-HANDBOOK.md#vde-virtual-distributed-ethernet).
 - **Emulator-only rebuilds.** After configuring, `make -C SheepShaver build-ss` rebuilds only the
   emulator; `make -C SheepShaver build` also builds the ROM harness. The recommended standalone
   `--without-gtk` build has no in-app preferences UI — use SheepStation, `sheep boot`, or edit
@@ -120,7 +137,7 @@ Which of these your change must pass is set by
 need a ROM file: the v02.28 Mac OS ROM is read from the installer. Where to find the installer,
 and how it is verified, is on [INSTALLER-MEDIA.md](INSTALLER-MEDIA.md).
 
-**SheepStation (the app).** Build it as its [README](../SheepStation/README.md#using-sheepstation)
+**SheepStation (the app).** Build it as its [developer guide](../SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app)
 describes (`make build-ss`, then `pnpm install && pnpm build` in `SheepStation/`), open the app,
 choose **New Mac → Mac OS 9.2.2**, and select the installer. The app checks the
 ROM inside it before creating anything.
@@ -132,8 +149,8 @@ without a checkout, Homebrew, or Python 3.11+. Its minimum macOS comes from the 
 `minos` among bundled binaries (macOS Tahoe 26.2 as of release packaging), and license notices live
 in `Contents/Resources/Licenses/`. Because pre-release builds are ad-hoc signed rather than
 notarized with a Developer ID, macOS quarantines downloaded copies and blocks the first double-click
-with **"SheepStation.app" Not Opened** — follow the one-time Gatekeeper steps (and see packaging
-details) in [Release app with a built-in engine](../SheepStation/README.md#release-app-with-a-built-in-engine).
+with **"SheepStation.app" Not Opened** — follow the one-time [Gatekeeper steps](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper)
+(packaging details: [Release app with a built-in engine](../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)).
 A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.1`), and a
 GPL source offer that resolves (checked before the engine build so a missing tag or offer fails in
 seconds). To test a downloaded copy on a second, clean Mac, follow

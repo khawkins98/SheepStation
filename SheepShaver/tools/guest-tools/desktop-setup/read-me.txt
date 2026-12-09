@@ -1,0 +1,34 @@
+Desktop Setup
+=============
+
+Personalize your Mac OS 9 Desktop in one step:
+
+1. Classic Mac Links folder
+   Creates a "Classic Mac Links" folder on your Desktop containing native Mac OS 9
+   Internet Location shortcuts for:
+   - Macintosh Garden (http://macintoshgarden.org/)
+   - Mac OS 9 Lives (http://macos9lives.com/)
+   - FrogFind (http://frogfind.com/)
+   - 68k.news (http://68k.news/)
+   - SheepStation (https://khawkins98.github.io/SheepStation/)
+   - SheepStation Secure Web (http://10.0.2.2:4430/)
+
+   Double-click any shortcut to open it in your default web browser.
+
+2. Tidy default Mac OS 9 Desktop aliases (reversible)
+   Moves stock Mac OS 9 fresh-install aliases ("Register with Apple",
+   "Browse the Internet", "Mail", and "QuickTime Player") out of the Desktop
+   into an "Unused Desktop Items" folder on your startup disk. Real applications
+   and personal files are never touched, and "Restore Tidied" moves them back
+   any time.
+
+3. SheepStation Desktop Pictures
+   Copies four SheepStation illustrations into
+   "System Folder:Appearance:Desktop Pictures:" and sets your chosen artwork as
+   the Desktop picture via the Appearance Control Panel:
+   - SheepStation Daylight
+   - SheepStation Arrival
+   - SheepStation Pale Moon
+   - SheepStation Silicon
+
+   You can switch between them later in Control Panels -> Appearance -> Desktop.

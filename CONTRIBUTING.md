@@ -141,22 +141,10 @@ Every development issue carries:
 
 - **Priority:** `P0-now`, `P1-next`, `P2-later`, or `P3-someday`, justified against HANDOFF's
   current aim. `P0-now` is capped at three. Priority is re-evaluated when the aim changes.
-- **Milestone:** either the 1-7 boot rung advanced (the seven boot milestones on GitHub, from
-  `1. NanoKernel runs (Trampoline + NK)` to `7. Finder`, name them), or a
-  **capability track** when the work is scoped to one capability rather than one rung:
-  `Virtual Memory (VM-on)`, `AltiVec / vector conformance`, `Evidence and Gate Integrity`
-  (a scored measurement or gate must identify its run and make unknown, unarmed or stale
-  evidence explicit) and `Runtime Media Lifecycle` (attach, detach, remount and shutdown of
-  runtime media). Capability tracks advance `7. Finder` but carry their own walls,
-  instruments and oracle comparison, so filing them under the rung hid them among unrelated
-  work. Use **none** for other cross-cutting product, tooling, policy and documentation work:
-  a docs correction has no rung and no capability, and a gate repair has none unless it is
-  about evidence integrity.
-  ⚠ "Vector" is ambiguous: a **68k exception vector** is not AltiVec. Read the issue before
-  filing it under the AltiVec track.
-- **Domain labels:** for example `operation-newsheep`, `jit`, `dev-tooling`, `dev-infra`,
-  `documentation`, or `epic`.
-- **Dependencies:** a `Blocked by #N` or `Part of #N` line, plus `blocked` when work cannot start.
+- **Scope and type labels:** one `scope:` label (`scope: product`, `scope: research` or
+  `scope: tooling`) plus a type such as `enhancement`, `bug`, `documentation` or `epic`.
+- **Dependencies:** a `Blocked by #N` or `Part of #N` line, plus `status: blocked` when work cannot
+  start. Use at most one `status:` label per issue.
 
 An epic carries the program's priority, not the highest priority of any child. PRs do not need a
 priority label because an open PR is already active.
@@ -187,7 +175,7 @@ state (`tools/gates.sh` refuses: *"tree not configured"*), no `SheepShaver/e2e/.
 `check:webview-specs` cannot run); all three hit one session on 2026-09-19. Run
 `SheepShaver/tools/sheep doctor` (`make doctor`; `--fix` remediates what it can). It reports these
 plus dylibs, assets, prefs and runnable tiers, with remedies, so keep no parallel checklist.
-⚠ **Configure is not remediated for you:** redo README's block **with the shared compile cache**
+⚠ **Configure is not remediated for you:** redo the [Getting Started configure block](docs/GETTING-STARTED.md#configure-and-build) **with the shared compile cache**
 (`CC="$PWD/../../tools/ns-ccache gcc"`; `doctor` reports `compile-cache`).
 
 **Keep worktrees outside the repository.** `grep -r`, `rg` and `find` (unlike `git grep`) descend
@@ -211,7 +199,25 @@ reader-first structure, template, local preflight, and CI enforcement. Comments 
 messages should explain any important attempted-and-reverted approach, but a PR description must
 describe the final branch rather than replay the session chronologically.
 
-### Stacked PRs: retarget the child before merging the parent
+### Integrate related work before landing on main
+
+Use one PR to land one coherent, user-visible outcome on `main`. A single branch
+can carry several reviewable commits. For larger efforts, open a parent integration
+PR against `main` and target the component PRs at the parent branch. Review and
+merge those into the parent branch as they finish. Link the component PRs in the
+parent body and describe the integrated behavior and remaining limitations there.
+
+Review the full parent diff, run the applicable combined branch-tip gates, and
+require green CI on the integrated tip. Squash-merge the parent so the outcome
+lands as one commit on `main`. Independent outcomes can use separate landing PRs
+when they need independent review, validation, or rollback.
+
+<a id="stacked-prs-retarget-the-child-before-merging-the-parent"></a>
+
+### Stacked PRs that land separately
+
+For a stack explicitly intended to land as separate commits on `main`, retarget
+its child before merging the parent.
 
 If PR B is opened against PR A's branch rather than `main`, **retarget B to `main` before
 merging A**, with `gh pr edit <B> --base main`. Only then merge A.
@@ -233,9 +239,9 @@ Recovering a lost child, if this happens anyway:
 
 ### Batch merges: test the tree that will land
 
-Single PRs land one at a time, waiting for `main`'s CI to go green before merging an unrelated
-follow-up. Any wave, stack, or swarm of `>= 2` PRs targeting disjoint or cleanly stacked work
-defaults to a maintainer-signed-off [merge train](#merge-train-for-a-signed-off-batch) once each
+Single landing PRs land one at a time, waiting for `main`'s CI to go green before merging an unrelated
+follow-up. When two or more PRs are intentionally landing separately on `main` as a batch, use a
+maintainer-signed-off [merge train](#merge-train-for-a-signed-off-batch) once each
 PR is independently red-teamed and CI-green at its tip (`tools/pr_checks_green.py`), so the
 combined tree is certified once at the end instead of waiting on intermediate `main` CI. A clean
 trial-merge proves only that Git found no textual conflict; it does not show that the combined

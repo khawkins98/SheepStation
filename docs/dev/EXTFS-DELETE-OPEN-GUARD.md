@@ -88,7 +88,7 @@ first, and that RF closed. Unix's actual trace paired positive current DF/RF
 refs with -47 refusals, then -43 lookup with successful removal and Delete 0.
 All result writebacks were observed. Its window had zero overflow, unknown
 overflow, unmatched or pending records. Stopped Work/Unix bytes and normal Power
-also passed. See the [bounded results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
+also passed. See the [bounded results](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
 The guest-saved VM-off arm subsequently passed the same 14 cases with normal
 Power, exact readback and zero incomplete trace counts: 28 cases across On/Off.
 Full final gates remain unmeasured. The combined private

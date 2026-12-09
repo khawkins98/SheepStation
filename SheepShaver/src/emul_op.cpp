@@ -152,6 +152,11 @@ extern "C" void ppc_jit_aarch64_startup_optimization_report(const char *when) __
 /* #3258: host-irq latch counters at READY. Weak, like the hook above: builds
  * without the PowerPC glue (ROM harness, other engines) simply skip the line. */
 extern "C" int SheepExcHostIrqFormatStats(char *buf, int len) __attribute__((weak));
+#if !defined(_WIN32)
+/* Defined in src/Unix/rpc_server.cpp; weak so non-Unix or standalone builds
+ * without the RPC server link cleanly and treat an absent subscriber as false. */
+bool ns_rpc_emit_guest_menu_action(const char *action) __attribute__((weak));
+#endif
 static void ns_ready_cpu_receipt(void)
 {
 	const char *e = getenv("NS_READY_CPU");
@@ -3238,6 +3243,23 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			str[pstr_len] = 0;
 			if (pstr_len >= 10 && memcmp(str, "[VM-STATE]", 10) == 0) {
 				fprintf(stderr, "%.*s\n", (int)pstr_len, str);
+				break;
+			}
+			/* Deliberately allowlist ONLY "devices.classicsoftware" for the
+			 * GetClassicSoftware guest-to-host trigger: never forward arbitrary
+			 * guest strings to host actions. Reuses OP_DEBUG_STR (0xfe67) rather
+			 * than appending a selector so the sealed ROM compat plan stays unchanged. */
+			static_assert(M68K_EMUL_OP_DEBUG_STR == 0xfe67,
+				"GetClassicSoftware 68k stub expects M68K_EMUL_OP_DEBUG_STR == 0xfe67");
+			static const char kHostClassicSoftware[] = "[SHEEPSTATION-ACTION]devices.classicsoftware";
+			if (pstr_len == sizeof(kHostClassicSoftware) - 1 &&
+			    memcmp(str, kHostClassicSoftware, sizeof(kHostClassicSoftware) - 1) == 0) {
+#if !defined(_WIN32)
+				r->d[0] = (ns_rpc_emit_guest_menu_action &&
+				           ns_rpc_emit_guest_menu_action("devices.classicsoftware")) ? 1u : 0u;
+#else
+				r->d[0] = 0u;
+#endif
 				break;
 			}
 			if (PrefsFindBool("nogui"))

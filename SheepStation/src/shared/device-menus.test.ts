@@ -64,6 +64,7 @@ describe("device menus", () => {
     const items = deviceMenuItems("optical", mac(), view);
     expect(items[0].explanation).toBeUndefined();
     expect(items.find((i) => i.action === "insert-runtime-optical")?.enabled).toBe(true);
+    expect(items.find((i) => i.action === "show-catalog")?.enabled).toBe(true);
     // Nothing to eject yet.
     expect(items.find((i) => i.action === "eject-runtime-optical")?.enabled).toBe(false);
   });
@@ -234,7 +235,7 @@ describe("device menu markup for assistive technology", () => {
   it("marks rows that cannot be chosen aria-disabled, and leaves the usable ones alone", () => {
     const tags = rows();
     const disabled = tags.filter((tag) => tag.includes('aria-disabled="true"'));
-    // explanation + five refused verbs (Insert Guest Tools included) + mechanism
+    // explanation + five refused verbs (Software Library and Insert Guest Tools included) + mechanism
     expect(disabled.length).toBe(7);
     const route = tags.find((tag) => tag.includes('data-action="open-optical-settings"'));
     expect(route).toBeDefined();

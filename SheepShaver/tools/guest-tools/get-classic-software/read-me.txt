@@ -1,0 +1,44 @@
+Get Classic Software
+
+The easiest way to install classic Mac software in SheepStation is either
+by clicking "Choose Software..." inside Get Classic Software or from the host:
+
+  Devices -> Optical Drive -> Software Library...
+
+Choose the apps, add-ons, and native Mac OS 9 Appearance Manager themes you
+want. SheepStation downloads and prepares them on your host Mac, then mounts
+a Classic Software volume right beside Guest Tools (no disc swap needed on
+running Mac OS 9.2.2 Macs). If Get Classic Software is open, it loads your
+selection automatically; otherwise open Get Classic Software on the Classic
+Software disk. Your host Mac handles the downloads, so this works with
+SheepSSL off.
+
+Get Classic Software preserves classic Mac files and leaves existing files in
+place. Appearance themes are copied into System Folder:Appearance:Theme Files:
+and are ready to pick in the Appearance Control Panel with no restart. If you
+install a system extension or control panel, restart Mac OS 9 when you are
+ready.
+
+ADVANCED / CLI USAGE
+
+You can also prepare a software disc or payload folder from the command line on
+your host Mac (with The Unarchiver command-line tool `unar` installed):
+
+  SheepShaver/tools/sheep classic-software stage
+  SheepShaver/tools/sheep classic-software prepare "$HOME/Desktop/Classic Software Payload"
+
+Or click "Choose Folder" inside Get Classic Software to open a prepared payload
+folder on any mounted disc or Shared Folder.
+
+CREDITS
+
+Classic Mac software is downloaded directly from publisher and archive sources:
+  - GraphicConverter: Lemke Software
+  - Audion: Panic
+  - MacZip: Dirk Haase / Info-ZIP
+  - SoundApp: Norman Franke
+  - iCab: Alexander Clauss
+  - Classilla: Cameron Kaiser / Floodgap
+  - FinderPop: Turlough O'Connor
+  - Power Windows, SmoothType: Gregory D. Landweber
+  - Archives: Internet Archive and Macintosh Garden (http://macintoshgarden.org/)

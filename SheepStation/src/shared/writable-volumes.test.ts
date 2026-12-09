@@ -116,6 +116,18 @@ describe("what the host may do", () => {
   it("labels a writable library copy as a disc", () => {
     const title = volume({ kind: "library", label: "Marathon", bytes: 60 * 1024 * 1024 });
     expect(volumeRowSummary(title, RUNNING)).toContain("disc · writable copy");
+    const readOnlySession = volume({
+      kind: "library",
+      readOnly: true,
+      sessionOnly: true,
+      mountState: "mounted",
+      label: "Classic Software",
+      bytes: 64 * 1024 * 1024,
+    });
+    expect(volumeKindLabel(readOnlySession)).toBe("disc");
+    expect(volumeRowSummary(readOnlySession, RUNNING)).toBe(
+      "64 MB · disc · on the Mac · read-only · this session only",
+    );
   });
 
   it("formats sizes in the units the disks pane uses", () => {

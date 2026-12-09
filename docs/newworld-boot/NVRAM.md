@@ -241,9 +241,9 @@ Not established:
 
 **Why the superseded docs were not moved to `docs/archive/`.** The archive convention
 ([docs/README](../README.md#private-development-archive)) archives a doc once its owning issue closes and nothing
-active links to it. [#2681](https://github.com/khawkins98/NewSheep/issues/2681) is open. Source comments, `addresses.tsv` rows and their compiled
-embedding still cite these files, and the frozen code is still in the tree. Each one carries a
-status line pointing here. Move them when [#2681](https://github.com/khawkins98/NewSheep/issues/2681) closes or the frozen code is removed.
+active links to it. [#2681](https://github.com/khawkins98/NewSheep/issues/2681) closed on 2026-10-31, but source comments, `addresses.tsv` rows and their
+compiled embedding still cite these files, and the frozen code is still in the tree. Each one
+carries a status line pointing here. Move them when the frozen code is removed.
 
 **Superseded routes, briefly.** The CUDA direct-memory plugin prototype was not promoted
 ([DESIGN §3](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/NEW-WORLD-NVRAM-DESIGN.md#3-route-decision-and-the-smallest-remaining-contract)).

@@ -7,7 +7,7 @@ labels: bug
 
 <!-- If you are filing an internal engineering task or chore, use "Development work" instead.
      Before reporting a Mac OS 9.2.2 setup issue, you may also want to check:
-     - Known issues: docs/ALPHA-RELEASE-NOTES.md
+     - Known issues: docs/RELEASE-NOTES.md
      - Common questions: docs/FAQ.md
      - Supported installer image: docs/INSTALLER-MEDIA.md -->
 
@@ -55,7 +55,7 @@ labels: bug
 **Expected behavior:**
 
 **Actual behavior:**
-<!-- Describe what went wrong and include any exact alert, crash, or Mac OS bomb message. See docs/FAQ.md or docs/ALPHA-RELEASE-NOTES.md for known issues. -->
+<!-- Describe what went wrong and include any exact alert, crash, or Mac OS bomb message. See docs/FAQ.md or docs/RELEASE-NOTES.md for known issues. -->
 
 ## Steps to reproduce
 

@@ -50,7 +50,7 @@ CONFIGURE_REMEDY = (
     "--without-esd --with-vdeplug CPPFLAGS=-I/opt/homebrew/include "
     f"LDFLAGS=-L/opt/homebrew/lib CC=\"{shlex.quote(str(NS_CCACHE))} gcc\" "
     f"CXX=\"{shlex.quote(str(NS_CCACHE))} g++\"   "
-    "(see README.md 'Build')")
+    "(see docs/GETTING-STARTED.md#configure-and-build)")
 
 
 def check_binary(binary: Path | None = None, *, require_fresh: bool = True) -> list[Check]:
@@ -202,7 +202,7 @@ def check_configured(binary: Path | None = None, unix_dir: Path | None = None) -
     unix_dir = Path(unix_dir) if unix_dir else UNIX_DIR
     stale = _stale_configure_input(unix_dir / "Makefile", unix_dir)
     if stale:
-        # The remedy below carries the README's canonical flags. A tree configured with other
+        # The remedy below carries the canonical flags from GETTING-STARTED. A tree configured with other
         # flags (--with-sdl2, ...) would silently change shape if that were pasted as is, so the
         # detail points at config.status, which a stale tree still has and which records them.
         return Check("configured", FAIL,
@@ -250,7 +250,7 @@ def check_compile_cache(makefile: Path | None = None) -> Check:
     """
     makefile = Path(makefile) if makefile else UNIX_DIR / "Makefile"
     remedy = ("reconfigure with the shared cache: " + CONFIGURE_REMEDY +
-              "; then check `ccache -s` after a build (README.md 'Standalone SheepShaver')")
+              "; then check `ccache -s` after a build (docs/GETTING-STARTED.md#configure-and-build)")
     if not makefile.exists():
         return Check("compile-cache", WARN, "tree not configured; cannot tell which compiler it uses",
                      remedy, scope=SCOPE_BUILD)

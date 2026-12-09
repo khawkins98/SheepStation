@@ -1,0 +1,51 @@
+System Preset
+
+This tool offers a short, reversible set of Mac OS 9 configuration options for
+a single-user Mac. It never deletes files and leaves everything unchanged until
+you confirm the preview dialog.
+
+WHAT SYSTEM PRESET CAN DISABLE
+
+1. Multiple Users
+   Moves "Multiple Users Extension" and "Multiple Users" to their (Disabled)
+   folders so Mac OS 9 skips multi-user login on a single-user Mac.
+
+2. USB Printer Sharing
+   Moves "USB Printer Sharing Extension" and "USB Printer Sharing" to their
+   (Disabled) folders when you are not sharing a USB printer over a network.
+
+3. Unused iTunes portable device drivers
+   Moves optional Nomad, Rio, and SoundSpace extensions (Nomad USB Shim,
+   NOMAD II, NOMAD II MG, NOMAD IIc, Rio 600, Rio 800, Rio One, RioVolt,
+   psa[play], SoundSpace) to "Extensions (Disabled)" if present.
+
+HOW IT WORKS
+
+System Preset follows Mac OS 9's Extensions Manager convention. It moves active
+items between:
+  System Folder:Extensions  <->  System Folder:Extensions (Disabled)
+  System Folder:Control Panels  <->  System Folder:Control Panels (Disabled)
+
+Before moving anything, System Preset shows the exact items to be moved. When
+you apply a preset, every moved item is recorded in:
+  System Folder:Preferences:SheepStation Preset Snapshot
+
+Applying a second time appends only newly moved items so earlier changes remain
+reversible. Restart Mac OS 9 after applying or restoring changes.
+
+HOW TO RESTORE
+
+You can undo changes at any time in either of two ways:
+
+1. Open System Preset and click "Restore Snapshot". Every item recorded in the
+   snapshot that is still in a (Disabled) folder is moved back to its active
+   folder.
+
+2. Open Apple menu > Control Panels > Extensions Manager and re-enable any
+   item individually.
+
+CREDITS
+
+These reversible preset recommendations are credited to Mac OS 9 Lives
+community contributors DieHard and macTron:
+  http://forums.macos9lives.com/index.php?topic=570.0

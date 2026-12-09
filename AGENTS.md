@@ -52,9 +52,8 @@ retired (PR [#1](https://github.com/khawkins98/NewSheep/issues/1); ignore older 
 reports configure state, build freshness, linked dylibs, assets, prefs, which test tiers can run,
 and what a rebuild will *not* fix.
 
-- Configure/build: [`README.md#standalone-sheepshaver`](README.md#standalone-sheepshaver) and
-  [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) ([`Brewfile`](Brewfile)). Use README's
-  `CC="$PWD/../../tools/ns-ccache gcc" CXX=...` block (`brew install ccache`) so worktrees share one
+- Configure/build: [`docs/GETTING-STARTED.md#configure-and-build`](docs/GETTING-STARTED.md#configure-and-build)
+  ([`Brewfile`](Brewfile)). Use its `CC="$PWD/../../tools/ns-ccache gcc" CXX=...` block (`brew install ccache`) so worktrees share one
   cache; plain `ccache gcc` misses because of `-g` (`sheep doctor` reports `compile-cache`).
 - Video/VDE: SDL3 is default (`brew install sdl3`; `--with-sdl2` opts back); `--with-vdeplug`
   (default yes) needs `brew install vde` (`libvdeplug.h`).
@@ -109,8 +108,8 @@ prints `SCREEN-VERDICT-DSERR:` — if that says `unmeasured`, this warning still
 ## 5. Measuring and claiming
 
 [`docs/dev/HOW-WE-WORK.md`](docs/dev/HOW-WE-WORK.md) is binding (fresh builds, arm naming,
-in-band witnesses, oracle-first differentials, no-forging, one-PR-one-claim). PR protocol and
-preflight live in [`CONTRIBUTING.md`](CONTRIBUTING.md#required-pr-protocol). Update every stale
+in-band witnesses, oracle-first differentials, no-forging, one coherent outcome per landing PR).
+PR protocol and preflight live in [`CONTRIBUTING.md`](CONTRIBUTING.md#required-pr-protocol). Update every stale
 claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 [`docs/dev/FALSIFICATION-LEDGER.md`](docs/dev/FALSIFICATION-LEDGER.md) and
 [`docs/newworld-boot/ADDRESS-CODEX.md`](docs/newworld-boot/ADDRESS-CODEX.md).

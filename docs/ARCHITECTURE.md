@@ -51,6 +51,26 @@ flowchart TB
 SheepStation manages VM lifecycle; both profiles use the same SheepShaver executable, CPU engine,
 direct-addressing model, and Mac-side services.
 
+### Verification highlights
+
+Point-in-time audit results, not live gate output; [TESTING.md](TESTING.md) owns the gates that
+run now. The AltiVec figures have no in-repo audit report (the website's
+[How it works](https://khawkins98.github.io/SheepStation/architecture.html) page carries the same
+summary), so treat them as an unsourced snapshot until one is linked.
+
+- **Coherent Memory:** emulator and guest share one view of every page with ROM `v02.28`, enabling
+  guest-controlled Virtual Memory (~11% extra host instructions when VM is active) and in-place
+  Restart while retiring BasiliskII and ~6,700 LOC of legacy Routed memory code
+  ([details](#system-architecture-coherent-memory-default-and-new-classic-experimental)).
+- **Mutation-tested instruction audits:** every instruction suite injects deliberate wrong answers
+  to prove the harness catches defects.
+  - **AltiVec:** 172 implemented forms mapped (101 ARM NEON, 2 native with pinned fallback, 66
+    interpreter, 3 no-op hints); 24,602 comparisons across 10,980 test programs, 21 bugs fixed.
+  - **Scalar floating point:** 82 forms across 71,657 comparisons, 24 defects fixed against the
+    PowerPC manuals ([details](#scalar-powerpc-floating-point-fidelity)).
+  - **Integer:** 1,000/1,000 randomized integer, CR, and XER programs verified against Unicorn
+    ([validation record](../SheepShaver/jit-test/PPC-DIFFERENTIAL-VALIDATION.md)).
+
 ## Design principle: as thin as necessary
 
 The design test, in the maintainer's words (2026-11-12): **as thin an emulation layer as is
@@ -885,6 +905,79 @@ accepted on universal 9.2.2 x v02.28 x hybrid (guest VM declined), later on Cohe
 `make e2e-nvram` and the golden journey.
 Diagram, lifecycle, switches, measured scope and doc map:
 [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md).
+
+## App and display processes
+
+SheepStation runs one supervisor app plus one engine process per running Mac, the same
+one-worker-per-VM model as UTM, Parallels and VirtualBox ([#3816](https://github.com/khawkins98/NewSheep/issues/3816)):
+
+- **SheepStation (Tauri)** is the supervisor: Library, setup, settings, media and Work Disk
+  management, software staging, boot admission, Guest Tools and update banners, confirmation dialogs,
+  snapshots and bug reports, and VM lifecycle over authenticated Unix-socket RPC. It opens no
+  console WebView for a running Mac.
+- **`SheepStation Machine.app` (SDL3)** wraps the `SheepShaver` engine and owns the guest display
+  (Metal on macOS), keyboard and pointer capture, cursor, clipboard, audio, fullscreen and HiDPI
+  scaling. It sends close, resize, file-drop and menu events back over the same RPC.
+
+The engine stays a child process because the JIT and Coherent Memory depend on fixed guest address
+arenas (`NATMEM_OFFSET`, `NATMEM_EMU`) and on fault handlers for MMIO and guest paging, and because
+it keeps the JIT entitlement off the WebKit UI and isolates a guest crash to one Mac. Two windows
+replace embedding because neither AppKit nor Wayland supports general cross-process child-window
+embedding. Dialogs stay in the Tauri window rather than an in-SDL overlay such as Dear ImGui, which
+would add a dependency and license surface, have no VoiceOver support, and conflict with pointer
+and keyboard capture. B1's authenticated shared-memory frame snapshot (`METHOD_CONSOLE_FRAME`)
+survived the switch and feeds Library thumbnails, bug-report screenshots and e2e capture.
+
+In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB Coherent,
+guest VM off, Rage128Ps at 800×600×32, a 10 s Finder title-bar drag, n=1 per arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,
+with about 356 MiB less memory and 25 percentage points less CPU. Dropping noVNC also let release
+builds ship `--without-vnc`, with no `libvncserver` or OpenSSL
+([#3740](https://github.com/khawkins98/NewSheep/issues/3740)). The full plan, measurements and
+retired Metal prototypes are in the [SDL3 console plan](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/2026-12-06-SDL3-CONSOLE-ARCHITECTURE-PLAN.md).
+
+## Host–guest boundary
+
+The host reaches the guest without guest cooperation through keyboard injection (ADB, drained on the
+60 Hz VBL tick) and pointer input through the emulated USB OHCI HID mouse, the New World default
+([`USB-OHCI.md`](newworld-boot/USB-OHCI.md); `mousebus=adb` is the fallback), direct guest-RAM reads and writes (`ReadMacInt*`/`WriteMacInt*`,
+`Mac2HostAddr`), ROM and A-trap patches that vector to host C++ through EmulOps, timer-queue
+replacement, and staged media inserted through the ATAPI media-change path (drag-and-drop and the
+file picker share `stageAndInsert()`). The guest reaches the host only by hitting a patched trap:
+clipboard `GetScrap`/`PutScrap`, ExtFS calls on the `Unix` volume, `OP_IDLE_TIME` from
+`SynchIdleTime`, `DebugStr`, and QuickDraw acceleration hooks. Clipboard behaviour and its test
+lane are in [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md). The `styl` export names
+only the fixed classic font families, and the export still calls the Script Manager
+(`MacDefaultTextEncoding`) nested inside `OP_PUT_SCRAP`. Low-memory globals the host reads for UI
+state are in [`UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md); a wider table of
+readable globals (`CurApName`, `MenuList`, `Time` and others) is in the retired
+[host–guest channels reference](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/HOST-GUEST-CHANNELS.md#3-guest-os-structures-readable-from-host).
+A new host call is a new EmulOp selector: an enum entry in `emul_op.h`, a handler in `emul_op.cpp`
+and a patch site in `rom_patches.cpp`.
+
+Limits that hold without a guest agent:
+
+- `Execute68kTrap()` and `ExecuteNative()` run only inside an EmulOp handler, so the host cannot
+  interrupt the guest at an arbitrary point and call a Toolbox routine.
+- Only traps whose dispatch vector can be located are interceptable. Calls through direct PPC
+  function pointers (CFM imports, C++ vtables in shared libraries) are not, without patching every
+  call site; Mixed Mode 68k trap dispatch is fully interceptable.
+- There is no guest-to-host interrupt; polling from `OP_IDLE_TIME` is the only async-like pattern.
+- A reusable exchange image has one writer at a time, so host-side staging into it happens while
+  the Mac is stopped (the Managed Exchange Disk workflow, [#951](https://github.com/khawkins98/NewSheep/issues/951)/[#956](https://github.com/khawkins98/NewSheep/issues/956)).
+- Host files lose HFS-specific metadata (resource forks, Finder flags) unless ExtFS maps it to
+  xattrs or sidecars; the mapping is incomplete.
+- Printing would need a whole replacement printer driver backed by EmulOps.
+
+**Classic's host-call layer (BAL) stays dormant on retail 9.2.2, and must stay that way.** Retail
+Mac OS 9.2.2 carries consumers of Apple Classic's Blue Abstraction Layer (`$FE22` calls in the ROM
+file's and System's resources, weak imports of `BlueAbstractionLayerLib` in native code), but each
+is gated by Gestalt `'bbox'` bit 0. The retail ROM never defines `'bbox'`: the decoded v02.28 image
+contains no `'bbox'` bytes, while the Classic ROM's 68k MainCode contains 5. So a boot that leaves
+`'bbox'` undefined runs none of those calls and needs no BAL provider; host services belong at the
+retail hook sites instead. Defining `'bbox'` would switch retail code onto Classic paths whose
+native call sites do not check for a missing library
+([#2847](https://github.com/khawkins98/NewSheep/issues/2847) S-B; the consumer census and gate
+pattern come from the private S-B report and were not re-derived here).
 
 ## Apple Silicon constraints
 

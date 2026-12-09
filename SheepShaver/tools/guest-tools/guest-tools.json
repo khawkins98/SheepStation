@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 3,
+  "disc_version": 4,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -70,7 +70,7 @@
     {
       "id": "classic-web-starter",
       "name": "Classic Web Starter",
-      "version": 1,
+      "version": 2,
       "description": "Classic-HTML start page and bookmarks for Netscape Navigator 4.77 and Internet Explorer 5.",
       "folder": "Classic Web Starter",
       "instructions": "Open the Classic Web Starter folder and double-click \"Open Start Page\" (or open \"Start Page.html\" directly), or import \"Bookmarks.html\".",
@@ -193,6 +193,61 @@
       ]
     },
     {
+      "id": "desktop-setup",
+      "name": "Desktop Setup",
+      "version": 1,
+      "description": "Adds Classic Mac web links, tidies default Desktop aliases reversibly, and installs SheepStation wallpapers.",
+      "folder": "Desktop Setup",
+      "wizard_order": 45,
+      "wizard_default": false,
+      "wizard_entry": "Desktop Setup",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Desktop Setup folder and double-click \"Desktop Setup\" to add Classic Mac Links, tidy stock Desktop aliases, and set a SheepStation wallpaper.",
+      "files": [
+        {
+          "name": "Desktop Setup",
+          "artifact": "desktop-setup",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "desktop-setup/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        },
+        {
+          "name": "SheepStation Daylight.jpg",
+          "source": "desktop-setup/sheepstation-daylight.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Arrival.jpg",
+          "source": "desktop-setup/sheepstation-arrival.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Pale Moon.jpg",
+          "source": "desktop-setup/sheepstation-pale-moon.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        },
+        {
+          "name": "SheepStation Silicon.jpg",
+          "source": "desktop-setup/sheepstation-silicon.jpg",
+          "line_endings": "binary",
+          "type": "JPEG",
+          "creator": "ogle"
+        }
+      ]
+    },
+    {
       "id": "guest-system-report",
       "name": "Guest System Report",
       "version": 2,
@@ -213,6 +268,60 @@
         {
           "name": "Read Me",
           "source": "guest-system-report/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "system-preset",
+      "name": "System Preset",
+      "version": 1,
+      "description": "Reversibly turns off unused Mac OS 9 services (Multiple Users, USB Printer Sharing, unused iTunes drivers).",
+      "folder": "System Preset",
+      "wizard_order": 55,
+      "wizard_default": false,
+      "wizard_entry": "System Preset",
+      "wizard_mode": "interactive",
+      "instructions": "Open the System Preset folder and double-click \"System Preset\" to preview, apply, or restore reversible Mac OS 9 extension presets.",
+      "files": [
+        {
+          "name": "System Preset",
+          "artifact": "system-preset",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "system-preset/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "get-classic-software",
+      "name": "Get Classic Software",
+      "version": 1,
+      "description": "Copy selected classic apps and add-ons from a prepared software folder.",
+      "folder": "Get Classic Software",
+      "wizard_order": 60,
+      "wizard_default": false,
+      "wizard_entry": "Get Classic Software",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Get Classic Software folder and read the instructions for preparing the downloads on your host Mac.",
+      "files": [
+        {
+          "name": "Get Classic Software",
+          "artifact": "get-classic-software",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "get-classic-software/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

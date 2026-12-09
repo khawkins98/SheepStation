@@ -66,6 +66,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       ${vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installed" ? `
         <div class="hardware-page-actions">
           <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
+          <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
           <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
         <p class="ss-text-muted">${vm.exchange_disk ? "Disconnect the removable disk before inserting a disc." : "While running, eject the disc inside Mac OS before releasing it here."}</p>` : `

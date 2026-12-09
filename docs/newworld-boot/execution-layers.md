@@ -4,15 +4,12 @@
 > **Why this doc exists:** Conceptual map of the NewSheep execution layers and contexts during the NewWorld boot.
 > _Markers: ✅ done · 🟡 in progress · ⏸ blocked/deferred · ☐ todo._
 >
-> **Frontier note (2026-07-11):** this is the durable conceptual map (the layer stack + the
-> forge-vs-live / arena-vs-static axes) — it is not tied to any one wall. For orientation: the current
-> frontier is **[#201](https://github.com/khawkins98/NewSheep/issues/201)**, the accl / MemMgr park `0x50035fd0` in the **CFM bootstrap** (boot-ladder rung 3);
-> the older CHECKLOAD / `$ABE9`-[#101](https://github.com/khawkins98/NewSheep/issues/101) walls the diagrams mention are cleared ([#101](https://github.com/khawkins98/NewSheep/issues/101) was a JIT `vperm` bug,
-> PR [#200](https://github.com/khawkins98/NewSheep/issues/200)). See [`CFM-BOOT-CLOSURE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/CFM-BOOT-CLOSURE.md).
+> **Status note:** the boot walls this page grew up around ([#101](https://github.com/khawkins98/NewSheep/issues/101), [#201](https://github.com/khawkins98/NewSheep/issues/201)) are closed;
+> HEAVY reaches Finder on the supported 9.2.2 path. The layer model and the two axes below still hold.
 
 > **Last-updated:** 2026-08-22 · 🌿 iterating · audience: anyone trying to hold the
 > NewSheep boot model in their head. This page is the *mental model*; the blow-by-blow
-> mechanism lives in `boot-cycle.md`, `nanokernel.md`, and the `FINDINGS-*.md` set.
+> mechanism lives in `nanokernel.md`, `memory-map.md`, and the archived `FINDINGS-*.md` set.
 >
 > **Selector note (2026-07-27):** NewWorld defaults to HEAVY, whose arena is host-backed
 > through the executable named-entry alias and now reaches Finder. `NS_M18_HEAVY_68K=0`
@@ -279,7 +276,6 @@ the two is exactly the forge↔live / arena↔static bridging the walls keep lan
 ---
 
 ### See also
-- `boot-cycle.md` — the step-by-step boot sequence (the mechanism behind the journey above)
 - `nanokernel.md` — how blue launches the 68k world
 - `memory-map.md` — the arena ↔ static-ROM address map and the forge/live KDP duality
 - `../archive/2026-06/newsheep/FINDINGS-light-vs-heavy-68k.md` — the HEAVY/LIGHT switch (archived; verdict now in `../HANDOFF.md`)

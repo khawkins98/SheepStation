@@ -124,6 +124,8 @@ export interface VmProfile {
     disc_version: number;
     components: Record<string, number>;
   } | null;
+  /** User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt. */
+  guest_tools_prompt_dismissed?: boolean;
   /** #3814/#3815: per-profile console transport field (legacy `"novnc"` migrates to `"sdl3"` on backend load). */
   console_transport?: "sdl3" | null;
 }
@@ -262,4 +264,21 @@ export interface RomInfo {
   name: string;
   sha256: string;
   status: string;
+}
+
+export type ClassicSoftwareKind = "app" | "theme" | "control-panel" | "extension" | "link-out";
+export type ClassicSoftwareSource = "publisher" | "internet-archive" | "macintosh-garden";
+
+export interface ClassicSoftwareEntry {
+  id: string;
+  title: string;
+  kind: ClassicSoftwareKind;
+  credit: string;
+  description: string;
+  default_selected: boolean;
+  license: string;
+  size_bytes: number | null;
+  source: ClassicSoftwareSource;
+  url: string;
+  selectable: boolean;
 }
