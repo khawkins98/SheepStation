@@ -215,12 +215,6 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-val-ours{font-weight:bold;color:var(--site-accent)}
 .bench-panel .bench-note{margin:8px 0 0;font-size:11px;color:#555;line-height:1.45;max-width:none}
 .bench-panel .bench-caption{background:var(--site-panel);border-top:1px solid #ccc;padding:10px 18px;font-size:11px;color:#555;line-height:1.5;margin:0;max-width:none}
-.bench-panel .compare-scroll{margin:0;border:0}
-.bench-panel .compare-table{width:100%}
-.bench-panel .compare-table tbody tr:last-child th,.bench-panel .compare-table tbody tr:last-child td{border-bottom:0}
-.bench-secondary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:0 0 24px}
-.bench-secondary-grid .bench-panel{margin:0}
-.bench-secondary-grid .bench-row{grid-template-columns:minmax(130px,155px) minmax(0,1fr) minmax(72px,auto);gap:10px}
 
 /* Reusable MacBook frame wrapping live native Console screenshots.
    Swapping the inner <img> updates the hero without regenerating mockup art. */
@@ -250,8 +244,8 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   .wrap{padding:0 18px}
   .mast{align-items:flex-start;flex-direction:column;gap:3px}
   .mast nav{gap:20px}
-  .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair,.bench-secondary-grid{grid-template-columns:1fr;gap:25px}
-  .bench-row,.bench-secondary-grid .bench-row,.bench-panel-vintage .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
+  .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair{grid-template-columns:1fr;gap:25px}
+  .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
   .bench-track{grid-column:1/-1;order:3}
   .bench-group-meta{display:block;margin:2px 0 0}
   .hybrid-hero .copy{padding:15px 0 30px}
