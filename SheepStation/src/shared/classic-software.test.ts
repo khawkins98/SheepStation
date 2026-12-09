@@ -9,7 +9,6 @@ import {
   classicSoftwareOccupiedNotice,
   classicSoftwarePrepareButtonLabel,
   classicSoftwareSelectionMatchesDefaults,
-  classicSoftwareSelectionSummary,
   classicSoftwareTabSelectionSummary,
   defaultClassicSoftwareSelection,
   formatClassicSoftwareSize,
@@ -153,13 +152,6 @@ describe("classic software grouping and selection", () => {
     expect(classicSoftwareItemBadges(catalog[2])).toEqual(["Appearance theme", "Freeware", "512 KB"]);
     expect(classicSoftwareItemBadges(catalog[4])).toEqual(["Control Panel", "Freeware (Classic)", "250 KB"]);
     expect(classicSoftwareLinkOutBadge(catalog[6])).toBe("Hosted by Macintosh Garden");
-
-    expect(classicSoftwareSelectionSummary(catalog, new Set())).toBe("No items selected");
-    expect(classicSoftwareSelectionSummary(catalog, new Set(["gc"]))).toBe("1 item selected · 6.3 MB");
-    expect(classicSoftwareSelectionSummary(catalog, new Set(["gizmo-theme"]))).toBe("1 item selected · 512 KB");
-    expect(classicSoftwareSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "bbedit", "office98"]))).toBe(
-      "3 items selected · 8.3 MB",
-    );
 
     expect(classicSoftwareTabSelectionSummary(catalog, new Set())).toBe("No items selected");
     expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc"]))).toBe("1 selected · 6.3 MB");

@@ -183,19 +183,6 @@ export function selectedClassicSoftwareIds(
     .map((entry) => entry.id);
 }
 
-export function classicSoftwareSelectionSummary(
-  entries: readonly ClassicSoftwareEntry[],
-  selectedIds: ReadonlySet<string>,
-): string {
-  const { apps, themes, addons } = groupClassicSoftwareEntries(entries);
-  const chosen = [...apps, ...themes, ...addons].filter((entry) => selectedIds.has(entry.id));
-  if (chosen.length === 0) return "No items selected";
-  const countLabel = chosen.length === 1 ? "1 item selected" : `${chosen.length} items selected`;
-  const totalBytes = chosen.reduce((sum, entry) => sum + (entry.size_bytes && entry.size_bytes > 0 ? entry.size_bytes : 0), 0);
-  const totalSize = formatClassicSoftwareSize(totalBytes);
-  return totalSize ? `${countLabel} · ${totalSize}` : countLabel;
-}
-
 /**
  * Cross-tab footer summary for the unified Software Library modal. Names which selectable
  * categories have checked items whenever the selection spans more than one tab, so switching
