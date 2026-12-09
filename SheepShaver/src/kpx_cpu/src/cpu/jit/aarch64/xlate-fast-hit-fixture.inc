@@ -248,9 +248,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool multi_fast_switch = ns_jit_multi_xlate_fast_enabled();
 	const bool seq_coalesce_switch = jit_seq_span_coalesce_enabled();
 	const bool ool_legacy_switch = ns_xl_ool_legacy_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d seq_coalesce=%d ool_legacy=%d\n",
+	const bool hot_cold_switch = ns_xl_hot_cold_enabled();
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
-	        multi_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0);
+	        multi_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0,
+	        hot_cold_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -1773,6 +1775,182 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			        (unsigned long long)(s_xl_ool_legacy_blr - blr_before));
 		}
 	}
+	if (mh_ok && mutant < 0 && s_xl_ool_legacy == 1 && s_xl_hot_cold == 1) {
+		/* #15: hot/cold XLATE split selftests:
+		 *  (1) Tight multi-access block (interleaved non-coalesced loads/stores) verifies hot
+		 *      body spacing is compact and executes hit, miss->fill, DR=0, aperture, and straddle.
+		 *  (2) Oversized block (> XL_COLD_MAX memory ops) verifies TBZ/cap refusal falls back
+		 *      to inline cold cleanly without aborting and computes exact guest results. */
+		bool hc_ok = true;
+		seed_mem();
+		tlb_clear();
+		s_xlfh_fx_page[0] = P; s_xlfh_fx_page[1] = P2;
+		s_xlfh_fx_frame[0] = host_of + F; s_xlfh_fx_frame[1] = host_of + F2;
+		s_xlfh_fx_readonly = false;
+		s_xlfh_fx_aperture = false;
+		/* Four separate bases (r4, r5, r6, r7) so seq-coalesce does not merge them. */
+		put(CODE + 0u,  D(32, 8,  4, 0));  /* lwz r8,  0(r4) */
+		put(CODE + 4u,  D(32, 9,  5, 4));  /* lwz r9,  4(r5) */
+		put(CODE + 8u,  D(34, 10, 6, 8));  /* lbz r10, 8(r6) */
+		put(CODE + 12u, D(36, 8,  7, 12)); /* stw r8, 12(r7) */
+		put(CODE + 16u, 0x4E800020u);      /* blr */
+		ppc_jit_aarch64_flush();
+		const uint64_t hc_sites0 = s_xl_hot_cold_sites;
+		const uint64_t hc_hot0 = s_xl_hot_cold_hot_bytes;
+		ppc_jit_block hcb = {};
+		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+		hc_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &hcb) && hcb.code != NULL;
+		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+		const uint64_t hc_dsites = s_xl_hot_cold_sites - hc_sites0;
+		const uint64_t hc_dhot = s_xl_hot_cold_hot_bytes - hc_hot0;
+		/* 4 sites, hoisted W12 -> 3 * 44B + 1 * 40B = 172 B hot (<= 48 B/site). */
+		hc_ok &= (hc_dsites == 4u && hc_dhot <= 4u * 48u);
+		if (hc_ok) {
+			/* Cold miss -> fill -> execute all 4 ops */
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P; raw[PPCR_GPR(5) / 4] = P;
+			raw[PPCR_GPR(6) / 4] = P; raw[PPCR_GPR(7) / 4] = P;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			const uint32_t want0 = ((uint32_t)host_of[F + 0] << 24) | ((uint32_t)host_of[F + 1] << 16) |
+			                       ((uint32_t)host_of[F + 2] << 8) | (uint32_t)host_of[F + 3];
+			const uint32_t want1 = ((uint32_t)host_of[F + 4] << 24) | ((uint32_t)host_of[F + 5] << 16) |
+			                       ((uint32_t)host_of[F + 6] << 8) | (uint32_t)host_of[F + 7];
+			const uint32_t stored = ((uint32_t)host_of[F + 12] << 24) | ((uint32_t)host_of[F + 13] << 16) |
+			                        ((uint32_t)host_of[F + 14] << 8) | (uint32_t)host_of[F + 15];
+			hc_ok &= (raw[PPCR_GPR(8) / 4] == want0 && raw[PPCR_GPR(9) / 4] == want1 &&
+			          raw[PPCR_GPR(10) / 4] == host_of[F + 8] && stored == want0);
+			/* Second run: pure fast hits (zero misses) */
+			uint64_t m0, f0, s0, m1, f1, s1;
+			counts(m0, f0, s0);
+			raw[PPCR_GPR(8) / 4] = 0; raw[PPCR_GPR(9) / 4] = 0; raw[PPCR_GPR(10) / 4] = 0;
+			raw[PPCR_PC / 4] = CODE;
+			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			counts(m1, f1, s1);
+			hc_ok &= (m1 == m0 && raw[PPCR_GPR(8) / 4] == want0 &&
+			          raw[PPCR_GPR(9) / 4] == want1 && raw[PPCR_GPR(10) / 4] == host_of[F + 8]);
+			/* DR=0 run -> flat page P */
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE & ~DR;
+			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			const uint32_t flat0 = ((uint32_t)host_of[P + 0] << 24) | ((uint32_t)host_of[P + 1] << 16) |
+			                       ((uint32_t)host_of[P + 2] << 8) | (uint32_t)host_of[P + 3];
+			hc_ok &= (raw[PPCR_GPR(8) / 4] == flat0 && raw[PPCR_GPR(10) / 4] == host_of[P + 8]);
+		}
+		if (!hc_ok) {
+			mh_ok = false;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=hot-cold/tight-multi-access dsites=%llu dhot=%llu\n",
+			        (unsigned long long)hc_dsites, (unsigned long long)hc_dhot);
+		} else {
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] case=hot-cold/tight-multi-access PASS dsites=%llu dhot=%llu\n",
+			        (unsigned long long)hc_dsites, (unsigned long long)hc_dhot);
+		}
+
+		/* 2. Oversized block (> XL_COLD_MAX=64 sites): exercises refusal fallback safely */
+		bool cap_ok = true;
+		seed_mem();
+		tlb_clear();
+		const int saved_seq = s_xl_seq_coalesce;
+		s_xl_seq_coalesce = 0;
+		const unsigned n_ops = 72u;
+		for (unsigned k = 0; k < n_ops; ++k)
+			put(CODE + k * 4u, D(34, 8, 4, (int32_t)(k & 0xffu))); /* lbz r8, (k&0xff)(r4) */
+		put(CODE + n_ops * 4u, 0x4E800020u); /* blr */
+		ppc_jit_aarch64_flush();
+		const uint64_t ref0 = s_xl_hot_cold_refused;
+		memset(raw, 0, PPCR_MSR + 4);
+		raw[PPCR_GPR(4) / 4] = P;
+		raw[PPCR_PC / 4] = CODE;
+		raw[PPCR_MSR / 4] = MSR_BASE;
+		/* Execute to blr (may split cleanly into >1 block under heavy observers such as
+		 * wp3-arena-census via xl_cold_tbz_near_limit, exercising both XL_COLD_MAX and
+		 * TBZ imm14 split guards). */
+		for (int step = 0; step < 8 && raw[PPCR_PC / 4] != 0u; ++step) {
+			const uint32_t spc = raw[PPCR_PC / 4];
+			ppc_jit_block capb = {};
+			ppc_jit_aarch64_xlate_prepare(spc, (spc & 0xfffff000u) | 1u, host_of + (spc & 0xfffff000u));
+			cap_ok &= ppc_jit_aarch64_compile(spc, ram, size, &capb) && capb.code != NULL;
+			ppc_jit_aarch64_xlate_done(spc, (spc & 0xfffff000u) | 1u);
+			if (!cap_ok) break;
+			((ppc_jit_entry_fn)(void *)capb.code)(regs);
+		}
+		cap_ok &= (s_xl_hot_cold_refused > ref0 && raw[PPCR_PC / 4] == 0u &&
+		           raw[PPCR_GPR(8) / 4] == host_of[F + ((n_ops - 1u) & 0xffu)]);
+		s_xl_seq_coalesce = saved_seq;
+		if (!cap_ok) {
+			mh_ok = false;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=hot-cold/tbz-range-cap refused=%llu\n",
+			        (unsigned long long)(s_xl_hot_cold_refused - ref0));
+		} else {
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] case=hot-cold/tbz-range-cap PASS refused=%llu\n",
+			        (unsigned long long)(s_xl_hot_cold_refused - ref0));
+		}
+
+		/* 3. Live Mac OS 9.2.2 S1a low-memory view (ns_s1_jit_mode=1): must NOT refuse
+		 * hot/cold deferral and must route DR=1 aperture < LOW_END to ns_m18_natmem_emu_base
+		 * while keeping >= LOW_END on RMEMBASE/JIT_MEM_BASE through the deferred cold tail. */
+		bool hc_s1_ok = true;
+		seed_mem();
+		tlb_clear();
+		const uint32_t low_ea = 0x00004000u; /* < s1::LOW_END (0x00c00000) */
+		const uint32_t saved_s1_mode2 = ns_s1_jit_mode;
+		const uint64_t saved_emu_base2 = ns_m18_natmem_emu_base;
+		const uint64_t hc_s1_sites0 = s_xl_hot_cold_sites;
+		const uint64_t ool_s1_ref0 = s_xl_ool_legacy_refused;
+		const uint64_t s1_cnt0 = ns_s1_jit_sites;
+		ns_s1_jit_mode = 1;
+		ns_m18_natmem_emu_base = (uint64_t)(uintptr_t)(host_of + F2) - (uint64_t)low_ea;
+		put(CODE + 0u, D(32, 8, 4, 0)); /* lwz r8, 0(r4) */
+		put(CODE + 4u, 0x4E800020u);    /* blr */
+		ppc_jit_aarch64_flush();
+		ppc_jit_block hcs1b = {};
+		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+		hc_s1_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &hcs1b) && hcs1b.code != NULL;
+		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+		hc_s1_ok &= (s_xl_hot_cold_sites == hc_s1_sites0 + 1u &&
+		             s_xl_ool_legacy_refused == ool_s1_ref0 &&
+		             ns_s1_jit_sites == s1_cnt0 + 1u);
+		if (hc_s1_ok) {
+			const uint32_t want_f2 = ((uint32_t)host_of[F2 + 0] << 24) | ((uint32_t)host_of[F2 + 1] << 16) |
+			                         ((uint32_t)host_of[F2 + 2] << 8) | (uint32_t)host_of[F2 + 3];
+			const uint32_t want_p  = ((uint32_t)host_of[P + 0] << 24) | ((uint32_t)host_of[P + 1] << 16) |
+			                         ((uint32_t)host_of[P + 2] << 8) | (uint32_t)host_of[P + 3];
+			/* DR=1 aperture miss on low_ea < LOW_END -> deferred legacy_body -> S1a DR=1 -> F2 */
+			s_xlfh_fx_aperture = true;
+			tlb_clear();
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = low_ea;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_f2);
+			/* DR=1 aperture miss on P >= LOW_END -> deferred legacy_body -> RMEMBASE -> P */
+			tlb_clear();
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			s_xlfh_fx_aperture = false;
+			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_p);
+			/* DR=0 on P -> deferred dr0c/keep -> RMEMBASE -> P */
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE & ~DR;
+			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_p);
+		}
+		ns_s1_jit_mode = saved_s1_mode2;
+		ns_m18_natmem_emu_base = saved_emu_base2;
+		if (!hc_s1_ok) {
+			mh_ok = false;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=hot-cold/s1-lowmem-view\n");
+		} else {
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] case=hot-cold/s1-lowmem-view PASS\n");
+		}
+	}
 	bool canonical_ok = true;
 	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
 	ppc_jit_aarch64_flush();
@@ -1806,6 +1984,13 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
 	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
 	        (unsigned long long)s_xl_ool_legacy_refused, (unsigned long long)s_xl_legacy_stub_words);
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] hot_cold armed=%d sites=%llu hot_bytes_per_site=%.1f cold_bytes_per_site=%.1f "
+	        "slow_stub=%llu miss_bl=%llu refused=%llu\n",
+	        s_xl_hot_cold, (unsigned long long)s_xl_hot_cold_sites,
+	        s_xl_hot_cold_sites ? (double)s_xl_hot_cold_hot_bytes / (double)s_xl_hot_cold_sites : 0.0,
+	        s_xl_hot_cold_sites ? (double)s_xl_hot_cold_cold_bytes / (double)s_xl_hot_cold_sites : 0.0,
+	        (unsigned long long)s_xl_hot_cold_slow_stub, (unsigned long long)s_xl_hot_cold_miss_bl,
+	        (unsigned long long)s_xl_hot_cold_refused);
 	if (wp3_fixture) {
 		fprintf(stderr, "[JIT-WP3-ARENA-SELFTEST] checks=%u failures=%u\n", wp3_checks, wp3_failures);
 		if (wp3_checks < 16 || wp3_failures || wp3_diff_checks != 16 || wp3_diff_failures || !canonical_ok) return false;

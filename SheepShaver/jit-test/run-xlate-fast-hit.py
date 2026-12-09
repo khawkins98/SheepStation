@@ -348,4 +348,29 @@ assert ool_off and ool_off.group(1) == '0' and ool_off.group(2) == '0', (ool_off
 assert fh_ool_off and float(fh.group(4)) < float(fh_ool_off.group(4)) - 50.0, (fh.group(4), fh_ool_off and fh_ool_off.group(4))
 print(f'xlate-fast-hit ool-legacy: PASS (default armed=1 sites={ool_on.group(2)} bl={ool_on.group(3)} blr={ool_on.group(4)} '
       f'stub_words={ool_on.group(6)} bytes/site {fh.group(4)} vs inline {fh_ool_off.group(4)}, =0 armed=0)')
+
+# 10. #15: hot/cold XLATE fast-hit split + shared miss/slow trampolines (NS_JIT_XLATE_HOT_COLD)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_HOT_COLD': '0'}, '0'), ({'NS_JIT_XLATE_HOT_COLD': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-HOT-COLD] armed={want} (NS_JIT_XLATE_HOT_COLD, #15; {src_word})' in t, (env, t[-2000:])
+    assert f'hot_cold={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+hc_on = re.search(r'\[JIT-XLFH-SELFTEST\] hot_cold armed=(\d+) sites=(\d+) hot_bytes_per_site=([\d.]+) '
+                  r'cold_bytes_per_site=([\d.]+) slow_stub=(\d+) miss_bl=(\d+) refused=(\d+)', fx_text)
+assert hc_on and hc_on.group(1) == '1' and int(hc_on.group(2)) > 0 and float(hc_on.group(3)) <= 52.0 and \
+    int(hc_on.group(5)) > 0 and int(hc_on.group(6)) > 0 and int(hc_on.group(7)) > 0, (hc_on and hc_on.groups())
+for c in ('hot-cold/tight-multi-access', 'hot-cold/tbz-range-cap', 'hot-cold/s1-lowmem-view'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_hc_off, text_hc_off = run({'NS_JIT_XLATE_HOT_COLD': '0'})
+(out / 'hot-cold-off.log').write_text(text_hc_off)
+m_hc_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_hc_off)
+hc_off = re.search(r'\[JIT-XLFH-SELFTEST\] hot_cold armed=(\d+) sites=(\d+)', text_hc_off)
+assert rc_hc_off == 0 and m_hc_off and m_hc_off.group(1) == m_hc_off.group(2) and m_hc_off.group(3) == '0', (rc_hc_off, text_hc_off[-2000:])
+assert hc_off and hc_off.group(1) == '0' and hc_off.group(2) == '0', (hc_off and hc_off.groups())
+print(f'xlate-fast-hit hot-cold: PASS (default armed=1 sites={hc_on.group(2)} hot={hc_on.group(3)}B '
+      f'cold={hc_on.group(4)}B total={fh.group(4)}B slow_stub={hc_on.group(5)} miss_bl={hc_on.group(6)}, =0 armed=0)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')
