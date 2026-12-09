@@ -382,10 +382,14 @@ describe("SheepStation surface tour", () => {
       expect(await freshText("#help-topic-heading")).toBe("Installing and setting up a Mac");
       await freshClick('.help-answer:has(a[href="#initializing-a-blank-system-disk"]) > summary');
       await freshClick('a[href="#initializing-a-blank-system-disk"]');
-      expect(await freshText("#help-topic-heading")).toBe("Installing onto a fresh disk");
+      // The fresh-disk answers now live in the first topic, so this in-topic link must open the
+      // target answer without switching topics.
+      expect(await freshText("#help-topic-heading")).toBe("Installing and setting up a Mac");
       expect(await browser.execute(() => document.querySelector<HTMLDetailsElement>("#initializing-a-blank-system-disk")?.open)).toBe(true);
       expect(await $$(".help-topic")).toHaveLength(4);
       await freshClick('[data-help-topic="2"]');
+      expect(await freshText("#help-topic-heading")).toBe("Networking and secure websites");
+      await freshClick('[data-help-topic="1"]');
       expect(await freshText("#help-topic-heading")).toBe("Running and managing Macs");
       await freshClick(".help-answer > summary");
       expect(await $(".help-answer").getAttribute("open")).toBeNull();
