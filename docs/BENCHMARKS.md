@@ -1,7 +1,10 @@
-# SheepShaver ARM64 JIT Benchmarks
+# SheepStation ARM64 JIT benchmarks
 
-Performance data for the macOS ARM64 JIT. Tests use Mac OS 8.6 Internal Edition,
-the OldWorld ROM, and 256 MB RAM.
+Performance data for the macOS ARM64 JIT. Unless a section says otherwise, the figures come from
+the 2026 Mac OS 8.6 Internal Edition / OldWorld ROM / 256 MB setup, which is now
+[softly deprecated](newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). They show
+relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should not be quoted as
+9.2.2 numbers.
 
 > This file covers **performance** (speed). For **correctness/functional**
 > testing — the `NS_JIT_VERIFY` differential oracle, FP/AltiVec conformance
@@ -335,6 +338,25 @@ Performance acceptance and boot discipline live in
    send `SIGTERM` only to the exact `emu_pid` in that run's slot lease so exit telemetry flushes
    cleanly. Confirm desktop/error state with `SheepShaver/tools/ss-visual-capture.py` /
    `ss-screen-verdict.py` (reading `DSErrCode [$AF0]` alongside pixels).
+
+### Quick commands
+
+- **Quick A/B (no boot):**
+  ```bash
+  cd SheepShaver/rom-harness
+  make bench BARGS=--save-baseline=/tmp/before.txt   # before a change
+  # ... make your codegen change, rebuild ...
+  make bench BARGS=--compare=/tmp/before.txt          # after — shows % deltas
+  ```
+- **In-guest Speedometer 4.02:** tracks Benchmark Mix (integer ALU), Dhrystones, and CPU score.
+  Baseline (2026-06-03, Mac OS 8.6 on Apple Silicon): Benchmark Mix `634`, Dhrystones/sec `1,475K`,
+  CPU score `64.2`.
+- **E2E:** `make e2e` is the supported 9.2.2 boot-to-shutdown smoke (`make e2e-oldworld` runs
+  softly deprecated 8.6); `make e2e-bench` / `make e2e-newworld-bench` drive Speedometer over VNC
+  (see [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md)). `make e2e-bench` extracts
+  Speedometer's report via `hfsutils` (`brew install hfsutils`) into gitignored
+  `SheepShaver/e2e/artifacts/benchmark-history/` (`report.txt`/`scores.csv` + `history.csv`) and
+  prints deltas (collect-and-report only; never fails the run).
 
 ## History
 

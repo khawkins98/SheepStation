@@ -46,17 +46,17 @@ the exact v02.28 ROM. Compare candidate off/on with empty, startup-backed and ru
 Work. Verify separate exact file payloads, guest reopen, same-process Restart with
 fresh registration, ordinary app interaction, and authentic guest powerdown. Run the
 applicable emulator and product gates after independent review. The
-[first private trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#first-single-driver-prototype-trials)
+[first private trials](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#first-single-driver-prototype-trials)
 passed file checks and authentic power-off with empty, startup-backed and runtime
 Work. Their standalone configuration and switch-off Finder-quit control are
 recorded there. The later
-[packaged-app trials](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#packaged-app-fresh-journey-h-and-informed-input-check-i)
+[packaged-app trials](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#packaged-app-fresh-journey-h-and-informed-input-check-i)
 showed both volumes, read the host seed and shut down normally. Informed recovery
 saved and reopened a Work document after same-process Restart, with fresh driver
 registration. Those earlier trials did not establish Shared Folder persistence.
 The later [deletion guard](EXTFS-DELETE-OPEN-GUARD.md) passed private GUI
 Save/close/reopen, Restart/readback and normal Power with exact host bytes. The
-[controlled VM-on oracle](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix)
+[controlled VM-on oracle](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix)
 also passed seven fork-deletion cases on each of Unix and startup Work. The
 guest-saved VM-off arm subsequently passed the same 14 cases. The corrected BF5
 ordinary default still showed Finder quitting before input in trial N. Live

@@ -175,7 +175,7 @@ state (`tools/gates.sh` refuses: *"tree not configured"*), no `SheepShaver/e2e/.
 `check:webview-specs` cannot run); all three hit one session on 2026-09-19. Run
 `SheepShaver/tools/sheep doctor` (`make doctor`; `--fix` remediates what it can). It reports these
 plus dylibs, assets, prefs and runnable tiers, with remedies, so keep no parallel checklist.
-⚠ **Configure is not remediated for you:** redo README's block **with the shared compile cache**
+⚠ **Configure is not remediated for you:** redo the [Getting Started configure block](docs/GETTING-STARTED.md#configure-and-build) **with the shared compile cache**
 (`CC="$PWD/../../tools/ns-ccache gcc"`; `doctor` reports `compile-cache`).
 
 **Keep worktrees outside the repository.** `grep -r`, `rg` and `find` (unlike `git grep`) descend

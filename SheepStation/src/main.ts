@@ -158,7 +158,7 @@ import {
  * is built and tested only against NewSheep's own build, so sending a newcomer to an upstream
  * download pointed them at a binary nobody has qualified with this app.
  */
-const EMULATOR_BUILD_GUIDE_URL = projectFileUrl("SheepStation/README.md#using-sheepstation");
+const EMULATOR_BUILD_GUIDE_URL = projectFileUrl("SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app");
 import { attemptModalClose, isModalCloseBlocked, type ModalCloseOrigin } from "./shared/modal-busy-guard.ts";
 import {
   WORK_DISK_NAME_MAX,

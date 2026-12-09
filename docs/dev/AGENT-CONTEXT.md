@@ -40,7 +40,7 @@ Do these before proposing a cause:
 
 - Build before live testing. `SheepShaver/src/Unix/SheepShaver` is generated and may be older than
   the checked-out source. From the **repository root**, use `make -C SheepShaver build-ss`
-  after configuring this worktree with the [README block](../../README.md#standalone-sheepshaver).
+  after configuring this worktree with the [Getting Started configure block](../GETTING-STARTED.md#configure-and-build).
   `build-ss` builds the emulator; `build` additionally builds the ROM harness.
 - Prefer `SheepShaver/tools/sheep boot --profile <name>`; it checks freshness and declared assets,
   makes a private writable disk copy, and delegates to the slot launcher. `sheep doctor` reports

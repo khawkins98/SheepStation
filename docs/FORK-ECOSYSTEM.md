@@ -43,7 +43,7 @@ This policy governs copied or adapted fork code. A product may also inspire a UX
 without creating a fork relationship; credit that in the feature's docs/UI. For example,
 SheepStation's Software Library/“Insert Software” flow credits
 [infinite-mac](https://github.com/mihaip/infinite-mac)'s “Outside World” ergonomics in the app and
-`SheepStation/README.md`; no code was used. Its separate `mihaip/macemu` code lineage appears below.
+`SheepStation/DEVELOPMENT.md`; no code was used. Its separate `mihaip/macemu` code lineage appears below.
 
 When we integrate code from a fork, the commit message must include:
 1. A plain-text credit line: `Source: user/repo branch-or-description`

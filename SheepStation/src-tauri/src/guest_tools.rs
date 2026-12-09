@@ -3,8 +3,8 @@
 //! Guest Tools is a general package. Its components are listed in a versioned manifest
 //! (`SheepShaver/tools/guest-tools/guest-tools.json`, schema `sheepstation-guest-tools/1`); each
 //! gets one folder on the disc. The first component is the Secure Web Certificate (SheepSSL's
-//! CA plus #3755's "Install Certificate" program). How to add one: SheepStation/README.md,
-//! "Guest Tools".
+//! CA plus #3755's "Install Certificate" program). How to add one: SheepStation/DEVELOPMENT.md,
+//! "Add a Guest Tools component".
 //!
 //! **How the disc is assembled, and why this way.** The release builds a *template* disc from the
 //! manifest with hfsutils (`make-guest-tools-disc.py --release-bundle`): every static file and

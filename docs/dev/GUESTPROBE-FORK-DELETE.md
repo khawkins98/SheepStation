@@ -9,7 +9,7 @@ normal shutdown and stopped readback. The guard/probe production bodies are
 byte-identical to the integrated storage candidate. The later guest-saved VM-off
 arm passed the same 14 cases, for 28 total across On/Off. The final combined-source
 observer gate remains **UNMEASURED**. See the
-[controlled results](APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
+[controlled results](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#controlled-fork-deletion-on-work-and-unix).
 
 ## Wire and target
 

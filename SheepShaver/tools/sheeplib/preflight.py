@@ -90,7 +90,7 @@ def check_binary(binary: Path | None = None, *, require_fresh: bool = True) -> l
     if not binary.exists():
         return [Check("binary", FAIL, f"not built: {binary}",
                       "run `make build` in SheepShaver/ (first time also needs the one-time "
-                      "./configure -- see README.md 'Build', or run `sheep doctor`)")]
+                      "./configure -- see docs/GETTING-STARTED.md#configure-and-build, or run `sheep doctor`)")]
     if not binary.stat().st_mode & 0o111:
         return [Check("binary", FAIL, f"not executable: {binary}", "chmod +x, or rebuild")]
 

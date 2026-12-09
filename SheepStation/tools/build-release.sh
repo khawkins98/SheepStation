@@ -54,7 +54,7 @@ if ! python3 "$app_root/tools/package-release.py" --check-sheepssl-deps "$sheeps
     signatures=gpg-verified
   else
     echo "NOTE: GNU_KEYRING and GNUTLS_KEYRING are not both set: SheepSSL tarballs are checked" \
-      "by SHA-256 only, not by signature (see SheepStation/README.md)." >&2
+      "by SHA-256 only, not by signature (see SheepStation/DEVELOPMENT.md)." >&2
   fi
   rm -rf "$sheepssl_prefix" "$sheepssl_build"
   # A clean environment for the dependency build: no Homebrew paths, no inherited CC/CFLAGS.
