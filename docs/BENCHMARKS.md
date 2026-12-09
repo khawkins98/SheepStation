@@ -671,3 +671,20 @@ Memory on), targeting writable `Macintosh HD` for the Disk subtest:
 | CPU (main panel) | `134.442` | **`199.624`** | `0.67×` (QEMU `1.48×` faster) |
 | Color 16-bit / 8-bit QuickDraw | `116.543` / `56.241` | **`176.293`** / **`95.034`** | `0.66×` / `0.59×` |
 | Full suite wall time / host CPU | **`34.8 s`** / `31.8 s` | `39.7 s` / `34.6 s` | **`~1.14× faster`** |
+
+### Adobe Photoshop 7.0.1, Finder File Copy, CINEBENCH 2003, and MacBench 5.0 (Mac OS 9.2.2)
+
+All measured on the same Apple M5 host under `ns-boot-lock.sh exclusive --measurement` (256 MiB
+RAM, G4, 640×480×32, Virtual Memory on), comparing SheepStation (`newworld-native-product-v0228`,
+KeyLargo Multiword DMA default ON) against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4 -g 640x480x32`):
+
+| Workload | SheepStation | QEMU 11.0.2 (`mac99`, G4) | Relative speed | Output parity |
+|---|---:|---:|---:|---|
+| **CINEBENCH 2003 1-CPU render** (CINEMA 4D R8) | **`184 CB-CPU`** (`148.0 s` wall / `150.7 s` CPU) | `56 CB-CPU` (`478.8 s` wall / `474.4 s` CPU) | **`~3.29×` score (`3.24×` faster)** | 100.0000% identical (all 91,500 castle pixels, `max_abs_diff=0`) |
+| **Finder `System Folder` duplicate** (`Cmd-D`, 1,855 items, ~180 MB) | **`8.60 s`** (`7.87 s` CPU) | `18.69 s` (`18.70 s` CPU) | **`~2.17× faster`** (`2.38×` less CPU) | Identical `1,855` items on `Macintosh HD` |
+| **Photoshop 7.0.1 Unsharp Mask** (`4096×4096` TIFF, `150%`, `r=5.0`) | **`3.26–3.46 s`** (`2.93–3.11 s` CPU) | `5.03 s` (`5.05 s` CPU) | **`~1.5× faster`** (`1.7×` less CPU) | 100% pixel-identical (`sha=934187b2bd2b`, `diff=6.672`) |
+| **Photoshop 7.0.1 35.3 MB LZW TIFF open** (`4096×4096`) | **`2.49–2.60 s`** | `3.34–4.73 s` | **`~1.5–1.9× faster`** | Identical `6.25%` canvas |
+| **Photoshop 7.0.1 cold app launch** | **`12.17–12.18 s`** | `15.28–21.69 s` | **`~1.3–1.8× faster`** | Same Color Settings modal |
+| **MacBench 5.0 CD-ROM** (`G3/300 = 1000`) | **`39,471–40,439`** | `21,923` | **`~1.8× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
+| **MacBench 5.0 Disk** (`G3/300 = 1000`) | **`13,967–14,313`** | `8,937` | **`~1.6× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
+| **MacBench 5.0 Processor** (`G3/300 = 1000`, integer/memory mix) | `3,317–3,522` | **`5,211`** | `0.66×` (QEMU `~1.5×` faster) | Same `MacBench5.toast` main suite |
