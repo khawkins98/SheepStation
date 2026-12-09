@@ -672,6 +672,12 @@ async function startMac(id: string): Promise<void> {
         throw new Error("Injected asynchronous launch failure (UI acceptance)");
       }
       await invoke("launch_vm", { id, envVars });
+      // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
+      // Guest Tools disc left in the tray from the prior session so the ROM does not boot
+      // from it). Reload `vms` before syncing chrome so the UI and SDL3 Drive menu reflect
+      // the drive state the guest actually started with.
+      vms = await loadVms();
+      await emit("vm-updated", { id });
       // A receipt belongs to one launch only. Do not leave prior-run evidence visible while
       // this fresh guest waits for its own supervisor state.
       guestVmRuntimeStatusByVm.clear(id);
@@ -680,6 +686,8 @@ async function startMac(id: string): Promise<void> {
       emulatorUnavailable = false;
       errorBanner = null;
       errorBannerVmId = null;
+      void refreshGuestToolsStatus(id, false);
+      void syncSdl3ChromeForVm(id, true);
       void restoreSdl3WindowFrame(id);
       void refreshWritableVolumes(id);
       void pollConsoleDeviceActivity(id);
@@ -985,7 +993,9 @@ async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<G
     if (guestToolsStatusSeq.get(vmId) !== seq) return guestToolsStatusByVm.get(vmId) ?? null;
     const before = JSON.stringify(guestToolsStatusByVm.get(vmId) ?? null);
     guestToolsStatusByVm.set(vmId, status);
-    if (rerender && before !== JSON.stringify(status)) render();
+    const changed = before !== JSON.stringify(status);
+    if (rerender && changed) render();
+    if (changed && runningVmIds.has(vmId)) void syncSdl3ChromeForVm(vmId);
     maybePromptGuestTools(vmId);
     return status;
   } catch {
@@ -3621,6 +3631,8 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     case "devices.optical.eject":
     case "devices.ejectdisc":
+      selectedVmId = vmId;
+      await bringLibraryWindowToFront();
       triggerVmAction("eject-runtime-optical", vmId);
       return;
     case "devices.optical.library":
@@ -5290,7 +5302,11 @@ async function handleAction(e: Event) {
             break;
           }
           await invoke("launch_vm", { id: vm.id, envVars: null });
+          vms = await loadVms();
+          await emit("vm-updated", { id: vm.id });
           runningVmIds.add(vm.id);
+          void refreshGuestToolsStatus(vm.id, false);
+          void syncSdl3ChromeForVm(vm.id, true);
           await openConsoleWindow(vm.id);
           errorBanner = null;
           errorBannerVmId = null;
@@ -6633,7 +6649,8 @@ async function handleAction(e: Event) {
         await invoke("eject_runtime_optical", { id });
         vms = await loadVms();
         await emit("vm-updated", { id });
-        void syncSdl3ChromeForVm(id);
+        void refreshGuestToolsStatus(id, false);
+        void syncSdl3ChromeForVm(id, true);
         showToast("Disc ejected", "success");
         render();
       } catch (err) {
@@ -7919,6 +7936,10 @@ async function init() {
     vms = await loadVms();
     if (selectedVmId && (!updatedId || updatedId === selectedVmId)) {
       await loadVmPrefs(selectedVmId);
+    }
+    if (updatedId && runningVmIds.has(updatedId)) {
+      void refreshGuestToolsStatus(updatedId, false);
+      void syncSdl3ChromeForVm(updatedId, true);
     }
     render();
   });

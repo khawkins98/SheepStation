@@ -2651,6 +2651,8 @@ textarea.input { resize: vertical; min-height: 50px; }
   text-align: center;
 }
 .storage-busy__panel p { margin-top: var(--ss-space-sm); font-size: 12px; color: var(--ss-text-muted); }
+.storage-busy__panel progress { display: block; width: 100%; margin: var(--ss-space-md) auto var(--ss-space-sm); }
+.storage-busy__panel .btn { margin-top: var(--ss-space-xs); }
 
 .toast-info { --toast-accent: var(--ss-accent); }
 .toast-success { --toast-accent: var(--ss-success); }

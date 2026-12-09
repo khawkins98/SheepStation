@@ -682,11 +682,29 @@ def _progress_reporter(enabled: bool):
     if not enabled:
         return None
 
-    def report(phase: str, *, completed=None, total=None) -> None:
-        print("SHEEP_PROGRESS " + json.dumps({
-            "version": 1, "phase": phase, "completed": completed, "total": total,
-        }, separators=(",", ":")), file=sys.stderr, flush=True)
-    return report
+    class _Reporter:
+        def __init__(self, *, item: str | None = None,
+                     item_index: int | None = None, item_total: int | None = None):
+            self._item = item
+            self._item_index = item_index
+            self._item_total = item_total
+
+        def __call__(self, phase: str, *, completed=None, total=None) -> None:
+            payload: dict[str, object] = {
+                "version": 1, "phase": phase, "completed": completed, "total": total,
+            }
+            if self._item is not None:
+                payload["item"] = self._item
+            if self._item_index is not None and self._item_total is not None:
+                payload["itemIndex"] = self._item_index
+                payload["itemTotal"] = self._item_total
+            print("SHEEP_PROGRESS " + json.dumps(payload, separators=(",", ":")),
+                  file=sys.stderr, flush=True)
+
+        def for_item(self, item: str, item_index: int, item_total: int) -> "_Reporter":
+            return _Reporter(item=item, item_index=item_index, item_total=item_total)
+
+    return _Reporter()
 
 
 def _install_progress_cancel_handler(enabled: bool) -> None:
@@ -980,6 +998,8 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
 
     archive = _fetch_archive(package, work, cache_dir=cache_dir, progress=progress)
 
+    if progress:
+        progress("prepare")
     extracted = work / "extracted"
     extracted.mkdir()
     folder = software_stage._unpack(archive, extracted)
@@ -1142,11 +1162,16 @@ def prepare(
             publish_root = payload
 
         rows = [INDEX_HEADER]
+        total_packages = len(selected)
         for number, package in enumerate(selected):
             package_work = work / str(number)
             package_work.mkdir()
+            pkg_progress = (
+                progress.for_item(package.title, number + 1, total_packages)
+                if hasattr(progress, "for_item") else progress
+            )
             rows.append(_prepare_package(
-                package, package_work, payload, cache_dir=cache_dir, progress=progress))
+                package, package_work, payload, cache_dir=cache_dir, progress=pkg_progress))
         index_path = payload / INDEX_NAME
         index_path.write_bytes(("\r".join(rows) + "\r").encode("mac_roman"))
         os.utime(index_path, (_DETERMINISTIC_MTIME, _DETERMINISTIC_MTIME))

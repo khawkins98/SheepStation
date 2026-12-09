@@ -1883,8 +1883,8 @@ fn run_sheep_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, St
     parse_last_json_line(&stdout, &command_desc)
 }
 
-#[derive(Default)]
-struct StageOperations(Mutex<HashMap<String, StageOperation>>);
+#[derive(Default, Clone)]
+struct StageOperations(Arc<Mutex<HashMap<String, StageOperation>>>);
 
 struct StageOperation {
     pgid: Option<i32>,
@@ -2010,11 +2010,17 @@ struct StageProgress {
     phase: String,
     completed: Option<u64>,
     total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_total: Option<u64>,
 }
 
 fn parse_stage_progress(line: &str) -> Option<StageProgress> {
     let json = line.strip_prefix("SHEEP_PROGRESS ")?;
-    let progress: StageProgress = serde_json::from_str(json).ok()?;
+    let mut progress: StageProgress = serde_json::from_str(json).ok()?;
     // Unknown versions and impossible counters fail closed as indeterminate.
     // Passing them through would let a malformed producer manufacture >100% UI.
     if progress.version != 1 || progress.total == Some(0)
@@ -2022,12 +2028,24 @@ fn parse_stage_progress(line: &str) -> Option<StageProgress> {
     {
         return None;
     }
+    if progress.item.as_deref().map(str::trim).is_some_and(str::is_empty) {
+        progress.item = None;
+    }
+    let valid_item_bounds = match (progress.item_index, progress.item_total) {
+        (None, None) => true,
+        (Some(index), Some(total)) => index >= 1 && total >= 1 && index <= total,
+        _ => false,
+    };
+    if !valid_item_bounds {
+        progress.item_index = None;
+        progress.item_total = None;
+    }
     Some(progress)
 }
 
 fn run_sheep_operation<T: serde::de::DeserializeOwned>(
     window: tauri::WebviewWindow,
-    operations: State<StageOperations>,
+    operations: StageOperations,
     operation_id: String,
     args: Vec<String>,
 ) -> Result<T, String> {
@@ -2101,6 +2119,22 @@ fn run_sheep_operation<T: serde::de::DeserializeOwned>(
     parse_last_json_line(&stdout, &command_desc)
 }
 
+/// Run a cancellable `sheep` staging/fetch subprocess on Tokio's blocking pool so the
+/// Tauri/AppKit main thread never blocks (blocking on the main thread freezes WKWebView
+/// painting, triggers the macOS beachball, and starves `cancel_software_operation`).
+async fn run_sheep_operation_async<T: serde::de::DeserializeOwned + Send + 'static>(
+    window: tauri::WebviewWindow,
+    operations: StageOperations,
+    operation_id: String,
+    args: Vec<String>,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_sheep_operation(window, operations, operation_id, args)
+    })
+    .await
+    .map_err(|e| format!("software operation worker failed: {e}"))?
+}
+
 #[tauri::command]
 fn cancel_software_operation(operation_id: String, operations: State<StageOperations>) -> Result<bool, String> {
     #[cfg(feature = "ui-test")]
@@ -2122,15 +2156,15 @@ fn cancel_software_operation(operation_id: String, operations: State<StageOperat
 }
 
 #[tauri::command]
-fn stage_software(window: tauri::WebviewWindow, operations: State<StageOperations>,
-                  operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
+async fn stage_software(window: tauri::WebviewWindow, operations: State<'_, StageOperations>,
+                        operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
     // `volume_name`, when given, is forwarded as `sheep stage --volume-name` so the disc
     // that lands on the guest's desktop is stamped with the same name the app displays
     // (the catalogue entry's title, or the dropped/picked file's name) instead of always
     // falling back to the content-hash cache filename -- see shared/disc-titles.ts on the
     // JS side, which is the single place that decides what name a title resolves to.
-    run_sheep_operation(window, operations, operation_id,
-        stage_software_args(path, volume_name, &staged_cache_dir()))
+    let args = stage_software_args(path, volume_name, &staged_cache_dir());
+    run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
 /// `sheep stage` arguments. #3712: always name the cache this app reports and clears
@@ -2223,32 +2257,38 @@ enum CatalogResolution {
 }
 
 #[tauri::command]
-fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
-    run_sheep_json(&["catalog", "list", "--json"])
+async fn list_catalog() -> Result<Vec<CatalogEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| run_sheep_json(&["catalog", "list", "--json"]))
+        .await
+        .map_err(|e| format!("could not list catalog: {e}"))?
 }
 
 #[tauri::command]
-fn list_classic_software() -> Result<Vec<ClassicSoftwareEntry>, String> {
-    run_sheep_json(&["classic-software", "list", "--json"])
+async fn list_classic_software() -> Result<Vec<ClassicSoftwareEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| run_sheep_json(&["classic-software", "list", "--json"]))
+        .await
+        .map_err(|e| format!("could not list classic software: {e}"))?
 }
 
 #[tauri::command]
-fn stage_classic_software(
+async fn stage_classic_software(
     window: tauri::WebviewWindow,
-    operations: State<StageOperations>,
+    operations: State<'_, StageOperations>,
     operation_id: String,
     ids: Vec<String>,
 ) -> Result<StagedMedia, String> {
     validate_classic_software_ids(&ids)?;
-    // Fail closed if a Guest Tools bundle is present but corrupted or tampered; only proceed
-    // without a template when no bundle directory exists at all (`Ok(None)`).
-    let template = guest_tools::locate_template_image()?;
-    run_sheep_operation(
-        window,
-        operations,
-        operation_id,
-        classic_software_stage_args(ids, &staged_cache_dir(), template.as_deref()),
-    )
+    let ops = operations.inner().clone();
+    let cache_dir = staged_cache_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Fail closed if a Guest Tools bundle is present but corrupted or tampered; only proceed
+        // without a template when no bundle directory exists at all (`Ok(None)`).
+        let template = guest_tools::locate_template_image()?;
+        let args = classic_software_stage_args(ids, &cache_dir, template.as_deref());
+        run_sheep_operation(window, ops, operation_id, args)
+    })
+    .await
+    .map_err(|e| format!("could not stage classic software: {e}"))?
 }
 
 /// #2207: the host-wide board of emulator runs (`sheep runs --json`, schema sheep-runs/1),
@@ -2270,10 +2310,10 @@ async fn list_host_runs() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<StageOperations>,
-                         operation_id: String, id: String) -> Result<CatalogResolution, String> {
-    run_sheep_operation(window, operations, operation_id,
-        catalog_resolve_args(id, &staged_cache_dir()))
+async fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<'_, StageOperations>,
+                               operation_id: String, id: String) -> Result<CatalogResolution, String> {
+    let args = catalog_resolve_args(id, &staged_cache_dir());
+    run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
 #[tauri::command]
@@ -8331,11 +8371,48 @@ mod main_tests {
             r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":2,"total":4}"#)
             .unwrap();
         assert_eq!(valid.total, Some(4));
+        assert_eq!(valid.item, None);
+        assert_eq!(valid.item_index, None);
+        assert_eq!(valid.item_total, None);
+        let with_item = super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":2,"total":4,"item":"Audion 3.0.2","itemIndex":2,"itemTotal":4}"#)
+            .unwrap();
+        assert_eq!(with_item.item.as_deref(), Some("Audion 3.0.2"));
+        assert_eq!(with_item.item_index, Some(2));
+        assert_eq!(with_item.item_total, Some(4));
+        let bad_item_bounds = super::parse_stage_progress(
+            r#"SHEEP_PROGRESS {"version":1,"phase":"verify","completed":null,"total":null,"item":"   ","itemIndex":5,"itemTotal":4}"#)
+            .unwrap();
+        assert_eq!(bad_item_bounds.item, None);
+        assert_eq!(bad_item_bounds.item_index, None);
+        assert_eq!(bad_item_bounds.item_total, None);
         assert!(super::parse_stage_progress(
             r#"SHEEP_PROGRESS {"version":2,"phase":"fetch","completed":2,"total":4}"#).is_none());
         assert!(super::parse_stage_progress(
             r#"SHEEP_PROGRESS {"version":1,"phase":"fetch","completed":5,"total":4}"#).is_none());
         assert!(super::parse_stage_progress("human stderr").is_none());
+    }
+
+    #[test]
+    fn stage_operations_clone_shares_cancellation_state_across_worker_threads() {
+        let operations = super::StageOperations::default();
+        let worker_ops = operations.clone();
+        super::begin_stage_operation(&operations, "async-stage").unwrap();
+        let claimed = std::thread::spawn(move || {
+            super::claim_stage_child(&worker_ops, "async-stage", 7777).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(claimed);
+        let mut signalled = Vec::new();
+        assert!(super::request_stage_cancellation(
+            &operations,
+            "async-stage",
+            |pgid| { signalled.push(pgid); Ok(()) },
+        ).unwrap());
+        assert_eq!(signalled, vec![7777]);
+        super::release_stage_child(&operations, "async-stage", 7777).unwrap();
+        super::finish_stage_operation(&operations, "async-stage").unwrap();
     }
 
     #[test]

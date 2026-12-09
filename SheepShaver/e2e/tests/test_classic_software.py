@@ -821,6 +821,15 @@ def test_stage_command_outputs_staged_media_json_and_progress(tmp_path, archives
     assert "verify" in phases
     assert "prepare" in phases
     assert "finalize" in phases
+    item_events = [ev for ev in progress_lines if "item" in ev]
+    assert any(
+        ev["item"] == "MacZip 1.06" and ev["itemIndex"] == 1 and ev["itemTotal"] == 2
+        for ev in item_events
+    )
+    assert any(
+        ev["item"] == "SmoothType 2.3.1" and ev["itemIndex"] == 2 and ev["itemTotal"] == 2
+        for ev in item_events
+    )
 
 
 def test_stage_fails_cleanly_when_no_launcher_is_available(tmp_path, archives, monkeypatch):
