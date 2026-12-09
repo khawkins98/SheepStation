@@ -406,6 +406,10 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 			raw[PPCR_RESERVE_VALID / 4] = 1u;
 			raw[PPCR_RESERVE_ADDR / 4] = c.ea;
 		}
+		if ((c.op0 >> 26) == 31u && (((c.op0 >> 1) & 0x3ffu) == 533u || ((c.op0 >> 1) & 0x3ffu) == 661u)) {
+			/* lswx/stswx wrap cases transfer 8 bytes across 0xfffffffd..0x00000004 */
+			raw[PPCR_XER / 4] = 8u << 24;
+		}
 		if (c.xlate_mode == 0 && c.vm_shadow == 0)
 			raw[PPCR_MSR / 4] = 0x00000000u;
 
@@ -585,18 +589,22 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 					const uint64_t du = ((uint64_t)exp_raw[PPCR_FPR(rt) / 4 + 1] << 32) |
 					                    exp_raw[PPCR_FPR(rt) / 4];
 					ref_write_be(ea, 8, du);
-				} else if (xo == 597u) { /* lswi */
-					const uint32_t nb = (rb == 0) ? 32u : rb;
-					const uint32_t base_ea = (ra == 0) ? 0u : exp_raw[PPCR_GPR(ra) / 4];
+				} else if (xo == 597u || xo == 533u) { /* lswi / lswx */
+					const uint32_t nb = (xo == 597u) ? ((rb == 0) ? 32u : rb)
+					                                 : ((exp_raw[PPCR_XER / 4] >> 24) & 0x7fu);
+					const uint32_t base_ea = ((ra == 0) ? 0u : exp_raw[PPCR_GPR(ra) / 4]) +
+					                         ((xo == 533u) ? exp_raw[PPCR_GPR(rb) / 4] : 0u);
 					uint32_t r = rt - 1u, i = 0;
 					for (uint32_t k = 0; k < nb; ++k) {
 						if (i == 0) { r = (r + 1u) & 31u; exp_raw[PPCR_GPR(r) / 4] = 0; }
 						exp_raw[PPCR_GPR(r) / 4] |= (uint32_t)(*ref_byte((uint32_t)(base_ea + k))) << (24u - i);
 						i = (i + 8u) & 24u;
 					}
-				} else if (xo == 725u) { /* stswi */
-					const uint32_t nb = (rb == 0) ? 32u : rb;
-					const uint32_t base_ea = (ra == 0) ? 0u : exp_raw[PPCR_GPR(ra) / 4];
+				} else if (xo == 725u || xo == 661u) { /* stswi / stswx */
+					const uint32_t nb = (xo == 725u) ? ((rb == 0) ? 32u : rb)
+					                                 : ((exp_raw[PPCR_XER / 4] >> 24) & 0x7fu);
+					const uint32_t base_ea = ((ra == 0) ? 0u : exp_raw[PPCR_GPR(ra) / 4]) +
+					                         ((xo == 661u) ? exp_raw[PPCR_GPR(rb) / 4] : 0u);
 					uint32_t r = rt - 1u, i = 0;
 					for (uint32_t k = 0; k < nb; ++k) {
 						if (i == 0) r = (r + 1u) & 31u;
@@ -623,7 +631,12 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 		} else {
 			uint32_t npc = cur_code;
 			apply_oracle_op(insns[0], cur_code, npc);
-			exp_raw[PPCR_PC / 4] = cur_code + 4u + 0x100u;
+			const bool is_string_x = ((c.op0 >> 26) == 31u) &&
+			                         ((((c.op0 >> 1) & 0x3ffu) == 533u) ||
+			                          (((c.op0 >> 1) & 0x3ffu) == 661u));
+			/* lswx/stswx intentionally take slow_exit (emit_inline_interp_call)
+			 * on top-page 32-bit wraparound, returning at cur_code + 4. */
+			exp_raw[PPCR_PC / 4] = is_string_x ? (cur_code + 4u) : (cur_code + 4u + 0x100u);
 		}
 
 		if (c.kind == 3) {
@@ -777,6 +790,8 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 		{ "flat_stmw_straddle_wrap", D(47, 29, 4, -2), 0, 0, 0xfffffffeu, 0, 0, 0, 5u, 9u, kPi, 0, 0, 0, 1, 0, 0, 0 },
 		{ "flat_lswi_wrap", X(31, 6, 4, 8, 597), 0, 0, 0xfffffffdu, 0, 0xfffffffdu, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
 		{ "flat_stswi_wrap", X(31, 28, 4, 8, 725), 0, 0, 0xfffffffdu, 0, 0xfffffffdu, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
+		{ "flat_lswx_wrap", X(31, 6, 4, 5, 533), 0, 0, 0xfffffffdu, 0, 0xfffffffdu, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
+		{ "flat_stswx_wrap", X(31, 28, 4, 5, 661), 0, 0, 0xfffffffdu, 0, 0xfffffffdu, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
 		{ "flat_lq_wrap", D(56, 6, 4, 0), 0, 0, 0xfffffff8u, 0, 0xfffffff8u, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
 		{ "flat_lq_straddle_wrap", D(56, 6, 4, 0), 0, 0, 0xfffffffcu, 0, 0xfffffffcu, 0, 5u, 9u, kPi, 0, 0, 0, 0, 0, 0, 0 },
 		{ "xl_ap_lq_wrap", D(56, 6, 4, 0), 0, 0, 0xfffffffcu, 0, 0xfffffffcu, 0, 5u, 9u, kPi, 0, 1, 1, 0, 0, 0, 0 },
@@ -863,6 +878,419 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 			++passed;
 		else
 			++failed;
+	}
+
+	if (list_only) {
+		fprintf(stderr, "[JIT-EA-WRAP] case=lswx_xlate\n");
+		++ran;
+	} else if (run_all || strcmp(env, "lswx_xlate") == 0) {
+		++ran;
+		/* Dedicated XLATE lswx/stswx verification suite:
+		 * exercises warm TLB hit, cold fill, refill-hit, nb=0..127, unaligned EA,
+		 * exact page end, page straddle short-circuit, r30->r31->r0 and 32-reg wrap,
+		 * rA==0 literal-0, lswx rA/rB overlap, trailing-byte zeroing, mid-block RA
+		 * coherence, BlockMove lswx+stswx pair, nb==0 on faulting EA, DR=0, LE=1,
+		 * PR mismatch, RO/unmapped DSI slow-exit, and aperture base==0 slow-exit. */
+		static struct LswxFx {
+			uint32_t p1, p2;
+			uint8_t *f1, *f2;
+			bool readonly, aperture, unmapped;
+			uint32_t *msr_ptr;
+		} s_lswx_fx = {};
+		auto lswx_fx_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr,
+		                       uint8_t **host) -> guest_xlate_status_t {
+			(void)msr;
+			if ((ea & 0xfffu) + width > 0x1000u) {
+				*s_lswx_fx.msr_ptr &= ~0x10u;
+				return GUEST_XLATE_STRADDLE;
+			}
+			if (s_lswx_fx.unmapped) {
+				*s_lswx_fx.msr_ptr &= ~0x10u;
+				return GUEST_XLATE_FAULT;
+			}
+			if (store && s_lswx_fx.readonly) {
+				*s_lswx_fx.msr_ptr &= ~0x10u;
+				return GUEST_XLATE_FAULT;
+			}
+			if (s_lswx_fx.aperture) {
+				*s_lswx_fx.msr_ptr &= ~0x10u;
+				return GUEST_XLATE_APERTURE;
+			}
+			const uint32_t pg = ea & 0xfffff000u;
+			if (pg == s_lswx_fx.p1) { *host = s_lswx_fx.f1 + (ea & 0xfffu); return GUEST_XLATE_OK; }
+			if (pg == s_lswx_fx.p2) { *host = s_lswx_fx.f2 + (ea & 0xfffu); return GUEST_XLATE_OK; }
+			*s_lswx_fx.msr_ptr &= ~0x10u;
+			return GUEST_XLATE_FAULT;
+		};
+		const uint32_t LCODE = base + 0x00240000u;
+		const uint32_t LP1 = base + 0x00310000u, LP2 = LP1 + 0x1000u;
+		uint8_t *const LF1 = ram + 0x00340000u;
+		uint8_t *const LF2 = ram + 0x00350000u;
+		uint8_t *const LFLAT1 = ram + (LP1 - base);
+		uint8_t *const LFLAT2 = ram + (LP2 - base);
+		s_lswx_fx = { LP1, LP2, LF1, LF2, false, false, false, &raw[PPCR_MSR / 4] };
+
+		auto lswx_compile = [&](const uint32_t *words, uint32_t count, ppc_jit_block &blk) -> bool {
+			for (uint32_t i = 0; i < count; ++i) put_insn(LCODE + i * 4u, words[i]);
+			put_insn(LCODE + count * 4u, 0u);
+			ppc_jit_aarch64_flush();
+			ppc_jit_aarch64_xlate_prepare(LCODE, (LCODE & 0xfffff000u) | 1u,
+			                              ram + ((LCODE & 0xfffff000u) - base));
+			const bool ok_c = ppc_jit_aarch64_compile(LCODE, ram, size, &blk) && blk.code;
+			ppc_jit_aarch64_xlate_done(LCODE, (LCODE & 0xfffff000u) | 1u);
+			return ok_c;
+		};
+
+		bool lswx_ok = true;
+		auto fail_lx = [&](const char *sub, const char *why) {
+			fprintf(stderr, "[JIT-EA-WRAP] FAIL case=lswx_xlate sub=%s reason=%s\n", sub, why);
+			lswx_ok = false;
+		};
+
+		ns_xlate_armed = 1u;
+		s_xl_fast_hit = 1;
+		s_xl_multi_fast = 1;
+		s_xl_seq_coalesce = 1;
+		ns_m18_natmem_emu_base = 0;
+		ns_m18_vm_shadow_active_flag = 0;
+		ns_s1_jit_mode = 0;
+		s_shadow_jit_probe = 0;
+		ns_xlate_jit_test_data = lswx_fx_data;
+
+		/* Seed deterministic distinct patterns in LF1/LF2 (translated) and LFLAT1/LFLAT2 (flat). */
+		for (uint32_t i = 0; i < 4096u; ++i) {
+			LF1[i] = (uint8_t)(((i * 37u) ^ (i >> 3) ^ 0x5au) & 0xffu);
+			LF2[i] = (uint8_t)(((i * 53u) ^ (i >> 2) ^ 0xa5u) & 0xffu);
+			LFLAT1[i] = (uint8_t)(0x11u ^ (i & 0xffu));
+			LFLAT2[i] = (uint8_t)(0x22u ^ (i & 0xffu));
+		}
+
+		/* 1. nb sweep {0,1,2,3,4,5,7,8,15,16,31,32,64,127} on warm TLB hit:
+		 *    - For nb<=64 (non-overlapping r3/r4/r5): test BlockMove-style back-to-back
+		 *      lswx + stswx + addi in ONE JIT block (0 misses, 0 slow exits).
+		 *    - For r30->r31->r0 wrap (nb=32) and nb=127 (all 32 GPRs): test stswx and
+		 *      lswx in separate blocks so lswx's register wrap does not clobber dst_ea. */
+		const uint32_t nbs[] = {0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 64, 127};
+		for (uint32_t nb : nbs) {
+			if (!lswx_ok) break;
+			const uint32_t off = (nb & 3u) + 0x20u; /* exercises aligned + unaligned +1/+2/+3 */
+			const uint32_t src_ea = LP1 + off;
+			const uint32_t dst_ea = LP2 + ((nb + 1u) & 3u) + 0x40u;
+			const uint32_t dst_off = dst_ea & 0xfffu;
+			if (nb <= 64u) {
+				const uint32_t rd_start = 8u; /* touches at most r8..r23 (disjoint from r3/r4/r5) */
+				const uint32_t block_words[3] = {
+					X(31, rd_start, 0, 3, 533), /* lswx  r8, 0, r3 */
+					X(31, rd_start, 0, 4, 661), /* stswx r8, 0, r4 */
+					D(14, 5, 5, 1),             /* addi  r5, r5, 1 (proves stayed in block!) */
+				};
+				ppc_jit_block blk = {};
+				if (!lswx_compile(block_words, 3, blk)) { fail_lx("nb_sweep", "compile"); break; }
+				clear_tlb();
+				ns_xlate_jit_tlb_put(0u, LP1, 0x30u, (uint64_t)(uintptr_t)LF1 - LP1);
+				ns_xlate_jit_tlb_put(1u, LP2, 0x30u, (uint64_t)(uintptr_t)LF2 - LP2);
+				uint8_t f2_before[4096];
+				memcpy(f2_before, LF2, 4096);
+				seed_regs();
+				for (uint32_t r = 0; r < 32u; ++r) raw[PPCR_GPR(r) / 4] = 0xfeed0000u | r;
+				raw[PPCR_GPR(0) / 4] = 0xdeadbeefu; /* rA==0 must ignore gpr[0] */
+				raw[PPCR_GPR(3) / 4] = src_ea;
+				raw[PPCR_GPR(4) / 4] = dst_ea;
+				raw[PPCR_GPR(5) / 4] = 0x100u;
+				raw[PPCR_XER / 4] = (nb & 0x7fu) << 24;
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				uint32_t exp_gpr[32];
+				for (uint32_t r = 0; r < 32u; ++r) exp_gpr[r] = raw[PPCR_GPR(r) / 4];
+				for (uint32_t i = 0; i < nb; ++i) {
+					const uint32_t r = (rd_start + (i >> 2)) & 31u;
+					const uint32_t b = LF1[off + i];
+					if ((i & 3u) == 0u) exp_gpr[r] = b << 24;
+					else exp_gpr[r] |= b << (24u - 8u * (i & 3u));
+				}
+				exp_gpr[5] = exp_gpr[5] + 1u;
+				uint8_t exp_f2[4096];
+				memcpy(exp_f2, f2_before, 4096);
+				for (uint32_t i = 0; i < nb; ++i) exp_f2[dst_off + i] = LF1[off + i];
+
+				uint64_t c0[4] = {}, c1[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				if (c1[0] != c0[0] || c1[1] != c0[1] || c1[3] != c0[3])
+					fail_lx("nb_sweep", "unexpected_tlb_miss_or_slow");
+				if (raw[PPCR_PC / 4] != LCODE + 12u)
+					fail_lx("nb_sweep", "exited_block_early");
+				for (uint32_t r = 0; r < 32u && lswx_ok; ++r)
+					if (raw[PPCR_GPR(r) / 4] != exp_gpr[r]) {
+						fprintf(stderr, "[JIT-EA-WRAP] FAIL case=lswx_xlate sub=nb_%u r%u got=%08x exp=%08x\n",
+						        nb, r, raw[PPCR_GPR(r) / 4], exp_gpr[r]);
+						lswx_ok = false;
+					}
+				if (lswx_ok && memcmp(LF2, exp_f2, 4096) != 0)
+					fail_lx("nb_sweep", "dst_frame_mismatch");
+			}
+		}
+
+		/* 1b. Register wraparound on warm TLB hit: rd=30 nb=32 (r30->r31->r0..r5) and rd=24 nb=127 (all 32 GPRs) */
+		const struct { const char *name; uint32_t rd_start, nb; } wrap_cases[] = {
+			{ "wrap_r30_nb32",  30u,  32u },
+			{ "wrap_r24_nb127", 24u, 127u },
+		};
+		for (const auto &wc : wrap_cases) {
+			if (!lswx_ok) break;
+			const uint32_t off = 0x23u;
+			const uint32_t dst_off = 0x101u;
+			/* lswx block */
+			{
+				const uint32_t words[2] = {
+					X(31, wc.rd_start, 0, 12, 533), /* lswx rStart, 0, r12 */
+					D(14, 13, 13, 1),               /* addi r13, r13, 1 */
+				};
+				ppc_jit_block blk = {};
+				if (!lswx_compile(words, 2, blk)) { fail_lx(wc.name, "compile_load"); break; }
+				clear_tlb();
+				ns_xlate_jit_tlb_put(0u, LP1, 0x30u, (uint64_t)(uintptr_t)LF1 - LP1);
+				seed_regs();
+				for (uint32_t r = 0; r < 32u; ++r) raw[PPCR_GPR(r) / 4] = 0xfeed0000u | r;
+				raw[PPCR_GPR(12) / 4] = LP1 + off;
+				raw[PPCR_XER / 4] = wc.nb << 24;
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				uint32_t exp_gpr[32];
+				for (uint32_t r = 0; r < 32u; ++r) exp_gpr[r] = raw[PPCR_GPR(r) / 4];
+				for (uint32_t i = 0; i < wc.nb; ++i) {
+					const uint32_t r = (wc.rd_start + (i >> 2)) & 31u;
+					const uint32_t b = LF1[off + i];
+					if ((i & 3u) == 0u) exp_gpr[r] = b << 24;
+					else exp_gpr[r] |= b << (24u - 8u * (i & 3u));
+				}
+				exp_gpr[13] = exp_gpr[13] + 1u;
+				uint64_t c0[4] = {}, c1[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				if (c1[0] != c0[0] || c1[3] != c0[3] || raw[PPCR_PC / 4] != LCODE + 8u)
+					fail_lx(wc.name, "load_counts_or_pc");
+				for (uint32_t r = 0; r < 32u && lswx_ok; ++r)
+					if (raw[PPCR_GPR(r) / 4] != exp_gpr[r]) {
+						fprintf(stderr, "[JIT-EA-WRAP] FAIL case=lswx_xlate sub=%s r%u got=%08x exp=%08x\n",
+						        wc.name, r, raw[PPCR_GPR(r) / 4], exp_gpr[r]);
+						lswx_ok = false;
+					}
+			}
+			/* stswx block */
+			if (lswx_ok) {
+				const uint32_t words[2] = {
+					X(31, wc.rd_start, 0, 12, 661), /* stswx rStart, 0, r12 */
+					D(14, 13, 13, 1),               /* addi  r13, r13, 1 */
+				};
+				ppc_jit_block blk = {};
+				if (!lswx_compile(words, 2, blk)) { fail_lx(wc.name, "compile_store"); break; }
+				clear_tlb();
+				ns_xlate_jit_tlb_put(1u, LP2, 0x30u, (uint64_t)(uintptr_t)LF2 - LP2);
+				uint8_t exp_f2[4096];
+				memcpy(exp_f2, LF2, 4096);
+				seed_regs();
+				for (uint32_t r = 0; r < 32u; ++r) raw[PPCR_GPR(r) / 4] = 0x10203000u | (r * 0x01010101u);
+				raw[PPCR_GPR(12) / 4] = LP2 + dst_off;
+				raw[PPCR_XER / 4] = wc.nb << 24;
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				for (uint32_t i = 0; i < wc.nb; ++i) {
+					const uint32_t r = (wc.rd_start + (i >> 2)) & 31u;
+					exp_f2[dst_off + i] = (uint8_t)((raw[PPCR_GPR(r) / 4] >> (24u - 8u * (i & 3u))) & 0xffu);
+				}
+				uint64_t c0[4] = {}, c1[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				if (c1[0] != c0[0] || c1[3] != c0[3] || raw[PPCR_PC / 4] != LCODE + 8u)
+					fail_lx(wc.name, "store_counts_or_pc");
+				if (memcmp(LF2, exp_f2, 4096) != 0)
+					fail_lx(wc.name, "store_frame_mismatch");
+			}
+		}
+
+		/* 2. Cold TLB fill (misses==1, fills==1, slow==0, stays in block) + refill-hit (misses==0) */
+		if (lswx_ok) {
+			const uint32_t words[2] = {
+				X(31, 8, 0, 3, 533), /* lswx r8, 0, r3 */
+				D(14, 5, 5, 7),      /* addi r5, r5, 7 */
+			};
+			ppc_jit_block blk = {};
+			if (!lswx_compile(words, 2, blk)) fail_lx("cold_fill", "compile");
+			else {
+				clear_tlb();
+				seed_regs();
+				raw[PPCR_GPR(3) / 4] = LP1 + 0xfe0u; /* exact page end: 0xfe0 + 32 == 0x1000 */
+				raw[PPCR_GPR(5) / 4] = 10u;
+				raw[PPCR_XER / 4] = 32u << 24;
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				uint64_t c0[4] = {}, c1[4] = {}, c2[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				if (c1[0] - c0[0] != 1u || c1[1] - c0[1] != 1u || c1[3] != c0[3] ||
+				    raw[PPCR_PC / 4] != LCODE + 8u || raw[PPCR_GPR(5) / 4] != 17u)
+					fail_lx("cold_fill", "bad_counts_or_pc");
+				/* Refill-hit on exact same block */
+				raw[PPCR_PC / 4] = LCODE;
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c2);
+				if (c2[0] != c1[0] || c2[1] != c1[1] || c2[3] != c1[3] ||
+				    raw[PPCR_GPR(5) / 4] != 24u)
+					fail_lx("refill_hit", "bad_counts_or_pc");
+				/* PR mismatch (0 -> 1): must miss + refill at PR=1 and stay in block */
+				raw[PPCR_MSR / 4] = 0x4030u;
+				raw[PPCR_PC / 4] = LCODE;
+				uint64_t c3[4] = {};
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c3);
+				if (c3[0] - c2[0] != 1u || c3[1] - c2[1] != 1u || c3[3] != c2[3] ||
+				    raw[PPCR_GPR(5) / 4] != 31u)
+					fail_lx("pr_0to1", "bad_counts_or_pc");
+			}
+		}
+
+		/* 3. lswx rA/rB overlap + mid-block dirty GPR RA coherence */
+		if (lswx_ok) {
+			const uint32_t words[5] = {
+				D(14, 9, 0, 0x10),    /* li   r9, 0x10 (dirty RA) */
+				D(14, 10, 3, 0),      /* addi r10, r3, 0 (dirty RA, LP1) */
+				X(31, 8, 9, 10, 533), /* lswx r8, r9, r10 (nb=16 overwrites r8,r9,r10,r11!) */
+				D(14, 6, 9, 1),       /* addi r6, r9, 1 (must read NEW r9, not stale RA!) */
+				D(14, 7, 10, 2),      /* addi r7, r10, 2 (must read NEW r10!) */
+			};
+			ppc_jit_block blk = {};
+			if (!lswx_compile(words, 5, blk)) fail_lx("ra_rb_overlap", "compile");
+			else {
+				clear_tlb();
+				ns_xlate_jit_tlb_put(0u, LP1, 0x30u, (uint64_t)(uintptr_t)LF1 - LP1);
+				seed_regs();
+				raw[PPCR_GPR(3) / 4] = LP1;
+				raw[PPCR_XER / 4] = 16u << 24;
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				auto be32 = [&](uint32_t o) {
+					return ((uint32_t)LF1[o] << 24) | ((uint32_t)LF1[o+1] << 16) |
+					       ((uint32_t)LF1[o+2] << 8) | LF1[o+3];
+				};
+				if (raw[PPCR_GPR(8) / 4] != be32(0x10u) ||
+				    raw[PPCR_GPR(9) / 4] != be32(0x14u) ||
+				    raw[PPCR_GPR(10) / 4] != be32(0x18u) ||
+				    raw[PPCR_GPR(11) / 4] != be32(0x1cu) ||
+				    raw[PPCR_GPR(6) / 4] != be32(0x14u) + 1u ||
+				    raw[PPCR_GPR(7) / 4] != be32(0x18u) + 2u)
+					fail_lx("ra_rb_overlap", "reg_mismatch");
+			}
+		}
+
+		/* 4. nb == 0 on UNMAPPED / READONLY / APERTURE EA: zero misses, zero faults, stays in block */
+		if (lswx_ok) {
+			const uint32_t words[3] = {
+				X(31, 8, 0, 3, 533), /* lswx  r8, 0, r3 */
+				X(31, 8, 0, 3, 661), /* stswx r8, 0, r3 */
+				D(14, 5, 5, 1),      /* addi  r5, r5, 1 */
+			};
+			ppc_jit_block blk = {};
+			if (!lswx_compile(words, 3, blk)) fail_lx("nb0_fault_skip", "compile");
+			else {
+				clear_tlb();
+				s_lswx_fx.unmapped = true;
+				seed_regs();
+				raw[PPCR_GPR(3) / 4] = 0xdeadf000u; /* unmapped EA */
+				raw[PPCR_GPR(5) / 4] = 41u;
+				raw[PPCR_GPR(8) / 4] = 0x12345678u;
+				raw[PPCR_XER / 4] = 0u; /* nb == 0 */
+				raw[PPCR_MSR / 4] = 0x30u;
+				raw[PPCR_PC / 4] = LCODE;
+				uint64_t c0[4] = {}, c1[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				s_lswx_fx.unmapped = false;
+				if (c1[0] != c0[0] || c1[3] != c0[3] ||
+				    raw[PPCR_PC / 4] != LCODE + 12u ||
+				    raw[PPCR_GPR(5) / 4] != 42u ||
+				    raw[PPCR_GPR(8) / 4] != 0x12345678u)
+					fail_lx("nb0_fault_skip", "unexpected_fault_or_mutation");
+			}
+		}
+
+		/* 5. Slow-exit safety: page straddle (0 misses!), RO stswx DSI, unmapped lswx DSI,
+		 * aperture base==0, MSR[DR]=0, MSR[LE]=1 — all exit cleanly at cur_code+4 BEFORE mutating frame! */
+		if (lswx_ok) {
+			struct SlowCase {
+				const char *name;
+				bool is_store;
+				uint32_t ea, nb, msr;
+				bool warm_base0, readonly, unmapped, aperture;
+				uint64_t exp_misses, exp_slow;
+			};
+			const SlowCase scases[] = {
+				{ "straddle_lswx",  false, LP1 + 0xfe1u, 32u, 0x30u, false, false, false, false, 0u, 0u },
+				{ "straddle_stswx", true,  LP1 + 0xfe1u, 32u, 0x30u, false, false, false, false, 0u, 0u },
+				{ "readonly_stswx", true,  LP1 + 0x20u,  16u, 0x30u, false, true,  false, false, 1u, 1u },
+				{ "unmapped_lswx",  false, LP1 + 0x20u,  16u, 0x30u, false, false, true,  false, 1u, 1u },
+				{ "aperture_warm",  false, LP1 + 0x20u,  16u, 0x30u, true,  false, false, true,  0u, 0u },
+				{ "aperture_miss",  true,  LP1 + 0x20u,  16u, 0x30u, false, false, false, true,  1u, 0u },
+				{ "dr0_lswx",       false, LP1 + 0x20u,  16u, 0x00u, false, false, false, false, 0u, 0u },
+				{ "le1_stswx",      true,  LP1 + 0x20u,  16u, 0x31u, false, false, false, false, 0u, 0u },
+			};
+			for (const SlowCase &sc : scases) {
+				if (!lswx_ok) break;
+				const uint32_t words[2] = {
+					X(31, 8, 0, 3, sc.is_store ? 661u : 533u),
+					D(14, 5, 5, 99), /* MUST NOT RUN on slow_exit! */
+				};
+				ppc_jit_block blk = {};
+				if (!lswx_compile(words, 2, blk)) { fail_lx(sc.name, "compile"); break; }
+				clear_tlb();
+				if (sc.warm_base0)
+					ns_xlate_jit_tlb_put(sc.is_store ? 1u : 0u, LP1, sc.msr, 0u);
+				else if (!sc.readonly && !sc.unmapped && !sc.aperture && (sc.msr & 0x10u))
+					ns_xlate_jit_tlb_put(sc.is_store ? 1u : 0u, LP1, sc.msr,
+					                     (uint64_t)(uintptr_t)LF1 - LP1);
+				s_lswx_fx.readonly = sc.readonly;
+				s_lswx_fx.unmapped = sc.unmapped;
+				s_lswx_fx.aperture = sc.aperture;
+				uint8_t lf1_snap[4096];
+				memcpy(lf1_snap, LF1, 4096);
+				seed_regs();
+				raw[PPCR_GPR(3) / 4] = sc.ea;
+				raw[PPCR_GPR(5) / 4] = 5u;
+				raw[PPCR_GPR(8) / 4] = 0xaabbccddu;
+				raw[PPCR_XER / 4] = sc.nb << 24;
+				raw[PPCR_MSR / 4] = sc.msr;
+				raw[PPCR_PC / 4] = LCODE;
+				/* Note: on 0-miss slow_exit under DR=1 (straddle, aperture_warm, le1),
+				 * ppc_jit_interp_one calls execute_load/store_string which calls
+				 * guest_xlate_data (real page table, empty here -> fail-stop) unless
+				 * DR=0 or ns_xlate_armed==0. Temporarily disarm ns_xlate_armed AFTER
+				 * compile (block already compiled with s_xl_jit_emit=1!) so the
+				 * interpreter re-run completes cleanly against flat test_ram while
+				 * the translated frame LF1 stays untouched. */
+				if (sc.exp_misses == 0u && (sc.msr & 0x10u))
+					ns_xlate_armed = 0u;
+				uint64_t c0[4] = {}, c1[4] = {};
+				ns_xlate_jit_test_counts(c0);
+				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ns_xlate_jit_test_counts(c1);
+				ns_xlate_armed = 1u;
+				s_lswx_fx.readonly = s_lswx_fx.unmapped = s_lswx_fx.aperture = false;
+				if (c1[0] - c0[0] != sc.exp_misses || c1[3] - c0[3] != sc.exp_slow)
+					fail_lx(sc.name, "miss_or_slow_count_mismatch");
+				if (raw[PPCR_PC / 4] != LCODE + 4u || raw[PPCR_GPR(5) / 4] != 5u)
+					fail_lx(sc.name, "did_not_exit_at_slow_exit");
+				if (sc.is_store && memcmp(LF1, lf1_snap, 4096) != 0)
+					fail_lx(sc.name, "mutated_translated_frame_before_slow_exit");
+			}
+		}
+
+		if (lswx_ok) ++passed; else ++failed;
 	}
 
 	restore_globals();

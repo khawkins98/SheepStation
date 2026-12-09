@@ -13197,6 +13197,51 @@ void powerpc_cpu::execute_store_string(uint32 opcode)
 	increment_pc(4);
 }
 
+#ifdef SHEEPSHAVER
+/* Compile-time observer and flat-RAM predicates shared with the AArch64 JIT's
+ * lswx/stswx lowering (ppc-jit.cpp emit_string_x). Kept outside the
+ * ppc_data_string_fastpath_host #ifdef block (which check_string_fastpath_test.py
+ * extracts verbatim) while mirroring its exact observer and flat-RAM guards. */
+extern "C" bool ns_string_x_observers_active(void)
+{
+	return ns_core99_native_engine_active() ||
+	       NsNkCopyAccessRequested() ||
+	       s_fmc_armed != 0 ||
+	       ns_2043_cdef_armed ||
+	       ns_m18_vm_shadow_active_flag != 0 ||
+	       ns_shadow_access_interp_enabled() ||
+	       ns_ct_on() ||
+	       ns_opcode_test_v0227_data_mmu_scope_active() ||
+	       ns_opcode_test_native_vector_scope_active() ||
+	       ns_lmwo_hook_ppc != 0 ||
+	       sheepmem_data_census_requested() ||
+	       ns_vm_touch_bitmap != nullptr ||
+	       MachineEnvFlag("NS_VM_PAGE_CENSUS_TOUCH") ||
+	       ns_source_route_access_active ||
+	       NsNkCopyDsisrForceAdmitRequested();
+}
+
+extern "C" bool ns_string_x_flat_ram_allowed(void)
+{
+	if (ns_xlate_requested != 0 || ns_xlate_armed != 0)
+		return false;
+	if (g_paged_mmu_active ||
+	    ns_edp_stage6_armed ||
+	    ns_fl_hle_scope != 0 ||
+	    ns_m18_natmem_emu_base != 0 ||
+	    ns_edp_redirect_live_edp != 0 ||
+	    ns_kdp_inforec_alias_live_kdp != 0 ||
+	    ns_irp_redirect_live_irp != 0 ||
+	    ns_s1_low_armed != 0 ||
+	    ns_m18_nk_namespace_installed() != 0 ||
+	    mmio_bus_active != 0 ||
+	    RAMSize <= 0x3000u ||
+	    MMIOApertureSpanInRange(RAMBase, RAMSize))
+		return false;
+	return true;
+}
+#endif
+
 /**
  *	Load Word and Reserve Indexed / Store Word Conditional Indexed
  *
