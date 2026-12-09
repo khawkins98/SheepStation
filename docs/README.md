@@ -20,7 +20,7 @@ records and evidence ledgers live in the private development archive, which is s
 > - **"What does NewSheep / v02.28 / NewWorld / golden / UNMEASURED mean?"** → [`GLOSSARY.md`](GLOSSARY.md).
 > - **"Why is it built this way?"** → [`ARCHITECTURE.md`](ARCHITECTURE.md).
 > - **"How do I contribute?"** → [`../CONTRIBUTING.md`](../CONTRIBUTING.md); agents also read
->   [`../AGENTS.md`](../AGENTS.md).
+>   [`../AGENTS.md`](../AGENTS.md). Building or packaging the app: [`../SheepStation/DEVELOPMENT.md`](../SheepStation/DEVELOPMENT.md).
 > - **"What is the project working on right now?"** → the **RIGHT NOW** box at the top of
 >   [`dev/HANDOFF.md`](dev/HANDOFF.md). It is the single live frontier.
 > - **"Which of these numbers can I actually quote?"** →

@@ -7,7 +7,7 @@
 > historical evidence. Use the private path below for pre-cutover rehearsals.
 
 What the release app is and how it is packaged:
-[SheepStation README, Release app with a built-in engine](../../SheepStation/README.md#release-app-with-a-built-in-engine).
+[SheepStation README, Release app with a built-in engine](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine).
 The release operator prepares the artifact and its identity on a **build Mac**. The tester needs
 a clean Apple Silicon **test Mac** (step 3), the operator's release details, and the universal
 Mac OS 9.2.2 installer image
@@ -37,7 +37,7 @@ the checkout separately with the commands below. Record the public checkout SHA 
 commit. The public import's commit message records the private source SHA for provenance.
 
 Install the [toolchain](../GETTING-STARTED.md#toolchain) and the
-[release packaging prerequisites](../../SheepStation/README.md#release-app-with-a-built-in-engine).
+[release packaging prerequisites](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine).
 The [release build script](../../SheepStation/tools/build-release.sh) needs hfsutils and either
 running Docker for the Retro68 build or `NS_GUEST_TOOLS_LAUNCHER_DIR` pointing to the full cached
 launcher directory. From the repository root in that checkout:
