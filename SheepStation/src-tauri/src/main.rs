@@ -5116,6 +5116,11 @@ fn spawn_vm(
     // PK-14), so the launch inputs for them are not forwarded: an ATI or VM switch would ask a
     // machine without those device models to configure them.
     apply_auto_confirm_repair_env(profile.auto_confirm_repair, &mut resolved_env_vars);
+    apply_disk_transfer_mode_env(
+        profile.machine_target == "newworld" && !newclassic,
+        profile.disk_transfer_mode.as_deref(),
+        &mut resolved_env_vars,
+    )?;
     if !newclassic {
         apply_newworld_graphics_env(
             profile.machine_target == "newworld" && profile.ati_graphics,
@@ -5125,11 +5130,6 @@ fn spawn_vm(
         apply_host_3d_backend_env(
             profile.machine_target == "newworld" && profile.ati_graphics,
             profile.host_3d_backend.as_deref(),
-            &mut resolved_env_vars,
-        )?;
-        apply_disk_transfer_mode_env(
-            profile.machine_target == "newworld",
-            profile.disk_transfer_mode.as_deref(),
             &mut resolved_env_vars,
         )?;
         apply_guest_vm_env(

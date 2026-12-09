@@ -4840,9 +4840,16 @@ static inline bool jit_fp_fused_special(bool subtract, bool negate,
 	return true;
 }
 
+static bool s_fp_slow_test_clobber_x12 = false; /* fixture-only: clobber x12 inside slow exec */
+static uint64_t s_fp_slow_test_calls = 0;
+
 extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
                                       double a, double b, double c)
 {
+	if (__builtin_expect(s_fp_slow_test_clobber_x12, 0)) {
+		++s_fp_slow_test_calls;
+		__asm__ volatile("mov x12, #0" ::: "x12");
+	}
 	uint32_t *fpscr = reinterpret_cast<uint32_t *>(
 		static_cast<uint8_t *>(regs) + PPCR_FPSCR);
 	const bool ni = (*fpscr & 0x4u) != 0;
@@ -4952,34 +4959,37 @@ extern "C" void ns_jit_fp_slow_tramp(void);
 #define NS_JIT_FP_SYM(x) #x
 #endif
 /* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
- * Preserves FP RA (Q16..Q23) and VR RA (Q24..Q31) across the C call so the
- * JIT block continues without flushing registers or exiting. */
+ * Preserves hoisted RSHADOW_MSR (x12), FP RA (Q16..Q23), and VR RA (Q24..Q31)
+ * across the C call so XLATE blocks with >= 2 memory ops continue without
+ * corrupting W12 or flushing registers. */
 __asm__(
 	".text\n"
 	".p2align 4\n"
 	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
 	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
-	"	sub sp, sp, #272\n"
+	"	sub sp, sp, #288\n"
 	"	stp x29, x30, [sp, #0]\n"
-	"	stp q16, q17, [sp, #16]\n"
-	"	stp q18, q19, [sp, #48]\n"
-	"	stp q20, q21, [sp, #80]\n"
-	"	stp q22, q23, [sp, #112]\n"
-	"	stp q24, q25, [sp, #144]\n"
-	"	stp q26, q27, [sp, #176]\n"
-	"	stp q28, q29, [sp, #208]\n"
-	"	stp q30, q31, [sp, #240]\n"
+	"	stp x12, x13, [sp, #16]\n"
+	"	stp q16, q17, [sp, #32]\n"
+	"	stp q18, q19, [sp, #64]\n"
+	"	stp q20, q21, [sp, #96]\n"
+	"	stp q22, q23, [sp, #128]\n"
+	"	stp q24, q25, [sp, #160]\n"
+	"	stp q26, q27, [sp, #192]\n"
+	"	stp q28, q29, [sp, #224]\n"
+	"	stp q30, q31, [sp, #256]\n"
 	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
-	"	ldp q16, q17, [sp, #16]\n"
-	"	ldp q18, q19, [sp, #48]\n"
-	"	ldp q20, q21, [sp, #80]\n"
-	"	ldp q22, q23, [sp, #112]\n"
-	"	ldp q24, q25, [sp, #144]\n"
-	"	ldp q26, q27, [sp, #176]\n"
-	"	ldp q28, q29, [sp, #208]\n"
-	"	ldp q30, q31, [sp, #240]\n"
+	"	ldp q16, q17, [sp, #32]\n"
+	"	ldp q18, q19, [sp, #64]\n"
+	"	ldp q20, q21, [sp, #96]\n"
+	"	ldp q22, q23, [sp, #128]\n"
+	"	ldp q24, q25, [sp, #160]\n"
+	"	ldp q26, q27, [sp, #192]\n"
+	"	ldp q28, q29, [sp, #224]\n"
+	"	ldp q30, q31, [sp, #256]\n"
+	"	ldp x12, x13, [sp, #16]\n"
 	"	ldp x29, x30, [sp, #0]\n"
-	"	add sp, sp, #272\n"
+	"	add sp, sp, #288\n"
 	"	ret\n");
 #undef NS_JIT_FP_SYM
 
@@ -5856,8 +5866,8 @@ static inline bool ns_dr0_keep_compact_enabled(void)
 /* #3174 Direction 2 Stage 1: block-level W12 MSR hoist on the XLATE fast-hit path
  * (NS_JIT_MSR_HOIST, default ON, =0 opts out).  No JIT-compiled PPC instruction
  * mutates PPCR_MSR mid-block (mtmsr/rfi/sc/taken-trap all exit), X12/W12 is unused
- * by RA and all emitters, and ns_xlate_jit_miss_stub / lay_mmio_thunk / fptb preserve
- * x12.  For blocks with >= 2 memory ops, load W12 once after chain_entry_start + poll
+ * by RA and all emitters, and ns_xlate_jit_miss_stub / lay_mmio_thunk / fptb /
+ * ns_jit_fp_slow_tramp preserve x12.  For blocks with >= 2 memory ops, load W12 once after chain_entry_start + poll
  * + pre-body observers (before insn_code_offset[0]) so ABI, chained, and intra-block
  * paths all see fresh MSR; reload W12 on emit_emulop_fline_bridge unhandled fallthrough.
  * NOT established: blocks with < 2 memory ops (no hoist, zero extra insns), nor when

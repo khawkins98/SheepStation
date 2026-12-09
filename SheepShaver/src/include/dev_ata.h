@@ -408,6 +408,15 @@ extern int AtaAtapiDmaActive(const AtaDevice *d);
 // (0xC8-0xCB) through the KeyLargo ATA DBDMA channel. Unset or "0" is
 // byte-identical to PIO-only fixed disks.
 #define ATA_ENV_DISK_DMA "NS_M18_ATA_DISK_DMA"
+#define ATA_DISK_DMA_DEFAULT 0
+/* Single source of truth for NS_M18_ATA_DISK_DMA policy shared by dev_ata.cpp
+ * and openfirmware_ci.cpp (header-only so standalone OF-CI tests need no link
+ * dependency on dev_ata.cpp). Only "1" or (when ATA_DISK_DMA_DEFAULT != 0)
+ * unset enables fixed-disk MWDMA; "0" and unrecognized values stay off. */
+static inline bool AtaDiskDmaEnvEnabled(const char *e)
+{
+	return e ? (e[0] == '1' && e[1] == '\0') : (ATA_DISK_DMA_DEFAULT != 0);
+}
 extern bool AtaDiskDmaRequested(void);
 extern void AtaSetDiskDma(AtaDevice *d, bool on);
 extern int AtaDiskDmaActive(const AtaDevice *d);

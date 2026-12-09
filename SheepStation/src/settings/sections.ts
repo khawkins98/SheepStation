@@ -955,7 +955,7 @@ export function renderSettingsSectionContent(
         <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>
           ${renderCpuClockControls(getPref("cpuclock"), isRunning)}
         </fieldset>`, "advanced-cpu-clock")}
-      ${isNewWorld ? settingsEditorGroup("Storage bus", `
+      ${isNewWorld && !isNewClassic ? settingsEditorGroup("Storage bus", `
         <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>
           ${renderDiskTransferModeControls(vm.disk_transfer_mode, isRunning)}
         </fieldset>`, "advanced-disk-transfer-mode") : ""}

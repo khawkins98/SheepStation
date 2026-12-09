@@ -741,6 +741,45 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				} else {
 					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=msr-hoist/early-return-clear PASS\n");
 				}
+#if !PPC_ENABLE_FPU_EXCEPTIONS
+				/* Case F: mid-block ns_jit_fp_slow_tramp call between two hoisted XLATE
+				 * loads must preserve W12 (RSHADOW_MSR) even when ns_jit_fp_slow_exec
+				 * actively clobbers x12. */
+				{
+					const uint32_t CODE_FP = CODE + 0x80u;
+					put(CODE_FP,       D(32, 3, 4, 0));       /* lwz r3,0(r4) */
+					put(CODE_FP + 4u,  0xFC22182Au);          /* fadd f1,f2,f3 (Rc=0) */
+					put(CODE_FP + 8u,  D(32, 6, 4, 4));       /* lwz r6,4(r4) */
+					put(CODE_FP + 12u, 0x48000000u | 0x100u); /* b +0x100 */
+					ppc_jit_aarch64_flush();
+					ppc_jit_block fpb = {};
+					ppc_jit_aarch64_xlate_prepare(CODE_FP, (CODE_FP & 0xfffff000u) | 1u, host_of + (CODE_FP & 0xfffff000u));
+					const bool fpok = ppc_jit_aarch64_compile(CODE_FP, ram, size, &fpb) && fpb.code;
+					ppc_jit_aarch64_xlate_done(CODE_FP, (CODE_FP & 0xfffff000u) | 1u);
+					memset(raw, 0, PPCR_MSR);
+					raw[PPCR_GPR(4) / 4] = P + 0x100u;
+					raw[PPCR_PC / 4] = CODE_FP;
+					raw[PPCR_MSR / 4] = MSR_BASE;
+					/* +Inf + (-Inf) = NaN -> guaranteed to enter ns_jit_fp_slow_tramp. */
+					const uint64_t pos_inf = UINT64_C(0x7ff0000000000000);
+					const uint64_t neg_inf = UINT64_C(0xfff0000000000000);
+					memcpy((uint8_t *)regs + PPCR_FPR(2), &pos_inf, sizeof(pos_inf));
+					memcpy((uint8_t *)regs + PPCR_FPR(3), &neg_inf, sizeof(neg_inf));
+					const uint64_t c0 = s_fp_slow_test_calls;
+					s_fp_slow_test_clobber_x12 = true;
+					if (fpok) ((ppc_jit_entry_fn)(void *)fpb.code)(regs);
+					s_fp_slow_test_clobber_x12 = false;
+					const bool fp_called = !jit_scalar_fp_enabled() || (s_fp_slow_test_calls > c0);
+					if (!fpok || !fp_called || raw[PPCR_GPR(3) / 4] != want_w0 || raw[PPCR_GPR(6) / 4] != want_w1) {
+						mh_ok = false;
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=msr-hoist/fp-slow-tramp fpok=%d calls=%llu got=%08x,%08x want=%08x,%08x\n",
+						        fpok ? 1 : 0, (unsigned long long)(s_fp_slow_test_calls - c0),
+						        raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(6) / 4], want_w0, want_w1);
+					} else {
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=msr-hoist/fp-slow-tramp PASS\n");
+					}
+				}
+#endif
 				/* #3174 ARM64 B imm26 reachability helper: [-128 MiB, +128 MiB - 4], 4-byte aligned,
 				 * ptrdiff_t-safe (no 32-bit wrap at >= 2 GiB).  Anchor base_addr through volatile
 				 * integer arithmetic (no out-of-object pointer arithmetic UB and no -O2 constant

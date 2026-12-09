@@ -427,28 +427,29 @@ void AtaSetAtapiDma(AtaDevice *d, bool on)
 	d->atapi.dma_capable = d->atapi_dma;
 }
 
-// NS_M18_ATA_DISK_DMA (default OFF): "1" = fixed-disk Multiword DMA 0-2 on;
-// unset or "0" = PIO only (byte-identical default). Anything else is refused
-// with a receipt and stays off. The receipt prints once per process.
+// NS_M18_ATA_DISK_DMA (default ATA_DISK_DMA_DEFAULT in dev_ata.h; shared with
+// openfirmware_ci.cpp ofci_ata_disk_dma_on()): "1" = fixed-disk Multiword DMA
+// 0-2 on; "0" = PIO only; unset follows ATA_DISK_DMA_DEFAULT. Anything else is
+// refused with a receipt and stays off. The receipt prints once per process.
 static bool disk_dma_from_env()
 {
 	static int printed = 0;
 	const char *e = getenv(ATA_ENV_DISK_DMA);
-	bool on = false;
+	bool on = AtaDiskDmaEnvEnabled(e);
 	const char *how = "default";
-	if (!e) { on = false; }
-	else if (strcmp(e, "1") == 0) { on = true; how = "1"; }
-	else if (strcmp(e, "0") == 0) { on = false; how = "0"; }
-	else { on = false; how = NULL; }
+	if (!e) { how = "default"; }
+	else if (strcmp(e, "1") == 0) { how = "1"; }
+	else if (strcmp(e, "0") == 0) { how = "0"; }
+	else { how = NULL; }
 	if (!printed && (!how || on)) {
 		printed = 1;
 		if (!how)
 			fprintf(stderr, "[ATA-DISK-DMA] REFUSED " ATA_ENV_DISK_DMA "=%s "
 			        "(want unset, 0 or 1); PIO only\n", e);
 		else if (on)
-			fprintf(stderr, "[ATA-DISK-DMA] on source=" ATA_ENV_DISK_DMA "=1: "
+			fprintf(stderr, "[ATA-DISK-DMA] on source=" ATA_ENV_DISK_DMA "=%s: "
 			        "fixed disk advertises MWDMA0-2; READ/WRITE DMA (0xC8-0xCB) "
-			        "moves data through the ATA DBDMA channel\n");
+			        "moves data through the ATA DBDMA channel\n", how);
 	}
 	return on;
 }
@@ -560,15 +561,21 @@ void AtaFlushPendingWrites(AtaDevice *d)
 	flush_pending_write_batch(d);
 }
 
+static void cancel_slave_disk_dma(AtaDevice *d)
+{
+	if (d->dma_active && d->dma_dev == 1) {
+		cancel_disk_dma(d);
+		d->cur_cmd = 0;
+		d->sectors_left = 0;
+		d->status &= (uint8_t)~ATA_SR_DRQ;
+	}
+}
+
 void AtaBindSlaveBackend(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d) return;
 	flush_pending_write_batch(d);
-	if (d->dma_active) {
-		cancel_disk_dma(d);
-		d->cur_cmd = 0;
-		d->sectors_left = 0;
-	}
+	cancel_slave_disk_dma(d);
 	d->slave_backend = {};
 	d->slave_present = backend && backend->read_sector;
 	if (d->slave_present) d->slave_backend = *backend;
@@ -578,11 +585,7 @@ void AtaConfigureRemovableSlave(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d) return;
 	flush_pending_write_batch(d);
-	if (d->dma_active) {
-		cancel_disk_dma(d);
-		d->cur_cmd = 0;
-		d->sectors_left = 0;
-	}
+	cancel_slave_disk_dma(d);
 	// The drive remains a populated ATA target after eject. Conflating device
 	// presence with medium presence makes the next IDENTIFY look like an absent
 	// slave and prevents an OS from noticing a later insertion.
@@ -597,11 +600,7 @@ void AtaSetRemovableSlaveMedia(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d || !d->slave_removable) return;
 	flush_pending_write_batch(d);
-	if (d->dma_active) {
-		cancel_disk_dma(d);
-		d->cur_cmd = 0;
-		d->sectors_left = 0;
-	}
+	cancel_slave_disk_dma(d);
 	d->slave_backend = {};
 	d->slave_media_present = backend && backend->read_sector;
 	if (d->slave_media_present) d->slave_backend = *backend;
@@ -1933,12 +1932,12 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 		break;
 	case ATA_CMD_READ_DMA:
 	case ATA_CMD_READ_DMA_NORET:
-		if (d->disk_dma) cmd_read_dma(d, cmd);
+		if (d->disk_dma && !removable_slave_selected(d)) cmd_read_dma(d, cmd);
 		else goto unsupported_ata_command;
 		break;
 	case ATA_CMD_WRITE_DMA:
 	case ATA_CMD_WRITE_DMA_NORET:
-		if (d->disk_dma) cmd_write_dma(d, cmd);
+		if (d->disk_dma && !removable_slave_selected(d)) cmd_write_dma(d, cmd);
 		else goto unsupported_ata_command;
 		break;
 	case ATA_CMD_INIT_PARAMS:

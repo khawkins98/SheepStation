@@ -436,10 +436,12 @@ saved-state return are tracked in [WP3](https://github.com/khawkins98/NewSheep/i
 and [WP4](https://github.com/khawkins98/NewSheep/issues/3117).
 See the [final evidence](https://github.com/khawkins98/NewSheep/issues/3129).
 
-Building on that semantic contract, the AArch64 JIT lowers 21 non-record (`Rc==0`) scalar FP forms
-across opcodes 59 and 63 directly to ARM64 FP instructions (`NS_JIT_SCALAR_FP=0` rollback) while
-routing non-RN rounding, NaN/subnormal edge cases, and exception-summary updates through cold
-trampoline `ns_jit_fp_slow_tramp` (preserving `Q16..Q31`). Alongside scalar FP, the JIT lowers 14
+Building on that semantic contract, when compiled without `PPC_ENABLE_FPU_EXCEPTIONS` the AArch64
+JIT lowers 21 non-record (`Rc==0`) scalar FP forms across opcodes 59 and 63 directly to ARM64 FP
+instructions (`NS_JIT_SCALAR_FP=0` rollback) using the host's live `FPCR.RMode` for all four
+rounding modes while routing subnormal/Inf/NaN/non-binary32 fused edge cases, `FPSCR[NI]`
+subnormal flushing, and `FPSCR[FPRF]` updates through cold trampoline `ns_jit_fp_slow_tramp`
+(preserving hoisted `RSHADOW_MSR` in `x12` plus `Q16..Q31`). Alongside scalar FP, the JIT lowers 14
 additional AltiVec forms to NEON (including saturating arithmetic, pack, and horizontal-sum ops
 preserving sticky `VSCR[SAT]` via `emit_vscr_set_sat_if_v3_nonzero()`), caches up to 8 AltiVec VRs
 intra-block in `V24..V31` (`NS_JIT_VR_RA=0`), and routes RAM-target `bcctr` indirect branches

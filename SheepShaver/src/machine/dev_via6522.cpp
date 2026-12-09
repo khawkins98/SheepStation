@@ -74,10 +74,13 @@ static void via_sr_order_record(VIA6522 *v, uint8_t event, uint8_t before,
 	record->value = value;
 }
 
+static bool via_trace_on();
+
 void VIAReset(VIA6522 *v, uint32_t base, uint64_t (*now)(void *), void *opaque)
 {
 	memset(v, 0, sizeof(*v));
 	v->base = base; v->now_ticks = now; v->clock_opaque = opaque;
+	(void)via_trace_on();
 }
 
 void VIABindScheduler(VIA6522 *v, EventScheduler *sched,

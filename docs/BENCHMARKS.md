@@ -607,7 +607,8 @@ parity receipts live in [`dev/MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WOR
 |---|---:|---:|---:|---:|---|
 | Pre-optimization control (`control-all`) | 89.92M | 159.23B | `4.71 s` | `7.41–8.06 s` | Byte-identical (`396,520 B`) |
 | Native JIT + 900 MHz + MMIO trims (default PIO) | 6.87–7.88M (`35–36k`) | 105.82–108.32B | `2.46–2.63 s` | `4.30–4.92 s` | Byte-identical |
-| Native JIT + opt-in fixed-disk MWDMA (`NS_M18_ATA_DISK_DMA=1`) | **5.23–5.26M (`36k`)** | **89.62–90.06B** | **`1.25 s`** *(quiet host)* / `2.31–2.39 s` | **`3.09–3.72 s`** *(quiet host)* | **Byte-identical (HFS+ verified)** |
+| Disk-DMA prototype (`abe2871f`, `NS_M18_ATA_DISK_DMA=1`, quiet host load `1.72`) | 11.08M (`5.57M`) | 91.27B | **`1.25 s`** | **`3.09–3.72 s`** | Byte-identical |
+| Stage 4 combined (`39e798bd`, `NS_M18_ATA_DISK_DMA=1`, loaded host) | **5.23–5.26M (`36k`)** | **89.62–90.06B** | `2.31–2.39 s` | `4.62–5.39 s` | **Byte-identical (HFS+ verified)** |
 | QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `4.48 s` | `6.20–6.64 s` | Reference (`d1c755a6...`) |
 
 Fixed-disk MWDMA cut ATA MMIO reads by **-99.98%** (`9.99M` → `1,918–1,966`) and eliminated ~39.3k
@@ -622,4 +623,5 @@ retired instructions.
 | **iTunes 2.0.4** — Native JIT (default PIO disk + ATAPI DMA) | 1.94–1.98M | 59.65–60.19B (**`2.51–2.56 s`**) | **`3.73–4.31 s`** | Byte-identical |
 | **iTunes 2.0.4** — Shared-bus `NS_M18_ATA_DISK_DMA=1` + `NS_M18_ATAPI_DMA=1` | **1.81M** | **58.85B** (`2.58 s`) | `3.79–4.37 s` (`63.9 MB` DBDMA, `0` errors) | Byte-identical |
 | **iTunes 2.0.4** — QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `11.34–11.66 s` (`~2.7×` slower) | `603,433 B`, PCM `SNR=55.27 dB` vs. SS |
-| **Fractal Carbon 1.3** — AltiVec off → Native JIT | `2.49M` | `94.63B` | `10.9–11.0 s` → **`2.2 s` (`6,089.7 MegaFlops`)** | Exact canvas (`bcbc5cad...`) |
+| **Fractal Carbon 1.3** — AltiVec off → Stage 2 JIT (`4f479902`) | `2.49M` | `94.63B` | `10.9–11.0 s` → `2.3 s` (`5,744.2 MegaFlops`) | Exact canvas (`bcbc5cad...`) |
+| **Fractal Carbon 1.3** — Stage 3 JIT (`0c4425c0`) | unmeasured | unmeasured | **`2.2 s` (`6,089.7 MegaFlops`)** | Exact canvas (`bcbc5cad...`) |

@@ -15732,9 +15732,34 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 	return 0;
 }
 
+struct AtaDbdmaLockedOp {
+	void *opaque;
+	uint32_t addr;
+	unsigned size;
+	uint64_t value;
+	bool write;
+};
+
+static void ata_dbdma_under_ata_lock(void *ctx)
+{
+	AtaDbdmaLockedOp *op = (AtaDbdmaLockedOp *)ctx;
+	if (op->write)
+		DbdmaWrite(op->opaque, op->addr, op->size, op->value);
+	else
+		op->value = DbdmaRead(op->opaque, op->addr, op->size);
+}
+
 static uint64_t ata_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
 {
-	const uint64_t value = DbdmaRead(opaque, addr, size);
+	/* Serialize DBDMA register/transfer activity with ATA_CORE99_BASE so RPC
+	 * optical swaps, phase capture, and taskfile writes (which invoke
+	 * nw_ata_dma_kick under ATA_CORE99_BASE) cannot race ata_dbdma_transfer.
+	 * Global lock order is strictly DBDMA_ATA_CORE99_BASE -> ATA_CORE99_BASE
+	 * -> OPENPIC_CORE99_BASE; ATA_CORE99_BASE holders never lock DBDMA. */
+	AtaDbdmaLockedOp op = { opaque, addr, size, 0, false };
+	if (!ata_on || !MMIOBusWithRegion(ATA_CORE99_BASE, ata_dbdma_under_ata_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	const uint64_t value = op.value;
 	unsigned n;
 	if (ata_trace_take(&n))
 		fprintf(stderr, "[ATA-TRACE] #%u R dbdma+%02x size=%u -> %08llx pc=%08x\n",
@@ -15745,7 +15770,9 @@ static uint64_t ata_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
 
 static void ata_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 {
-	DbdmaWrite(opaque, addr, size, value);
+	AtaDbdmaLockedOp op = { opaque, addr, size, value, true };
+	if (!ata_on || !MMIOBusWithRegion(ATA_CORE99_BASE, ata_dbdma_under_ata_lock, &op))
+		DbdmaWrite(opaque, addr, size, value);
 	unsigned n;
 	if (ata_trace_take(&n))
 		fprintf(stderr, "[ATA-TRACE] #%u W dbdma+%02x size=%u val=%08llx pc=%08x\n",
@@ -20812,7 +20839,14 @@ int main(int argc, char **argv)
 
 		// #3161: PIC/ATA/ATAPI/VIA diagnostics read exact access-time guest PC via
 		// ns_device_access_guest_pc() (mmio_access_pc.h) without arming any dispatch
-		// observer bit, keeping the JIT inline jump cache LIVE.
+		// observer bit, keeping the JIT inline jump cache LIVE. Prime all env-gated
+		// 16-bit PC consumers before the CPU starts so the very first 16-bit direct
+		// MMIO access pushes access PC when any trace/ring is armed.
+		(void)pic_trace_on();
+		(void)ata_trace_limit();
+		(void)ata_cmd_ring_enabled();
+		(void)ata_access_ring_enabled();
+		(void)atapi_trace_limit();
 
 		// NS_JIT_VERIFY replays blocks; device reads are side-effecting (clear-on-read,
 		// FIFO-pop) and must never be double-executed (MACHINE-LAYER-PLAN §2b). Hard incompat.

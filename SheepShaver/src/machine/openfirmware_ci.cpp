@@ -36,6 +36,7 @@
 #include "machine_profile.h"     /* S40 stage-1: MachineProfileIsNewWorld() */
 #include "dev_pci_config.h"      /* #331 measured ATI identity probe */
 #include "dev_gmac.h"            /* #2670 GMAC station address shared with the model */
+#include "dev_ata.h"             /* ATA_ENV_DISK_DMA / AtaDiskDmaEnvEnabled (header-only) */
 #include "s40_min_ndrv.h"        /* S40 stage-1: minimal CFM PEF 'ndrv' blob */
 #include "ofci_claim_epoch_observer.h"
 
@@ -572,10 +573,8 @@ static bool ofci_atapi_dma_on(void)
 }
 static bool ofci_ata_disk_dma_on(void)
 {
-	const char *e = getenv("NS_M18_ATA_DISK_DMA");
-	/* Default off; must agree with dev_ata.cpp disk_dma_from_env().
-	 * Only an explicit "1" is on; unset, "0" and refused values stay off. */
-	return e && strcmp(e, "1") == 0;
+	/* Shares ATA_DISK_DMA_DEFAULT and parsing with dev_ata.cpp disk_dma_from_env(). */
+	return AtaDiskDmaEnvEnabled(getenv(ATA_ENV_DISK_DMA));
 }
 static const uint8_t CELL_TWO_IC[4]  = {0,0,0,2};   /* #interrupt-cells = 2 */
 static const uint8_t CELL_ZERO_IC[4] = {0,0,0,0};   /* #address-cells   = 0 */

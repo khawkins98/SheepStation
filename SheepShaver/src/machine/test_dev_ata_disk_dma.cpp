@@ -746,6 +746,58 @@ static void test_shared_bus_ata_and_atapi_alternation(void)
 	CHECK(strstr(stats, " disk_dma=on mwdma=2/-1 read_dma=2 write_dma=1 ") != NULL);
 }
 
+static void test_slave_hotswap_and_removable_dma_gates(void)
+{
+	setup_disk(true);
+	// 1. Slave rebind/eject/insert must NOT cancel an in-flight master DMA transfer.
+	issue_lba_cmd(0, 4, ATA_CMD_READ_DMA);
+	CHECK(AtaDiskDmaActive(&g_dev) == 1 && g_dev.dma_dev == 0);
+	AtaBackend slave_be = {};
+	slave_be.opaque = g_slave_disk;
+	slave_be.total_sectors = 64u;
+	slave_be.read_sector = disk_read;
+	slave_be.write_sector = disk_write;
+	AtaBindSlaveBackend(&g_dev, &slave_be);
+	CHECK(AtaDiskDmaActive(&g_dev) == 1 && g_dev.dma_dev == 0);
+	AtaConfigureRemovableSlave(&g_dev, &slave_be);
+	CHECK(AtaDiskDmaActive(&g_dev) == 1 && g_dev.dma_dev == 0);
+	AtaSetRemovableSlaveMedia(&g_dev, NULL);
+	CHECK(AtaDiskDmaActive(&g_dev) == 1 && g_dev.dma_dev == 0);
+
+	// 2. Fixed slave DMA transfer IS cancelled by slave rebind, clearing DRQ.
+	setup_disk(true);
+	AtaBindSlaveBackend(&g_dev, &slave_be);
+	wr8(ATA_REG_SECCOUNT, 4);
+	wr8(ATA_REG_LBA_LOW, 0);
+	wr8(ATA_REG_LBA_MID, 0);
+	wr8(ATA_REG_LBA_HIGH, 0);
+	wr8(ATA_REG_DEVICE, ATA_DEV_LBA | ATA_DEV_DRV);
+	wr8(ATA_REG_COMMAND, ATA_CMD_READ_DMA);
+	CHECK(AtaDiskDmaActive(&g_dev) == 1 && g_dev.dma_dev == 1);
+	CHECK((rd8(ATA_REG_ALTSTATUS) & ATA_SR_DRQ) != 0);
+	AtaBindSlaveBackend(&g_dev, NULL);
+	CHECK(AtaDiskDmaActive(&g_dev) == 0);
+	CHECK((rd8(ATA_REG_ALTSTATUS) & ATA_SR_DRQ) == 0);
+
+	// 3. Removable slave refuses READ DMA and WRITE DMA with ERR|ABRT even when disk_dma=1.
+	setup_disk(true);
+	AtaConfigureRemovableSlave(&g_dev, &slave_be);
+	wr8(ATA_REG_SECCOUNT, 1);
+	wr8(ATA_REG_LBA_LOW, 0);
+	wr8(ATA_REG_LBA_MID, 0);
+	wr8(ATA_REG_LBA_HIGH, 0);
+	wr8(ATA_REG_DEVICE, ATA_DEV_LBA | ATA_DEV_DRV);
+	wr8(ATA_REG_COMMAND, ATA_CMD_READ_DMA);
+	CHECK((rd8(ATA_REG_STATUS) & ATA_SR_ERR) != 0 && rd8(ATA_REG_ERROR) == ATA_ER_ABRT);
+	CHECK(AtaDiskDmaActive(&g_dev) == 0);
+
+	wr8(ATA_REG_SECCOUNT, 1);
+	wr8(ATA_REG_DEVICE, ATA_DEV_LBA | ATA_DEV_DRV);
+	wr8(ATA_REG_COMMAND, ATA_CMD_WRITE_DMA);
+	CHECK((rd8(ATA_REG_STATUS) & ATA_SR_ERR) != 0 && rd8(ATA_REG_ERROR) == ATA_ER_ABRT);
+	CHECK(AtaDiskDmaActive(&g_dev) == 0);
+}
+
 int main()
 {
 	test_flag_off_parity();
@@ -757,6 +809,7 @@ int main()
 	test_error_paths();
 	test_file_backend_256_sector_roundtrip();
 	test_shared_bus_ata_and_atapi_alternation();
+	test_slave_hotswap_and_removable_dma_gates();
 	printf("test_dev_ata_disk_dma: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }
