@@ -318,4 +318,34 @@ for mname, want_fail in (
     assert f'[JIT-XLFH-SELFTEST] FAIL case={want_fail}' in text_m and '[JIT-XLFH-SELFTEST] FAIL\n' in text_m, (mname, want_fail, text_m[-2000:])
     print(f'xlate-fast-hit seq-coalesce mutant {mname}: RED as required ({want_fail})')
 print(f'xlate-fast-hit seq-coalesce: PASS (default armed=1 runs={sq_on.group(2)} ops_saved={sq_on.group(3)} update_pairs={sq_on.group(4)}, =0 armed=0)')
+
+# 9. #15: out-of-line legacy base selection stub (NS_JIT_XLATE_OOL_LEGACY, default on; =0 opts out)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_OOL_LEGACY': '0'}, '0'), ({'NS_JIT_XLATE_OOL_LEGACY': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-OOL-LEGACY] armed={want} (NS_JIT_XLATE_OOL_LEGACY, #15; {src_word})' in t, (env, t[-2000:])
+    assert f'ool_legacy={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+ool_on = re.search(r'\[JIT-XLFH-SELFTEST\] ool_legacy armed=(\d+) sites=(\d+) bl=(\d+) blr=(\d+) refused=(\d+) stub_words=(\d+)', fx_text)
+assert ool_on and ool_on.group(1) == '1' and int(ool_on.group(2)) > 0 and int(ool_on.group(3)) > 0 and int(ool_on.group(4)) >= 4 and int(ool_on.group(6)) > 0, (ool_on and ool_on.groups())
+for c in (
+    'ool-legacy/vm-shadow-and-regs',
+    'ool-legacy/edp-redirect',
+    'ool-legacy/s1-lowmem-view',
+    'ool-legacy/far-blr-and-e2e-edp',
+):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_ool_off, text_ool_off = run({'NS_JIT_XLATE_OOL_LEGACY': '0'})
+(out / 'ool-legacy-off.log').write_text(text_ool_off)
+m_ool_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_ool_off)
+ool_off = re.search(r'\[JIT-XLFH-SELFTEST\] ool_legacy armed=(\d+) sites=(\d+) bl=(\d+) blr=(\d+) refused=(\d+) stub_words=(\d+)', text_ool_off)
+fh_ool_off = re.search(r'\[JIT-XLFH-SELFTEST\] sites fast=(\d+) adrp=(\d+) abs_table=(\d+) bytes_per_site=([\d.]+)', text_ool_off)
+assert rc_ool_off == 0 and m_ool_off and m_ool_off.group(1) == m_ool_off.group(2) and m_ool_off.group(3) == '0', (rc_ool_off, text_ool_off[-2000:])
+assert ool_off and ool_off.group(1) == '0' and ool_off.group(2) == '0', (ool_off and ool_off.groups())
+assert fh_ool_off and float(fh.group(4)) < float(fh_ool_off.group(4)) - 50.0, (fh.group(4), fh_ool_off and fh_ool_off.group(4))
+print(f'xlate-fast-hit ool-legacy: PASS (default armed=1 sites={ool_on.group(2)} bl={ool_on.group(3)} blr={ool_on.group(4)} '
+      f'stub_words={ool_on.group(6)} bytes/site {fh.group(4)} vs inline {fh_ool_off.group(4)}, =0 armed=0)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')
