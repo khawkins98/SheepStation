@@ -5484,13 +5484,18 @@ static bool pm4_execute_2d_hostdata(AtiRage128ProbeDevice *d, uint32_t cursor,
 			return true;
 		}
 		d->pm4_default_hostdata_accepted++;
-		d->pm4_default_hostdata_readback_packets++;
-		d->pm4_default_hostdata_bytes_compared += result.bytes_compared;
-		d->pm4_default_hostdata_bytes_changed += result.bytes_changed;
-		d->pm4_default_hostdata_mismatched_bytes += result.mismatched_bytes;
-		d->pm4_default_hostdata_expected_hash = result.expected_hash;
-		d->pm4_default_hostdata_before_hash = result.before_hash;
-		d->pm4_default_hostdata_after_hash = result.after_hash;
+		if (result.bytes_compared != 0u) {
+			/* Only record readback telemetry when the sink actually measured
+			 * readback bytes (e.g. NS_M18_RAGE128PS_HOSTDATA_READBACK or
+			 * pixel ledger armed); skipped readback stays 0, never fabricated. */
+			d->pm4_default_hostdata_readback_packets++;
+			d->pm4_default_hostdata_bytes_compared += result.bytes_compared;
+			d->pm4_default_hostdata_bytes_changed += result.bytes_changed;
+			d->pm4_default_hostdata_mismatched_bytes += result.mismatched_bytes;
+			d->pm4_default_hostdata_expected_hash = result.expected_hash;
+			d->pm4_default_hostdata_before_hash = result.before_hash;
+			d->pm4_default_hostdata_after_hash = result.after_hash;
+		}
 		d->pm4_2d_hostdata_accepted++;
 		if (dst_pitch_pixels != 640u || bytes_per_pixel == 1u ||
 		    raster_word_count != expected_words)

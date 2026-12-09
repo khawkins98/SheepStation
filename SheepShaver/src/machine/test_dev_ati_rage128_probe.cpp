@@ -2578,6 +2578,46 @@ static void test_ati_2d_fastpaths_and_gart_cache(void)
 	CHECK(gd.pm4_hostdata94_general_overflow == 1u);
 	CHECK(gd.pm4_hostdata94_layout_sample_overflow == 1u);
 	CHECK(gm.read_calls < 64u);
+
+	/* 5. Honest default_hostdata readback accounting: when the sink skips
+	 *    readback (bytes_compared == 0), accepted increments while
+	 *    readback_packets and hashes remain untouched (zero / previous). */
+	auto noreadback_default_hostdata = [](void *opaque, uint32_t, uint32_t,
+	    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+	    uint32_t, uint8_t, const uint32_t *, uint32_t, uint8_t,
+	    AtiRage128DefaultHostdataResult *result) -> bool {
+		uint32_t *calls = (uint32_t *)opaque;
+		(*calls)++;
+		if (result != NULL)
+			memset(result, 0, sizeof(*result));
+		return true;
+	};
+	uint32_t noreadback_calls = 0u;
+	gd.pm4_dp_datatype_valid = true;
+	gd.pm4_dp_datatype = ATI_RAGE128_HOST_BIG_ENDIAN_EN;
+	gd.pm4_dp_datatype_provenance = ATI_RAGE128_DP_DATATYPE_TYPE0;
+	AtiRage128ProbeBindDefaultHostdata(&gd, true, noreadback_default_hostdata,
+	                                   &noreadback_calls);
+	/* 4x4x32 default-destination HOSTDATA (9 setup + 16 raster = 25 words + 1 NOP = 26). */
+	const uint32_t hd_pkt[10] = {
+	    0xc0179400u, /* 25 words: count = 23 */
+	    0x73cc36f8u, 0x00000000u, 0x01df027fu, 0u, 0u,
+	    0x00040004u, 0x00040004u, 16u, 0u
+	};
+	for (uint32_t i = 0u; i < 9u; ++i)
+		large_mock_write_le32(&gm, physA + i * 4u, hd_pkt[i]);
+	for (uint32_t i = 0u; i < 16u; ++i)
+		large_mock_write_le32(&gm, physA + (9u + i) * 4u, 0x00112233u);
+	large_mock_write_le32(&gm, physA + 25u * 4u, 0x80000000u);
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(26u));
+	CHECK(noreadback_calls == 1u);
+	CHECK(gd.pm4_default_hostdata_accepted == 1u);
+	CHECK(gd.pm4_default_hostdata_readback_packets == 0u);
+	CHECK(gd.pm4_default_hostdata_bytes_compared == 0u);
+	CHECK(gd.pm4_default_hostdata_expected_hash == 0u);
+	CHECK(gd.pm4_default_hostdata_after_hash == 0u);
 }
 
 int main(void)

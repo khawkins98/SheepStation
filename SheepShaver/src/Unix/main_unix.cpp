@@ -10450,12 +10450,13 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
+	const uint32_t fill_color = color & 0x00ffffffu;
 	const uint64_t total_pixels = (uint64_t)width * height;
 	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
-		ati_r128_fill_span(dst, (uint32_t)total_pixels, 4u, color);
+		ati_r128_fill_span(dst, (uint32_t)total_pixels, 4u, fill_color);
 	} else {
 		for (uint32_t row = 0; row < height; ++row)
-			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width, 4u, color);
+			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width, 4u, fill_color);
 	}
 	pixel_ledger.accepted();
 	return true;
