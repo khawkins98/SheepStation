@@ -35,7 +35,7 @@ records and evidence ledgers live in the private development archive, which is s
 | [`docs/dev/`](dev/HANDOFF.md) | **Contributor and agent docs**: live frontier, machine context, process rules, falsification ledger, test and media runbooks, release receipts. |
 | `docs/newworld-boot/` | **NewWorld ROM and boot reference**: address codex, supported ROMs, boot-pairing matrix, current NVRAM contracts, Finder boot recipes, memory and execution maps. |
 | `docs/planning/` | **Standing design contracts and decisions**: machine layer, Epicycle decision, CPU dispatch and contract work, oracle strategy, assets and tooling, poke ledger, gate policy. |
-| `docs/assets/` | **Documentation media**: screenshots and figures (for example the Speedometer charts in [`BENCHMARKS.md`](BENCHMARKS.md)). |
+| `docs/assets/` | **Documentation media**: screenshots and figures (for example the Speedometer charts in [`BENCHMARKS.md`](BENCHMARKS.md)). New media goes on the [media host](../CONTRIBUTING.md#media-host-for-images-and-clips) instead of being committed. |
 
 ## Public and architectural docs (`docs/` root)
 

@@ -866,6 +866,47 @@ int main()
 	test_err_receipt_2524();
 	test_data_check_receipt_2524();
 
+	// =====================================================================
+	// P. Read-only CD file backend 512-byte tail zero-padding
+	// =====================================================================
+	{
+		char path[] = "/tmp/test_atapi_tail512_XXXXXX";
+		int fd = mkstemp(path);
+		CHECK(fd >= 0);
+		uint8_t img[3072];
+		for (size_t i = 0; i < sizeof(img); i++) img[i] = (uint8_t)(0x40u + (i & 0x3fu));
+		CHECK(write(fd, img, sizeof(img)) == (ssize_t)sizeof(img));
+		close(fd);
+
+		AtapiErrReceiptResetForTest();
+		AtapiBackend fb = {};
+		CHECK(AtapiBackendOpenFile(path, &fb) == 0);
+		CHECK(fb.total_blocks == 2);
+		uint8_t sec[ATAPI_BLOCK_SIZE];
+		memset(sec, 0xee, sizeof(sec));
+		CHECK(fb.read_block(fb.opaque, 0, sec) == 0);
+		CHECK(memcmp(sec, img, ATAPI_BLOCK_SIZE) == 0);
+		memset(sec, 0xee, sizeof(sec));
+		CHECK(fb.read_block(fb.opaque, 1, sec) == 0);
+		CHECK(memcmp(sec, img + ATAPI_BLOCK_SIZE, 1024) == 0);
+		bool tail_zero = true;
+		for (size_t i = 1024; i < ATAPI_BLOCK_SIZE; i++)
+			if (sec[i] != 0) tail_zero = false;
+		CHECK(tail_zero);
+		AtapiErrReceiptCounters c = {};
+		AtapiErrReceiptSnapshot(&c);
+		CHECK(c.short_reads == 0 && c.short_zero_bytes == 0 && c.host_read_fails == 0);
+		AtapiBackendCloseFile(&fb);
+
+		// Non-512-byte-aligned image must still be refused.
+		FILE *fp2 = fopen(path, "ab");
+		CHECK(fp2 != NULL);
+		CHECK(fputc(0x55, fp2) == 0x55);
+		fclose(fp2);
+		CHECK(AtapiBackendOpenFile(path, &fb) != 0);
+		unlink(path);
+	}
+
 	printf("test_dev_atapi: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

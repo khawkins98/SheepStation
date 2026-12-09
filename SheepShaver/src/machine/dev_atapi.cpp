@@ -1158,6 +1158,7 @@ struct AtapiFileBackend {
 	int fd;
 	uint32_t block_size;
 	int writable;
+	uint64_t file_size;
 	// CD installation mixes packet/MMIO work with host reads. Time the latter
 	// here so a slow installer cannot be mislabeled as an optical-I/O wall.
 	// Counts/bytes describe guest-visible fixed 2048-byte transfers: an EOF short
@@ -1214,21 +1215,32 @@ static int file_read_block(void *opaque, uint64_t lba, uint8_t *buf2048)
 		return -1;
 	}
 	if (r < (ssize_t)f->block_size) {
-		// #2524: observation only. The guest still gets a zero-filled block and
-		// GOOD status, exactly as before. Reporting a CHECK CONDITION instead
-		// would change what every guest sees and would need an oracle for the
-		// right sense; that is a separate decision. The image size was checked
-		// at open, so a short read here means the file shrank under us or the
-		// host returned less than asked, and the guest silently got zeros.
+		const uint64_t expected_bytes =
+			(!f->writable && f->block_size == ATAPI_BLOCK_SIZE &&
+			 (uint64_t)pos < f->file_size &&
+			 (f->file_size - (uint64_t)pos) < f->block_size)
+				? (f->file_size - (uint64_t)pos)
+				: (uint64_t)f->block_size;
 		const uint64_t zeroed = f->block_size - (uint64_t)r;
-		s_err_receipt.short_reads++;
-		s_err_receipt.short_zero_bytes += zeroed;
-		err_receipt(&s_err_printed_short, "short-read",
-		            "[ATAPI-ERR] short-read lba=%llu want=%u got=%lld zero_filled=%llu "
-		            "(count=%llu)",
-		            (unsigned long long)lba, (unsigned)f->block_size, (long long)r,
-		            (unsigned long long)zeroed,
-		            (unsigned long long)s_err_receipt.short_reads);
+		if ((uint64_t)r < expected_bytes) {
+			// #2524: observation only. The guest still gets a zero-filled block and
+			// GOOD status, exactly as before. Reporting a CHECK CONDITION instead
+			// would change what every guest sees and would need an oracle for the
+			// right sense; that is a separate decision. The image size was checked
+			// at open, so a short read here means the file shrank under us or the
+			// host returned less than asked, and the guest silently got zeros.
+			// Count only the unexpectedly missing bytes, excluding legitimate
+			// tail-padding past EOF on 512-byte-aligned read-only CD images.
+			const uint64_t missing = expected_bytes - (uint64_t)r;
+			s_err_receipt.short_reads++;
+			s_err_receipt.short_zero_bytes += missing;
+			err_receipt(&s_err_printed_short, "short-read",
+			            "[ATAPI-ERR] short-read lba=%llu want=%llu got=%lld zero_filled=%llu "
+			            "(count=%llu)",
+			            (unsigned long long)lba, (unsigned long long)expected_bytes,
+			            (long long)r, (unsigned long long)missing,
+			            (unsigned long long)s_err_receipt.short_reads);
+		}
 		memset(buf2048 + r, 0, (size_t)zeroed);
 	}
 	return 0;
@@ -1250,7 +1262,13 @@ static int open_file_backend(const char *path, uint32_t block_size, bool writabl
 	int fd = open(path, writable ? O_RDWR : O_RDONLY);
 	if (fd < 0) return -1;
 	off_t size = lseek(fd, 0, SEEK_END);
-	if (size <= 0 || (size % block_size) != 0) { close(fd); return -1; }
+	/* Read-only CD-ROM images authored on 512-byte APM/HFS boundaries (e.g.
+	 * Toast masters whose HFS partition ends on an odd 512-byte multiple)
+	 * fit cleanly when the final partial 2 KiB logical sector is zero-padded
+	 * past EOF. Writable direct-access media keeps exact block alignment. */
+	const bool allow_cd_tail_pad = !writable && block_size == ATAPI_BLOCK_SIZE;
+	const uint32_t align = allow_cd_tail_pad ? 512u : block_size;
+	if (size <= 0 || ((uint64_t)size % align) != 0) { close(fd); return -1; }
 
 	AtapiFileBackend *f = (AtapiFileBackend *)malloc(sizeof(*f));
 	if (!f) { close(fd); return -1; }
@@ -1258,13 +1276,16 @@ static int open_file_backend(const char *path, uint32_t block_size, bool writabl
 	f->fd = fd;
 	f->block_size = block_size;
 	f->writable = writable ? 1 : 0;
+	f->file_size = (uint64_t)size;
 	f->clock_valid = 1;
 
 	memset(out, 0, sizeof(*out));
 	out->opaque = f;
 	out->read_block = file_read_block;
 	out->write_block = writable ? file_write_block : NULL;
-	out->total_blocks = (uint64_t)size / block_size;
+	out->total_blocks = allow_cd_tail_pad
+		? (((uint64_t)size + block_size - 1u) / block_size)
+		: ((uint64_t)size / block_size);
 	out->block_size = block_size;
 	out->writable = writable ? 1 : 0;
 	return 0;

@@ -114,6 +114,10 @@ claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 [`docs/dev/FALSIFICATION-LEDGER.md`](docs/dev/FALSIFICATION-LEDGER.md) and
 [`docs/newworld-boot/ADDRESS-CODEX.md`](docs/newworld-boot/ADDRESS-CODEX.md).
 
+**Images and clips** for READMEs, docs, the website, issues and PRs go on the maintainer's media
+host, not into git: see [media host](CONTRIBUTING.md#media-host-for-images-and-clips). Uploading is
+publishing: get the maintainer's approval for the exact files before any upload.
+
 ## 6. Code comments
 
 Explain **why** for non-obvious behaviour (source/contract/invariant and failure prevented); do not

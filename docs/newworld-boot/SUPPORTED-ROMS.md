@@ -10,16 +10,21 @@ Mac OS 9.2.2 is the product and optimization target. Other Classic Mac OS releas
 with an admitted ROM. Existing compatibility and diagnostic identities remain available; soft
 deprecation changes development priority, not the runtime admission checks.
 
-NewSheep currently admits three exact source containers. Only universal Mac OS 9.2.2
-with its media-supplied `v02.28` ROM is the supported NewWorld product path;
-`v02.24` and `v02.27` configurations are best effort. The `v02.xx` value is the embedded
-NanoKernel schema, not the Finder System version and not always the visible Mac OS ROM file version.
+NewSheep currently admits five exact source containers across three product NanoKernel families
+(`v02.24`, `v02.27`, `v02.28`). Universal Mac OS 9.2.2 with its media-supplied `v02.28` ROM remains
+the gold standard and primary CI-tested product path; other admitted Mac OS 9.2 ROMs (`10.2.1`
+`v02.28` on MacOS9Lives Unsupported G4s, and `9.0.1`/`8.8.1` `v02.27`) boot cleanly too (with
+`v02.27` running best-effort without native NVRAM or guest-controlled VM-on). The `v02.xx` value is
+the embedded NanoKernel schema, not the Finder System version and not always the visible Mac OS ROM
+file version.
 
 | NanoKernel | ROM file / release context | Approximate period | Container bytes | Source-container MD5 | Decoded ROM SHA-256 |
 |---|---|---|---:|---|---|
 | `v02.24` | Mac OS ROM 8.4, dated 2001-07-30; also extracted from Mac OS 9.2.1 media | mid-2001 | 2552522 | `f97d43821fea307578697a64b1705f8b` | `8f38dceae5a81e307995ef33f9cfa435661eac5b13b6c9b5797a5d9f75880496` |
 | `v02.27` | Mac OS ROM 9.0.1, dated 2001-12-19 | late 2001 | 2763530 | `66210b4f71df8a580eb175f52b9d0f88` | `0bc7a4a443a4780c4e9f13561301d881770e036684a8bb55dfdc1cd7546d59d8` |
+| `v02.27` | Mac OS ROM 8.8.1 (CPU Software 4.3, Mac OS 9.2.2 media) | late 2001 | 2762586 | `fed4f785146d859d3c1b7fca42c07d9a` | `5a4a92ebc0d2fb65a9ff450f9a3e13fb7c6162eadf5fc873c85c83ad4d0227ee` |
 | `v02.28` | Mac OS ROM from universal Mac OS 9.2.2 media; exact file date not independently pinned | 2001-era | 2782462 | `d69b40cf8fe0fa00c98c75dd41e888d4` | `7d40a03654aadaec731e98ae797b219f613284cb54ac7722b6c03aaa3f9f6fb7` |
+| `v02.28` | Mac OS ROM 10.2.1 (MacOS9Lives 9.2.2 Unsupported G4s media; identical decoded NanoKernel to universal `v02.28`) | 2002-era / community | 2796822 | `9dfbd3d5e43706ae44dfde03dd4ad6a0` | `ec75f96093f4643b354879ac59ae75ab8b4e6956d1f6306e310932f49e1f0305` |
 
 The MD5 identifies the exact source container and is the most convenient value for users to check.
 Runtime admission also decodes the container and requires the complete SHA-256 shown above, the

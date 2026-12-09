@@ -992,12 +992,28 @@ def resolved_iso_media(resolved) -> list[tuple[str, Path]]:
 
 ROM_KEYS = {"rom-newworld-921": "NS_SHEEP_ROM_NEWWORLD_921",
             "rom-newworld": "NS_SHEEP_ROM_NEWWORLD",
-            "rom-newworld-922": "NS_SHEEP_ROM_NEWWORLD_922"}
+            "rom-newworld-881": "NS_SHEEP_ROM_NEWWORLD",
+            "rom-newworld-922": "NS_SHEEP_ROM_NEWWORLD_922",
+            "rom-newworld-922-1021": "NS_SHEEP_ROM_NEWWORLD_922"}
+# Maps every admitted ROM asset to the primary profile asset name declared in
+# boot-profiles/newworld-*-product-v02xx.profile (`override_assets` in assets.toml
+# permits explicit env-supplied sibling ROMs to satisfy that primary slot).
+ROM_PROFILE_PRIMARY_ASSET = {"rom-newworld-921": "rom-newworld-921",
+                             "rom-newworld": "rom-newworld",
+                             "rom-newworld-881": "rom-newworld",
+                             "rom-newworld-922": "rom-newworld-922",
+                             "rom-newworld-922-1021": "rom-newworld-922"}
 ROM_FAMILIES = {"v02.24": "v0224", "v02.27": "v0227", "v02.28": "v0228"}
 # Initial/copy/Restart selection consumes only exact admitted identities.
 # 9.2.2 with its own v02.28 ROM is supported; older families are best effort.
 # Keep this consumer set explicit before cache/copy, excluding research assets.
-ORDINARY_AUTOMATIC_ROM_ASSETS = frozenset({"rom-newworld-921", "rom-newworld", "rom-newworld-922"})
+ORDINARY_AUTOMATIC_ROM_ASSETS = frozenset({
+    "rom-newworld-921",
+    "rom-newworld",
+    "rom-newworld-881",
+    "rom-newworld-922",
+    "rom-newworld-922-1021",
+})
 
 
 # These select an engine, another writable medium, or storage placement. An ordinary
@@ -1153,7 +1169,7 @@ def select_boot_profile(args, prof, media_info, optical, system_info):
                    and key not in ROM_KEYS.values()]
     if unsupported:
         raise ValueError("unsupported ordinary ROM selector; use an explicit --profile: " + ", ".join(sorted(unsupported)))
-    choices = [(key, os.environ[key]) for key in ROM_KEYS.values() if key in os.environ]
+    choices = [(key, os.environ[key]) for key in dict.fromkeys(ROM_KEYS.values()) if key in os.environ]
     if "NS_SLOT_ROM" in os.environ:
         choices.append(("NS_SLOT_ROM", os.environ["NS_SLOT_ROM"]))
     if len(choices) > 1 or (manual and choices):
@@ -1267,6 +1283,9 @@ def preflight_boot(prof, media_info, args):
     binding = getattr(args, "boot_rom", None)
     if binding:
         overrides[binding["asset"]] = Path(binding["path"])
+        primary = ROM_PROFILE_PRIMARY_ASSET.get(binding["asset"])
+        if primary and primary != binding["asset"] and primary in prof.assets:
+            overrides[primary] = Path(binding["path"])
     pf = preflight_mod.preflight_profile(prof, binary=BINARY, deep=args.deep,
                                          require_fresh=not args.skip_build_check,
                                          skip_ata_image=media_info is not None,
@@ -1353,9 +1372,10 @@ def target_path(value: str | None) -> Path | None:
 def optical_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
     """Resolve a native read-only optical image without wrapping or copying it.
 
-    The native ATAPI backend consumes 2,048-byte sectors directly.  A source accepted here
-    must therefore both classify as CD/APM media and have a byte length representable by that
-    transport.  ``--media`` remains the compatibility adapter for bare HFS/APM inputs.
+    The native ATAPI backend serves 2,048-byte logical sectors and zero-pads any trailing
+    bytes past EOF in the final sector for 512-byte-aligned CD masters.  A source accepted
+    here must therefore classify as CD/APM (or data) media and be a non-empty multiple of
+    512 bytes.  ``--media`` remains the compatibility adapter for bare HFS/APM inputs.
     """
     if not value:
         return None
@@ -1368,9 +1388,9 @@ def optical_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
             f"optical image is {info.kind}, not CD/APM or data media: {info.path}; "
             "use --media for compatibility wrapping or --system for an ATA disk")
     size = info.path.stat().st_size
-    if size == 0 or size % 2048:
+    if size == 0 or size % 512:
         raise ValueError(
-            f"optical image must be a non-empty multiple of 2,048 bytes: {info.path}")
+            f"optical image must be a non-empty multiple of 512 bytes: {info.path}")
     return info.path, info
 
 
@@ -1943,7 +1963,7 @@ def build_boot_command(prof, pf, args) -> tuple[list[str], dict[str, str], str |
     if optical:
         optical_image, _ = optical
         print(f"  [{TICK}] optical — native read-only ATAPI media ({optical_image.name}, "
-              f"{optical_image.stat().st_size // 2048} sectors)")
+              f"{(optical_image.stat().st_size + 2047) // 2048} sectors)")
         cmd += ["--setenv", f"NS_M18_ATAPI_IMAGE={optical_image}"]
         if not system:
             disk_serve_medium = optical_image

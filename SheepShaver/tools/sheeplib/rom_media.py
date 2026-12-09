@@ -28,12 +28,20 @@ MAX_CATALOG_BYTES = 64 * 1024 * 1024
 SUPPORTED_ASSETS = {
     "rom-newworld-921": "v02.24",
     "rom-newworld": "v02.27",
+    "rom-newworld-881": "v02.27",
     "rom-newworld-922": "v02.28",
+    "rom-newworld-922-1021": "v02.28",
 }
 # Only 9.2.2 with its own exact v02.28 ROM is the supported product path.
 # Other admitted identities are best effort; matching bytes does not establish
 # an OS/ROM pairing, installation or lifecycle. Never admit research containers.
-AUTOMATIC_ASSETS = frozenset({"rom-newworld-921", "rom-newworld", "rom-newworld-922"})
+AUTOMATIC_ASSETS = frozenset({
+    "rom-newworld-921",
+    "rom-newworld",
+    "rom-newworld-881",
+    "rom-newworld-922",
+    "rom-newworld-922-1021",
+})
 DEFAULT_CACHE = Path.home() / "Library/Caches/SheepStation/roms"
 
 
@@ -48,6 +56,43 @@ def _one(matches, blessed):
     return selected[0]
 
 
+# Common archive magic bytes checked before the whole-sector size check so a
+# user who selects a downloaded archive (even renamed to .iso) gets an accurate
+# refusal instead of a generic sector-alignment error. None of these collide
+# with Apple partition maps ('ER') or HFS/HFS+ boot blocks ('LK' / zeroed).
+_ARCHIVE_SIGNATURES = (
+    ((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"), "compressed ZIP archive"),
+    ((b"7z\xbc\xaf\x27\x1c",), "compressed 7z archive"),
+    ((b"Rar!\x1a\x07",), "compressed RAR archive"),
+    ((b"StuffIt!",), "compressed StuffIt X archive"),
+    ((b"SIT!", b"StuffIt "), "compressed StuffIt archive"),
+    ((b"\x1f\x8b\x08",), "compressed gzip archive"),
+    ((b"\xfd7zXZ\x00",), "compressed XZ archive"),
+)
+
+
+def _detect_archive_format(reader, size: int) -> str | None:
+    reader.fp.seek(0)
+    head = reader.fp.read(512)
+    for prefixes, label in _ARCHIVE_SIGNATURES:
+        if head.startswith(prefixes):
+            return label
+    if head.startswith(b"BZh") and len(head) >= 4 and head[3:4] in b"123456789":
+        # UDBZ-compressed UDIF .dmg files can also start with a bzip2 stream at
+        # offset 0; exclude them by checking for the 512-byte 'koly' trailer.
+        if size >= 512:
+            # Seek by absolute offset from the stat'd size so a file that
+            # shrinks below 512 bytes concurrently cannot trigger EINVAL.
+            reader.fp.seek(size - 512)
+            if reader.fp.read(4) == b"koly":
+                return None
+        return "compressed bzip2 archive"
+    if (len(head) >= 263 and head[:2] not in (b"ER", b"LK")
+            and head[257:263] in (b"ustar\x00", b"ustar ")):
+        return "tar archive"
+    return None
+
+
 def _snapshot(value):
     return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
@@ -55,12 +100,20 @@ def _snapshot(value):
 def extract(source: Path, partition: int | None = None):
     source = Path(source).expanduser().resolve(strict=True)
     before = source.stat()
-    if not stat.S_ISREG(before.st_mode) or before.st_size < 1536 or before.st_size % 512:
+    if not stat.S_ISREG(before.st_mode):
         raise RomMediaError("ROM discovery needs a whole-sector regular disk image.")
     reader = plus.Reader(source)
     try:
         if _snapshot(os.fstat(reader.fp.fileno())) != _snapshot(before):
             raise RomMediaError("The source media changed before ROM discovery.")
+        archive = _detect_archive_format(reader, before.st_size)
+        if archive:
+            raise RomMediaError(
+                f"The selected file is a {archive}, not a disk image. "
+                "Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg)."
+            )
+        if before.st_size < 1536 or before.st_size % 512:
+            raise RomMediaError("ROM discovery needs a whole-sector regular disk image.")
         if reader.read(0, 2) == b"ER":
             # Optical DDMs describe 2 KiB transport blocks while their APM
             # records and partition geometry remain in 512-byte sectors.

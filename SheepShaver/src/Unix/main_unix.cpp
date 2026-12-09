@@ -4787,7 +4787,7 @@ int ns_runtime_optical_insert(const char *path, char *status, size_t status_size
 	NsRuntimeOpticalSwap swap = {};
 	if (!path || !path[0] || AtapiBackendOpenFile(path, &swap.next) != 0) {
 		snprintf(status, status_size,
-		         "{\"ok\":false,\"error\":\"Optical image must be a readable, non-empty multiple of 2048 bytes\"}");
+		         "{\"ok\":false,\"error\":\"Optical image must be a readable, non-empty multiple of 512 bytes\"}");
 		return -1;
 	}
 	swap.insert = true;

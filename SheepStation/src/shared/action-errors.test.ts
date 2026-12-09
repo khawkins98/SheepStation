@@ -31,7 +31,7 @@ describe("explainStartError (#2574)", () => {
 
   it("reuses the Boot Media wording for a recognised media refusal", () => {
     const e = explainStartError("Native NewWorld preflight failed:\nsheep boot: Unsupported or ambiguous NewWorld ROM (MD5 abc)");
-    expect(e.cause).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
+    expect(e.cause).toBe("This disc image is not a supported Mac OS 9.2.2 installer.");
   });
 
   // describeMediaRefusal's fallback talks about installing Mac OS; wrong for an installed Mac.

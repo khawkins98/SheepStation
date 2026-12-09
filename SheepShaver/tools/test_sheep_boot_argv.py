@@ -622,14 +622,17 @@ class BootArgvCase(unittest.TestCase):
         self.assertIn(f"NS_M18_ATAPI_IMAGE={cd.resolve()}", cmd)
         self.assertIsNone(tmpdir)
 
-    def test_optical_validation_rejects_non_cd_and_non_2048_length(self):
+    def test_optical_validation_rejects_non_cd_and_non_512_length(self):
         disk = self.root / "disk.hfs"
         disk.write_bytes(bare_hfs(name="System Disk"))
         with self.assertRaisesRegex(ValueError, "not CD/APM"):
             sheep_cli.optical_path(str(disk))
+        cd_pad = self.root / "tail512.iso"
+        cd_pad.write_bytes(atapi_image(bare_hfs(name="Install CD")) + b"\x00" * 1024)
+        self.assertEqual(sheep_cli.optical_path(str(cd_pad))[0], cd_pad.resolve())
         cd = self.root / "odd.iso"
         cd.write_bytes(atapi_image(bare_hfs(name="Install CD")) + b"x")
-        with self.assertRaisesRegex(ValueError, "2,048"):
+        with self.assertRaisesRegex(ValueError, "512"):
             sheep_cli.optical_path(str(cd))
 
     def test_preflight_rejects_optical_target_identity_before_launch(self):
@@ -1357,7 +1360,7 @@ class OrdinaryRomSelectionCase(unittest.TestCase):
                     chosen = self.select(**sources)
                     topology = "native" if role in ("system", "optical") else "legacy"
                     self.assertEqual(chosen.name, f"newworld-{topology}-product-{sheep_cli.ROM_FAMILIES[family]}")
-                    self.assertEqual(set(chosen.assets), {name})
+                    self.assertEqual(set(chosen.assets), {sheep_cli.ROM_PROFILE_PRIMARY_ASSET[name]})
                     self.assertEqual(sheep_cli.boot_rom_environment(self.args),
                                      {sheep_cli.ROM_KEYS[name]: self.args.boot_rom["path"]})
                     self.assertEqual(Path(self.args.boot_rom["path"]).read_bytes(),
@@ -1387,7 +1390,7 @@ class OrdinaryRomSelectionCase(unittest.TestCase):
                         sheep_cli.rom_media_mod, "DEFAULT_CACHE", self.source.parent / "private-cache"):
                     self.args.profile = None; self.args.media = str(self.source)
                     chosen = self.select(media=info)
-                    pf = preflight.Preflight(); pf.resolved = {name: Path(self.args.boot_rom["path"])}
+                    pf = preflight.Preflight(); pf.resolved = {sheep_cli.ROM_PROFILE_PRIMARY_ASSET[name]: Path(self.args.boot_rom["path"])}
                     with redirect_stdout(StringIO()):
                         argv, env, tmpdir = sheep_cli.build_boot_command(chosen, pf, self.args)
                     try:

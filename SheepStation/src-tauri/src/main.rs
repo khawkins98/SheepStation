@@ -1664,8 +1664,8 @@ fn media_rom_env(binding: &vm::MediaRom) -> Result<HashMap<String, String>, Stri
 
     let key = match (binding.asset.as_str(), binding.family.as_str()) {
         ("rom-newworld-921", "v02.24") => ROM_SELECTION_KEYS[0],
-        ("rom-newworld", "v02.27") => ROM_SELECTION_KEYS[1],
-        ("rom-newworld-922", "v02.28") => ROM_SELECTION_KEYS[2],
+        ("rom-newworld" | "rom-newworld-881", "v02.27") => ROM_SELECTION_KEYS[1],
+        ("rom-newworld-922" | "rom-newworld-922-1021", "v02.28") => ROM_SELECTION_KEYS[2],
         _ => return Err("The selected ROM has no supported product identity contract.".into()),
     };
     Ok(HashMap::from([(key.to_string(), binding.path.clone())]))
@@ -12697,7 +12697,9 @@ sys.exit(cli.main(sys.argv[1:]))
         for (asset, family, key, suffix) in [
             ("rom-newworld-921", "v02.24", "NS_SHEEP_ROM_NEWWORLD_921", "v0224"),
             ("rom-newworld", "v02.27", "NS_SHEEP_ROM_NEWWORLD", "v0227"),
+            ("rom-newworld-881", "v02.27", "NS_SHEEP_ROM_NEWWORLD", "v0227"),
             ("rom-newworld-922", "v02.28", "NS_SHEEP_ROM_NEWWORLD_922", "v0228"),
+            ("rom-newworld-922-1021", "v02.28", "NS_SHEEP_ROM_NEWWORLD_922", "v0228"),
         ] {
             let mut binding = rom_receipt_fixture().selection;
             binding.asset = asset.into(); binding.family = family.into();

@@ -73,10 +73,19 @@ static const TrampRomIdentity *tramp_rom_identities(size_t *count)
 		 TRAMP_ASSET_SIZE_V0227, TRAMP_ASSET_FNV1A64_V0227,
 		 TRAMP_MIRROR_FNV1A64_V0227, TRAMP_MIRROR_FNV1A64_V0227_EXPERIMENTAL_128M,
 		 TRAMP_ENTRY, TRAMP_LAUNCH_R2, TRAMP_SHIM_ENTRY, false},
+		{TRAMP_ROM_CHECKSUM_V0227_881, "v02.27", TRAMP_ROM_DECODED_SHA256_V0227_881,
+		 TRAMP_ROM_CONTAINER_MD5_V0227_881,
+		 TRAMP_ASSET_SIZE_V0227, TRAMP_ASSET_FNV1A64_V0227,
+		 TRAMP_MIRROR_FNV1A64_V0227_881, 0,
+		 TRAMP_ENTRY, TRAMP_LAUNCH_R2, TRAMP_SHIM_ENTRY, false},
 		{TRAMP_ROM_CHECKSUM_V0228, "v02.28", TRAMP_ROM_DECODED_SHA256_V0228,
 		 TRAMP_ROM_CONTAINER_MD5_V0228,
 		 TRAMP_ASSET_SIZE_V0228, TRAMP_ASSET_FNV1A64_V0228,
 		 TRAMP_MIRROR_FNV1A64_V0228, 0, TRAMP_ENTRY, TRAMP_LAUNCH_R2, TRAMP_SHIM_ENTRY, false},
+		{TRAMP_ROM_CHECKSUM_V0228_1021, "v02.28", TRAMP_ROM_DECODED_SHA256_V0228_1021,
+		 TRAMP_ROM_CONTAINER_MD5_V0228_1021,
+		 TRAMP_ASSET_SIZE_V0228, TRAMP_ASSET_FNV1A64_V0228,
+		 TRAMP_MIRROR_FNV1A64_V0228_1021, 0, TRAMP_ENTRY, TRAMP_LAUNCH_R2, TRAMP_SHIM_ENTRY, false},
 	};
 	*count = sizeof(identities) / sizeof(identities[0]);
 	return identities;
@@ -93,6 +102,21 @@ static const TrampRomIdentity *tramp_rom_identity_v0227_row(void)
 		           TRAMP_ROM_DECODED_SHA256_V0227) == 0 &&
 		    strcmp(identities[i].rom_file_md5,
 		           TRAMP_ROM_CONTAINER_MD5_V0227) == 0)
+			return &identities[i];
+	return NULL;
+}
+
+static const TrampRomIdentity *tramp_rom_identity_v0227_881_row(void)
+{
+	size_t count = 0;
+	const TrampRomIdentity *identities = tramp_rom_identities(&count);
+	for (size_t i = 0; i < count; ++i)
+		if (identities[i].rom_checksum == TRAMP_ROM_CHECKSUM_V0227_881 &&
+		    strcmp(identities[i].family, "v02.27") == 0 &&
+		    strcmp(identities[i].rom_decoded_sha256,
+		           TRAMP_ROM_DECODED_SHA256_V0227_881) == 0 &&
+		    strcmp(identities[i].rom_file_md5,
+		           TRAMP_ROM_CONTAINER_MD5_V0227_881) == 0)
 			return &identities[i];
 	return NULL;
 }
@@ -126,6 +150,21 @@ static const TrampRomIdentity *tramp_rom_identity_v0228_row(void)
 		           TRAMP_ROM_DECODED_SHA256_V0228) == 0 &&
 		    strcmp(identities[i].rom_file_md5,
 		           TRAMP_ROM_CONTAINER_MD5_V0228) == 0)
+			return &identities[i];
+	return NULL;
+}
+
+static const TrampRomIdentity *tramp_rom_identity_v0228_1021_row(void)
+{
+	size_t count = 0;
+	const TrampRomIdentity *identities = tramp_rom_identities(&count);
+	for (size_t i = 0; i < count; ++i)
+		if (identities[i].rom_checksum == TRAMP_ROM_CHECKSUM_V0228_1021 &&
+		    strcmp(identities[i].family, "v02.28") == 0 &&
+		    strcmp(identities[i].rom_decoded_sha256,
+		           TRAMP_ROM_DECODED_SHA256_V0228_1021) == 0 &&
+		    strcmp(identities[i].rom_file_md5,
+		           TRAMP_ROM_CONTAINER_MD5_V0228_1021) == 0)
 			return &identities[i];
 	return NULL;
 }
@@ -217,10 +256,11 @@ const TrampRomIdentity *TrampolineLoaderBindRomIdentity(
 
 bool TrampolineLoaderActiveRomIsExactV0227(void)
 {
-	/* Pointer equality is intentional. The pointed-to row is private and the
-	 * only production assignment above comes from the full-image exact lookup. */
+	/* Pointer equality is intentional. Both rows are private exact entries
+	 * sharing bit-identical Trampoline ELF and v02.27 NanoKernel payloads. */
 	return g_active_rom_identity != NULL &&
-	       g_active_rom_identity == tramp_rom_identity_v0227_row();
+	       (g_active_rom_identity == tramp_rom_identity_v0227_row() ||
+	        g_active_rom_identity == tramp_rom_identity_v0227_881_row());
 }
 
 bool TrampolineLoaderActiveRomIsExactV0224(void)
@@ -240,7 +280,8 @@ bool TrampolineLoaderRomIdentityBound(void)
 bool TrampolineLoaderActiveRomIsExactV0228(void)
 {
     return g_active_rom_identity != NULL &&
-        g_active_rom_identity == tramp_rom_identity_v0228_row();
+        (g_active_rom_identity == tramp_rom_identity_v0228_row() ||
+         g_active_rom_identity == tramp_rom_identity_v0228_1021_row());
 }
 
 uint32_t TrampolineLoaderShimEntry(void)
