@@ -51,6 +51,26 @@ flowchart TB
 SheepStation manages VM lifecycle; both profiles use the same SheepShaver executable, CPU engine,
 direct-addressing model, and Mac-side services.
 
+### Verification highlights
+
+These figures were moved here from the root README when it was slimmed down. Each one is a snapshot
+of the named audit, not a live gate result. See [TESTING.md](TESTING.md) for the gates that run now.
+
+- **Coherent Memory:** emulator and guest share one view of every page with ROM `v02.28`, enabling
+  guest-controlled Virtual Memory (~11% extra host instructions when VM is active) and in-place
+  Restart while retiring BasiliskII and ~6,700 LOC of legacy Routed memory code
+  ([details](#system-architecture-coherent-memory-default-and-new-classic-experimental)).
+- **Mutation-tested instruction audits:** every instruction suite injects deliberate wrong answers
+  to prove the harness catches defects.
+  - **AltiVec:** 172 implemented forms mapped (101 ARM NEON, 2 native with pinned fallback, 66
+    interpreter, 3 no-op hints); 24,602 comparisons across 10,980 test programs, 21 bugs fixed.
+  - **Scalar floating point:** 82 forms across 71,657 comparisons, 24 defects fixed against the
+    PowerPC manuals ([details](#scalar-powerpc-floating-point-fidelity)).
+  - **Integer:** 1,000/1,000 randomized integer, CR, and XER programs verified against Unicorn.
+- **Native SDL3 Console + Tauri app:** the Tauri supervisor manages the Library while each running
+  Mac renders in an isolated SDL3/Metal helper (`SheepStation Machine.app`), removing
+  `libvncserver` and OpenSSL from the emulator engine.
+
 ## Design principle: as thin as necessary
 
 The design test, in the maintainer's words (2026-11-12): **as thin an emulation layer as is

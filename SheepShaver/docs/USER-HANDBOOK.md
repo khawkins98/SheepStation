@@ -23,7 +23,7 @@ OS's Memory control panel at 128, 256, and 512 MB (fresh/unconfigured 9.2.2 disk
 and stays off at 64 MB; override per Mac in **Mac Settings → Mac Memory** (**Follow Mac OS**,
 **On**, or **Off**; VM costs ~11% more host CPU work). Standalone launches use the same default: set
 `NS_M18_GUEST_VM_OFF=1` to keep VM off (logged on `[VM-STATE] policy=`). For standalone setup, see
-the [root README](../../README.md#standalone-sheepshaver) and [launcher guide](../tools/README.md);
+[Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) and the [launcher guide](../tools/README.md);
 bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM.
 
 ## New Classic (experimental)

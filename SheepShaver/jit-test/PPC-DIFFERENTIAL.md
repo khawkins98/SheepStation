@@ -10,8 +10,8 @@ adapts random-program differential testing described by Ptolemy `c5e4e005`
 
 ## Run from a clean checkout
 
-Run `SheepShaver/tools/sheep doctor` first, configure with the root
-[README](../../README.md#standalone-sheepshaver) (including shared ccache), and
+Run `SheepShaver/tools/sheep doctor` first, configure with
+[Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) (including shared ccache), and
 commit source changes before collecting acceptance evidence. From repository root:
 
 ```sh

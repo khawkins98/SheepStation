@@ -49,19 +49,28 @@ New to the project's vocabulary (v02.28, NewWorld, `iso-922`, golden path, UNMEA
 
 **Needs:** the toolchain above. No ROM, no Mac OS media, no guest boot.
 
-Configure and build with the block in the
-[root README](../README.md#standalone-sheepshaver), which owns the exact `configure` flags and the
-shared-ccache setup. In short, from the repository root:
+<a id="configure-and-build"></a>
+This block owns the exact `configure` flags and the shared-ccache setup (the root README links
+here rather than repeating them). Install Xcode Command Line Tools (`xcode-select --install`), then
+from the repository root:
 
 ```sh
 brew bundle --file=Brewfile
 cd SheepShaver/src/Unix
 NO_CONFIGURE=1 ./autogen.sh
-./configure ...           # the full flag list is in README.md
+./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
+  --without-gtk --without-x --without-esd --with-vdeplug \
+  CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib \
+  CC="$PWD/../../tools/ns-ccache gcc" CXX="$PWD/../../tools/ns-ccache g++"
 cd ../..                  # SheepShaver/
 make build
 make doctor
 ```
+
+On macOS, `./configure` enables the SheepSSL HTTPS bridge (`--with-sheepssl`) by default, reusing
+or building the pinned static GnuTLS stack under `~/Library/Caches/SheepStation/sheepssl-deps/`.
+Pass `--without-sheepssl` to omit it; see
+[`SheepShaver/src/sheepssl/README.md`](../SheepShaver/src/sheepssl/README.md).
 
 **Configure and compile-cache details:**
 
