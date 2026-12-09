@@ -63,6 +63,9 @@ export const CLASSIC_SOFTWARE_LINKS_NOTE =
 export const CLASSIC_SOFTWARE_INSERTED_TOAST =
   "Classic Software disc inserted — open it on the Mac OS 9 desktop and double-click Get Classic Software.";
 
+export const CLASSIC_SOFTWARE_MOUNTED_TOAST =
+  "Classic Software mounted on your Mac's desktop — return to Get Classic Software (or open the Classic Software disk) to install.";
+
 /**
  * Partition manifest entries into the dialog's four sections.
  * Link-outs (and any entry marked non-selectable) stay out of checkbox groups so they can
@@ -219,10 +222,12 @@ export function classicSoftwareTabSelectionSummary(
   return totalSize ? `${countLabel} · ${totalSize}` : countLabel;
 }
 
-export function classicSoftwarePrepareButtonLabel(selectedCount: number): string {
-  return selectedCount > 0
-    ? `Prepare & Insert Disc (${selectedCount})`
-    : "Prepare & Insert Disc";
+export function classicSoftwarePrepareButtonLabel(
+  selectedCount: number,
+  mode: "disc" | "mount" = "disc",
+): string {
+  const base = mode === "mount" ? "Prepare & Mount" : "Prepare & Insert Disc";
+  return selectedCount > 0 ? `${base} (${selectedCount})` : base;
 }
 
 export function classicSoftwareSelectionMatchesDefaults(
@@ -275,4 +280,41 @@ export function classicSoftwareOccupiedNotice(discName: string | null): string {
   const trimmed = discName?.trim() ?? "";
   const subject = trimmed || "A disc";
   return `${subject} is in the drive — SheepStation will build the disc now and guide the swap.`;
+}
+
+export interface FailedClassicSoftwareItem {
+  entry: ClassicSoftwareEntry;
+  reason: string;
+}
+
+const CLASSIC_SOFTWARE_CLI_PREFIX =
+  /^(?:sheep\s+)?classic-software\s+[^\s:]+\s*:\s*/i;
+
+/**
+ * Identify which package in `attemptedIds` caused `stage_classic_software` to fail, when the
+ * CLI emitted a per-package error (`"<Title>: <reason>"`). Returns `null` for global errors
+ * (missing tools, host disk full, etc.) or titles not in `attemptedIds`.
+ */
+export function identifyFailedClassicSoftwareItem(
+  rawError: unknown,
+  entries: readonly ClassicSoftwareEntry[],
+  attemptedIds: readonly string[],
+): FailedClassicSoftwareItem | null {
+  const cleaned = errorMessageText(rawError)
+    .replace(CLASSIC_SOFTWARE_CLI_PREFIX, "")
+    .trim();
+  if (!cleaned) return null;
+  const attemptedSet = new Set(attemptedIds);
+  // Match longest title first so a prefix title never shadows a longer one.
+  const candidates = entries
+    .filter((entry) => attemptedSet.has(entry.id))
+    .sort((a, b) => b.title.length - a.title.length);
+  for (const entry of candidates) {
+    const prefix = `${entry.title}:`;
+    if (cleaned.startsWith(prefix)) {
+      const reason = cleaned.slice(prefix.length).trim();
+      return { entry, reason: reason || cleaned };
+    }
+  }
+  return null;
 }

@@ -13,6 +13,7 @@ import {
   defaultClassicSoftwareSelection,
   formatClassicSoftwareSize,
   groupClassicSoftwareEntries,
+  identifyFailedClassicSoftwareItem,
   isOpticalDriveOccupiedError,
   isSelectableSoftwareTab,
   resolveInitialClassicSoftwareSelection,
@@ -163,6 +164,8 @@ describe("classic software grouping and selection", () => {
     );
     expect(classicSoftwarePrepareButtonLabel(0)).toBe("Prepare & Insert Disc");
     expect(classicSoftwarePrepareButtonLabel(4)).toBe("Prepare & Insert Disc (4)");
+    expect(classicSoftwarePrepareButtonLabel(0, "mount")).toBe("Prepare & Mount");
+    expect(classicSoftwarePrepareButtonLabel(4, "mount")).toBe("Prepare & Mount (4)");
     expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc", "gizmo-theme"]))).toBe(true);
     expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc", "gizmo-theme", "office98"]))).toBe(true);
     expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc"]))).toBe(false);
@@ -259,6 +262,35 @@ describe("classic software disc-swap helpers", () => {
       "A disc is in the drive — SheepStation will build the disc now and guide the swap.",
     );
   });
+  it("identifies a failing package from CLI errors for partial-failure recovery", () => {
+    const entries = [
+      entry({ id: "audion", title: "Audion 3.0.2" }),
+      entry({ id: "maczip", title: "MacZip 1.06" }),
+    ];
+    const failed = identifyFailedClassicSoftwareItem(
+      "sheep classic-software stage: Audion 3.0.2: download failed: timed out",
+      entries,
+      ["audion", "maczip"],
+    );
+    expect(failed?.entry.id).toBe("audion");
+    expect(failed?.reason).toBe("download failed: timed out");
+
+    // Titles not in attemptedIds and global errors return null.
+    expect(
+      identifyFailedClassicSoftwareItem(
+        "sheep classic-software stage: Audion 3.0.2: unexpected archive layout",
+        entries,
+        ["maczip"],
+      ),
+    ).toBeNull();
+    expect(
+      identifyFailedClassicSoftwareItem(
+        "sheep classic-software stage: required host tool not found: unar",
+        entries,
+        ["audion", "maczip"],
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("unified Software Library modal wiring", () => {
@@ -276,8 +308,10 @@ describe("unified Software Library modal wiring", () => {
     expect(mainTs).toContain(
       'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
     );
-    expect(mainTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab);");
+    expect(mainTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);");
     expect(mainTs).toContain("initialSelection: ids,");
+    expect(mainTs).toContain('invoke<VolumeActionResult>("attach_classic_software_volume"');
+    expect(mainTs).toContain("showClassicSoftwarePartialFailureModal");
     // Swap modal must never offer Force Eject & Insert underneath a mounted Finder volume (-50).
     expect(mainTs).not.toContain("force-eject-insert");
   });

@@ -68,6 +68,7 @@ import {
   CLASSIC_SOFTWARE_INSERTED_TOAST,
   CLASSIC_SOFTWARE_LINKS_NOTE,
   CLASSIC_SOFTWARE_MODAL_NOTE,
+  CLASSIC_SOFTWARE_MOUNTED_TOAST,
   CLASSIC_SOFTWARE_THEMES_NOTE,
   CLASSIC_SOFTWARE_VOLUME_NAME,
   SOFTWARE_LIBRARY_TABS,
@@ -79,12 +80,14 @@ import {
   classicSoftwareTabSelectionSummary,
   defaultClassicSoftwareSelection,
   groupClassicSoftwareEntries,
+  identifyFailedClassicSoftwareItem,
   isOpticalDriveOccupiedError,
   isSelectableSoftwareTab,
   resolveInitialClassicSoftwareSelection,
   resolveInitialSoftwareLibraryTab,
   selectedClassicSoftwareIds,
   type ClassicSoftwareGroups,
+  type FailedClassicSoftwareItem,
   type SoftwareLibraryTab,
 } from "./shared/classic-software.ts";
 import { ConsoleResizeCoordinator, ConsoleResizeSessions, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
@@ -1390,6 +1393,7 @@ async function showCatalogModal(
 
   let loaded = false;
   let writableAvailability = libraryWritableAvailability({ supported: false, reason: null });
+  let writableDriverOpen = false;
   let writableChecked = false;
   let classicEntries: ClassicSoftwareEntry[] = [];
   let classicGroups: ClassicSoftwareGroups = { apps: [], themes: [], addons: [], linkOuts: [] };
@@ -1399,6 +1403,8 @@ async function showCatalogModal(
   let selectedIds = new Set<string>();
 
   const wantsWritable = () => writableAvailability.available && writableChecked;
+  const canMountClassicDirectly = () =>
+    runningVmIds.has(vmId) && writableAvailability.available && writableDriverOpen;
 
   const setTabCount = (tab: SoftwareLibraryTab, count: number | null) => {
     const badge = overlay.querySelector<HTMLElement>(`[data-tab-count="${tab}"]`);
@@ -1414,14 +1420,15 @@ async function showCatalogModal(
 
   const updateFooter = () => {
     const selectable = isSelectableSoftwareTab(activeTab);
+    const prepareMode = canMountClassicDirectly() ? "mount" : "disc";
     if (selectableFooter) selectableFooter.hidden = !selectable;
     if (simpleFooter) simpleFooter.hidden = selectable;
-    if (occupiedEl) occupiedEl.hidden = !selectable;
+    if (occupiedEl) occupiedEl.hidden = !selectable || canMountClassicDirectly();
 
     if (!summaryEl || !prepareBtn || !defaultsBtn || !clearBtn) return;
     if (!loaded) {
       summaryEl.textContent = "Loading…";
-      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0);
+      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0, prepareMode);
       prepareBtn.disabled = true;
       defaultsBtn.disabled = true;
       clearBtn.disabled = true;
@@ -1429,7 +1436,7 @@ async function showCatalogModal(
     }
     if (classicError) {
       summaryEl.textContent = "Unavailable";
-      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0);
+      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0, prepareMode);
       prepareBtn.disabled = true;
       defaultsBtn.disabled = true;
       clearBtn.disabled = true;
@@ -1441,7 +1448,7 @@ async function showCatalogModal(
     summaryEl.textContent = hasSelectableItems
       ? classicSoftwareTabSelectionSummary(classicEntries, selectedIds)
       : "No items available";
-    prepareBtn.textContent = classicSoftwarePrepareButtonLabel(chosen.length);
+    prepareBtn.textContent = classicSoftwarePrepareButtonLabel(chosen.length, prepareMode);
     prepareBtn.disabled = chosen.length === 0;
     defaultsBtn.disabled =
       !hasSelectableItems || classicSoftwareSelectionMatchesDefaults(classicEntries, selectedIds);
@@ -1680,7 +1687,7 @@ async function showCatalogModal(
   prepareBtn?.addEventListener("click", () => {
     const chosen = selectedClassicSoftwareIds(classicEntries, selectedIds);
     if (chosen.length === 0) return;
-    void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab);
+    void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);
   });
 
   const [writableResult, classicResult, catalogResult] = await Promise.allSettled([
@@ -1691,12 +1698,14 @@ async function showCatalogModal(
 
   if (!overlay.isConnected) return;
 
+  const writableState = writableResult.status === "fulfilled" ? writableResult.value : null;
   writableAvailability = libraryWritableAvailability(
-    (writableResult.status === "fulfilled" ? writableResult.value : null) ?? {
+    writableState ?? {
       supported: false,
       reason: null,
     },
   );
+  writableDriverOpen = Boolean(writableState?.driverOpen);
   writableChecked = writableAvailability.available;
 
   if (classicResult.status === "fulfilled") {
@@ -1849,6 +1858,10 @@ async function finishClassicSoftwareInsert(
   reportStagedRenames(staged.renamed);
 }
 
+// Pending optical-swap triggers registered while `#classic-software-swap-modal` is open
+// on the optical fallback path; fired automatically if Mac OS 9 ejects the blocking disc.
+const pendingOpticalSwapRetryByVm = new Map<string, () => void>();
+
 /**
  * Guide the user through swapping discs when the Classic Software image is already staged and
  * cached, but another disc (commonly SheepStation Guest Tools) still occupies the Mac's single
@@ -1870,84 +1883,132 @@ async function showClassicSoftwareSwapModal(
     : "another disc";
 
   let inFlight = false;
-  const inserted = await openModal<boolean>({
-    id: "classic-software-swap-modal",
-    title: "Swap Disc to Insert Classic Software",
-    cancelValue: false,
-    describedBy: "classic-software-swap-desc",
-    busy: () => storageBusy ?? (inFlight ? { vmId, label: "Inserting disc…" } : null),
-    body: `
-      <p id="classic-software-swap-desc">Your <strong>${escapeHtml(CLASSIC_SOFTWARE_VOLUME_NAME)}</strong> disc is ready, but ${mountedSubjectHtml} is currently in the optical drive.</p>
-      <p class="ss-text-muted">First eject ${currentDiscHtml} inside Mac OS 9 (select it on the desktop and press <strong>Command-Y</strong>, or drag it to the Trash), then click <strong>Insert Disc</strong>.</p>
-      <p class="modal-panel__error classic-software-swap__status" data-modal="status" role="alert" hidden></p>
-      <div class="modal-panel__actions">
-        <button type="button" class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button type="button" class="btn btn-primary" data-modal="insert-disc">Insert Disc</button>
-      </div>`,
-    onSubmit: (shell) => {
-      shell.query<HTMLButtonElement>('[data-modal="insert-disc"]')?.click();
-    },
-    wire: (shell) => {
-      const statusEl = shell.query<HTMLElement>('[data-modal="status"]');
-      const cancelBtn = shell.query<HTMLButtonElement>('[data-modal="cancel"]');
-      const insertBtn = shell.query<HTMLButtonElement>('[data-modal="insert-disc"]');
+  let inserted = false;
+  try {
+    inserted = await openModal<boolean>({
+      id: "classic-software-swap-modal",
+      title: "Swap Disc to Insert Classic Software",
+      cancelValue: false,
+      describedBy: "classic-software-swap-desc",
+      busy: () => storageBusy ?? (inFlight ? { vmId, label: "Inserting disc…" } : null),
+      body: `
+        <p id="classic-software-swap-desc">Your <strong>${escapeHtml(CLASSIC_SOFTWARE_VOLUME_NAME)}</strong> disc is ready, but ${mountedSubjectHtml} is currently in the optical drive.</p>
+        <p class="ss-text-muted">Eject ${currentDiscHtml} inside Mac OS 9 (select it on the desktop and press <strong>Command-Y</strong>, or drag it to the Trash) — SheepStation will insert Classic Software automatically, or click <strong>Insert Disc</strong>.</p>
+        <p class="modal-panel__error classic-software-swap__status" data-modal="status" role="alert" hidden></p>
+        <div class="modal-panel__actions">
+          <button type="button" class="btn btn-secondary" data-modal="cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" data-modal="insert-disc">Insert Disc</button>
+        </div>`,
+      onSubmit: (shell) => {
+        shell.query<HTMLButtonElement>('[data-modal="insert-disc"]')?.click();
+      },
+      wire: (shell) => {
+        const statusEl = shell.query<HTMLElement>('[data-modal="status"]');
+        const cancelBtn = shell.query<HTMLButtonElement>('[data-modal="cancel"]');
+        const insertBtn = shell.query<HTMLButtonElement>('[data-modal="insert-disc"]');
 
-      const setWorking = (working: boolean) => {
-        inFlight = working;
-        if (cancelBtn) cancelBtn.disabled = working;
-        if (insertBtn) {
-          insertBtn.disabled = working;
-          insertBtn.textContent = working ? "Inserting…" : "Insert Disc";
-        }
-      };
-
-      const showStatus = (message: string) => {
-        if (!statusEl) return;
-        statusEl.textContent = message;
-        statusEl.hidden = false;
-      };
-
-      const clearStatus = () => {
-        if (!statusEl) return;
-        statusEl.textContent = "";
-        statusEl.hidden = true;
-      };
-
-      const attemptInsert = async () => {
-        if (inFlight || shell.isBlocked()) return;
-        clearStatus();
-        setWorking(true);
-        try {
-          await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
-          await finishClassicSoftwareInsert(vmId, staged, () => {
-            inFlight = false;
-            shell.resolveWith(true);
-          });
-        } catch (err) {
-          setWorking(false);
-          if (isOpticalDriveOccupiedError(err)) {
-            showStatus(
-              "The previous disc is still mounted. Select it inside Mac OS 9 and press Command-Y (or drag it to the Trash), then click Insert Disc again.",
-            );
-            shell.focus(insertBtn);
-          } else {
-            const { headline, detail } = humanizeStageError(String(err));
-            showStatus(detail ? `${headline} ${detail}` : headline);
-            shell.focus(insertBtn);
+        const setWorking = (working: boolean) => {
+          inFlight = working;
+          if (cancelBtn) cancelBtn.disabled = working;
+          if (insertBtn) {
+            insertBtn.disabled = working;
+            insertBtn.textContent = working ? "Inserting…" : "Insert Disc";
           }
-        }
-      };
+        };
 
-      insertBtn?.addEventListener("click", () => {
-        void attemptInsert();
-      });
-      return insertBtn;
-    },
-  });
+        const showStatus = (message: string) => {
+          if (!statusEl) return;
+          statusEl.textContent = message;
+          statusEl.hidden = false;
+        };
+
+        const clearStatus = () => {
+          if (!statusEl) return;
+          statusEl.textContent = "";
+          statusEl.hidden = true;
+        };
+
+        const attemptInsert = async () => {
+          if (inFlight || shell.isBlocked()) return;
+          clearStatus();
+          setWorking(true);
+          try {
+            await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
+            await finishClassicSoftwareInsert(vmId, staged, () => {
+              inFlight = false;
+              shell.resolveWith(true);
+            });
+          } catch (err) {
+            setWorking(false);
+            if (isOpticalDriveOccupiedError(err)) {
+              showStatus(
+                "The previous disc is still mounted. Select it inside Mac OS 9 and press Command-Y (or drag it to the Trash), then click Insert Disc again.",
+              );
+              shell.focus(insertBtn);
+            } else {
+              const { headline, detail } = humanizeStageError(String(err));
+              showStatus(detail ? `${headline} ${detail}` : headline);
+              shell.focus(insertBtn);
+            }
+          }
+        };
+
+        pendingOpticalSwapRetryByVm.set(vmId, () => {
+          void attemptInsert();
+        });
+        insertBtn?.addEventListener("click", () => {
+          void attemptInsert();
+        });
+        return insertBtn;
+      },
+    });
+  } finally {
+    pendingOpticalSwapRetryByVm.delete(vmId);
+  }
   if (inserted) {
     render();
   }
   return inserted;
+}
+
+type PartialFailureDecision = "continue" | "back" | "cancel";
+
+async function showClassicSoftwarePartialFailureModal(
+  failed: FailedClassicSoftwareItem,
+  remainingCount: number,
+  humanized: { headline: string; detail?: string },
+): Promise<PartialFailureDecision> {
+  const remainingLabel = remainingCount === 1
+    ? "the other selected item"
+    : `the other ${remainingCount} selected items`;
+  return openModal<PartialFailureDecision>({
+    id: "classic-software-partial-failure-modal",
+    title: `Could not prepare “${failed.entry.title}”`,
+    cancelValue: "cancel",
+    describedBy: "classic-software-partial-failure-desc",
+    busy: () => storageBusy,
+    body: `
+      <p id="classic-software-partial-failure-desc">${escapeHtml(humanized.headline)}</p>
+      ${humanized.detail ? `<p class="ss-text-muted">${escapeHtml(humanized.detail)}</p>` : ""}
+      <p class="ss-text-muted">You can continue preparing ${escapeHtml(remainingLabel)} without <strong>${escapeHtml(failed.entry.title)}</strong>, or go back to change your selection.</p>
+      <div class="modal-panel__actions">
+        <button type="button" class="btn btn-secondary" data-modal="back">Back to Library</button>
+        <button type="button" class="btn btn-primary" data-modal="continue">Continue Without ${escapeHtml(failed.entry.title)}</button>
+      </div>`,
+    onSubmit: (shell) => {
+      shell.query<HTMLButtonElement>('[data-modal="continue"]')?.click();
+    },
+    wire: (shell) => {
+      const continueBtn = shell.query<HTMLButtonElement>('[data-modal="continue"]');
+      shell.query<HTMLButtonElement>('[data-modal="back"]')?.addEventListener("click", () => {
+        if (!shell.isBlocked()) shell.resolveWith("back");
+      });
+      continueBtn?.addEventListener("click", () => {
+        if (!shell.isBlocked()) shell.resolveWith("continue");
+      });
+      return continueBtn;
+    },
+  });
 }
 
 async function stageAndInsertClassicSoftware(
@@ -1955,9 +2016,11 @@ async function stageAndInsertClassicSoftware(
   ids: string[],
   closeModal: (origin?: ModalCloseOrigin) => void,
   returnTab: SoftwareLibraryTab = "apps",
+  entries: readonly ClassicSoftwareEntry[] = [],
 ): Promise<void> {
   const operationId = crypto.randomUUID();
   let pendingSwap: StagedClassicSoftware | null = null;
+  let mountedDirect = false;
   try {
     await withStorageBusy(
       vmId,
@@ -1967,6 +2030,39 @@ async function stageAndInsertClassicSoftware(
         const staged = await invoke<StagedClassicSoftware>("stage_classic_software", { operationId, ids });
         await closeSoftwareCancellation(operationId);
         saveDiscTitle(staged.path, CLASSIC_SOFTWARE_VOLUME_NAME);
+
+        // Prefer read-only, session-only `#1012` volume attachment on running Macs where the
+        // `.Disk` driver is open so Classic Software mounts right beside Guest Tools without
+        // forcing a disc swap. Fall back to the optical drive when stopped or unavailable.
+        let useDirectMount = false;
+        if (runningVmIds.has(vmId)) {
+          const wv = await refreshWritableVolumes(vmId);
+          useDirectMount = Boolean(wv?.supported && wv.driverOpen);
+        }
+
+        if (useDirectMount) {
+          setStorageBusyLabel(
+            `Mounting "${CLASSIC_SOFTWARE_VOLUME_NAME}"…`,
+            "Attaching the volume to your Mac.",
+          );
+          const result = await invoke<VolumeActionResult>("attach_classic_software_volume", {
+            id: vmId,
+            sourcePath: staged.path,
+            label: CLASSIC_SOFTWARE_VOLUME_NAME,
+          });
+          if (!result.ok) {
+            throw new Error(result.message || "Could not mount Classic Software on your Mac.");
+          }
+          vms = await loadVms();
+          await refreshWritableVolumes(vmId);
+          await emit("vm-updated", { id: vmId });
+          void syncSdl3ChromeForVm(vmId, true);
+          mountedDirect = true;
+          showToast(CLASSIC_SOFTWARE_MOUNTED_TOAST, "success", 8000);
+          reportStagedRenames(staged.renamed);
+          return;
+        }
+
         setStorageBusyLabel(`Inserting "${CLASSIC_SOFTWARE_VOLUME_NAME}"…`, "Inserting the disc.");
         try {
           await invoke("insert_runtime_optical", { id: vmId, path: staged.path });
@@ -1981,24 +2077,52 @@ async function stageAndInsertClassicSoftware(
         }
         await finishClassicSoftwareInsert(vmId, staged);
       }),
-      "Downloading, verifying, and building a Classic Software disc.",
+      "Downloading, verifying, and building a Classic Software volume.",
     );
   } catch (err) {
     if (String(err).includes("__SHEEP_CANCELLED__")) {
       showToast("Classic Software preparation was cancelled. Incomplete work was removed.", "info");
       return;
     }
-    const { headline, detail } = humanizeStageError(String(err));
+    const humanized = humanizeStageError(String(err));
+    const failedItem = identifyFailedClassicSoftwareItem(err, entries, ids);
+    if (failedItem && ids.length > 1) {
+      const remainingIds = ids.filter((id) => id !== failedItem.entry.id);
+      const decision = await showClassicSoftwarePartialFailureModal(
+        failedItem,
+        remainingIds.length,
+        humanized,
+      );
+      if (decision === "continue") {
+        await stageAndInsertClassicSoftware(vmId, remainingIds, () => {}, returnTab, entries);
+      } else if (decision === "back") {
+        void showCatalogModal(vmId, {
+          initialTab: isSelectableSoftwareTab(returnTab) ? returnTab : "apps",
+          initialSelection: remainingIds,
+          failure: {
+            title: `Skipped ${failedItem.entry.title}`,
+            headline: humanized.headline,
+            detail: humanized.detail,
+          },
+        });
+      }
+      return;
+    }
     void showCatalogModal(vmId, {
       initialTab: isSelectableSoftwareTab(returnTab) ? returnTab : "apps",
       initialSelection: ids,
       failure: {
         title: "Could not prepare Classic Software",
-        headline,
-        detail,
+        headline: humanized.headline,
+        detail: humanized.detail,
       },
     });
     return;
+  }
+  if (mountedDirect) {
+    // Return focus to the Mac window so the user lands directly on the auto-loaded
+    // Get Classic Software installer (or the newly mounted desktop volume).
+    void invoke("show_vm_window", { id: vmId }).catch(() => {});
   }
   if (pendingSwap) {
     await showClassicSoftwareSwapModal(vmId, pendingSwap);
@@ -3984,7 +4108,12 @@ async function pollConsoleDeviceActivity(vmId: string) {
           await invoke("eject_runtime_optical", { id: vmId });
           vms = await loadVms();
           await emit("vm-updated", { id: vmId });
-          showToast("Disc ejected in Mac OS; released", "success");
+          const pendingSwapRetry = pendingOpticalSwapRetryByVm.get(vmId);
+          if (pendingSwapRetry) {
+            pendingSwapRetry();
+          } else {
+            showToast("Disc ejected in Mac OS; released", "success");
+          }
           render();
         } catch (err) {
           showToast(`Mac OS ejected the disc but the host could not release it: ${err}. Use the Eject button to release it manually.`,

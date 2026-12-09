@@ -1213,6 +1213,29 @@ pub(crate) fn prune_session_only_volumes_with_lock(
     Ok(updated)
 }
 
+/// Remove one detached session-only volume record and its bundle-owned image.
+/// Deliberately refuses to remove persistent (`session_only == false`) volumes.
+pub(crate) fn remove_session_only_volume_with_lock(
+    id: &str,
+    path: &str,
+    _storage_lock: &StorageLock,
+) -> Result<VmProfile, String> {
+    let profile = get_profile(id)?;
+    let removable = profile
+        .writable_volumes
+        .iter()
+        .any(|volume| volume.session_only && volume.path == path);
+    if !removable {
+        return Ok(profile);
+    }
+    let updated = mutate_writable_volumes(id, |volumes| {
+        volumes.retain(|volume| !(volume.session_only && volume.path == path));
+        Ok(())
+    })?;
+    remove_bundle_owned_volume_image(id, path);
+    Ok(updated)
+}
+
 /// Explicitly abandon saved host edits without permitting an arbitrary recorded path to be
 /// deleted. The folder is staged first and restored if the manifest commit fails, so either the
 /// retry association or the artifact survives every persistence boundary.

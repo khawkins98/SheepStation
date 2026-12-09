@@ -105,6 +105,7 @@ typedef struct {
     Boolean is_active;
     Boolean can_install;
     Boolean host_picker_mode;
+    Boolean waiting_for_host;
     Boolean finished;
     Boolean needs_restart;
     const char *installing_title;
@@ -165,11 +166,9 @@ static Boolean parse_row(char *line, Software *row)
     row->title = fields[3];
     row->credit = fields[4];
     row->description = fields[5];
-    /* A prepared index can suggest applications and Appearance themes (non-patching
-     * files requiring no restart). System add-ons always require an affirmative click
-     * in this session. */
-    row->checked = (row->destination == kApplication || row->destination == kTheme) &&
-                   fields[0][0] == '1';
+    /* Every package on a prepared volume was explicitly selected by the user on the host
+     * (system add-ons are opt-in there), so honor the prepared index's selection flag. */
+    row->checked = (fields[0][0] == '1');
     return true;
 }
 
@@ -226,21 +225,38 @@ invalid:
     return problem;
 }
 
-static short mounted_payload_volume(void)
+static Boolean find_mounted_payload(short *out_volume, long *out_directory)
 {
-    short match = 0;
+    short best_vol = 0;
+    long best_dir = 0;
+
     for (short i = 1; i < INT16_MAX; ++i) {
         HParamBlockRec pb = {0};
         Str255 name;
         pb.volumeParam.ioNamePtr = name;
         pb.volumeParam.ioVolIndex = i;
         if (PBHGetVInfoSync(&pb) != noErr) break;
-        if (name[0] == payload_name[0] && memcmp(name + 1, payload_name + 1, name[0]) == 0) {
-            if (match != 0) return 0; /* The chooser disambiguates identically named volumes. */
-            match = pb.volumeParam.ioVRefNum;
+
+        short vref = pb.volumeParam.ioVRefNum;
+        long dir = 0;
+        FSSpec folder_spec, index_spec;
+        if (FSMakeFSSpec(vref, kRootDirectoryID, payload_name, &folder_spec) == noErr &&
+            classic_folder_id(&folder_spec, &dir) == noErr &&
+            FSMakeFSSpec(vref, dir, "\pClassic Software Index", &index_spec) == noErr) {
+            /* Prefer the most recently mounted self-contained Classic Software volume. */
+            best_vol = vref;
+            best_dir = dir;
+        } else if (name[0] == payload_name[0] &&
+                   memcmp(name + 1, payload_name + 1, name[0]) == 0 &&
+                   FSMakeFSSpec(vref, kRootDirectoryID, "\pClassic Software Index", &index_spec) == noErr) {
+            best_vol = vref;
+            best_dir = kRootDirectoryID;
         }
     }
-    return match;
+    if (best_vol == 0) return false;
+    *out_volume = best_vol;
+    *out_directory = best_dir;
+    return true;
 }
 
 static void show_problem(const char *problem)
@@ -289,15 +305,20 @@ static void draw_installer(const Installer *ui)
     UseThemeFont(kThemeSystemFont, smSystemScript);
     text_line(ui->installing_title != NULL ? "Installing selected software..."
               : ui->finished ? "Installation results"
-              : ui->payload.text == NULL ? "Get Classic Software"
-                                         : "Choose the software to install.",
+              : ui->payload.text == NULL
+                  ? (ui->waiting_for_host ? "Waiting for Classic Software..."
+                                          : "Get Classic Software")
+                  : "Choose the software to install.",
               kMargin, 11, right, 19);
     UseThemeFont(kThemeSmallSystemFont, smSystemScript);
     if (ui->payload.text == NULL) {
-        text_line("Click Choose Software... to pick classic apps, Appearance themes, and "
-                  "add-ons on your host Mac. When finished, eject Guest Tools so SheepStation "
-                  "can insert the Classic Software disc. Or use Choose Folder... to open an "
-                  "existing payload.",
+        text_line(ui->waiting_for_host
+                      ? "Pick the software you want in SheepStation's Software Library on your "
+                        "host Mac, then click Prepare & Mount. This window will load your "
+                        "selection automatically as soon as it is ready."
+                      : "Click Choose Software... to pick classic apps, Appearance themes, and "
+                        "add-ons on your host Mac. When ready, SheepStation mounts them here "
+                        "automatically. Or use Choose Folder... to open an existing payload.",
                   kMargin, kRowTop, right, ui->footer - kRowTop - 12);
         return;
     }
@@ -554,7 +575,10 @@ static void choose_folder(Installer *ui)
         ? load_payload(folder.vRefNum, directory, &ui->payload)
         : "Choose the folder or disc containing Classic Software Index.";
     if (problem != NULL) show_problem(problem);
-    else ui->first = 0;
+    else {
+        ui->waiting_for_host = false;
+        ui->first = 0;
+    }
     SetPort(ui->window);
 }
 
@@ -630,7 +654,24 @@ static Boolean run_installer(Installer *ui)
     Boolean done = false;
     while (!done) {
         EventRecord event;
-        if (!WaitNextEvent(everyEvent, &event, 30, NULL)) continue;
+        Boolean got_event = WaitNextEvent(everyEvent, &event, 30, NULL);
+        if (ui->waiting_for_host && ui->payload.text == NULL) {
+            short mounted_vol = 0;
+            long mounted_dir = 0;
+            if (find_mounted_payload(&mounted_vol, &mounted_dir)) {
+                const char *problem = load_payload(mounted_vol, mounted_dir, &ui->payload);
+                ui->waiting_for_host = false;
+                if (problem != NULL) {
+                    show_problem(problem);
+                } else {
+                    ui->first = 0;
+                }
+                refresh(ui);
+                SelectWindow(ui->window);
+                ShowWindow(ui->window);
+            }
+        }
+        if (!got_event) continue;
         if (event.what == updateEvt && (WindowPtr)event.message == ui->window) {
             handle_update(ui);
         } else if (event.what == activateEvt && (WindowPtr)event.message == ui->window) {
@@ -646,7 +687,10 @@ static Boolean run_installer(Installer *ui)
                     done = true;
                 } else if (ui->payload.text == NULL) {
                     flash_button(ui->install);
-                    if (request_host_software_picker(ui)) done = true;
+                    if (request_host_software_picker(ui)) {
+                        ui->waiting_for_host = true;
+                        refresh(ui);
+                    }
                 } else if (ui->can_install) {
                     flash_button(ui->install);
                     install_selection(ui);
@@ -681,7 +725,9 @@ static Boolean run_installer(Installer *ui)
                 else if (control == ui->choose) choose_folder(ui);
                 else if (control == ui->install) {
                     if (ui->payload.text == NULL) {
-                        if (request_host_software_picker(ui)) done = true;
+                        if (request_host_software_picker(ui)) {
+                            ui->waiting_for_host = true;
+                        }
                     } else if (ui->can_install) {
                         install_selection(ui);
                     }
@@ -735,8 +781,11 @@ int main(void)
             ? load_payload(sibling.vRefNum, directory, &ui.payload)
             : "Classic Software Payload beside this application must be a folder.";
     } else {
-        short volume = mounted_payload_volume();
-        if (volume != 0) problem = load_payload(volume, kRootDirectoryID, &ui.payload);
+        short volume = 0;
+        long mounted_dir = 0;
+        if (find_mounted_payload(&volume, &mounted_dir)) {
+            problem = load_payload(volume, mounted_dir, &ui.payload);
+        }
     }
     if (problem != NULL) show_problem(problem);
     if (!run_installer(&ui)) {

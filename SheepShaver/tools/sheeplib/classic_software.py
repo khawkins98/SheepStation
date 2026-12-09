@@ -998,11 +998,25 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
 
     archive = _fetch_archive(package, work, cache_dir=cache_dir, progress=progress)
 
+    # Cached downloads are prefixed with `<id>-<sha12>-<archive_name>` so different
+    # packages never collide in the shared download cache. Flat archives without an
+    # internal wrapper folder (such as iCab305_PPC_E.sit) cause `unar` to name its
+    # synthetic output folder after the archive filename stem, so unpack through a
+    # work-local link carrying the original upstream filename.
+    original_archive_name = package.url.rsplit("/", 1)[-1]
+    unpack_input = archive
+    if archive.name != original_archive_name:
+        unpack_input = work / original_archive_name
+        try:
+            os.link(archive, unpack_input)
+        except OSError:
+            shutil.copy2(archive, unpack_input)
+
     if progress:
         progress("prepare")
     extracted = work / "extracted"
     extracted.mkdir()
-    folder = software_stage._unpack(archive, extracted)
+    folder = software_stage._unpack(unpack_input, extracted)
     if folder != extracted / package.folder or folder.is_symlink():
         raise software_stage.StageError(f"{package.title}: unexpected archive layout")
 
@@ -1026,11 +1040,11 @@ def _prepare_package(package: Package, work: Path, payload: Path, *,
                 f"{package.title}: missing {package.kind} Finder info or resource fork")
         target_name = _validate_basename(package.publish_name or package.app, package.title)
         item.rename(payload / target_name)
-        # Native Appearance Manager themes require zero restart and zero system
-        # patching when explicitly chosen on the host, so they are pre-selected.
-        # Control panels and extensions always stay unchecked until affirmed in-guest.
-        selected_flag = "1" if package.kind == "theme" else "0"
-        return "|".join((selected_flag, package.kind, target_name, package.title,
+        # Every package on a prepared disc was explicitly selected by the user on the
+        # host (Add-ons are unchecked by default in the host Software Library), so pre-
+        # check them all in Get Classic Software; the guest dialog still shows restart
+        # notices and lets the user uncheck any item before clicking Install.
+        return "|".join(("1", package.kind, target_name, package.title,
                          package.credit, package.description))
 
     entries = list(software_stage._walk_tree(target_dir))
@@ -1170,8 +1184,19 @@ def prepare(
                 progress.for_item(package.title, number + 1, total_packages)
                 if hasattr(progress, "for_item") else progress
             )
-            rows.append(_prepare_package(
-                package, package_work, payload, cache_dir=cache_dir, progress=pkg_progress))
+            try:
+                rows.append(_prepare_package(
+                    package, package_work, payload, cache_dir=cache_dir, progress=pkg_progress))
+            except (catalog.CatalogError, software_stage.StageError, ValueError, RuntimeError,
+                    OSError, subprocess.CalledProcessError) as exc:
+                if isinstance(exc, OSError) and str(exc) == "cancelled":
+                    raise
+                detail = (exc.stderr or "").strip() or str(exc) if isinstance(
+                    exc, subprocess.CalledProcessError) else str(exc)
+                prefix = f"{package.title}: "
+                if not detail.startswith(prefix):
+                    raise software_stage.StageError(f"{prefix}{detail}") from exc
+                raise
         index_path = payload / INDEX_NAME
         index_path.write_bytes(("\r".join(rows) + "\r").encode("mac_roman"))
         os.utime(index_path, (_DETERMINISTIC_MTIME, _DETERMINISTIC_MTIME))

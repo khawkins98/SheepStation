@@ -450,7 +450,7 @@ def test_control_panel_single_file_extraction(tmp_path, archives):
         pkg = by_id[pkg_id]
         selected, kind, basename, title, credit, description = row.split("|")
         assert (selected, kind, basename, title, credit) == (
-            "0", "control-panel", pkg.app, pkg.title, pkg.credit)
+            "1", "control-panel", pkg.app, pkg.title, pkg.credit)
         assert description == pkg.description
         item = destination / basename
         assert item.is_file()
@@ -503,7 +503,7 @@ def test_extension_single_file_extraction(tmp_path, archives):
     assert len(rows) == 1
     selected, kind, basename, title, credit, description = rows[0].split("|")
     assert (selected, kind, basename, title, credit) == (
-        "0", "extension", "SmallerFontSmoothing",
+        "1", "extension", "SmallerFontSmoothing",
         "SmallerFontSmoothing 1.0.1", "Steven Bytnar (via Internet Archive)",
     )
     assert "font smoothing" in description
@@ -536,7 +536,7 @@ def test_single_file_subpath_supported_for_control_panels_and_extensions(tmp_pat
     destination = tmp_path / "Nested Extension"
     classic.prepare(destination, ids=["smaller-font-smoothing"])
     index = (destination / "Classic Software Index").read_bytes().decode("mac_roman")
-    assert "0|extension|SmallerFontSmoothing|" in index
+    assert "1|extension|SmallerFontSmoothing|" in index
     assert (destination / "SmallerFontSmoothing").is_file()
 
 
@@ -718,7 +718,7 @@ def test_self_contained_disc_with_macbinary_launcher(tmp_path, archives):
     assert header == "SHEEPSTATION-CLASSIC-SOFTWARE/1"
     assert [row.split("|")[:3] for row in rows] == [
         ["1", "app", "MacZip 1.06 final"],
-        ["0", "control-panel", "FinderPop"],
+        ["1", "control-panel", "FinderPop"],
     ]
     assert (payload / "MacZip 1.06 final" / "MacZip (FAT)").is_file()
     assert (payload / "FinderPop").is_file()
@@ -808,7 +808,7 @@ def test_stage_command_outputs_staged_media_json_and_progress(tmp_path, archives
     assert observed_disc["entries"] == {
         "Get Classic Software", "Classic Software Payload", "Read Me",
     }
-    assert "0|control-panel|SmoothType|" in str(observed_disc["payload_index"])
+    assert "1|control-panel|SmoothType|" in str(observed_disc["payload_index"])
 
     progress_lines = [
         json.loads(line.removeprefix("SHEEP_PROGRESS "))
@@ -837,6 +837,39 @@ def test_stage_fails_cleanly_when_no_launcher_is_available(tmp_path, archives, m
         side_effect=classic.software_stage.StageError("Get Classic Software launcher not found")))
     with pytest.raises(classic.software_stage.StageError, match="launcher not found"):
         classic.stage(["maczip"], cache_dir=tmp_path / "cache")
+
+
+def test_cached_flat_archive_unpacks_with_original_archive_filename(tmp_path, archives, monkeypatch):
+    """Cached downloads carry an `<id>-<sha12>-` prefix; flat archives like iCab rely on
+    `unar` deriving its synthetic wrapper folder from the original archive filename stem."""
+    _download, _unpack = archives
+    seen_unpack_names: list[str] = []
+
+    def flat_unpack(archive: Path, destination: Path) -> Path:
+        seen_unpack_names.append(archive.name)
+        folder = destination / archive.stem
+        folder.mkdir()
+        classic._write_classic_file(folder / "iCab", b"data", b"rsrc", b"APPLiCAB" + bytes(24))
+        (folder / "Contact").write_text("contact")
+        (folder / "iCab 3.0.5 (E).html").write_text("readme")
+        return folder
+
+    monkeypatch.setattr(classic.software_stage, "_unpack", flat_unpack)
+    cache_dir = tmp_path / "cache"
+    dest = tmp_path / "out"
+    classic.prepare(dest, ids=["icab"], cache_dir=cache_dir)
+    assert seen_unpack_names == ["iCab305_PPC_E.sit"]
+    assert (dest / "iCab 3.0.5" / "iCab").is_file()
+
+
+def test_package_errors_always_prefix_package_title(tmp_path, archives, monkeypatch):
+    monkeypatch.setattr(
+        classic.software_stage,
+        "_unpack",
+        mock.Mock(side_effect=classic.software_stage.StageError("unar exited with status 1")),
+    )
+    with pytest.raises(classic.software_stage.StageError, match=r"^MacZip 1\.06: unar exited with status 1$"):
+        classic.prepare(tmp_path / "out", ids=["maczip"], cache_dir=tmp_path / "cache")
 
 
 def test_resolve_launcher_auto_discovery_order(tmp_path, monkeypatch):
