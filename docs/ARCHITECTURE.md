@@ -169,6 +169,39 @@ registration, and process-wide host teardown remain bounded S2 slices of
 [#925](https://github.com/khawkins98/NewSheep/issues/925), so this is not yet the final composition
 boundary.
 
+### KeyLargo ATA / ATAPI storage and DBDMA transfer modes
+
+On NewWorld Macs, storage hangs off the KeyLargo IDE controller (`ata-3@20000`, taskfile MMIO at
+`0xF3020000`, OpenPIC IRQ `0x0d`) paired with its Apple DBDMA channel (`0xF3008800`, edge-sensed
+OpenPIC IRQ `0x0e`). Both fixed hard disks (`dev_ata.cpp`) and optical drives (`dev_atapi.cpp`)
+share that controller and DBDMA engine (`dev_dbdma.cpp`), matching real Power Mac G4 hardware:
+
+- **ATAPI optical DMA (`NS_M18_ATAPI_DMA`, default ON):** CD-ROM `PACKET` reads stream directly into
+  physical guest RAM through DBDMA scatter-gather descriptors (physical bus addresses supplied by
+  Mac OS `PrepareMemoryForIO`, compatible with both VM-off and Coherent VM-on).
+- **Fixed-disk Multiword DMA 0–2 (`NS_M18_ATA_DISK_DMA`, currently opt-in `=1`, default OFF pending
+  full clean-install write-verify soak):** When enabled, `IDENTIFY DEVICE` advertises MWDMA0–2
+  (words 49, 53, 63, 64–68), `SET FEATURES` accepts modes `0x20..0x22`, and `READ DMA`
+  (`0xC8`/`0xC9`) / `WRITE DMA` (`0xCA`/`0xCB`) move up to 128 KiB per command across DBDMA
+  scatter-gather chains with a single completion interrupt. `dev_dbdma.cpp` decodes Apple DBDMA
+  `reqCount == 0` as 65,536 bytes. To protect HFS+ volume integrity under VM-on scatter-gather,
+  `WRITE DMA` stages the entire command into a 128 KiB buffer and commits atomically via one
+  `file_write_sectors()` call only upon exact full transfer completion; any abort, `SRST`,
+  drive-select change, or reset discards uncommitted bytes cleanly. Shared-bus routing isolates
+  active ATAPI DMA and fixed-disk DMA strictly by selected device.
+- **Guest partition driver requirement:** Disks initialized by Apple Drive Setup (or
+  `sheep media create --preformat-from`) carry Apple's `Apple_Driver_ATA`, which negotiates MWDMA2
+  automatically; synthetic disks carrying SheepShaver's `atadisk.s` remain on PIO (`0x20`/`0x30`)
+  until `atadisk.s` is taught DMA.
+- **Steady-state PIO path:** When PIO is active, multi-sector commands still batch into single host
+  `pread`/`pwrite` syscalls (`#3242`), `AtaRead` mid-sector 16/32-bit FIFO hits run as a frameless
+  leaf, and thread-local `MMIOAccessPC` tracking on the 16-bit direct path is refcount-gated behind
+  armed 16-bit diagnostic consumers.
+- **User control:** SheepStation exposes **Mac Settings → Advanced → Storage bus → Disk Transfer
+  Mode** (`Automatic`, `DMA — Hard disk & CD-ROM`, `Mixed — CD-ROM DMA, Hard disk PIO`, and
+  `PIO — Compatibility`), persisting `disk_transfer_mode` per Mac and scrubbing stale launch
+  overlays.
+
 Profile precedence within that resolver is `NS_MACHINE`, the `machine` preference, the deprecated
 `NS_NW_TRAMPOLINE` alias, then default `paravirtual` in the low-level resolver. Product launchers
 explicitly select `newworld` for 9.2.2; the resolver default is retained compatibility, not the
@@ -402,6 +435,18 @@ semantics and exception state. Physical vector entry, guest handler execution, a
 saved-state return are tracked in [WP3](https://github.com/khawkins98/NewSheep/issues/3116)
 and [WP4](https://github.com/khawkins98/NewSheep/issues/3117).
 See the [final evidence](https://github.com/khawkins98/NewSheep/issues/3129).
+
+Building on that semantic contract, the AArch64 JIT lowers 21 non-record (`Rc==0`) scalar FP forms
+across opcodes 59 and 63 directly to ARM64 FP instructions (`NS_JIT_SCALAR_FP=0` rollback) while
+routing non-RN rounding, NaN/subnormal edge cases, and exception-summary updates through cold
+trampoline `ns_jit_fp_slow_tramp` (preserving `Q16..Q31`). Alongside scalar FP, the JIT lowers 14
+additional AltiVec forms to NEON (including saturating arithmetic, pack, and horizontal-sum ops
+preserving sticky `VSCR[SAT]` via `emit_vscr_set_sat_if_v3_nonzero()`), caches up to 8 AltiVec VRs
+intra-block in `V24..V31` (`NS_JIT_VR_RA=0`), and routes RAM-target `bcctr` indirect branches
+through the keyed RAM jump cache (`NS_JIT_JUMP_CACHE_RAM_BCCTR=0`). Reported PowerPC G4 clock speed
+defaults to **900 MHz** (matching late 9.2.2 Power Mac G4s and QEMU `mac99`, avoiding QuickTime's
+100 MHz quality-degradation heuristic) while holding the 100 MHz bus clock and 25 MHz timebase
+fixed (`cpuclock` pref / **Mac Settings → Advanced → Processor**, 100–2000 MHz).
 
 ## The thin MMU layer — running NewWorld over direct addressing
 

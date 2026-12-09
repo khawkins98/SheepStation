@@ -726,11 +726,29 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
 
 ## Performance
 
-The JIT translates PPC to ARM64 on demand. Both GPR (`ra_load`/`ra_store`, caching up to 8 PPC GPRs
-in callee-saved ARM64 `x21`–`x28` with LRU eviction and block-exit flush) and FP
-(`ra_fp_load`/`ra_fp_store`, caching up to 8 PPC FPRs in `V16`–`V23`) register allocators are on by
-default in `ppc-jit.cpp`; unconverted handlers stay coherent via `emit_load_gpr`/`emit_store_gpr`
-and `emit_load_fpr`/`emit_store_fpr`.
+The JIT translates PPC to ARM64 on demand. GPR (`ra_load`/`ra_store`, caching up to 8 PPC GPRs
+in callee-saved ARM64 `x21`–`x28`), scalar FP (`ra_fp_load`/`ra_fp_store`, caching up to 8 PPC FPRs
+in `V16`–`V23`), and intra-block AltiVec VR (`V24`–`V31`, `NS_JIT_VR_RA`) register allocators are on
+by default in `ppc-jit.cpp`, alongside native ARM64 scalar FP (`NS_JIT_SCALAR_FP`), NEON AltiVec
+lowering, and keyed RAM indirect branch caching (`NS_JIT_JUMP_CACHE_RAM_BCCTR`). Unconverted
+handlers stay coherent via `emit_load_*`/`emit_store_*`.
+
+### Reported CPU Speed & Disk Transfer Mode (Mac Settings → Advanced)
+
+- **Reported CPU Speed (`cpuclock` pref, default `900` MHz):** Controls the PowerPC clock speed
+  advertised via Open Firmware (`clock-frequency`) and `Gestalt('pclk')` (`100`–`2000` MHz; presets
+  plus custom MHz). The JIT always runs at full host speed, and the 100 MHz system bus and 25 MHz
+  timebase stay fixed so guest timers are unaffected. Defaulting to 900 MHz prevents apps such as
+  QuickTime and iMovie from dropping to 1995-era 100 MHz quality paths.
+- **Disk Transfer Mode (NewWorld Macs, **Mac Settings → Advanced → Storage bus**):** Selects how the
+  KeyLargo ATA/ATAPI bus moves data between Mac OS 9 and disk/CD images:
+  - **Automatic:** Follows SheepStation's defaults.
+  - **DMA — Hard disk & CD-ROM (fastest):** Enables Multiword DMA (DBDMA) for both fixed hard disks
+    (`NS_M18_ATA_DISK_DMA=1`) and optical drives (`NS_M18_ATAPI_DMA=1`), transferring up to 128 KiB
+    per interrupt on Apple Drive Setup disks (`Apple_Driver_ATA`).
+  - **Mixed — CD-ROM DMA, Hard disk PIO:** Keeps optical drives on DBDMA and hard drives on PIO.
+  - **PIO — Compatibility:** Forces Programmed I/O on both hard drives and optical drives for
+    troubleshooting.
 
 ### Environment Variables
 

@@ -591,3 +591,35 @@ running Classic Mode (81.0).
 
 Sources: [Low End Mac Speedometer benchmarks](https://lowendmac.com/benchmarks/speedo4.shtml),
 [E-Maculation emulator benchmarks](https://www.emaculation.com/doku.php/benchmarks)
+
+---
+
+## NewWorld Mac OS 9.2.2 Workloads & QEMU 11.0.2 Comparison
+
+Measured on Apple M5 / macOS under supported **Mac OS 9.2.2 (`v02.28`, G4 900 MHz default / 25 MHz
+timebase, 256 MiB Coherent Memory, guest VM started)** versus **QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4`)**
+under `ns-boot-lock.sh exclusive --measurement`. Full arm-by-arm tables, host load, and SHA-256
+parity receipts live in [`dev/MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WORKLOADS.md).
+
+### iMovie 2.0.1 H.263 Export (5 s NTSC DV → CD-ROM Movie, 1024×768)
+
+| Configuration | Bridges (AltiVec) | Host insns retired | Black-screen encode | Export wall bracket | Output vs. QEMU 11.0.2 |
+|---|---:|---:|---:|---:|---|
+| Pre-optimization control (`control-all`) | 89.92M | 159.23B | `4.71 s` | `7.41–8.06 s` | Byte-identical (`396,520 B`) |
+| Native JIT + 900 MHz + MMIO trims (default PIO) | 6.87–7.88M (`35–36k`) | 105.82–108.32B | `2.46–2.63 s` | `4.30–4.92 s` | Byte-identical |
+| Native JIT + opt-in fixed-disk MWDMA (`NS_M18_ATA_DISK_DMA=1`) | **5.23–5.26M (`36k`)** | **89.62–90.06B** | **`1.25 s`** *(quiet host)* / `2.31–2.39 s` | **`3.09–3.72 s`** *(quiet host)* | **Byte-identical (HFS+ verified)** |
+| QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `4.48 s` | `6.20–6.64 s` | Reference (`d1c755a6...`) |
+
+Fixed-disk MWDMA cut ATA MMIO reads by **-99.98%** (`9.99M` → `1,918–1,966`) and eliminated ~39.3k
+per-sector OpenPIC IRQs, removing **400k–575k NanoKernel KCalls (-27% to -35%)** and ~16–21B host
+retired instructions.
+
+### iTunes 2.0.4 MP3 Encode (30 s AIFF → 160 kbps MP3) & AltiVec Fractal Carbon 1.3
+
+| Workload & configuration | Bridges | Host insns retired (CPU) | Wall / guest metric | Output parity |
+|---|---:|---:|---|---|
+| **iTunes 2.0.4** — AltiVec off / `control-all` | 117.29M | 181.5B / 130.32B (`5.42 s`) | `8.89–9.15 s` / `6.75–7.32 s` | Byte-identical (`d8d3cbd0...`) |
+| **iTunes 2.0.4** — Native JIT (default PIO disk + ATAPI DMA) | 1.94–1.98M | 59.65–60.19B (**`2.51–2.56 s`**) | **`3.73–4.31 s`** | Byte-identical |
+| **iTunes 2.0.4** — Shared-bus `NS_M18_ATA_DISK_DMA=1` + `NS_M18_ATAPI_DMA=1` | **1.81M** | **58.85B** (`2.58 s`) | `3.79–4.37 s` (`63.9 MB` DBDMA, `0` errors) | Byte-identical |
+| **iTunes 2.0.4** — QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `11.34–11.66 s` (`~2.7×` slower) | `603,433 B`, PCM `SNR=55.27 dB` vs. SS |
+| **Fractal Carbon 1.3** — AltiVec off → Native JIT | `2.49M` | `94.63B` | `10.9–11.0 s` → **`2.2 s` (`6,089.7 MegaFlops`)** | Exact canvas (`bcbc5cad...`) |
