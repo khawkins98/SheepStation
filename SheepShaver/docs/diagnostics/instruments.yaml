@@ -7151,6 +7151,20 @@ records:
     added: "2026-11-06"
     superseded_by: null
     receipt: null
+  - name: "NS_M18_RAGE128PS_HOSTDATA_READBACK"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Default-off diagnostic flag for default-destination 2D HOSTDATA blits in Rage128Ps (PR #18 / #15). When set to 1 (or when the pixel ledger is active), enables heap staging and before/after FNV-1a readback hashing; when unset, valid bounds-checked 2D HOSTDATA blits copy directly into VRAM without per-packet FNV-1a hashing."
+    default: "off (unset); 1 = on (heap staging + FNV-1a readback)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Rage128Ps default-destination 2D HOSTDATA packets on the CPU thread"
+    blind_to: "3D draws, explicit-destination texture uploads, and non-HOSTDATA 2D blits"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: null
   - name: "NS_M18_RAGE128PS_LARGE_UPLOAD"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -8704,6 +8718,34 @@ records:
     added: "2026-11-30"
     superseded_by: null
     receipt: "[XL-SEQ-COALESCE] armed=N (NS_JIT_SEQ_SPAN_COALESCE, [#3493](https://github.com/khawkins98/NewSheep/issues/3493) Step 3B; default|env); jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_XLATE_OOL_LEGACY"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "Out-of-line XLATE legacy base-selection fallback stub (PR #16 / #15), DEFAULT ON (NS_JIT_XLATE_OOL_LEGACY_DEFAULT=1). Moves the inline emit_shadow_base fallback out of every Coherent Memory XLATE fast-hit load/store site into a single shared cache-start AArch64 leaf stub (s_xl_legacy_stub), cutting legacy_bytes_per_site by >90%. Literal 0 opts out to inline emit_shadow_base."
+    default: "on (unset); 0 = off (inline emit_shadow_base); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-OOL-LEGACY]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT blocks under XLATE fast-hit"
+    blind_to: "non-XLATE runs, interpreter lanes, and runs with NS_JIT_XLATE_OOL_LEGACY=0"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: "[XL-OOL-LEGACY] armed=N (NS_JIT_XLATE_OOL_LEGACY, #15; default|env); jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_XLATE_HOT_COLD"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "Hot/cold split for XLATE fast-hit sites with shared miss and slow-exit trampolines (PR #21 / #15), DEFAULT ON (NS_JIT_XLATE_HOT_COLD_DEFAULT=1). Defers cold miss, slow-exit, DR=0 compact, and OOL-legacy paths into a per-block cold section emitted after the block epilogue so the hot body keeps only the 10-11 insn hit path and falls straight through to LDR/STR. Literal 0 opts out to inline cold tails."
+    default: "on (unset); 0 = off (inline cold tail); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-HOT-COLD]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT blocks under XLATE fast-hit"
+    blind_to: "non-XLATE runs, oversized blocks exceeding TBZ reach cap, and runs with NS_JIT_XLATE_HOT_COLD=0"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: "[XL-HOT-COLD] armed=N (NS_JIT_XLATE_HOT_COLD, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_COMPILE_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "[#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf2 JIT compile-mix diagnostic, OBSERVER, DEFAULT OFF, on either memory architecture (Coherent or Routed). Arms the E1d compile-reason census without XLATE: every legacy AArch64 JIT compile is classified (first compile, refill after a code-cache flush, same-generation re-compile after a range invalidation, other key, other), every range invalidation is tagged with its caller (key mismatch at dispatch, guest icbi/isync, icbi cross-alias eviction, host range, other), and block shape is counted (insns per block, blocks starting or ending on a page boundary, page-spanning blocks). Prints at [READY] (with NS_READY_CPU=1, beside [READY-WORK]) and at exit. One hash-map update per compile, so a census boot's timing is not scored. No routing or codegen change."
