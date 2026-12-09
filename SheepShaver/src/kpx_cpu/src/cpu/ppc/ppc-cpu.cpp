@@ -13862,8 +13862,9 @@ static void ns_vm_selector_census_arm(void)
 	s_dr_arena_hook_armed = 1;
 }
 
-static __attribute__((noinline)) void ns_vm_selector_census_observe_armed(powerpc_registers *r, uint32_t bpc)
+static __attribute__((noinline)) void ns_vm_selector_census_observe(powerpc_registers *r, uint32_t bpc)
 {
+	if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;
 	if (s_vm_sel_census_state != 1) {
 		/* #2235: UI-AUTH armed without the census.  Same arena band and call as the
 		 * census path below; nothing else runs, so the census's own counters and
@@ -14025,16 +14026,6 @@ static __attribute__((noinline)) void ns_vm_selector_census_observe_armed(powerp
 			        (uint32_t)r->gpr[9],
 			        (uint32_t)r->gpr[16], (uint32_t)r->gpr[17], (uint32_t)r->gpr[24]);
 	}
-}
-
-static inline __attribute__((always_inline)) void ns_vm_selector_census_observe(
-	powerpc_registers *r, uint32_t bpc)
-{
-	if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;
-	if (__builtin_expect(s_vm_sel_census_state != 1 &&
-	                     (bpc < 0x68000000u || bpc >= 0x68100000u), true))
-		return;
-	ns_vm_selector_census_observe_armed(r, bpc);
 }
 
 /* ---------------------------------------------------------------------------
@@ -41082,7 +41073,8 @@ void powerpc_cpu::execute(uint32 entry)
 						// ns_m18_block_observers_armed() bank: that bank is blind after the
 						// VM shadow publishes, which is exactly the window the VM selectors
 						// are called in.
-						ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
+						if (__builtin_expect(s_dr_arena_hook_armed != 0, false))
+							ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
 						if (__builtin_expect(s_c5_fe06_helper_receipt.active ||
 						    (s_fe06_segment_digest_enabled && s_fe06_segment_digest.active), false))
 							ns_fe06_symmetric_poll(regs_ptr(), (uint32_t)jit_block_start_pc);
@@ -41396,7 +41388,8 @@ void powerpc_cpu::execute(uint32 entry)
 						// ns_m18_block_observers_armed() bank: that bank is blind after the
 						// VM shadow publishes, which is exactly the window the VM selectors
 						// are called in.
-						ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
+						if (__builtin_expect(s_dr_arena_hook_armed != 0, false))
+							ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
 						if (__builtin_expect(s_c5_fe06_helper_receipt.active ||
 						    (s_fe06_segment_digest_enabled && s_fe06_segment_digest.active), false))
 							ns_fe06_symmetric_poll(regs_ptr(), (uint32_t)jit_block_start_pc);
@@ -41889,7 +41882,8 @@ void powerpc_cpu::execute(uint32 entry)
 					// ns_m18_block_observers_armed() bank: that bank is blind after the
 					// VM shadow publishes, which is exactly the window the VM selectors
 					// are called in.
-					ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
+					if (__builtin_expect(s_dr_arena_hook_armed != 0, false))
+						ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
 					// [PROGRESS-HWM]: un-foolable distinct-68k-PC guest-progress high-water mark.
 					ns_progress_hwm_record((uint32_t)gpr(24), (uint32_t)jit_block_start_pc);
 					// #2848: one-shot first real DR 68k dispatch marker (arena-gated).
@@ -42310,7 +42304,8 @@ void powerpc_cpu::execute(uint32 entry)
 						// ns_m18_block_observers_armed() bank: that bank is blind after the
 						// VM shadow publishes, which is exactly the window the VM selectors
 						// are called in.
-						ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
+						if (__builtin_expect(s_dr_arena_hook_armed != 0, false))
+							ns_vm_selector_census_observe(regs_ptr(), (uint32_t)jit_block_start_pc);
 						// [PROGRESS-HWM]: un-foolable distinct-68k-PC guest-progress high-water mark.
 						ns_progress_hwm_record((uint32_t)gpr(24), (uint32_t)jit_block_start_pc);
 						// #2848: one-shot first real DR 68k dispatch marker (arena-gated).
@@ -43806,7 +43801,8 @@ void powerpc_cpu::execute(uint32 entry)
 		 * is itself a post-publish arming condition, and gating the census on it
 		 * would reintroduce the same blindness one level down. Per-instruction
 		 * and exact-PC here, so this site needs no chain break to be a true count. */
-		ns_vm_selector_census_observe(regs_ptr(), (uint32)pc());
+		if (__builtin_expect(s_dr_arena_hook_armed != 0, false))
+			ns_vm_selector_census_observe(regs_ptr(), (uint32)pc());
 #endif
 #if defined(SHEEPSHAVER) && defined(__aarch64__) && defined(USE_AARCH64_JIT)
 		/* The post-RFI DR emulator's live subrange stays in this interpreter loop,
