@@ -13862,7 +13862,7 @@ static void ns_vm_selector_census_arm(void)
 	s_dr_arena_hook_armed = 1;
 }
 
-static __attribute__((noinline)) void ns_vm_selector_census_observe(powerpc_registers *r, uint32_t bpc)
+static inline void ns_vm_selector_census_observe(powerpc_registers *r, uint32_t bpc)
 {
 	if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;
 	if (s_vm_sel_census_state != 1) {
