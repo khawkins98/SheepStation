@@ -57,6 +57,12 @@ Load command 14
 """
 
 
+
+# Tests that run pr.main() are checked against the real app version (tauri.conf.json), so their
+# tags derive from it: a version bump must not turn them into tag-mismatch refusals.
+MAIN_TAG = f"v{pr.app_version()}-alpha.4"
+OTHER_TAG = f"v{pr.app_version()}-alpha.9"
+
 class Parsers(unittest.TestCase):
     def test_dependencies_skip_the_header_and_own_id(self):
         self.assertEqual(
@@ -1325,7 +1331,7 @@ class CellarOverride(unittest.TestCase):
                 "--unar", str(unar),
                 "--cellar-override", str(self.override_cellar),
                 "--stage-only",
-                "--release-tag", "v0.1.0-alpha.4",
+                "--release-tag", f"{MAIN_TAG}",
             ])
         self.assertEqual(rc, 2)
         err_text = "".join(stderr)
@@ -1410,7 +1416,7 @@ class SheepSSL(unittest.TestCase):
                     patch.object(pr, "http_status", side_effect=AssertionError("no network")), \
                     patch.object(pr, "fetch_archive", side_effect=AssertionError("must not stage")), \
                     patch("builtins.print", side_effect=lambda *a, **k: err.append(" ".join(map(str, a)))):
-                rc = pr.main(["--emulator", str(emu), "--release-tag", "v0.1.0-alpha.4"])
+                rc = pr.main(["--emulator", str(emu), "--release-tag", f"{MAIN_TAG}"])
             self.assertEqual(rc, 2)
             self.assertIn(needle, "\n".join(err))
             self.assertIn("build-release.sh" if "Automatic-default" in needle else "--with-sheepssl", "\n".join(err))
@@ -1740,7 +1746,7 @@ class SourceOffer(unittest.TestCase):
 
     def test_main_refuses_an_unreachable_offer_before_staging(self):
         with patch.object(pr, "http_status", return_value=404) as status:
-            rc, _, err, staged = self.run_main(["--release-tag", "v0.1.0-alpha.4"], {})
+            rc, _, err, staged = self.run_main(["--release-tag", f"{MAIN_TAG}"], {})
         self.assertEqual(rc, 2)
         self.assertIn("GPL source offer", err)
         self.assertFalse(staged)
@@ -1749,35 +1755,35 @@ class SourceOffer(unittest.TestCase):
     def test_main_checks_the_named_release_tag(self):
         seen = []
         with patch.object(pr, "http_status", side_effect=lambda url: seen.append(url) or 200):
-            rc, out, err, staged = self.run_main(["--release-tag", "v0.1.0-alpha.4"], {})
+            rc, out, err, staged = self.run_main(["--release-tag", f"{MAIN_TAG}"], {})
         self.assertTrue(staged)  # passed the gate and reached the (stubbed) staging
-        self.assertTrue(seen[-1].endswith("/git/ref/tags/v0.1.0-alpha.4"))
-        self.assertIn("tag v0.1.0-alpha.4 (publicly reachable)", out)
+        self.assertTrue(seen[-1].endswith(f"/git/ref/tags/{MAIN_TAG}"))
+        self.assertIn(f"tag {MAIN_TAG} (publicly reachable)", out)
 
     def test_main_github_override_is_verified_with_gh_not_anonymously(self):
         archive = "https://github.com/khawkins98/NewSheep"
         seen = []
         with patch.object(pr, "http_status", side_effect=AssertionError("no anonymous request")), \
                 patch.object(pr, "gh_status", side_effect=lambda url: seen.append(url) or 200):
-            rc, out, _, staged = self.run_main(["--release-tag", "v0.1.0-alpha.4"],
+            rc, out, _, staged = self.run_main(["--release-tag", f"{MAIN_TAG}"],
                                                {pr.SOURCE_OFFER_ENV: archive})
         self.assertTrue(staged)
         self.assertEqual(seen, ["https://api.github.com/repos/khawkins98/NewSheep",
-                                "https://api.github.com/repos/khawkins98/NewSheep/git/ref/tags/v0.1.0-alpha.4"])
+                                f"https://api.github.com/repos/khawkins98/NewSheep/git/ref/tags/{MAIN_TAG}"])
         self.assertIn("(override, verified with gh;", out)
         with patch.object(pr, "gh_status",
                           side_effect=lambda url: "gh api: HTTP 404" if "/tags/" in url else 200):
-            rc, _, err, staged = self.run_main(["--release-tag", "v0.1.0-alpha.9"],
+            rc, _, err, staged = self.run_main(["--release-tag", f"{OTHER_TAG}"],
                                                {pr.SOURCE_OFFER_ENV: archive})
         self.assertEqual(rc, 2)
         self.assertFalse(staged)
-        self.assertIn("release tag v0.1.0-alpha.9 of https://github.com/khawkins98/NewSheep is not "
+        self.assertIn(f"release tag {OTHER_TAG} of https://github.com/khawkins98/NewSheep is not "
                       "reachable with your gh credentials (gh api: HTTP 404)", err)
 
     def test_main_non_github_override_is_recorded_unverified(self):
         with patch.object(pr, "http_status", side_effect=AssertionError("no network")), \
                 patch.object(pr, "gh_status", side_effect=AssertionError("no network")):
-            rc, out, _, staged = self.run_main(["--release-tag", "v0.1.0-alpha.4"],
+            rc, out, _, staged = self.run_main(["--release-tag", f"{MAIN_TAG}"],
                                                {pr.SOURCE_OFFER_ENV: "https://example.org/src"})
         self.assertTrue(staged)
         self.assertIn("(override, NOT verified: not a GitHub repository; the README says so)", out)
@@ -1792,7 +1798,7 @@ class SourceOffer(unittest.TestCase):
         with patch.object(pr, "http_status", return_value=200), \
                 patch.object(pr, "fetch_archive", side_effect=AssertionError("must not stage")), \
                 patch("builtins.print"):
-            self.assertEqual(pr.main(["--preflight", "--release-tag", "v0.1.0-alpha.4"]), 0)
+            self.assertEqual(pr.main(["--preflight", "--release-tag", MAIN_TAG]), 0)
         script = (HERE.parent / "tools" / "build-release.sh").read_text()
         self.assertLess(script.index("package-release.py\" --preflight \"$@\""), script.index("autogen.sh"))
 
