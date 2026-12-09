@@ -56,7 +56,7 @@
 <section class="section compare-section" id="performance">
 <p class="kicker">Measured performance</p>
 <h2>SheepStation vs. QEMU &amp; UTM.</h2>
-<p>Flat head-to-head timings on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads (256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4). Because <strong>UTM</strong> runs QEMU’s <code>mac99</code> PowerPC emulator underneath, it sits in the same performance class as QEMU—UTM itself was not directly benchmarked separately.</p>
+<p>Flat head-to-head timings on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads (256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4). Because <strong>UTM</strong> runs QEMU’s <code>mac99</code> PowerPC emulator underneath, it sits in the same performance class as QEMU; UTM itself was not directly benchmarked separately.</p>
 <div class="compare-scroll" role="region" aria-labelledby="perf-table-caption" tabindex="0">
 <table class="compare-table compare-perf-table">
 <caption id="perf-table-caption">Single Apple M5 host, December 2026, Mac OS 9.2.2 with guest Virtual Memory on. Both iMovie outputs match byte-for-byte (396,520 bytes). Results vary by Mac model, host load, and workload; full methodology and parity receipts live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</caption>
@@ -64,8 +64,8 @@
 <tbody>
 <tr><th scope="row">iTunes 2.0.4 MP3 encode<span class="compare-gloss">30 s AIFF → 160 kbps MP3</span></th><td class="compare-ours">3.7–4.4 s</td><td>11.3–11.7 s</td><td><strong>~2.7× faster</strong></td></tr>
 <tr><th scope="row">iMovie 2.0.1 H.263 video export<span class="compare-gloss">5 s NTSC DV → CD-ROM Movie (1024×768)</span></th><td class="compare-ours">3.1–3.7 s<span class="compare-gloss">1.25 s encode phase on a quiet host; 4.6–5.4 s under background load</span></td><td>6.2–6.6 s<span class="compare-gloss">4.48 s encode phase</span></td><td><strong>~1.7–2.0× faster</strong><span class="compare-gloss">~3.6× in the encode phase</span></td></tr>
-<tr><th scope="row">AltiVec Fractal Carbon 1.3<span class="compare-gloss">G4 vector compute benchmark</span></th><td class="compare-ours">2.2 s (~6,090 MegaFlops)<span class="compare-gloss">~5× faster than with AltiVec disabled (10.9–11.0 s)</span></td><td>Not directly measured</td><td>—</td></tr>
-<tr><th scope="row">Mac OS 9.2.2 clean install<span class="compare-gloss">Installer copy phase onto a 2 GB disk</span></th><td class="compare-ours">~70 s<span class="compare-gloss">KeyLargo Multiword DMA on by default (~15% faster than PIO)</span></td><td>Not directly measured</td><td>—</td></tr>
+<tr><th scope="row">AltiVec Fractal Carbon 1.3<span class="compare-gloss">G4 vector compute benchmark</span></th><td class="compare-ours">2.2 s (~6,090 MegaFlops)<span class="compare-gloss">~5× faster than with AltiVec disabled (10.9–11.0 s)</span></td><td>Not directly measured</td><td>n/a</td></tr>
+<tr><th scope="row">Mac OS 9.2.2 clean install<span class="compare-gloss">Installer copy phase onto a 2 GB disk</span></th><td class="compare-ours">~70 s<span class="compare-gloss">KeyLargo Multiword DMA on by default (~15% faster than PIO)</span></td><td>Not directly measured</td><td>n/a</td></tr>
 </tbody>
 </table>
 </div>
@@ -73,7 +73,7 @@
 <h2>The fine print.</h2>
 <ul class="requirements">
 <li id="altivec-note"><strong>AltiVec &amp; arithmetic testing.</strong> 115 of 172 AltiVec forms compile directly to ARM NEON (plus 2 native-with-fallback) and 21 common scalar floating-point forms lower natively to ARM64 FP, with interpreter fallback for the rest. Scalar floating-point, vector, and integer instructions are audited against PowerPC manuals and independent references. <a href="architecture.html#accuracy">Read the full instruction audit →</a></li>
-<li><strong>QEMU &amp; UTM scope.</strong> QEMU is broader and more general—it models a complete Power Mac motherboard (including exact softfloat math and a full MMU) and boots many more operating systems. UTM wraps QEMU on macOS, so it shares QEMU’s emulator engine and performance class; UTM was not benchmarked separately.</li>
+<li><strong>QEMU &amp; UTM scope.</strong> QEMU is broader and more general: it models a complete Power Mac motherboard (including exact softfloat math and a full MMU) and boots many more operating systems. UTM wraps QEMU on macOS, so it shares QEMU’s emulator engine and performance class; UTM was not benchmarked separately.</li>
 <li>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. <a href="download.html">See pre-release notes and known limits →</a></li>
 <li>Other columns reflect public documentation as of November 2026 (<a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver ↗</a>, <a href="https://www.qemu.org/download/">QEMU ↗</a>, and Apple’s Classic Environment documentation). Apple and Mac OS are trademarks of Apple Inc.; SheepStation is an independent project.</li>
 </ul>

@@ -51,7 +51,7 @@
 <h2>Check the arithmetic.</h2>
 <p>A translated instruction only counts if it produces the answer a G4 would. The instruction set is audited family by family against the PowerPC manuals, with deliberately wrong answers planted in every suite to prove the harness catches bugs.</p>
 <ul class="requirements">
-<li><strong>AltiVec.</strong> All 172 implemented vector forms are mapped: 115 compile directly to ARM NEON (including hot saturating, pack, and multiply-sum forms with sticky <code>VSCR[SAT]</code> preservation), 2 run natively with a pinned fallback, 52 use the interpreter, and 3 are no-op hints. An 8-slot intra-block vector register allocator keeps hot AltiVec registers in ARM64 <code>V24–V31</code>. The instruction audit ran 24,602 comparisons across 10,980 test programs and fixed 21 vector bugs—16 of them when a destination register was also a source.</li>
+<li><strong>AltiVec.</strong> All 172 implemented vector forms are mapped: 115 compile directly to ARM NEON (including hot saturating, pack, and multiply-sum forms with sticky <code>VSCR[SAT]</code> preservation), 2 run natively with a pinned fallback, 52 use the interpreter, and 3 are no-op hints. An 8-slot intra-block vector register allocator keeps hot AltiVec registers in ARM64 <code>V24–V31</code>. The instruction audit ran 24,602 comparisons across 10,980 test programs and fixed 21 vector bugs, 16 of them when a destination register was also a source.</li>
 <li><strong>Scalar floating point.</strong> 82 forms audited across 71,657 comparisons, with 24 defects fixed (for example, <code>fctiw</code> rounding 2.5 to 2 ties-to-even as specified); 21 common non-record arithmetic and fused multiply-add forms lower directly to ARM64 floating-point instructions with a cold slow-path trampoline for NaN/subnormal edge cases. QEMU serves as a cross-check rather than an oracle; on one tiny-result <code>frsp</code> case SheepStation follows the PowerPC manual over QEMU’s 750 model.</li>
 <li><strong>Integer.</strong> 1,000 of 1,000 randomized integer, condition-register, and XER programs match an independent Unicorn reference.</li>
 <li><strong>Jump cache.</strong> Cuts host instructions to reach the 9.2.2 desktop by ~28% compared to running SheepStation with the jump cache off (three runs per arm, single setup—an internal comparison, not a cross-emulator benchmark).</li>
@@ -62,7 +62,7 @@
 <article>
 <span class="story-number">03</span>
 <h2>Give Mac OS the machine it needs.</h2>
-<p>New World Mac OS expects more than a CPU. SheepStation provides a bounded PowerMac3,1/Core99 machine layer for authentic ROM startup, Trampoline/NanoKernel boot stages, interrupts, timers, ATI Rage 128 Pro graphics, and KeyLargo ATA/ATAPI storage with Multiword DMA—without attempting cycle-accurate motherboard emulation. <a href="compare.html#performance">See how performance compares to QEMU &amp; UTM →</a></p>
+<p>New World Mac OS expects more than a CPU. SheepStation provides a bounded PowerMac3,1/Core99 machine layer for authentic ROM startup, Trampoline/NanoKernel boot stages, interrupts, timers, ATI Rage 128 Pro graphics, and KeyLargo ATA/ATAPI storage with Multiword DMA, without attempting cycle-accurate motherboard emulation. <a href="compare.html#performance">See how performance compares to QEMU &amp; UTM →</a></p>
 </article>
 <article id="host">
 <span class="story-number">04</span>
