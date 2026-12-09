@@ -169,7 +169,12 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-table tbody th{font-weight:bold;background:var(--site-panel);min-width:120px}
 .compare-table .compare-ours{background:var(--site-panel);box-shadow:inset 3px 0 var(--site-accent);font-weight:bold}
 .compare-table thead .compare-ours{background:var(--site-accent);color:#fff}
-.compare-fine-print{max-width:850px;margin-bottom:25px}
+.compare-fine-print{max-width:none;margin-bottom:25px}
+.compare-fine-print h3{font:normal 22px/1.2 Georgia,serif;margin:22px 0 10px;padding-top:16px;border-top:1px solid #c5d1dc}
+.bench-sources{padding-left:20px;margin:0;font-size:13px;line-height:1.55}
+.bench-sources li{margin-bottom:7px;scroll-margin-top:20px}
+.bench-ref{font-size:10px;line-height:1;vertical-align:super;font-weight:bold;text-decoration:none;margin-left:2px}
+.bench-ref:hover{text-decoration:underline}
 .compare-gloss{display:block;font-weight:normal;font-size:11px;color:#555;margin-top:3px;line-height:1.4}
 
 /* Period Macworld / PowerPC-vs-Intel style horizontal benchmark bar charts. */
@@ -198,7 +203,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-group-meta{font-weight:normal;font-size:12px;color:#555;margin-left:8px}
 .bench-callout{font-size:12px;font-weight:bold;color:var(--site-accent);background:var(--site-panel);border:1px solid #c5d1dc;padding:2px 9px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .bench-rows{display:grid;gap:8px}
-.bench-row{display:grid;grid-template-columns:minmax(185px,215px) minmax(0,1fr) minmax(88px,auto);align-items:center;gap:12px;font-size:13px}
+.bench-row{display:grid;grid-template-columns:minmax(225px,285px) minmax(0,1fr) minmax(96px,auto);align-items:center;gap:12px;font-size:13px}
 .bench-label{color:var(--site-ink);line-height:1.3}
 .bench-label-ours{font-weight:bold}
 .bench-track{position:relative;height:18px;background:repeating-linear-gradient(90deg,transparent 0 calc(25% - 1px),#dce3e9 calc(25% - 1px) 25%),#f5f8fa;border:1px solid #cdd6de;overflow:hidden}
@@ -206,7 +211,6 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-bar-ours{background:linear-gradient(#44799c,#29506b);box-shadow:inset 0 1px 0 #ffffff40}
 .bench-bar-ref{background:linear-gradient(#bfc9d2,#95a3af);box-shadow:inset 0 1px 0 #ffffff4d}
 .bench-bar-vintage{background:linear-gradient(#c68642,#9b6127);box-shadow:inset 0 1px 0 #ffffff40}
-.bench-panel-vintage .bench-row{grid-template-columns:minmax(225px,285px) minmax(0,1fr) minmax(96px,auto)}
 .bench-val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--site-ink)}
 .bench-val-ours{font-weight:bold;color:var(--site-accent)}
 .bench-panel .bench-note{margin:8px 0 0;font-size:11px;color:#555;line-height:1.45;max-width:none}

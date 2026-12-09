@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>How it stacks up — SheepStation</title>
-<meta name="description" content="Side-by-side comparison and Mac OS 9.2.2 benchmarks of SheepStation, classic SheepShaver, QEMU / UTM (mac99), and Apple’s Classic Environment.">
+<meta name="description" content="Side-by-side comparison and Mac OS 9.2.2 benchmarks of SheepStation, classic SheepShaver, QEMU / UTM (mac99), real PowerPC Macs, and Apple’s Classic Environment.">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="compare">
@@ -59,7 +59,7 @@
 </div>
 <div class="bench-caption bench-summary-foot">
 <span>UTM uses QEMU’s <code>mac99</code> engine underneath (same class). QEMU still leads synthetic integer microbenchmarks like MacBench Processor.</span>
-<a class="bench-jump" href="#benchmarks">Full benchmark charts &amp; classic Mac suites ↓</a>
+<a class="bench-jump" href="#benchmarks">Full benchmark charts &amp; real Mac comparisons ↓</a>
 </div>
 </div>
 </section>
@@ -75,7 +75,7 @@
 <tr><th scope="row">Emulation weight<span class="compare-gloss">How much hardware is modeled in software.</span></th><td class="compare-ours">&#10003; Light: a G4 plus the hardware Mac OS 9.2.2 needs</td><td>Light: CPU plus host drivers; almost no hardware emulated</td><td>Heavy: a complete Power Mac motherboard</td><td>None: native execution on a PowerPC Mac</td></tr>
 <tr><th scope="row">CPU presented<span class="compare-gloss">The processor the guest sees.</span></th><td class="compare-ours">G4 (PowerPC 7400)</td><td>G4 (PowerPC 7400)</td><td>Choice of G3 or G4</td><td>The Mac’s own PowerPC chip</td></tr>
 <tr><th scope="row">Execution engine<span class="compare-gloss">How PowerPC code runs on the host.</span></th><td class="compare-ours">&#10003; PowerPC-to-ARM64 JIT with interpreter fallback</td><td>Interpreted on Apple silicon; JIT on Intel; native on PowerPC</td><td>QEMU’s general-purpose translator (TCG)</td><td>Direct hardware execution</td></tr>
-<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector unit.</span></th><td class="compare-ours">&#10003; NEON-accelerated vector JIT with interpreter fallback. <a href="#altivec-note">Details</a></td><td>Emulated in software</td><td>Emulated in software</td><td>Real G4 vector unit</td></tr>
+<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector unit.</span></th><td class="compare-ours">&#10003; NEON-accelerated vector JIT with interpreter fallback. <a href="#altivec-note">Details ↓</a></td><td>Emulated in software</td><td>Emulated in software</td><td>Real G4 vector unit</td></tr>
 <tr><th scope="row">Sound &amp; classic web<span class="compare-gloss">Audio output and getting online.</span></th><td class="compare-ours">&#10003; Host audio, startup chime, default internet sharing, and SheepSSL HTTPS for Netscape 4.77 / IE 5</td><td>Host audio and basic slirp networking; no built-in HTTPS bridge</td><td>Emulated sound and networking; manual setup for classic HTTPS</td><td>Mac OS X sound and networking</td></tr>
 <tr><th scope="row">Firmware &amp; ROM<span class="compare-gloss">Startup code before Mac OS loads.</span></th><td class="compare-ours">&#10003; Authentic New World 9.2.2 boot (read from the disc) + minimal host hooks</td><td>Older Apple ROM file, patched to run</td><td>OpenBIOS (open-source stand-in)</td><td>Mac OS 9 ran inside Mac OS X</td></tr>
 <tr><th scope="row">Host integration<span class="compare-gloss">How the old Mac works with the new one.</span></th><td class="compare-ours">&#10003; <a href="architecture.html#native-console">Native macOS windows</a>, shared clipboard &amp; files, Work Disk, and <a href="product.html#guest-tools">Guest Tools</a></td><td>Built-in drivers and shared host folder</td><td>Isolated, like a traditional VM</td><td>Seamless Mac OS 9 windows, shared files, and printing</td></tr>
@@ -87,83 +87,48 @@
 </tbody>
 </table>
 </div>
-<aside class="alpha-box compare-fine-print">
-<h2>The fine print.</h2>
-<ul class="requirements">
-<li id="altivec-note"><strong>AltiVec &amp; arithmetic testing.</strong> 115 of 172 AltiVec forms compile directly to ARM NEON (plus 2 native-with-fallback) and 21 common scalar floating-point forms lower natively to ARM64 FP, with interpreter fallback for the rest. Scalar floating-point, vector, and integer instructions are audited against PowerPC manuals and independent references. <a href="architecture.html#accuracy">Read the full instruction audit →</a></li>
-<li><strong>QEMU &amp; UTM scope.</strong> QEMU is broader and more general: it models a complete Power Mac motherboard (including exact softfloat math and a full MMU) and boots many more operating systems. UTM wraps QEMU on macOS, so it shares QEMU’s emulator engine and performance class; UTM was not benchmarked separately.</li>
-<li>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. <a href="download.html">See pre-release notes and known limits →</a></li>
-<li>Other columns reflect public documentation as of November 2026 (<a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver ↗</a>, <a href="https://www.qemu.org/download/">QEMU ↗</a>, and Apple’s Classic Environment documentation). Apple and Mac OS are trademarks of Apple Inc.; SheepStation is an independent project.</li>
-</ul>
-</aside>
 </section>
 <section class="section compare-section" id="benchmarks">
 <p class="kicker">Full benchmark suite</p>
-<h2>SheepStation vs. QEMU &amp; UTM.</h2>
-<p>Flat head-to-head timings on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads (256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4). Because <strong>UTM</strong> runs QEMU’s <code>mac99</code> PowerPC emulator underneath, it sits in the same performance class as QEMU; UTM itself was not directly benchmarked separately.</p>
-<div class="bench-panel" aria-labelledby="bench-qemu-heading">
+<h2>SheepStation vs. QEMU, UTM &amp; real PowerPC Macs.</h2>
+<p>Head-to-head Mac OS 9.2.2 measurements on Apple silicon (Apple M5, macOS; 256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4; same emulator class as <strong>UTM</strong>), plotted alongside published archival benchmarks for real PowerPC Macs wherever equivalent figures exist. Click any numbered citation to jump to <a href="#fine-print">the fine print &amp; sources ↓</a>.</p>
+<div class="bench-panel" aria-labelledby="bench-timed-heading">
 <div class="bench-header">
-<div class="bench-legend" id="bench-qemu-heading">
-<span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (ARM64 JIT + NEON + Multiword DMA)</span>
-<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (mac99 G4; same class as UTM)</span>
+<div class="bench-legend" id="bench-timed-heading">
+<span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (Apple M5, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-vintage" aria-hidden="true"></span>Real PowerPC Mac (published archives)</span>
 </div>
 <span class="bench-direction">Shorter bars are faster</span>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">AltiVec Fractal Carbon 1.3<span class="bench-group-meta">G4 vector compute (6,090 vs. 388 MegaFlops)</span></h3>
-<span class="bench-callout">~15.8× faster</span>
+<h3 class="bench-group-title">Mac OS 9.2.2 cold startup<span class="bench-group-meta">Power-on / launch → Finder desktop</span></h3>
+<span class="bench-callout">~2.1× QEMU · ~3× MDD</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:6.3%"></span></div>
-<span class="bench-val bench-val-ours">2.2 s</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:31.8%"></span></div>
+<span class="bench-val bench-val-ours">14.5–15.1 s</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">34.8 s</span>
-</div>
-</div>
-<p class="bench-note">100% pixel-identical fractal canvas across all 251,441 non-cursor pixels. With AltiVec disabled, SheepStation finishes in 10.9–11.0 s.</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">CINEBENCH 2003 3D render (1 CPU)<span class="bench-group-meta">CINEMA 4D R8 raytracing (184 vs. 56 CB-CPU)</span></h3>
-<span class="bench-callout">~3.2× faster</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:30.9%"></span></div>
-<span class="bench-val bench-val-ours">148.0 s</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:65.5%"></span></div>
+<span class="bench-val">30.2–31.0 s</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">478.8 s</span>
-</div>
-</div>
-<p class="bench-note">100% bit-for-bit identical across all 91,500 rendered castle-scene pixels (max pixel difference 0).</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">iTunes 2.0.4 MP3 encode<span class="bench-group-meta">30 s AIFF → 160 kbps MP3</span></h3>
-<span class="bench-callout">~2.7× faster</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:35.2%"></span></div>
-<span class="bench-val bench-val-ours">3.7–4.4 s</span>
+<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (OWC SSD)<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:91.5%"></span></div>
+<span class="bench-val">43.0 s</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">11.3–11.7 s</span>
+<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (7200 rpm HDD)<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">47.0 s</span>
 </div>
 </div>
+<p class="bench-note">3 interleaved cold boots each on clones of the same 2 GB disk (11.7 s vs. 27.1 s host CPU; Control Strip settled: 16.5–17.1 s vs. 32.9–33.9 s). Real MDD cold startup (2 GB RAM) includes Open Firmware POST and hardware RAM checks.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -172,7 +137,7 @@
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:46.0%"></span></div>
 <span class="bench-val bench-val-ours">8.6 s</span>
 </div>
@@ -186,31 +151,12 @@
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">Mac OS 9.2.2 cold startup<span class="bench-group-meta">Process launch → Finder desktop, 2 GB disk</span></h3>
-<span class="bench-callout">~2.1× faster</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:48.5%"></span></div>
-<span class="bench-val bench-val-ours">14.5–15.1 s</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">30.2–31.0 s</span>
-</div>
-</div>
-<p class="bench-note">3 interleaved cold boots each on clones of the same clean-installed disk (11.7 s vs. 27.1 s host CPU). With Control Strip settled: 16.5–17.1 s vs. 32.9–33.9 s (~2.0× faster).</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">iMovie 2.0.1 H.263 video export (total)<span class="bench-group-meta">5 s NTSC DV → CD-ROM Movie, 1024×768</span></h3>
+<h3 class="bench-group-title">iMovie 2.0.1 H.263 video export<span class="bench-group-meta">5 s NTSC DV → CD-ROM Movie, 1024×768</span></h3>
 <span class="bench-callout">~1.7–2.0× faster</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:53.1%"></span></div>
 <span class="bench-val bench-val-ours">3.1–3.7 s</span>
 </div>
@@ -229,7 +175,7 @@
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:66.8%"></span></div>
 <span class="bench-val bench-val-ours">3.26–3.46 s</span>
 </div>
@@ -241,12 +187,118 @@
 </div>
 <p class="bench-note">Pixel-identical filtered canvas (2.9–3.1 s vs. 5.1 s host CPU). Opening the 35.3 MB LZW TIFF took 2.5–2.6 s vs. 3.3–4.7 s; cold app launch took 12.2 s vs. 15.3–21.7 s.</p>
 </div>
-<p class="bench-caption">Single Apple M5 host, December 2026, Mac OS 9.2.2 with guest Virtual Memory on. Bar lengths are scaled to each workload’s measured midpoint. Results vary by Mac model, host load, and workload; full methodology and parity receipts live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</p>
+<p class="bench-caption">Single Apple M5 host, December 2026, Mac OS 9.2.2 with guest Virtual Memory on. Bar lengths are scaled to each workload’s measured midpoint. Full methodology and parity receipts live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</p>
 </div>
-<div class="bench-panel">
+<div class="bench-panel" aria-labelledby="bench-scores-heading">
 <div class="bench-header">
-<span class="bench-key">Classic Mac OS benchmark suites on Mac OS 9.2.2</span>
+<div class="bench-legend" id="bench-scores-heading">
+<span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (Apple M5, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-vintage" aria-hidden="true"></span>Real PowerPC Mac (published archives)</span>
+</div>
 <span class="bench-direction">Higher scores are faster</span>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">AltiVec Fractal Carbon 1.3<span class="bench-group-meta">G4 vector compute throughput (MegaFlops)</span></h3>
+<span class="bench-callout">~15.8× QEMU · 4.1× G4/450</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.42 GHz FW800 (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">10,800</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:92.6%"></span></div>
+<span class="bench-val">~10,000</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Dual 1.0 GHz Xserve G4 (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:60.9%"></span></div>
+<span class="bench-val">~6,580</span>
+</div>
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:56.4%"></span></div>
+<span class="bench-val bench-val-ours">6,090</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4/450 MHz (1 CPU)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:13.9%"></span></div>
+<span class="bench-val">1,500</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:3.6%"></span></div>
+<span class="bench-val">388</span>
+</div>
+</div>
+<p class="bench-note">2.2 s on SheepStation vs. 34.8 s on QEMU (100% pixel-identical fractal canvas across all 251,441 non-cursor pixels). With AltiVec disabled, SheepStation finishes in 10.9–11.0 s.</p>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">CINEBENCH 2003<span class="bench-group-meta">CINEMA 4D R8 raytracing score (CB-CPU)</span></h3>
+<span class="bench-callout">~3.3× QEMU · 1.5× 1-CPU MDD</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">220–224</span>
+</div>
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:82.9%"></span></div>
+<span class="bench-val bench-val-ours">184</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Mac mini G4 1.42 GHz (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:57.7%"></span></div>
+<span class="bench-val">128</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:54.1%"></span></div>
+<span class="bench-val">120</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 1.0 GHz (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.5%"></span></div>
+<span class="bench-val">89–91</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:25.2%"></span></div>
+<span class="bench-val">56</span>
+</div>
+</div>
+<p class="bench-note">148.0 s on SheepStation vs. 478.8 s on QEMU (100% bit-for-bit identical across all 91,500 rendered castle pixels). A single emulated core reaches ~82% of a Dual 1.25 GHz MDD using both CPUs (Dual 1.42 GHz FW800 took 107 s using 2 CPUs).</p>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">iTunes MP3 encode (160 kbps)<span class="bench-group-meta">Encoding speed relative to realtime</span></h3>
+<span class="bench-callout">~2.7× faster than QEMU</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label">PowerBook G4 867 MHz (real hardware)<a class="bench-ref" href="#src-itunes" aria-label="Source 6">[6]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">11.5× realtime</span>
+</div>
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:65.2%"></span></div>
+<span class="bench-val bench-val-ours">~7–8× realtime</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:22.6%"></span></div>
+<span class="bench-val">~2.6× realtime</span>
+</div>
+</div>
+<p class="bench-note">30 s AIFF → 160 kbps MP3 in iTunes 2.0.4: 3.7–4.4 s on SheepStation vs. 11.3–11.7 s on QEMU.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -255,7 +307,7 @@
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">286.1–320.0</span>
 </div>
@@ -283,33 +335,55 @@
 <span class="bench-val">300.2</span>
 </div>
 </div>
+<p class="bench-note">On Speedometer Math, SheepStation (24,029–24,713) sits well above a 1.53 GHz G4 (~3,900) and below a Dual 2.3 GHz G5 in Classic mode (39,088)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">CINEBENCH 2003: Rendering (1 CPU)<span class="bench-group-meta">CINEMA 4D R8 score (CB-CPU)</span></h3>
-<span class="bench-callout">~3.3× faster</span>
+<h3 class="bench-group-title">Speedometer 4.02: CPU<span class="bench-group-meta">Quadra 605 = 1.0</span></h3>
+<span class="bench-callout">1.4× 1.53 GHz G4 · QEMU 1.5×</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
-<span class="bench-val bench-val-ours">184 CB-CPU</span>
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">199.6</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:30.4%"></span></div>
-<span class="bench-val">56 CB-CPU</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:67.3%"></span></div>
+<span class="bench-val bench-val-ours">134.4</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 (1.53 GHz CPU upgrade)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:46.9%"></span></div>
+<span class="bench-val">93.4–93.7</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.6%"></span></div>
+<span class="bench-val">81.0</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4/450 MHz<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:16.4%"></span></div>
+<span class="bench-val">32.8</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">PowerBook G4/400 MHz (OS 9.2.2)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:15.3%"></span></div>
+<span class="bench-val">30.6</span>
 </div>
 </div>
+<p class="bench-note">Speedometer Disk scores match across emulation and real hardware (4.84–4.90 SheepStation vs. 4.85 QEMU, 4.61–4.79 MDD<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a>, and 5.04 G5<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>; full suite 34.0–35.7 s vs. 39.7 s). QEMU leads Speedometer’s 16-bit/8-bit QuickDraw color blits (176.3 vs. ~114; 95.0 vs. ~56).</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">MacBench 5.0: CD-ROM<span class="bench-group-meta">Power Macintosh G3/300 = 1000 (800×600×32, ATAPI DMA)</span></h3>
+<h3 class="bench-group-title">MacBench 5.0: CD-ROM<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32, ATAPI DMA)</span></h3>
 <span class="bench-callout">~2.1× faster</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">41,814–42,211</span>
 </div>
@@ -322,64 +396,95 @@
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">MacBench 5.0: Disk<span class="bench-group-meta">Power Macintosh G3/300 = 1000 (800×600×32, Macintosh HD)</span></h3>
-<span class="bench-callout">~1.65× faster</span>
+<h3 class="bench-group-title">MacBench 5.0: Disk<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32, Macintosh HD)</span></h3>
+<span class="bench-callout">~1.65× QEMU · 3.8× MDD HDD</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5, Multiword DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">14,401–15,005</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<span class="bench-label">QEMU 11.0.2 (UTM class, CMD646 DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:60.6%"></span></div>
 <span class="bench-val">8,909</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (OWC SSD)<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:54.4%"></span></div>
+<span class="bench-val">7,994</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (7200 rpm HDD)<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:26.0%"></span></div>
+<span class="bench-val">3,820</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G3/300 (built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:6.8%"></span></div>
+<span class="bench-val">1,000</span>
 </div>
 </div>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">MacBench 5.0: Graphics<span class="bench-group-meta">Power Macintosh G3/300 = 1000 (800×600×32 QuickDraw)</span></h3>
+<h3 class="bench-group-title">MacBench 5.0: Graphics<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32 QuickDraw)</span></h3>
 <span class="bench-callout">QEMU ~1.1× faster</span>
 </div>
 <div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:90.0%"></span></div>
-<span class="bench-val bench-val-ours">13,977–14,060</span>
-</div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
 <span class="bench-val">15,582</span>
 </div>
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:90.0%"></span></div>
+<span class="bench-val bench-val-ours">13,977–14,060</span>
+</div>
 </div>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">MacBench 5.0: Processor<span class="bench-group-meta">Power Macintosh G3/300 = 1000 (integer &amp; memory mix)</span></h3>
-<span class="bench-callout">QEMU ~1.5× faster</span>
+<h3 class="bench-group-title">MacBench 5.0: Processor<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (integer &amp; memory mix)</span></h3>
+<span class="bench-callout">~2.8× G4/450 · QEMU ~1.5×</span>
 </div>
 <div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:67.9%"></span></div>
-<span class="bench-val bench-val-ours">3,537–3,750</span>
-</div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
 <span class="bench-val">5,364</span>
 </div>
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:67.9%"></span></div>
+<span class="bench-val bench-val-ours">3,537–3,750</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4/450 MHz (Sawtooth)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:24.6%"></span></div>
+<span class="bench-val">1,321</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4/400 MHz (Sawtooth)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:23.3%"></span></div>
+<span class="bench-val">1,218–1,287</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G3/300 (built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:18.6%"></span></div>
+<span class="bench-val">1,000</span>
 </div>
 </div>
-<p class="bench-caption">All suites run on clones of the same 2 GB Mac OS 9.2.2 disk (256 MB RAM, G4, Virtual Memory on). MacBench 5.0 ran at 800×600×32 with all four main tests active (full suite 117.0–119.3 s / 87.3–88.7 s host CPU vs. QEMU 203.6 s / 178.0 s host CPU: ~1.7× faster overall at half the host CPU). Speedometer 4.02 Disk scored at parity (4.84–4.90 vs. 4.85; full suite 34.0–35.7 s vs. 39.7 s). QEMU 11.0.2 also scores higher on Speedometer’s short CPU summary (199.6 vs. 134.4) and 16-bit/8-bit QuickDraw color blits (176.3 vs. ~114; 95.0 vs. ~56).</p>
+<p class="bench-note">MacBench 5.0 was retired before MDD towers shipped. Across all four active 800×600×32 main tests, SheepStation finished in 117.0–119.3 s (87.3–88.7 s host CPU) vs. QEMU’s 203.6 s (178.0 s host CPU): ~1.7× faster overall at half the host CPU.</p>
+</div>
+<p class="bench-caption">All emulated suites ran on clones of the same 2 GB Mac OS 9.2.2 disk (256 MB RAM, G4, Virtual Memory on). Real-Mac bars come from published historical archives; OS versions varied across original tests. See <a href="#fine-print">fine print &amp; source links ↓</a>.</p>
 </div>
 <div class="bench-panel">
 <div class="bench-header">
 <span class="bench-key">Mac OS 9.2.2 clean install (installer copy phase, 2 GB Drive Setup disk)</span>
-<span class="bench-direction">Internal: DMA vs. PIO</span>
+<span class="bench-direction">Internal: DMA vs. PIO (shorter is faster)</span>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -401,225 +506,26 @@
 <p class="bench-note">Also uses 30% less host CPU during copy (32.8 s vs. 46.6 s) and cuts ATA MMIO traps by 99.5%. Clean-install copy phase not yet timed in QEMU.</p>
 </div>
 </div>
-<div class="bench-panel bench-panel-vintage" aria-labelledby="bench-vintage-heading">
-<div class="bench-header">
-<div class="bench-legend" id="bench-vintage-heading">
-<span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (Apple M5, 1 CPU)</span>
-<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (Apple M5, 1 CPU)</span>
-<span class="bench-key"><span class="bench-swatch bench-swatch-vintage" aria-hidden="true"></span>Real PowerPC Mac (published archives)</span>
-</div>
-<span class="bench-direction">Higher scores are faster</span>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">CINEBENCH 2003<span class="bench-group-meta">CINEMA 4D R8 raytracing score (CB-CPU)</span></h3>
-<span class="bench-callout">1.5× fastest 1-CPU G4</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
-<span class="bench-val">220–224</span>
-</div>
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:82.9%"></span></div>
-<span class="bench-val bench-val-ours">184</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Mac mini G4 1.42 GHz (1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:57.7%"></span></div>
-<span class="bench-val">128</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:54.1%"></span></div>
-<span class="bench-val">120</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 1.0 GHz (1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.5%"></span></div>
-<span class="bench-val">89–91</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5, 1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:25.2%"></span></div>
-<span class="bench-val">56</span>
-</div>
-</div>
-<p class="bench-note">A single emulated G4 core in SheepStation reaches ~82% of a Dual 1.25 GHz MDD using both CPUs (the fastest stock factory Mac OS 9-bootable Mac Apple shipped). For multi-CPU context, a Dual 1.42 GHz G4 FW800 finished in 107 s vs. 148 s on SheepStation (1 CPU).</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">AltiVec Fractal Carbon 1.3<span class="bench-group-meta">G4 vector compute throughput (MegaFlops)</span></h3>
-<span class="bench-callout">4.1× a real G4/450</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.42 GHz FW800 (2 CPUs)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
-<span class="bench-val">10,800</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:92.6%"></span></div>
-<span class="bench-val">~10,000</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Dual 1.0 GHz Xserve G4 (2 CPUs)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:60.9%"></span></div>
-<span class="bench-val">~6,580</span>
-</div>
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:56.4%"></span></div>
-<span class="bench-val bench-val-ours">6,090</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4/450 MHz (1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:13.9%"></span></div>
-<span class="bench-val">1,500</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5, 1 CPU)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:3.6%"></span></div>
-<span class="bench-val">388</span>
-</div>
-</div>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">MacBench 5.0: Disk<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (native OS 9.2.2)</span></h3>
-<span class="bench-callout">3.8× MDD HDD · 1.8× SSD</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5, Multiword DMA)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
-<span class="bench-val bench-val-ours">14,401–15,005</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5, CMD646 DMA)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:60.6%"></span></div>
-<span class="bench-val">8,909</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (OWC SSD)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:54.4%"></span></div>
-<span class="bench-val">7,994</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (7200 rpm HDD)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:26.0%"></span></div>
-<span class="bench-val">3,820</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G3/300 (built-in baseline)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:6.8%"></span></div>
-<span class="bench-val">1,000</span>
-</div>
-</div>
-<p class="bench-note">MacBench 5.0 was retired before MDD towers shipped; on Processor, stock G4/400–450 Sawtooth Macs scored 1,218–1,321 vs. 3,537–3,750 on SheepStation and 5,364 on QEMU.</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">Speedometer 4.02: CPU<span class="bench-group-meta">Quadra 605 = 1.0</span></h3>
-<span class="bench-callout">1.4× a 1.53 GHz G4</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">199.6</span>
-</div>
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:67.3%"></span></div>
-<span class="bench-val bench-val-ours">134.4</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 (1.53 GHz CPU upgrade)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:46.9%"></span></div>
-<span class="bench-val">93.4–93.7</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.6%"></span></div>
-<span class="bench-val">81.0</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4/450 MHz</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:16.4%"></span></div>
-<span class="bench-val">32.8</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">PowerBook G4/400 MHz (OS 9.2.2)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:15.3%"></span></div>
-<span class="bench-val">30.6</span>
-</div>
-</div>
-<p class="bench-note">On Speedometer Math, SheepStation (24,029–24,713) sits well above a 1.53 GHz G4 (~3,900) and below a Dual 2.3 GHz G5 in Classic mode (39,088). Disk scores match real hardware (4.84–4.90 vs. 4.61–4.79 on MDD and 5.04 on G5).</p>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">iTunes MP3 encode (160 kbps)<span class="bench-group-meta">Encoding speed relative to realtime</span></h3>
-<span class="bench-callout">~2.7× faster than QEMU</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label">PowerBook G4 867 MHz (real hardware)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
-<span class="bench-val">11.5× realtime</span>
-</div>
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:65.2%"></span></div>
-<span class="bench-val bench-val-ours">~7–8× realtime</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:22.6%"></span></div>
-<span class="bench-val">~2.6× realtime</span>
-</div>
-</div>
-</div>
-<p class="bench-caption">Published archival scores (EveryMac, Dauger Research, Bare Feats, ComputerBase, XLR8YourMac, Low End Mac, Macworld) rather than fresh vintage-hardware runs; OS versions varied across original tests. Full citations live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</p>
-</div>
-<div class="bench-panel bench-panel-vintage" aria-labelledby="bench-vintage-boot-heading">
-<div class="bench-header">
-<span class="bench-key" id="bench-vintage-boot-heading">Mac OS 9.2.2 cold startup: emulation vs. real Power Mac G4</span>
-<span class="bench-direction">Shorter bars are faster</span>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">Power-on / launch to Finder desktop<span class="bench-group-meta">Native Mac OS 9.2.2 cold boot</span></h3>
-<span class="bench-callout">~3× faster than MDD</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:31.8%"></span></div>
-<span class="bench-val bench-val-ours">14.5–15.1 s</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:65.5%"></span></div>
-<span class="bench-val">30.2–31.0 s</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (OWC SSD)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:91.5%"></span></div>
-<span class="bench-val">43.0 s</span>
-</div>
-<div class="bench-row">
-<span class="bench-label">Power Mac G4 Dual 1.0 GHz MDD (7200 rpm HDD)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
-<span class="bench-val">47.0 s</span>
-</div>
-</div>
-<p class="bench-note">Real MDD cold startup (2 GB RAM, Low End Mac) includes Open Firmware POST and hardware RAM checks.</p>
-</div>
-</div>
+</section>
+<section class="section compare-section" id="fine-print">
+<aside class="alpha-box compare-fine-print">
+<h2>The fine print &amp; sources.</h2>
+<ul class="requirements">
+<li id="altivec-note"><strong>AltiVec &amp; arithmetic testing.</strong> 115 of 172 AltiVec forms compile directly to ARM NEON (plus 2 native-with-fallback) and 21 common scalar floating-point forms lower natively to ARM64 FP, with interpreter fallback for the rest. Scalar floating-point, vector, and integer instructions are audited against PowerPC manuals and independent references. <a href="architecture.html#accuracy">Read the full instruction audit →</a></li>
+<li><strong>QEMU &amp; UTM scope.</strong> QEMU is broader and more general: it models a complete Power Mac motherboard (including exact softfloat math and a full MMU) and boots many more operating systems. UTM wraps QEMU on macOS, so it shares QEMU’s emulator engine and performance class; UTM was not benchmarked separately.</li>
+<li><strong>Top real Mac OS 9 hardware context.</strong> The fastest stock factory Mac OS 9-bootable Mac Apple shipped was the Power Mac G4 Dual 1.25 GHz Mirrored Drive Doors (FireWire 400, August 2002; <a href="https://everymac.com/mac-answers/mac-os-9-classic-support-faq/last-macs-to-boot-startup-macos-9.html">EveryMac OS 9 FAQ ↗</a>). Later FireWire 800 MDD towers (up to Dual 1.42 GHz) officially required Mac OS X.</li>
+<li><strong>Pre-release &amp; feature-grid scope.</strong> SheepStation focuses on Mac OS 9.2.2 on Apple silicon (<a href="download.html">pre-release notes &amp; known limits →</a>). Other feature-grid columns reflect public documentation as of November 2026 (<a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver ↗</a>, <a href="https://www.qemu.org/download/">QEMU ↗</a>, and Apple’s Classic Environment documentation). Apple and Mac OS are trademarks of Apple Inc.; SheepStation is an independent project.</li>
+</ul>
+<h3>Real PowerPC Mac benchmark sources</h3>
+<ol class="bench-sources">
+<li id="src-mdd"><strong>Power Mac G4 Dual 1.0 GHz MDD (native OS 9.2.2 cold startup, MacBench 5.0 Disk, Speedometer 4.02 Disk):</strong> <a href="https://lowendmac.com/2011/testing-owc-legacy-ssd-in-mirrored-drive-door-power-mac-g4/">Low End Mac, Testing OWC Legacy SSD in a Mirrored Drive Door Power Mac G4 (May 2011) ↗</a>.</li>
+<li id="src-cinebench"><strong>CINEBENCH 2003 (1-CPU &amp; Dual-CPU G4 scores and render times):</strong> XLR8YourMac Dual 1.25 GHz G4 via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac (Sept 2003) ↗</a>; 1.0 GHz / 1.42 GHz / Dual 1.25 GHz G4 in <a href="https://www.computerbase.de/artikel/pc-systeme/apple-mac-mini-test.463/seite-9">ComputerBase (Aug 2005) ↗</a>; Sonnet 1.0 GHz G4 in <a href="https://mac.planting-field.com/archives/eid220.html">Planting Field (July 2005) ↗</a>; Dual 1.42 GHz G4 vs. Dual 2.0 GHz G5 render times in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
+<li id="src-fractal"><strong>AltiVec Fractal Carbon 1.3 (single &amp; dual G4 MegaFlops):</strong> G4/450 baseline at <a href="https://daugerresearch.com/fractals/altivecfractalcarbon.shtml">Dauger Research ↗</a>; Dual 1.0 GHz Xserve G4 node average at <a href="https://daugerresearch.com/clusters/JPLXServes/JPLXServeClusterBenchmark.shtml">Dauger Research JPL Cluster Benchmark (Nov 2002) ↗</a>; Dual 1.25 GHz MDD head-to-head in <a href="https://macwelt-forum.de/threads/power-mac-g5-dual-2-0-2003-vs-g4-dual-1-25-mdd.687149/index.html">Macwelt Forum (Feb 2008) ↗</a>; Dual 1.42 G4 FW800 in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
+<li id="src-macbench"><strong>MacBench 5.0 (G3/300 baseline and G4/400–450 Sawtooth Processor):</strong> <a href="https://lowendmac.com/1999/power-mac-g4-sawtooth/">Low End Mac, Power Mac G4 (AGP Graphics / Sawtooth) ↗</a> and <a href="https://lowendmac.com/2000/g4-insignificantly-superior-to-g3/">Low End Mac (2000) ↗</a>.</li>
+<li id="src-speedo"><strong>Speedometer 4.02 (PowerBook G4/400, G4/450, 1.53 GHz upgraded G4, Dual 2.3 GHz G5 Classic):</strong> <a href="https://lowendmac.com/2014/how-fast-is-classic-mode-on-a-power-mac-g5/">Low End Mac, How Fast Is Classic Mode on a Power Mac G5? (Aug 2014) ↗</a> and <a href="https://lowendmac.com/benchmarks/speedo4.shtml">Low End Mac Speedometer 4 database ↗</a>.</li>
+<li id="src-itunes"><strong>iTunes 160 kbps MP3 encoding on G4 hardware:</strong> PowerBook G4 867 MHz (11.5× realtime) via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac / XLR8YourMac (Sept 2003) ↗</a>; Dual 1.25 GHz vs. single 1.0 GHz G4 scaling in <a href="https://www.macworld.com/article/160368/1ghzanddual125ghzpowermacg4s.html">Macworld (May 2003) ↗</a>.</li>
+</ol>
+</aside>
 <p>
 <a href="architecture.html#accuracy">How SheepStation checks its arithmetic →</a> · <a href="download.html">Pre-release &amp; known limits →</a> · <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">Full benchmark receipts on GitHub ↗</a> · <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/POSITIONING.md">Design tradeoffs on GitHub ↗</a>
 </p>
