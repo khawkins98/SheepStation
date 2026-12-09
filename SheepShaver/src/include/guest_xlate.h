@@ -161,16 +161,16 @@ extern uint16_t ns_xlate_jit_tlb_seg_mask;
  * and ftag from the same (ea, msr), so the two tags always agree.  The only other writer is the
  * whole-table memset clear (both tags 0).  NOT established here: anything about the guest's page
  * table; an entry is only as current as the last flush. */
-static inline uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr)
+static inline uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr, uint64_t base)
 {
-	return (ea & 0xfffff000u) | 0xffeu | ((msr >> 14) & 1u);
+	return (ea & 0xfffff000u) | (base ? 0xffeu : 0xdfeu) | ((msr >> 14) & 1u);
 }
 static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t msr, uint64_t base)
 {
 	ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[table][(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)];
 	e->base = base;
 	e->tag = (ea & 0xfffff000u) | ((msr & 0x4000u) ? 0x2u : 0x0u) | 0x1u;
-	e->ftag = ns_xlate_jit_ftag(ea, msr);
+	e->ftag = ns_xlate_jit_ftag(ea, msr, base);
 	ns_xlate_jit_tlb_seg_mask |= (uint16_t)(1u << (ea >> 28));
 }
 /* Selective mirror clear helpers (always zero tag, ftag and base together so emit_xlate_fast_hit

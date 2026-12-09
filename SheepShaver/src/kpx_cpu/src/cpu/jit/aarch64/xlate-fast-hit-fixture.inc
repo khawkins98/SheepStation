@@ -249,10 +249,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool seq_coalesce_switch = jit_seq_span_coalesce_enabled();
 	const bool ool_legacy_switch = ns_xl_ool_legacy_enabled();
 	const bool hot_cold_switch = ns_xl_hot_cold_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d\n",
+	const bool fast_tight_switch = ns_xl_fast_tight_enabled();
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
 	        multi_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0,
-	        hot_cold_switch ? 1 : 0);
+	        hot_cold_switch ? 1 : 0, fast_tight_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -276,6 +277,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	int mutant = -1;
 	int mh_mutant = 0;
 	int seq_mutant = SEQ_COAL_MUT_NONE;
+	int ft_mutant = 0;
 	if (const char *m = getenv("NS_TEST_JIT_XLATE_FAST_HIT_MUTANT")) {
 		static const char *const names[XLFH_DROP_COUNT] = { "dr", "straddle", "pr", "tag", "aperture", "table",
 		                                                    "flags", "abs" };
@@ -294,6 +296,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		} else if (!strcmp(m, "seq_coalesce_keep_nzcv_restore")) {
 			seq_mutant = SEQ_COAL_MUT_DROP_KEEP_NZCV;
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] seq_coalesce_mutant=%s (%d)\n", m, seq_mutant);
+		} else if (!strcmp(m, "ea_wrap_cold_drop")) {
+			ft_mutant = 1;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] fast_tight_mutant=%s (%d)\n", m, ft_mutant);
+		} else if (!strcmp(m, "tlb_hoist_clobber")) {
+			ft_mutant = 2;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] fast_tight_mutant=%s (%d)\n", m, ft_mutant);
 		} else {
 			for (int i = 0; i < XLFH_DROP_COUNT; ++i) if (!strcmp(m, names[i])) mutant = i;
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] mutant=%s (%d)\n", m, mutant);
@@ -2075,6 +2083,133 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] case=hot-cold/s1-lowmem-view PASS\n");
 		}
 	}
+	/* #15: XLATE fast-hit tightening (packed W12 DR/PR, hoisted X13/X14 TLB bases, cold EA-wrap)
+	 * + 2 required-RED mutants (ea_wrap_cold_drop, tlb_hoist_clobber). */
+	if (mutant < 0 && mh_mutant == 0 && seq_mutant == SEQ_COAL_MUT_NONE && !wp3_fixture &&
+	    ns_xl_fast_tight_enabled() && ns_xl_hot_cold_enabled() && ns_xl_ool_legacy_enabled()) {
+		const int old_ft_mut = s_xl_fast_tight_mutant;
+		ns_xlate_armed = 1;
+		s_xl_fast_hit = 1;
+		s_xlfh_test_drop = -1;
+		/* Case 1: fast-tight/ea-wrap-cold: 2-load block with EA=0xfffffffe (width 4) crossing
+		 * 2^32 between 0xfffff000->F and 0x00000000->F2. Cold wrap handler resolves byte-by-byte
+		 * with miss=0, slow=0; ea_wrap_cold_drop skips the cold wrap guard and falls into miss/slow. */
+		{
+			s_xl_fast_tight_mutant = (ft_mutant == 1) ? 1 : 0;
+			bool ew_ok = true;
+			seed_mem();
+			tlb_clear();
+			s_xlfh_fx_page[0] = 0xfffff000u; s_xlfh_fx_frame[0] = host_of + F;
+			s_xlfh_fx_page[1] = 0x00000000u; s_xlfh_fx_frame[1] = host_of + F2;
+			s_xlfh_fx_readonly = false;
+			const uint32_t want_wrap =
+				((uint32_t)host_of[F + 0xffeu] << 24) | ((uint32_t)host_of[F + 0xfffu] << 16) |
+				((uint32_t)host_of[F2 + 0x000u] << 8) | (uint32_t)host_of[F2 + 0x001u];
+			const int saved_seq = s_xl_seq_coalesce;
+			s_xl_seq_coalesce = 0;
+			put(CODE + 0u, D(32, 3, 4, 0));    /* lwz r3, 0(r4) */
+			put(CODE + 4u, D(32, 6, 5, 0));    /* lwz r6, 0(r5) */
+			put(CODE + 8u, 0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			ppc_jit_block ewb = {};
+			const uint64_t wa0 = s_xl_fast_tight_wrap_absorbed;
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			ew_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &ewb) && ewb.code != NULL;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			s_xl_seq_coalesce = saved_seq;
+			ew_ok &= (s_xl_fast_tight_wrap_absorbed >= wa0 + 2u);
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = 0xfffffffeu;
+			raw[PPCR_GPR(5) / 4] = 0x00000000u;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			fill_entry(0x00000000u, MSR_BASE, F2, false);
+			uint64_t m0, fi0, sl0, m1, fi1, sl1;
+			counts(m0, fi0, sl0);
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] RUNNING case=fast-tight/ea-wrap-cold\n");
+			fflush(stderr);
+			if (ew_ok) ((ppc_jit_entry_fn)(void *)ewb.code)(regs);
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] DONE case=fast-tight/ea-wrap-cold\n");
+			counts(m1, fi1, sl1);
+			ew_ok &= (m1 == m0 && sl1 == sl0 && raw[PPCR_GPR(3) / 4] == want_wrap);
+			if (!ew_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=fast-tight/ea-wrap-cold got=%08x want=%08x miss=%llu slow=%llu\n",
+				        raw[PPCR_GPR(3) / 4], want_wrap, (unsigned long long)(m1 - m0), (unsigned long long)(sl1 - sl0));
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=fast-tight/ea-wrap-cold PASS\n");
+			}
+		}
+		/* Case 2: fast-tight/tlb-hoist-poison: 2-load + 2-store block invoked with X13/X14
+		 * poisoned to a valid zeroed 32 KiB dummy buffer; hoisted ADRP X13 + ADD X14 must
+		 * overwrite both registers so all 4 ops hit with miss=0. tlb_hoist_clobber drops the
+		 * hoist emission, leaving X13/X14 on the dummy buffer (miss > 0 -> FAIL). */
+		{
+			s_xl_fast_tight_mutant = (ft_mutant == 2) ? 2 : 0;
+			alignas(4096) static ns_xlate_jit_tlb_entry_t dummy_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+			memset(dummy_tlb, 0, sizeof(dummy_tlb));
+			bool th_ok = true;
+			seed_mem();
+			tlb_clear();
+			s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+			s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+			s_xlfh_fx_readonly = false;
+			fill_entry(P, MSR_BASE, F, true);
+			fill_entry(P2, MSR_BASE, F2, true);
+			const int saved_seq = s_xl_seq_coalesce;
+			s_xl_seq_coalesce = 0;
+			put(CODE + 0u,  D(32, 3, 4, 0));   /* lwz r3, 0(r4) */
+			put(CODE + 4u,  D(32, 6, 5, 0));   /* lwz r6, 0(r5) */
+			put(CODE + 8u,  D(36, 3, 4, 16));  /* stw r3, 16(r4) */
+			put(CODE + 12u, D(36, 6, 5, 16));  /* stw r6, 16(r5) */
+			put(CODE + 16u, 0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			ppc_jit_block thb = {};
+			const uint64_t th0 = s_xl_fast_tight_tlb_hoisted;
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			th_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &thb) && thb.code != NULL;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			s_xl_seq_coalesce = saved_seq;
+			th_ok &= (s_xl_fast_tight_tlb_hoisted >= th0 + 4u);
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P + 0x100u;
+			raw[PPCR_GPR(5) / 4] = P2 + 0x100u;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			const uint32_t want_a = ((uint32_t)host_of[F + 0x100u] << 24) | ((uint32_t)host_of[F + 0x101u] << 16) |
+			                        ((uint32_t)host_of[F + 0x102u] << 8) | host_of[F + 0x103u];
+			const uint32_t want_b = ((uint32_t)host_of[F2 + 0x100u] << 24) | ((uint32_t)host_of[F2 + 0x101u] << 16) |
+			                        ((uint32_t)host_of[F2 + 0x102u] << 8) | host_of[F2 + 0x103u];
+			uint64_t m0, fi0, sl0, m1, fi1, sl1;
+			counts(m0, fi0, sl0);
+			if (th_ok) {
+				register void *x0_r __asm__("x0") = regs;
+				register void *x13_p __asm__("x13") = (void *)&dummy_tlb[0][0];
+				register void *x14_p __asm__("x14") = (void *)&dummy_tlb[1][0];
+				register void *x16_f __asm__("x16") = (void *)thb.code;
+				__asm__ volatile("blr x16"
+				                 : "+r"(x0_r), "+r"(x13_p), "+r"(x14_p)
+				                 : "r"(x16_f)
+				                 : "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
+				                   "x12","x15","x17","x30","memory","cc");
+			}
+			counts(m1, fi1, sl1);
+			const uint32_t got_sa = ((uint32_t)host_of[F + 0x110u] << 24) | ((uint32_t)host_of[F + 0x111u] << 16) |
+			                        ((uint32_t)host_of[F + 0x112u] << 8) | host_of[F + 0x113u];
+			const uint32_t got_sb = ((uint32_t)host_of[F2 + 0x110u] << 24) | ((uint32_t)host_of[F2 + 0x111u] << 16) |
+			                        ((uint32_t)host_of[F2 + 0x112u] << 8) | host_of[F2 + 0x113u];
+			th_ok &= (m1 == m0 && raw[PPCR_GPR(3) / 4] == want_a && raw[PPCR_GPR(6) / 4] == want_b &&
+			          got_sa == want_a && got_sb == want_b);
+			if (!th_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=fast-tight/tlb-hoist-poison miss=%llu got=%08x,%08x\n",
+				        (unsigned long long)(m1 - m0), raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(6) / 4]);
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=fast-tight/tlb-hoist-poison PASS\n");
+			}
+		}
+		s_xl_fast_tight_mutant = old_ft_mut;
+	}
 	bool canonical_ok = true;
 	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
 	ppc_jit_aarch64_flush();
@@ -2116,6 +2251,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	        s_xl_hot_cold_sites ? (double)s_xl_hot_cold_cold_bytes / (double)s_xl_hot_cold_sites : 0.0,
 	        (unsigned long long)s_xl_hot_cold_slow_stub, (unsigned long long)s_xl_hot_cold_miss_bl,
 	        (unsigned long long)s_xl_hot_cold_refused);
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] fast_tight armed=%d sites=%llu tlb_hoisted=%llu wrap_absorbed=%llu\n",
+	        s_xl_fast_tight, (unsigned long long)s_xl_fast_tight_sites,
+	        (unsigned long long)s_xl_fast_tight_tlb_hoisted,
+	        (unsigned long long)s_xl_fast_tight_wrap_absorbed);
 	if (wp3_fixture) {
 		fprintf(stderr, "[JIT-WP3-ARENA-SELFTEST] checks=%u failures=%u\n", wp3_checks, wp3_failures);
 		if (wp3_checks < 16 || wp3_failures || wp3_diff_checks != 16 || wp3_diff_failures || !canonical_ok) return false;
