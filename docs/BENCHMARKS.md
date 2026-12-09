@@ -710,3 +710,70 @@ KeyLargo Multiword DMA default ON) against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4
 | **MacBench 5.0 CD-ROM** (`G3/300 = 1000`) | **`39,471–40,439`** | `21,923` | **`~1.8× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
 | **MacBench 5.0 Disk** (`G3/300 = 1000`) | **`13,967–14,313`** | `8,937` | **`~1.6× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
 | **MacBench 5.0 Processor** (`G3/300 = 1000`, integer/memory mix) | `3,317–3,522` | **`5,211`** | `0.66×` (QEMU `~1.5×` faster) | Same `MacBench5.toast` main suite |
+
+### Historical Real PowerPC Mac Reference (Published Era Archives)
+
+For period context against real PowerPC Macintosh hardware (published archival benchmarks, not
+re-measured on vintage hardware today; original OS versions varied between Mac OS 9 and Mac OS X
+10.2–10.4 on CINEBENCH 2003):
+
+| Benchmark | SheepStation (Apple M5) | QEMU 11.0.2 (Apple M5) | Published real PowerPC Mac reference |
+|---|---|---|---|
+| **CINEBENCH 2003 (1 CPU)** (`CB-CPU`) | **`184 CB-CPU`** (`148.0 s`) | `56 CB-CPU` (`478.8 s`) | Single **Power Mac G4 1.0 GHz** (Quicksilver 2002 / MDD): `~89–93 CB-CPU`; late **1.25–1.42 GHz G4** (1 CPU): `~100–135 CB-CPU`. For multi-CPU context, Bare Feats recorded `107 s` on a Dual 1.42 GHz G4 and `51 s` on a Dual 2.0 GHz G5 using *both* CPUs. |
+| **AltiVec Fractal Carbon 1.3** (`MegaFlops`) | **`6,090 MegaFlops`** (`2.2 s`) | `388 MegaFlops` (`34.8 s`) | **Power Mac G4/450 MHz** (Dauger Research official single-node figure): `1,500 MegaFlops` (`1.5 GigaFlops`); linear clock scaling puts a single 867 MHz–1.0 GHz Quicksilver G4 around `~2.9–3.3 GigaFlops`. |
+| **MacBench 5.0** (`G3/300 = 1,000`) | **`3,317–3,522`** CPU; **`13,967–14,313`** Disk; **`39,471–40,439`** CD | `5,211` CPU; `8,937` Disk; `21,923` CD | Built-in baseline **Power Mac G3/300**: `1,000` across all tests. Period **Power Mac G4 Quicksilver** (733–1000 MHz): `~1,200–2,000` Processor, `~1,400–2,800` Ultra ATA/66 Disk. |
+| **Speedometer 4.02** (`Quadra 605 = 1.0`) | **`134.4`** CPU; **`320.3`** FPU Avg; **`22,274`** Math; **`4.97`** Disk | `199.6` CPU; `62.4` FPU Avg; `5,339` Math; `4.85` Disk | Low End Mac database: **Power Mac G4/450** `32.8` CPU; **Power Mac G5/2.3 GHz** (Classic mode) `81.0` CPU, `5.0` Disk. |
+
+### Reproducing the Mac OS 9.2.2 vs. QEMU 11.0.2 Benchmark Suite
+
+Lightweight recipe to recreate any of these head-to-head runs on macOS arm64:
+
+1. **Host & media isolation:**
+   - Run under `./SheepShaver/tools/ns-boot-lock.sh exclusive --measurement` on an idle host (no
+     other VMs or heavy background builds).
+   - Start every run from a fresh APFS copy-on-write clone (`cp -c`) of the same clean-installed
+     2 GiB Mac OS 9.2.2 Drive Setup disk (`Macintosh HD`, `Apple_Driver_ATA`, Virtual Memory on)
+     or `photoshop701-clean-benchmark-v2.dsk`. Never share a writable image between runs, and
+     never mount guest images on the host.
+2. **Matched emulator launch configs (256 MiB RAM, G4, 640×480×32):**
+   - **SheepStation:** `newworld-native-product-v0228` env (`NS_M18_ATA_DISK_DMA` default ON,
+     `NS_SDL_HIDE_WINDOW=1`, `ramsize 268435456`, `screen win/640/480`, `displaycolordepth 32`,
+     `vncserver true`, `NS_M18_ATA_IMAGE=<clone.dsk>`, and optional `NS_M18_ATAPI_DEVICE=1` +
+     `NS_M18_ATAPI_IMAGE=<disc.cdr>`).
+   - **QEMU 11.0.2:** `qemu-system-ppc -M mac99 -m 256 -cpu G4 -g 640x480x32 -drive file=<clone.dsk>,format=raw,media=disk,snapshot=off [-drive file=<disc.cdr>,format=raw,media=cdrom,readonly=on] -boot c -display none -vnc 127.0.0.1:<disp>,share=ignore -qmp unix:<sock>,server=on,wait=off`.
+3. **Packaging classic Mac OS 9 apps onto a shared read-only disc (host side):**
+   - Extract `.sit` archives on macOS with `unar` (preserves `com.apple.FinderInfo` Type/Creator
+     and `com.apple.ResourceFork` extended attributes).
+   - Build an Apple Partition Map HFS+ disc master (Mac OS 9 ignores GPT):
+     ```bash
+     hdiutil create -fs HFS+ -layout SPUD -volname ClassicBench -srcfolder "$STAGE" -format UDTO -ov classic-bench-cd
+     ```
+   - Pad the resulting `.cdr` to an exact 2048-byte ATAPI sector multiple (`size % 2048 == 0`) so
+     both SheepStation's ATAPI loader and QEMU mount it natively. Existing `.toast` APM/HFS images
+     (such as `MacBench5.toast`) mount directly once verified 2048-byte aligned.
+4. **Boundaries, parity checks, and automation gotchas:**
+   - **VNC multi-boot:** `sse2e.vnc.Vnc.close()` stops `vncdotool`'s process-global Twisted
+     reactor by default; pass `vnc.close(shutdown_reactor=False)` between runs and call
+     `sse2e.vnc.shutdown()` once at process exit.
+   - **QEMU pointer automation:** Use QMP `send-key` / `input-send-event`; for Photoshop submenus
+     move in small `<= 4 px` relative steps to stay below Mac OS 9's pointer-acceleration
+     threshold and avoid dark menu-highlight cursor masking.
+   - **Startup time:** Time from `Popen` to Platinum menu bar + `Trash` label (`desktop_s`) and
+     Control Strip top bevel `y=456..457` (`strip_s`), interleaving 3 pairs (A/B/A/B/A/B).
+   - **Photoshop 7.0.1 Unsharp Mask:** Generate the deterministic 4096×4096 LZW TIFF with
+     `SheepShaver/e2e/generate_photoshop_filter_fixture.py`, launch Photoshop 7.0 directly from
+     `Applications (Mac OS 9)`, open via `Cmd-O`, set `Amount=150%`, `Radius=5.0`, `Threshold=0`,
+     and time from `Return` until the dimmed `Image`/`Filter` menu titles return to solid black
+     and the canvas repaints; verify pixel SHA-256 parity across engines.
+   - **Speedometer 4.02:** Dismiss winged-Mac splash (`Return`) then shareware nag (`Esc`),
+     switch the Choose Disk dialog from read-only CD to writable `Macintosh HD` (`Cmd-D`), and
+     auto-dismiss the 32-bit monochrome-graphics skip alert (`Return`).
+   - **CINEBENCH 2003:** Click `Rendering (1 CPU)` at `(78, 350)` (640×480), poll until `---`
+     becomes `<N> CB-CPU`, and compare the rendered 3D castle crop (`(320, 145, 620, 450)`) for
+     pixel parity (`max_abs_diff == 0`).
+   - **MacBench 5.0:** Scroll the License Agreement to the very bottom before clicking `Agree`,
+     fill Name/Organization, click the Stopwatch toolbar icon `(46, 58)` once (`Run main tests`),
+     and dismiss the 640×480 Graphics-skip alert with `Return`.
+   - **Finder `System Folder` duplicate:** Select `System Folder` inside `Macintosh HD`, press
+     `Cmd-D`, and time from `Cmd-D` until the `Copy to "Macintosh HD"` modal (`1,855` items)
+     closes.
