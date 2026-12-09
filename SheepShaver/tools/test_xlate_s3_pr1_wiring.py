@@ -107,7 +107,7 @@ class XlateS3Pr1Wiring(unittest.TestCase):
                 body = _body(self.execute, f"void powerpc_cpu::execute_{name}(uint32 opcode)")
                 self.assertIn(f"ns_xlate_flush_segment({arg});", body)
         self.assertEqual(self.execute.count('ns_xlate_flush("mtsdr1");'), 1)
-        self.assertEqual(self.execute.count('ns_xlate_flush("bat");'), 1)
+        self.assertEqual(self.execute.count('ns_xlate_flush_bat(is_dbat, old_batu, new_batu);'), 1)
         glue = (ROOT / "src/kpx_cpu/sheepshaver_glue.cpp").read_text(encoding="utf-8")
         self.assertEqual(glue.count('ns_xlate_flush("host-bat");'), 1)
 
@@ -161,6 +161,8 @@ class XlateS3DecodeCacheWiring(unittest.TestCase):
         self.assertIn("ns_xlate_dcache_flush_pending |= 1u;", flush)
         flush_seg = _body(self.execute, 'extern "C" void ns_xlate_flush_segment(uint32_t sr_idx)')
         self.assertIn("ns_xlate_dcache_flush_pending |= 1u;", flush_seg)
+        flush_bat = _body(self.execute, 'extern "C" void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu)')
+        self.assertIn("ns_xlate_dcache_flush_pending |= 1u;", flush_bat)
         for name, bit in (("tlbie", "2u"), ("tlbia", "1u")):
             with self.subTest(name=name):
                 body = _body(self.execute, f"void powerpc_cpu::execute_{name}(uint32 opcode)")

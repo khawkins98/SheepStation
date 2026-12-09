@@ -36,6 +36,11 @@ alignas(8) static uint8_t rom[0x1000];
 
 static GuestDataMmuCpuSnapshot cpu;
 
+extern "C" {
+ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+uint16_t ns_xlate_jit_tlb_seg_mask = 0;
+}
+
 namespace newsheep {
 namespace nkdr {
 namespace internal {
@@ -372,6 +377,87 @@ int main()
 		guest_xlate_reset_boot();
 		CHECK(guest_xlate_arm());
 		CHECK(guest_xlate_pa_index_take_aliases(0x0000e000u, 0x00042000u, aliases, 4, &ovf) == 0);
+	}
+
+	/* Side- and range-scoped BAT flush through the live adapter + selective JIT mirror
+	 * clear helpers (ns_xlate_jit_tlb_clear_page/segment/bat_range). */
+	{
+		const uint32_t ea_in = 0x00021000u;
+		const uint32_t ea_out = 0x00081000u;
+		install_pte(ea_in, 0x0000du, 0x2u | 0x180u);
+		install_pte(ea_out, 0x0000eu, 0x2u | 0x180u);
+		CHECK(guest_xlate_data(ea_in, 4, false, kMsrDr, &host, &pa, &bits) == GUEST_XLATE_OK);
+		CHECK(guest_xlate_data(ea_out, 4, false, kMsrDr, &host, &pa, &bits) == GUEST_XLATE_OK);
+		CHECK(guest_xlate_fetch_pa(ea_in, kMsrIr, &pa) == GUEST_XLATE_OK);
+		CHECK(guest_xlate_fetch_pa(ea_out, kMsrIr, &pa) == GUEST_XLATE_OK);
+
+		guest_xlate_counts_t c0, c1;
+		guest_xlate_get_counts(&c0);
+		const uint64_t ep0 = g_guest_tlb_fetch_epoch;
+		/* Invalid-to-invalid BATU does not flush or count flush_bat. */
+		guest_xlate_flush_bat(true, 0u, 0x00020000u);
+		guest_xlate_get_counts(&c1);
+		CHECK(c1.flush_bat == c0.flush_bat && g_guest_tlb_fetch_epoch == ep0);
+		CHECK(guest_xlate_served_host(ea_in, 4, kMsrDr) == ram + 0xd000u);
+
+		/* DBAT covering [0x00020000, 0x00040000) clears ea_in data only, leaves ea_out
+		 * data intact, and never bumps fetch epoch. */
+		guest_xlate_flush_bat(true, 0x00020000u | 0x3u, 0u);
+		guest_xlate_get_counts(&c1);
+		CHECK(c1.flush_bat == c0.flush_bat + 1u && g_guest_tlb_fetch_epoch == ep0);
+		CHECK(guest_xlate_served_host(ea_in, 4, kMsrDr) == 0);
+		CHECK(guest_xlate_served_host(ea_out, 4, kMsrDr) == ram + 0xe000u);
+
+		/* IBAT covering [0x00020000, 0x00040000) clears ea_in fetch and bumps epoch, while
+		 * preserving ea_out data. */
+		guest_xlate_flush_bat(false, 0x00020000u | 0x3u, 0u);
+		guest_xlate_get_counts(&c1);
+		CHECK(c1.flush_bat == c0.flush_bat + 2u && g_guest_tlb_fetch_epoch != ep0);
+		CHECK(guest_xlate_served_host(ea_out, 4, kMsrDr) == ram + 0xe000u);
+
+		/* Selective JIT mirror helpers (zeroing both tag and ftag): */
+		memset(ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		ns_xlate_jit_tlb_seg_mask = 0;
+		const uint64_t b1 = 0x111100000000ull;
+		const uint64_t b2 = 0x222200000000ull;
+		ns_xlate_jit_tlb_put(0u, 0x10005000u, kMsrDr, b1);
+		ns_xlate_jit_tlb_put(1u, 0x10005000u, kMsrDr, b1);
+		ns_xlate_jit_tlb_put(0u, 0x20009000u, kMsrDr, b2);
+		ns_xlate_jit_tlb_put(0u, 0x30405000u, kMsrDr, b2); /* same 10-bit slot 5, diff EA[4:19] */
+		/* Overwrite slot 5 with 0x10005000 to test cross-segment tlbie vs diff EA[4:19]. */
+		ns_xlate_jit_tlb_put(0u, 0x10005000u, kMsrDr, b1);
+		/* tlbie with different EA[4:19] (0x0405 vs 0x0005) in same slot 5 preserves entry. */
+		ns_xlate_jit_tlb_clear_page(0x30405000u);
+		CHECK(ns_xlate_jit_tlb[0][5].tag != 0 && ns_xlate_jit_tlb[0][5].ftag != 0);
+		/* Cross-segment tlbie with same EA[4:19] (0x0005) clears both load/store tag+ftag+base
+		 * and preserves slot 9 (0x20009000). */
+		ns_xlate_jit_tlb_clear_page(0x50005abcu);
+		CHECK(ns_xlate_jit_tlb[0][5].tag == 0 && ns_xlate_jit_tlb[0][5].ftag == 0 &&
+		      ns_xlate_jit_tlb[0][5].base == 0);
+		CHECK(ns_xlate_jit_tlb[1][5].tag == 0 && ns_xlate_jit_tlb[1][5].ftag == 0 &&
+		      ns_xlate_jit_tlb[1][5].base == 0);
+		CHECK(ns_xlate_jit_tlb[0][9].tag != 0 && ns_xlate_jit_tlb[0][9].ftag != 0);
+
+		/* Segment clear: seg 1 misses seg 2; seg 2 clears 0x20009000 and keeps seg 3. */
+		ns_xlate_jit_tlb_put(0u, 0x3000a000u, kMsrDr, b1);
+		ns_xlate_jit_tlb_clear_segment(1u);
+		CHECK(ns_xlate_jit_tlb[0][9].tag != 0 && ns_xlate_jit_tlb[0][10].tag != 0);
+		ns_xlate_jit_tlb_clear_segment(2u);
+		CHECK(ns_xlate_jit_tlb[0][9].tag == 0 && ns_xlate_jit_tlb[0][9].ftag == 0);
+		CHECK(ns_xlate_jit_tlb[0][10].tag != 0 && ns_xlate_jit_tlb[0][10].ftag != 0);
+
+		/* BAT range clear: small contiguous 128 KiB DBAT [0x30000000, 0x30020000) clears
+		 * 0x3000a000 (slot 10) and preserves 0x3004b000 (slot 0x4b) and seg 4. */
+		ns_xlate_jit_tlb_put(0u, 0x3004b000u, kMsrDr, b2);
+		ns_xlate_jit_tlb_put(0u, 0x4000c000u, kMsrDr, b2);
+		ns_xlate_jit_tlb_clear_bat_range(0x30000000u | 0x2u, 0u);
+		CHECK(ns_xlate_jit_tlb[0][10].tag == 0 && ns_xlate_jit_tlb[0][10].ftag == 0);
+		CHECK(ns_xlate_jit_tlb[0][0x4b].tag != 0 && ns_xlate_jit_tlb[0][0x4b].ftag != 0);
+		CHECK(ns_xlate_jit_tlb[0][12].tag != 0 && ns_xlate_jit_tlb[0][12].ftag != 0);
+		/* Large 16 MiB DBAT (bl=0x7f, >= 4 MiB full-scan path) clears 0x3004b000, keeps seg 4. */
+		ns_xlate_jit_tlb_clear_bat_range(0x30000000u | (0x7fu << 2) | 0x2u, 0u);
+		CHECK(ns_xlate_jit_tlb[0][0x4b].tag == 0 && ns_xlate_jit_tlb[0][0x4b].ftag == 0);
+		CHECK(ns_xlate_jit_tlb[0][12].tag != 0 && ns_xlate_jit_tlb[0][12].ftag != 0);
 	}
 
 	printf("test_guest_xlate_adapter: %u checks passed\n", n_pass);
