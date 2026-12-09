@@ -15,7 +15,7 @@ JIT = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64"
 class RlwimiBfi(unittest.TestCase):
     def test_encoder_and_actual_admission(self):
         source = (JIT / "ppc-jit.cpp").read_text()
-        start = source.index("case 20: /* rlwimi")
+        start = source.index("case 20: /* rlwimi rA,rS,SH,MB,ME")
         start = source.index("{", start) + 1
         end = source.index("/* Rotate rS left", start)
         actual = source[start:end]
