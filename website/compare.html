@@ -201,7 +201,7 @@
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">AltiVec Fractal Carbon 1.3<span class="bench-group-meta">G4 vector compute throughput (MegaFlops)</span></h3>
-<span class="bench-callout">~15.8× QEMU · 4.1× G4/450</span>
+<span class="bench-callout">~15.8× QEMU · ~1.9× G4/867</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
@@ -215,14 +215,24 @@
 <span class="bench-val">~10,000</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">Dual 1.0 GHz Xserve G4 (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:60.9%"></span></div>
-<span class="bench-val">~6,580</span>
+<span class="bench-label">Power Mac G4 Quicksilver Dual 1.0 GHz (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:65.3%"></span></div>
+<span class="bench-val">7,053</span>
 </div>
 <div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:56.4%"></span></div>
 <span class="bench-val bench-val-ours">6,090</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Quicksilver 867 MHz (1 CPU)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:29.9%"></span></div>
+<span class="bench-val">3,108–3,339</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Quicksilver 733 MHz (1 CPU)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:23.5%"></span></div>
+<span class="bench-val">2,503–2,574</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4/450 MHz (1 CPU)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
@@ -235,7 +245,7 @@
 <span class="bench-val">388</span>
 </div>
 </div>
-<p class="bench-note">2.2 s on SheepStation vs. 34.8 s on QEMU (100% pixel-identical fractal canvas across all 251,441 non-cursor pixels). With AltiVec disabled, SheepStation finishes in 10.9–11.0 s.</p>
+<p class="bench-note">2.2 s on SheepStation vs. 34.8 s on QEMU (100% pixel-identical fractal canvas across all 251,441 non-cursor pixels). With AltiVec disabled, SheepStation finishes in 10.9–11.0 s. Dual 1.0 GHz Xserve G4 cluster nodes averaged ~6,580 MegaFlops<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a>.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -247,6 +257,11 @@
 <span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
 <span class="bench-val">220–224</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G5 Dual 2.0 GHz (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:98.6%"></span></div>
+<span class="bench-val">219</span>
 </div>
 <div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
@@ -264,9 +279,9 @@
 <span class="bench-val">120</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">Power Mac G4 1.0 GHz (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.5%"></span></div>
-<span class="bench-val">89–91</span>
+<span class="bench-label">Power Mac G4 1.0 GHz MDD / iMac (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:41.0%"></span></div>
+<span class="bench-val">89–93</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class, 1 CPU)</span>
@@ -274,73 +289,80 @@
 <span class="bench-val">56</span>
 </div>
 </div>
-<p class="bench-note">148.0 s on SheepStation vs. 478.8 s on QEMU (100% bit-for-bit identical across all 91,500 rendered castle pixels). A single emulated core reaches ~82% of a Dual 1.25 GHz MDD using both CPUs (Dual 1.42 GHz FW800 took 107 s using 2 CPUs).</p>
+<p class="bench-note">148.0 s on SheepStation vs. 478.8 s on QEMU (100% bit-for-bit identical across all 91,500 rendered castle pixels). A single emulated core reaches ~82% of a Dual 1.25 GHz MDD (2 CPUs) and 84% of a 2.0 GHz G5 (1 CPU); Dual 1.42 GHz FW800 took 107 s and Dual 2.0 GHz G5 scored 401 CB-CPU (51 s) using both CPUs<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a>.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">iTunes MP3 encode (160 kbps)<span class="bench-group-meta">Encoding speed relative to realtime</span></h3>
+<h3 class="bench-group-title">iTunes MP3 encode<span class="bench-group-meta">Encoding speed relative to realtime (160 kbps on emulators)</span></h3>
 <span class="bench-callout">~2.7× faster than QEMU</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label">PowerBook G4 867 MHz (real hardware)<a class="bench-ref" href="#src-itunes" aria-label="Source 6">[6]</a></span>
+<span class="bench-label">PowerBook G4 1.25 GHz (iTunes 4)<a class="bench-ref" href="#src-itunes" aria-label="Source 6">[6]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">12.0× realtime</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">PowerBook G4 867 MHz (160 kbps)<a class="bench-ref" href="#src-itunes" aria-label="Source 6">[6]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:95.8%"></span></div>
 <span class="bench-val">11.5× realtime</span>
 </div>
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:65.2%"></span></div>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5, 160 kbps)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:62.5%"></span></div>
 <span class="bench-val bench-val-ours">~7–8× realtime</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:22.6%"></span></div>
+<span class="bench-label">QEMU 11.0.2 (UTM class, 160 kbps)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:21.7%"></span></div>
 <span class="bench-val">~2.6× realtime</span>
 </div>
 </div>
-<p class="bench-note">30 s AIFF → 160 kbps MP3 in iTunes 2.0.4: 3.7–4.4 s on SheepStation vs. 11.3–11.7 s on QEMU.</p>
+<p class="bench-note">30 s AIFF → 160 kbps MP3 in iTunes 2.0.4: 3.7–4.4 s on SheepStation vs. 11.3–11.7 s on QEMU. For OS 9 period context, Macworld recorded SoundJam 2.1.1 (iTunes’ predecessor, at 128 kbps) at 4.35× realtime on G4/450, 5.77× on G4/500, and 8.56× on Dual G4/500<a class="bench-ref" href="#src-itunes" aria-label="Source 6">[6]</a>.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">Speedometer 4.02: FPU Benchmarks Average<span class="bench-group-meta">Quadra 605 = 1.0 (1.18M–1.30M vs. 290k Flops/s)</span></h3>
-<span class="bench-callout">~4.9× faster</span>
+<h3 class="bench-group-title">Speedometer 4.02: Math<span class="bench-group-meta">Quadra 605 = 1.0</span></h3>
+<span class="bench-callout">~4.6× QEMU · 5.2× 1.8 GHz G4</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
+<span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:100%"></span></div>
+<span class="bench-val">39,088</span>
+</div>
+<div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
-<span class="bench-val bench-val-ours">286.1–320.0</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:62.3%"></span></div>
+<span class="bench-val bench-val-ours">24,029–24,713</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:20.6%"></span></div>
-<span class="bench-val">62.4</span>
-</div>
-</div>
-</div>
-<div class="bench-group">
-<div class="bench-group-head">
-<h3 class="bench-group-title">Speedometer 4.02: Math &amp; Benchmark Mix<span class="bench-group-meta">Quadra 605 = 1.0 (Math: 24,029–24,713 vs. 5,339)</span></h3>
-<span class="bench-callout">~1.9–4.6× faster</span>
-</div>
-<div class="bench-rows">
-<div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Mix Avg)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
-<span class="bench-val bench-val-ours">550.4–568.3</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:13.7%"></span></div>
+<span class="bench-val">5,339</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (Mix Avg)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:53.7%"></span></div>
-<span class="bench-val">300.2</span>
+<span class="bench-label">Power Mac G4 (1.8 GHz 7448 upgrade, OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:12.0%"></span></div>
+<span class="bench-val">4,678</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4/450 MHz (OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:3.1%"></span></div>
+<span class="bench-val">1,206</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">PowerBook G4/400 MHz (OS 9.x)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:2.9%"></span></div>
+<span class="bench-val">1,120</span>
 </div>
 </div>
-<p class="bench-note">On Speedometer Math, SheepStation (24,029–24,713) sits well above a 1.53 GHz G4 (~3,900) and below a Dual 2.3 GHz G5 in Classic mode (39,088)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>.</p>
+<p class="bench-note">On Speedometer’s detailed sub-panels (not published in real-Mac archives), SheepStation also leads QEMU on FPU Benchmarks Average (286.1–320.0 vs. 62.4, ~4.9× faster) and Benchmark Mix Average (550.4–568.3 vs. 300.2, ~1.9× faster).</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">Speedometer 4.02: CPU<span class="bench-group-meta">Quadra 605 = 1.0</span></h3>
-<span class="bench-callout">1.4× 1.53 GHz G4 · QEMU 1.5×</span>
+<span class="bench-callout">1.2× 1.8 GHz G4 · QEMU 1.5×</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
@@ -354,6 +376,11 @@
 <span class="bench-val bench-val-ours">134.4</span>
 </div>
 <div class="bench-row">
+<span class="bench-label">Power Mac G4 (1.8 GHz 7448 upgrade, OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:55.0%"></span></div>
+<span class="bench-val">109.8</span>
+</div>
+<div class="bench-row">
 <span class="bench-label">Power Mac G4 (1.53 GHz CPU upgrade)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:46.9%"></span></div>
 <span class="bench-val">93.4–93.7</span>
@@ -364,26 +391,26 @@
 <span class="bench-val">81.0</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">Power Mac G4/450 MHz<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<span class="bench-label">Power Mac G4/450 MHz (OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:16.4%"></span></div>
 <span class="bench-val">32.8</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">PowerBook G4/400 MHz (OS 9.2.2)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<span class="bench-label">PowerBook G4/400 MHz (OS 9.x)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:15.3%"></span></div>
-<span class="bench-val">30.6</span>
+<span class="bench-val">30.5</span>
 </div>
 </div>
-<p class="bench-note">Speedometer Disk scores match across emulation and real hardware (4.84–4.90 SheepStation vs. 4.85 QEMU, 4.61–4.79 MDD<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a>, and 5.04 G5<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>; full suite 34.0–35.7 s vs. 39.7 s). QEMU leads Speedometer’s 16-bit/8-bit QuickDraw color blits (176.3 vs. ~114; 95.0 vs. ~56).</p>
+<p class="bench-note">Speedometer Disk scores match across emulation and real hardware (4.84–4.90 SheepStation vs. 4.85 QEMU, 4.61–4.79 MDD<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a>, 4.67 on 1.8 GHz G4, and 5.04 on G5<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>; full suite 34.0–35.7 s vs. 39.7 s). Real NewWorld G4/G5 drivers could not run Speedometer’s legacy 1/2/4-bit Graphics suite; on 16-bit/8-bit QuickDraw color blits QEMU leads (176.3 vs. ~114; 95.0 vs. ~56).</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">MacBench 5.0: CD-ROM<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32, ATAPI DMA)</span></h3>
-<span class="bench-callout">~2.1× faster</span>
+<span class="bench-callout">~2.1× QEMU · ~42× G3/300</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5, ATAPI DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">41,814–42,211</span>
 </div>
@@ -391,6 +418,11 @@
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:47.6%"></span></div>
 <span class="bench-val">20,005</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G3/300 (built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:2.4%"></span></div>
+<span class="bench-val">1,000</span>
 </div>
 </div>
 </div>
@@ -404,6 +436,11 @@
 <span class="bench-label bench-label-ours">SheepStation (Apple M5, Multiword DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">14,401–15,005</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:82.4%"></span></div>
+<span class="bench-val">12,118</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class, CMD646 DMA)</span>
@@ -421,6 +458,11 @@
 <span class="bench-val">3,820</span>
 </div>
 <div class="bench-row">
+<span class="bench-label">Power Mac G4/400 Sawtooth (HDD)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:13.2%"></span></div>
+<span class="bench-val">1,937</span>
+</div>
+<div class="bench-row">
 <span class="bench-label">Power Mac G3/300 (built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:6.8%"></span></div>
 <span class="bench-val">1,000</span>
@@ -430,7 +472,7 @@
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">MacBench 5.0: Graphics<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32 QuickDraw)</span></h3>
-<span class="bench-callout">QEMU ~1.1× faster</span>
+<span class="bench-callout">~3× G4 Radeon · QEMU ~1.1×</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
@@ -443,12 +485,32 @@
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:90.0%"></span></div>
 <span class="bench-val bench-val-ours">13,977–14,060</span>
 </div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 533 (ATI Radeon AGP, OS 9.1)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:30.5%"></span></div>
+<span class="bench-val">4,745</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 533 (GeForce2 MX, OS 9.1)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:27.6%"></span></div>
+<span class="bench-val">4,308</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G3 B&amp;W + G4/400 (ATI Rage 128)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:22.2%"></span></div>
+<span class="bench-val">3,365–3,558</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G3/300 (Beige, built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:6.4%"></span></div>
+<span class="bench-val">1,000</span>
+</div>
 </div>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">MacBench 5.0: Processor<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (integer &amp; memory mix)</span></h3>
-<span class="bench-callout">~2.8× G4/450 · QEMU ~1.5×</span>
+<span class="bench-callout">~1.53 GHz G4 class · QEMU ~1.5×</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
@@ -457,9 +519,29 @@
 <span class="bench-val">5,364</span>
 </div>
 <div class="bench-row">
+<span class="bench-label">Power Mac G4 (1.8 GHz 7448 upgrade, OS 9.1)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:99.7%"></span></div>
+<span class="bench-val">5,347</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:93.5%"></span></div>
+<span class="bench-val">5,015</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 (1.53 GHz G4 upgrade, OS 9.2.2)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:69.2%"></span></div>
+<span class="bench-val">3,714</span>
+</div>
+<div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:67.9%"></span></div>
 <span class="bench-val bench-val-ours">3,537–3,750</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Power Mac G4 Dual 533 MHz (Digital Audio, OS 9.1)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:30.0%"></span></div>
+<span class="bench-val">1,609</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4/450 MHz (Sawtooth)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
@@ -467,17 +549,12 @@
 <span class="bench-val">1,321</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">Power Mac G4/400 MHz (Sawtooth)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:23.3%"></span></div>
-<span class="bench-val">1,218–1,287</span>
-</div>
-<div class="bench-row">
 <span class="bench-label">Power Mac G3/300 (built-in baseline)<a class="bench-ref" href="#src-macbench" aria-label="Source 4">[4]</a></span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:18.6%"></span></div>
 <span class="bench-val">1,000</span>
 </div>
 </div>
-<p class="bench-note">MacBench 5.0 was retired before MDD towers shipped. Across all four active 800×600×32 main tests, SheepStation finished in 117.0–119.3 s (87.3–88.7 s host CPU) vs. QEMU’s 203.6 s (178.0 s host CPU): ~1.7× faster overall at half the host CPU.</p>
+<p class="bench-note">MacBench 5.0 is single-CPU and was retired before Quicksilver/MDD towers shipped. Across all four active 800×600×32 main tests, SheepStation finished in 117.0–119.3 s (87.3–88.7 s host CPU) vs. QEMU’s 203.6 s (178.0 s host CPU): ~1.7× faster overall at half the host CPU.</p>
 </div>
 <p class="bench-caption">All emulated suites ran on clones of the same 2 GB Mac OS 9.2.2 disk (256 MB RAM, G4, Virtual Memory on). Real-Mac bars come from published historical archives; OS versions varied across original tests. See <a href="#fine-print">fine print &amp; source links ↓</a>.</p>
 </div>
@@ -519,11 +596,11 @@
 <h3>Real PowerPC Mac benchmark sources</h3>
 <ol class="bench-sources">
 <li id="src-mdd"><strong>Power Mac G4 Dual 1.0 GHz MDD (native OS 9.2.2 cold startup, MacBench 5.0 Disk, Speedometer 4.02 Disk):</strong> <a href="https://lowendmac.com/2011/testing-owc-legacy-ssd-in-mirrored-drive-door-power-mac-g4/">Low End Mac, Testing OWC Legacy SSD in a Mirrored Drive Door Power Mac G4 (May 2011) ↗</a>.</li>
-<li id="src-cinebench"><strong>CINEBENCH 2003 (1-CPU &amp; Dual-CPU G4 scores and render times):</strong> XLR8YourMac Dual 1.25 GHz G4 via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac (Sept 2003) ↗</a>; 1.0 GHz / 1.42 GHz / Dual 1.25 GHz G4 in <a href="https://www.computerbase.de/artikel/pc-systeme/apple-mac-mini-test.463/seite-9">ComputerBase (Aug 2005) ↗</a>; Sonnet 1.0 GHz G4 in <a href="https://mac.planting-field.com/archives/eid220.html">Planting Field (July 2005) ↗</a>; Dual 1.42 GHz G4 vs. Dual 2.0 GHz G5 render times in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
-<li id="src-fractal"><strong>AltiVec Fractal Carbon 1.3 (single &amp; dual G4 MegaFlops):</strong> G4/450 baseline at <a href="https://daugerresearch.com/fractals/altivecfractalcarbon.shtml">Dauger Research ↗</a>; Dual 1.0 GHz Xserve G4 node average at <a href="https://daugerresearch.com/clusters/JPLXServes/JPLXServeClusterBenchmark.shtml">Dauger Research JPL Cluster Benchmark (Nov 2002) ↗</a>; Dual 1.25 GHz MDD head-to-head in <a href="https://macwelt-forum.de/threads/power-mac-g5-dual-2-0-2003-vs-g4-dual-1-25-mdd.687149/index.html">Macwelt Forum (Feb 2008) ↗</a>; Dual 1.42 G4 FW800 in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
-<li id="src-macbench"><strong>MacBench 5.0 (G3/300 baseline and G4/400–450 Sawtooth Processor):</strong> <a href="https://lowendmac.com/1999/power-mac-g4-sawtooth/">Low End Mac, Power Mac G4 (AGP Graphics / Sawtooth) ↗</a> and <a href="https://lowendmac.com/2000/g4-insignificantly-superior-to-g3/">Low End Mac (2000) ↗</a>.</li>
-<li id="src-speedo"><strong>Speedometer 4.02 (PowerBook G4/400, G4/450, 1.53 GHz upgraded G4, Dual 2.3 GHz G5 Classic):</strong> <a href="https://lowendmac.com/2014/how-fast-is-classic-mode-on-a-power-mac-g5/">Low End Mac, How Fast Is Classic Mode on a Power Mac G5? (Aug 2014) ↗</a> and <a href="https://lowendmac.com/benchmarks/speedo4.shtml">Low End Mac Speedometer 4 database ↗</a>.</li>
-<li id="src-itunes"><strong>iTunes 160 kbps MP3 encoding on G4 hardware:</strong> PowerBook G4 867 MHz (11.5× realtime) via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac / XLR8YourMac (Sept 2003) ↗</a>; Dual 1.25 GHz vs. single 1.0 GHz G4 scaling in <a href="https://www.macworld.com/article/160368/1ghzanddual125ghzpowermacg4s.html">Macworld (May 2003) ↗</a>.</li>
+<li id="src-cinebench"><strong>CINEBENCH 2003 v1 (1-CPU &amp; Dual-CPU G4/G5 scores and render times):</strong> XLR8YourMac Dual 1.25 GHz G4 via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac (Sept 2003) ↗</a>; 1.0 GHz / 1.42 GHz / Dual 1.25 GHz G4 in <a href="https://www.computerbase.de/artikel/pc-systeme/apple-mac-mini-test.463/seite-9">ComputerBase (Aug 2005) ↗</a>; MDD Single 1.0 GHz in <a href="https://macinplay.de/ati-radeon-9000-pro-mac-edition/">Macinplay ↗</a>; Sonnet 1.0 GHz G4 in <a href="https://mac.planting-field.com/archives/eid220.html">Planting Field (July 2005) ↗</a>; Dual 2.0 GHz G5 in <a href="https://www.macrumors.com/2004/07/02/powermac-g5-2-5ghz-benchmarks/">MacRumors / XLR8YourMac (July 2004) ↗</a>; Dual 1.42 GHz G4 &amp; Dual 2.0 GHz G5 render times in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
+<li id="src-fractal"><strong>AltiVec Fractal Carbon 1.3 (single &amp; dual G4 MegaFlops):</strong> G4/450 baseline at <a href="https://daugerresearch.com/fractals/altivecfractalcarbon.shtml">Dauger Research ↗</a>; G4/733, G4/800, G4/867, and Quicksilver Dual 1.0 GHz default-setting survey at <a href="https://forums.appleinsider.com/discussion/4079/benchmarking-survey">AppleInsider Forums ↗</a>; Dual 1.0 GHz Xserve G4 cluster average at <a href="https://daugerresearch.com/clusters/JPLXServes/JPLXServeClusterBenchmark.shtml">Dauger Research JPL Benchmark (Nov 2002) ↗</a>; Dual 1.25 GHz MDD head-to-head in <a href="https://macwelt-forum.de/threads/power-mac-g5-dual-2-0-2003-vs-g4-dual-1-25-mdd.687149/index.html">Macwelt Forum (Feb 2008) ↗</a>; Dual 1.42 GHz FW800 in <a href="https://barefeats.com/g5sum.html">Bare Feats (Nov 2003) ↗</a>.</li>
+<li id="src-macbench"><strong>MacBench 5.0 (Processor, Graphics, Disk, and G3/300 baseline):</strong> G3/300 &amp; Rage 128 Graphics database at <a href="https://www.macinfo.de/bench/mb5-all.html">Macinfo.de ↗</a>; Dual 533 Digital Audio (Processor, ATI Radeon AGP, GeForce2 MX, G4/400 Disk) in <a href="https://macsonly.com/article/2001/hands-on-review-of-apple-s-power-mac-g4-533dp">MacsOnly (2001) ↗</a>; G4/400–450 Sawtooth at <a href="https://lowendmac.com/1999/power-mac-g4-sawtooth/">Low End Mac ↗</a>; NewerTech 1.8 GHz 7448 upgrade at <a href="https://www.newertech.com/Static/articles/article_lowendmac_mpproc_020108.php">Low End Mac / NewerTech (Feb 2008) ↗</a>.</li>
+<li id="src-speedo"><strong>Speedometer 4.02 &amp; G5 Classic (CPU, Math, Disk; plus MacBench 1.53 GHz G4 &amp; G5 Classic):</strong> <a href="https://lowendmac.com/2014/how-fast-is-classic-mode-on-a-power-mac-g5/">Low End Mac, How Fast Is Classic Mode on a Power Mac G5? (Aug 2014) ↗</a>; G4/450 &amp; NewerTech 1.8 GHz 7448 at <a href="https://www.newertech.com/Static/articles/article_lowendmac_mpproc_020108.php">Low End Mac / NewerTech (Feb 2008) ↗</a>; PowerBook G4/400 at <a href="https://lowendmac.com/2001/my-tibook-part-2-migrating-everything/">Low End Mac (2001) ↗</a>.</li>
+<li id="src-itunes"><strong>iTunes &amp; SoundJam MP3 encoding on G4 hardware:</strong> PowerBook G4 1.25 GHz (12.0×) in <a href="https://www.macworld.com/article/170668/digitalmusicsuperguide.html">Macworld ↗</a>; PowerBook G4 867 MHz (11.5× at 160 kbps) via <a href="https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/">Faq-Mac / XLR8YourMac (Sept 2003) ↗</a>; OS 9 SoundJam 2.1.1 (128 kbps) G4/450–Dual 500 in <a href="https://www.macworld.com/article/158508/28benchmark.html">Macworld Lab (June 2000) ↗</a>. Custom fixtures (Finder duplicate, iMovie H.263, Photoshop 4096×4096 Unsharp Mask) have no matched archival real-Mac timings.</li>
 </ol>
 </aside>
 <p>
