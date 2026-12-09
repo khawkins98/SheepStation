@@ -29,6 +29,10 @@ Screenshot WebPs use lossless encoding and preserve the original decoded pixels.
 illustrations have compressed web exports. The pixel sheep retains its PNG. Prompts for selected
 generated images remain beside the assets.
 
+New interface captures and clips can be served from the maintainer's media host and referenced
+by absolute URL. `check_site.py` doesn't validate those URLs, and `site.js` gallery entries must
+stay local; see [media host](../CONTRIBUTING.md#media-host-for-images-and-clips).
+
 The CD face layouts contain editable SVG text and embedded artwork. To rebuild them:
 
 ```sh

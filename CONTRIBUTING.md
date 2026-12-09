@@ -537,6 +537,9 @@ These apply to everyone, human or agent, in either repository.
 - **Outside contributors never merge, force-push this repository's branches, or bypass the gate lock**
   (`NS_GATES_SKIP_HOST_LOCK`). Merging is the maintainer's call.
 - **No full-screen screenshots**: capture only the emulator window, harness or VNC output.
+- **Uploading to the [media host](#media-host-for-images-and-clips) is publishing.** Every rule
+  above applies to what goes there: no ROM bytes, guest disk contents or extracted resources, and
+  window-only captures.
 - **Never mount guest disk images on the host** (`hdiutil attach`, Finder); one panicked the
   maintainer's kernel on 2026-11-20. Read images offline with `ns_hfs_disk_receipt.py`,
   `extract-hfsplus-resource.py` or `vm-pref-record.py` ([tool index](SheepShaver/tools/README.md)).
@@ -583,6 +586,39 @@ reports UNMEASURED, which is not a failure of your PR.
   (keeps the remote, moves its refs to `rcarmo/*`; linked worktrees share it).
 - **VNC is an agent instrument.** The maintainer has no VNC access and watches the SDL3 window
   (`ss-slot-boot.sh --gui`); when a person asks to see a boot, show that window, not a VNC URL.
+
+### Media host for images and clips
+
+New screenshots, GIFs and short clips for READMEs, docs, the website, issues and PRs go on the
+maintainer's static host, `https://media.allaboutken.com/`, rather than into git as binaries.
+Files already committed (`website/assets/`, `docs/assets/`) stay where they are; don't migrate them
+unless asked. Uploads use `media-upload`, a command that exists only on the maintainer host. It is
+not part of this repository.
+
+- **Check before planning around it:** run `command -v media-upload`. If it prints nothing, or an
+  upload fails to connect, stop and tell the maintainer which files you'd upload and under which
+  names. Never upload another way (no `scp`, `ssh`, `curl` or API calls), never go looking for
+  server details, and never upload from CI, a self-hosted runner or a fork. Put a visible
+  `TODO-MEDIA-URL` placeholder where the link goes and list it under the PR's status as not done.
+  Outside contributors attach images to the issue or PR on GitHub instead.
+- **Usage:** `media-upload shot.webp` prints the URL and copies a Markdown `![](...)` link.
+  - `--url` copies the bare URL instead.
+  - `--dry-run` runs every check without uploading.
+  - `--name sheepstation/<area>/<file>` publishes at a stable, replaceable
+    `https://media.allaboutken.com/n/sheepstation/...` path; `--force` replaces it.
+  - The default is a permanent content-hash name: a changed file gets a new URL.
+  - Allowed types are `png jpg gif webp avif svg mp4`. Metadata (GPS, dates) is stripped.
+    Colour profiles and orientation are kept. MP4 audio is kept, so remove it first if
+    it shouldn't be public.
+- **Embedding:** in Markdown, `![alt text](URL)`. In HTML, `<img src="URL" width="..."
+  height="..." alt="..." loading="lazy">`, with the real pixel size. On the website,
+  `website/tools/check_site.py` skips absolute URLs, so open each one yourself.
+  `site.js` gallery `src:` entries must stay local files, because the checker prefixes them with
+  `assets/`. Record each website capture's source and dimensions in
+  [`website/ARTWORK.md`](website/ARTWORK.md), as for committed ones.
+- **Caching:** content-hash URLs are cached for a year. A `--name` replacement can take up to about
+  two hours to reach a browser that already has it, and GitHub's image proxy keeps its own copy.
+  Only the maintainer can delete a file.
 
 ### Host gate lock
 
