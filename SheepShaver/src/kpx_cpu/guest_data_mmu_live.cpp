@@ -3003,11 +3003,9 @@ static inline bool xlate_problem(uint32_t msr) { return (msr & 0x4000u) != 0; }
  * adapter refused to serve. */
 static void xlate_forget(guest_tlb_kind_t kind, uint32_t ea)
 {
-	s_xlate_tlb.table[kind][(ea >> 12) & (GUEST_TLB_ENTRIES - 1u)].tag = 0;
-	if (kind == GUEST_TLB_FETCH)
-		guest_tlb_note_fetch_change();   /* #2871 perf2: fetch memo epoch (guest_tlb.h) */
+	guest_tlb_forget(&s_xlate_tlb, kind, ea);
 	if (kind == GUEST_TLB_WRITE)
-		s_xlate_tlb.table[GUEST_TLB_READ][(ea >> 12) & (GUEST_TLB_ENTRIES - 1u)].tag = 0;
+		guest_tlb_forget(&s_xlate_tlb, GUEST_TLB_READ, ea);
 }
 
 static guest_xlate_status_t xlate_count_data(bool write, guest_xlate_status_t s)
@@ -3297,8 +3295,7 @@ extern "C" guest_xlate_status_t guest_xlate_fetch(uint32_t pc, uint32_t msr, uin
 		if (rom_span(pa, 4, &host)) {
 			word = load_be32_bytes(host);
 		} else {
-			s_xlate_tlb.table[GUEST_TLB_FETCH][(pc >> 12) & (GUEST_TLB_ENTRIES - 1u)].tag = 0;
-			guest_tlb_note_fetch_change();   /* #2871 perf2: fetch memo epoch */
+			guest_tlb_forget(&s_xlate_tlb, GUEST_TLB_FETCH, pc);
 			++s_xlate_counts.fetch[s];
 			return s;
 		}
@@ -3353,8 +3350,7 @@ extern "C" guest_xlate_status_t guest_xlate_fetch_pa(uint32_t pc, uint32_t msr, 
 		 * cache believe in code at an address we cannot actually read code from. */
 		uint32_t word = 0;
 		if (!live_read_phys_be32(0, pa & ~3u, &word) && !rom_span(pa & ~3u, 4, 0)) {
-			s_xlate_tlb.table[GUEST_TLB_FETCH][(pc >> 12) & (GUEST_TLB_ENTRIES - 1u)].tag = 0;
-			guest_tlb_note_fetch_change();   /* #2871 perf2: fetch memo epoch */
+			guest_tlb_forget(&s_xlate_tlb, GUEST_TLB_FETCH, pc);
 			return GUEST_XLATE_UNSERVED;
 		}
 	}
@@ -3489,6 +3485,14 @@ extern "C" void guest_xlate_flush_segment(uint32_t sr_idx)
 		return;
 	++s_xlate_counts.flush_mtsr;
 	guest_tlb_flush_segment(&s_xlate_tlb, sr_idx);
+}
+
+extern "C" void guest_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu)
+{
+	if (((old_batu | new_batu) & 3u) == 0)
+		return;
+	++s_xlate_counts.flush_bat;
+	guest_tlb_flush_bat(&s_xlate_tlb, is_dbat, old_batu, new_batu);
 }
 
 extern "C" void guest_xlate_get_counts(guest_xlate_counts_t *out)

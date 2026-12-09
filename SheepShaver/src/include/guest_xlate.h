@@ -118,11 +118,14 @@ guest_tlb_resolve_status_t guest_xlate_hle_resolve(uint32_t ea, bool write,
 
 /* tlbie (31/306): every entry with the same page index, in every table. */
 void guest_xlate_invalidate_page(uint32_t ea);
-/* tlbia, mtsdr1, BAT writes, host HTAB/BAT writers.  `why` names the source for
+/* tlbia, mtsdr1, host HTAB/BAT writers.  `why` names the source for
  * the receipt's per-cause counter (a static string). */
 void guest_xlate_flush_all(const char *why);
 /* mtsr/mtsrin: flush only PTE-backed entries in segment sr_idx (0..15). */
 void guest_xlate_flush_segment(uint32_t sr_idx);
+/* mtspr IBAT/DBAT: flush only the affected side (DBAT -> READ/WRITE, IBAT -> FETCH)
+ * and only entries matching the old or new valid BATU EA range. */
+void guest_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 
 /* B-prime (#2847 E1) legacy-JIT lane: a direct-mapped mirror of granted data translations,
  * [0] = loads, [1] = stores, indexed by EA bits 12..21.  tag = EA page | PR<<1 | valid;
@@ -136,6 +139,9 @@ typedef struct ns_xlate_jit_tlb_entry {
 	uint64_t base;
 } ns_xlate_jit_tlb_entry_t;
 extern ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+/* 16-bit segment occupancy mask for ns_xlate_jit_tlb (bit s set on put for ea>>28; cleared on
+ * full clear or after an exhaustive scan of segment s confirms none remain). */
+extern uint16_t ns_xlate_jit_tlb_seg_mask;
 
 /* #3174 WP6 (NS_JIT_XLATE_FAST_HIT): the second tag the shortened hit path compares.
  *   ftag = EA page | 0xffe | MSR[PR]
@@ -165,6 +171,102 @@ static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t ms
 	e->base = base;
 	e->tag = (ea & 0xfffff000u) | ((msr & 0x4000u) ? 0x2u : 0x0u) | 0x1u;
 	e->ftag = ns_xlate_jit_ftag(ea, msr);
+	ns_xlate_jit_tlb_seg_mask |= (uint16_t)(1u << (ea >> 28));
+}
+/* Selective mirror clear helpers (always zero tag, ftag and base together so emit_xlate_fast_hit
+ * and the legacy overlay stay in lockstep).  Kept here so run-xlate-fast-hit.py's source pin
+ * forbids ad-hoc field writes inside src/kpx_cpu/. */
+static inline void ns_xlate_jit_tlb_clear_page(uint32_t ea)
+{
+	/* Architectural tlbie matches EA[4:19] (0x0ffff000) across all 16 segments and both PR
+	 * states.  Because NS_XLATE_JIT_TLB_ENTRIES (1024) is a power of two <= 65536, every
+	 * matching entry lives in this single slot. */
+	const uint32_t slot = (ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
+	const uint32_t page_idx = ea & 0x0ffff000u;
+	for (unsigned t = 0; t < 2u; ++t) {
+		ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[t][slot];
+		if ((e->tag != 0 && (e->tag & 0x0ffff000u) == page_idx) ||
+		    (e->ftag != 0 && (e->ftag & 0x0ffff000u) == page_idx)) {
+			e->tag = 0;
+			e->ftag = 0;
+			e->base = 0;
+		}
+	}
+}
+static inline void ns_xlate_jit_tlb_clear_segment(uint32_t sr_idx)
+{
+	if (sr_idx >= 16u)
+		return;
+	const uint16_t bit = (uint16_t)(1u << sr_idx);
+	if ((ns_xlate_jit_tlb_seg_mask & bit) == 0)
+		return;
+	for (unsigned t = 0; t < 2u; ++t) {
+		ns_xlate_jit_tlb_entry_t *tbl = ns_xlate_jit_tlb[t];
+		for (uint32_t i = 0; i < NS_XLATE_JIT_TLB_ENTRIES; ++i) {
+			if ((tbl[i].tag != 0 && (tbl[i].tag >> 28) == sr_idx) ||
+			    (tbl[i].ftag != 0 && (tbl[i].ftag >> 28) == sr_idx)) {
+				tbl[i].tag = 0;
+				tbl[i].ftag = 0;
+				tbl[i].base = 0;
+			}
+		}
+	}
+	ns_xlate_jit_tlb_seg_mask &= (uint16_t)~bit;
+}
+static inline void ns_xlate_jit_tlb_clear_bat_one(uint32_t batu)
+{
+	if ((batu & 3u) == 0)
+		return;
+	const uint32_t seg = batu >> 28;
+	const uint16_t bit = (uint16_t)(1u << seg);
+	if ((ns_xlate_jit_tlb_seg_mask & bit) == 0)
+		return;
+	const uint32_t bl = (batu >> 2) & 0x7ffu;
+	const uint32_t hmask = (bl << 17) | 0x1ffffu;
+	const uint32_t bepi = (batu & 0xfffe0000u) & ~hmask;
+	const bool contiguous = (bl & (bl + 1u)) == 0;
+	const uint32_t pages = (bl + 1u) * 32u;
+	if (contiguous && pages < NS_XLATE_JIT_TLB_ENTRIES) {
+		const uint32_t start = (bepi >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
+		for (uint32_t p = 0; p < pages; ++p) {
+			const uint32_t slot = (start + p) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
+			for (unsigned t = 0; t < 2u; ++t) {
+				ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[t][slot];
+				if ((e->tag != 0 && (e->tag & ~hmask) == bepi) ||
+				    (e->ftag != 0 && (e->ftag & ~hmask) == bepi)) {
+					e->tag = 0;
+					e->ftag = 0;
+					e->base = 0;
+				}
+			}
+		}
+		return;
+	}
+	bool seg_any_left = false;
+	for (unsigned t = 0; t < 2u; ++t) {
+		ns_xlate_jit_tlb_entry_t *tbl = ns_xlate_jit_tlb[t];
+		for (uint32_t i = 0; i < NS_XLATE_JIT_TLB_ENTRIES; ++i) {
+			const uint32_t tag = tbl[i].tag;
+			const uint32_t ftag = tbl[i].ftag;
+			if ((tag != 0 && (tag & ~hmask) == bepi) ||
+			    (ftag != 0 && (ftag & ~hmask) == bepi)) {
+				tbl[i].tag = 0;
+				tbl[i].ftag = 0;
+				tbl[i].base = 0;
+			} else if ((tag != 0 && (tag >> 28) == seg) ||
+			           (ftag != 0 && (ftag >> 28) == seg)) {
+				seg_any_left = true;
+			}
+		}
+	}
+	if (!seg_any_left)
+		ns_xlate_jit_tlb_seg_mask &= (uint16_t)~bit;
+}
+static inline void ns_xlate_jit_tlb_clear_bat_range(uint32_t old_batu, uint32_t new_batu)
+{
+	ns_xlate_jit_tlb_clear_bat_one(old_batu);
+	if (new_batu != old_batu)
+		ns_xlate_jit_tlb_clear_bat_one(new_batu);
 }
 int ns_xlate_jit_fetch_class(uint32_t pc, uint32_t msr, uint32_t *key, const uint8_t **host);
 void ppc_jit_aarch64_xlate_prepare(uint32_t pc, uint32_t key, const uint8_t *host_page);
@@ -195,6 +297,8 @@ void guest_xlate_report_apertures(FILE *out, const char *prefix);
 void ns_xlate_flush(const char *why);
 /* Segment-scoped flush on mtsr/mtsrin; no-op unless armed. */
 void ns_xlate_flush_segment(uint32_t sr_idx);
+/* Side- and range-scoped flush on mtspr IBAT/DBAT; no-op unless armed or both BATUs invalid. */
+void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 /* CPU thread only. A Stage 6 publication changes a JIT data-aperture
  * answer, with no change to architectural translation or fetch. */
 void ns_xlate_edp_route_changed(void);

@@ -48,11 +48,15 @@
 extern "C" {
 #endif
 
-/* Direct-mapped, indexed by (EA >> 12) & (GUEST_TLB_ENTRIES - 1).  Must be a power of two
- * no larger than 65536: tlbie names a page by EA[4:19] (16 bits) across ALL segments, and
- * with this index every entry sharing that page index lands in the same slot, so
- * invalidating one slot per table is an exact superset of the architectural set. */
+/* Direct-mapped for READ/WRITE, 4-way set-associative for FETCH, indexed by
+ * (EA >> 12) & (GUEST_TLB_ENTRIES - 1).  Must be a power of two no larger than 65536:
+ * tlbie names a page by EA[4:19] (16 bits) across ALL segments, and with this index
+ * every entry sharing that page index lands in the same set.  4-way FETCH avoids
+ * direct-mapped conflict thrashing (e.g. 68k DR arena 0x680xxxxx vs RAM code at the
+ * same 16 MiB-mod page index, or PR=0/1 of one page), which otherwise evicts a valid
+ * entry and bumps g_guest_tlb_fetch_epoch, wiping the entire fetch-class memo. */
 #define GUEST_TLB_ENTRIES 4096u
+#define GUEST_TLB_FETCH_WAYS 4u
 
 typedef enum guest_tlb_kind {
 	GUEST_TLB_READ = 0,
@@ -82,6 +86,7 @@ typedef struct guest_tlb_stats {
 	uint64_t rc_retries;                        /* CAS lost to a concurrent PTE change */
 	uint64_t page_invalidations;
 	uint64_t flushes;
+	uint64_t fetch_evicts;                      /* 4-way FETCH set evictions that bumped fetch epoch */
 	uint64_t hle_page_list;                     /* resolver served from the page list */
 	uint64_t hle_refused;                       /* resolver refused (nonresident etc.) */
 	uint64_t hle_tlb_writes;                    /* resolver served write via WRITE TLB hit */
@@ -113,7 +118,14 @@ typedef struct guest_tlb_aperture {
 } guest_tlb_aperture_t;
 
 typedef struct guest_tlb {
-	guest_tlb_entry_t table[GUEST_TLB_KIND_COUNT][GUEST_TLB_ENTRIES];
+	guest_tlb_entry_t table[2][GUEST_TLB_ENTRIES];          /* GUEST_TLB_READ, GUEST_TLB_WRITE */
+	guest_tlb_entry_t fetch_table[GUEST_TLB_ENTRIES][GUEST_TLB_FETCH_WAYS];
+	uint8_t fetch_rr[GUEST_TLB_ENTRIES];                    /* round-robin victim way per fetch set */
+	/* Per-kind 16-bit segment occupancy masks (bit s set when an entry with EA[0:3]==s is
+	 * installed; cleared only after an exhaustive clear/scan confirms none remain).  False
+	 * positives are harmless; false negatives are impossible because install() is the sole writer. */
+	uint16_t pte_seg_mask[GUEST_TLB_KIND_COUNT];
+	uint16_t any_seg_mask[GUEST_TLB_KIND_COUNT];
 	guest_tlb_aperture_t apertures[GUEST_TLB_MAX_APERTURES];
 	uint32_t aperture_count;
 	/* #3493: 256-bit pre-filter (1 bit per 16 MiB chunk, ea >> 24) for eager apertures only.
@@ -197,13 +209,25 @@ guest_tlb_fill_status_t guest_tlb_fill(guest_tlb_t *tlb, guest_tlb_kind_t kind,
 /* tlbie: invalidate every entry whose page index EA[4:19] matches, in every table. */
 void guest_tlb_invalidate_page(guest_tlb_t *tlb, uint32_t ea);
 
-/* tlbia, mtsdr1, any BAT write, and any host write to the HTAB. */
+/* Drop one cached entry for `ea` (unhosted/unreadable frame cleanup, without counting a
+ * guest invalidation).  For GUEST_TLB_FETCH, bumps g_guest_tlb_fetch_epoch. */
+void guest_tlb_forget(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea);
+
+/* tlbia, mtsdr1, and any host write to the HTAB or host BAT. */
 void guest_tlb_flush_all(guest_tlb_t *tlb);
 
 /* mtsr/mtsrin: flush only PTE-backed entries in segment sr_idx (0..15). BAT entries take
  * priority over segment registers (paged_mmu.cpp) and are preserved; g_guest_tlb_fetch_epoch
  * is bumped only when at least one GUEST_TLB_FETCH PTE entry in sr_idx was cleared. */
 void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx);
+
+/* mtspr IBAT/DBAT: invalidate only the side (DBAT -> READ/WRITE; IBAT -> FETCH) and only
+ * entries whose EA matches either the old or new valid BATU block (exact paged_mmu.cpp
+ * BL/BEPI semantics, clearing both BAT and PTE routes since enabling a BAT shadows PTEs
+ * and disabling exposes them).  No-op when both old_batu and new_batu have Vs=Vp=0.
+ * For IBAT, bumps g_guest_tlb_fetch_epoch iff at least one FETCH entry was cleared;
+ * DBAT writes never touch GUEST_TLB_FETCH or g_guest_tlb_fetch_epoch. */
+void guest_tlb_flush_bat(guest_tlb_t *tlb, bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 
 /* ---- §2.3: the host HLE resolver ------------------------------------------------------
  * HLE runs inside an EmulOp/native-op handler on behalf of trapped guest code and cannot
