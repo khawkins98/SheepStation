@@ -53,7 +53,6 @@ describe("device menus", () => {
     expect(verbs.map((i) => i.action)).toEqual([
       "insert-runtime-optical",
       "show-catalog",
-      "show-classic-software",
       "insert-software-folder",
       "insert-guest-tools",
       "eject-runtime-optical",
@@ -65,7 +64,7 @@ describe("device menus", () => {
     const items = deviceMenuItems("optical", mac(), view);
     expect(items[0].explanation).toBeUndefined();
     expect(items.find((i) => i.action === "insert-runtime-optical")?.enabled).toBe(true);
-    expect(items.find((i) => i.action === "show-classic-software")?.enabled).toBe(true);
+    expect(items.find((i) => i.action === "show-catalog")?.enabled).toBe(true);
     // Nothing to eject yet.
     expect(items.find((i) => i.action === "eject-runtime-optical")?.enabled).toBe(false);
   });
@@ -229,15 +228,15 @@ describe("device menu markup for assistive technology", () => {
 
   it("gives every row the menuitem role, so nothing in the menu is a stray button or text", () => {
     const tags = rows();
-    expect(tags.length).toBe(9);
+    expect(tags.length).toBe(8);
     for (const tag of tags) expect(tag).toContain('role="menuitem"');
   });
 
   it("marks rows that cannot be chosen aria-disabled, and leaves the usable ones alone", () => {
     const tags = rows();
     const disabled = tags.filter((tag) => tag.includes('aria-disabled="true"'));
-    // explanation + six refused verbs (Get Classic Software and Insert Guest Tools included) + mechanism
-    expect(disabled.length).toBe(8);
+    // explanation + five refused verbs (Software Library and Insert Guest Tools included) + mechanism
+    expect(disabled.length).toBe(7);
     const route = tags.find((tag) => tag.includes('data-action="open-optical-settings"'));
     expect(route).toBeDefined();
     expect(route).not.toContain("disabled");

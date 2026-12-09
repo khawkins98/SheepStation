@@ -106,7 +106,6 @@ export function deviceMenuItems(
     items.push(
       { label: "Insert Disc…", action: "insert-runtime-optical", enabled: usable },
       { label: "Software Library…", action: "show-catalog", enabled: usable },
-      { label: "Get Classic Software…", action: "show-classic-software", enabled: usable },
       // A folder of Mac files is a first-class input to staging -- the drop path always
       // took one -- but the file picker cannot select a folder, so it needs its own door.
       { label: "Insert Folder…", action: "insert-software-folder", enabled: usable },

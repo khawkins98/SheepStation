@@ -700,25 +700,115 @@ body {
 .faq-panel__body ul { margin: 0 0 var(--ss-space-sm); padding-left: 20px; }
 .faq-panel__body li { margin-bottom: 4px; }
 
-/* Software Library catalogue picker */
-.catalog-panel__credit {
+/* Unified Software Library modal */
+.catalog-panel {
+  width: min(720px, 92vw);
+  max-height: min(84vh, 720px);
+}
+.catalog-panel .modal-panel__header {
+  flex-shrink: 0;
+}
+.catalog-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 var(--ss-space-lg);
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-surface-alt);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.catalog-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--ss-text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.catalog-tab:hover {
+  color: var(--ss-text);
+  background: var(--ss-surface-hover);
+}
+.catalog-tab[aria-selected="true"] {
+  color: var(--ss-text);
+  font-weight: 600;
+  border-bottom-color: var(--ss-accent);
+  background: var(--ss-surface);
+}
+.catalog-tab:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: -2px;
+}
+.catalog-tab__count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ss-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-tab[aria-selected="true"] .catalog-tab__count {
+  color: var(--ss-accent);
+}
+.catalog-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-md);
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.catalog-tab-note {
   margin: 0;
-  padding: var(--ss-space-xs) var(--ss-space-lg) 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ss-text-muted);
+  flex-shrink: 0;
+}
+.catalog-addons-warning {
+  margin: 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border-radius: var(--ss-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--ss-warning) 45%, var(--ss-border));
+  background: color-mix(in srgb, var(--ss-warning) 10%, var(--ss-surface));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ss-text);
+  flex-shrink: 0;
+}
+.catalog-panel__credit {
+  margin: var(--ss-space-xs) 0 0;
   font-size: 11px;
   line-height: 1.4;
   color: var(--ss-text-muted);
+  flex-shrink: 0;
 }
 .catalog-panel__credit a { color: inherit; }
-/* The writable / read-only choice for a Library title (#1012). */
+/* The writable / read-only choice for a Library game title (#1012). */
 .catalog-panel__mount {
-  padding: var(--ss-space-sm) var(--ss-space-lg) 0;
+  padding: var(--ss-space-sm) var(--ss-space-md);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-surface-alt);
   font-size: 13px;
+  flex-shrink: 0;
 }
 .catalog-panel__mount label {
   display: flex;
   align-items: center;
   gap: var(--ss-space-xs);
   font-weight: 500;
+  cursor: pointer;
 }
 .catalog-panel__mount p { margin: 4px 0 0; font-size: 11px; line-height: 1.4; }
 .catalog-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ss-space-sm); }
@@ -738,22 +828,7 @@ body {
 .catalog-linkout__why { margin: 0 0 var(--ss-space-md); font-size: 12px; color: var(--ss-text-muted); }
 .catalog-linkout__why p { margin: var(--ss-space-xs) 0 0; }
 
-/* Get Classic Software picker */
-.classic-software-panel {
-  width: min(680px, 92vw);
-}
-/* Keep header, note, and footer pinned while the multi-section list scrolls cleanly in WKWebView. */
-.classic-software-panel .modal-panel__header {
-  flex-shrink: 0;
-}
-.classic-software-panel__note {
-  margin: 0;
-  padding: var(--ss-space-sm) var(--ss-space-lg) 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ss-text-muted);
-  flex-shrink: 0;
-}
+/* Classic Software rows, badges, occupied notice, and sticky modal footer */
 .classic-software-panel__occupied {
   margin: var(--ss-space-sm) var(--ss-space-lg) 0;
   padding: var(--ss-space-sm) var(--ss-space-md);
@@ -765,34 +840,9 @@ body {
   color: var(--ss-text);
   flex-shrink: 0;
 }
+.classic-software-panel__occupied[hidden] { display: none; }
 .classic-software-swap__status {
   margin-top: var(--ss-space-md);
-}
-.classic-software-panel__body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ss-space-lg);
-  flex: 1 1 auto;
-  min-height: 0;
-  overscroll-behavior: contain;
-}
-.classic-software-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ss-space-xs);
-  flex-shrink: 0;
-}
-.classic-software-section__title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ss-text);
-}
-.classic-software-section__note {
-  margin: 0 0 var(--ss-space-xs);
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--ss-text-muted);
 }
 .classic-software-list {
   list-style: none;
@@ -860,7 +910,7 @@ body {
   line-height: 1.4;
   color: var(--ss-text-muted);
 }
-.classic-software-panel__footer {
+.catalog-panel__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -870,9 +920,39 @@ body {
   border-top: 1px solid var(--ss-border);
   flex-shrink: 0;
 }
+.catalog-panel__footer[hidden] { display: none; }
+.catalog-panel__footer-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.catalog-panel__quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.catalog-panel__quick-btn {
+  padding: 0;
+  font-size: 11px;
+  color: var(--ss-accent);
+  cursor: pointer;
+}
+.catalog-panel__quick-btn:disabled {
+  color: var(--ss-text-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+.catalog-panel__quick-sep {
+  color: var(--ss-text-muted);
+}
+.catalog-panel__footer-spacer {
+  flex: 1 1 auto;
+}
 .classic-software-panel__summary {
   font-size: 12px;
-  color: var(--ss-text-muted);
+  color: var(--ss-text);
   font-variant-numeric: tabular-nums;
 }
 .classic-software-panel__actions {

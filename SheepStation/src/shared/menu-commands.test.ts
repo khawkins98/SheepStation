@@ -5,6 +5,7 @@ import mainTs from "../main.ts?raw";
 import mainRs from "../../src-tauri/src/main.rs?raw";
 import {
   APP_GLOBAL_MENU_IDS,
+  GUEST_ONLY_MENU_IDS,
   MENU_COMMANDS,
   NON_ROUTING_MENU_IDS,
   PANEL_ONLY_BY_DESIGN,
@@ -60,12 +61,15 @@ describe("menu / toolbar parity", () => {
     expect(unrouted).toEqual([]);
   });
 
-  it("declares no route for an id the Rust menu never builds", () => {
+  it("declares no route for an id the Rust menu never builds (except guest-emitted actions)", () => {
     const declared = new Set(
       [...mainRs.matchAll(/MenuItemBuilder::with_id\(\s*"([^"]+)"/g)].map((m) => m[1]),
     );
-    const orphans = Object.keys(MENU_COMMANDS).filter((id) => !declared.has(id));
+    const orphans = Object.keys(MENU_COMMANDS).filter(
+      (id) => !declared.has(id) && !GUEST_ONLY_MENU_IDS.includes(id),
+    );
     expect(orphans).toEqual([]);
+    expect(actionForMenuCommand("devices.classicsoftware")).toBe("show-classic-software");
   });
 
   it("lets every routed frontend command through the native namespace gate", () => {

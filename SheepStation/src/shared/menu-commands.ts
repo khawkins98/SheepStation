@@ -103,6 +103,15 @@ export const NON_ROUTING_MENU_IDS: readonly string[] = [
   "devices.sharedfolder.reason",
 ];
 
+/**
+ * Menu command ids emitted by in-guest tools rather than rendered as separate native menu items.
+ * Mac OS 9's `Get Classic Software` Guest Tool emits `devices.classicsoftware` when the user
+ * clicks "Choose Software…", opening the unified Software Library directly on Apps & Utilities.
+ */
+export const GUEST_ONLY_MENU_IDS: readonly string[] = [
+  "devices.classicsoftware",
+];
+
 /** Menu ids handled by the backend before any window sees them, so they work with none focused. */
 export const APP_GLOBAL_MENU_IDS: readonly string[] = [
   "app.settings",

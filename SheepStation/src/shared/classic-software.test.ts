@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
+import mainTs from "../main.ts?raw";
 import type { ClassicSoftwareEntry } from "./ipc-types.ts";
 import {
+  SOFTWARE_LIBRARY_TABS,
   classicSoftwareItemBadges,
   classicSoftwareKindBadge,
   classicSoftwareLinkOutBadge,
   classicSoftwareOccupiedNotice,
+  classicSoftwarePrepareButtonLabel,
+  classicSoftwareSelectionMatchesDefaults,
   classicSoftwareSelectionSummary,
+  classicSoftwareTabSelectionSummary,
   defaultClassicSoftwareSelection,
   formatClassicSoftwareSize,
   groupClassicSoftwareEntries,
   isOpticalDriveOccupiedError,
+  isSelectableSoftwareTab,
+  resolveInitialClassicSoftwareSelection,
+  resolveInitialSoftwareLibraryTab,
   selectedClassicSoftwareIds,
 } from "./classic-software.ts";
 
@@ -152,6 +160,59 @@ describe("classic software grouping and selection", () => {
     expect(classicSoftwareSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "bbedit", "office98"]))).toBe(
       "3 items selected · 8.3 MB",
     );
+
+    expect(classicSoftwareTabSelectionSummary(catalog, new Set())).toBe("No items selected");
+    expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc"]))).toBe("1 selected · 6.3 MB");
+    expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc", "gizmo-theme"]))).toBe(
+      "2 selected across Apps & Themes · 6.8 MB",
+    );
+    expect(classicSoftwareTabSelectionSummary(catalog, new Set(["gc", "gizmo-theme", "windowshade", "office98"]))).toBe(
+      "3 selected across Apps, Themes & Add-ons · 6.9 MB",
+    );
+    expect(classicSoftwarePrepareButtonLabel(0)).toBe("Prepare & Insert Disc");
+    expect(classicSoftwarePrepareButtonLabel(4)).toBe("Prepare & Insert Disc (4)");
+    expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc", "gizmo-theme"]))).toBe(true);
+    expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc", "gizmo-theme", "office98"]))).toBe(true);
+    expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc"]))).toBe(false);
+    expect(classicSoftwareSelectionMatchesDefaults(catalog, new Set(["gc", "gizmo-theme", "windowshade"]))).toBe(false);
+  });
+
+  it("defines the five unified Software Library tabs and initial-tab defaults", () => {
+    expect(SOFTWARE_LIBRARY_TABS.map((t) => t.id)).toEqual(["apps", "themes", "addons", "games", "links"]);
+    expect(SOFTWARE_LIBRARY_TABS.map((t) => t.label)).toEqual([
+      "Apps & Utilities",
+      "Themes",
+      "System Add-ons",
+      "Games",
+      "More Classics",
+    ]);
+    expect(isSelectableSoftwareTab("apps")).toBe(true);
+    expect(isSelectableSoftwareTab("themes")).toBe(true);
+    expect(isSelectableSoftwareTab("addons")).toBe(true);
+    expect(isSelectableSoftwareTab("games")).toBe(false);
+    expect(isSelectableSoftwareTab("links")).toBe(false);
+
+    expect(resolveInitialSoftwareLibraryTab()).toBe("apps");
+    expect(resolveInitialSoftwareLibraryTab({ hasFailure: false })).toBe("apps");
+    expect(resolveInitialSoftwareLibraryTab({ hasFailure: true })).toBe("games");
+    expect(resolveInitialSoftwareLibraryTab({ initialTab: "themes", hasFailure: true })).toBe("themes");
+    expect(resolveInitialSoftwareLibraryTab({ initialTab: "apps", hasFailure: true })).toBe("apps");
+  });
+
+  it("preserves prior selectable IDs when reopening after failure and falls back to defaults otherwise", () => {
+    expect([...resolveInitialClassicSoftwareSelection(catalog)]).toEqual(["gc", "gizmo-theme"]);
+    expect([...resolveInitialClassicSoftwareSelection(catalog, ["hi-tech-theme", "windowshade"])]).toEqual([
+      "hi-tech-theme",
+      "windowshade",
+    ]);
+    // Link-outs and unknown IDs are stripped; if nothing selectable remains, defaults are used.
+    expect([...resolveInitialClassicSoftwareSelection(catalog, ["windowshade", "office98", "unknown"])]).toEqual([
+      "windowshade",
+    ]);
+    expect([...resolveInitialClassicSoftwareSelection(catalog, ["office98", "unknown"])]).toEqual([
+      "gc",
+      "gizmo-theme",
+    ]);
   });
 });
 
@@ -209,5 +270,25 @@ describe("classic software disc-swap helpers", () => {
       "A disc is currently in the drive. " +
         "SheepStation will build your Classic Software disc now and help you swap discs when ready.",
     );
+  });
+});
+
+describe("unified Software Library modal wiring", () => {
+  it("routes both Software Library and guest Classic Software requests to one #catalog-modal with category tabs", () => {
+    expect(mainTs).toContain('overlay.id = "catalog-modal"');
+    expect(mainTs).toContain('role="tablist"');
+    expect(mainTs).toContain('data-action="fetch-catalog-entry"');
+    expect(mainTs).toContain('id="catalog-writable"');
+    expect(mainTs).not.toContain('id = "classic-software-modal"');
+    expect(mainTs).not.toContain("async function showClassicSoftwareModal");
+    expect(mainTs).toMatch(/case "show-classic-software":\s*\{\s*if \(!id\) break;\s*await showCatalogModal\(id, \{ initialTab: "apps" \}\);/);
+  });
+
+  it("respects roving tabindex in the #catalog-modal Tab focus trap and preserves tab + selection on reopen", () => {
+    expect(mainTs).toContain(
+      'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+    );
+    expect(mainTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab);");
+    expect(mainTs).toContain("initialSelection: ids,");
   });
 });

@@ -2240,7 +2240,9 @@ fn stage_classic_software(
     ids: Vec<String>,
 ) -> Result<StagedMedia, String> {
     validate_classic_software_ids(&ids)?;
-    let template = guest_tools::locate_template_image().ok();
+    // Fail closed if a Guest Tools bundle is present but corrupted or tampered; only proceed
+    // without a template when no bundle directory exists at all (`Ok(None)`).
+    let template = guest_tools::locate_template_image()?;
     run_sheep_operation(
         window,
         operations,
@@ -13721,7 +13723,6 @@ struct MacMenuItems {
     configure: tauri::menu::MenuItem<tauri::Wry>,
     insert_disc: tauri::menu::MenuItem<tauri::Wry>,
     software_library: tauri::menu::MenuItem<tauri::Wry>,
-    classic_software: tauri::menu::MenuItem<tauri::Wry>,
     insert_folder: tauri::menu::MenuItem<tauri::Wry>,
     attach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
     attach_writable_disk_image: tauri::menu::MenuItem<tauri::Wry>,
@@ -13872,10 +13873,6 @@ fn sync_mac_menu(
     set(&items.insert_disc, state.running && state.can_use_optical);
     set(
         &items.software_library,
-        state.running && state.can_use_optical,
-    );
-    set(
-        &items.classic_software,
         state.running && state.can_use_optical,
     );
     set(&items.insert_folder, state.running && state.can_use_optical);
@@ -14252,9 +14249,6 @@ fn main() {
             let software_library =
                 MenuItemBuilder::with_id("devices.softwarelibrary", "Software Library…")
                     .build(app)?;
-            let classic_software =
-                MenuItemBuilder::with_id("devices.classicsoftware", "Get Classic Software\u{2026}")
-                    .build(app)?;
             let eject_disc =
                 MenuItemBuilder::with_id("devices.ejectdisc", "Eject Disc").build(app)?;
             let attach_work_disk =
@@ -14378,7 +14372,6 @@ fn main() {
             let optical_menu = SubmenuBuilder::new(app, "Optical Drive")
                 .item(&insert_disc)
                 .item(&software_library)
-                .item(&classic_software)
                 .item(&insert_folder)
                 .item(&eject_disc)
                 .build()?;
@@ -14469,7 +14462,6 @@ fn main() {
                 configure,
                 insert_disc,
                 software_library,
-                classic_software,
                 insert_folder,
                 eject_disc,
                 attach_work_disk,

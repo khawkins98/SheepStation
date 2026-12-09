@@ -328,11 +328,21 @@ impl Bundle {
 
 /// Locate the shipped Guest Tools template image (verified against its bundle record) so
 /// `sheep classic-software stage` can embed the Classic Mac OS installer app onto the staged disc.
-pub fn locate_template_image() -> Result<PathBuf, String> {
-    let dir = locate_bundle_dir()
-        .ok_or_else(|| "Guest Tools bundle is not available in this build".to_string())?;
-    let bundle = Bundle::load(&dir)?;
-    bundle.verified_template_path()
+///
+/// Returns `Ok(None)` only when no Guest Tools bundle directory exists (for example, an
+/// unpackaged dev build). When a bundle directory is present, any manifest, bundle-record, or
+/// template SHA-256 verification error is returned as `Err(...)` so callers fail closed rather
+/// than falling back to an unverified template.
+pub fn locate_template_image() -> Result<Option<PathBuf>, String> {
+    locate_template_image_in(locate_bundle_dir().as_deref())
+}
+
+fn locate_template_image_in(dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let bundle = Bundle::load(dir)?;
+    Ok(Some(bundle.verified_template_path()?))
 }
 
 fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
@@ -1618,6 +1628,33 @@ mod tests {
         assert!(err.contains("does not match"), "{err}");
         let verify_err = bundle.verified_template_path().unwrap_err();
         assert!(verify_err.contains("does not match"), "{verify_err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locate_template_image_in_allows_absent_bundle_and_fails_closed_on_tamper() {
+        // No bundle directory (unpackaged dev build) -> Ok(None).
+        assert_eq!(locate_template_image_in(None).unwrap(), None);
+
+        let root = tempdir("locate-template");
+        let bundle_dir = root.join("bundle");
+        write_bundle(&bundle_dir, &manifest_json());
+
+        // Intact bundle -> Ok(Some(template_path)).
+        assert_eq!(
+            locate_template_image_in(Some(&bundle_dir)).unwrap(),
+            Some(bundle_dir.join("t.img"))
+        );
+
+        // Tampered template bytes -> Err(...) (fail closed, never fall back to Ok(None)).
+        fs::write(bundle_dir.join("t.img"), b"tampered-bytes").unwrap();
+        let err = locate_template_image_in(Some(&bundle_dir)).unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+
+        // Corrupted/missing bundle directory passed explicitly -> Err(...).
+        let missing_dir = root.join("missing");
+        assert!(locate_template_image_in(Some(&missing_dir)).is_err());
+
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -24,13 +24,14 @@ describe("sdl3 console helpers", () => {
     expect(nativeChrome).toContain('actionId:@"devices.optical.guesttools" enabled:enabled');
   });
 
-  it("exposes Get Classic Software in both menubar and toolbar Drive menus", () => {
+  it("exposes one Software Library item in menubar and toolbar Drive menus while still routing guest Classic Software requests", () => {
     expect(nativeChrome).toContain(
-      '[_opticalMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];',
+      '[_opticalMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];',
     );
     expect(nativeChrome).toContain(
-      '[nextMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];',
+      '[nextMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];',
     );
+    expect(nativeChrome).not.toContain('actionId:@"devices.classicsoftware"');
     expect(mainTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
   });
 

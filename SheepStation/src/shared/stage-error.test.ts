@@ -108,11 +108,21 @@ describe("humanizeStageError", () => {
     expect(result.headline).not.toMatch(/^sheep/i);
   });
 
-  it("strips classic-software subcommand prefixes", () => {
+  it("strips classic-software subcommand prefixes with or without a leading sheep token", () => {
     expect(humanizeStageError("sheep classic-software list: manifest unreadable").headline)
+      .toBe("manifest unreadable");
+    expect(humanizeStageError("classic-software list: manifest unreadable").headline)
       .toBe("manifest unreadable");
     expect(humanizeStageError("sheep classic-software stage: download failed for gc").headline)
       .toBe("Couldn't reach the source to download this title.");
+    for (const raw of [
+      "classic-software stage: native-hfsplus: /usr/bin/hdiutil create failed: Resource busy",
+      "sheep classic-software stage: native-hfsplus: /usr/bin/hdiutil create failed: Resource busy",
+    ]) {
+      const result = humanizeStageError(raw);
+      expect(result.headline).toMatch(/couldn't prepare a mac-readable disc/i);
+      expect(result.headline + (result.detail ?? "")).not.toMatch(/classic-software|native-hfsplus|hdiutil/i);
+    }
   });
 
   it("passes through a message with no CLI prefix unchanged", () => {

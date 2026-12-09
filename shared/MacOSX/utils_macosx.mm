@@ -875,7 +875,6 @@ static SSManagedChromeController *g_managedChrome = nil;
 			[_opticalMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
 		}
 		[_opticalMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];
-		[_opticalMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];
 	} else {
 		[_opticalMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 	}
@@ -925,7 +924,6 @@ static SSManagedChromeController *g_managedChrome = nil;
 				[nextMenu addItem:[self makeActionItem:ejectTitle actionId:@"devices.optical.eject" enabled:YES]];
 			}
 			[nextMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];
-			[nextMenu addItem:[self makeActionItem:@"Get Classic Software…" actionId:@"devices.classicsoftware" enabled:YES]];
 		} else {
 			[nextMenu addItem:[self makeDisabledInfoItem:@"Optical Drive Unavailable"]];
 		}

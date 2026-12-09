@@ -66,17 +66,26 @@ import {
 import {
   CLASSIC_SOFTWARE_ADDONS_NOTE,
   CLASSIC_SOFTWARE_INSERTED_TOAST,
+  CLASSIC_SOFTWARE_LINKS_NOTE,
   CLASSIC_SOFTWARE_MODAL_NOTE,
   CLASSIC_SOFTWARE_THEMES_NOTE,
   CLASSIC_SOFTWARE_VOLUME_NAME,
+  SOFTWARE_LIBRARY_TABS,
   classicSoftwareItemBadges,
   classicSoftwareLinkOutBadge,
   classicSoftwareOccupiedNotice,
-  classicSoftwareSelectionSummary,
+  classicSoftwarePrepareButtonLabel,
+  classicSoftwareSelectionMatchesDefaults,
+  classicSoftwareTabSelectionSummary,
   defaultClassicSoftwareSelection,
   groupClassicSoftwareEntries,
   isOpticalDriveOccupiedError,
+  isSelectableSoftwareTab,
+  resolveInitialClassicSoftwareSelection,
+  resolveInitialSoftwareLibraryTab,
   selectedClassicSoftwareIds,
+  type ClassicSoftwareGroups,
+  type SoftwareLibraryTab,
 } from "./shared/classic-software.ts";
 import { ConsoleResizeCoordinator, ConsoleResizeSessions, resizeInProgress, mayRequestDisplayResize, parseDisplayResizeState, type DisplayResizeState, type DisplayResizeChoice } from "./shared/console-resize.ts";
 import { GuestScreenObservations } from "./shared/guest-screen.ts";
@@ -1003,22 +1012,32 @@ function maybePromptGuestTools(vmId: string): void {
 }
 
 async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
-  guestToolsPromptedThisSession.add(vm.id);
   guestToolsPromptOpen = true;
   const promptState: { checkbox: HTMLInputElement | null } = { checkbox: null };
   try {
     await bringLibraryWindowToFront();
-    if (!runningVmIds.has(vm.id)) return;
+    if (
+      currentView !== "library"
+      || !runningVmIds.has(vm.id)
+      || storageBusy
+      || document.querySelector(".modal-overlay")
+    ) {
+      return;
+    }
+    const currentVm = vms.find((v) => v.id === vm.id);
+    const currentStatus = guestToolsStatusByVm.get(vm.id);
+    if (!currentVm || !shouldPromptGuestTools(currentVm, true, currentStatus, false)) return;
+    guestToolsPromptedThisSession.add(currentVm.id);
     const choice = await openModal<"insert" | "not-now">({
       id: "guest-tools-prompt-modal",
-      title: `Set Up Guest Tools for ${vm.name}?`,
+      title: `Set Up Guest Tools for ${currentVm.name}?`,
       describedBy: "guest-tools-prompt-desc",
       cancelValue: "not-now",
       busy: () => storageBusy,
       body: `
         <div id="guest-tools-prompt-desc">
-          <p>Guest Tools installs the SheepStation certificate for <code>https://</code> browsing and syncs this Mac's time zone.</p>
-          <p>It also includes System Preset and Get Classic Software on one disc you can run inside Mac OS.</p>
+          <p>Guest Tools installs the SheepStation certificate for <code>https://</code> browsing, syncs this Mac's time zone, and sets up your shared folder.</p>
+          <p>It also includes Desktop Setup, System Preset, and Get Classic Software on one disc you can run inside Mac OS.</p>
         </div>
         <label class="guest-tools-prompt-remember"><input type="checkbox" id="guest-tools-dont-ask"> Don't ask again for this Mac</label>
         <div class="modal-panel__actions">
@@ -1193,29 +1212,47 @@ function catalogActionLabel(source: string): string {
 }
 
 /**
- * The "Software Library" catalogue picker, opened beside a Console's Insert Disc control.
+ * Unified Software Library modal (`#catalog-modal`) with category filter tabs:
+ *   1. Apps & Utilities (`apps`) — auto-downloadable Classic Mac apps
+ *   2. Themes (`themes`) — native Mac OS 9 Appearance Manager themes
+ *   3. System Add-ons (`addons`) — opt-in Control Panels & Extensions
+ *   4. Games (`games`) — classic games from `catalog-seed.json` (with writable-copy option)
+ *   5. More Classics (`links`) — Macintosh Garden plain-HTTP link-outs
  *
- * The Console it opened from already names the one Mac an entry should target -- unlike a drop on
- * the Library window, there is no second VM to disambiguate, so this does not need
- * `chooseDropTargetVm`. A `fetched` entry hands its path straight to the existing
- * `stageAndInsert`, unchanged; a `linkout` entry is shown as a normal outcome (the page opened,
- * here is why, drag the file in when it lands), never as a failure -- see
- * `catalogResolutionOutcome`'s doc comment for why that split exists.
+ * Selections across Apps & Utilities, Themes, and System Add-ons share one `Set<string>` for the
+ * whole modal session so switching tabs never drops checked items. `failure` reopens the modal
+ * on the failing category (`games` for a game fetch failure, or the user's active selectable tab
+ * with their selection intact for Classic Software staging) because the insert path closes the
+ * modal before staging so the guest stays visible (#1007).
  */
-/**
- * The Software Library.
- *
- * `failure` reopens it showing why a title could not be fetched. The insert path closes this
- * modal BEFORE staging starts, deliberately, so the guest stays visible while a title
- * downloads -- which left a failure with nothing on screen connecting it to what had been
- * asked for (#1007).
- */
+interface ShowCatalogModalOptions {
+  initialTab?: SoftwareLibraryTab;
+  initialSelection?: string[];
+  failure?: { title: string; headline: string; detail?: string };
+}
+
 async function showCatalogModal(
   vmId: string,
-  failure?: { title: string; headline: string; detail?: string },
+  options?: ShowCatalogModalOptions,
 ): Promise<void> {
   const existing = document.getElementById("catalog-modal");
   if (existing) return;
+
+  let activeTab: SoftwareLibraryTab = resolveInitialSoftwareLibraryTab({
+    initialTab: options?.initialTab,
+    hasFailure: Boolean(options?.failure),
+  });
+  let pendingFailure: {
+    tab: SoftwareLibraryTab;
+    title: string;
+    headline: string;
+    detail?: string;
+  } | null = options?.failure ? { tab: activeTab, ...options.failure } : null;
+
+  const mountedPath = vms.find((item) => item.id === vmId)?.runtime_optical_media ?? null;
+  const occupiedNotice = mountedPath
+    ? classicSoftwareOccupiedNotice(discLabelFor(mountedPath) || null)
+    : null;
 
   const overlay = document.createElement("div");
   overlay.id = "catalog-modal";
@@ -1223,38 +1260,63 @@ async function showCatalogModal(
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
   overlay.setAttribute("aria-label", "Software Library");
-  // Writable by DEFAULT: a title you cannot save from is a title you cannot finish. The
-  // read-only option stays because some titles are copy-protected in ways that expect
-  // read-only media, and because a pristine run is sometimes what the user wants.
-  //
-  // Copy-on-attach happens on the backend, so the content-addressed cache is never the
-  // thing the guest writes to and "Get" twice always hands back the same bytes.
-  const writableAvailability = libraryWritableAvailability(
-    (await refreshWritableVolumes(vmId)) ?? { supported: false, reason: null },
-  );
+
+  const tabsHtml = SOFTWARE_LIBRARY_TABS.map((tab) => {
+    const selected = tab.id === activeTab;
+    return `
+      <button
+        type="button"
+        class="catalog-tab"
+        role="tab"
+        id="catalog-tab-${tab.id}"
+        data-library-tab="${tab.id}"
+        aria-selected="${selected ? "true" : "false"}"
+        aria-controls="catalog-tabpanel"
+        tabindex="${selected ? "0" : "-1"}"
+      >
+        <span class="catalog-tab__label">${escapeHtml(tab.label)}</span>
+        <span class="catalog-tab__count" data-tab-count="${tab.id}" hidden></span>
+      </button>`;
+  }).join("");
+
   overlay.innerHTML = `
     <div class="modal-panel catalog-panel">
       <div class="modal-panel__header">
         <h2>Software Library</h2>
-        <button class="btn-link modal-panel__close" data-action="close-catalog" aria-label="Close">✕</button>
+        <button type="button" class="btn-link modal-panel__close" data-action="close-catalog" aria-label="Close">✕</button>
       </div>
-      <p class="catalog-panel__credit">Inspired by
-        <a href="#" data-action="open-infinite-mac">infinite-mac</a> by Mihai Parparita -- no
-        infinite-mac code is used here.</p>
-      <div class="catalog-panel__mount">
-        <label>
-          <input type="checkbox" id="catalog-writable" ${writableAvailability.available ? "checked" : "disabled"}>
-          Keep what I do with these titles
-        </label>
-        <p class="ss-text-muted">${escapeHtml(writableAvailability.note)}</p>
+      <div class="catalog-tabs" role="tablist" aria-label="Software categories">
+        ${tabsHtml}
       </div>
-      <div class="modal-panel__body catalog-panel__body" tabindex="0">Loading…</div>
+      ${occupiedNotice ? `<p class="classic-software-panel__occupied" data-occupied-notice role="status"${isSelectableSoftwareTab(activeTab) ? "" : " hidden"}>${escapeHtml(occupiedNotice)}</p>` : ""}
+      <div
+        class="modal-panel__body catalog-panel__body"
+        id="catalog-tabpanel"
+        role="tabpanel"
+        aria-labelledby="catalog-tab-${activeTab}"
+        tabindex="0"
+      >Loading…</div>
+      <div class="catalog-panel__footer" data-footer-selectable${isSelectableSoftwareTab(activeTab) ? "" : " hidden"}>
+        <div class="catalog-panel__footer-meta">
+          <span class="classic-software-panel__summary" data-classic-software-summary aria-live="polite">Loading…</span>
+          <div class="catalog-panel__quick-actions">
+            <button type="button" class="btn-link catalog-panel__quick-btn" data-action="classic-select-defaults" disabled>Select Recommended</button>
+            <span class="catalog-panel__quick-sep" aria-hidden="true">·</span>
+            <button type="button" class="btn-link catalog-panel__quick-btn" data-action="classic-clear-selection" disabled>Clear</button>
+          </div>
+        </div>
+        <div class="classic-software-panel__actions">
+          <button type="button" class="btn btn-secondary" data-action="close-catalog">Cancel</button>
+          <button type="button" class="btn btn-primary" data-action="prepare-classic-software" disabled>Prepare &amp; Insert Disc</button>
+        </div>
+      </div>
+      <div class="catalog-panel__footer catalog-panel__footer--simple" data-footer-simple${isSelectableSoftwareTab(activeTab) ? " hidden" : ""}>
+        <span class="catalog-panel__footer-spacer"></span>
+        <button type="button" class="btn btn-secondary" data-action="close-catalog">Close</button>
+      </div>
     </div>
   `;
   document.body.appendChild(overlay);
-  const wantsWritable = () =>
-    writableAvailability.available &&
-    (overlay.querySelector<HTMLInputElement>("#catalog-writable")?.checked ?? false);
 
   // An aria-modal claim needs a focus trap, rather than leaving keyboard users
   // to walk Tab straight into the obscured window behind it.
@@ -1265,9 +1327,10 @@ async function showCatalogModal(
   // alone does not stop the keyboard from reaching this, and ModalCloseOrigin's doc comment for
   // why "user" is the only origin the gate applies to. A no-op close while busy matches the
   // mouse: the overlay already makes the button uninteractable, this just makes that true for
-  // the keyboard too. resolveCatalogEntry calls this same function with origin "programmatic"
-  // to dismiss the modal from inside its own withStorageBusy scope -- that call must always go
-  // through, which is exactly what attemptModalClose (not a bare busy check) guarantees.
+  // the keyboard too. resolveCatalogEntry and stageAndInsertClassicSoftware call this same
+  // function with origin "programmatic" to dismiss the modal from inside their own
+  // withStorageBusy scope -- that call must always go through, which is exactly what
+  // attemptModalClose (not a bare busy check) guarantees.
   const close = (origin: ModalCloseOrigin = "user") => {
     attemptModalClose(origin, storageBusy, () => {
       overlay.remove();
@@ -1284,8 +1347,8 @@ async function showCatalogModal(
     }
     if (e.key !== "Tab") return;
     const focusables = [...overlay.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-    )];
+      'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => !el.closest("[hidden]"));
     if (focusables.length === 0) return;
     const current = focusables.indexOf(document.activeElement as HTMLElement);
     const next = e.shiftKey
@@ -1298,58 +1361,360 @@ async function showCatalogModal(
   overlay.addEventListener("click", (e) => {
     if (e.target === overlay) close();
   });
-  // Wrapped, not passed bare: close() now takes an optional origin, and addEventListener would
+  // Wrapped, not passed bare: close() takes an optional origin, and addEventListener would
   // otherwise call it with the MouseEvent as that argument -- silently defeating the busy gate,
   // since a MouseEvent is never === "user" (see isModalCloseBlocked).
-  overlay.querySelector('[data-action="close-catalog"]')?.addEventListener("click", () => close());
-  overlay.querySelector('[data-action="open-infinite-mac"]')?.addEventListener("click", (e) => {
-    e.preventDefault();
-    void openExternal("https://github.com/mihaip/infinite-mac");
+  overlay.querySelectorAll<HTMLButtonElement>('[data-action="close-catalog"]').forEach((btn) => {
+    btn.addEventListener("click", () => close());
   });
 
   const body = overlay.querySelector(".catalog-panel__body") as HTMLElement;
+  const occupiedEl = overlay.querySelector<HTMLElement>("[data-occupied-notice]");
+  const selectableFooter = overlay.querySelector<HTMLElement>("[data-footer-selectable]");
+  const simpleFooter = overlay.querySelector<HTMLElement>("[data-footer-simple]");
+  const summaryEl = overlay.querySelector<HTMLElement>("[data-classic-software-summary]");
+  const prepareBtn = overlay.querySelector<HTMLButtonElement>('[data-action="prepare-classic-software"]');
+  const defaultsBtn = overlay.querySelector<HTMLButtonElement>('[data-action="classic-select-defaults"]');
+  const clearBtn = overlay.querySelector<HTMLButtonElement>('[data-action="classic-clear-selection"]');
+  const tabButtons = [...overlay.querySelectorAll<HTMLButtonElement>("[data-library-tab]")];
 
-  const renderEntries = (entries: CatalogEntry[]) => {
-    if (entries.length === 0) {
-      body.innerHTML = `<p>No catalogue entries are available.</p>`;
+  let loaded = false;
+  let writableAvailability = libraryWritableAvailability({ supported: false, reason: null });
+  let writableChecked = false;
+  let classicEntries: ClassicSoftwareEntry[] = [];
+  let classicGroups: ClassicSoftwareGroups = { apps: [], themes: [], addons: [], linkOuts: [] };
+  let classicError: { headline: string; detail?: string } | null = null;
+  let catalogEntries: CatalogEntry[] = [];
+  let catalogError: { headline: string; detail?: string } | null = null;
+  let selectedIds = new Set<string>();
+
+  const wantsWritable = () => writableAvailability.available && writableChecked;
+
+  const setTabCount = (tab: SoftwareLibraryTab, count: number | null) => {
+    const badge = overlay.querySelector<HTMLElement>(`[data-tab-count="${tab}"]`);
+    if (!badge) return;
+    if (count === null) {
+      badge.textContent = "";
+      badge.hidden = true;
+    } else {
+      badge.textContent = `(${count})`;
+      badge.hidden = false;
+    }
+  };
+
+  const updateFooter = () => {
+    const selectable = isSelectableSoftwareTab(activeTab);
+    if (selectableFooter) selectableFooter.hidden = !selectable;
+    if (simpleFooter) simpleFooter.hidden = selectable;
+    if (occupiedEl) occupiedEl.hidden = !selectable;
+
+    if (!summaryEl || !prepareBtn || !defaultsBtn || !clearBtn) return;
+    if (!loaded) {
+      summaryEl.textContent = "Loading…";
+      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0);
+      prepareBtn.disabled = true;
+      defaultsBtn.disabled = true;
+      clearBtn.disabled = true;
       return;
     }
-    body.innerHTML = `<ul class="catalog-list">${entries.map((entry) => `
-      <li class="catalog-list__item">
-        <div class="catalog-list__info">
-          <strong>${escapeHtml(entry.title)}</strong>
-          <span class="catalog-list__source">${escapeHtml(catalogSourceLabel(entry.source))}</span>
-          ${entry.notes ? `<p class="catalog-list__notes">${escapeHtml(entry.notes)}</p>` : ""}
+    if (classicError) {
+      summaryEl.textContent = "Unavailable";
+      prepareBtn.textContent = classicSoftwarePrepareButtonLabel(0);
+      prepareBtn.disabled = true;
+      defaultsBtn.disabled = true;
+      clearBtn.disabled = true;
+      return;
+    }
+    const chosen = selectedClassicSoftwareIds(classicEntries, selectedIds);
+    const hasSelectableItems =
+      classicGroups.apps.length + classicGroups.themes.length + classicGroups.addons.length > 0;
+    summaryEl.textContent = hasSelectableItems
+      ? classicSoftwareTabSelectionSummary(classicEntries, selectedIds)
+      : "No items available";
+    prepareBtn.textContent = classicSoftwarePrepareButtonLabel(chosen.length);
+    prepareBtn.disabled = chosen.length === 0;
+    defaultsBtn.disabled =
+      !hasSelectableItems || classicSoftwareSelectionMatchesDefaults(classicEntries, selectedIds);
+    clearBtn.disabled = chosen.length === 0;
+  };
+
+  const renderSelectableRow = (entry: ClassicSoftwareEntry): string => {
+    const badges = classicSoftwareItemBadges(entry)
+      .map((badge) => `<span class="classic-software-badge">${escapeHtml(badge)}</span>`)
+      .join("");
+    return `
+      <li class="classic-software-item">
+        <label class="classic-software-item__label">
+          <input type="checkbox" class="classic-software-item__checkbox" data-classic-software-id="${escapeAttr(entry.id)}" ${selectedIds.has(entry.id) ? "checked" : ""}>
+          <span class="classic-software-item__info">
+            <span class="classic-software-item__headline">
+              <strong>${escapeHtml(entry.title)}</strong>
+              ${badges}
+            </span>
+            ${entry.credit ? `<span class="classic-software-item__credit">${escapeHtml(entry.credit)}</span>` : ""}
+            ${entry.description ? `<span class="classic-software-item__desc">${escapeHtml(entry.description)}</span>` : ""}
+          </span>
+        </label>
+      </li>`;
+  };
+
+  const renderLinkOutRow = (entry: ClassicSoftwareEntry): string => {
+    const badge = classicSoftwareLinkOutBadge(entry);
+    const showCredit = Boolean(entry.credit) && entry.credit.toLowerCase() !== "macintosh garden";
+    return `
+      <li class="classic-software-item classic-software-item--linkout">
+        <div class="classic-software-item__info">
+          <div class="classic-software-item__headline">
+            <strong>${escapeHtml(entry.title)}</strong>
+            <span class="classic-software-badge classic-software-badge--linkout">${escapeHtml(badge)}</span>
+          </div>
+          ${showCredit ? `<span class="classic-software-item__credit">${escapeHtml(entry.credit)}</span>` : ""}
+          ${entry.description ? `<span class="classic-software-item__desc">${escapeHtml(entry.description)}</span>` : ""}
         </div>
-        <button class="btn btn-secondary btn-sm" data-action="fetch-catalog-entry" data-entry-id="${escapeAttr(entry.id)}">${catalogActionLabel(entry.source)}</button>
-      </li>`).join("")}</ul>`;
-    body.querySelectorAll<HTMLButtonElement>('[data-action="fetch-catalog-entry"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const entry = entries.find((candidate) => candidate.id === btn.dataset.entryId);
-        if (entry) void resolveCatalogEntry(vmId, entry, body, () => renderEntries(entries), close, wantsWritable());
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-classic-software-link" data-entry-id="${escapeAttr(entry.id)}">Open Page</button>
+      </li>`;
+  };
+
+  const wireSelectableCheckboxes = () => {
+    body.querySelectorAll<HTMLInputElement>("[data-classic-software-id]").forEach((checkbox) => {
+      checkbox.addEventListener("change", () => {
+        const itemId = checkbox.dataset.classicSoftwareId;
+        if (!itemId) return;
+        if (checkbox.checked) selectedIds.add(itemId);
+        else selectedIds.delete(itemId);
+        updateFooter();
       });
     });
   };
 
-  try {
-    const entries = await invoke<CatalogEntry[]>("list_catalog");
-    renderEntries(entries);
-    if (failure) {
-      const banner = document.createElement("div");
-      banner.className = "setup-callout error";
-      banner.setAttribute("role", "alert");
-      banner.innerHTML = `<strong>${escapeHtml(failure.title)}</strong>
-        <p>${escapeHtml(failure.headline)}</p>
-        ${failure.detail ? `<p class="ss-text-muted">${escapeHtml(failure.detail)}</p>` : ""}`;
-      body.prepend(banner);
+  const prependFailureBannerIfNeeded = () => {
+    if (!pendingFailure || pendingFailure.tab !== activeTab) return;
+    const banner = document.createElement("div");
+    banner.className = "setup-callout error";
+    banner.setAttribute("role", "alert");
+    banner.innerHTML = `<strong>${escapeHtml(pendingFailure.title)}</strong>
+      <p>${escapeHtml(pendingFailure.headline)}</p>
+      ${pendingFailure.detail ? `<p class="ss-text-muted">${escapeHtml(pendingFailure.detail)}</p>` : ""}`;
+    body.prepend(banner);
+  };
+
+  const renderActiveTab = () => {
+    body.setAttribute("aria-labelledby", `catalog-tab-${activeTab}`);
+    for (const btn of tabButtons) {
+      const selected = btn.dataset.libraryTab === activeTab;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
     }
-  } catch (err) {
-    const { headline, detail } = humanizeStageError(String(err));
-    body.innerHTML = `
-      <p>Could not load the software library. ${escapeHtml(headline)}</p>
-      ${detail ? `<p class="ss-text-muted">${escapeHtml(detail)}</p>` : ""}`;
+    updateFooter();
+
+    if (!loaded) {
+      body.innerHTML = `<p class="ss-text-muted">Loading…</p>`;
+      return;
+    }
+
+    if (activeTab === "games") {
+      if (catalogError) {
+        body.innerHTML = `
+          <p>Could not load Games. ${escapeHtml(catalogError.headline)}</p>
+          ${catalogError.detail ? `<p class="ss-text-muted">${escapeHtml(catalogError.detail)}</p>` : ""}`;
+        prependFailureBannerIfNeeded();
+        return;
+      }
+      // Writable by DEFAULT: a title you cannot save from is a title you cannot finish. The
+      // read-only option stays because some titles are copy-protected in ways that expect
+      // read-only media, and because a pristine run is sometimes what the user wants.
+      //
+      // Copy-on-attach happens on the backend, so the content-addressed cache is never the
+      // thing the guest writes to and "Get" twice always hands back the same bytes.
+      const mountToggleHtml = `
+        <div class="catalog-panel__mount">
+          <label>
+            <input type="checkbox" id="catalog-writable" ${writableAvailability.available ? (writableChecked ? "checked" : "") : "disabled"}>
+            Keep what I do with these titles
+          </label>
+          <p class="ss-text-muted">${escapeHtml(writableAvailability.note)}</p>
+        </div>`;
+      const creditHtml = `
+        <p class="catalog-panel__credit">Inspired by
+          <a href="#" data-action="open-infinite-mac">infinite-mac</a> by Mihai Parparita -- no
+          infinite-mac code is used here.</p>`;
+      const listHtml = catalogEntries.length === 0
+        ? `<p>No game entries are available.</p>`
+        : `<ul class="catalog-list">${catalogEntries.map((entry) => `
+            <li class="catalog-list__item">
+              <div class="catalog-list__info">
+                <strong>${escapeHtml(entry.title)}</strong>
+                <span class="catalog-list__source">${escapeHtml(catalogSourceLabel(entry.source))}</span>
+                ${entry.notes ? `<p class="catalog-list__notes">${escapeHtml(entry.notes)}</p>` : ""}
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="fetch-catalog-entry" data-entry-id="${escapeAttr(entry.id)}">${catalogActionLabel(entry.source)}</button>
+            </li>`).join("")}</ul>`;
+      body.innerHTML = `${mountToggleHtml}${listHtml}${creditHtml}`;
+      body.querySelector<HTMLInputElement>("#catalog-writable")?.addEventListener("change", (event) => {
+        writableChecked = (event.currentTarget as HTMLInputElement).checked;
+      });
+      body.querySelector('[data-action="open-infinite-mac"]')?.addEventListener("click", (e) => {
+        e.preventDefault();
+        void openExternal("https://github.com/mihaip/infinite-mac");
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-action="fetch-catalog-entry"]').forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const entry = catalogEntries.find((candidate) => candidate.id === btn.dataset.entryId);
+          if (entry) {
+            void resolveCatalogEntry(vmId, entry, body, () => renderActiveTab(), close, wantsWritable());
+          }
+        });
+      });
+      prependFailureBannerIfNeeded();
+      return;
+    }
+
+    if (classicError) {
+      body.innerHTML = `
+        <p>Could not load Classic Software. ${escapeHtml(classicError.headline)}</p>
+        ${classicError.detail ? `<p class="ss-text-muted">${escapeHtml(classicError.detail)}</p>` : ""}`;
+      prependFailureBannerIfNeeded();
+      return;
+    }
+
+    if (activeTab === "apps") {
+      body.innerHTML = classicGroups.apps.length === 0
+        ? `<p>No Classic Applications are available.</p>`
+        : `<p class="catalog-tab-note">${escapeHtml(CLASSIC_SOFTWARE_MODAL_NOTE)}</p>
+           <ul class="classic-software-list">${classicGroups.apps.map(renderSelectableRow).join("")}</ul>`;
+      wireSelectableCheckboxes();
+      prependFailureBannerIfNeeded();
+      return;
+    }
+
+    if (activeTab === "themes") {
+      body.innerHTML = classicGroups.themes.length === 0
+        ? `<p>No Appearance Themes are available.</p>`
+        : `<p class="catalog-tab-note">${escapeHtml(CLASSIC_SOFTWARE_THEMES_NOTE)}</p>
+           <ul class="classic-software-list">${classicGroups.themes.map(renderSelectableRow).join("")}</ul>`;
+      wireSelectableCheckboxes();
+      prependFailureBannerIfNeeded();
+      return;
+    }
+
+    if (activeTab === "addons") {
+      body.innerHTML = classicGroups.addons.length === 0
+        ? `<p>No System Add-ons are available.</p>`
+        : `<p class="catalog-addons-warning" role="note">${escapeHtml(CLASSIC_SOFTWARE_ADDONS_NOTE)}</p>
+           <ul class="classic-software-list">${classicGroups.addons.map(renderSelectableRow).join("")}</ul>`;
+      wireSelectableCheckboxes();
+      prependFailureBannerIfNeeded();
+      return;
+    }
+
+    // activeTab === "links"
+    body.innerHTML = classicGroups.linkOuts.length === 0
+      ? `<p>No manual download links are available.</p>`
+      : `<p class="catalog-tab-note">${escapeHtml(CLASSIC_SOFTWARE_LINKS_NOTE)}</p>
+         <ul class="classic-software-list">${classicGroups.linkOuts.map(renderLinkOutRow).join("")}</ul>`;
+    body.querySelectorAll<HTMLButtonElement>('[data-action="open-classic-software-link"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const entry = classicGroups.linkOuts.find((candidate) => candidate.id === btn.dataset.entryId);
+        if (!entry?.url) return;
+        void openExternal(entry.url)
+          .then(() => showToast(`Opened "${entry.title}" in your browser.`, "info"))
+          .catch((err) => showToast(`Could not open this page: ${String(err)}`, "error"));
+      });
+    });
+    prependFailureBannerIfNeeded();
+  };
+
+  const selectTab = (tab: SoftwareLibraryTab, moveFocus = false) => {
+    if (tab === activeTab && !moveFocus) return;
+    activeTab = tab;
+    if (pendingFailure && pendingFailure.tab !== tab) {
+      pendingFailure = null;
+    }
+    renderActiveTab();
+    body.scrollTop = 0;
+    if (moveFocus) {
+      overlay.querySelector<HTMLButtonElement>(`[data-library-tab="${tab}"]`)?.focus();
+    }
+  };
+
+  for (const btn of tabButtons) {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.libraryTab as SoftwareLibraryTab | undefined;
+      if (tab) selectTab(tab);
+    });
+    btn.addEventListener("keydown", (e) => {
+      const index = tabButtons.indexOf(btn);
+      if (index === -1) return;
+      let nextIndex: number | null = null;
+      if (e.key === "ArrowRight") nextIndex = (index + 1) % tabButtons.length;
+      else if (e.key === "ArrowLeft") nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+      else if (e.key === "Home") nextIndex = 0;
+      else if (e.key === "End") nextIndex = tabButtons.length - 1;
+      if (nextIndex === null) return;
+      e.preventDefault();
+      const targetTab = tabButtons[nextIndex].dataset.libraryTab as SoftwareLibraryTab | undefined;
+      if (targetTab) selectTab(targetTab, true);
+    });
   }
 
+  defaultsBtn?.addEventListener("click", () => {
+    selectedIds = defaultClassicSoftwareSelection(classicEntries);
+    renderActiveTab();
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    selectedIds = new Set();
+    renderActiveTab();
+  });
+
+  prepareBtn?.addEventListener("click", () => {
+    const chosen = selectedClassicSoftwareIds(classicEntries, selectedIds);
+    if (chosen.length === 0) return;
+    void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab);
+  });
+
+  const [writableResult, classicResult, catalogResult] = await Promise.allSettled([
+    refreshWritableVolumes(vmId),
+    invoke<ClassicSoftwareEntry[]>("list_classic_software"),
+    invoke<CatalogEntry[]>("list_catalog"),
+  ]);
+
+  if (!overlay.isConnected) return;
+
+  writableAvailability = libraryWritableAvailability(
+    (writableResult.status === "fulfilled" ? writableResult.value : null) ?? {
+      supported: false,
+      reason: null,
+    },
+  );
+  writableChecked = writableAvailability.available;
+
+  if (classicResult.status === "fulfilled") {
+    classicEntries = classicResult.value;
+    classicGroups = groupClassicSoftwareEntries(classicEntries);
+    selectedIds = resolveInitialClassicSoftwareSelection(classicEntries, options?.initialSelection);
+    setTabCount("apps", classicGroups.apps.length);
+    setTabCount("themes", classicGroups.themes.length);
+    setTabCount("addons", classicGroups.addons.length);
+    setTabCount("links", classicGroups.linkOuts.length);
+  } else {
+    classicError = humanizeStageError(String(classicResult.reason));
+    setTabCount("apps", null);
+    setTabCount("themes", null);
+    setTabCount("addons", null);
+    setTabCount("links", null);
+  }
+
+  if (catalogResult.status === "fulfilled") {
+    catalogEntries = catalogResult.value;
+    setTabCount("games", catalogEntries.length);
+  } else {
+    catalogError = humanizeStageError(String(catalogResult.reason));
+    setTabCount("games", null);
+  }
+
+  loaded = true;
+  renderActiveTab();
   body.focus();
 }
 
@@ -1402,13 +1767,16 @@ async function resolveCatalogEntry(
           writable,
           operationId,
           onFailure: (headline, detail) => {
-            // Reopen the list and say it there. The modal is already closed by this point --
+            // Reopen the Games tab and say it there. The modal is already closed by this point --
             // deliberately, so the guest is visible while a title downloads -- so a toast was
             // the only report, arriving with nothing on screen tying it to what was asked for.
             void showCatalogModal(vmId, {
-              title: `Could not get "${entry.title}"`,
-              headline,
-              detail,
+              initialTab: "games",
+              failure: {
+                title: `Could not get "${entry.title}"`,
+                headline,
+                detail,
+              },
             });
           },
         });
@@ -1428,7 +1796,7 @@ async function resolveCatalogEntry(
           ${outcome.reasonDetail ? renderDisclosure({ className: "catalog-linkout__why", summary: "Why does this one work differently?", body: `
             <p>${escapeHtml(outcome.reasonDetail)}</p>
           ` }) : ""}
-          <button class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>
         </div>`;
       body.querySelector('[data-action="catalog-back"]')?.addEventListener("click", backToList);
     }), busyDetail);
@@ -1436,7 +1804,7 @@ async function resolveCatalogEntry(
     if (String(err).includes("__SHEEP_CANCELLED__")) {
       showToast(`Cancelled getting "${entry.title}".`, "info");
       body.innerHTML = `<p>Getting "${escapeHtml(entry.title)}" was cancelled.</p>
-        <button class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>`;
+        <button type="button" class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>`;
       body.querySelector('[data-action="catalog-back"]')?.addEventListener("click", backToList);
       return;
     }
@@ -1444,225 +1812,9 @@ async function resolveCatalogEntry(
     body.innerHTML = `
       <p>Could not get "${escapeHtml(entry.title)}". ${escapeHtml(headline)}</p>
       ${detail ? `<p>${escapeHtml(detail)}</p>` : ""}
-      <button class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>`;
+      <button type="button" class="btn btn-secondary btn-sm" data-action="catalog-back">Back to Library</button>`;
     body.querySelector('[data-action="catalog-back"]')?.addEventListener("click", backToList);
   }
-}
-
-/**
- * Host-side "Get Classic Software…" picker: lets the user choose Classic Mac apps and opt-in
- * system add-ons, prepares a single self-contained Classic Software disc (containing both the
- * `Get Classic Software` Mac OS 9 app and its payload folder), and inserts it into the Mac's
- * optical drive. Macintosh Garden entries stay strictly link-out only.
- */
-async function showClassicSoftwareModal(
-  vmId: string,
-  failure?: { title: string; headline: string; detail?: string },
-): Promise<void> {
-  if (document.getElementById("classic-software-modal")) return;
-
-  const mountedPath = vms.find((item) => item.id === vmId)?.runtime_optical_media ?? null;
-  const occupiedNotice = mountedPath
-    ? classicSoftwareOccupiedNotice(discLabelFor(mountedPath) || null)
-    : null;
-
-  const overlay = document.createElement("div");
-  overlay.id = "classic-software-modal";
-  overlay.className = "modal-overlay";
-  overlay.setAttribute("role", "dialog");
-  overlay.setAttribute("aria-modal", "true");
-  overlay.setAttribute("aria-label", "Get Classic Software");
-  overlay.innerHTML = `
-    <div class="modal-panel classic-software-panel">
-      <div class="modal-panel__header">
-        <h2>Get Classic Software</h2>
-        <button type="button" class="btn-link modal-panel__close" data-action="close-classic-software" aria-label="Close">✕</button>
-      </div>
-      <p class="classic-software-panel__note">${escapeHtml(CLASSIC_SOFTWARE_MODAL_NOTE)}</p>
-      ${occupiedNotice ? `<p class="classic-software-panel__occupied" role="status">${escapeHtml(occupiedNotice)}</p>` : ""}
-      <div class="modal-panel__body classic-software-panel__body" tabindex="0">Loading…</div>
-      <div class="classic-software-panel__footer">
-        <span class="classic-software-panel__summary" data-classic-software-summary aria-live="polite">Loading…</span>
-        <div class="classic-software-panel__actions">
-          <button type="button" class="btn btn-secondary" data-action="close-classic-software">Cancel</button>
-          <button type="button" class="btn btn-primary" data-action="prepare-classic-software" disabled>Prepare &amp; Insert Disc</button>
-        </div>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(overlay);
-
-  const opener = document.activeElement as HTMLElement | null;
-  const close = (origin: ModalCloseOrigin = "user") => {
-    attemptModalClose(origin, storageBusy, () => {
-      overlay.remove();
-      document.removeEventListener("keydown", onKeyDown);
-      if (opener?.isConnected) opener.focus();
-    });
-  };
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (isModalCloseBlocked("user", storageBusy)) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    const focusables = [...overlay.querySelectorAll<HTMLElement>(
-      'input:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-    )];
-    if (focusables.length === 0) return;
-    const current = focusables.indexOf(document.activeElement as HTMLElement);
-    const next = e.shiftKey
-      ? (current <= 0 ? focusables.length - 1 : current - 1)
-      : (current + 1) % focusables.length;
-    e.preventDefault();
-    focusables[next].focus();
-  };
-  document.addEventListener("keydown", onKeyDown);
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
-  overlay.querySelectorAll<HTMLButtonElement>('[data-action="close-classic-software"]').forEach((btn) => {
-    btn.addEventListener("click", () => close());
-  });
-
-  const body = overlay.querySelector(".classic-software-panel__body") as HTMLElement;
-  const summaryEl = overlay.querySelector("[data-classic-software-summary]") as HTMLElement;
-  const prepareBtn = overlay.querySelector('[data-action="prepare-classic-software"]') as HTMLButtonElement;
-
-  let entries: ClassicSoftwareEntry[] = [];
-  let selectedIds = new Set<string>();
-
-  const updateFooter = () => {
-    const chosen = selectedClassicSoftwareIds(entries, selectedIds);
-    summaryEl.textContent = classicSoftwareSelectionSummary(entries, selectedIds);
-    prepareBtn.disabled = chosen.length === 0;
-  };
-
-  const renderSelectableRow = (entry: ClassicSoftwareEntry): string => {
-    const badges = classicSoftwareItemBadges(entry)
-      .map((badge) => `<span class="classic-software-badge">${escapeHtml(badge)}</span>`)
-      .join("");
-    return `
-      <li class="classic-software-item">
-        <label class="classic-software-item__label">
-          <input type="checkbox" class="classic-software-item__checkbox" data-classic-software-id="${escapeAttr(entry.id)}" ${selectedIds.has(entry.id) ? "checked" : ""}>
-          <span class="classic-software-item__info">
-            <span class="classic-software-item__headline">
-              <strong>${escapeHtml(entry.title)}</strong>
-              ${badges}
-            </span>
-            ${entry.credit ? `<span class="classic-software-item__credit">${escapeHtml(entry.credit)}</span>` : ""}
-            ${entry.description ? `<span class="classic-software-item__desc">${escapeHtml(entry.description)}</span>` : ""}
-          </span>
-        </label>
-      </li>`;
-  };
-
-  const renderLinkOutRow = (entry: ClassicSoftwareEntry): string => {
-    const badge = classicSoftwareLinkOutBadge(entry);
-    const showCredit = Boolean(entry.credit) && entry.credit.toLowerCase() !== "macintosh garden";
-    return `
-      <li class="classic-software-item classic-software-item--linkout">
-        <div class="classic-software-item__info">
-          <div class="classic-software-item__headline">
-            <strong>${escapeHtml(entry.title)}</strong>
-            <span class="classic-software-badge classic-software-badge--linkout">${escapeHtml(badge)}</span>
-          </div>
-          ${showCredit ? `<span class="classic-software-item__credit">${escapeHtml(entry.credit)}</span>` : ""}
-          ${entry.description ? `<span class="classic-software-item__desc">${escapeHtml(entry.description)}</span>` : ""}
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-classic-software-link" data-entry-id="${escapeAttr(entry.id)}">Open Page…</button>
-      </li>`;
-  };
-
-  prepareBtn.addEventListener("click", () => {
-    const chosen = selectedClassicSoftwareIds(entries, selectedIds);
-    if (chosen.length === 0) return;
-    void stageAndInsertClassicSoftware(vmId, chosen, close);
-  });
-
-  try {
-    entries = await invoke<ClassicSoftwareEntry[]>("list_classic_software");
-    selectedIds = defaultClassicSoftwareSelection(entries);
-    const { apps, themes, addons, linkOuts } = groupClassicSoftwareEntries(entries);
-    if (entries.length === 0) {
-      body.innerHTML = `<p>No Classic Software entries are available.</p>`;
-      summaryEl.textContent = "No items available";
-      prepareBtn.disabled = true;
-    } else {
-      const sections: string[] = [];
-      if (apps.length > 0) {
-        sections.push(`
-          <section class="classic-software-section">
-            <h3 class="classic-software-section__title">Classic Applications</h3>
-            <ul class="classic-software-list">${apps.map(renderSelectableRow).join("")}</ul>
-          </section>`);
-      }
-      if (themes.length > 0) {
-        sections.push(`
-          <section class="classic-software-section">
-            <h3 class="classic-software-section__title">Appearance Themes</h3>
-            <p class="classic-software-section__note">${escapeHtml(CLASSIC_SOFTWARE_THEMES_NOTE)}</p>
-            <ul class="classic-software-list">${themes.map(renderSelectableRow).join("")}</ul>
-          </section>`);
-      }
-      if (addons.length > 0) {
-        sections.push(`
-          <section class="classic-software-section">
-            <h3 class="classic-software-section__title">System Add-ons (Extensions &amp; Control Panels)</h3>
-            <p class="classic-software-section__note">${escapeHtml(CLASSIC_SOFTWARE_ADDONS_NOTE)}</p>
-            <ul class="classic-software-list">${addons.map(renderSelectableRow).join("")}</ul>
-          </section>`);
-      }
-      if (linkOuts.length > 0) {
-        sections.push(`
-          <section class="classic-software-section">
-            <h3 class="classic-software-section__title">More Classics (Download Manually)</h3>
-            <ul class="classic-software-list">${linkOuts.map(renderLinkOutRow).join("")}</ul>
-          </section>`);
-      }
-      body.innerHTML = sections.join("");
-      body.querySelectorAll<HTMLInputElement>("[data-classic-software-id]").forEach((checkbox) => {
-        checkbox.addEventListener("change", () => {
-          const itemId = checkbox.dataset.classicSoftwareId;
-          if (!itemId) return;
-          if (checkbox.checked) selectedIds.add(itemId);
-          else selectedIds.delete(itemId);
-          updateFooter();
-        });
-      });
-      body.querySelectorAll<HTMLButtonElement>('[data-action="open-classic-software-link"]').forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const entry = linkOuts.find((candidate) => candidate.id === btn.dataset.entryId);
-          if (!entry?.url) return;
-          void openExternal(entry.url)
-            .then(() => showToast(`Opened "${entry.title}" in your browser.`, "info"))
-            .catch((err) => showToast(`Could not open this page: ${String(err)}`, "error"));
-        });
-      });
-      updateFooter();
-    }
-    if (failure) {
-      const banner = document.createElement("div");
-      banner.className = "setup-callout error";
-      banner.setAttribute("role", "alert");
-      banner.innerHTML = `<strong>${escapeHtml(failure.title)}</strong>
-        <p>${escapeHtml(failure.headline)}</p>
-        ${failure.detail ? `<p class="ss-text-muted">${escapeHtml(failure.detail)}</p>` : ""}`;
-      body.prepend(banner);
-    }
-  } catch (err) {
-    const { headline, detail } = humanizeStageError(String(err));
-    body.innerHTML = `
-      <p>Could not load Classic Software. ${escapeHtml(headline)}</p>
-      ${detail ? `<p class="ss-text-muted">${escapeHtml(detail)}</p>` : ""}`;
-    summaryEl.textContent = "Unavailable";
-    prepareBtn.disabled = true;
-  }
-
-  body.focus();
 }
 
 interface StagedClassicSoftware {
@@ -1815,6 +1967,7 @@ async function stageAndInsertClassicSoftware(
   vmId: string,
   ids: string[],
   closeModal: (origin?: ModalCloseOrigin) => void,
+  returnTab: SoftwareLibraryTab = "apps",
 ): Promise<void> {
   const operationId = crypto.randomUUID();
   let pendingSwap: StagedClassicSoftware | null = null;
@@ -1849,10 +2002,14 @@ async function stageAndInsertClassicSoftware(
       return;
     }
     const { headline, detail } = humanizeStageError(String(err));
-    void showClassicSoftwareModal(vmId, {
-      title: "Could not prepare Classic Software",
-      headline,
-      detail,
+    void showCatalogModal(vmId, {
+      initialTab: isSelectableSoftwareTab(returnTab) ? returnTab : "apps",
+      initialSelection: ids,
+      failure: {
+        title: "Could not prepare Classic Software",
+        headline,
+        detail,
+      },
     });
     return;
   }
@@ -6173,7 +6330,7 @@ async function handleAction(e: Event) {
 
     case "show-classic-software": {
       if (!id) break;
-      await showClassicSoftwareModal(id);
+      await showCatalogModal(id, { initialTab: "apps" });
       break;
     }
 

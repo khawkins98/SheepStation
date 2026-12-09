@@ -334,12 +334,13 @@ describe("Optical Drive settings", () => {
     expect(updated).toContain("Secure Web Certificate");
   });
 
-  it("includes Get Classic Software in Optical Drive settings and disables it when a removable disk holds the drive", () => {
+  it("includes Software Library in Optical Drive settings and disables it when a removable disk holds the drive", () => {
     const usable = renderSettingsSectionContent(installedProfile(), true, "storage", context);
-    expect(usable).toContain('id="classic-software-group"');
-    expect(usable).toContain('data-action="show-classic-software"');
-    expect(usable).not.toMatch(/data-action="show-classic-software"[^>]*disabled/);
-    expect(usable).toContain("Get Classic Software…");
+    expect(usable).toContain('id="software-library-group"');
+    expect(usable).toContain('data-action="show-catalog"');
+    expect(usable).not.toContain('data-action="show-classic-software"');
+    expect(usable).not.toMatch(/data-action="show-catalog"[^>]*disabled/);
+    expect(usable).toContain("Software Library…");
 
     const blocked = renderSettingsSectionContent(
       { ...installedProfile(), exchange_disk: "/managed/exchange.dsk" },
@@ -347,7 +348,7 @@ describe("Optical Drive settings", () => {
       "storage",
       context,
     );
-    expect(blocked).toMatch(/data-action="show-classic-software"[^>]*disabled/);
+    expect(blocked).toMatch(/data-action="show-catalog"[^>]*disabled/);
   });
 });
 

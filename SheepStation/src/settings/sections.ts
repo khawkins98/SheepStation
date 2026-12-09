@@ -675,12 +675,12 @@ export function renderSettingsSectionContent(
                 : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
             </div>
             ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}
-            <div class="form-group" id="classic-software-group">
-              <span class="form-label">Classic Software</span>
+            <div class="form-group" id="software-library-group">
+              <span class="form-label">Software Library</span>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-sm" data-action="show-classic-software" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Get Classic Software…</button>
+                <button class="btn btn-secondary btn-sm" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
               </div>
-              <p class="ss-text-muted">Pick classic Mac apps and optional add-ons on your host Mac to prepare and insert a self-contained Classic Software disc.</p>
+              <p class="ss-text-muted">Browse classic Mac apps, Appearance themes, system add-ons, and games on your host Mac and insert them as a ready-to-use disc.</p>
             </div>` : ""}
           `;
           if (context.storageScope === "system") return `${systemPage}
