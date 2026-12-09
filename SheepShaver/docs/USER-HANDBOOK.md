@@ -487,7 +487,7 @@ VDE support is compiled out and `vde`/`vde:` prefs are ignored (`configure` prin
 Example — remote TAP over ssh:
 
 ```
-sheepshaver --ether 'vde:cmd://ssh root@server vde_plug tap://tap0'
+./SheepShaver --ether 'vde:cmd://ssh root@server vde_plug tap://tap0'
 ```
 
 ## Guest Tools & Setup Wizard
@@ -591,7 +591,7 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
 
 ## Troubleshooting
 
-- **Black screen on boot:** Check ROM/disk paths and machine family match. Direct quick-start prefs
+- **Black screen on boot:** Check ROM/disk paths and machine family match. Direct-launch prefs ([legacy setup](#legacy-standalone-oldworld-setup-softly-deprecated))
   require an OldWorld ROM; for NewWorld, use SheepStation or `sheep preflight`.
 - **Mac OS 9 installer pauses (~10 s) or hangs at "Updating Apple hard disk drivers":** Fast
   emulated Macs can finish Apple's Drive Setup / CleanupApp helper before the installer checks it
@@ -656,7 +656,7 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `rom` | path | — | Path to OldWorld PPC ROM file |
+| `rom` | path | — | Path to the Mac OS ROM file (OldWorld, or a NewWorld `Mac OS ROM`) |
 | `disk` | path | — | Path to disk image (repeat for multiple disks) |
 | `ramsize` | int | 16M | Guest RAM size (e.g., `256M`) |
 | `screen` | string | `win/640/480` | Display: `win/W/H` or `dga/W/H` |

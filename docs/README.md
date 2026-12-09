@@ -122,7 +122,6 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Fact | Single source of truth | Enforced by |
 |---|---|---|
 | What the project is working on now | [`dev/HANDOFF.md`](dev/HANDOFF.md) RIGHT NOW box | convention |
-| Exact `configure`/build command and shared-ccache flags | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) (`sheeplib/readiness.py` `CONFIGURE_REMEDY` mirrors it) | convention |
 | `NS_*` environment variables (coverage) | [`../SheepShaver/docs/DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md) | `tools/env_inventory.py check` |
 | Diagnostic instruments (blindspots, workflow) | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md) | convention |
 | Tool scripts — which tool answers which question | [`../SheepShaver/tools/README.md`](../SheepShaver/tools/README.md) | convention |
@@ -145,7 +144,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Native NVRAM layer: components, lifecycle, switches, measured scope, and which NVRAM doc is current | [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md) (byte formats and contracts stay in the `NVRAM-*.md` docs it maps) | convention |
 | What a user sees from PRAM/NVRAM (per-Mac setting, Duplicate, damaged store, reset) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings) | convention |
 | Prefs keys, user-facing per-run `NS_*` overrides, and runtime behavior users see (display, networking, SheepSSL, Guest Tools, shutdown) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md) | convention |
-| `configure` flags, compile cache, video backend (SDL3/SDL2) and VDE build notes | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) | convention |
+| Exact `configure` command, compile cache, video backend (SDL3/SDL2) and VDE build notes | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) (`sheeplib/readiness.py` `CONFIGURE_REMEDY` mirrors the flags) | convention |
 | Developer `NS_*` quick reference, RPC guest memory inspection, physical write observer usage | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#developer-environment-variables-quick-reference) | convention |
 | Benchmark quick commands and the Speedometer baseline | [`BENCHMARKS.md`](BENCHMARKS.md#quick-commands) | convention |
 
