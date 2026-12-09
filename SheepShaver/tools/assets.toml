@@ -68,10 +68,26 @@ env = ["NS_SHEEP_ROM_NEWWORLD"]
 legacy = ["/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom"]
 size = 2763530
 md5 = "66210b4f71df8a580eb175f52b9d0f88"
+override_assets = ["rom-newworld-881"]
 acquire = """
 Extract from a NewWorld Power Mac's Mac OS ROM file (System Folder -> 'Mac OS ROM',
 version 9.0.1, 2001-12-19). An unsupported ROM is caught before mutation/launch as
 [ROM-COMPAT-ADMISSION] REFUSED. See docs/planning/newsheep/ASSETS-AND-TOOLING.md."""
+
+[assets.rom-newworld-881]
+role = "NewWorld Mac OS ROM 8.8.1 from Mac OS 9.2.2 (CPU Software 4.3) media — admitted NanoKernel v02.27 family"
+filename = "rom-newworld-8.8.1-v02.27.rom"
+# Sibling v02.27 ROM: pass via NS_SHEEP_ROM_NEWWORLD (override_assets) for ordinary boots;
+# NS_SHEEP_ROM_NEWWORLD_881 is for direct `sheep resolve` / asset lookups only.
+env = ["NS_SHEEP_ROM_NEWWORLD_881"]
+size = 2762586
+md5 = "fed4f785146d859d3c1b7fca42c07d9a"
+tier = "advanced"
+acquire = """
+Extract the `Mac OS ROM` file from Mac OS 9.2.2 (CPU Software 4.3) media with
+`sheep rom-from-media`. It carries NanoKernel v02.27 (decoded header 0xec96aeb6, decoded
+SHA-256 5a4a92ebc0d2fb65a9ff450f9a3e13fb7c6162eadf5fc873c85c83ad4d0227ee) and the same
+94,144-byte ROM-contained Trampoline as Mac OS ROM 9.0.1."""
 
 [assets.rom-newworld-921]
 role = "NewWorld Mac OS ROM from Mac OS 9.2.1 media — admitted NanoKernel v02.24 family"
@@ -95,12 +111,28 @@ md5 = "d69b40cf8fe0fa00c98c75dd41e888d4"
 # #2527: no file needs staging. Without one, the resolver reuses SheepStation's ROM cache or
 # extracts this exact identity from iso-922 (the same code `sheep rom-from-media` runs).
 derive_from = "iso-922"
+override_assets = ["rom-newworld-922-1021"]
 tier = "supported"
 acquire = """
 Nothing to do if iso-922 resolves: this ROM is extracted from the universal Mac OS 9.2.2
 installer automatically and cached (see `sheep doctor`). To pre-extract or stage it by hand,
 `sheep rom-from-media /path/to/9.2.2.iso` or `tools/rom-from-media.py`. #391 admits only
 this measured v02.28 identity and loads its matching 94,216-byte ROM-contained Trampoline."""
+
+[assets.rom-newworld-922-1021]
+role = "NewWorld Mac OS ROM 10.2.1 from MacOS9Lives 9.2.2 Unsupported G4s media — admitted NanoKernel v02.28 family"
+filename = "rom-newworld-922-10.2.1-v02.28.rom"
+# Sibling v02.28 ROM: pass via NS_SHEEP_ROM_NEWWORLD_922 (override_assets) for ordinary boots;
+# NS_SHEEP_ROM_NEWWORLD_922_1021 is for direct `sheep resolve` / asset lookups only.
+env = ["NS_SHEEP_ROM_NEWWORLD_922_1021"]
+size = 2796822
+md5 = "9dfbd3d5e43706ae44dfde03dd4ad6a0"
+tier = "advanced"
+acquire = """
+Extract the `Mac OS ROM` file from MacOS9Lives Mac OS 9.2.2 Unsupported G4s media with
+`sheep rom-from-media`. It carries NanoKernel v02.28 (decoded header 0xecb73ad5, decoded
+SHA-256 ec75f96093f4643b354879ac59ae75ab8b4e6956d1f6306e310932f49e1f0305) and the same
+94,216-byte ROM-contained Trampoline as universal v02.28."""
 
 [assets.rom-newworld-904-v0213]
 role = "Measured NewWorld ROM from Mac OS 9.0.4 media — NanoKernel v02.13 compatibility witness"

@@ -30,11 +30,19 @@ FNV_PRIME = 0x100000001B3
 MASK64 = (1 << 64) - 1
 
 # Pinned manifest rows -- mirror of trampoline_loader.h (#391 graduated admission).
-# family -> (container_md5, payload_size, payload_fnv1a64)
+# family -> (admitted_container_md5s, payload_size, payload_fnv1a64)
 MANIFEST = {
-    "v02.27": ("66210b4f71df8a580eb175f52b9d0f88", 94144, 0xD48D6AB1ECA34849),  # Mac OS ROM 9.0.1
-    "v02.24": ("f97d43821fea307578697a64b1705f8b", 94144, 0xD48D6AB1ECA34849),  # "8.4" / 9.2.1 media
-    "v02.28": ("d69b40cf8fe0fa00c98c75dd41e888d4", 94216, 0x050D80953A957ECD),  # 9.2.2 universal
+    "v02.27": (
+        ("66210b4f71df8a580eb175f52b9d0f88", "fed4f785146d859d3c1b7fca42c07d9a"),
+        94144,
+        0xD48D6AB1ECA34849,
+    ),  # Mac OS ROM 9.0.1 and 8.8.1
+    "v02.24": (("f97d43821fea307578697a64b1705f8b",), 94144, 0xD48D6AB1ECA34849),  # "8.4" / 9.2.1 media
+    "v02.28": (
+        ("d69b40cf8fe0fa00c98c75dd41e888d4", "9dfbd3d5e43706ae44dfde03dd4ad6a0"),
+        94216,
+        0x050D80953A957ECD,
+    ),  # 9.2.2 universal and MacOS9Lives 10.2.1
 }
 
 ELF_MAGIC = b"\x7fELF"
@@ -52,15 +60,15 @@ def pick_family(rom: bytes, requested: str | None) -> str:
     md5 = hashlib.md5(rom).hexdigest()
     if requested:
         row = MANIFEST.get(requested)
-        if row and row[0] != md5:
-            print(f"warning: --family {requested} expects container md5 {row[0]}, "
+        if row and md5 not in row[0]:
+            print(f"warning: --family {requested} expects container md5 in {', '.join(row[0])}, "
                   f"but this ROM is {md5}", file=sys.stderr)
         return requested
-    for fam, (cmd5, _, _) in MANIFEST.items():
-        if cmd5 == md5:
+    for fam, (cmd5s, _, _) in MANIFEST.items():
+        if md5 in cmd5s:
             return fam
-    sys.exit(f"error: ROM container md5 {md5} matches no admitted manifest row "
-             f"(known: {', '.join(f'{k}={v[0]}' for k, v in MANIFEST.items())})")
+    known = ", ".join(f"{k}={'|'.join(v[0])}" for k, v in MANIFEST.items())
+    sys.exit(f"error: ROM container md5 {md5} matches no admitted manifest row (known: {known})")
 
 
 def main() -> int:

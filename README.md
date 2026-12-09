@@ -22,8 +22,9 @@ startup ROM.
 
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
-> obtained universal Mac OS 9.2.2 installer ISO; SheepStation reads the matching ROM from the disc.
-> See the [installer media guide](docs/INSTALLER-MEDIA.md) (avoid the 2013 "MacOS9Lives" edition).
+> obtained Mac OS 9.2.2 installer ISO; SheepStation reads the matching ROM from the disc. The
+> universal Mac OS 9.2.2 install CD is the gold-standard tested image, though other admitted Mac OS
+> 9.2 ROM variants also work (see the [installer media guide](docs/INSTALLER-MEDIA.md)).
 
 ## Features
 

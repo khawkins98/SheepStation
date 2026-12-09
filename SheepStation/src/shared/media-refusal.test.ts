@@ -17,6 +17,15 @@ const NO_SPACE =
   + "0.25 GiB for logs and safe completion, but only 1.20 GiB is available. Free space or choose a smaller disk before creating this Mac.";
 const STORAGE_PROBE_ERROR =
   "Could not measure available storage for /Users/example/Library/Application Support/SheepStation/VMs: Permission denied (os error 13)";
+const ZIP_ARCHIVE =
+  "sheep rom-from-media: The selected file is a compressed ZIP archive, not a disk image. "
+  + "Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).";
+const SEVENZ_ARCHIVE =
+  "sheep rom-from-media: The selected file is a compressed 7z archive, not a disk image. "
+  + "Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).";
+const TAR_ARCHIVE =
+  "sheep rom-from-media: The selected file is a tar archive, not a disk image. "
+  + "Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).";
 
 describe("describeMediaRefusal", () => {
   it.each([
@@ -52,15 +61,15 @@ describe("describeMediaRefusal", () => {
   });
   it("names a non-9.2.2 installer in plain words and says what to choose instead", () => {
     const r = describeMediaRefusal(WRONG_ROM);
-    expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
+    expect(r.headline).toBe("This disc image is not a supported Mac OS 9.2.2 installer.");
     expect(r.guidance).toContain("universal Mac OS 9.2.2 install CD image");
-    expect(r.guidance).toContain("MacOS9Lives");
+    expect(r.guidance).toContain("unrecognized modified build");
     expect(r.linkGuide).toBe(true);
   });
 
   it("explains an admitted older ROM refused by the ordinary fresh-install flow", () => {
     const r = describeMediaRefusal("Unsupported installer ROM v02.24. Choose the universal Mac OS 9.2.2 installer with its v02.28 ROM.");
-    expect(r.headline).toBe("This disc image is not the universal Mac OS 9.2.2 installer.");
+    expect(r.headline).toBe("This disc image is not a supported Mac OS 9.2.2 installer.");
     expect(r.linkGuide).toBe(true);
     expect(r.mechanism).toContain("v02.24");
   });
@@ -69,6 +78,33 @@ describe("describeMediaRefusal", () => {
     const r = describeMediaRefusal(NOT_BOOTABLE);
     expect(r.headline).toBe("This disc image can't start a Mac by itself.");
     expect(r.guidance).toContain("once Mac OS is installed");
+  });
+
+  it.each([
+    ZIP_ARCHIVE,
+    SEVENZ_ARCHIVE,
+    "sheep rom-from-media: The selected file is a compressed RAR archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+    "sheep rom-from-media: The selected file is a compressed StuffIt archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+    "sheep rom-from-media: The selected file is a compressed StuffIt X archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+    "sheep rom-from-media: The selected file is a compressed gzip archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+    "sheep rom-from-media: The selected file is a compressed bzip2 archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+    "sheep rom-from-media: The selected file is a compressed XZ archive, not a disk image. Extract the archive first and choose the disc image inside (.iso, .toast, .cdr, or .dmg).",
+  ])("tells the user to extract a compressed archive and pick the disc image inside: %s", (raw) => {
+    const r = describeMediaRefusal(raw);
+    expect(r.headline).toBe("This file is a compressed archive, not a disc image.");
+    expect(r.guidance).toContain("Extract the archive first");
+    expect(r.guidance).toContain(".iso, .toast, .cdr or .dmg");
+    expect(r.linkGuide).toBe(true);
+    expect(r.mechanism).toBe(raw.replace(/^sheep rom-from-media:\s*/, ""));
+  });
+
+  it("tells the user to extract an uncompressed tar archive and pick the disc image inside", () => {
+    const r = describeMediaRefusal(TAR_ARCHIVE);
+    expect(r.headline).toBe("This file is an archive, not a disc image.");
+    expect(r.guidance).toContain("Extract the archive first");
+    expect(r.guidance).toContain(".iso, .toast, .cdr or .dmg");
+    expect(r.linkGuide).toBe(true);
+    expect(r.mechanism).toBe(TAR_ARCHIVE.replace(/^sheep rom-from-media:\s*/, ""));
   });
 
   it("explains a file that is not a Mac disc image at all", () => {
@@ -98,7 +134,7 @@ describe("describeMediaRefusal", () => {
 
   // The guarantee that keeps this module honest: plain words are ADDED, the mechanism is never
   // removed or rewritten -- only the CLI's own "sheep <command>:" prefix is stripped.
-  it.each([WRONG_ROM, NOT_BOOTABLE, NOT_HFS, NO_SPACE, "something nobody anticipated"])(
+  it.each([WRONG_ROM, NOT_BOOTABLE, NOT_HFS, NO_SPACE, ZIP_ARCHIVE, SEVENZ_ARCHIVE, TAR_ARCHIVE, "something nobody anticipated"])(
     "keeps the exact backend mechanism for %#",
     (raw) => {
       const r = describeMediaRefusal(raw);

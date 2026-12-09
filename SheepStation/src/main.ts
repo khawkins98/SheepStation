@@ -2907,8 +2907,10 @@ function renderWizardStep(): string {
                 <li><strong>Own the CD?</strong> In Disk Utility, choose File → New Image → Image from the CD,
                    with Format set to "DVD/CD master", then choose the resulting <code>.cdr</code> file here.</li>
                 <li><strong>Downloading a copy?</strong> Software-preservation archives often carry it as
-                   "Mac OS 9.2.2 Universal". Copies differ, so check it before use. Avoid the 2013
-                   "MacOS9Lives" edition and CDs made for one specific Mac model; they carry a different ROM.</li>
+                   "Mac OS 9.2.2 Universal" (extract any <code>.zip</code> or <code>.7z</code> download first).
+                   The universal 9.2.2 CD is the gold standard; other admitted 9.2.2 discs (such as MacOS9Lives
+                   Unsupported G4s) can also boot, while unrecognized or machine-specific builds with unsupported
+                   ROMs are refused.</li>
                 <li>You are responsible for having the right to use the software you supply.</li>
               </ul>
               <p><a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide: which image works and how to check it</a></p>

@@ -2565,6 +2565,29 @@ static void check_slice6_v0228_control(void)
 	CHECK(container == container_before);
 }
 
+static void check_slice6_v0227_881_and_v0228_adb_refusal(void)
+{
+	/* Positive: ROM 8.8.1 pairs the v02.27 NanoKernel with adb-native-completion=0x97e2. */
+	std::vector<uint8_t> rom_881 = fixture(0x31f3b8, (int16_t)-0x964, 0x97e2);
+	std::vector<uint8_t> container_27 = trampoline_elf();
+	const RomCompatibilityPlan plan_881 = rom_compat_build_stage2_slice6(
+		&rom_881[0], rom_881.size(), &container_27[0], container_27.size());
+	CHECK(plan_881.complete());
+	CHECK(plan_881.sites().size() == 88);
+	CHECK(site_named(plan_881, "adb-native-completion")->offset == 0x97e2);
+	CHECK(strcmp(fact_named(site_named(plan_881, "patch68k-default-profile"), "schema"),
+	             "v02.27") == 0);
+
+	/* Negative: v02.28 must remain pinned to adb-native-completion=0x98a2. */
+	std::vector<uint8_t> rom_28_moved = fixture_v0228();
+	memcpy(&rom_28_moved[0x97e2], &rom_28_moved[0x98a2], 10);
+	memset(&rom_28_moved[0x98a2], 0, 10);
+	std::vector<uint8_t> container_28 = trampoline_elf(0x6c08);
+	const RomCompatibilityPlan plan_28_moved = rom_compat_build_stage2_slice6(
+		&rom_28_moved[0], rom_28_moved.size(), &container_28[0], container_28.size());
+	CHECK(!plan_28_moved.complete());
+}
+
 static void check_slice6_refusals(void)
 {
 	std::vector<uint8_t> rom = fixture(0x31f3b8, (int16_t)-0x964, 0x98a2);
@@ -3469,6 +3492,7 @@ int main(void)
 	check_slice6_pinned_control();
 	check_slice6_v0224_control();
 	check_slice6_v0228_control();
+	check_slice6_v0227_881_and_v0228_adb_refusal();
 	check_slice6_refusals();
 	check_selection_policy_controls();
 	check_slice7_private_apply_three_family_controls();

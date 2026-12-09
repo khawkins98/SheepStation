@@ -2271,6 +2271,11 @@ if [[ "$TIER" == "docs" ]]; then
     :  # the docs tier builds nothing and runs no machine suite
 elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld)"; then
     _machine_assets+=("NS_TEST_TRAMP_ROM=$_tramp_rom")
+    # Match an explicit sibling override (ROM 8.8.1 via NS_SHEEP_ROM_NEWWORLD) to its own checksum.
+    _tramp_md5="$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$_tramp_rom" 2>/dev/null || true)"
+    if [[ "$_tramp_md5" == "fed4f785146d859d3c1b7fca42c07d9a" ]]; then
+        _machine_assets+=("NS_TEST_TRAMP_ROM_CHECKSUM=0xec96aeb6")
+    fi
     echo "gates.sh: machine suite asset NS_TEST_TRAMP_ROM <- sheep resolve rom-newworld: $_tramp_rom"
     if _tramp_elf="$(gates_resolve_asset "$NS_DIR/tools/sheep" trampoline-elf)"; then
         _machine_assets+=("NS_M18_ASSET=$_tramp_elf")
@@ -2281,7 +2286,12 @@ elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld)"; the
 elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld-922)" \
      && _tramp_elf="$(gates_extract_trampoline_v0228 "$NS_DIR" "$_tramp_rom" "$TMPDIR_GATES")"; then
     # The trampoline-elf asset is the v02.27 payload; never pair it with v02.28.
-    _machine_assets+=("NS_TEST_TRAMP_ROM=$_tramp_rom" "NS_TEST_TRAMP_ROM_CHECKSUM=$GATES_TRAMP_CHECKSUM_V0228"
+    _tramp_checksum="$GATES_TRAMP_CHECKSUM_V0228"
+    _tramp_md5="$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$_tramp_rom" 2>/dev/null || true)"
+    if [[ "$_tramp_md5" == "9dfbd3d5e43706ae44dfde03dd4ad6a0" ]]; then
+        _tramp_checksum="0xecb73ad5"
+    fi
+    _machine_assets+=("NS_TEST_TRAMP_ROM=$_tramp_rom" "NS_TEST_TRAMP_ROM_CHECKSUM=$_tramp_checksum"
                       "NS_M18_ASSET=$_tramp_elf")
     _machine_advisory="test_trampoline_loader: v02.27 exact-identity bind (rom-newworld, 9.0.1 ROM absent); asset-bound checks ran on v02.28 (rom-newworld-922) instead"
     echo "gates.sh: machine suite asset rom-newworld (v02.27) UNRESOLVED; rebased onto v02.28:"

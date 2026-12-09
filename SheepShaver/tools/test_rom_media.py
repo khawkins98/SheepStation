@@ -220,7 +220,8 @@ class RomMediaTests(unittest.TestCase):
 
     def test_consumer_allowlist_restricts_exact_candidates_before_cache(self):
         self.write(classic_image())
-        for name in ("rom-newworld-921", "rom-newworld", "rom-newworld-922"):
+        for name in ("rom-newworld-921", "rom-newworld", "rom-newworld-881",
+                     "rom-newworld-922", "rom-newworld-922-1021"):
             spec = assets.AssetSpec(name=name, size=len(classic.ROM_DATA),
                                     md5=hashlib.md5(classic.ROM_DATA).hexdigest())
             with self.subTest(asset=name), mock.patch.object(
@@ -310,6 +311,47 @@ class RomMediaTests(unittest.TestCase):
             with self.assertRaisesRegex(rom_media.RomMediaError, "changed during"):
                 rom_media.resolve(self.source, self.cache)
         self.assertFalse(self.cache.exists())
+
+    def test_archives_refuse_by_magic_bytes_even_when_renamed_to_iso(self):
+        tar_header = bytearray(512)
+        tar_header[0:9] = b"macos.iso"
+        tar_header[257:263] = b"ustar\x00"
+        cases = [
+            ("zip", b"PK\x03\x04" + b"\x00" * 33, "compressed ZIP archive"),
+            ("zip-empty", b"PK\x05\x06" + b"\x00" * 18, "compressed ZIP archive"),
+            ("7z", b"7z\xbc\xaf\x27\x1c" + b"\x00" * 31, "compressed 7z archive"),
+            ("rar4", b"Rar!\x1a\x07\x00" + b"\x00" * 30, "compressed RAR archive"),
+            ("rar5", b"Rar!\x1a\x07\x01\x00" + b"\x00" * 30, "compressed RAR archive"),
+            ("sit-classic", b"SIT!" + b"\x00" * 33, "compressed StuffIt archive"),
+            ("sit-v5", b"StuffIt (c)1997-2002 Aladdin" + b"\x00" * 10, "compressed StuffIt archive"),
+            ("sitx", b"StuffIt!" + b"\x00" * 30, "compressed StuffIt X archive"),
+            ("gz", b"\x1f\x8b\x08" + b"\x00" * 34, "compressed gzip archive"),
+            ("bz2", b"BZh91AY&SY" + b"\x00" * 30, "compressed bzip2 archive"),
+            ("xz", b"\xfd7zXZ\x00" + b"\x00" * 30, "compressed XZ archive"),
+            ("tar", bytes(tar_header), "tar archive"),
+        ]
+        # Name the synthetic file .iso to prove magic bytes drive the refusal.
+        renamed = self.root / "renamed.iso"
+        for label, payload, expected in cases:
+            with self.subTest(format=label):
+                renamed.write_bytes(payload)
+                with self.assertRaisesRegex(
+                        rom_media.RomMediaError,
+                        rf"The selected file is a {expected}, not a disk image\."):
+                    rom_media.resolve(renamed, self.cache)
+                self.assertFalse(self.cache.exists())
+
+    def test_udbz_dmg_with_koly_trailer_is_not_classified_as_bzip2_archive(self):
+        # A UDBZ-compressed .dmg starts with a bzip2 block but ends with a 512-byte 'koly' trailer.
+        udbz = b"BZh91AY&SY" + b"\x00" * 505 + b"koly" + b"\x00" * 508
+        self.write(udbz)
+        with self.assertRaisesRegex(rom_media.RomMediaError, "whole-sector regular disk image"):
+            rom_media.extract(self.source)
+
+    def test_non_archive_unaligned_file_keeps_whole_sector_refusal(self):
+        self.write(b"not an archive or disk image")
+        with self.assertRaisesRegex(rom_media.RomMediaError, "whole-sector regular disk image"):
+            rom_media.extract(self.source)
 
 
 if __name__ == "__main__":
