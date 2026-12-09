@@ -427,37 +427,52 @@ static void r100_artifact_log(const char *stage, uint64_t generation, char box,
 	        dirty ? dirty->w : 0, dirty ? dirty->h : 0);
 }
 
+static bool ati_frame_lifecycle_env_enabled()
+{
+	static const bool enabled = []() {
+		const char *v = getenv("NS_M18_RAGE128PS_FRAME_LIFECYCLE");
+		return v != NULL && *v != '\0' && strcmp(v, "0") != 0;
+	}();
+	return enabled;
+}
+
 static void ati_watch_manifest_surface_stage(const char *stage,
 	uint64_t generation, SDL_Surface *surface, const SDL_Rect *valid_rect)
 {
 	if (!surface || !surface->pixels) return;
-	int full_stage = -1;
-	if (!strcmp(stage, "scan-post"))
-		full_stage = NS_ATI_FRAME_FULL_SCAN_POST;
-	else if (!strcmp(stage, "present-input"))
-		full_stage = NS_ATI_FRAME_FULL_PRESENT_INPUT;
-	if (full_stage >= 0 && surface->format == SDL_PIXELFORMAT_RGBA8888) {
-		/* Stage equality is a whole-frame claim. The four points below remain a
-		 * cheap locator, but could miss corruption anywhere else in the image. */
-		uint64_t hash = NSATIFrameLifecycleHashDimensions(surface->w, surface->h);
-		for (int y = 0; y < surface->h; ++y) {
-			const uint8 *row = (const uint8 *)surface->pixels + y * surface->pitch;
-			for (int x = 0; x < surface->w; ++x) {
-				uint32 raw;
-				memcpy(&raw, row + x * 4, 4);
-				const uint32 rgb = ati_surface_rgba8888_to_argb8888(raw);
-				for (int shift = 16; shift >= 0; shift -= 8) {
-					hash ^= (uint8)(rgb >> shift);
-					hash *= UINT64_C(1099511628211);
+	/* NSATIFrameLifecycleFullStage() returns immediately when frame lifecycle
+	 * telemetry is disabled or generation == 0; gate the full-frame FNV-1a pass
+	 * here so normal 60 Hz scanout/present does not hash 1.44 MB twice per frame
+	 * only to discard the digest. */
+	if (ati_frame_lifecycle_env_enabled() && generation != 0u) {
+		int full_stage = -1;
+		if (!strcmp(stage, "scan-post"))
+			full_stage = NS_ATI_FRAME_FULL_SCAN_POST;
+		else if (!strcmp(stage, "present-input"))
+			full_stage = NS_ATI_FRAME_FULL_PRESENT_INPUT;
+		if (full_stage >= 0 && surface->format == SDL_PIXELFORMAT_RGBA8888) {
+			/* Stage equality is a whole-frame claim. The four points below remain a
+			 * cheap locator, but could miss corruption anywhere else in the image. */
+			uint64_t hash = NSATIFrameLifecycleHashDimensions(surface->w, surface->h);
+			for (int y = 0; y < surface->h; ++y) {
+				const uint8 *row = (const uint8 *)surface->pixels + y * surface->pitch;
+				for (int x = 0; x < surface->w; ++x) {
+					uint32 raw;
+					memcpy(&raw, row + x * 4, 4);
+					const uint32 rgb = ati_surface_rgba8888_to_argb8888(raw);
+					for (int shift = 16; shift >= 0; shift -= 8) {
+						hash ^= (uint8)(rgb >> shift);
+						hash *= UINT64_C(1099511628211);
+					}
 				}
 			}
+			NSATIFrameLifecycleFullStage(generation, (uint32)full_stage,
+			    (uint32)surface->w, (uint32)surface->h, hash, true);
+		} else if (full_stage >= 0) {
+			NSATIFrameLifecycleFullStage(generation, (uint32)full_stage,
+			    surface->w > 0 ? (uint32)surface->w : 0u,
+			    surface->h > 0 ? (uint32)surface->h : 0u, 0u, false);
 		}
-		NSATIFrameLifecycleFullStage(generation, (uint32)full_stage,
-		    (uint32)surface->w, (uint32)surface->h, hash, true);
-	} else if (full_stage >= 0) {
-		NSATIFrameLifecycleFullStage(generation, (uint32)full_stage,
-		    surface->w > 0 ? (uint32)surface->w : 0u,
-		    surface->h > 0 ? (uint32)surface->h : 0u, 0u, false);
 	}
 	uint32 raw[4] = {}, decoded[4] = {}, valid = 0;
 	for (unsigned i = 0; i < 4; ++i) {
@@ -1972,21 +1987,27 @@ static int present_sdl_video()
 		}
 	else
 #endif
-		if (host_surface == guest_surface && s_ati_native_scanout_active)
+		if (host_surface == guest_surface && s_ati_native_scanout_active) {
+			const int w = sdl_update_video_rect.w;
 			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				for (int x = 0; x < sdl_update_video_rect.w; ++x)
-					dstPixels[x] = ati_surface_rgba8888_to_argb8888(srcPixels[x]);
+				const uint32_t * __restrict row_src = srcPixels;
+				uint32_t * __restrict row_dst = dstPixels;
+				for (int x = 0; x < w; ++x)
+					row_dst[x] = ati_surface_rgba8888_to_argb8888(row_src[x]);
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
-		else if (host_surface == guest_surface)
+		} else if (host_surface == guest_surface) {
+			const int w = sdl_update_video_rect.w;
 			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				for (int x = 0; x < sdl_update_video_rect.w; x++)
-					dstPixels[x] = __builtin_bswap32(srcPixels[x]);
+				const uint32_t * __restrict row_src = srcPixels;
+				uint32_t * __restrict row_dst = dstPixels;
+				for (int x = 0; x < w; x++)
+					row_dst[x] = __builtin_bswap32(row_src[x]);
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
-		else
+		} else
 			for (int y = 0; y < sdl_update_video_rect.h; y++) {
 				memcpy(dstPixels, srcPixels, sdl_update_video_rect.w << 2);
 				srcPixels += host_surface->pitch >> 2;

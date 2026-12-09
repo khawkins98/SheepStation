@@ -32,6 +32,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Brush kinds this engine draws (GUI_MASTER_CNTL bits 7:4). */
 #define ATI_R128_BRUSH_MONO_FG_BG 0x0u
@@ -74,16 +75,115 @@ static inline uint32_t ati_r128_pixel_mask(uint32_t bytes_per_pixel)
 
 static inline uint32_t ati_r128_load_pixel(const uint8_t *p, uint32_t bpp)
 {
-	uint32_t v = 0u;
-	for (uint32_t i = 0u; i < bpp; ++i)
-		v = (v << 8) | p[i];
-	return v;
+	if (bpp == 4u)
+		return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+		       ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+	if (bpp == 2u)
+		return ((uint32_t)p[0] << 8) | (uint32_t)p[1];
+	return (uint32_t)p[0];
 }
 
 static inline void ati_r128_store_pixel(uint8_t *p, uint32_t bpp, uint32_t v)
 {
-	for (uint32_t i = 0u; i < bpp; ++i)
-		p[i] = (uint8_t)(v >> ((bpp - 1u - i) * 8u));
+	if (bpp == 4u) {
+		p[0] = (uint8_t)(v >> 24);
+		p[1] = (uint8_t)(v >> 16);
+		p[2] = (uint8_t)(v >> 8);
+		p[3] = (uint8_t)v;
+	} else if (bpp == 2u) {
+		p[0] = (uint8_t)(v >> 8);
+		p[1] = (uint8_t)v;
+	} else {
+		p[0] = (uint8_t)v;
+	}
+}
+
+/* Fill `count` consecutive big-endian Mac VRAM pixels at `dst` with `v`.
+ * Preserves all 8/16/32 bits of `v` using alignment-safe 64-bit / memset
+ * stores so callers never fall back to byte-at-a-time loops on solid fills. */
+static inline void ati_r128_fill_span(uint8_t *dst, uint32_t count,
+                                      uint32_t bpp, uint32_t v)
+{
+	if (bpp == 1u) {
+		memset(dst, (int)(v & 0xffu), count);
+		return;
+	}
+	if (bpp == 2u) {
+		const uint8_t hi = (uint8_t)(v >> 8);
+		const uint8_t lo = (uint8_t)v;
+		if (hi == lo) {
+			memset(dst, hi, (size_t)count * 2u);
+			return;
+		}
+		const uint8_t pat8[8] = { hi, lo, hi, lo, hi, lo, hi, lo };
+		uint64_t pat64;
+		memcpy(&pat64, pat8, 8);
+		uint32_t i = 0u;
+		for (; i + 4u <= count; i += 4u, dst += 8u)
+			memcpy(dst, &pat64, 8);
+		for (; i < count; ++i, dst += 2u) {
+			dst[0] = hi;
+			dst[1] = lo;
+		}
+		return;
+	}
+	const uint8_t b0 = (uint8_t)(v >> 24);
+	const uint8_t b1 = (uint8_t)(v >> 16);
+	const uint8_t b2 = (uint8_t)(v >> 8);
+	const uint8_t b3 = (uint8_t)v;
+	if (b0 == b1 && b1 == b2 && b2 == b3) {
+		memset(dst, b0, (size_t)count * 4u);
+		return;
+	}
+	const uint8_t pat8[8] = { b0, b1, b2, b3, b0, b1, b2, b3 };
+	uint64_t pat64;
+	uint32_t pat32;
+	memcpy(&pat64, pat8, 8);
+	memcpy(&pat32, pat8, 4);
+	uint32_t i = 0u;
+	for (; i + 2u <= count; i += 2u, dst += 8u)
+		memcpy(dst, &pat64, 8);
+	if (i < count)
+		memcpy(dst, &pat32, 4);
+}
+
+/* XOR `count` consecutive big-endian Mac VRAM pixels at `dst` with `v`. */
+static inline void ati_r128_xor_span(uint8_t *dst, uint32_t count,
+                                     uint32_t bpp, uint32_t v)
+{
+	uint8_t pat8[8];
+	if (bpp == 1u) {
+		const uint8_t b = (uint8_t)v;
+		for (unsigned k = 0u; k < 8u; ++k) pat8[k] = b;
+	} else if (bpp == 2u) {
+		const uint8_t hi = (uint8_t)(v >> 8);
+		const uint8_t lo = (uint8_t)v;
+		for (unsigned k = 0u; k < 8u; k += 2u) {
+			pat8[k] = hi;
+			pat8[k + 1u] = lo;
+		}
+	} else {
+		const uint8_t b0 = (uint8_t)(v >> 24);
+		const uint8_t b1 = (uint8_t)(v >> 16);
+		const uint8_t b2 = (uint8_t)(v >> 8);
+		const uint8_t b3 = (uint8_t)v;
+		pat8[0] = pat8[4] = b0;
+		pat8[1] = pat8[5] = b1;
+		pat8[2] = pat8[6] = b2;
+		pat8[3] = pat8[7] = b3;
+	}
+	uint64_t pat64;
+	memcpy(&pat64, pat8, 8);
+	const size_t total_bytes = (size_t)count * bpp;
+	size_t off = 0u;
+	for (; off + 8u <= total_bytes; off += 8u) {
+		uint64_t cur;
+		memcpy(&cur, dst + off, 8);
+		cur ^= pat64;
+		memcpy(dst + off, &cur, 8);
+	}
+	for (; off < total_bytes; ++off)
+		dst[off] ^= pat8[off & 7u];
 }
 
 /* RRG-G04500-C 3-178: destination compare functions describe the pixels to
@@ -143,12 +243,71 @@ static inline bool ati_r128_raster_paint(uint8_t *vram, size_t vram_size,
 		return false;
 	const uint32_t mask = ati_r128_pixel_mask(bpp);
 	const uint64_t pitch = (uint64_t)pitch_pixels * bpp;
+	uint8_t *const base = vram + offset + (uint64_t)y * pitch + (uint64_t)x * bpp;
+	if (brush->kind == ATI_R128_BRUSH_KIND_SOLID) {
+		if (rop == 0xaau)
+			return true;	/* D unchanged */
+		if (rop == 0xf0u || rop == 0x00u || rop == 0xffu || rop == 0x0fu) {
+			const uint32_t fill = rop == 0xf0u ? (brush->fg & mask)
+			    : rop == 0x00u ? 0u
+			    : rop == 0xffu ? mask
+			    : (~brush->fg) & mask;
+			const uint64_t total_pixels = (uint64_t)width * height;
+			if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+				ati_r128_fill_span(base, (uint32_t)total_pixels, bpp, fill);
+				return true;
+			}
+			for (uint32_t row = 0u; row < height; ++row)
+				ati_r128_fill_span(base + (uint64_t)row * pitch, width, bpp, fill);
+			return true;
+		}
+		if (rop == 0x5au || rop == 0x55u) {
+			const uint32_t xor_val = (rop == 0x5au ? brush->fg : mask) & mask;
+			const uint64_t total_pixels = (uint64_t)width * height;
+			if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+				ati_r128_xor_span(base, (uint32_t)total_pixels, bpp, xor_val);
+				return true;
+			}
+			for (uint32_t row = 0u; row < height; ++row)
+				ati_r128_xor_span(base + (uint64_t)row * pitch, width, bpp, xor_val);
+			return true;
+		}
+	} else if (rop == 0xf0u) {
+		/* PATCOPY with 8x8 mono brush never reads destination pixels. */
+		const uint32_t fg = brush->fg & mask;
+		const uint32_t bg = brush->bg & mask;
+		const bool leave_alone = brush->kind == ATI_R128_BRUSH_MONO_FG_LA;
+		for (uint32_t row = 0u; row < height; ++row) {
+			const uint32_t py = (y + row + brush->brush_y) & 7u;
+			const uint32_t bits = py < 4u ? brush->bitmap0 : brush->bitmap1;
+			const uint32_t row_byte = (bits >> (8u * (py & 3u))) & 0xffu;
+			uint8_t *pixel = base + (uint64_t)row * pitch;
+			if (row_byte == 0x00u) {
+				if (!leave_alone)
+					ati_r128_fill_span(pixel, width, bpp, bg);
+				continue;
+			}
+			if (row_byte == 0xffu) {
+				ati_r128_fill_span(pixel, width, bpp, fg);
+				continue;
+			}
+			for (uint32_t col = 0u; col < width; ++col, pixel += bpp) {
+				const uint32_t px = (x + col + brush->brush_x) & 7u;
+				const bool set = ((row_byte >> (brush->lsb_first ? px : 7u - px)) &
+				                  1u) != 0u;
+				if (set)
+					ati_r128_store_pixel(pixel, bpp, fg);
+				else if (!leave_alone)
+					ati_r128_store_pixel(pixel, bpp, bg);
+			}
+		}
+		return true;
+	}
 	for (uint32_t row = 0u; row < height; ++row) {
 		const uint32_t py = (y + row + brush->brush_y) & 7u;
 		const uint32_t bits = py < 4u ? brush->bitmap0 : brush->bitmap1;
 		const uint32_t row_byte = (bits >> (8u * (py & 3u))) & 0xffu;
-		uint8_t *pixel = vram + offset + (uint64_t)(y + row) * pitch +
-		    (uint64_t)x * bpp;
+		uint8_t *pixel = base + (uint64_t)row * pitch;
 		for (uint32_t col = 0u; col < width; ++col, pixel += bpp) {
 			uint32_t pat = brush->fg;
 			if (brush->kind != ATI_R128_BRUSH_KIND_SOLID) {
@@ -252,6 +411,89 @@ static inline bool ati_r128_raster_hostdata(uint8_t *vram, size_t vram_size,
 		return false;
 	const uint32_t mask = ati_r128_pixel_mask(bpp);
 	const uint64_t pitch = (uint64_t)pitch_pixels * bpp;
+	if (rop == 0xccu) {
+		if (src->type == ATI_R128_SRC_COLOR) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+			/* When swap == bpp / 2 (HOST_BIG_ENDIAN_EN at 16/32 bpp or swap=0
+			 * at 8 bpp), the host-endian swap plus big-endian VRAM store is the
+			 * identity on the raw LE byte stream of `words` for every depth. */
+			if (src->swap == bpp / 2u) {
+				const uint8_t *src_bytes = (const uint8_t *)words;
+				const size_t copy_bytes = (size_t)(right - left) * bpp;
+				for (uint32_t y = top; y < bottom; ++y) {
+					const uint64_t index0 =
+					    (uint64_t)(y - dst_y) * width + (left - dst_x);
+					uint8_t *pixel = vram + offset + (uint64_t)y * pitch +
+					    (uint64_t)left * bpp;
+					memcpy(pixel, src_bytes + index0 * bpp, copy_bytes);
+				}
+				return true;
+			}
+#endif
+			for (uint32_t y = top; y < bottom; ++y) {
+				uint8_t *pixel = vram + offset + (uint64_t)y * pitch +
+				    (uint64_t)left * bpp;
+				for (uint32_t x = left; x < right; ++x, pixel += bpp) {
+					const uint64_t index =
+					    (uint64_t)(y - dst_y) * width + (x - dst_x);
+					const uint64_t byte = index * bpp;
+					const uint32_t value = ati_r128_host_swap(
+					    words[byte / 4u], src->swap);
+					const uint32_t s = bpp == 4u ? value
+					    : (value >> ((uint32_t)(byte & 3u) * 8u)) & mask;
+					ati_r128_store_pixel(pixel, bpp, s & mask);
+				}
+			}
+			return true;
+		}
+		/* Mono SRCCOPY: expand 32-bit chunks directly without reading VRAM or
+		 * running the generic ROP3 bit loop; FG_LA leaves 0-bits untouched. */
+		const uint32_t fg = src->fg & mask;
+		const uint32_t bg = src->bg & mask;
+		const bool leave_alone = src->type == ATI_R128_SRC_MONO_FG_LA;
+		for (uint32_t y = top; y < bottom; ++y) {
+			uint64_t index = (uint64_t)(y - dst_y) * width + (left - dst_x);
+			uint8_t *pixel = vram + offset + (uint64_t)y * pitch +
+			    (uint64_t)left * bpp;
+			uint32_t rem = right - left;
+			while (rem > 0u) {
+				const uint32_t bit_in_word = (uint32_t)(index & 31u);
+				const uint32_t chunk = (32u - bit_in_word) < rem
+				    ? (32u - bit_in_word) : rem;
+				const uint32_t value = ati_r128_host_swap(
+				    words[index / 32u], src->swap);
+				if (value == 0u) {
+					if (!leave_alone)
+						ati_r128_fill_span(pixel, chunk, bpp, bg);
+					pixel += (size_t)chunk * bpp;
+					index += chunk;
+					rem -= chunk;
+					continue;
+				}
+				if (value == 0xffffffffu) {
+					ati_r128_fill_span(pixel, chunk, bpp, fg);
+					pixel += (size_t)chunk * bpp;
+					index += chunk;
+					rem -= chunk;
+					continue;
+				}
+				for (uint32_t k = 0u; k < chunk; ++k, pixel += bpp) {
+					const uint32_t bi = bit_in_word + k;
+					const uint32_t byte = (value >> ((bi >> 3) * 8u)) & 0xffu;
+					const uint32_t bit = bi & 7u;
+					const bool set = ((byte >> (src->lsb_first ? bit : 7u - bit)) &
+					                  1u) != 0u;
+					if (set)
+						ati_r128_store_pixel(pixel, bpp, fg);
+					else if (!leave_alone)
+						ati_r128_store_pixel(pixel, bpp, bg);
+				}
+				index += chunk;
+				rem -= chunk;
+			}
+		}
+		return true;
+	}
 	for (uint32_t y = top; y < bottom; ++y) {
 		uint8_t *pixel = vram + offset + (uint64_t)y * pitch + (uint64_t)left * bpp;
 		for (uint32_t x = left; x < right; ++x, pixel += bpp) {
