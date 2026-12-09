@@ -1,30 +1,24 @@
-# SheepStation public alpha: release notes and known issues
+# SheepStation v1.0.0-rc.1 release notes
 
 <!--
-**Status:** Active · **Created:** 2026-10-22 · **Owner:** the maintainer publishes each release; each known issue below links its own tracking issue
-**Why this doc exists:** one plain-language page for someone downloading the alpha: what it
-supports, how to open it, and what can still go wrong and what to do about it.
-**Retire or rewrite when:** the next release replaces the alpha. Each known issue links its
-tracking issue; when that issue closes, remove its entry here in the same PR.
+Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
+Why this doc exists: one plain-language page for someone downloading SheepStation: what it supports,
+how to open it, what can still go wrong and what to do about it.
+Rewrite when: the next release replaces rc.1. When a known issue's tracking issue closes, remove its
+row here in the same PR.
 -->
 
-> **Latest private pre-release: `v0.1.0-alpha.3`** (2026-12-02, replacing `v0.1.0-alpha.2`). The
-> download is `SiliconSheep.app` in a zip; it contains no Apple ROMs or Mac OS media.
-> - Alphas up to and including `alpha.3` shipped under the app's earlier name, **SiliconSheep**, so
->   the download, the Gatekeeper prompt and the app's menus say SiliconSheep. The next release is
->   named SheepStation ([what the names mean](GLOSSARY.md#the-project-and-its-tools)).
-> - This page is the self-contained public record of the alphas; the `alpha.3` download name,
->   sha256 and source commit are under [Details for developers](#details-for-developers). The full
->   release bodies given to invited testers are kept privately (`docs/release-drafts/`, not
->   exported).
+> **`v1.0.0-rc.1`** is SheepStation's first public release and the release candidate for 1.0.
+> Download `SheepStation-v1.0.0-rc.1-macos-arm64.zip` from
+> [GitHub Releases](https://github.com/khawkins98/sheepstation/releases), where its sha256 is
+> published. It contains no Apple ROMs or Mac OS media.
 
-This is an **alpha**: for people comfortable with a few rough edges and willing to report what
-they find. Keep backups of any Mac disk you care about.
+A release candidate is meant to be 1.0 unless testing finds a problem worth fixing first, so please
+report what you find. Keep backups of any Mac disk you care about.
 
-Alpha.1 showed that Mac OS 9.2.2 could be installed and reach the Finder in one app. Alpha.2 added
-persistent PRAM, NAT networking, pre-formatted disks, and sleep and ATI graphics fixes. Alpha.3 is
-summarised [below](#whats-new-in-v010-alpha3); what is still open is under
-[Known issues](#known-issues).
+**Coming from a SiliconSheep alpha?** The private alphas for invited testers shipped under the
+app's earlier name, SiliconSheep. SheepStation does not move their data automatically; the
+[upgrade steps](../SheepStation/README.md#upgrading-from-siliconsheep) say what to move.
 
 ## What works
 
@@ -34,8 +28,8 @@ summarised [below](#whats-new-in-v010-alpha3); what is still open is under
   usually find one: [INSTALLER-MEDIA.md](INSTALLER-MEDIA.md). SheepStation never ships Apple ROMs
   or Mac OS media.
 - **Apple silicon Macs with macOS 26.2 or later.** There is no Intel or universal build. The
-  minimum is set by the newest program bundled inside the app: on 2026-12-02 the `alpha.3` bundle
-  declared macOS 26.2 and none of its 12 bundled programs and libraries needed anything newer
+  minimum is set by the newest program bundled inside the app; release packaging pins it to macOS
+  26.2 and refuses any bundled program that needs something newer
   ([how it is checked](../SheepStation/DEVELOPMENT.md#packaging-licences-and-limits)).
 - **One self-contained app.** The emulator, its libraries, Python and the archive tools are inside
   the app, so Mac OS 9.2.2, Work Disk and Exchange Disk work without Homebrew or a source
@@ -45,7 +39,29 @@ Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) are still in the app 
 **Advanced**, but they are less tested and best effort
 ([support policy](newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy)).
 
-## What's new in v0.1.0-alpha.3
+## What's in v1.0.0-rc.1
+
+New since the alphas:
+
+- **The app is now SheepStation**, with its own data folders (see the upgrade note above).
+- **Each Mac runs in its own native macOS window** with a compact toolbar and menus, close and
+  resize confirmations, drag-and-drop for files and discs, and two-way Unicode clipboard sharing.
+  The Library window handles setup, settings, media and bug reports.
+- **Secure websites (experimental, on by default).** Netscape Navigator 4.77 and Internet Explorer 5
+  can open modern `https://` sites through SheepSSL; see
+  [Secure websites](#secure-websites-sheepssl) below.
+- **SheepStation Guest Tools.** **Insert Guest Tools** mounts a disc with a **Setup Guest Tools**
+  wizard that installs the web certificate, sets the time zone, checks the network, helps with a
+  Shared Folder and makes a system report. The app tells you when newer tools are available.
+- **Mac window titles follow the front application**, and Mac OS 9.2.2 Macs can attach extra
+  writable disks.
+- **Experimental SheepStation Ethernet adapter** in **Mac Settings → Networking**, alongside the
+  default Apple Ethernet.
+- **Release builds contain no OpenSSL** and are licensed `GPL-2.0-or-later`.
+- **Setup fixes:** clearer errors when installer media or storage access fails, and the default
+  fresh install refuses older ROM families.
+
+Also included, from the last alpha:
 
 - **Virtual Memory follows Mac OS.** With **Follow Mac OS** (the default, in **Mac Settings → Mac
   Memory**), universal Mac OS 9.2.2 at 128, 256 or 512 MB uses the setting in Mac OS's own Memory
@@ -76,48 +92,29 @@ Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) are still in the app 
 - **Less work in the JIT and disk access**, measured as fewer host instructions and cycles (see
   [Details for developers](#details-for-developers)); this is not a wall-clock speed claim.
 
-Carried forward from `alpha.1` and `alpha.2`: PRAM settings that persist, NAT networking (IE 5 can
-load HTTP pages), pre-formatted 2–32 GiB install disks, fast CD startup without the 25-second
-blinking `?`, waking from sleep, ATI 2D drawing fixes at more resolutions and colour depths, and
-the Power commands. Full details: [CHANGELOG.md](../CHANGELOG.md).
+Earlier alphas added persistent PRAM settings, Internet (NAT) networking, pre-formatted 2–32 GiB
+install disks, fast CD startup, waking from sleep, ATI 2D drawing fixes and the Power commands. Full
+history: [CHANGELOG.md](../CHANGELOG.md).
 
-## Coming next: secure websites (SheepSSL)
+## Secure websites (SheepSSL)
 
-Builds on `main` (for the release after `alpha.3`) add **SheepSSL**, which lets Netscape Navigator
-4.77 and Internet Explorer 5 on Mac OS 9.2.2 open modern `https://` sites by their normal
-addresses. Those browsers only speak SSL 3.0, which no current site accepts; SheepSSL answers them
-on your computer, connects to the real site with modern encryption, and lets macOS check the
-site's certificate. If macOS refuses it, you see a SheepStation page instead and the site gets no
-request.
-
-- **On by default.** **Mac Settings → Networking → SheepSSL secure web (experimental)** offers
-  **Automatic (default)**, **On** and **Off**, with **Internet (NAT)** networking. **Automatic** is
-  on in release builds ([#3757](https://github.com/khawkins98/NewSheep/issues/3757)), for new and
-  existing Macs, unless **Off** was saved.
-- **Install a certificate once.** With the Mac running and its CD/DVD drive empty, choose **Insert
-  Guest Tools** (the Console's **Optical Drive** menu or **Mac Settings → CD/DVD**) and open
-  **SheepStation Guest Tools** → **Secure Web Certificate** → **Install Certificate**, or open
-  `http://10.0.2.2:4430/` (`http://10.0.2.2:4430/sheepssl-ca.crt`) inside the Mac. IE5 asks for a
-  certificate password, which can be left empty.
-- **Limits.** Secure web pages (port 443) only. The padlock shows SheepStation's certificate, not
-  the site's. Many modern pages are too much for these browsers, although non-ASCII characters in
-  stylesheets are escaped so UTF-8 CSS doesn't crash Navigator 4.77
-  ([#3774](https://github.com/khawkins98/NewSheep/issues/3774)). Hostnames containing an underscore
-  (`_`) are refused at once, without retrying (`bad-host` / `io:bad-host`;
-  [#3775](https://github.com/khawkins98/NewSheep/issues/3775)).
-
-Full guide: [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
+Netscape Navigator 4.77 and Internet Explorer 5 only speak SSL 3.0, which no current site accepts. SheepSSL answers them on your
+Mac, connects to the real site with modern encryption, and lets macOS check the site's certificate.
+It works with **Internet (NAT)** networking and is **Automatic** (on) unless you choose **Off** in
+**Mac Settings → Networking**. Install the SheepStation certificate once in each browser, from
+**Insert Guest Tools** → **Secure Web Certificate**. It is experimental: secure pages on port 443
+only, the padlock shows SheepStation's certificate rather than the site's, and many modern pages are
+too much for these browsers. Full guide, limits and troubleshooting:
+[Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
 ## Opening the app the first time
 
-The alpha is signed ad hoc, not notarised with an Apple Developer ID
+`v1.0.0-rc.1` is signed ad hoc, not notarised with an Apple Developer ID
 ([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so macOS blocks the first
-double-click on a downloaded copy with **"SiliconSheep.app" Not Opened**. Click **Done**, then
-open **System Settings → Privacy & Security** and click **Open Anyway**. The full steps, and a
-Terminal alternative, are in
+double-click on a downloaded copy with **"SheepStation.app" Not Opened**. Click **Done**, then open
+**System Settings → Privacy & Security** and click **Open Anyway**. The full steps, and a Terminal
+alternative, are in
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
-For `alpha.3`, use the old name in the Terminal command:
-`xattr -dr com.apple.quarantine /Applications/SiliconSheep.app`.
 
 ## Known issues
 
@@ -125,38 +122,23 @@ For `alpha.3`, use the old name in the Terminal command:
 |---|---|---|
 | The Mac OS installer stops partway through copying with **"Problems were encountered reading the source file"** (about 3 in 100 test installs). | Quit the installer and run **Install** again. | [#2524](https://github.com/khawkins98/NewSheep/issues/2524) |
 | **Startup takes longer after a Force Stop or crash**, because Mac OS checks the disk. In testing this took 56–133 seconds to reach the Finder. | Let the disk check finish. | [#2649](https://github.com/khawkins98/NewSheep/issues/2649) |
-| **Some QuickTime movies play without sound**: those with compressed audio, such as Apple's "Sample Movie". | Uncompressed QuickTime sound and Panic Audion AIFF/MP3 playback work. A fix is planned after `alpha.3`. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
+| **Some QuickTime movies play without sound**: those with compressed audio, such as Apple's "Sample Movie". | Uncompressed QuickTime sound and Panic Audion AIFF/MP3 playback work. A fix is planned after rc.1. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Pausing a playing QuickTime sound lets up to about half a second more play.** | Nothing to do; same fix as above. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Panic Audion 3.0.2 Classic** can crash if you encode an MP3 and then open a file in the same session (an Audion bug; it happens on QEMU too). | Quit and reopen Audion between encoding and opening or playing tracks. | [#3536](https://github.com/khawkins98/NewSheep/issues/3536) |
 | macOS says the app "could not be verified" the first time you open it. | Follow [Opening the app the first time](#opening-the-app-the-first-time). Developer ID signing and Apple notarisation aren't done yet. | [#2548](https://github.com/khawkins98/NewSheep/issues/2548) |
-
 | With a **Shared Folder** connected (it is off by default), Finder may quit before you do anything, and **Shut Down** then times out after 90 seconds. Seen on a test build on 8 December; not yet confirmed fixed. | Use **Force Stop** to recover. To move files, use a **Work Disk** instead, or remove the folder in **Mac Settings → Shared Folders**. | Not yet tracked publicly ([evidence](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md#final-wrap-up-default-saved-vm-off-and-rejected-mouse-retest)) |
 
 Other limits:
 
 - **Sound recording** is not implemented.
 - **Internet (NAT)**, the default, works without extra software but cannot carry AppleTalk or
-  accept incoming connections. HTTPS sites are untested in `alpha.3`; see
-  [Coming next](#coming-next-secure-websites-sheepssl).
+  accept incoming connections.
 - **VDE networking** needs a running switch at the configured endpoint; Homebrew's `vde` package
   provides `vde_switch` if you want to run your own ([networking FAQ](FAQ.md#does-networking-work)).
 - **Display.** The ATI Rage 128 Pro's **Follow Window Size** (**Mac Settings → Display**) uses the
   modes Mac OS's ATI driver offers. For custom startup sizes or the broader mode list, choose
   **Standard Display** (Default Display). The experimental **ATI Radeon R100** option is 2D only
   and fixed at 640×480 ([details](../SheepStation/README.md#graphics-adapters-and-input)).
-
-### Still on alpha.2?
-
-In the published 2026-11-01 `v0.1.0-alpha.2` zip:
-
-- The installer can hang at **"Updating Apple hard disk drivers"**
-  ([#2626](https://github.com/khawkins98/NewSheep/issues/2626); fixed in `alpha.3` by
-  [#3245](https://github.com/khawkins98/NewSheep/issues/3245)). To work around it, reinstall with
-  **Options… → Update Apple Hard Disk Drivers** cleared.
-- Virtual Memory was not yet supported: new Macs started with **Virtual Memory Off** (under
-  `Configure → Overview → How Mac OS 9.2.2 runs`), and Mac OS's own requests for it were declined
-  unless an experimental switch was on ([glossary](GLOSSARY.md)).
-- Resizing the window by dragging needed Default Display.
 
 ## If something breaks
 
@@ -168,6 +150,7 @@ us if you needed to.
 | Virtual Memory | **Mac Settings → Mac Memory**, choose **Off** (or **On** / **Follow Mac OS**) |
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
 | ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Default Display** (**Standard Display**) |
+| Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
 | Remembered PRAM settings | **Mac Settings → PRAM**, set **Remember PRAM settings** to **Off** |
 
 ## Reporting a problem
@@ -182,7 +165,42 @@ More answers are in the [FAQ](FAQ.md).
 
 ## Details for developers
 
-**alpha.3 build.** Built from `61342f4b2a5c556062fe3dfc38a5bd41580a8c47`;
+**rc.1 build.** Built from the `v1.0.0-rc.1` tag; the zip's sha256 is on the GitHub release. Ad hoc
+signed; Developer ID signing and notarisation are deferred
+([#2548](https://github.com/khawkins98/NewSheep/issues/2548)). Packaging pins
+`MACOSX_DEPLOYMENT_TARGET=26.2` and rejects any bundled Mach-O with a newer `minos`
+([details](../SheepStation/DEVELOPMENT.md#packaging-licences-and-limits)).
+
+**Unresolved observations from launch testing (7–8 December 2026).** None has a public issue yet;
+evidence is in the [overnight report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-OVERNIGHT-STRESS-2026-12-07.md) and
+[follow-up](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md).
+
+- **Intermittent exit 133 (SIGTRAP) early in startup**, with no matching crash report; a retry
+  reached Finder. Cause unknown. Launch with the retain-to option so a recurrence keeps its logs; a
+  separately scoped debugger-controlled spawn can capture the first signal.
+- **Default Shared Folder path:** Finder quits before input and Shut Down needs Force Stop (the
+  user-facing row is in [Known issues](#known-issues)). Rebinding the `Unix` driver to the high slot
+  is not the recommended fix; a single unit-62 owner is the candidate
+  ([SHARED-FOLDER-SINGLE-OWNER](dev/SHARED-FOLDER-SINGLE-OWNER.md)).
+- **Window title** may name a background app briefly instead of the foreground one.
+- **A pasted Save filename** was ignored once (the file was saved under a content-derived name);
+  cause unresolved.
+- **The RPC dispatcher ignores ACK send/flush errors** (predates the launch work); behaviour on send
+  failure is unmeasured.
+
+**Switches for source builds.** Each turns off one change at a time; note where each must be set.
+
+| To turn off | Setting | Where to set it |
+|---|---|---|
+| Guest Virtual Memory | `NS_M18_GUEST_VM_OFF=1` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_M18_GUEST_VM_OFF=1` |
+| Ethernet card on 9.2.2 | `NS_NW_GMAC=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_NW_GMAC=0` |
+| ATI picture following the Mac's resolution | `NS_ATI_HOST_FOLLOW_GUEST=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_HOST_FOLLOW_GUEST=0` |
+| ATI 2D drawing at more resolutions and depths | `NS_ATI_2D_GENERAL=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_2D_GENERAL=0` |
+| Pre-formatted Fresh Install disk (creates a blank disk instead) | `NS_PREFORMAT_SYSTEM_DISK=0` | In the environment that **creates** the disk: the environment the app runs in, or `sheep media create --preformat-from`. It has no effect on `sheep boot`. |
+
+### From the alphas
+
+**alpha.3 build (2026-12-02, private).** Built from `61342f4b2a5c556062fe3dfc38a5bd41580a8c47`;
 `SiliconSheep-v0.1.0-alpha.3-macos-arm64.zip`, sha256
 `b202c29dccda66c8421bfe89741386c86d95a3520774c199dee4204ecdf72932`; `tools/gates.sh golden` PASS
 `6/6` stages in `10.1 min`. Ad hoc signed; Developer ID signing and notarisation deferred
@@ -228,29 +246,10 @@ no need for Homebrew `hfsutils` or system `unar` (`#3534`, `#3565`, `#3660`). ma
 - Carried forward: persistent native PRAM `#2681`; NAT Ethernet (`Internet (NAT)` + DHCP + HTTP in
   IE 5).
 
-**Switches for source builds.** Each turns off one change at a time; note where each must be set.
-
-| To turn off | Setting | Where to set it |
-|---|---|---|
-| Guest Virtual Memory | `NS_M18_GUEST_VM_OFF=1` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_M18_GUEST_VM_OFF=1` |
-| Ethernet card on 9.2.2 | `NS_NW_GMAC=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_NW_GMAC=0` |
-| ATI picture following the Mac's resolution | `NS_ATI_HOST_FOLLOW_GUEST=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_HOST_FOLLOW_GUEST=0` |
-| ATI 2D drawing at more resolutions and depths | `NS_ATI_2D_GENERAL=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_2D_GENERAL=0` |
-| Pre-formatted Fresh Install disk (creates a blank disk instead) | `NS_PREFORMAT_SYSTEM_DISK=0` | In the environment that **creates** the disk: the environment the app runs in, or `sheep media create --preformat-from`. It has no effect on `sheep boot`. |
-
-**Unresolved observations from launch testing (7–8 December 2026).** None has a public issue yet;
-evidence is in the [overnight report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-OVERNIGHT-STRESS-2026-12-07.md) and
-[follow-up](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/APP-LOCKED-SESSION-FOLLOWUP-2026-12-08.md).
-
-- **Intermittent exit 133 (SIGTRAP) early in startup**, with no matching crash report; a retry
-  reached Finder. Cause unknown. Launch with the retain-to option so a recurrence keeps its logs; a
-  separately scoped debugger-controlled spawn can capture the first signal.
-- **Default Shared Folder path:** Finder quits before input and Shut Down needs Force Stop (the
-  user-facing row is in [Known issues](#known-issues)). Rebinding the `Unix` driver to the high slot
-  is not the recommended fix; a single unit-62 owner is the candidate
-  ([SHARED-FOLDER-SINGLE-OWNER](dev/SHARED-FOLDER-SINGLE-OWNER.md)).
-- **Window title** may name a background app briefly instead of the foreground one.
-- **A pasted Save filename** was ignored once (the file was saved under a content-derived name);
-  cause unresolved.
-- **The RPC dispatcher ignores ACK send/flush errors** (predates the launch work); behaviour on send
-  failure is unmeasured.
+**alpha.2 (2026-11-01) differences.** The installer can hang at **"Updating Apple hard disk
+drivers"** ([#2626](https://github.com/khawkins98/NewSheep/issues/2626); fixed in `alpha.3` by
+[#3245](https://github.com/khawkins98/NewSheep/issues/3245)). To work around it, reinstall with
+**Options… → Update Apple Hard Disk Drivers** cleared. Virtual Memory was not yet supported: new
+Macs started with **Virtual Memory Off** (under `Configure → Overview → How Mac OS 9.2.2 runs`), and
+Mac OS's own requests for it were declined unless an experimental switch was on
+([glossary](GLOSSARY.md)). Resizing the window by dragging needed Default Display.

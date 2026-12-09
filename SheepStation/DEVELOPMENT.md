@@ -383,6 +383,19 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
 - **Styling & Accessibility** — restrained host-utility styling, labelled primary actions, 40 px
   controls, keyboard/menu navigation, ARIA roles, focus-visible styles, and responsive containment to
   `640×560` minimum.
+- **App-to-engine settings.** **Mac Memory**: Follow Mac OS writes no variable, **On** writes
+  `NS_M18_GUEST_VM_OFF=0`, **Off** writes `NS_M18_GUEST_VM_OFF=1`. **SheepSSL**: Automatic stores
+  no `sheepssl` key, so the engine default applies (on in release builds since `#3757`); On and Off
+  store `sheepssl on` / `sheepssl off`. An engine built without `--with-sheepssl` shows the setting
+  as unavailable (`pnpm build:release` builds with it). Quiet shutdown mutes host audio while the
+  Power beep is dismissed (`NS_QUIET_SHUTDOWN=0` keeps the beep; `#2560`, `#2561`).
+- **Windows and devices.** The Mac window is the `SheepStation Machine.app` helper running the
+  Native SDL3 Console (`#3816`, `#3815`; `@novnc/novnc` and the Console WebView are retired). Setup
+  Assistant 600 × 660 (min 560 × 540); Mac Settings 780 × 740 (min 700 × 460, 40-pt inventory rows).
+  ATI Rage 128 Pro Ps is PCI `1002:5046 / ATY,Rage128Ps`; Radeon R100 models `1002:5144 /
+  ATY,Rage6ag`. Legacy combined-disk Macs replace an exact known pre-`#526` generated ATA driver via
+  a verified copy-on-write clone, retiring its StartLib timeout. Host-call Ethernet measurements are
+  in the [spike report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/ETHERNET-NDRV-SPIKE.md).
 - **Work Disk HFS+ naming verification:** Verified 2026-10-09 (`f7a432875` + HFS+ repair): all 6
   packaged dialog cases passed (long-name roundtrip, colon-rename cancel, late refusal leaving image
   intact, stale-disk refusal, retained retry); host-only test does not establish Finder display

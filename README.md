@@ -59,15 +59,15 @@ Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/mace
 
 ## Install
 
-There is no public download yet: the first public build, `v1.0.0-rc.1`, is coming soon on
-[GitHub Releases](https://github.com/khawkins98/sheepstation/releases). Until then you can
-[build from source](#build). Once a build is out, download it and follow the
-[setup guide](https://khawkins98.github.io/SheepStation/setup.html).
+Download **`v1.0.0-rc.1`**, the first public release candidate, from
+[GitHub Releases](https://github.com/khawkins98/sheepstation/releases) and follow the
+[setup guide](https://khawkins98.github.io/SheepStation/setup.html). What's in it and what to
+watch for: [release notes](docs/RELEASE-NOTES.md). You can also [build from source](#build).
 
 <a id="requirements"></a>
-**Requirements:** an Apple silicon Mac running **macOS Tahoe 26.2 or later**. Pre-release builds
-are not notarized, so the first launch needs **System Settings → Privacy & Security → Open
-Anyway**. Known issues are in the [release notes](docs/ALPHA-RELEASE-NOTES.md#known-issues).
+**Requirements:** an Apple silicon Mac running **macOS Tahoe 26.2 or later**. The release
+candidate is not notarized yet, so the first launch needs **System Settings → Privacy & Security → Open
+Anyway**. Known issues are in the [release notes](docs/RELEASE-NOTES.md#known-issues).
 
 <a id="build"></a>
 <a id="standalone-sheepshaver"></a>

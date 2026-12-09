@@ -408,7 +408,7 @@ paths = ["docs/dev/FALSIFICATION-LEDGER.md"]
 dirs = ["docs/"]
 reviewed_public = [
   # docs/ root: reader-facing guides and references.
-  "docs/ALPHA-RELEASE-NOTES.md",
+  "docs/RELEASE-NOTES.md",
   "docs/ARCHITECTURE.md",
   "docs/BENCHMARKS.md",
   "docs/FAQ.md",

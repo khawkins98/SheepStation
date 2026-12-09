@@ -9,14 +9,15 @@ but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-M
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
 
-The current release and its known issues are in the [release notes](../docs/ALPHA-RELEASE-NOTES.md).
+The current release, `v1.0.0-rc.1`, and its known issues are in the
+[release notes](../docs/RELEASE-NOTES.md).
 The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.2.2 installer.
 
 ## Install and open the app
 
 A release app carries its own emulator engine, libraries and Python, so it needs no source
 checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
-[release notes](../docs/ALPHA-RELEASE-NOTES.md#what-works)). To build the app yourself, see
+[release notes](../docs/RELEASE-NOTES.md#what-works)). To build the app yourself, see
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 ### Opening a downloaded release app (Gatekeeper)
@@ -93,10 +94,9 @@ Memory**; locked while running), shown as **Follow Mac OS** on **Review Your Mac
 
 - **Follow Mac OS** (default): uses Mac OS's Memory control panel setting (starts VM on Mac OS
   9.2.2's own ROM and Coherent Memory at 128, 256, or 512 MB; stays off at 64 MB, under New
-  Classic, or with another ROM); writes no env var at launch.
-- **On**: applies the same guest-controlled policy outside the default setup; writes
-  `NS_M18_GUEST_VM_OFF=0`.
-- **Off**: keeps Virtual Memory off even if Mac OS asks for it; writes `NS_M18_GUEST_VM_OFF=1`.
+  Classic, or with another ROM).
+- **On**: lets Mac OS's Memory control panel turn it on outside the default setup too.
+- **Off**: keeps Virtual Memory off even if Mac OS asks for it.
 
 Virtual Memory uses ~11% more host instructions (measured). The choice lives in `vms.json`
 (`guest_virtual_memory`: absent = Follow Mac OS, `true` = On, `false` = Off), so **Duplicate**
@@ -301,8 +301,7 @@ no Apple ROM bytes are included in the app or repository.
   install guidance shows here only while unfinished or needing recovery). It stays open while
   other windows are active. Closing the Library while Macs run prompts to stop or stay (quitting
   does not stop supervised Macs). Use guest **Special → Shut Down** for the only clean power path.
-  Starting a Mac launches the Option B helper (`SheepStation Machine.app`) running SheepShaver's
-  Native SDL3 Console (`#3816`, `#3815`; `@novnc/novnc` and the runtime Console WebView are retired).
+  Starting a Mac opens it in its own window (the `SheepStation Machine.app` helper).
   **Open Mac** in the Library or **View > Show/Hide Emulator Window** brings the guest display forward
   without stopping the guest.
 - **Console geometry and zoom:** Each Console saves its normal frame and fullscreen choice by VM
@@ -312,11 +311,9 @@ no Apple ROM bytes are included in the app or repository.
   states reset once to the centered default. **Scale to Fit** toggles display scaling (off uses
   Actual Size with scrolling; remembered per Mac without altering Follow Window Size); **Fit
   Window** restores normal zoom and resizes the host window around the guest.
-- **New Mac & Mac Settings windows:** **New Mac** opens a 600 × 660 Setup Assistant (min 560 × 540:
-  Setup Method, installer/existing disk, Mac Name/memory/PRAM, Review Your Mac; Old World adds the
+- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, Review Your Mac; Old World adds the
   ROM page; Cancel/Close confirm before discarding and refuse to interrupt creation). **Mac
-  Settings…** opens an independent 780 × 740 per-Mac window (min 700 × 460; 40-pt inventory rows,
-  scrolling independently on smaller windows) without moving or covering its display. Left-hand
+  Settings…** opens a separate window for that Mac without moving or covering its display. Left-hand
   Setting/Value rows mirror device menus and keep a stable inventory while running (locked controls
   explain why shutdown is required; **?** buttons open contextual help; Display and Advanced use
   flat aligned groups, with disclosures only for actual optional controls): **Mac Name**, **Mac
@@ -331,10 +328,9 @@ no Apple ROM bytes are included in the app or repository.
   installer VMs own a writable `system.dsk` separate from the read-only optical ISO, legacy
   combined-disk VMs keep `combined.dsk` as ATA device 0 (plus runtime optical device 1), and
   OldWorld CD-ROM selection stays stopped-only. **Import** in Library imports SheepShaver prefs
-  (import system disks via **New Mac**). On first launch, legacy combined-disk VMs also check for an
-  exact known pre-[#526](https://github.com/khawkins98/NewSheep/issues/526) NewSheep-generated ATA driver and atomically stage the current driver via a
-  verified copy-on-write clone (retiring the generated-driver StartLib timeout without modifying
-  arbitrary or Apple media).
+  (import system disks via **New Mac**). On first launch, older combined-disk Macs that
+  carry an outdated SheepStation-generated disk driver get the current driver through a verified
+  copy, so they no longer stall at startup; other and Apple disks are left untouched.
 - **Disk management:** APFS `clonefile` backup, duplicate, resize, add, and remove.
 - **Shared Folders and clipboard:** one stopped-only host directory exposed as `Unix` (off by
   default). **Clipboard Sharing** in **Shared Folders** (`noclipboard`) is bidirectional and
@@ -412,8 +408,7 @@ Sound disables the chime. The pane links to an
 historical context ([startup-chime history video](https://www.youtube.com/watch?v=eMe9C4W8fVM) and
 [Jim Reekes's account](https://reekes.net/sosumi-story-mac-startup-sound/), neither a download or
 licensing source). There is no shutdown sound: SheepShaver mutes host audio while dismissing Mac OS
-9's ADB Power confirmation beep without altering guest prefs (`NS_QUIET_SHUTDOWN=0` keeps the beep;
-[#2560](https://github.com/khawkins98/NewSheep/issues/2560), [#2561](https://github.com/khawkins98/NewSheep/issues/2561)).
+9's Power confirmation beep, without changing the Mac's own sound settings.
 
 ### Networking and AppleTalk
 
@@ -426,8 +421,7 @@ To change adapters, shut down the guest and open **Mac Settings → Networking �
 **SheepStation host-call Ethernet (experimental)** is available on Coherent 9.2.2 Macs with
 separate storage and automatic ROM v02.28. Switching adapters preserves the connection choice,
 including **None** or **VDE Bridge**. Existing Macs without a saved connection receive NAT on launch.
-See the [Ethernet setup and troubleshooting steps](../SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet)
-or the [host-call driver test results](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/ETHERNET-NDRV-SPIKE.md).
+See the [Ethernet setup and troubleshooting steps](../SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
 
 **VDE Bridge** needs a running VDE switch at the configured endpoint; the app ships only the VDE
 client library. Homebrew's `vde` package provides `vde_switch` if you want to run your own
@@ -439,28 +433,18 @@ while keeping Open Transport and TCP/IP active). Choose **Compatible (AppleTalk/
 physical networks needing router discovery; older/imported VMs keep compatible when unset, and
 explicit choices persist across migration.
 
-**SheepSSL secure web (experimental)** in `Mac Settings → Networking` lets classic browsers open
-`https://` pages (port 443 only) through a host bridge in Internet (NAT); macOS checks each site's
-certificate. It is per Mac: **Automatic (default)**, **On** or **Off**. Automatic stores no
-`sheepssl` key, so the engine's default applies (`Automatic: currently on` in release builds since
-`#3757`, reaching both new and existing Macs unless **Off** was saved), and the text under the
-setting reports it. On and Off store `sheepssl on` /
-`sheepssl off`. A change takes effect at the next start. Each classic browser needs the SheepStation
-certificate installed once: start the Mac and use **Insert Guest Tools** (see
-[Guest Tools](#guest-tools)), or open `http://10.0.2.2:4430/` (or
-`http://10.0.2.2:4430/sheepssl-ca.crt`) inside the Mac. With **None** or **VDE Bridge** the
-setting is disabled and its saved choice kept; with an engine built without `--with-sheepssl` it
-reads as unavailable (release builds via `pnpm build:release` ship an engine built with it).
-How to install the certificate in
-Navigator and IE5, what a refused site looks like, the limits (including bridged CSS compatibility
-`#3774` and refused underscore hostnames `#3775`), and troubleshooting are in the handbook's
+**SheepSSL secure web (experimental)** in `Mac Settings → Networking` lets Netscape and IE5 open
+`https://` pages through Internet (NAT). It is per Mac: **Automatic** (on, the default), **On** or
+**Off**, and a change takes effect at the next start; with **None** or **VDE Bridge** it is
+unavailable. Each browser needs the SheepStation certificate installed once, from **Insert Guest
+Tools** (see [Guest Tools](#guest-tools)). Setup, limits and troubleshooting are in the handbook's
 [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
 ### Graphics adapters and input
 
 - **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:
   - **ATI Rage 128 Pro Ps** (`ati_graphics`, default for 9.2.2; sole 3D-capable option): exposes
-    `1002:5046 / ATY,Rage128Ps` using stock Mac OS 9.2.2 ATI drivers (no separate NDRV needed).
+    an ATI Rage 128 Pro that Mac OS 9.2.2's own ATI drivers support (nothing extra to install).
     Existing NewWorld VMs migrate once to this default unless R100 was already selected; an explicit
     choice afterward persists. Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal
     when available, combining compatible draws with per-draw CPU fallback) or **CPU only** (Linux
@@ -473,8 +457,8 @@ Navigator and IE5, what a refused site looks like, the limits (including bridged
     stock ATI software. Arbitrary custom modes and the independent **Available Resolutions**
     setting (whether Mac OS Monitors sees the full host-fitting catalogue or the startup-size-capped
     list) belong to Default Display.
-  - **ATI Radeon R100 / Radeon 7200** (`r100_graphics`, experimental, 2D only): models Apple OEM
-    `1002:5144 / ATY,Rage6ag`, requires a user-supplied extracted `ATY,Rage6ag` NDRV, stays fixed at
+  - **ATI Radeon R100 / Radeon 7200** (`r100_graphics`, experimental, 2D only): models Apple's OEM
+    Radeon 7200, requires a user-supplied extracted `ATY,Rage6ag` driver, stays fixed at
     `640x480`, and can still leave incomplete repaints or enter a driver wait after unsupported work.
 - **Follow Window Size & SDL3 sizing:** With **Follow Window Size** enabled (default on new managed
   9.2.2 Rage128Ps VMs; existing stored choices survive migration, absent pref remains Off; supported

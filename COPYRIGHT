@@ -15,6 +15,14 @@ and linked together with that GPL code into a single combined work, so the
 project as a whole - including the JIT and all additions made in this fork - is
 a combined/derivative work distributed under the same GPLv2-or-later terms.
 
+Trademarks: "SheepStation" and the SheepStation logo are trademarks of Ken
+Hawkins. The GPL covers the code, not the name: if you distribute a modified
+version, please give it a different name so it is not mistaken for official
+SheepStation releases. This is a trademark request, not an additional condition
+on the GPL licence. SheepStation is an independent project, not affiliated with
+or endorsed by Apple Inc. or the original SheepShaver authors and maintainers.
+Mac OS and Macintosh are trademarks of Apple Inc.
+
 Copyright holders (non-exhaustive; the per-file headers and git history are the
 authoritative record):
 

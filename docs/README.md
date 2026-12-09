@@ -16,7 +16,7 @@ records and evidence ledgers live in the private development archive, which is s
 >   [user handbook](../SheepShaver/docs/USER-HANDBOOK.md).
 > - **"What do I need to install?"** → [`GETTING-STARTED.md`](GETTING-STARTED.md); the 9.2.2
 >   installer itself is on [`INSTALLER-MEDIA.md`](INSTALLER-MEDIA.md).
-> - **"What is in the current alpha / known issues?"** → [`ALPHA-RELEASE-NOTES.md`](ALPHA-RELEASE-NOTES.md) and [`FAQ.md`](FAQ.md).
+> - **"What is in the current release / known issues?"** → [`RELEASE-NOTES.md`](RELEASE-NOTES.md) and [`FAQ.md`](FAQ.md).
 > - **"What does NewSheep / v02.28 / NewWorld / golden / UNMEASURED mean?"** → [`GLOSSARY.md`](GLOSSARY.md).
 > - **"Why is it built this way?"** → [`ARCHITECTURE.md`](ARCHITECTURE.md).
 > - **"How do I contribute?"** → [`../CONTRIBUTING.md`](../CONTRIBUTING.md); agents also read
@@ -43,7 +43,7 @@ records and evidence ledgers live in the private development archive, which is s
 |---|---|
 | [`GETTING-STARTED.md`](GETTING-STARTED.md) | What each tier needs (build/offline, supported 9.2.2, `make e2e`/golden, advanced/maintainer) and the commands; the toolchain and [`../Brewfile`](../Brewfile). |
 | [`INSTALLER-MEDIA.md`](INSTALLER-MEDIA.md) | The accepted universal Mac OS 9.2.2 installer: identity, how `sheep doctor` and SheepStation verify it, where it is commonly found, imaging your own CD. |
-| [`ALPHA-RELEASE-NOTES.md`](ALPHA-RELEASE-NOTES.md) | For people downloading the SheepStation alpha: what works, what's new, opening the ad-hoc-signed app, known issues, and a details-for-developers appendix. |
+| [`RELEASE-NOTES.md`](RELEASE-NOTES.md) | Release notes for the current release (`v1.0.0-rc.1`): what works, what's new, SheepSSL, opening the ad-hoc-signed app, known issues, and a details-for-developers appendix with alpha history. |
 | [`FAQ.md`](FAQ.md) | User-facing questions about running SheepStation. |
 | [`GLOSSARY.md`](GLOSSARY.md) | Plain-language meanings of the project's shorthand; deeper internals terms are in [`newworld-boot/glossary-and-sources.md`](newworld-boot/glossary-and-sources.md). |
 | [`POSITIONING.md`](POSITIONING.md) | Where this project sits relative to other Classic Mac emulators, and what it is deliberately not trying to be. |
@@ -125,7 +125,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | What each e2e gate proves | [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md) | convention |
 | Measured performance / workload campaign results | The owning issue or PR; standing numbers and method in [`BENCHMARKS.md`](BENCHMARKS.md); campaigns before the public import in the [private archive](#private-development-archive) | convention |
 | What shipped, and when | [`../CHANGELOG.md`](../CHANGELOG.md) | convention |
-| User-facing known issues in the current alpha | [`ALPHA-RELEASE-NOTES.md`](ALPHA-RELEASE-NOTES.md) | convention |
+| User-facing known issues in the current release | [`RELEASE-NOTES.md`](RELEASE-NOTES.md) | convention |
 | SheepStation's runtime architecture and relationship to upstream SheepShaver | [`ARCHITECTURE.md`](ARCHITECTURE.md) | convention |
 | The thin-layer design principle and which CPU contracts are SheepShaver's design versus removal candidates | [`ARCHITECTURE.md`](ARCHITECTURE.md#design-principle-as-thin-as-necessary) | convention |
 | Guest Virtual Memory policy (who decides VM on or off) | [`ARCHITECTURE.md`](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) | convention |

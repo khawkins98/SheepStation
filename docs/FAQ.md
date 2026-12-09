@@ -410,24 +410,16 @@ the local-server test is `make -C SheepShaver e2e-net-fetch-922`
 ### Can the Mac's web browsers open https:// sites?
 
 Yes, through **SheepSSL**, in Netscape Navigator 4.77 and Internet Explorer 5 on Mac OS 9.2.2.
-Those browsers only speak SSL 3.0, which no modern site accepts, so SheepSSL answers them on your
-computer, makes its own modern connection to the site, and lets macOS check the site's
-certificate. You type the normal `https://` address.
+Those browsers only speak SSL 3.0, which no modern site accepts, so SheepSSL connects to the site
+for them and lets macOS check its certificate. You type the normal `https://` address.
 
-- **It's on by default.** **Mac Settings → Networking → SheepSSL secure web (experimental)** offers
-  **Automatic (default)**, **On** and **Off**; **Automatic** is on in release builds, for new and
-  existing Macs, unless you choose **Off**. It needs **Internet (NAT)** networking.
-- **Install the certificate once per browser.** With the Mac running and its CD/DVD drive empty,
-  choose **Insert Guest Tools** (Mac window **Devices → Optical Drive** menu or toolbar, or **Mac
-  Settings → CD/DVD**), open **SheepStation Guest Tools** → **Secure Web Certificate**, and
-  double-click **Install Certificate**. Or open `http://10.0.2.2:4430/` (or
-  `http://10.0.2.2:4430/sheepssl-ca.crt`) inside the Mac and follow the steps.
-- Plain `http://` sites are unaffected.
+- **It's on by default** with **Internet (NAT)** networking (**Mac Settings → Networking**).
+- **Install the certificate once per browser:** **Insert Guest Tools**, then open **Secure Web
+  Certificate** and double-click **Install Certificate**.
+- It is experimental: many modern pages still won't look right in browsers this old, and only
+  secure web pages are covered, not secure mail.
 
-Limits: many modern pages still won't look right in browsers this old (SheepSSL does escape
-non-ASCII characters in stylesheets so UTF-8 CSS doesn't crash Navigator 4.77). Only secure web
-pages (port 443) are covered, not secure mail. Hostnames containing an underscore (`_`) are
-refused (`bad-host` / `io:bad-host`, no retry). Full guide:
+Step-by-step setup, every limit and troubleshooting:
 [Secure websites (SheepSSL)](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
 ### Why does Internet Explorer keep asking for a certificate password?
