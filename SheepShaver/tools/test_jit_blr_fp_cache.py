@@ -64,6 +64,8 @@ EXEMPT = {
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_xlate_fast_hit:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_stage6_edp_edge_tail:ns_edp_stage6_reject_span": NO_RETURN,
+    "emit_xl_legacy_stub:ns_edp_stage6_reject_span": NO_RETURN,
+    "emit_xl_legacy_stub_call:s_xl_legacy_stub": "JIT leaf stub using only x9/x10/x11/x16/x17 and returning by RET without calling C",
     "emit_wp4_native_complete:wp4_native_completed": "full bank save/restore around the call",
     "emit_routing_call:fn": "saves and restores x0-x30, NZCV, FPCR/FPSR and q0-q31",
     "emit_input_edge_trace:jit_input_edge_capture": "chain exit, after the flush",

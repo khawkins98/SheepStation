@@ -5977,6 +5977,61 @@ static inline int ppc_op_xlate_mem_weight(uint32_t op)
 	}
 	return 0;
 }
+/* #15: out-of-line legacy base selection stub (NS_JIT_XLATE_OOL_LEGACY, default ON, =0 opts out).
+ * On Coherent Memory XLATE fast-hit sites, the legacy fallback (VM shadow check + EDP redirect +
+ * Stage 6 edge tail) is cold on DR=1 translated hits yet emitted ~298.7 B inline per site.
+ * Move it into one pure-AArch64 leaf stub laid once per code-cache generation (s_xl_legacy_stub),
+ * called with BL (+/-128 MiB) or ADRP+ADD+BLR / imm64+BLR fallback.
+ * CONTRACT: entry expects X9 = saved NZCV, X16 = zero-extended 32-bit EA,
+ * W17 = width | (lane << 8) | (edp_armed << 10) | (stage6 << 11), X19 = RMEMBASE, X20 = RSTATE.
+ * Exit sets X10 = selected base, restores NZCV from X9, and clobbers only X9/X10/X11/X16/X17
+ * (preserves X0..X8, W12/RSHADOW_MSR, X13..X15, X18..X29, Q0..Q31, FPSR, FPCR; caller saves X30).
+ * NOT used when diagnostic/legacy lanes (shadow_census, shadow_jit_probe, S1, FMC) are armed or
+ * outside fast_hit (overlay and non-XLATE paths stay unchanged). */
+#ifndef NS_JIT_XLATE_OOL_LEGACY_DEFAULT
+#define NS_JIT_XLATE_OOL_LEGACY_DEFAULT 1
+#endif
+static int s_xl_ool_legacy = -1;
+static int s_xl_ool_legacy_force_far = 0; /* fixture-only: 1=force ADRP+ADD+BLR, 2=force imm64+BLR */
+static uint32_t *s_xl_legacy_stub = NULL;
+static uint64_t s_xl_legacy_stub_words = 0;
+static uint64_t s_xl_ool_legacy_sites = 0, s_xl_ool_legacy_bl = 0,
+                s_xl_ool_legacy_blr = 0, s_xl_ool_legacy_refused = 0;
+static inline bool ns_xl_ool_legacy_enabled(void)
+{
+	if (__builtin_expect(s_xl_ool_legacy < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_OOL_LEGACY");
+		s_xl_ool_legacy = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_OOL_LEGACY_DEFAULT;
+		fprintf(stderr, "[XL-OOL-LEGACY] armed=%d (NS_JIT_XLATE_OOL_LEGACY, #15; %s)\n",
+		        s_xl_ool_legacy, (e && *e) ? "env" : "default");
+	}
+	return s_xl_ool_legacy == 1;
+}
+static void emit_xl_legacy_stub(void);
+static void emit_xl_legacy_stub_call(void)
+{
+	const int64_t off = (int64_t)((uint8_t *)s_xl_legacy_stub - (uint8_t *)jit_code_ptr);
+	if (__builtin_expect(s_xl_ool_legacy_force_far == 0, 1) &&
+	    off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+		emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_legacy_stub */
+		++s_xl_ool_legacy_bl;
+		return;
+	}
+	const uintptr_t target = (uintptr_t)s_xl_legacy_stub;
+	const int64_t page_delta = (int64_t)(target >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+	if (__builtin_expect(s_xl_ool_legacy_force_far != 2, 1) &&
+	    page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+		const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+		emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | RSHADOW_BASE); /* ADRP X10,stub@page */
+		const uint32_t pageoff = (uint32_t)(target & 0xfffu);
+		if (pageoff != 0)
+			emit32(0x91000000u | (pageoff << 10) | (RSHADOW_BASE << 5) | RSHADOW_BASE); /* ADD X10,X10,#off */
+	} else {
+		emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)s_xl_legacy_stub);
+	}
+	emit32(0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+	++s_xl_ool_legacy_blr;
+}
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 static inline bool ns_xl_overlay_forced_slow(int ea_reg, uint32_t width)
 {
@@ -6234,8 +6289,17 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	/* B-prime: the XLATE overlay (above).  Its legacy branches land on the code below. */
 	uint32_t *xl_done = NULL, *xl_dr0 = NULL, *xl_keep = NULL, *xl_legacy = NULL;
+	bool ool_legacy = false;
 	if (fast_hit) {
 		xl_legacy = jit_code_ptr;
+		if (ns_xl_ool_legacy_enabled()) {
+			if (s_xl_legacy_stub != NULL && !shadow_census && !shadow_jit_probe &&
+			    ns_s1_jit_mode == 0 && ns_fl_jit_armed == 0) {
+				ool_legacy = true;
+			} else {
+				++s_xl_ool_legacy_refused;
+			}
+		}
 	} else if (__builtin_expect(s_xl_jit_emit, false)) {
 		++s_xlfh_overlay_sites;
 		uint32_t *xl_start = jit_code_ptr;
@@ -6254,6 +6318,20 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 			*s_xl_aperture_branch = 0xB4000000u | RSHADOW_BASE |
 			    ((((uint32_t)((uint8_t *)legacy - (uint8_t *)s_xl_aperture_branch) >> 2) & 0x7ffffu) << 5);
 	}
+	if (ool_legacy) {
+		const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+		const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+		const uint32_t stage6 = (edp_on && ns_edp_stage6_armed && width > 1u) ? 1u : 0u;
+		const uint32_t desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) | (stage6 << 11);
+		if (edp_on)
+			ns_edp_redirect_jit_emitted++;
+		emit32(0xF81F0FFEu);                                       /* STR X30,[SP,#-16]! */
+		emit32(0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);      /* MOV W16,Wea */
+		emit32(0x52800000u | (desc << 5) | 17u);                   /* MOVZ W17,#desc */
+		emit_xl_legacy_stub_call();
+		emit32(0xF84107FEu);                                       /* LDR X30,[SP],#16 */
+		++s_xl_ool_legacy_sites;
+	} else {
 #endif
 	emit_load_imm64(RSHADOW_TMP,
 	        (uint64_t)(uintptr_t)&ns_m18_vm_shadow_active_flag);
@@ -6419,6 +6497,7 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 	 * unarmed translation emits nothing here (byte-identical; NS_JIT_EMIT_DIGEST). */
 	if (__builtin_expect(ns_fl_jit_armed != 0, false))
 		emit_fmc_jit_lane(ea_reg, width, store);
+	} /* end !ool_legacy */
 	if (xl_done)
 		*xl_done = 0x14000000u | ((uint32_t)(jit_code_ptr - xl_done) & 0x03ffffffu);
 	for (int i = 0; i < 3; ++i)   /* #3174 WP6: hit + served B done (+[2] DR=0 compact) */
@@ -11026,6 +11105,133 @@ static void emit_ilk_ram_stub(void)
 	s_ilk_ram_ir0_laid = ir0;
 	jit_ilk_ram_ir0_policy(ir0, s_ilk_ram_ir0_why);
 	(void)jit_indirect_lookup_ram_bcctr_enabled();
+}
+static_assert(sizeof(ns_edp_redirect_count[0]) == 16,
+              "s_xl_legacy_stub indexes ns_edp_redirect_count with LSL #4");
+static void emit_xl_legacy_load_global(int rd, const void *addr)
+{
+	const uintptr_t target = (uintptr_t)addr;
+	const int64_t page_delta = (int64_t)(target >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+	if (page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+		const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+		emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | (uint32_t)rd); /* ADRP Xrd,page */
+		const uint32_t pageoff = (uint32_t)(target & 0xfffu);
+		if (pageoff != 0)
+			emit32(0x91000000u | (pageoff << 10) | ((uint32_t)rd << 5) | (uint32_t)rd); /* ADD Xrd,Xrd,#off */
+	} else {
+		emit_load_imm64(rd, (uint64_t)target);
+	}
+}
+/* Lay the shared out-of-line legacy base-selection stub at jit_cache_wp (code-cache start,
+ * right after emit_ilk_ram_stub).  Pure AArch64 leaf stub: uses only X9/X10/X11/X16/X17,
+ * restores NZCV from X9, and returns X10 = selected base (no C call except the fatal
+ * [[noreturn]] ns_edp_stage6_reject_span). */
+static void emit_xl_legacy_stub(void)
+{
+	s_xl_legacy_stub = NULL;
+	s_xl_legacy_stub_words = 0;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 512)
+		return;
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto off14 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x3fffu) << 5;
+	};
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+
+	/* 1. VM shadow selection (exact match to emit_shadow_base inline predicate). */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_active_flag);
+	emit32(0xB9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR W11,[X11] */
+	uint32_t *inactive = jit_code_ptr; emit32(0);                              /* CBZ W11,fallback */
+	emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP); /* LDR W11,[RSTATE,#MSR] */
+	uint32_t *dr0 = jit_code_ptr; emit32(0);                                   /* TBZ W11,#4,fallback */
+	emit32(0x12001C00u | (17u << 5) | RSHADOW_BASE);                           /* AND W10,W17,#0xff (width) */
+	emit32(0x8B000000u | (RSHADOW_BASE << 16) | (16u << 5) | RSHADOW_BASE);    /* ADD X10,X16,X10 (ea+w) */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_geometry);
+	emit32(0xB9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR W11,[geom+0] (ea) */
+	emit32(0xEB00001Fu | (RSHADOW_TMP << 16) | (RSHADOW_BASE << 5));           /* CMP X10,X11 */
+	uint32_t *below = jit_code_ptr; emit32(0);                                 /* B.LS fallback */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_geometry);
+	emit32(0xB9400000u | (3u << 10) | (RSHADOW_TMP << 5) | RSHADOW_TMP);       /* LDR W11,[geom+12] (union_end) */
+	emit32(0x6B00001Fu | (RSHADOW_TMP << 16) | (16u << 5));                    /* CMP W16,W11 */
+	uint32_t *above = jit_code_ptr; emit32(0);                                 /* B.HS fallback */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_natmem_emu_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_BASE);                   /* LDR X10,[X11] */
+	uint32_t *selected = jit_code_ptr; emit32(0);                              /* B after_shadow */
+
+	uint32_t *fallback = jit_code_ptr;
+	emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                     /* MOV X10,X19 */
+
+	/* 2. W-J EDP redirect + Stage 6 edge-crossing reject (when bit 10 of W17 is set). */
+	uint32_t *after_shadow = jit_code_ptr;
+	uint32_t *edp_off = jit_code_ptr; emit32(0);                               /* TBZ W17,#10,done_restore */
+	emit_load_imm32(RSHADOW_TMP, (int32_t)NS_EDP_REDIRECT_FORGE_EDP);
+	emit32(0x4B000000u | (RSHADOW_TMP << 16) | (16u << 5) | RSHADOW_TMP);      /* SUB W11,W16,W11 */
+	/* 64-bit unsigned (uint32_t)(ea - 0x68fff000) + width <= 0x1000 iff in [0, 0x1000 - width]. */
+	emit32(0x8B200000u | (17u << 16) | (RSHADOW_TMP << 5) | RSHADOW_TMP);      /* ADD X11,X11,W17,UXTB */
+	emit32(0xF140041Fu | (RSHADOW_TMP << 5));                                  /* CMP X11,#0x1000 */
+	uint32_t *edp_outside = jit_code_ptr; emit32(0);                           /* B.HI outside */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_edp_redirect_jit_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR X11,[X11] */
+	uint32_t *edp_inactive = jit_code_ptr; emit32(0);                          /* CBZ X11,done_restore */
+	emit32(0xAA0003E0u | (RSHADOW_TMP << 16) | RSHADOW_BASE);                  /* MOV X10,X11 */
+	emit32(0xD51B4200u | RSHADOW_NZCV);                                        /* MSR NZCV,X9 */
+	emit32(0x53082400u | (17u << 5) | 17u);                                    /* UBFX W17,W17,#8,#2 (lane) */
+	emit_xl_legacy_load_global(RSHADOW_TMP,
+	        (const void *)&ns_edp_redirect_count[NS_EDP_REDIRECT_W_J_LEGACY_NATMEM][0]);
+	emit32(0x8B000000u | (17u << 16) | (4u << 10) | (RSHADOW_TMP << 5) | RSHADOW_TMP); /* ADD X11,X11,X17,LSL #4 */
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_NZCV);                   /* LDR X9,[X11] */
+	emit32(0x91000400u | (RSHADOW_NZCV << 5) | RSHADOW_NZCV);                  /* ADD X9,X9,#1 */
+	emit32(0xF9000000u | (RSHADOW_TMP << 5) | RSHADOW_NZCV);                   /* STR X9,[X11] */
+	a64_ret();
+
+	/* outside: Stage 6 edge-crossing check (exact match to emit_stage6_edp_edge_tail). */
+	uint32_t *outside = jit_code_ptr;
+	uint32_t *no_stage6 = jit_code_ptr; emit32(0);                             /* TBZ W17,#11,done_restore */
+	emit32(0x12001C00u | (17u << 5) | 17u);                                    /* AND W17,W17,#0xff (width) */
+	emit32(0x51000400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* SUB W11,W11,#1 */
+	emit32(0x7140041Fu | (RSHADOW_TMP << 5));                                  /* CMP W11,#0x1000 */
+	uint32_t *lower_edge = jit_code_ptr; emit32(0);                            /* B.CC edp_reject */
+	emit32(0x51400400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* SUB W11,W11,#0x1000 */
+	emit32(0x11000400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* ADD W11,W11,#1 */
+	emit32(0x6B00001Fu | (17u << 16) | (RSHADOW_TMP << 5));                    /* CMP W11,W17 */
+	uint32_t *not_crossing = jit_code_ptr; emit32(0);                          /* B.CS done_restore */
+	uint32_t *edp_reject = jit_code_ptr;
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_edp_redirect_jit_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR X11,[X11] */
+	uint32_t *reject_inactive = jit_code_ptr; emit32(0);                       /* CBZ X11,done_restore */
+	emit32(0x2A0003E0u | (16u << 16) | 0u);                                    /* MOV W0,W16 (ea) */
+	emit32(0x2A0003E0u | (17u << 16) | 1u);                                    /* MOV W1,W17 (width) */
+	emit_load_imm64(RSHADOW_TMP, (uint64_t)(uintptr_t)&ns_edp_stage6_reject_span);
+	emit32(0xD63F0000u | (RSHADOW_TMP << 5));                                  /* BLR X11 (never returns) */
+
+	uint32_t *done_restore = jit_code_ptr;
+	emit32(0xD51B4200u | RSHADOW_NZCV);                                        /* MSR NZCV,X9 */
+	a64_ret();
+
+	*inactive        = 0x34000000u | off19(inactive, fallback) | RSHADOW_TMP;
+	*dr0             = 0x36000000u | (4u << 19) | off14(dr0, fallback) | RSHADOW_TMP;
+	*below           = 0x54000000u | off19(below, fallback) | A64_CC_LS;
+	*above           = 0x54000000u | off19(above, fallback) | A64_CC_CS;
+	*selected        = 0x14000000u | ((uint32_t)(after_shadow - selected) & 0x03ffffffu);
+	*edp_off         = 0x36000000u | (10u << 19) | off14(edp_off, done_restore) | 17u;
+	*edp_outside     = 0x54000000u | off19(edp_outside, outside) | A64_CC_HI;
+	*edp_inactive    = 0xB4000000u | off19(edp_inactive, done_restore) | RSHADOW_TMP;
+	*no_stage6       = 0x36000000u | (11u << 19) | off14(no_stage6, done_restore) | 17u;
+	*lower_edge      = 0x54000000u | off19(lower_edge, edp_reject) | A64_CC_CC;
+	*not_crossing    = 0x54000000u | off19(not_crossing, done_restore) | A64_CC_CS;
+	*reject_inactive = 0xB4000000u | off19(reject_inactive, done_restore) | RSHADOW_TMP;
+
+	s_xl_legacy_stub_words = (uint64_t)(jit_code_ptr - stub);
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF03u);
+	jit_cache_flush(stub, s_xl_legacy_stub_words * 4u);
+	jit_cache_end_write(stub, s_xl_legacy_stub_words * 4u);
+	s_xl_legacy_stub = stub;
 }
 /* Compile-time: may this stage-2 bclr site (already admitted by jit_indirect_lookup_site_ok)
  * call the RAM stub?  Counts one refusal reason per refused site. */
@@ -20580,6 +20786,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	emit_ilk_ram_stub();   /* #2927 C4 stage 4: after the thunk, before any block compile */
+	emit_xl_legacy_stub(); /* #15: shared out-of-line legacy base-selection stub */
 #endif
 	atexit(jit_report_misses);
 	return true;
@@ -20770,6 +20977,10 @@ void ppc_jit_aarch64_exit(void)
 		mmio_site_registry_drop("exit");
 		mmio_thunk_entry = NULL;
 		n_mmio_thunks = 0;
+#endif
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		s_xl_legacy_stub = NULL;
+		s_xl_legacy_stub_words = 0;
 #endif
 		jit_cache_free(jit_cache_base, jit_cache_size);
 		jit_cache_base = NULL;
@@ -21232,8 +21443,10 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	/* #2927 C4 stage 4: the RAM-target stub lives at the start of the cache too; the rewind above
 	 * would let the next block overwrite it, so re-lay it (or leave it unlaid: no site then). */
-	if (jit_cache_base)
+	if (jit_cache_base) {
 		emit_ilk_ram_stub();
+		emit_xl_legacy_stub();
+	}
 #endif
 }
 
@@ -22230,6 +22443,10 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	fprintf(stderr, "[XL-MULTI-FAST] REPORT armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
+	fprintf(stderr, "[XL-OOL-LEGACY] REPORT armed=%d sites=%llu bl=%llu blr=%llu refused=%llu stub_words=%llu\n",
+	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
+	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
+	        (unsigned long long)s_xl_ool_legacy_refused, (unsigned long long)s_xl_legacy_stub_words);
 }
 extern "C" void ppc_jit_aarch64_xlate_counts(uint64_t out[8])
 {
