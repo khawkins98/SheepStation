@@ -6055,6 +6055,81 @@ static void emit_xl_legacy_stub_call(void)
 	emit32(0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
 	++s_xl_ool_legacy_blr;
 }
+/* #15: full hot/cold split for XLATE fast-hit sites + shared miss/slow-exit trampolines
+ * (NS_JIT_XLATE_HOT_COLD, default ON, =0 opts out to inline cold tail).
+ * Moves the cold miss call, interpreter slow exit, DR=0 compact arm, and OOL legacy call
+ * out of the hot block body into a per-block cold section emitted after the block epilogue.
+ * The hot body keeps only the 10-11 insn hit path and falls straight through to LDR/STR
+ * (zero taken branches on hit).  TBZ imm14 (+/-32 KiB) reach is guaranteed by capping the
+ * pending span + cold reserve below 28 KiB and refusing deferral on oversized blocks. */
+#ifndef NS_JIT_XLATE_HOT_COLD_DEFAULT
+#define NS_JIT_XLATE_HOT_COLD_DEFAULT 1
+#endif
+static int s_xl_hot_cold = -1;
+static uint32_t *s_xl_miss_tramp = NULL;
+static uint32_t *s_xl_slow_exit_stub = NULL;
+static uint64_t s_xl_hot_cold_sites = 0, s_xl_hot_cold_hot_bytes = 0, s_xl_hot_cold_cold_bytes = 0,
+                s_xl_hot_cold_slow_stub = 0, s_xl_hot_cold_miss_bl = 0, s_xl_hot_cold_refused = 0;
+static inline bool ns_xl_hot_cold_enabled(void)
+{
+	if (__builtin_expect(s_xl_hot_cold < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_HOT_COLD");
+		s_xl_hot_cold = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_HOT_COLD_DEFAULT;
+		fprintf(stderr, "[XL-HOT-COLD] armed=%d (NS_JIT_XLATE_HOT_COLD, #15; %s)\n",
+		        s_xl_hot_cold, (e && *e) ? "env" : "default");
+	}
+	return s_xl_hot_cold == 1;
+}
+struct XlColdEntry {
+	uint32_t *hot_start;
+	uint32_t *to_keep[2];
+	uint32_t *to_miss;
+	uint32_t *done_ptr;
+	int ea_reg;
+	uint32_t width;
+	uint32_t legacy_desc;
+	uint32_t cur_op;
+	uint32_t cur_pc;
+	int icount_pos;
+	uint8_t r24_state;
+	bool store;
+	bool miss_is_bne;
+	bool dr0_compact;
+	bool cur_flushed;
+	bool arena_pin_active;
+};
+static const int XL_COLD_MAX = 64;
+static XlColdEntry s_xl_cold[XL_COLD_MAX];
+static int s_xl_cold_count = 0;
+static size_t s_xl_cold_est_bytes = 0;
+static bool s_xl_cold_active = false;
+struct XlColdScope {
+	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; }
+	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; }
+};
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed);
+static inline size_t xl_cold_pending_bytes(void)
+{
+	return s_xl_cold_est_bytes;
+}
+static void emit_xl_miss_tramp(void);
+static void emit_xl_slow_exit_stub(void);
+static void emit_xl_miss_call(void)
+{
+	if (ns_xl_hot_cold_enabled() && s_xl_miss_tramp) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_miss_tramp - (uint8_t *)jit_code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_miss_tramp */
+			++s_xl_hot_cold_miss_bl;
+			return;
+		}
+	}
+	emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
+	emit32(0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+}
+static int xl_get_icount_pos(void);
+static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos);
+static void emit_xl_cold_tails(void);
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 static inline bool ns_xl_overlay_forced_slow(int ea_reg, uint32_t width)
 {
@@ -6066,7 +6141,8 @@ struct XlFastHitSite {
 	uint32_t *keep_beq;     /* B.EQ after the miss call: to legacy (x9 already holds NZCV) */
 	uint32_t *to_done[3];   /* the hit's B and the served path's B; [2] #3174 DR=0 compact */
 };
-static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHitSite &s)
+static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHitSite &s,
+                                XlColdEntry *defer_out = NULL)
 {
 	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
 		return ((uint32_t)(((uint8_t *)to - (uint8_t *)from) >> 2) & 0x7ffffu) << 5;
@@ -6114,6 +6190,15 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	s.to_keep[1] = jit_code_ptr;
 	emit32(drop == XLFH_DROP_APERTURE ? 0xD503201Fu : 0xB4000000u | RSHADOW_BASE); /* CBZ X10,keep */
 	if (drop == XLFH_DROP_APERTURE) s.to_keep[1] = NULL;
+	if (defer_out) {
+		/* Hot/cold split: hit falls straight through to caller's LDR/STR (no B done). */
+		defer_out->to_keep[0] = s.to_keep[0];
+		defer_out->to_keep[1] = s.to_keep[1];
+		defer_out->to_miss = (drop == XLFH_DROP_TAG) ? NULL : to_miss;
+		defer_out->miss_is_bne = (drop == XLFH_MUT_FLAGS);
+		defer_out->done_ptr = jit_code_ptr;
+		return;
+	}
 	s.to_done[0] = jit_code_ptr; emit32(0x14000000u);                           /* B done */
 	/* miss: the overlay's call sequence, after saving NZCV (its CMP writes the flags). */
 	uint32_t *miss = jit_code_ptr;
@@ -6125,8 +6210,7 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	emit32(0xF81F0FFEu);                                                        /* STR X30,[SP,#-16]! */
 	emit32(0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);                       /* MOV W16,Wea */
 	emit32(0x52800000u | ((width | (store ? 0x100u : 0u)) << 5) | 17u);         /* MOVZ W17,#flags */
-	emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
-	emit32(0xD63F0000u | (RSHADOW_BASE << 5));                                  /* BLR X10 */
+	emit_xl_miss_call();
 	emit32(0xF84107FEu);                                                        /* LDR X30,[SP],#16 */
 	emit32(0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
 	s.keep_beq = jit_code_ptr; emit32(0x54000000u);                             /* B.EQ legacy */
@@ -6138,14 +6222,7 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	else
 		gs_r24_set(GS_R24_MEM_X20);
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
-	if (s_xl_cur_flushed) {
-		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc);
-	} else {
-		++s_xl_jit_sites_unflushed;
-		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_unflushed_stop);
-		emit32(0xD63F0200u);                                                    /* BLR X16 (never returns) */
-		emit_bare_epilogue();
-	}
+	emit_xl_slow_exit_body(s_xl_cur_op, s_xl_cur_pc, s_xl_cur_flushed, -1);
 	uint32_t *served = jit_code_ptr;
 	gs_r24_restore(r24_slow_saved);
 	*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
@@ -6273,6 +6350,70 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 	                      ns_xl_fast_hit_enabled();
 	uint32_t *fh_start = jit_code_ptr;
 	if (fast_hit) {
+		const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL &&
+		                          !shadow_census && !shadow_jit_probe &&
+		                          ns_fl_jit_armed == 0;
+		bool defer_cold = false;
+		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed);
+		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
+			const size_t hot_span = (s_xl_cold_count > 0)
+			    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
+			    : 0u;
+			if (s_xl_cold_count < XL_COLD_MAX &&
+			    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+				defer_cold = true;
+			} else {
+				++s_xl_hot_cold_refused;
+			}
+		}
+		if (defer_cold) {
+			XlColdEntry &ce = s_xl_cold[s_xl_cold_count++];
+			s_xl_cold_est_bytes += next_cold_est;
+			ce = {};
+			ce.hot_start = fh_start;
+			ce.ea_reg = ea_reg;
+			ce.width = width;
+			ce.store = store;
+			ce.cur_op = s_xl_cur_op;
+			ce.cur_pc = s_xl_cur_pc;
+			ce.cur_flushed = s_xl_cur_flushed;
+			ce.icount_pos = xl_get_icount_pos();
+			ce.r24_state = gs_r24_save();
+			ce.arena_pin_active = s_arena_pin_active;
+			emit_xlate_fast_hit(ea_reg, width, store, fh, &ce);
+			if (ce.to_keep[0] && ns_dr0_keep_compact_enabled()) {
+				const bool lanes = ns_edp_redirect_armed != 0 || ns_fl_jit_armed != 0 ||
+				                   shadow_census || shadow_jit_probe ||
+				                   ns_m18_vm_shadow_active_flag != 0 || s_xlfh_test_drop >= 0 ||
+				                   (s_jit_compile_policy && s_jit_compile_policy->canonical);
+				if (!s_dr0c_block_base_is_jit_mem) {
+					++s_dr0c_refused_arena;
+				} else if (lanes) {
+					++s_dr0c_refused_lane;
+				} else {
+					ce.dr0_compact = true;
+					++s_dr0c_sites;
+				}
+			}
+			const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+			const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+			const uint32_t stage6 = (edp_on && ns_edp_stage6_armed && width > 1u) ? 1u : 0u;
+			const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+			ce.legacy_desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) |
+			                 (stage6 << 11) | (s1_on << 12);
+			if (s1_on)
+				ns_s1_jit_sites++;
+			if (edp_on)
+				ns_edp_redirect_jit_emitted++;
+			const uint64_t hot_bytes = (uint64_t)(jit_code_ptr - fh_start) * 4u;
+			++s_xl_b_sites;
+			s_xl_b_overlay += hot_bytes;
+			s_xlfh_bytes += hot_bytes;
+			++s_xl_ool_legacy_sites;
+			++s_xl_hot_cold_sites;
+			s_xl_hot_cold_hot_bytes += hot_bytes;
+			return;
+		}
 		emit_xlate_fast_hit(ea_reg, width, store, fh);
 		/* #3174: compact DR=0 keep target (see ns_dr0_keep_compact_enabled).  Placed
 		 * after the served path's unconditional B done, so nothing falls into it.  Every
@@ -12779,6 +12920,206 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
 	/* The bridge advanced regs->pc; do not store a new PC, do not chain. */
 	emit_bare_epilogue();
 }
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+static int xl_get_icount_pos(void)
+{
+	return jit_icount_pos;
+}
+/* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
+ * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
+ * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed)
+{
+	auto in_bl_margin = [](const uint32_t *stub) -> bool {
+		if (!stub) return false;
+		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
+		/* Leave 128 KiB margin inside +/-128 MiB for the block body + deferred cold tails. */
+		return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
+	};
+	if (cur_flushed && !ns_icount_armed() && ns_fptb_tag_bridge == 0 &&
+	    s_xl_ool_legacy_force_far == 0 &&
+	    in_bl_margin(s_xl_miss_tramp) &&
+	    in_bl_margin(s_xl_slow_exit_stub) &&
+	    in_bl_margin(s_xl_legacy_stub))
+		return arena_pin ? 160u : 144u;
+	return 384u;
+}
+static void emit_xl_miss_tramp(void)
+{
+	s_xl_miss_tramp = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 64)
+		return;
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+	emit_xl_legacy_load_global(RSHADOW_BASE, (const void *)&ns_xlate_jit_miss_stub);
+	emit32(0xD61F0000u | (RSHADOW_BASE << 5)); /* BR X10 */
+	const size_t bytes = (size_t)(jit_code_ptr - stub) * 4u;
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF04u);
+	jit_cache_flush(stub, bytes);
+	jit_cache_end_write(stub, bytes);
+	s_xl_miss_tramp = stub;
+}
+static void emit_xl_slow_exit_stub(void)
+{
+	s_xl_slow_exit_stub = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 128)
+		return;
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+	/* Input: W0 = op, W1 = cur_pc, X20 = RSTATE.  Used only when !ns_icount_armed()
+	 * and ns_fptb_tag_bridge == 0 (caller already flushed GPR/FPR/arena pins & restored NZCV). */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
+	emit_xl_legacy_load_global(16, (const void *)&ppc_jit_interp_one);
+	a64_blr(16);
+	a64_ldp_post(27, 28, A64_SP, 16);
+	a64_ldp_post(25, 26, A64_SP, 16);
+	a64_ldp_post(23, 24, A64_SP, 16);
+	a64_ldp_post(21, 22, A64_SP, 16);
+	a64_ldp_post(19, RSTATE, A64_SP, 16);
+	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+	a64_ret();
+	const size_t bytes = (size_t)(jit_code_ptr - stub) * 4u;
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF05u);
+	jit_cache_flush(stub, bytes);
+	jit_cache_end_write(stub, bytes);
+	s_xl_slow_exit_stub = stub;
+}
+static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos)
+{
+	if (!cur_flushed) {
+		++s_xl_jit_sites_unflushed;
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_unflushed_stop);
+		emit32(0xD63F0200u); /* BLR X16 (never returns) */
+		emit_bare_epilogue();
+		return;
+	}
+	const bool fptb_tag = (__builtin_expect(ns_fptb_tag_bridge != 0, 0) &&
+	                       ns_fptb_op_is_fp8(cur_op, NULL, NULL, NULL));
+	if (ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
+		/* Account for up to 4 instructions (16 B) emitted before B s_xl_slow_exit_stub. */
+		if (off >= -(int64_t)0x07fffff0 && off < (int64_t)0x07fffff0) {
+			emit_load_imm32(RTMP0, (int32_t)cur_op);
+			emit_load_imm32(RTMP1, (int32_t)cur_pc);
+			const int64_t boff = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
+			emit32(0x14000000u | (((uint32_t)(boff >> 2)) & 0x03ffffffu)); /* B s_xl_slow_exit_stub */
+			++s_xl_hot_cold_slow_stub;
+			return;
+		}
+	}
+	const int saved_icount = jit_icount_pos;
+	if (icount_pos >= 0)
+		jit_icount_pos = icount_pos;
+	emit_inline_interp_call(cur_op, cur_pc);
+	jit_icount_pos = saved_icount;
+}
+static void emit_xl_cold_tails(void)
+{
+	if (s_xl_cold_count <= 0)
+		return;
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto emit_b_to = [](uint32_t *target) {
+		const int64_t off = (int64_t)((uint8_t *)target - (uint8_t *)jit_code_ptr);
+		if (off < -(int64_t)0x08000000 || off >= (int64_t)0x08000000)
+			abort();
+		emit32(0x14000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu));
+	};
+	const uint8_t r24_saved = gs_r24_save();
+	for (int idx = 0; idx < s_xl_cold_count; ++idx) {
+		const XlColdEntry &e = s_xl_cold[idx];
+		uint32_t *cold_start = jit_code_ptr;
+		gs_r24_set(e.r24_state);
+
+		/* cold_miss: */
+		uint32_t *miss = jit_code_ptr;
+		if (e.to_miss) {
+			const int64_t d = miss - e.to_miss;
+			if (d < -262144 || d >= 262144) abort();
+			if (e.miss_is_bne)
+				*e.to_miss = 0x54000001u | off19(e.to_miss, miss);       /* mutant: B.NE miss */
+			else
+				*e.to_miss = 0xB5000000u | off19(e.to_miss, miss) | 17u; /* CBNZ X17,miss */
+		}
+		emit32(0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
+		/* Block prologue already saved X29/X30 on the stack and X30 is never live in block
+		 * bodies (matches emit_inline_interp_call); SP is 16-byte aligned (6 STP pairs). */
+		emit32(0x2A0003E0u | ((uint32_t)e.ea_reg << 16) | 16u);                     /* MOV W16,Wea */
+		emit32(0x52800000u | ((e.width | (e.store ? 0x100u : 0u)) << 5) | 17u);     /* MOVZ W17,#flags */
+		emit_xl_miss_call();
+		emit32(0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
+		uint32_t *keep_beq = jit_code_ptr; emit32(0x54000000u);                     /* B.EQ legacy_body */
+		uint32_t *served_cbnz = jit_code_ptr; emit32(0);                            /* CBNZ X10,served */
+
+		/* slow exit: re-run this instruction in the interpreter */
+		if (e.arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
+			emit_arena_pin_flush(true);
+		else
+			gs_r24_set(GS_R24_MEM_X20);
+		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+		emit_xl_slow_exit_body(e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
+
+		/* served: */
+		uint32_t *served = jit_code_ptr;
+		gs_r24_set(e.r24_state);
+		*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
+		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+		emit_b_to(e.done_ptr);
+
+		/* Optional compact DR=0 keep arm (no NZCV touch) */
+		uint32_t *tbz_target = NULL;
+		if (e.dr0_compact && e.to_keep[0]) {
+			uint32_t *dr0c = jit_code_ptr;
+			emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                  /* MOV X10,X19 */
+			emit_b_to(e.done_ptr);
+			tbz_target = dr0c;
+		}
+
+		/* keep: (arrives with live NZCV from TBZ DR=0 or CBZ X10 aperture) */
+		uint32_t *keep = jit_code_ptr;
+		emit32(0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
+		uint32_t *legacy_body = jit_code_ptr;
+		s_xl_b_overlay += (uint64_t)(legacy_body - cold_start) * 4u;
+
+		/* legacy_body: (arrives with saved NZCV in X9 from keep: or keep_beq) */
+		emit32(0x2A0003E0u | ((uint32_t)e.ea_reg << 16) | 16u);                     /* MOV W16,Wea */
+		emit32(0x52800000u | (e.legacy_desc << 5) | 17u);                           /* MOVZ W17,#desc */
+		emit_xl_legacy_stub_call();
+		emit_b_to(e.done_ptr);
+
+		uint32_t *cold_end = jit_code_ptr;
+		if (e.to_keep[0]) {
+			uint32_t *t0 = tbz_target ? tbz_target : keep;
+			const int64_t d0 = t0 - e.to_keep[0];
+			if (d0 < -8192 || d0 >= 8192) abort();
+			*e.to_keep[0] |= ((uint32_t)d0 & 0x3fffu) << 5;                         /* TBZ imm14 */
+		}
+		if (e.to_keep[1]) {
+			const int64_t d1 = keep - e.to_keep[1];
+			if (d1 < -262144 || d1 >= 262144) abort();
+			*e.to_keep[1] |= ((uint32_t)d1 & 0x7ffffu) << 5;                        /* CBZ imm19 */
+		}
+		*keep_beq |= off19(keep_beq, legacy_body);                                  /* B.EQ legacy_body */
+
+		const uint64_t leg_bytes = (uint64_t)(cold_end - legacy_body) * 4u;
+		const uint64_t tot_cold = (uint64_t)(cold_end - cold_start) * 4u;
+		s_xl_b_legacy += leg_bytes;
+		s_xlfh_bytes += tot_cold;
+		s_xl_hot_cold_cold_bytes += tot_cold;
+	}
+	gs_r24_restore(r24_saved);
+	s_xl_cold_count = 0;
+	s_xl_cold_est_bytes = 0;
+}
+#endif
 
 /* ---- #374 S1: codegen-emitted indirect-branch observer --------------------
  *
@@ -21126,6 +21467,8 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	emit_ilk_ram_stub();   /* #2927 C4 stage 4: after the thunk, before any block compile */
 	emit_xl_legacy_stub(); /* #15: shared out-of-line legacy base-selection stub */
+	emit_xl_miss_tramp();  /* #15: shared BL trampoline to ns_xlate_jit_miss_stub */
+	emit_xl_slow_exit_stub(); /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
 #endif
 	atexit(jit_report_misses);
 	return true;
@@ -21320,6 +21663,8 @@ void ppc_jit_aarch64_exit(void)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		s_xl_legacy_stub = NULL;
 		s_xl_legacy_stub_words = 0;
+		s_xl_miss_tramp = NULL;
+		s_xl_slow_exit_stub = NULL;
 #endif
 		jit_cache_free(jit_cache_base, jit_cache_size);
 		jit_cache_base = NULL;
@@ -21785,6 +22130,8 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 	if (jit_cache_base) {
 		emit_ilk_ram_stub();
 		emit_xl_legacy_stub();
+		emit_xl_miss_tramp();
+		emit_xl_slow_exit_stub();
 	}
 #endif
 }
@@ -22786,6 +23133,13 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
 	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
 	        (unsigned long long)s_xl_ool_legacy_refused, (unsigned long long)s_xl_legacy_stub_words);
+	fprintf(stderr, "[XL-HOT-COLD] REPORT armed=%d sites=%llu hot_bytes_per_site=%.1f cold_bytes_per_site=%.1f "
+	        "slow_stub=%llu miss_bl=%llu refused=%llu\n",
+	        s_xl_hot_cold, (unsigned long long)s_xl_hot_cold_sites,
+	        per(s_xl_hot_cold_hot_bytes, s_xl_hot_cold_sites),
+	        per(s_xl_hot_cold_cold_bytes, s_xl_hot_cold_sites),
+	        (unsigned long long)s_xl_hot_cold_slow_stub, (unsigned long long)s_xl_hot_cold_miss_bl,
+	        (unsigned long long)s_xl_hot_cold_refused);
 }
 extern "C" void ppc_jit_aarch64_xlate_counts(uint64_t out[8])
 {
@@ -24740,6 +25094,9 @@ bool ppc_jit_aarch64_compile_body(
 	s_arena_pin_active = in_arena_emulator && jit_arena_pin_gprs_enabled() &&
 		!phase_auto_site && !jit_pc_is_phase_auto_site(pc);
 	struct ArenaPinScope { ~ArenaPinScope() { s_arena_pin_active = false; } } arena_pin_scope;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	XlColdScope xl_cold_scope;
+#endif
 
 	gs_r24_block_begin(code_start, in_arena_emulator);
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
@@ -25063,8 +25420,20 @@ bool ppc_jit_aarch64_compile_body(
 		// emit an explicit epilogue here (matching the page/chain-break splits
 		// below) so the split block publishes complete=true and executes natively
 		// into its continuation block instead of falling back to the interpreter.
-		if (n_compiled > 0 && (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start) >=
-		    jit_compile_byte_limit(compile_reserve)) {
+		const bool xl_cold_tbz_near_limit =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		    (s_xl_cold_count > 0 &&
+		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+		         xl_cold_pending_bytes() + 4096u >= 28672u);
+#else
+		    false;
+#endif
+		if (n_compiled > 0 && (xl_cold_tbz_near_limit ||
+		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		    + xl_cold_pending_bytes()
+#endif
+		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
 				emit_epilogue_with_pc(cur_pc);
@@ -25378,10 +25747,23 @@ bool ppc_jit_aarch64_compile_body(
 		s_dead_cr_mask = 0;
 		{
 			uint8_t cur_cr_write = 0;
-			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start);
+			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    + xl_cold_pending_bytes()
+#endif
+			    ;
+			const bool xl_cold_near_tbz_split =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    (s_xl_cold_count > 0 &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+			         xl_cold_pending_bytes() + 8192u >= 28672u);
+#else
+			    false;
+#endif
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
 			if (!vm_data_deopt && !cr0w_enabled() && !s_jit_skip_any_armed &&
 			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    !xl_cold_near_tbz_split &&
 			    emitted_bytes + 4096u < byte_lim &&
 			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0) {
 				uint32_t scan_pc = cur_pc + 4u;
@@ -25530,6 +25912,9 @@ bool ppc_jit_aarch64_compile_body(
 			if (!(reached_insn_limit && jit_complete_split_blocks_enabled()))
 				complete = false;
 		}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		emit_xl_cold_tails();
+#endif
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;

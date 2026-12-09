@@ -59,11 +59,12 @@ NO_RETURN = "never returns"
 # Each reason is the audited fact that makes the site safe.
 EXEMPT = {
     "emit_xlate_overlay:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_xlate_fast_hit:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
     "emit_string_x:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
-    "emit_xlate_fast_hit:ns_xlate_jit_unflushed_stop": NO_RETURN,
+    "emit_xl_slow_exit_body:ns_xlate_jit_unflushed_stop": NO_RETURN,
+    "emit_xl_slow_exit_stub:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_stage6_edp_edge_tail:ns_edp_stage6_reject_span": NO_RETURN,
     "emit_xl_legacy_stub:ns_edp_stage6_reject_span": NO_RETURN,
     "emit_xl_legacy_stub_call:s_xl_legacy_stub": "JIT leaf stub using only x9/x10/x11/x16/x17 and returning by RET without calling C",
@@ -102,7 +103,7 @@ EXEMPT = {
 # to the same callee in the same function is also caught.
 COUNTS = {
     "emit_xlate_overlay:ns_xlate_jit_miss_stub": 1,
-    "emit_xlate_fast_hit:ns_xlate_jit_miss_stub": 1,
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": 1,
     "emit_string_x:ns_xlate_jit_miss_stub": 1,
 }
 
