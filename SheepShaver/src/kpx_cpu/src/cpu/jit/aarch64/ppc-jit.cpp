@@ -424,13 +424,13 @@ static bool jit_rage128ps_selected_sink_store_enabled(uint32_t pc)
 #define JIT_EPILOGUE_FIRST_LDP 0xA8C173FBU
 
 /* Physical capacity of the chain-site pool. The ACTIVE cap is
- * chain_site_pool_limit. Historical 16K/64K/128K caps saturated on long-running
- * workloads (e.g. golden installer copy); elevating the default to the full
- * physical allocation (262,144) doubles direct-chain capacity without adding
- * memory overhead, while keeping the fail-closed overflow contract and diagnostic
- * override via NS_JIT_CHAIN_POOL. */
-#define JIT_CHAIN_SITE_POOL 262144
-#define JIT_CHAIN_SITE_POOL_DEFAULT 262144
+ * chain_site_pool_limit. Blocks average ~1.26-1.33 chain sites each, so sizing
+ * the pool at 2x JIT_BC_POOL (524,288) prevents chain-site saturation before
+ * the 262,144 block metadata pool rolls over, while keeping the fail-closed
+ * overflow contract and diagnostic override via NS_JIT_CHAIN_POOL. */
+#define JIT_CHAIN_SITE_POOL 524288
+#define JIT_CHAIN_SITE_POOL_DEFAULT 524288
+#define JIT_CHAIN_SITE_PREFLIGHT_HEADROOM 64
 struct jit_chain_site {
 	uint32_t  target_pc; /* PPC PC this site wants to chain to */
 	uint32_t *patch_loc; /* ARM64 addr where B<chain_code> was (or will be) written */
@@ -1414,6 +1414,7 @@ static void jit_bc_flush(void) {
 	for (int i = 0; i < JIT_BC_PAGE_BUCKETS; i++) chain_site_page_heads[i] = -1;
 	chain_site_pool_next = 0;
 	chain_site_free_head = -1;
+	chain_site_saturation_logged = false;
 	memset(g_direct_rom, 0, sizeof(g_direct_rom));
 	memset(g_direct_arena, 0, sizeof(g_direct_arena));
 	if (__builtin_expect(s_arena_flat_mutant != ARENA_FLAT_MUT_DROP_FLUSH, 1))
@@ -1706,15 +1707,7 @@ static void jit_chain_note_skip_poll_edge(uint32_t owner_pc, uint32_t target_pc)
 /* Record a chain patch site: when the target block at next_pc is compiled,
  * patch_loc (pointing to the first LDP of the standard epilogue) will be
  * overwritten with B <chain_code_of_next_pc>. */
-static struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patch_loc) {
-    // Any newly recorded or dropped edge revokes this exact body incarnation.
-    if(jit_retry_tail_enabled)
-        for(auto &b:jit_retry_tail)if(b.entry && chain_site_compile_owner_code==b.code)b={};
-    // A future emitter must not add an edge to a certified body after capture.
-    // This guards the exact native owner incarnation, not merely the guest PC.
-    if (jit_retry_sc.entry && chain_site_compile_owner_code == jit_retry_sc.code)
-        jit_retry_sc_clear();
-	jit_bc_ensure_init();
+static inline int jit_chain_site_pool_limit_get(void) {
 	if (__builtin_expect(chain_site_pool_limit == 0, false)) {
 		chain_site_pool_limit = JIT_CHAIN_SITE_POOL_DEFAULT;
 		const char *e = getenv("NS_JIT_CHAIN_POOL");
@@ -1728,6 +1721,19 @@ static struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patc
 			        chain_site_pool_limit, JIT_CHAIN_SITE_POOL);
 		}
 	}
+	return chain_site_pool_limit;
+}
+
+static struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patch_loc) {
+    // Any newly recorded or dropped edge revokes this exact body incarnation.
+    if(jit_retry_tail_enabled)
+        for(auto &b:jit_retry_tail)if(b.entry && chain_site_compile_owner_code==b.code)b={};
+    // A future emitter must not add an edge to a certified body after capture.
+    // This guards the exact native owner incarnation, not merely the guest PC.
+    if (jit_retry_sc.entry && chain_site_compile_owner_code == jit_retry_sc.code)
+        jit_retry_sc_clear();
+	jit_bc_ensure_init();
+	(void)jit_chain_site_pool_limit_get();
 	struct jit_chain_watch *w = jit_chain_watch_find(next_pc);
 	if (chain_site_free_head < 0 && chain_site_pool_next >= chain_site_pool_limit) {
 		chain_sites_dropped++;
@@ -25566,11 +25572,26 @@ bool ppc_jit_aarch64_compile_body(
 	const int sacrifice_vm_site = 0;
 #endif
 
-	/* A full metadata pool must be reset before this block emits code or records
-	 * chain sites.  Resetting it inside jit_bc_insert() would strand direct
-	 * branches from the freshly emitted block without invalidation metadata. */
-	if (jit_bc_pool_next >= jit_bc_pool_limit && !jit_bc_find_entry(pc)) {
-		fprintf(stderr, "PPC-JIT-A64: block metadata pool full, flushing before compile\n");
+	/* A full metadata or chain-site pool must be reset before this block emits
+	 * code or records chain sites.  Resetting inside jit_bc_insert() would strand
+	 * direct branches without invalidation metadata, and letting chain_site_pool
+	 * saturate before jit_bc_pool forces blocks to compile fail-closed unchained
+	 * until the metadata pool eventually fills. */
+	const int cs_limit = jit_chain_site_pool_limit_get();
+	const bool chain_pool_near_full =
+		chain_site_free_head < 0 &&
+		chain_site_pool_next > 0 &&
+		cs_limit > 2 * JIT_CHAIN_SITE_PREFLIGHT_HEADROOM &&
+		chain_site_pool_next + JIT_CHAIN_SITE_PREFLIGHT_HEADROOM >= cs_limit;
+	if ((jit_bc_pool_next >= jit_bc_pool_limit && !jit_bc_find_entry(pc)) ||
+	    chain_pool_near_full) {
+		if (chain_pool_near_full) {
+			fprintf(stderr,
+			        "PPC-JIT-A64: chain site pool nearing capacity (%d/%d), flushing before compile\n",
+			        chain_site_pool_next, cs_limit);
+		} else {
+			fprintf(stderr, "PPC-JIT-A64: block metadata pool full, flushing before compile\n");
+		}
 		++jit_bc_pool_full_events;
 		if (jit_native_map_path && *jit_native_map_path) {
 			jit_thrash_note_flush(jit_thrash_now_ns());

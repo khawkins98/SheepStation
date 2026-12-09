@@ -374,8 +374,8 @@ content reuse `#2601` is on, `JIT_BC_POOL_DEFAULT = 131,072` when off, overridab
 via `ppc_jit_aarch64_xlate_lookup()` for translated RAM blocks); each entry also retains the number
 of contiguous PPC source instructions represented by the generated block.
 
-Direct block chaining has a separate **262,144**-site registry (`JIT_CHAIN_SITE_POOL` /
-`JIT_CHAIN_SITE_POOL_DEFAULT = 262,144`, overridable via `NS_JIT_CHAIN_POOL`). Every chainable exit
+Direct block chaining has a separate **524,288**-site registry (`JIT_CHAIN_SITE_POOL` /
+`JIT_CHAIN_SITE_POOL_DEFAULT = 524,288`, overridable via `NS_JIT_CHAIN_POOL`). Every chainable exit
 is a reversible seven-word island: slot 0 is either `B chain_code` or the first
 standard epilogue `LDP`, and the remaining five `LDP`s plus `RET` are always
 present. Compile-time chains and later back-patches therefore share the same
