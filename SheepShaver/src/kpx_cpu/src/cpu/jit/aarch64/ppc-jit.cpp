@@ -18077,6 +18077,7 @@ static bool mmio_site_census_atexit_registered = false;
 struct mmio_site_direct_entry {
 	A64MemAccess acc;
 	uint32_t expected_addr;
+	uint32_t match_limit;   /* 0 for exact single-address guard (ATA Data); size - 4 for 32-bit ATI BAR2 range */
 	int region_index;
 	uint64_t registry_generation;
 	uint64_t hits, misses;
@@ -18328,6 +18329,25 @@ static void mmio_site_census_atexit(void)
 		mmio_site_census_dump("exit");
 }
 
+static bool mmio_region_has_no_contained_child(int region, uint32_t base,
+                                               uint32_t size)
+{
+	const uint64_t end = (uint64_t)base + size;
+	for (int i = 0; i < MMIO_MAX_REGIONS; i++) {
+		if (i == region)
+			continue;
+		char other_name[32];
+		uint32_t other_base = 0, other_size = 0;
+		MMIORegionStats other_stats;
+		if (!MMIOBusGetStats(i, other_name, &other_base, &other_size, &other_stats))
+			break;
+		const uint64_t other_end = (uint64_t)other_base + other_size;
+		if (other_base < end && other_end > base && other_size <= size)
+			return false;
+	}
+	return true;
+}
+
 static bool mmio_site_direct_match(struct mmio_site_entry *entry, uint32_t gaddr,
 	                               unsigned bytes, int *region_out,
 	                               uint64_t *generation_out)
@@ -18336,32 +18356,48 @@ static bool mmio_site_direct_match(struct mmio_site_entry *entry, uint32_t gaddr
 		return false;
 	struct mmio_site_direct_entry *direct =
 		&mmio_site_direct[entry - mmio_sites];
-	const uint64_t registry_generation = MMIOBusRegistryGeneration();
+	const uint64_t registry_generation = MMIOBusRegistryGenerationFast();
 	if (direct->armed && direct->registry_generation != registry_generation)
 		direct->armed = false;
-	if (!direct->armed && bytes == 2) {
+	if (!direct->armed && (bytes == 2 || bytes == 4)) {
 		const int region = MMIOBusLookup(gaddr);
 		char name[32];
 		uint32_t base, size;
 		MMIORegionStats stats;
-		if (region >= 0 && MMIOBusGetStats(region, name, &base, &size, &stats) &&
-		    strcmp(name, "dev-ata") == 0 && gaddr == base) {
-			/* Technique: profile-guided guarded MMIO-site specialization, inspired by
-			 * Dolphin's compile-time-known MMIO handler emission (Core/HW/MMIO.h and
-			 * Core/PowerPC/JitArm64/Jit_Util.cpp). The census proved this exact
-			 * 16-bit ATA Data shape across installer, repair, and ordinary 9.2 boot.
-			 * Keep the runtime address guard:
-			 * shared JIT sites elsewhere can still re-enter with RAM or another
-			 * device, and every such miss must retain the generic path. */
-			direct->expected_addr = gaddr;
-			direct->region_index = region;
-			direct->registry_generation = registry_generation;
-			direct->armed = true;
+		if (region >= 0 && MMIOBusGetStats(region, name, &base, &size, &stats)) {
+			if (bytes == 2 && strcmp(name, "dev-ata") == 0 && gaddr == base) {
+				/* Technique: profile-guided guarded MMIO-site specialization, inspired by
+				 * Dolphin's compile-time-known MMIO handler emission (Core/HW/MMIO.h and
+				 * Core/PowerPC/JitArm64/Jit_Util.cpp). The census proved this exact
+				 * 16-bit ATA Data shape across installer, repair, and ordinary 9.2 boot.
+				 * Keep the runtime address guard:
+				 * shared JIT sites elsewhere can still re-enter with RAM or another
+				 * device, and every such miss must retain the generic path. */
+				direct->expected_addr = gaddr;
+				direct->match_limit = 0u;
+				direct->region_index = region;
+				direct->registry_generation = registry_generation;
+				direct->armed = true;
+			} else if (bytes == 4 && strcmp(name, "ati-rage128-bar2-census") == 0 &&
+			           size >= 4u && (uint32_t)(gaddr - base) <= size - 4u &&
+			           mmio_region_has_no_contained_child(region, base, size)) {
+				/* Guarded 32-bit region-range specialization for ATI Rage 128 BAR2.
+				 * Apple's ATI NDRV accesses multiple BAR2 offsets through shared
+				 * lwbrx/stwbrx helpers, so guard [base, base + size - 4] with an
+				 * underflow-safe unsigned range check and verify no contained child
+				 * region shadows BAR2. Restricted by exact region name so 32-bit PC
+				 * observers (OpenPIC, selftests) keep their generic path. */
+				direct->expected_addr = base;
+				direct->match_limit = size - 4u;
+				direct->region_index = region;
+				direct->registry_generation = registry_generation;
+				direct->armed = true;
+			}
 		}
 	}
 	if (!direct->armed)
 		return false;
-	if (gaddr != direct->expected_addr) {
+	if ((uint32_t)(gaddr - direct->expected_addr) > direct->match_limit) {
 		direct->misses++;
 		return false;
 	}
@@ -18669,10 +18705,11 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 		fprintf(stderr, "[CORE99-NATIVE-GUARD] FATAL stale MMIO backpatch\n");
 		abort();
 	}
-	/* Steady-state direct-guarded 16-bit ATA Data fast path: avoids redundant
-	 * policy-getter branches, A64MemAccess struct copy, mmio_site_direct_match
-	 * out-params, and cross-TU A64MMIOThunkLoadValue / A64SwapForWidth calls.
-	 * Any miss falls through below without mutating any counter. */
+	/* Steady-state direct-guarded fast path (16-bit ATA Data and 32-bit ATI
+	 * BAR2): avoids redundant policy-getter branches, A64MemAccess struct copy,
+	 * mmio_site_direct_match out-params, and cross-TU A64MMIOThunkLoadValue /
+	 * A64SwapForWidth calls. Any miss falls through below without mutating any
+	 * counter. */
 	if (__builtin_expect(jit_mmio_fast_dispatch_enabled() &&
 	                     mmio_site_id_mode == 1 && mmio_site_direct_mode == 1 &&
 	                     mmio_site_census_mode == 0, 1)) {
@@ -18685,15 +18722,17 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 			struct mmio_site_direct_entry *const direct = &mmio_site_direct[idx];
 			const A64MemAccess &acc = direct->acc;
 			const uint32_t gaddr = (uint32_t)frame[acc.rm];
-			if (__builtin_expect(direct->armed && gaddr == direct->expected_addr &&
-			                     acc.size_log2 == 1 &&
+			if (__builtin_expect(direct->armed &&
+			                     (uint32_t)(gaddr - direct->expected_addr) <= direct->match_limit &&
+			                     (acc.size_log2 == 1 || acc.size_log2 == 2) &&
 			                     direct->registry_generation == MMIOBusRegistryGenerationFast(), 1)) {
 				mmio_site_id_lookups++;
 				mmio_site_id_hits++;
 				direct->hits++;
-				/* Only push/pop thread-local access PC on the 16-bit direct
-				 * path when a 16-bit PC consumer (trace/ring/selftest) is armed;
-				 * 8-bit ATA Status and 32-bit OpenPIC always take the routes below. */
+				/* Only push/pop thread-local access PC on the direct fast path
+				 * when a PC consumer (trace/ring/selftest) is armed; 8-bit ATA
+				 * Status and 32-bit OpenPIC never arm direct and always take
+				 * the generic routes below. */
 				MMIOAccessPCState pc_saved;
 				const bool push_pc = __builtin_expect(
 					__atomic_load_n(&ns_device_access_pc_16b_consumers, __ATOMIC_RELAXED) != 0, 0);
@@ -18705,17 +18744,32 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 						(entry->guest_pc_status == MMIO_SITE_PC_AMBIGUOUS) ? "ambiguous" : "unmapped";
 					ns_device_access_pc_push(access_pc, access_kind, &pc_saved);
 				}
-				if (acc.is_load) {
-					const uint16_t arch = (uint16_t)MMIOBusReadResolved(
-						direct->region_index, direct->registry_generation, gaddr, 2u);
-					if (acc.rt != 31)
-						frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
-							? (uint64_t)__builtin_bswap16(arch) : (uint64_t)arch;
+				if (acc.size_log2 == 2) {
+					if (acc.is_load) {
+						const uint32_t arch = (uint32_t)MMIOBusReadResolved(
+							direct->region_index, direct->registry_generation, gaddr, 4u);
+						if (acc.rt != 31)
+							frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
+								? (uint64_t)__builtin_bswap32(arch) : (uint64_t)arch;
+					} else {
+						const uint32_t raw = (acc.rt == 31) ? 0u : (uint32_t)frame[acc.rt];
+						MMIOBusWriteResolved(
+							direct->region_index, direct->registry_generation, gaddr, 4u,
+							(uint64_t)__builtin_bswap32(raw));
+					}
 				} else {
-					const uint16_t raw = (acc.rt == 31) ? 0u : (uint16_t)frame[acc.rt];
-					MMIOBusWriteResolved(
-						direct->region_index, direct->registry_generation, gaddr, 2u,
-						(uint64_t)__builtin_bswap16(raw));
+					if (acc.is_load) {
+						const uint16_t arch = (uint16_t)MMIOBusReadResolved(
+							direct->region_index, direct->registry_generation, gaddr, 2u);
+						if (acc.rt != 31)
+							frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
+								? (uint64_t)__builtin_bswap16(arch) : (uint64_t)arch;
+					} else {
+						const uint16_t raw = (acc.rt == 31) ? 0u : (uint16_t)frame[acc.rt];
+						MMIOBusWriteResolved(
+							direct->region_index, direct->registry_generation, gaddr, 2u,
+							(uint64_t)__builtin_bswap16(raw));
+					}
 				}
 				if (push_pc)
 					ns_device_access_pc_pop(&pc_saved);
@@ -20394,6 +20448,302 @@ static void mmio_thunk_selftest_fast_dispatch(void)
 	fprintf(stderr, "THUNK-SELFTEST: fast-dispatch parity PASS (modes 1+0, counters, access-pc, census)\n");
 }
 
+/* Wave 2 (#15): verify guarded 32-bit region-range specialization for
+ * "ati-rage128-bar2-census" across multiple BAR2 offsets, RAW_LOAD (lwbrx) vs
+ * NOP_SWAP (lwz) vs store (stwbrx/stw), out-of-range fallback (RAM below base,
+ * different MMIO device above end, and straddling tail), census parity, and
+ * contained-child refusal / registry-generation invalidation. */
+struct mmio_ati_selftest_state {
+	uint32_t last_read_addr, last_write_addr;
+	uint32_t last_write_val;
+	unsigned reads, writes;
+	uint32_t read_pc, write_pc;
+	const char *read_pc_kind, *write_pc_kind;
+};
+
+static uint64_t mmio_ati_selftest_read(void *opaque, uint32_t addr, unsigned bytes)
+{
+	auto *st = (struct mmio_ati_selftest_state *)opaque;
+	st->read_pc = ns_device_access_guest_pc(&st->read_pc_kind);
+	st->last_read_addr = addr;
+	st->reads++;
+	if (bytes != 4)
+		return 0xDEADBEEFu;
+	return ((addr - 0x88000000u) ^ 0xA55A1234u);
+}
+
+static void mmio_ati_selftest_write(void *opaque, uint32_t addr, unsigned bytes,
+                                    uint64_t value)
+{
+	auto *st = (struct mmio_ati_selftest_state *)opaque;
+	st->write_pc = ns_device_access_guest_pc(&st->write_pc_kind);
+	st->last_write_addr = addr;
+	st->last_write_val = (uint32_t)value;
+	st->writes++;
+	(void)bytes;
+}
+
+static void mmio_thunk_selftest_ati_bar2_direct(void)
+{
+#define BAR2_FAIL(...) do { fprintf(stderr, "THUNK-SELFTEST: FAIL (ati-bar2-direct: "); \
+	fprintf(stderr, __VA_ARGS__); fprintf(stderr, ")\n"); exit(1); } while (0)
+	const uint32_t bar2_base = 0x88000000u;
+	const uint32_t bar2_size = 0x00004000u;
+	struct mmio_ati_selftest_state st = {};
+	const MMIODevice ati_dev = {
+		"ati-rage128-bar2-census", &st,
+		mmio_ati_selftest_read, mmio_ati_selftest_write, 0
+	};
+	if (!MMIOBusRegister(bar2_base, bar2_size, MMIO_TRAPPED_SPARSE, &ati_dev))
+		BAR2_FAIL("MMIOBusRegister ati-rage128-bar2-census");
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
+	const int saved_fast = s_jit_mmio_fast_dispatch;
+	const int saved_id = mmio_site_id_mode;
+	const int saved_direct = mmio_site_direct_mode;
+	const int saved_census = mmio_site_census_mode;
+	const int saved_raw = mmio_patch_raw_load;
+
+	static uint8_t ram_arena[256];
+	for (unsigned i = 0; i < sizeof ram_arena; i++)
+		ram_arena[i] = (uint8_t)(0x20 + i);
+	const uint64_t ram_base = (uint64_t)(uintptr_t)ram_arena;
+	const uint32_t ram_ea = 0x40u;
+
+	for (int fast_mode = 1; fast_mode >= 0; --fast_mode) {
+		s_jit_mmio_fast_dispatch = fast_mode;
+		mmio_site_id_mode = 1;
+		mmio_site_direct_mode = 1;
+		mmio_site_census_mode = 0;
+		mmio_patch_raw_load = 1;
+		ppc_jit_aarch64_flush();
+
+		const uint32_t gpc_raw = 0x00F13000u;
+		const uint32_t gpc_nop = 0x00F13004u;
+		const uint32_t gpc_st  = 0x00F13008u;
+
+		jit_cache_begin_write();
+		jit_code_ptr = jit_cache_wp;
+		uint32_t *first = jit_code_ptr;
+
+		/* fn_raw(ea, base): lwbrx shape (LDR W2,[X19,W0,UXTW] ; MOV X0,X2) */
+		uint32_t *entry_raw = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_raw = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_raw); jit_mmio_site_pc_note(site_raw); }
+		a64_ldr_w_reg(2, 19, 0);
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		/* fn_nop(ea, base): lwz shape (LDR W2,[X19,W0,UXTW] ; REV W2,W2 ; MOV X0,X2) */
+		uint32_t *entry_nop = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_nop = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_nop); jit_mmio_site_pc_note(site_nop); }
+		a64_ldr_w_reg(2, 19, 0);
+		emit32(0x5AC00800u | (2 << 5) | 2); /* rev w2,w2 */
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		/* fn_st(ea, base, raw_val): stwbrx/stw shape (STR W2,[X19,W0,UXTW]) */
+		uint32_t *entry_st = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_st = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_st); jit_mmio_site_pc_note(site_st); }
+		a64_str_w_reg(2, 19, 0);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		jit_cache_wp = jit_code_ptr;
+		const size_t code_bytes = (size_t)(jit_code_ptr - first) * 4u;
+		jit_cache_flush(first, code_bytes);
+		jit_cache_end_write(first, code_bytes);
+
+		A64MemAccess acc_raw = { true, 2, 2, 19, 0 };
+		A64MemAccess acc_nop = { true, 2, 2, 19, 0 };
+		A64MemAccess acc_st  = { false, 2, 2, 19, 0 };
+		int mode_raw = 0, mode_nop = 0, mode_st = 0;
+		if (!ppc_jit_backpatch_mmio(site_raw, &acc_raw, NULL, &mode_raw) ||
+		    !ppc_jit_backpatch_mmio(site_nop, &acc_nop, NULL, &mode_nop) ||
+		    !ppc_jit_backpatch_mmio(site_st, &acc_st, NULL, &mode_st) ||
+		    mode_raw != MMIO_PATCH_MODE_RAW_LOAD ||
+		    mode_nop != MMIO_PATCH_MODE_NOP_SWAP ||
+		    mode_st != MMIO_PATCH_MODE_SINGLE)
+			BAR2_FAIL("mode=%d backpatch modes raw=%d nop=%d st=%d",
+			          fast_mode, mode_raw, mode_nop, mode_st);
+
+		uint64_t (*fn_raw)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_raw;
+		uint64_t (*fn_nop)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_nop;
+		void (*fn_st)(uint64_t, uint64_t, uint64_t) =
+			(void (*)(uint64_t, uint64_t, uint64_t))(void *)entry_st;
+
+		/* 1. RAW_LOAD (lwbrx): warm at +0x07b8, then hit +0x1740 and +0x3ffc. */
+		memset(&st, 0, sizeof st);
+		const uint64_t r1 = fn_raw(bar2_base + 0x07b8u, ram_base);
+		const uint64_t r2 = fn_raw(bar2_base + 0x1740u, ram_base);
+		const uint64_t r3 = fn_raw(bar2_base + 0x3ffcu, ram_base);
+		if (r1 != (uint64_t)__builtin_bswap32(0x07b8u ^ 0xA55A1234u) ||
+		    r2 != (uint64_t)__builtin_bswap32(0x1740u ^ 0xA55A1234u) ||
+		    r3 != (uint64_t)__builtin_bswap32(0x3ffcu ^ 0xA55A1234u) ||
+		    st.reads != 3u || st.read_pc != gpc_raw ||
+		    !st.read_pc_kind || strcmp(st.read_pc_kind, "direct") != 0)
+			BAR2_FAIL("mode=%d raw_load hits r1=%llx r2=%llx r3=%llx reads=%u pc=%08x/%s",
+			          fast_mode, (unsigned long long)r1, (unsigned long long)r2,
+			          (unsigned long long)r3, st.reads, st.read_pc,
+			          st.read_pc_kind ? st.read_pc_kind : "null");
+
+		/* Out-of-range misses: below base (RAM replay), straddling end, other MMIO. */
+		const uint64_t r_ram = fn_raw(ram_ea, ram_base);
+		uint32_t want_ram_le = 0;
+		memcpy(&want_ram_le, ram_arena + ram_ea, 4u);
+		if (r_ram != (uint64_t)want_ram_le || st.reads != 3u)
+			BAR2_FAIL("mode=%d raw_load ram fallback got=%llx want=%08x reads=%u",
+			          fast_mode, (unsigned long long)r_ram, want_ram_le, st.reads);
+
+		const uint64_t r_straddle = fn_raw(bar2_base + bar2_size - 2u, ram_base);
+		if (r_straddle != (uint64_t)__builtin_bswap32((bar2_size - 2u) ^ 0xA55A1234u) ||
+		    st.reads != 4u || !st.read_pc_kind || strcmp(st.read_pc_kind, "thunk") != 0)
+			BAR2_FAIL("mode=%d straddle miss got=%llx reads=%u kind=%s",
+			          fast_mode, (unsigned long long)r_straddle, st.reads,
+			          st.read_pc_kind ? st.read_pc_kind : "null");
+
+		mmio_selftest_scalar_reads = 0;
+		const uint64_t r_ata = fn_raw(mmio_selftest_base, ram_base);
+		if (r_ata != (uint64_t)__builtin_bswap32(0xCAFEBABEu) ||
+		    mmio_selftest_scalar_reads != 1u || st.reads != 4u)
+			BAR2_FAIL("mode=%d other-mmio miss got=%llx ata_reads=%u bar2_reads=%u",
+			          fast_mode, (unsigned long long)r_ata,
+			          mmio_selftest_scalar_reads, st.reads);
+
+		struct mmio_site_entry *eraw = mmio_site_find(site_raw);
+		const struct mmio_site_direct_entry *draw =
+			eraw ? &mmio_site_direct[eraw - mmio_sites] : NULL;
+		if (!draw || !draw->armed || draw->hits != 3u || draw->misses != 3u)
+			BAR2_FAIL("mode=%d raw counters hits=%llu misses=%llu",
+			          fast_mode, draw ? (unsigned long long)draw->hits : 0ull,
+			          draw ? (unsigned long long)draw->misses : 0ull);
+
+		/* 2. NOP_SWAP (lwz): architectural value zero-extended across two BAR2 offsets. */
+		const uint64_t n1 = fn_nop(bar2_base + 0x07b8u, ram_base);
+		const uint64_t n2 = fn_nop(bar2_base + 0x1740u, ram_base);
+		if (n1 != (uint64_t)(0x07b8u ^ 0xA55A1234u) ||
+		    n2 != (uint64_t)(0x1740u ^ 0xA55A1234u))
+			BAR2_FAIL("mode=%d nop_swap n1=%llx n2=%llx",
+			          fast_mode, (unsigned long long)n1, (unsigned long long)n2);
+
+		/* 3. Store (stwbrx/stw): raw value swapped to architectural across two offsets. */
+		fn_st(bar2_base + 0x1000u, ram_base, 0x78563412u);
+		if (st.writes != 1u || st.last_write_addr != bar2_base + 0x1000u ||
+		    st.last_write_val != 0x12345678u)
+			BAR2_FAIL("mode=%d store warm addr=%08x val=%08x",
+			          fast_mode, st.last_write_addr, st.last_write_val);
+		fn_st(bar2_base + 0x1004u, ram_base, 0xDEADBEEFu);
+		if (st.writes != 2u || st.last_write_addr != bar2_base + 0x1004u ||
+		    st.last_write_val != 0xEFBEADDEu || st.write_pc != gpc_st ||
+		    !st.write_pc_kind || strcmp(st.write_pc_kind, "direct") != 0)
+			BAR2_FAIL("mode=%d store hit addr=%08x val=%08x pc=%08x/%s",
+			          fast_mode, st.last_write_addr, st.last_write_val,
+			          st.write_pc, st.write_pc_kind ? st.write_pc_kind : "null");
+
+		struct mmio_site_entry *est = mmio_site_find(site_st);
+		const struct mmio_site_direct_entry *dst =
+			est ? &mmio_site_direct[est - mmio_sites] : NULL;
+		if (!dst || !dst->armed || dst->hits != 2u || dst->misses != 0u)
+			BAR2_FAIL("mode=%d store counters hits=%llu misses=%llu",
+			          fast_mode, dst ? (unsigned long long)dst->hits : 0ull,
+			          dst ? (unsigned long long)dst->misses : 0ull);
+
+		/* 4. Census-armed parity: yields to census path, hits range without misses. */
+		mmio_site_census_mode = 1;
+		const uint64_t ct0 = mmio_site_census[eraw - mmio_sites].total_hits;
+		const uint64_t misses0 = draw->misses;
+		const uint64_t r_cen = fn_raw(bar2_base + 0x0100u, ram_base);
+		if (r_cen != (uint64_t)__builtin_bswap32(0x0100u ^ 0xA55A1234u) ||
+		    mmio_site_census[eraw - mmio_sites].total_hits != ct0 + 1u ||
+		    draw->misses != misses0)
+			BAR2_FAIL("mode=%d census parity r=%llx ct=%llu misses=%llu",
+			          fast_mode, (unsigned long long)r_cen,
+			          (unsigned long long)mmio_site_census[eraw - mmio_sites].total_hits,
+			          (unsigned long long)draw->misses);
+	}
+
+	/* 5. Contained-child region must invalidate armed direct guard and block re-arm. */
+	{
+		struct mmio_ati_selftest_state child_st = {};
+		const MMIODevice child_dev = {
+			"ati-bar2-child", &child_st,
+			mmio_ati_selftest_read, mmio_ati_selftest_write, 0
+		};
+		s_jit_mmio_fast_dispatch = 1;
+		mmio_site_id_mode = 1;
+		mmio_site_direct_mode = 1;
+		mmio_site_census_mode = 0;
+		mmio_patch_raw_load = 1;
+		ppc_jit_aarch64_flush();
+
+		jit_cache_begin_write();
+		jit_code_ptr = jit_cache_wp;
+		uint32_t *entry_c = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_c = jit_code_ptr;
+		a64_ldr_w_reg(2, 19, 0);
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+		jit_cache_wp = jit_code_ptr;
+		const size_t cbytes = (size_t)(jit_code_ptr - entry_c) * 4u;
+		jit_cache_flush(entry_c, cbytes);
+		jit_cache_end_write(entry_c, cbytes);
+
+		A64MemAccess acc_c = { true, 2, 2, 19, 0 };
+		if (!ppc_jit_backpatch_mmio(site_c, &acc_c, NULL, NULL))
+			BAR2_FAIL("child backpatch");
+		uint64_t (*fn_c)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_c;
+		(void)fn_c(bar2_base + 0x07b8u, ram_base);
+		struct mmio_site_entry *ec = mmio_site_find(site_c);
+		const struct mmio_site_direct_entry *dc = ec ? &mmio_site_direct[ec - mmio_sites] : NULL;
+		if (!dc || !dc->armed)
+			BAR2_FAIL("child pre-register did not arm");
+		if (!MMIOBusRegister(bar2_base + 0x1000u, 0x100u, MMIO_TRAPPED_SPARSE, &child_dev))
+			BAR2_FAIL("child MMIOBusRegister");
+		/* Accessing child must route to child_dev, disarm outer BAR2, and stay disarmed. */
+		(void)fn_c(bar2_base + 0x1000u, ram_base);
+		(void)fn_c(bar2_base + 0x07b8u, ram_base);
+		if (child_st.reads != 1u || dc->armed)
+			BAR2_FAIL("child invalidation failed child_reads=%u armed=%d",
+			          child_st.reads, (int)dc->armed);
+		if (!MMIOBusUnregisterLast(&child_dev))
+			BAR2_FAIL("child MMIOBusUnregisterLast");
+	}
+
+	if (!MMIOBusUnregisterLast(&ati_dev))
+		BAR2_FAIL("ati MMIOBusUnregisterLast");
+	mmio_patch_raw_load = saved_raw;
+	mmio_site_census_mode = saved_census;
+	mmio_site_direct_mode = saved_direct;
+	mmio_site_id_mode = saved_id;
+	s_jit_mmio_fast_dispatch = saved_fast;
+	ppc_jit_aarch64_flush();
+	fprintf(stderr, "THUNK-SELFTEST: ati-bar2-direct PASS (modes 1+0, raw+nop+store, range+miss+census+child)\n");
+#undef BAR2_FAIL
+}
+
 static void mmio_thunk_selftest(void)
 {
 	/* Cross-check the two NZCV encodings (not in the prework's 18-helper table). */
@@ -20602,6 +20952,7 @@ static void mmio_thunk_selftest(void)
 	mmio_thunk_selftest_access_pc_lane(false);
 	mmio_thunk_selftest_slim_roundtrip();
 	mmio_thunk_selftest_fast_dispatch();
+	mmio_thunk_selftest_ati_bar2_direct();
 	fprintf(stderr, "THUNK-SELFTEST: PASS\n");
 	exit(0);
 }

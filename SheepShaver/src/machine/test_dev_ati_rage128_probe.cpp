@@ -11550,6 +11550,103 @@ CHECK(strstr(ring_stats,
 		      rd.r100_hidden_copy32 == fn_r100_hcp32);
 	}
 
+	/* Wave 2 (#15): hot BAR2 status/FIFO fast paths, steady-state pm4_sample
+	 * skip with access-ring override, and Type-0 3D range bounding checks. */
+	{
+		static AtiRage128ProbeDevice fast = {};
+		AtiRage128ProbeInit(&fast);
+		/* Fill trace beyond ATI_RAGE128_TRACE_CAP so both trace and drop paths run. */
+		for (unsigned i = 0; i < ATI_RAGE128_TRACE_CAP + 4u; ++i) {
+			const uint32_t pm4s = (uint32_t)AtiRage128ProbeRead(
+			    &fast, fast.base + ATI_RAGE128_PM4_STAT, 4);
+			const uint32_t guis = (uint32_t)AtiRage128ProbeRead(
+			    &fast, fast.base + ATI_RAGE128_GUI_STAT, 4);
+			CHECK(pm4s == pci_bus32(ATI_RAGE128_PM4_STAT_IDLE));
+			CHECK(guis == pci_bus32(ATI_RAGE128_GUI_STAT_IDLE));
+		}
+		CHECK(fast.reads == (ATI_RAGE128_TRACE_CAP + 4u) * 2u);
+		CHECK(fast.read_count[ATI_RAGE128_PM4_STAT / 4u] ==
+		      ATI_RAGE128_TRACE_CAP + 4u);
+		CHECK(fast.read_count[ATI_RAGE128_GUI_STAT / 4u] ==
+		      ATI_RAGE128_TRACE_CAP + 4u);
+		CHECK(fast.trace_count == ATI_RAGE128_TRACE_CAP);
+		CHECK(fast.trace_dropped ==
+		      (ATI_RAGE128_TRACE_CAP + 4u) * 2u - ATI_RAGE128_TRACE_CAP);
+
+		/* Access ring enabled: fast-path reads and FIFO writes must still record. */
+		AtiRage128ProbeSetAccessRing(&fast, true);
+		const uint64_t ring0 = fast.access_ring_total;
+		CHECK(AtiRage128ProbeRead(&fast, fast.base + ATI_RAGE128_PM4_STAT, 4) ==
+		      pci_bus32(ATI_RAGE128_PM4_STAT_IDLE));
+		AtiRage128ProbeWrite(&fast, fast.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x11223344u));
+		AtiRage128ProbeWrite(&fast, fast.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(0x55667788u));
+		CHECK(fast.access_ring_total == ring0 + 3u);
+		CHECK(fast.writes == 2u);
+		CHECK(fast.write_count[ATI_RAGE128_PM4_FIFO_LO / 4u] == 1u &&
+		      fast.last_write[ATI_RAGE128_PM4_FIFO_LO / 4u] == pci_bus32(0x11223344u));
+		CHECK(fast.write_count[ATI_RAGE128_PM4_FIFO_HI / 4u] == 1u &&
+		      fast.last_write[ATI_RAGE128_PM4_FIFO_HI / 4u] == pci_bus32(0x55667788u));
+
+		/* Steady-state pm4_sample skip vs access_ring_enabled refresh + Type-0
+		 * 2D/3D range separation. */
+		static AtiRage128ProbeDevice samp = {};
+		MockGuestMemory smem = {};
+		smem.base = 0x10000000u;
+		AtiRage128ProbeInit(&samp);
+		AtiRage128ProbeBindPM4Observer(&samp, true, mock_read_le32, &smem,
+		                               NULL, NULL);
+		const uint32_t gpu_off = 0x000ca000u;
+		const uint32_t ib_phys = smem.base + 0x2000u;
+		mock_write_le32(&smem, smem.base + (gpu_off >> 12) * 4u, ib_phys | 1u);
+		/* Packet 1: Type-0 2D write (0x16e0..0x16e4, outside 3D range). */
+		mock_write_le32(&smem, ib_phys + 0u, 0x000105b8u);
+		mock_write_le32(&smem, ib_phys + 4u, 0x0000a000u);
+		mock_write_le32(&smem, ib_phys + 8u, 0x00000080u);
+		/* Packet 2: first opcode 0x94 (populates slot 2). */
+		mock_write_le32(&smem, ib_phys + 12u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 16u, 0x11111111u);
+		/* Packet 3: second opcode 0x94 (steady state keeps first sample). */
+		mock_write_le32(&smem, ib_phys + 20u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 24u, 0x22222222u);
+		/* Packet 4: Type-0 SEC_TEX_CNTL_C (0x1d00, 1 word, tests 3D range hit). */
+		mock_write_le32(&smem, ib_phys + 28u, 0x00000740u);
+		mock_write_le32(&smem, ib_phys + 32u, 0xabcdef01u);
+		/* Type-2 NOP padding so indirect buffer size is even (10 dwords). */
+		mock_write_le32(&smem, ib_phys + 36u, 0x80000000u);
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(smem.base));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_off));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(10u));
+		CHECK(samp.pm4_launches == 1u && samp.pm4_gart_failures == 0u);
+		CHECK(samp.pm4_default_offset_valid && samp.pm4_default_offset == 0xa000u);
+		CHECK(samp.pm4_default_pitch_valid && samp.pm4_default_pitch == 0x80u);
+		CHECK(samp.pm4_3d_context_valid == 0u && samp.pm4_3d_prim_tex_valid == 0u);
+		CHECK(samp.pm4_3d_sec_tex_valid == 0x0001u &&
+		      samp.pm4_3d_sec_tex[0] == 0xabcdef01u);
+		CHECK(samp.pm4_type3_opcodes[0x94] == 2u);
+		CHECK(samp.pm4_sample_opcode[2] == 0x94u && samp.pm4_sample_len[2] == 2u);
+		CHECK(samp.pm4_sample[2][1] == 0x11111111u);
+
+		/* With access_ring_enabled, a repeat opcode 0x94 refreshes the sample. */
+		AtiRage128ProbeSetAccessRing(&samp, true);
+		mock_write_le32(&smem, ib_phys + 0u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 4u, 0x33333333u);
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_off));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(2u));
+		CHECK(samp.pm4_type3_opcodes[0x94] == 3u);
+		CHECK(samp.pm4_sample[2][1] == 0x33333333u);
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }

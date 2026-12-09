@@ -7031,6 +7031,8 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 		if (type == 0u) {
 			const uint32_t base_reg = (header & 0x7ffu) * 4u;
 			const bool one_reg_wr = (header & 0x00008000u) != 0u;
+			const uint32_t end_reg =
+			    one_reg_wr ? base_reg : base_reg + (payload - 1u) * 4u;
 			/* PACKET0.ONE_REG_WR sends every payload dword to one register.
 			 * State therefore keeps the last authored value, while chronology
 			 * records every write. Treating it as an incrementing packet invents
@@ -7042,64 +7044,67 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			auto final_word_index = [base_reg, payload, one_reg_wr](uint32_t reg) {
 				return one_reg_wr ? payload : 1u + (reg - base_reg) / 4u;
 			};
-			const uint32_t watched[8] = {
-			    ATI_RAGE128_DEFAULT_OFFSET, ATI_RAGE128_DEFAULT_PITCH,
-			    ATI_RAGE128_DP_DATATYPE, ATI_RAGE128_SCALE_3D_CNTL,
-			    ATI_RAGE128_PM4_VC_FPU_SETUP, ATI_RAGE128_CONSTANT_COLOR_C,
-			    ATI_RAGE128_MC_SRC1_CNTL, ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT
-			};
-			for (unsigned i = 0; i < 8u; ++i) {
-				/* With 2D execution armed, these defaults are applied by the
-				 * sequential register writer below. A later scissor/pitch word
-				 * must not affect an earlier draw trigger in this same packet. */
-				if (d->pm4_2d_enabled &&
-				    (watched[i] == ATI_RAGE128_DEFAULT_OFFSET ||
-				     watched[i] == ATI_RAGE128_DEFAULT_PITCH ||
-				     watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT))
-					continue;
-				// Extra state reads belong only to the new execution lane. A
-				// flag-off launch must not acquire a new fallible GART read.
-				if (watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT &&
-				    d->mono_invert32 == NULL && !d->pm4_2d_enabled) continue;
-				if (!authors_reg(watched[i]))
-					continue;
-				uint32_t authored = 0;
-				const uint32_t word_index = final_word_index(watched[i]);
-				if (!pm4_read_word(d,
-				        d->pm4_indoff + (cursor + word_index) * 4u,
-				        &authored)) {
-					d->pm4_gart_failures++;
-					return;
-				}
-				/* These defaults are state consumed by later packet SETTINGS.
-				 * Remember only explicit Type-0 authors; in plain terms, a draw
-				 * without its destination is not safe to interpret. */
-				if (watched[i] == ATI_RAGE128_DEFAULT_OFFSET) {
-					d->pm4_default_offset = authored;
-					d->pm4_default_offset_valid = true;
-				} else if (watched[i] == ATI_RAGE128_DEFAULT_PITCH) {
-					d->pm4_default_pitch = authored;
-					d->pm4_default_pitch_valid = true;
-				} else if (watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT) {
-					d->pm4_default_sc_bottom_right = authored;
-					d->pm4_default_sc_valid = true;
-				} else if (watched[i] == ATI_RAGE128_DP_DATATYPE) {
-					d->pm4_dp_datatype = authored;
-					d->pm4_dp_datatype_valid = true;
-					d->pm4_dp_datatype_provenance =
-					    ATI_RAGE128_DP_DATATYPE_TYPE0;
-				} else if (watched[i] == ATI_RAGE128_SCALE_3D_CNTL) {
-					d->pm4_scale_3d_cntl = authored;
-					d->pm4_scale_3d_cntl_valid = true;
-				} else if (watched[i] == ATI_RAGE128_PM4_VC_FPU_SETUP) {
-					d->pm4_vc_fpu_setup = authored;
-					d->pm4_vc_fpu_setup_valid = true;
-				} else if (watched[i] == ATI_RAGE128_CONSTANT_COLOR_C) {
-					d->pm4_constant_color = authored;
-					d->pm4_constant_color_valid = true;
-				} else {
-					d->pm4_mc_src1_cntl = authored;
-					d->pm4_mc_src1_cntl_valid = true;
+			if (end_reg >= ATI_RAGE128_PM4_VC_FPU_SETUP &&
+			    base_reg <= ATI_RAGE128_CONSTANT_COLOR_C) {
+				const uint32_t watched[8] = {
+				    ATI_RAGE128_DEFAULT_OFFSET, ATI_RAGE128_DEFAULT_PITCH,
+				    ATI_RAGE128_DP_DATATYPE, ATI_RAGE128_SCALE_3D_CNTL,
+				    ATI_RAGE128_PM4_VC_FPU_SETUP, ATI_RAGE128_CONSTANT_COLOR_C,
+				    ATI_RAGE128_MC_SRC1_CNTL, ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT
+				};
+				for (unsigned i = 0; i < 8u; ++i) {
+					/* With 2D execution armed, these defaults are applied by the
+					 * sequential register writer below. A later scissor/pitch word
+					 * must not affect an earlier draw trigger in this same packet. */
+					if (d->pm4_2d_enabled &&
+					    (watched[i] == ATI_RAGE128_DEFAULT_OFFSET ||
+					     watched[i] == ATI_RAGE128_DEFAULT_PITCH ||
+					     watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT))
+						continue;
+					// Extra state reads belong only to the new execution lane. A
+					// flag-off launch must not acquire a new fallible GART read.
+					if (watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT &&
+					    d->mono_invert32 == NULL && !d->pm4_2d_enabled) continue;
+					if (!authors_reg(watched[i]))
+						continue;
+					uint32_t authored = 0;
+					const uint32_t word_index = final_word_index(watched[i]);
+					if (!pm4_read_word(d,
+					        d->pm4_indoff + (cursor + word_index) * 4u,
+					        &authored)) {
+						d->pm4_gart_failures++;
+						return;
+					}
+					/* These defaults are state consumed by later packet SETTINGS.
+					 * Remember only explicit Type-0 authors; in plain terms, a draw
+					 * without its destination is not safe to interpret. */
+					if (watched[i] == ATI_RAGE128_DEFAULT_OFFSET) {
+						d->pm4_default_offset = authored;
+						d->pm4_default_offset_valid = true;
+					} else if (watched[i] == ATI_RAGE128_DEFAULT_PITCH) {
+						d->pm4_default_pitch = authored;
+						d->pm4_default_pitch_valid = true;
+					} else if (watched[i] == ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT) {
+						d->pm4_default_sc_bottom_right = authored;
+						d->pm4_default_sc_valid = true;
+					} else if (watched[i] == ATI_RAGE128_DP_DATATYPE) {
+						d->pm4_dp_datatype = authored;
+						d->pm4_dp_datatype_valid = true;
+						d->pm4_dp_datatype_provenance =
+						    ATI_RAGE128_DP_DATATYPE_TYPE0;
+					} else if (watched[i] == ATI_RAGE128_SCALE_3D_CNTL) {
+						d->pm4_scale_3d_cntl = authored;
+						d->pm4_scale_3d_cntl_valid = true;
+					} else if (watched[i] == ATI_RAGE128_PM4_VC_FPU_SETUP) {
+						d->pm4_vc_fpu_setup = authored;
+						d->pm4_vc_fpu_setup_valid = true;
+					} else if (watched[i] == ATI_RAGE128_CONSTANT_COLOR_C) {
+						d->pm4_constant_color = authored;
+						d->pm4_constant_color_valid = true;
+					} else {
+						d->pm4_mc_src1_cntl = authored;
+						d->pm4_mc_src1_cntl_valid = true;
+					}
 				}
 			}
 			/* #2660 census of Type-0 authored 2D-block registers. */
@@ -7107,85 +7112,110 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 				d->pm4_2d_reject_cursor = cursor;
 				/* In packet order: a DST_HEIGHT_WIDTH trigger must see exactly the
 				 * operands written before it in the same packet. */
-				for (uint32_t k = 0; k < payload; ++k) {
-					const uint32_t reg = one_reg_wr ? base_reg : base_reg + k * 4u;
-					if (reg < 0x1400u || reg >= 0x1800u)
-						continue;
-					uint32_t value = 0u;
-					if (!pm4_read_word(d, d->pm4_indoff + (cursor + 1u + k) * 4u, &value)) {
-						d->pm4_gart_failures++;
-						return;
-					}
-					r2d_type0_write(d, reg, value, payload + 1u);
-					uint32_t slot = 0;
-					while (slot < d->pm4_type0_2d_used && d->pm4_type0_2d_reg[slot] != reg)
-						++slot;
-					if (slot == d->pm4_type0_2d_used) {
-						if (d->pm4_type0_2d_used >= 32u) {
-							d->pm4_type0_2d_dropped++;
+				if (end_reg >= 0x1400u && base_reg < 0x1800u) {
+					for (uint32_t k = 0; k < payload; ++k) {
+						const uint32_t reg = one_reg_wr ? base_reg : base_reg + k * 4u;
+						if (reg < 0x1400u || reg >= 0x1800u)
 							continue;
+						uint32_t value = 0u;
+						if (!pm4_read_word(d, d->pm4_indoff + (cursor + 1u + k) * 4u, &value)) {
+							d->pm4_gart_failures++;
+							return;
 						}
-						d->pm4_type0_2d_reg[d->pm4_type0_2d_used++] = (uint16_t)reg;
+						r2d_type0_write(d, reg, value, payload + 1u);
+						uint32_t slot = 0;
+						while (slot < d->pm4_type0_2d_used && d->pm4_type0_2d_reg[slot] != reg)
+							++slot;
+						if (slot == d->pm4_type0_2d_used) {
+							if (d->pm4_type0_2d_used >= 32u) {
+								d->pm4_type0_2d_dropped++;
+								continue;
+							}
+							d->pm4_type0_2d_reg[d->pm4_type0_2d_used++] = (uint16_t)reg;
+						}
+						d->pm4_type0_2d_last[slot] = value;
+						d->pm4_type0_2d_count[slot]++;
 					}
-					d->pm4_type0_2d_last[slot] = value;
-					d->pm4_type0_2d_count[slot]++;
 				}
 			}
-			/* The manual and Linux r128 ABI define 12 consecutive context
-			 * registers beginning at DST_PITCH_OFFSET_C. Retain only authored
-			 * members so later triangles can be interpreted without filling state
-			 * gaps; plainly, remember the canvas and drawing rules the guest set. */
-			for (unsigned i = 0; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i) {
-				const uint32_t reg =
-				    ATI_RAGE128_DST_PITCH_OFFSET_C + i * 4u;
-				if (!authors_reg(reg))
-					continue;
-				uint32_t authored = 0;
-				const uint32_t word_index = final_word_index(reg);
-				if (!pm4_read_word(d,
-				        d->pm4_indoff + (cursor + word_index) * 4u,
-				        &authored)) {
-					d->pm4_gart_failures++;
-					return;
+			/* All three 3D context/texture blocks lie in [0x1c80, 0x1d30]; skip all
+			 * 39+ register probes in one range check for 2D Type-0 packets. */
+			const uint32_t k3dCtxLast =
+			    ATI_RAGE128_DST_PITCH_OFFSET_C +
+			    (ATI_RAGE128_3D_CONTEXT_DWORDS - 1u) * 4u;
+			const uint32_t k3dPrimLast =
+			    ATI_RAGE128_PRIM_TEX_CNTL_C +
+			    (ATI_RAGE128_PRIM_TEX_DWORDS - 1u) * 4u;
+			const uint32_t k3dSecLast =
+			    ATI_RAGE128_SEC_TEX_CNTL_C +
+			    (ATI_RAGE128_SEC_TEX_DWORDS - 1u) * 4u;
+			if (end_reg >= ATI_RAGE128_DST_PITCH_OFFSET_C &&
+			    base_reg <= k3dSecLast) {
+				/* The manual and Linux r128 ABI define 12 consecutive context
+				 * registers beginning at DST_PITCH_OFFSET_C. Retain only authored
+				 * members so later triangles can be interpreted without filling state
+				 * gaps; plainly, remember the canvas and drawing rules the guest set. */
+				if (end_reg >= ATI_RAGE128_DST_PITCH_OFFSET_C &&
+				    base_reg <= k3dCtxLast) {
+					for (unsigned i = 0; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i) {
+						const uint32_t reg =
+						    ATI_RAGE128_DST_PITCH_OFFSET_C + i * 4u;
+						if (!authors_reg(reg))
+							continue;
+						uint32_t authored = 0;
+						const uint32_t word_index = final_word_index(reg);
+						if (!pm4_read_word(d,
+						        d->pm4_indoff + (cursor + word_index) * 4u,
+						        &authored)) {
+							d->pm4_gart_failures++;
+							return;
+						}
+						d->pm4_3d_context[i] = authored;
+						d->pm4_3d_context_valid |= (uint16_t)(1u << i);
+					}
 				}
-				d->pm4_3d_context[i] = authored;
-				d->pm4_3d_context_valid |= (uint16_t)(1u << i);
-			}
-			/* The Linux r128 state emitter corroborates the manual's consecutive
-			 * primary/secondary texture blocks. Preserve partial Type-0 updates:
-			 * plainly, games can change one texture rule without resending the rest. */
-			for (unsigned i = 0; i < ATI_RAGE128_PRIM_TEX_DWORDS; ++i) {
-				const uint32_t reg = ATI_RAGE128_PRIM_TEX_CNTL_C + i * 4u;
-				if (!authors_reg(reg))
-					continue;
-				if (!pm4_read_word(d,
-				        d->pm4_indoff +
-				            (cursor + final_word_index(reg)) * 4u,
-				        &d->pm4_3d_prim_tex[i])) {
-					d->pm4_gart_failures++;
-					return;
+				/* The Linux r128 state emitter corroborates the manual's consecutive
+				 * primary/secondary texture blocks. Preserve partial Type-0 updates:
+				 * plainly, games can change one texture rule without resending the rest. */
+				if (end_reg >= ATI_RAGE128_PRIM_TEX_CNTL_C &&
+				    base_reg <= k3dPrimLast) {
+					for (unsigned i = 0; i < ATI_RAGE128_PRIM_TEX_DWORDS; ++i) {
+						const uint32_t reg = ATI_RAGE128_PRIM_TEX_CNTL_C + i * 4u;
+						if (!authors_reg(reg))
+							continue;
+						if (!pm4_read_word(d,
+						        d->pm4_indoff +
+						            (cursor + final_word_index(reg)) * 4u,
+						        &d->pm4_3d_prim_tex[i])) {
+							d->pm4_gart_failures++;
+							return;
+						}
+						d->pm4_3d_prim_tex_valid |= (uint16_t)(1u << i);
+						d->pm4_3d_prim_tex_seq[i] = packet_seq;
+					}
+					if (authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 2u * 4u) ||
+					    authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 3u * 4u) ||
+					    authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 13u * 4u)) {
+						d->pm4_reject_tex_last_state_seq = packet_seq;
+						AtiRage128ProbeObserveRejectedTexJoin(d, packet_seq, 0u);
+					}
 				}
-				d->pm4_3d_prim_tex_valid |= (uint16_t)(1u << i);
-				d->pm4_3d_prim_tex_seq[i] = packet_seq;
-			}
-			if (authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 2u * 4u) ||
-			    authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 3u * 4u) ||
-			    authors_reg(ATI_RAGE128_PRIM_TEX_CNTL_C + 13u * 4u)) {
-				d->pm4_reject_tex_last_state_seq = packet_seq;
-				AtiRage128ProbeObserveRejectedTexJoin(d, packet_seq, 0u);
-			}
-			for (unsigned i = 0; i < ATI_RAGE128_SEC_TEX_DWORDS; ++i) {
-				const uint32_t reg = ATI_RAGE128_SEC_TEX_CNTL_C + i * 4u;
-				if (!authors_reg(reg))
-					continue;
-				if (!pm4_read_word(d,
-				        d->pm4_indoff +
-				            (cursor + final_word_index(reg)) * 4u,
-				        &d->pm4_3d_sec_tex[i])) {
-					d->pm4_gart_failures++;
-					return;
+				if (end_reg >= ATI_RAGE128_SEC_TEX_CNTL_C &&
+				    base_reg <= k3dSecLast) {
+					for (unsigned i = 0; i < ATI_RAGE128_SEC_TEX_DWORDS; ++i) {
+						const uint32_t reg = ATI_RAGE128_SEC_TEX_CNTL_C + i * 4u;
+						if (!authors_reg(reg))
+							continue;
+						if (!pm4_read_word(d,
+						        d->pm4_indoff +
+						            (cursor + final_word_index(reg)) * 4u,
+						        &d->pm4_3d_sec_tex[i])) {
+							d->pm4_gart_failures++;
+							return;
+						}
+						d->pm4_3d_sec_tex_valid |= (uint16_t)(1u << i);
+					}
 				}
-				d->pm4_3d_sec_tex_valid |= (uint16_t)(1u << i);
 			}
 			if (d->pm4_lower_hostdata_pending) {
 				for (uint32_t payload_index = 0u; payload_index < payload;
@@ -7259,7 +7289,8 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 				pm4_pair_texture_upload(d, packet_seq);
 			d->pm4_type3_opcodes[opcode]++;
 			const int slot = pm4_sample_slot(opcode);
-			if (slot >= 0) {
+			if (slot >= 0 &&
+			    (d->pm4_sample_len[slot] == 0u || d->access_ring_enabled)) {
 				const uint32_t sample_words = packet_words <
 				        ATI_RAGE128_PM4_SAMPLE_WORDS
 				    ? packet_words : ATI_RAGE128_PM4_SAMPLE_WORDS;
@@ -7267,9 +7298,10 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 				d->pm4_sample_len[slot] = (uint8_t)sample_words;
 				d->pm4_sample_default_offset[slot] = d->pm4_default_offset;
 				d->pm4_sample_default_pitch[slot] = d->pm4_default_pitch;
-				/* Retain the newest prefix for each reached opcode. In plain terms,
-				 * keep one concrete request shape without logging texture-sized
-				 * payloads or changing the command the guest submitted. */
+				/* Retain the first concrete prefix per reached opcode in steady
+				 * state (avoiding up to 12 redundant GART reads on every Type-3
+				 * packet); refresh with the newest prefix when diagnostic
+				 * access-ring tracing is armed. */
 				for (uint32_t i = 0; i < sample_words; ++i) {
 					if (!pm4_read_word(d,
 					        d->pm4_indoff + (cursor + i) * 4u,
@@ -7575,6 +7607,24 @@ uint64_t AtiRage128ProbeRead(void *opaque, uint32_t addr, unsigned size)
 	 * semantics; echoing other guest writes could fabricate ready/status bits
 	 * and make a diagnostic aperture look like working hardware. */
 	const uint32_t offset = addr - d->base;
+	/* Steady-state 32-bit status-poll fast path: PM4_STAT (0x07b8) and
+	 * GUI_STAT (0x1740) are the dominant BAR2 MMIO reads and unconditionally
+	 * return fixed little-endian idle snapshots (never affected by
+	 * NS_M18_ATI_CENSUS_ZERO or R100 identity). Preserve counts and access
+	 * recording identically while bypassing the cold register ladder. */
+	if (__builtin_expect(size == 4 &&
+	                     (offset == ATI_RAGE128_PM4_STAT ||
+	                      offset == ATI_RAGE128_GUI_STAT), 1)) {
+		const uint32_t value = (offset == ATI_RAGE128_PM4_STAT)
+		    ? __builtin_bswap32(ATI_RAGE128_PM4_STAT_IDLE)
+		    : __builtin_bswap32(ATI_RAGE128_GUI_STAT_IDLE);
+		if (__builtin_expect(d->trace_count < ATI_RAGE128_TRACE_CAP ||
+		                     d->access_ring_enabled, 0))
+			record_access(d, addr, size, false, value);
+		else
+			d->trace_dropped++;
+		return value;
+	}
 	/* #681 RESEARCH FLAG, default OFF: NS_M18_ATI_CENSUS_ZERO=1 makes unmodelled
 	 * reads return 0 instead of all-ones.
 	 *
@@ -7969,6 +8019,23 @@ void AtiRage128ProbeWrite(void *opaque, uint32_t addr, unsigned size,
 	d->write_count[index]++;
 	d->last_write[index] = (uint32_t)value;
 	const uint32_t offset = addr - d->base;
+	/* Steady-state 32-bit Rage 128 PM4 FIFO doorbell fast path: PM4_FIFO_LO
+	 * (0x1000) and PM4_FIFO_HI (0x1004) are the dominant BAR2 MMIO writes and
+	 * have no other register side effects on non-R100 Rage 128. Preserve
+	 * counters, last_write, and access recording identically; R100 falls
+	 * through so r100_cp_fifo_word still sees [0x1000, 0x1300). */
+	if (__builtin_expect(size == 4 && !d->r100_identity &&
+	                     (offset == ATI_RAGE128_PM4_FIFO_LO ||
+	                      offset == ATI_RAGE128_PM4_FIFO_HI), 1)) {
+		if (d->pm4_trace_enabled)
+			pm4_fifo_word(d, __builtin_bswap32((uint32_t)value));
+		if (__builtin_expect(d->trace_count < ATI_RAGE128_TRACE_CAP ||
+		                     d->access_ring_enabled, 0))
+			record_access(d, addr, size, true, (uint32_t)value);
+		else
+			d->trace_dropped++;
+		return;
+	}
 	if (d->r100_identity && offset == 0x172cu && size == 4)
 		d->r100_rbbm_guicntl = little_endian_reg_write(
 		    0, 0, size, (uint32_t)value) & 3u;
