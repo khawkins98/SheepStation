@@ -84,11 +84,12 @@ each codegen change. (There is no interpreter column.)
 | 2026-06-06 | 5.00 | 12.00 | 1.00 | 4.00 | 5.00 | 2.81 | 1.00 | — | — | — | post P3a + 0f-sweep + 0h. `shift` 2.00→1.00 (slwi/srwi 0h); `compute` 2.98→2.81 (divw 0f). |
 | 2026-06-07 | 5.00 | 12.00 | 1.00 | 4.00 | 5.00 | 2.81 | 1.00 | **4.00** | **5.00** | **5.00** | + AltiVec kernels (`vadduwm`/`vmaddfp`/`vperm` → NEON `ADD.4S`/`FMLA.4S`/`TBL`). ns/insn on the M5: 2.89 / 3.12 / 2.85 (~30× the integer `alu`, like the pre-RA FP kernels). |
 | 2026-06-11 | 5.00 | 12.00 | 1.00 | **1.00** | **1.00** | 2.81 | 1.00 | 4.00 | 5.00 | 5.00 | perf-sentinel check after the Machine Layer M1 wave (see dated entry below). fp-add/fp-fma 4/5→1.00 is the **P5b FP RA** landing (2026-06-07, documented in §3 text but never recorded as a table row). All other kernels byte-identical to 2026-06-07 — zero codegen drift. |
+| 2026-12-09 | 5.00 | **1.00** | 1.00 | 1.00 | 1.00 | **2.64** | 1.00 | 4.00 | 5.00 | 5.00 | `acdbe238`: flag-setting ARM64 ALU (`ADDS`/`SUBS`/`NEGS`/`ADCS`/`ANDS`/`BICS`), bounded intra-block dead-CR elision, adjacent `cmp`/`rc=1` + `bc` fusion, direct `TBZ`/`TBNZ` for `bc`/`bclr`, and `dcbt`/`dcbtst` no-ops. `rc1` dropped `12.00 → 1.00 a64/op` (`-91.7%`; `0.512 → 0.104 ns/insn`, `4.92×` faster); `compute` dropped `2.81 → 2.64 a64/op`. |
 
-**`rc1`=12** is the largest remaining easy win: `.`-form/compare emits about 11
-CR0 instructions. `alu` and `shift` are optimal at 1. AltiVec remains 4–5 because
-every vector op spills VRs through the register struct; a VR allocator is the next
-lever (`OPTIMIZATION-PLAN`).
+**`rc1`, `alu`, `fp-add`, `fp-fma`, and `shift` are now optimal at `1.00 a64/op`.** AltiVec remains
+4–5 in this microbenchmark because vector ops spill VRs through the register struct; a VR allocator
+and remaining integer/memory/QuickDraw levers are tracked in
+[#15](https://github.com/khawkins98/SheepStation/issues/15).
 
 #### 2026-06-11 perf sentinel — post-Machine-Layer-M1 drift check
 
@@ -681,24 +682,35 @@ default ON vs. QEMU 11.0.2 `-M mac99 -m 256 -cpu G4 -g 640x480x32`):
 ### Speedometer 4.02 on Mac OS 9.2.2 (Quadra 605 = 1.0, Higher Is Faster)
 
 Exact same 2 GiB Mac OS 9.2.2 system disk (`Macintosh HD`, 256 MiB RAM, G4, 640×480×32, Virtual
-Memory on), targeting writable `Macintosh HD` for the Disk subtest:
+Memory on), targeting writable `Macintosh HD` for the Disk subtest. SheepStation values reflect the
+counterbalanced A/B pair on `acdbe238` (with `rc1`/CR0, `cmp+bc` fusion, `bclr` `TBZ`/`TBNZ`, and
+`dcbt`/`dcbtst` no-ops):
 
-| Speedometer 4.02 metric | SheepStation | QEMU 11.0.2 (`mac99`, G4) | Relative speed |
+| Speedometer 4.02 metric | SheepStation (`acdbe238`) | QEMU 11.0.2 (`mac99`, G4) | Relative speed |
 |---|---:|---:|---:|
-| **FPU Benchmarks Average** | **`320.286`** (`1.28M` Flops/s) | `62.392` (`290k` Flops/s) | **`~5.1× faster`** |
-| **Math (main panel)** | **`22,273.680`** | `5,338.933` | **`~4.2× faster`** |
-| **KWhetstones/sec** | **`853,242`** (`2,901.3`) | `237,756` (`808.5`) | **`~3.6× faster`** |
-| **Benchmark Mix Average** | **`522.791`** | `300.218` | **`~1.7× faster`** |
-| **Disk (main panel, Macintosh HD)** | **`4.973`** (MWDMA) | `4.853` (CMD646 DMA) | **Parity (`1.02×`)** |
-| CPU (main panel) | `134.442` | **`199.624`** | `0.67×` (QEMU `1.48×` faster) |
-| Color 16-bit / 8-bit QuickDraw | `116.543` / `56.241` | **`176.293`** / **`95.034`** | `0.66×` / `0.59×` |
-| Full suite wall time / host CPU | **`34.8 s`** / `31.8 s` | `39.7 s` / `34.6 s` | **`~1.14× faster`** |
+| **FPU Benchmarks Average** | **`286.1–320.0`** (`1.18M–1.30M` Flops/s) | `62.392` (`290k` Flops/s) | **`~4.9× faster`** |
+| **Math (main panel)** | **`24,029–24,713`** (`+11.2%` vs. `f983b034`) | `5,338.933` | **`~4.6× faster`** |
+| **KWhetstones/sec** | **`890k–940k`** (`3,028–3,196`) | `237,756` (`808.5`) | **`~3.8× faster`** |
+| **Benchmark Mix Average** | **`550.4–568.3`** | `300.218` | **`~1.86× faster`** |
+| **Disk (main panel, Macintosh HD)** | **`4.84–4.90`** (MWDMA) | `4.853` (CMD646 DMA) | **Parity (`1.00×`)** |
+| CPU (main panel, `f983b034`) | `134.442` | **`199.624`** | `0.67×` (QEMU `1.48×` faster) |
+| Color 16-bit / 8-bit QuickDraw | `95.3–120.3` / `18.1–60.7` | **`176.293`** / **`95.034`** | QEMU faster on color blits |
+| Full suite wall time / host CPU | **`34.0–35.7 s`** / `31.7–32.6 s` | `39.7 s` / `34.6 s` | **`~1.14× faster`** |
+
+Against the pre-`acdbe238` baseline (`f983b034`) on the same counterbalanced A/B harness, every
+integer subtest in Speedometer's Benchmark Mix improved cleanly: Puzzle `+20.4%` (`289.6 → 348.6`),
+Bubble Sort `+18.8%` (`210.1 → 249.5`), Quick Sort `+18.1%` (`283.5 → 334.8`), Queens `+15.0%`
+(`198.5 → 228.4`), Sieve `+13.0%` (`226.3 → 255.7`), Towers `+8.6%` (`188.4 → 204.5`), Int. Matrix
+`+6.7%` (`429.5 → 458.1`), Permutations `+5.9%` (`191.0 → 202.3`), and Dhrystones `+3.9%`
+(`192.1 → 199.7`).
 
 ### Adobe Photoshop 7.0.1, Finder File Copy, CINEBENCH 2003, and MacBench 5.0 (Mac OS 9.2.2)
 
 All measured on the same Apple M5 host under `ns-boot-lock.sh exclusive --measurement` (256 MiB
-RAM, G4, 640×480×32, Virtual Memory on), comparing SheepStation (`newworld-native-product-v0228`,
-KeyLargo Multiword DMA default ON) against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4 -g 640x480x32`):
+RAM, G4, Virtual Memory on; 640×480×32 for Photoshop/Finder/CINEBENCH and **800×600×32** for
+MacBench 5.0 so all four main tests including Graphics run), comparing SheepStation
+(`newworld-native-product-v0228`, KeyLargo Multiword DMA default ON; MacBench on `acdbe238`)
+against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4`):
 
 | Workload | SheepStation | QEMU 11.0.2 (`mac99`, G4) | Relative speed | Output parity |
 |---|---:|---:|---:|---|
@@ -707,9 +719,16 @@ KeyLargo Multiword DMA default ON) against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4
 | **Photoshop 7.0.1 Unsharp Mask** (`4096×4096` TIFF, `150%`, `r=5.0`) | **`3.26–3.46 s`** (`2.93–3.11 s` CPU) | `5.03 s` (`5.05 s` CPU) | **`~1.5× faster`** (`1.7×` less CPU) | 100% pixel-identical (`sha=934187b2bd2b`, `diff=6.672`) |
 | **Photoshop 7.0.1 35.3 MB LZW TIFF open** (`4096×4096`) | **`2.49–2.60 s`** | `3.34–4.73 s` | **`~1.5–1.9× faster`** | Identical `6.25%` canvas |
 | **Photoshop 7.0.1 cold app launch** | **`12.17–12.18 s`** | `15.28–21.69 s` | **`~1.3–1.8× faster`** | Same Color Settings modal |
-| **MacBench 5.0 CD-ROM** (`G3/300 = 1000`) | **`39,471–40,439`** | `21,923` | **`~1.8× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
-| **MacBench 5.0 Disk** (`G3/300 = 1000`) | **`13,967–14,313`** | `8,937` | **`~1.6× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
-| **MacBench 5.0 Processor** (`G3/300 = 1000`, integer/memory mix) | `3,317–3,522` | **`5,211`** | `0.66×` (QEMU `~1.5×` faster) | Same `MacBench5.toast` main suite |
+| **MacBench 5.0 CD-ROM** (`800×600×32`, `G3/300 = 1000`) | **`41,814–42,211`** | `20,005` | **`~2.1× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
+| **MacBench 5.0 Disk** (`800×600×32`, `G3/300 = 1000`) | **`14,401–15,005`** | `8,909` | **`~1.65× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
+| **MacBench 5.0 Graphics** (`800×600×32`, `G3/300 = 1000`) | `13,977–14,060` (`14,385` verify) | **`15,582`** | `0.90×` (QEMU `~1.1×` faster) | Same 800×600×32 QuickDraw suite |
+| **MacBench 5.0 Processor** (`800×600×32`, integer/memory mix) | `3,537–3,750` (`+6.2%–9.3%` vs. `3,430`) | **`5,364`** | `0.68×` (QEMU `~1.5×` faster) | Same `MacBench5.toast` main suite |
+| **MacBench 5.0 full 4-test suite** (wall / host CPU) | **`117.0–119.3 s`** / **`87.3–88.7 s`** | `203.6 s` / `178.0 s` | **`~1.7× faster` (`2.0×` less CPU)** | All 4 main tests completed |
+
+Work-removed witness on MacBench 5.0 (`acdbe238` vs. `f983b034` baseline): lowering `dcbt`/`dcbtst`
+to zero-instruction no-ops eliminated unchained C-dispatch exits inside Mac OS 9.2.2's ROM
+`BlockMove`/`memcpy` loops, cutting ROM C-dispatches (`fetch_admit_aperture`) by **-47.2%**
+(`407.8M → 215.4M–225.8M`) and total C-dispatched blocks by **-34.2%** (`572.7M → 377.0M–389.9M`).
 
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
@@ -721,8 +740,8 @@ re-measured on vintage hardware today; original OS versions varied between Mac O
 |---|---|---|---|
 | **CINEBENCH 2003 (1 CPU)** (`CB-CPU`) | **`184 CB-CPU`** (`148.0 s`) | `56 CB-CPU` (`478.8 s`) | Single **Power Mac G4 1.0 GHz** (Quicksilver 2002 / MDD): `~89–93 CB-CPU`; late **1.25–1.42 GHz G4** (1 CPU): `~100–135 CB-CPU`. For multi-CPU context, Bare Feats recorded `107 s` on a Dual 1.42 GHz G4 and `51 s` on a Dual 2.0 GHz G5 using *both* CPUs. |
 | **AltiVec Fractal Carbon 1.3** (`MegaFlops`) | **`6,090 MegaFlops`** (`2.2 s`) | `388 MegaFlops` (`34.8 s`) | **Power Mac G4/450 MHz** (Dauger Research official single-node figure): `1,500 MegaFlops` (`1.5 GigaFlops`); linear clock scaling puts a single 867 MHz–1.0 GHz Quicksilver G4 around `~2.9–3.3 GigaFlops`. |
-| **MacBench 5.0** (`G3/300 = 1,000`) | **`3,317–3,522`** CPU; **`13,967–14,313`** Disk; **`39,471–40,439`** CD | `5,211` CPU; `8,937` Disk; `21,923` CD | Built-in baseline **Power Mac G3/300**: `1,000` across all tests. Period **Power Mac G4 Quicksilver** (733–1000 MHz): `~1,200–2,000` Processor, `~1,400–2,800` Ultra ATA/66 Disk. |
-| **Speedometer 4.02** (`Quadra 605 = 1.0`) | **`134.4`** CPU; **`320.3`** FPU Avg; **`22,274`** Math; **`4.97`** Disk | `199.6` CPU; `62.4` FPU Avg; `5,339` Math; `4.85` Disk | Low End Mac database: **Power Mac G4/450** `32.8` CPU; **Power Mac G5/2.3 GHz** (Classic mode) `81.0` CPU, `5.0` Disk. |
+| **MacBench 5.0** (`G3/300 = 1,000`, `800×600×32`) | **`3,537–3,750`** CPU; **`14,401–15,005`** Disk; **`13,977–14,060`** Graphics; **`41,814–42,211`** CD | `5,364` CPU; `8,909` Disk; `15,582` Graphics; `20,005` CD | Built-in baseline **Power Mac G3/300**: `1,000` across all tests. Period **Power Mac G4 Quicksilver** (733–1000 MHz): `~1,200–2,000` Processor, `~1,400–2,800` Ultra ATA/66 Disk. |
+| **Speedometer 4.02** (`Quadra 605 = 1.0`) | **`134.4`** CPU; **`286.1–320.0`** FPU Avg; **`24,029–24,713`** Math; **`4.84–4.90`** Disk | `199.6` CPU; `62.4` FPU Avg; `5,339` Math; `4.85` Disk | Low End Mac database: **Power Mac G4/450** `32.8` CPU; **Power Mac G5/2.3 GHz** (Classic mode) `81.0` CPU, `5.0` Disk. |
 
 ### Reproducing the Mac OS 9.2.2 vs. QEMU 11.0.2 Benchmark Suite
 
@@ -771,9 +790,11 @@ Lightweight recipe to recreate any of these head-to-head runs on macOS arm64:
    - **CINEBENCH 2003:** Click `Rendering (1 CPU)` at `(78, 350)` (640×480), poll until `---`
      becomes `<N> CB-CPU`, and compare the rendered 3D castle crop (`(320, 145, 620, 450)`) for
      pixel parity (`max_abs_diff == 0`).
-   - **MacBench 5.0:** Scroll the License Agreement to the very bottom before clicking `Agree`,
-     fill Name/Organization, click the Stopwatch toolbar icon `(46, 58)` once (`Run main tests`),
-     and dismiss the 640×480 Graphics-skip alert with `Return`.
+   - **MacBench 5.0:** Run at **800×600×32** (`screen win/800/600` / `-g 800x600x32`, switching
+     Monitors/Control Strip to 800×600 on the shared disk) so the Graphics test runs alongside
+     Processor, Disk, and CD-ROM. Scroll the License Agreement to the very bottom before clicking
+     `Agree`, fill Name/Organization, and click the Stopwatch toolbar icon `(58, 98)` once
+     (`Run main tests`).
    - **Finder `System Folder` duplicate:** Select `System Folder` inside `Macintosh HD`, press
      `Cmd-D`, and time from `Cmd-D` until the `Copy to "Macintosh HD"` modal (`1,855` items)
      closes.

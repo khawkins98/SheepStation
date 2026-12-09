@@ -17,9 +17,6 @@ startup ROM.
   <img src="website/assets/console-native-about.webp" alt="Mac OS 9.2.2 About This Computer running inside a native SheepStation macOS window with Virtual Memory enabled" width="640">
 </p>
 
-<!-- TODO: Add an app screenshot / GIF row (Audion, Photoshop 7.0.1) and link docs/BENCHMARKS.md
-     once matched cross-emulator measurements are ready. -->
-
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
 > obtained universal Mac OS 9.2.2 installer ISO; SheepStation reads the matching ROM from the disc.
@@ -40,6 +37,32 @@ startup ROM.
   experimental HTTPS browsing in Netscape and IE through SheepSSL.
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
+
+## Performance
+
+Measured head-to-head on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads
+(256 MB RAM, G4, Virtual Memory on) against QEMU 11.0.2 (`mac99`, G4; the same emulator engine used
+under UTM):
+
+| Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
+|---|---:|---:|---:|
+| **AltiVec Fractal Carbon 1.3** (G4 vector) | **2.2 s** (`6,090 MFlops`) | 34.8 s (`388 MFlops`) | **~15.8× faster** |
+| **CINEBENCH 2003 3D render** (1 CPU) | **148.0 s** (`184 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~3.2× faster** |
+| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **3.7–4.4 s** | 11.3–11.7 s | **~2.7× faster** |
+| **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
+| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **14.5–15.1 s** | 30.2–31.0 s | **~2.1× faster** |
+| **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
+| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **3.26–3.46 s** | 5.03 s | **~1.5× faster** |
+
+For period context, single-CPU CINEBENCH 2003 (`184 CB-CPU`) and AltiVec Fractal Carbon
+(`6,090 MFlops`) outpace late single-CPU Power Mac G4 hardware (~89–135 CB-CPU; 1,500 MFlops on a
+Power Mac G4/450). On classic Mac suites, SheepStation leads Speedometer 4.02 FPU (~4.9×) and Math
+(~4.6×) plus MacBench 5.0 Disk (~1.65×) and CD-ROM (~2.1×), finishing the full 4-test 800×600
+MacBench suite ~1.7× faster at half the host CPU. QEMU 11.0.2 still leads synthetic integer/memory
+microbenchmarks (MacBench 5.0 Processor `5,364` vs. `3,537–3,750`, ~1.5×; 800×600 Graphics `15,582`
+vs. `13,977–14,060`; and Speedometer's short QuickDraw color blits).
+
+[Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
 ## Is SheepStation right for you?
 
@@ -93,8 +116,8 @@ To build the app itself, see the
 - [App guide](SheepStation/README.md) and [FAQ](docs/FAQ.md): using the SheepStation app day to day
 - [User Handbook](SheepShaver/docs/USER-HANDBOOK.md): settings in depth, networking and SheepSSL,
   PRAM, troubleshooting, and command-line use
-- [Architecture](docs/ARCHITECTURE.md) and [Testing](docs/TESTING.md): how the engine works and
-  how it is verified
+- [Architecture](docs/ARCHITECTURE.md), [Benchmarks](docs/BENCHMARKS.md), and [Testing](docs/TESTING.md):
+  how the engine works, how fast it runs, and how it is verified
 - [Documentation map](docs/README.md): which document covers what
 
 ## Contributing
