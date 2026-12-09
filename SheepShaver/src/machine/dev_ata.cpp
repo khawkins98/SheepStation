@@ -173,6 +173,20 @@ static void ata_abandon_receipt(const AtaDevice *d, uint8_t new_cmd)
 		pending = "ata-read";
 	} else if (d->cur_cmd == ATA_CMD_WRITE_SECTORS) {
 		pending = "ata-write";
+	} else if (d->cur_cmd == ATA_CMD_READ_DMA || d->cur_cmd == ATA_CMD_READ_DMA_NORET) {
+		pending = "ata-read-dma";
+		lba = d->dma_start_lba + (d->dma_offset / ATA_SECTOR_SIZE);
+		const uint32_t rem = d->dma_total_bytes > d->dma_offset
+		    ? d->dma_total_bytes - d->dma_offset : 0;
+		left = rem / ATA_SECTOR_SIZE;
+		fifo = rem;
+	} else if (d->cur_cmd == ATA_CMD_WRITE_DMA || d->cur_cmd == ATA_CMD_WRITE_DMA_NORET) {
+		pending = "ata-write-dma";
+		lba = d->dma_start_lba + (d->dma_offset / ATA_SECTOR_SIZE);
+		const uint32_t rem = d->dma_total_bytes > d->dma_offset
+		    ? d->dma_total_bytes - d->dma_offset : 0;
+		left = rem / ATA_SECTOR_SIZE;
+		fifo = rem;
 	} else if (d->cur_cmd == ATA_CMD_PACKET) {
 		if (d->atapi_packet_phase) {
 			pending = "packet-cdb";
@@ -413,6 +427,44 @@ void AtaSetAtapiDma(AtaDevice *d, bool on)
 	d->atapi.dma_capable = d->atapi_dma;
 }
 
+// NS_M18_ATA_DISK_DMA (default ATA_DISK_DMA_DEFAULT in dev_ata.h; shared with
+// openfirmware_ci.cpp ofci_ata_disk_dma_on()): "1" = fixed-disk Multiword DMA
+// 0-2 on; "0" = PIO only; unset follows ATA_DISK_DMA_DEFAULT. Anything else is
+// refused with a receipt and stays off. The receipt prints once per process.
+static bool disk_dma_from_env()
+{
+	static int printed = 0;
+	const char *e = getenv(ATA_ENV_DISK_DMA);
+	bool on = AtaDiskDmaEnvEnabled(e);
+	const char *how = "default";
+	if (!e) { how = "default"; }
+	else if (strcmp(e, "1") == 0) { how = "1"; }
+	else if (strcmp(e, "0") == 0) { how = "0"; }
+	else { how = NULL; }
+	if (!printed && (!how || on)) {
+		printed = 1;
+		if (!how)
+			fprintf(stderr, "[ATA-DISK-DMA] REFUSED " ATA_ENV_DISK_DMA "=%s "
+			        "(want unset, 0 or 1); PIO only\n", e);
+		else if (on)
+			fprintf(stderr, "[ATA-DISK-DMA] on source=" ATA_ENV_DISK_DMA "=%s: "
+			        "fixed disk advertises MWDMA0-2; READ/WRITE DMA (0xC8-0xCB) "
+			        "moves data through the ATA DBDMA channel\n", how);
+	}
+	return on;
+}
+
+bool AtaDiskDmaRequested(void)
+{
+	return disk_dma_from_env();
+}
+
+void AtaSetDiskDma(AtaDevice *d, bool on)
+{
+	if (!d) return;
+	d->disk_dma = on ? 1 : 0;
+}
+
 void AtaBindDmaKick(AtaDevice *d, void (*kick)(void *), void *opaque)
 {
 	if (!d) return;
@@ -429,6 +481,7 @@ void AtaReset(AtaDevice *d, uint32_t base, const AtaBackend *backend)
 	d->per_device_irq = per_device_irq_from_env() ? 1 : 0;
 	d->power_cmds = power_cmds_from_env() ? 1 : 0;
 	d->atapi_dma = atapi_dma_from_env() ? 1 : 0;
+	d->disk_dma = disk_dma_from_env() ? 1 : 0;
 	if (backend)
 		d->backend = *backend;
 	// ATA power-on / post-reset signature: ready + seek complete, no command,
@@ -449,6 +502,37 @@ static int file_write_sector(void *opaque, uint64_t lba, const uint8_t *buf512);
 static int file_read_sectors(void *opaque, uint64_t lba, uint32_t count, uint8_t *buf);
 static int file_write_sectors(void *opaque, uint64_t lba, uint32_t count, const uint8_t *buf);
 static uint8_t *file_backend_batch_buf(const AtaBackend *be);
+
+// Lazily allocated 128 KiB staging buffer for generic (non-file) test backends
+// so AtaDevice stays small on the stack and production file backends never
+// malloc on the bus path (they reuse AtaFileBackend::batch_buf).
+static uint8_t *generic_dma_stage_buf()
+{
+	static uint8_t *buf = NULL;
+	if (!buf)
+		buf = (uint8_t *)malloc(256u * ATA_SECTOR_SIZE);
+	return buf;
+}
+
+static uint8_t *select_dma_stage_buf(const AtaBackend *be, bool for_write)
+{
+	const bool is_file = for_write
+		? (be->write_sector == file_write_sector && be->opaque != NULL)
+		: (be->read_sector == file_read_sector && be->opaque != NULL);
+	if (is_file)
+		return file_backend_batch_buf(be);
+	return generic_dma_stage_buf();
+}
+
+// Cancel any in-flight fixed-disk DMA command, discarding uncommitted staged
+// write bytes without touching the host medium.
+static void cancel_disk_dma(AtaDevice *d)
+{
+	d->dma_active = 0;
+	d->dma_stage_buf = NULL;
+	d->dma_total_bytes = 0;
+	d->dma_offset = 0;
+}
 
 // Flush any whole sectors buffered in an active per-command WRITE SECTORS
 // batch and clear all per-command batch state. Called on command abandon,
@@ -477,10 +561,21 @@ void AtaFlushPendingWrites(AtaDevice *d)
 	flush_pending_write_batch(d);
 }
 
+static void cancel_slave_disk_dma(AtaDevice *d)
+{
+	if (d->dma_active && d->dma_dev == 1) {
+		cancel_disk_dma(d);
+		d->cur_cmd = 0;
+		d->sectors_left = 0;
+		d->status &= (uint8_t)~ATA_SR_DRQ;
+	}
+}
+
 void AtaBindSlaveBackend(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d) return;
 	flush_pending_write_batch(d);
+	cancel_slave_disk_dma(d);
 	d->slave_backend = {};
 	d->slave_present = backend && backend->read_sector;
 	if (d->slave_present) d->slave_backend = *backend;
@@ -490,6 +585,7 @@ void AtaConfigureRemovableSlave(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d) return;
 	flush_pending_write_batch(d);
+	cancel_slave_disk_dma(d);
 	// The drive remains a populated ATA target after eject. Conflating device
 	// presence with medium presence makes the next IDENTIFY look like an absent
 	// slave and prevents an OS from noticing a later insertion.
@@ -504,6 +600,7 @@ void AtaSetRemovableSlaveMedia(AtaDevice *d, const AtaBackend *backend)
 {
 	if (!d || !d->slave_removable) return;
 	flush_pending_write_batch(d);
+	cancel_slave_disk_dma(d);
 	d->slave_backend = {};
 	d->slave_media_present = backend && backend->read_sector;
 	if (d->slave_media_present) d->slave_backend = *backend;
@@ -826,6 +923,21 @@ static void build_identify(AtaDevice *d)
 	uint32_t lba28 = (total > 0x0FFFFFFFu) ? 0x0FFFFFFFu : (uint32_t)total;
 	put_word(b, 60, (uint16_t)(lba28 & 0xFFFF));
 	put_word(b, 61, (uint16_t)((lba28 >> 16) & 0xFFFF));
+	if (d->disk_dma && !removable) {
+		// NS_M18_ATA_DISK_DMA=1: advertise Multiword DMA 0-2 and PIO 3-4
+		// timing words (120 ns = 0x0078), keeping Ultra DMA (word 88) off.
+		const uint8_t sel = d->disk_mwdma_selected[selected_index(d)];
+		const uint16_t w63 = (uint16_t)(0x0007u | (sel ? (1u << (sel - 1u + 8u)) : 0u));
+		put_word(b, 49, 0x0300);            // LBA (bit 9) + DMA (bit 8)
+		put_word(b, 53, 0x0002);            // words 64-70 valid (bit 1)
+		put_word(b, 63, w63);               // MWDMA 0-2 supported + selected
+		put_word(b, 64, 0x0003);            // PIO modes 3 and 4 supported
+		put_word(b, 65, 0x0078);            // min MWDMA cycle time (120 ns)
+		put_word(b, 66, 0x0078);            // recommended MWDMA cycle time
+		put_word(b, 67, 0x0078);            // min PIO cycle time w/o IORDY
+		put_word(b, 68, 0x0078);            // min PIO cycle time with IORDY
+		put_word(b, 88, 0x0000);            // no Ultra DMA
+	}
 	if (removable) {
 		// ATA/ATAPI-5 words 82/83 advertise both removable-media protocols,
 		// while words 85/86 report which mutually exclusive protocol is active.
@@ -1043,6 +1155,203 @@ static void cmd_write_sectors(AtaDevice *d)
 	                      ATA_SR_DRQ | ATA_SR_DRDY);
 }
 
+// Begin a fixed-disk READ DMA (0xC8/0xC9) command: validate medium, CHS/LBA,
+// and full-range bounds; stage all `count` sectors; arm DMARQ without INTRQ
+// and kick a DBDMA channel that may already be RUNning.
+static void cmd_read_dma(AtaDevice *d, uint8_t cmd)
+{
+	d->read_dma_cmds++;
+	const AtaBackend *be = active_backend(d);
+	if (selected_medium_absent(d) || !be->read_sector) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = selected_medium_absent(d) ? ATA_ER_NM : ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd, selected_medium_absent(d) ? "no-medium" : "no-backend");
+		latch_warn(d, "ata: READ DMA with no medium / no backend - aborted");
+		signal_irq(d);
+		return;
+	}
+	uint64_t sector = 0;
+	if (!latch_sector(d, &sector)) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd, "bad-chs");
+		latch_warn(d, "ata: READ DMA with invalid CHS geometry - aborted");
+		signal_irq(d);
+		return;
+	}
+	const uint32_t count = d->seccount ? (uint32_t)d->seccount : 256u;
+	d->cur_lba = sector;
+	if (sector >= be->total_sectors || count > be->total_sectors - sector) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd, "past-end");
+		latch_warn(d, "ata: READ DMA past end of medium - aborted");
+		signal_irq(d);
+		return;
+	}
+	uint8_t *stage = select_dma_stage_buf(be, false);
+	if (!stage) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->backend_errors++;
+		d->disk_dma_aborts++;
+		latch_warn(d, "ata: READ DMA staging buffer unavailable");
+		signal_irq(d);
+		return;
+	}
+	bool read_ok = false;
+	if (be->read_sector == file_read_sector && be->opaque) {
+		if (file_read_sectors(be->opaque, sector, count, stage) == 0) {
+			d->batch_read_syscalls++;
+			read_ok = true;
+		}
+	} else {
+		read_ok = true;
+		for (uint32_t i = 0; i < count; i++) {
+			if (be->read_sector(be->opaque, sector + i,
+			                    stage + (size_t)i * ATA_SECTOR_SIZE) != 0) {
+				read_ok = false;
+				break;
+			}
+		}
+	}
+	if (!read_ok) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->backend_errors++;
+		d->disk_dma_aborts++;
+		s_ata_err.read_errors++;
+		StorageErrReceipt(&s_ata_printed_read, &s_ata_err.suppressed, "[ATA-ERR]",
+		                  "read-error",
+		                  "[ATA-ERR] read-error lba=%llu dev=%u sectors_left=%u "
+		                  "sec_rd=%llu (count=%llu)",
+		                  (unsigned long long)sector, (unsigned)selected_index(d),
+		                  (unsigned)count, (unsigned long long)d->sectors_read,
+		                  (unsigned long long)s_ata_err.read_errors);
+		latch_warn(d, "ata: READ DMA backend read failed");
+		signal_irq(d);
+		return;
+	}
+	d->sectors_left = count;
+	d->cur_cmd = cmd;
+	d->is_write_xfer = 0;
+	d->data_idx = 0;
+	d->data_len = 0;
+	d->dma_active = 1;
+	d->dma_dev = (uint8_t)selected_index(d);
+	d->dma_start_lba = sector;
+	d->dma_total_bytes = count * ATA_SECTOR_SIZE;
+	d->dma_offset = 0;
+	d->dma_stage_buf = stage;
+	d->status = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
+	// No INTRQ yet: DMARQ drives DBDMA; a single INTRQ fires when all bytes move.
+	if (d->dma_kick)
+		d->dma_kick(d->dma_kick_opaque);
+}
+
+// Begin a fixed-disk WRITE DMA (0xCA/0xCB) command: validate medium, write
+// permission, CHS/LBA, and full-range bounds; arm staging without touching the
+// host disk until exact full completion; kick a RUNning DBDMA channel.
+static void cmd_write_dma(AtaDevice *d, uint8_t cmd)
+{
+	d->write_dma_cmds++;
+	const AtaBackend *be = active_backend(d);
+	if (selected_medium_absent(d) || be->read_only || !be->write_sector) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = selected_medium_absent(d) ? ATA_ER_NM : ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd,
+		                       selected_medium_absent(d) ? "no-medium" :
+		                       be->read_only ? "read-only" : "no-backend");
+		latch_warn(d, "ata: WRITE DMA on read-only / absent medium - aborted");
+		signal_irq(d);
+		return;
+	}
+	uint64_t sector = 0;
+	if (!latch_sector(d, &sector)) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd, "bad-chs");
+		latch_warn(d, "ata: WRITE DMA with invalid CHS geometry - aborted");
+		signal_irq(d);
+		return;
+	}
+	const uint32_t count = d->seccount ? (uint32_t)d->seccount : 256u;
+	d->cur_lba = sector;
+	if (sector >= be->total_sectors || count > be->total_sectors - sector) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->aborts++;
+		d->disk_dma_aborts++;
+		ata_data_abort_receipt(d, cmd, "past-end");
+		latch_warn(d, "ata: WRITE DMA past end of medium - aborted");
+		signal_irq(d);
+		return;
+	}
+	uint8_t *stage = select_dma_stage_buf(be, true);
+	if (!stage) {
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+		                      ATA_SR_ERR | ATA_SR_DRDY);
+		d->error = ATA_ER_ABRT;
+		d->data_len = d->data_idx = 0;
+		d->cur_cmd = 0;
+		d->backend_errors++;
+		d->disk_dma_aborts++;
+		latch_warn(d, "ata: WRITE DMA staging buffer unavailable");
+		signal_irq(d);
+		return;
+	}
+	d->sectors_left = count;
+	d->cur_cmd = cmd;
+	d->is_write_xfer = 0;
+	d->data_idx = 0;
+	d->data_len = 0;
+	d->dma_active = 2;
+	d->dma_dev = (uint8_t)selected_index(d);
+	d->dma_start_lba = sector;
+	d->dma_total_bytes = count * ATA_SECTOR_SIZE;
+	d->dma_offset = 0;
+	d->dma_stage_buf = stage;
+	d->status = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
+	// Do NOT touch host disk yet: staged bytes commit atomically only on exact
+	// full completion. No INTRQ yet.
+	if (d->dma_kick)
+		d->dma_kick(d->dma_kick_opaque);
+}
+
 // ATA-3 INITIALIZE DEVICE PARAMETERS (0x91).  The command selects the active
 // legacy CHS geometry from Device/Head[3:0] and Sector Count; LBA transfers are
 // unaffected.  QEMU's backed-disk path implements the same two latches and a
@@ -1093,10 +1402,23 @@ static void cmd_set_features(AtaDevice *d)
 		} else supported = false;
 		break;
 	case ATA_FEAT_SET_TRANSFER_MODE:
-		if (d->seccount == 0x08)
+		if (d->disk_dma && !removable_slave_selected(d)) {
+			const unsigned dev = selected_index(d);
+			if (d->seccount >= 0x20u && d->seccount <= 0x22u) {
+				d->transfer_mode = d->seccount;
+				d->disk_mwdma_selected[dev] = (uint8_t)((d->seccount - 0x20u) + 1u);
+			} else if (d->seccount == 0x00u || d->seccount == 0x01u ||
+			           (d->seccount >= 0x08u && d->seccount <= 0x0Cu)) {
+				d->transfer_mode = d->seccount;
+				d->disk_mwdma_selected[dev] = 0;
+			} else {
+				supported = false;
+			}
+		} else if (d->seccount == 0x08) {
 			d->transfer_mode = d->seccount;
-		else
+		} else {
 			supported = false;
+		}
 		break;
 	case ATA_FEAT_ENABLE_READ_LOOKAHEAD:
 		d->read_lookahead_enabled = 1;
@@ -1162,6 +1484,7 @@ static void cmd_media_eject(AtaDevice *d)
 	// MEDIA EJECT itself unlocks the medium before removal. Rejecting a locked
 	// eject strands guests that follow the command's specified atomic sequence.
 	flush_pending_write_batch(d);
+	cancel_disk_dma(d);
 	d->slave_media_locked = 0;
 	d->slave_backend = {};
 	d->slave_media_present = 0;
@@ -1392,6 +1715,7 @@ static void packet_device_reset(AtaDevice *d, unsigned dev)
 	d->pm_state[dev] = ATA_PM_ACTIVE;
 	d->pm_device_resets++;
 	flush_pending_write_batch(d);
+	cancel_disk_dma(d);
 	d->cur_cmd = 0; d->is_write_xfer = 0;
 	d->data_idx = d->data_len = 0;
 	d->atapi_packet_phase = 0;
@@ -1454,8 +1778,13 @@ static bool power_command(AtaDevice *d, uint8_t cmd, bool packet_dev)
 	bool check = false;
 	if (!is_power_command(cmd, packet_dev, &next, &check)) {
 		// §6.11 state diagram: a media access returns Idle/Standby to Active.
+		const bool disk_dma_media = d->disk_dma &&
+		    (cmd == ATA_CMD_READ_DMA || cmd == ATA_CMD_READ_DMA_NORET ||
+		     cmd == ATA_CMD_WRITE_DMA || cmd == ATA_CMD_WRITE_DMA_NORET);
 		const bool media = packet_dev ? cmd == ATA_CMD_PACKET
-		                              : (cmd == ATA_CMD_READ_SECTORS || cmd == ATA_CMD_WRITE_SECTORS);
+		                              : (cmd == ATA_CMD_READ_SECTORS ||
+		                                 cmd == ATA_CMD_WRITE_SECTORS ||
+		                                 disk_dma_media);
 		if (media && d->pm_state[dev] != ATA_PM_ACTIVE) {
 			d->pm_state[dev] = ATA_PM_ACTIVE;
 			d->pm_wakes++;
@@ -1516,6 +1845,7 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	if (d->cur_cmd) ata_abandon_receipt(d, cmd);   // observation only; state untouched
 	flush_pending_write_batch(d);
+	cancel_disk_dma(d);
 	d->last_cmd = cmd;                              // observation only (#2604 receipt)
 	d->error = 0;
 	const bool present_slave =
@@ -1527,6 +1857,14 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 		case ATA_CMD_INIT_PARAMS:   d->present_slave_init_params_cmds++; break;
 		case ATA_CMD_READ_SECTORS:  d->present_slave_read_cmds++; break;
 		case ATA_CMD_WRITE_SECTORS: d->present_slave_write_cmds++; break;
+		case ATA_CMD_READ_DMA:
+		case ATA_CMD_READ_DMA_NORET:
+			if (d->disk_dma) d->present_slave_read_cmds++;
+			break;
+		case ATA_CMD_WRITE_DMA:
+		case ATA_CMD_WRITE_DMA_NORET:
+			if (d->disk_dma) d->present_slave_write_cmds++;
+			break;
 		default: break;
 		}
 	}
@@ -1535,7 +1873,9 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 		d->first_identify_seq = seq;
 	else if (cmd == ATA_CMD_INIT_PARAMS && d->first_init_params_seq == 0)
 		d->first_init_params_seq = seq;
-	else if (cmd == ATA_CMD_READ_SECTORS && d->first_read_seq == 0)
+	else if ((cmd == ATA_CMD_READ_SECTORS ||
+	          (d->disk_dma && (cmd == ATA_CMD_READ_DMA || cmd == ATA_CMD_READ_DMA_NORET))) &&
+	         d->first_read_seq == 0)
 		d->first_read_seq = seq;
 	if (power_command(d, cmd, atapi_selected(d)))
 		return;
@@ -1589,6 +1929,16 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 		break;
 	case ATA_CMD_WRITE_SECTORS:
 		cmd_write_sectors(d);
+		break;
+	case ATA_CMD_READ_DMA:
+	case ATA_CMD_READ_DMA_NORET:
+		if (d->disk_dma && !removable_slave_selected(d)) cmd_read_dma(d, cmd);
+		else goto unsupported_ata_command;
+		break;
+	case ATA_CMD_WRITE_DMA:
+	case ATA_CMD_WRITE_DMA_NORET:
+		if (d->disk_dma && !removable_slave_selected(d)) cmd_write_dma(d, cmd);
+		else goto unsupported_ata_command;
 		break;
 	case ATA_CMD_INIT_PARAMS:
 		cmd_init_params(d);
@@ -1661,7 +2011,122 @@ int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
 	return ATA_DMA_OK;
 }
 
-static uint32_t data_read(AtaDevice *d, unsigned size)
+int AtaDiskDmaActive(const AtaDevice *d)
+{
+	return (d && d->disk_dma && d->dma_active != 0 &&
+	        !atapi_selected(d) && selected_index(d) == d->dma_dev &&
+	        d->dma_stage_buf != NULL && d->dma_offset < d->dma_total_bytes)
+		? (int)d->dma_active : 0;
+}
+
+int AtaDiskDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
+{
+	if (moved) *moved = 0;
+	if (!d || !d->disk_dma || d->dma_active == 0 ||
+	    atapi_selected(d) || selected_index(d) != d->dma_dev ||
+	    !d->dma_stage_buf || d->dma_offset >= d->dma_total_bytes) {
+		if (d) d->disk_dma_not_ready++;
+		return ATA_DMA_NOT_READY;
+	}
+	if (d->dma_active != 1)
+		return ATA_DMA_REFUSED;   // WRITE DMA active: cannot serve INPUT
+	if (s_pio_obs.enabled) s_pio_obs.invalidate();
+	const uint32_t avail = d->dma_total_bytes - d->dma_offset;
+	const uint32_t n = (len < avail) ? len : avail;
+	if (n && dst)
+		memcpy(dst, d->dma_stage_buf + d->dma_offset, n);
+	d->dma_offset += n;
+	if (moved) *moved = n;
+	if (d->dma_offset == d->dma_total_bytes) {
+		const uint32_t sectors = d->dma_total_bytes / ATA_SECTOR_SIZE;
+		d->sectors_read += sectors;
+		d->dma_sectors_read += sectors;
+		if (d->dma_dev && d->slave_present)
+			d->present_slave_sectors_read += sectors;
+		cancel_disk_dma(d);
+		d->cur_cmd = 0;
+		d->sectors_left = 0;
+		d->status = ATA_SR_DRDY | ATA_SR_DSC;
+		signal_irq(d);
+		signal_deferred_atapi_media_if_idle(d);
+	}
+	return ATA_DMA_OK;
+}
+
+int AtaDiskDmaWrite(AtaDevice *d, const uint8_t *src, uint32_t len, uint32_t *moved)
+{
+	if (moved) *moved = 0;
+	if (!d || !d->disk_dma || d->dma_active == 0 ||
+	    atapi_selected(d) || selected_index(d) != d->dma_dev ||
+	    !d->dma_stage_buf || d->dma_offset >= d->dma_total_bytes) {
+		if (d) d->disk_dma_not_ready++;
+		return ATA_DMA_NOT_READY;
+	}
+	if (d->dma_active != 2)
+		return ATA_DMA_REFUSED;   // READ DMA active: cannot serve OUTPUT
+	if (s_pio_obs.enabled) s_pio_obs.invalidate();
+	const uint32_t avail = d->dma_total_bytes - d->dma_offset;
+	const uint32_t n = (len < avail) ? len : avail;
+	if (n && src)
+		memcpy(d->dma_stage_buf + d->dma_offset, src, n);
+	d->dma_offset += n;
+	if (moved) *moved = n;
+	if (d->dma_offset == d->dma_total_bytes) {
+		const uint32_t sectors = d->dma_total_bytes / ATA_SECTOR_SIZE;
+		const uint64_t start_lba = d->dma_start_lba;
+		const uint8_t dev = d->dma_dev;
+		uint8_t *stage = d->dma_stage_buf;
+		const AtaBackend *be = dev ? &d->slave_backend : &d->backend;
+		bool write_ok = false;
+		if (be->write_sector && !be->read_only &&
+		    start_lba < be->total_sectors && sectors <= be->total_sectors - start_lba) {
+			if (be->write_sector == file_write_sector && be->opaque) {
+				if (file_write_sectors(be->opaque, start_lba, sectors, stage) == 0) {
+					d->batch_write_syscalls++;
+					write_ok = true;
+				}
+			} else {
+				write_ok = true;
+				for (uint32_t i = 0; i < sectors; i++) {
+					if (be->write_sector(be->opaque, start_lba + i,
+					                     stage + (size_t)i * ATA_SECTOR_SIZE) != 0) {
+						write_ok = false;
+						break;
+					}
+				}
+			}
+		}
+		cancel_disk_dma(d);
+		d->cur_cmd = 0;
+		d->sectors_left = 0;
+		if (write_ok) {
+			d->sectors_written += sectors;
+			d->dma_sectors_written += sectors;
+			if (dev && d->slave_present)
+				d->present_slave_sectors_written += sectors;
+			d->status = ATA_SR_DRDY | ATA_SR_DSC;
+		} else {
+			d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+			                      ATA_SR_ERR | ATA_SR_DRDY);
+			d->error = ATA_ER_ABRT;
+			d->backend_errors++;
+			d->disk_dma_aborts++;
+			s_ata_err.write_errors++;
+			StorageErrReceipt(&s_ata_printed_write, &s_ata_err.suppressed, "[ATA-ERR]",
+			                  "write-error",
+			                  "[ATA-ERR] write-error lba=%llu dev=%u sec_wr=%llu (count=%llu)",
+			                  (unsigned long long)start_lba, (unsigned)dev,
+			                  (unsigned long long)d->sectors_written,
+			                  (unsigned long long)s_ata_err.write_errors);
+			latch_warn(d, "ata: WRITE DMA backend write failed");
+		}
+		signal_irq(d);
+		signal_deferred_atapi_media_if_idle(d);
+	}
+	return ATA_DMA_OK;
+}
+
+static __attribute__((noinline)) uint32_t data_read_cold(AtaDevice *d, unsigned size)
 {
 	if (__builtin_expect(atapi_selected(d), 0) &&
 	    d->cur_cmd == ATA_CMD_PACKET && !d->atapi_packet_phase) {
@@ -1679,7 +2144,7 @@ static uint32_t data_read(AtaDevice *d, unsigned size)
 		return value;
 	}
 	// Serve `size` bytes (2 or 4) from the FIFO, little-endian.
-	const unsigned observed_index=d->data_idx;
+	const unsigned observed_index = d->data_idx;
 	uint32_t v = 0;
 	if (__builtin_expect(d->data_idx + size <= d->data_len && (size == 2 || size == 4), 1)) {
 		const uint8_t *src = d->buf + d->data_idx;
@@ -1819,14 +2284,9 @@ static void data_write(AtaDevice *d, unsigned size, uint32_t value)
 // ---------------------------------------------------------------------------
 // MMIODevice trampolines
 
-uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
+static __attribute__((noinline)) uint64_t ata_read_taskfile_cold(
+	AtaDevice *d, uint32_t off, unsigned size)
 {
-	AtaDevice *d = (AtaDevice *)opaque;
-	uint32_t off = addr - d->base;
-	d->reads++;
-
-	if (off == ATA_REG_DATA)
-		return data_read(d, (size >= 2) ? size : 2);   // 16/32-bit FIFO
 	if (off == ATA_REG_TIMING) {
 		d->timing_reads++;
 		if (size != 4)
@@ -1863,6 +2323,33 @@ uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
 		latch_warn(d, "ata: read of unknown taskfile offset");
 		return 0xFFu;
 	}
+}
+
+uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
+{
+	AtaDevice *d = (AtaDevice *)opaque;
+	const uint32_t off = addr - d->base;
+	d->reads++;
+
+	if (__builtin_expect(off == ATA_REG_DATA, 1)) {
+		const unsigned eff = (size >= 2) ? size : 2;
+		const unsigned idx = d->data_idx;
+		// Frameless leaf fast path for steady-state mid-sector 16/32-bit PIO
+		// Data-port reads: avoids spilling callee-saved registers when neither
+		// sector drain, ATAPI packet mode, nor diagnostics are active.
+		if (__builtin_expect(!atapi_selected(d) && (eff == 2 || eff == 4) &&
+		                     idx + eff < d->data_len && !s_pio_obs.enabled &&
+		                     d->atapi_media_irq_deferred == 0, 1)) {
+			const uint8_t *src = d->buf + idx;
+			uint32_t v = (uint32_t)src[0] | ((uint32_t)src[1] << 8);
+			if (eff == 4)
+				v |= ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+			d->data_idx = idx + eff;
+			return v;
+		}
+		return data_read_cold(d, eff);
+	}
+	return ata_read_taskfile_cold(d, off, size);
 }
 
 void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
@@ -1912,6 +2399,12 @@ void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		if ((d->device ^ b) & ATA_DEV_DRV) {
 			if (s_pio_obs.enabled) s_pio_obs.invalidate();
 			flush_pending_write_batch(d);
+			if (d->dma_active) {
+				cancel_disk_dma(d);
+				d->cur_cmd = 0;
+				d->sectors_left = 0;
+				d->status &= (uint8_t)~ATA_SR_DRQ;
+			}
 		}
 		if (!(d->device & ATA_DEV_DRV) && (b & ATA_DEV_DRV))
 			d->slave_selects++;
@@ -1995,6 +2488,7 @@ void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			d->srst_io_mark = io_now;
 			if (s_pio_obs.enabled) s_pio_obs.invalidate();
 			flush_pending_write_batch(d);
+			cancel_disk_dma(d);
 			d->cur_cmd = 0; d->is_write_xfer = 0;
 			d->data_idx = d->data_len = 0;
 			d->error = 0;
@@ -2132,6 +2626,22 @@ size_t AtaFormatStats(const AtaDevice *d, char *buf, size_t buflen)
 		const int m = snprintf(buf + n, buflen - (size_t)n,
 		    " atapi_dma=on dma_not_ready=%llu",
 		    (unsigned long long)d->atapi_dma_not_ready);
+		if (m > 0)
+			n += m;
+	}
+	// Fixed-disk MWDMA stats only when NS_M18_ATA_DISK_DMA=1 so default summary is unchanged.
+	if (n >= 0 && (size_t)n < buflen && d->disk_dma) {
+		const int m = snprintf(buf + n, buflen - (size_t)n,
+		    " disk_dma=on mwdma=%d/%d read_dma=%llu write_dma=%llu "
+		    "dma_sec_rd=%llu dma_sec_wr=%llu disk_dma_not_ready=%llu disk_dma_aborts=%llu",
+		    d->disk_mwdma_selected[0] ? (int)d->disk_mwdma_selected[0] - 1 : -1,
+		    d->disk_mwdma_selected[1] ? (int)d->disk_mwdma_selected[1] - 1 : -1,
+		    (unsigned long long)d->read_dma_cmds,
+		    (unsigned long long)d->write_dma_cmds,
+		    (unsigned long long)d->dma_sectors_read,
+		    (unsigned long long)d->dma_sectors_written,
+		    (unsigned long long)d->disk_dma_not_ready,
+		    (unsigned long long)d->disk_dma_aborts);
 		if (m > 0)
 			n += m;
 	}

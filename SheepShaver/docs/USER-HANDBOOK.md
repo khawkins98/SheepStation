@@ -590,6 +590,30 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
   item still in `(Disabled)` back to its active folder (then restart Mac OS 9), or re-enable any
   item individually in **Apple menu → Control Panels → Extensions Manager**.
 
+## Performance
+
+The ARM64 JIT translates PowerPC code on demand, with register allocation for integer, scalar
+floating-point, and AltiVec vector registers, direct NEON lowering for common AltiVec operations,
+and native ARM64 lowering for common scalar floating-point instructions.
+
+### Reported CPU Speed & Disk Transfer Mode (Mac Settings → Advanced)
+
+- **Reported CPU Speed (`cpuclock` pref, default `900` MHz):** Controls the PowerPC clock speed
+  advertised via Open Firmware (`clock-frequency`) and `Gestalt('pclk')` (`100`–`2000` MHz; presets
+  plus custom MHz). The JIT always runs at full host speed, and the 100 MHz system bus and 25 MHz
+  timebase stay fixed so guest timers are unaffected. Defaulting to 900 MHz prevents apps such as
+  QuickTime and iMovie from dropping to 1995-era 100 MHz quality paths.
+- **Disk Transfer Mode (NewWorld Macs, Mac Settings → Advanced → Storage bus):** Selects how the
+  KeyLargo ATA/ATAPI bus moves data between Mac OS 9 and disk/CD images:
+  - **Automatic:** Follows SheepStation's defaults (Multiword DMA enabled for both hard drives and
+    CD-ROMs on NewWorld Macs).
+  - **DMA: Hard disk & CD-ROM (fastest):** Enables Multiword DMA (DBDMA) for both fixed hard disks
+    (`NS_M18_ATA_DISK_DMA=1`) and optical drives (`NS_M18_ATAPI_DMA=1`), transferring up to 128 KiB
+    per interrupt on Apple Drive Setup disks (`Apple_Driver_ATA`).
+  - **Mixed: CD-ROM DMA, Hard disk PIO:** Keeps optical drives on DBDMA and hard drives on PIO.
+  - **PIO: Compatibility:** Forces Programmed I/O on both hard drives and optical drives for
+    troubleshooting.
+
 ## Troubleshooting
 
 - **Black screen on boot:** Check ROM/disk paths and machine family match. Direct-launch prefs ([legacy setup](#legacy-standalone-oldworld-setup-softly-deprecated))

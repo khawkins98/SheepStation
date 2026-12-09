@@ -80,7 +80,7 @@ def fixture(ordered, field, ve, sample, exceptions, old):
         "name": f"fcmp{'o' if ordered else 'u'}-cr{field}-ve{ve}-old{old:08x}-{a:016x}-{b:016x}",
         "target": target,
         "target_pc": 0x10004000 + 4 * len(setup),
-        "default_bridge": True,
+        "default_bridge": bool(exceptions),
         "words": " ".join(f"{word:08x}" for word in (*setup, target, *readback)),
         "expected": expected,
         "cr_bit": 1 << cr_shift,

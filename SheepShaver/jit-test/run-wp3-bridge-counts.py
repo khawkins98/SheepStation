@@ -113,9 +113,9 @@ def main():
     # Force the bridge for stwcx. so the parser must preserve the decoder's dot.
     run(args.logs, "dotted-mnemonic", words="38c00000 7c03312d", skip_xos="150",
         fallback="7c03312d", expected={"other": 0, "stwcx.": 1})
-    # The same vector compare decodes to one mnemonic with and without Rc.
+    # The native non-record comparison leaves only the CR6 form on the bridge.
     run(args.logs, "vector-compare-forms", words="100002c6 100006c6",
-        fallback="100002c6", expected={"other": 0, "vcmpgtfp": 2},
+        fallback="100006c6", expected={"other": 0, "vcmpgtfp": 1},
         records="vcmpgtfp.:1")
     print("WP3 bridge counts: PASS")
 

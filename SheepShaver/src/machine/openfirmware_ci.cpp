@@ -36,6 +36,7 @@
 #include "machine_profile.h"     /* S40 stage-1: MachineProfileIsNewWorld() */
 #include "dev_pci_config.h"      /* #331 measured ATI identity probe */
 #include "dev_gmac.h"            /* #2670 GMAC station address shared with the model */
+#include "dev_ata.h"             /* ATA_ENV_DISK_DMA / AtaDiskDmaEnvEnabled (header-only) */
 #include "s40_min_ndrv.h"        /* S40 stage-1: minimal CFM PEF 'ndrv' blob */
 #include "ofci_claim_epoch_observer.h"
 
@@ -569,6 +570,11 @@ static bool ofci_atapi_dma_on(void)
 	/* Default on (2026-10-24); must agree with dev_ata.cpp atapi_dma_from_env().
 	 * Only an explicit "1" or unset is on; "0" and refused values stay level. */
 	return !e || strcmp(e, "1") == 0;
+}
+static bool ofci_ata_disk_dma_on(void)
+{
+	/* Shares ATA_DISK_DMA_DEFAULT and parsing with dev_ata.cpp disk_dma_from_env(). */
+	return AtaDiskDmaEnvEnabled(getenv(ATA_ENV_DISK_DMA));
 }
 static const uint8_t CELL_TWO_IC[4]  = {0,0,0,2};   /* #interrupt-cells = 2 */
 static const uint8_t CELL_ZERO_IC[4] = {0,0,0,0};   /* #address-cells   = 0 */
@@ -2171,7 +2177,7 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	 *   - clock/bus/timebase-frequency + cpu-version come DIRECTLY from the same
 	 *     PVR / CPUClockSpeed / BusClockSpeed / TimebaseSpeed globals that
 	 *     Unix/main_unix.cpp initialises (PVR=0x000c0000 = 7400/G4 w/ AltiVec;
-	 *     CPU=Bus=100 MHz, Timebase=25 MHz by default, cpuclock-pref overridable)
+	 *     CPU=900 MHz, Bus=100 MHz, Timebase=25 MHz by default; cpuclock pref overrides CPU only)
 	 *     and that name_registry.cpp already publishes into the classic NR device
 	 *     tree. This guarantees the OF-CI /cpus node is byte-consistent with the
 	 *     CPU we emulate -- a MISMATCHED cpu-version/timebase would be worse than
@@ -2826,7 +2832,8 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	 * that faults at guest 0x64040000 — see ofci_compat_drivers_on(). #194 disk. */
 	if (ofci_compat_drivers_on())
 		node_add_str(ata, "compatible", "keylargo-ata");
-	const uint8_t *irq_ide2 = ofci_atapi_dma_on() ? IRQ_IDE2_DMA_EDGE : IRQ_IDE2;   /* #2524 */
+	const uint8_t *irq_ide2 = (ofci_atapi_dma_on() || ofci_ata_disk_dma_on())
+	    ? IRQ_IDE2_DMA_EDGE : IRQ_IDE2;   /* #2524 */
 	if (ofci_aapl_interrupts_on() && ofci_ic_cells2_on())   /* #284: {src,sense} pairs */
 		node_add_cells(ata, "AAPL,interrupts", irq_ide2, 16);
 	else if (ofci_aapl_interrupts_on())

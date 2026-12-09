@@ -2450,6 +2450,7 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "r100_graphics",
     "graphics_policy_version",
     "host_3d_backend",
+    "disk_transfer_mode",
     "auto_confirm_repair",
     "guest_virtual_memory",
     "system_architecture",

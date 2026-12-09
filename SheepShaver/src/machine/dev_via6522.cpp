@@ -74,10 +74,13 @@ static void via_sr_order_record(VIA6522 *v, uint8_t event, uint8_t before,
 	record->value = value;
 }
 
+static bool via_trace_on();
+
 void VIAReset(VIA6522 *v, uint32_t base, uint64_t (*now)(void *), void *opaque)
 {
 	memset(v, 0, sizeof(*v));
 	v->base = base; v->now_ticks = now; v->clock_opaque = opaque;
+	(void)via_trace_on();
 }
 
 void VIABindScheduler(VIA6522 *v, EventScheduler *sched,
@@ -559,12 +562,16 @@ extern "C" __attribute__((weak)) uint32_t ns_device_access_guest_pc(const char *
 	if (out_kind) *out_kind = "none";
 	return 0;
 }
+extern "C" __attribute__((weak)) void ns_device_access_pc_16b_consumer_acquire(void)
+{
+}
 static bool via_trace_on()
 {
 	static int cached = -1;
 	if (cached < 0) {
 		const char *e = getenv("NS_VIA_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached != 0;
 }

@@ -105,6 +105,51 @@ static void test_site_map_truncate_rollback(void)
 	map.destroy();
 }
 
+static void test_site_map_staged_tx(void)
+{
+	MMIOGuestPCSiteMap map;
+
+	uint32_t dummy_code[32] = {};
+	uint32_t out_pc = 0;
+
+	// Staged monotonic appends remain hidden until publish().
+	CHECK(map.record_staged(addr_of(&dummy_code[1]), 0x00D00000u));
+	CHECK(map.record_staged(addr_of(&dummy_code[3]), 0x00D00004u));
+	CHECK(map.count() == 0);
+	CHECK(map.staged_count() == 2);
+	CHECK(map.lookup(addr_of(&dummy_code[1]), &out_pc) == MMIO_SITE_PC_UNMAPPED && out_pc == 0);
+
+	map.publish();
+	CHECK(map.count() == 2);
+	CHECK(map.staged_count() == 2);
+	CHECK(map.lookup(addr_of(&dummy_code[1]), &out_pc) == MMIO_SITE_PC_EXACT && out_pc == 0x00D00000u);
+	CHECK(map.lookup(addr_of(&dummy_code[3]), &out_pc) == MMIO_SITE_PC_EXACT && out_pc == 0x00D00004u);
+
+	// Aborted staged batch rolls back without perturbing published entries.
+	const size_t mark = map.staged_count();
+	CHECK(map.record_staged(addr_of(&dummy_code[6]), 0x00E00000u));
+	CHECK(map.record_staged(addr_of(&dummy_code[8]), 0x00E00008u));
+	CHECK(map.count() == 2);
+	CHECK(map.staged_count() == 4);
+	map.truncate(mark);
+	CHECK(map.count() == 2);
+	CHECK(map.staged_count() == 2);
+	CHECK(map.lookup(addr_of(&dummy_code[6]), &out_pc) == MMIO_SITE_PC_UNMAPPED && out_pc == 0);
+
+	// Reusing rolled-back host addresses in a new staged tx + out-of-order + conflict.
+	CHECK(map.record_staged(addr_of(&dummy_code[6]), 0x00F00000u));
+	CHECK(map.record_staged(addr_of(&dummy_code[9]), 0x00F0000Cu));
+	CHECK(map.record_staged(addr_of(&dummy_code[7]), 0x00F00004u));
+	CHECK(map.record_staged(addr_of(&dummy_code[9]), 0x00F0999Cu));
+	map.publish();
+	CHECK(map.count() == 5);
+	CHECK(map.lookup(addr_of(&dummy_code[6]), &out_pc) == MMIO_SITE_PC_EXACT && out_pc == 0x00F00000u);
+	CHECK(map.lookup(addr_of(&dummy_code[7]), &out_pc) == MMIO_SITE_PC_EXACT && out_pc == 0x00F00004u);
+	CHECK(map.lookup(addr_of(&dummy_code[9]), &out_pc) == MMIO_SITE_PC_AMBIGUOUS && out_pc == 0);
+
+	map.destroy();
+}
+
 static void test_site_map_growth_and_flush(void)
 {
 	MMIOGuestPCSiteMap map;
@@ -187,6 +232,7 @@ int main(void)
 {
 	test_site_map_exact_and_offsets();
 	test_site_map_truncate_rollback();
+	test_site_map_staged_tx();
 	test_site_map_growth_and_flush();
 	test_access_pc_scopes();
 	printf("RESULT: ALL PASS (%d checks)\n", n_pass);

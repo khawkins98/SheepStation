@@ -152,6 +152,9 @@ describe("disclosure inventory", () => {
     expect(off).toMatchInlineSnapshot(`
       [
         "advanced:setting-bootdriver",
+        "advanced:setting-cpuclock-mhz",
+        "advanced:setting-cpuclock-preset",
+        "advanced:setting-disk-transfer-mode",
         "advanced:setting-system-architecture",
         "compatibility:setting-sdlrender",
         "display:setting-dynamic_resize",

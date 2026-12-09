@@ -94,11 +94,11 @@ Less on your to-do list.</h2>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
 <img class="entry-art" src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>Translates PowerPC instructions to ARM64 on the fly—leaving classic SheepShaver’s Apple silicon interpreter behind inside a runtime built for Mac OS 9.2.2.</p>
+<h3>PowerPC, meet Apple silicon.</h3> <p>Translates PowerPC instructions to ARM64 on the fly, leaving classic SheepShaver’s Apple silicon interpreter behind and running Mac OS 9.2.2 media workloads roughly 1.7–2.7× faster than QEMU (the engine behind UTM). <a href="compare.html#performance">See benchmarks →</a></p>
 </article>
 <article class="engineering-entry entry-altivec image-right" id="feature-altivec">
 <img class="entry-art" src="assets/editorial-ignition.webp" width="1166" height="1349" alt="" loading="lazy">
-<h3>G4 AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions: hot vector math and loads compile to ARM NEON, with interpreter fallback for the rest. <a href="architecture.html#accuracy">How it’s tested →</a></p>
+<h3>G4 AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions: hot vector math and loads compile directly to ARM NEON (running AltiVec Fractal Carbon ~15.8× faster than QEMU), with interpreter fallback for the rest. <a href="compare.html#performance">See benchmarks →</a> · <a href="architecture.html#accuracy">How it’s tested →</a></p>
 </article>
 <article class="engineering-entry entry-graphics image-left" id="feature-graphics">
 <img class="entry-art" src="assets/editorial-graphics-box-replica.webp" width="1447" height="1087" alt="" loading="lazy">

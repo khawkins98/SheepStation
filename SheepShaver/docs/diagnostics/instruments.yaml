@@ -2079,6 +2079,34 @@ records:
     added: "2026-11-20"
     superseded_by: null
     receipt: "[JIT-ILOOKUP-RAM] ram_ir0=1; [JIT-ILOOKUP-RAM] phase=exit ... stub_words=193 hits_ir0=N ... ir0=1 ir0_refused=none; jit-test/run-indirect-lookup.py"
+  - name: "NS_JIT_JUMP_CACHE_RAM_BCCTR"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_indirect_lookup_ram_bcctr_enabled"
+    purpose: "Default-ON (1) extension of the validated RAM-target indirect jump cache stub (NS_JIT_JUMP_CACHE_RAM) to taken even-CTR branch-always and condition-only bcctr/bcctrl sites (targeting RAM CFM glue such as 0x000bdb74 under Coherent Memory). Odd CTR (Mixed Mode) bypasses the stub to the interpreter bridge; bcctrl writes LR = pc+4 only on stub hit (leaving LR untouched on miss or shadow-verify prediction). Literal 0 rolls back bcctr RAM probing while keeping bclr RAM probing active."
+    default: "on (1)"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-ILOOKUP-RAM]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT under Coherent Memory; [JIT-ILOOKUP-RAM] ram_bcctr=<effective> [refused=...] at JIT init; phase=ready|exit appends bcctr_armed= sites_bcctr= bcctr_refused_<reason>= after ir0_refused="
+    blind_to: "odd CTR targets (Mixed Mode, bypassed to bridge); arena sources (handled by NS_JIT_JUMP_CACHE_ARENA_BCCTR); Routed memory (XLATE unarmed); NS_JIT_JUMP_CACHE_RAM=0 or NS_M18_NK_COPY_ACCESS=1"
+    issue: "PR #8"
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "[JIT-ILOOKUP-RAM] ram_bcctr=1; phase=exit bcctr_armed=1 sites_bcctr=; jit-test/run-indirect-lookup.py (ram-bcctr forms, odd-CTR, bctrl LR/verify/icount, env matrix)"
+  - name: "NS_JIT_VR_RA"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_vr_ra_enabled"
+    purpose: "Default-ON (1) intra-block AltiVec VR register allocator caching up to 8 live PPC VRs in ARM64 caller-saved V24..V31 (disjoint from V0..V7 scratch and V16..V23 scalar FP RA). Eliminates redundant 128-bit Q-register struct LDR/STR round-trips inside AltiVec blocks, flushing/invalidating coherently at block exits, XLATE boundaries, CR6 reductions, and vector memory ops. Literal 0 is an exact rollback to raw RSTATE LDR/STR Q."
+    default: "on (1)"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-VR-RA]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT AltiVec codegen (emit_load_vr / emit_store_vr); [JIT-VR-RA] enabled=<0|1> regs=v24..v31 at first AltiVec compile"
+    blind_to: "non-AltiVec blocks and interpreter execution"
+    issue: "PR #8"
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "[JIT-VR-RA] enabled=1 regs=v24..v31; jit-test/run-vr-ra.py"
   - name: "NS_EXC_RATE_SAMPLE"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "[#3218](https://github.com/khawkins98/NewSheep/issues/3218) review, DEFAULT OFF. =1 prints [EXC-RATE] at most once per host second from the CPU thread's 4096-C-dispatch cadence: t_ns (CLOCK_UPTIME_RAW, the clock of the install runner's copy-phase startHostNs/endHostNs) and the cumulative delivered dec/sc/program/ext exceptions, ATA sectors written and the guest clock's nap_s/guest_s, so exception counts can be cut to an exact copy window and divided by sectors written. Printing only; arms no observer bit."
@@ -2176,7 +2204,7 @@ records:
     receipt: "[MMIO-SITE-PATCH] site_id=on; exit [MMIO-SITE-ID]; jit-test/run-vector-memory-native.sh (site-id lane: identity-poison and stale-record bounds cases, rollback control)"
   - name: "NS_JIT_MMIO_SLIM_THUNK"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_mmio_slim_thunk_enabled"
-    purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Wave 10 Track 2 default-ON slim MMIO backpatch thunk saving/restoring only live FP RA registers q16..q23 (4 STP + 4 LDP, 368 B stack frame) instead of all 24 caller-saved Q registers (q0..q7, q16..q31, 624 B frame). Literal 0 restores the legacy 24-Q-reg thunk as a rollback and matched control."
+    purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Wave 10 Track 2 default-ON slim MMIO backpatch thunk (widened for VR RA V24..V31) saving/restoring live FP+VR RA registers q16..q31 (8 STP + 8 LDP, 496 B stack frame) instead of all 24 caller-saved Q registers (q0..q7, q16..q31, 624 B frame). Literal 0 restores the legacy 24-Q-reg thunk as a rollback and matched control."
     default: "on (1)"
     couples_behaviour: "true"
     output_marker: "[MMIO-THUNK]"
@@ -2186,7 +2214,7 @@ records:
     issue: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493)"
     added: "2026-11-30"
     superseded_by: null
-    receipt: "[MMIO-THUNK] slim=1 frame=368 qregs=8 (NS_JIT_MMIO_SLIM_THUNK, [#3493](https://github.com/khawkins98/NewSheep/issues/3493); default)"
+    receipt: "[MMIO-THUNK] slim=1 frame=496 qregs=16 (NS_JIT_MMIO_SLIM_THUNK, [#3493](https://github.com/khawkins98/NewSheep/issues/3493); default)"
   - name: "NS_JIT_MMIO_REFUSAL_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) census of refused MMIO patch sites, DEFAULT OFF; literal 1 arms it (latched at JIT init). For each (native site, code generation, refusal reason) that the backpatcher refused: refusal count, the decoded access (load/store, width, rt), the site word and the word after it (paired_swap=), the first and last guest EA, the owning guest block and native offset, and, with NS_JIT_FATAL_MAP=1, the guest instruction (src= src_op=) from the block's compile-time source map. Bounded at 64 keys; faults at keys that do not fit are counted in overflow_faults=. The owner lookup runs once per key on the Mach handler thread; each refused fault also pays a scan of the used keys. A diagnostic arm: it adds work on refused faults only and changes no patch decision."
@@ -7123,6 +7151,20 @@ records:
     added: "2026-11-06"
     superseded_by: null
     receipt: null
+  - name: "NS_M18_RAGE128PS_HOSTDATA_READBACK"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Default-off diagnostic flag for default-destination 2D HOSTDATA blits in Rage128Ps (PR #18 / #15). When set to 1 (or when the pixel ledger is active), enables heap staging and before/after FNV-1a readback hashing; when unset, valid bounds-checked 2D HOSTDATA blits copy directly into VRAM without per-packet FNV-1a hashing."
+    default: "off (unset); 1 = on (heap staging + FNV-1a readback)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Rage128Ps default-destination 2D HOSTDATA packets on the CPU thread"
+    blind_to: "3D draws, explicit-destination texture uploads, and non-HOSTDATA 2D blits"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: null
   - name: "NS_M18_RAGE128PS_LARGE_UPLOAD"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -8496,7 +8538,7 @@ records:
     receipt: "[WP3-BRIDGE] armed version=1 pid=N; [WP3-BRIDGE] version=1 pid=N seq=N phase=ready|shutdown-request|exit|opcode-test|profile-start|profile-stop total=N class_sum=N classes=other:N[,mnemonic:N...]"
   - name: "NS_ALTIVEC_FALLBACK_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_altivec_census"
-    purpose: "[#3239](https://github.com/khawkins98/NewSheep/issues/3239) Phase 1 default-off dynamic per-form census for AltiVec instructions taking the AArch64 JIT -> interpreter bridge (powerpc_cpu::jit_interp_one). Classifies all 172 inventory forms (42 explicit fallback, 24 implicit fallback, 106 native/pinned/hint forced onto the bridge) plus any unrecognized primary-4 opcode with zero allocation on the hot path and zero emitted JIT overhead when off. Emits cumulative totals, per-route sums, thread CPU time, host ri_instructions, and bounded top-N sorted form counts at READY, shutdown-request, JIT phase START/STOP, opcode-test, and clean/term-dump exit."
+    purpose: "[#3239](https://github.com/khawkins98/NewSheep/issues/3239) Phase 1 default-off dynamic per-form census for AltiVec instructions taking the AArch64 JIT -> interpreter bridge (powerpc_cpu::jit_interp_one). Classifies all 172 inventory forms (36 explicit fallback, 24 implicit fallback, 112 native/pinned/hint forced onto the bridge) plus any unrecognized primary-4 opcode with zero allocation on the hot path and zero emitted JIT overhead when off. Emits cumulative totals, per-route sums, thread CPU time, host ri_instructions, and bounded top-N sorted form counts at READY, shutdown-request, JIT phase START/STOP, opcode-test, and clean/term-dump exit."
     default: "off (unset); exactly `1` arms"
     off_state: "absent-line"
     couples_behaviour: "false"
@@ -8676,6 +8718,34 @@ records:
     added: "2026-11-30"
     superseded_by: null
     receipt: "[XL-SEQ-COALESCE] armed=N (NS_JIT_SEQ_SPAN_COALESCE, [#3493](https://github.com/khawkins98/NewSheep/issues/3493) Step 3B; default|env); jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_XLATE_OOL_LEGACY"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "Out-of-line XLATE legacy base-selection fallback stub (PR #16 / #15), DEFAULT ON (NS_JIT_XLATE_OOL_LEGACY_DEFAULT=1). Moves the inline emit_shadow_base fallback out of every Coherent Memory XLATE fast-hit load/store site into a single shared cache-start AArch64 leaf stub (s_xl_legacy_stub), cutting legacy_bytes_per_site by >90%. Literal 0 opts out to inline emit_shadow_base."
+    default: "on (unset); 0 = off (inline emit_shadow_base); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-OOL-LEGACY]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT blocks under XLATE fast-hit"
+    blind_to: "non-XLATE runs, interpreter lanes, and runs with NS_JIT_XLATE_OOL_LEGACY=0"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: "[XL-OOL-LEGACY] armed=N (NS_JIT_XLATE_OOL_LEGACY, #15; default|env); jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_XLATE_HOT_COLD"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "Hot/cold split for XLATE fast-hit sites with shared miss and slow-exit trampolines (PR #21 / #15), DEFAULT ON (NS_JIT_XLATE_HOT_COLD_DEFAULT=1). Defers cold miss, slow-exit, DR=0 compact, and OOL-legacy paths into a per-block cold section emitted after the block epilogue so the hot body keeps only the 10-11 insn hit path and falls straight through to LDR/STR. Literal 0 opts out to inline cold tails."
+    default: "on (unset); 0 = off (inline cold tail); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-HOT-COLD]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT blocks under XLATE fast-hit"
+    blind_to: "non-XLATE runs, oversized blocks exceeding TBZ reach cap, and runs with NS_JIT_XLATE_HOT_COLD=0"
+    issue: "15"
+    added: "2026-12-09"
+    superseded_by: null
+    receipt: "[XL-HOT-COLD] armed=N (NS_JIT_XLATE_HOT_COLD, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_COMPILE_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "[#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf2 JIT compile-mix diagnostic, OBSERVER, DEFAULT OFF, on either memory architecture (Coherent or Routed). Arms the E1d compile-reason census without XLATE: every legacy AArch64 JIT compile is classified (first compile, refill after a code-cache flush, same-generation re-compile after a range invalidation, other key, other), every range invalidation is tagged with its caller (key mismatch at dispatch, guest icbi/isync, icbi cross-alias eviction, host range, other), and block shape is counted (insns per block, blocks starting or ending on a page boundary, page-spanning blocks). Prints at [READY] (with NS_READY_CPU=1, beside [READY-WORK]) and at exit. One hash-map update per compile, so a census boot's timing is not scored. No routing or codegen change."
@@ -10964,6 +11034,18 @@ records:
     added: "2026-10-24"
     superseded_by: null
     receipt: "Once per process at the first AtaReset: [ATAPI-DMA] on source=default (or source=NS_M18_ATAPI_DMA=1 when set) ... or [ATAPI-DMA] REFUSED NS_M18_ATAPI_DMA=<v> ... (then PIO only); silent when =0. The emulator prints [ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on]. Exit summaries append [ATAPI-SHARED] dma=on mwdma=N dma_cmds=N dma_bytes=N and [ATA] atapi_dma=on dma_not_ready=N; [ATA-DBDMA] always carries starts/desc/bytes plus irqs/branches/not_ready/kicks."
+  - name: "NS_M18_ATA_DISK_DMA"
+    source_anchor: "SheepShaver/src/include/dev_ata.h"
+    purpose: "Fixed-disk Multiword DMA 0-2 (DEFAULT ON, =0 PIO rollback): when unset or 1, fixed disks on the shared dev_ata taskfile advertise Multiword DMA 0-2 in IDENTIFY (words 49/53/63/64-68), accept SET FEATURES 03 MWDMA 0-2 and PIO 0-4, and execute READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel (0xF3008800) with atomic write commit on exact full completion and a single completion INTRQ. Setting 0 restores PIO-only fixed disks."
+    default: "on"
+    output_marker: "[ATA-DISK-DMA]"
+    output_marker_source_file: "SheepShaver/src/machine/dev_ata.cpp"
+    lane_visibility: "Fixed disks on the shared dev_ata taskfile (NS_M18_DEV_ATA), plus the ATA DBDMA channel and edge-sensed IDE1 OF interrupt cell when enabled. Read at every AtaReset; the receipt prints once per process."
+    blind_to: "Removable ATA slaves (stay PIO-only) and standalone dev_atapi.cpp. Ultra DMA and Single-Word DMA are not advertised or accepted. Uncommitted partial WRITE DMA bytes are discarded on SRST, DRV switch, or a replacing command."
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "Once per process when enabled or invalid: [ATA-DISK-DMA] on source=NS_M18_ATA_DISK_DMA=default (or =1) ... or [ATA-DISK-DMA] REFUSED NS_M18_ATA_DISK_DMA=<v> ... (then PIO only); silent when =0. The emulator prints [ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA on]. Exit summaries append [ATA] disk_dma=on mwdma=M/S read_dma=N write_dma=N dma_sec_rd=N dma_sec_wr=N disk_dma_not_ready=N disk_dma_aborts=N."
   - name: "NS_M18_ATA_SLAVE_IMAGE"
     source_anchor: "SheepShaver/src/include/dev_ata.h"
     purpose: null
@@ -13060,3 +13142,17 @@ records:
     added: "2026-12-04"
     superseded_by: null
     receipt: null
+  - name: "NS_JIT_SCALAR_FP"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_scalar_fp_enabled"
+    purpose: "Native AArch64 scalar FP lowering for non-record (Rc=0) opcode-59 single arithmetic (fadds/fsubs/fmuls/fdivs/fmadds/fmsubs/fnmadds/fnmsubs) and opcode-63 forms (fcmpu/fcmpo/frsp/fctiw/fctiwz and double arithmetic fadd..fnmsub) in builds with !PPC_ENABLE_FPU_EXCEPTIONS, preserving exact FPSCR[FPRF/FPCC]/CR/NI/RN/NaN semantics via an inline hot path for normal finite and +/-0.0 results plus a register-preserving cold trampoline (ns_jit_fp_slow_tramp) for subnormals/Inf/NaN/non-binary32 fused inputs. Literal 0 is the rollback restoring the #889 interpreter bridge for all 21 newly lowered forms while leaving pre-existing fmr/fabs/fneg/fnabs/fsel unchanged. Latched at first compile."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT (!PPC_ENABLE_FPU_EXCEPTIONS builds)"
+    blind_to: "Rc=1 record forms, fres/frsqrte, FPSCR control ops (mffs/mtfs*/mcrfs), and PPC_ENABLE_FPU_EXCEPTIONS=1 builds (all stay bridged)"
+    issue: null
+    added: "2026-12-08"
+    superseded_by: null
+    receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-scalar-fp-{availability,fused,conversions,compare,arithmetic-classes,ni}.py"

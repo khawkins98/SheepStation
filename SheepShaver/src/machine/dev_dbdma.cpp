@@ -178,14 +178,20 @@ static void dbdma_execute(DbdmaChannel *d)
 			return;
 		}
 
-		uint16_t residual = request;
+		// Apple DBDMA reqCount is 16-bit where 0 encodes 65,536 bytes (QEMU
+		// mac_dbdma.c req_count == 0 ? 0x10000 : req_count). A 65,536-byte
+		// descriptor cannot report zero progress through res_count because
+		// (uint16_t)65536 aliases 0 (complete); zero progress must return
+		// DBDMA_XFER_NOT_READY.
+		const uint32_t req_bytes = request ? (uint32_t)request : 65536u;
+		uint32_t residual = req_bytes;
 		const int output = operation == DBDMA_CMD_OUTPUT_MORE || operation == DBDMA_CMD_OUTPUT_LAST;
 		const int is_last = operation == DBDMA_CMD_OUTPUT_LAST || operation == DBDMA_CMD_INPUT_LAST;
 		if (d->waiting) {
 			// The transfer already happened; only its completion was held.
 			residual = d->wait_residual;
 		} else {
-			const int rc = d->transfer(d, d->transfer_opaque, output, address, request,
+			const int rc = d->transfer(d, d->transfer_opaque, output, address, req_bytes,
 			                           is_last, &residual);
 			if (rc == DBDMA_XFER_NOT_READY) {
 				// No device data phase yet: stay ACTIVE on this descriptor
@@ -194,12 +200,13 @@ static void dbdma_execute(DbdmaChannel *d)
 				d->executing = 0;
 				return;
 			}
-			if (rc != DBDMA_XFER_OK || residual > request) {
+			if (rc != DBDMA_XFER_OK || residual > req_bytes ||
+			    (req_bytes == 65536u && residual == 65536u)) {
 				dbdma_kill(d, "dbdma: stream transfer failed");
 				d->executing = 0;
 				return;
 			}
-			d->transfer_bytes += request - residual;
+			d->transfer_bytes += req_bytes - residual;
 		}
 		// QEMU dbdma_end(): a WAIT condition holds the completion (status
 		// write-back, interrupt and branch) until software re-evaluates it.
@@ -212,7 +219,7 @@ static void dbdma_execute(DbdmaChannel *d)
 		d->waiting = 0;
 		if (is_last)
 			d->regs[DBDMA_REG_STATUS >> 2] &= ~DBDMA_FLUSH;
-		if (!dbdma_complete(d, ptr, descriptor, command, true, residual)) {
+		if (!dbdma_complete(d, ptr, descriptor, command, true, (uint16_t)residual)) {
 			d->executing = 0;
 			return;
 		}

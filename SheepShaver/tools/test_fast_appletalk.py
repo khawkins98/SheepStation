@@ -59,6 +59,8 @@ static void vm_write_memory_4(uint32_t pc, uint32_t w) {
     ++flat_writes; put_at(vm_do_get_real_address_write(pc,4),w);
 }
 static void probe(uint32_t pc, const uint8_t *ram = nullptr, size_t ramsize = 0) {
+    const uint8_t *const entry_word_ptr = jit_fetch_ptr(pc, ram, ramsize);
+    const uint32_t entry_word0 = entry_word_ptr ? ns_fast_appletalk::word(entry_word_ptr) : 0u;
 ''' + actual + r'''
 }
 static const uint32_t block[16] = {

@@ -13,7 +13,7 @@ CXXFLAGS = -std=c++11 -Wall -g
 CPPFLAGS = -I../include -I../../../shared/include -DMACHINE_PROFILE_STANDALONE_TEST \
            -include cstdint -include cstring -include cstdlib -include cstdio -include cassert
 
-TESTS = test_nvram_native_wire test_nvram_bank_checkpoint test_ofci_nvram_legacy test_ofci_nvram_strict test_machine_profile test_newworld_machine test_s4_cgrp_gate test_disk_mount_state test_mmio_bus test_mmio_aperture test_dev_scc8530 test_dev_via6522 test_a64_mmio_decode test_mmio_machfault test_virt_clock test_event_sched test_nk_supervisor_yield test_exc_core test_exc_chain test_exc_inject test_host_ext_input test_dev_cuda test_adb_stub test_dev_openpic test_dev_display test_ati_pm4_host_renderer test_ati_pm4_metal test_dev_ati_rage128_probe test_ati_scanout test_dev_ata test_dev_atapi test_dev_dbdma test_dev_ata_dbdma_bridge test_dev_atapi_dma test_dev_usb_ohci test_usb_mass_storage test_dev_gmac test_dev_pci_config test_disk_partmap test_guest_address test_nk_dr_boundary_state test_guest_data_mmu test_guest_instruction_mmu test_guest_data_mmu_live test_guest_instruction_mmu_live test_guest_instruction_jit_live test_guest_dsi_live test_guest_isi_live test_paged_mmu test_guest_tlb test_guest_xlate_adapter test_openfirmware_ci test_trampoline_loader test_trampoline_ofci_shim test_trampoline_launch test_trampoline_ofci_wiring test_shm_arena_spike test_arena_alias test_emu_lowmem_alias test_vm_shadow_map_spike test_vm_data_realm test_vm_instruction_realm test_shm_arena_multientry test_nk_mmu_trace test_dolphin_bat_arena test_nk_checkpoint test_paged_mmu_live test_ns_interp_window test_ns_rage128ps_producer_trace test_ns_trace_buffer test_ns_bootstate test_motion_accum test_edge_release test_edge_release_over_adb test_overcap_policy test_usb_hid_mouse test_mouse_button_queue test_display_modes test_adb_modifier_keycodes test_adb_hle_key_ring test_host_page_prot test_nqd_geometry test_host_force_quit
+TESTS = test_nvram_native_wire test_nvram_bank_checkpoint test_ofci_nvram_legacy test_ofci_nvram_strict test_machine_profile test_newworld_machine test_s4_cgrp_gate test_disk_mount_state test_mmio_bus test_mmio_aperture test_dev_scc8530 test_dev_via6522 test_a64_mmio_decode test_mmio_machfault test_virt_clock test_event_sched test_nk_supervisor_yield test_exc_core test_exc_chain test_exc_inject test_host_ext_input test_dev_cuda test_adb_stub test_dev_openpic test_dev_display test_ati_pm4_host_renderer test_ati_pm4_metal test_dev_ati_rage128_probe test_ati_scanout test_dev_ata test_dev_atapi test_dev_dbdma test_dev_ata_dbdma_bridge test_dev_atapi_dma test_dev_ata_disk_dma test_dev_usb_ohci test_usb_mass_storage test_dev_gmac test_dev_pci_config test_disk_partmap test_guest_address test_nk_dr_boundary_state test_guest_data_mmu test_guest_instruction_mmu test_guest_data_mmu_live test_guest_instruction_mmu_live test_guest_instruction_jit_live test_guest_dsi_live test_guest_isi_live test_paged_mmu test_guest_tlb test_guest_xlate_adapter test_openfirmware_ci test_trampoline_loader test_trampoline_ofci_shim test_trampoline_launch test_trampoline_ofci_wiring test_shm_arena_spike test_arena_alias test_emu_lowmem_alias test_vm_shadow_map_spike test_vm_data_realm test_vm_instruction_realm test_shm_arena_multientry test_nk_mmu_trace test_dolphin_bat_arena test_nk_checkpoint test_paged_mmu_live test_ns_interp_window test_ns_rage128ps_producer_trace test_ns_trace_buffer test_ns_bootstate test_motion_accum test_edge_release test_edge_release_over_adb test_overcap_policy test_usb_hid_mouse test_mouse_button_queue test_display_modes test_adb_modifier_keycodes test_adb_hle_key_ring test_host_page_prot test_nqd_geometry test_host_force_quit
 
 TESTS += test_native_pointer_trace
 
@@ -182,6 +182,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_dev_dbdma
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
+	./test_dev_ata_disk_dma
 	./test_dev_usb_ohci
 	./test_usb_mass_storage
 	./test_dev_gmac
@@ -738,6 +739,9 @@ test_dev_dbdma: test_dev_dbdma.cpp dev_dbdma.cpp ../include/dev_dbdma.h
 # #2524: packet DMA through the shared taskfile + ATA DBDMA channel (NS_M18_ATAPI_DMA).
 test_dev_atapi_dma: test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp
+
+test_dev_ata_disk_dma: test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp
 
 test_dev_ata_dbdma_bridge: test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp

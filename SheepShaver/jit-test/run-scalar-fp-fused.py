@@ -99,7 +99,7 @@ def distinct_samples(op, precision):
     yield "negative-zero", ("-zero", "-zero" if addend_sign > 0 else 0, 1)
 
 
-def fixture(op, precision, record, mode, groups, label, inputs, helpers):
+def fixture(op, precision, record, mode, groups, label, inputs, helpers, exceptions=False):
     load_word, load_fpr, save_fpr = helpers
     fd, fa, fb, fc = (group + 1 for group in groups)
     sources = {fa: inputs[0], fb: inputs[1], fc: inputs[2]}
@@ -132,7 +132,7 @@ def fixture(op, precision, record, mode, groups, label, inputs, helpers):
         "name": f"{op}{'s' if precision == 24 else ''}-rc{record}-rn{mode}-{layout}-{label}",
         "target": target,
         "target_pc": START + 4 * len(setup),
-        "default_bridge": True,
+        "default_bridge": bool(record or exceptions),
         "words": " ".join(f"{word:08x}" for word in (*setup, target, *readback)),
         "expected": expected,
         "record": record,
@@ -140,18 +140,18 @@ def fixture(op, precision, record, mode, groups, label, inputs, helpers):
     }
 
 
-def cases_for_run(moves, helpers, qemu):
+def cases_for_run(moves, helpers, qemu, exceptions=False):
     layouts = tuple(moves["equality_layouts"](4))
     for op, precision, record, mode in product(OPS, (24, 53), (0, 1), range(4)):
         for label, inputs in distinct_samples(op, precision):
             if not qemu or label in ("midpoint-below-sign1", "midpoint-above-sign-1", "fused-cancellation", "opposed-zero"):
-                yield fixture(op, precision, record, mode, DISTINCT, label, inputs, helpers)
+                yield fixture(op, precision, record, mode, DISTINCT, label, inputs, helpers, exceptions)
         group_values = (Fraction(5, 4), Fraction(-3, 2), Fraction(1, 2), Fraction(2))
         for groups in layouts:
             if qemu and groups != (0, 0, 0, 0):
                 continue
             inputs = tuple(group_values[group] for group in groups[1:])
-            yield fixture(op, precision, record, mode, groups, "register-layout", inputs, helpers)
+            yield fixture(op, precision, record, mode, groups, "register-layout", inputs, helpers, exceptions)
 
 
 # PEM §§3.3.1.7, 3.3.6.1.1, 4.2.2.2 and IBM Book I §4.4.1.
@@ -259,7 +259,7 @@ def special_fixture(op, precision, rc, ve, label, inputs, alias, sticky, helpers
         "name": f"{op}-{precision}-{label}-rc{rc}-ve{int(ve)}-alias{alias}-sticky{sticky:08x}",
         "target": target,
         "target_pc": START + 4 * len(setup),
-        "default_bridge": True,
+        "default_bridge": bool(rc or exceptions),
         "words": " ".join(f"{word:08x}" for word in (*setup, target, *readback)),
         "expected": expected,
         "fpscr_mask": SPECIAL_MASK | (FR_FI if exceptions else 0),
@@ -355,7 +355,7 @@ def main():
     checks = runpy.run_path(str(HERE / "run-merge-unpack-alias.py"))
     load_word = runpy.run_path(str(HERE / "run-scalar-fp-conversions.py"))["load_r3"]
     helpers = load_word, moves["load_fpr"], moves["save_fpr"]
-    cases = [] if args.special else list(cases_for_run(moves, helpers, args.qemu))
+    cases = [] if args.special else list(cases_for_run(moves, helpers, args.qemu, args.exceptions))
     if not args.qemu:
         cases.extend(special_cases(helpers, args.exceptions))
     routes = ("qemu",) if args.qemu else ("interpreter", "jit")

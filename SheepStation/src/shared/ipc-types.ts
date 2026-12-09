@@ -40,6 +40,8 @@ export interface VmProfile {
   graphics_policy_version?: number;
   /** Absent means capability-detected Automatic; "cpu" is the compatibility override. */
   host_3d_backend?: "cpu" | null;
+  /** Per-Mac NewWorld KeyLargo ATA/ATAPI transfer mode; absent means Automatic (emulator default). */
+  disk_transfer_mode?: "dma" | "cd-dma" | "pio" | null;
   // Unset/null means "inherit the emulator's own default" (on). Only an explicit false
   // opt-out is pushed into the launch env.
   auto_confirm_repair?: boolean | null;

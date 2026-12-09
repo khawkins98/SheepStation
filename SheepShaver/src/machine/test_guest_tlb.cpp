@@ -462,22 +462,44 @@ static void test_fetch_epoch(void)
 	reset(&st, 0x20u);
 	set_ibat(&st, 0, 0xfff00000u, 0x00f00000u, 0x7u, 0x2u, 0x1u);
 	set_dbat(&st, 1, 0x68000000u, 0x00f00000u, 0x7u, 0x2u, 0x2u);
-	set_ibat(&st, 1, 0x0ff00000u, 0x00e00000u, 0x7u, 0x2u, 0x1u);   /* shares slots with fff00000 */
+	set_ibat(&st, 1, 0x0ff00000u, 0x00e00000u, 0x7u, 0x2u, 0x1u);   /* shares slot 0xf13 with fff13000 */
+	set_ibat(&st, 2, 0x1ff00000u, 0x00d00000u, 0x7u, 0x2u, 0x1u);   /* shares slot 0xf13 */
+	set_ibat(&st, 3, 0x2ff00000u, 0x00c00000u, 0x7u, 0x2u, 0x1u);   /* shares slot 0xf13 */
+	st.sr[3] = 0x333u;
+	install_pte(0x333u, 0x3ff13000u, 0x00b13u, 0x2u);               /* 5th entry in slot 0xf13 -> evicts */
 	uint64_t e = g_guest_tlb_fetch_epoch;
 	guest_tlb_init(&tlb);
 	CHECK(g_guest_tlb_fetch_epoch != e);                         /* init resets apertures */
 	e = g_guest_tlb_fetch_epoch;
+	/* Up to GUEST_TLB_FETCH_WAYS (4) colliding pages in the same set coexist with no eviction
+	 * and no fetch-epoch bump. */
 	guest_tlb_fill_result_t r = fill(GUEST_TLB_FETCH, &st, 0xfff13200u, &c);
-	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* empty-slot install */
-	/* Same slot (0xf13), other page: the install evicts 0xfff13000. */
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* way 0 */
 	r = fill(GUEST_TLB_FETCH, &st, 0x0ff13200u, &c);
-	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch != e);   /* evicting install */
-	e = g_guest_tlb_fetch_epoch;
-	r = fill(GUEST_TLB_FETCH, &st, 0xfff13200u, &c);                       /* evicts back */
-	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch != e);
-	e = g_guest_tlb_fetch_epoch;
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* way 1 */
+	r = fill(GUEST_TLB_FETCH, &st, 0x1ff13200u, &c);
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* way 2 */
+	r = fill(GUEST_TLB_FETCH, &st, 0x2ff13200u, &c);
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* way 3 */
 	uint32_t pa = 0;
+	CHECK(hit(GUEST_TLB_FETCH, 0xfff13204u, false, &pa) && pa == 0x00f13204u);
+	CHECK(hit(GUEST_TLB_FETCH, 0x0ff13204u, false, &pa) && pa == 0x00e13204u);
+	CHECK(hit(GUEST_TLB_FETCH, 0x1ff13204u, false, &pa) && pa == 0x00d13204u);
+	CHECK(hit(GUEST_TLB_FETCH, 0x2ff13204u, false, &pa) && pa == 0x00c13204u);
+	CHECK(g_guest_tlb_fetch_epoch == e && tlb.stats.fetch_evicts == 0);
+	/* 5th distinct page in slot 0xf13 evicts way 0 (0xfff13000) and MUST bump the epoch. */
+	r = fill(GUEST_TLB_FETCH, &st, 0x3ff13200u, &c);
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch != e && tlb.stats.fetch_evicts == 1);
+	e = g_guest_tlb_fetch_epoch;
+	r = fill(GUEST_TLB_FETCH, &st, 0xfff13200u, &c);                       /* evicts way 1 */
+	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch != e && tlb.stats.fetch_evicts == 2);
+	e = g_guest_tlb_fetch_epoch;
 	CHECK(hit(GUEST_TLB_FETCH, 0xfff13204u, false, &pa) && g_guest_tlb_fetch_epoch == e);
+	/* tlbie with the same 12-bit slot (0xf13) but a DIFFERENT EA[4:19] (0xef13 vs 0xff13)
+	 * must preserve 0xfff13000 and must NOT bump the fetch epoch. */
+	guest_tlb_invalidate_page(&tlb, 0x0ef13000u);
+	CHECK(g_guest_tlb_fetch_epoch == e);
+	CHECK(hit(GUEST_TLB_FETCH, 0xfff13204u, false, &pa) && pa == 0x00f13204u);
 	st.msr |= 0x10u;                                             /* DR=1 for the data fill */
 	r = fill(GUEST_TLB_WRITE, &st, 0x6806d444u, &c);
 	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);   /* data install */
@@ -493,16 +515,20 @@ static void test_fetch_epoch(void)
 	guest_tlb_invalidate_page(&tlb, 0x00001000u);
 	CHECK(g_guest_tlb_fetch_epoch == e);
 	CHECK(tlb.stats.page_invalidations == inv0 + 2u);
-	/* Invalidating an occupied FETCH slot (same EA[0:3]) MUST bump the fetch epoch. */
+	/* Invalidating an occupied FETCH slot (same EA[4:19]) MUST clear ALL matching ways
+	 * across segments and bump the fetch epoch. */
 	guest_tlb_invalidate_page(&tlb, 0xfff13000u);
 	CHECK(g_guest_tlb_fetch_epoch != e);
 	CHECK(!hit(GUEST_TLB_FETCH, 0xfff13204u, false, &pa));
+	CHECK(!hit(GUEST_TLB_FETCH, 0x1ff13204u, false, &pa));
+	CHECK(!hit(GUEST_TLB_FETCH, 0x2ff13204u, false, &pa));
+	CHECK(!hit(GUEST_TLB_FETCH, 0x3ff13204u, false, &pa));
 	e = g_guest_tlb_fetch_epoch;
 	/* Second invalidation on the now-empty FETCH slot must NOT bump again. */
 	guest_tlb_invalidate_page(&tlb, 0xfff13000u);
 	CHECK(g_guest_tlb_fetch_epoch == e);
 	CHECK(tlb.stats.page_invalidations == inv0 + 4u);
-	/* Invalidating an occupied FETCH slot via a different EA[0:3] with the same page index
+	/* Invalidating an occupied FETCH slot via a different EA[0:3] with the same EA[4:19]
 	 * (tlbie cross-segment semantics) MUST bump the fetch epoch. */
 	r = fill(GUEST_TLB_FETCH, &st, 0xfff13200u, &c);
 	CHECK(r.status == GUEST_TLB_FILL_OK && g_guest_tlb_fetch_epoch == e);
@@ -511,7 +537,7 @@ static void test_fetch_epoch(void)
 	CHECK(!hit(GUEST_TLB_FETCH, 0xfff13204u, false, &pa));
 	e = g_guest_tlb_fetch_epoch;
 	guest_tlb_flush_all(&tlb);
-	CHECK(g_guest_tlb_fetch_epoch != e);                         /* flush (mtsr, BAT, SDR1) */
+	CHECK(g_guest_tlb_fetch_epoch != e);                         /* flush (SDR1, tlbia) */
 	e = g_guest_tlb_fetch_epoch;
 	CHECK(guest_tlb_add_aperture(&tlb, "epoch-test", 0x50000000u, 0x1000u) >= 0);
 	CHECK(g_guest_tlb_fetch_epoch != e);                         /* aperture registration */
@@ -1112,6 +1138,104 @@ static void test_flush_segment(void)
 	CHECK(hit(GUEST_TLB_FETCH, 0x30020004u, false, &pa) && pa == 0x00520004u);
 }
 
+/* Side- and range-scoped BAT flush:
+ *  - invalid-to-invalid (Vs=Vp=0 on both old and new BATU) is a no-op
+ *  - DBAT clears READ/WRITE (both BAT and PTE routes) matching old or new BATU only,
+ *    preserving outside data entries and ALL FETCH entries (never bumps fetch epoch)
+ *  - IBAT clears FETCH (both BAT and PTE routes) matching old or new BATU only,
+ *    preserving ALL READ/WRITE entries and outside FETCH entries, bumping fetch epoch
+ *    iff at least one FETCH entry was cleared. */
+static void test_flush_bat(void)
+{
+	paged_mmu_arch_state_t st;
+	ctx c = {};
+	reset(&st, 0x30u);                                           /* DR=1, IR=1 */
+	st.sr[2] = 0x200u;
+	st.sr[4] = 0x400u;
+	/* Small 128 KiB DBAT0/IBAT0 at [0x21000000, 0x21020000) (bl=0, contiguous fast path). */
+	set_dbat(&st, 0, 0x21000000u, 0x00400000u, 0x0u, 0x2u, 0x2u);
+	set_ibat(&st, 0, 0x21000000u, 0x00400000u, 0x0u, 0x2u, 0x1u);
+	/* PTEs: one inside [0x21040000, 0x21060000) (new BAT target), one outside in seg 2,
+	 * two in seg 4 (large 32 MiB BAT test).  Distinct 12-bit TLB slots so direct-mapped
+	 * READ/WRITE entries coexist cleanly. */
+	install_pte(0x200u, 0x21042000u, 0x00542u, 0x2u);
+	install_pte(0x200u, 0x22003000u, 0x00553u, 0x2u);
+	install_pte(0x400u, 0x41004000u, 0x00614u, 0x2u);
+	install_pte(0x400u, 0x44005000u, 0x00645u, 0x2u);
+
+	guest_tlb_init(&tlb);
+	uint32_t pa = 0;
+
+	/* Seed READ+WRITE+FETCH across all 5 addresses. */
+	const uint32_t eas[5] = { 0x21001004u, 0x21042004u, 0x22003004u, 0x41004004u, 0x44005004u };
+	for (unsigned i = 0; i < 5u; ++i) {
+		CHECK(fill(GUEST_TLB_WRITE, &st, eas[i], &c).status == GUEST_TLB_FILL_OK);
+		CHECK(fill(GUEST_TLB_FETCH, &st, eas[i], &c).status == GUEST_TLB_FILL_OK);
+	}
+
+	/* Invalid-to-invalid BATU is a complete no-op. */
+	const uint64_t fl0 = tlb.stats.flushes;
+	uint64_t ep = g_guest_tlb_fetch_epoch;
+	guest_tlb_flush_bat(&tlb, true, 0x21000000u, 0x21040000u);   /* both have Vs=Vp=0 */
+	guest_tlb_flush_bat(&tlb, false, 0u, 0x21000000u);           /* both have Vs=Vp=0 */
+	CHECK(tlb.stats.flushes == fl0 && g_guest_tlb_fetch_epoch == ep);
+	for (unsigned i = 0; i < 5u; ++i) {
+		CHECK(hit(GUEST_TLB_WRITE, eas[i], false, &pa));
+		CHECK(hit(GUEST_TLB_FETCH, eas[i], false, &pa));
+	}
+
+	/* DBAT move: old [0x21000000, +128K) -> new [0x21040000, +128K) (shadows PTE at 0x21042000).
+	 * Must clear READ+WRITE at 0x21001004 (old BAT) and 0x21042004 (new BAT shadowing PTE),
+	 * preserve 0x22003004/0x41004004/0x44005004 data, preserve ALL FETCH, and NOT bump epoch. */
+	const uint32_t old_u = 0x21000000u | (0x0u << 2) | 0x2u;
+	const uint32_t new_u = 0x21040000u | (0x0u << 2) | 0x2u;
+	guest_tlb_flush_bat(&tlb, true, old_u, new_u);
+	CHECK(tlb.stats.flushes == fl0 + 1u && g_guest_tlb_fetch_epoch == ep);
+	CHECK(!hit(GUEST_TLB_READ, 0x21001004u, false, &pa));
+	CHECK(!hit(GUEST_TLB_WRITE, 0x21001004u, false, &pa));
+	CHECK(!hit(GUEST_TLB_READ, 0x21042004u, false, &pa));
+	CHECK(!hit(GUEST_TLB_WRITE, 0x21042004u, false, &pa));
+	CHECK(hit(GUEST_TLB_WRITE, 0x22003004u, false, &pa) && pa == 0x00553004u);
+	CHECK(hit(GUEST_TLB_WRITE, 0x41004004u, false, &pa) && pa == 0x00614004u);
+	for (unsigned i = 0; i < 5u; ++i)
+		CHECK(hit(GUEST_TLB_FETCH, eas[i], false, &pa));
+
+	/* Re-seed 0x21001004 and 0x21042004 data so we can verify IBAT leaves data untouched. */
+	CHECK(fill(GUEST_TLB_WRITE, &st, 0x21001004u, &c).status == GUEST_TLB_FILL_OK);
+	CHECK(fill(GUEST_TLB_WRITE, &st, 0x21042004u, &c).status == GUEST_TLB_FILL_OK);
+
+	/* IBAT flush covering an empty segment (seg 7): must NOT bump fetch epoch. */
+	guest_tlb_flush_bat(&tlb, false, 0x70000000u | 0x2u, 0u);
+	CHECK(g_guest_tlb_fetch_epoch == ep);
+
+	/* IBAT move: old [0x21000000, +128K) -> new [0x21040000, +128K).
+	 * Must clear FETCH at both, preserve FETCH at 0x22003004/0x41004004/0x44005004,
+	 * preserve ALL READ/WRITE entries, and bump fetch epoch. */
+	guest_tlb_flush_bat(&tlb, false, old_u, new_u);
+	CHECK(g_guest_tlb_fetch_epoch != ep);
+	ep = g_guest_tlb_fetch_epoch;
+	CHECK(!hit(GUEST_TLB_FETCH, 0x21001004u, false, &pa));
+	CHECK(!hit(GUEST_TLB_FETCH, 0x21042004u, false, &pa));
+	CHECK(hit(GUEST_TLB_FETCH, 0x22003004u, false, &pa) && pa == 0x00553004u);
+	CHECK(hit(GUEST_TLB_FETCH, 0x41004004u, false, &pa) && pa == 0x00614004u);
+	CHECK(hit(GUEST_TLB_WRITE, 0x21001004u, false, &pa) && pa == 0x00401004u);
+	CHECK(hit(GUEST_TLB_WRITE, 0x21042004u, false, &pa) && pa == 0x00542004u);
+
+	/* Large 32 MiB BAT (bl=0xff, >= 16 MiB full-scan path): [0x40000000, 0x42000000) covers
+	 * 0x41004004 but NOT 0x44005004. */
+	const uint32_t big_u = 0x40000000u | (0xffu << 2) | 0x3u;
+	guest_tlb_flush_bat(&tlb, true, big_u, 0u);
+	CHECK(g_guest_tlb_fetch_epoch == ep);
+	CHECK(!hit(GUEST_TLB_WRITE, 0x41004004u, false, &pa));
+	CHECK(hit(GUEST_TLB_WRITE, 0x44005004u, false, &pa) && pa == 0x00645004u);
+	CHECK(hit(GUEST_TLB_FETCH, 0x41004004u, false, &pa) && pa == 0x00614004u);
+
+	guest_tlb_flush_bat(&tlb, false, big_u, 0u);
+	CHECK(g_guest_tlb_fetch_epoch != ep);
+	CHECK(!hit(GUEST_TLB_FETCH, 0x41004004u, false, &pa));
+	CHECK(hit(GUEST_TLB_FETCH, 0x44005004u, false, &pa) && pa == 0x00645004u);
+}
+
 int main()
 {
 	test_real_mode_is_not_cached();
@@ -1130,6 +1254,7 @@ int main()
 	test_fetch();
 	test_fetch_epoch();
 	test_flush_segment();
+	test_flush_bat();
 	test_direct_store_segment();
 	test_hle_resolver();
 	test_flat_page_list_dirtying();

@@ -27,6 +27,14 @@ const TOPICS = {
     title: "JIT cache size",
     body: `<p>This sets the cache limit for translated PowerPC code at the next start. Keep the current value unless you are diagnosing cache pressure or following support instructions.</p>`,
   },
+  "advanced-cpu-clock": {
+    title: "Reported CPU speed",
+    body: `<p>Sets the PowerPC processor clock speed reported through Open Firmware (<code>clock-frequency</code>) and Mac OS <code>Gestalt('pclk')</code>. The emulator JIT still runs at full host speed, and the 100 MHz system bus and 25 MHz timebase remain fixed so guest timers stay unaffected.</p><p>The default is <strong>900 MHz</strong>, matching late Mac OS 9.2.2 Power Mac G4s and QEMU <code>mac99</code>. Lowering this to 100 MHz can cause apps like QuickTime and iMovie to choose lower-quality video paths meant for early 1995-era PowerPC Macs.</p>`,
+  },
+  "advanced-disk-transfer-mode": {
+    title: "Disk transfer mode (KeyLargo ATA/ATAPI)",
+    body: `<p>Selects how New World Macs move data across the emulated KeyLargo IDE/ATA bus:</p><ul><li><strong>Automatic</strong> follows SheepStation’s default for this build.</li><li><strong>DMA (Hard disk &amp; CD-ROM)</strong> enables Multiword DMA (DBDMA) for both fixed hard drives and optical drives, transferring up to 128 KiB per interrupt instead of 2 bytes per trap. Requires Apple’s <code>Apple_Driver_ATA</code> partition driver (installed by Apple Drive Setup).</li><li><strong>Mixed (CD-ROM DMA, Hard disk PIO)</strong> uses DBDMA for optical discs and Programmed I/O for hard drives.</li><li><strong>PIO (Compatibility)</strong> disables DBDMA on both hard drives and CD-ROMs for legacy troubleshooting.</li></ul>`,
+  },
   "advanced-startup": {
     title: "Startup configuration",
     body: `<p>A Mac using the Mac OS 9.2.2 ROM starts from its configured startup media. Where a legacy boot driver is listed for a New World Mac, the launch profile manages that value.</p><p>For an Old World Mac, the boot-driver choice is read when the Mac starts. Shut down before changing it.</p>`,

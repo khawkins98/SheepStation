@@ -13,6 +13,9 @@
 static_assert(GUEST_TLB_ENTRIES != 0 && (GUEST_TLB_ENTRIES & (GUEST_TLB_ENTRIES - 1u)) == 0 &&
               GUEST_TLB_ENTRIES <= 65536u,
               "tlbie superset argument needs a power-of-two table of at most 2^16 slots");
+static_assert(GUEST_TLB_FETCH_WAYS != 0 &&
+              (GUEST_TLB_FETCH_WAYS & (GUEST_TLB_FETCH_WAYS - 1u)) == 0,
+              "FETCH way count must be a power of two");
 static_assert(GUEST_TLB_PA_BUCKETS != 0 &&
               (GUEST_TLB_PA_BUCKETS & (GUEST_TLB_PA_BUCKETS - 1u)) == 0,
               "PA reverse index bucket count must be a power of two");
@@ -20,6 +23,7 @@ static_assert(GUEST_TLB_PA_BUCKETS != 0 &&
 namespace {
 
 const uint32_t kPageMask = 0xfffff000u;
+const uint32_t kTlbiePageMask = 0x0ffff000u; /* EA[4:19]: 16-bit page index across all segments */
 const uint32_t kTagValid = 0x1u;
 const uint32_t kTagProblem = 0x2u;
 const uint32_t kPteReferenced = 0x00000100u;
@@ -57,17 +61,138 @@ inline bool problem_state_of(const paged_mmu_arch_state_t *state)
 void install(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea, bool problem_state,
              uint32_t pa, uint8_t route)
 {
-	guest_tlb_entry_t &e = tlb->table[kind][slot_of(ea)];
+	const uint32_t slot = slot_of(ea);
 	const uint32_t tag = tag_of(ea, problem_state);
-	/* #2871 perf2 fetch epoch: only an install that EVICTS another valid page's fetch entry can
-	 * change some other EA's lookup.  Filling an empty slot (every refill after a flush) or the
-	 * same tag cannot: the installing EA itself missed, and every way an entry leaves the table
-	 * (flush, page invalidation, eviction, direct clear) already moved the epoch. */
-	if (kind == GUEST_TLB_FETCH && e.tag != 0 && e.tag != tag)
-		guest_tlb_note_fetch_change();
-	e.tag = tag;
-	e.pa_page = pa & kPageMask;
-	e.route = route;
+	const uint16_t seg_bit = (uint16_t)(1u << (ea >> 28));
+	if (kind == GUEST_TLB_FETCH) {
+		guest_tlb_entry_t *ways = tlb->fetch_table[slot];
+		unsigned target = GUEST_TLB_FETCH_WAYS;
+		for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+			if (ways[w].tag == tag) {
+				target = w;
+				break;
+			}
+			if (ways[w].tag == 0 && target == GUEST_TLB_FETCH_WAYS)
+				target = w;
+		}
+		if (target == GUEST_TLB_FETCH_WAYS) {
+			/* #2871 perf2 fetch epoch: only an install that EVICTS another valid page's
+			 * fetch entry can leave a memoised page absent from GUEST_TLB_FETCH.  With
+			 * 4-way associativity, routine arena/app/PR collisions coexist without
+			 * bumping the epoch. */
+			target = tlb->fetch_rr[slot] & (GUEST_TLB_FETCH_WAYS - 1u);
+			tlb->fetch_rr[slot] = (uint8_t)((target + 1u) & (GUEST_TLB_FETCH_WAYS - 1u));
+			tlb->stats.fetch_evicts++;
+			guest_tlb_note_fetch_change();
+		}
+		ways[target].tag = tag;
+		ways[target].pa_page = pa & kPageMask;
+		ways[target].route = route;
+	} else {
+		guest_tlb_entry_t &e = tlb->table[kind][slot];
+		e.tag = tag;
+		e.pa_page = pa & kPageMask;
+		e.route = route;
+	}
+	tlb->any_seg_mask[kind] |= seg_bit;
+	if (route == GUEST_TLB_ROUTE_PTE)
+		tlb->pte_seg_mask[kind] |= seg_bit;
+}
+
+void clear_data_bat_one(guest_tlb_t *tlb, uint32_t batu)
+{
+	if ((batu & 3u) == 0)
+		return;
+	const uint32_t seg = batu >> 28;
+	const uint16_t seg_bit = (uint16_t)(1u << seg);
+	const uint32_t bl = (batu >> 2) & 0x7ffu;
+	const uint32_t hmask = (bl << 17) | 0x1ffffu;
+	const uint32_t bepi = (batu & 0xfffe0000u) & ~hmask;
+	const bool contiguous = (bl & (bl + 1u)) == 0;
+	const uint32_t pages = (bl + 1u) * 32u;
+	for (unsigned k = 0; k < 2u; ++k) {
+		if ((tlb->any_seg_mask[k] & seg_bit) == 0)
+			continue;
+		guest_tlb_entry_t *tbl = tlb->table[k];
+		if (contiguous && pages < GUEST_TLB_ENTRIES) {
+			const uint32_t start = (bepi >> 12) & (GUEST_TLB_ENTRIES - 1u);
+			for (uint32_t p = 0; p < pages; ++p) {
+				const uint32_t slot = (start + p) & (GUEST_TLB_ENTRIES - 1u);
+				if (tbl[slot].tag != 0 && (tbl[slot].tag & ~hmask) == bepi)
+					tbl[slot].tag = 0;
+			}
+		} else {
+			bool any_left = false, pte_left = false;
+			for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
+				const uint32_t tag = tbl[i].tag;
+				if (tag == 0)
+					continue;
+				if ((tag & ~hmask) == bepi) {
+					tbl[i].tag = 0;
+				} else if ((tag >> 28) == seg) {
+					any_left = true;
+					if (tbl[i].route == GUEST_TLB_ROUTE_PTE)
+						pte_left = true;
+				}
+			}
+			if (!any_left)
+				tlb->any_seg_mask[k] &= (uint16_t)~seg_bit;
+			if (!pte_left)
+				tlb->pte_seg_mask[k] &= (uint16_t)~seg_bit;
+		}
+	}
+}
+
+bool clear_fetch_bat_one(guest_tlb_t *tlb, uint32_t batu)
+{
+	if ((batu & 3u) == 0)
+		return false;
+	const uint32_t seg = batu >> 28;
+	const uint16_t seg_bit = (uint16_t)(1u << seg);
+	if ((tlb->any_seg_mask[GUEST_TLB_FETCH] & seg_bit) == 0)
+		return false;
+	const uint32_t bl = (batu >> 2) & 0x7ffu;
+	const uint32_t hmask = (bl << 17) | 0x1ffffu;
+	const uint32_t bepi = (batu & 0xfffe0000u) & ~hmask;
+	const bool contiguous = (bl & (bl + 1u)) == 0;
+	const uint32_t pages = (bl + 1u) * 32u;
+	bool had_fetch = false;
+	if (contiguous && pages < GUEST_TLB_ENTRIES) {
+		const uint32_t start = (bepi >> 12) & (GUEST_TLB_ENTRIES - 1u);
+		for (uint32_t p = 0; p < pages; ++p) {
+			const uint32_t slot = (start + p) & (GUEST_TLB_ENTRIES - 1u);
+			guest_tlb_entry_t *ways = tlb->fetch_table[slot];
+			for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+				if (ways[w].tag != 0 && (ways[w].tag & ~hmask) == bepi) {
+					ways[w].tag = 0;
+					had_fetch = true;
+				}
+			}
+		}
+		return had_fetch;
+	}
+	bool any_left = false, pte_left = false;
+	for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
+		guest_tlb_entry_t *ways = tlb->fetch_table[i];
+		for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+			const uint32_t tag = ways[w].tag;
+			if (tag == 0)
+				continue;
+			if ((tag & ~hmask) == bepi) {
+				ways[w].tag = 0;
+				had_fetch = true;
+			} else if ((tag >> 28) == seg) {
+				any_left = true;
+				if (ways[w].route == GUEST_TLB_ROUTE_PTE)
+					pte_left = true;
+			}
+		}
+	}
+	if (!any_left)
+		tlb->any_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
+	if (!pte_left)
+		tlb->pte_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
+	return had_fetch;
 }
 
 void result_init(guest_tlb_fill_result_t *out)
@@ -357,8 +482,21 @@ extern "C" bool guest_tlb_lookup(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32
 {
 	if (!tlb || (unsigned)kind >= GUEST_TLB_KIND_COUNT || !out_pa)
 		return false;
+	const uint32_t want = tag_of(ea, problem_state);
+	if (kind == GUEST_TLB_FETCH) {
+		const guest_tlb_entry_t *ways = tlb->fetch_table[slot_of(ea)];
+		for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+			if (ways[w].tag == want) {
+				tlb->stats.hits[GUEST_TLB_FETCH]++;
+				*out_pa = ways[w].pa_page | (ea & ~kPageMask);
+				return true;
+			}
+		}
+		tlb->stats.misses[GUEST_TLB_FETCH]++;
+		return false;
+	}
 	const guest_tlb_entry_t &e = tlb->table[kind][slot_of(ea)];
-	if (e.tag != tag_of(ea, problem_state)) {
+	if (e.tag != want) {
 		tlb->stats.misses[kind]++;
 		return false;
 	}
@@ -415,20 +553,46 @@ extern "C" void guest_tlb_invalidate_page(guest_tlb_t *tlb, uint32_t ea)
 	if (!tlb)
 		return;
 	const uint32_t slot = slot_of(ea);
-	/* #3493: only bump g_guest_tlb_fetch_epoch when the invalidated slot actually held a
-	 * FETCH entry.  Every s_xl_fc[] GUEST_XLATE_OK entry is populated through GUEST_TLB_FETCH,
-	 * and every way a FETCH entry leaves its slot (init, flush_all, eviction, xlate_forget,
-	 * unreadable-frame drop, or an earlier invalidate_page) already bumped the epoch; eager
-	 * apertures are unaffected by tlbie.  Because slot_of(ea) = (ea >> 12) & 0xfff is a strict
-	 * superset of tlbie's EA[4:19] across all segments and MSR[PR] states, an empty FETCH slot
-	 * guarantees no live fetch memo at the current epoch can be invalidated by this tlbie.
-	 * Plain terms: data-only tlbie does not wipe the instruction fetch memo cache. */
-	const bool had_fetch = (tlb->table[GUEST_TLB_FETCH][slot].tag != 0);
-	for (unsigned k = 0; k < GUEST_TLB_KIND_COUNT; ++k)
-		tlb->table[k][slot].tag = 0;
+	const uint32_t page_idx = ea & kTlbiePageMask;
+	/* Architectural tlbie matches EA[4:19] (16-bit page index) across all 16 segments and
+	 * both MSR[PR] states.  Because slot_of(ea) is a 12-bit suffix of EA[4:19], every entry
+	 * matching EA[4:19] resides in this single set; checking page_idx avoids needlessly
+	 * evicting unrelated pages 16 MiB away that share the low 12 bits.  #3493: bump
+	 * g_guest_tlb_fetch_epoch only when at least one FETCH entry in this set was cleared. */
+	for (unsigned k = 0; k < 2u; ++k) {
+		guest_tlb_entry_t &e = tlb->table[k][slot];
+		if (e.tag != 0 && (e.tag & kTlbiePageMask) == page_idx)
+			e.tag = 0;
+	}
+	bool had_fetch = false;
+	guest_tlb_entry_t *ways = tlb->fetch_table[slot];
+	for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+		if (ways[w].tag != 0 && (ways[w].tag & kTlbiePageMask) == page_idx) {
+			ways[w].tag = 0;
+			had_fetch = true;
+		}
+	}
 	if (had_fetch)
 		guest_tlb_note_fetch_change();
 	tlb->stats.page_invalidations++;
+}
+
+extern "C" void guest_tlb_forget(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea)
+{
+	if (!tlb || (unsigned)kind >= GUEST_TLB_KIND_COUNT)
+		return;
+	const uint32_t slot = slot_of(ea);
+	if (kind == GUEST_TLB_FETCH) {
+		const uint32_t page = ea & kPageMask;
+		guest_tlb_entry_t *ways = tlb->fetch_table[slot];
+		for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+			if (ways[w].tag != 0 && (ways[w].tag & kPageMask) == page)
+				ways[w].tag = 0;
+		}
+		guest_tlb_note_fetch_change();
+		return;
+	}
+	tlb->table[kind][slot].tag = 0;
 }
 
 extern "C" void guest_tlb_flush_all(guest_tlb_t *tlb)
@@ -436,6 +600,10 @@ extern "C" void guest_tlb_flush_all(guest_tlb_t *tlb)
 	if (!tlb)
 		return;
 	memset(tlb->table, 0, sizeof(tlb->table));
+	memset(tlb->fetch_table, 0, sizeof(tlb->fetch_table));
+	memset(tlb->fetch_rr, 0, sizeof(tlb->fetch_rr));
+	memset(tlb->pte_seg_mask, 0, sizeof(tlb->pte_seg_mask));
+	memset(tlb->any_seg_mask, 0, sizeof(tlb->any_seg_mask));
 	guest_tlb_note_fetch_change();
 	tlb->stats.flushes++;
 }
@@ -447,26 +615,72 @@ extern "C" void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx)
 	/* #3493: mtsr/mtsrin modifies SR[sr_idx] only.  In paged_mmu_walk_data() and
 	 * paged_mmu_walk_instruction(), privilege-valid DBAT/IBAT matches take priority over
 	 * segment registers, so GUEST_TLB_ROUTE_BAT entries are unaffected and preserved.
-	 * Only PTE-backed entries whose EA[0:3] == sr_idx depend on SR[sr_idx].  Because every
-	 * s_xl_fc[] GUEST_XLATE_OK entry is populated through GUEST_TLB_FETCH and every other
-	 * removal path already bumps g_guest_tlb_fetch_epoch, bumping the epoch only when a
-	 * GUEST_TLB_FETCH PTE entry in sr_idx was actually cleared keeps fetch memos exact.
-	 * Deliberate limits: does not handle BAT/SDR1/tlbia changes (those call flush_all). */
+	 * Only PTE-backed entries whose EA[0:3] == sr_idx depend on SR[sr_idx].  pte_seg_mask
+	 * skips scanning any table that holds no PTE entries in sr_idx. */
 	const uint32_t seg = sr_idx & 0xfu;
+	const uint16_t seg_bit = (uint16_t)(1u << seg);
 	bool had_fetch = false;
-	for (unsigned k = 0; k < GUEST_TLB_KIND_COUNT; ++k) {
+	for (unsigned k = 0; k < 2u; ++k) {
+		if ((tlb->pte_seg_mask[k] & seg_bit) == 0)
+			continue;
 		guest_tlb_entry_t *tbl = tlb->table[k];
+		bool any_left = false;
 		for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
-			if (tbl[i].tag != 0 && tbl[i].route == GUEST_TLB_ROUTE_PTE &&
-			    (tbl[i].tag >> 28) == seg) {
-				tbl[i].tag = 0;
-				if (k == GUEST_TLB_FETCH)
-					had_fetch = true;
+			if (tbl[i].tag == 0)
+				continue;
+			if ((tbl[i].tag >> 28) == seg) {
+				if (tbl[i].route == GUEST_TLB_ROUTE_PTE)
+					tbl[i].tag = 0;
+				else
+					any_left = true;
 			}
 		}
+		tlb->pte_seg_mask[k] &= (uint16_t)~seg_bit;
+		if (!any_left)
+			tlb->any_seg_mask[k] &= (uint16_t)~seg_bit;
+	}
+	if ((tlb->pte_seg_mask[GUEST_TLB_FETCH] & seg_bit) != 0) {
+		bool any_left = false;
+		for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
+			guest_tlb_entry_t *ways = tlb->fetch_table[i];
+			for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
+				if (ways[w].tag == 0)
+					continue;
+				if ((ways[w].tag >> 28) == seg) {
+					if (ways[w].route == GUEST_TLB_ROUTE_PTE) {
+						ways[w].tag = 0;
+						had_fetch = true;
+					} else {
+						any_left = true;
+					}
+				}
+			}
+		}
+		tlb->pte_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
+		if (!any_left)
+			tlb->any_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
 	}
 	if (had_fetch)
 		guest_tlb_note_fetch_change();
+	tlb->stats.flushes++;
+}
+
+extern "C" void guest_tlb_flush_bat(guest_tlb_t *tlb, bool is_dbat, uint32_t old_batu,
+                                    uint32_t new_batu)
+{
+	if (!tlb || ((old_batu | new_batu) & 3u) == 0)
+		return;
+	if (is_dbat) {
+		clear_data_bat_one(tlb, old_batu);
+		if (new_batu != old_batu)
+			clear_data_bat_one(tlb, new_batu);
+	} else {
+		bool had_fetch = clear_fetch_bat_one(tlb, old_batu);
+		if (new_batu != old_batu)
+			had_fetch = clear_fetch_bat_one(tlb, new_batu) || had_fetch;
+		if (had_fetch)
+			guest_tlb_note_fetch_change();
+	}
 	tlb->stats.flushes++;
 }
 

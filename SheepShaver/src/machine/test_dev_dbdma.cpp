@@ -25,7 +25,7 @@ static int test_memory(void *opaque, uint32_t address, void *buf, size_t len, in
 }
 
 static int test_input(DbdmaChannel *d, void *, int output, uint32_t address,
-	                  uint16_t request, int is_last, uint16_t *residual)
+	                  uint32_t request, int is_last, uint32_t *residual)
 {
 	assert(!output && request == 6 && is_last);
 	const uint8_t payload[] = { 'a', 't', 'a', 'p' };
@@ -51,7 +51,7 @@ static int big_memory(void *opaque, uint32_t address, void *buf, size_t len, int
 // A device stream: `avail` bytes of a counting pattern, refusable as not-ready.
 struct FakeStream { uint32_t avail; uint32_t served; bool ready; unsigned calls; };
 static int stream_input(DbdmaChannel *d, void *opaque, int output, uint32_t address,
-                        uint16_t request, int, uint16_t *residual)
+                        uint32_t request, int, uint32_t *residual)
 {
 	FakeStream *s = (FakeStream *)opaque;
 	s->calls++;
@@ -59,12 +59,13 @@ static int stream_input(DbdmaChannel *d, void *opaque, int output, uint32_t addr
 	if (!s->ready || s->avail == 0)
 		return DBDMA_XFER_NOT_READY;
 	uint8_t tmp[4096];
-	const uint16_t n = request < s->avail ? request : (uint16_t)s->avail;
-	for (uint16_t i = 0; i < n; i++) tmp[i] = (uint8_t)(s->served + i);
+	const uint32_t n = request < s->avail ? request : s->avail;
+	assert(n <= sizeof tmp);
+	for (uint32_t i = 0; i < n; i++) tmp[i] = (uint8_t)(s->served + i);
 	assert(DbdmaWriteGuest(d, address, tmp, n) == 0);
 	s->served += n;
 	s->avail -= n;
-	*residual = (uint16_t)(request - n);
+	*residual = request - n;
 	return DBDMA_XFER_OK;
 }
 
@@ -237,6 +238,160 @@ static void test_engine_contract(void)
 	puts("test_dev_dbdma: engine contract PASS");
 }
 
+struct LargeMemory {
+	uint8_t bytes[131072];
+};
+
+static int large_memory(void *opaque, uint32_t address, void *buf, size_t len, int write)
+{
+	LargeMemory *m = (LargeMemory *)opaque;
+	if (address > sizeof m->bytes || len > sizeof m->bytes - address)
+		return -1;
+	if (write) memcpy(m->bytes + address, buf, len);
+	else memcpy(buf, m->bytes + address, len);
+	return 0;
+}
+
+struct ZeroReqStream {
+	uint32_t limit;       // max bytes to move in one transfer
+	uint32_t saw_request;
+	int      saw_output;
+	uint8_t  sink[65536];
+	bool     force_zero_progress;
+};
+
+static int zero_req_xfer(DbdmaChannel *d, void *opaque, int output, uint32_t address,
+                         uint32_t request, int is_last, uint32_t *residual)
+{
+	(void)is_last;
+	ZeroReqStream *s = (ZeroReqStream *)opaque;
+	s->saw_request = request;
+	s->saw_output = output;
+	if (s->force_zero_progress) {
+		*residual = request;
+		return DBDMA_XFER_OK;
+	}
+	const uint32_t n = request < s->limit ? request : s->limit;
+	if (output) {
+		assert(DbdmaReadGuest(d, address, s->sink, n) == 0);
+	} else {
+		uint8_t src[65536];
+		for (uint32_t i = 0; i < n; i++)
+			src[i] = (uint8_t)((i * 13u + 5u) & 0xffu);
+		assert(DbdmaWriteGuest(d, address, src, n) == 0);
+	}
+	*residual = request - n;
+	return DBDMA_XFER_OK;
+}
+
+static void put_large_desc(LargeMemory *m, uint32_t at, uint16_t req, uint16_t cmd, uint32_t addr)
+{
+	memset(m->bytes + at, 0, 16);
+	put_le16(m->bytes + at + 0, req);
+	put_le16(m->bytes + at + 2, cmd);
+	put_le32(m->bytes + at + 4, addr);
+}
+
+static void test_reqcount_zero_64k(void)
+{
+	static LargeMemory m;
+	static ZeroReqStream s;
+	DbdmaChannel d;
+
+	// 1. INPUT_LAST with reqCount == 0 -> full 65,536 bytes, res_count == 0.
+	memset(&m, 0, sizeof m);
+	memset(&s, 0, sizeof s);
+	s.limit = 65536u;
+	DbdmaReset(&d, DBDMA_ATA_CORE99_BASE);
+	DbdmaBindMemory(&d, large_memory, &m);
+	DbdmaBindTransfer(&d, zero_req_xfer, &s);
+	put_large_desc(&m, 0x00, 0, DBDMA_CMD_INPUT_LAST, 0x1000);
+	put_large_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0);
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u);
+	assert(s.saw_request == 65536u && s.saw_output == 0);
+	assert(d.transfer_bytes == 65536u && d.transfer_failures == 0);
+	assert(get_le16(m.bytes + 0x0c) == 0);
+	assert(be_read(&d, DBDMA_REG_STATUS) == DBDMA_RUN);
+	for (uint32_t i = 0; i < 65536u; i++)
+		assert(m.bytes[0x1000 + i] == (uint8_t)((i * 13u + 5u) & 0xffu));
+
+	// 2. INPUT_LAST with reqCount == 0 -> partial 20,480 bytes, res_count == 45,056.
+	memset(&m, 0, sizeof m);
+	memset(&s, 0, sizeof s);
+	s.limit = 20480u;
+	DbdmaReset(&d, DBDMA_ATA_CORE99_BASE);
+	DbdmaBindMemory(&d, large_memory, &m);
+	DbdmaBindTransfer(&d, zero_req_xfer, &s);
+	put_large_desc(&m, 0x00, 0, DBDMA_CMD_INPUT_LAST, 0x1000);
+	put_large_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0);
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u);
+	assert(s.saw_request == 65536u && s.saw_output == 0);
+	assert(d.transfer_bytes == 20480u && d.transfer_failures == 0);
+	assert(get_le16(m.bytes + 0x0c) == (uint16_t)(65536u - 20480u));
+	assert(be_read(&d, DBDMA_REG_STATUS) == DBDMA_RUN);
+	for (uint32_t i = 0; i < 20480u; i++)
+		assert(m.bytes[0x1000 + i] == (uint8_t)((i * 13u + 5u) & 0xffu));
+	assert(m.bytes[0x1000 + 20480u] == 0);
+
+	// 3. OUTPUT_LAST with reqCount == 0 -> full 65,536 bytes, res_count == 0.
+	memset(&m, 0, sizeof m);
+	memset(&s, 0, sizeof s);
+	s.limit = 65536u;
+	for (uint32_t i = 0; i < 65536u; i++)
+		m.bytes[0x1000 + i] = (uint8_t)((i * 7u + 3u) & 0xffu);
+	DbdmaReset(&d, DBDMA_ATA_CORE99_BASE);
+	DbdmaBindMemory(&d, large_memory, &m);
+	DbdmaBindTransfer(&d, zero_req_xfer, &s);
+	put_large_desc(&m, 0x00, 0, DBDMA_CMD_OUTPUT_LAST, 0x1000);
+	put_large_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0);
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u);
+	assert(s.saw_request == 65536u && s.saw_output == 1);
+	assert(d.transfer_bytes == 65536u && d.transfer_failures == 0);
+	assert(get_le16(m.bytes + 0x0c) == 0);
+	assert(be_read(&d, DBDMA_REG_STATUS) == DBDMA_RUN);
+	for (uint32_t i = 0; i < 65536u; i++)
+		assert(s.sink[i] == (uint8_t)((i * 7u + 3u) & 0xffu));
+
+	// 4. OUTPUT_LAST with reqCount == 0 -> partial 12,288 bytes, res_count == 53,248.
+	memset(&m, 0, sizeof m);
+	memset(&s, 0, sizeof s);
+	s.limit = 12288u;
+	for (uint32_t i = 0; i < 65536u; i++)
+		m.bytes[0x1000 + i] = (uint8_t)((i * 11u + 1u) & 0xffu);
+	DbdmaReset(&d, DBDMA_ATA_CORE99_BASE);
+	DbdmaBindMemory(&d, large_memory, &m);
+	DbdmaBindTransfer(&d, zero_req_xfer, &s);
+	put_large_desc(&m, 0x00, 0, DBDMA_CMD_OUTPUT_LAST, 0x1000);
+	put_large_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0);
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u);
+	assert(s.saw_request == 65536u && s.saw_output == 1);
+	assert(d.transfer_bytes == 12288u && d.transfer_failures == 0);
+	assert(get_le16(m.bytes + 0x0c) == (uint16_t)(65536u - 12288u));
+	assert(be_read(&d, DBDMA_REG_STATUS) == DBDMA_RUN);
+	for (uint32_t i = 0; i < 12288u; i++)
+		assert(s.sink[i] == (uint8_t)((i * 11u + 1u) & 0xffu));
+
+	// 5. reqCount == 0 returning DBDMA_XFER_OK with residual == 65536 kills the
+	//    channel (zero progress must return DBDMA_XFER_NOT_READY instead).
+	memset(&m, 0, sizeof m);
+	memset(&s, 0, sizeof s);
+	s.force_zero_progress = true;
+	DbdmaReset(&d, DBDMA_ATA_CORE99_BASE);
+	DbdmaBindMemory(&d, large_memory, &m);
+	DbdmaBindTransfer(&d, zero_req_xfer, &s);
+	put_large_desc(&m, 0x00, 0, DBDMA_CMD_INPUT_LAST, 0x1000);
+	put_large_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0);
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u);
+	assert(be_read(&d, DBDMA_REG_STATUS) & DBDMA_DEAD);
+	assert(d.transfer_failures == 1 && d.transfer_bytes == 0);
+	puts("test_dev_dbdma: reqCount==0 64K PASS");
+}
+
 int main()
 {
 	DbdmaChannel d;
@@ -289,6 +444,7 @@ int main()
 	assert(DbdmaRead(&d, d.base + DBDMA_REG_CMDPTR_LO, 4) == 0x10000000u);
 
 	test_engine_contract();
+	test_reqcount_zero_64k();
 	puts("test_dev_dbdma: PASS");
 	return 0;
 }

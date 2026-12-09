@@ -99,6 +99,7 @@ extern "C" NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {0, 0, 0, 0};
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <time.h>
 
@@ -981,7 +982,7 @@ static bool retry_line_preflight(uint32_t start, uint32_t end)
  * exact guest PC and live code pointer, so range invalidation and collisions
  * fail back to the authoritative hash instead of executing stale translation.
  * ROM and arena already have complete direct tables and never use this cache. */
-#define JIT_BC_FRONT_SLOTS 16384
+#define JIT_BC_FRONT_SLOTS 65536
 /* #3174: the #2927 C4 stage-4 RAM-target stub's two hit counters ([JIT-ILOOKUP-RAM] hits= and
  * hits_ir0=, s_ilk_ram_hits / s_ilk_ram_hits_ir0 below) are stored directly in front of the slot
  * array, so the stub can count a hit with LDUR/ADD/STUR through the register that already holds
@@ -1007,11 +1008,11 @@ static uint64_t jit_bc_front_misses = 0;
  * index and the emitted one cannot drift apart (a drift would only make the stub miss, since
  * every front hit rechecks the PC, but it would silently disable the stub). */
 #define JIT_BC_FRONT_SHIFT_LO 2
-#define JIT_BC_FRONT_SHIFT_HI 16
+#define JIT_BC_FRONT_SHIFT_HI 18
 static_assert((JIT_BC_FRONT_SLOTS & (JIT_BC_FRONT_SLOTS - 1)) == 0, "front index is a mask");
 static inline uint32_t jit_bc_front_index(uint32_t pc)
 {
-	/* Fold page/high address bits so fragments with the same low 16 PC bits do
+	/* Fold page/high address bits so fragments with the same low 18 PC bits do
 	 * not reproduce the collision pattern measured in the main block hash. */
 	return ((pc >> JIT_BC_FRONT_SHIFT_LO) ^ (pc >> JIT_BC_FRONT_SHIFT_HI)) & (JIT_BC_FRONT_SLOTS - 1);
 }
@@ -3928,6 +3929,47 @@ static bool ra_fp_dirty[RA_FP_NUM_REGS];
 static int  ra_fp_lru[RA_FP_NUM_REGS];
 static int  ra_fp_clock;
 
+/* ---- Intra-block AltiVec VR register allocator (V24-V31) ----
+ * Caches up to 8 live PPC VRs in ARM64 caller-saved V24-V31 (completely disjoint
+ * from V0-V7 AltiVec/FP scratch and V16-V23 scalar FP RA). Eliminates redundant
+ * 128-bit Q-register struct round-trips inside AltiVec blocks (replacing STR Q +
+ * LDR Q pairs with 0-latency MOV Vd.16B, Vs.16B register renames).
+ * Coherence invariants:
+ *  - Every block entry/exit/chain/interp-call/C-observer site calls ra_fp_reset()
+ *    or ra_fp_flush_all(), which delegate to ra_vr_reset() / ra_vr_flush_all().
+ *  - ns_xl_flush_and_clean() flushes and marks dirty VR slots clean before every
+ *    XLATE memory access.
+ *  - Direct PPCR_VR memory helpers (emit_record_cr6_from_vr, emit_stvx_words,
+ *    emit_stve_element) flush the referenced VR first; emit_lvx_words and
+ *    emit_lve_element flush+invalidate the target VR before writing RSTATE.
+ *  - Mid-block C-call wrappers that preserve FP RA without resetting (MMIO slim
+ *    thunk, emit_passive_native_call, pointer_chase_hit, and all full-bank thunks)
+ *    preserve Q16-Q31.
+ * Default ON (=1); NS_JIT_VR_RA=0 is an exact rollback to raw struct LDR/STR Q. */
+#define RA_VR_NUM_REGS  8
+#define RA_VR_FIRST_REG 24   /* V24..V31 */
+static int  ra_vr_ppc_to_host[32];
+static int  ra_vr_host_to_ppc[RA_VR_NUM_REGS];
+static bool ra_vr_dirty[RA_VR_NUM_REGS];
+static int  ra_vr_lru[RA_VR_NUM_REGS];
+static int  ra_vr_clock;
+static int  s_jit_vr_ra = -1;
+static inline bool jit_vr_ra_enabled(void) {
+	if (__builtin_expect(s_jit_vr_ra < 0, 0)) {
+		const char *e = getenv("NS_JIT_VR_RA");
+		const bool from_env = (e && *e);
+		s_jit_vr_ra = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VR-RA] enabled=%d regs=v24..v31 (NS_JIT_VR_RA; %s)\n",
+		        s_jit_vr_ra, from_env ? "env" : "default");
+	}
+	return s_jit_vr_ra != 0;
+}
+static void ra_vr_reset(void);
+static void ra_vr_flush_all(void);
+static void ra_vr_flush_and_clean(void);
+static void ra_vr_flush_reg(int vr_num);
+static void ra_vr_flush_and_invalidate(int vr_num);
+
 /* ---- PPC instruction field extraction ---- */
 static inline uint32_t PPC_OPC(uint32_t op)  { return op >> 26; }
 static inline uint32_t PPC_RD(uint32_t op)   { return (op >> 21) & 0x1F; }
@@ -4009,20 +4051,42 @@ struct jit_mmio_source_scope {
 	}
 };
 
+static bool jit_mmio_site_pc_staged = false;
+
 struct jit_mmio_site_pc_tx {
 	size_t saved;
-	bool committed;
-	jit_mmio_site_pc_tx() : saved(jit_mmio_site_pc_map.count()), committed(false) {}
-	void commit() { committed = true; }
+	bool prev_staged;
+	bool active;
+	jit_mmio_site_pc_tx()
+		: saved(jit_mmio_site_pc_map.staged_count()),
+		  prev_staged(jit_mmio_site_pc_staged),
+		  active(true) {
+		jit_mmio_site_pc_staged = true;
+	}
+	void commit() {
+		if (!active)
+			return;
+		active = false;
+		jit_mmio_site_pc_staged = prev_staged;
+		if (!prev_staged)
+			jit_mmio_site_pc_map.publish();
+	}
 	~jit_mmio_site_pc_tx() {
-		if (!committed)
+		if (active) {
+			active = false;
+			jit_mmio_site_pc_staged = prev_staged;
 			jit_mmio_site_pc_map.truncate(saved);
+		}
 	}
 };
 
 static inline void jit_mmio_site_pc_note(const uint32_t *host_site) {
-	if (jit_mmio_source_active)
-		jit_mmio_site_pc_map.record((uintptr_t)host_site, jit_mmio_source_pc);
+	if (jit_mmio_source_active) {
+		if (jit_mmio_site_pc_staged)
+			jit_mmio_site_pc_map.record_staged((uintptr_t)host_site, jit_mmio_source_pc);
+		else
+			jit_mmio_site_pc_map.record((uintptr_t)host_site, jit_mmio_source_pc);
+	}
 }
 
 extern "C" int ppc_jit_mmio_site_guest_pc(const void *host_pc, uint32_t *guest_pc_out)
@@ -4456,6 +4520,7 @@ static void ra_fp_reset(void) {
 		ra_fp_lru[i] = 0;
 	}
 	ra_fp_clock = 0;
+	ra_vr_reset();
 }
 static void ra_fp_evict(int slot) {
 	int ppc = ra_fp_host_to_ppc[slot];
@@ -4512,6 +4577,7 @@ static void ra_fp_flush_all(void) {
 	for (int i = 0; i < RA_FP_NUM_REGS; i++)
 		if (ra_fp_host_to_ppc[i] >= 0 && ra_fp_dirty[i])
 			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
+	ra_vr_flush_all();
 }
 
 /* B-prime XLATE overlay: ra_flush_all() plus marking every cached register clean, so the
@@ -4533,6 +4599,7 @@ static void ns_xl_flush_and_clean(void) {
 			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
 			ra_fp_dirty[i] = false;
 		}
+	ra_vr_flush_and_clean();
 }
 
 /* 64-bit GPR access for G5/PPC64 instructions.
@@ -4679,6 +4746,370 @@ static void emit_fp_store_single_convert(int fs)
 	*normal_done = 0x14000000 | (jit_code_ptr - normal_done);
 	*denorm_done = 0x14000000 | (jit_code_ptr - denorm_done);
 }
+
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+/* Native AArch64 scalar FP lowering (opcodes 59 and 63, Rc == 0) for builds
+ * without PPC_ENABLE_FPU_EXCEPTIONS.  Latched rollback switch: NS_JIT_SCALAR_FP=0
+ * restores the #889 interpreter bridge for all newly lowered forms without
+ * affecting pre-existing fmr/fabs/fneg/fnabs/fsel. */
+static bool jit_scalar_fp_enabled(void)
+{
+	static int latched = -1;
+	if (__builtin_expect(latched < 0, 0)) {
+		const char *env = getenv("NS_JIT_SCALAR_FP");
+		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	}
+	return latched != 0;
+}
+
+enum JitFpSlowKind : uint32_t {
+	JIT_FP_SLOW_FRSP    = 0,
+	JIT_FP_SLOW_FADDS   = 1,
+	JIT_FP_SLOW_FSUBS   = 2,
+	JIT_FP_SLOW_FMULS   = 3,
+	JIT_FP_SLOW_FDIVS   = 4,
+	JIT_FP_SLOW_FMADDS  = 5,
+	JIT_FP_SLOW_FMSUBS  = 6,
+	JIT_FP_SLOW_FNMADDS = 7,
+	JIT_FP_SLOW_FNMSUBS = 8,
+	JIT_FP_SLOW_FADD    = 9,
+	JIT_FP_SLOW_FSUB    = 10,
+	JIT_FP_SLOW_FMUL    = 11,
+	JIT_FP_SLOW_FDIV    = 12,
+	JIT_FP_SLOW_FMADD   = 13,
+	JIT_FP_SLOW_FMSUB   = 14,
+	JIT_FP_SLOW_FNMADD  = 15,
+	JIT_FP_SLOW_FNMSUB  = 16,
+};
+
+static inline bool jit_fp_exact_finite_binary32(double value)
+{
+	uint64_t bits;
+	memcpy(&bits, &value, sizeof(bits));
+	bits &= (UINT64_C(1) << 63) - 1;
+	if (bits == 0)
+		return true;
+	const int exponent = (int)(bits >> 52) - 1023;
+	if (exponent < -149 || exponent > 127)
+		return false;
+	const int low_bits = exponent < -126 ? -97 - exponent : 29;
+	return (bits & ((UINT64_C(1) << low_bits) - 1)) == 0;
+}
+
+static inline void jit_fp_set_fprf(uint32_t *fpscr, int fc, bool negative)
+{
+	/* Matches powerpc_cpu::fp_classify() bit-for-bit on FPSCR[FPRF] (bits 16..12). */
+	uint32_t fprf = 0;
+	switch (fc) {
+	case FP_NAN:
+		fprf = 0x11u; /* C | FU */
+		break;
+	case FP_ZERO:
+		fprf = negative ? 0x12u : 0x02u; /* (C if -0) | FE */
+		break;
+	case FP_INFINITE:
+		fprf = negative ? 0x09u : 0x05u; /* (FL|FG) | FU */
+		break;
+	case FP_SUBNORMAL:
+		fprf = negative ? 0x18u : 0x14u; /* C | (FL|FG) */
+		break;
+	default: /* FP_NORMAL */
+		fprf = negative ? 0x08u : 0x04u; /* FL|FG */
+		break;
+	}
+	*fpscr = (*fpscr & ~0x0001f000u) | (fprf << 12);
+}
+
+static inline bool jit_fp_fused_special(bool subtract, bool negate,
+                                        double a, double b, double c,
+                                        uint64_t *result_out)
+{
+	/* Exact mirror of ppc_fused_special_result() in ppc-execute.cpp:
+	 * PEM §§3.3.1.7 and 3.3.6.1.1 select a NaN in architectural register
+	 * order frA, frB, frC without negating it, and evaluate frA * frC +/- frB. */
+	const uint64_t infinity = UINT64_C(0x7ff0000000000000);
+	const uint64_t sign     = UINT64_C(0x8000000000000000);
+	const uint64_t quiet    = UINT64_C(0x0008000000000000);
+	uint64_t a_bits, b_bits, c_bits;
+	memcpy(&a_bits, &a, sizeof(a_bits));
+	memcpy(&b_bits, &b, sizeof(b_bits));
+	memcpy(&c_bits, &c, sizeof(c_bits));
+	const uint64_t a_abs = a_bits & ~sign;
+	const uint64_t b_abs = b_bits & ~sign;
+	const uint64_t c_abs = c_bits & ~sign;
+	if (a_abs < infinity && b_abs < infinity && c_abs < infinity)
+		return false;
+
+	if (a_abs > infinity || b_abs > infinity || c_abs > infinity) {
+		const uint64_t selected = a_abs > infinity ? a_bits :
+		                          b_abs > infinity ? b_bits : c_bits;
+		*result_out = selected | quiet;
+		return true;
+	}
+
+	const bool invalid_product =
+		(a_abs == infinity && c_abs == 0) || (a_abs == 0 && c_abs == infinity);
+	const bool infinite_product = (a_abs == infinity) || (c_abs == infinity);
+	const uint64_t product_sign = (a_bits ^ c_bits) & sign;
+	const uint64_t addend_sign = (b_bits & sign) ^ (subtract ? sign : 0);
+	if (invalid_product ||
+	    (infinite_product && b_abs == infinity && product_sign != addend_sign)) {
+		*result_out = infinity | quiet;
+	} else {
+		*result_out = infinity | ((infinite_product ? product_sign : addend_sign) ^
+		                          (negate ? sign : 0));
+	}
+	return true;
+}
+
+static bool s_fp_slow_test_clobber_x12 = false; /* fixture-only: clobber x12 inside slow exec */
+static uint64_t s_fp_slow_test_calls = 0;
+
+extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
+                                      double a, double b, double c)
+{
+	if (__builtin_expect(s_fp_slow_test_clobber_x12, 0)) {
+		++s_fp_slow_test_calls;
+		__asm__ volatile("mov x12, #0" ::: "x12");
+	}
+	uint32_t *fpscr = reinterpret_cast<uint32_t *>(
+		static_cast<uint8_t *>(regs) + PPCR_FPSCR);
+	const bool ni = (*fpscr & 0x4u) != 0;
+
+	if (kind == JIT_FP_SLOW_FRSP) {
+		float d = (float)a;
+		if (ni && fpclassify(d) == FP_SUBNORMAL)
+			d = copysignf(0.0f, d);
+		jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+		return (double)d;
+	}
+
+	const bool is_single = (kind >= JIT_FP_SLOW_FADDS && kind <= JIT_FP_SLOW_FNMSUBS);
+	const bool is_fused = (kind >= JIT_FP_SLOW_FMADDS && kind <= JIT_FP_SLOW_FNMSUBS) ||
+	                      (kind >= JIT_FP_SLOW_FMADD && kind <= JIT_FP_SLOW_FNMSUB);
+
+	if (is_fused) {
+		const uint32_t foff = is_single ? (kind - JIT_FP_SLOW_FMADDS) : (kind - JIT_FP_SLOW_FMADD);
+		const bool subtract = (foff & 1u) != 0; /* fmsub / fnmsub */
+		const bool negate = (foff >= 2u);       /* fnmadd / fnmsub */
+		uint64_t spec_bits = 0;
+		if (jit_fp_fused_special(subtract, negate, a, b, c, &spec_bits)) {
+			double d;
+			memcpy(&d, &spec_bits, sizeof(d));
+			jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+			return d;
+		}
+		if (is_single) {
+			float r;
+			if (jit_fp_exact_finite_binary32(a) &&
+			    jit_fp_exact_finite_binary32(b) &&
+			    jit_fp_exact_finite_binary32(c)) {
+				const float addend = (float)b;
+				r = fmaf((float)a, (float)c, subtract ? -addend : addend);
+			} else {
+				r = (float)fma(a, c, subtract ? -b : b);
+			}
+			if (negate) {
+				const volatile float rounded = r;
+				r = -rounded;
+			}
+			if (ni && fpclassify(r) == FP_SUBNORMAL)
+				r = copysignf(0.0f, r);
+			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
+			return (double)r;
+		} else {
+			double r = fma(a, c, subtract ? -b : b);
+			if (negate) {
+				const volatile double rounded = r;
+				r = -rounded;
+			}
+			if (ni && fpclassify(r) == FP_SUBNORMAL)
+				r = copysign(0.0, r);
+			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
+			return r;
+		}
+	}
+
+	/* Non-fused binary single (FADDS..FDIVS) or double (FADD..FDIV). */
+	const uint32_t boff = is_single ? (kind - JIT_FP_SLOW_FADDS) : (kind - JIT_FP_SLOW_FADD);
+	double raw;
+	switch (boff) {
+	case 0: raw = a + b; break;
+	case 1: raw = a - b; break;
+	case 2: raw = a * b; break;
+	default: raw = a / b; break;
+	}
+	double d = is_single ? (double)(float)raw : raw;
+	if (isnan(d)) {
+		/* PEM §3.3.1.7 selects frA before the second source and preserves the
+		 * full 64-bit FPR NaN payload with quiet bit set (even for opcode 59). */
+		const uint64_t magnitude = UINT64_C(0x7fffffffffffffff);
+		const uint64_t infinity  = UINT64_C(0x7ff0000000000000);
+		const uint64_t quiet     = UINT64_C(0x0008000000000000);
+		uint64_t first, second;
+		memcpy(&first, &a, sizeof(first));
+		memcpy(&second, &b, sizeof(second));
+		const uint64_t selected = (first & magnitude) > infinity ? first : second;
+		if ((selected & magnitude) > infinity) {
+			const uint64_t q = selected | quiet;
+			memcpy(&d, &q, sizeof(d));
+		}
+	}
+	if (ni) {
+		if (!is_single) {
+			if (fpclassify(d) == FP_SUBNORMAL)
+				d = copysign(0.0, d);
+		} else if (!isnan(d)) {
+			const float sf = (float)d;
+			if (fpclassify(sf) == FP_SUBNORMAL)
+				d = copysign(0.0, d);
+		}
+	}
+	if (is_single) {
+		const float sf = (float)d;
+		jit_fp_set_fprf(fpscr, fpclassify(sf), signbit(sf) != 0);
+	} else {
+		jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
+	}
+	return d;
+}
+
+extern "C" void ns_jit_fp_slow_tramp(void);
+#if defined(__APPLE__)
+#define NS_JIT_FP_SYM(x) "_" #x
+#else
+#define NS_JIT_FP_SYM(x) #x
+#endif
+/* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
+ * Preserves hoisted RSHADOW_MSR (x12), FP RA (Q16..Q23), and VR RA (Q24..Q31)
+ * across the C call so XLATE blocks with >= 2 memory ops continue without
+ * corrupting W12 or flushing registers. */
+__asm__(
+	".text\n"
+	".p2align 4\n"
+	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
+	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
+	"	sub sp, sp, #288\n"
+	"	stp x29, x30, [sp, #0]\n"
+	"	stp x12, x13, [sp, #16]\n"
+	"	stp q16, q17, [sp, #32]\n"
+	"	stp q18, q19, [sp, #64]\n"
+	"	stp q20, q21, [sp, #96]\n"
+	"	stp q22, q23, [sp, #128]\n"
+	"	stp q24, q25, [sp, #160]\n"
+	"	stp q26, q27, [sp, #192]\n"
+	"	stp q28, q29, [sp, #224]\n"
+	"	stp q30, q31, [sp, #256]\n"
+	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
+	"	ldp q16, q17, [sp, #32]\n"
+	"	ldp q18, q19, [sp, #64]\n"
+	"	ldp q20, q21, [sp, #96]\n"
+	"	ldp q22, q23, [sp, #128]\n"
+	"	ldp q24, q25, [sp, #160]\n"
+	"	ldp q26, q27, [sp, #192]\n"
+	"	ldp q28, q29, [sp, #224]\n"
+	"	ldp q30, q31, [sp, #256]\n"
+	"	ldp x12, x13, [sp, #16]\n"
+	"	ldp x29, x30, [sp, #0]\n"
+	"	add sp, sp, #288\n"
+	"	ret\n");
+#undef NS_JIT_FP_SYM
+
+static void emit_scalar_fp_update_fprf_from_w1(void)
+{
+	a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+	emit32(0x33141000u | (RTMP1 << 5) | RTMP3); /* BFI W3, W1, #12, #5 */
+	a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+}
+
+static void emit_scalar_fp_call_slow(uint32_t kind, int hA, int hB, int hC)
+{
+	emit_fmov_d(0, hA);
+	if (hB >= 0) emit_fmov_d(1, hB);
+	if (hC >= 0) emit_fmov_d(2, hC);
+	a64_movz(0, (uint16_t)kind, 0);
+	a64_mov_reg(1, RSTATE);
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_fp_slow_tramp);
+	a64_blr(16);
+}
+
+/* Classify double result in D0, update FPSCR[FPRF], handle +/-0.0 inline,
+ * delegate subnormal/Inf/NaN to ns_jit_fp_slow_tramp, then move D0 -> D(hD).
+ * Input regs hA/hB/hC MUST remain unmodified until done:. */
+static void emit_scalar_fp_finish_double(int hD, uint32_t kind, int hA, int hB, int hC)
+{
+	emit32(0x9E660000u | (0u << 5) | RTMP0);           /* FMOV X0, D0 */
+	emit32(0xD374F800u | (RTMP0 << 5) | RTMP1);        /* UBFX X1, X0, #52, #11 */
+	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
+	emit32(0x711FF41Fu | (RTMP1 << 5));                /* CMP W1, #0x7FD */
+	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
+
+	/* Normal finite double: FPRF = 0x04 (+normal) or 0x08 (-normal). */
+	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
+	a64_movz(RTMP2, 4, 0);
+	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
+
+	/* Special: handle exact +/-0.0 inline; subnormal/Inf/NaN take slow_c. */
+	*special = 0x54000008u | (((uint32_t)(jit_code_ptr - special) & 0x7FFFFu) << 5);
+	emit32(0x9240F800u | (RTMP0 << 5) | RTMP1);        /* AND X1, X0, #0x7FFFFFFFFFFFFFFF */
+	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ X1, slow_c */
+	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
+	a64_movz(RTMP2, 2, 0);
+	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
+
+	*slow_c = 0xB5000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+	emit_scalar_fp_call_slow(kind, hA, hB, hC);
+
+	*done_norm = 0x14000000u | ((uint32_t)(jit_code_ptr - done_norm) & 0x03FFFFFFu);
+	*done_zero = 0x14000000u | ((uint32_t)(jit_code_ptr - done_zero) & 0x03FFFFFFu);
+	emit_fmov_d(hD, 0);
+}
+
+/* Classify binary32 result in S0, widen normal or +/-0.0 to D0 and update
+ * FPSCR[FPRF] inline; delegate binary32 subnormal/Inf/NaN (and optional
+ * pre_slow_branch non-exact fused inputs) to ns_jit_fp_slow_tramp. */
+static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, int hC,
+                                         uint32_t *pre_slow_branch)
+{
+	emit32(0x1E260000u | (0u << 5) | RTMP0);           /* FMOV W0, S0 */
+	emit32(0x53177800u | (RTMP0 << 5) | RTMP1);        /* UBFX W1, W0, #23, #8 */
+	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
+	emit32(0x7103F41Fu | (RTMP1 << 5));                /* CMP W1, #0xFD */
+	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
+
+	/* Normal finite single: widen S0 -> D0, FPRF = 0x04 or 0x08. */
+	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
+	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
+	a64_movz(RTMP2, 4, 0);
+	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
+
+	/* Special: handle exact +/-0.0f inline; subnormal/Inf/NaN take slow_c. */
+	*special = 0x54000008u | (((uint32_t)(jit_code_ptr - special) & 0x7FFFFu) << 5);
+	emit32(0x12007800u | (RTMP0 << 5) | RTMP1);        /* AND W1, W0, #0x7FFFFFFF */
+	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ W1, slow_c */
+	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
+	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
+	a64_movz(RTMP2, 2, 0);
+	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+	emit_scalar_fp_update_fprf_from_w1();
+	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
+
+	if (pre_slow_branch)
+		*pre_slow_branch = 0x54000001u | (((uint32_t)(jit_code_ptr - pre_slow_branch) & 0x7FFFFu) << 5); /* B.NE */
+	*slow_c = 0x35000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+	emit_scalar_fp_call_slow(kind, hA, hB, hC);
+
+	*done_norm = 0x14000000u | ((uint32_t)(jit_code_ptr - done_norm) & 0x03FFFFFFu);
+	*done_zero = 0x14000000u | ((uint32_t)(jit_code_ptr - done_zero) & 0x03FFFFFFu);
+	emit_fmov_d(hD, 0);
+}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
 /* B2 step 4 (W2): the arena 68LC040 emulator's data base. Published by
  * ns_m18_build_natmem_emu() in main_unix.cpp (0 unless the centralized NewWorld
@@ -5457,8 +5888,8 @@ static inline bool ns_dr0_keep_compact_enabled(void)
 /* #3174 Direction 2 Stage 1: block-level W12 MSR hoist on the XLATE fast-hit path
  * (NS_JIT_MSR_HOIST, default ON, =0 opts out).  No JIT-compiled PPC instruction
  * mutates PPCR_MSR mid-block (mtmsr/rfi/sc/taken-trap all exit), X12/W12 is unused
- * by RA and all emitters, and ns_xlate_jit_miss_stub / lay_mmio_thunk / fptb preserve
- * x12.  For blocks with >= 2 memory ops, load W12 once after chain_entry_start + poll
+ * by RA and all emitters, and ns_xlate_jit_miss_stub / lay_mmio_thunk / fptb /
+ * ns_jit_fp_slow_tramp preserve x12.  For blocks with >= 2 memory ops, load W12 once after chain_entry_start + poll
  * + pre-body observers (before insn_code_offset[0]) so ABI, chained, and intra-block
  * paths all see fresh MSR; reload W12 on emit_emulop_fline_bridge unhandled fallthrough.
  * NOT established: blocks with < 2 memory ops (no hoist, zero extra insns), nor when
@@ -5530,7 +5961,7 @@ enum {
 };
 static int s_xl_seq_coalesce_mutant = SEQ_COAL_MUT_NONE;
 static uint64_t s_xl_seq_runs = 0, s_xl_seq_ops_saved = 0,
-                s_xl_seq_update_pairs = 0, s_xl_seq_refused = 0;
+                s_xl_seq_update_pairs = 0, s_xl_seq_alu_bridged = 0, s_xl_seq_refused = 0;
 static inline bool jit_seq_span_coalesce_enabled(void)
 {
 	if (__builtin_expect(s_xl_seq_coalesce < 0, 0)) {
@@ -5568,6 +5999,137 @@ static inline int ppc_op_xlate_mem_weight(uint32_t op)
 	}
 	return 0;
 }
+/* #15: out-of-line legacy base selection stub (NS_JIT_XLATE_OOL_LEGACY, default ON, =0 opts out).
+ * On Coherent Memory XLATE fast-hit sites, the legacy fallback (VM shadow check + EDP redirect +
+ * Stage 6 edge tail) is cold on DR=1 translated hits yet emitted ~298.7 B inline per site.
+ * Move it into one pure-AArch64 leaf stub laid once per code-cache generation (s_xl_legacy_stub),
+ * called with BL (+/-128 MiB) or ADRP+ADD+BLR / imm64+BLR fallback.
+ * CONTRACT: entry expects X9 = saved NZCV, X16 = zero-extended 32-bit EA,
+ * W17 = width | (lane << 8) | (edp_armed << 10) | (stage6 << 11) | (s1_on << 12),
+ * X19 = RMEMBASE, X20 = RSTATE.
+ * Exit sets X10 = selected base, restores NZCV from X9, and clobbers only X9/X10/X11/X16/X17
+ * (preserves X0..X8, W12/RSHADOW_MSR, X13..X15, X18..X29, Q0..Q31, FPSR, FPCR; caller saves X30).
+ * NOT used when diagnostic lanes (shadow_census, shadow_jit_probe, FMC) are armed or
+ * outside fast_hit (overlay and non-XLATE paths stay unchanged). */
+#ifndef NS_JIT_XLATE_OOL_LEGACY_DEFAULT
+#define NS_JIT_XLATE_OOL_LEGACY_DEFAULT 1
+#endif
+static int s_xl_ool_legacy = -1;
+static int s_xl_ool_legacy_force_far = 0; /* fixture-only: 1=force ADRP+ADD+BLR, 2=force imm64+BLR */
+static uint32_t *s_xl_legacy_stub = NULL;
+static uint64_t s_xl_legacy_stub_words = 0;
+static uint64_t s_xl_ool_legacy_sites = 0, s_xl_ool_legacy_bl = 0,
+                s_xl_ool_legacy_blr = 0, s_xl_ool_legacy_refused = 0;
+static inline bool ns_xl_ool_legacy_enabled(void)
+{
+	if (__builtin_expect(s_xl_ool_legacy < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_OOL_LEGACY");
+		s_xl_ool_legacy = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_OOL_LEGACY_DEFAULT;
+		fprintf(stderr, "[XL-OOL-LEGACY] armed=%d (NS_JIT_XLATE_OOL_LEGACY, #15; %s)\n",
+		        s_xl_ool_legacy, (e && *e) ? "env" : "default");
+	}
+	return s_xl_ool_legacy == 1;
+}
+static void emit_xl_legacy_stub(void);
+static void emit_xl_legacy_stub_call(void)
+{
+	const int64_t off = (int64_t)((uint8_t *)s_xl_legacy_stub - (uint8_t *)jit_code_ptr);
+	if (__builtin_expect(s_xl_ool_legacy_force_far == 0, 1) &&
+	    off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+		emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_legacy_stub */
+		++s_xl_ool_legacy_bl;
+		return;
+	}
+	const uintptr_t target = (uintptr_t)s_xl_legacy_stub;
+	const int64_t page_delta = (int64_t)(target >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+	if (__builtin_expect(s_xl_ool_legacy_force_far != 2, 1) &&
+	    page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+		const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+		emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | RSHADOW_BASE); /* ADRP X10,stub@page */
+		const uint32_t pageoff = (uint32_t)(target & 0xfffu);
+		if (pageoff != 0)
+			emit32(0x91000000u | (pageoff << 10) | (RSHADOW_BASE << 5) | RSHADOW_BASE); /* ADD X10,X10,#off */
+	} else {
+		emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)s_xl_legacy_stub);
+	}
+	emit32(0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+	++s_xl_ool_legacy_blr;
+}
+/* #15: full hot/cold split for XLATE fast-hit sites + shared miss/slow-exit trampolines
+ * (NS_JIT_XLATE_HOT_COLD, default ON, =0 opts out to inline cold tail).
+ * Moves the cold miss call, interpreter slow exit, DR=0 compact arm, and OOL legacy call
+ * out of the hot block body into a per-block cold section emitted after the block epilogue.
+ * The hot body keeps only the 10-11 insn hit path and falls straight through to LDR/STR
+ * (zero taken branches on hit).  TBZ imm14 (+/-32 KiB) reach is guaranteed by capping the
+ * pending span + cold reserve below 28 KiB and refusing deferral on oversized blocks. */
+#ifndef NS_JIT_XLATE_HOT_COLD_DEFAULT
+#define NS_JIT_XLATE_HOT_COLD_DEFAULT 1
+#endif
+static int s_xl_hot_cold = -1;
+static uint32_t *s_xl_miss_tramp = NULL;
+static uint32_t *s_xl_slow_exit_stub = NULL;
+static uint64_t s_xl_hot_cold_sites = 0, s_xl_hot_cold_hot_bytes = 0, s_xl_hot_cold_cold_bytes = 0,
+                s_xl_hot_cold_slow_stub = 0, s_xl_hot_cold_miss_bl = 0, s_xl_hot_cold_refused = 0;
+static inline bool ns_xl_hot_cold_enabled(void)
+{
+	if (__builtin_expect(s_xl_hot_cold < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_HOT_COLD");
+		s_xl_hot_cold = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_HOT_COLD_DEFAULT;
+		fprintf(stderr, "[XL-HOT-COLD] armed=%d (NS_JIT_XLATE_HOT_COLD, #15; %s)\n",
+		        s_xl_hot_cold, (e && *e) ? "env" : "default");
+	}
+	return s_xl_hot_cold == 1;
+}
+struct XlColdEntry {
+	uint32_t *hot_start;
+	uint32_t *to_keep[2];
+	uint32_t *to_miss;
+	uint32_t *done_ptr;
+	int ea_reg;
+	uint32_t width;
+	uint32_t legacy_desc;
+	uint32_t cur_op;
+	uint32_t cur_pc;
+	int icount_pos;
+	uint8_t r24_state;
+	bool store;
+	bool miss_is_bne;
+	bool dr0_compact;
+	bool cur_flushed;
+	bool arena_pin_active;
+};
+static const int XL_COLD_MAX = 64;
+static XlColdEntry s_xl_cold[XL_COLD_MAX];
+static int s_xl_cold_count = 0;
+static size_t s_xl_cold_est_bytes = 0;
+static bool s_xl_cold_active = false;
+struct XlColdScope {
+	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; }
+	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; }
+};
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed);
+static inline size_t xl_cold_pending_bytes(void)
+{
+	return s_xl_cold_est_bytes;
+}
+static void emit_xl_miss_tramp(void);
+static void emit_xl_slow_exit_stub(void);
+static void emit_xl_miss_call(void)
+{
+	if (ns_xl_hot_cold_enabled() && s_xl_miss_tramp) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_miss_tramp - (uint8_t *)jit_code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_miss_tramp */
+			++s_xl_hot_cold_miss_bl;
+			return;
+		}
+	}
+	emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
+	emit32(0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+}
+static int xl_get_icount_pos(void);
+static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos);
+static void emit_xl_cold_tails(void);
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 static inline bool ns_xl_overlay_forced_slow(int ea_reg, uint32_t width)
 {
@@ -5579,7 +6141,8 @@ struct XlFastHitSite {
 	uint32_t *keep_beq;     /* B.EQ after the miss call: to legacy (x9 already holds NZCV) */
 	uint32_t *to_done[3];   /* the hit's B and the served path's B; [2] #3174 DR=0 compact */
 };
-static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHitSite &s)
+static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHitSite &s,
+                                XlColdEntry *defer_out = NULL)
 {
 	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
 		return ((uint32_t)(((uint8_t *)to - (uint8_t *)from) >> 2) & 0x7ffffu) << 5;
@@ -5627,6 +6190,15 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	s.to_keep[1] = jit_code_ptr;
 	emit32(drop == XLFH_DROP_APERTURE ? 0xD503201Fu : 0xB4000000u | RSHADOW_BASE); /* CBZ X10,keep */
 	if (drop == XLFH_DROP_APERTURE) s.to_keep[1] = NULL;
+	if (defer_out) {
+		/* Hot/cold split: hit falls straight through to caller's LDR/STR (no B done). */
+		defer_out->to_keep[0] = s.to_keep[0];
+		defer_out->to_keep[1] = s.to_keep[1];
+		defer_out->to_miss = (drop == XLFH_DROP_TAG) ? NULL : to_miss;
+		defer_out->miss_is_bne = (drop == XLFH_MUT_FLAGS);
+		defer_out->done_ptr = jit_code_ptr;
+		return;
+	}
 	s.to_done[0] = jit_code_ptr; emit32(0x14000000u);                           /* B done */
 	/* miss: the overlay's call sequence, after saving NZCV (its CMP writes the flags). */
 	uint32_t *miss = jit_code_ptr;
@@ -5638,8 +6210,7 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	emit32(0xF81F0FFEu);                                                        /* STR X30,[SP,#-16]! */
 	emit32(0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);                       /* MOV W16,Wea */
 	emit32(0x52800000u | ((width | (store ? 0x100u : 0u)) << 5) | 17u);         /* MOVZ W17,#flags */
-	emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
-	emit32(0xD63F0000u | (RSHADOW_BASE << 5));                                  /* BLR X10 */
+	emit_xl_miss_call();
 	emit32(0xF84107FEu);                                                        /* LDR X30,[SP],#16 */
 	emit32(0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
 	s.keep_beq = jit_code_ptr; emit32(0x54000000u);                             /* B.EQ legacy */
@@ -5651,14 +6222,7 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	else
 		gs_r24_set(GS_R24_MEM_X20);
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
-	if (s_xl_cur_flushed) {
-		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc);
-	} else {
-		++s_xl_jit_sites_unflushed;
-		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_unflushed_stop);
-		emit32(0xD63F0200u);                                                    /* BLR X16 (never returns) */
-		emit_bare_epilogue();
-	}
+	emit_xl_slow_exit_body(s_xl_cur_op, s_xl_cur_pc, s_xl_cur_flushed, -1);
 	uint32_t *served = jit_code_ptr;
 	gs_r24_restore(r24_slow_saved);
 	*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
@@ -5786,6 +6350,70 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 	                      ns_xl_fast_hit_enabled();
 	uint32_t *fh_start = jit_code_ptr;
 	if (fast_hit) {
+		const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL &&
+		                          !shadow_census && !shadow_jit_probe &&
+		                          ns_fl_jit_armed == 0;
+		bool defer_cold = false;
+		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed);
+		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
+			const size_t hot_span = (s_xl_cold_count > 0)
+			    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
+			    : 0u;
+			if (s_xl_cold_count < XL_COLD_MAX &&
+			    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+				defer_cold = true;
+			} else {
+				++s_xl_hot_cold_refused;
+			}
+		}
+		if (defer_cold) {
+			XlColdEntry &ce = s_xl_cold[s_xl_cold_count++];
+			s_xl_cold_est_bytes += next_cold_est;
+			ce = {};
+			ce.hot_start = fh_start;
+			ce.ea_reg = ea_reg;
+			ce.width = width;
+			ce.store = store;
+			ce.cur_op = s_xl_cur_op;
+			ce.cur_pc = s_xl_cur_pc;
+			ce.cur_flushed = s_xl_cur_flushed;
+			ce.icount_pos = xl_get_icount_pos();
+			ce.r24_state = gs_r24_save();
+			ce.arena_pin_active = s_arena_pin_active;
+			emit_xlate_fast_hit(ea_reg, width, store, fh, &ce);
+			if (ce.to_keep[0] && ns_dr0_keep_compact_enabled()) {
+				const bool lanes = ns_edp_redirect_armed != 0 || ns_fl_jit_armed != 0 ||
+				                   shadow_census || shadow_jit_probe ||
+				                   ns_m18_vm_shadow_active_flag != 0 || s_xlfh_test_drop >= 0 ||
+				                   (s_jit_compile_policy && s_jit_compile_policy->canonical);
+				if (!s_dr0c_block_base_is_jit_mem) {
+					++s_dr0c_refused_arena;
+				} else if (lanes) {
+					++s_dr0c_refused_lane;
+				} else {
+					ce.dr0_compact = true;
+					++s_dr0c_sites;
+				}
+			}
+			const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+			const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+			const uint32_t stage6 = (edp_on && ns_edp_stage6_armed && width > 1u) ? 1u : 0u;
+			const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+			ce.legacy_desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) |
+			                 (stage6 << 11) | (s1_on << 12);
+			if (s1_on)
+				ns_s1_jit_sites++;
+			if (edp_on)
+				ns_edp_redirect_jit_emitted++;
+			const uint64_t hot_bytes = (uint64_t)(jit_code_ptr - fh_start) * 4u;
+			++s_xl_b_sites;
+			s_xl_b_overlay += hot_bytes;
+			s_xlfh_bytes += hot_bytes;
+			++s_xl_ool_legacy_sites;
+			++s_xl_hot_cold_sites;
+			s_xl_hot_cold_hot_bytes += hot_bytes;
+			return;
+		}
 		emit_xlate_fast_hit(ea_reg, width, store, fh);
 		/* #3174: compact DR=0 keep target (see ns_dr0_keep_compact_enabled).  Placed
 		 * after the served path's unconditional B done, so nothing falls into it.  Every
@@ -5825,8 +6453,17 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	/* B-prime: the XLATE overlay (above).  Its legacy branches land on the code below. */
 	uint32_t *xl_done = NULL, *xl_dr0 = NULL, *xl_keep = NULL, *xl_legacy = NULL;
+	bool ool_legacy = false;
 	if (fast_hit) {
 		xl_legacy = jit_code_ptr;
+		if (ns_xl_ool_legacy_enabled()) {
+			if (s_xl_legacy_stub != NULL && !shadow_census && !shadow_jit_probe &&
+			    ns_fl_jit_armed == 0) {
+				ool_legacy = true;
+			} else {
+				++s_xl_ool_legacy_refused;
+			}
+		}
 	} else if (__builtin_expect(s_xl_jit_emit, false)) {
 		++s_xlfh_overlay_sites;
 		uint32_t *xl_start = jit_code_ptr;
@@ -5845,6 +6482,24 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 			*s_xl_aperture_branch = 0xB4000000u | RSHADOW_BASE |
 			    ((((uint32_t)((uint8_t *)legacy - (uint8_t *)s_xl_aperture_branch) >> 2) & 0x7ffffu) << 5);
 	}
+	if (ool_legacy) {
+		const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+		const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+		const uint32_t stage6 = (edp_on && ns_edp_stage6_armed && width > 1u) ? 1u : 0u;
+		const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+		const uint32_t desc = (width & 0xffu) | (lane << 8) | (edp_on << 10) |
+		                      (stage6 << 11) | (s1_on << 12);
+		if (s1_on)
+			ns_s1_jit_sites++;
+		if (edp_on)
+			ns_edp_redirect_jit_emitted++;
+		emit32(0xF81F0FFEu);                                       /* STR X30,[SP,#-16]! */
+		emit32(0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);      /* MOV W16,Wea */
+		emit32(0x52800000u | (desc << 5) | 17u);                   /* MOVZ W17,#desc */
+		emit_xl_legacy_stub_call();
+		emit32(0xF84107FEu);                                       /* LDR X30,[SP],#16 */
+		++s_xl_ool_legacy_sites;
+	} else {
 #endif
 	emit_load_imm64(RSHADOW_TMP,
 	        (uint64_t)(uintptr_t)&ns_m18_vm_shadow_active_flag);
@@ -6010,6 +6665,7 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false)
 	 * unarmed translation emits nothing here (byte-identical; NS_JIT_EMIT_DIGEST). */
 	if (__builtin_expect(ns_fl_jit_armed != 0, false))
 		emit_fmc_jit_lane(ea_reg, width, store);
+	} /* end !ool_legacy */
 	if (xl_done)
 		*xl_done = 0x14000000u | ((uint32_t)(jit_code_ptr - xl_done) & 0x03ffffffu);
 	for (int i = 0; i < 3; ++i)   /* #3174 WP6: hit + served B done (+[2] DR=0 compact) */
@@ -6459,6 +7115,18 @@ static void emit_and_imm32(int wd, int wn, uint32_t mask, int scratch) {
 	}
 }
 
+/* Flag-setting ANDS Wd, Wn, #mask (sets N/Z from result, C=0, V=0).
+ * Used by andi./andis. so CR0 update needs no trailing CMP Wn, #0. */
+static void emit_ands_imm32(int wd, int wn, uint32_t mask, int scratch) {
+	uint32_t enc;
+	if (a64_encode_logical_imm(mask, false, &enc)) {
+		emit32(0x72000000 | enc | (wn << 5) | wd); /* ANDS Wd, Wn, #mask */
+	} else {
+		emit_load_imm32(scratch, (int32_t)mask);
+		emit32(0x6A000000 | (scratch << 16) | (wn << 5) | wd); /* ANDS Wd, Wn, Wscratch */
+	}
+}
+
 /* ADD Wd, Wn, #simm — optimize 32-bit addition with immediate.
  * Emits 1 instruction when simm == 0 (MOV) or |simm| <= 4095 (ADD/SUB imm12).
  * Falls back to emit_load_imm32 + ADD Wd, Wn, Wm (2-3 insns) for larger immediates.
@@ -6556,38 +7224,180 @@ static bool cr0w_enabled(void) {
 	return s_cr0w_enabled == 1;
 }
 
-static void emit_update_cr0(int result_reg) {
-	/* Optimized CR0 construction (B1): CSET + shifted ADD + BFI.
-	 * Technique inspired by Dolphin JitArm64_SystemRegisters.cpp which avoids
-	 * loading constants for LT/GT/EQ by using CSET (0/1 from condition flags)
-	 * and building the nibble arithmetically: 8*LT + 4*GT + 2*EQ + SO.
-	 * BFI inserts the 4-bit nibble into bits 31:28 of CR in one instruction,
-	 * replacing the old LSL + load-mask + AND + ORR sequence.
-	 * All intermediate ops use ADD (not ADDS) to preserve NZCV from the CMP.
-	 * 11 instructions total (was 19). */
+/* Intra-block live-NZCV state for compare/record-form + conditional branch fusion,
+ * and dead-CR-field mask for intra-block dead-CR elision.
+ *
+ * Contract for NZCV fusion:
+ *  - s_live_nzcv_code_ptr records jit_code_ptr immediately after the CR-writing
+ *    instruction finished emitting (emit_cr_field_from_nzcv_core preserves NZCV).
+ *  - A following branch may branch directly on NZCV only when
+ *    jit_code_ptr == s_live_nzcv_code_ptr (proving zero ARM64 instructions,
+ *    including pre-instruction observers or flushes, ran in between) and the
+ *    branch tests a non-SO bit of s_live_nzcv_crd.
+ *  - JIT_NZCV_RESULT_NZ comes from ADDS/SUBS/NEGS where V may be 1 on signed
+ *    overflow, so only LT (MI, N==1) and EQ (Z==1) and their complements fuse;
+ *    GT/LE fall back to CR bit test. CMP #0 and ANDS/BICS guarantee V==0, so
+ *    they publish JIT_NZCV_SIGNED_CMP and fuse all six signed predicates.
+ *  - Architectural CR[crd] is STILL materialized by the producer whenever live,
+ *    so fall-through and taken targets always observe exact PPC CR + XER.SO.
+ *
+ * Contract for dead-CR elision:
+ *  - s_dead_cr_mask bit crd is set by compile_block() only after proving that
+ *    every intervening instruction up to an unconditional overwrite of crd is
+ *    natively compiled, non-faulting, non-branching, non-CR-reading, within the
+ *    same XLATE page and well inside code-cache headroom. */
+enum JitNzcvKind {
+	JIT_NZCV_NONE = 0,
+	JIT_NZCV_SIGNED_CMP,
+	JIT_NZCV_UNSIGNED_CMP,
+	JIT_NZCV_RESULT_NZ
+};
+static JitNzcvKind s_live_nzcv_kind = JIT_NZCV_NONE;
+static uint32_t s_live_nzcv_crd = 0;
+static uint32_t *s_live_nzcv_code_ptr = NULL;
+static uint8_t s_dead_cr_mask = 0;
+static bool s_jit_skip_any_armed = false;
 
-	/* 1. CMP result with 0 — sets NZCV */
-	emit32(0x7100001F | (result_reg << 5)); /* CMP Wn, #0 */
+static inline int jit_live_nzcv_branch_cond(uint32_t bi) {
+	if (s_live_nzcv_kind == JIT_NZCV_NONE || jit_code_ptr != s_live_nzcv_code_ptr)
+		return -1;
+	if ((bi >> 2) != s_live_nzcv_crd)
+		return -1;
+	switch (s_live_nzcv_kind) {
+	case JIT_NZCV_SIGNED_CMP:
+		switch (bi & 3u) {
+		case 0: return 0xB; /* LT (N != V) */
+		case 1: return 0xC; /* GT (Z == 0 && N == V) */
+		case 2: return 0x0; /* EQ (Z == 1) */
+		default: return -1; /* SO not in NZCV */
+		}
+	case JIT_NZCV_UNSIGNED_CMP:
+		switch (bi & 3u) {
+		case 0: return 0x3; /* CC/LO (unsigned <) */
+		case 1: return 0x8; /* HI (unsigned >) */
+		case 2: return 0x0; /* EQ */
+		default: return -1;
+		}
+	case JIT_NZCV_RESULT_NZ:
+		switch (bi & 3u) {
+		case 0: return 0x4; /* MI (N == 1, ignores V) */
+		case 2: return 0x0; /* EQ (Z == 1) */
+		default: return -1; /* GT/LE depend on V; SO not in NZCV */
+		}
+	default:
+		return -1;
+	}
+}
 
-	/* 2. Build nibble = 8*LT + 4*GT + 2*EQ + SO via CSET + shifted ADD */
-	emit32(0x1A9F07E0 | (0xA << 12) | RTMP0); /* CSET RTMP0, LT (inv=GE=0xA) */
-	emit32(0x1A9F07E0 | (0xD << 12) | RTMP1); /* CSET RTMP1, GT (inv=LE=0xD) */
-	emit32(0x0B000000 | (RTMP0 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP2); /* ADD RTMP2, RTMP1, RTMP0 LSL #1 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP0); /* CSET RTMP0, EQ (inv=NE=0x1) */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	emit_read_xer_so(RTMP0); /* LDRB RTMP0, [RSTATE, #XER_SO] */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
+/* Classify whether a PPC instruction is a guaranteed-native, non-faulting,
+ * non-exiting, non-CR-reading integer op for intra-block dead-CR lookahead.
+ * Sets *killed_cr_mask to the bitmask of CR fields unconditionally overwritten. */
+static inline bool ppc_op_cr_scan(uint32_t sop, uint8_t *killed_cr_mask) {
+	*killed_cr_mask = 0;
+	const uint32_t opc = sop >> 26;
+	switch (opc) {
+	case 7:  /* mulli */
+	case 8:  /* subfic */
+	case 12: /* addic */
+	case 14: /* addi */
+	case 15: /* addis */
+	case 24: /* ori */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+		return true;
+	case 10: /* cmpli */
+	case 11: /* cmpi */
+		*killed_cr_mask = (uint8_t)(1u << ((sop >> 23) & 7u));
+		return true;
+	case 13: /* addic. */
+	case 28: /* andi. */
+	case 29: /* andis. */
+		*killed_cr_mask = 1u;
+		return true;
+	case 20: /* rlwimi / rlwimi. */
+	case 21: /* rlwinm / rlwinm. */
+	case 23: /* rlwnm / rlwnm. */
+		if (sop & 1u) *killed_cr_mask = 1u;
+		return true;
+	case 31: {
+		const uint32_t xo = (sop >> 1) & 0x3FFu;
+		switch (xo) {
+		case 0:  /* cmp */
+		case 32: /* cmpl */
+			*killed_cr_mask = (uint8_t)(1u << ((sop >> 23) & 7u));
+			return true;
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 11:  /* mulhwu */
+		case 24:  /* slw */
+		case 26:  /* cntlzw */
+		case 28:  /* and */
+		case 40:  /* subf */
+		case 60:  /* andc */
+		case 75:  /* mulhw */
+		case 104: /* neg */
+		case 124: /* nor */
+		case 136: /* subfe */
+		case 138: /* adde */
+		case 200: /* subfze */
+		case 202: /* addze */
+		case 232: /* subfme */
+		case 234: /* addme */
+		case 235: /* mullw */
+		case 266: /* add */
+		case 284: /* eqv */
+		case 316: /* xor */
+		case 412: /* orc */
+		case 444: /* or */
+		case 476: /* nand */
+		case 536: /* srw */
+		case 792: /* sraw */
+		case 824: /* srawi */
+		case 922: /* extsh */
+		case 954: /* extsb */
+			if (sop & 1u) *killed_cr_mask = 1u;
+			return true;
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
 
-	/* 3. Merge nibble into CR0 (bits 31:28) with BFI — replaces LSL+AND+ORR.
-	 * BFI Wd, Wn, #lsb, #width: immr = (-lsb MOD 32), imms = width-1 */
+/* Core 9-instruction CR-field write from live NZCV (replaces 10-instruction
+ * 3xCSET + 3xADD chain). Maps mutually exclusive (LT, GT, EQ) -> shift (2, 1, 0)
+ * via CSET + CSINC, then (2 << shift) yields (8, 4, 2) | XER.SO. Preserves NZCV.
+ * Caller guarantees lt_cond and EQ are mutually exclusive (holds for signed LT,
+ * unsigned CC, and MI on any 32-bit flag-setting op). */
+static void emit_cr_field_from_nzcv_core(uint32_t crd, uint32_t lt_cond) {
+	a64_movz(RTMP1, 2, 0);                                                 /* MOV W1, #2 */
+	emit32(0x1A9F07E0 | ((lt_cond ^ 1u) << 12) | RTMP0);                   /* CSET W0, lt_cond */
+	emit32(0x1A800400 | (RTMP0 << 16) | (0x0u << 12) | (RTMP0 << 5) | RTMP2); /* CSINC W2, W0, W0, EQ */
+	emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP2);             /* LSLV W2, W1, W2 -> {8,4,2} */
+	emit_read_xer_so(RTMP0);                                               /* LDRB W0, [RSTATE, #XER_SO] */
+	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2);             /* ORR W2, W2, W0 */
+	uint32_t lsb = (7u - crd) * 4u;
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-	emit32(0x33000000 | (4 << 16) | (3 << 10) | (RTMP2 << 5) | RTMP0); /* BFI RTMP0, RTMP2, #28, #4 */
+	emit32(0x33000000 | (((32u - lsb) & 31u) << 16) | (3u << 10) | (RTMP2 << 5) | RTMP0); /* BFI */
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+}
+
+/* Update CR0 from live N/Z flags (already set by ADDS/SUBS/ANDS/BICS/NEGS/CMP #0).
+ * Uses MI (N==1) so V=1 on signed arithmetic overflow never corrupts CR0.LT/GT.
+ * 9 instructions total (was 11 with trailing CMP Wn, #0). */
+static void emit_update_cr0_from_nz(bool flags_clean_v) {
+	const bool cr0w = __builtin_expect(cr0w_enabled(), false);
+	if (!cr0w && (s_dead_cr_mask & 1u) != 0)
+		return;
+	emit_cr_field_from_nzcv_core(0, 0x4u /* MI: N==1, ignores V */);
 
 	/* NS_JIT_CR0W_LOG: log (compile_pc, CR) when 68k r24 in [lo,hi). RTMP0/1/2 are free here
-	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is not relied on after this
-	 * (lazy_cr0 is dead). Default-OFF -> zero emitted code unless the env window is set. */
-	if (__builtin_expect(cr0w_enabled(), false)) {
+	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is clobbered when logging,
+	 * so live-NZCV fusion is only published when !cr0w. */
+	if (cr0w) {
 		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_GPR(24));          /* W0 = r24 */
 		emit_load_imm32(RTMP1, (int32_t)s_cr0w_lo);          /* W1 = lo */
 		emit32(0x4B010000 | (RTMP0 << 5) | RTMP0);           /* SUB W0, W0, W1 */
@@ -6616,7 +7426,18 @@ static void emit_update_cr0(int result_reg) {
 		*skip2 = 0x54000002 | (((o2 >> 2) & 0x7FFFF) << 5);  /* B.HS */
 		int32_t o1 = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 		*skip = 0x54000002 | (((o1 >> 2) & 0x7FFFF) << 5);   /* B.HS */
+	} else {
+		s_live_nzcv_kind = flags_clean_v ? JIT_NZCV_SIGNED_CMP : JIT_NZCV_RESULT_NZ;
+		s_live_nzcv_crd = 0;
+		s_live_nzcv_code_ptr = jit_code_ptr;
 	}
+}
+
+static void emit_update_cr0(int result_reg) {
+	if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0)
+		return;
+	emit32(0x7100001F | (result_reg << 5)); /* CMP Wn, #0 (sets N,Z; V=0) */
+	emit_update_cr0_from_nz(true);
 }
 
 
@@ -6948,7 +7769,7 @@ static void emit_load_ea_base(int ra_num) {
  * throwaway branch 2026-06-04: all 9 quarantine vectors stayed xfail).
  * Repro vectors live in jit-test/gen-altivec-vectors.py. ========================
  */
-static void emit_load_vr(int qd, int vr_num) {
+static void emit_load_vr_raw(int qd, int vr_num) {
 	uint32_t off = PPCR_VR(vr_num);
 	/* LDR Qt, [Xn, #imm] — 128-bit vector load, unsigned offset scaled by 16.
 	 * NOTE: loads ev_mixed byte order raw (see the KNOWN AltiVec BUG note above). */
@@ -6957,13 +7778,120 @@ static void emit_load_vr(int qd, int vr_num) {
 		jit_prof_compile_vr_q_loads++;
 }
 
-/* Store ARM64 Q register into VR[n]. See the ev_mixed byte-order note on
- * emit_load_vr — a systematic fix would REV32.16B here before the STR Q. */
-static void emit_store_vr(int qs, int vr_num) {
+static void emit_store_vr_raw(int qs, int vr_num) {
 	uint32_t off = PPCR_VR(vr_num);
 	emit32(0x3D800000 | ((off / 16) << 10) | (RSTATE << 5) | qs);
 	if (jit_profile_enabled)
 		jit_prof_compile_vr_q_stores++;
+}
+
+/* ORR Vd.16B, Vs.16B, Vs.16B (128-bit vector register move). */
+static inline void emit_mov_q(int qd, int qs) {
+	if (qd != qs)
+		emit32(0x4EA01C00u | ((uint32_t)qs << 16) | ((uint32_t)qs << 5) | (uint32_t)qd);
+}
+
+static void ra_vr_reset(void) {
+	for (int i = 0; i < 32; i++) ra_vr_ppc_to_host[i] = -1;
+	for (int i = 0; i < RA_VR_NUM_REGS; i++) {
+		ra_vr_host_to_ppc[i] = -1;
+		ra_vr_dirty[i] = false;
+		ra_vr_lru[i] = 0;
+	}
+	ra_vr_clock = 0;
+}
+
+static void ra_vr_evict(int slot) {
+	int ppc = ra_vr_host_to_ppc[slot];
+	if (ppc >= 0) {
+		if (ra_vr_dirty[slot])
+			emit_store_vr_raw(RA_VR_FIRST_REG + slot, ppc);
+		ra_vr_ppc_to_host[ppc] = -1;
+	}
+	ra_vr_host_to_ppc[slot] = -1;
+	ra_vr_dirty[slot] = false;
+}
+
+static int ra_vr_find_lru(void) {
+	int best = 0;
+	for (int i = 1; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_lru[i] < ra_vr_lru[best]) best = i;
+	return best;
+}
+
+static void ra_vr_flush_reg(int vr_num) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0) {
+		int slot = host - RA_VR_FIRST_REG;
+		if (ra_vr_dirty[slot]) {
+			emit_store_vr_raw(host, vr_num);
+			ra_vr_dirty[slot] = false;
+		}
+	}
+}
+
+static void ra_vr_flush_and_invalidate(int vr_num) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0)
+		ra_vr_evict(host - RA_VR_FIRST_REG);
+}
+
+static void ra_vr_flush_all(void) {
+	for (int i = 0; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i])
+			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
+}
+
+static void ra_vr_flush_and_clean(void) {
+	for (int i = 0; i < RA_VR_NUM_REGS; i++)
+		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i]) {
+			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
+			ra_vr_dirty[i] = false;
+		}
+}
+
+static void emit_load_vr(int qd, int vr_num) {
+	if (!jit_vr_ra_enabled()) {
+		emit_load_vr_raw(qd, vr_num);
+		return;
+	}
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host < 0) {
+		int slot = -1;
+		for (int i = 0; i < RA_VR_NUM_REGS; i++)
+			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
+		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
+		host = RA_VR_FIRST_REG + slot;
+		emit_load_vr_raw(host, vr_num);
+		ra_vr_ppc_to_host[vr_num] = host;
+		ra_vr_host_to_ppc[slot] = vr_num;
+		ra_vr_dirty[slot] = false;
+	}
+	ra_vr_lru[host - RA_VR_FIRST_REG] = ++ra_vr_clock;
+	emit_mov_q(qd, host);
+}
+
+/* Store ARM64 Q register into VR[n]. See the ev_mixed byte-order note on
+ * emit_load_vr — a systematic fix would REV32.16B here before the STR Q. */
+static void emit_store_vr(int qs, int vr_num) {
+	if (!jit_vr_ra_enabled()) {
+		emit_store_vr_raw(qs, vr_num);
+		return;
+	}
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host < 0) {
+		int slot = -1;
+		for (int i = 0; i < RA_VR_NUM_REGS; i++)
+			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
+		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
+		host = RA_VR_FIRST_REG + slot;
+		ra_vr_ppc_to_host[vr_num] = host;
+		ra_vr_host_to_ppc[slot] = vr_num;
+	}
+	int slot = host - RA_VR_FIRST_REG;
+	ra_vr_dirty[slot] = true;
+	ra_vr_lru[slot] = ++ra_vr_clock;
+	emit_mov_q(host, qs);
 }
 
 static void lazy_flush_cr0(void);
@@ -6974,6 +7902,7 @@ static void lazy_flush_cr0(void);
  * preserve every CR field other than CR6. */
 static void emit_record_cr6_from_vr(uint32_t vr_num)
 {
+	ra_vr_flush_reg((int)vr_num);
 	lazy_flush_cr0();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VR(vr_num));
 	a64_mov_reg(RTMP2, RTMP0); /* RTMP0 = OR; RTMP2 = AND */
@@ -7009,6 +7938,7 @@ static void emit_record_cr6_from_vr(uint32_t vr_num)
  * aligned guest EA and is advanced by four after each word. */
 static void emit_lvx_words(int vd)
 {
+	ra_vr_flush_and_invalidate(vd);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		/* LVX masks EA with ~15u before lane iteration, so every 4-byte lane
 		 * is 4-byte aligned and cannot straddle 2^32. Emit unguarded here
@@ -7361,6 +8291,7 @@ static bool jit_compile_cache_available(size_t *available)
 
 static void emit_stvx_words(int vs)
 {
+	ra_vr_flush_reg(vs);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(vs) + lane * 4);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV W1,W1: PPC word -> raw LE */
@@ -7406,6 +8337,7 @@ static inline void emit_guest_word_store(int value, int ea, unsigned lane = 0,
 }
 static void emit_lve_element(int vd, uint32_t width)
 {
+	ra_vr_flush_and_invalidate(vd);
 	const uint32_t vr_off = PPCR_VR(vd);
 	if (width == 1) {
 		emit_guest_ldrb(RTMP1, RTMP0);
@@ -7429,6 +8361,7 @@ static void emit_lve_element(int vd, uint32_t width)
 
 static void emit_stve_element(int vs, uint32_t width)
 {
+	ra_vr_flush_reg(vs);
 	const uint32_t vr_off = PPCR_VR(vs);
 	emit32(0x12000C02); /* AND W2, W0, #15 (aligned -> ea&15 / ea&14 / ea&12) */
 	if (width == 1) {
@@ -7688,6 +8621,163 @@ static void emit_vmsumuhm(int va, int vb, int vc, int vd)
 	emit_store_vr(3, vd);
 }
 
+/* Set sticky guest VSCR[SAT] (bit 0) iff any lane in v3 is non-zero.
+ * Preserves VSCR[NJ], reserved VSCR bits, and ARM64 NZCV (lazy CR0).
+ * Host FPSR.QC is sticky across guest instructions and is not a guest flag. */
+static void emit_vscr_set_sat_if_v3_nonzero(void)
+{
+	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
+	emit32(0x1E260060); /* FMOV   w0, s3 (RTMP0) */
+	uint32_t *skip_sat = jit_code_ptr;
+	emit32(0x34000000 | RTMP0); /* CBZ w0, done (patched below; preserves NZCV) */
+	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
+	emit32(0x32000021); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
+	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+}
+
+/* v2 holds the clamped result and v3 the same result with wrapping lanes.
+ * A difference sets sticky guest VSCR[SAT], preserving NJ and lazy CR0. */
+static void emit_store_vr_with_sat(int vd)
+{
+	emit_store_vr(2, vd);
+	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* Raw VR storage permutes halfword lanes equally in all operands. A
+ * lane-wise operation can use that order directly, including the result. */
+static void emit_vsat_halfword(int va, int vb, int vd, bool subtract)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(subtract ? 0x4E612C02u : 0x4E610C02u); /* SQSUB/SQADD v2.8H, v0.8H, v1.8H */
+	emit32(subtract ? 0x6E618403u : 0x4E618403u); /* SUB/ADD     v3.8H, v0.8H, v1.8H */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vmhaddshs (round=false, SSHR #15) and vmhraddshs (round=true, SRSHR #15):
+ * extract high product bits before adding vC, then saturate only the final
+ * result. In particular -32768 * -32768 extracts to +32768, which vC may bring
+ * back into range without setting SAT. The raw halfword permutation is identical
+ * across all three operands and the result. */
+static void emit_vmhaddshs(int va, int vb, int vc, int vd, bool round)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit_load_vr(2, vc);
+	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
+	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
+	emit32(round ? 0x4F312463u : 0x4F310463u); /* SRSHR/SSHR v3.4S, v3.4S, #15 */
+	emit32(round ? 0x4F312484u : 0x4F310484u); /* SRSHR/SSHR v4.4S, v4.4S, #15 */
+	emit32(0x0E621063); /* SADDW   v3.4S, v3.4S, v2.4H */
+	emit32(0x4E621084); /* SADDW2  v4.4S, v4.4S, v2.8H */
+	emit32(0x0E614862); /* SQXTN   v2.4H, v3.4S */
+	emit32(0x4E614882); /* SQXTN2  v2.8H, v4.4S */
+	emit32(0x0E612863); /* XTN     v3.4H, v3.4S */
+	emit32(0x4E612883); /* XTN2    v3.8H, v4.4S */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vmsumshs (VA 4/41): each 32-bit lane sums two signed 16x16 products plus vC.w[i]
+ * in exact signed 64-bit arithmetic before clamping to int32 and recording sticky
+ * VSCR[SAT]. Two products alone can reach +2^31 ((-32768)^2 * 2), so 64-bit
+ * accumulation is mandatory; the exact range [-4.29e9, +4.29e9] stays well within
+ * 2^32 of int32 bounds, so SQXTN == XTN iff no clamp occurred. Raw ev_mixed swaps
+ * halfword pairs identically in vA and vB and pair addition commutes (no REV32). */
+static void emit_vmsumshs(int va, int vb, int vc, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit_load_vr(2, vc);
+	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
+	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
+	emit32(0x4EA02863); /* SADDLP  v3.2D, v3.4S */
+	emit32(0x4EA02884); /* SADDLP  v4.2D, v4.4S */
+	emit32(0x0EA21063); /* SADDW   v3.2D, v3.2D, v2.2S */
+	emit32(0x4EA21084); /* SADDW2  v4.2D, v4.2D, v2.4S */
+	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
+	emit32(0x4EA14882); /* SQXTN2  v2.4S, v4.2D */
+	emit32(0x0EA12863); /* XTN     v3.2S, v3.2D */
+	emit32(0x4EA12883); /* XTN2    v3.4S, v4.2D */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vpkshus (VX 4/270): pack signed 16-bit halfwords of vA||vB to unsigned bytes
+ * clamped to [0, 255]. An int16 is in [0, 255] iff (x & 0xFF00) == 0, so SAT
+ * triggers iff USHR.8H(vA | vB, #8) != 0 (avoids XTN+EOR false negatives on
+ * +511 and -256). REV32.8H normalizes ev_mixed halfwords to PPC order before
+ * SQXTUN/SQXTUN2, and REV32.16B restores ev_mixed byte layout. */
+static void emit_vpkshus(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x6E600800); /* REV32   v0.8H, v0.8H */
+	emit32(0x6E600821); /* REV32   v1.8H, v1.8H */
+	emit32(0x2E212802); /* SQXTUN  v2.8B, v0.8H */
+	emit32(0x6E212822); /* SQXTUN2 v2.16B, v1.8H */
+	emit32(0x6E200842); /* REV32   v2.16B, v2.16B */
+	emit_store_vr(2, vd);
+	emit32(0x4EA11C03); /* ORR     v3.16B, v0.16B, v1.16B */
+	emit32(0x6F180463); /* USHR    v3.8H, v3.8H, #8 */
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* vpkswss (VX 4/462): pack signed 32-bit words of vA||vB to signed halfwords
+ * clamped to [-32768, 32767]. Word order is already natural in ev_mixed; SAT is
+ * exact by sign-extending the clamped halfwords back to int32 (before REV32.8H)
+ * and XORing with the original inputs (avoids XTN+EOR false negatives on
+ * 0x00017FFF / 0xFFFE8000). */
+static void emit_vpkswss(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x0E614802); /* SQXTN   v2.4H, v0.4S */
+	emit32(0x4E614822); /* SQXTN2  v2.8H, v1.4S */
+	emit32(0x0F10A443); /* SXTL    v3.4S, v2.4H */
+	emit32(0x4F10A444); /* SXTL2   v4.4S, v2.8H */
+	emit32(0x6E201C63); /* EOR     v3.16B, v3.16B, v0.16B */
+	emit32(0x6E211C84); /* EOR     v4.16B, v4.16B, v1.16B */
+	emit32(0x4EA41C63); /* ORR     v3.16B, v3.16B, v4.16B */
+	emit32(0x6E600842); /* REV32   v2.8H, v2.8H */
+	emit_store_vr(2, vd);
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* vsum4shs (VX 4/1608): each 32-bit lane sums two signed halfwords of vA plus
+ * signed word vB.w[i], clamping to int32 with sticky VSCR[SAT]. The halfword
+ * pair sum is in [-65536, +65534] (commutative within each word, no REV32), so
+ * SQADD.4S != ADD.4S is exact for saturation. */
+static void emit_vsum4shs(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x4E602800); /* SADDLP  v0.4S, v0.8H */
+	emit32(0x4EA10C02); /* SQADD   v2.4S, v0.4S, v1.4S */
+	emit32(0x4EA18403); /* ADD     v3.4S, v0.4S, v1.4S */
+	emit_store_vr_with_sat(vd);
+}
+
+/* vsum2sws (VX 4/1672): vD = {0, sat32(vA.w[0]+vA.w[1]+vB.w[1]), 0,
+ * sat32(vA.w[2]+vA.w[3]+vB.w[3])}. Accumulates in signed 64-bit so intermediate
+ * cancellation never falsely saturates; detects SAT via SXTL.2D+EOR because
+ * 3 * INT32_MIN wraps XTN to INT32_MIN (false negative with XTN+EOR). */
+static void emit_vsum2sws(int va, int vb, int vd)
+{
+	emit_load_vr(0, va);
+	emit_load_vr(1, vb);
+	emit32(0x4EA02803); /* SADDLP  v3.2D, v0.4S */
+	emit32(0x4E815821); /* UZP2    v1.4S, v1.4S, v1.4S */
+	emit32(0x0EA11063); /* SADDW   v3.2D, v3.2D, v1.2S */
+	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
+	emit32(0x0F20A444); /* SXTL    v4.2D, v2.2S */
+	emit32(0x6E231C83); /* EOR     v3.16B, v4.16B, v3.16B */
+	emit32(0x4F000400); /* MOVI    v0.4S, #0 */
+	emit32(0x4E823802); /* ZIP1    v2.4S, v0.4S, v2.4S */
+	emit_store_vr(2, vd);
+	emit_vscr_set_sat_if_v3_nonzero();
+}
+
 /* #3239 Phase 2A: vsum4ubs vD, vA, vB (VX 4/1544, ALTIVECPEM Rev. 3 p. 6-170).
  *
  * WHY (technical): Each 32-bit lane i sums the four unsigned bytes of vA.w[i]
@@ -7715,16 +8805,7 @@ static void emit_vsum4ubs(int va, int vb, int vd)
 	emit32(0x6E602800); /* UADDLP v0.4S, v0.8H  (4-byte unsigned sums in [0..1020]) */
 	emit32(0x6EA10C02); /* UQADD  v2.4S, v0.4S, v1.4S (clamped result) */
 	emit32(0x4EA18403); /* ADD    v3.4S, v0.4S, v1.4S (wrapping comparison) */
-	emit_store_vr(2, vd);
-	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
-	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
-	emit32(0x1E260060); /* FMOV   w0, s3 (RTMP0) */
-	uint32_t *skip_sat = jit_code_ptr;
-	emit32(0x34000000 | RTMP0); /* CBZ w0, done (patched below; preserves NZCV) */
-	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	emit32(0x32000021); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
-	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+	emit_store_vr_with_sat(vd);
 }
 
 /* #3239 Phase 2A: vsumsws vD, vA, vB (VX 4/1928, ALTIVECPEM Rev. 3 p. 6-166).
@@ -7877,7 +8958,7 @@ static void emit_vfp_nj_flush(int vreg, int vmask01, int vtmp)
 }
 
 /* #3239 Phase 2D: binary vector-FP ops (vaddfp 4/10, vsubfp 4/74, vmaxfp
- * 4/1034, vminfp 4/1098, vcmpgefp 4/454).
+ * 4/1034, vminfp 4/1098, vcmpgefp 4/454, vcmpgtfp 4/710).
  *
  * WHY (technical): Preserves exact ALTIVECPEM Rev. 3 semantics:
  *   1. VSCR[NJ] (bit 16 at PPCR_VSCR=1304) flushes denormal inputs before the
@@ -7907,7 +8988,7 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 	emit_vfp_nj_flush(1, 5, 4);
 	*skip_nj_in = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_in) << 5) | RTMP0;
 
-	emit32(op_v2_v0_v1); /* FADD/FSUB/FMAX/FMIN/FCMGE v2.4S, v0.4S, v1.4S */
+	emit32(op_v2_v0_v1); /* Arithmetic or ordered comparison into v2.4S */
 
 	if (flush_result) {
 		uint32_t *skip_nj_out = jit_code_ptr;
@@ -7930,6 +9011,25 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 	}
 }
 
+static void emit_vrsqrtefp(int vb, int vd)
+{
+	emit_load_vr(0, vb);
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
+	uint32_t *skip_nj = jit_code_ptr;
+	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj (preserves NZCV) */
+	emit32(0x4F006425u);        /* MOVI v5.4S, #0x01, LSL #24 */
+	emit_vfp_nj_flush(0, 5, 4);
+	*skip_nj = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj) << 5) | RTMP0;
+
+	// Match op_vrsqrtefp's float sqrt intermediate and float division.
+	// Even the largest finite positive input yields a normal reciprocal
+	// (at least 2^-64), so NJ cannot change the result of these two steps.
+	emit32(0x6EA1F801u); /* FSQRT v1.4S, v0.4S */
+	emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
+	emit32(0x6E21FC41u); /* FDIV  v1.4S, v2.4S, v1.4S */
+	emit_store_vr(1, vd);
+}
+
 /* #3239 Phase 2D: vmaddfp vD, vA, vB, vC (VA 4/46, ALTIVECPEM Rev. 3 p. 6-71).
  *
  * WHY (technical): Computes RndToNearFP32(vA * vC + vB) in a single fused
@@ -7943,8 +9043,13 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
  * WHY (plain): vmaddfp (~5.61M hits) was the #1 remaining AltiVec fallback on
  * Photoshop 7.0.1.
  *
+ * The vnmsubfp form (VA 4/47, p. 6-109) shares the NJ and input-NaN
+ * handling. Its arithmetic rounds (A*C)-B once, then flips the sign.
+ * Host rounding follows the C++ interpreter's fmaf, including scalar FPSCR
+ * changes inherited by both routes. The manual specifies nearest rounding.
+ *
  * Encodings verified with Apple clang/objdump. Scratch v0-v7, RTMP0. */
-static void emit_vmaddfp(int va, int vb, int vc, int vd)
+static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtract)
 {
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
@@ -7958,8 +9063,22 @@ static void emit_vmaddfp(int va, int vb, int vc, int vd)
 	emit_vfp_nj_flush(2, 5, 4);
 	*skip_nj_in = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_in) << 5) | RTMP0;
 
-	emit32(0x4EA11C23u); /* MOV   v3.16B, v1.16B (seed accumulator with vB) */
-	emit32(0x4E22CC03u); /* FMLA  v3.4S, v0.4S, v2.4S (v3 = FMA(vA, vC, vB)) */
+	if (negative_subtract)
+		emit32(0x6EA0F823u); /* FNEG  v3.4S, v1.4S (seed accumulator with -vB) */
+	else
+		emit32(0x4EA11C23u); /* MOV   v3.16B, v1.16B (seed accumulator with vB) */
+	emit32(0x4E22CC03u); /* FMLA  v3.4S, v0.4S, v2.4S */
+
+	if (negative_subtract) {
+		// Inverting after rounding preserves -0 for exact cancellation.
+		emit32(0x6EA0F863u); /* FNEG  v3.4S, v3.4S */
+		// An invalid operation without input NaNs yields the positive default
+		// QNaN. The input NaN selection below takes priority over this value.
+		emit32(0x4E23E464u); /* FCMEQ v4.4S, v3.4S, v3.4S (~isnan(result)) */
+		emit32(0x4F0367E6u); /* MOVI  v6.4S, #0x7f, LSL #24 */
+		emit32(0x4F065406u); /* ORR   v6.4S, #0xc0, LSL #16 (0x7fc00000) */
+		emit32(0x6EE41CC3u); /* BIF   v3.16B, v6.16B, v4.16B */
+	}
 
 	uint32_t *skip_nj_out = jit_code_ptr;
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_out (v5 still holds 0x01000000 if NJ=1) */
@@ -8161,22 +9280,23 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
     int taken=1,bool pc_published=true,uint32_t unpublished_target=0)
 {
     // The raw BTB chain path still uses RTMP2 after the callback. Preserve
-    // all caller-saved scratch GPRs, NZCV and the live FP allocator Q16-Q23.
+    // all caller-saved scratch GPRs, NZCV and the live FP/VR allocators Q16-Q31.
     // ra_fp_flush_all stores dirty values but retains mappings and dirty bits:
-    // later use/reflush must not read callback-clobbered V16-V23 values.
+    // later use/reflush must not read callback-clobbered V16-V31 values.
     // Every pair keeps the native stack 16-byte aligned.
     for (unsigned r=0;r<18;r+=2) a64_stp_pre(r,r+1,A64_SP,-16);
     a64_stp_pre(18,A64_LR,A64_SP,-16);
     emit32(0xD53B4200u | 9u); // MRS x9,NZCV after preserving original x9.
     a64_stp_pre(9,31,A64_SP,-16);
-    for (unsigned q=16;q<24;q+=2)
+    for (unsigned q=16;q<32;q+=2)
         emit32(0xAD800000u | (0x7eu<<15) | ((q+1)<<10) | (31u<<5) | q); // STP Qq,Qq+1,[SP,#-32]!
     if (!begin) {
         if (pc_published) a64_ldr_w_imm(2,RSTATE,PPCR_PC);
         else emit_load_imm32(2,(int32_t)(unpublished_target?unpublished_target:site+4));
-        // -1 consumes the native BCLR selector saved above in original x0;
+        // -1 consumes the native BCLR selector saved above in original x0
+        // (10 GPR/NZCV pairs = 160 B + 8 Q pairs = 256 B -> offset 416);
         // constants name the actual direct taken/not-taken code arm.
-        if (taken<0) a64_ldr_w_imm(3,A64_SP,288);
+        if (taken<0) a64_ldr_w_imm(3,A64_SP,416);
         else emit_load_imm32(3,taken);
         emit_load_imm32(4,pc_published?1:0);
     }
@@ -8185,7 +9305,7 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
         (uintptr_t)&ns_passive_caller_native_complete;
     emit_load_imm64(16,(uint64_t)callback);
     a64_blr(16);
-    for (int q=22;q>=16;q-=2)
+    for (int q=30;q>=16;q-=2)
         emit32(0xACC00000u | (2u<<15) | ((q+1)<<10) | (31u<<5) | q); // LDP Qq,Qq+1,[SP],#32
     a64_ldp_post(9,31,A64_SP,16);
     emit32(0xD51B4200u | 9u); // MSR NZCV,x9 before restoring original x9.
@@ -9505,6 +10625,12 @@ static uint64_t s_ilk_ram_sites = 0;
 static uint64_t &s_ilk_ram_hits_ir0 = s_jit_bc_front_block.ram_hits_ir0;   /* #3218: IR=0 arm hits (not in hits=) */
 static uint64_t s_ilk_ram_miss[JIT_ILK_RAM_MISS_COUNT];
 static uint64_t s_ilk_ram_refused[JIT_ILK_RAM_REFUSE_COUNT];
+/* Taken even-CTR bcctr to RAM targets through the same validated RAM stub
+ * (NS_JIT_JUMP_CACHE_RAM_BCCTR, default ON; =0 is the rollback). */
+#define JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT 1
+static int s_ilk_ram_bcctr_enabled = -1;
+static uint64_t s_ilk_ram_sites_bcctr = 0;
+static uint64_t s_ilk_ram_bcctr_refused[JIT_ILK_RAM_REFUSE_COUNT];
 static uint32_t *s_ilk_ram_stub = NULL;          /* NULL = no stub in this cache generation */
 static uint64_t s_ilk_ram_stub_words = 0;
 static bool s_ilk_ram_stub_selfcheck_failed = false;
@@ -9606,6 +10732,34 @@ static inline bool jit_indirect_lookup_ram_tgt_enabled(void)
 		        JIT_JUMP_CACHE_RAM_DEFAULT);
 	}
 	return s_ilk_ram_enabled >= 1;
+}
+static inline bool jit_indirect_lookup_ram_bcctr_enabled(void)
+{
+	if (__builtin_expect(s_ilk_ram_bcctr_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_JUMP_CACHE_RAM_BCCTR");
+		s_ilk_ram_bcctr_enabled = JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT;
+		if (e && strcmp(e, "1") == 0)
+			s_ilk_ram_bcctr_enabled = 1;
+		else if (e && strcmp(e, "0") == 0)
+			s_ilk_ram_bcctr_enabled = 0;
+		else if (e && *e)
+			fprintf(stderr, "[JIT-ILOOKUP-RAM] ignoring NS_JIT_JUMP_CACHE_RAM_BCCTR='%s' (expected 0 or 1; "
+			        "default %d)\n", e, JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT);
+		const bool ram_on = jit_indirect_lookup_ram_tgt_enabled();
+		const bool nk_copy = jit_ilk_ram_nk_copy_refused();
+		const int effective = s_ilk_ram_bcctr_enabled == 1 && ram_on && jit_indirect_lookup_enabled() &&
+		                      jit_bc_front_enabled && !nk_copy;
+		const char *why = s_ilk_ram_bcctr_enabled != 1 ? ""
+		                : !ram_on ? " refused=ram_off"
+		                : !jit_indirect_lookup_enabled() ? " refused=jump_cache_off"
+		                : !jit_bc_front_enabled ? " refused=front_off"
+		                : nk_copy ? " refused=nk_copy_access" : "";
+		fprintf(stderr, "[JIT-ILOOKUP-RAM] ram_bcctr=%d%s (NS_JIT_JUMP_CACHE_RAM_BCCTR=%d default %d: "
+		        "taken even-CTR bcctr to RAM targets through the validated RAM stub; 1 = on, 0 = off; "
+		        "needs ram_tgt=1)\n",
+		        effective, why, s_ilk_ram_bcctr_enabled, JIT_JUMP_CACHE_RAM_BCCTR_DEFAULT);
+	}
+	return s_ilk_ram_bcctr_enabled == 1;
 }
 /* ---- #3218 RAM jump cache stage 2: the IR=0 arm (NS_JIT_JUMP_CACHE_RAM_IR0) --------------------
  * Design and evidence: docs/planning/2026-11-20-RAM-JUMP-CACHE-STAGE-2.md.  The switch is latched at
@@ -9831,7 +10985,7 @@ static_assert(offsetof(jit_bc_entry, pc) % 4 == 0 && offsetof(jit_bc_entry, pc) 
               sizeof(((jit_bc_entry *)0)->pc) == 4 && sizeof(((jit_bc_entry *)0)->xl_key) == 4,
               "the RAM stub loads pc/xl_key with scaled 32-bit LDR and complete with LDRB");
 static_assert(sizeof(jit_bc_front[0]) == 8, "the RAM stub indexes jit_bc_front with LSL #3");
-static_assert(JIT_BC_FRONT_SLOTS == 16384, "the RAM stub's UBFX width is 14 bits");
+static_assert(JIT_BC_FRONT_SLOTS == 65536, "the RAM stub's UBFX width is 16 bits");
 /* Lay the stub at jit_cache_wp (code-cache start, after the MMIO thunk) and advance the write
  * pointer.  Called at JIT init and after every full reset (jit_cache_full_reset), which is the
  * only place that rewinds jit_cache_wp; a metadata-only rollover keeps the bytes, so the stub
@@ -9852,6 +11006,7 @@ static void emit_ilk_ram_stub(void)
 		if (s_ilk_ram_ir0_why == 0)
 			s_ilk_ram_ir0_why = 3;   /* no_stub */
 		jit_ilk_ram_ir0_policy(false, s_ilk_ram_ir0_why);
+		(void)jit_indirect_lookup_ram_bcctr_enabled();
 		return;
 	}
 	JitIlkRamMemoDecode md = jit_ilk_ram_memo_decode();
@@ -9952,10 +11107,10 @@ static void emit_ilk_ram_stub(void)
 	 * and hit counter (w17 = the key the arm requires).  `base` 0 = the IR=1 (stage-1) reasons; the
 	 * IR=0 copy's reasons and checks are the stage-1 front ones moved by a fixed distance. */
 	auto emit_front_and_hit = [&](int r_off, int c_off, uint64_t *hits, uint32_t verify_arm) {
-		/* front slot: jit_bc_front[((t >> 2) ^ (t >> 16)) & 16383] (jit_bc_front_index) */
+		/* front slot: jit_bc_front[((t >> 2) ^ (t >> 18)) & 65535] (jit_bc_front_index) */
 		emit32(0x53007C00u | (JIT_BC_FRONT_SHIFT_LO << 16) | (RTMP2 << 5) | RTMP0);   /* LSR w0, w2, #2 */
-		emit32(0x4A400000u | (RTMP2 << 16) | (JIT_BC_FRONT_SHIFT_HI << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #16 */
-		emit32(0x53000000u | ((uint32_t)(__builtin_ctz(JIT_BC_FRONT_SLOTS) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#14 */
+		emit32(0x4A400000u | (RTMP2 << 16) | (JIT_BC_FRONT_SHIFT_HI << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #18 */
+		emit32(0x53000000u | ((uint32_t)(__builtin_ctz(JIT_BC_FRONT_SLOTS) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#16 */
 		/* #3174: the slot array's address goes to x16 (free here: the memo entry pointer's last use
 		 * was the key load above, and the IR=0 arm never set it) so it survives to the hit count,
 		 * which then reaches s_ilk_ram_hits[_ir0] in front of the array (emit_ilk_hit_count). */
@@ -10117,6 +11272,152 @@ static void emit_ilk_ram_stub(void)
 	s_ilk_ram_stub = stub;
 	s_ilk_ram_ir0_laid = ir0;
 	jit_ilk_ram_ir0_policy(ir0, s_ilk_ram_ir0_why);
+	(void)jit_indirect_lookup_ram_bcctr_enabled();
+}
+static_assert(sizeof(ns_edp_redirect_count[0]) == 16,
+              "s_xl_legacy_stub indexes ns_edp_redirect_count with LSL #4");
+static void emit_xl_legacy_load_global(int rd, const void *addr)
+{
+	const uintptr_t target = (uintptr_t)addr;
+	const int64_t page_delta = (int64_t)(target >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+	if (page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+		const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+		emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | (uint32_t)rd); /* ADRP Xrd,page */
+		const uint32_t pageoff = (uint32_t)(target & 0xfffu);
+		if (pageoff != 0)
+			emit32(0x91000000u | (pageoff << 10) | ((uint32_t)rd << 5) | (uint32_t)rd); /* ADD Xrd,Xrd,#off */
+	} else {
+		emit_load_imm64(rd, (uint64_t)target);
+	}
+}
+/* Lay the shared out-of-line legacy base-selection stub at jit_cache_wp (code-cache start,
+ * right after emit_ilk_ram_stub).  Pure AArch64 leaf stub: uses only X9/X10/X11/X16/X17,
+ * restores NZCV from X9, and returns X10 = selected base (no C call except the fatal
+ * [[noreturn]] ns_edp_stage6_reject_span). */
+static void emit_xl_legacy_stub(void)
+{
+	s_xl_legacy_stub = NULL;
+	s_xl_legacy_stub_words = 0;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 768)
+		return;
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto off14 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x3fffu) << 5;
+	};
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+
+	/* 1. VM shadow selection (exact match to emit_shadow_base inline predicate). */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_active_flag);
+	emit32(0xB9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR W11,[X11] */
+	uint32_t *inactive = jit_code_ptr; emit32(0);                              /* CBZ W11,fallback */
+	emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP); /* LDR W11,[RSTATE,#MSR] */
+	uint32_t *dr0 = jit_code_ptr; emit32(0);                                   /* TBZ W11,#4,fallback */
+	emit32(0x12001C00u | (17u << 5) | RSHADOW_BASE);                           /* AND W10,W17,#0xff (width) */
+	emit32(0x8B000000u | (RSHADOW_BASE << 16) | (16u << 5) | RSHADOW_BASE);    /* ADD X10,X16,X10 (ea+w) */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_geometry);
+	emit32(0xB9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR W11,[geom+0] (ea) */
+	emit32(0xEB00001Fu | (RSHADOW_TMP << 16) | (RSHADOW_BASE << 5));           /* CMP X10,X11 */
+	uint32_t *below = jit_code_ptr; emit32(0);                                 /* B.LS fallback */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_vm_shadow_geometry);
+	emit32(0xB9400000u | (3u << 10) | (RSHADOW_TMP << 5) | RSHADOW_TMP);       /* LDR W11,[geom+12] (union_end) */
+	emit32(0x6B00001Fu | (RSHADOW_TMP << 16) | (16u << 5));                    /* CMP W16,W11 */
+	uint32_t *above = jit_code_ptr; emit32(0);                                 /* B.HS fallback */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_natmem_emu_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_BASE);                   /* LDR X10,[X11] */
+	uint32_t *selected = jit_code_ptr; emit32(0);                              /* B after_shadow */
+
+	uint32_t *fallback = jit_code_ptr;
+	emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                     /* MOV X10,X19 */
+
+	/* 1b. S1a low-memory view (when bit 12 of W17 is set; exact match to emit_shadow_base). */
+	uint32_t *after_shadow = jit_code_ptr;
+	uint32_t *s1_off = jit_code_ptr; emit32(0);                                /* TBZ W17,#12,after_s1 */
+	emit_load_imm32(RSHADOW_TMP, (int32_t)s1::LOW_END);
+	emit32(0x6B00001Fu | (RSHADOW_TMP << 16) | (16u << 5));                    /* CMP W16,W11 */
+	uint32_t *s1_high = jit_code_ptr; emit32(0);                               /* B.HS after_s1 */
+	emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP); /* LDR W11,[RSTATE,#MSR] */
+	uint32_t *s1_dr0 = jit_code_ptr; emit32(0);                                /* TBZ W11,#4,s1_phys */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_m18_natmem_emu_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_BASE);                   /* LDR X10,[X11] */
+	uint32_t *s1_alias_done = jit_code_ptr; emit32(0);                         /* B after_s1 */
+	uint32_t *s1_phys = jit_code_ptr;
+	emit_load_imm64(RSHADOW_BASE, (uint64_t)JIT_MEM_BASE);
+
+	/* 2. W-J EDP redirect + Stage 6 edge-crossing reject (when bit 10 of W17 is set). */
+	uint32_t *after_s1 = jit_code_ptr;
+	uint32_t *edp_off = jit_code_ptr; emit32(0);                               /* TBZ W17,#10,done_restore */
+	emit_load_imm32(RSHADOW_TMP, (int32_t)NS_EDP_REDIRECT_FORGE_EDP);
+	emit32(0x4B000000u | (RSHADOW_TMP << 16) | (16u << 5) | RSHADOW_TMP);      /* SUB W11,W16,W11 */
+	/* 64-bit unsigned (uint32_t)(ea - 0x68fff000) + width <= 0x1000 iff in [0, 0x1000 - width]. */
+	emit32(0x8B200000u | (17u << 16) | (RSHADOW_TMP << 5) | RSHADOW_TMP);      /* ADD X11,X11,W17,UXTB */
+	emit32(0xF140041Fu | (RSHADOW_TMP << 5));                                  /* CMP X11,#0x1000 */
+	uint32_t *edp_outside = jit_code_ptr; emit32(0);                           /* B.HI outside */
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_edp_redirect_jit_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR X11,[X11] */
+	uint32_t *edp_inactive = jit_code_ptr; emit32(0);                          /* CBZ X11,done_restore */
+	emit32(0xAA0003E0u | (RSHADOW_TMP << 16) | RSHADOW_BASE);                  /* MOV X10,X11 */
+	emit32(0xD51B4200u | RSHADOW_NZCV);                                        /* MSR NZCV,X9 */
+	emit32(0x53082400u | (17u << 5) | 17u);                                    /* UBFX W17,W17,#8,#2 (lane) */
+	emit_xl_legacy_load_global(RSHADOW_TMP,
+	        (const void *)&ns_edp_redirect_count[NS_EDP_REDIRECT_W_J_LEGACY_NATMEM][0]);
+	emit32(0x8B000000u | (17u << 16) | (4u << 10) | (RSHADOW_TMP << 5) | RSHADOW_TMP); /* ADD X11,X11,X17,LSL #4 */
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_NZCV);                   /* LDR X9,[X11] */
+	emit32(0x91000400u | (RSHADOW_NZCV << 5) | RSHADOW_NZCV);                  /* ADD X9,X9,#1 */
+	emit32(0xF9000000u | (RSHADOW_TMP << 5) | RSHADOW_NZCV);                   /* STR X9,[X11] */
+	a64_ret();
+
+	/* outside: Stage 6 edge-crossing check (exact match to emit_stage6_edp_edge_tail). */
+	uint32_t *outside = jit_code_ptr;
+	uint32_t *no_stage6 = jit_code_ptr; emit32(0);                             /* TBZ W17,#11,done_restore */
+	emit32(0x12001C00u | (17u << 5) | 17u);                                    /* AND W17,W17,#0xff (width) */
+	emit32(0x51000400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* SUB W11,W11,#1 */
+	emit32(0x7140041Fu | (RSHADOW_TMP << 5));                                  /* CMP W11,#0x1000 */
+	uint32_t *lower_edge = jit_code_ptr; emit32(0);                            /* B.CC edp_reject */
+	emit32(0x51400400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* SUB W11,W11,#0x1000 */
+	emit32(0x11000400u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* ADD W11,W11,#1 */
+	emit32(0x6B00001Fu | (17u << 16) | (RSHADOW_TMP << 5));                    /* CMP W11,W17 */
+	uint32_t *not_crossing = jit_code_ptr; emit32(0);                          /* B.CS done_restore */
+	uint32_t *edp_reject = jit_code_ptr;
+	emit_xl_legacy_load_global(RSHADOW_TMP, (const void *)&ns_edp_redirect_jit_base);
+	emit32(0xF9400000u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                    /* LDR X11,[X11] */
+	uint32_t *reject_inactive = jit_code_ptr; emit32(0);                       /* CBZ X11,done_restore */
+	emit32(0x2A0003E0u | (16u << 16) | 0u);                                    /* MOV W0,W16 (ea) */
+	emit32(0x2A0003E0u | (17u << 16) | 1u);                                    /* MOV W1,W17 (width) */
+	emit_load_imm64(RSHADOW_TMP, (uint64_t)(uintptr_t)&ns_edp_stage6_reject_span);
+	emit32(0xD63F0000u | (RSHADOW_TMP << 5));                                  /* BLR X11 (never returns) */
+
+	uint32_t *done_restore = jit_code_ptr;
+	emit32(0xD51B4200u | RSHADOW_NZCV);                                        /* MSR NZCV,X9 */
+	a64_ret();
+
+	*inactive        = 0x34000000u | off19(inactive, fallback) | RSHADOW_TMP;
+	*dr0             = 0x36000000u | (4u << 19) | off14(dr0, fallback) | RSHADOW_TMP;
+	*below           = 0x54000000u | off19(below, fallback) | A64_CC_LS;
+	*above           = 0x54000000u | off19(above, fallback) | A64_CC_CS;
+	*selected        = 0x14000000u | ((uint32_t)(after_shadow - selected) & 0x03ffffffu);
+	*s1_off          = 0x36000000u | (12u << 19) | off14(s1_off, after_s1) | 17u;
+	*s1_high         = 0x54000000u | off19(s1_high, after_s1) | A64_CC_CS;
+	*s1_dr0          = 0x36000000u | (4u << 19) | off14(s1_dr0, s1_phys) | RSHADOW_TMP;
+	*s1_alias_done   = 0x14000000u | ((uint32_t)(after_s1 - s1_alias_done) & 0x03ffffffu);
+	*edp_off         = 0x36000000u | (10u << 19) | off14(edp_off, done_restore) | 17u;
+	*edp_outside     = 0x54000000u | off19(edp_outside, outside) | A64_CC_HI;
+	*edp_inactive    = 0xB4000000u | off19(edp_inactive, done_restore) | RSHADOW_TMP;
+	*no_stage6       = 0x36000000u | (11u << 19) | off14(no_stage6, done_restore) | 17u;
+	*lower_edge      = 0x54000000u | off19(lower_edge, edp_reject) | A64_CC_CC;
+	*not_crossing    = 0x54000000u | off19(not_crossing, done_restore) | A64_CC_CS;
+	*reject_inactive = 0xB4000000u | off19(reject_inactive, done_restore) | RSHADOW_TMP;
+
+	s_xl_legacy_stub_words = (uint64_t)(jit_code_ptr - stub);
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF03u);
+	jit_cache_flush(stub, s_xl_legacy_stub_words * 4u);
+	jit_cache_end_write(stub, s_xl_legacy_stub_words * 4u);
+	s_xl_legacy_stub = stub;
 }
 /* Compile-time: may this stage-2 bclr site (already admitted by jit_indirect_lookup_site_ok)
  * call the RAM stub?  Counts one refusal reason per refused site. */
@@ -10139,9 +11440,30 @@ static bool jit_indirect_lookup_ram_tgt_site(void)
 	}
 	return true;
 }
+static bool jit_indirect_lookup_ram_bcctr_site(void)
+{
+	int why = -1;
+	if (!jit_indirect_lookup_ram_bcctr_enabled() || !jit_indirect_lookup_ram_tgt_enabled())
+		why = JIT_ILK_RAM_REFUSE_SWITCH;
+	else if (jit_ilk_ram_nk_copy_refused())
+		why = JIT_ILK_RAM_REFUSE_NK_COPY;
+	else if (!s_xl_jit_emit)
+		why = JIT_ILK_RAM_REFUSE_UNARMED;
+	else if (!jit_bc_front_enabled)
+		why = JIT_ILK_RAM_REFUSE_FRONT_OFF;
+	else if (!s_ilk_ram_stub)
+		why = JIT_ILK_RAM_REFUSE_NO_STUB;
+	if (why >= 0) {
+		++s_ilk_ram_bcctr_refused[why];
+		return false;
+	}
+	return true;
+}
 /* The site, at the stage-2 probe's miss_range.  Returns the CBZ placeholder the caller patches to
- * its range-miss counting code (the stub's miss); a hit leaves here. */
-static uint32_t *emit_ilk_ram_site(int charge)
+ * its range-miss counting code (the stub's miss); a hit leaves here.  For bcctrl (`lk`), LR = pc+4
+ * is written ONLY on the hit path (after CBZ x3, miss); on a miss or shadow-verify prediction, LR
+ * stays untouched so the bridge executes the whole instruction architecturally. */
+static uint32_t *emit_ilk_ram_site(uint32_t pc, bool lk, int charge, bool bcctr_site = false)
 {
 	const int64_t off = (int64_t)((uint8_t *)s_ilk_ram_stub - (uint8_t *)jit_code_ptr);
 	if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
@@ -10151,10 +11473,17 @@ static uint32_t *emit_ilk_ram_site(int charge)
 		emit32(0xD63F0200u);                                           /* BLR x16 */
 	}
 	uint32_t *to_miss = jit_code_ptr; emit32(0);                       /* CBZ x3, miss */
+	if (lk) {
+		emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
+	}
 	if (s_ilk_ram_test_drop != JIT_ILK_RAM_MUT_ICOUNT_HIT)
 		emit_icount_charge(charge);                                /* #1951: x16/x17 only */
 	emit32(0xD61F0000u | (RTMP3 << 5));                               /* BR x3 */
-	++s_ilk_ram_sites;
+	if (bcctr_site)
+		++s_ilk_ram_sites_bcctr;
+	else
+		++s_ilk_ram_sites;
 	return to_miss;
 }
 static uint64_t jit_ilk_ram_mask_misses(void) { return s_ilk_ram_miss[JIT_ILK_RAM_MISS_MASK]; }
@@ -10190,8 +11519,15 @@ static void jit_ilk_ram_report(const char *when)
 	for (int r = JIT_ILK_RAM_MISS_STAGE1_COUNT; r < JIT_ILK_RAM_MISS_COUNT && n > 0 && (size_t)n < sizeof buf; ++r)
 		n += snprintf(buf + n, sizeof buf - n, " miss_%s=%llu", s_ilk_ram_miss_name[r],
 		              (unsigned long long)s_ilk_ram_miss[r]);
-	fprintf(stderr, "%s ir0=%d ir0_refused=%s note=hits-are-not-in-READY-WORK-blocks-nor-JIT-ILOOKUP-hits\n", buf,
-	        (s_ilk_ram_stub && s_ilk_ram_ir0_laid) ? 1 : 0, s_ilk_ram_ir0_refuse_name[s_ilk_ram_ir0_why]);
+	n += snprintf(buf + n, sizeof buf - n, " ir0=%d ir0_refused=%s bcctr_armed=%d sites_bcctr=%llu",
+	              (s_ilk_ram_stub && s_ilk_ram_ir0_laid) ? 1 : 0, s_ilk_ram_ir0_refuse_name[s_ilk_ram_ir0_why],
+	              (s_ilk_ram_bcctr_enabled == 1 && s_ilk_ram_enabled >= 1 && s_ilk_enabled == 1 &&
+	               jit_bc_front_enabled && s_ilk_ram_nk_copy != 1) ? 1 : 0,
+	              (unsigned long long)s_ilk_ram_sites_bcctr);
+	for (int r = 0; r < JIT_ILK_RAM_REFUSE_COUNT && n > 0 && (size_t)n < sizeof buf; ++r)
+		n += snprintf(buf + n, sizeof buf - n, " bcctr_refused_%s=%llu", s_ilk_ram_refuse_name[r],
+		              (unsigned long long)s_ilk_ram_bcctr_refused[r]);
+	fprintf(stderr, "%s note=hits-are-not-in-READY-WORK-blocks-nor-JIT-ILOOKUP-hits\n", buf);
 	jit_ilkv_report(when);   /* #3218 review: only when an arm ran in verify mode */
 }
 #else
@@ -10239,7 +11575,7 @@ extern "C" void ppc_jit_aarch64_ilk_verify_note(uint32_t, int, const void *, int
  *    (`t.flat_chain`, #3493 Step 1), `s_direct_arena_chain_block.chain_table[]` stores direct
  *    `chain_code` pointers kept in step at all arena writers while leaving `jit_bc_entry` intact. */
 static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitIlkTable &t,
-                                    bool ram_tgt = false)
+                                    bool ram_tgt = false, bool ram_bcctr = false)
 {
 	const uint32_t span = t.span;
 	uint32_t *to_range, *to_mask, *to_flags, *to_tag[3] = { NULL, NULL, NULL };
@@ -10329,16 +11665,17 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	uint32_t *to_count[3];
 	uint32_t *miss_range = jit_code_ptr;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	/* #2927 C4 stage 4: a range miss first asks the RAM-target stub (see "TAKEN bclr to IR=1 RAM
-	 * targets" above); its miss joins the range-miss count below with w2 intact, so miss_range=
-	 * keeps meaning "range misses that took today's exit".  bclr sites only (lk is false there). */
-	if (ram_tgt && !lk) {
-		uint32_t *ram_miss = emit_ilk_ram_site(charge);
+	/* #2927 C4 stage 4 + RAM bcctr: a range miss first asks the RAM-target stub;
+	 * its miss joins the range-miss count below with w2 intact, so miss_range=
+	 * keeps meaning "range misses that took today's exit". */
+	if (ram_tgt) {
+		uint32_t *ram_miss = emit_ilk_ram_site(pc, lk, charge, ram_bcctr);
 		const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)ram_miss);
 		*ram_miss = 0xB4000000u | (((off >> 2) & 0x7FFFF) << 5) | RTMP3;   /* CBZ x3 */
 	}
 #else
 	(void)ram_tgt;
+	(void)ram_bcctr;
 #endif
 	a64_movz(RTMP1, JIT_ILK_MISS_RANGE, 0); to_count[0] = jit_code_ptr; emit32(0);
 	uint32_t *miss_mask = jit_code_ptr;
@@ -10381,16 +11718,19 @@ static void emit_indirect_lookup(uint32_t pc, bool lk, int charge, bool bclr_sit
 {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	const bool xl_ram_src = s_xl_jit_emit && pc < 0x50000000u;
-	/* #2927 C4 stage 4: bclr sites may also call the RAM-target stub (bcctr: out of scope). */
-	const bool ram_tgt = bclr_site && !lk && jit_indirect_lookup_ram_tgt_site();
+	/* #2927 C4 stage 4 + RAM bcctr: bclr and even-CTR bcctr sites may call the RAM-target stub. */
+	const bool ram_tgt = bclr_site ? (!lk && jit_indirect_lookup_ram_tgt_site())
+	                               : jit_indirect_lookup_ram_bcctr_site();
+	const bool ram_bcctr = !bclr_site;
 #else
 	const bool xl_ram_src = false;
 	const bool ram_tgt = false;
+	const bool ram_bcctr = false;
 	(void)bclr_site;
 #endif
 	const JitIlkTable rom = { 0x50000000u, jit_indirect_lookup_span(), &g_direct_rom[0],
 	                          xl_ram_src ? &s_ilk_hits_xl_ram : &s_ilk_hits, &s_ilk_miss[0], false };
-	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt);
+	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr);
 }
 /* Stage 3b: arena targets [0x68000000, 0x68100000) from an arena source (see the block above).
  * Stage 3c (`bcctr`): the same table and range, its own hit and miss words. */
@@ -11581,6 +12921,206 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
 	emit_bare_epilogue();
 }
 
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+static int xl_get_icount_pos(void)
+{
+	return jit_icount_pos;
+}
+/* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
+ * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
+ * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed)
+{
+	auto in_bl_margin = [](const uint32_t *stub) -> bool {
+		if (!stub) return false;
+		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
+		/* Leave 128 KiB margin inside +/-128 MiB for the block body + deferred cold tails. */
+		return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
+	};
+	if (cur_flushed && !ns_icount_armed() && ns_fptb_tag_bridge == 0 &&
+	    s_xl_ool_legacy_force_far == 0 &&
+	    in_bl_margin(s_xl_miss_tramp) &&
+	    in_bl_margin(s_xl_slow_exit_stub) &&
+	    in_bl_margin(s_xl_legacy_stub))
+		return arena_pin ? 160u : 144u;
+	return 384u;
+}
+static void emit_xl_miss_tramp(void)
+{
+	s_xl_miss_tramp = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 64)
+		return;
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+	emit_xl_legacy_load_global(RSHADOW_BASE, (const void *)&ns_xlate_jit_miss_stub);
+	emit32(0xD61F0000u | (RSHADOW_BASE << 5)); /* BR X10 */
+	const size_t bytes = (size_t)(jit_code_ptr - stub) * 4u;
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF04u);
+	jit_cache_flush(stub, bytes);
+	jit_cache_end_write(stub, bytes);
+	s_xl_miss_tramp = stub;
+}
+static void emit_xl_slow_exit_stub(void)
+{
+	s_xl_slow_exit_stub = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 128)
+		return;
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *stub = jit_code_ptr;
+	/* Input: W0 = op, W1 = cur_pc, X20 = RSTATE.  Used only when !ns_icount_armed()
+	 * and ns_fptb_tag_bridge == 0 (caller already flushed GPR/FPR/arena pins & restored NZCV). */
+	a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
+	emit_xl_legacy_load_global(16, (const void *)&ppc_jit_interp_one);
+	a64_blr(16);
+	a64_ldp_post(27, 28, A64_SP, 16);
+	a64_ldp_post(25, 26, A64_SP, 16);
+	a64_ldp_post(23, 24, A64_SP, 16);
+	a64_ldp_post(21, 22, A64_SP, 16);
+	a64_ldp_post(19, RSTATE, A64_SP, 16);
+	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+	a64_ret();
+	const size_t bytes = (size_t)(jit_code_ptr - stub) * 4u;
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(stub, jit_code_ptr, 0xFFFFFF05u);
+	jit_cache_flush(stub, bytes);
+	jit_cache_end_write(stub, bytes);
+	s_xl_slow_exit_stub = stub;
+}
+static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos)
+{
+	if (!cur_flushed) {
+		++s_xl_jit_sites_unflushed;
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_unflushed_stop);
+		emit32(0xD63F0200u); /* BLR X16 (never returns) */
+		emit_bare_epilogue();
+		return;
+	}
+	const bool fptb_tag = (__builtin_expect(ns_fptb_tag_bridge != 0, 0) &&
+	                       ns_fptb_op_is_fp8(cur_op, NULL, NULL, NULL));
+	if (ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
+		/* Account for up to 4 instructions (16 B) emitted before B s_xl_slow_exit_stub. */
+		if (off >= -(int64_t)0x07fffff0 && off < (int64_t)0x07fffff0) {
+			emit_load_imm32(RTMP0, (int32_t)cur_op);
+			emit_load_imm32(RTMP1, (int32_t)cur_pc);
+			const int64_t boff = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
+			emit32(0x14000000u | (((uint32_t)(boff >> 2)) & 0x03ffffffu)); /* B s_xl_slow_exit_stub */
+			++s_xl_hot_cold_slow_stub;
+			return;
+		}
+	}
+	const int saved_icount = jit_icount_pos;
+	if (icount_pos >= 0)
+		jit_icount_pos = icount_pos;
+	emit_inline_interp_call(cur_op, cur_pc);
+	jit_icount_pos = saved_icount;
+}
+static void emit_xl_cold_tails(void)
+{
+	if (s_xl_cold_count <= 0)
+		return;
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto emit_b_to = [](uint32_t *target) {
+		const int64_t off = (int64_t)((uint8_t *)target - (uint8_t *)jit_code_ptr);
+		if (off < -(int64_t)0x08000000 || off >= (int64_t)0x08000000)
+			abort();
+		emit32(0x14000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu));
+	};
+	const uint8_t r24_saved = gs_r24_save();
+	for (int idx = 0; idx < s_xl_cold_count; ++idx) {
+		const XlColdEntry &e = s_xl_cold[idx];
+		uint32_t *cold_start = jit_code_ptr;
+		gs_r24_set(e.r24_state);
+
+		/* cold_miss: */
+		uint32_t *miss = jit_code_ptr;
+		if (e.to_miss) {
+			const int64_t d = miss - e.to_miss;
+			if (d < -262144 || d >= 262144) abort();
+			if (e.miss_is_bne)
+				*e.to_miss = 0x54000001u | off19(e.to_miss, miss);       /* mutant: B.NE miss */
+			else
+				*e.to_miss = 0xB5000000u | off19(e.to_miss, miss) | 17u; /* CBNZ X17,miss */
+		}
+		emit32(0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
+		/* Block prologue already saved X29/X30 on the stack and X30 is never live in block
+		 * bodies (matches emit_inline_interp_call); SP is 16-byte aligned (6 STP pairs). */
+		emit32(0x2A0003E0u | ((uint32_t)e.ea_reg << 16) | 16u);                     /* MOV W16,Wea */
+		emit32(0x52800000u | ((e.width | (e.store ? 0x100u : 0u)) << 5) | 17u);     /* MOVZ W17,#flags */
+		emit_xl_miss_call();
+		emit32(0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
+		uint32_t *keep_beq = jit_code_ptr; emit32(0x54000000u);                     /* B.EQ legacy_body */
+		uint32_t *served_cbnz = jit_code_ptr; emit32(0);                            /* CBNZ X10,served */
+
+		/* slow exit: re-run this instruction in the interpreter */
+		if (e.arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
+			emit_arena_pin_flush(true);
+		else
+			gs_r24_set(GS_R24_MEM_X20);
+		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+		emit_xl_slow_exit_body(e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
+
+		/* served: */
+		uint32_t *served = jit_code_ptr;
+		gs_r24_set(e.r24_state);
+		*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
+		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+		emit_b_to(e.done_ptr);
+
+		/* Optional compact DR=0 keep arm (no NZCV touch) */
+		uint32_t *tbz_target = NULL;
+		if (e.dr0_compact && e.to_keep[0]) {
+			uint32_t *dr0c = jit_code_ptr;
+			emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                  /* MOV X10,X19 */
+			emit_b_to(e.done_ptr);
+			tbz_target = dr0c;
+		}
+
+		/* keep: (arrives with live NZCV from TBZ DR=0 or CBZ X10 aperture) */
+		uint32_t *keep = jit_code_ptr;
+		emit32(0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
+		uint32_t *legacy_body = jit_code_ptr;
+		s_xl_b_overlay += (uint64_t)(legacy_body - cold_start) * 4u;
+
+		/* legacy_body: (arrives with saved NZCV in X9 from keep: or keep_beq) */
+		emit32(0x2A0003E0u | ((uint32_t)e.ea_reg << 16) | 16u);                     /* MOV W16,Wea */
+		emit32(0x52800000u | (e.legacy_desc << 5) | 17u);                           /* MOVZ W17,#desc */
+		emit_xl_legacy_stub_call();
+		emit_b_to(e.done_ptr);
+
+		uint32_t *cold_end = jit_code_ptr;
+		if (e.to_keep[0]) {
+			uint32_t *t0 = tbz_target ? tbz_target : keep;
+			const int64_t d0 = t0 - e.to_keep[0];
+			if (d0 < -8192 || d0 >= 8192) abort();
+			*e.to_keep[0] |= ((uint32_t)d0 & 0x3fffu) << 5;                         /* TBZ imm14 */
+		}
+		if (e.to_keep[1]) {
+			const int64_t d1 = keep - e.to_keep[1];
+			if (d1 < -262144 || d1 >= 262144) abort();
+			*e.to_keep[1] |= ((uint32_t)d1 & 0x7ffffu) << 5;                        /* CBZ imm19 */
+		}
+		*keep_beq |= off19(keep_beq, legacy_body);                                  /* B.EQ legacy_body */
+
+		const uint64_t leg_bytes = (uint64_t)(cold_end - legacy_body) * 4u;
+		const uint64_t tot_cold = (uint64_t)(cold_end - cold_start) * 4u;
+		s_xl_b_legacy += leg_bytes;
+		s_xlfh_bytes += tot_cold;
+		s_xl_hot_cold_cold_bytes += tot_cold;
+	}
+	gs_r24_restore(r24_saved);
+	s_xl_cold_count = 0;
+	s_xl_cold_est_bytes = 0;
+}
+#endif
+
 /* ---- #374 S1: codegen-emitted indirect-branch observer --------------------
  *
  * The bridge-side NS_JIT_INDIRECT_PROFILE recorder only sees opcodes that fall
@@ -11893,6 +13433,10 @@ static void emit_materialize_cr0(void) {
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 }
 
 /* Mark CR0 as pending — the result in 'reg' will be used to compute CR0 later.
@@ -11933,23 +13477,21 @@ static void lazy_flush_cr0(void) {
  * Clobbers RTMP0-2; NZCV is preserved (CSET/ADD/LDRB/BFI do not set flags). */
 static void emit_cr_field_from_nzcv(uint32_t crd, uint32_t lt_cond, uint32_t gt_cond)
 {
+	(void)gt_cond;
 	if (lazy_cr0_valid) {
 		fprintf(stderr, "PPC-JIT-A64: CR field write with lazy CR0 pending (flush before the compare)\n");
 		abort();
 	}
-	/* CSET Wd, cond == CSINC Wd, WZR, WZR, invert(cond); invert flips bit 0. */
-	emit32(0x1A9F07E0 | ((lt_cond ^ 1) << 12) | RTMP0); /* CSET RTMP0, lt_cond */
-	emit32(0x1A9F07E0 | ((gt_cond ^ 1) << 12) | RTMP1); /* CSET RTMP1, gt_cond */
-	emit32(0x0B000000 | (RTMP0 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP2); /* ADD RTMP2, RTMP1, RTMP0 LSL #1 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP0); /* CSET RTMP0, EQ */
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	emit_read_xer_so(RTMP0);
-	emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP0 << 5) | RTMP2); /* ADD RTMP2, RTMP0, RTMP2 LSL #1 */
-	/* BFI Wd, Wn, #lsb, #4: immr = (32 - lsb) % 32, imms = 3.  crd 0 is CR bits 31:28. */
-	uint32_t lsb = (7 - crd) * 4;
-	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-	emit32(0x33000000 | (((32 - lsb) & 31) << 16) | (3 << 10) | (RTMP2 << 5) | RTMP0); /* BFI RTMP0, RTMP2, #lsb, #4 */
-	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+	emit_cr_field_from_nzcv_core(crd, lt_cond);
+	if (lt_cond == 0xBu) {
+		s_live_nzcv_kind = JIT_NZCV_SIGNED_CMP;
+		s_live_nzcv_crd = crd;
+		s_live_nzcv_code_ptr = jit_code_ptr;
+	} else if (lt_cond == 0x3u) {
+		s_live_nzcv_kind = JIT_NZCV_UNSIGNED_CMP;
+		s_live_nzcv_crd = crd;
+		s_live_nzcv_code_ptr = jit_code_ptr;
+	}
 }
 
 /* Get ARM64 reg for writing PPC GPR n (marks dirty, allocates if needed) */
@@ -12372,6 +13914,308 @@ static inline bool jit_xlate_multi_lanes_refused(bool is_store)
 }
 #endif
 
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+extern "C" bool ns_string_x_observers_active(void);
+extern "C" bool ns_string_x_flat_ram_allowed(void);
+#endif
+
+/* Lower lswx (XO=533) and stswx (XO=661) inline in the JIT block.
+ *
+ * WHY: Mac OS 9.2.2 ROM BlockMove executes lswx/stswx pairs millions of times
+ * per second (e.g. 0x500f4e70/0x500f4e74). Returning false previously exited
+ * the JIT block on every lswx and stswx into fetch_admit_aperture ->
+ * ppc_jit_interp_one -> guest_xlate_data (~58-61% of all MacBench C dispatches).
+ *
+ * CONTRACT (fail-closed parity with execute_load_string/execute_store_string):
+ * - nb = XER[25:31] (0..127). nb == 0 skips memory and GPR writes completely.
+ * - EA = (rA ? gpr[rA] : 0) + gpr[rB] is computed BEFORE any GPR write so
+ *   lswx target ranges overlapping rA/rB match interpreter semantics.
+ * - Under XLATE (s_xl_jit_emit): probes ns_xlate_jit_tlb[is_store] with
+ *   last_ea = ea + nb - 1 (verifying DR=1, LE=0, ea < 0xfffff000, valid, PR,
+ *   single-page containment, and base != 0). On same-page TLB miss, invokes
+ *   ns_xlate_jit_miss_stub (which preserves x0-x17, W12, Q0-Q31) and stays in
+ *   block if it returns a RAM base > 1. Any straddle, DSI/RO fault, aperture,
+ *   MMIO, DR=0, LE=1, or top-page access exits cleanly via emit_inline_interp_call
+ *   BEFORE mutating any GPR or guest memory.
+ * - Under non-XLATE flat RAM: only emitted when ns_string_x_flat_ram_allowed()
+ *   and s_dr0c_block_base_is_jit_mem hold (or standalone harness), with runtime
+ *   LE=0, single-page, RAM bounds, and KernelData exclusion checks; anything
+ *   else exits via emit_inline_interp_call before mutating state.
+ * - Register coherence: dirty RA regs and arena pins are flushed to RSTATE
+ *   before any branch; lswx invalidates GPR RA (reloading arena pins if active)
+ *   after writing directly to RSTATE->gpr[r]; stswx preserves all RA state.
+ * - NOT established: observer-armed or canonical lanes (refused at compile time
+ *   so execute_load_string/execute_store_string own all diagnostics). */
+static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (jit_xlate_multi_lanes_refused(is_store) ||
+	    ns_string_x_observers_active() ||
+	    jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
+	    jit_pointer_chase_armed ||
+	    (is_store && jit_rage128ps_selected_sink_store_enabled(pc)))
+		return false;
+	const bool use_xlate = s_xl_jit_emit;
+	if (!use_xlate && (!ns_string_x_flat_ram_allowed() || !s_dr0c_block_base_is_jit_mem))
+		return false;
+#else
+	(void)pc;
+#endif
+	const uint32_t start_reg = is_store ? PPC_RS(op) : PPC_RD(op);
+	const uint32_t ra = PPC_RA(op);
+	const uint32_t rb = PPC_RB(op);
+
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto off14 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x3fffu) << 5;
+	};
+	auto off26 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return (uint32_t)(to - from) & 0x03ffffffu;
+	};
+
+	/* Materialize all dirty guest state into RSTATE before any branch so both
+	 * stswx reads, lswx nb==0, and slow_exit interpreter re-runs see exact
+	 * pre-instruction architectural state. */
+	lazy_flush_cr0();
+	ns_xl_flush_and_clean();
+	if (s_arena_pin_active)
+		emit_arena_pin_flush(false);
+
+	/* EA -> W0 (zero-extended in X0), computed before any GPR write. */
+	{
+		const int hB = ra_ppc_to_host[rb];
+		if (hB >= 0)
+			emit32(0x2A0003E0u | ((uint32_t)hB << 16) | RTMP0); /* MOV W0, W(hB) */
+		else
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_GPR(rb));
+		if (ra != 0) {
+			const int hA = ra_ppc_to_host[ra];
+			if (hA >= 0)
+				emit32(0x2A0003E0u | ((uint32_t)hA << 16) | RTMP2); /* MOV W2, W(hA) */
+			else
+				a64_ldr_w_imm(RTMP2, RSTATE, PPCR_GPR(ra));
+			emit32(0x0B000000u | (RTMP0 << 16) | (RTMP2 << 5) | RTMP0); /* ADD W0, W2, W0 */
+		}
+	}
+
+	/* nb = XER[25:31] -> W1 (0..127). nb == 0 is a strict no-op (no access, no fault). */
+	emit32(0x39400000u | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1); /* LDRB W1, [RSTATE, #XER_CNT] */
+	emit32(0x12001800u | (RTMP1 << 5) | RTMP1);                         /* AND  W1, W1, #0x7f */
+	uint32_t *br_nb0_done = jit_code_ptr;
+	emit32(0x34000000u | RTMP1);                                        /* CBZ  W1, done */
+
+	/* Track all conditional branches to slow_exit (patched once slow_exit is placed). */
+	uint32_t *slow_tbz[4] = {};  int n_slow_tbz = 0;  /* 14-bit TBZ/TBNZ */
+	uint32_t *slow_b19[10] = {}; int n_slow_b19 = 0;  /* 19-bit B.cc/CBZ/CBNZ */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	uint32_t *to_miss = NULL;
+#endif
+
+	/* Exclude top page [0xfffff000, 0xffffffff] so ea + nb cannot wrap 32 bits. */
+	emit32(0x3140041Fu | (RTMP0 << 5));                                 /* CMN  W0, #1, LSL #12 */
+	slow_b19[n_slow_b19++] = jit_code_ptr;
+	emit32(0x54000002u);                                                /* B.CS slow_exit */
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (use_xlate) {
+		const uint32_t msr_reg = s_xl_msr_hoisted ? RSHADOW_MSR : RSHADOW_TMP;
+		if (!s_xl_msr_hoisted)
+			emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP);
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x36200000u | msr_reg);                                  /* TBZ  Wmsr, #4, slow_exit (DR=0) */
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x37000000u | msr_reg);                                  /* TBNZ Wmsr, #0, slow_exit (LE=1) */
+
+		/* Direct-mapped ns_xlate_jit_tlb probe using last_ea = ea + nb - 1 so
+		 * valid, page, PR, and single-page non-straddle are checked in one EOR. */
+		emit32(0x53000000u | (12u << 16) | (21u << 10) | (RTMP0 << 5) | RSHADOW_BASE); /* UBFX W10, W0, #12, #10 */
+		const uintptr_t table = (uintptr_t)&ns_xlate_jit_tlb[is_store ? 1 : 0][0];
+		const int64_t page_delta = (int64_t)(table >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+		if ((table & 0xfffu) == 0 && page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+			const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+			emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | 16u); /* ADRP X16, table */
+		} else {
+			emit_load_imm64(16, (uint64_t)table);
+		}
+		emit32(0x8B000000u | (RSHADOW_BASE << 16) | (4u << 10) | (16u << 5) | 16u); /* ADD X16, X16, X10, LSL #4 */
+		emit32(0xA9400000u | (RSHADOW_BASE << 10) | (16u << 5) | 17u);              /* LDP X17, X10, [X16] */
+		emit32(0x51000400u | (RTMP1 << 5) | RTMP2);                                 /* SUB W2, W1, #1 */
+		emit32(0x0B000000u | (RTMP2 << 16) | (RTMP0 << 5) | RSHADOW_NZCV);          /* ADD W9, W0, W2 (last_ea) */
+		emit32(0x32000000u | (11u << 10) | (RSHADOW_NZCV << 5) | RSHADOW_NZCV);     /* ORR W9, W9, #0xfff */
+		emit32(0x33000000u | (14u << 16) | (14u << 10) | (msr_reg << 5) | RSHADOW_NZCV); /* BFXIL W9, Wmsr, #14, #1 */
+		emit32(0xCA400000u | (17u << 16) | (32u << 10) | (RSHADOW_NZCV << 5) | 17u); /* EOR X17, X9, X17, LSR #32 */
+		to_miss = jit_code_ptr;
+		emit32(0xB5000000u | 17u);                                                  /* CBNZ X17, tlb_miss */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0xB4000000u | RSHADOW_BASE);                                         /* CBZ  X10, slow_exit (aperture) */
+	} else
+#endif
+	{
+		/* Flat RAM path (non-XLATE opcode harness / standalone rom-harness). */
+		emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP);
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x37000000u | RSHADOW_TMP);                              /* TBNZ W11, #0, slow_exit (LE=1) */
+		emit32(0x51000400u | (RTMP1 << 5) | RTMP2);                     /* SUB  W2, W1, #1 */
+		emit32(0x0B000000u | (RTMP2 << 16) | (RTMP0 << 5) | RSHADOW_NZCV); /* ADD W9, W0, W2 (last_ea) */
+		emit32(0x4A000000u | (RSHADOW_NZCV << 16) | (RTMP0 << 5) | 16u); /* EOR W16, W0, W9 */
+		emit32(0x530C7C00u | (16u << 5) | 16u);                         /* LSR  W16, W16, #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x35000000u | 16u);                                      /* CBNZ W16, slow_exit (straddle) */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		/* Verify [ea, last_ea] lies strictly inside [RAMBase + 0x3000, RAMBase + RAMSize)
+		 * and disjoint from KernelData [0x5fffe000, 0x60000000) / [0x68ffe000, 0x69000000). */
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&RAMBase);
+		a64_ldr_w_imm(16, 16, 0);                                       /* X16 = RAMBase */
+		emit32(0x91400C00u | (16u << 5) | 17u);                         /* ADD  X17, X16, #3, LSL #12 */
+		emit32(0xEB00001Fu | (17u << 16) | (RTMP0 << 5));               /* CMP  X0, X17 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+		emit_load_imm64(17, (uint64_t)(uintptr_t)&RAMSize);
+		a64_ldr_w_imm(17, 17, 0);                                       /* X17 = RAMSize */
+		emit32(0x8B000000u | (17u << 16) | (16u << 5) | 16u);           /* ADD  X16, X16, X17 */
+		emit32(0xEB00001Fu | (16u << 16) | (RSHADOW_NZCV << 5));        /* CMP  X9, X16 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000002u);                                            /* B.HS slow_exit */
+		emit_load_imm32(16, (int32_t)0x5fffe000u);
+		emit32(0x4B000000u | (16u << 16) | (RTMP0 << 5) | 16u);         /* SUB  W16, W0, W16 */
+		emit32(0x7140081Fu | (16u << 5));                               /* CMP  W16, #2, LSL #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+		emit_load_imm32(16, (int32_t)0x68ffe000u);
+		emit32(0x4B000000u | (16u << 16) | (RTMP0 << 5) | 16u);         /* SUB  W16, W0, W16 */
+		emit32(0x7140081Fu | (16u << 5));                               /* CMP  W16, #2, LSL #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+#endif
+		emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);          /* MOV  X10, RMEMBASE */
+	}
+
+	/* fast_copy: X10 holds host base (so X10 + X0 = host byte 0), W1 = nb (1..127). */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	uint32_t *fast_copy = jit_code_ptr;
+#endif
+	emit32(0x8B204000u | (RTMP0 << 16) | (RSHADOW_BASE << 5) | RSHADOW_BASE); /* ADD X10, X10, W0, UXTW */
+	emit32(0x52800000u | (start_reg << 5) | RTMP2);                           /* MOVZ W2, #start_reg */
+	emit32(0x53027C00u | (RTMP1 << 5) | RTMP3);                               /* LSR  W3, W1, #2 */
+	uint32_t *br_no_words = jit_code_ptr;
+	emit32(0x34000000u | RTMP3);                                              /* CBZ  W3, tail_check */
+
+	uint32_t *word_loop = jit_code_ptr;
+	if (!is_store) {
+		emit32(0xB8404400u | (RSHADOW_BASE << 5) | 4u);                       /* LDR  W4, [X10], #4 */
+		emit32(0x5AC00800u | (4u << 5) | 4u);                                 /* REV  W4, W4 */
+		emit32(0xB8207800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* STR  W4, [X20, X2, LSL #2] */
+	} else {
+		emit32(0xB8607800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* LDR  W4, [X20, X2, LSL #2] */
+		emit32(0x5AC00800u | (4u << 5) | 4u);                                 /* REV  W4, W4 */
+		emit32(0xB8004400u | (RSHADOW_BASE << 5) | 4u);                       /* STR  W4, [X10], #4 */
+	}
+	emit32(0x11000400u | (RTMP2 << 5) | RTMP2);                               /* ADD  W2, W2, #1 */
+	emit32(0x12001000u | (RTMP2 << 5) | RTMP2);                               /* AND  W2, W2, #31 */
+	emit32(0x71000400u | (RTMP3 << 5) | RTMP3);                               /* SUBS W3, W3, #1 */
+	emit32(0x54000001u | off19(jit_code_ptr, word_loop));                     /* B.NE word_loop */
+
+	uint32_t *tail_check = jit_code_ptr;
+	*br_no_words |= off19(br_no_words, tail_check);
+	emit32(0x12000400u | (RTMP1 << 5) | RTMP3);                               /* AND  W3, W1, #3 */
+	uint32_t *br_no_tail = jit_code_ptr;
+	emit32(0x34000000u | RTMP3);                                              /* CBZ  W3, post_copy */
+
+	if (!is_store) {
+		emit32(0x39400000u | (0u << 10) | (RSHADOW_BASE << 5) | 4u);          /* LDRB W4, [X10, #0] */
+		emit32(0x53081C00u | (4u << 5) | 4u);                                 /* LSL  W4, W4, #24 */
+		emit32(0x7100081Fu | (RTMP3 << 5));                                   /* CMP  W3, #2 */
+		uint32_t *br_t1 = jit_code_ptr; emit32(0x54000003u);                  /* B.LO tail_store */
+		emit32(0x39400000u | (1u << 10) | (RSHADOW_BASE << 5) | 5u);          /* LDRB W5, [X10, #1] */
+		emit32(0x2A000000u | (5u << 16) | (16u << 10) | (4u << 5) | 4u);      /* ORR  W4, W4, W5, LSL #16 */
+		uint32_t *br_t2 = jit_code_ptr; emit32(0x54000000u);                  /* B.EQ tail_store */
+		emit32(0x39400000u | (2u << 10) | (RSHADOW_BASE << 5) | 5u);          /* LDRB W5, [X10, #2] */
+		emit32(0x2A000000u | (5u << 16) | (8u << 10) | (4u << 5) | 4u);       /* ORR  W4, W4, W5, LSL #8 */
+		uint32_t *tail_store = jit_code_ptr;
+		*br_t1 |= off19(br_t1, tail_store);
+		*br_t2 |= off19(br_t2, tail_store);
+		emit32(0xB8207800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* STR  W4, [X20, X2, LSL #2] */
+	} else {
+		emit32(0xB8607800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* LDR  W4, [X20, X2, LSL #2] */
+		emit32(0x53187C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #24 */
+		emit32(0x39000000u | (0u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #0] */
+		emit32(0x7100081Fu | (RTMP3 << 5));                                   /* CMP  W3, #2 */
+		uint32_t *br_t1 = jit_code_ptr; emit32(0x54000003u);                  /* B.LO post_copy */
+		emit32(0x53107C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #16 */
+		emit32(0x39000000u | (1u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #1] */
+		uint32_t *br_t2 = jit_code_ptr; emit32(0x54000000u);                  /* B.EQ post_copy */
+		emit32(0x53087C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #8 */
+		emit32(0x39000000u | (2u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #2] */
+		uint32_t *st_tail_end = jit_code_ptr;
+		*br_t1 |= off19(br_t1, st_tail_end);
+		*br_t2 |= off19(br_t2, st_tail_end);
+	}
+
+	uint32_t *post_copy = jit_code_ptr;
+	*br_no_tail |= off19(br_no_tail, post_copy);
+	if (!is_store && s_arena_pin_active)
+		emit_arena_pin_preload();
+	uint32_t *br_fast_done = jit_code_ptr;
+	emit32(0x14000000u);                                                      /* B done */
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (use_xlate) {
+		uint32_t *tlb_miss = jit_code_ptr;
+		*to_miss |= off19(to_miss, tlb_miss);
+		/* Short-circuit cross-page straddles straight to slow_exit before
+		 * paying the full ns_xlate_jit_miss_stub register save/restore. */
+		emit32(0x4A000000u | (RSHADOW_NZCV << 16) | (RTMP0 << 5) | 16u);      /* EOR  W16, W0, W9 */
+		emit32(0x530C7C00u | (16u << 5) | 16u);                               /* LSR  W16, W16, #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x35000000u | 16u);                                            /* CBNZ W16, slow_exit */
+		emit32(0xF81F0FFEu);                                                  /* STR  X30, [SP, #-16]! */
+		emit32(0x2A0003E0u | (RTMP0 << 16) | 16u);                            /* MOV  W16, W0 (ea) */
+		if (is_store)
+			emit32(0x11000000u | (0x100u << 10) | (RTMP1 << 5) | 17u);        /* ADD  W17, W1, #0x100 */
+		else
+			emit32(0x2A0003E0u | (RTMP1 << 16) | 17u);                        /* MOV  W17, W1 */
+		emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
+		emit32(0xD63F0000u | (RSHADOW_BASE << 5));                            /* BLR  X10 */
+		emit32(0xF84107FEu);                                                  /* LDR  X30, [SP], #16 */
+		emit32(0xF100041Fu | (RSHADOW_BASE << 5));                            /* CMP  X10, #1 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000009u);                                                  /* B.LS slow_exit (0=fault, 1=keep) */
+		emit32(0x14000000u | off26(jit_code_ptr, fast_copy));                 /* B    fast_copy */
+	}
+#endif
+
+	/* slow_exit: re-run this instruction through the interpreter from exact
+	 * pre-instruction architectural state (all dirty regs and arena pins were
+	 * already flushed above; nothing was mutated before branching here). */
+	uint32_t *slow_exit = jit_code_ptr;
+	for (int k = 0; k < n_slow_tbz; ++k)
+		*slow_tbz[k] |= off14(slow_tbz[k], slow_exit);
+	for (int k = 0; k < n_slow_b19; ++k)
+		*slow_b19[k] |= off19(slow_b19[k], slow_exit);
+	{
+		const uint8_t r24_slow_saved = gs_r24_save();
+		if (s_arena_pin_active)
+			gs_r24_set(GS_R24_MEM_X20);
+		emit_inline_interp_call(op, pc);
+		gs_r24_restore(r24_slow_saved);
+	}
+
+	uint32_t *done = jit_code_ptr;
+	*br_nb0_done |= off19(br_nb0_done, done);
+	*br_fast_done |= off26(br_fast_done, done);
+
+	if (!is_store) {
+		ra_reset();
+		if (s_arena_pin_active) {
+			ra_bind_arena_pins();
+			gs_r24_set(GS_R24_REG_BASE + 21);
+		}
+	}
+	return true;
+}
+
 /* ---- Compile one PPC instruction ---- */
 static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	// Initial active policy bridges every memory word, before any native bytes
@@ -12438,6 +14282,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				fprintf(stderr, "[JIT] NS_JIT_SKIP_OPC: opcodes");
 				for (int i = 0; i < 64; i++) if (skip_opc[i]) fprintf(stderr, " %d", i);
 				fprintf(stderr, " forced to interpreter\n");
+				s_jit_skip_any_armed = true;
 			}
 		}
 		if (skip_opc[opc]) return false;
@@ -12462,6 +14307,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				fprintf(stderr, "[JIT] NS_JIT_SKIP_XO: XO31 sub-opcodes");
 				for (int i = 0; i < 1024; i++) if (skip_xo[i]) fprintf(stderr, " %d", i);
 				fprintf(stderr, " forced to interpreter\n");
+				s_jit_skip_any_armed = true;
 			}
 		}
 		uint32_t xo = (op >> 1) & 0x3FF;
@@ -12667,8 +14513,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	{
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
-		emit_and_imm32(hA, hS, (uint32_t)uimm, RTMP0);
-		lazy_update_cr0(hA); /* andi. always updates CR0 */
+		if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0) {
+			emit_and_imm32(hA, hS, (uint32_t)uimm, RTMP0);
+		} else {
+			emit_ands_imm32(hA, hS, (uint32_t)uimm, RTMP0);
+			emit_update_cr0_from_nz(true); /* ANDS sets N,Z with V=0 */
+		}
 		return true;
 	}
 
@@ -12676,8 +14526,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	{
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
-		emit_and_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
-		lazy_update_cr0(hA);
+		if (!__builtin_expect(cr0w_enabled(), false) && (s_dead_cr_mask & 1u) != 0) {
+			emit_and_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
+		} else {
+			emit_ands_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
+			emit_update_cr0_from_nz(true);
+		}
 		return true;
 	}
 
@@ -12701,6 +14555,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 0: /* cmp (cmpw crD,rA,rB) — signed compare */
 		{
 			uint32_t crd = (op >> 23) & 0x7;
+			if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 			int hA = ra_load(ra); int hB = ra_load(rb);
 			lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
 			emit32(0x6B000000 | (hB << 16) | (hA << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
@@ -12709,20 +14564,32 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 266: /* add / add. */
 		{	int hA = ra_load(ra); int hB = ra_load(rb); int hD = ra_store(rd);
-			emit32(0x0B000000 | (hB << 16) | (hA << 5) | hD); /* ADD Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x0B000000 | (hB << 16) | (hA << 5) | hD); /* ADD Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 40: /* subf (rD = rB - rA) */
 		{	int hB = ra_load(rb); int hA = ra_load(ra); int hD = ra_store(rd);
-			emit32(0x4B000000 | (hA << 16) | (hB << 5) | hD); /* SUB */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x4B000000 | (hA << 16) | (hB << 5) | hD); /* SUB */
+			}
 			return true;
 		}
 		case 28: /* and */
 		{	int hS = ra_load(PPC_RS(op)); int hB = ra_load(rb); int hA = ra_store(ra);
-			emit32(0x0A000000 | (hB << 16) | (hS << 5) | hA); /* AND Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hA);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6A000000 | (hB << 16) | (hS << 5) | hA); /* ANDS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(true);
+			} else {
+				emit32(0x0A000000 | (hB << 16) | (hS << 5) | hA); /* AND Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 444: /* or / or. (also mr) */
@@ -12739,8 +14606,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 104: /* neg / neg. */
 		{	int hA = ra_load(ra); int hD = ra_store(rd);
-			emit32(0x4B0003E0 | (hA << 16) | hD); /* NEG Wd,Wm */
-			if (op & 1) lazy_update_cr0(hD);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6B0003E0 | (hA << 16) | hD); /* NEGS Wd,Wm */
+				emit_update_cr0_from_nz(false);
+			} else {
+				emit32(0x4B0003E0 | (hA << 16) | hD); /* NEG Wd,Wm */
+			}
 			return true;
 		}
 		case 26: /* cntlzw */
@@ -13065,6 +14936,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 32: /* cmpl (cmplw crD,rA,rB) — unsigned compare */
 		{
 			uint32_t crd = (op >> 23) & 0x7;
+			if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 			int hA = ra_load(ra); int hB = ra_load(rb);
 			lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
 			emit32(0x6B000000 | (hB << 16) | (hA << 5) | 0x1F); /* SUBS WZR,Wn,Wm */
@@ -13195,7 +15067,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 136: /* subfe rD,rA,rB (rD = ~rA + rB + CA; CA = carry-out) */
@@ -13211,7 +15083,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (RTMP0 << 5) | hD); /* ADCS W(hD), W0, W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 10: /* addc rD,rA,rB (set CA) */
@@ -13219,7 +15091,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -13244,7 +15116,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ca_from_carry();
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -13254,7 +15126,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ca_from_carry();
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -13263,7 +15135,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -13272,7 +15144,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 
@@ -13282,7 +15154,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_movz(RTMP0, 0, 0);
 			emit32(0x6B000000 | (hA << 16) | (RTMP0 << 5) | hD); /* SUBS W(hD),0,W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		}
@@ -13298,7 +15170,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (hA << 5) | hD); /* ADCS W(hD), W(hA), W(hB) */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 234: /* addme rD,rA (rD = rA + CA - 1, set CA) */
@@ -13325,7 +15197,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD), W(hA), CA */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 232: /* subfme rD,rA (rD = ~rA + CA - 1, set CA) */
@@ -13351,7 +15223,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (RTMP1 << 16) | (RTMP0 << 5) | hD); /* ADDS W(hD), ~rA, CA */
 			emit_write_xer_ca_from_carry();
-			if (op & 1) lazy_update_cr0(hD);
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 476: /* nand rA,rS,rB → rA = ~(rS & rB) */
@@ -13377,8 +15249,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 60: /* andc rA,rS,rB */
 		{	int hS = ra_load(PPC_RS(op)); int hB = ra_load(rb); int hA = ra_store(ra);
-			emit32(0x0A200000 | (hB << 16) | (hS << 5) | hA); /* BIC Wd,Wn,Wm */
-			if (op & 1) lazy_update_cr0(hA);
+			if ((op & 1) && ((s_dead_cr_mask & 1u) == 0 || __builtin_expect(cr0w_enabled(), false))) {
+				emit32(0x6A200000 | (hB << 16) | (hS << 5) | hA); /* BICS Wd,Wn,Wm */
+				emit_update_cr0_from_nz(true);
+			} else {
+				emit32(0x0A200000 | (hB << 16) | (hS << 5) | hA); /* BIC Wd,Wn,Wm */
+			}
 			return true;
 		}
 		case 412: /* orc rA,rS,rB */
@@ -13681,30 +15557,20 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		/* Cache-prefetch hints have no architectural result and the interpreter
-		 * decodes both through execute_nop(). Preserve the fallback's unchained
-		 * block boundary and state publication, but omit its decode and call. */
+		/* Cache-prefetch / flush / store hints have no architectural result and
+		 * never fault in this cacheless CPU model; ppc-decode.cpp decodes all
+		 * four through execute_nop(). Emit zero host instructions (like sync /
+		 * eieio below) instead of forcing an unchained C-dispatcher exit or
+		 * interpreter boundary: Mac OS 9 ROM BlockMove hits dcbt/dcbtst and
+		 * QuickDraw / MakeDataExecutable hit dcbf/dcbst before icbi (which
+		 * stays interpreted below and owns JIT code-cache invalidation). */
+		case 54:   /* dcbst  — data cache block store */
+		case 86:   /* dcbf   — data cache block flush */
 		case 246:  /* dcbtst — data cache block touch for store */
 		case 278:  /* dcbt   — data cache block touch */
-			lazy_flush_cr0();
-			emit_unchained_epilogue_with_pc(pc + 4);
-			if (all_paths_exit)
-				*all_paths_exit = true;
 			return true;
 
-		/* dcbf is also an interpreter no-op in the cacheless CPU model. Keep its
-		 * former unchained boundary while removing only the no-op decode/call.
-		 * The following icbi remains interpreted and owns JIT invalidation. */
-		case 86:   /* dcbf — data cache block flush */
-			lazy_flush_cr0();
-			emit_unchained_epilogue_with_pc(pc + 4);
-			if (all_paths_exit)
-				*all_paths_exit = true;
-			return true;
-
-		/* Cache management requiring the interpreter boundary. dcbst remains
-		 * conservative until a measured workload justifies changing it. */
-		case 54:   /* dcbst — data cache block store */
+		/* Cache management requiring the interpreter boundary. */
 		case 982:  /* icbi rA,rB — instruction cache block invalidate.
 		            * Fall through to inline interpreter call so execute_icbi() runs
 		            * and invalidates any stale JIT block at the target address.
@@ -13937,9 +15803,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			}
 			return true;
 		}
-		case 533: /* lswx: runtime NB — fall back so interpreter executes this insn */
-		case 661: /* stswx: runtime NB — fall back so interpreter executes this insn */
-			return false;
+		case 533: /* lswx rD,rA,rB — load string word indexed */
+			return emit_string_x(false, op, pc);
+		case 661: /* stswx rS,rA,rB — store string word indexed */
+			return emit_string_x(true, op, pc);
 
 
 
@@ -14198,15 +16065,15 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_mov_reg(6, RMEMBASE);
 			emit_load_imm32(0, (int32_t)pc);
 			emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_pointer_chase_hit);
-			/* No FPR flush precedes this call and the skip arms rejoin at done,
-			 * so a dirty cached FPR may live only in V16-V23. The C ABI can clobber
-			 * those, and resetting the FP cache would drop the value on the skip
-			 * arms. Preserve Q16-Q23 across the call instead, as the passive caller
-			 * wrapper does. 128 bytes keeps SP 16-byte aligned. */
-			for (unsigned q = 16; q < 24; q += 2)
+			/* No FPR/VR flush precedes this call and the skip arms rejoin at done,
+			 * so a dirty cached FPR/VR may live only in V16-V31. The C ABI can clobber
+			 * those, and resetting the FP/VR caches would drop the value on the skip
+			 * arms. Preserve Q16-Q31 across the call instead, as the passive caller
+			 * wrapper does. 256 bytes keeps SP 16-byte aligned. */
+			for (unsigned q = 16; q < 32; q += 2)
 				emit32(0xAD800000u | (0x7eu << 15) | ((q + 1) << 10) | (31u << 5) | q); /* STP Qq,Qq+1,[SP,#-32]! */
 			a64_blr(16);
-			for (int q = 22; q >= 16; q -= 2)
+			for (int q = 30; q >= 16; q -= 2)
 				emit32(0xACC00000u | (2u << 15) | ((q + 1) << 10) | (31u << 5) | q); /* LDP Qq,Qq+1,[SP],#32 */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			emit_xl_msr_hoist_reload_if_active();
@@ -14485,6 +16352,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 10: /* cmpli (cmplwi) crD,rA,UIMM */
 	{
 		uint32_t crd = (op >> 23) & 0x7;
+		if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 		ra = PPC_RA(op); uimm = PPC_UIMM(op);
 		int hA_cmpli = ra_load(ra);
 		lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
@@ -14496,6 +16364,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 11: /* cmpi (cmpwi) crD,rA,SIMM */
 	{
 		uint32_t crd = (op >> 23) & 0x7;
+		if ((s_dead_cr_mask & (1u << crd)) != 0) return true;
 		ra = PPC_RA(op); simm = PPC_SIMM(op);
 		int hA_cmpi = ra_load(ra);
 		lazy_flush_cr0(); /* before the compare: materializing CR0 clobbers NZCV */
@@ -14613,9 +16482,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (no_ctr_test && !no_cond_test) {
 			/* Pure conditional branch: test CR[BI] only, no CTR */
 			uint32_t bit_pos = 31 - bi;
-			emit_save_lr_if_link(pc, lk);
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+			bool branch_if_set = cond_bit_val;
 			/* NS_JIT_CR_TRACE: runtime store of the CR this branch tests (gated r24). */
 			if (!s_crtrace_checked) {
 				s_crtrace_checked = 1;
@@ -14625,7 +16492,40 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 					if (c) s_crtrace_r24 = (uint32_t)strtoul(c + 1, NULL, 16);
 					atexit(crtrace_dump_atexit); }
 			}
-			if (s_crtrace_pc && pc == s_crtrace_pc) {
+			const bool crtrace_here = (s_crtrace_pc && pc == s_crtrace_pc);
+			/* Compare/rc1 + bc NZCV fusion: if the immediately preceding instruction
+			 * produced live NZCV for this CR field (zero intervening ARM64 insns) and
+			 * this BI bit maps directly to an ARM64 condition code, branch with a single
+			 * B.cond without reloading PPCR_CR or breaking store-to-load forwarding. */
+			const int fused_cond = (!crtrace_here && !passive_native_emission.active)
+			    ? jit_live_nzcv_branch_cond(bi) : -1;
+			emit_save_lr_if_link(pc, lk);
+			lazy_flush_cr0();
+			if (fused_cond >= 0) {
+				const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
+				const uint32_t skip_cond = taken_cond ^ 1u;
+				uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+				if (target_code) {
+					int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
+					if (offset >= -(1 << 20) && offset < (1 << 20)) {
+						emit32(0x54000000u | (((offset >> 2) & 0x7FFFF) << 5) | taken_cond); /* B.<taken_cond> */
+						return true;
+					}
+				}
+				uint32_t *skip_loc = jit_code_ptr;
+				const uint8_t r24_skip_saved = gs_r24_save();
+				emit32(0); /* placeholder B.<skip_cond> */
+				emit_epilogue_with_pc(target_pc); /* taken path */
+				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+				*skip_loc = 0x54000000u | (((skip_off >> 2) & 0x7FFFF) << 5) | skip_cond;
+				gs_r24_restore(r24_skip_saved);
+				emit_epilogue_with_pc(pc + 4, 0); /* not-taken path */
+				if (all_paths_exit)
+					*all_paths_exit = true;
+				return true;
+			}
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+			if (crtrace_here) {
 				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_GPR(24));   /* RTMP1 = r24 */
 				emit_load_imm32(RTMP2, s_crtrace_r24);
 				emit32(0x6B00001F | (RTMP2 << 16) | (RTMP1 << 5)); /* CMP RTMP1, RTMP2 */
@@ -14638,15 +16538,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				emit32(0xB9000000 | (RTMP1 << 5) | RTMP2);     /* STR RTMP2, [RTMP1] */
 				int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)bne_loc);
 				*bne_loc = 0x54000001 | (((off >> 2) & 0x7FFFF) << 5); /* B.NE skip */
-				/* RTMP0 still holds CR; RTMP1/RTMP2 are recomputed by the code below. */
+				/* RTMP0 still holds CR; RTMP1/RTMP2 are free below. */
 			}
-			if (bit_pos) {
-				emit_load_imm32(RTMP1, bit_pos);
-				emit32(0x1AC02400 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSR */
-			}
-			emit32(0x12000000 | (RTMP0 << 5) | RTMP0); /* AND #1 */
-			/* BO[3] (bit 1 of BO): 1=branch if set, 0=branch if clear */
-			bool branch_if_set = cond_bit_val;
 			/* Forward-only: backward intra-block branches bypass the spcflags poll
 			 * (poll is before insn_code_offset[0], not in find_forward_code_for_pc range).
 			 * A backward branch must return to the dispatcher so the poll runs. */
@@ -14654,6 +16547,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (target_code) {
 				int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 				if (offset >= -(1 << 20) && offset < (1 << 20)) { /* 19-bit signed ±1MB */
+                    emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP0 << 5) | RTMP0); /* UBFX W0,W0,#bit_pos,#1 */
                     uint32_t *const passive_forward_start=jit_code_ptr;
                     emit_passive_native_forward(target_pc,branch_if_set);
                     offset=(int32_t)((uint8_t*)target_code-(uint8_t*)jit_code_ptr);
@@ -14667,33 +16561,22 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
                     // Insertion can move this transfer outside signed range.
                     // Rewind its tentative receipt before the ordinary exit.
                     jit_code_ptr=passive_forward_start;
+                    a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 				}
 			}
-			if (branch_if_set) {
-				uint32_t *skip_loc = jit_code_ptr;
-				const uint8_t r24_skip_saved = gs_r24_save();
-				emit32(0); /* placeholder CBZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x34000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				gs_r24_restore(r24_skip_saved);
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
-			} else {
-				uint32_t *skip_loc = jit_code_ptr;
-				const uint8_t r24_skip_saved = gs_r24_save();
-				emit32(0); /* placeholder CBNZ */
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(target_pc); /* taken path */
-				/* Not-taken path: PC = pc + 4 */
-				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
-				*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
-				gs_r24_restore(r24_skip_saved);
-				lazy_flush_cr0();
-				emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
-			}
+			/* TBZ/TBNZ directly tests bit_pos of RTMP0 (CR), eliminating MOVZ+LSRV+AND.
+			 * The skipped taken epilogue is ~20-80 instructions, well inside TBZ ±32 KiB. */
+			uint32_t *skip_loc = jit_code_ptr;
+			const uint8_t r24_skip_saved = gs_r24_save();
+			emit32(0); /* placeholder TBZ/TBNZ */
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(target_pc); /* taken path */
+			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
+			*skip_loc = (branch_if_set ? 0x36000000u : 0x37000000u) |
+			            ((bit_pos & 0x1Fu) << 19) | (((skip_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+			gs_r24_restore(r24_skip_saved);
+			lazy_flush_cr0();
+			emit_epilogue_with_pc(pc + 4,0); /* not-taken path */
 			if (all_paths_exit)
 				*all_paths_exit = true;
 			return true;
@@ -14730,13 +16613,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			uint32_t bit_pos = 31 - bi;
 			lazy_flush_cr0();
 			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			if (bit_pos) { emit_load_imm32(RTMP2, bit_pos); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
-			emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-			if (!cond_bit_val) {
-				/* Invert: branch if CR[BI]=0 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
-			}
+			emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP1 << 5) | RTMP1); /* UBFX W1,W1,#bit_pos,#1 */
+			if (!cond_bit_val)
+				emit32(0x52000000u | (RTMP1 << 5) | RTMP1); /* EOR W1, W1, #1 */
 
 			/* Branch if ctr_ok AND cond_ok */
 			emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
@@ -14836,37 +16715,39 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * Unarmed code retains the original emitted order. */
 			if (lk && !gap_observe) { emit_load_imm32(RTMP1, (int32_t)(pc + 4)); a64_str_w_imm(RTMP1, RSTATE, PPCR_LR); }
 
-			/* RTMP0 = branch decision (1=taken, 0=fall through). */
-			a64_movz(RTMP0, 1, 0);
+			/* Fast path for condition-only bclr (no CTR test) with ilk or indirect_ft
+			 * (covers hot arena threaded-dispatch `bgelr cr2` and ROM/RAM conditional returns):
+			 * skip materializing RTMP0 = 0/1 via MOVZ+UBFX+EOR+MOV+CBZ and test CR[BI]
+			 * directly with LDR CR + TBZ/TBNZ to not_taken (saves 6-7 ARM64 insns). */
+			const bool bclr_direct_tbz = no_ctr_test && !no_cond_test && (ilk || indirect_ft);
 
-			if (!no_ctr_test) {
-				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
-				a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
-				emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
-				if (ctr_eq_zero)
-					emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
-				else
-					emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
-			}
+			if (!bclr_direct_tbz) {
+				/* RTMP0 = branch decision (1=taken, 0=fall through). */
+				a64_movz(RTMP0, 1, 0);
 
-			if (!no_cond_test) {
-				uint32_t bit_pos = 31 - bi;
-				lazy_flush_cr0();
-				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-				if (bit_pos) {
-					emit_load_imm32(RTMP3, bit_pos);
-					emit32(0x1AC02400 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */
+				if (!no_ctr_test) {
+					a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+					emit32(0x51000400 | (RTMP0 << 5) | RTMP0); /* SUB Wd, Wn, #1 */
+					a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+					emit32(0x7100001F | (RTMP0 << 5)); /* CMP Wn, #0 */
+					if (ctr_eq_zero)
+						emit32(0x1A9F17E0 | RTMP0); /* CSET RTMP0, EQ */
+					else
+						emit32(0x1A9F07E0 | RTMP0); /* CSET RTMP0, NE */
 				}
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				if (!cond_bit_val) {
-					emit_load_imm32(RTMP3, 1);
-					emit32(0x4A000000 | (RTMP3 << 16) | (RTMP1 << 5) | RTMP1); /* EOR #1 */
+
+				if (!no_cond_test) {
+					uint32_t bit_pos = 31 - bi;
+					lazy_flush_cr0();
+					a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
+					emit32(0x53000000u | (bit_pos << 16) | (bit_pos << 10) | (RTMP1 << 5) | RTMP1); /* UBFX W1,W1,#bit_pos,#1 */
+					if (!cond_bit_val)
+						emit32(0x52000000u | (RTMP1 << 5) | RTMP1); /* EOR W1, W1, #1 */
+					if (!no_ctr_test)
+						emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
+					else
+						a64_mov_reg(RTMP0, RTMP1);
 				}
-				if (!no_ctr_test)
-					emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND ctr_ok & cond_ok */
-				else
-					a64_mov_reg(RTMP0, RTMP1);
 			}
 
 			/* The hardcoded v02.27 "BTB fast path" that used to sit here (bclr 0x68067f80 and
@@ -14877,18 +16758,21 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * hits were counted on the v02.27 lanes before deletion (the stage 3b PR). */
 
 			if (ilk) {
-				/* #2927 C4 stage 2 / 3b.  RTMP0 = decision, RTMP2 = LR & ~3; LR (LK) and CTR are
-				 * final.  Taken: probe (a hit leaves here); a miss falls through to today's
-				 * exit with PC = LR.  Not taken: stage 1's exit when it is on, else today's
-				 * unchained exit at pc+4 (what the CSEL path below emits).  Branch always
-				 * (BO=1x1xx) has no not-taken arm. */
+				/* #2927 C4 stage 2 / 3b.  RTMP0 = decision (or CR if bclr_direct_tbz),
+				 * RTMP2 = LR & ~3; LR (LK) and CTR are final.  Taken: probe (a hit leaves
+				 * here); a miss falls through to today's exit with PC = LR.  Not taken:
+				 * stage 1's exit when it is on, else today's unchained exit at pc+4. */
 				const bool always = no_cond_test && no_ctr_test;
 				uint32_t *not_taken = NULL;
 				uint8_t r24_ilk_nt_saved = GS_R24_NONE;
 				if (!always) {
+					if (bclr_direct_tbz) {
+						lazy_flush_cr0();
+						a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+					}
 					not_taken = jit_code_ptr;
 					r24_ilk_nt_saved = gs_r24_save();
-					emit32(0); /* placeholder CBZ RTMP0, not_taken */
+					emit32(0); /* placeholder TBZ/TBNZ or CBZ RTMP0, not_taken */
 				}
 				/* REQUIRED before the probe: a hit enters the target at chain_code, past its
 				 * prologue. In legacy mode an arena target reloads r24 from RSTATE, so
@@ -14916,7 +16800,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_ret();
 				if (not_taken) {
 					const int32_t nt_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)not_taken);
-					*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+					if (bclr_direct_tbz) {
+						const uint32_t bit_pos = 31u - bi;
+						*not_taken = (cond_bit_val ? 0x36000000u : 0x37000000u) |
+						             ((bit_pos & 0x1Fu) << 19) |
+						             (((nt_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+					} else {
+						*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+					}
 					gs_r24_restore(r24_ilk_nt_saved);
 					if (indirect_ft) {
 						emit_indirect_not_taken_exit(pc + 4);
@@ -14930,13 +16821,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				return true;
 			}
 			if (indirect_ft) {
-				/* RTMP0 = decision, RTMP2 = LR & ~3; LR (LK) and CTR are already final.
-				 * Taken: today's exit with PC = LR.  Not taken: emit_indirect_not_taken_exit.
-				 * ra_flush_all() is emitted per arm: it stores dirty cached GPRs but leaves
-				 * the allocator's compile-time state unchanged, so both arms see the same. */
+				/* RTMP0 = decision (or CR if bclr_direct_tbz), RTMP2 = LR & ~3. */
+				if (bclr_direct_tbz) {
+					lazy_flush_cr0();
+					a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+				}
 				uint32_t *not_taken = jit_code_ptr;
 				const uint8_t r24_ft_nt_saved = gs_r24_save();
-				emit32(0); /* placeholder CBZ RTMP0, not_taken */
+				emit32(0); /* placeholder TBZ/TBNZ or CBZ RTMP0, not_taken */
 				ra_flush_all();
 				a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit();   /* #1951: the bclr executed */
@@ -14949,7 +16841,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
 				a64_ret();
 				const int32_t nt_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)not_taken);
-				*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+				if (bclr_direct_tbz) {
+					const uint32_t bit_pos = 31u - bi;
+					*not_taken = (cond_bit_val ? 0x36000000u : 0x37000000u) |
+					             ((bit_pos & 0x1Fu) << 19) |
+					             (((nt_off >> 2) & 0x3FFFu) << 5) | RTMP0;
+				} else {
+					*not_taken = 0x34000000u | (((nt_off >> 2) & 0x7FFFF) << 5) | RTMP0; /* CBZ */
+				}
 				gs_r24_restore(r24_ft_nt_saved);
 				emit_indirect_not_taken_exit(pc + 4);
 				s_indirect_ft_sites_bclr++;
@@ -15312,7 +17211,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 1034: emit_vfp_binary(va, vb, vd, 0x4E21F402u, false, true); return true; /* vmaxfp FMAX.4S + NJ-in + NaN A->B */
 		case 1098: emit_vfp_binary(va, vb, vd, 0x4EA1F402u, false, true); return true; /* vminfp FMIN.4S + NJ-in + NaN A->B */
 		case 266: return false; /* vrefp: host estimate is not interpreter-equivalent */
-		case 330: return false; /* vrsqrtefp: host estimate is not interpreter-equivalent */
+		case 330: emit_vrsqrtefp(vb, vd); return true;
 		/* vexptefp (XO 394 = 2^x) and vlogefp (XO 458 = log2 x) were emitting FRINTN/FRINTZ
 		 * -- a plain round-to-integer, the WRONG function (proven RED by av_vexptefp/av_vlogefp
 		 * on the REAL XOs, 2026-07-07). NEON has no exp2/log2; route to the interpreter (which
@@ -15373,41 +17272,34 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * (ppc-decode.cpp): vrfin=522 vrfiz=586 vrfip=650 vrfim=714; vcmpgefp=454 vcmpgtfp=710.
 		 * Was: 522 ran FRINTP (vrfip's mode) but 522 is vrfin; 586 ran FRINTM but is vrfiz;
 		 * 454 ran FCMGT but is vcmpgefp; vcmpgefp's FCMGE sat at the dead XO 966. Fixed 2026-06-07.
-		 * Vector-FP compares remain interpreted: VSCR[NJ] flushes denormal inputs
-		 * before the comparison, and the dot forms also own CR6. Directional rounds
-		 * likewise need NJ flushing; raw NEON has neither guest-visible contract. */
+		 * The non-record vcmpgefp and vcmpgtfp apply VSCR[NJ] to both inputs.
+		 * The record forms still delegate CR6 to the interpreter. */
 		case 522: emit_load_vr(0,vb); emit32(0x4E218800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfin FRINTN: ISA ties-to-even, independent of VSCR[NJ] */
 		case 586: emit_load_vr(0,vb); emit32(0x4EA19800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfiz FRINTZ (toward zero) */
 		case 650: return false; /* vrfip -- interpreter owns VSCR[NJ] */
 		case 714: return false; /* vrfim -- interpreter owns VSCR[NJ] */
 		case 454: emit_vfp_binary(va, vb, vd, 0x6E21E402u, false, false); return true; /* vcmpgefp FCMGE.4S + NJ-in */
-		case 710: return false; /* vcmpgtfp -- interpreter owns VSCR[NJ] */
+		case 710: emit_vfp_binary(va, vb, vd, 0x6EA1E402u, false, false); return true; /* vcmpgtfp FCMGT.4S + NJ-in */
 		case 774: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsb CMGT.16B (signed) */
 		case 838: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsh */
 		case 902: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsw */
 		case 518: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtub CMHI.16B (unsigned) */
 		case 582: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuh */
 		case 646: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuw */
+		case 1026: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgub URHADD.16B */
 		case 1282: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsb SRHADD.16B (signed rounding average; was SMAXP pairwise-max) */
 		case 1346: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsh SRHADD.8H */
 		case 1410: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsw SRHADD.4S */
 		/* (removed dead cases 1794/1858/1922: duplicate vavg handlers at non-existent
 		   XOs — the real vavgs* are 1282/1346/1410 above; no PPC op decodes to these.) */
-		/* #1260: the interpreter sets sticky VSCR[SAT] when these adds clamp a lane.
-		 * NEON SQADD/UQADD has no guest-visible SAT state, so compiling the arithmetic
-		 * natively produced a correct vector while falsely leaving SAT low. Fall back
-		 * until native code also preserves that architectural side effect. This is
-		 * deliberately limited to the six add cases below; SAT on subtract, pack and
-		 * sum instructions, plus VSCR[NJ]/denormals, remain separate work. */
-		case 768: return false; /* vaddsbs -- interpreter owns sticky VSCR[SAT] */
-		case 832: return false; /* vaddshs -- interpreter owns sticky VSCR[SAT] */
-		case 896: return false; /* vaddsws -- interpreter owns sticky VSCR[SAT] */
-		/* #1260: current NEON saturating-subtraction emitters compute vector lanes
-		 * but do not publish the guest's sticky VSCR[SAT] side effect. Keep the whole six-op
-		 * family in the interpreter until native code can preserve SAT. */
-		case 1792: return false; /* vsubsbs -- interpreter owns sticky VSCR[SAT] */
-		case 1856: return false; /* vsubshs -- interpreter owns sticky VSCR[SAT] */
-		case 1920: return false; /* vsubsws -- interpreter owns sticky VSCR[SAT] */
+		/* Preserve sticky VSCR[SAT] on the signed halfword forms.
+		 * The other widths and unsigned forms use the interpreter (#1260). */
+		case 832: emit_vsat_halfword(va, vb, vd, false); return true; /* vaddshs */
+		case 1856: emit_vsat_halfword(va, vb, vd, true); return true; /* vsubshs */
+		case 768: return false; /* vaddsbs */
+		case 896: return false; /* vaddsws */
+		case 1792: return false; /* vsubsbs */
+		case 1920: return false; /* vsubsws */
 		case 512: return false; /* vaddubs -- interpreter owns sticky VSCR[SAT] */
 		case 576: return false; /* vadduhs -- interpreter owns sticky VSCR[SAT] */
 		case 640: return false; /* vadduws -- interpreter owns sticky VSCR[SAT] */
@@ -15488,13 +17380,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * emit_vmrg. (vpkuwum/case 78 uses the dedicated two-source pack helper.) */
 		case 14: emit_vmrg(va, vb, vd, 0x4E005800); return true; /* vpkuhum UZP2.16B (ev_mixed-normalized) */
 		case 78: emit_vpk_w2h(va, vb, vd, 0x0E612800, 0x4E612800); return true; /* vpkuwum word->halfword modulo: XTN.4H/XTN2.8H (non-saturating narrow) */
-		/* #1260: current NEON saturating-pack emitters narrow vector lanes but do not
-		 * publish guest sticky VSCR[SAT]. Keep the full six-op family in the interpreter,
-		 * whose execute_vector_pack() already sets SAT for each clamp. */
+		/* vpkshus (270) and vpkswss (462) lower natively with exact sticky
+		 * VSCR[SAT]. The remaining four saturating-pack forms stay on the
+		 * interpreter (#1260). */
 		case 398: return false; /* vpkshss -- interpreter owns sticky VSCR[SAT] */
-		case 270: return false; /* vpkshus -- interpreter owns sticky VSCR[SAT] */
+		case 270: emit_vpkshus(va, vb, vd); return true; /* vpkshus */
 		case 142: return false; /* vpkuhus -- interpreter owns sticky VSCR[SAT] */
-		case 462: return false; /* vpkswss -- interpreter owns sticky VSCR[SAT] */
+		case 462: emit_vpkswss(va, vb, vd); return true; /* vpkswss */
 		case 334: return false; /* vpkswus -- interpreter owns sticky VSCR[SAT] */
 		case 206: return false; /* vpkuwus -- interpreter owns sticky VSCR[SAT] */
 		/* DEAD CODE (2026-07-07 audit): these XOs are NOT the real vupk*s* opcodes.
@@ -15551,22 +17443,21 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 974: /* vupklpx — unpack low 4 pixels (1-5-5-5 expand, 2026-06-07) */
 			emit_vupkpx(vb, vd, true); return true;
 		/* (the bogus case 1038 — not a real pixel XO — was removed; falls to interp.) */
-		/* #3239 Phase 2A: vsum4ubs and vsumsws lower natively via NEON with exact
-		 * sticky VSCR[SAT] (and 64-bit cancellation for vsumsws); the other three
-		 * horizontal sums had 0 hits in the Phase 1 census and stay explicit
-		 * interpreter fallbacks. */
+		/* Horizontal sums: vsum4ubs, vsum4shs, vsum2sws, and vsumsws lower
+		 * natively via NEON with exact sticky VSCR[SAT] (and 64-bit cancellation
+		 * for vsum2sws/vsumsws). vsum4sbs stays on the interpreter. */
 		case 1544: emit_vsum4ubs(va, vb, vd); return true;
 		case 1800: return false; /* vsum4sbs -- interpreter owns sticky VSCR[SAT] */
-		case 1608: return false; /* vsum4shs -- interpreter owns sticky VSCR[SAT] */
-		case 1672: return false; /* vsum2sws -- interpreter owns sticky VSCR[SAT] */
+		case 1608: emit_vsum4shs(va, vb, vd); return true;
+		case 1672: emit_vsum2sws(va, vb, vd); return true;
 		case 1928: emit_vsumsws(va, vb, vd); return true;
 		/* (dead cases 1356/1420 removed: not real XOs; vslo=1036/vsro=1100 above.) */
 		default: break;
 		}
 		if (skip_vao[vao]) return false;
 		switch (vao) {
-		case 46: emit_vmaddfp(va, vb, vc, vd); return true; /* vmaddfp FMLA.4S + NJ + NaN A->B->C */
-		case 47: return false; /* vnmsubfp: interpreter owns VSCR[NJ] denormal semantics */
+		case 46: emit_vfp_fused(va, vb, vc, vd, false); return true; /* vmaddfp */
+		case 47: emit_vfp_fused(va, vb, vc, vd, true); return true; /* vnmsubfp */
 		case 43: /* vperm vd,va,vb,vc -- ev_mixed-aware permute (approach-B, matches emit_vmrg).
 		          * result_byte[i] = (vA||vB)[vC[i]&0x1F] (vA||vB = 32-byte BIG-ENDIAN concat).
 		          * VRs load ev_mixed (bytes reversed within each word == REV32.16B vs PPC order),
@@ -15600,19 +17491,18 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		/* vmhaddshs/vmhraddshs/vmladduhm + remaining vmsum* (VA-form XOs
-		 * 32,33,34,36,37,40,41): all emitted WRONG native code -- these vmsum*
-		 * variants are horizontal multiply-SUMS (no NEON equivalent as coded),
-		 * vmhadd* used a bogus FMLA approx, and vmladduhm had swapped operands (vA*vC+vB, not vA*vB+vC).
-		 * Some XO labels were also scrambled (37/38/40/41). Routed to the interpreter (correct) until
-		 * proper native codegen lands. vmaddfp(46) and vnmsubfp(47) now fall back to the
-		 * interpreter for VSCR[NJ] denormal semantics; vsel(42) remains native. Fixed
-		 * 2026-06-07. vperm(43): the raw-TBL form shipped here was
-		 * BROKEN (no ev_mixed REV32 normalize + no index mask -> per-word byte reversal and
-		 * zeros for index>=32); fixed to approach-B (REV32 x3 + AND 0x1F + TBL + REV32) below.
-		 * Repro vectors vperm_* in gen-altivec-vectors.py. */
-		case 32: case 33: case 34: case 36: case 37: case 40: case 41:
-			return false; /* interp fallback (remaining vmhadd/vmladd/vmsum variants) */
+		case 32: emit_vmhaddshs(va, vb, vc, vd, false); return true; /* vmhaddshs */
+		case 33: emit_vmhaddshs(va, vb, vc, vd, true);  return true; /* vmhraddshs */
+		case 34: /* vmladduhm: (vA * vB + vC) mod 2^16 per halfword lane (no SAT) */
+			emit_load_vr(0, va);
+			emit_load_vr(1, vb);
+			emit_load_vr(2, vc);
+			emit32(0x4E619402); /* MLA v2.8H, v0.8H, v1.8H */
+			emit_store_vr(2, vd);
+			return true;
+		case 41: emit_vmsumshs(va, vb, vc, vd); return true; /* vmsumshs */
+		case 36: case 37: case 40:
+			return false; /* interp fallback (remaining vmsum variants) */
 		default: return false;
 		}
 	}
@@ -15633,7 +17523,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		int hD = ra_store(rd);
 		emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),SIMM */
 		emit_write_xer_ca_from_carry();
-		lazy_update_cr0(hD);
+		emit_update_cr0_from_nz(false);
 		return true;
 	}
 
@@ -16002,11 +17892,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (op & 1)
 			return false; /* every valid Rc/dot form records CR1 */
 		switch (xo10) {
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
 		case 0:   /* fcmpu: updates FPSCR[FPCC] and invalid summaries */
 		case 32:  /* fcmpo: updates FPSCR[FPCC] and invalid summaries */
 		case 12:  /* frsp: updates FPRF and exception summaries */
 		case 14:  /* fctiw: updates conversion exception summaries */
 		case 15:  /* fctiwz: updates conversion exception summaries */
+#endif
 		case 22:  /* fsqrt: absent from the emulated 750 decoder; preserve invalid-op behavior */
 		case 583: /* mffs: Rc semantics share this bounded family */
 		case 134: /* mtfsfi: derived summaries, CR1, and RN */
@@ -16018,9 +17910,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		default:
 			break;
 		}
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
 		if (xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 || xo5 == 25 ||
 		    xo5 == 26 || xo5 == 28 || xo5 == 29 || xo5 == 30 || xo5 == 31)
 			return false; /* arithmetic/frsqrte update FPSCR; fsqrt stays model-illegal */
+#else
+		if (xo5 == 22 || xo5 == 26)
+			return false; /* fsqrt is model-illegal; frsqrte stays bridged */
+#endif
 		uint32_t frd = PPC_RD(op);
 		uint32_t fra = PPC_RA(op);
 		uint32_t frb = (op >> 11) & 0x1F;
@@ -16049,11 +17946,67 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1E614000 | (hD << 5) | hD); /* FNEG D(hD),D(hD) */
 			return true; }
 
-		/* fcmpu (xo 0) and fcmpo (xo 32) have no native form: the #889 FPSCR boundary
-		 * above delegates both to the interpreter, which sets FPSCR[FPCC] and writes
-		 * FU (0b0001) for an unordered compare.  The native cases removed here were
-		 * unreachable and wrong on both counts (NaN gave LT, fcmpu ORed in XER[SO]),
-		 * so lifting that delegation needs a new emitter, not a revert (#2206). */
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		case 0:  /* fcmpu crfD,frA,frB */
+		case 32: /* fcmpo crfD,frA,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			uint32_t crfd = (op >> 23) & 7u;
+			int hA = ra_fp_load(fra);
+			int hB = ra_fp_load(frb);
+			/* FCMP sets NZCV: LT=(1000)->MI, EQ=(0110)->EQ, GT=(0010), UN=(0011)->VS. */
+			emit32(0x1E602000u | (hB << 16) | (hA << 5)); /* FCMP D(hA), D(hB) */
+			a64_movz(RTMP1, 8, 0);
+			a64_movz(RTMP2, 4, 0);
+			emit32(0x1A804000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W2, MI */
+			a64_movz(RTMP1, 2, 0);
+			emit32(0x1A800000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, EQ */
+			a64_movz(RTMP1, 1, 0);
+			emit32(0x1A806000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, VS */
+			/* Update FPSCR[FPCC] (bits 15..12, preserving bit 16 = FPRF[C]). */
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			emit32(0x33140C00u | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #12, #4 */
+			a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			/* Update CR[crfD] (4 bits at lsb = (7 - crfd) * 4). */
+			uint32_t lsb = (7u - crfd) * 4u;
+			uint32_t immr = (32u - lsb) & 31u;
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_CR);
+			emit32(0x33000C00u | (immr << 16) | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #lsb, #4 */
+			a64_str_w_imm(RTMP3, RSTATE, PPCR_CR);
+			return true; }
+
+		case 12: /* frsp frD,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			int hB = ra_fp_load(frb);
+			int hD = ra_fp_store(frd);
+			emit32(0x1E624000u | (hB << 5) | 0u); /* FCVT S0, D(hB) */
+			emit_scalar_fp_finish_single(hD, JIT_FP_SLOW_FRSP, hB, -1, -1, NULL);
+			return true; }
+
+		case 14: /* fctiw frD,frB */
+		case 15: /* fctiwz frD,frB */
+		{	if (!jit_scalar_fp_enabled()) return false;
+			lazy_flush_cr0();
+			int hB = ra_fp_load(frb);
+			int hD = ra_fp_store(frd);
+			/* Round under FPCR.RMode (fctiw) or toward zero (fctiwz), then test
+			 * non-NaN and exact int32 range against PEM D.4.2 / ppc-execute.cpp. */
+			emit32(((xo10 == 14) ? 0x1E67C000u : 0x1E65C000u) | (hB << 5) | 0u); /* FRINTI/FRINTZ D0, D(hB) */
+			emit32(0x9E780000u | (0u << 5) | RTMP0);         /* FCVTZS X0, D0 */
+			emit32(0x93407C00u | (RTMP0 << 5) | RTMP1);      /* SXTW X1, W0 */
+			emit32(0x1E602000u | (0u << 16) | (0u << 5));    /* FCMP D0, D0 (VS iff NaN) */
+			emit32(0xFA407000u | (RTMP1 << 16) | (RTMP0 << 5)); /* CCMP X0, X1, #0, VC */
+			uint32_t *done = jit_code_ptr; emit32(0);        /* B.EQ done */
+			/* Saturate/NaN: +Inf/>INT32_MAX -> 0x000000007fffffff, else 0x0000000080000000. */
+			emit32(0x1E602008u | (hB << 5));                 /* FCMP D(hB), #0.0 */
+			emit32(0x52B00000u | RTMP0);                     /* MOVZ W0, #0x8000, LSL #16 */
+			emit32(0x12B00000u | RTMP1);                     /* MOVN W1, #0x8000, LSL #16 */
+			emit32(0x9A80C000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL X0, X1, X0, GT */
+			*done = 0x54000000u | (((uint32_t)(jit_code_ptr - done) & 0x7FFFFu) << 5);
+			emit32(0x9E670000u | (RTMP0 << 5) | hD);         /* FMOV D(hD), X0 */
+			return true; }
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
 		case 23: /* fsel frD,frA,frC,frB — if frA >= 0 then frC else frB (zero-copy FP RA) */
 		{	int hA = ra_fp_load(fra); int hC = ra_fp_load(frc); int hB = ra_fp_load(frb);
@@ -16063,17 +18016,60 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1E600C00 | (hB << 16) | (0xA << 12) | (hC << 5) | hD);
 			return true; }
 		
-		default: break; /* everything else is interpreted (below) */
+		default: break; /* check A-form double arithmetic below */
 		}
 
-		/* Everything past this point is interpreted.  Every XO the #889 boundary above
-		 * delegates had a native body here that could never run; those bodies predated
-		 * the FPSCR work, so they were deleted rather than kept as a trap for whoever
-		 * next lifts an entry from the boundary (#2236).  The same deletion removed
-		 * fctid/fctidz/fcfid (XO 814/815/846): they sat in a switch on the 5-bit XO,
-		 * so they never matched, and the interpreter does not implement them either.
-		 * Making any of these native needs a new emitter checked against the QEMU
-		 * FPSCR oracle in jit-test/run.sh, not a revert. */
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		/* A-form double arithmetic (5-bit XO; disjoint from all opcode-63 X-forms). */
+		if (jit_scalar_fp_enabled()) {
+			switch (xo5) {
+			case 21: /* fadd frD,frA,frB */
+			case 20: /* fsub frD,frA,frB */
+			case 25: /* fmul frD,frA,frC */
+			case 18: /* fdiv frD,frA,frB */
+			{	lazy_flush_cr0();
+				int hA = ra_fp_load(fra);
+				int hR = ra_fp_load(xo5 == 25 ? frc : frb);
+				int hD = ra_fp_store(frd);
+				uint32_t base_op = (xo5 == 21) ? 0x1E602800u :
+				                   (xo5 == 20) ? 0x1E603800u :
+				                   (xo5 == 25) ? 0x1E600800u : 0x1E601800u;
+				uint32_t kind = (xo5 == 21) ? JIT_FP_SLOW_FADD :
+				                (xo5 == 20) ? JIT_FP_SLOW_FSUB :
+				                (xo5 == 25) ? JIT_FP_SLOW_FMUL : JIT_FP_SLOW_FDIV;
+				emit32(base_op | (hR << 16) | (hA << 5) | 0u); /* FADD/FSUB/FMUL/FDIV D0, D(hA), D(hR) */
+				emit_scalar_fp_finish_double(hD, kind, hA, hR, -1);
+				return true; }
+
+			case 29: /* fmadd  frD,frA,frC,frB */
+			case 28: /* fmsub  frD,frA,frC,frB */
+			case 31: /* fnmadd frD,frA,frC,frB */
+			case 30: /* fnmsub frD,frA,frC,frB */
+			{	lazy_flush_cr0();
+				const bool subtract = (xo5 == 28 || xo5 == 30);
+				const bool negate = (xo5 == 31 || xo5 == 30);
+				int hA = ra_fp_load(fra);
+				int hB = ra_fp_load(frb);
+				int hC = ra_fp_load(frc);
+				int hD = ra_fp_store(frd);
+				if (subtract)
+					emit32(0x1E614000u | (hB << 5) | 1u); /* FNEG D1, D(hB) */
+				else
+					emit_fmov_d(1, hB);
+				/* FMADD D0, D(hA), D(hC), D1 = (frA * frC) +/- frB */
+				emit32(0x1F400000u | (hC << 16) | (1u << 10) | (hA << 5) | 0u);
+				if (negate)
+					emit32(0x1E614000u | (0u << 5) | 0u); /* FNEG D0, D0 (post-round) */
+				uint32_t kind = (xo5 == 29) ? JIT_FP_SLOW_FMADD :
+				                (xo5 == 28) ? JIT_FP_SLOW_FMSUB :
+				                (xo5 == 31) ? JIT_FP_SLOW_FNMADD : JIT_FP_SLOW_FNMSUB;
+				emit_scalar_fp_finish_double(hD, kind, hA, hB, hC);
+				return true; }
+
+			default: break;
+			}
+		}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 		return false;
 	}
 
@@ -16269,19 +18265,84 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 59: /* single-precision FP ops */
 	{
 		uint32_t xo5 = (op >> 1) & 0x1F;
-		/* Same #889 boundary as opcode 63. Single arithmetic and fres are
-		 * FPSCR-producing in the interpreter; dot forms also record CR1. fsqrts,
-		 * like fsqrt above, is absent from the emulated 750 decoder, so routing it
-		 * through that decoder preserves invalid-op behavior instead of advertising
-		 * a host-only numeric instruction with no architectural FPSCR contract. */
-		if ((op & 1) || xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 ||
+		/* Same #889 boundary as opcode 63: dot forms record CR1, fres stays
+		 * bridged, fsqrts stays model-illegal, and exception-enabled builds
+		 * delegate all opcode-59 forms to the interpreter. */
+		if (op & 1)
+			return false;
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
+		if (xo5 == 18 || xo5 == 20 || xo5 == 21 || xo5 == 22 ||
 		    xo5 == 24 || xo5 == 25 || xo5 == 28 || xo5 == 29 ||
 		    xo5 == 30 || xo5 == 31)
 			return false;
-		/* No native single-precision form remains: every case the switch here held
-		 * (fadds..fnmsubs, fres) is delegated above, so the bodies were unreachable and
-		 * were deleted (#2236).  A new native form needs a new emitter and the QEMU
-		 * FPSCR oracle, not a revert. */
+#else
+		if (!jit_scalar_fp_enabled() || xo5 == 22 || xo5 == 24)
+			return false;
+		uint32_t frd = PPC_RD(op);
+		uint32_t fra = PPC_RA(op);
+		uint32_t frb = (op >> 11) & 0x1F;
+		uint32_t frc = (op >> 6) & 0x1F;
+		switch (xo5) {
+		case 21: /* fadds frD,frA,frB */
+		case 20: /* fsubs frD,frA,frB */
+		case 25: /* fmuls frD,frA,frC */
+		case 18: /* fdivs frD,frA,frB */
+		{	lazy_flush_cr0();
+			int hA = ra_fp_load(fra);
+			int hR = ra_fp_load(xo5 == 25 ? frc : frb);
+			int hD = ra_fp_store(frd);
+			uint32_t base_op = (xo5 == 21) ? 0x1E602800u :
+			                   (xo5 == 20) ? 0x1E603800u :
+			                   (xo5 == 25) ? 0x1E600800u : 0x1E601800u;
+			uint32_t kind = (xo5 == 21) ? JIT_FP_SLOW_FADDS :
+			                (xo5 == 20) ? JIT_FP_SLOW_FSUBS :
+			                (xo5 == 25) ? JIT_FP_SLOW_FMULS : JIT_FP_SLOW_FDIVS;
+			/* Evaluate in binary64 then narrow to binary32 (matches execute_fp_arith
+			 * bit-for-bit on all inputs and avoids double rounding on binary32 operands). */
+			emit32(base_op | (hR << 16) | (hA << 5) | 0u);
+			emit32(0x1E624000u | (0u << 5) | 0u); /* FCVT S0, D0 */
+			emit_scalar_fp_finish_single(hD, kind, hA, hR, -1, NULL);
+			return true; }
+
+		case 29: /* fmadds  frD,frA,frC,frB */
+		case 28: /* fmsubs  frD,frA,frC,frB */
+		case 31: /* fnmadds frD,frA,frC,frB */
+		case 30: /* fnmsubs frD,frA,frC,frB */
+		{	lazy_flush_cr0();
+			const bool subtract = (xo5 == 28 || xo5 == 30);
+			const bool negate = (xo5 == 31 || xo5 == 30);
+			int hA = ra_fp_load(fra);
+			int hB = ra_fp_load(frb);
+			int hC = ra_fp_load(frc);
+			int hD = ra_fp_store(frd);
+			/* Verify all three inputs round-trip through binary32 (also rejects NaN).
+			 * Any Inf input passes round-trip here and then hits the exponent==0xFF
+			 * special branch in emit_scalar_fp_finish_single -> slow_c. */
+			emit32(0x1E624000u | (hA << 5) | 1u); /* FCVT S1, D(hA) */
+			emit32(0x1E624000u | (hB << 5) | 2u); /* FCVT S2, D(hB) */
+			emit32(0x1E624000u | (hC << 5) | 3u); /* FCVT S3, D(hC) */
+			emit32(0x1E22C000u | (1u << 5) | 4u); /* FCVT D4, S1 */
+			emit32(0x1E22C000u | (2u << 5) | 5u); /* FCVT D5, S2 */
+			emit32(0x1E22C000u | (3u << 5) | 6u); /* FCVT D6, S3 */
+			emit32(0x1E602000u | (hA << 16) | (4u << 5)); /* FCMP D4, D(hA) */
+			emit32(0x1E600400u | (hB << 16) | (5u << 5)); /* FCCMP D5, D(hB), #0, EQ */
+			emit32(0x1E600400u | (hC << 16) | (6u << 5)); /* FCCMP D6, D(hC), #0, EQ */
+			uint32_t *non_exact = jit_code_ptr; emit32(0); /* B.NE slow_c */
+			if (subtract)
+				emit32(0x1E214000u | (2u << 5) | 2u); /* FNEG S2, S2 */
+			/* FMADD S0, S1, S3, S2 = single-rounded (frA * frC) +/- frB */
+			emit32(0x1F000000u | (3u << 16) | (2u << 10) | (1u << 5) | 0u);
+			if (negate)
+				emit32(0x1E214000u | (0u << 5) | 0u); /* FNEG S0, S0 (post-round) */
+			uint32_t kind = (xo5 == 29) ? JIT_FP_SLOW_FMADDS :
+			                (xo5 == 28) ? JIT_FP_SLOW_FMSUBS :
+			                (xo5 == 31) ? JIT_FP_SLOW_FNMADDS : JIT_FP_SLOW_FNMSUBS;
+			emit_scalar_fp_finish_single(hD, kind, hA, hB, hC, non_exact);
+			return true; }
+
+		default: break;
+		}
+#endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 		return false;
 	}
 
@@ -16379,6 +18440,7 @@ static bool mmio_site_census_atexit_registered = false;
 struct mmio_site_direct_entry {
 	A64MemAccess acc;
 	uint32_t expected_addr;
+	uint32_t match_limit;   /* 0 for exact single-address guard (ATA Data); size - 4 for 32-bit ATI BAR2 range */
 	int region_index;
 	uint64_t registry_generation;
 	uint64_t hits, misses;
@@ -16630,6 +18692,25 @@ static void mmio_site_census_atexit(void)
 		mmio_site_census_dump("exit");
 }
 
+static bool mmio_region_has_no_contained_child(int region, uint32_t base,
+                                               uint32_t size)
+{
+	const uint64_t end = (uint64_t)base + size;
+	for (int i = 0; i < MMIO_MAX_REGIONS; i++) {
+		if (i == region)
+			continue;
+		char other_name[32];
+		uint32_t other_base = 0, other_size = 0;
+		MMIORegionStats other_stats;
+		if (!MMIOBusGetStats(i, other_name, &other_base, &other_size, &other_stats))
+			break;
+		const uint64_t other_end = (uint64_t)other_base + other_size;
+		if (other_base < end && other_end > base && other_size <= size)
+			return false;
+	}
+	return true;
+}
+
 static bool mmio_site_direct_match(struct mmio_site_entry *entry, uint32_t gaddr,
 	                               unsigned bytes, int *region_out,
 	                               uint64_t *generation_out)
@@ -16638,32 +18719,48 @@ static bool mmio_site_direct_match(struct mmio_site_entry *entry, uint32_t gaddr
 		return false;
 	struct mmio_site_direct_entry *direct =
 		&mmio_site_direct[entry - mmio_sites];
-	const uint64_t registry_generation = MMIOBusRegistryGeneration();
+	const uint64_t registry_generation = MMIOBusRegistryGenerationFast();
 	if (direct->armed && direct->registry_generation != registry_generation)
 		direct->armed = false;
-	if (!direct->armed && bytes == 2) {
+	if (!direct->armed && (bytes == 2 || bytes == 4)) {
 		const int region = MMIOBusLookup(gaddr);
 		char name[32];
 		uint32_t base, size;
 		MMIORegionStats stats;
-		if (region >= 0 && MMIOBusGetStats(region, name, &base, &size, &stats) &&
-		    strcmp(name, "dev-ata") == 0 && gaddr == base) {
-			/* Technique: profile-guided guarded MMIO-site specialization, inspired by
-			 * Dolphin's compile-time-known MMIO handler emission (Core/HW/MMIO.h and
-			 * Core/PowerPC/JitArm64/Jit_Util.cpp). The census proved this exact
-			 * 16-bit ATA Data shape across installer, repair, and ordinary 9.2 boot.
-			 * Keep the runtime address guard:
-			 * shared JIT sites elsewhere can still re-enter with RAM or another
-			 * device, and every such miss must retain the generic path. */
-			direct->expected_addr = gaddr;
-			direct->region_index = region;
-			direct->registry_generation = registry_generation;
-			direct->armed = true;
+		if (region >= 0 && MMIOBusGetStats(region, name, &base, &size, &stats)) {
+			if (bytes == 2 && strcmp(name, "dev-ata") == 0 && gaddr == base) {
+				/* Technique: profile-guided guarded MMIO-site specialization, inspired by
+				 * Dolphin's compile-time-known MMIO handler emission (Core/HW/MMIO.h and
+				 * Core/PowerPC/JitArm64/Jit_Util.cpp). The census proved this exact
+				 * 16-bit ATA Data shape across installer, repair, and ordinary 9.2 boot.
+				 * Keep the runtime address guard:
+				 * shared JIT sites elsewhere can still re-enter with RAM or another
+				 * device, and every such miss must retain the generic path. */
+				direct->expected_addr = gaddr;
+				direct->match_limit = 0u;
+				direct->region_index = region;
+				direct->registry_generation = registry_generation;
+				direct->armed = true;
+			} else if (bytes == 4 && strcmp(name, "ati-rage128-bar2-census") == 0 &&
+			           size >= 4u && (uint32_t)(gaddr - base) <= size - 4u &&
+			           mmio_region_has_no_contained_child(region, base, size)) {
+				/* Guarded 32-bit region-range specialization for ATI Rage 128 BAR2.
+				 * Apple's ATI NDRV accesses multiple BAR2 offsets through shared
+				 * lwbrx/stwbrx helpers, so guard [base, base + size - 4] with an
+				 * underflow-safe unsigned range check and verify no contained child
+				 * region shadows BAR2. Restricted by exact region name so 32-bit PC
+				 * observers (OpenPIC, selftests) keep their generic path. */
+				direct->expected_addr = base;
+				direct->match_limit = size - 4u;
+				direct->region_index = region;
+				direct->registry_generation = registry_generation;
+				direct->armed = true;
+			}
 		}
 	}
 	if (!direct->armed)
 		return false;
-	if (gaddr != direct->expected_addr) {
+	if ((uint32_t)(gaddr - direct->expected_addr) > direct->match_limit) {
 		direct->misses++;
 		return false;
 	}
@@ -16971,10 +19068,11 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 		fprintf(stderr, "[CORE99-NATIVE-GUARD] FATAL stale MMIO backpatch\n");
 		abort();
 	}
-	/* Steady-state direct-guarded 16-bit ATA Data fast path: avoids redundant
-	 * policy-getter branches, A64MemAccess struct copy, mmio_site_direct_match
-	 * out-params, and cross-TU A64MMIOThunkLoadValue / A64SwapForWidth calls.
-	 * Any miss falls through below without mutating any counter. */
+	/* Steady-state direct-guarded fast path (16-bit ATA Data and 32-bit ATI
+	 * BAR2): avoids redundant policy-getter branches, A64MemAccess struct copy,
+	 * mmio_site_direct_match out-params, and cross-TU A64MMIOThunkLoadValue /
+	 * A64SwapForWidth calls. Any miss falls through below without mutating any
+	 * counter. */
 	if (__builtin_expect(jit_mmio_fast_dispatch_enabled() &&
 	                     mmio_site_id_mode == 1 && mmio_site_direct_mode == 1 &&
 	                     mmio_site_census_mode == 0, 1)) {
@@ -16987,30 +19085,57 @@ extern "C" void ppc_jit_mmio_thunk_dispatch(uint64_t *frame, uint32_t *site)
 			struct mmio_site_direct_entry *const direct = &mmio_site_direct[idx];
 			const A64MemAccess &acc = direct->acc;
 			const uint32_t gaddr = (uint32_t)frame[acc.rm];
-			if (__builtin_expect(direct->armed && gaddr == direct->expected_addr &&
-			                     acc.size_log2 == 1 &&
+			if (__builtin_expect(direct->armed &&
+			                     (uint32_t)(gaddr - direct->expected_addr) <= direct->match_limit &&
+			                     (acc.size_log2 == 1 || acc.size_log2 == 2) &&
 			                     direct->registry_generation == MMIOBusRegistryGenerationFast(), 1)) {
 				mmio_site_id_lookups++;
 				mmio_site_id_hits++;
 				direct->hits++;
-				const uint32_t access_pc =
-					(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? entry->guest_pc : 0u;
-				const char *const access_kind =
-					(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? "direct" :
-					(entry->guest_pc_status == MMIO_SITE_PC_AMBIGUOUS) ? "ambiguous" : "unmapped";
-				MMIOAccessPCScope pc_scope(access_pc, access_kind);
-				if (acc.is_load) {
-					const uint16_t arch = (uint16_t)MMIOBusReadResolved(
-						direct->region_index, direct->registry_generation, gaddr, 2u);
-					if (acc.rt != 31)
-						frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
-							? (uint64_t)__builtin_bswap16(arch) : (uint64_t)arch;
-				} else {
-					const uint16_t raw = (acc.rt == 31) ? 0u : (uint16_t)frame[acc.rt];
-					MMIOBusWriteResolved(
-						direct->region_index, direct->registry_generation, gaddr, 2u,
-						(uint64_t)__builtin_bswap16(raw));
+				/* Only push/pop thread-local access PC on the direct fast path
+				 * when a PC consumer (trace/ring/selftest) is armed; 8-bit ATA
+				 * Status and 32-bit OpenPIC never arm direct and always take
+				 * the generic routes below. */
+				MMIOAccessPCState pc_saved;
+				const bool push_pc = __builtin_expect(
+					__atomic_load_n(&ns_device_access_pc_16b_consumers, __ATOMIC_RELAXED) != 0, 0);
+				if (push_pc) {
+					const uint32_t access_pc =
+						(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? entry->guest_pc : 0u;
+					const char *const access_kind =
+						(entry->guest_pc_status == MMIO_SITE_PC_EXACT) ? "direct" :
+						(entry->guest_pc_status == MMIO_SITE_PC_AMBIGUOUS) ? "ambiguous" : "unmapped";
+					ns_device_access_pc_push(access_pc, access_kind, &pc_saved);
 				}
+				if (acc.size_log2 == 2) {
+					if (acc.is_load) {
+						const uint32_t arch = (uint32_t)MMIOBusReadResolved(
+							direct->region_index, direct->registry_generation, gaddr, 4u);
+						if (acc.rt != 31)
+							frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
+								? (uint64_t)__builtin_bswap32(arch) : (uint64_t)arch;
+					} else {
+						const uint32_t raw = (acc.rt == 31) ? 0u : (uint32_t)frame[acc.rt];
+						MMIOBusWriteResolved(
+							direct->region_index, direct->registry_generation, gaddr, 4u,
+							(uint64_t)__builtin_bswap32(raw));
+					}
+				} else {
+					if (acc.is_load) {
+						const uint16_t arch = (uint16_t)MMIOBusReadResolved(
+							direct->region_index, direct->registry_generation, gaddr, 2u);
+						if (acc.rt != 31)
+							frame[acc.rt] = (entry->mode == MMIO_PATCH_MODE_RAW_LOAD)
+								? (uint64_t)__builtin_bswap16(arch) : (uint64_t)arch;
+					} else {
+						const uint16_t raw = (acc.rt == 31) ? 0u : (uint16_t)frame[acc.rt];
+						MMIOBusWriteResolved(
+							direct->region_index, direct->registry_generation, gaddr, 2u,
+							(uint64_t)__builtin_bswap16(raw));
+					}
+				}
+				if (push_pc)
+					ns_device_access_pc_pop(&pc_saved);
 				return;
 			}
 		}
@@ -17169,16 +19294,17 @@ static uint32_t mmio_add_sp_imm(int imm) {                     /* ADD sp,sp,#imm
 #define MMIO_MSR_NZCV_X9  0xD51B4209u
 
 #define MMIO_FRAME_SUB_LEGACY  624 /* 16-multiple; 240 GPR+NZCV + 24*16 Q = 624 (+16 fp/lr = 640) */
-#define MMIO_FRAME_SUB_SLIM    368 /* 16-multiple; 240 GPR+NZCV +  8*16 Q = 368 (+16 fp/lr = 384) */
+#define MMIO_FRAME_SUB_SLIM    496 /* 16-multiple; 240 GPR+NZCV + 16*16 Q = 496 (+16 fp/lr = 512) */
 #define MMIO_QBASE             240 /* Q region; 8-byte pad at 232 doubles as the NZCV slot */
 #define MMIO_NZCV_SLOT         232
 
-/* #3493 Wave 10 Track 2: slim MMIO thunk saving/restoring only live FP RA
- * registers q16..q23 (4 STP + 4 LDP, 368 B frame) instead of all 24 caller-saved
- * Q registers (624 B frame). Audited safe: A64DecodeMMIOAccess() matches only
- * scalar GPR loads/stores; FP RA allocates strictly v16..v23; v0..v3 are single-
- * instruction ALU scratch (never live across scalar memory ops); v4..v15 and
- * v24..v31 are unused. Default ON (=1); =0 restores legacy 24-Q-reg thunk. */
+/* #3493 Wave 10 Track 2 (widened for VR RA V24..V31): slim MMIO thunk saving/
+ * restoring live FP+VR RA registers q16..q31 (8 STP + 8 LDP, 496 B frame)
+ * instead of all 24 caller-saved Q registers (624 B frame). Audited safe:
+ * A64DecodeMMIOAccess() matches only scalar GPR loads/stores; FP RA allocates
+ * v16..v23 and VR RA allocates v24..v31; v0..v7 are single-instruction ALU
+ * scratch (never live across scalar memory ops); v8..v15 low 64 bits are
+ * callee-saved and unused by RA. Default ON (=1); =0 restores legacy 24-Q-reg. */
 static int s_jit_mmio_slim_thunk = -1;
 static bool jit_mmio_slim_thunk_enabled(void)
 {
@@ -17189,7 +19315,7 @@ static bool jit_mmio_slim_thunk_enabled(void)
 		fprintf(stderr, "[MMIO-THUNK] slim=%d frame=%d qregs=%d (NS_JIT_MMIO_SLIM_THUNK, #3493; %s)\n",
 		        s_jit_mmio_slim_thunk,
 		        s_jit_mmio_slim_thunk ? MMIO_FRAME_SUB_SLIM : MMIO_FRAME_SUB_LEGACY,
-		        s_jit_mmio_slim_thunk ? 8 : 24,
+		        s_jit_mmio_slim_thunk ? 16 : 24,
 		        from_env ? "env" : "default");
 	}
 	return s_jit_mmio_slim_thunk != 0;
@@ -17213,10 +19339,10 @@ static uint32_t *lay_mmio_thunk(void)
 	/* bank x0..x27 (14 STP pairs) + x28 (single STR) */
 	for (int r = 0; r < 28; r += 2) emit32(mmio_stp_x(r, r + 1, r * 8));
 	emit32(mmio_str_x_imm(28, 224));
-	/* bank q16..q23 (slim: live FP RA slots) or q0..q7, q16..q31 (legacy rollback) */
+	/* bank q16..q31 (slim: live FP+VR RA slots) or q0..q7, q16..q31 (legacy rollback) */
 	int qoff = MMIO_QBASE;
 	if (slim) {
-		for (int q = 16; q < 24; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
+		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
 	} else {
 		for (int q = 0; q < 8; q += 2, qoff += 32)   emit32(mmio_stp_q(q, q + 1, qoff));
 		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_stp_q(q, q + 1, qoff));
@@ -17239,7 +19365,7 @@ static uint32_t *lay_mmio_thunk(void)
 	emit32(mmio_ldr_x_imm(28, 224));
 	qoff = MMIO_QBASE;
 	if (slim) {
-		for (int q = 16; q < 24; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
+		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
 	} else {
 		for (int q = 0; q < 8; q += 2, qoff += 32)   emit32(mmio_ldp_q(q, q + 1, qoff));
 		for (int q = 16; q < 32; q += 2, qoff += 32) emit32(mmio_ldp_q(q, q + 1, qoff));
@@ -18251,6 +20377,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 {
 #define APC_FAIL(...) do { fprintf(stderr, "THUNK-SELFTEST: FAIL (access-pc: "); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, ")\n"); exit(1); } while (0)
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
 	if (require_direct && !mmio_site_direct_enabled())
 		APC_FAIL("require_direct=1 but mmio_site_direct_enabled() is false");
 	ppc_jit_aarch64_flush();
@@ -18276,6 +20406,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	a64_mov_reg(RMEMBASE, A64_X1);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	ra_reset();
 	ra_fp_reset();
 	bool all_exit = false;
@@ -18413,6 +20547,10 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	a64_mov_reg(RMEMBASE, A64_X1);
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	ra_reset();
 	ra_fp_reset();
 	if (!compile_one(op_nop, block_pc2 + 0u, &all_exit) ||
@@ -18467,15 +20605,16 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 #undef APC_FAIL
 }
 
-/* #3493 Wave 10 Track 2: verify full 128-bit q16..q23, caller-saved GPRs, and
- * NZCV survive round-trip through lay_mmio_thunk() under both NS_JIT_MMIO_SLIM_THUNK=1
- * (368 B frame, 4 STP + 4 LDP) and =0 (624 B frame, 12 STP + 12 LDP), and that
- * slim shrinks mmio_thunk_bytes by exactly 64 bytes (16 Q-reg STP/LDP insns). */
+/* #3493 Wave 10 Track 2 (widened for VR RA): verify full 128-bit q16..q31,
+ * caller-saved GPRs, and NZCV survive round-trip through lay_mmio_thunk() under
+ * both NS_JIT_MMIO_SLIM_THUNK=1 (496 B frame, 8 STP + 8 LDP) and =0 (624 B frame,
+ * 12 STP + 12 LDP), and that slim shrinks mmio_thunk_bytes by exactly 32 bytes
+ * (8 Q-reg STP/LDP insns for q0..q7). */
 static void mmio_thunk_selftest_slim_roundtrip(void)
 {
 	const int saved_slim = s_jit_mmio_slim_thunk;
 	size_t bytes_by_mode[2] = { 0, 0 };
-	alignas(16) uint8_t q_in[8 * 16], q_out[8 * 16];
+	alignas(16) uint8_t q_in[16 * 16], q_out[16 * 16];
 	for (unsigned i = 0; i < sizeof(q_in); ++i)
 		q_in[i] = (uint8_t)(0xA1u ^ (i * 13u + 7u));
 	const uint32_t gaddr = mmio_selftest_base + 4u; /* misses dev-ata base guard -> generic thunk */
@@ -18490,8 +20629,8 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 		uint32_t *entry = jit_code_ptr;
 		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
 		/* fn(x0=gaddr, x2=q_in, x3=q_out, x4=out_words[6]):
-		 * Load q16..q23 from [x2], load sentinels into x5..x8, set NZCV=0xA0000000. */
-		for (int q = 16, off = 0; q < 24; q += 2, off += 32)
+		 * Load q16..q31 from [x2], load sentinels into x5..x8, set NZCV=0xA0000000. */
+		for (int q = 16, off = 0; q < 32; q += 2, off += 32)
 			emit32(0xAD400000u | (((uint32_t)(off / 16) & 0x7Fu) << 15) |
 			       ((uint32_t)(q + 1) << 10) | (2u << 5) | (uint32_t)q);
 		emit_load_imm64(5, 0x1111222233334444ull);
@@ -18504,14 +20643,14 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 		a64_ldrh_reg(1, 19, 0);               /* ldrh w1,[x19,w0,uxtw] -> BL thunk */
 		emit32(0x5AC00400u | (1 << 5) | 1);   /* rev16 w1,w1 -> NOP */
 		emit32(MMIO_MRS_X9_NZCV);             /* mrs x9, nzcv */
-		/* Store [w1, x5, x6, x7, x8, nzcv] to [x4, #0..#40] and q16..q23 to [x3]. */
+		/* Store [w1, x5, x6, x7, x8, nzcv] to [x4, #0..#40] and q16..q31 to [x3]. */
 		a64_str_imm(1, 4, 0);
 		a64_str_imm(5, 4, 8);
 		a64_str_imm(6, 4, 16);
 		a64_str_imm(7, 4, 24);
 		a64_str_imm(8, 4, 32);
 		a64_str_imm(9, 4, 40);
-		for (int q = 16, off = 0; q < 24; q += 2, off += 32)
+		for (int q = 16, off = 0; q < 32; q += 2, off += 32)
 			emit32(0xAD000000u | (((uint32_t)(off / 16) & 0x7Fu) << 15) |
 			       ((uint32_t)(q + 1) << 10) | (3u << 5) | (uint32_t)q);
 		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
@@ -18545,8 +20684,8 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
 			exit(1);
 		}
 	}
-	if (bytes_by_mode[1] + 64u != bytes_by_mode[0]) {
-		fprintf(stderr, "THUNK-SELFTEST: FAIL (slim bytes=%zu legacy bytes=%zu delta!=64)\n",
+	if (bytes_by_mode[1] + 32u != bytes_by_mode[0]) {
+		fprintf(stderr, "THUNK-SELFTEST: FAIL (slim bytes=%zu legacy bytes=%zu delta!=32)\n",
 		        bytes_by_mode[1], bytes_by_mode[0]);
 		exit(1);
 	}
@@ -18561,6 +20700,10 @@ static void mmio_thunk_selftest_slim_roundtrip(void)
  * counters, MMIOAccessPCScope attribution, and census-armed fallback. */
 static void mmio_thunk_selftest_fast_dispatch(void)
 {
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
 	const int saved_fast = s_jit_mmio_fast_dispatch;
 	const int saved_id = mmio_site_id_mode;
 	const int saved_direct = mmio_site_direct_mode;
@@ -18666,6 +20809,302 @@ static void mmio_thunk_selftest_fast_dispatch(void)
 	s_jit_mmio_fast_dispatch = saved_fast;
 	ppc_jit_aarch64_flush();
 	fprintf(stderr, "THUNK-SELFTEST: fast-dispatch parity PASS (modes 1+0, counters, access-pc, census)\n");
+}
+
+/* Wave 2 (#15): verify guarded 32-bit region-range specialization for
+ * "ati-rage128-bar2-census" across multiple BAR2 offsets, RAW_LOAD (lwbrx) vs
+ * NOP_SWAP (lwz) vs store (stwbrx/stw), out-of-range fallback (RAM below base,
+ * different MMIO device above end, and straddling tail), census parity, and
+ * contained-child refusal / registry-generation invalidation. */
+struct mmio_ati_selftest_state {
+	uint32_t last_read_addr, last_write_addr;
+	uint32_t last_write_val;
+	unsigned reads, writes;
+	uint32_t read_pc, write_pc;
+	const char *read_pc_kind, *write_pc_kind;
+};
+
+static uint64_t mmio_ati_selftest_read(void *opaque, uint32_t addr, unsigned bytes)
+{
+	auto *st = (struct mmio_ati_selftest_state *)opaque;
+	st->read_pc = ns_device_access_guest_pc(&st->read_pc_kind);
+	st->last_read_addr = addr;
+	st->reads++;
+	if (bytes != 4)
+		return 0xDEADBEEFu;
+	return ((addr - 0x88000000u) ^ 0xA55A1234u);
+}
+
+static void mmio_ati_selftest_write(void *opaque, uint32_t addr, unsigned bytes,
+                                    uint64_t value)
+{
+	auto *st = (struct mmio_ati_selftest_state *)opaque;
+	st->write_pc = ns_device_access_guest_pc(&st->write_pc_kind);
+	st->last_write_addr = addr;
+	st->last_write_val = (uint32_t)value;
+	st->writes++;
+	(void)bytes;
+}
+
+static void mmio_thunk_selftest_ati_bar2_direct(void)
+{
+#define BAR2_FAIL(...) do { fprintf(stderr, "THUNK-SELFTEST: FAIL (ati-bar2-direct: "); \
+	fprintf(stderr, __VA_ARGS__); fprintf(stderr, ")\n"); exit(1); } while (0)
+	const uint32_t bar2_base = 0x88000000u;
+	const uint32_t bar2_size = 0x00004000u;
+	struct mmio_ati_selftest_state st = {};
+	const MMIODevice ati_dev = {
+		"ati-rage128-bar2-census", &st,
+		mmio_ati_selftest_read, mmio_ati_selftest_write, 0
+	};
+	if (!MMIOBusRegister(bar2_base, bar2_size, MMIO_TRAPPED_SPARSE, &ati_dev))
+		BAR2_FAIL("MMIOBusRegister ati-rage128-bar2-census");
+	struct ScopedConsumer {
+		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
+		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
+	} apc_consumer_guard;
+	const int saved_fast = s_jit_mmio_fast_dispatch;
+	const int saved_id = mmio_site_id_mode;
+	const int saved_direct = mmio_site_direct_mode;
+	const int saved_census = mmio_site_census_mode;
+	const int saved_raw = mmio_patch_raw_load;
+
+	static uint8_t ram_arena[256];
+	for (unsigned i = 0; i < sizeof ram_arena; i++)
+		ram_arena[i] = (uint8_t)(0x20 + i);
+	const uint64_t ram_base = (uint64_t)(uintptr_t)ram_arena;
+	const uint32_t ram_ea = 0x40u;
+
+	for (int fast_mode = 1; fast_mode >= 0; --fast_mode) {
+		s_jit_mmio_fast_dispatch = fast_mode;
+		mmio_site_id_mode = 1;
+		mmio_site_direct_mode = 1;
+		mmio_site_census_mode = 0;
+		mmio_patch_raw_load = 1;
+		ppc_jit_aarch64_flush();
+
+		const uint32_t gpc_raw = 0x00F13000u;
+		const uint32_t gpc_nop = 0x00F13004u;
+		const uint32_t gpc_st  = 0x00F13008u;
+
+		jit_cache_begin_write();
+		jit_code_ptr = jit_cache_wp;
+		uint32_t *first = jit_code_ptr;
+
+		/* fn_raw(ea, base): lwbrx shape (LDR W2,[X19,W0,UXTW] ; MOV X0,X2) */
+		uint32_t *entry_raw = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_raw = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_raw); jit_mmio_site_pc_note(site_raw); }
+		a64_ldr_w_reg(2, 19, 0);
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		/* fn_nop(ea, base): lwz shape (LDR W2,[X19,W0,UXTW] ; REV W2,W2 ; MOV X0,X2) */
+		uint32_t *entry_nop = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_nop = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_nop); jit_mmio_site_pc_note(site_nop); }
+		a64_ldr_w_reg(2, 19, 0);
+		emit32(0x5AC00800u | (2 << 5) | 2); /* rev w2,w2 */
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		/* fn_st(ea, base, raw_val): stwbrx/stw shape (STR W2,[X19,W0,UXTW]) */
+		uint32_t *entry_st = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_st = jit_code_ptr;
+		{ jit_mmio_source_scope sc(gpc_st); jit_mmio_site_pc_note(site_st); }
+		a64_str_w_reg(2, 19, 0);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+
+		jit_cache_wp = jit_code_ptr;
+		const size_t code_bytes = (size_t)(jit_code_ptr - first) * 4u;
+		jit_cache_flush(first, code_bytes);
+		jit_cache_end_write(first, code_bytes);
+
+		A64MemAccess acc_raw = { true, 2, 2, 19, 0 };
+		A64MemAccess acc_nop = { true, 2, 2, 19, 0 };
+		A64MemAccess acc_st  = { false, 2, 2, 19, 0 };
+		int mode_raw = 0, mode_nop = 0, mode_st = 0;
+		if (!ppc_jit_backpatch_mmio(site_raw, &acc_raw, NULL, &mode_raw) ||
+		    !ppc_jit_backpatch_mmio(site_nop, &acc_nop, NULL, &mode_nop) ||
+		    !ppc_jit_backpatch_mmio(site_st, &acc_st, NULL, &mode_st) ||
+		    mode_raw != MMIO_PATCH_MODE_RAW_LOAD ||
+		    mode_nop != MMIO_PATCH_MODE_NOP_SWAP ||
+		    mode_st != MMIO_PATCH_MODE_SINGLE)
+			BAR2_FAIL("mode=%d backpatch modes raw=%d nop=%d st=%d",
+			          fast_mode, mode_raw, mode_nop, mode_st);
+
+		uint64_t (*fn_raw)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_raw;
+		uint64_t (*fn_nop)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_nop;
+		void (*fn_st)(uint64_t, uint64_t, uint64_t) =
+			(void (*)(uint64_t, uint64_t, uint64_t))(void *)entry_st;
+
+		/* 1. RAW_LOAD (lwbrx): warm at +0x07b8, then hit +0x1740 and +0x3ffc. */
+		memset(&st, 0, sizeof st);
+		const uint64_t r1 = fn_raw(bar2_base + 0x07b8u, ram_base);
+		const uint64_t r2 = fn_raw(bar2_base + 0x1740u, ram_base);
+		const uint64_t r3 = fn_raw(bar2_base + 0x3ffcu, ram_base);
+		if (r1 != (uint64_t)__builtin_bswap32(0x07b8u ^ 0xA55A1234u) ||
+		    r2 != (uint64_t)__builtin_bswap32(0x1740u ^ 0xA55A1234u) ||
+		    r3 != (uint64_t)__builtin_bswap32(0x3ffcu ^ 0xA55A1234u) ||
+		    st.reads != 3u || st.read_pc != gpc_raw ||
+		    !st.read_pc_kind || strcmp(st.read_pc_kind, "direct") != 0)
+			BAR2_FAIL("mode=%d raw_load hits r1=%llx r2=%llx r3=%llx reads=%u pc=%08x/%s",
+			          fast_mode, (unsigned long long)r1, (unsigned long long)r2,
+			          (unsigned long long)r3, st.reads, st.read_pc,
+			          st.read_pc_kind ? st.read_pc_kind : "null");
+
+		/* Out-of-range misses: below base (RAM replay), straddling end, other MMIO. */
+		const uint64_t r_ram = fn_raw(ram_ea, ram_base);
+		uint32_t want_ram_le = 0;
+		memcpy(&want_ram_le, ram_arena + ram_ea, 4u);
+		if (r_ram != (uint64_t)want_ram_le || st.reads != 3u)
+			BAR2_FAIL("mode=%d raw_load ram fallback got=%llx want=%08x reads=%u",
+			          fast_mode, (unsigned long long)r_ram, want_ram_le, st.reads);
+
+		const uint64_t r_straddle = fn_raw(bar2_base + bar2_size - 2u, ram_base);
+		if (r_straddle != (uint64_t)__builtin_bswap32((bar2_size - 2u) ^ 0xA55A1234u) ||
+		    st.reads != 4u || !st.read_pc_kind || strcmp(st.read_pc_kind, "thunk") != 0)
+			BAR2_FAIL("mode=%d straddle miss got=%llx reads=%u kind=%s",
+			          fast_mode, (unsigned long long)r_straddle, st.reads,
+			          st.read_pc_kind ? st.read_pc_kind : "null");
+
+		mmio_selftest_scalar_reads = 0;
+		const uint64_t r_ata = fn_raw(mmio_selftest_base, ram_base);
+		if (r_ata != (uint64_t)__builtin_bswap32(0xCAFEBABEu) ||
+		    mmio_selftest_scalar_reads != 1u || st.reads != 4u)
+			BAR2_FAIL("mode=%d other-mmio miss got=%llx ata_reads=%u bar2_reads=%u",
+			          fast_mode, (unsigned long long)r_ata,
+			          mmio_selftest_scalar_reads, st.reads);
+
+		struct mmio_site_entry *eraw = mmio_site_find(site_raw);
+		const struct mmio_site_direct_entry *draw =
+			eraw ? &mmio_site_direct[eraw - mmio_sites] : NULL;
+		if (!draw || !draw->armed || draw->hits != 3u || draw->misses != 3u)
+			BAR2_FAIL("mode=%d raw counters hits=%llu misses=%llu",
+			          fast_mode, draw ? (unsigned long long)draw->hits : 0ull,
+			          draw ? (unsigned long long)draw->misses : 0ull);
+
+		/* 2. NOP_SWAP (lwz): architectural value zero-extended across two BAR2 offsets. */
+		const uint64_t n1 = fn_nop(bar2_base + 0x07b8u, ram_base);
+		const uint64_t n2 = fn_nop(bar2_base + 0x1740u, ram_base);
+		if (n1 != (uint64_t)(0x07b8u ^ 0xA55A1234u) ||
+		    n2 != (uint64_t)(0x1740u ^ 0xA55A1234u))
+			BAR2_FAIL("mode=%d nop_swap n1=%llx n2=%llx",
+			          fast_mode, (unsigned long long)n1, (unsigned long long)n2);
+
+		/* 3. Store (stwbrx/stw): raw value swapped to architectural across two offsets. */
+		fn_st(bar2_base + 0x1000u, ram_base, 0x78563412u);
+		if (st.writes != 1u || st.last_write_addr != bar2_base + 0x1000u ||
+		    st.last_write_val != 0x12345678u)
+			BAR2_FAIL("mode=%d store warm addr=%08x val=%08x",
+			          fast_mode, st.last_write_addr, st.last_write_val);
+		fn_st(bar2_base + 0x1004u, ram_base, 0xDEADBEEFu);
+		if (st.writes != 2u || st.last_write_addr != bar2_base + 0x1004u ||
+		    st.last_write_val != 0xEFBEADDEu || st.write_pc != gpc_st ||
+		    !st.write_pc_kind || strcmp(st.write_pc_kind, "direct") != 0)
+			BAR2_FAIL("mode=%d store hit addr=%08x val=%08x pc=%08x/%s",
+			          fast_mode, st.last_write_addr, st.last_write_val,
+			          st.write_pc, st.write_pc_kind ? st.write_pc_kind : "null");
+
+		struct mmio_site_entry *est = mmio_site_find(site_st);
+		const struct mmio_site_direct_entry *dst =
+			est ? &mmio_site_direct[est - mmio_sites] : NULL;
+		if (!dst || !dst->armed || dst->hits != 2u || dst->misses != 0u)
+			BAR2_FAIL("mode=%d store counters hits=%llu misses=%llu",
+			          fast_mode, dst ? (unsigned long long)dst->hits : 0ull,
+			          dst ? (unsigned long long)dst->misses : 0ull);
+
+		/* 4. Census-armed parity: yields to census path, hits range without misses. */
+		mmio_site_census_mode = 1;
+		const uint64_t ct0 = mmio_site_census[eraw - mmio_sites].total_hits;
+		const uint64_t misses0 = draw->misses;
+		const uint64_t r_cen = fn_raw(bar2_base + 0x0100u, ram_base);
+		if (r_cen != (uint64_t)__builtin_bswap32(0x0100u ^ 0xA55A1234u) ||
+		    mmio_site_census[eraw - mmio_sites].total_hits != ct0 + 1u ||
+		    draw->misses != misses0)
+			BAR2_FAIL("mode=%d census parity r=%llx ct=%llu misses=%llu",
+			          fast_mode, (unsigned long long)r_cen,
+			          (unsigned long long)mmio_site_census[eraw - mmio_sites].total_hits,
+			          (unsigned long long)draw->misses);
+	}
+
+	/* 5. Contained-child region must invalidate armed direct guard and block re-arm. */
+	{
+		struct mmio_ati_selftest_state child_st = {};
+		const MMIODevice child_dev = {
+			"ati-bar2-child", &child_st,
+			mmio_ati_selftest_read, mmio_ati_selftest_write, 0
+		};
+		s_jit_mmio_fast_dispatch = 1;
+		mmio_site_id_mode = 1;
+		mmio_site_direct_mode = 1;
+		mmio_site_census_mode = 0;
+		mmio_patch_raw_load = 1;
+		ppc_jit_aarch64_flush();
+
+		jit_cache_begin_write();
+		jit_code_ptr = jit_cache_wp;
+		uint32_t *entry_c = jit_code_ptr;
+		a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
+		a64_stp_pre(19, 20, A64_SP, -16);
+		a64_mov_reg(19, 1);
+		uint32_t *site_c = jit_code_ptr;
+		a64_ldr_w_reg(2, 19, 0);
+		a64_mov_reg(0, 2);
+		a64_ldp_post(19, 20, A64_SP, 16);
+		a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+		a64_ret();
+		jit_cache_wp = jit_code_ptr;
+		const size_t cbytes = (size_t)(jit_code_ptr - entry_c) * 4u;
+		jit_cache_flush(entry_c, cbytes);
+		jit_cache_end_write(entry_c, cbytes);
+
+		A64MemAccess acc_c = { true, 2, 2, 19, 0 };
+		if (!ppc_jit_backpatch_mmio(site_c, &acc_c, NULL, NULL))
+			BAR2_FAIL("child backpatch");
+		uint64_t (*fn_c)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(void *)entry_c;
+		(void)fn_c(bar2_base + 0x07b8u, ram_base);
+		struct mmio_site_entry *ec = mmio_site_find(site_c);
+		const struct mmio_site_direct_entry *dc = ec ? &mmio_site_direct[ec - mmio_sites] : NULL;
+		if (!dc || !dc->armed)
+			BAR2_FAIL("child pre-register did not arm");
+		if (!MMIOBusRegister(bar2_base + 0x1000u, 0x100u, MMIO_TRAPPED_SPARSE, &child_dev))
+			BAR2_FAIL("child MMIOBusRegister");
+		/* Accessing child must route to child_dev, disarm outer BAR2, and stay disarmed. */
+		(void)fn_c(bar2_base + 0x1000u, ram_base);
+		(void)fn_c(bar2_base + 0x07b8u, ram_base);
+		if (child_st.reads != 1u || dc->armed)
+			BAR2_FAIL("child invalidation failed child_reads=%u armed=%d",
+			          child_st.reads, (int)dc->armed);
+		if (!MMIOBusUnregisterLast(&child_dev))
+			BAR2_FAIL("child MMIOBusUnregisterLast");
+	}
+
+	if (!MMIOBusUnregisterLast(&ati_dev))
+		BAR2_FAIL("ati MMIOBusUnregisterLast");
+	mmio_patch_raw_load = saved_raw;
+	mmio_site_census_mode = saved_census;
+	mmio_site_direct_mode = saved_direct;
+	mmio_site_id_mode = saved_id;
+	s_jit_mmio_fast_dispatch = saved_fast;
+	ppc_jit_aarch64_flush();
+	fprintf(stderr, "THUNK-SELFTEST: ati-bar2-direct PASS (modes 1+0, raw+nop+store, range+miss+census+child)\n");
+#undef BAR2_FAIL
 }
 
 static void mmio_thunk_selftest(void)
@@ -18876,6 +21315,7 @@ static void mmio_thunk_selftest(void)
 	mmio_thunk_selftest_access_pc_lane(false);
 	mmio_thunk_selftest_slim_roundtrip();
 	mmio_thunk_selftest_fast_dispatch();
+	mmio_thunk_selftest_ati_bar2_direct();
 	fprintf(stderr, "THUNK-SELFTEST: PASS\n");
 	exit(0);
 }
@@ -19377,6 +21817,9 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	emit_ilk_ram_stub();   /* #2927 C4 stage 4: after the thunk, before any block compile */
+	emit_xl_legacy_stub(); /* #15: shared out-of-line legacy base-selection stub */
+	emit_xl_miss_tramp();  /* #15: shared BL trampoline to ns_xlate_jit_miss_stub */
+	emit_xl_slow_exit_stub(); /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
 #endif
 	atexit(jit_report_misses);
 	return true;
@@ -19567,6 +22010,12 @@ void ppc_jit_aarch64_exit(void)
 		mmio_site_registry_drop("exit");
 		mmio_thunk_entry = NULL;
 		n_mmio_thunks = 0;
+#endif
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		s_xl_legacy_stub = NULL;
+		s_xl_legacy_stub_words = 0;
+		s_xl_miss_tramp = NULL;
+		s_xl_slow_exit_stub = NULL;
 #endif
 		jit_cache_free(jit_cache_base, jit_cache_size);
 		jit_cache_base = NULL;
@@ -20029,8 +22478,12 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	/* #2927 C4 stage 4: the RAM-target stub lives at the start of the cache too; the rewind above
 	 * would let the next block overwrite it, so re-lay it (or leave it unlaid: no site then). */
-	if (jit_cache_base)
+	if (jit_cache_base) {
 		emit_ilk_ram_stub();
+		emit_xl_legacy_stub();
+		emit_xl_miss_tramp();
+		emit_xl_slow_exit_stub();
+	}
 #endif
 }
 
@@ -21027,6 +23480,22 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	fprintf(stderr, "[XL-MULTI-FAST] REPORT armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
+	fprintf(stderr, "[XL-OOL-LEGACY] REPORT armed=%d sites=%llu bl=%llu blr=%llu refused=%llu stub_words=%llu\n",
+	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
+	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
+	        (unsigned long long)s_xl_ool_legacy_refused, (unsigned long long)s_xl_legacy_stub_words);
+	fprintf(stderr, "[XL-HOT-COLD] REPORT armed=%d sites=%llu hot_bytes_per_site=%.1f cold_bytes_per_site=%.1f "
+	        "slow_stub=%llu miss_bl=%llu refused=%llu\n",
+	        s_xl_hot_cold, (unsigned long long)s_xl_hot_cold_sites,
+	        per(s_xl_hot_cold_hot_bytes, s_xl_hot_cold_sites),
+	        per(s_xl_hot_cold_cold_bytes, s_xl_hot_cold_sites),
+	        (unsigned long long)s_xl_hot_cold_slow_stub, (unsigned long long)s_xl_hot_cold_miss_bl,
+	        (unsigned long long)s_xl_hot_cold_refused);
+	fprintf(stderr, "[XL-SEQ-COALESCE] REPORT armed=%d runs=%llu ops_saved=%llu update_pairs=%llu "
+	        "alu_bridged=%llu refused=%llu\n",
+	        s_xl_seq_coalesce, (unsigned long long)s_xl_seq_runs, (unsigned long long)s_xl_seq_ops_saved,
+	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_alu_bridged,
+	        (unsigned long long)s_xl_seq_refused);
 }
 extern "C" void ppc_jit_aarch64_xlate_counts(uint64_t out[8])
 {
@@ -22029,11 +24498,26 @@ static void ns_xl_sampler_report(void) {}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 /* E1d: arm the default-off census and sampler (first armed RAM-PC dispatch, CPU thread). */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+enum SeqAluKind : uint8_t {
+	SEQ_ALU_NONE = 0,
+	SEQ_ALU_ADDI,
+	SEQ_ALU_ADDIS,
+	SEQ_ALU_ORI,
+	SEQ_ALU_ORIS,
+	SEQ_ALU_XORI,
+	SEQ_ALU_XORIS,
+	SEQ_ALU_ADD,
+	SEQ_ALU_SUBF,
+	SEQ_ALU_AND,
+	SEQ_ALU_OR,
+	SEQ_ALU_XOR,
+};
 struct SeqSpanItem {
 	uint32_t op, pc;
-	uint32_t opc, rd, ra;
+	uint32_t opc, rd, ra, rb;
 	int32_t simm;
 	uint32_t width;
+	SeqAluKind alu_kind;
 	bool is_store, is_update, sign_ext;
 };
 
@@ -22042,24 +24526,170 @@ static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 	const uint32_t opc = op >> 26;
 	const uint32_t ra = PPC_RA(op);
 	if (ra == 0) return false;
+	it = {};
 	it.op = op;
 	it.pc = pc;
 	it.opc = opc;
 	it.rd = PPC_RD(op);
 	it.ra = ra;
 	it.simm = (int32_t)(int16_t)(op & 0xffffu);
-	it.sign_ext = false;
 	switch (opc) {
 	case 32: it.width = 4; it.is_store = false; it.is_update = false; return true; /* lwz */
 	case 33: it.width = 4; it.is_store = false; it.is_update = true;  return true; /* lwzu */
 	case 34: it.width = 1; it.is_store = false; it.is_update = false; return true; /* lbz */
+	case 35: it.width = 1; it.is_store = false; it.is_update = true;  return true; /* lbzu */
 	case 40: it.width = 2; it.is_store = false; it.is_update = false; return true; /* lhz */
+	case 41: it.width = 2; it.is_store = false; it.is_update = true;  return true; /* lhzu */
 	case 42: it.width = 2; it.is_store = false; it.is_update = false; it.sign_ext = true; return true; /* lha */
+	case 43: it.width = 2; it.is_store = false; it.is_update = true;  it.sign_ext = true; return true; /* lhau */
 	case 36: it.width = 4; it.is_store = true;  it.is_update = false; return true; /* stw */
 	case 37: it.width = 4; it.is_store = true;  it.is_update = true;  return true; /* stwu */
 	case 38: it.width = 1; it.is_store = true;  it.is_update = false; return true; /* stb */
+	case 39: it.width = 1; it.is_store = true;  it.is_update = true;  return true; /* stbu */
 	case 44: it.width = 2; it.is_store = true;  it.is_update = false; return true; /* sth */
+	case 45: it.width = 2; it.is_store = true;  it.is_update = true;  return true; /* sthu */
 	default: return false;
+	}
+}
+
+/* Decode pure, non-flag-writing, non-memory integer ALU ops that can safely bridge gaps
+ * between same-base loads/stores without touching base_ra, CR0, XER, or NZCV. */
+static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_ra, SeqSpanItem &it)
+{
+	const uint32_t opc = op >> 26;
+	it = {};
+	it.op = op;
+	it.pc = pc;
+	it.opc = opc;
+	switch (opc) {
+	case 14: /* addi rD, rA, simm (rA==0 -> li) */
+		it.alu_kind = SEQ_ALU_ADDI;
+		it.rd = PPC_RD(op);
+		it.ra = PPC_RA(op);
+		it.simm = (int32_t)(int16_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 15: /* addis rD, rA, simm (rA==0 -> lis) */
+		it.alu_kind = SEQ_ALU_ADDIS;
+		it.rd = PPC_RD(op);
+		it.ra = PPC_RA(op);
+		it.simm = (int32_t)(int16_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 24: /* ori rA, rS, uimm */
+	case 25: /* oris rA, rS, uimm */
+	case 26: /* xori rA, rS, uimm */
+	case 27: /* xoris rA, rS, uimm */
+		it.alu_kind = (opc == 24) ? SEQ_ALU_ORI : (opc == 25) ? SEQ_ALU_ORIS :
+		              (opc == 26) ? SEQ_ALU_XORI : SEQ_ALU_XORIS;
+		it.rd = PPC_RA(op); /* destination is rA */
+		it.ra = PPC_RS(op); /* source is rS */
+		it.simm = (int32_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 31: {
+		if ((op & 1u) != 0) return false; /* Rc=1 writes CR0 */
+		const uint32_t xo = (op >> 1) & 0x3ffu;
+		switch (xo) {
+		case 266: /* add rD, rA, rB (OE=0 because xo=266, not 778) */
+			it.alu_kind = SEQ_ALU_ADD;
+			it.rd = PPC_RD(op); it.ra = PPC_RA(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		case 40:  /* subf rD, rA, rB (OE=0; computes rB - rA) */
+			it.alu_kind = SEQ_ALU_SUBF;
+			it.rd = PPC_RD(op); it.ra = PPC_RA(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		case 28:  /* and rA, rS, rB */
+		case 444: /* or rA, rS, rB */
+		case 316: /* xor rA, rS, rB */
+			it.alu_kind = (xo == 28) ? SEQ_ALU_AND : (xo == 444) ? SEQ_ALU_OR : SEQ_ALU_XOR;
+			it.rd = PPC_RA(op); it.ra = PPC_RS(op); it.rb = PPC_RB(op);
+			return it.rd != base_ra;
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
+
+/* Emit a bridged pure ALU op using only RTMP1/RTMP2/RTMP3 (preserving X10/RSHADOW_BASE,
+ * hA, RA cache layout, and hardware NZCV).  If flush_for_later_mem is true (on keep: before
+ * a subsequent memory op that could slow-exit), also stores dirty cached hD to RSTATE. */
+static void emit_seq_span_alu(const SeqSpanItem &it, bool flush_for_later_mem)
+{
+	if (it.op == 0x60000000u) /* nop (ori 0,0,0) */
+		return;
+	auto read_gpr_to = [](uint32_t ppc_r, int tmp_reg) -> int {
+		int h = ra_ppc_to_host[ppc_r];
+		if (h >= 0) return h;
+		a64_ldr_w_imm(tmp_reg, RSTATE, PPCR_GPR(ppc_r));
+		return tmp_reg;
+	};
+	switch (it.alu_kind) {
+	case SEQ_ALU_ADDI:
+		if (it.ra == 0) {
+			emit_load_imm32(RTMP1, it.simm);
+		} else {
+			int hs = read_gpr_to(it.ra, RTMP1);
+			emit_add_imm32(RTMP1, hs, it.simm);
+		}
+		break;
+	case SEQ_ALU_ADDIS: {
+		const int32_t imm = (int32_t)((uint32_t)it.simm << 16);
+		if (it.ra == 0) {
+			emit_load_imm32(RTMP1, imm);
+		} else {
+			int hs = read_gpr_to(it.ra, RTMP1);
+			emit_add_imm32(RTMP1, hs, imm);
+		}
+		break;
+	}
+	case SEQ_ALU_ORI:
+	case SEQ_ALU_ORIS:
+	case SEQ_ALU_XORI:
+	case SEQ_ALU_XORIS: {
+		int hs = read_gpr_to(it.ra, RTMP1);
+		const uint32_t uimm = (it.alu_kind == SEQ_ALU_ORIS || it.alu_kind == SEQ_ALU_XORIS)
+			? ((uint32_t)(it.simm & 0xffff) << 16) : (uint32_t)(it.simm & 0xffff);
+		if (uimm == 0u) {
+			if (hs != RTMP1) a64_mov_reg(RTMP1, hs);
+		} else {
+			emit_load_imm32(RTMP2, (int32_t)uimm);
+			const uint32_t base_op = (it.alu_kind == SEQ_ALU_ORI || it.alu_kind == SEQ_ALU_ORIS)
+				? 0x2A000000u : 0x4A000000u; /* ORR / EOR */
+			emit32(base_op | ((uint32_t)RTMP2 << 16) | ((uint32_t)hs << 5) | (uint32_t)RTMP1);
+		}
+		break;
+	}
+	case SEQ_ALU_ADD:
+	case SEQ_ALU_SUBF:
+	case SEQ_ALU_AND:
+	case SEQ_ALU_OR:
+	case SEQ_ALU_XOR: {
+		int h1 = read_gpr_to(it.ra, RTMP1);
+		int h2 = read_gpr_to(it.rb, RTMP2);
+		if (it.alu_kind == SEQ_ALU_ADD)
+			emit32(0x0B000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_SUBF)
+			/* PPC subf rD, rA, rB = rB - rA -> SUB W1, h2(rB), h1(rA) */
+			emit32(0x4B000000u | ((uint32_t)h1 << 16) | ((uint32_t)h2 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_AND)
+			emit32(0x0A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else if (it.alu_kind == SEQ_ALU_OR)
+			emit32(0x2A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		else
+			emit32(0x4A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+		break;
+	}
+	default:
+		return;
+	}
+	int hD = ra_ppc_to_host[it.rd];
+	if (hD >= 0) {
+		a64_mov_reg(hD, RTMP1);
+		if (flush_for_later_mem)
+			a64_str_w_imm(hD, RSTATE, PPCR_GPR(it.rd));
+	} else {
+		a64_str_w_imm(RTMP1, RSTATE, PPCR_GPR(it.rd));
 	}
 }
 
@@ -22083,6 +24713,8 @@ static inline bool seq_span_pc_has_observer(uint32_t pc, uint32_t op)
 	    pc == 0x3f8b7154u || pc == 0x3f8b72acu || pc == 0x3f8b73d4u)
 		return true;
 	if (wp4_native_site(pc) || jit_rage128ps_selected_sink_store_enabled(pc))
+		return true;
+	if (s_sfx_queue_probe_enabled && jit_sfx_process_probe_matches_runtime(pc, op))
 		return true;
 	if (jit_chain_break_target(pc))
 		return true;
@@ -22115,7 +24747,6 @@ static int try_emit_seq_span_coalesce(
 	if (!it0.is_store && it0.rd == it0.ra)
 		return 0;
 	const bool lanes = jit_xlate_multi_lanes_refused(it0.is_store) ||
-	                   ns_edp_stage6_armed != 0 ||
 	                   seq_span_skip_env_armed() ||
 	                   jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
 	                   jit_pointer_chase_armed ||
@@ -22130,8 +24761,13 @@ static int try_emit_seq_span_coalesce(
 	int32_t d_max_end = it0.simm + (int32_t)it0.width;
 	out_run[0] = it0;
 	int run_len = 1;
+	int last_mem_idx = 0;
+	int mem_count = 1;
+	int alu_gap = 0, alu_total = 0;
 	bool has_update = false;
-	const int max_run = 32;
+	/* Bound run length when deferred hot/cold sites are already pending so the keep:
+	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
+	const int max_run = (s_xl_cold_count > 0) ? 16 : 32;
 	for (int k = 1; k < max_run; ++k) {
 		if (cur_i + k >= max_insns) break;
 		if (insn_count + k > PPC_JIT_AARCH64_MAX_BLOCK_INSNS) break;
@@ -22145,34 +24781,39 @@ static int try_emit_seq_span_coalesce(
 		if (nop == 0u) break;
 		if (seq_span_pc_has_observer(npc, nop)) break;
 		SeqSpanItem itk = {};
-		if (!seq_span_decode(nop, npc, itk) || itk.ra != ra) break;
-		const bool store_ok = (itk.is_store == is_store) ||
-		                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
-		                       !is_store && itk.is_store && !itk.is_update);
-		if (!store_ok) break;
-		if (itk.is_update) {
-			/* Pattern 2: non-update lwz/stw immediately followed by update lwzu/stwu. */
-			const bool pair_ok = (k == 1) &&
-				((it0.opc == 32 && itk.opc == 33 && itk.rd != ra && itk.rd != it0.rd) ||
-				 (it0.opc == 36 && itk.opc == 37));
-			if (!pair_ok) break;
-		} else if (!itk.is_store && itk.rd == ra) {
-			break;
-		}
-		const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
-		const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
-		                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
-		const uint32_t nspan = (uint32_t)(nd_max_end - nd_min);
-		if (nspan == 0u || nspan > 0x80u) break;
-		out_run[run_len++] = itk;
-		d_min = nd_min;
-		d_max_end = nd_max_end;
-		if (itk.is_update) {
-			has_update = true;
+		if (seq_span_decode(nop, npc, itk) && itk.ra == ra) {
+			const bool store_ok = (itk.is_store == is_store) ||
+			                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
+			                       !is_store && itk.is_store && !itk.is_update);
+			if (!store_ok) break;
+			if (!itk.is_store && itk.rd == ra) break;
+			const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
+			const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
+			                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
+			const uint32_t nspan = (uint32_t)(nd_max_end - nd_min);
+			if (nspan == 0u || nspan > 0x80u) break;
+			out_run[run_len++] = itk;
+			last_mem_idx = run_len - 1;
+			++mem_count;
+			alu_gap = 0;
+			d_min = nd_min;
+			d_max_end = nd_max_end;
+			if (itk.is_update) {
+				has_update = true;
+				break;
+			}
+		} else if (alu_gap < 2 && alu_total < 4 && seq_span_decode_alu(nop, npc, ra, itk)) {
+			out_run[run_len++] = itk;
+			++alu_gap;
+			++alu_total;
+		} else {
 			break;
 		}
 	}
-	if (run_len < 2) return 0;
+	/* Trim any trailing bridged ALU ops after the final memory op. */
+	run_len = last_mem_idx + 1;
+	if (mem_count < 2) return 0;
+	int alu_count = run_len - mem_count;
 	const uint32_t span = (uint32_t)(d_max_end - d_min);
 	if (ns_xl_overlay_forced_slow(RTMP0, span)) {
 		++s_xl_seq_refused;
@@ -22180,7 +24821,7 @@ static int try_emit_seq_span_coalesce(
 	}
 	if (lazy_cr0_valid) {
 		for (int k = 0; k < run_len; ++k) {
-			if (!out_run[k].is_store) {
+			if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
 				int hR = ra_ppc_to_host[out_run[k].rd];
 				if (hR >= 0 && hR == lazy_cr0_reg) { emit_materialize_cr0(); break; }
 			}
@@ -22192,6 +24833,19 @@ static int try_emit_seq_span_coalesce(
 	}
 	int hA = ra_load(ra);
 	emit_add_imm32(RTMP0, hA, d_min);
+	uint32_t *stage6_straddle_br = NULL;
+	if (ns_edp_stage6_armed != 0 && span > 1u &&
+	    __builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_SPAN_PAGE, 1)) {
+		/* Under Stage 6 EDP, never pass a page-straddling coalesced span to
+		 * ns_xlate_jit_miss (two separate ops straddling 0x68fff000/0x69000000
+		 * would falsely trigger ns_edp_stage6_reject_span).  Route any 4 KiB
+		 * crossing (or 32-bit wrap) to per-op keep: without touching NZCV. */
+		emit32(0x11000000u | ((span - 1u) << 10) | ((uint32_t)RTMP0 << 5) | RSHADOW_TMP); /* ADD W11,W0,#(span-1) */
+		emit32(0x4A000000u | ((uint32_t)RTMP0 << 16) | (RSHADOW_TMP << 5) | RSHADOW_TMP); /* EOR W11,W11,W0 */
+		emit32(0x530C7C00u | (RSHADOW_TMP << 5) | RSHADOW_TMP);                           /* LSR W11,W11,#12 */
+		stage6_straddle_br = jit_code_ptr;
+		emit32(0x35000000u | RSHADOW_TMP);                                                /* CBNZ W11,keep */
+	}
 	const uint32_t probe_width =
 		__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_DROP_SPAN_PAGE, 0)
 		? out_run[0].width : span;
@@ -22205,6 +24859,10 @@ static int try_emit_seq_span_coalesce(
 	emit32(0x8B204000u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | RSHADOW_BASE);
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
+		if (it.alu_kind != SEQ_ALU_NONE) {
+			emit_seq_span_alu(it, false);
+			continue;
+		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
 		const uint32_t off = (uint32_t)(it.simm - d_min); /* 0..127 -> fits 9-bit LDUR/STUR */
 		if (!it.is_store) {
@@ -22244,6 +24902,8 @@ static int try_emit_seq_span_coalesce(
 	if (__builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_KEEP_NZCV, 1))
 		emit32(0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
 	uint32_t *keep = jit_code_ptr;
+	if (stage6_straddle_br)
+		*stage6_straddle_br |= (((uint32_t)(keep - stage6_straddle_br)) & 0x7ffffu) << 5;
 	if (fh.to_keep[0])
 		*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
 	if (fh.to_keep[1])
@@ -22254,6 +24914,11 @@ static int try_emit_seq_span_coalesce(
 	const uint32_t saved_icount = jit_icount_pos;
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
+		if (it.alu_kind != SEQ_ALU_NONE) {
+			/* Flush cached hD to RSTATE because out_run[run_len-1] is always a later mem op. */
+			emit_seq_span_alu(it, true);
+			continue;
+		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
 		/* Advance per-insn XLATE/icount metadata so any slow exit on k >= 1
 		 * re-executes out_run[k] (not out_run[0]) with accurate icount. */
@@ -22301,7 +24966,7 @@ static int try_emit_seq_span_coalesce(
 	uint32_t *done = jit_code_ptr;
 	*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	for (int k = 0; k < run_len; ++k) {
-		if (!out_run[k].is_store) {
+		if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
 			int hR = ra_ppc_to_host[out_run[k].rd];
 			if (hR >= 0) {
 				ra_dirty[hR - RA_FIRST_REG] = true;
@@ -22310,14 +24975,15 @@ static int try_emit_seq_span_coalesce(
 		}
 	}
 	if (has_update) {
-		/* Pattern 2 update: write rA = rA + d2 strictly AFTER done:. */
-		emit_add_imm32(hA, hA, out_run[1].simm);
+		/* Pattern 2 update: write rA = rA + d_last strictly AFTER done:. */
+		emit_add_imm32(hA, hA, out_run[run_len - 1].simm);
 		ra_dirty[hA - RA_FIRST_REG] = true;
 		gs_r24_note_store((int)ra, hA);
 		++s_xl_seq_update_pairs;
 	}
 	++s_xl_seq_runs;
-	s_xl_seq_ops_saved += (uint64_t)(run_len - 1);
+	s_xl_seq_ops_saved += (uint64_t)(mem_count - 1);
+	s_xl_seq_alu_bridged += (uint64_t)alu_count;
 	return run_len;
 }
 #endif
@@ -22626,9 +25292,16 @@ bool ppc_jit_aarch64_compile_body(
 		        "guard=exact-17-words lanes=legacy-jit (NS_NW_INSTALLER_PSN_FIX=0 disables)\n",
 		        installer_psn_fix, psn_env ? "env" : "default");
 	}
+	/* Fetch word 0 once to pre-filter compile-entry signature matchers without
+	 * changing probe counters or any match/refusal semantics (both signatures
+	 * require an exact fixed first instruction word at offset 0). */
+	const uint8_t *const entry_word_ptr = jit_fetch_ptr(pc, ram, ramsize);
+	const uint32_t entry_word0 = entry_word_ptr ? ns_installer_psn_fix::word(entry_word_ptr) : 0u;
 	if (installer_psn_fix) {
 		++installer_psn_fix_probes;
+		if (entry_word_ptr && entry_word0 == ns_installer_psn_fix::kWords[0]) {
 		const auto psn = ns_installer_psn_fix::match([&](uint32_t offset) -> const uint8_t * {
+			if (offset == 0) return entry_word_ptr;
 			if (pc > UINT32_MAX - offset) return NULL;
 			return jit_fetch_ptr(pc + offset, ram, ramsize);
 		});
@@ -22715,6 +25388,7 @@ bool ppc_jit_aarch64_compile_body(
 			break;
 		}
 		}
+		}
 	}
 
 	/* Mac OS 9's OTModl$ddp arms a private mi_timer for 500 ms, then sends
@@ -22745,7 +25419,11 @@ bool ppc_jit_aarch64_compile_body(
 	}
 	if (fastappletalk) {
 		++fastappletalk_probes;
+		if (entry_word_ptr &&
+		    (entry_word0 == ns_fast_appletalk::kLegacyHead ||
+		     entry_word0 == ns_fast_appletalk::kSharedHead)) {
 		const auto timer = ns_fast_appletalk::match([&](uint32_t offset) -> const uint8_t * {
+			if (offset == 0) return entry_word_ptr;
 			if (pc > UINT32_MAX - offset) return NULL;
 			return jit_fetch_ptr(pc + offset, ram, ramsize);
 		});
@@ -22797,6 +25475,7 @@ bool ppc_jit_aarch64_compile_body(
 				        0x388001f4u, old_value, ns_fast_appletalk::name(timer.site), pc);
 			}
 			fastappletalk_reported = true;
+		}
 		}
 	}
 
@@ -22968,6 +25647,9 @@ bool ppc_jit_aarch64_compile_body(
 	s_arena_pin_active = in_arena_emulator && jit_arena_pin_gprs_enabled() &&
 		!phase_auto_site && !jit_pc_is_phase_auto_site(pc);
 	struct ArenaPinScope { ~ArenaPinScope() { s_arena_pin_active = false; } } arena_pin_scope;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	XlColdScope xl_cold_scope;
+#endif
 
 	gs_r24_block_begin(code_start, in_arena_emulator);
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
@@ -23203,6 +25885,10 @@ bool ppc_jit_aarch64_compile_body(
 	jit_fatal_pending_overflow = false;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -23287,8 +25973,20 @@ bool ppc_jit_aarch64_compile_body(
 		// emit an explicit epilogue here (matching the page/chain-break splits
 		// below) so the split block publishes complete=true and executes natively
 		// into its continuation block instead of falling back to the interpreter.
-		if (n_compiled > 0 && (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start) >=
-		    jit_compile_byte_limit(compile_reserve)) {
+		const bool xl_cold_tbz_near_limit =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		    (s_xl_cold_count > 0 &&
+		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+		         xl_cold_pending_bytes() + 4096u >= 28672u);
+#else
+		    false;
+#endif
+		if (n_compiled > 0 && (xl_cold_tbz_near_limit ||
+		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		    + xl_cold_pending_bytes()
+#endif
+		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
 				emit_epilogue_with_pc(cur_pc);
@@ -23589,11 +26287,66 @@ bool ppc_jit_aarch64_compile_body(
 				}
 				if (i + 1 >= compile_insn_limit)
 					reached_insn_limit = true;
+				s_live_nzcv_kind = JIT_NZCV_NONE;
+				s_live_nzcv_code_ptr = NULL;
 				continue;
 			}
 		}
 #endif
+		/* Intra-block dead-CR lookahead: if the current op is a pure CR-writing
+		 * integer op and a subsequent pure non-faulting op in the same block/page
+		 * unconditionally overwrites the same CR field before any read/exit/fault,
+		 * set s_dead_cr_mask so the CR write is skipped safely. */
+		s_dead_cr_mask = 0;
+		{
+			uint8_t cur_cr_write = 0;
+			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    + xl_cold_pending_bytes()
+#endif
+			    ;
+			const bool xl_cold_near_tbz_split =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    (s_xl_cold_count > 0 &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+			         xl_cold_pending_bytes() + 8192u >= 28672u);
+#else
+			    false;
+#endif
+			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
+			if (!vm_data_deopt && !cr0w_enabled() && !s_jit_skip_any_armed &&
+			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    !xl_cold_near_tbz_split &&
+			    emitted_bytes + 4096u < byte_lim &&
+			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0) {
+				uint32_t scan_pc = cur_pc + 4u;
+				for (int step = 1; step <= 16 && (i + step) < compile_insn_limit; ++step, scan_pc += 4u) {
+					if (s_max_insns > 0 && (n_compiled + step) >= s_max_insns) break;
+					if (jit_chain_break_target(scan_pc)) break;
+					if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) &&
+					    (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+						break;
+#endif
+					const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+					if (!sp) break;
+					const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+					                     ((uint32_t)sp[2] << 8) | sp[3];
+					if (sop == 0) break;
+					uint8_t killed = 0;
+					if (!ppc_op_cr_scan(sop, &killed)) break;
+					if (killed & cur_cr_write) {
+						s_dead_cr_mask = (uint8_t)(killed & cur_cr_write);
+						break;
+					}
+				}
+			}
+		}
 		if (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits)) {
+			s_dead_cr_mask = 0;
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
 			if (dbg) fprintf(stderr, "JIT-DBG %08x: compile_one FALLBACK->inline-interp at +%#x op=%08x (opc=%u xo=%u)\n",
 			                 pc, (unsigned)(cur_pc - pc), op, op >> 26, (op >> 1) & 0x3FF);
 			jit_total_miss++;
@@ -23628,7 +26381,12 @@ bool ppc_jit_aarch64_compile_body(
 			/* complete stays true */
 			break;
 		}
+		s_dead_cr_mask = 0;
 		if (!compile_one_exits) emit_2043_pio_instruction(cur_pc,op,1);
+		if (jit_code_ptr != s_live_nzcv_code_ptr) {
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
+		}
 		insn_code_end[insn_count - 1] = jit_code_ptr;
 		if (!compile_one_exits)
 			gs_r24_commit_insn();
@@ -23707,6 +26465,9 @@ bool ppc_jit_aarch64_compile_body(
 			if (!(reached_insn_limit && jit_complete_split_blocks_enabled()))
 				complete = false;
 		}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		emit_xl_cold_tails();
+#endif
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
@@ -25160,6 +27921,10 @@ ppc_jit_aarch64_compile_canonical(
 	jit_fatal_pending_overflow = false;
 	lazy_cr0_valid = false;
 	lazy_cr0_reg = -1;
+	s_live_nzcv_kind = JIT_NZCV_NONE;
+	s_live_nzcv_crd = 0;
+	s_live_nzcv_code_ptr = NULL;
+	s_dead_cr_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -25223,10 +27988,15 @@ ppc_jit_aarch64_compile_canonical(
 			all_paths_exit = true;
 		const bool vm_data_deopt = vm_data_access && !scalar_terminated &&
 			(subpage_shadow || !session->data_real_mode());
+		s_dead_cr_mask = 0;
 		const bool native = scalar_terminated ||
 			(!vm_data_deopt && compile_one(op, cur_pc, &all_paths_exit));
 		if (native && !scalar_terminated && !all_paths_exit)
 			emit_2043_pio_instruction(cur_pc,op,1);
+		if (!native || scalar_terminated || jit_code_ptr != s_live_nzcv_code_ptr) {
+			s_live_nzcv_kind = JIT_NZCV_NONE;
+			s_live_nzcv_code_ptr = NULL;
+		}
 		/* #1249: same audit as the main block loop -- this canonical-block
 		 * compiler is a second acceptance point for a natively compiled word. */
 		if (native)

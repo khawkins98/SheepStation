@@ -2184,6 +2184,442 @@ static void test_paint_stride_is_not_visible_geometry(void)
     }
 }
 
+static void ref_raster_paint_oracle(uint8_t *vram, uint64_t offset,
+                                    uint32_t pitch_pixels, uint32_t bpp,
+                                    uint32_t x, uint32_t y, uint32_t width,
+                                    uint32_t height, const AtiR128Brush *brush,
+                                    uint32_t rop)
+{
+	const uint32_t mask = ati_r128_pixel_mask(bpp);
+	const uint64_t pitch = (uint64_t)pitch_pixels * bpp;
+	for (uint32_t row = 0u; row < height; ++row) {
+		const uint32_t py = (y + row + brush->brush_y) & 7u;
+		const uint32_t bits = py < 4u ? brush->bitmap0 : brush->bitmap1;
+		const uint32_t row_byte = (bits >> (8u * (py & 3u))) & 0xffu;
+		uint8_t *pixel = vram + offset + (uint64_t)(y + row) * pitch +
+		    (uint64_t)x * bpp;
+		for (uint32_t col = 0u; col < width; ++col, pixel += bpp) {
+			uint32_t pat = brush->fg;
+			if (brush->kind != ATI_R128_BRUSH_KIND_SOLID) {
+				const uint32_t px = (x + col + brush->brush_x) & 7u;
+				const bool set = ((row_byte >> (brush->lsb_first ? px : 7u - px)) &
+				                  1u) != 0u;
+				if (!set && brush->kind == ATI_R128_BRUSH_MONO_FG_LA)
+					continue;
+				pat = set ? brush->fg : brush->bg;
+			}
+			uint32_t dst = 0u;
+			for (uint32_t i = 0u; i < bpp; ++i)
+				dst = (dst << 8) | pixel[i];
+			const uint32_t out = ati_r128_rop3(rop, pat, 0u, dst) & mask;
+			for (uint32_t i = 0u; i < bpp; ++i)
+				pixel[i] = (uint8_t)(out >> ((bpp - 1u - i) * 8u));
+		}
+	}
+}
+
+static void ref_raster_hostdata_oracle(uint8_t *vram, uint64_t offset,
+                                       uint32_t pitch_pixels, uint32_t bpp,
+                                       uint32_t dst_x, uint32_t dst_y,
+                                       uint32_t width, uint32_t height,
+                                       uint32_t clip_left, uint32_t clip_top,
+                                       uint32_t clip_right, uint32_t clip_bottom,
+                                       const uint32_t *words,
+                                       const AtiR128HostSource *src, uint32_t rop)
+{
+	const uint32_t left = dst_x > clip_left ? dst_x : clip_left;
+	const uint32_t top = dst_y > clip_top ? dst_y : clip_top;
+	const uint32_t right = dst_x + width < clip_right ? dst_x + width : clip_right;
+	const uint32_t bottom = dst_y + height < clip_bottom ? dst_y + height : clip_bottom;
+	if (left >= right || top >= bottom)
+		return;
+	const uint32_t mask = ati_r128_pixel_mask(bpp);
+	const uint64_t pitch = (uint64_t)pitch_pixels * bpp;
+	for (uint32_t y = top; y < bottom; ++y) {
+		uint8_t *pixel = vram + offset + (uint64_t)y * pitch + (uint64_t)left * bpp;
+		for (uint32_t x = left; x < right; ++x, pixel += bpp) {
+			const uint64_t index = (uint64_t)(y - dst_y) * width + (x - dst_x);
+			uint32_t s;
+			if (src->type == ATI_R128_SRC_COLOR) {
+				const uint64_t byte = index * bpp;
+				const uint32_t value = ati_r128_host_swap(
+				    words[byte / 4u], src->swap);
+				s = bpp == 4u ? value
+				    : (value >> ((uint32_t)(byte & 3u) * 8u)) & mask;
+			} else {
+				const uint32_t value = ati_r128_host_swap(
+				    words[index / 32u], src->swap);
+				const uint32_t byte = (value >> (((uint32_t)(index / 8u) & 3u) * 8u)) &
+				    0xffu;
+				const uint32_t bit = (uint32_t)(index & 7u);
+				const bool set = ((byte >> (src->lsb_first ? bit : 7u - bit)) & 1u) != 0u;
+				if (!set && src->type == ATI_R128_SRC_MONO_FG_LA)
+					continue;
+				s = set ? src->fg : src->bg;
+			}
+			uint32_t dst = 0u;
+			for (uint32_t i = 0u; i < bpp; ++i)
+				dst = (dst << 8) | pixel[i];
+			const uint32_t out = ati_r128_rop3(rop, 0u, s, dst) & mask;
+			for (uint32_t i = 0u; i < bpp; ++i)
+				pixel[i] = (uint8_t)(out >> ((bpp - 1u - i) * 8u));
+		}
+	}
+}
+
+static void test_ati_2d_fastpaths_and_gart_cache(void)
+{
+	/* 1. Oracle-exact parity for ati_r128_raster_paint across 8/16/32 bpp,
+	 *    solid/mono brushes, unaligned offsets, full-stride and partial rects. */
+	static uint8_t got[4096];
+	static uint8_t ref[4096];
+	auto seed_buffers = [&]() {
+		for (size_t i = 0u; i < sizeof(got); ++i)
+			got[i] = ref[i] = (uint8_t)((i * 37u + 13u) & 0xffu);
+	};
+
+	const uint32_t bpps[3] = {1u, 2u, 4u};
+	const uint32_t paint_rops[] = {0xf0u, 0x00u, 0xffu, 0x0fu, 0xaau, 0x55u, 0x5au, 0xf5u};
+	const uint32_t fg_colors[] = {0x00000000u, 0xffffffffu, 0xab123456u, 0x5a5a7f7fu, 0x00117fffu};
+	const uint32_t widths[] = {1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u, 13u, 17u, 24u};
+	for (unsigned bi = 0u; bi < 3u; ++bi) {
+		const uint32_t bpp = bpps[bi];
+		const uint32_t pitch_px = 24u;
+		const uint64_t base_off = 17u; /* intentionally odd byte alignment */
+		for (unsigned ri = 0u; ri < sizeof(paint_rops) / sizeof(paint_rops[0]); ++ri) {
+			for (unsigned ci = 0u; ci < sizeof(fg_colors) / sizeof(fg_colors[0]); ++ci) {
+				for (unsigned wi = 0u; wi < sizeof(widths) / sizeof(widths[0]); ++wi) {
+					const uint32_t w = widths[wi];
+					const uint32_t x = (w == pitch_px) ? 0u : (wi % 5u);
+					const uint32_t y = 2u;
+					const uint32_t h = (wi % 3u) + 1u;
+					if (x + w > pitch_px)
+						continue;
+					AtiR128Brush b = {};
+					b.kind = ATI_R128_BRUSH_KIND_SOLID;
+					b.fg = fg_colors[ci];
+					seed_buffers();
+					CHECK(ati_r128_raster_paint(got, sizeof(got), base_off,
+					                            pitch_px, bpp, x, y, w, h, &b,
+					                            paint_rops[ri]));
+					ref_raster_paint_oracle(ref, base_off, pitch_px, bpp,
+					                        x, y, w, h, &b, paint_rops[ri]);
+					CHECK(memcmp(got, ref, sizeof(got)) == 0);
+				}
+			}
+		}
+		/* Mono 8x8 brushes (FG_BG and FG_LA) with PATCOPY (0xf0): includes 0x00
+		 * and 0xff rows, mixed rows, non-zero brush_x/y, and both bit orders. */
+		const uint32_t mono_kinds[2] = {
+		    ATI_R128_BRUSH_MONO_FG_BG, ATI_R128_BRUSH_MONO_FG_LA
+		};
+		for (unsigned ki = 0u; ki < 2u; ++ki) {
+			for (unsigned lsb = 0u; lsb < 2u; ++lsb) {
+				AtiR128Brush b = {};
+				b.kind = mono_kinds[ki];
+				b.fg = 0xcd345678u;
+				b.bg = 0x12987654u;
+				b.bitmap0 = 0x00ff5aa5u;
+				b.bitmap1 = 0xff00c33cu;
+				b.brush_x = 3u;
+				b.brush_y = 5u;
+				b.lsb_first = lsb != 0u;
+				seed_buffers();
+				CHECK(ati_r128_raster_paint(got, sizeof(got), base_off,
+				                            pitch_px, bpp, 3u, 1u, 17u, 11u, &b, 0xf0u));
+				ref_raster_paint_oracle(ref, base_off, pitch_px, bpp,
+				                        3u, 1u, 17u, 11u, &b, 0xf0u);
+				CHECK(memcmp(got, ref, sizeof(got)) == 0);
+			}
+		}
+	}
+
+	/* 2. Oracle-exact parity for ati_r128_raster_hostdata (SRCCOPY color + mono,
+	 *    clipped and unclipped, odd widths straddling dwords, all swap modes). */
+	uint32_t hd_words[256];
+	for (unsigned i = 0u; i < 256u; ++i) {
+		if (i % 7u == 0u)
+			hd_words[i] = 0x00000000u;
+		else if (i % 7u == 1u)
+			hd_words[i] = 0xffffffffu;
+		else
+			hd_words[i] = 0x13579bdfu ^ (i * 0x01020305u);
+	}
+	for (unsigned bi = 0u; bi < 3u; ++bi) {
+		const uint32_t bpp = bpps[bi];
+		const uint32_t pitch_px = 32u;
+		const uint64_t base_off = 19u;
+		for (uint32_t swap = 0u; swap <= 2u; ++swap) {
+			/* Color SRCCOPY: unclipped + clipped + odd widths (5, 11, 13). */
+			const uint32_t hd_w[3] = {5u, 11u, 13u};
+			for (unsigned wi = 0u; wi < 3u; ++wi) {
+				const uint32_t w = hd_w[wi];
+				const uint32_t h = 7u;
+				AtiR128HostSource src = {};
+				src.type = ATI_R128_SRC_COLOR;
+				src.swap = swap;
+				/* Clipped on all four sides. */
+				seed_buffers();
+				CHECK(ati_r128_raster_hostdata(got, sizeof(got), base_off,
+				                               pitch_px, bpp, 4u, 2u, w, h,
+				                               6u, 3u, 4u + w - 1u, 2u + h - 2u,
+				                               hd_words, 256u, &src, 0xccu));
+				ref_raster_hostdata_oracle(ref, base_off, pitch_px, bpp,
+				                           4u, 2u, w, h,
+				                           6u, 3u, 4u + w - 1u, 2u + h - 2u,
+				                           hd_words, &src, 0xccu);
+				CHECK(memcmp(got, ref, sizeof(got)) == 0);
+				/* Unclipped. */
+				seed_buffers();
+				CHECK(ati_r128_raster_hostdata(got, sizeof(got), base_off,
+				                               pitch_px, bpp, 1u, 1u, w, h,
+				                               0u, 0u, pitch_px, 20u,
+				                               hd_words, 256u, &src, 0xccu));
+				ref_raster_hostdata_oracle(ref, base_off, pitch_px, bpp,
+				                           1u, 1u, w, h,
+				                           0u, 0u, pitch_px, 20u,
+				                           hd_words, &src, 0xccu);
+				CHECK(memcmp(got, ref, sizeof(got)) == 0);
+			}
+			/* Mono FG_BG and FG_LA SRCCOPY: mid-word clip + >64 px spanning
+			 * all-0, all-1, and mixed dwords in both bit orders. */
+			const uint32_t mono_src_types[2] = {
+			    ATI_R128_SRC_MONO_FG_BG, ATI_R128_SRC_MONO_FG_LA
+			};
+			for (unsigned ti = 0u; ti < 2u; ++ti) {
+				for (unsigned lsb = 0u; lsb < 2u; ++lsb) {
+					AtiR128HostSource src = {};
+					src.type = mono_src_types[ti];
+					src.fg = 0xef224466u;
+					src.bg = 0x10aa8877u;
+					src.lsb_first = lsb != 0u;
+					src.swap = swap;
+					seed_buffers();
+					CHECK(ati_r128_raster_hostdata(got, sizeof(got), base_off,
+					                               pitch_px, bpp, 2u, 1u, 29u, 9u,
+					                               5u, 2u, 28u, 8u,
+					                               hd_words, 256u, &src, 0xccu));
+					ref_raster_hostdata_oracle(ref, base_off, pitch_px, bpp,
+					                           2u, 1u, 29u, 9u,
+					                           5u, 2u, 28u, 8u,
+					                           hd_words, &src, 0xccu);
+					CHECK(memcmp(got, ref, sizeof(got)) == 0);
+				}
+			}
+		}
+	}
+
+	/* 3. Launch-scoped GART page cache: reduces per-dword GART/AGP callbacks
+	 *    within one launch AND never serves stale PTEs across launches when the
+	 *    guest rewrites GART RAM directly without touching PCI_GART_PAGE. */
+	struct CountingAgpGart {
+		uint32_t base;
+		uint64_t calls;
+	};
+	auto counting_agp_gart_base = [](void *opaque, uint32_t *out) -> bool {
+		CountingAgpGart *g = (CountingAgpGart *)opaque;
+		g->calls++;
+		*out = g->base;
+		return true;
+	};
+	struct CaptureFill32 {
+		uint32_t calls;
+		uint32_t last_color;
+	};
+	auto capture_fill32 = [](void *opaque, uint32_t, uint32_t, uint32_t,
+	                         uint32_t, uint32_t, uint32_t, uint32_t color) -> bool {
+		CaptureFill32 *f = (CaptureFill32 *)opaque;
+		f->calls++;
+		f->last_color = color;
+		return true;
+	};
+	struct CountingGartMemory {
+		LargeMockGuestMemory *mem;
+		uint32_t gart_end;
+		uint64_t pte_reads;
+		uint64_t data_reads;
+	};
+	auto counting_read_le32 = [](void *opaque, uint32_t addr, uint32_t *val) -> bool {
+		CountingGartMemory *cm = (CountingGartMemory *)opaque;
+		if (addr >= cm->mem->base && addr < cm->gart_end)
+			cm->pte_reads++;
+		else
+			cm->data_reads++;
+		return large_mock_read_le32(cm->mem, addr, val);
+	};
+	static LargeMockGuestMemory gm = {};
+	gm.base = 0x04000000u;
+	CountingGartMemory cm = {&gm, gm.base + 0x1000u, 0u, 0u};
+	CountingAgpGart agp = {gm.base, 0u};
+	CaptureFill32 cf = {};
+	static AtiRage128ProbeDevice gd = {};
+	AtiRage128ProbeInit(&gd);
+	AtiRage128ProbeBindPM4Observer(&gd, true, counting_read_le32, &cm,
+	                               counting_agp_gart_base, &agp);
+	AtiRage128ProbeBindPM42D(&gd, true, capture_fill32, &cf,
+	                         NULL, NULL, NULL, NULL);
+	/* Page table at gm.base:
+	 *   GART page 0 -> physA = gm.base + 0x1000
+	 *   physB       = gm.base + 0x2000 (alternate page swapped in between launches)
+	 *   GART pages 1..6 -> gm.base + 0x3000..0x8000 (multi-page wrap test) */
+	const uint32_t physA = gm.base + 0x1000u;
+	const uint32_t physB = gm.base + 0x2000u;
+	large_mock_write_le32(&gm, gm.base + 0u, physA | 1u);
+	for (uint32_t p = 1u; p <= 6u; ++p)
+		large_mock_write_le32(&gm, gm.base + p * 4u,
+		                      (gm.base + (p + 2u) * 0x1000u) | 1u);
+
+	/* Launch 1: 12 paint packets (60 dwords + 6 setup words = 66 dwords) on page 0. */
+	const uint32_t setup[] = {
+	    0x000105b8u, 0x00008000u, 0x00000050u,
+	    0x000005b3u, 0xffffffffu,
+	    0x80000000u,
+	};
+	uint32_t widx = 0u;
+	for (uint32_t i = 0u; i < 6u; ++i)
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, setup[i]);
+	for (uint32_t i = 0u; i < 12u; ++i) {
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, 0xc0039100u);
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, 0x72f036d0u);
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, 0x00112233u);
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, 0x00010001u);
+		large_mock_write_le32(&gm, physA + (widx++) * 4u, 0x00040004u);
+	}
+	/* widx == 66 (even). */
+	gm.read_calls = 0u;
+	cm.pte_reads = 0u;
+	cm.data_reads = 0u;
+	agp.calls = 0u;
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(widx));
+	/* AGP base queried once and GART PTE read once across >100 dword reads. */
+	CHECK(cf.calls == 12u);
+	CHECK(cf.last_color == 0x00112233u);
+	CHECK(gd.pm4_gart_failures == 0u);
+	CHECK(agp.calls == 1u);
+	CHECK(cm.pte_reads == 1u);
+	CHECK(cm.data_reads >= widx);
+
+	/* Launch 2: guest rewrites GART page 0 PTE in RAM to physB WITHOUT touching
+	 * PCI_GART_PAGE. The launch-scoped cache MUST NOT serve stale physA. */
+	uint32_t bidx = 0u;
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0xc0039100u);
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0x72f036d0u);
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0x00445566u);
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0x00010001u);
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0x00040004u);
+	large_mock_write_le32(&gm, physB + (bidx++) * 4u, 0x80000000u);
+	large_mock_write_le32(&gm, gm.base + 0u, physB | 1u);
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(bidx));
+	CHECK(cf.calls == 13u && cf.last_color == 0x00445566u &&
+	      gd.pm4_gart_failures == 0u && agp.calls == 2u);
+
+	/* Launch 3: guest clears GART page 0 valid bit in RAM without writing
+	 * PCI_GART_PAGE; launch MUST fail cleanly instead of reading stale physB. */
+	large_mock_write_le32(&gm, gm.base + 0u, physB & ~1u);
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(bidx));
+	CHECK(cf.calls == 13u && gd.pm4_gart_failures == 1u);
+
+	/* Launch 4: single IB spanning 6 GART pages (pages 1..6, exceeding the
+	 * 4-slot cache) filled with Type-2 NOPs ending in a final paint on page 6. */
+	for (uint32_t p = 1u; p <= 6u; ++p) {
+		const uint32_t paddr = gm.base + (p + 2u) * 0x1000u;
+		for (uint32_t k = 0u; k < 1024u; ++k)
+			large_mock_write_le32(&gm, paddr + k * 4u, 0x80000000u);
+	}
+	const uint32_t p6 = gm.base + 8u * 0x1000u;
+	large_mock_write_le32(&gm, p6 + 0u, 0xc0039100u);
+	large_mock_write_le32(&gm, p6 + 4u, 0x72f036d0u);
+	large_mock_write_le32(&gm, p6 + 8u, 0x00778899u);
+	large_mock_write_le32(&gm, p6 + 12u, 0x00010001u);
+	large_mock_write_le32(&gm, p6 + 16u, 0x00040004u);
+	const uint32_t multi_words = 5u * 1024u + 6u; /* pages 1..5 + 6 words on page 6 */
+	gm.read_calls = 0u;
+	cm.pte_reads = 0u;
+	cm.data_reads = 0u;
+	agp.calls = 0u;
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00001000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(multi_words));
+	CHECK(cf.calls == 14u && cf.last_color == 0x00778899u &&
+	      gd.pm4_gart_failures == 1u && agp.calls == 1u &&
+	      cm.pte_reads == 6u && cm.data_reads >= multi_words);
+
+	/* 4. capture_layout post-saturation fast path: once all 8 generic slots
+	 *    are full, a 400-word HOSTDATA packet with a new length increments
+	 *    general_overflow without reading all 400 body dwords. */
+	large_mock_write_le32(&gm, gm.base + 0u, physA | 1u);
+	for (uint32_t words = 2u; words <= 16u; words += 2u) {
+		large_mock_write_le32(&gm, physA, 0xc0009400u | ((words - 2u) << 16u));
+		for (uint32_t i = 1u; i < words; ++i)
+			large_mock_write_le32(&gm, physA + i * 4u, 0u);
+		AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+		AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(words));
+	}
+	CHECK(gd.pm4_hostdata94_general_sample_count == 8u &&
+	      gd.pm4_hostdata94_general_overflow == 0u);
+	const uint32_t big_words = 400u;
+	large_mock_write_le32(&gm, physA, 0xc0009400u | ((big_words - 2u) << 16u));
+	for (uint32_t i = 1u; i < big_words; ++i)
+		large_mock_write_le32(&gm, physA + i * 4u, 0x01020304u);
+	gm.read_calls = 0u;
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(big_words));
+	/* Without post-saturation skipping, capture_layout reads all 400 body dwords.
+	 * With prefix-only classification, total reads stay well under 64 (header +
+	 * 16 sample + 8 default_setup + 9 classify + 12 reject + 1 PTE). */
+	CHECK(gd.pm4_hostdata94_general_overflow == 1u);
+	CHECK(gd.pm4_hostdata94_layout_sample_overflow == 1u);
+	CHECK(gm.read_calls < 64u);
+
+	/* 5. Honest default_hostdata readback accounting: when the sink skips
+	 *    readback (bytes_compared == 0), accepted increments while
+	 *    readback_packets and hashes remain untouched (zero / previous). */
+	auto noreadback_default_hostdata = [](void *opaque, uint32_t, uint32_t,
+	    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+	    uint32_t, uint8_t, const uint32_t *, uint32_t, uint8_t,
+	    AtiRage128DefaultHostdataResult *result) -> bool {
+		uint32_t *calls = (uint32_t *)opaque;
+		(*calls)++;
+		if (result != NULL)
+			memset(result, 0, sizeof(*result));
+		return true;
+	};
+	uint32_t noreadback_calls = 0u;
+	gd.pm4_dp_datatype_valid = true;
+	gd.pm4_dp_datatype = ATI_RAGE128_HOST_BIG_ENDIAN_EN;
+	gd.pm4_dp_datatype_provenance = ATI_RAGE128_DP_DATATYPE_TYPE0;
+	AtiRage128ProbeBindDefaultHostdata(&gd, true, noreadback_default_hostdata,
+	                                   &noreadback_calls);
+	/* 4x4x32 default-destination HOSTDATA (9 setup + 16 raster = 25 words + 1 NOP = 26). */
+	const uint32_t hd_pkt[10] = {
+	    0xc0179400u, /* 25 words: count = 23 */
+	    0x73cc36f8u, 0x00000000u, 0x01df027fu, 0u, 0u,
+	    0x00040004u, 0x00040004u, 16u, 0u
+	};
+	for (uint32_t i = 0u; i < 9u; ++i)
+		large_mock_write_le32(&gm, physA + i * 4u, hd_pkt[i]);
+	for (uint32_t i = 0u; i < 16u; ++i)
+		large_mock_write_le32(&gm, physA + (9u + i) * 4u, 0x00112233u);
+	large_mock_write_le32(&gm, physA + 25u * 4u, 0x80000000u);
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(0x00000000u));
+	AtiRage128ProbeWrite(&gd, gd.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(26u));
+	CHECK(noreadback_calls == 1u);
+	CHECK(gd.pm4_default_hostdata_accepted == 1u);
+	CHECK(gd.pm4_default_hostdata_readback_packets == 0u);
+	CHECK(gd.pm4_default_hostdata_bytes_compared == 0u);
+	CHECK(gd.pm4_default_hostdata_expected_hash == 0u);
+	CHECK(gd.pm4_default_hostdata_after_hash == 0u);
+}
+
 int main(void)
 {
 	test_paint_stride_is_not_visible_geometry();
@@ -2193,6 +2629,7 @@ int main(void)
 	test_bitblt_window_move_packet();
 	test_linear_descriptor_admission();
 	test_general_2d_engine();
+	test_ati_2d_fastpaths_and_gart_cache();
 	test_general_2d_raster();
 	test_selection_compare();
 	test_default_scissor_contract();
@@ -11111,6 +11548,103 @@ CHECK(strstr(ring_stats,
 		      rd.r100_paint_multi32 == fn_r100_pm32 &&
 		      rd.r100_hidden_clear32 == fn_r100_hc32 &&
 		      rd.r100_hidden_copy32 == fn_r100_hcp32);
+	}
+
+	/* Wave 2 (#15): hot BAR2 status/FIFO fast paths, steady-state pm4_sample
+	 * skip with access-ring override, and Type-0 3D range bounding checks. */
+	{
+		static AtiRage128ProbeDevice fast = {};
+		AtiRage128ProbeInit(&fast);
+		/* Fill trace beyond ATI_RAGE128_TRACE_CAP so both trace and drop paths run. */
+		for (unsigned i = 0; i < ATI_RAGE128_TRACE_CAP + 4u; ++i) {
+			const uint32_t pm4s = (uint32_t)AtiRage128ProbeRead(
+			    &fast, fast.base + ATI_RAGE128_PM4_STAT, 4);
+			const uint32_t guis = (uint32_t)AtiRage128ProbeRead(
+			    &fast, fast.base + ATI_RAGE128_GUI_STAT, 4);
+			CHECK(pm4s == pci_bus32(ATI_RAGE128_PM4_STAT_IDLE));
+			CHECK(guis == pci_bus32(ATI_RAGE128_GUI_STAT_IDLE));
+		}
+		CHECK(fast.reads == (ATI_RAGE128_TRACE_CAP + 4u) * 2u);
+		CHECK(fast.read_count[ATI_RAGE128_PM4_STAT / 4u] ==
+		      ATI_RAGE128_TRACE_CAP + 4u);
+		CHECK(fast.read_count[ATI_RAGE128_GUI_STAT / 4u] ==
+		      ATI_RAGE128_TRACE_CAP + 4u);
+		CHECK(fast.trace_count == ATI_RAGE128_TRACE_CAP);
+		CHECK(fast.trace_dropped ==
+		      (ATI_RAGE128_TRACE_CAP + 4u) * 2u - ATI_RAGE128_TRACE_CAP);
+
+		/* Access ring enabled: fast-path reads and FIFO writes must still record. */
+		AtiRage128ProbeSetAccessRing(&fast, true);
+		const uint64_t ring0 = fast.access_ring_total;
+		CHECK(AtiRage128ProbeRead(&fast, fast.base + ATI_RAGE128_PM4_STAT, 4) ==
+		      pci_bus32(ATI_RAGE128_PM4_STAT_IDLE));
+		AtiRage128ProbeWrite(&fast, fast.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x11223344u));
+		AtiRage128ProbeWrite(&fast, fast.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(0x55667788u));
+		CHECK(fast.access_ring_total == ring0 + 3u);
+		CHECK(fast.writes == 2u);
+		CHECK(fast.write_count[ATI_RAGE128_PM4_FIFO_LO / 4u] == 1u &&
+		      fast.last_write[ATI_RAGE128_PM4_FIFO_LO / 4u] == pci_bus32(0x11223344u));
+		CHECK(fast.write_count[ATI_RAGE128_PM4_FIFO_HI / 4u] == 1u &&
+		      fast.last_write[ATI_RAGE128_PM4_FIFO_HI / 4u] == pci_bus32(0x55667788u));
+
+		/* Steady-state pm4_sample skip vs access_ring_enabled refresh + Type-0
+		 * 2D/3D range separation. */
+		static AtiRage128ProbeDevice samp = {};
+		MockGuestMemory smem = {};
+		smem.base = 0x10000000u;
+		AtiRage128ProbeInit(&samp);
+		AtiRage128ProbeBindPM4Observer(&samp, true, mock_read_le32, &smem,
+		                               NULL, NULL);
+		const uint32_t gpu_off = 0x000ca000u;
+		const uint32_t ib_phys = smem.base + 0x2000u;
+		mock_write_le32(&smem, smem.base + (gpu_off >> 12) * 4u, ib_phys | 1u);
+		/* Packet 1: Type-0 2D write (0x16e0..0x16e4, outside 3D range). */
+		mock_write_le32(&smem, ib_phys + 0u, 0x000105b8u);
+		mock_write_le32(&smem, ib_phys + 4u, 0x0000a000u);
+		mock_write_le32(&smem, ib_phys + 8u, 0x00000080u);
+		/* Packet 2: first opcode 0x94 (populates slot 2). */
+		mock_write_le32(&smem, ib_phys + 12u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 16u, 0x11111111u);
+		/* Packet 3: second opcode 0x94 (steady state keeps first sample). */
+		mock_write_le32(&smem, ib_phys + 20u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 24u, 0x22222222u);
+		/* Packet 4: Type-0 SEC_TEX_CNTL_C (0x1d00, 1 word, tests 3D range hit). */
+		mock_write_le32(&smem, ib_phys + 28u, 0x00000740u);
+		mock_write_le32(&smem, ib_phys + 32u, 0xabcdef01u);
+		/* Type-2 NOP padding so indirect buffer size is even (10 dwords). */
+		mock_write_le32(&smem, ib_phys + 36u, 0x80000000u);
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(smem.base));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_off));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(10u));
+		CHECK(samp.pm4_launches == 1u && samp.pm4_gart_failures == 0u);
+		CHECK(samp.pm4_default_offset_valid && samp.pm4_default_offset == 0xa000u);
+		CHECK(samp.pm4_default_pitch_valid && samp.pm4_default_pitch == 0x80u);
+		CHECK(samp.pm4_3d_context_valid == 0u && samp.pm4_3d_prim_tex_valid == 0u);
+		CHECK(samp.pm4_3d_sec_tex_valid == 0x0001u &&
+		      samp.pm4_3d_sec_tex[0] == 0xabcdef01u);
+		CHECK(samp.pm4_type3_opcodes[0x94] == 2u);
+		CHECK(samp.pm4_sample_opcode[2] == 0x94u && samp.pm4_sample_len[2] == 2u);
+		CHECK(samp.pm4_sample[2][1] == 0x11111111u);
+
+		/* With access_ring_enabled, a repeat opcode 0x94 refreshes the sample. */
+		AtiRage128ProbeSetAccessRing(&samp, true);
+		mock_write_le32(&smem, ib_phys + 0u, 0xc0009400u);
+		mock_write_le32(&smem, ib_phys + 4u, 0x33333333u);
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_off));
+		AtiRage128ProbeWrite(&samp, samp.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(2u));
+		CHECK(samp.pm4_type3_opcodes[0x94] == 3u);
+		CHECK(samp.pm4_sample[2][1] == 0x33333333u);
 	}
 
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);

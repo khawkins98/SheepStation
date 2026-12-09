@@ -170,7 +170,7 @@ def make_case(op, record, mode, sign, label, source, destination, fprf, alias=Fa
     overlap = "-overlap" if alias else ""
     return dict(
         name=f"{op}-rc{record}-rn{mode}-{polarity}-{label}{overlap}",
-        target=target, target_pc=START + 4 * len(setup), default_bridge=True,
+        target=target, target_pc=START + 4 * len(setup), default_bridge=bool(record),
         record=record, expected=expected, masks=masks,
         words=" ".join(f"{word:08x}" for word in (*setup, target, *readback)),
     )
@@ -235,6 +235,7 @@ def integer_state_case(op, record, mode, sample, ve, alias, sticky=0, xe=False):
     else:
         destination = {5: word & 0xFFFFFFFF}
     case = make_case(op, record, mode, 1, label, source, destination, None, alias)
+    case["default_bridge"] = True
     # Replace the two ordinary FPSCR writes with the complete state seed.
     # mtfsfi derives VX/FEX from the injected sticky causes.
     start = [int(word, 16) for word in case["words"].split()]

@@ -180,6 +180,7 @@
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
 #include "dev_ati_rage128_probe.h" // #331: ATI-only BAR2 traffic census
+#include "ati_r128_raster.h"       // shared 8/16/32 bpp span fill helpers
 #include "ati_pm4_host_renderer.h" // #888: optional decoded-PM4 host backend
 #include "../disk_repair.h"        // src/ (not src/include/) — quoted include, no -I.. in this build
 #include "../guest_ptr_bounds.h"   // #1179: guest_ptr_ok/guest_range_ok floor the RAMBase==0 null gap
@@ -2473,19 +2474,25 @@ static void get_system_info(void)
 #endif
 
 	PVR = 0x00040000;			// Default: 604
-	CPUClockSpeed = 100000000;	// Default: 100MHz
+	CPUClockSpeed = 100000000;	// Default: 100MHz (non-emulated fallback)
 	BusClockSpeed = 100000000;	// Default: 100MHz
 	TimebaseSpeed =  25000000;	// Default:  25MHz
 
 #if EMULATED_PPC
+	// Default PowerMac3,1 G4 clock to 900 MHz while keeping the authentic
+	// 100 MHz bus / 25 MHz timebase fixed. Reporting 100 MHz caused QuickTime
+	// DV export to drop into a degraded horizontal-ringing mode; keeping bus
+	// and timebase fixed preserves DEC and virtual-clock pacing across manual
+	// --cpuclock overrides (clamped to [100, 2000] MHz so signed 32-bit Hz
+	// Gestalt('pclk') comparisons never overflow).
 	PVR = 0x000c0000;			// Default: 7400 (with AltiVec)
+	CPUClockSpeed = 900000000;	// Default: 900MHz
 	{
-		int pref_cpu_clock = PrefsFindInt32("cpuclock");
-		if (pref_cpu_clock) {
+		int32 pref_cpu_clock = PrefsFindInt32("cpuclock");
+		if (pref_cpu_clock > 0) {
+			if (pref_cpu_clock < 100) pref_cpu_clock = 100;
+			if (pref_cpu_clock > 2000) pref_cpu_clock = 2000;
 			CPUClockSpeed = (int64)pref_cpu_clock * 1000000;
-			// Bus is typically CPU/2 for G4; timebase is bus/4
-			BusClockSpeed = CPUClockSpeed / 2;
-			TimebaseSpeed = BusClockSpeed / 4;
 		}
 	}
 #elif defined(__APPLE__) && defined(__MACH__)
@@ -4699,6 +4706,9 @@ static bool ata_dbdma_bind_on = false;
 // #2524 (NS_M18_ATAPI_DMA default ON, =0 rolls back): the embedded CD advertises MWDMA and
 // a DMA PACKET's data moves through the bound DBDMA engine (dev_ata.h).
 static bool ata_atapi_dma_on = false;
+// Fixed-disk Multiword DMA prototype (NS_M18_ATA_DISK_DMA, default OFF):
+// fixed disks advertise MWDMA 0-2 and run READ/WRITE DMA through DBDMA.
+static bool ata_disk_dma_on = false;
 
 // #367: native PIO ATAPI transport (env-gated NS_M18_DEV_ATAPI, default OFF).
 // Deliberately its OWN aperture/device for now rather than sharing dev_ata's bus
@@ -10305,11 +10315,11 @@ struct AtiPixelLedgerWriter {
 	    uint32_t source_word = 0, uint32_t pixel_bytes = 4u)
 	    : kind(writer_kind), source_kind(sk), armed(false)
 	{
+		if (!ati_pixel_ledger_enabled() || !fb_aperture_mapped)
+			return;
 		memset(before, 0, sizeof(before));
 		memset(source, 0, sizeof(source));
 		memset(overlaps, 0, sizeof(overlaps));
-		if (!ati_pixel_ledger_enabled() || !fb_aperture_mapped)
-			return;
 		armed = true;
 		const uint8_t *vram = (const uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 		for (unsigned i = 0; i < 4; ++i) {
@@ -10440,14 +10450,13 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
-	for (uint32_t row = 0; row < height; ++row) {
-		uint8_t *pixel = dst + (uint64_t)row * pitch_bytes;
-		for (uint32_t column = 0; column < width; ++column, pixel += 4u) {
-			pixel[0] = 0u;
-			pixel[1] = (uint8_t)(color >> 16);
-			pixel[2] = (uint8_t)(color >> 8);
-			pixel[3] = (uint8_t)color;
-		}
+	const uint32_t fill_color = color & 0x00ffffffu;
+	const uint64_t total_pixels = (uint64_t)width * height;
+	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+		ati_r128_fill_span(dst, (uint32_t)total_pixels, 4u, fill_color);
+	} else {
+		for (uint32_t row = 0; row < height; ++row)
+			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width, 4u, fill_color);
 	}
 	pixel_ledger.accepted();
 	return true;
@@ -10480,16 +10489,14 @@ static bool ati_pm4_fill_any(void *, uint32_t byte_offset, uint32_t pitch_pixels
 	    "pm4-2d-fill-any", byte_offset, (uint32_t)pitch_bytes, bytes_per_pixel,
 	    x, y, width, height);
 	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
-	for (uint32_t row = 0; row < height; ++row) {
-		uint8_t *pixel = dst + (uint64_t)row * pitch_bytes;
-		if (bytes_per_pixel == 1u) {
-			memset(pixel, (int)(color & 0xffu), width);
-			continue;
-		}
-		for (uint32_t column = 0; column < width; ++column, pixel += 2u) {
-			pixel[0] = (uint8_t)(color >> 8);
-			pixel[1] = (uint8_t)color;
-		}
+	const uint32_t fill_color = bytes_per_pixel == 1u ? (color & 0xffu) : (color & 0xffffu);
+	const uint64_t total_pixels = (uint64_t)width * height;
+	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
+		ati_r128_fill_span(dst, (uint32_t)total_pixels, bytes_per_pixel, fill_color);
+	} else {
+		for (uint32_t row = 0; row < height; ++row)
+			ati_r128_fill_span(dst + (uint64_t)row * pitch_bytes, width,
+			                   bytes_per_pixel, fill_color);
 	}
 	return true;
 }
@@ -10533,54 +10540,63 @@ static bool ati_pm4_default_hostdata(
 	const uint64_t staged_bytes = (uint64_t)(bottom - top) * row_bytes;
 	if (last > PCI_ATI_DISPLAY_APER_SIZE || staged_bytes > SIZE_MAX)
 		return false;
-	std::unique_ptr<uint8_t[]> staged(new (std::nothrow)
-	    uint8_t[(size_t)staged_bytes]);
-	if (!staged)
-		return false;
-	/* HOST_DATA_SWAP_16/32 canonicalizes each CP dword once. Stage every output
-	 * byte before touching VRAM, then copy only the explicit scissor intersection;
-	 * an allocation/bounds failure therefore cannot leave a persuasive half-menu. */
-	/* #2660: pixels are consumed from each host-data dword starting at its
-	 * least significant end (the card's little-endian pixel order), after the
-	 * DP_DATATYPE swap. For one 32-bit pixel per dword that is the whole word;
-	 * for 16 bpp it is the low half first and for 8 bpp the low byte first.
-	 * Taking the high half first, as this sink once did for every depth,
-	 * exchanged each pair of 16-bit pixels: measured as mirrored-pair text
-	 * in Thousands at 800x600. Each pixel is then stored big-endian, the
-	 * classic Mac VRAM order the native PixMap scans out. */
-	for (uint32_t y = top; y < bottom; ++y) {
-		for (uint32_t x = left; x < right; ++x) {
-			const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
-			const uint64_t source_byte = pixel_index * bytes_per_pixel;
-			const uint32_t value = ati_r100_swap_dword(
-			    words[source_byte / 4u], host_swap);
-			const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
-			const uint32_t pixel = bytes_per_pixel == 4u ? value
-			    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
-			    : (value >> shift) & 0xffu;
-			const uint64_t output_byte =
-			    ((uint64_t)(y - top) * (right - left) + (x - left)) *
-			        bytes_per_pixel;
-			for (uint32_t byte = 0u; byte < bytes_per_pixel; ++byte)
-				staged[output_byte + byte] = (uint8_t)(pixel >>
-				    ((bytes_per_pixel - 1u - byte) * 8u));
-		}
-	}
+	/* Gate heap staging and before/after FNV-1a readback hashing behind
+	 * diagnostic flags so normal 2D HOSTDATA blits copy directly into VRAM
+	 * after all bounds checks succeed. */
+	static const bool hostdata_readback_env =
+	    MachineEnvFlag("NS_M18_RAGE128PS_HOSTDATA_READBACK");
+	const bool verify_readback = hostdata_readback_env ||
+	    ati_pixel_ledger_enabled();
 	uint8_t *vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 	AtiRage128DefaultHostdataResult measured = {};
-	measured.expected_hash = measured.before_hash = measured.after_hash =
-	    UINT64_C(14695981039346656037);
-	measured.bytes_compared = staged_bytes;
-	for (uint32_t row = 0u; row < bottom - top; ++row) {
-		uint8_t *dst = vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
-		    (uint64_t)left * bytes_per_pixel;
-		const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
-		for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
-			measured.expected_hash ^= src[byte];
-			measured.expected_hash *= UINT64_C(1099511628211);
-			measured.before_hash ^= dst[byte];
-			measured.before_hash *= UINT64_C(1099511628211);
-			measured.bytes_changed += dst[byte] != src[byte] ? 1u : 0u;
+	std::unique_ptr<uint8_t[]> staged;
+	if (verify_readback) {
+		staged.reset(new (std::nothrow) uint8_t[(size_t)staged_bytes]);
+		if (!staged)
+			return false;
+		/* HOST_DATA_SWAP_16/32 canonicalizes each CP dword once. Stage every output
+		 * byte before touching VRAM, then copy only the explicit scissor intersection;
+		 * an allocation/bounds failure therefore cannot leave a persuasive half-menu. */
+		/* #2660: pixels are consumed from each host-data dword starting at its
+		 * least significant end (the card's little-endian pixel order), after the
+		 * DP_DATATYPE swap. For one 32-bit pixel per dword that is the whole word;
+		 * for 16 bpp it is the low half first and for 8 bpp the low byte first.
+		 * Taking the high half first, as this sink once did for every depth,
+		 * exchanged each pair of 16-bit pixels: measured as mirrored-pair text
+		 * in Thousands at 800x600. Each pixel is then stored big-endian, the
+		 * classic Mac VRAM order the native PixMap scans out. */
+		for (uint32_t y = top; y < bottom; ++y) {
+			for (uint32_t x = left; x < right; ++x) {
+				const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
+				const uint64_t source_byte = pixel_index * bytes_per_pixel;
+				const uint32_t value = ati_r100_swap_dword(
+				    words[source_byte / 4u], host_swap);
+				const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
+				const uint32_t pixel = bytes_per_pixel == 4u ? value
+				    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
+				    : (value >> shift) & 0xffu;
+				const uint64_t output_byte =
+				    ((uint64_t)(y - top) * (right - left) + (x - left)) *
+				        bytes_per_pixel;
+				for (uint32_t byte = 0u; byte < bytes_per_pixel; ++byte)
+					staged[output_byte + byte] = (uint8_t)(pixel >>
+					    ((bytes_per_pixel - 1u - byte) * 8u));
+			}
+		}
+		measured.expected_hash = measured.before_hash = measured.after_hash =
+		    UINT64_C(14695981039346656037);
+		measured.bytes_compared = staged_bytes;
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			uint8_t *dst = vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			    (uint64_t)left * bytes_per_pixel;
+			const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
+			for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
+				measured.expected_hash ^= src[byte];
+				measured.expected_hash *= UINT64_C(1099511628211);
+				measured.before_hash ^= dst[byte];
+				measured.before_hash *= UINT64_C(1099511628211);
+				measured.bytes_changed += dst[byte] != src[byte] ? 1u : 0u;
+			}
 		}
 	}
 	/* The Ps Finder path uses this default-destination packet family for menu
@@ -10597,26 +10613,60 @@ static bool ati_pm4_default_hostdata(
 	    dst_offset, (uint32_t)pitch_bytes, left, top,
 	    right - left, bottom - top, 0u, 0u, 0u, 0u, 0u,
 	    bytes_per_pixel);
-	for (uint32_t row = 0u; row < bottom - top; ++row)
-		memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
-		           (uint64_t)left * bytes_per_pixel,
-		       staged.get() + (uint64_t)row * row_bytes, (size_t)row_bytes);
-	for (uint32_t row = 0u; row < bottom - top; ++row) {
-		const uint8_t *dst = vram + dst_offset +
-		    (uint64_t)(top + row) * pitch_bytes + (uint64_t)left * bytes_per_pixel;
-		const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
-		for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
-			measured.after_hash ^= dst[byte];
-			measured.after_hash *= UINT64_C(1099511628211);
-			measured.mismatched_bytes += dst[byte] != src[byte] ? 1u : 0u;
+	if (verify_readback) {
+		for (uint32_t row = 0u; row < bottom - top; ++row)
+			memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			           (uint64_t)left * bytes_per_pixel,
+			       staged.get() + (uint64_t)row * row_bytes, (size_t)row_bytes);
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			const uint8_t *dst = vram + dst_offset +
+			    (uint64_t)(top + row) * pitch_bytes + (uint64_t)left * bytes_per_pixel;
+			const uint8_t *src = staged.get() + (uint64_t)row * row_bytes;
+			for (uint64_t byte = 0u; byte < row_bytes; ++byte) {
+				measured.after_hash ^= dst[byte];
+				measured.after_hash *= UINT64_C(1099511628211);
+				measured.mismatched_bytes += dst[byte] != src[byte] ? 1u : 0u;
+			}
 		}
+	} else {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		/* host_swap == bytes_per_pixel / 2 is validated above: on a little-endian
+		 * host the swap + big-endian VRAM store is the identity on `(const uint8_t *)words`
+		 * for 8, 16, and 32 bpp. */
+		const uint8_t *src_bytes = (const uint8_t *)words;
+		for (uint32_t row = 0u; row < bottom - top; ++row) {
+			const uint64_t src_off =
+			    ((uint64_t)(top + row - dst_y) * width + (left - dst_x)) *
+			    bytes_per_pixel;
+			memcpy(vram + dst_offset + (uint64_t)(top + row) * pitch_bytes +
+			           (uint64_t)left * bytes_per_pixel,
+			       src_bytes + src_off, (size_t)row_bytes);
+		}
+#else
+		for (uint32_t y = top; y < bottom; ++y) {
+			uint8_t *dst = vram + dst_offset + (uint64_t)y * pitch_bytes +
+			    (uint64_t)left * bytes_per_pixel;
+			for (uint32_t x = left; x < right; ++x, dst += bytes_per_pixel) {
+				const uint64_t pixel_index = (uint64_t)(y - dst_y) * width + (x - dst_x);
+				const uint64_t source_byte = pixel_index * bytes_per_pixel;
+				const uint32_t value = ati_r100_swap_dword(
+				    words[source_byte / 4u], host_swap);
+				const uint32_t shift = (uint32_t)(source_byte & 3u) * 8u;
+				const uint32_t pixel = bytes_per_pixel == 4u ? value
+				    : bytes_per_pixel == 2u ? (value >> shift) & 0xffffu
+				    : (value >> shift) & 0xffu;
+				ati_r128_store_pixel(dst, bytes_per_pixel, pixel);
+			}
+		}
+#endif
 	}
 	*result = measured;
-	const bool accepted = measured.after_hash == measured.expected_hash &&
-	    measured.mismatched_bytes == 0u;
-	/* Only a successful immediate readback is an accepted device write. This
-	 * preserves the ledger's distinction between an attempted sink and bytes the
-	 * emulator actually committed. */
+	const bool accepted = !verify_readback ||
+	    (measured.after_hash == measured.expected_hash &&
+	     measured.mismatched_bytes == 0u);
+	/* Only a successful immediate readback is an accepted device write when
+	 * readback verification is armed; otherwise the bounds-validated VRAM copy
+	 * above commits directly. */
 	if (accepted)
 		pixel_ledger.accepted();
 	return accepted;
@@ -14542,6 +14592,7 @@ static bool pic_trace_on()
 	if (cached < 0) {
 		const char *e = getenv("NS_PIC_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached != 0;
 }
@@ -14596,6 +14647,7 @@ static __attribute__((noinline)) unsigned ata_trace_limit_parse_cold()
 	const char *e = getenv("NS_M18_ATA_TRACE");
 	unsigned v = (e && *e && strcmp(e, "0") != 0) ? (unsigned)strtoul(e, NULL, 0) : 0u;
 	if (v == 1u) v = 256u;
+	if (v) ns_device_access_pc_16b_consumer_acquire();
 	ata_trace_limit_cached = v;
 	return v;
 }
@@ -14701,8 +14753,10 @@ static bool ata_cmd_ring_enabled()
 			if (n == 1u) n = 64u;
 			if (n > ATA_CMD_RING_CAP) n = ATA_CMD_RING_CAP;
 			ata_cmd_ring_limit = n;
-			if (ata_cmd_ring_limit)
+			if (ata_cmd_ring_limit) {
+				ns_device_access_pc_16b_consumer_acquire();
 				atexit(ata_cmd_ring_dump);
+			}
 		}
 	}
 	return ata_cmd_ring_limit != 0;
@@ -14808,8 +14862,10 @@ static __attribute__((noinline)) bool ata_access_ring_parse_cold()
 		if (n == 1u) n = 64u;
 		if (n > ATA_ACCESS_RING_CAP) n = ATA_ACCESS_RING_CAP;
 		ata_access_ring_limit = n;
-		if (ata_access_ring_limit)
+		if (ata_access_ring_limit) {
+			ns_device_access_pc_16b_consumer_acquire();
 			atexit(ata_access_ring_dump);
+		}
 	}
 	// Report the effective limit on the first taskfile callback. An absent
 	// exit dump alone cannot distinguish recording off from a lost drain.
@@ -14890,36 +14946,18 @@ static uint64_t ata_pmac_bus_value(uint32_t addr, unsigned size, uint64_t value)
 	return value;
 }
 
-static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
+static __attribute__((noinline)) uint64_t ata_bus_read_slow(
+	void *opaque, uint32_t addr, unsigned size, uint32_t off, bool record_access)
 {
-	const uint32_t off = addr - ATA_CORE99_BASE;
-	const bool record_access = ata_access_ring_enabled();
-	// #3242: fast path for PIO Data-port reads when diagnostics are inactive;
-	// skips stack zeroing of AtaAccessRingRecord and publishes console LED
-	// activity only when sector/ATAPI counters actually change.
-	if (__builtin_expect(off == ATA_REG_DATA && !record_access && !ata_trace_limit(), 1)) {
-		const uint64_t prev_rd = ata.sectors_read;
-		const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-		const uint64_t prev_ejects = ata.atapi.guest_ejects;
-		const uint64_t value = ata_pmac_bus_value(addr, size, AtaRead(opaque, addr, size));
-		if (__builtin_expect(ata.sectors_read != prev_rd ||
-		                     ata.atapi.blocks_read != prev_atapi_rd ||
-		                     ata.atapi.guest_ejects != prev_ejects, 0))
-			ns_console_publish_shared_ata_activity();
-		return value;
-	}
 	AtaAccessRingRecord access;
 	if (record_access)
 		access = ata_access_ring_begin(off, size, false, 0);
-	const uint64_t prev_rd = ata.sectors_read;
-	const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-	const uint64_t prev_ejects = ata.atapi.guest_ejects;
+	const uint64_t prev_act = ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects;
 	const uint64_t value = ata_pmac_bus_value(addr, size, AtaRead(opaque, addr, size));
 	if (record_access)
 		ata_access_ring_finish(access, value);
 	if (off == ATA_REG_DATA &&
-	    (ata.sectors_read != prev_rd || ata.atapi.blocks_read != prev_atapi_rd ||
-	     ata.atapi.guest_ejects != prev_ejects))
+	    (ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act)
 		ns_console_publish_shared_ata_activity();
 	unsigned n;
 	if (__builtin_expect(ata_trace_take(&n), 0))
@@ -14929,6 +14967,25 @@ static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
 		        ns_device_access_guest_pc(NULL), (unsigned)ata.status, (unsigned)ata.cur_cmd,
 		        ata.data_idx, ata.data_len);
 	return value;
+}
+
+static uint64_t ata_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	const uint32_t off = addr - ATA_CORE99_BASE;
+	const bool record_access = ata_access_ring_enabled();
+	// #3242: fast path for PIO Data-port reads when diagnostics are inactive;
+	// cold path is noinline so steady-state 16-bit PIO avoids a 224B stack frame.
+	if (__builtin_expect(off == ATA_REG_DATA && !record_access && !ata_trace_limit(), 1)) {
+		const uint64_t prev_act = ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects;
+		const uint64_t raw = AtaRead(opaque, addr, size);
+		const uint64_t value = (size == 2) ? (uint64_t)__builtin_bswap16((uint16_t)raw)
+		                     : (size == 4) ? (uint64_t)__builtin_bswap32((uint32_t)raw)
+		                                   : raw;
+		if (__builtin_expect((ata.sectors_read + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act, 0))
+			ns_console_publish_shared_ata_activity();
+		return value;
+	}
+	return ata_bus_read_slow(opaque, addr, size, off, record_access);
 }
 
 /* ============================================================================
@@ -15314,26 +15371,9 @@ static void ata_caller_record(uint32_t base, uint8_t command)
 	ata_caller_total++;
 }
 
-static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+static __attribute__((noinline)) void ata_bus_write_slow(
+	void *opaque, uint32_t addr, unsigned size, uint64_t value, uint32_t off, bool record_access)
 {
-	const uint32_t off = addr - ATA_CORE99_BASE;
-	const bool record_access = ata_access_ring_enabled();
-	// #3242: fast path for PIO Data-port writes when diagnostics are inactive.
-	// Avoids zero-initializing AtaAccessRingRecord / AtaCmdRingRecord on every
-	// 2-byte word and publishes console LED activity only when a sector flushes
-	// or an ATAPI counter changes (256x fewer publishes per 512-byte sector).
-	if (__builtin_expect(off == ATA_REG_DATA && !record_access &&
-	                     !ata_epoch_pending_write.armed && !ata_trace_limit(), 1)) {
-		const uint64_t prev_wr = ata.sectors_written;
-		const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-		const uint64_t prev_ejects = ata.atapi.guest_ejects;
-		AtaWrite(opaque, addr, size, ata_pmac_bus_value(addr, size, value));
-		if (__builtin_expect(ata.sectors_written != prev_wr ||
-		                     ata.atapi.blocks_read != prev_atapi_rd ||
-		                     ata.atapi.guest_ejects != prev_ejects, 0))
-			ns_console_publish_shared_ata_activity();
-		return;
-	}
 	uint64_t command_ordinal = 0;
 	uint8_t command_seccount = 0;
 	uint32_t command_lba = 0;
@@ -15384,9 +15424,7 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 	    off == ATA_REG_DATA && ata.cur_cmd == ATA_CMD_WRITE_SECTORS &&
 	    ata.sectors_left == 0 && ata.data_len != 0 &&
 	    ata.data_idx + size >= ata.data_len;
-	const uint64_t prev_wr = ata.sectors_written;
-	const uint64_t prev_atapi_rd = ata.atapi.blocks_read;
-	const uint64_t prev_ejects = ata.atapi.guest_ejects;
+	const uint64_t prev_act = ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects;
 	AtaWrite(opaque, addr, size, ata_pmac_bus_value(addr, size, value));
 	if (__builtin_expect(pending_final_sector, 0)) {
 		if (ata.cur_cmd == 0 &&
@@ -15406,8 +15444,7 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 		ata_access_ring_finish(access, value);
 	if (off == ATA_REG_COMMAND ||
 	    (off == ATA_REG_DATA &&
-	     (ata.sectors_written != prev_wr || ata.atapi.blocks_read != prev_atapi_rd ||
-	      ata.atapi.guest_ejects != prev_ejects)))
+	     (ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act))
 		ns_console_publish_shared_ata_activity();
 	if (__builtin_expect(record_command, 0)) {
 		record.status_after = ata.status;
@@ -15422,6 +15459,26 @@ static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t v
 		        n, addr - ATA_CORE99_BASE, size, (unsigned long long)value,
 		        ns_device_access_guest_pc(NULL), (unsigned)ata.status, (unsigned)ata.cur_cmd,
 		        ata.data_idx, ata.data_len);
+}
+
+static void ata_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	const uint32_t off = addr - ATA_CORE99_BASE;
+	const bool record_access = ata_access_ring_enabled();
+	// #3242: fast path for PIO Data-port writes when diagnostics are inactive;
+	// cold path is noinline so steady-state 16-bit PIO avoids a large stack frame.
+	if (__builtin_expect(off == ATA_REG_DATA && !record_access &&
+	                     !ata_epoch_pending_write.armed && !ata_trace_limit(), 1)) {
+		const uint64_t prev_act = ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects;
+		const uint64_t swapped = (size == 2) ? (uint64_t)__builtin_bswap16((uint16_t)value)
+		                       : (size == 4) ? (uint64_t)__builtin_bswap32((uint32_t)value)
+		                                     : value;
+		AtaWrite(opaque, addr, size, swapped);
+		if (__builtin_expect((ata.sectors_written + ata.atapi.blocks_read + ata.atapi.guest_ejects) != prev_act, 0))
+			ns_console_publish_shared_ata_activity();
+		return;
+	}
+	ata_bus_write_slow(opaque, addr, size, value, off, record_access);
 }
 
 // Same MacIO IDE aperture byte-order contract as ata_pmac_bus_value (see its
@@ -15453,6 +15510,7 @@ static unsigned atapi_trace_limit()
 		const char *e = getenv("NS_M18_ATAPI_TRACE");
 		cached = (e && *e && strcmp(e, "0") != 0) ? (unsigned)strtoul(e, NULL, 0) : 0u;
 		if (cached == 1u) cached = 256u;
+		if (cached) ns_device_access_pc_16b_consumer_acquire();
 	}
 	return cached;
 }
@@ -15622,31 +15680,62 @@ static int gmac_memory(void *opaque, uint32_t physical_addr,
 }
 
 static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
-                               uint32_t guest_addr, uint16_t request,
-                               int is_last, uint16_t *residual)
+                               uint32_t guest_addr, uint32_t request,
+                               int is_last, uint32_t *residual)
 {
 	(void)is_last;
 	AtaDevice *dev = (AtaDevice *)opaque;
-	if (ata_atapi_dma_on) {
-		/* #2524: a DMA-mode PACKET data-in phase is served as one bulk copy
-		 * (AtaAtapiDmaRead), written to guest memory through ata_dbdma_memory and
-		 * so through the NK split-gap device-coherence route. No DMA phase yet ->
-		 * NOT_READY: the channel waits at this descriptor and dev_ata kicks it when
-		 * the PACKET's data phase begins (QEMU macio.c "waiting for data"). The
-		 * older disk bridge below is reached only with NS_M18_ATA_DBDMA_BIND too. */
+	if (ata_atapi_dma_on || ata_disk_dma_on) {
+		/* #2524 + fixed-disk MWDMA prototype: move active DMA phase in bulk
+		 * through ata_dbdma_memory (preserving the NK split-gap coherence
+		 * route). When neither fixed-disk nor packet DMA has an active data
+		 * phase, return NOT_READY so the channel stays ACTIVE until the device
+		 * kicks it. The older PIO bridge below runs only with NS_M18_ATA_DBDMA_BIND. */
 		static uint8_t dma_local[65536];
-		if (!output) {
+		if (ata_disk_dma_on && AtaDiskDmaActive(dev)) {
+			if (request > sizeof(dma_local))
+				return -1;
+			uint32_t moved = 0;
+			int rc;
+			if (output) {
+				if (AtaDiskDmaActive(dev) != 2)
+					return -1;
+				if (DbdmaReadGuest(chan, guest_addr, dma_local, request))
+					return -1;
+				rc = AtaDiskDmaWrite(dev, dma_local, request, &moved);
+			} else {
+				rc = AtaDiskDmaRead(dev, dma_local, request, &moved);
+				if (rc == ATA_DMA_OK && moved &&
+				    DbdmaWriteGuest(chan, guest_addr, dma_local, moved))
+					return -1;
+			}
+			if (rc == ATA_DMA_OK) {
+				*residual = request - moved;
+				ns_console_publish_shared_ata_activity();
+				return DBDMA_XFER_OK;
+			}
+			if (rc == ATA_DMA_NOT_READY)
+				return DBDMA_XFER_NOT_READY;
+			return -1;
+		}
+		if (ata_atapi_dma_on && !output) {
+			if (request > sizeof(dma_local))
+				return -1;
 			uint32_t moved = 0;
 			const int rc = AtaAtapiDmaRead(dev, dma_local, request, &moved);
 			if (rc == ATA_DMA_OK) {
 				if (moved && DbdmaWriteGuest(chan, guest_addr, dma_local, moved))
 					return -1;
-				*residual = (uint16_t)(request - moved);
+				*residual = request - moved;
 				ns_console_publish_shared_ata_activity();
 				return DBDMA_XFER_OK;
 			}
 			if (rc != ATA_DMA_NOT_READY)
 				return -1;
+		} else if (ata_disk_dma_on) {
+			uint32_t moved = 0;
+			(void)(output ? AtaDiskDmaWrite(dev, NULL, 0, &moved)
+			              : AtaDiskDmaRead(dev, NULL, 0, &moved));
 		}
 		if (!ata_dbdma_bind_on)
 			return DBDMA_XFER_NOT_READY;
@@ -15664,14 +15753,14 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 		// OUTPUT descriptor: memory -> device (e.g. WRITE SECTORS payload).
 		if (DbdmaReadGuest(chan, guest_addr, local, request))
 			return -1;
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			uint16_t word = (uint16_t)local[i] | ((uint16_t)local[i + 1] << 8);
 			AtaWrite(dev, ATA_CORE99_BASE + ATA_REG_DATA, 2, word);
 		}
 		ns_console_publish_shared_ata_activity();
 	} else {
 		// INPUT descriptor: device -> memory (e.g. READ SECTORS payload).
-		for (uint16_t i = 0; i < request; i += 2) {
+		for (uint32_t i = 0; i < request; i += 2) {
 			const uint32_t word = (uint32_t)AtaRead(dev, ATA_CORE99_BASE + ATA_REG_DATA, 2);
 			local[i] = (uint8_t)word;
 			local[i + 1] = (uint8_t)(word >> 8);
@@ -15684,9 +15773,34 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 	return 0;
 }
 
+struct AtaDbdmaLockedOp {
+	void *opaque;
+	uint32_t addr;
+	unsigned size;
+	uint64_t value;
+	bool write;
+};
+
+static void ata_dbdma_under_ata_lock(void *ctx)
+{
+	AtaDbdmaLockedOp *op = (AtaDbdmaLockedOp *)ctx;
+	if (op->write)
+		DbdmaWrite(op->opaque, op->addr, op->size, op->value);
+	else
+		op->value = DbdmaRead(op->opaque, op->addr, op->size);
+}
+
 static uint64_t ata_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
 {
-	const uint64_t value = DbdmaRead(opaque, addr, size);
+	/* Serialize DBDMA register/transfer activity with ATA_CORE99_BASE so RPC
+	 * optical swaps, phase capture, and taskfile writes (which invoke
+	 * nw_ata_dma_kick under ATA_CORE99_BASE) cannot race ata_dbdma_transfer.
+	 * Global lock order is strictly DBDMA_ATA_CORE99_BASE -> ATA_CORE99_BASE
+	 * -> OPENPIC_CORE99_BASE; ATA_CORE99_BASE holders never lock DBDMA. */
+	AtaDbdmaLockedOp op = { opaque, addr, size, 0, false };
+	if (!ata_on || !MMIOBusWithRegion(ATA_CORE99_BASE, ata_dbdma_under_ata_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	const uint64_t value = op.value;
 	unsigned n;
 	if (ata_trace_take(&n))
 		fprintf(stderr, "[ATA-TRACE] #%u R dbdma+%02x size=%u -> %08llx pc=%08x\n",
@@ -15697,7 +15811,9 @@ static uint64_t ata_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
 
 static void ata_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 {
-	DbdmaWrite(opaque, addr, size, value);
+	AtaDbdmaLockedOp op = { opaque, addr, size, value, true };
+	if (!ata_on || !MMIOBusWithRegion(ATA_CORE99_BASE, ata_dbdma_under_ata_lock, &op))
+		DbdmaWrite(opaque, addr, size, value);
 	unsigned n;
 	if (ata_trace_take(&n))
 		fprintf(stderr, "[ATA-TRACE] #%u W dbdma+%02x size=%u val=%08llx pc=%08x\n",
@@ -16472,8 +16588,8 @@ static void ns_newworld_configure_storage(bool shared_atapi_requested,
 	config.standalone_atapi_enabled = atapi_on;
 	config.standalone_atapi_base = standalone_atapi_base;
 	config.dbdma_enabled = ata_on || atapi_on;
-	config.dbdma_bind_enabled = ata_dbdma_bind_on || ata_atapi_dma_on;
-	if (ata_atapi_dma_on) {
+	config.dbdma_bind_enabled = ata_dbdma_bind_on || ata_atapi_dma_on || ata_disk_dma_on;
+	if (ata_atapi_dma_on || ata_disk_dma_on) {
 		config.ata_dma_kick = nw_ata_dma_kick;
 		config.dbdma_irq = nw_ata_dbdma_irq;
 	}
@@ -18806,8 +18922,7 @@ int main(int argc, char **argv)
 	get_system_info();
 
 	// M2: virtual clock init. Must follow get_system_info() so TimebaseSpeed is final
-	// (the cpuclock pref may override the 25 MHz default; initializing earlier would
-	// pin the clock at the fallback rate while the TB/DEC machinery uses the real rate).
+	// (25 MHz on EMULATED_PPC; host-derived on native PowerPC builds).
 	VirtClockInitHost(true);
 	/* #1950 increment 2 NS_VIRT_TB=icount (default off).  After VirtClockInitHost (TimebaseSpeed
 	 * is final and the clock exists) and after ns_virt_tick_init_from_env (it needs the armed
@@ -20010,6 +20125,7 @@ int main(int argc, char **argv)
 			const char *dbdma_bind_env = getenv("NS_M18_ATA_DBDMA_BIND");
 			ata_dbdma_bind_on = dbdma_bind_env && dbdma_bind_env[0] && dbdma_bind_env[0] != '0';
 			ata_atapi_dma_on = ata_on && AtaAtapiDmaRequested();   // #2524
+			ata_disk_dma_on = ata_on && AtaDiskDmaRequested();
 		}
 		/* Diagnostic-only override for the standalone model's temporary private
 		 * aperture. It may target the shared ata-3 address only when dev_ata is off. */
@@ -20194,6 +20310,9 @@ int main(int argc, char **argv)
 		if (ok && ata_atapi_dma_on)
 			fprintf(stderr, "[ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on] "
 			        "(#2524; descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
+		if (ok && ata_disk_dma_on)
+			fprintf(stderr, "[ATA-DBDMA] bound for fixed-disk DMA [NS_M18_ATA_DISK_DMA on] "
+			        "(descriptor interrupt -> OpenPIC 0x%02x)\n", OPENPIC_IRQ_IDE1);
 		if (ok && (ata_on || atapi_on) && ata_dbdma_bind_on)
 			fprintf(stderr, "[ATA-DBDMA] bound to guest RAM + dev_ata Data port "
 			        "[NS_M18_ATA_DBDMA_BIND] (#449 exploration, unmeasured "
@@ -20761,7 +20880,14 @@ int main(int argc, char **argv)
 
 		// #3161: PIC/ATA/ATAPI/VIA diagnostics read exact access-time guest PC via
 		// ns_device_access_guest_pc() (mmio_access_pc.h) without arming any dispatch
-		// observer bit, keeping the JIT inline jump cache LIVE.
+		// observer bit, keeping the JIT inline jump cache LIVE. Prime all env-gated
+		// 16-bit PC consumers before the CPU starts so the very first 16-bit direct
+		// MMIO access pushes access PC when any trace/ring is armed.
+		(void)pic_trace_on();
+		(void)ata_trace_limit();
+		(void)ata_cmd_ring_enabled();
+		(void)ata_access_ring_enabled();
+		(void)atapi_trace_limit();
 
 		// NS_JIT_VERIFY replays blocks; device reads are side-effecting (clear-on-read,
 		// FIFO-pop) and must never be double-executed (MACHINE-LAYER-PLAN §2b). Hard incompat.
@@ -21425,8 +21551,7 @@ static void *emul_func(void *arg)
 #if EMULATED_PPC
 		const ns_term_drain::CpuAction drain_action =
 		    term_drain.cpu_on_unwind([](const ns_term_drain::Result &res) {
-			    if (MachineProfileIsNewClassic())
-				    ns_ui_auth_owner_final();
+			    ns_ui_auth_owner_final();
 			    ready_for_signals = false;
 			    ns_term_dump_emit_receipt(res);
 			    exit(1);   // CPU quiesced before Quit() destroys RAM; atexit runs on CPU thread
@@ -21535,13 +21660,14 @@ static void *emul_func(void *arg)
 		break;
 	}
 
-	/* #2851 PK-8: newclassic's CPU loop has ended (guest POWERDOWN, or a host
-	 * quit); publish the UI-AUTH snapshot now, from the owner thread, because the
-	 * atexit reporter that asks for it runs after this thread stops polling and
-	 * would otherwise refuse with SNAPSHOT UNAVAILABLE. No-op unless NS_UI_AUTH=1. */
+	/* #2851 PK-8 + SDL3 worker thread: the CPU loop has ended (guest POWERDOWN,
+	 * or a host quit); publish the final UI-AUTH snapshot now, from the owner
+	 * thread, because on SDL3 builds (where emul_func runs on a dedicated CPU
+	 * worker thread joined by thread 0) and on New Classic, the atexit reporter
+	 * runs on thread 0 after this thread stops polling and would otherwise
+	 * time out with SNAPSHOT UNAVAILABLE. No-op unless NS_UI_AUTH=1. */
 #if EMULATED_PPC
-	if (MachineProfileIsNewClassic())
-		ns_ui_auth_owner_final();
+	ns_ui_auth_owner_final();
 #endif
 
 	// We're no longer ready to receive signals

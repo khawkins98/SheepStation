@@ -1209,12 +1209,22 @@ test-madd-nan-matrix: build-ss
 # #3105: exact cancellation distinguishes post-round negation from sign-folded FMA.
 .PHONY: test-vnmsubfp-fused
 test-jit: test-vnmsubfp-fused
-test-vnmsubfp-fused:
+test-vnmsubfp-fused: build-ss
 	@tmpdir="$$(mktemp -d "$${TMPDIR:-/tmp}/vnmsubfp-fused.XXXXXX")" || exit 2; \
 		trap 'rm -rf "$$tmpdir"' EXIT HUP INT TERM; \
 		$(CXX) -std=c++11 -O2 -I./src/kpx_cpu/include -I./src/kpx_cpu/src \
 		-o "$$tmpdir/test-vnmsubfp-fused" jit-test/test-vnmsubfp-fused.cpp && \
 		"$$tmpdir/test-vnmsubfp-fused"
+	@python3 jit-test/run-vector-fp-native.py vnmsubfp
+
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
+test-vcmpgtfp-native: build-ss
+	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
+test-vrsqrtefp-native: build-ss
+	@python3 jit-test/run-vector-fp-native.py vrsqrtefp
+test-vr-ra: build-ss
+	@python3 jit-test/run-vr-ra.py
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss
@@ -1398,6 +1408,14 @@ test-jit: test-scalar-fp-availability
 endif
 test-scalar-fp-availability: build-ss
 	python3 jit-test/run-scalar-fp-availability.py
+
+# Verify native AArch64 scalar FP lowering (opcodes 59 & 63, Rc=0), rollback, and FP-RA preservation.
+.PHONY: test-scalar-fp-native
+ifneq ($(NS_HARNESS_BATCH),1)
+test-jit: test-scalar-fp-native
+endif
+test-scalar-fp-native: build-ss
+	python3 jit-test/run-scalar-fp-native.py
 
 # #3166: separate exception-enabled corpus for exact scalar underflow.
 .PHONY: test-scalar-fp-exact-underflow

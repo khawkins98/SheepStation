@@ -875,15 +875,35 @@ TEST_ORDER+=(dcbt_basic)
 T_dcbtst_basic="38805678 2C045678 7C0021EC 40820008 38C40001"
 TEST_ORDER+=(dcbtst_basic)
 
-# dcbf is a cacheless-model NOP but retains its unchained block boundary. Use
-# live GPR/CR state across that boundary; the following branch must observe EQ.
+# dcbf and dcbst are cacheless-model NOPs (ppc-decode.cpp decodes both to
+# execute_nop). Verify live GPR/CR/NZCV state survives across mid-block dcbf/dcbst.
 T_dcbf_basic="38805678 2C045678 7C0020AC 40820008 38C40001"
 TEST_ORDER+=(dcbf_basic)
+T_dcbf_dcbst_midblock_cr="38600100 38800100 38a00040 38c00000 2c850080 7c632051 7c0018ac 7c00206c 41820008 38c60064 41840008 38c600c8 38c60037"
+TEST_ORDER+=(dcbf_dcbst_midblock_cr)
 
 # --- sync (should be NOP) ---
 # sync = 0x7C0004AC
 T_sync_basic="7C0004AC 60000000"
 TEST_ORDER+=(sync_basic)
+
+# --- rc=1 CR0 overflow/dead-CR0/NZCV-branch-fusion + mid-block dcbt/dcbtst ---
+T_rc1_add_dot_signed_ovf="3C607FFF 6063FFFF 38800001 38C00000 7CA32215 41810008 38C6000A 7CA32215 41800008 38C60064 38C60001"
+TEST_ORDER+=(rc1_add_dot_signed_ovf)
+T_rc1_subf_dot_signed_ovf="3C608000 38800001 38C00000 7CA41851 41810008 38C60064 38C60007"
+TEST_ORDER+=(rc1_subf_dot_signed_ovf)
+T_rc1_neg_dot_minint_ovf="3C608000 38C00000 7CA300D1 41800008 38C60064 38C60003"
+TEST_ORDER+=(rc1_neg_dot_minint_ovf)
+T_rc1_dead_cr0_chain_so="3C607FFF 6063FFFF 38800001 7CE32614 3860000A 38800005 7CA32215 7CA52215 7CA52851"
+TEST_ORDER+=(rc1_dead_cr0_chain_so)
+T_cmp_bc_fused_fallthrough_cr="3860FFFB 38C00000 2D03FFFB 4188000C 418A0008 38C60064 38C6002A"
+TEST_ORDER+=(cmp_bc_fused_fallthrough_cr)
+T_cmpl_bc_fused_unsigned="3C608000 60630005 38C00000 2883000A 41850008 38C60064 2883000A 41840008 38C60013"
+TEST_ORDER+=(cmpl_bc_fused_unsigned)
+T_andis_dot_bc_fused="3C608000 38C00000 74648000 41800008 38C60064 38C60009"
+TEST_ORDER+=(andis_dot_bc_fused)
+T_dcbt_dcbtst_midblock_cr="38600100 38800100 38A00040 38C00000 2C850080 7C032051 7C001A2C 7C0021EC 41820008 38C60064 41840008 38C600C8 38C60037"
+TEST_ORDER+=(dcbt_dcbtst_midblock_cr)
 
 
 # ============================================================
@@ -2756,7 +2776,7 @@ TEST_ORDER+=(av_vlogefp_nj1_neg_input)
 # vrefp finite non-powers: characterize exact interpreter/JIT mismatch
 T_exp_vrefp_finite="3C604040 60630000 90610600 3C6040A0 60630000 90610604 3C604120 60630000 90610608 3C603F00 60630000 9061060C 38600600 7C2118CE 1040090A 38600600 7C4119CE 80A10600 80C10604 80E10608 8101060C"
 TEST_ORDER+=(exp_vrefp_finite)
-# vrsqrtefp finite non-powers: characterize exact interpreter/JIT mismatch
+# vrsqrtefp finite non-powers: exact interpreter/JIT parity
 T_exp_vrsqrtefp_finite="3C604040 60630000 90610600 3C6040A0 60630000 90610604 3C604120 60630000 90610608 3C603F00 60630000 9061060C 38600600 7C2118CE 1040094A 38600600 7C4119CE 80A10600 80C10604 80E10608 8101060C"
 TEST_ORDER+=(exp_vrsqrtefp_finite)
 # vcmpequw. all-equal -> CR6=8, all other seeded CR fields preserved
@@ -5380,6 +5400,15 @@ TEST_ORDER+=(string_lswx_ra0_and_overlap)
 # Max nb=127 lswx/stswx (32-register wrap r24..r31, r0..r23)
 T_string_lswx_nb127_wrap="3c601000 60634401 3880007f 7c8103a6 3e80aa11 6294bb22 3ea0cc33 62b5dd44 7c2903a6 3e60ffff 6273ffff 7e801d2a 3e40ffff 6252ffff 7f001c2a 7f0ec378 7eefbb78 7c2902a6"
 TEST_ORDER+=(string_lswx_nb127_wrap)
+# lswx/stswx nb matrix (64/7/1/5), unaligned EA, trailing zeroing, BlockMove pair, mid-block RA coherence
+T_string_lswx_nb_matrix="3c601000 60634501 3c801000 60844603 3d000102 61080304 3d200506 61290708 3d40090a 614a0b0c 3d600d0e 616b0f10 3d801112 618c1314 3da01516 61ad1718 3dc0191a 61ce1b1c 3de01d1e 61ef1f20 3e002122 62102324 3e202526 62312728 3e40292a 62522b2c 3e602d2e 62732f30 3e803132 62943334 3ea03536 62b53738 3ec0393a 62d63b3c 3ee03d3e 62f73f40 38a00040 7ca103a6 7d001d2a 3f00aaaa 63185555 3900ffff 3920ffff 39e0ffff 3ae0ffff 7d001c2a 7d00252a 38a00007 7ca103a6 3b20ffff 3b40ffff 3f60beef 637bcafe 7f20242a 38a00001 7ca103a6 3b80ffff 7f80242a 38a00005 7ca103a6 3ba0ffff 3bc0ffff 7fa0242a 38da0001 38fe0002"
+TEST_ORDER+=(string_lswx_nb_matrix)
+# lswx/stswx exact 4096 page end (0x10005fe0+32) and 1-byte page straddle (0x10005fe1+32)
+T_string_lswx_page_end_and_straddle="3c601000 60635fe0 3c801000 60845fe1 38a00020 7ca103a6 3e000102 62100304 3e200506 62310708 3e40090a 62520b0c 3e600d0e 62730f10 3e801112 62941314 3ea01516 62b51718 3ec0191a 62d61b1c 3ee01d1e 62f71f20 7e001d2a 7d001c2a 7e00252a 7f00242a"
+TEST_ORDER+=(string_lswx_page_end_and_straddle)
+# lswx/stswx r30->r31->r0..r5 wraparound with unaligned EA and r6 sentinel
+T_string_lswx_r30_wrap="3c601000 60634702 38e00020 7ce103a6 3e00a1b2 6210c3d4 3e201234 62315678 3e409abc 6252def0 3e601357 62739bdf 3e802468 6294ace0 3ea0fedc 62b5ba98 3ec07654 62d63210 3ee0dead 62f7beef 7e001d2a 3bc0ffff 3be0ffff 3800ffff 38a0ffff 38c01234 7fc01c2a"
+TEST_ORDER+=(string_lswx_r30_wrap)
 
 # #3730: (rA + rB) mod 2^32 wrap into test_ram across X-form, update-form, and subword store/load
 T_ea_wrap_xform="3c609000 60634000 3c808000 3ca01234 60a55678 7ca3212e 7cc3202e 3ce01000 60e74004 3d00ffff 6108fffc 7d27406e 3d40ffff 614afffe 3d601000 616b4002 7cab532e 7d8b522e 81a70000"
@@ -5399,6 +5428,12 @@ string_oracle_expected() {
             echo "GPR5=FEEDCAFE GPR6=BABE1234 GPR12=AABBCC00" ;;
         string_lswx_nb127_wrap)
             echo "GPR14=AA11BB22 GPR15=FFFFFF00" ;;
+        string_lswx_nb_matrix)
+            echo "GPR6=05060701 GPR7=05000002 GPR8=01020304 GPR23=3D3E3F40 GPR24=AAAA5555 GPR25=01020304 GPR26=05060700 GPR27=BEEFCAFE GPR28=01000000 GPR29=01020304 GPR30=05000000" ;;
+        string_lswx_page_end_and_straddle)
+            echo "GPR8=01020304 GPR15=1D1E1F20 GPR24=01020304 GPR31=1D1E1F20" ;;
+        string_lswx_r30_wrap)
+            echo "GPR30=A1B2C3D4 GPR31=12345678 GPR0=9ABCDEF0 GPR5=DEADBEEF GPR6=00001234" ;;
     esac
 }
 pixel_modulo_oracle_expected() {

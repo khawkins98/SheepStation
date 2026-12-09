@@ -61,29 +61,38 @@ static void test_inventory_completeness_and_routes()
 		const int got = ns_altivec_fallback_classify(op);
 		assert(got == (int)i);
 	}
-	/* Matches docs/newworld-boot/ALTIVEC-SEMANTICS-INVENTORY.md:
-	 * 42 explicit fallback, 24 implicit fallback, 106 native/pinned/hint
-	 * (#3239 Phase 2A vsum4ubs/vsumsws, 2B lve*x/stve*x, 2C vcfsx/vcfux/vctsxs/vctuxs,
-	 * 2D vaddfp/vsubfp/vmaddfp/vmaxfp/vminfp/vcmpgefp). */
+	/* Keep the route totals in the NS_ALTIVEC_FALLBACK_CENSUS index in sync. */
 	assert(NS_ALTIVEC_FORM_COUNT == 172);
-	assert(by_route[NS_ALTIVEC_ROUTE_EXPLICIT] == 42);
+	assert(by_route[NS_ALTIVEC_ROUTE_EXPLICIT] == 36);
 	assert(by_route[NS_ALTIVEC_ROUTE_IMPLICIT] == 24);
-	assert(by_route[NS_ALTIVEC_ROUTE_NATIVE_FORCED] == 106);
+	assert(by_route[NS_ALTIVEC_ROUTE_NATIVE_FORCED] == 112);
 }
 
 static void test_route_classification_and_vxr_record_split()
 {
 	const struct NsAltivecFormDesc *t = ns_altivec_form_table();
 
-	/* Explicit fallbacks */
 	const int i_vnmsubfp = find_form_index("vnmsubfp");
+	assert(i_vnmsubfp >= 0 && t[i_vnmsubfp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+	const int i_vcmpgtfp = find_form_index("vcmpgtfp");
+	assert(i_vcmpgtfp >= 0 && t[i_vcmpgtfp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+	const int i_vcmpgtfp_rc = find_form_index("vcmpgtfp.");
+	assert(i_vcmpgtfp_rc >= 0 && t[i_vcmpgtfp_rc].route == NS_ALTIVEC_ROUTE_IMPLICIT);
+	const int i_vrsqrtefp = find_form_index("vrsqrtefp");
+	assert(i_vrsqrtefp >= 0 && t[i_vrsqrtefp].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+
+	for (const char *name : {"vaddshs", "vsubshs", "vmhraddshs"}) {
+		const int i = find_form_index(name);
+		assert(i >= 0 && t[i].route == NS_ALTIVEC_ROUTE_NATIVE_FORCED);
+	}
+
+	/* Explicit fallbacks */
 	const int i_vaddubs = find_form_index("vaddubs");
 	const int i_vpkshus = find_form_index("vpkshus");
 	const int i_vsum2sws = find_form_index("vsum2sws");
 	const int i_vsum4sbs = find_form_index("vsum4sbs");
 	const int i_vsum4shs = find_form_index("vsum4shs");
 	const int i_mfvscr = find_form_index("mfvscr");
-	assert(i_vnmsubfp >= 0 && t[i_vnmsubfp].route == NS_ALTIVEC_ROUTE_EXPLICIT);
 	assert(i_vaddubs >= 0 && t[i_vaddubs].route == NS_ALTIVEC_ROUTE_EXPLICIT);
 	assert(i_vpkshus >= 0 && t[i_vpkshus].route == NS_ALTIVEC_ROUTE_EXPLICIT);
 	assert(i_vsum2sws >= 0 && t[i_vsum2sws].route == NS_ALTIVEC_ROUTE_EXPLICIT);

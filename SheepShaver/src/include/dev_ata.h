@@ -131,6 +131,10 @@
 // Commands.
 #define ATA_CMD_READ_SECTORS   0x20u
 #define ATA_CMD_WRITE_SECTORS  0x30u
+#define ATA_CMD_READ_DMA        0xC8u
+#define ATA_CMD_READ_DMA_NORET  0xC9u
+#define ATA_CMD_WRITE_DMA       0xCAu
+#define ATA_CMD_WRITE_DMA_NORET 0xCBu
 #define ATA_CMD_INIT_PARAMS    0x91u
 #define ATA_CMD_GET_MEDIA_STATUS 0xDAu
 #define ATA_CMD_MEDIA_LOCK     0xDEu
@@ -329,6 +333,21 @@ struct AtaDevice {
 	uint8_t  batch_dev;                 // DRV bit (0 = master, 1 = slave) that owns batch
 	uint64_t batch_read_syscalls;       // #3242: batched multi-sector pread() calls completed
 	uint64_t batch_write_syscalls;      // #3242: batched multi-sector pwrite() calls completed
+	// Fixed-disk Multiword DMA prototype (NS_M18_ATA_DISK_DMA, default OFF).
+	uint8_t  disk_dma;                  // 1 = advertise MWDMA 0-2 & accept READ/WRITE DMA
+	uint8_t  disk_mwdma_selected[2];    // 0 = none, 1..3 = MWDMA 0..2 per DRV
+	uint8_t  dma_active;                // 0 = idle, 1 = READ DMA, 2 = WRITE DMA
+	uint8_t  dma_dev;                   // DRV bit (0 = master, 1 = slave) owning active DMA
+	uint64_t dma_start_lba;             // starting LBA of active DMA command
+	uint32_t dma_total_bytes;           // total bytes of active DMA command
+	uint32_t dma_offset;                // bytes transferred so far
+	uint8_t *dma_stage_buf;             // file backend batch_buf or lazily allocated 128 KiB buffer
+	uint64_t read_dma_cmds;
+	uint64_t write_dma_cmds;
+	uint64_t dma_sectors_read;
+	uint64_t dma_sectors_written;
+	uint64_t disk_dma_not_ready;
+	uint64_t disk_dma_aborts;
 	// (append any future fields HERE, last)
 };
 
@@ -382,6 +401,27 @@ extern void AtaBindDmaKick(AtaDevice *d, void (*kick)(void *), void *opaque);
 #define ATA_DMA_REFUSED   -1
 extern int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved);
 extern int AtaAtapiDmaActive(const AtaDevice *d);
+
+// NS_M18_ATA_DISK_DMA (default ON; "0" = PIO-only rollback): fixed-disk
+// Multiword DMA 0-2. When enabled (unset or "1"), fixed disks advertise MWDMA
+// 0-2 in IDENTIFY, accept SET FEATURES 0x03 MWDMA 0-2 / PIO 0-4, and execute
+// READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel. "0"
+// restores PIO-only fixed disks cleanly.
+#define ATA_ENV_DISK_DMA "NS_M18_ATA_DISK_DMA"
+#define ATA_DISK_DMA_DEFAULT 1
+/* Single source of truth for NS_M18_ATA_DISK_DMA policy shared by dev_ata.cpp
+ * and openfirmware_ci.cpp (header-only so standalone OF-CI tests need no link
+ * dependency on dev_ata.cpp). Only "1" or (when ATA_DISK_DMA_DEFAULT != 0)
+ * unset enables fixed-disk MWDMA; "0" and unrecognized values stay off. */
+static inline bool AtaDiskDmaEnvEnabled(const char *e)
+{
+	return e ? (e[0] == '1' && e[1] == '\0') : (ATA_DISK_DMA_DEFAULT != 0);
+}
+extern bool AtaDiskDmaRequested(void);
+extern void AtaSetDiskDma(AtaDevice *d, bool on);
+extern int AtaDiskDmaActive(const AtaDevice *d);
+extern int AtaDiskDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved);
+extern int AtaDiskDmaWrite(AtaDevice *d, const uint8_t *src, uint32_t len, uint32_t *moved);
 
 // MMIODevice trampolines (opaque = AtaDevice*; addr = absolute guest address).
 extern uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size);

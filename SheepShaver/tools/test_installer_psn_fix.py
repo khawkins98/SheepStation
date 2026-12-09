@@ -211,7 +211,8 @@ MUTATIONS = [
     ("page-end prefix not counted", "hook",
      "++installer_psn_fix_page_end_prefix;", "(void)0;"),
     ("page-end prefix counted with zero words", "hook",
-     "if (psn.cut && psn.matched >= 1)", "if (psn.cut)"),
+     [("if (entry_word_ptr && entry_word0 == ns_installer_psn_fix::kWords[0])", "if (entry_word0 || true)"),
+      ("if (psn.cut && psn.matched >= 1)", "if (psn.cut)")], None),
     ("page-end prefix needs two words", "hook",
      "if (psn.cut && psn.matched >= 1)", "if (psn.cut && psn.matched >= 2)"),
     ("page-end prefix counts word mismatches", "hook",
@@ -276,8 +277,14 @@ class InstallerPsnFix(unittest.TestCase):
         for name, where, old, new in MUTATIONS:
             with self.subTest(name):
                 target = header if where == HEADER else hook
-                self.assertEqual(target.count(old), 1, f"mutation anchor drifted: {name}")
-                mutated = target.replace(old, new)
+                if isinstance(old, list):
+                    mutated = target
+                    for o, n in old:
+                        self.assertEqual(mutated.count(o), 1, f"mutation anchor drifted: {name}")
+                        mutated = mutated.replace(o, n)
+                else:
+                    self.assertEqual(target.count(old), 1, f"mutation anchor drifted: {name}")
+                    mutated = target.replace(old, new)
                 with tempfile.TemporaryDirectory(prefix="psn-fix-mut-") as tmp:
                     run = build_and_run(Path(tmp), mutated if where == "hook" else hook,
                                         mutated if where == HEADER else header, [])

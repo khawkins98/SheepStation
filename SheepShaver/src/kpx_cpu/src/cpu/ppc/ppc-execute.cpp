@@ -8305,6 +8305,7 @@ extern "C" bool ns_xlate_try_arm(uint32 msr, uint32 pc, const char *lane)
 	vmgb_hle_span_precheck = ns_xlate_vmgb_precheck;
 	/* B-prime JIT lane: blocks translated before arming carry no TLB overlay. */
 	memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+	ns_xlate_jit_tlb_seg_mask = 0;
 	/* #2967: arming can run in the interp-data lane inside an inline bridge, i.e. under
 	 * generated code: the shared request also raises the wake bit (ns_jit_flush_latch.h). */
 	ns_xlate_request_jit_flush(1u);
@@ -8873,14 +8874,53 @@ extern "C" void ns_xlate_flush(const char *why)
 	}
 }
 
+static uint64_t s_xl_jit_page_invals, s_xl_jit_seg_clears, s_xl_jit_bat_clears,
+                s_xl_bat_noop_invalid, s_xl_bat_dbat_flushes, s_xl_bat_ibat_flushes;
+
+static inline bool ns_xlate_bat_overlaps_arena(uint32_t batu)
+{
+	if ((batu & 3u) == 0)
+		return false;
+	const uint32_t bl = (batu >> 2) & 0x7ffu;
+	const uint32_t hmask = (bl << 17) | 0x1ffffu;
+	const uint32_t bepi = batu & 0xfffe0000u;
+	/* Arena is [0x68000000, 0x68100000) (bits 31..20 == 0x680).  Two bit-masked subspaces
+	 * intersect iff their fixed values agree on every bit fixed by both masks. */
+	const uint32_t both = ~hmask & 0xfff00000u;
+	return (bepi & both) == (0x68000000u & both);
+}
+
 extern "C" void ns_xlate_flush_segment(uint32_t sr_idx)
 {
 	if (ns_xlate_armed) {
 		guest_xlate_flush_segment(sr_idx);
-		ns_xlate_jit_tlb_clear();   /* B-prime JIT lane: its mirror follows every flush */
+		++s_xl_jit_seg_clears;
+		ns_xlate_jit_tlb_clear_segment(sr_idx);
 		ns_xlate_dcache_flush_pending |= 1u;
 		/* SR changes cannot move the BAT/aperture arena alias, matching ns_xlate_flush("mtsr"). */
 	}
+}
+
+extern "C" void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu)
+{
+	if (!ns_xlate_armed || ((old_batu | new_batu) & 3u) == 0)
+		return;
+	guest_xlate_flush_bat(is_dbat, old_batu, new_batu);
+	if (is_dbat) {
+		/* DBAT writes affect data translations only (paged_mmu_walk_data); they cannot
+		 * alter instruction fetch, the decode cache, or the IR=1 arena alias. */
+		++s_xl_bat_dbat_flushes;
+		++s_xl_jit_bat_clears;
+		ns_xlate_jit_tlb_clear_bat_range(old_batu, new_batu);
+		return;
+	}
+	/* IBAT writes affect instruction fetch only (paged_mmu_walk_instruction); they cannot
+	 * alter data translations or the JIT data-TLB mirror. */
+	++s_xl_bat_ibat_flushes;
+	ns_xlate_dcache_flush_pending |= 1u;
+	if ((ns_xlate_bat_overlaps_arena(old_batu) || ns_xlate_bat_overlaps_arena(new_batu)) &&
+	    s_xl_jit_flush_pending == 0)
+		ns_xlate_request_jit_flush(2u);
 }
 
 /* ---- B-prime (#2847 E1): the legacy JIT's translation lane ---------------------------
@@ -8916,10 +8956,15 @@ extern "C" {
  * entry with one LDP at offset 0 (ppc-jit.cpp emit_xlate_fast_hit checks the alignment and the
  * ADRP range at emission and falls back to an absolute address when either fails). */
 __attribute__((aligned(4096))) ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+uint16_t ns_xlate_jit_tlb_seg_mask = 0;
 }
 static_assert(sizeof(ns_xlate_jit_tlb_entry_t) == 16 && offsetof(ns_xlate_jit_tlb_entry_t, tag) == 0 &&
               offsetof(ns_xlate_jit_tlb_entry_t, ftag) == 4 && offsetof(ns_xlate_jit_tlb_entry_t, base) == 8,
               "generated code (ppc-jit.cpp emit_xlate_overlay, emit_xlate_fast_hit) reads these offsets");
+static_assert(NS_XLATE_JIT_TLB_ENTRIES != 0 &&
+              (NS_XLATE_JIT_TLB_ENTRIES & (NS_XLATE_JIT_TLB_ENTRIES - 1u)) == 0 &&
+              NS_XLATE_JIT_TLB_ENTRIES <= 65536u && NS_XLATE_JIT_TLB_ENTRIES <= GUEST_TLB_ENTRIES,
+              "tlbie single-slot mirror invalidation requires power-of-two table <= 65536 and <= GUEST_TLB_ENTRIES");
 /* s_xl_fetch_*: counted per ns_xlate_jit_fetch_class call, i.e. per C dispatch only (see the memo
  * comment in that function for what bypasses it). */
 static uint64_t s_xl_jit_miss, s_xl_jit_fill, s_xl_jit_keep_route, s_xl_jit_slow,
@@ -8930,6 +8975,7 @@ static void ns_xlate_jit_tlb_clear(void)
 {
 	++s_xl_jit_clears;
 	memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+	ns_xlate_jit_tlb_seg_mask = 0;
 }
 
 extern "C" void ns_xlate_edp_route_changed(void)
@@ -8962,11 +9008,10 @@ extern "C" void ns_xlate_test_mmio_hook(void)
 }
 static void ns_xlate_jit_tlb_invalidate(uint32_t ea)
 {
-	/* tlbie names a TLB congruence class, not one EA, so clear the whole mirror rather than
-	 * guess which slots alias it.  E0 measured ~0.76 tlbie/s at steady state, so exact-and-
-	 * whole costs nothing measurable. */
-	(void)ea;
-	ns_xlate_jit_tlb_clear();
+	/* Architectural tlbie matches EA[4:19] across all segments and PR states.  With
+	 * NS_XLATE_JIT_TLB_ENTRIES=1024 (<= 65536), every matching entry lives in one slot. */
+	++s_xl_jit_page_invals;
+	ns_xlate_jit_tlb_clear_page(ea);
 }
 /* #3174 WP6 fixture seams (xlate-fast-hit-fixture.inc, NS_TEST_JIT_XLATE_FAST_HIT=1); production
  * never sets the hook, and the other two are only called by that fixture. */
@@ -8989,9 +9034,12 @@ extern "C" void ns_xlate_jit_test_counts(uint64_t out[4])
 extern "C" bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t msr)
 {
 	const uint32_t saved_dc = ns_xlate_dcache_flush_pending;
-	if (!strcmp(kind, "mtsr") || !strcmp(kind, "mtsdr1") || !strcmp(kind, "bat") ||
-	    !strcmp(kind, "host-bat"))
-		ns_xlate_flush(kind);                         /* ppc-execute mtsr/mtsdr1/BAT, glue host BAT */
+	if (!strcmp(kind, "mtsr"))
+		ns_xlate_flush_segment(ea >> 28);             /* execute_mtsr / execute_mtsrin */
+	else if (!strcmp(kind, "bat"))
+		ns_xlate_flush_bat(true, (ea & 0xfffe0000u) | 0x3u, 0u);   /* execute_mtspr DBAT */
+	else if (!strcmp(kind, "mtsdr1") || !strcmp(kind, "host-bat"))
+		ns_xlate_flush(kind);                         /* ppc-execute mtsdr1, glue host BAT */
 	else if (!strcmp(kind, "tlbie"))
 		ns_xlate_jit_tlb_invalidate(ea);              /* execute_tlbie */
 	else if (!strcmp(kind, "tlbia"))
@@ -9560,6 +9608,12 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_fc_misses, (unsigned long long)s_xl_fc_miss_stale,
 	        (unsigned long long)s_xl_fc_miss_cls[0], (unsigned long long)s_xl_fc_miss_cls[1],
 	        (unsigned long long)s_xl_fc_miss_cls[2], (unsigned long long)g_guest_tlb_fetch_epoch);
+	fprintf(stderr, "[XLATE] REPORT tlb_narrow{bat_noop_invalid=%llu bat_dbat=%llu bat_ibat=%llu "
+	        "mirror_page_invals=%llu mirror_seg_clears=%llu mirror_bat_clears=%llu fetch_evicts=%llu}\n",
+	        (unsigned long long)s_xl_bat_noop_invalid, (unsigned long long)s_xl_bat_dbat_flushes,
+	        (unsigned long long)s_xl_bat_ibat_flushes, (unsigned long long)s_xl_jit_page_invals,
+	        (unsigned long long)s_xl_jit_seg_clears, (unsigned long long)s_xl_jit_bat_clears,
+	        (unsigned long long)t.fetch_evicts);
 	fprintf(stderr, "[XLATE] REPORT hle_writes{tlb=%llu map=%llu page_list=%llu page_list_reads=%llu "
 	        "dirty_updates=%llu dirty_retries=%llu dirty_inhtab=%llu}\n",
 	        (unsigned long long)t.hle_tlb_writes, (unsigned long long)t.hle_map_writes,
@@ -13143,6 +13197,51 @@ void powerpc_cpu::execute_store_string(uint32 opcode)
 	increment_pc(4);
 }
 
+#ifdef SHEEPSHAVER
+/* Compile-time observer and flat-RAM predicates shared with the AArch64 JIT's
+ * lswx/stswx lowering (ppc-jit.cpp emit_string_x). Kept outside the
+ * ppc_data_string_fastpath_host #ifdef block (which check_string_fastpath_test.py
+ * extracts verbatim) while mirroring its exact observer and flat-RAM guards. */
+extern "C" bool ns_string_x_observers_active(void)
+{
+	return ns_core99_native_engine_active() ||
+	       NsNkCopyAccessRequested() ||
+	       s_fmc_armed != 0 ||
+	       ns_2043_cdef_armed ||
+	       ns_m18_vm_shadow_active_flag != 0 ||
+	       ns_shadow_access_interp_enabled() ||
+	       ns_ct_on() ||
+	       ns_opcode_test_v0227_data_mmu_scope_active() ||
+	       ns_opcode_test_native_vector_scope_active() ||
+	       ns_lmwo_hook_ppc != 0 ||
+	       sheepmem_data_census_requested() ||
+	       ns_vm_touch_bitmap != nullptr ||
+	       MachineEnvFlag("NS_VM_PAGE_CENSUS_TOUCH") ||
+	       ns_source_route_access_active ||
+	       NsNkCopyDsisrForceAdmitRequested();
+}
+
+extern "C" bool ns_string_x_flat_ram_allowed(void)
+{
+	if (ns_xlate_requested != 0 || ns_xlate_armed != 0)
+		return false;
+	if (g_paged_mmu_active ||
+	    ns_edp_stage6_armed ||
+	    ns_fl_hle_scope != 0 ||
+	    ns_m18_natmem_emu_base != 0 ||
+	    ns_edp_redirect_live_edp != 0 ||
+	    ns_kdp_inforec_alias_live_kdp != 0 ||
+	    ns_irp_redirect_live_irp != 0 ||
+	    ns_s1_low_armed != 0 ||
+	    ns_m18_nk_namespace_installed() != 0 ||
+	    mmio_bus_active != 0 ||
+	    RAMSize <= 0x3000u ||
+	    MMIOApertureSpanInRange(RAMBase, RAMSize))
+		return false;
+	return true;
+}
+#endif
+
 /**
  *	Load Word and Reserve Indexed / Store Word Conditional Indexed
  *
@@ -14767,25 +14866,35 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 	default: execute_illegal(opcode);
 #else
 	case powerpc_registers::SPR_IBAT0U ... powerpc_registers::SPR_DBAT3L: {
-		const uint32 bat_before = regs().bat[spr - powerpc_registers::SPR_IBAT0U];
+		const uint32 bat_slot = spr - powerpc_registers::SPR_IBAT0U;
+		const uint32 bat_before = regs().bat[bat_slot];
 		const bool bat_changed = bat_before != s;
+		const uint32 pair_u_slot = bat_slot & ~1u;
+		const uint32 old_batu = regs().bat[pair_u_slot];
 		regs().bat[spr - powerpc_registers::SPR_IBAT0U] = s;
+		const uint32 new_batu = regs().bat[pair_u_slot];
 		if (nk_mmu_trace_enabled()) {
 			int bat_kind; uint32 bat_idx;
 			if (nk_mmu_classify_bat_spr(spr, &bat_kind, &bat_idx))
 				nk_mmu_trace_record(bat_kind, pc(), opcode, bat_idx, s);
 		}
-		/* #1621 S3: a BAT outranks every PTE, so any BAT change can change any cached
-		 * translation (BATs have no tlbie of their own).  Only a CHANGED value flushes: the
-		 * NK rewrites the same BATs on every exception entry and exit, and flushing the
-		 * whole TLB each time (44.6 M flushes in 180 s, PR1 round 3) starved the guest to
-		 * about 3 k 68k instructions per second.  An identical write cannot change any
-		 * translation, so skipping its flush is exact, not an approximation. */
+		/* #1621 S3: a valid BAT outranks every PTE in its block (BATs have no tlbie of
+		 * their own).  Skip flushing on identical rewrites AND when the BAT pair is
+		 * invalid (Vs=Vp=0) both before and after (e.g. writing BATnL while BATnU=0);
+		 * otherwise flush only the affected side (DBAT vs IBAT) and old/new EA range. */
 		if (bat_changed) {
-			if (__builtin_expect(ns_jit_flush_gap_on, false))   /* #2967 census, default off */
-				ns_jit_flush_gap_note_mapping_write(NS_FGAP_TRIG_BAT,
-					spr - powerpc_registers::SPR_IBAT0U, bat_before, s);
-			ns_xlate_flush("bat");
+			if (((old_batu | new_batu) & 3u) == 0) {
+				if (ns_xlate_armed)
+					++s_xl_bat_noop_invalid;
+			} else {
+				const bool is_dbat = bat_slot >= 8u;
+				if (!is_dbat &&
+				    (ns_xlate_bat_overlaps_arena(old_batu) || ns_xlate_bat_overlaps_arena(new_batu)) &&
+				    __builtin_expect(ns_jit_flush_gap_on, false))   /* #2967 census, default off */
+					ns_jit_flush_gap_note_mapping_write(NS_FGAP_TRIG_BAT,
+						bat_slot, bat_before, s);
+				ns_xlate_flush_bat(is_dbat, old_batu, new_batu);
+			}
 		}
 		if (PagedMmuEnabled() || ns_core99_native_engine_active() ||
 		    newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||

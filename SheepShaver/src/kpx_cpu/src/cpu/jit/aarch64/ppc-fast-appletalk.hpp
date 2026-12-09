@@ -12,6 +12,9 @@ struct Match {
     const uint8_t *timer_word;
 };
 
+static const uint32_t kLegacyHead = 0x3b400001u;
+static const uint32_t kSharedHead = 0x809b000cu;
+
 static inline uint32_t word(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -36,11 +39,11 @@ static inline Match match(Fetch fetch)
     const uint8_t *first = fetch(0);
     if (!first) return none;
     static const uint32_t legacy[8] = {
-        0x3b400001u, 0x9b5e000au, 0x9b5e000bu, 0x9b3e000cu,
+        kLegacyHead, 0x9b5e000au, 0x9b5e000bu, 0x9b3e000cu,
         0x807b000cu, 0x9b43000du, 0x809b000cu, 0x39200050u
     };
     static const uint32_t shared[10] = {
-        0x809b000cu, 0x39200050u, 0x7cfc2214u, 0, // li r4,500 (caller guard)
+        kSharedHead, 0x39200050u, 0x7cfc2214u, 0, // li r4,500 (caller guard)
         0x38e7000du, 0x90fb0010u, 0x807f005cu, 0x8103000cu,
         0x91280000u, 0x48005541u
     };

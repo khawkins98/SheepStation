@@ -59,16 +59,20 @@ NO_RETURN = "never returns"
 # Each reason is the audited fact that makes the site safe.
 EXEMPT = {
     "emit_xlate_overlay:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_xlate_fast_hit:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
+    "emit_string_x:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
-    "emit_xlate_fast_hit:ns_xlate_jit_unflushed_stop": NO_RETURN,
+    "emit_xl_slow_exit_body:ns_xlate_jit_unflushed_stop": NO_RETURN,
+    "emit_xl_slow_exit_stub:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_stage6_edp_edge_tail:ns_edp_stage6_reject_span": NO_RETURN,
+    "emit_xl_legacy_stub:ns_edp_stage6_reject_span": NO_RETURN,
+    "emit_xl_legacy_stub_call:s_xl_legacy_stub": "JIT leaf stub using only x9/x10/x11/x16/x17 and returning by RET without calling C",
     "emit_wp4_native_complete:wp4_native_completed": "full bank save/restore around the call",
     "emit_routing_call:fn": "saves and restores x0-x30, NZCV, FPCR/FPSR and q0-q31",
     "emit_input_edge_trace:jit_input_edge_capture": "chain exit, after the flush",
     "emit_a0_watch:jit_a0_watch_report": PROLOGUE,
-    "emit_passive_native_call:callback": "saves and restores Q16-Q23 around the call",
+    "emit_passive_native_call:callback": "saves and restores Q16-Q31 around the call",
     "emit_ilk_ram_site:s_ilk_ram_stub": "JIT stub that returns by RET without calling C",
     "emit_pc_sample:ns_m18_pc_sample": PROLOGUE,
     "emit_ext_eoi_dr_stage:ns_ext_eoi_frame_stage": PROLOGUE,
@@ -78,11 +82,12 @@ EXEMPT = {
     "emit_virt_tick_body_entry:ppc_jit_aarch64_virt_tick_crossed": PROLOGUE,
     "emit_chrp_relocated_entry_observer:callback": PROLOGUE,
     "emit_fptb_native_note:ns_fptb_jit_tramp": "trampoline saves and restores q0-q31",
+    "emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp": "trampoline saves and restores q16-q31",
     "emit_inline_interp_call:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_indirect_observe:ns_jit_indirect_observe": "block exit after the flush; epilogue flushes nothing dirty",
     "emit_gap_target_observe:ns_jit_gap_target_observe_native": "block exit after the flush; epilogue flushes nothing dirty",
-    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q16-Q23 around the call",
-    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q0-q7 and q16-q31",
+    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q16-Q31 around the call",
+    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q16-q31 (slim) or q0-q7 and q16-q31 (legacy)",
     # These four are in the block compiler; ns_xl_prof_maybe_start is just the
     # last column-0 definition above them.
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,
@@ -98,7 +103,8 @@ EXEMPT = {
 # to the same callee in the same function is also caught.
 COUNTS = {
     "emit_xlate_overlay:ns_xlate_jit_miss_stub": 1,
-    "emit_xlate_fast_hit:ns_xlate_jit_miss_stub": 1,
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": 1,
+    "emit_string_x:ns_xlate_jit_miss_stub": 1,
 }
 
 Q_STP = "emit32(0xAD800000u"
@@ -199,6 +205,9 @@ class JitBlrFpCacheTest(unittest.TestCase):
         self.assertIn("ns_ea_wrap_stub", self.text)
         wrap_body = bodies["emit_ea_wrap_cold_call:ns_ea_wrap_stub"]
         self.assertIn("ns_ea_wrap_stub", wrap_body)
+        fp_slow_body = bodies["emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp"]
+        self.assertIn("ns_jit_fp_slow_tramp", fp_slow_body)
+        self.assertIn("stp q30, q31", self.text)
 
     def test_block_start_reset_follows_the_prologue_hooks(self):
         prologue = self.text.index("&ppc_sacrifice_vm_decision_hit")

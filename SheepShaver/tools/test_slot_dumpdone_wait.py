@@ -874,9 +874,9 @@ class FollowerDirectCase(unittest.TestCase):
             f"( follow_bootlog {str(log)!r} {str(stop)!r} ) &\n"
             "f=$!\n"
             "trap - USR2\n"
-            f"echo $f > {str(pid_file)!r}\n"
+            f"echo $f > {str(pid_file) + '.tmp'!r} && mv {str(pid_file) + '.tmp'!r} {str(pid_file)!r}\n"
             "rc=0; wait $f || rc=$?\n"
-            f"echo $rc > {str(rc_file)!r}\n", encoding="utf-8")
+            f"echo $rc > {str(rc_file) + '.tmp'!r} && mv {str(rc_file) + '.tmp'!r} {str(rc_file)!r}\n", encoding="utf-8")
         proc = subprocess.Popen(
             ["bash", str(driver)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -932,7 +932,8 @@ class FollowerDirectCase(unittest.TestCase):
             time.sleep(0.1)  # allow write(2) to fill the OS pipe buffer and block
             self.assertFalse(rc_file.exists(), "follower exited before TERM")
             os.kill(follower, signal.SIGTERM)
-            self.assertTrue(self._wait_for(rc_file.exists, 10),
+            self.assertTrue(self._wait_for(
+                lambda: rc_file.exists() and bool(rc_file.read_text().strip()), 10),
                             "the follower did not exit within 10 s of TERM")
             self.assertEqual(rc_file.read_text().strip(), "0")
             with self.assertRaises(ProcessLookupError, msg="follower survived TERM"):
@@ -974,7 +975,8 @@ class FollowerDirectCase(unittest.TestCase):
                              "SIGUSR2 caused the follower to abandon a blocked write")
             reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
             reader.start()
-            self.assertTrue(self._wait_for(rc_file.exists, 20),
+            self.assertTrue(self._wait_for(
+                lambda: rc_file.exists() and bool(rc_file.read_text().strip()), 20),
                             "follower did not finish after reader resumed")
             self.assertEqual(rc_file.read_text().strip(), "0")
             reader.join(10)
@@ -1016,7 +1018,8 @@ class FollowerDirectCase(unittest.TestCase):
             os.replace(root / "stop.tmp", stop)
             woke_at = time.monotonic()
             os.kill(int(pid_file.read_text()), signal.SIGUSR2)
-            self.assertTrue(self._wait_for(rc_file.exists, 10),
+            self.assertTrue(self._wait_for(
+                lambda: rc_file.exists() and bool(rc_file.read_text().strip()), 10),
                             "SIGUSR2 did not wake the 30 s poll sleep promptly")
             self.assertLess(time.monotonic() - woke_at, 10,
                             "follower waited for the 30 s poll instead of waking on SIGUSR2")
