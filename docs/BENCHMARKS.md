@@ -643,3 +643,31 @@ default ON):
 | **Fractal Carbon 1.3** — AltiVec off → Stage 2 JIT (`4f479902`) | `2.49M` | `94.63B` | `10.9–11.0 s` → `2.3 s` (`5,744.2 MegaFlops`) | Exact canvas (`bcbc5cad...`) |
 | **Fractal Carbon 1.3** — Stage 3 JIT (`0c4425c0`) | unmeasured | unmeasured | **`2.2 s` (`6,089.7 MegaFlops`, `~15.8×` faster than QEMU)** | Exact canvas (`bcbc5cad...`) |
 | **Fractal Carbon 1.3** — QEMU 11.0.2 (`-M mac99 -cpu G4`) | n/a | unmeasured | `34.8 s` (`387.7 MegaFlops`) | 100% pixel-identical (all 251,441 non-cursor pixels) |
+
+### Mac OS 9.2.2 Cold Startup (3 Interleaved Pairs, Same 2 GiB Clean-Installed Disk)
+
+Booting fresh APFS clones of the exact same clean-installed 2 GiB Mac OS 9.2.2 disk (`Macintosh HD`,
+256 MiB RAM, G4, 640×480×32, Virtual Memory on, `newworld-native-product-v0228` with Multiword DMA
+default ON vs. QEMU 11.0.2 `-M mac99 -m 256 -cpu G4 -g 640x480x32`):
+
+| Milestone (from process launch) | SheepStation (min / median / max) | QEMU 11.0.2 (min / median / max) | Relative speed |
+|---|---:|---:|---:|
+| Finder desktop + icons drawn | `14.53 s` / **`14.94 s`** / `15.13 s` | `30.20 s` / `30.80 s` / `31.04 s` | **`~2.1× faster`** |
+| Full desktop settled (Control Strip drawn) | `16.46 s` / **`17.06 s`** / `17.06 s` | `32.92 s` / `33.81 s` / `33.88 s` | **`~2.0× faster`** |
+| Host CPU time to settled desktop | **`11.69 s`** (median) | `27.12 s` (median) | **`~2.3× less CPU`** |
+
+### Speedometer 4.02 on Mac OS 9.2.2 (Quadra 605 = 1.0, Higher Is Faster)
+
+Exact same 2 GiB Mac OS 9.2.2 system disk (`Macintosh HD`, 256 MiB RAM, G4, 640×480×32, Virtual
+Memory on), targeting writable `Macintosh HD` for the Disk subtest:
+
+| Speedometer 4.02 metric | SheepStation | QEMU 11.0.2 (`mac99`, G4) | Relative speed |
+|---|---:|---:|---:|
+| **FPU Benchmarks Average** | **`320.286`** (`1.28M` Flops/s) | `62.392` (`290k` Flops/s) | **`~5.1× faster`** |
+| **Math (main panel)** | **`22,273.680`** | `5,338.933` | **`~4.2× faster`** |
+| **KWhetstones/sec** | **`853,242`** (`2,901.3`) | `237,756` (`808.5`) | **`~3.6× faster`** |
+| **Benchmark Mix Average** | **`522.791`** | `300.218` | **`~1.7× faster`** |
+| **Disk (main panel, Macintosh HD)** | **`4.973`** (MWDMA) | `4.853` (CMD646 DMA) | **Parity (`1.02×`)** |
+| CPU (main panel) | `134.442` | **`199.624`** | `0.67×` (QEMU `1.48×` faster) |
+| Color 16-bit / 8-bit QuickDraw | `116.543` / `56.241` | **`176.293`** / **`95.034`** | `0.66×` / `0.59×` |
+| Full suite wall time / host CPU | **`34.8 s`** / `31.8 s` | `39.7 s` / `34.6 s` | **`~1.14× faster`** |
