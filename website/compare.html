@@ -26,8 +26,130 @@
 <div class="subhero">
 <p class="kicker">Buyer’s guide</p>
 <h1>How it stacks up.</h1>
-<p class="lede">Four ways to run Mac OS 9-era software, side by side. SheepStation carries SheepShaver’s lightweight, host-cooperative idea forward—rebuilt for Apple silicon and Mac OS 9.2.2.</p>
+<p class="lede">Four ways to run Mac OS 9 software, side by side. SheepStation carries SheepShaver’s lightweight, host-cooperative idea forward, rebuilt for Apple silicon and Mac OS 9.2.2.</p>
 </div>
+<section class="section compare-section" id="performance">
+<p class="kicker">Measured performance</p>
+<h2>SheepStation vs. QEMU &amp; UTM.</h2>
+<p>Flat head-to-head timings on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads (256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4). Because <strong>UTM</strong> runs QEMU’s <code>mac99</code> PowerPC emulator underneath, it sits in the same performance class as QEMU; UTM itself was not directly benchmarked separately.</p>
+<div class="bench-panel" aria-labelledby="bench-qemu-heading">
+<div class="bench-header">
+<div class="bench-legend" id="bench-qemu-heading">
+<span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (ARM64 JIT + NEON + Multiword DMA)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (mac99 G4; same class as UTM)</span>
+</div>
+<span class="bench-direction">Shorter bars are faster</span>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">iTunes 2.0.4 MP3 encode<span class="bench-group-meta">30 s AIFF → 160 kbps MP3</span></h3>
+<span class="bench-callout">~2.7× faster</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:35.2%"></span></div>
+<span class="bench-val bench-val-ours">3.7–4.4 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">11.3–11.7 s</span>
+</div>
+</div>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">iMovie 2.0.1 H.263 video export (total)<span class="bench-group-meta">5 s NTSC DV → CD-ROM Movie, 1024×768</span></h3>
+<span class="bench-callout">~1.7–2.0× faster</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:53.1%"></span></div>
+<span class="bench-val bench-val-ours">3.1–3.7 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">6.2–6.6 s</span>
+</div>
+</div>
+<p class="bench-note">Quiet host measurement; 4.6–5.4 s under background load. Both emulators produce byte-identical 396,520-byte H.263 output.</p>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">iMovie 2.0.1 H.263 encode phase<span class="bench-group-meta">Active video compression window</span></h3>
+<span class="bench-callout">~3.6× faster</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">SheepStation</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:27.9%"></span></div>
+<span class="bench-val bench-val-ours">1.25 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">4.48 s</span>
+</div>
+</div>
+</div>
+<p class="bench-caption">Single Apple M5 host, December 2026, Mac OS 9.2.2 with guest Virtual Memory on. Bar lengths are scaled to each workload’s measured midpoint. Results vary by Mac model, host load, and workload; full methodology and parity receipts live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</p>
+</div>
+<div class="bench-secondary-grid">
+<div class="bench-panel">
+<div class="bench-header">
+<span class="bench-key">AltiVec Fractal Carbon 1.3</span>
+<span class="bench-direction">Internal: NEON vs. off</span>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">G4 vector compute<span class="bench-group-meta">~6,090 MegaFlops</span></h3>
+<span class="bench-callout">~5× faster</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">AltiVec NEON (default)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:20.1%"></span></div>
+<span class="bench-val bench-val-ours">2.2 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">AltiVec disabled</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">10.9–11.0 s</span>
+</div>
+</div>
+<p class="bench-note">Exact canvas parity. Not directly measured in QEMU.</p>
+</div>
+</div>
+<div class="bench-panel">
+<div class="bench-header">
+<span class="bench-key">Mac OS 9.2.2 clean install</span>
+<span class="bench-direction">Internal: DMA vs. PIO</span>
+</div>
+<div class="bench-group">
+<div class="bench-group-head">
+<h3 class="bench-group-title">Installer copy phase<span class="bench-group-meta">2 GB Drive Setup disk</span></h3>
+<span class="bench-callout">~15% faster</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">Multiword DMA (default)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:85.0%"></span></div>
+<span class="bench-val bench-val-ours">69.7 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Legacy PIO mode</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
+<span class="bench-val">82.0 s</span>
+</div>
+</div>
+<p class="bench-note">Also uses 30% less host CPU during copy (32.8 s vs. 46.6 s). Not directly measured in QEMU.</p>
+</div>
+</div>
+</div>
+</section>
 <section class="section compare-section">
 <p class="kicker">Feature comparison</p>
 <h2>The grid.</h2>
@@ -49,23 +171,6 @@
 <tr><th scope="row">Devices<span class="compare-gloss">Emulated Mac hardware.</span></th><td class="compare-ours">What 9.2.2 needs: ATA/ATAPI disks with Multiword DMA, ADB keyboard, USB mouse, ATI Rage 128 Pro, timers</td><td>Minimal; host drivers replace most hardware</td><td>Full Power Mac motherboard</td><td>Handled by Mac OS X</td></tr>
 <tr><th scope="row">Guest OS support<span class="compare-gloss">What you can boot.</span></th><td class="compare-ours">Mac OS 9.2.2 (older versions under Advanced)</td><td>Mac OS 7.5.2–9.0.4</td><td>Mac OS 9.x through Mac OS X 10.5, Linux, and BSD</td><td>Mac OS 9.1–9.2.2</td></tr>
 <tr><th scope="row">Setup<span class="compare-gloss">Steps before reaching the desktop.</span></th><td class="compare-ours">&#10003; One installer disc; guided assistant handles the rest</td><td>Track down a ROM file and configure preferences by hand</td><td>Command line, or UTM as a Mac front end</td><td>Built into Mac OS X</td></tr>
-</tbody>
-</table>
-</div>
-</section>
-<section class="section compare-section" id="performance">
-<p class="kicker">Measured performance</p>
-<h2>SheepStation vs. QEMU &amp; UTM.</h2>
-<p>Flat head-to-head timings on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads (256 MB RAM, G4 900 MHz, Virtual Memory on) against QEMU 11.0.2 (<code>mac99</code>, G4). Because <strong>UTM</strong> runs QEMU’s <code>mac99</code> PowerPC emulator underneath, it sits in the same performance class as QEMU; UTM itself was not directly benchmarked separately.</p>
-<div class="compare-scroll" role="region" aria-labelledby="perf-table-caption" tabindex="0">
-<table class="compare-table compare-perf-table">
-<caption id="perf-table-caption">Single Apple M5 host, December 2026, Mac OS 9.2.2 with guest Virtual Memory on. Both iMovie outputs match byte-for-byte (396,520 bytes). Results vary by Mac model, host load, and workload; full methodology and parity receipts live in <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</caption>
-<thead><tr><th scope="col">Workload (Mac OS 9.2.2)</th><th scope="col" class="compare-ours">SheepStation</th><th scope="col">QEMU 11.0.2 (mac99 G4)<span class="compare-gloss">Same emulator class as UTM</span></th><th scope="col">Relative speed</th></tr></thead>
-<tbody>
-<tr><th scope="row">iTunes 2.0.4 MP3 encode<span class="compare-gloss">30 s AIFF → 160 kbps MP3</span></th><td class="compare-ours">3.7–4.4 s</td><td>11.3–11.7 s</td><td><strong>~2.7× faster</strong></td></tr>
-<tr><th scope="row">iMovie 2.0.1 H.263 video export<span class="compare-gloss">5 s NTSC DV → CD-ROM Movie (1024×768)</span></th><td class="compare-ours">3.1–3.7 s<span class="compare-gloss">1.25 s encode phase on a quiet host; 4.6–5.4 s under background load</span></td><td>6.2–6.6 s<span class="compare-gloss">4.48 s encode phase</span></td><td><strong>~1.7–2.0× faster</strong><span class="compare-gloss">~3.6× in the encode phase</span></td></tr>
-<tr><th scope="row">AltiVec Fractal Carbon 1.3<span class="compare-gloss">G4 vector compute benchmark</span></th><td class="compare-ours">2.2 s (~6,090 MegaFlops)<span class="compare-gloss">~5× faster than with AltiVec disabled (10.9–11.0 s)</span></td><td>Not directly measured</td><td>n/a</td></tr>
-<tr><th scope="row">Mac OS 9.2.2 clean install<span class="compare-gloss">Installer copy phase onto a 2 GB disk</span></th><td class="compare-ours">~70 s<span class="compare-gloss">KeyLargo Multiword DMA on by default (~15% faster than PIO)</span></td><td>Not directly measured</td><td>n/a</td></tr>
 </tbody>
 </table>
 </div>

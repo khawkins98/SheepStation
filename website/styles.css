@@ -169,10 +169,39 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-table tbody th{font-weight:bold;background:var(--site-panel);min-width:120px}
 .compare-table .compare-ours{background:var(--site-panel);box-shadow:inset 3px 0 var(--site-accent);font-weight:bold}
 .compare-table thead .compare-ours{background:var(--site-accent);color:#fff}
-.compare-perf-table{min-width:680px;width:100%}
-.compare-perf-table td{font-variant-numeric:tabular-nums}
 .compare-fine-print{max-width:850px;margin-bottom:25px}
 .compare-gloss{display:block;font-weight:normal;font-size:11px;color:#555;margin-top:3px;line-height:1.4}
+
+/* Period Macworld / PowerPC-vs-Intel style horizontal benchmark bar charts. */
+.bench-panel{border:1px solid #bbb;border-top:4px solid var(--site-accent);background:#fff;margin:22px 0 20px}
+.bench-header{background:var(--site-panel);border-bottom:1px solid #ccc;padding:11px 18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 20px;font-size:12px}
+.bench-legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
+.bench-key{display:inline-flex;align-items:center;gap:7px;font-weight:bold;color:var(--site-ink)}
+.bench-swatch{display:inline-block;width:14px;height:10px;border:1px solid #00000026}
+.bench-swatch-ours{background:linear-gradient(#427699,#2b526d)}
+.bench-swatch-ref{background:linear-gradient(#bcc6cf,#98a5b0)}
+.bench-direction{font-weight:bold;text-transform:uppercase;letter-spacing:.7px;font-size:11px;color:var(--site-accent)}
+.bench-group{padding:16px 18px 18px;border-bottom:1px solid #ddd}
+.bench-group:last-of-type{border-bottom:0}
+.bench-group-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px;margin-bottom:12px}
+.bench-group-title{margin:0;font-size:15px;font-weight:bold;color:var(--site-ink)}
+.bench-group-meta{font-weight:normal;font-size:12px;color:#555;margin-left:8px}
+.bench-callout{font-size:12px;font-weight:bold;color:var(--site-accent);background:var(--site-panel);border:1px solid #c5d1dc;padding:2px 9px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bench-rows{display:grid;gap:8px}
+.bench-row{display:grid;grid-template-columns:minmax(185px,215px) minmax(0,1fr) minmax(88px,auto);align-items:center;gap:12px;font-size:13px}
+.bench-label{color:var(--site-ink);line-height:1.3}
+.bench-label-ours{font-weight:bold}
+.bench-track{position:relative;height:18px;background:repeating-linear-gradient(90deg,transparent 0 calc(25% - 1px),#dce3e9 calc(25% - 1px) 25%),#f5f8fa;border:1px solid #cdd6de;overflow:hidden}
+.bench-bar{display:block;height:100%;min-width:4px}
+.bench-bar-ours{background:linear-gradient(#44799c,#29506b);box-shadow:inset 0 1px 0 #ffffff40}
+.bench-bar-ref{background:linear-gradient(#bfc9d2,#95a3af);box-shadow:inset 0 1px 0 #ffffff4d}
+.bench-val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--site-ink)}
+.bench-val-ours{font-weight:bold;color:var(--site-accent)}
+.bench-note{margin:8px 0 0;font-size:11px;color:#555;line-height:1.45}
+.bench-caption{background:var(--site-panel);border-top:1px solid #ccc;padding:10px 18px;font-size:11px;color:#555;line-height:1.5;margin:0}
+.bench-secondary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:0 0 24px}
+.bench-secondary-grid .bench-panel{margin:0}
+.bench-secondary-grid .bench-row{grid-template-columns:minmax(130px,155px) minmax(0,1fr) minmax(72px,auto);gap:10px}
 
 /* Reusable MacBook frame wrapping live native Console screenshots.
    Swapping the inner <img> updates the hero without regenerating mockup art. */
@@ -201,7 +230,10 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   .wrap{padding:0 18px}
   .mast{align-items:flex-start;flex-direction:column;gap:3px}
   .mast nav{gap:20px}
-  .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair{grid-template-columns:1fr;gap:25px}
+  .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair,.bench-secondary-grid{grid-template-columns:1fr;gap:25px}
+  .bench-row,.bench-secondary-grid .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
+  .bench-track{grid-column:1/-1;order:3}
+  .bench-group-meta{display:block;margin:2px 0 0}
   .hybrid-hero .copy{padding:15px 0 30px}
   .hybrid-hero h1{font-size:52px}
   .hybrid-hero .art{min-height:310px}
