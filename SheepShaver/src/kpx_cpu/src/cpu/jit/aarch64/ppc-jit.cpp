@@ -13322,6 +13322,308 @@ static inline bool jit_xlate_multi_lanes_refused(bool is_store)
 }
 #endif
 
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+extern "C" bool ns_string_x_observers_active(void);
+extern "C" bool ns_string_x_flat_ram_allowed(void);
+#endif
+
+/* Lower lswx (XO=533) and stswx (XO=661) inline in the JIT block.
+ *
+ * WHY: Mac OS 9.2.2 ROM BlockMove executes lswx/stswx pairs millions of times
+ * per second (e.g. 0x500f4e70/0x500f4e74). Returning false previously exited
+ * the JIT block on every lswx and stswx into fetch_admit_aperture ->
+ * ppc_jit_interp_one -> guest_xlate_data (~58-61% of all MacBench C dispatches).
+ *
+ * CONTRACT (fail-closed parity with execute_load_string/execute_store_string):
+ * - nb = XER[25:31] (0..127). nb == 0 skips memory and GPR writes completely.
+ * - EA = (rA ? gpr[rA] : 0) + gpr[rB] is computed BEFORE any GPR write so
+ *   lswx target ranges overlapping rA/rB match interpreter semantics.
+ * - Under XLATE (s_xl_jit_emit): probes ns_xlate_jit_tlb[is_store] with
+ *   last_ea = ea + nb - 1 (verifying DR=1, LE=0, ea < 0xfffff000, valid, PR,
+ *   single-page containment, and base != 0). On same-page TLB miss, invokes
+ *   ns_xlate_jit_miss_stub (which preserves x0-x17, W12, Q0-Q31) and stays in
+ *   block if it returns a RAM base > 1. Any straddle, DSI/RO fault, aperture,
+ *   MMIO, DR=0, LE=1, or top-page access exits cleanly via emit_inline_interp_call
+ *   BEFORE mutating any GPR or guest memory.
+ * - Under non-XLATE flat RAM: only emitted when ns_string_x_flat_ram_allowed()
+ *   and s_dr0c_block_base_is_jit_mem hold (or standalone harness), with runtime
+ *   LE=0, single-page, RAM bounds, and KernelData exclusion checks; anything
+ *   else exits via emit_inline_interp_call before mutating state.
+ * - Register coherence: dirty RA regs and arena pins are flushed to RSTATE
+ *   before any branch; lswx invalidates GPR RA (reloading arena pins if active)
+ *   after writing directly to RSTATE->gpr[r]; stswx preserves all RA state.
+ * - NOT established: observer-armed or canonical lanes (refused at compile time
+ *   so execute_load_string/execute_store_string own all diagnostics). */
+static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (jit_xlate_multi_lanes_refused(is_store) ||
+	    ns_string_x_observers_active() ||
+	    jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
+	    jit_pointer_chase_armed ||
+	    (is_store && jit_rage128ps_selected_sink_store_enabled(pc)))
+		return false;
+	const bool use_xlate = s_xl_jit_emit;
+	if (!use_xlate && (!ns_string_x_flat_ram_allowed() || !s_dr0c_block_base_is_jit_mem))
+		return false;
+#else
+	(void)pc;
+#endif
+	const uint32_t start_reg = is_store ? PPC_RS(op) : PPC_RD(op);
+	const uint32_t ra = PPC_RA(op);
+	const uint32_t rb = PPC_RB(op);
+
+	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x7ffffu) << 5;
+	};
+	auto off14 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return ((uint32_t)(to - from) & 0x3fffu) << 5;
+	};
+	auto off26 = [](uint32_t *from, uint32_t *to) -> uint32_t {
+		return (uint32_t)(to - from) & 0x03ffffffu;
+	};
+
+	/* Materialize all dirty guest state into RSTATE before any branch so both
+	 * stswx reads, lswx nb==0, and slow_exit interpreter re-runs see exact
+	 * pre-instruction architectural state. */
+	lazy_flush_cr0();
+	ns_xl_flush_and_clean();
+	if (s_arena_pin_active)
+		emit_arena_pin_flush(false);
+
+	/* EA -> W0 (zero-extended in X0), computed before any GPR write. */
+	{
+		const int hB = ra_ppc_to_host[rb];
+		if (hB >= 0)
+			emit32(0x2A0003E0u | ((uint32_t)hB << 16) | RTMP0); /* MOV W0, W(hB) */
+		else
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_GPR(rb));
+		if (ra != 0) {
+			const int hA = ra_ppc_to_host[ra];
+			if (hA >= 0)
+				emit32(0x2A0003E0u | ((uint32_t)hA << 16) | RTMP2); /* MOV W2, W(hA) */
+			else
+				a64_ldr_w_imm(RTMP2, RSTATE, PPCR_GPR(ra));
+			emit32(0x0B000000u | (RTMP0 << 16) | (RTMP2 << 5) | RTMP0); /* ADD W0, W2, W0 */
+		}
+	}
+
+	/* nb = XER[25:31] -> W1 (0..127). nb == 0 is a strict no-op (no access, no fault). */
+	emit32(0x39400000u | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1); /* LDRB W1, [RSTATE, #XER_CNT] */
+	emit32(0x12001800u | (RTMP1 << 5) | RTMP1);                         /* AND  W1, W1, #0x7f */
+	uint32_t *br_nb0_done = jit_code_ptr;
+	emit32(0x34000000u | RTMP1);                                        /* CBZ  W1, done */
+
+	/* Track all conditional branches to slow_exit (patched once slow_exit is placed). */
+	uint32_t *slow_tbz[4] = {};  int n_slow_tbz = 0;  /* 14-bit TBZ/TBNZ */
+	uint32_t *slow_b19[10] = {}; int n_slow_b19 = 0;  /* 19-bit B.cc/CBZ/CBNZ */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	uint32_t *to_miss = NULL;
+#endif
+
+	/* Exclude top page [0xfffff000, 0xffffffff] so ea + nb cannot wrap 32 bits. */
+	emit32(0x3140041Fu | (RTMP0 << 5));                                 /* CMN  W0, #1, LSL #12 */
+	slow_b19[n_slow_b19++] = jit_code_ptr;
+	emit32(0x54000002u);                                                /* B.CS slow_exit */
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (use_xlate) {
+		const uint32_t msr_reg = s_xl_msr_hoisted ? RSHADOW_MSR : RSHADOW_TMP;
+		if (!s_xl_msr_hoisted)
+			emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP);
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x36200000u | msr_reg);                                  /* TBZ  Wmsr, #4, slow_exit (DR=0) */
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x37000000u | msr_reg);                                  /* TBNZ Wmsr, #0, slow_exit (LE=1) */
+
+		/* Direct-mapped ns_xlate_jit_tlb probe using last_ea = ea + nb - 1 so
+		 * valid, page, PR, and single-page non-straddle are checked in one EOR. */
+		emit32(0x53000000u | (12u << 16) | (21u << 10) | (RTMP0 << 5) | RSHADOW_BASE); /* UBFX W10, W0, #12, #10 */
+		const uintptr_t table = (uintptr_t)&ns_xlate_jit_tlb[is_store ? 1 : 0][0];
+		const int64_t page_delta = (int64_t)(table >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
+		if ((table & 0xfffu) == 0 && page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
+			const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
+			emit32(0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | 16u); /* ADRP X16, table */
+		} else {
+			emit_load_imm64(16, (uint64_t)table);
+		}
+		emit32(0x8B000000u | (RSHADOW_BASE << 16) | (4u << 10) | (16u << 5) | 16u); /* ADD X16, X16, X10, LSL #4 */
+		emit32(0xA9400000u | (RSHADOW_BASE << 10) | (16u << 5) | 17u);              /* LDP X17, X10, [X16] */
+		emit32(0x51000400u | (RTMP1 << 5) | RTMP2);                                 /* SUB W2, W1, #1 */
+		emit32(0x0B000000u | (RTMP2 << 16) | (RTMP0 << 5) | RSHADOW_NZCV);          /* ADD W9, W0, W2 (last_ea) */
+		emit32(0x32000000u | (11u << 10) | (RSHADOW_NZCV << 5) | RSHADOW_NZCV);     /* ORR W9, W9, #0xfff */
+		emit32(0x33000000u | (14u << 16) | (14u << 10) | (msr_reg << 5) | RSHADOW_NZCV); /* BFXIL W9, Wmsr, #14, #1 */
+		emit32(0xCA400000u | (17u << 16) | (32u << 10) | (RSHADOW_NZCV << 5) | 17u); /* EOR X17, X9, X17, LSR #32 */
+		to_miss = jit_code_ptr;
+		emit32(0xB5000000u | 17u);                                                  /* CBNZ X17, tlb_miss */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0xB4000000u | RSHADOW_BASE);                                         /* CBZ  X10, slow_exit (aperture) */
+	} else
+#endif
+	{
+		/* Flat RAM path (non-XLATE opcode harness / standalone rom-harness). */
+		emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_TMP);
+		slow_tbz[n_slow_tbz++] = jit_code_ptr;
+		emit32(0x37000000u | RSHADOW_TMP);                              /* TBNZ W11, #0, slow_exit (LE=1) */
+		emit32(0x51000400u | (RTMP1 << 5) | RTMP2);                     /* SUB  W2, W1, #1 */
+		emit32(0x0B000000u | (RTMP2 << 16) | (RTMP0 << 5) | RSHADOW_NZCV); /* ADD W9, W0, W2 (last_ea) */
+		emit32(0x4A000000u | (RSHADOW_NZCV << 16) | (RTMP0 << 5) | 16u); /* EOR W16, W0, W9 */
+		emit32(0x530C7C00u | (16u << 5) | 16u);                         /* LSR  W16, W16, #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x35000000u | 16u);                                      /* CBNZ W16, slow_exit (straddle) */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		/* Verify [ea, last_ea] lies strictly inside [RAMBase + 0x3000, RAMBase + RAMSize)
+		 * and disjoint from KernelData [0x5fffe000, 0x60000000) / [0x68ffe000, 0x69000000). */
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&RAMBase);
+		a64_ldr_w_imm(16, 16, 0);                                       /* X16 = RAMBase */
+		emit32(0x91400C00u | (16u << 5) | 17u);                         /* ADD  X17, X16, #3, LSL #12 */
+		emit32(0xEB00001Fu | (17u << 16) | (RTMP0 << 5));               /* CMP  X0, X17 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+		emit_load_imm64(17, (uint64_t)(uintptr_t)&RAMSize);
+		a64_ldr_w_imm(17, 17, 0);                                       /* X17 = RAMSize */
+		emit32(0x8B000000u | (17u << 16) | (16u << 5) | 16u);           /* ADD  X16, X16, X17 */
+		emit32(0xEB00001Fu | (16u << 16) | (RSHADOW_NZCV << 5));        /* CMP  X9, X16 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000002u);                                            /* B.HS slow_exit */
+		emit_load_imm32(16, (int32_t)0x5fffe000u);
+		emit32(0x4B000000u | (16u << 16) | (RTMP0 << 5) | 16u);         /* SUB  W16, W0, W16 */
+		emit32(0x7140081Fu | (16u << 5));                               /* CMP  W16, #2, LSL #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+		emit_load_imm32(16, (int32_t)0x68ffe000u);
+		emit32(0x4B000000u | (16u << 16) | (RTMP0 << 5) | 16u);         /* SUB  W16, W0, W16 */
+		emit32(0x7140081Fu | (16u << 5));                               /* CMP  W16, #2, LSL #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000003u);                                            /* B.LO slow_exit */
+#endif
+		emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);          /* MOV  X10, RMEMBASE */
+	}
+
+	/* fast_copy: X10 holds host base (so X10 + X0 = host byte 0), W1 = nb (1..127). */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	uint32_t *fast_copy = jit_code_ptr;
+#endif
+	emit32(0x8B204000u | (RTMP0 << 16) | (RSHADOW_BASE << 5) | RSHADOW_BASE); /* ADD X10, X10, W0, UXTW */
+	emit32(0x52800000u | (start_reg << 5) | RTMP2);                           /* MOVZ W2, #start_reg */
+	emit32(0x53027C00u | (RTMP1 << 5) | RTMP3);                               /* LSR  W3, W1, #2 */
+	uint32_t *br_no_words = jit_code_ptr;
+	emit32(0x34000000u | RTMP3);                                              /* CBZ  W3, tail_check */
+
+	uint32_t *word_loop = jit_code_ptr;
+	if (!is_store) {
+		emit32(0xB8404400u | (RSHADOW_BASE << 5) | 4u);                       /* LDR  W4, [X10], #4 */
+		emit32(0x5AC00800u | (4u << 5) | 4u);                                 /* REV  W4, W4 */
+		emit32(0xB8207800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* STR  W4, [X20, X2, LSL #2] */
+	} else {
+		emit32(0xB8607800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* LDR  W4, [X20, X2, LSL #2] */
+		emit32(0x5AC00800u | (4u << 5) | 4u);                                 /* REV  W4, W4 */
+		emit32(0xB8004400u | (RSHADOW_BASE << 5) | 4u);                       /* STR  W4, [X10], #4 */
+	}
+	emit32(0x11000400u | (RTMP2 << 5) | RTMP2);                               /* ADD  W2, W2, #1 */
+	emit32(0x12001000u | (RTMP2 << 5) | RTMP2);                               /* AND  W2, W2, #31 */
+	emit32(0x71000400u | (RTMP3 << 5) | RTMP3);                               /* SUBS W3, W3, #1 */
+	emit32(0x54000001u | off19(jit_code_ptr, word_loop));                     /* B.NE word_loop */
+
+	uint32_t *tail_check = jit_code_ptr;
+	*br_no_words |= off19(br_no_words, tail_check);
+	emit32(0x12000400u | (RTMP1 << 5) | RTMP3);                               /* AND  W3, W1, #3 */
+	uint32_t *br_no_tail = jit_code_ptr;
+	emit32(0x34000000u | RTMP3);                                              /* CBZ  W3, post_copy */
+
+	if (!is_store) {
+		emit32(0x39400000u | (0u << 10) | (RSHADOW_BASE << 5) | 4u);          /* LDRB W4, [X10, #0] */
+		emit32(0x53081C00u | (4u << 5) | 4u);                                 /* LSL  W4, W4, #24 */
+		emit32(0x7100081Fu | (RTMP3 << 5));                                   /* CMP  W3, #2 */
+		uint32_t *br_t1 = jit_code_ptr; emit32(0x54000003u);                  /* B.LO tail_store */
+		emit32(0x39400000u | (1u << 10) | (RSHADOW_BASE << 5) | 5u);          /* LDRB W5, [X10, #1] */
+		emit32(0x2A000000u | (5u << 16) | (16u << 10) | (4u << 5) | 4u);      /* ORR  W4, W4, W5, LSL #16 */
+		uint32_t *br_t2 = jit_code_ptr; emit32(0x54000000u);                  /* B.EQ tail_store */
+		emit32(0x39400000u | (2u << 10) | (RSHADOW_BASE << 5) | 5u);          /* LDRB W5, [X10, #2] */
+		emit32(0x2A000000u | (5u << 16) | (8u << 10) | (4u << 5) | 4u);       /* ORR  W4, W4, W5, LSL #8 */
+		uint32_t *tail_store = jit_code_ptr;
+		*br_t1 |= off19(br_t1, tail_store);
+		*br_t2 |= off19(br_t2, tail_store);
+		emit32(0xB8207800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* STR  W4, [X20, X2, LSL #2] */
+	} else {
+		emit32(0xB8607800u | (RTMP2 << 16) | (RSTATE << 5) | 4u);             /* LDR  W4, [X20, X2, LSL #2] */
+		emit32(0x53187C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #24 */
+		emit32(0x39000000u | (0u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #0] */
+		emit32(0x7100081Fu | (RTMP3 << 5));                                   /* CMP  W3, #2 */
+		uint32_t *br_t1 = jit_code_ptr; emit32(0x54000003u);                  /* B.LO post_copy */
+		emit32(0x53107C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #16 */
+		emit32(0x39000000u | (1u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #1] */
+		uint32_t *br_t2 = jit_code_ptr; emit32(0x54000000u);                  /* B.EQ post_copy */
+		emit32(0x53087C00u | (4u << 5) | 5u);                                 /* LSR  W5, W4, #8 */
+		emit32(0x39000000u | (2u << 10) | (RSHADOW_BASE << 5) | 5u);          /* STRB W5, [X10, #2] */
+		uint32_t *st_tail_end = jit_code_ptr;
+		*br_t1 |= off19(br_t1, st_tail_end);
+		*br_t2 |= off19(br_t2, st_tail_end);
+	}
+
+	uint32_t *post_copy = jit_code_ptr;
+	*br_no_tail |= off19(br_no_tail, post_copy);
+	if (!is_store && s_arena_pin_active)
+		emit_arena_pin_preload();
+	uint32_t *br_fast_done = jit_code_ptr;
+	emit32(0x14000000u);                                                      /* B done */
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (use_xlate) {
+		uint32_t *tlb_miss = jit_code_ptr;
+		*to_miss |= off19(to_miss, tlb_miss);
+		/* Short-circuit cross-page straddles straight to slow_exit before
+		 * paying the full ns_xlate_jit_miss_stub register save/restore. */
+		emit32(0x4A000000u | (RSHADOW_NZCV << 16) | (RTMP0 << 5) | 16u);      /* EOR  W16, W0, W9 */
+		emit32(0x530C7C00u | (16u << 5) | 16u);                               /* LSR  W16, W16, #12 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x35000000u | 16u);                                            /* CBNZ W16, slow_exit */
+		emit32(0xF81F0FFEu);                                                  /* STR  X30, [SP, #-16]! */
+		emit32(0x2A0003E0u | (RTMP0 << 16) | 16u);                            /* MOV  W16, W0 (ea) */
+		if (is_store)
+			emit32(0x11000000u | (0x100u << 10) | (RTMP1 << 5) | 17u);        /* ADD  W17, W1, #0x100 */
+		else
+			emit32(0x2A0003E0u | (RTMP1 << 16) | 17u);                        /* MOV  W17, W1 */
+		emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_jit_miss_stub);
+		emit32(0xD63F0000u | (RSHADOW_BASE << 5));                            /* BLR  X10 */
+		emit32(0xF84107FEu);                                                  /* LDR  X30, [SP], #16 */
+		emit32(0xF100041Fu | (RSHADOW_BASE << 5));                            /* CMP  X10, #1 */
+		slow_b19[n_slow_b19++] = jit_code_ptr;
+		emit32(0x54000009u);                                                  /* B.LS slow_exit (0=fault, 1=keep) */
+		emit32(0x14000000u | off26(jit_code_ptr, fast_copy));                 /* B    fast_copy */
+	}
+#endif
+
+	/* slow_exit: re-run this instruction through the interpreter from exact
+	 * pre-instruction architectural state (all dirty regs and arena pins were
+	 * already flushed above; nothing was mutated before branching here). */
+	uint32_t *slow_exit = jit_code_ptr;
+	for (int k = 0; k < n_slow_tbz; ++k)
+		*slow_tbz[k] |= off14(slow_tbz[k], slow_exit);
+	for (int k = 0; k < n_slow_b19; ++k)
+		*slow_b19[k] |= off19(slow_b19[k], slow_exit);
+	{
+		const uint8_t r24_slow_saved = gs_r24_save();
+		if (s_arena_pin_active)
+			gs_r24_set(GS_R24_MEM_X20);
+		emit_inline_interp_call(op, pc);
+		gs_r24_restore(r24_slow_saved);
+	}
+
+	uint32_t *done = jit_code_ptr;
+	*br_nb0_done |= off19(br_nb0_done, done);
+	*br_fast_done |= off26(br_fast_done, done);
+
+	if (!is_store) {
+		ra_reset();
+		if (s_arena_pin_active) {
+			ra_bind_arena_pins();
+			gs_r24_set(GS_R24_REG_BASE + 21);
+		}
+	}
+	return true;
+}
+
 /* ---- Compile one PPC instruction ---- */
 static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	// Initial active policy bridges every memory word, before any native bytes
@@ -14663,29 +14965,20 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			return true;
 		}
 
-		/* Cache-prefetch hints have no architectural result and never fault;
-		 * the interpreter decodes both through execute_nop(). Emit zero host
-		 * instructions (like sync/eieio below) instead of forcing an unchained
-		 * C-dispatcher exit: Mac OS 9 ROM BlockMove (0x500f4e00/0x500f4e14)
-		 * executes dcbt/dcbtst on every copy, which previously caused ~11.7M/s
-		 * jNK C dispatches during MacBench 5.0 Processor. */
+		/* Cache-prefetch / flush / store hints have no architectural result and
+		 * never fault in this cacheless CPU model; ppc-decode.cpp decodes all
+		 * four through execute_nop(). Emit zero host instructions (like sync /
+		 * eieio below) instead of forcing an unchained C-dispatcher exit or
+		 * interpreter boundary: Mac OS 9 ROM BlockMove hits dcbt/dcbtst and
+		 * QuickDraw / MakeDataExecutable hit dcbf/dcbst before icbi (which
+		 * stays interpreted below and owns JIT code-cache invalidation). */
+		case 54:   /* dcbst  — data cache block store */
+		case 86:   /* dcbf   — data cache block flush */
 		case 246:  /* dcbtst — data cache block touch for store */
 		case 278:  /* dcbt   — data cache block touch */
 			return true;
 
-		/* dcbf is also an interpreter no-op in the cacheless CPU model. Keep its
-		 * former unchained boundary while removing only the no-op decode/call.
-		 * The following icbi remains interpreted and owns JIT invalidation. */
-		case 86:   /* dcbf — data cache block flush */
-			lazy_flush_cr0();
-			emit_unchained_epilogue_with_pc(pc + 4);
-			if (all_paths_exit)
-				*all_paths_exit = true;
-			return true;
-
-		/* Cache management requiring the interpreter boundary. dcbst remains
-		 * conservative until a measured workload justifies changing it. */
-		case 54:   /* dcbst — data cache block store */
+		/* Cache management requiring the interpreter boundary. */
 		case 982:  /* icbi rA,rB — instruction cache block invalidate.
 		            * Fall through to inline interpreter call so execute_icbi() runs
 		            * and invalidates any stale JIT block at the target address.
@@ -14918,9 +15211,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			}
 			return true;
 		}
-		case 533: /* lswx: runtime NB — fall back so interpreter executes this insn */
-		case 661: /* stswx: runtime NB — fall back so interpreter executes this insn */
-			return false;
+		case 533: /* lswx rD,rA,rB — load string word indexed */
+			return emit_string_x(false, op, pc);
+		case 661: /* stswx rS,rA,rB — store string word indexed */
+			return emit_string_x(true, op, pc);
 
 
 
