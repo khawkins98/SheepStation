@@ -982,7 +982,7 @@ static bool retry_line_preflight(uint32_t start, uint32_t end)
  * exact guest PC and live code pointer, so range invalidation and collisions
  * fail back to the authoritative hash instead of executing stale translation.
  * ROM and arena already have complete direct tables and never use this cache. */
-#define JIT_BC_FRONT_SLOTS 16384
+#define JIT_BC_FRONT_SLOTS 65536
 /* #3174: the #2927 C4 stage-4 RAM-target stub's two hit counters ([JIT-ILOOKUP-RAM] hits= and
  * hits_ir0=, s_ilk_ram_hits / s_ilk_ram_hits_ir0 below) are stored directly in front of the slot
  * array, so the stub can count a hit with LDUR/ADD/STUR through the register that already holds
@@ -1008,11 +1008,11 @@ static uint64_t jit_bc_front_misses = 0;
  * index and the emitted one cannot drift apart (a drift would only make the stub miss, since
  * every front hit rechecks the PC, but it would silently disable the stub). */
 #define JIT_BC_FRONT_SHIFT_LO 2
-#define JIT_BC_FRONT_SHIFT_HI 16
+#define JIT_BC_FRONT_SHIFT_HI 18
 static_assert((JIT_BC_FRONT_SLOTS & (JIT_BC_FRONT_SLOTS - 1)) == 0, "front index is a mask");
 static inline uint32_t jit_bc_front_index(uint32_t pc)
 {
-	/* Fold page/high address bits so fragments with the same low 16 PC bits do
+	/* Fold page/high address bits so fragments with the same low 18 PC bits do
 	 * not reproduce the collision pattern measured in the main block hash. */
 	return ((pc >> JIT_BC_FRONT_SHIFT_LO) ^ (pc >> JIT_BC_FRONT_SHIFT_HI)) & (JIT_BC_FRONT_SLOTS - 1);
 }
@@ -4051,20 +4051,42 @@ struct jit_mmio_source_scope {
 	}
 };
 
+static bool jit_mmio_site_pc_staged = false;
+
 struct jit_mmio_site_pc_tx {
 	size_t saved;
-	bool committed;
-	jit_mmio_site_pc_tx() : saved(jit_mmio_site_pc_map.count()), committed(false) {}
-	void commit() { committed = true; }
+	bool prev_staged;
+	bool active;
+	jit_mmio_site_pc_tx()
+		: saved(jit_mmio_site_pc_map.staged_count()),
+		  prev_staged(jit_mmio_site_pc_staged),
+		  active(true) {
+		jit_mmio_site_pc_staged = true;
+	}
+	void commit() {
+		if (!active)
+			return;
+		active = false;
+		jit_mmio_site_pc_staged = prev_staged;
+		if (!prev_staged)
+			jit_mmio_site_pc_map.publish();
+	}
 	~jit_mmio_site_pc_tx() {
-		if (!committed)
+		if (active) {
+			active = false;
+			jit_mmio_site_pc_staged = prev_staged;
 			jit_mmio_site_pc_map.truncate(saved);
+		}
 	}
 };
 
 static inline void jit_mmio_site_pc_note(const uint32_t *host_site) {
-	if (jit_mmio_source_active)
-		jit_mmio_site_pc_map.record((uintptr_t)host_site, jit_mmio_source_pc);
+	if (jit_mmio_source_active) {
+		if (jit_mmio_site_pc_staged)
+			jit_mmio_site_pc_map.record_staged((uintptr_t)host_site, jit_mmio_source_pc);
+		else
+			jit_mmio_site_pc_map.record((uintptr_t)host_site, jit_mmio_source_pc);
+	}
 }
 
 extern "C" int ppc_jit_mmio_site_guest_pc(const void *host_pc, uint32_t *guest_pc_out)
@@ -10822,7 +10844,7 @@ static_assert(offsetof(jit_bc_entry, pc) % 4 == 0 && offsetof(jit_bc_entry, pc) 
               sizeof(((jit_bc_entry *)0)->pc) == 4 && sizeof(((jit_bc_entry *)0)->xl_key) == 4,
               "the RAM stub loads pc/xl_key with scaled 32-bit LDR and complete with LDRB");
 static_assert(sizeof(jit_bc_front[0]) == 8, "the RAM stub indexes jit_bc_front with LSL #3");
-static_assert(JIT_BC_FRONT_SLOTS == 16384, "the RAM stub's UBFX width is 14 bits");
+static_assert(JIT_BC_FRONT_SLOTS == 65536, "the RAM stub's UBFX width is 16 bits");
 /* Lay the stub at jit_cache_wp (code-cache start, after the MMIO thunk) and advance the write
  * pointer.  Called at JIT init and after every full reset (jit_cache_full_reset), which is the
  * only place that rewinds jit_cache_wp; a metadata-only rollover keeps the bytes, so the stub
@@ -10944,10 +10966,10 @@ static void emit_ilk_ram_stub(void)
 	 * and hit counter (w17 = the key the arm requires).  `base` 0 = the IR=1 (stage-1) reasons; the
 	 * IR=0 copy's reasons and checks are the stage-1 front ones moved by a fixed distance. */
 	auto emit_front_and_hit = [&](int r_off, int c_off, uint64_t *hits, uint32_t verify_arm) {
-		/* front slot: jit_bc_front[((t >> 2) ^ (t >> 16)) & 16383] (jit_bc_front_index) */
+		/* front slot: jit_bc_front[((t >> 2) ^ (t >> 18)) & 65535] (jit_bc_front_index) */
 		emit32(0x53007C00u | (JIT_BC_FRONT_SHIFT_LO << 16) | (RTMP2 << 5) | RTMP0);   /* LSR w0, w2, #2 */
-		emit32(0x4A400000u | (RTMP2 << 16) | (JIT_BC_FRONT_SHIFT_HI << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #16 */
-		emit32(0x53000000u | ((uint32_t)(__builtin_ctz(JIT_BC_FRONT_SLOTS) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#14 */
+		emit32(0x4A400000u | (RTMP2 << 16) | (JIT_BC_FRONT_SHIFT_HI << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #18 */
+		emit32(0x53000000u | ((uint32_t)(__builtin_ctz(JIT_BC_FRONT_SLOTS) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#16 */
 		/* #3174: the slot array's address goes to x16 (free here: the memo entry pointer's last use
 		 * was the key load above, and the IR=0 arm never set it) so it survives to the hit count,
 		 * which then reaches s_ilk_ram_hits[_ir0] in front of the array (emit_ilk_hit_count). */
@@ -24363,9 +24385,16 @@ bool ppc_jit_aarch64_compile_body(
 		        "guard=exact-17-words lanes=legacy-jit (NS_NW_INSTALLER_PSN_FIX=0 disables)\n",
 		        installer_psn_fix, psn_env ? "env" : "default");
 	}
+	/* Fetch word 0 once to pre-filter compile-entry signature matchers without
+	 * changing probe counters or any match/refusal semantics (both signatures
+	 * require an exact fixed first instruction word at offset 0). */
+	const uint8_t *const entry_word_ptr = jit_fetch_ptr(pc, ram, ramsize);
+	const uint32_t entry_word0 = entry_word_ptr ? ns_installer_psn_fix::word(entry_word_ptr) : 0u;
 	if (installer_psn_fix) {
 		++installer_psn_fix_probes;
+		if (entry_word_ptr && entry_word0 == ns_installer_psn_fix::kWords[0]) {
 		const auto psn = ns_installer_psn_fix::match([&](uint32_t offset) -> const uint8_t * {
+			if (offset == 0) return entry_word_ptr;
 			if (pc > UINT32_MAX - offset) return NULL;
 			return jit_fetch_ptr(pc + offset, ram, ramsize);
 		});
@@ -24452,6 +24481,7 @@ bool ppc_jit_aarch64_compile_body(
 			break;
 		}
 		}
+		}
 	}
 
 	/* Mac OS 9's OTModl$ddp arms a private mi_timer for 500 ms, then sends
@@ -24482,7 +24512,11 @@ bool ppc_jit_aarch64_compile_body(
 	}
 	if (fastappletalk) {
 		++fastappletalk_probes;
+		if (entry_word_ptr &&
+		    (entry_word0 == ns_fast_appletalk::kLegacyHead ||
+		     entry_word0 == ns_fast_appletalk::kSharedHead)) {
 		const auto timer = ns_fast_appletalk::match([&](uint32_t offset) -> const uint8_t * {
+			if (offset == 0) return entry_word_ptr;
 			if (pc > UINT32_MAX - offset) return NULL;
 			return jit_fetch_ptr(pc + offset, ram, ramsize);
 		});
@@ -24534,6 +24568,7 @@ bool ppc_jit_aarch64_compile_body(
 				        0x388001f4u, old_value, ns_fast_appletalk::name(timer.site), pc);
 			}
 			fastappletalk_reported = true;
+		}
 		}
 	}
 
