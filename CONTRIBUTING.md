@@ -141,22 +141,10 @@ Every development issue carries:
 
 - **Priority:** `P0-now`, `P1-next`, `P2-later`, or `P3-someday`, justified against HANDOFF's
   current aim. `P0-now` is capped at three. Priority is re-evaluated when the aim changes.
-- **Milestone:** either the 1-7 boot rung advanced (the seven boot milestones on GitHub, from
-  `1. NanoKernel runs (Trampoline + NK)` to `7. Finder`, name them), or a
-  **capability track** when the work is scoped to one capability rather than one rung:
-  `Virtual Memory (VM-on)`, `AltiVec / vector conformance`, `Evidence and Gate Integrity`
-  (a scored measurement or gate must identify its run and make unknown, unarmed or stale
-  evidence explicit) and `Runtime Media Lifecycle` (attach, detach, remount and shutdown of
-  runtime media). Capability tracks advance `7. Finder` but carry their own walls,
-  instruments and oracle comparison, so filing them under the rung hid them among unrelated
-  work. Use **none** for other cross-cutting product, tooling, policy and documentation work:
-  a docs correction has no rung and no capability, and a gate repair has none unless it is
-  about evidence integrity.
-  ⚠ "Vector" is ambiguous: a **68k exception vector** is not AltiVec. Read the issue before
-  filing it under the AltiVec track.
-- **Domain labels:** for example `operation-newsheep`, `jit`, `dev-tooling`, `dev-infra`,
-  `documentation`, or `epic`.
-- **Dependencies:** a `Blocked by #N` or `Part of #N` line, plus `blocked` when work cannot start.
+- **Scope and type labels:** one `scope:` label (`scope: product`, `scope: research` or
+  `scope: tooling`) plus a type such as `enhancement`, `bug`, `documentation` or `epic`.
+- **Dependencies:** a `Blocked by #N` or `Part of #N` line, plus `status: blocked` when work cannot
+  start. Use at most one `status:` label per issue.
 
 An epic carries the program's priority, not the highest priority of any child. PRs do not need a
 priority label because an open PR is already active.
