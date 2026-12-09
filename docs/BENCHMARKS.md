@@ -732,16 +732,33 @@ to zero-instruction no-ops eliminated unchained C-dispatch exits inside Mac OS 9
 
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
-For period context against real PowerPC Macintosh hardware (published archival benchmarks, not
-re-measured on vintage hardware today; original OS versions varied between Mac OS 9 and Mac OS X
-10.2–10.4 on CINEBENCH 2003):
+For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
+factory Mac OS 9-bootable Mac Apple shipped was the **Power Mac G4 Mirrored Drive Doors (MDD,
+FireWire 400) Dual 1.25 GHz** (August 2002; dual 1.25 GHz MPC7455, 2 MB L3 per CPU, 167 MHz DDR
+bus; also offered as a BTO dual option on the 2003 MDD). Later FireWire 800 MDD towers (up to Dual
+1.42 GHz) officially required Mac OS X (OS 9 via Classic or unofficial ROM patches), while
+third-party 1.6 to 1.8 GHz G4 upgrades (Sonnet, OWC, Giga Designs) could boot OS 9 natively on
+earlier G4 towers. Figures below are published archival benchmarks (not re-measured on vintage
+hardware today; original OS versions varied between Mac OS 9 and Mac OS X on CINEBENCH 2003):
 
-| Benchmark | SheepStation (Apple M5) | QEMU 11.0.2 (Apple M5) | Published real PowerPC Mac reference |
+| Benchmark | SheepStation (1 emulated G4, Apple M5) | QEMU 11.0.2 (1 emulated G4, Apple M5) | Published real PowerPC Mac reference |
 |---|---|---|---|
-| **CINEBENCH 2003 (1 CPU)** (`CB-CPU`) | **`184 CB-CPU`** (`148.0 s`) | `56 CB-CPU` (`478.8 s`) | Single **Power Mac G4 1.0 GHz** (Quicksilver 2002 / MDD): `~89–93 CB-CPU`; late **1.25–1.42 GHz G4** (1 CPU): `~100–135 CB-CPU`. For multi-CPU context, Bare Feats recorded `107 s` on a Dual 1.42 GHz G4 and `51 s` on a Dual 2.0 GHz G5 using *both* CPUs. |
-| **AltiVec Fractal Carbon 1.3** (`MegaFlops`) | **`6,090 MegaFlops`** (`2.2 s`) | `388 MegaFlops` (`34.8 s`) | **Power Mac G4/450 MHz** (Dauger Research official single-node figure): `1,500 MegaFlops` (`1.5 GigaFlops`); linear clock scaling puts a single 867 MHz–1.0 GHz Quicksilver G4 around `~2.9–3.3 GigaFlops`. |
-| **MacBench 5.0** (`G3/300 = 1,000`, `800×600×32`) | **`3,537–3,750`** CPU; **`14,401–15,005`** Disk; **`13,977–14,060`** Graphics; **`41,814–42,211`** CD | `5,364` CPU; `8,909` Disk; `15,582` Graphics; `20,005` CD | Built-in baseline **Power Mac G3/300**: `1,000` across all tests. Period **Power Mac G4 Quicksilver** (733–1000 MHz): `~1,200–2,000` Processor, `~1,400–2,800` Ultra ATA/66 Disk. |
-| **Speedometer 4.02** (`Quadra 605 = 1.0`) | **`134.4`** CPU; **`286.1–320.0`** FPU Avg; **`24,029–24,713`** Math; **`4.84–4.90`** Disk | `199.6` CPU; `62.4` FPU Avg; `5,339` Math; `4.85` Disk | Low End Mac database: **Power Mac G4/450** `32.8` CPU; **Power Mac G5/2.3 GHz** (Classic mode) `81.0` CPU, `5.0` Disk. |
+| **CINEBENCH 2003** (`CB-CPU`) | **`184 CB-CPU`** (`148.0 s`, 1 CPU) | `56 CB-CPU` (`478.8 s`, 1 CPU) | Single **1.0 GHz G4**: `89` (iMac G4/1.0, ComputerBase) to `91 CB-CPU` (Sonnet 1.0 GHz, Planting Field); **Power Mac G4 Dual 1.25 GHz MDD**: **`120 CB-CPU`** (1 CPU) / **`220–224 CB-CPU`** (both CPUs, `1.83×` MP scaling; XLR8YourMac, ComputerBase); **1.42 GHz G4** (1 CPU, Mac mini): `128 CB-CPU`; **Dual 1.42 GHz G4 FW800**: `107 s` MP render (vs. Dual 2.0 GHz G5: `51 s`, Bare Feats). |
+| **AltiVec Fractal Carbon 1.3** (`MegaFlops`) | **`6,090 MegaFlops`** (`2.2 s`, 1 CPU) | `388 MegaFlops` (`34.8 s`, 1 CPU) | **Power Mac G4/450 MHz** (1 CPU): `1,500 MegaFlops` (`1.5 GigaFlops`, Dauger Research); **Dual 1.0 GHz Xserve G4** (2 CPUs): `~6,580 MegaFlops` per node (Dauger Research JPL cluster); **Power Mac G4 Dual 1.25 GHz MDD** (2 CPUs): **`~10,000 MegaFlops`** (`9,999.2 MFlops`, `1.4 s`, Macwelt); **Dual 1.42 GHz G4 FW800** (2 CPUs): `10,800 MegaFlops` (Bare Feats). |
+| **MacBench 5.0** (`G3/300 = 1,000`, `800×600×32`) | **`3,537–3,750`** CPU; **`14,401–15,005`** Disk; **`13,977–14,060`** Graphics; **`41,814–42,211`** CD | `5,364` CPU; `8,909` Disk; `15,582` Graphics; `20,005` CD | Built-in baseline **Power Mac G3/300**: `1,000` all. **G4/400–450 Sawtooth**: `1,218–1,287` & `1,321` Processor (`1,438–1,609` FPU, Low End Mac; MacBench was retired before MDD shipped). **Power Mac G4 Dual 1.0 GHz MDD** (native OS 9.2.2, Disk): **`3,820`** (7200 rpm Deskstar HDD on ATA-5) and **`7,994`** (OWC Legacy SSD on ATA-5, Low End Mac). |
+| **Speedometer 4.02** (`Quadra 605 = 1.0`) | **`134.4`** CPU; **`286.1–320.0`** FPU Avg; **`24,029–24,713`** Math; **`4.84–4.90`** Disk | `199.6` CPU; `62.4` FPU Avg; `5,339` Math; `4.85` Disk | **PowerBook G4/400** (OS 9.2.2): `30.6` CPU, `1,125` Math, `3.35` Disk; **G4/450**: `32.8` CPU; **Dual 1.0 GHz MDD** (OS 9.2.2): `4.61` Disk (HDD) / `4.63–4.79` Disk (SSD); **1.53 GHz upgraded G4 Digital Audio**: **`93.4–93.7`** CPU, `~3,900` Math, `4.8–4.9` Disk; **Dual 2.3 GHz G5** (Classic mode): `81.0` CPU, `39,088` Math, `5.04` Disk (Low End Mac). |
+| **Mac OS 9.2.2 cold startup** (Launch / power-on → Finder) | **`14.5–15.1 s`** (median `14.9 s`) | `30.2–31.0 s` (median `30.8 s`) | **Power Mac G4 Dual 1.0 GHz MDD** (2 GB RAM, native OS 9.2.2): **`47 s`** on 7200 rpm HDD and **`43 s`** on an OWC Legacy SSD on ATA-5 (`50 s` over FireWire 400, Low End Mac; includes Open Firmware POST and RAM test). |
+| **iTunes MP3 encode** (`160 kbps`) | **`~7–8×` realtime** (`3.7–4.4 s` for 30 s AIFF) | `~2.6×` realtime (`11.3–11.7 s`) | **PowerBook G4 867 MHz** (1 CPU): **`11.5×` realtime** (vs. `45.6×` on Dual 2.0 GHz G5, XLR8YourMac); **Dual 1.25 GHz G4** encoded `~37%` faster than a single 1.0 GHz G4 (Macworld). |
+
+Archival sources: [EveryMac OS 9 FAQ](https://everymac.com/mac-answers/mac-os-9-classic-support-faq/last-macs-to-boot-startup-macos-9.html),
+[Faq-Mac / XLR8YourMac (2003)](https://www.faq-mac.com/2003/09/nuevos-tests-sobre-g5/),
+[ComputerBase (2005)](https://www.computerbase.de/artikel/pc-systeme/apple-mac-mini-test.463/seite-9),
+[Bare Feats G4/G5 Summary (2003)](https://barefeats.com/g5sum.html),
+[Dauger Research AltiVec Fractal Carbon](https://daugerresearch.com/fractals/altivecfractalcarbon.shtml) &
+[JPL Xserve Cluster](https://daugerresearch.com/clusters/JPLXServes/JPLXServeClusterBenchmark.shtml),
+[Low End Mac MDD Legacy SSD (2011)](https://lowendmac.com/2011/testing-owc-legacy-ssd-in-mirrored-drive-door-power-mac-g4/),
+[Low End Mac G5 Classic Mode (2014)](https://lowendmac.com/2014/how-fast-is-classic-mode-on-a-power-mac-g5/),
+[Macworld Dual 1.25 GHz G4 Review (2003)](https://www.macworld.com/article/160368/1ghzanddual125ghzpowermacg4s.html).
 
 ### Reproducing the Mac OS 9.2.2 vs. QEMU 11.0.2 Benchmark Suite
 

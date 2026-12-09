@@ -55,8 +55,9 @@ under UTM):
 | **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **3.26–3.46 s** | 5.03 s | **~1.5× faster** |
 
 For period context, single-CPU CINEBENCH 2003 (`184 CB-CPU`) and AltiVec Fractal Carbon
-(`6,090 MFlops`) outpace late single-CPU Power Mac G4 hardware (~89–135 CB-CPU; 1,500 MFlops on a
-Power Mac G4/450). On classic Mac suites, SheepStation leads Speedometer 4.02 FPU (~4.9×) and Math
+(`6,090 MFlops`) outpace every real single-CPU Power Mac G4 ever shipped (`120 CB-CPU` 1-CPU /
+`220–224 CB-CPU` dual-CPU on a Dual 1.25 GHz Power Mac G4 MDD; `1,500 MFlops` on a G4/450), and
+cold startup (`14.9 s`) is ~3× faster than a real Dual 1.0 GHz MDD G4 (`43–47 s`). On classic Mac suites, SheepStation leads Speedometer 4.02 FPU (~4.9×) and Math
 (~4.6×) plus MacBench 5.0 Disk (~1.65×) and CD-ROM (~2.1×), finishing the full 4-test 800×600
 MacBench suite ~1.7× faster at half the host CPU. QEMU 11.0.2 still leads synthetic integer/memory
 microbenchmarks (MacBench 5.0 Processor `5,364` vs. `3,537–3,750`, ~1.5×; 800×600 Graphics `15,582`
