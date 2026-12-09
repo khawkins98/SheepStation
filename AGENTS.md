@@ -116,7 +116,7 @@ claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 
 **Images and clips** for READMEs, docs, the website, issues and PRs go on the maintainer's media
 host, not into git: see [media host](CONTRIBUTING.md#media-host-for-images-and-clips). Uploading is
-publishing, so [public safety](CONTRIBUTING.md#public-safety) applies.
+publishing: get the maintainer's approval for the exact files before any upload.
 
 ## 6. Code comments
 
