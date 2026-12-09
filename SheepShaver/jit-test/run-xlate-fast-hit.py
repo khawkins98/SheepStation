@@ -290,8 +290,8 @@ for env, want in (({}, '1'), ({'NS_JIT_SEQ_SPAN_COALESCE': '0'}, '0'), ({'NS_JIT
     src_word = 'env' if env else 'default'
     assert f'[XL-SEQ-COALESCE] armed={want} (NS_JIT_SEQ_SPAN_COALESCE, #3493 Step 3B; {src_word})' in t, (env, t[-2000:])
     assert f'seq_coalesce={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
-sq_on = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) refused=(\d+)', fx_text)
-assert sq_on and sq_on.group(1) == '1' and int(sq_on.group(2)) > 0 and int(sq_on.group(3)) > 0 and int(sq_on.group(4)) > 0, (sq_on and sq_on.groups())
+sq_on = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) alu_bridged=(\d+) refused=(\d+)', fx_text)
+assert sq_on and sq_on.group(1) == '1' and int(sq_on.group(2)) > 0 and int(sq_on.group(3)) > 0 and int(sq_on.group(4)) > 0 and int(sq_on.group(5)) > 0, (sq_on and sq_on.groups())
 for c in (
     'seq-coalesce/pattern1-and-straddle',
     'seq-coalesce/pattern2-blockmove',
@@ -300,11 +300,13 @@ for c in (
     'seq-coalesce/keep-k1-slow',
     'seq-coalesce/mmio-site-pc',
     'seq-coalesce/observer-parity',
+    'seq-coalesce/stage6-edp-straddle',
+    'seq-coalesce/widened-updates-and-alu-gaps',
 ):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
 rc_sq_off, text_sq_off = run({'NS_JIT_SEQ_SPAN_COALESCE': '0'})
 (out / 'seq-coalesce-off.log').write_text(text_sq_off)
-sq_off = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) refused=(\d+)', text_sq_off)
+sq_off = re.search(r'\[JIT-XLFH-SELFTEST\] seq_coalesce armed=(\d+) runs=(\d+) ops_saved=(\d+) update_pairs=(\d+) alu_bridged=(\d+) refused=(\d+)', text_sq_off)
 assert rc_sq_off == 0 and '[JIT-XLFH-SELFTEST] PASS' in text_sq_off, (rc_sq_off, text_sq_off[-2000:])
 assert sq_off and sq_off.group(1) == '0', (sq_off and sq_off.groups())
 for mname, want_fail in (

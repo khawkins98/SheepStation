@@ -1260,6 +1260,130 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			} else {
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/observer-parity PASS\n");
 			}
+
+			/* #15: Stage 6 EDP activation + page-crossing guard (must coalesce when
+			 * ns_edp_stage6_armed is true, and route spanning 0x68ffeffc..0x68fff003 to
+			 * per-op keep: without falsely triggering ns_edp_stage6_reject_span). */
+			bool s6_ok = true;
+			const bool saved_s6 = ns_edp_stage6_armed;
+			const uint8_t saved_edp_a = ns_edp_redirect_armed;
+			const uint64_t saved_edp_b = ns_edp_redirect_jit_base;
+			const uint64_t runs_s6_before = s_xl_seq_runs;
+			ns_edp_stage6_armed = true;
+			ns_edp_redirect_armed = 1;
+			ns_edp_redirect_jit_base = (uint64_t)(uintptr_t)(host_of + F) - NS_EDP_REDIRECT_FORGE_EDP;
+			const uint32_t prog_s6[] = {
+				D(32, 6, 5, -4), /* lwz r6, -4(r5) -> 0x68ffeffc (below EDP page) */
+				D(32, 7, 5, 0),  /* lwz r7,  0(r5) -> 0x68fff000 (inside EDP page) */
+			};
+			/* Run at DR=0 so 0x68ffeffc uses flat host_of (Wait: 0x68ffeffc is outside RAM
+			 * in the 16 MiB fixture, so test straddle at P + 0x1000 with DR=1 where P and P2
+			 * are both mapped, plus in-page EDP hit at 0x68fff000 with DR=0!). */
+			const uint32_t prog_s6_in[] = {
+				D(32, 6, 5, 0), /* lwz r6, 0(r5) */
+				D(32, 7, 5, 4), /* lwz r7, 4(r5) */
+			};
+			s6_ok &= run_seq_prog(prog_s6_in, 2, 5, NS_EDP_REDIRECT_FORGE_EDP, MSR_BASE & ~DR,
+			                      false, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+			const uint32_t want_f0 = ((uint32_t)host_of[F + 0] << 24) | ((uint32_t)host_of[F + 1] << 16) |
+			                         ((uint32_t)host_of[F + 2] << 8) | (uint32_t)host_of[F + 3];
+			const uint32_t want_f1 = ((uint32_t)host_of[F + 4] << 24) | ((uint32_t)host_of[F + 5] << 16) |
+			                         ((uint32_t)host_of[F + 6] << 8) | (uint32_t)host_of[F + 7];
+			s6_ok &= (s_xl_seq_runs > runs_s6_before) &&
+			         (sr_on[PPCR_GPR(6) / 4] == want_f0 && sr_on[PPCR_GPR(7) / 4] == want_f1 && snz_on);
+			/* Cross-page span at P + 0x1000 (EA_lo = P + 0xffc, EA_hi = P2 + 0):
+			 * Under Stage 6, stage6_straddle_br routes to per-op keep: before
+			 * emit_xlate_fast_hit can call ns_xlate_jit_miss on the straddling span,
+			 * so sm_on == sm_off == 1 (only P2 misses; P hits; 0 slow exits). */
+			s6_ok &= run_seq_prog(prog_s6, 2, 5, P2, MSR_BASE, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+			         run_seq_prog(prog_s6, 2, 5, P2, MSR_BASE, true, false, false, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on);
+			s6_ok &= (memcmp(sr_on, sr_off, sizeof sr_on) == 0 && sm_on == sm_off && sm_on == 1 && ssl_on == 0 && snz_on);
+			ns_edp_stage6_armed = saved_s6;
+			ns_edp_redirect_armed = saved_edp_a;
+			ns_edp_redirect_jit_base = saved_edp_b;
+			if (!s6_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=seq-coalesce/stage6-edp-straddle\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/stage6-edp-straddle PASS\n");
+			}
+
+			/* #15: widened halfword/byte update pairs + multi-op updates + bridged pure ALU gaps. */
+			bool wide_ok = true;
+			const uint64_t alu_before = s_xl_seq_alu_bridged;
+			const uint32_t prog_hupd[] = {
+				D(40, 6, 5, 0),  /* lhz  r6, 0(r5) */
+				D(42, 7, 5, 2),  /* lha  r7, 2(r5) */
+				D(41, 8, 5, 6),  /* lhzu r8, 6(r5) */
+			};
+			const uint32_t prog_bupd[] = {
+				D(38, 6, 5, 0),  /* stb  r6, 0(r5) */
+				D(44, 7, 5, 2),  /* sth  r7, 2(r5) */
+				D(39, 8, 5, 4),  /* stbu r8, 4(r5) */
+			};
+			const uint32_t prog_alu_ld[] = {
+				D(32, 6, 5, 0),       /* lwz  r6, 0(r5) */
+				D(14, 6, 6, 7),       /* addi r6, r6, 7 */
+				X(444, 6, 10, 9, 0),  /* or   r10, r6, r9 */
+				D(40, 7, 5, 4),       /* lhz  r7, 4(r5) */
+				X(40, 11, 7, 6, 0),   /* subf r11, r7, r6 (= r6 - r7) */
+				D(33, 8, 5, 8),       /* lwzu r8, 8(r5) */
+			};
+			const uint32_t prog_alu_st[] = {
+				D(36, 6, 5, 0),       /* stw  r6, 0(r5) */
+				D(14, 6, 6, 0x123),   /* addi r6, r6, 0x123 */
+				D(24, 6, 6, 0x0005),  /* ori  r6, r6, 5 */
+				D(45, 6, 5, 4),       /* sthu r6, 4(r5) */
+			};
+			/* ALU writing base r5 MUST break the run (not corrupt r5!). */
+			const uint32_t prog_alu_clobber_ra[] = {
+				D(32, 6, 5, 0),       /* lwz  r6, 0(r5) */
+				D(14, 5, 5, 4),       /* addi r5, r5, 4 (clobbers r5!) */
+				D(32, 7, 5, 0),       /* lwz  r7, 0(r5) -> reads old r5 + 4! */
+			};
+			for (int mode = 0; mode < 3; ++mode) {
+				const uint32_t msr_v = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
+				const bool ap_v = (mode == 2);
+				const bool fill_v = (mode == 0);
+				wide_ok &= run_seq_prog(prog_hupd, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				           run_seq_prog(prog_hupd, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				           memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on;
+				wide_ok &= run_seq_prog(prog_bupd, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				           run_seq_prog(prog_bupd, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				           memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 &&
+				           memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+				wide_ok &= run_seq_prog(prog_alu_ld, 6, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				           run_seq_prog(prog_alu_ld, 6, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				           memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on;
+				wide_ok &= run_seq_prog(prog_alu_st, 4, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				           run_seq_prog(prog_alu_st, 4, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				           memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 &&
+				           memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+				wide_ok &= run_seq_prog(prog_alu_clobber_ra, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				           run_seq_prog(prog_alu_clobber_ra, 3, 5, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				           memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on;
+			}
+			/* Fault on k=3 (on page P2) after bridged ALU on keep: must flush post-ALU r6 & r10 before slow-exit! */
+			s_xlfh_fx_span_aperture_ea = P + 0xffcu;
+			s_xlfh_fx_fault_ea = P2;
+			wide_ok &= run_seq_prog(prog_alu_ld, 6, 5, P + 0xffcu, MSR_BASE, false, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+			s_xlfh_fx_span_aperture_ea = 0;
+			s_xlfh_fx_fault_ea = 0;
+			const uint32_t w_pffc = ((uint32_t)host_of[F + 0xffcu] << 24) | ((uint32_t)host_of[F + 0xffdu] << 16) |
+			                        ((uint32_t)host_of[F + 0xffeu] << 8) | (uint32_t)host_of[F + 0xfffu];
+			wide_ok &= (ssl_on == 1 && sr_on[PPCR_GPR(6) / 4] == w_pffc + 7u &&
+			            sr_on[PPCR_GPR(10) / 4] == ((w_pffc + 7u) | 0xddeeff00u) &&
+			            sr_on[PPCR_PC / 4] == CODE + 16u);
+			wide_ok &= (s_xl_seq_alu_bridged > alu_before);
+			if (!wide_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=seq-coalesce/widened-updates-and-alu-gaps alu=%llu ssl=%llu pc=%08x\n",
+				        (unsigned long long)(s_xl_seq_alu_bridged - alu_before),
+				        (unsigned long long)ssl_on, sr_on[PPCR_PC / 4]);
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/widened-updates-and-alu-gaps PASS alu=%llu\n",
+				        (unsigned long long)(s_xl_seq_alu_bridged - alu_before));
+			}
 		}
 
 		s_xl_seq_coalesce = saved_seq;
@@ -1977,9 +2101,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	fprintf(stderr, "[JIT-XLFH-SELFTEST] multi_fast armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] seq_coalesce armed=%d runs=%llu ops_saved=%llu update_pairs=%llu refused=%llu\n",
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] seq_coalesce armed=%d runs=%llu ops_saved=%llu update_pairs=%llu alu_bridged=%llu refused=%llu\n",
 	        s_xl_seq_coalesce, (unsigned long long)s_xl_seq_runs, (unsigned long long)s_xl_seq_ops_saved,
-	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_refused);
+	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_alu_bridged,
+	        (unsigned long long)s_xl_seq_refused);
 	fprintf(stderr, "[JIT-XLFH-SELFTEST] ool_legacy armed=%d sites=%llu bl=%llu blr=%llu refused=%llu stub_words=%llu\n",
 	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
 	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
