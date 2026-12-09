@@ -43,6 +43,18 @@ Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) are still in the app 
 
 New since the alphas:
 
+- **Faster on Apple silicon.** Most AltiVec vector and floating-point instructions now run as
+  native Apple silicon code, alongside lighter memory and dispatch work. In the maintainer's
+  benchmarks on an Apple M5 against QEMU 11.0.2 (256 MB, Virtual Memory on), Mac OS 9.2.2 starts in
+  about half the time and apps such as Photoshop 7.0.1 and iTunes run noticeably faster, with
+  identical output. Figures and method: [README Performance](../README.md#performance) and
+  [BENCHMARKS.md](BENCHMARKS.md).
+- **Faster disks.** Hard disks and CDs use DMA transfers by default (the install copy is about 15% quicker).
+  **Mac Settings → Advanced → Storage bus** changes the mode if a disk misbehaves.
+- **More installer discs work.** The MacOS9Lives "Unsupported G4s" disc and some other 9.2.2 discs
+  are now accepted, and picking a `.zip` or other archive instead of a disc image tells you to
+  extract it first. The universal 9.2.2 installer is still the tested, recommended image
+  ([installer media guide](INSTALLER-MEDIA.md)).
 - **The app is now SheepStation**, with its own data folders (see the upgrade note above).
 - **Each Mac runs in its own native macOS window** with a compact toolbar and menus, close and
   resize confirmations, drag-and-drop for files and discs, and two-way Unicode clipboard sharing.
@@ -153,6 +165,7 @@ us if you needed to.
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
 | ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Default Display** (**Standard Display**) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
+| Disk DMA transfers | **Mac Settings → Advanced → Storage bus**, choose **PIO: Compatibility** |
 | Remembered PRAM settings | **Mac Settings → PRAM**, set **Remember PRAM settings** to **Off** |
 
 ## Reporting a problem

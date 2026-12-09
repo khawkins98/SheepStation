@@ -1,7 +1,7 @@
 {
   "name": "silicon-sheep",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "A modern launcher and VM manager for SheepShaver (Mac OS 8/9 emulation)",
   "license": "GPL-2.0-or-later",
   "scripts": {
