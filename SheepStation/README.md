@@ -14,11 +14,9 @@ The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.
 
 ## Install and open the app
 
-<a id="release-app-with-a-built-in-engine"></a>
-
 A release app carries its own emulator engine, libraries and Python, so it needs no source
 checkout or Homebrew. It is arm64-only and needs a recent macOS (see the
-[release notes](../docs/ALPHA-RELEASE-NOTES.md#what-is-supported)). To build the app yourself, see
+[release notes](../docs/ALPHA-RELEASE-NOTES.md#what-works)). To build the app yourself, see
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 ### Opening a downloaded release app (Gatekeeper)

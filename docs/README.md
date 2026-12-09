@@ -43,7 +43,7 @@ records and evidence ledgers live in the private development archive, which is s
 |---|---|
 | [`GETTING-STARTED.md`](GETTING-STARTED.md) | What each tier needs (build/offline, supported 9.2.2, `make e2e`/golden, advanced/maintainer) and the commands; the toolchain and [`../Brewfile`](../Brewfile). |
 | [`INSTALLER-MEDIA.md`](INSTALLER-MEDIA.md) | The accepted universal Mac OS 9.2.2 installer: identity, how `sheep doctor` and SheepStation verify it, where it is commonly found, imaging your own CD. |
-| [`ALPHA-RELEASE-NOTES.md`](ALPHA-RELEASE-NOTES.md) | For people downloading the SheepStation alpha: what is supported, opening the ad-hoc-signed app, Virtual Memory, and known issues. |
+| [`ALPHA-RELEASE-NOTES.md`](ALPHA-RELEASE-NOTES.md) | For people downloading the SheepStation alpha: what works, what's new, opening the ad-hoc-signed app, known issues, and a details-for-developers appendix. |
 | [`FAQ.md`](FAQ.md) | User-facing questions about running SheepStation. |
 | [`GLOSSARY.md`](GLOSSARY.md) | Plain-language meanings of the project's shorthand; deeper internals terms are in [`newworld-boot/glossary-and-sources.md`](newworld-boot/glossary-and-sources.md). |
 | [`POSITIONING.md`](POSITIONING.md) | Where this project sits relative to other Classic Mac emulators, and what it is deliberately not trying to be. |

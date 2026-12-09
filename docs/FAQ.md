@@ -280,7 +280,7 @@ Restore never overwrites the active disk in place: it backs up the current state
 backup, and switches over only when everything succeeds; otherwise the previous disk stays active.
 The installer ISO is not part of backups. SheepStation keeps the newest five backups inside the
 Mac's own folder, so export anything you need to keep longer. Details:
-[Managed NewWorld recovery](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#managed-newworld-recovery).
+[Back up and restore](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#back-up-and-restore).
 
 ### SheepStation says my Mac's translated-code cache keeps refilling. What does that mean?
 

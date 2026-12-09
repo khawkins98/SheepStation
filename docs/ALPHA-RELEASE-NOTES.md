@@ -34,7 +34,7 @@ summarised [below](#whats-new-in-v010-alpha3); what is still open is under
 - **Apple silicon Macs with macOS 26.2 or later.** There is no Intel or universal build. The
   minimum is set by the newest program bundled inside the app: on 2026-12-02 the `alpha.3` bundle
   declared macOS 26.2 and none of its 12 bundled programs and libraries needed anything newer
-  ([how it is checked](../SheepStation/README.md#packaging-licences-and-limits-developers)).
+  ([how it is checked](../SheepStation/DEVELOPMENT.md#packaging-licences-and-limits)).
 - **One self-contained app.** The emulator, its libraries, Python and the archive tools are inside
   the app, so Mac OS 9.2.2, Work Disk and Exchange Disk work without Homebrew or a source
   checkout. Only optional **VDE Bridge** networking needs something extra: a running VDE switch.
