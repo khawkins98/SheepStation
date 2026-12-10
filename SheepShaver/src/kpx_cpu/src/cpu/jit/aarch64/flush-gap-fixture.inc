@@ -96,7 +96,7 @@ bool ppc_jit_aarch64_test_flush_gap(uint8_t *ram, size_t size, powerpc_registers
 		ppc_jit_block b = {};
 		if (!compile(pc, &b)) return 0xffffffffu;
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = pc;
-		((ppc_jit_entry_fn)(void *)b.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		return raw[PPCR_GPR(4) / 4];
 	};
 	auto count_seq = [](const uint32_t *w, size_t n) {

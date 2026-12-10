@@ -50,7 +50,7 @@ bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size, powerpc_regi
     auto run_x = [&](const ppc_jit_block &x, uint32_t msr, bool *exited_at_y) {
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = X;
         raw[PPCR_MSR / 4] = msr;
-        ((ppc_jit_entry_fn)(void *)x.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)x.code, regs);
         const bool chained = raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W;
         *exited_at_y = raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == Y &&
                        raw[PPCR_GPR(3) / 4] == 1;

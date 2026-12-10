@@ -414,7 +414,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		fprintf(stderr, "[JIT-XLFH-SELFTEST] RUNNING case=%s/%s arm=%d\n", f.name, cname, arm);
 		NsWp3ArenaCensus &wp3 = ns_wp3_arena_census();
 		const uint64_t before_wp3 = wp3.attempts[store ? 1 : 0];
-		((ppc_jit_entry_fn)(void *)b.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		/* The single-access cases exercise both the legacy overlay and WP6 hit
 		 * path. A hit/fill without a bump exposes instrumentation placed after
 		 * either path's branch; no guest state is written by the observer. */
@@ -640,7 +640,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				: "+r"(x0_r), "+r"(x1_m), "+r"(w2_p), "+r"(x3_f)
 				:
 				: "x4","x5","x6","x7","x8","x9","x10","x11","x12",
-				  "x13","x14","x15","x16","x17","memory","cc");
+				  "x13","x14","x15","x16","x17",
+				  "v0","v1","v2","v3","v4","v5","v6","v7",
+				  "v8","v9","v10","v11","v12","v13","v14","v15",
+				  "v16","v17","v18","v19","v20","v21","v22","v23",
+				  "v24","v25","v26","v27","v28","v29","v30","v31",
+				  "memory","cc");
 		};
 		/* Compile a 2-load block: lwz r3,0(r4) ; lwz r6,4(r4) ; b +0x100 */
 		seed_mem();
@@ -726,7 +731,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				raw[PPCR_GPR(4) / 4] = P + 0x100u;
 				raw[PPCR_PC / 4] = CODE;
 				raw[PPCR_MSR / 4] = MSR_BASE;
-				if (rok) ((ppc_jit_entry_fn)(void *)rb.code)(regs);
+				if (rok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)rb.code, regs);
 				const bool r_cnt_ok = (s_xl_msr_hoist == 1) ? (s_xl_msr_hoist_reloads > r0) : (s_xl_msr_hoist_reloads == r0);
 				if (!rok || !r_cnt_ok || raw[PPCR_GPR(3) / 4] != want_w0 || raw[PPCR_GPR(6) / 4] != want_w1) {
 					mh_ok = false;
@@ -791,7 +796,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					memcpy((uint8_t *)regs + PPCR_FPR(3), &neg_inf, sizeof(neg_inf));
 					const uint64_t c0 = s_fp_slow_test_calls;
 					s_fp_slow_test_clobber_x12 = true;
-					if (fpok) ((ppc_jit_entry_fn)(void *)fpb.code)(regs);
+					if (fpok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)fpb.code, regs);
 					s_fp_slow_test_clobber_x12 = false;
 					const bool fp_called = !jit_scalar_fp_enabled() || (s_fp_slow_test_calls > c0);
 					if (!fpok || !fp_called || raw[PPCR_GPR(3) / 4] != want_w0 || raw[PPCR_GPR(6) / 4] != want_w1) {
@@ -1068,7 +1073,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 							if (b.code[i] == (0xD51B4200u | RSHADOW_NZCV)) out_has_msr_nzcv = true;
 						uint64_t m0, f0, sl0, m1, f1, sl1;
 						counts(m0, f0, sl0);
-						((ppc_jit_entry_fn)(void *)b.code)(regs);
+						ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 						counts(m1, f1, sl1);
 						out_miss = m1 - m0; out_slow = sl1 - sl0;
 						memcpy(out_regs, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
@@ -1733,7 +1738,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				uint64_t m0, fi0, sl0, m1, fi1, sl1;
 				counts(m0, fi0, sl0);
 				for (int step = 0; step < 256 && raw[PPCR_PC / 4] == CODE; ++step)
-					((ppc_jit_entry_fn)(void *)b.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 				counts(m1, fi1, sl1);
 				s_xlfh_fx_fault_ea = 0;
 				slow_delta = sl1 - sl0;
@@ -1849,7 +1854,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				memset(raw, 0, PPCR_MSR + 4);
 				raw[PPCR_LR / 4] = 0x12340000u;
 				raw[PPCR_PC / 4] = callers[k];
-				((ppc_jit_entry_fn)(void *)bc[k].code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bc[k].code, regs);
 				out_r3_chained[k] = raw[PPCR_GPR(3) / 4];
 			}
 			out_eff = {};
@@ -1858,7 +1863,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				memset(raw, 0, PPCR_MSR + 4);
 				raw[PPCR_LR / 4] = 0x12340000u;
 				raw[PPCR_PC / 4] = callers[k];
-				((ppc_jit_entry_fn)(void *)bc[k].code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bc[k].code, regs);
 				out_pc_reverted[k] = raw[PPCR_PC / 4];
 			}
 			return true;
@@ -1958,7 +1963,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(3) / 4] = 100u;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE;
-			((ppc_jit_entry_fn)(void *)sb1.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)sb1.code, regs);
 			sp_ok &= (raw[PPCR_GPR(3) / 4] == 100u + (uint32_t)sb1.n_insns) &&
 			         (raw[PPCR_PC / 4] == sb1.ppc_end_pc);
 			bound_fixture_byte_limit = 0;
@@ -1967,7 +1972,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			ppc_jit_aarch64_xlate_done(sb1.ppc_end_pc, split_key);
 			sp_ok &= sb2.complete && sb2.chain_code != NULL;
 			if (sp_ok) {
-				((ppc_jit_entry_fn)(void *)sb2.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)sb2.code, regs);
 				sp_ok &= (raw[PPCR_GPR(3) / 4] == 164u) && (raw[PPCR_PC / 4] == 0u);
 			}
 		}
@@ -2000,7 +2005,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(3) / 4] = 10u;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE;
-			((ppc_jit_entry_fn)(void *)ib1.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ib1.code, regs);
 			sp_ok &= (raw[PPCR_GPR(3) / 4] == 10u + (uint32_t)PPC_JIT_AARCH64_MAX_BLOCK_INSNS) &&
 			         (raw[PPCR_PC / 4] == ib1.ppc_end_pc);
 			ppc_jit_aarch64_xlate_prepare(ib1.ppc_end_pc, split_key, host_of + (CODE & 0xfffff000u));
@@ -2008,7 +2013,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			ppc_jit_aarch64_xlate_done(ib1.ppc_end_pc, split_key);
 			sp_ok &= ib2.complete && ib2.chain_code != NULL && ib2.n_insns == 5;
 			if (sp_ok) {
-				((ppc_jit_entry_fn)(void *)ib2.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)ib2.code, regs);
 				sp_ok &= (raw[PPCR_GPR(3) / 4] == 526u) && (raw[PPCR_PC / 4] == 0u);
 			}
 		}
@@ -2289,7 +2294,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				raw[PPCR_GPR(4) / 4] = NS_EDP_REDIRECT_FORGE_EDP;
 				raw[PPCR_PC / 4] = CODE;
 				raw[PPCR_MSR / 4] = MSR_BASE & ~DR;
-				((ppc_jit_entry_fn)(void *)fb.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)fb.code, regs);
 				ool_far_ok &= (raw[PPCR_GPR(3) / 4] == want0 && raw[PPCR_GPR(5) / 4] == want1);
 				/* DR=1 aperture miss (keep_beq) -> OOL stub -> EDP redirect reads frame F */
 				s_xlfh_fx_aperture = true;
@@ -2298,7 +2303,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				raw[PPCR_GPR(4) / 4] = NS_EDP_REDIRECT_FORGE_EDP;
 				raw[PPCR_PC / 4] = CODE;
 				raw[PPCR_MSR / 4] = MSR_BASE;
-				((ppc_jit_entry_fn)(void *)fb.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)fb.code, regs);
 				s_xlfh_fx_aperture = false;
 				ool_far_ok &= (raw[PPCR_GPR(3) / 4] == want0 && raw[PPCR_GPR(5) / 4] == want1);
 			}
@@ -2353,7 +2358,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(6) / 4] = P; raw[PPCR_GPR(7) / 4] = P;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE;
-			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcb.code, regs);
 			const uint32_t want0 = ((uint32_t)host_of[F + 0] << 24) | ((uint32_t)host_of[F + 1] << 16) |
 			                       ((uint32_t)host_of[F + 2] << 8) | (uint32_t)host_of[F + 3];
 			const uint32_t want1 = ((uint32_t)host_of[F + 4] << 24) | ((uint32_t)host_of[F + 5] << 16) |
@@ -2367,14 +2372,14 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			counts(m0, f0, s0);
 			raw[PPCR_GPR(8) / 4] = 0; raw[PPCR_GPR(9) / 4] = 0; raw[PPCR_GPR(10) / 4] = 0;
 			raw[PPCR_PC / 4] = CODE;
-			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcb.code, regs);
 			counts(m1, f1, s1);
 			hc_ok &= (m1 == m0 && raw[PPCR_GPR(8) / 4] == want0 &&
 			          raw[PPCR_GPR(9) / 4] == want1 && raw[PPCR_GPR(10) / 4] == host_of[F + 8]);
 			/* DR=0 run -> flat page P */
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE & ~DR;
-			((ppc_jit_entry_fn)(void *)hcb.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcb.code, regs);
 			const uint32_t flat0 = ((uint32_t)host_of[P + 0] << 24) | ((uint32_t)host_of[P + 1] << 16) |
 			                       ((uint32_t)host_of[P + 2] << 8) | (uint32_t)host_of[P + 3];
 			hc_ok &= (raw[PPCR_GPR(8) / 4] == flat0 && raw[PPCR_GPR(10) / 4] == host_of[P + 8]);
@@ -2414,7 +2419,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			cap_ok &= ppc_jit_aarch64_compile(spc, ram, size, &capb) && capb.code != NULL;
 			ppc_jit_aarch64_xlate_done(spc, (spc & 0xfffff000u) | 1u);
 			if (!cap_ok) break;
-			((ppc_jit_entry_fn)(void *)capb.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)capb.code, regs);
 		}
 		cap_ok &= (s_xl_hot_cold_refused > ref0 && raw[PPCR_PC / 4] == 0u &&
 		           raw[PPCR_GPR(8) / 4] == host_of[F + ((n_ops - 1u) & 0xffu)]);
@@ -2464,7 +2469,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(4) / 4] = low_ea;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE;
-			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcs1b.code, regs);
 			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_f2);
 			/* DR=1 aperture miss on P >= LOW_END -> deferred legacy_body -> RMEMBASE -> P */
 			tlb_clear();
@@ -2472,7 +2477,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(4) / 4] = P;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE;
-			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcs1b.code, regs);
 			s_xlfh_fx_aperture = false;
 			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_p);
 			/* DR=0 on P -> deferred dr0c/keep -> RMEMBASE -> P */
@@ -2480,7 +2485,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			raw[PPCR_GPR(4) / 4] = P;
 			raw[PPCR_PC / 4] = CODE;
 			raw[PPCR_MSR / 4] = MSR_BASE & ~DR;
-			((ppc_jit_entry_fn)(void *)hcs1b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)hcs1b.code, regs);
 			hc_s1_ok &= (raw[PPCR_GPR(8) / 4] == want_p);
 		}
 		ns_s1_jit_mode = saved_s1_mode2;
@@ -2537,7 +2542,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			counts(m0, fi0, sl0);
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] RUNNING case=fast-tight/ea-wrap-cold\n");
 			fflush(stderr);
-			if (ew_ok) ((ppc_jit_entry_fn)(void *)ewb.code)(regs);
+			if (ew_ok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)ewb.code, regs);
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] DONE case=fast-tight/ea-wrap-cold\n");
 			counts(m1, fi1, sl1);
 			ew_ok &= (m1 == m0 && sl1 == sl0 && raw[PPCR_GPR(3) / 4] == want_wrap);
@@ -2675,7 +2680,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			if (blk_out) *blk_out = b;
 			uint64_t m0, fi0, sl0, m1, fi1, sl1;
 			counts(m0, fi0, sl0);
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			counts(m1, fi1, sl1);
 			out_miss = m1 - m0; out_slow = sl1 - sl0;
 			memcpy(out_regs, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
@@ -2854,7 +2859,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			out_saved_stores = s_xl_cold_flush_hot_stores_saved - saved0;
 			uint64_t m0, fi0, sl0, m1, fi1, sl1;
 			counts(m0, fi0, sl0);
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			counts(m1, fi1, sl1);
 			out_slow = sl1 - sl0;
 			memcpy(out_regs, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
@@ -3005,6 +3010,181 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=cold-flush/seq-fp-prealloc-slow-exit\n");
 			} else {
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=cold-flush/seq-fp-prealloc-slow-exit PASS\n");
+			}
+		}
+		/* Case 4 (#36 Item #9): 24-reg V8..V31 RA ABI check (callee-saved D8..D15
+		 * preservation once at the C->JIT boundary via ppc_jit_invoke, ZERO per-block
+		 * code-cache bloat) AND full 128-bit Q8..Q15 survival across XLATE TLB miss
+		 * (ns_xlate_jit_miss_stub) + cold-flush dirty_snap of V8..V15 on RO slow exit. */
+		if (jit_fp_vr_24reg_enabled()) {
+			struct InvokeBridge {
+				__attribute__((noinline)) static void run(ppc_jit_entry_fn fn, void *arg) {
+					ppc_jit_invoke(fn, arg);
+				}
+			};
+			auto call_check_d8_d15 = [](ppc_jit_entry_fn fn, void *arg, bool &d_ok) {
+				static const uint64_t d_in[8] = {
+					0x3ff1234567890008ull, 0x3ff1234567890009ull,
+					0x3ff123456789000aull, 0x3ff123456789000bull,
+					0x3ff123456789000cull, 0x3ff123456789000dull,
+					0x3ff123456789000eull, 0x3ff123456789000full,
+				};
+				uint64_t d_out[8] = {};
+				uint64_t d_save[8] = {};
+				typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
+				register ppc_jit_entry_fn x0_fn asm("x0") = fn;
+				register void *x1_arg asm("x1") = arg;
+				register bridge_fn_t x16_br asm("x16") = &InvokeBridge::run;
+				register const uint64_t *x9_in asm("x9") = d_in;
+				register uint64_t *x10_out asm("x10") = d_out;
+				register uint64_t *x11_save asm("x11") = d_save;
+				asm volatile(
+					"stp d8,  d9,  [%[sv], #0]\n"
+					"stp d10, d11, [%[sv], #16]\n"
+					"stp d12, d13, [%[sv], #32]\n"
+					"stp d14, d15, [%[sv], #48]\n"
+					"ldp d8,  d9,  [%[in], #0]\n"
+					"ldp d10, d11, [%[in], #16]\n"
+					"ldp d12, d13, [%[in], #32]\n"
+					"ldp d14, d15, [%[in], #48]\n"
+					"stp %[out], %[sv], [sp, #-16]!\n"
+					"blr %[br]\n"
+					"ldp %[out], %[sv], [sp], #16\n"
+					"stp d8,  d9,  [%[out], #0]\n"
+					"stp d10, d11, [%[out], #16]\n"
+					"stp d12, d13, [%[out], #32]\n"
+					"stp d14, d15, [%[out], #48]\n"
+					"ldp d8,  d9,  [%[sv], #0]\n"
+					"ldp d10, d11, [%[sv], #16]\n"
+					"ldp d12, d13, [%[sv], #32]\n"
+					"ldp d14, d15, [%[sv], #48]\n"
+					: "+r"(x0_fn), "+r"(x1_arg), [br] "+r"(x16_br), [in] "+r"(x9_in), [out] "+r"(x10_out), [sv] "+r"(x11_save)
+					:
+					: "x2","x3","x4","x5","x6","x7","x8","x12","x13","x14","x15","x17","x30",
+					  "v0","v1","v2","v3","v4","v5","v6","v7",
+					  "v16","v17","v18","v19","v20","v21","v22","v23",
+					  "v24","v25","v26","v27","v28","v29","v30","v31",
+					  "cc","memory"
+				);
+				d_ok = (memcmp(d_in, d_out, sizeof d_in) == 0);
+			};
+			/* Build a 22-VR block with distinct non-zero 128-bit lanes across V8..V29,
+			 * an XLATE TLB-miss load (ns_xlate_jit_miss_stub), and post-miss consumers. */
+			auto vspltisw = [](uint32_t vd, int simm5) {
+				return (4u << 26) | (vd << 21) | (((uint32_t)simm5 & 31u) << 16) | 908u;
+			};
+			auto vsldoi = [](uint32_t vd, uint32_t va, uint32_t vb, uint32_t sh) {
+				return (4u << 26) | (vd << 21) | (va << 16) | (vb << 11) | ((sh & 15u) << 6) | 44u;
+			};
+			uint32_t prog_24reg_miss[68];
+			size_t np = 0;
+			prog_24reg_miss[np++] = vspltisw(1, 3);
+			prog_24reg_miss[np++] = vspltisw(2, -5);
+			for (uint32_t v = 3; v <= 22; ++v)
+				prog_24reg_miss[np++] = vsldoi(v, v - 2, v - 1, (v & 7u) + 1u);
+			prog_24reg_miss[np++] = D(32, 3, 4, 0); /* lwz r3, 0(r4) -> XLATE TLB miss! */
+			for (uint32_t v = 1; v <= 22; ++v)
+				prog_24reg_miss[np++] = VX(128, 0, 0, v); /* vadduwm v0, v0, v */
+			uint32_t prog_24reg_slow[26];
+			size_t ns = 0;
+			prog_24reg_slow[ns++] = vspltisw(1, 7);
+			prog_24reg_slow[ns++] = vspltisw(2, -9);
+			for (uint32_t v = 3; v <= 22; ++v)
+				prog_24reg_slow[ns++] = vsldoi(v, v - 2, v - 1, (v & 7u) + 1u);
+			prog_24reg_slow[ns++] = D(37, 3, 4, 4); /* stwu r3, 4(r4) on RO -> slow exit stub! */
+
+			bool ok24 = true;
+			for (int kind = 0; kind < 2; ++kind) {
+				const uint32_t *insns = (kind == 0) ? prog_24reg_miss : prog_24reg_slow;
+				const size_t n_insns = (kind == 0) ? np : ns;
+				const bool ro_v = (kind == 1);
+				static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+				uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+				uint64_t sl_on = 0, sl_off = 0, sv_on = 0, sv_off = 0;
+				bool ok_off = run_cf_prog(insns, n_insns, P + 0x100u, MSR_BASE, ro_v, false, ro_v, 0, r_off, f_off, p_off, sl_off, sv_off);
+				/* Run arm=1 via inline-asm D8..D15 ABI check wrapper! */
+				seed_mem();
+				tlb_clear();
+				s_xlfh_fx_page[0] = P; s_xlfh_fx_page[1] = P2;
+				s_xlfh_fx_frame[0] = host_of + F; s_xlfh_fx_frame[1] = host_of + F2;
+				s_xlfh_fx_readonly = ro_v;
+				if (ro_v) {
+					fill_entry(P, MSR_BASE, F, false);
+					fill_entry(P2, MSR_BASE, F2, false);
+				}
+				for (size_t i = 0; i < n_insns; ++i) put(CODE + (uint32_t)i * 4u, insns[i]);
+				put(CODE + (uint32_t)n_insns * 4u, 0x48000000u | 0x100u);
+				ppc_jit_aarch64_flush();
+				memset(raw, 0, PPCR_MSR);
+				raw[PPCR_GPR(3) / 4] = 0x12345678u;
+				raw[PPCR_GPR(4) / 4] = P + 0x100u;
+				raw[PPCR_GPR(5) / 4] = 0u;
+				raw[PPCR_GPR(10) / 4] = 0x00100000u;
+				raw[PPCR_FPR(1) / 4] = 0x3ff80000u;
+				raw[PPCR_FPR(5) / 4] = 0x40240000u; raw[PPCR_FPR(5) / 4 + 1] = 0x11223344u;
+				raw[PPCR_FPR(6) / 4] = 0x40340000u; raw[PPCR_FPR(6) / 4 + 1] = 0x55667788u;
+				for (int w = 0; w < 4; ++w)
+					raw[PPCR_VR(1) / 4 + w] = 0x01020304u * (uint32_t)(w + 1);
+				raw[PPCR_PC / 4] = CODE;
+				raw[PPCR_MSR / 4] = MSR_BASE;
+				ns_xlate_armed = 1; s_xl_fast_hit = 1; s_xlfh_test_drop = -1; s_xl_cold_flush = 1;
+				ppc_jit_block b = {};
+				ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+				bool ok_on = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+				bool d_ok = false;
+				uint64_t m0, fi0, sl0, m1, fi1, sl1;
+				counts(m0, fi0, sl0);
+				if (ok_on) call_check_d8_d15((ppc_jit_entry_fn)(void *)b.code, regs, d_ok);
+				counts(m1, fi1, sl1);
+				sl_on = sl1 - sl0;
+				memcpy(r_on, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
+				memcpy(f_on, host_of + F, 4096);
+				memcpy(p_on, host_of + P, 4096);
+				if (!ok_off || !ok_on || !d_ok || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0 ||
+				    sl_on != (uint64_t)(ro_v ? 1 : 0) || (kind == 0 && (m1 - m0) < 1)) {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg subcase %d FAIL ok=%d/%d d_ok=%d eq=%d sl=%llu miss=%llu\n",
+					        kind, (int)ok_off, (int)ok_on, (int)d_ok,
+					        memcmp(r_on, r_off, sizeof r_on) == 0 ? 1 : 0,
+					        (unsigned long long)sl_on, (unsigned long long)(m1 - m0));
+					ok24 = false;
+				}
+			}
+			/* Zero per-block code-cache bloat check (#36 Item #9): an integer-only
+			 * block must emit identical size with 24reg=1 vs 24reg=0 (0 STP/LDP D8..D15
+			 * inside compiled blocks; D8..D15 are saved once at C->JIT via ppc_jit_invoke). */
+			{
+				const int saved_24 = s_jit_fp_vr_24reg;
+				put(CODE, 0x38630001u); /* addi r3, r3, 1 */
+				put(CODE + 4u, 0x48000000u | 0x100u);
+				ppc_jit_block b24_on = {}, b24_off = {};
+				s_jit_fp_vr_24reg = 1;
+				ppc_jit_aarch64_flush();
+				bool c_on = ppc_jit_aarch64_compile(CODE, ram, size, &b24_on) && b24_on.code;
+				bool has_d8_save = false;
+				if (c_on) {
+					for (size_t wi = 0; wi < b24_on.code_size / 4; ++wi) {
+						const uint32_t w = b24_on.code[wi];
+						if (w == 0x6DBF27E8u || w == 0x6CC127E8u) has_d8_save = true;
+					}
+				}
+				s_jit_fp_vr_24reg = 0;
+				ppc_jit_aarch64_flush();
+				bool c_off = ppc_jit_aarch64_compile(CODE, ram, size, &b24_off) && b24_off.code;
+				s_jit_fp_vr_24reg = saved_24;
+				ppc_jit_aarch64_flush();
+				if (!c_on || !c_off || has_d8_save || b24_on.code_size != b24_off.code_size) {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg zero-bloat FAIL on=%zu off=%zu d8=%d\n",
+					        b24_on.code_size, b24_off.code_size, (int)has_d8_save);
+					ok24 = false;
+				}
+			}
+			if (!ok24) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=24reg/d8-d15-abi-and-xlate-miss\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=24reg/d8-d15-abi-and-xlate-miss PASS\n");
 			}
 		}
 		s_xl_cold_flush_mutant = old_cf_mut;

@@ -32922,7 +32922,7 @@ static void ns_icount_verify_dispatch(ppc_jit_entry_fn fn, powerpc_registers *r,
 	ns_icount_rt *s = ns_icount_state();
 	static uint64_t seen = 0;
 	if ((++seen % s->v_stride) != 0 || (s->v_budget && s->v_checked >= s->v_budget)) {
-		fn((void *)r);
+		ppc_jit_invoke(fn, (void *)r);
 		return;
 	}
 	s->v_eligible++;
@@ -32930,21 +32930,21 @@ static void ns_icount_verify_dispatch(ppc_jit_entry_fn fn, powerpc_registers *r,
 	if (ns_m18_vm_shadow_active_flag != 0 || n_insns <= 0 ||
 	    n_insns > (int)PPC_JIT_AARCH64_MAX_BLOCK_INSNS) {
 		s->v_skip_scope++;
-		fn((void *)r);
+		ppc_jit_invoke(fn, (void *)r);
 		return;
 	}
 	for (int k = 0; k < n_insns; k++) {
 		int w;
 		if (!ns_icount_replay_safe_op(vm_read_memory_4(start + 4u * (uint32)k), &w)) {
 			s->v_skip_words++;
-			fn((void *)r);
+			ppc_jit_invoke(fn, (void *)r);
 			return;
 		}
 	}
 	static powerpc_registers pre, post;   /* CPU thread only; ~1.3 KiB each, kept off the stack */
 	memcpy(&pre, r, sizeof pre);
 	const uint64_t t0 = s->total;
-	fn((void *)r);
+	ppc_jit_invoke(fn, (void *)r);
 	const uint64_t jit_n = s->total - t0;
 	memcpy(&post, r, sizeof post);
 	ns_icount_regs_restore(r, &pre);
@@ -41405,14 +41405,14 @@ void powerpc_cpu::execute(uint32 entry)
 							jit_profile_counts[jit_block_start_pc]++;
 							jit_profile_total++;
 							uint64_t t0 = jit_profile_now();
-							fn((void*)regs_ptr());
+							ppc_jit_invoke(fn, (void*)regs_ptr());
 							jit_profile_time[jit_block_start_pc] += jit_profile_now() - t0;
 						} else if (__builtin_expect(ns_icount_verify(), false)) {
 							/* #1951 NS_ICOUNT_EXACT=verify (sampled; see ns_icount_verify_dispatch) */
 							ns_icount_verify_dispatch(fn, regs_ptr(), (uint32)jit_block_start_pc,
 								[this](uint32 op, uint32 ipc) { pc() = ipc; decode(op)->execute(this, op); });
 						} else {
-							fn((void*)regs_ptr());
+							ppc_jit_invoke(fn, (void*)regs_ptr());
 						}
 						wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);
 						if (__builtin_expect(chain_log_enabled && jit_block_start_pc == 0x50132ec8, false)) {
@@ -41700,7 +41700,7 @@ void powerpc_cpu::execute(uint32 entry)
 							ns_icount_verify_dispatch(fn, regs_ptr(), (uint32)jit_block_start_pc,
 								[this](uint32 op, uint32 ipc) { pc() = ipc; decode(op)->execute(this, op); });
 						else
-							fn((void*)regs_ptr());
+							ppc_jit_invoke(fn, (void*)regs_ptr());
 						wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);
 					ns_dispatch_observe_settle_cold();
 					return true;
@@ -42012,7 +42012,7 @@ void powerpc_cpu::execute(uint32 entry)
 					if (__builtin_expect(jit_block_start_pc == 0x500f4e40u ||
 					                     jit_block_start_pc == 0x500f4f44u, false))
 					ns_nk_copy_entry_audit(regs_ptr(), jit_block_start_pc);
-					fn((void*)regs_ptr());
+					ppc_jit_invoke(fn, (void*)regs_ptr());
 				  pdi_jit_post:
 					/* Publication runs inside generated code.  Flushing there would unmap
 					 * the instructions whose epilogue still has to return; this is the
@@ -42434,7 +42434,7 @@ void powerpc_cpu::execute(uint32 entry)
 						if (__builtin_expect(jit_block_start_pc == 0x500f4e40u ||
 						                     jit_block_start_pc == 0x500f4f44u, false))
 						ns_nk_copy_entry_audit(regs_ptr(), jit_block_start_pc);
-						fn((void*)regs_ptr());
+						ppc_jit_invoke(fn, (void*)regs_ptr());
 						goto pdi_jit_post;
 					}
 					/* Region profiling: JIT dispatch could not handle this PC (typically

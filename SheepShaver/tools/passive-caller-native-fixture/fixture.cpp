@@ -53,7 +53,7 @@ static void seed(powerpc_registers &r) {
 }
 static void execute(const ppc_jit_block &b,powerpc_registers &r) {
     GuestDataMmuCpuExecutionScope actual_scope((const void*)0x51,&r);errno=ERANGE;
-    ((ppc_jit_entry_fn)(void*)b.code)(&r);CHECK(errno==ERANGE);
+    ppc_jit_invoke((ppc_jit_entry_fn)(void*)b.code, &r);CHECK(errno==ERANGE);
 }
 static void dump(const char *name,const std::vector<Edge> &v) {
     for(const auto &e:v)printf("{\"owner\":\"FIXTURE\",\"cell\":\"%s\",\"site\":%u,\"opcode\":%u,\"old_lr\":%u,\"target\":%u,\"taken\":%d,\"pc_published\":%d,\"lr\":%u,\"ctr\":%u,\"cr\":%u}\n",name,e.site,e.op,e.old_lr,e.target,e.taken,e.published,e.lr,e.ctr,e.cr);

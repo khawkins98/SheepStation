@@ -281,7 +281,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_LR / 4] = f.ctr ? LR0 : target;
 			raw[PPCR_CTR / 4] = f.ctr ? target : f.dnz ? (taken ? 5u : 1u) : 0x9abcdef0u;
 			raw[PPCR_SPCFLAGS / 4] = flags;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			const uint32_t r4 = raw[PPCR_GPR(4) / 4], pc = raw[PPCR_PC / 4], r24 = raw[PPCR_GPR(24) / 4];
 			if (r24 != R24 + 2u) return OTHER;   /* the source's r24 update must be in the file */
@@ -326,7 +326,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			ok = ok && check(compile(T, tgt) && compile(S, plain), "dispatch-eq-compile");
 			s_ilk_arena_enabled = 1;
 			ok = ok && check(run(plain, T, 0) == MISS, "dispatch-eq-miss");
-			((ppc_jit_entry_fn)(void *)tgt.code)(regs);   /* the dispatcher's call of T */
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);   /* the dispatcher's call of T */
 			bool same = memcmp(hit_regs, raw, sizeof hit_regs) == 0;
 			if (!same)
 				for (unsigned w = 0; w < PPCR_SPCFLAGS / 4; ++w)
@@ -377,7 +377,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_GPR(24) / 4] = R24;
 					raw[PPCR_CR / 4] = f.cond ? f.cr_t : 0; raw[PPCR_LR / 4] = LR0; raw[PPCR_CTR / 4] = T | 2u;
 					raw[PPCR_SPCFLAGS / 4] = 0;
-					((ppc_jit_entry_fn)(void *)src.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					ok = ok && check(moved(c, -1) && raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == T,
 					                 "bcctr-hit-publishes-masked-pc");
@@ -520,7 +520,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		require(compile(T, tgt) && compile(S_RAM, src) && s_ilk_arena_sites_bclr == sites0, "ram-source-no-arena-site");
 		const Counts c = snap();
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S_RAM; raw[PPCR_LR / 4] = T; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)src.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		require(raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == T && unchanged(c), "ram-source-takes-todays-exit");
 		if (ok) fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] ram source PASS\n");
@@ -536,7 +536,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	auto entry = [&](const ppc_jit_block &b, uint32_t r24, bool dispatch) {
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_CR / 4] = 0;
 		raw[PPCR_GPR(24) / 4] = r24; raw[PPCR_LR / 4] = T; raw[PPCR_CTR / 4] = T; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)b.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 		if (r4 == 1 && npc == W) return HIT;
@@ -724,7 +724,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		ppc_jit_block chain = {}, tgt = {};
 		require(compile(T, tgt) && compile(SC, chain), "clock-chain-compile");
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = SC; raw[PPCR_GPR(24) / 4] = P; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)chain.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)chain.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		require(raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W, "clock-chain-ran-target");
 		require(fires() == 0 && bit(), "clock-chain-no-fire-bit-kept");
@@ -843,7 +843,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_GPR(24) / 4] = 0x1000u; raw[PPCR_GPR(27) / 4] = 0x2000u;
 			raw[PPCR_GPR(29) / 4] = 0x3000u; raw[PPCR_GPR(3) / 4] = 0x4000u;
 			raw[PPCR_GPR(4) / 4] = 0x5000u; raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
-			((ppc_jit_entry_fn)(void *)ba.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ba.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			require(raw[PPCR_GPR(5) / 4] == 1u && raw[PPCR_PC / 4] == W &&
 			        raw[PPCR_GPR(24) / 4] == 0x1002u && raw[PPCR_GPR(27) / 4] == 0x2003u &&
@@ -1127,7 +1127,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(24) / 4] = 0x100u;
 			raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_CR / 4] = 0; raw[PPCR_LR / 4] = 0;
 			raw[PPCR_SPCFLAGS / 4] = 0;
-			((ppc_jit_entry_fn)(void *)bf.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)bf.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 7u &&
 			        raw[PPCR_GPR(24) / 4] == 0x102u && raw[PPCR_LR / 4] == T,
@@ -1143,7 +1143,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				require(compile(T, bt) && compile(SF, bf), "lr-fwd-stale-bclr-compile");
 				raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(5) / 4] = 0;
 				raw[PPCR_CR / 4] = 0; raw[PPCR_LR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
-				((ppc_jit_entry_fn)(void *)bf.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bf.code, regs);
 				raw[PPCR_SPCFLAGS / 4] = saved_flags;
 				require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 7u &&
 				        raw[PPCR_GPR(29) / 4] == T + 4u && raw[PPCR_LR / 4] == T,
@@ -1168,7 +1168,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				}
 				raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(24) / 4] = 0x200u;
 				raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_LR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
-				((ppc_jit_entry_fn)(void *)bg.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bg.code, regs);
 				raw[PPCR_SPCFLAGS / 4] = saved_flags;
 				require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 9u &&
 				        raw[PPCR_GPR(24) / 4] == 0x202u && raw[PPCR_LR / 4] == T,

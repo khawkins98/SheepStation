@@ -449,7 +449,7 @@ cf_on = re.search(r'\[JIT-XLFH-SELFTEST\] cold_flush armed=(\d+) sites=(\d+) hot
 assert cf_on and cf_on.group(1) == '1' and int(cf_on.group(2)) > 0 and int(cf_on.group(3)) > 0 and \
     int(cf_on.group(4)) > 0 and int(cf_on.group(5)) > 0, (cf_on and cf_on.groups())
 for c in ('cold-flush/dirty-gpr-fpr-vr-slow-exit', 'cold-flush/stvx-dirty-vr-keep',
-          'cold-flush/seq-fp-prealloc-slow-exit'):
+          'cold-flush/seq-fp-prealloc-slow-exit', '24reg/d8-d15-abi-and-xlate-miss'):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
 rc_cf_off, text_cf_off = run({'NS_JIT_XLATE_COLD_FLUSH': '0'})
 (out / 'cold-flush-off.log').write_text(text_cf_off)

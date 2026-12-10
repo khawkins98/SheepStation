@@ -152,6 +152,38 @@ bool ppc_jit_aarch64_is_compilable(uint32_t pc);
 
 typedef void (*ppc_jit_entry_fn)(void *regs);
 
+/* C->JIT entry boundary helper (#36 Item #9):
+ * Compiled JIT blocks allocate the full unified 24-register FP/VR pool
+ * (V8..V31) without emitting per-block prologue/epilogue STP/LDP D8..D15
+ * (~10.8% code-cache bloat). Listing v8..v15 in the asm clobber set tells
+ * the C++ compiler to preserve AAPCS64 callee-saved D8..D15 ONCE in the
+ * enclosing C function's prologue/epilogue, adding zero instructions to
+ * compiled JIT blocks and zero instructions to the inner dispatch loop.
+ * Every C->JIT invocation must go through ppc_jit_invoke(). */
+static __attribute__((always_inline)) inline void
+ppc_jit_invoke(ppc_jit_entry_fn fn, void *regs)
+{
+#if defined(__aarch64__)
+	register void *x0_regs __asm__("x0") = regs;
+	register ppc_jit_entry_fn x16_fn __asm__("x16") = fn;
+	__asm__ __volatile__(
+		"blr %[fn]\n"
+		: [regs] "+r"(x0_regs), [fn] "+r"(x16_fn)
+		:
+		: "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+		  "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+		  "x17", "x30",
+		  "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+		  "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
+		  "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+		  "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+		  "cc", "memory"
+	);
+#else
+	fn(regs);
+#endif
+}
+
 /* Dispatch fast path: return the native entry point for an already-compiled
  * complete block, or NULL.  Hash lookup only — never compiles. */
 ppc_jit_entry_fn ppc_jit_aarch64_lookup_fast(uint32_t pc);

@@ -659,7 +659,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				fprintf(stderr, "[JIT-EA-WRAP] FAIL case=%s reason=compile_failed\n", c.name);
 				return false;
 			}
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		}
 
 		bool ok = true;
@@ -1015,7 +1015,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 
 				uint64_t c0[4] = {}, c1[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				if (c1[0] != c0[0] || c1[1] != c0[1] || c1[3] != c0[3])
 					fail_lx("nb_sweep", "unexpected_tlb_miss_or_slow");
@@ -1068,7 +1068,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				exp_gpr[13] = exp_gpr[13] + 1u;
 				uint64_t c0[4] = {}, c1[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				if (c1[0] != c0[0] || c1[3] != c0[3] || raw[PPCR_PC / 4] != LCODE + 8u)
 					fail_lx(wc.name, "load_counts_or_pc");
@@ -1103,7 +1103,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				}
 				uint64_t c0[4] = {}, c1[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				if (c1[0] != c0[0] || c1[3] != c0[3] || raw[PPCR_PC / 4] != LCODE + 8u)
 					fail_lx(wc.name, "store_counts_or_pc");
@@ -1130,14 +1130,14 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				raw[PPCR_PC / 4] = LCODE;
 				uint64_t c0[4] = {}, c1[4] = {}, c2[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				if (c1[0] - c0[0] != 1u || c1[1] - c0[1] != 1u || c1[3] != c0[3] ||
 				    raw[PPCR_PC / 4] != LCODE + 8u || raw[PPCR_GPR(5) / 4] != 17u)
 					fail_lx("cold_fill", "bad_counts_or_pc");
 				/* Refill-hit on exact same block */
 				raw[PPCR_PC / 4] = LCODE;
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c2);
 				if (c2[0] != c1[0] || c2[1] != c1[1] || c2[3] != c1[3] ||
 				    raw[PPCR_GPR(5) / 4] != 24u)
@@ -1146,7 +1146,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				raw[PPCR_MSR / 4] = 0x4030u;
 				raw[PPCR_PC / 4] = LCODE;
 				uint64_t c3[4] = {};
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c3);
 				if (c3[0] - c2[0] != 1u || c3[1] - c2[1] != 1u || c3[3] != c2[3] ||
 				    raw[PPCR_GPR(5) / 4] != 31u)
@@ -1173,7 +1173,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				raw[PPCR_XER / 4] = 16u << 24;
 				raw[PPCR_MSR / 4] = 0x30u;
 				raw[PPCR_PC / 4] = LCODE;
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				auto be32 = [&](uint32_t o) {
 					return ((uint32_t)LF1[o] << 24) | ((uint32_t)LF1[o+1] << 16) |
 					       ((uint32_t)LF1[o+2] << 8) | LF1[o+3];
@@ -1209,7 +1209,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				raw[PPCR_PC / 4] = LCODE;
 				uint64_t c0[4] = {}, c1[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				s_lswx_fx.unmapped = false;
 				if (c1[0] != c0[0] || c1[3] != c0[3] ||
@@ -1277,7 +1277,7 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 					ns_xlate_armed = 0u;
 				uint64_t c0[4] = {}, c1[4] = {};
 				ns_xlate_jit_test_counts(c0);
-				((ppc_jit_entry_fn)(void *)blk.code)(regs);
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
 				ns_xlate_jit_test_counts(c1);
 				ns_xlate_armed = 1u;
 				s_lswx_fx.readonly = s_lswx_fx.unmapped = s_lswx_fx.aperture = false;

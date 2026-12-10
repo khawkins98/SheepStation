@@ -217,7 +217,7 @@ int main(int argc,char **argv){
         ns_chain::Core chain,mutant;begin_candidate(chain,mutant,dir);
         unsigned char before[sizeof(powerpc_registers)];memcpy(before,&cpu.r,sizeof before);
         note("ENTER_NATIVE",E1);errno=ERANGE;
-        ((ppc_jit_entry_fn)(void*)b[3].code)(&cpu.r);CHECK(errno==ERANGE);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void*)b[3].code, &cpu.r);CHECK(errno==ERANGE);
         CHECK(writer_reads==3&&cpu.r.sdr1==0xfe0001f&&cpu.r.pc==W+4);
         unsigned char after[sizeof(powerpc_registers)];memcpy(after,&cpu.r,sizeof after);
         memcpy(after+offsetof(powerpc_registers,pc),before+offsetof(powerpc_registers,pc),4);
@@ -235,7 +235,7 @@ int main(int argc,char **argv){
     std::string dir=std::string(argv[1])+"/"+cell;CHECK(mkdir(dir.c_str(),0700)==0);
     ledger.open(dir+"/ledger.jsonl");seed(cpu.r);ns_passive_caller::Core control;active_core=&control;CHECK(control.configure("1",nonce));
     ns_chain::Core chain_control,mutant_control;begin_candidate(chain_control,mutant_control,dir);
-    note("ENTER_NATIVE",E1);((ppc_jit_entry_fn)(void*)b[3].code)(&cpu.r);
+    note("ENTER_NATIVE",E1);ppc_jit_invoke((ppc_jit_entry_fn)(void*)b[3].code, &cpu.r);
     CHECK(cpu.r.pc==OUTER&&writer_reads==0&&ordinal==3);
     note("POLL_REFUSED_DRAIN",cpu.r.pc);end_candidate(dir);CHECK(strcmp(chain_control.verdict(),"REFUSED_COVERAGE")==0);ledger.close();
     std::ofstream packet(dir+"/old-packet.jsonl");CHECK(control.finish(packet_sink,&packet));

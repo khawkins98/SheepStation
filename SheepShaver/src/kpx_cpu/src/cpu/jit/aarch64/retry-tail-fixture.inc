@@ -23,11 +23,11 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
         auto *raw=(uint32_t*)(void*)regs;raw[PPCR_PC/4]=caller;
         const uint64_t call_total=ns_icount_state()->total;
         const uint64_t call_lane=ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT];
-        ((ppc_jit_entry_fn)(void*)c.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)c.code, regs);
         const uint64_t first_charge=ns_icount_state()->total-call_total;
         if(jit_retry_tail_enabled && !require(raw[PPCR_PC/4]==pc &&
             (!ns_icount_armed() || first_charge==1),"caller-dispatch-single-charge"))return false;
-        if(raw[PPCR_PC/4]==pc)((ppc_jit_entry_fn)(void*)a.code)(regs);
+        if(raw[PPCR_PC/4]==pc)ppc_jit_invoke((ppc_jit_entry_fn)(void *)a.code, regs);
         const uint64_t total_charge=ns_icount_state()->total-call_total;
         const uint64_t lane_charge=ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT]-call_lane;
         if(!require(!ns_icount_armed() || (total_charge==1+jit_retry_tail_shape[i].n && lane_charge==total_charge),"caller-plus-owner-exact-charge"))return false;
@@ -44,7 +44,7 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
             auto *dynamic=(uint32_t*)(void*)regs;
             dynamic[PPCR_PC/4]=pc;dynamic[PPCR_GPR(17)/4]=0x12345678u^cycle;
             dynamic[PPCR_GPR(25)/4]=0x00f15af0u;
-            ((ppc_jit_entry_fn)(void*)b.code)(regs);
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
             a=b;
         }
         clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cpu_after);
@@ -79,7 +79,7 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
             put(pc+4u,0x4e800020u); // Stop before a later original leader overwrites r28.
             if(!compile(pc,b))return false;
             auto *changed=(uint32_t*)(void*)regs;changed[PPCR_GPR(28)/4]=0;changed[PPCR_PC/4]=pc;
-            ((ppc_jit_entry_fn)(void*)b.code)(regs);
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
             if(!require(b.code!=a.code&&changed[PPCR_GPR(28)/4]==77,"changed-word-native-effect"))return false;
             seed();if(!compile(pc,a))return false;
             {jit_chain_owner_compile_scope owner(pc,a.code);if(!record_chain_site(pc+0x100u,a.code))return false;}
@@ -135,7 +135,7 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
         for(unsigned i=0;i<jit_retry_tail_count;++i) {
             if(!compile(jit_retry_tail_shape[i].pc,last[i]))return false;
             auto *raw=(uint32_t*)(void*)regs;raw[PPCR_PC/4]=jit_retry_tail_shape[i].pc;
-            ((ppc_jit_entry_fn)(void*)last[i].code)(regs);
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)last[i].code, regs);
         }
         // Stale-context refusal followed by a genuine fresh constructor.
         if(jit_retry_tail_enabled)for(auto &v:jit_retry_tail)v.context.generation^=1;
@@ -188,7 +188,7 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
     if(!require(incoming,"outside-positive-chain"))return false;
     auto *outside=(uint32_t*)(void*)regs;
     outside[PPCR_PC/4]=ordinary_caller;outside[PPCR_LR/4]=0x00f15af0u;outside[PPCR_GPR(27)/4]=0;
-    ((ppc_jit_entry_fn)(void*)caller_block.code)(regs);
+    ppc_jit_invoke((ppc_jit_entry_fn)(void *)caller_block.code, regs);
     if(!require(outside[PPCR_GPR(27)/4]==91 && outside[PPCR_PC/4]==0x00f15af0u,"outside-native-direct-chain"))return false;
     ppc_jit_invalidation_effect ordinary_effect={};
     ppc_jit_aarch64_invalidate_range_profiled(ordinary,ordinary+8,&ordinary_effect);
@@ -196,7 +196,7 @@ bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_regi
     put(ordinary,0x3b60006du); // changed li r27,109 must reach the actual CPU
     if(!require(compile(ordinary,replacement)&&replacement.code!=target.code,"outside-fresh-body"))return false;
     outside[PPCR_PC/4]=ordinary_caller;outside[PPCR_GPR(27)/4]=0;
-    ((ppc_jit_entry_fn)(void*)caller_block.code)(regs);
+    ppc_jit_invoke((ppc_jit_entry_fn)(void *)caller_block.code, regs);
     if(!require(outside[PPCR_GPR(27)/4]==109 && outside[PPCR_PC/4]==0x00f15af0u,"outside-repatched-native-effect"))return false;
     fprintf(stderr,"[JIT-RETRY-TAIL-OUTSIDE] PASS native-chain restored changed-target\n");
     seed();for(unsigned i=0;i<jit_retry_tail_count;++i)if(!compile(jit_retry_tail_shape[i].pc,last[i]))return false;

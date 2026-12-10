@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify unified V16..V31 FP/VR register allocation, direct NEON ops, UMAXV/UMINV CR6, eviction, coherence, and rollback."""
+"""Verify 24-reg unified V8..V31 FP/VR register allocation, direct NEON ops, UMAXV/UMINV CR6, Q8..Q15 C-call survival, eviction, coherence, and rollback."""
 
 import argparse
 import os
@@ -286,20 +286,32 @@ def main():
         vxor(0, 0, 15),
     ]
 
-    # 2. Pure 16-VR capacity + 18-VR eviction stress block
+    # 2. Pure 16-VR / 24-VR capacity + 26-VR eviction stress blocks
     words_18vr = [
         *[vspltisw(v, (v % 31) - 15) for v in range(1, 19)],
         *[vadduwm(v, v, (v % 18) + 1) for v in range(1, 19)],
         *[vsubuwm(0, 0, v) for v in range(1, 19)],
     ]
-    # 14-VR pure block: fits with 0 mid-block spills in 16-reg unified pool, spills in 8-reg split pool
+    # 14-VR pure block: fits with 0 mid-block spills in 16/24-reg unified pool, spills in 8-reg split pool
     words_14vr = [
         *[vspltisw(v, v - 7) for v in range(1, 15)],
         *[vadduwm(v, v, ((v + 2) % 14) + 1) for v in range(1, 15)],
         *[vadduwm(v, v, ((v + 5) % 14) + 1) for v in range(1, 15)],
     ]
+    # 22-VR pure block: fits with 0 mid-block spills in 24-reg V8..V31 pool, spills in 16-reg V16..V31 rollback
+    words_22vr = [
+        *[vspltisw(v, (v % 31) - 15) for v in range(1, 23)],
+        *[vadduwm(v, v, ((v + 3) % 22) + 1) for v in range(1, 23)],
+        *[vadduwm(v, v, ((v + 7) % 22) + 1) for v in range(1, 23)],
+    ]
+    # 26-VR eviction stress block (> 24 unified slots)
+    words_26vr = [
+        *[vspltisw(v, (v % 31) - 15) for v in range(1, 27)],
+        *[vadduwm(v, v, (v % 26) + 1) for v in range(1, 27)],
+        *[vsubuwm(0, 0, v) for v in range(1, 27)],
+    ]
 
-    # 3. Pure 14-FPR block: fits with 0 mid-block spills in 16-reg unified pool, spills in 8-reg split pool
+    # 3. Pure 14-FPR and 22-FPR capacity blocks
     words_14fpr = [
         0x38610200,                     # addi r3, r1, 0x200
         # Write 14 distinct IEEE doubles into [r3 + 8*i] via integer stores
@@ -312,6 +324,40 @@ def main():
         *[lfd(i + 1, i * 8, 3) for i in range(14)],
         *[fadd(i + 1, i + 1, ((i + 1) % 14) + 1) for i in range(14)],
         *[fmadd(i + 1, i + 1, ((i + 3) % 14) + 1, ((i + 7) % 14) + 1) for i in range(14)],
+    ]
+    words_22fpr = [
+        0x38610200,                     # addi r3, r1, 0x200
+        *[w for i in range(22) for w in (
+            0x3C803FF0 + i,
+            0x90830000 + i * 8,
+            0x38A00000,
+            0x90A30004 + i * 8,
+        )],
+        *[lfd(i + 1, i * 8, 3) for i in range(22)],
+        *[fadd(i + 1, i + 1, ((i + 1) % 22) + 1) for i in range(22)],
+        *[fmadd(i + 1, i + 1, ((i + 5) % 22) + 1, ((i + 11) % 22) + 1) for i in range(22)],
+    ]
+
+    # 3b. Q8..Q15 upper-64-bit survival across scalar FP slow C trampoline (ns_jit_fp_slow_tramp):
+    #     20 live VRs occupy V8..V27 with distinct non-zero 128-bit lanes (via vsldoi),
+    #     then fadd(subnormal + NaN/Inf) calls ns_jit_fp_slow_tramp, then all 20 VRs are consumed.
+    words_q8_fp_slow = [
+        0x38610300,                     # addi r3, r1, 0x300
+        0x3C807FF8, 0x90830000,         # lis r4, 0x7ff8 (QNaN high); stw r4, 0(r3)
+        0x38A00001, 0x90A30004,         # li  r5, 1; stw r5, 4(r3)
+        0x3C800000, 0x90830008,         # lis r4, 0x0000 (subnormal high); stw r4, 8(r3)
+        0x38A00007, 0x90A3000C,         # li  r5, 7; stw r5, 12(r3)
+        lfd(1, 0, 3),
+        lfd(2, 8, 3),
+        vspltisw(1, 3),
+        vspltisw(2, -5),
+        *[vsldoi(v, v - 2, v - 1, (v % 7) + 1) for v in range(3, 21)],
+        # Trigger ns_jit_fp_slow_tramp twice (NaN and subnormal) while v1..v20 live in V8..V27!
+        fadd(3, 1, 2),
+        fadd(4, 2, 2),
+        # Consume all 20 VRs (all 128 bits, including upper 64 bits of Q8..Q15!)
+        *[vadduwm(0, 0, v) for v in range(1, 21)],
+        *[vxor(21, 21, v) for v in range(1, 21)],
     ]
 
     # 4. Mixed scalar FP + AltiVec block (10 FPRs + 10 VRs = 20 live > 16 unified slots)
@@ -357,24 +403,32 @@ def main():
         home = Path(d) / "home"
         home.mkdir()
 
-        # Test 1: main coherence + rollback matrix
+        # Test 1: main coherence + rollback matrix (24-reg default, 16-reg rollback, split rollback, VR_RA=0)
         interp_log = run_prog(binary, prefs, home, words, route="interp")
         on_log = run_prog(binary, prefs, home, words, route="jit",
                           extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_VR_RA": "1"})
+        u16_log = run_prog(binary, prefs, home, words, route="jit",
+                           extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_VR_RA": "1",
+                                      "NS_JIT_FP_VR_24REG": "0"})
         split_log = run_prog(binary, prefs, home, words, route="jit",
                              extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_VR_RA": "1",
                                         "NS_JIT_FP_VR_UNIFIED": "0"})
         off_log = run_prog(binary, prefs, home, words, route="jit",
                            extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_VR_RA": "0"})
 
-        assert "[JIT-VR-RA] enabled=1 regs=v16..v31 unified=1" in on_log, on_log
+        assert "[JIT-FP-VR-24REG] enabled=1 pool=v8..v31(24)" in on_log, on_log
+        assert "[JIT-FP-VR-24REG] enabled=0 pool=v16..v31(16)" in u16_log, u16_log
+        assert "[JIT-VR-RA] enabled=1 regs=v8..v31 unified=1" in on_log, on_log
+        assert "[JIT-VR-RA] enabled=1 regs=v16..v31 unified=1" in u16_log, u16_log
         assert "[JIT-VR-RA] enabled=1 regs=v24..v31 unified=0" in split_log, split_log
-        assert "[JIT-VR-RA] enabled=0 regs=v16..v31 unified=1" in off_log, off_log
-        assert "[JIT-FP-VR-RA] unified=1 pool=v16..v31(16)" in on_log, on_log
+        assert "[JIT-VR-RA] enabled=0 regs=v8..v31 unified=1" in off_log, off_log
+        assert "[JIT-FP-VR-RA] unified=1 pool=v8..v31(24)" in on_log, on_log
+        assert "[JIT-FP-VR-RA] unified=1 pool=v16..v31(16)" in u16_log, u16_log
         assert "[JIT-FP-VR-RA] unified=0 pool=fp:v16..v23(8),vr:v24..v31(8)" in split_log, split_log
 
         r_interp = parse_regdump(interp_log)
-        check_parity(r_interp, parse_regdump(on_log), "main-unified")
+        check_parity(r_interp, parse_regdump(on_log), "main-24reg")
+        check_parity(r_interp, parse_regdump(u16_log), "main-16reg")
         check_parity(r_interp, parse_regdump(split_log), "main-split")
         check_parity(r_interp, parse_regdump(off_log), "main-off")
 
@@ -405,12 +459,34 @@ def main():
         if u14_orrs != 0:
             raise AssertionError(f"expected 0 ORR.16B scratch copies in 14-VR ALU block, got {u14_orrs}")
 
-        # Test 2b: 18-VR eviction parity
+        # Test 2b: 18-VR + 26-VR eviction parity
         i18 = parse_regdump(run_prog(binary, prefs, home, words_18vr, route="interp"))
         u18 = parse_regdump(run_prog(binary, prefs, home, words_18vr, route="jit"))
         check_parity(i18, u18, "18vr-evict")
+        i26 = parse_regdump(run_prog(binary, prefs, home, words_26vr, route="interp"))
+        u26 = parse_regdump(run_prog(binary, prefs, home, words_26vr, route="jit"))
+        check_parity(i26, u26, "26vr-evict")
 
-        # Test 3: Pure 14-FPR capacity (0 mid-block D-reloads in unified 16-reg pool vs spills in 8-reg split pool)
+        # Test 2c: 22-VR capacity (0 mid-block Q-loads in 24-reg pool vs spills in 16-reg rollback)
+        i22 = parse_regdump(run_prog(binary, prefs, home, words_22vr, route="interp"))
+        u22_log = run_prog(binary, prefs, home, words_22vr, route="jit",
+                           extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}"})
+        r16_22_log = run_prog(binary, prefs, home, words_22vr, route="jit",
+                              extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_FP_VR_24REG": "0"})
+        check_parity(i22, parse_regdump(u22_log), "22vr-24reg")
+        check_parity(i22, parse_regdump(r16_22_log), "22vr-16reg")
+        u22_ld, u22_st = count_q_mem(u22_log)
+        r16_22_ld, r16_22_st = count_q_mem(r16_22_log)
+        if not (u22_ld == 0 and u22_st == 22 and r16_22_ld > 0 and r16_22_st > 22):
+            raise AssertionError(
+                f"22-VR 24-reg capacity check failed: 24reg=({u22_ld} ld, {u22_st} st) 16reg=({r16_22_ld} ld, {r16_22_st} st)"
+            )
+        u22_orrs = sum(1 for w in extract_arm64_words(u22_log)
+                       if (w & 0xFFE0FC00) == 0x4EA01C00 and ((w >> 16) & 31) == ((w >> 5) & 31))
+        if u22_orrs != 0:
+            raise AssertionError(f"expected 0 ORR.16B scratch copies in 22-VR ALU block, got {u22_orrs}")
+
+        # Test 3: Pure 14-FPR and 22-FPR capacity
         if14 = parse_regdump(run_prog(binary, prefs, home, words_14fpr, route="interp"))
         uf14_log = run_prog(binary, prefs, home, words_14fpr, route="jit",
                             extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}"})
@@ -424,14 +500,48 @@ def main():
             raise AssertionError(
                 f"14-FPR unified capacity check failed: unified=({uf14_ld} ld, {uf14_st} st) split=({sf14_ld} ld, {sf14_st} st)"
             )
+        if22 = parse_regdump(run_prog(binary, prefs, home, words_22fpr, route="interp"))
+        uf22_log = run_prog(binary, prefs, home, words_22fpr, route="jit",
+                            extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}"})
+        r16f22_log = run_prog(binary, prefs, home, words_22fpr, route="jit",
+                              extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_FP_VR_24REG": "0"})
+        check_parity(if22, parse_regdump(uf22_log), "22fpr-24reg", check_fpr=True)
+        check_parity(if22, parse_regdump(r16f22_log), "22fpr-16reg", check_fpr=True)
+        uf22_ld, uf22_st = count_d_mem(uf22_log)
+        r16f22_ld, r16f22_st = count_d_mem(r16f22_log)
+        if not (uf22_ld == 0 and uf22_st == 22 and r16f22_ld > 0 and r16f22_st > 22):
+            raise AssertionError(
+                f"22-FPR 24-reg capacity check failed: 24reg=({uf22_ld} ld, {uf22_st} st) 16reg=({r16f22_ld} ld, {r16f22_st} st)"
+            )
 
-        # Test 4: Mixed 10 FPR + 10 VR cross-type eviction parity
+        # Test 4: Mixed 10 FPR + 10 VR = 20 live (0 spills in 24-reg vs cross-type spills in 16-reg / split)
         imix = parse_regdump(run_prog(binary, prefs, home, words_mixed, route="interp"))
-        umix = parse_regdump(run_prog(binary, prefs, home, words_mixed, route="jit"))
+        umix_log = run_prog(binary, prefs, home, words_mixed, route="jit",
+                            extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}"})
+        m16_log = run_prog(binary, prefs, home, words_mixed, route="jit",
+                           extra_env={"NS_JIT_DUMP_ARM64": f"{START:08x}", "NS_JIT_FP_VR_24REG": "0"})
         smix = parse_regdump(run_prog(binary, prefs, home, words_mixed, route="jit",
                                       extra_env={"NS_JIT_FP_VR_UNIFIED": "0"}))
-        check_parity(imix, umix, "mixed-unified", check_fpr=True)
+        check_parity(imix, parse_regdump(umix_log), "mixed-24reg", check_fpr=True)
+        check_parity(imix, parse_regdump(m16_log), "mixed-16reg", check_fpr=True)
         check_parity(imix, smix, "mixed-split", check_fpr=True)
+        m24_qld, m24_qst = count_q_mem(umix_log)
+        m24_dld, _ = count_d_mem(umix_log)
+        m16_qld, _ = count_q_mem(m16_log)
+        m16_dld, _ = count_d_mem(m16_log)
+        if not (m24_qld == 0 and m24_dld == 0 and m24_qst == 10 and (m16_qld + m16_dld) > 0):
+            raise AssertionError(
+                f"mixed-20 24-reg check failed: 24reg=(qld={m24_qld},dld={m24_dld},qst={m24_qst}) "
+                f"16reg=(qld={m16_qld},dld={m16_dld})"
+            )
+
+        # Test 6: Full 128-bit Q8..Q15 preservation across scalar FP slow C trampoline
+        iq8 = parse_regdump(run_prog(binary, prefs, home, words_q8_fp_slow, route="interp"))
+        jq8_24 = parse_regdump(run_prog(binary, prefs, home, words_q8_fp_slow, route="jit"))
+        jq8_16 = parse_regdump(run_prog(binary, prefs, home, words_q8_fp_slow, route="jit",
+                                        extra_env={"NS_JIT_FP_VR_24REG": "0"}))
+        check_parity(iq8, jq8_24, "q8-fp-slow-24reg", check_fpr=True)
+        check_parity(iq8, jq8_16, "q8-fp-slow-16reg", check_fpr=True)
 
         # Test 5: vcmpequw. CR6 exact cases + UMAXV/UMINV native witness (both VR_RA=1 and VR_RA=0)
         for case_kind, want_cr6 in (("all1", 8), ("all0", 2), ("mixed", 0)):
@@ -454,8 +564,10 @@ def main():
 
         print(
             f"VR-RA PASS: parity=exact Q-loads {off_ld}->{on_ld} Q-stores {off_st}->{on_st} "
-            f"14vr(split->{s14_ld}/{s14_st},unified->{u14_ld}/{u14_st},orr={u14_orrs}) "
-            f"14fpr(split->{sf14_ld}/{sf14_st},unified->{uf14_ld}/{uf14_st}) mixed=OK cr6-neon=OK"
+            f"14vr(split->{s14_ld}/{s14_st},24reg->{u14_ld}/{u14_st},orr={u14_orrs}) "
+            f"22vr(16reg->{r16_22_ld}/{r16_22_st},24reg->{u22_ld}/{u22_st},orr={u22_orrs}) "
+            f"22fpr(16reg->{r16f22_ld}/{r16f22_st},24reg->{uf22_ld}/{uf22_st}) "
+            f"mixed20(16reg->{m16_qld}+{m16_dld},24reg->0+0) q8-fp-slow=OK cr6-neon=OK"
         )
     return 0
 

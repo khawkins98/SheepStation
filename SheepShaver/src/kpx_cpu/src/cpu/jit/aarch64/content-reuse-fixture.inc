@@ -34,7 +34,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
     uint32_t *raw = (uint32_t *)(void *)regs;
     auto execute = [&](const ppc_jit_block &b, uint32_t pc) {
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = pc;
-        ((ppc_jit_entry_fn)(void *)b.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
         return std::make_pair(raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
     };
     auto seed = [&]() {
@@ -234,7 +234,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         auto run_xl = [&](const ppc_jit_block &blk) {
             raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
             raw[PPCR_PC / 4] = EA_X; raw[PPCR_MSR / 4] = IR;
-            ((ppc_jit_entry_fn)(void *)blk.code)(regs);
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
             return std::make_pair(raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
         };
         put(PA_X1 + 0xff8u, 0x38630003u); /* addi r3,r3,3 */
@@ -332,7 +332,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         }
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
         raw[PPCR_PC / 4] = EA_A; raw[PPCR_MSR / 4] = IR;
-        ((ppc_jit_entry_fn)(void *)a1b.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)a1b.code, regs);
         if (!require(raw[PPCR_GPR(3) / 4] == 2 && raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == EA_B,
                      "xlate-intrapage-cross-key-refused")) {
             restore_xl(); return false;

@@ -62,7 +62,7 @@ bool ppc_jit_aarch64_test_installer_psn_fix(uint8_t *ram, size_t size, powerpc_r
 			ppc_jit_block b = {};
 			if (!ppc_jit_aarch64_compile(at, ram, size, &b) || !b.code || !b.complete) return 0;
 			raw[PPCR_SPCFLAGS / 4] = 0;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		}
 		return 0;
 	};
