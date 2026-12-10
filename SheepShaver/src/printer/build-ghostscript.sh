@@ -5,7 +5,7 @@
 #   sh build-ghostscript.sh <download-dir> <build-dir> <out-dir>
 #
 # Produces:
-#   <out-dir>/sheepstation-gs-<ver>-macos-arm64.tar.gz   (bin/gs, LICENSE, MANIFEST.json)
+#   <out-dir>/sheepstation-gs-<ver>-macos-arm64.tar.gz   (bin/gs, LICENSE, COPYING, MANIFEST.json)
 #   <out-dir>/sheepstation-gs-<ver>-macos-arm64.tar.gz.sha256
 #   <out-dir>/ghostscript-<ver>.tar.xz                   (upstream AGPLv3 source offer)
 #
@@ -32,6 +32,11 @@ fi
 if [ "$#" -ne 3 ]; then
     echo "usage: $0 <download-dir> <build-dir> <out-dir>" >&2
     exit 2
+fi
+
+if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
+    echo "ERROR: $0 must run natively on Apple Silicon macOS (Darwin arm64); got $(uname -s) $(uname -m)" >&2
+    exit 1
 fi
 
 DL=$1
@@ -66,8 +71,8 @@ tar -xf "$TARBALL" -C "$BUILD"
 export PKG_CONFIG_LIBDIR=/nonexistent
 export PKG_CONFIG_PATH=
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
-export CFLAGS="-O2 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
-export LDFLAGS="-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+export CFLAGS="-O2 -arch arm64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+export LDFLAGS="-arch arm64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
 
 (
     cd "$SRC"
@@ -95,14 +100,22 @@ if [ ! -x "$GS_BIN" ]; then
 fi
 strip -x "$GS_BIN"
 
-# Verify zero Homebrew or /usr/local dylib dependencies.
-if command -v otool >/dev/null 2>&1; then
-    echo "=== otool -L $GS_BIN ==="
-    otool -L "$GS_BIN"
-    if otool -L "$GS_BIN" | grep -E '/opt/homebrew|/usr/local'; then
-        echo "ERROR: gs links against non-system Homebrew/usr-local dylibs" >&2
-        exit 1
-    fi
+# Enforce single-arch arm64 output (reject x86_64/Rosetta misbuilds).
+ARCHS=$(lipo -archs "$GS_BIN")
+if [ "$ARCHS" != "arm64" ]; then
+    echo "ERROR: expected arm64 binary, got lipo -archs='$ARCHS'" >&2
+    exit 1
+fi
+
+# Strict allowlist: every linked library must live under /usr/lib/ or /System/Library/
+# (rejects Homebrew, MacPorts, Nix, /usr/local, @rpath, @loader_path, etc.).
+echo "=== otool -L $GS_BIN ==="
+otool -L "$GS_BIN"
+BAD_LIBS=$(otool -L "$GS_BIN" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)
+if [ -n "$BAD_LIBS" ]; then
+    echo "ERROR: gs links against non-system libraries:" >&2
+    echo "$BAD_LIBS" >&2
+    exit 1
 fi
 
 # Self-test compiled-in resources and pdfwrite under -P- -dSAFER.
@@ -128,6 +141,15 @@ mkdir -p "$STAGE/bin"
 cp "$GS_BIN" "$STAGE/bin/gs"
 chmod 0755 "$STAGE/bin/gs"
 cp "$SRC/LICENSE" "$STAGE/LICENSE"
+# Include the full AGPL-3.0 text (COPYING in Artifex tarballs; LICENSE is a 41-line notice).
+if [ -f "$SRC/COPYING" ]; then
+    cp "$SRC/COPYING" "$STAGE/COPYING"
+elif [ -f "$SRC/doc/COPYING" ]; then
+    cp "$SRC/doc/COPYING" "$STAGE/COPYING"
+else
+    echo "ERROR: full AGPL-3.0 COPYING file not found in $SRC" >&2
+    exit 1
+fi
 BIN_SHA256=$(shasum -a 256 "$STAGE/bin/gs" | awk '{print $1}')
 
 cat > "$STAGE/MANIFEST.json" <<EOF
@@ -146,7 +168,7 @@ EOF
 
 ARCHIVE_NAME="sheepstation-gs-${GS_VER}-macos-arm64.tar.gz"
 ARCHIVE_PATH="$OUT/$ARCHIVE_NAME"
-COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$STAGE" bin/gs LICENSE MANIFEST.json
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$ARCHIVE_PATH" -C "$STAGE" bin/gs LICENSE COPYING MANIFEST.json
 ARCHIVE_SHA256=$(shasum -a 256 "$ARCHIVE_PATH" | awk '{print $1}')
 echo "${ARCHIVE_SHA256}  ${ARCHIVE_NAME}" > "${ARCHIVE_PATH}.sha256"
 cp "$TARBALL" "$OUT/ghostscript-${GS_VER}.tar.xz"

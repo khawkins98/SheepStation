@@ -5357,10 +5357,11 @@ fn spawn_vm(
         None
     };
     let mut resolved_env_vars = env_vars.unwrap_or_default();
-    // SheepSSL and PDF printer are controlled by per-Mac prefs only.
+    // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
     resolved_env_vars.remove(SHEEPSSL_ENV);
     resolved_env_vars.remove(printer::PRINTER_ENV);
     resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
+    resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -8446,33 +8447,42 @@ struct LibraryLocation {
 }
 
 #[tauri::command]
-fn open_printed_file(path: String) -> Result<(), String> {
-    printer::open_recent_print(&path)
+async fn open_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::open_recent_print(&path))
+        .await
+        .map_err(|e| format!("Could not open printed file: {e}"))?
 }
 
 #[tauri::command]
-fn reveal_printed_file(path: String) -> Result<(), String> {
-    printer::reveal_recent_print_in_finder(&path)
+async fn reveal_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::reveal_recent_print_in_finder(&path))
+        .await
+        .map_err(|e| format!("Could not reveal printed file in Finder: {e}"))?
 }
 
 #[tauri::command]
-async fn install_pdf_converter() -> Result<EmulatorStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn install_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
         printer::install_pdf_converter()?;
-        Ok(current_emulator_status())
+        Ok::<EmulatorStatus, String>(current_emulator_status())
     })
     .await
-    .map_err(|e| format!("PDF converter install task failed: {e}"))?
+    .map_err(|e| format!("PDF converter install task failed: {e}"))??;
+    // Emit from Rust so multi-window sync succeeds even if the initiating Settings window closed.
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
 }
 
 #[tauri::command]
-async fn remove_pdf_converter() -> Result<EmulatorStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn remove_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
         printer::remove_pdf_converter()?;
-        Ok(current_emulator_status())
+        Ok::<EmulatorStatus, String>(current_emulator_status())
     })
     .await
-    .map_err(|e| format!("PDF converter removal task failed: {e}"))?
+    .map_err(|e| format!("PDF converter removal task failed: {e}"))??;
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
 }
 
 #[tauri::command]

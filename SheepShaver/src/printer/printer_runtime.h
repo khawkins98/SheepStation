@@ -51,7 +51,8 @@ std::string find_gs_in_path(const char *path_env, const char *managed_gs_path = 
 std::string default_managed_gs_path(const char *home_dir, const char *env_gs_dir);
 
 /* Emulator lifecycle hooks called from shared/Unix/ether_unix.cpp. */
-void runtime_start(const SwitchDecision &decision, const std::string &output_dir);
+void runtime_start(const SwitchDecision &decision, const std::string &output_dir,
+                   const std::string &managed_gs_path = {});
 void runtime_start_from_prefs(const char *pref_printer, const char *env_printer,
                               const char *pref_dir, const char *env_dir,
                               const char *home_dir, bool network_on, const char *backend);

@@ -860,6 +860,21 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
         expect(noGsUnpinned).toContain("PostScript only");
         expect(noGsUnpinned).toContain("brew install ghostscript");
         expect(noGsUnpinned).not.toContain("data-action=\"install-pdf-converter\"");
+
+        // Host-wide Install / Remove PDF Converter controls stay outside the running-Mac
+        // disabled fieldset so users can install the converter while Mac OS 9 is running.
+        const runningInstall = renderSettingsSectionContent(profile(), true, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: true,
+          ghostscriptVersion: "10.08.0",
+        });
+        const lockedPart = runningInstall.match(/<fieldset[^>]*disabled[^>]*>([\s\S]*?)<\/fieldset>/)?.[1] ?? "";
+        expect(lockedPart).toContain('id="setting-printer"');
+        expect(lockedPart).not.toContain('id="btn-install-pdf-converter"');
+        expect(runningInstall).toContain('id="btn-install-pdf-converter"');
       });
     });
 

@@ -9,7 +9,7 @@
     "aarch64-macos": {
       "url": "https://github.com/khawkins98/SheepStation/releases/download/pdf-converter-gs-10.08.0/sheepstation-gs-10.08.0-macos-arm64.tar.gz",
       "sha256": "",
-      "bytes": 12355736
+      "bytes": 12367934
     }
   }
 }

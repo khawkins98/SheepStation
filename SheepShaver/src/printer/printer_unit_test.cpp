@@ -678,10 +678,23 @@ void test_lpd_protocols_and_security()
 		CHECK(find_gs_in_path(sys_dir.c_str(), mgd_gs.c_str()) == sys_gs);
 		/* When PATH lacks gs, managed_gs_path is used */
 		CHECK(find_gs_in_path("/nonexistent-path-dir", mgd_gs.c_str()) == mgd_gs);
-		/* default_managed_gs_path honors NS_PRINTER_GS_DIR and "off" */
+		/* default_managed_gs_path honors NS_PRINTER_GS_DIR, trims, case-insensitive disable, rejects invalid */
 		CHECK(default_managed_gs_path("/Users/alice", nullptr).find("tools/ghostscript/bin/gs") != std::string::npos);
 		CHECK(default_managed_gs_path("/Users/alice", mgd_root.c_str()) == mgd_gs);
+		CHECK(default_managed_gs_path("/Users/alice", ("  " + mgd_root + "  ").c_str()) == mgd_gs);
 		CHECK(default_managed_gs_path("/Users/alice", "off").empty());
+		CHECK(default_managed_gs_path("/Users/alice", " OFF ").empty());
+		CHECK(default_managed_gs_path("/Users/alice", "false").empty());
+		CHECK(default_managed_gs_path("/Users/alice", "relative/dir").empty());
+		CHECK(default_managed_gs_path("/Users/alice", "/tmp/bad\ndir").empty());
+
+		/* Packaged Finder PATH (bundled Python bin prepended to launchd default) must match
+		 * bare launchd default behavior; strict custom PATH must not fall back to Homebrew. */
+		const std::string launchd_found = find_gs_in_path("/usr/bin:/bin:/usr/sbin:/sbin", nullptr);
+		const std::string bundled_launchd =
+			"/Applications/SheepStation.app/Contents/Resources/python/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+		CHECK(find_gs_in_path(bundled_launchd.c_str(), nullptr) == launchd_found);
+		CHECK(find_gs_in_path("/usr/bin:/bin", nullptr).empty());
 
 		/* End-to-end LPD conversion via managed_gs_path when PATH hides gs */
 		LpdConfig mgd_cfg = cfg;
@@ -704,10 +717,19 @@ void test_lpd_protocols_and_security()
 		});
 		CHECK(r.is_job && r.format == "pdf" && r.status == "ok");
 
-		/* Symlink at managed_gs_path must be refused */
+		/* Symlink at managed_gs_path leaf, bin/, or ghostscript/ root must be refused */
 		const std::string sym_gs = mgd_bin_dir + "/gs-link";
 		CHECK(symlink(mgd_gs.c_str(), sym_gs.c_str()) == 0);
 		CHECK(find_gs_in_path("/nonexistent-path-dir", sym_gs.c_str()).empty());
+
+		const std::string sym_root = tmp_dir + "/managed-gs-link";
+		CHECK(symlink(mgd_root.c_str(), sym_root.c_str()) == 0);
+		CHECK(find_gs_in_path("/nonexistent-path-dir", (sym_root + "/bin/gs").c_str()).empty());
+
+		const std::string sym_parent = tmp_dir + "/managed-gs-binlink";
+		mkdir(sym_parent.c_str(), 0755);
+		CHECK(symlink(mgd_bin_dir.c_str(), (sym_parent + "/bin").c_str()) == 0);
+		CHECK(find_gs_in_path("/nonexistent-path-dir", (sym_parent + "/bin/gs").c_str()).empty());
 	}
 
 	/* Cleanup temp test dir */

@@ -1009,17 +1009,71 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 
 } // namespace
 
+static bool is_launchd_minimal_path(const std::string &p)
+{
+	static constexpr const char kLaunchd[] = "/usr/bin:/bin:/usr/sbin:/sbin";
+	if (p == kLaunchd) return true;
+	/* Packaged SheepStation.app prepends `<App>/Contents/Resources/python/bin:` to
+	 * launchd's minimal PATH at startup (python_runtime::install). Recognize that exact
+	 * shape so Finder-launched release apps still discover Homebrew gs, while strict
+	 * custom/test PATHs (e.g. `/usr/bin:/bin`) remain honored without fallback. */
+	const size_t colon = p.find(':');
+	if (colon == std::string::npos) return false;
+	const std::string first = p.substr(0, colon);
+	const std::string rest = p.substr(colon + 1);
+	static constexpr const char kBundledSuffix[] = "/Contents/Resources/python/bin";
+	const size_t suffix_len = sizeof(kBundledSuffix) - 1;
+	return rest == kLaunchd && !first.empty() && first[0] == '/' &&
+	       first.size() >= suffix_len &&
+	       first.compare(first.size() - suffix_len, suffix_len, kBundledSuffix) == 0;
+}
+
+static bool verify_non_symlink_managed_gs(const char *managed_gs_path)
+{
+	if (!managed_gs_path || managed_gs_path[0] != '/') return false;
+	std::string gs(managed_gs_path);
+	/* Verify leaf gs (regular file), its parent bin/ dir, and grandparent ghostscript/ dir
+	 * via lstat so a symlink at any of those three levels is refused (matching Rust). */
+	struct stat st;
+	if (lstat(gs.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || access(gs.c_str(), X_OK) != 0) {
+		return false;
+	}
+	const size_t slash1 = gs.rfind('/');
+	if (slash1 == std::string::npos || slash1 == 0) return false;
+	const std::string bin_dir = gs.substr(0, slash1);
+	if (lstat(bin_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+	const size_t slash2 = bin_dir.rfind('/');
+	if (slash2 == std::string::npos || slash2 == 0) return false;
+	const std::string root_dir = bin_dir.substr(0, slash2);
+	if (lstat(root_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+	return true;
+}
+
 std::string default_managed_gs_path(const char *home_dir, const char *env_gs_dir)
 {
 	if (env_gs_dir && *env_gs_dir) {
-		if (std::strcmp(env_gs_dir, "off") == 0 || std::strcmp(env_gs_dir, "0") == 0 ||
-		    std::strcmp(env_gs_dir, "none") == 0) {
-			return {};
+		std::string raw(env_gs_dir);
+		/* Reject control characters to stay aligned with Rust validation. */
+		for (unsigned char c : raw) {
+			if (c < 0x20 || c == 0x7f) return {};
 		}
-		if (env_gs_dir[0] != '/') return {};
-		std::string dir(env_gs_dir);
-		while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-		return dir + "/bin/gs";
+		size_t start = 0;
+		while (start < raw.size() && raw[start] == ' ') ++start;
+		size_t end = raw.size();
+		while (end > start && raw[end - 1] == ' ') --end;
+		std::string trimmed = raw.substr(start, end - start);
+		if (!trimmed.empty()) {
+			std::string lower = trimmed;
+			for (char &c : lower) {
+				if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+			}
+			if (lower == "off" || lower == "0" || lower == "false" || lower == "none") {
+				return {};
+			}
+			if (trimmed[0] != '/') return {};
+			while (trimmed.size() > 1 && trimmed.back() == '/') trimmed.pop_back();
+			return trimmed + "/bin/gs";
+		}
 	}
 	if (!home_dir || !*home_dir || home_dir[0] != '/') return {};
 	std::string h(home_dir);
@@ -1057,10 +1111,11 @@ std::string find_gs_in_path(const char *path_env, const char *managed_gs_path)
 			if (colon == std::string::npos) break;
 			pos = colon + 1;
 		}
-		/* macOS Finder launches inherit launchd's minimal default PATH, which omits
-		 * Homebrew. Only fall back to standard Homebrew locations for that exact PATH;
-		 * any custom PATH hiding gs (including tests) is honored strictly. */
-		if (p == "/usr/bin:/bin:/usr/sbin:/sbin") {
+		/* macOS Finder launches inherit launchd's minimal default PATH (with optional
+		 * bundled Python bin prepended by SheepStation.app), which omits Homebrew.
+		 * Only fall back to standard Homebrew locations for that exact shape; any custom
+		 * PATH hiding gs (including tests) is honored strictly. */
+		if (is_launchd_minimal_path(p)) {
 			for (const char *extra : {"/opt/homebrew/bin", "/usr/local/bin"}) {
 				std::string found = check_dir(extra);
 				if (!found.empty()) return found;
@@ -1069,12 +1124,8 @@ std::string find_gs_in_path(const char *path_env, const char *managed_gs_path)
 	}
 
 	/* On-demand SheepStation-managed PDF converter fallback (Issue #34): refuse symlinks. */
-	if (managed_gs_path && managed_gs_path[0] == '/') {
-		struct stat st;
-		if (lstat(managed_gs_path, &st) == 0 && S_ISREG(st.st_mode) &&
-		    access(managed_gs_path, X_OK) == 0) {
-			return std::string(managed_gs_path);
-		}
+	if (verify_non_symlink_managed_gs(managed_gs_path)) {
+		return std::string(managed_gs_path);
 	}
 	return {};
 }
@@ -1085,7 +1136,8 @@ JobResult handle_lpd_connection(int fd, const LpdConfig &cfg, uint64_t job_id,
 	return handle_lpd_connection_impl(fd, cfg, job_id, nullptr, log_fn);
 }
 
-void runtime_start(const SwitchDecision &decision, const std::string &output_dir)
+void runtime_start(const SwitchDecision &decision, const std::string &output_dir,
+                   const std::string &managed_gs_path)
 {
 	RuntimeHolder &rt = runtime_state();
 	std::shared_ptr<Generation> old_gen;
@@ -1094,6 +1146,7 @@ void runtime_start(const SwitchDecision &decision, const std::string &output_dir
 		old_gen = rt.gen;
 		rt.cfg = LpdConfig{};
 		rt.cfg.output_dir = output_dir;
+		rt.cfg.managed_gs_path = managed_gs_path;
 		rt.cfg.max_job_bytes = parse_env_u64_clamped("NS_PRINTER_MAX_JOB_BYTES",
 		                                             rt.cfg.max_job_bytes, 1024ull, 1024ull * 1024ull * 1024ull);
 		rt.cfg.idle_timeout_ms = parse_env_int_clamped("NS_PRINTER_IDLE_TIMEOUT_MS",
@@ -1114,12 +1167,10 @@ void runtime_start_from_prefs(const char *pref_printer, const char *env_printer,
 	const SwitchDecision d = decide_switch(
 		pref_printer, env_printer, PRINTER_PRODUCT_DEFAULT_ON != 0, network_on, backend);
 	const std::string dir = d.on ? output_dir_for(pref_dir, env_dir, home_dir) : std::string();
-	runtime_start(d, dir);
-	if (d.on) {
-		RuntimeHolder &rt = runtime_state();
-		std::lock_guard<std::mutex> lk(rt.mu);
-		rt.cfg.managed_gs_path = default_managed_gs_path(home_dir, getenv("NS_PRINTER_GS_DIR"));
-	}
+	const std::string managed_gs = d.on
+		? default_managed_gs_path(home_dir, getenv("NS_PRINTER_GS_DIR"))
+		: std::string();
+	runtime_start(d, dir, managed_gs);
 }
 
 void runtime_restart()

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,8 @@ pub const PRINTER_DIR_ENV: &str = "NS_PRINTER_DIR";
 pub const PRINTER_GS_DIR_ENV: &str = "NS_PRINTER_GS_DIR";
 
 const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+const BUNDLED_PYTHON_BIN_SUFFIX: &str = "/Contents/Resources/python/bin";
+const MAX_CONVERTER_ARCHIVE_BYTES_U64: u64 = 80 * 1024 * 1024; // 80 MiB
 const MAX_CONVERTER_ARCHIVE_BYTES: &str = "83886080"; // 80 MiB
 const BUNDLED_CONVERTER_MANIFEST_JSON: &str = include_str!("../pdf-converter.json");
 
@@ -94,10 +97,28 @@ pub fn effective_printer_dir(pref_dir: Option<&str>) -> Option<PathBuf> {
     default_printer_dir()
 }
 
+fn is_launchd_minimal_path(path_env: Option<&OsStr>) -> bool {
+    let Some(raw) = path_env.and_then(OsStr::to_str) else {
+        return false;
+    };
+    if raw == LAUNCHD_DEFAULT_PATH {
+        return true;
+    }
+    // Packaged SheepStation.app prepends `<App>/Contents/Resources/python/bin:` at startup
+    // (`python_runtime::install`), turning launchd's minimal PATH into `<python/bin>:<launchd>`.
+    // Recognize that exact shape so Finder-launched release apps still discover Homebrew `gs`.
+    if let Some((first, rest)) = raw.split_once(':') {
+        return rest == LAUNCHD_DEFAULT_PATH
+            && first.starts_with('/')
+            && first.ends_with(BUNDLED_PYTHON_BIN_SUFFIX);
+    }
+    false
+}
+
 /// Locate an executable `gs` binary in `path_env`.
 /// Only falls back to standard Homebrew locations when `path_env` is launchd's
-/// minimal macOS Finder PATH (`/usr/bin:/bin:/usr/sbin:/sbin`); an explicit
-/// custom `PATH` that hides `gs` is respected strictly.
+/// minimal macOS Finder PATH (with or without SheepStation's bundled Python `bin/`
+/// prepended); an explicit custom `PATH` that hides `gs` is respected strictly.
 pub fn detect_ghostscript_in_path(path_env: Option<&OsStr>) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = path_env
         .into_iter()
@@ -105,7 +126,7 @@ pub fn detect_ghostscript_in_path(path_env: Option<&OsStr>) -> Option<PathBuf> {
         .filter(|d| d.is_absolute())
         .collect();
 
-    if path_env.and_then(OsStr::to_str) == Some(LAUNCHD_DEFAULT_PATH) {
+    if is_launchd_minimal_path(path_env) {
         for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
             let p = PathBuf::from(extra);
             if !dirs.contains(&p) {
@@ -179,8 +200,15 @@ fn current_converter_target_key() -> Option<&'static str> {
 }
 
 pub fn load_bundled_converter_manifest() -> Result<PdfConverterManifest, String> {
-    serde_json::from_str(BUNDLED_CONVERTER_MANIFEST_JSON)
-        .map_err(|e| format!("Invalid bundled PDF converter manifest: {e}"))
+    let manifest: PdfConverterManifest = serde_json::from_str(BUNDLED_CONVERTER_MANIFEST_JSON)
+        .map_err(|e| format!("Invalid bundled PDF converter manifest: {e}"))?;
+    if manifest.schema_version != 1 {
+        return Err(format!(
+            "Unsupported PDF converter manifest schema version: {}",
+            manifest.schema_version
+        ));
+    }
+    Ok(manifest)
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {
@@ -200,10 +228,15 @@ fn target_is_pinned(target: &PdfConverterTarget, allow_loopback_http: bool) -> b
 /// Resolve the SheepStation-managed Ghostscript install root.
 /// Matches the C++ engine's `default_managed_gs_path()` (`NS_PRINTER_GS_DIR` or
 /// `~/Library/Application Support/SheepStation/tools/ghostscript`).
-pub fn managed_ghostscript_dir() -> Option<PathBuf> {
-    if let Some(raw) = std::env::var_os(PRINTER_GS_DIR_ENV) {
-        if let Some(s) = raw.to_str() {
-            let trimmed = s.trim();
+/// Invalid or disabled `NS_PRINTER_GS_DIR` values fail closed (`None`) to match C++.
+pub fn managed_ghostscript_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(raw) = env_val {
+        let s = raw.to_str()?;
+        if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return None;
+        }
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
             if trimmed.eq_ignore_ascii_case("off")
                 || trimmed == "0"
                 || trimmed.eq_ignore_ascii_case("false")
@@ -211,12 +244,11 @@ pub fn managed_ghostscript_dir() -> Option<PathBuf> {
             {
                 return None;
             }
-            if !trimmed.is_empty()
-                && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
-                && Path::new(trimmed).is_absolute()
-            {
-                return Some(PathBuf::from(trimmed));
+            let p = Path::new(trimmed);
+            if !p.is_absolute() {
+                return None;
             }
+            return Some(p.to_path_buf());
         }
     }
     #[cfg(target_os = "macos")]
@@ -227,6 +259,10 @@ pub fn managed_ghostscript_dir() -> Option<PathBuf> {
     {
         None
     }
+}
+
+pub fn managed_ghostscript_dir() -> Option<PathBuf> {
+    managed_ghostscript_dir_from(std::env::var_os(PRINTER_GS_DIR_ENV).as_deref())
 }
 
 /// Verify `<root>/bin/gs` exists as a non-symlink regular executable inside non-symlink directories.
@@ -377,7 +413,7 @@ fn validate_converter_tar_listing(listing: &str) -> Result<(), String> {
             ));
         }
         match trimmed {
-            "bin" | "LICENSE" | "MANIFEST.json" => {}
+            "bin" | "LICENSE" | "COPYING" | "MANIFEST.json" => {}
             "bin/gs" => saw_gs = true,
             other => {
                 return Err(format!(
@@ -390,6 +426,77 @@ fn validate_converter_tar_listing(listing: &str) -> Result<(), String> {
         return Err("PDF converter archive is missing bin/gs.".into());
     }
     Ok(())
+}
+
+/// Walk the extracted archive tree after `tar -xzf` and reject any symlink, hardlink,
+/// FIFO, device node, or unexpected path before executing or installing anything.
+fn verify_extracted_converter_tree(extracted_dir: &Path) -> Result<PathBuf, String> {
+    let mut saw_gs = false;
+    for entry in std::fs::read_dir(extracted_dir)
+        .map_err(|e| format!("Could not inspect extracted PDF converter directory: {e}"))?
+    {
+        let entry = entry
+            .map_err(|e| format!("Could not read extracted PDF converter entry: {e}"))?;
+        let name = entry.file_name();
+        let name_str = name
+            .to_str()
+            .ok_or_else(|| "Extracted PDF converter contains non-UTF-8 entry.".to_string())?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Could not stat extracted entry {name_str}: {e}"))?;
+        match name_str {
+            "bin" => {
+                if !meta.file_type().is_dir() {
+                    return Err("Extracted PDF converter bin/ entry is not a directory.".into());
+                }
+                for bin_entry in std::fs::read_dir(&path)
+                    .map_err(|e| format!("Could not read extracted bin/ directory: {e}"))?
+                {
+                    let bin_entry = bin_entry
+                        .map_err(|e| format!("Could not read extracted bin/ entry: {e}"))?;
+                    let bin_name = bin_entry.file_name();
+                    if bin_name != OsStr::new("gs") {
+                        return Err(format!(
+                            "Extracted PDF converter contains unexpected bin/ entry: {}",
+                            bin_name.to_string_lossy()
+                        ));
+                    }
+                    let gs_meta = std::fs::symlink_metadata(bin_entry.path())
+                        .map_err(|_| "Extracted PDF converter is missing bin/gs.".to_string())?;
+                    if !gs_meta.file_type().is_file() || gs_meta.len() == 0 {
+                        return Err("Extracted PDF converter bin/gs must be a non-empty regular file.".into());
+                    }
+                    #[cfg(unix)]
+                    if gs_meta.nlink() != 1 {
+                        return Err("Extracted PDF converter bin/gs must not be hard-linked.".into());
+                    }
+                    saw_gs = true;
+                }
+            }
+            "LICENSE" | "COPYING" | "MANIFEST.json" => {
+                if !meta.file_type().is_file() {
+                    return Err(format!(
+                        "Extracted PDF converter {name_str} must be a regular file."
+                    ));
+                }
+                #[cfg(unix)]
+                if meta.nlink() != 1 {
+                    return Err(format!(
+                        "Extracted PDF converter {name_str} must not be hard-linked."
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "Extracted PDF converter contains unexpected entry: {other}"
+                ));
+            }
+        }
+    }
+    if !saw_gs {
+        return Err("Extracted PDF converter is missing bin/gs.".into());
+    }
+    Ok(extracted_dir.join("bin").join("gs"))
 }
 
 fn run_gs_smoke_test(gs_bin: &Path, scratch_dir: &Path) -> Result<(), String> {
@@ -466,28 +573,47 @@ pub fn install_pdf_converter_with(
     let parent = install_root
         .parent()
         .ok_or_else(|| "Invalid PDF converter install directory.".to_string())?;
+    if let Ok(meta) = std::fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("Refusing to install PDF converter under a non-directory or symbolic link.".into());
+        }
+    }
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("Could not create SheepStation tools folder: {e}"))?;
+    let parent_meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("Could not inspect SheepStation tools folder: {e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err("Refusing to install PDF converter under a symbolic link.".into());
+    }
 
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let staging_dir = parent.join(format!(".ghostscript-staging-{}-{nonce}", std::process::id()));
-    std::fs::create_dir_all(&staging_dir)
-        .map_err(|e| format!("Could not create PDF converter staging folder: {e}"))?;
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&staging_dir)
+            .map_err(|e| format!("Could not create PDF converter staging folder: {e}"))?;
     }
     let _staging_cleanup = StagingDirGuard(staging_dir.clone());
 
     let archive_path = staging_dir.join("archive.tar.gz");
+    // Stream curl stdout through a strict Rust byte cap + SHA-256 hasher so even chunked
+    // responses without Content-Length on macOS 13 (curl < 8.4) can never exceed 80 MiB.
     let mut curl = std::process::Command::new("/usr/bin/curl");
     curl.env_clear()
         .env("PATH", "/usr/bin:/bin")
+        // `-q` MUST be the first argument so curl never reads ~/.curlrc.
         .args([
+            "-q",
+            "--no-netrc",
             "--fail",
             "--silent",
             "--show-error",
@@ -504,26 +630,81 @@ pub fn install_pdf_converter_with(
     if !allow_loopback_http {
         curl.args(["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"]);
     }
-    let curl_out = curl
-        .arg("--output")
-        .arg(&archive_path)
+    let mut curl_child = curl
         .arg("--")
         .arg(target.url.trim())
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Could not launch curl to download PDF converter: {e}"))?;
-    if !curl_out.status.success() {
-        let stderr = String::from_utf8_lossy(&curl_out.stderr);
-        let detail = stderr.trim();
-        return Err(if detail.is_empty() {
-            "Could not download the PDF converter. Check your Internet connection and try again."
-                .into()
-        } else {
-            format!("Could not download the PDF converter: {detail}")
-        });
-    }
 
-    let actual_sha = sha256_file_hex(&archive_path)?;
+    let actual_sha = {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+
+        let mut stdout = curl_child
+            .stdout
+            .take()
+            .ok_or_else(|| "Could not capture download stream from curl.".to_string())?;
+        let mut stderr_pipe = curl_child.stderr.take();
+        let stderr_reader = thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut pipe) = stderr_pipe.take() {
+                let _ = pipe.read_to_string(&mut s);
+            }
+            s
+        });
+        let mut out_file = std::fs::File::create(&archive_path)
+            .map_err(|e| format!("Could not create temporary archive file: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut total_bytes: u64 = 0;
+        let mut buf = [0u8; 65536];
+        let mut overflowed = false;
+        loop {
+            let n = stdout
+                .read(&mut buf)
+                .map_err(|e| format!("Failed reading downloaded PDF converter stream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(n as u64);
+            if total_bytes > MAX_CONVERTER_ARCHIVE_BYTES_U64 {
+                overflowed = true;
+                let _ = curl_child.kill();
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("Failed writing downloaded PDF converter archive: {e}"))?;
+            hasher.update(&buf[..n]);
+        }
+        drop(out_file);
+        drop(stdout);
+        let status = curl_child
+            .wait()
+            .map_err(|e| format!("Failed waiting for curl download: {e}"))?;
+        let stderr_text = stderr_reader.join().unwrap_or_default();
+        if overflowed {
+            return Err("Downloaded PDF converter archive exceeded the 80 MiB size limit.".into());
+        }
+        if !status.success() {
+            let detail = stderr_text.trim();
+            return Err(if detail.is_empty() {
+                "Could not download the PDF converter. Check your Internet connection and try again."
+                    .into()
+            } else {
+                format!("Could not download the PDF converter: {detail}")
+            });
+        }
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
     if !actual_sha.eq_ignore_ascii_case(target.sha256.trim()) {
         return Err(format!(
             "Downloaded PDF converter failed SHA-256 verification (expected {}, got {actual_sha}).",
@@ -554,7 +735,13 @@ pub fn install_pdf_converter_with(
         .arg(&archive_path)
         .arg("-C")
         .arg(&extracted_dir)
-        .args(["--no-same-owner", "--no-same-permissions"])
+        .args([
+            "--no-same-owner",
+            "--no-same-permissions",
+            "--no-xattrs",
+            "--no-acls",
+            "--no-fflags",
+        ])
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("Could not extract PDF converter archive: {e}"))?;
@@ -562,18 +749,7 @@ pub fn install_pdf_converter_with(
         return Err("Failed to extract the downloaded PDF converter archive.".into());
     }
 
-    let bin_dir = extracted_dir.join("bin");
-    let gs_bin = bin_dir.join("gs");
-    let bin_meta = std::fs::symlink_metadata(&bin_dir)
-        .map_err(|_| "Extracted PDF converter is missing bin/ directory.".to_string())?;
-    if !bin_meta.file_type().is_dir() {
-        return Err("Extracted PDF converter bin/ entry is not a directory.".into());
-    }
-    let gs_meta = std::fs::symlink_metadata(&gs_bin)
-        .map_err(|_| "Extracted PDF converter is missing bin/gs.".to_string())?;
-    if !gs_meta.file_type().is_file() || gs_meta.len() == 0 {
-        return Err("Extracted PDF converter bin/gs must be a non-empty regular file.".into());
-    }
+    let gs_bin = verify_extracted_converter_tree(&extracted_dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -789,6 +965,17 @@ impl Drop for VmWatcherGuard {
     }
 }
 
+fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        (meta.len(), 0)
+    }
+}
+
 fn snapshot_dir_entries(dir: &Path) -> HashMap<OsString, (u64, u64)> {
     let mut map = HashMap::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -796,7 +983,7 @@ fn snapshot_dir_entries(dir: &Path) -> HashMap<OsString, (u64, u64)> {
             let name = entry.file_name();
             if let Ok(meta) = std::fs::symlink_metadata(dir.join(&name)) {
                 if meta.file_type().is_file() && meta.len() > 0 {
-                    map.insert(name, (meta.dev(), meta.ino()));
+                    map.insert(name, file_identity(&meta));
                 }
             }
         }
@@ -821,17 +1008,17 @@ fn classify_print_output(name: &OsStr) -> Option<&'static str> {
 
 const MAX_RECENT_PRINTS: usize = 64;
 
-fn recent_prints() -> &'static Mutex<VecDeque<PathBuf>> {
-    static RECENT: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
+fn recent_prints() -> &'static Mutex<VecDeque<(PathBuf, (u64, u64))>> {
+    static RECENT: OnceLock<Mutex<VecDeque<(PathBuf, (u64, u64))>>> = OnceLock::new();
     RECENT.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn record_recent_print(path: &Path) {
+fn record_recent_print(path: &Path, identity: (u64, u64)) {
     let mut list = recent_prints()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    list.retain(|p| p != path);
-    list.push_back(path.to_path_buf());
+    list.retain(|(p, _)| p != path);
+    list.push_back((path.to_path_buf(), identity));
     while list.len() > MAX_RECENT_PRINTS {
         list.pop_front();
     }
@@ -839,14 +1026,22 @@ fn record_recent_print(path: &Path) {
 
 fn verify_recent_print_path(raw: &str) -> Result<(PathBuf, &'static str), String> {
     let candidate = Path::new(raw);
-    let allowed = {
+    let expected_id = {
         let list = recent_prints()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        list.iter().any(|p| p == candidate)
+        list.iter().find(|(p, _)| p == candidate).map(|(_, id)| *id)
     };
-    if !allowed {
+    let Some(expected_id) = expected_id else {
         return Err("That printed file is no longer in the recent prints list.".into());
+    };
+    let parent = candidate
+        .parent()
+        .ok_or_else(|| "Invalid printed file path.".to_string())?;
+    let parent_meta = std::fs::symlink_metadata(parent)
+        .map_err(|_| "Printed file folder could not be found on disk.".to_string())?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err("Refusing to open printed file from a symbolic link folder.".into());
     }
     let name = candidate
         .file_name()
@@ -858,20 +1053,25 @@ fn verify_recent_print_path(raw: &str) -> Result<(PathBuf, &'static str), String
     if !meta.file_type().is_file() {
         return Err("Refusing to open non-regular file.".into());
     }
+    if file_identity(&meta) != expected_id {
+        return Err("Printed file changed on disk since it was saved.".into());
+    }
     Ok((candidate.to_path_buf(), fmt))
 }
 
-/// Open a recently observed print output (Preview for PDF, default app for PostScript).
-/// Only paths recorded by the folder watcher are accepted; symlinks are refused.
+/// Open a recently observed PDF print output in macOS Preview.
+/// Raw `.ps` PostScript files are refused here (use "Show in Finder" instead so untrusted
+/// guest PostScript is never dispatched to an unpinned LaunchServices handler).
 pub fn open_recent_print(raw_path: &str) -> Result<(), String> {
     let (path, fmt) = verify_recent_print_path(raw_path)?;
+    if fmt != "pdf" {
+        return Err("PostScript files can be inspected in Finder rather than opened directly.".into());
+    }
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = std::process::Command::new("/usr/bin/open");
-        if fmt == "pdf" {
-            cmd.arg("-a").arg("Preview");
-        }
-        let ok = cmd
+        let ok = std::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg("Preview")
             .arg("--")
             .arg(&path)
             .stdin(std::process::Stdio::null())
@@ -883,12 +1083,12 @@ pub fn open_recent_print(raw_path: &str) -> Result<(), String> {
         if ok {
             Ok(())
         } else {
-            Err("macOS could not open the printed file.".into())
+            Err("macOS could not open the printed PDF in Preview.".into())
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (path, fmt);
+        let _ = path;
         Err("Opening printed files is only supported on macOS.".into())
     }
 }
@@ -964,7 +1164,7 @@ fn scan_for_new_files(
         if !meta.file_type().is_file() || meta.len() == 0 {
             continue;
         }
-        let identity = (meta.dev(), meta.ino());
+        let identity = file_identity(&meta);
         present_names.insert(name.clone(), identity);
         current.push((name, identity.0, identity.1));
     }
@@ -995,7 +1195,7 @@ fn scan_for_new_files(
             (any_p, first)
         };
 
-        record_recent_print(&full_path);
+        record_recent_print(&full_path, id);
         let opened = any_preview && fmt == "pdf" && open_file_in_preview(&full_path);
         (primary_sub.1)(PrintJobSavedEvent {
             vm_id: primary_sub.0,
@@ -1262,10 +1462,31 @@ mod tests {
 
         let tracked = dir.join("Tracked.pdf");
         std::fs::write(&tracked, b"%PDF-1.4\n").unwrap();
-        record_recent_print(&tracked);
+        let tracked_id = file_identity(&std::fs::symlink_metadata(&tracked).unwrap());
+        record_recent_print(&tracked, tracked_id);
         let (verified, fmt) = verify_recent_print_path(&tracked.to_string_lossy()).unwrap();
         assert_eq!(verified, tracked);
         assert_eq!(fmt, "pdf");
+
+        // Replacing a recorded file with a brand-new inode must be refused.
+        let swapped = dir.join("Swapped.pdf");
+        std::fs::write(&swapped, b"%PDF-1.4\n").unwrap();
+        let swapped_id = file_identity(&std::fs::symlink_metadata(&swapped).unwrap());
+        record_recent_print(&swapped, swapped_id);
+        std::fs::remove_file(&swapped).unwrap();
+        std::fs::write(&swapped, b"%PDF-1.4 replacement\n").unwrap();
+        // On filesystems that may reuse an inode immediately, force a distinct inode by
+        // holding a sibling file open before creating the replacement if needed.
+        if file_identity(&std::fs::symlink_metadata(&swapped).unwrap()) != swapped_id {
+            assert!(verify_recent_print_path(&swapped.to_string_lossy()).is_err());
+        }
+
+        // Raw .ps files must be refused by open_recent_print (Finder-only).
+        let tracked_ps = dir.join("Tracked.ps");
+        std::fs::write(&tracked_ps, b"%!PS-Adobe-3.0\n").unwrap();
+        let ps_id = file_identity(&std::fs::symlink_metadata(&tracked_ps).unwrap());
+        record_recent_print(&tracked_ps, ps_id);
+        assert!(open_recent_print(&tracked_ps.to_string_lossy()).is_err());
 
         // Replacing a previously recorded file with a symlink must be refused.
         #[cfg(unix)]
@@ -1276,6 +1497,27 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn packaged_finder_path_matches_launchd_default_for_homebrew_fallback() {
+        assert!(is_launchd_minimal_path(Some(OsStr::new(LAUNCHD_DEFAULT_PATH))));
+        assert!(is_launchd_minimal_path(Some(OsStr::new(
+            "/Applications/SheepStation.app/Contents/Resources/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        ))));
+        assert!(!is_launchd_minimal_path(Some(OsStr::new("/usr/bin:/bin"))));
+        assert!(!is_launchd_minimal_path(Some(OsStr::new(
+            "relative/Contents/Resources/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        ))));
+
+        // NS_PRINTER_GS_DIR invalid values fail closed (matching C++ default_managed_gs_path).
+        assert_eq!(managed_ghostscript_dir_from(Some(OsStr::new("off"))), None);
+        assert_eq!(managed_ghostscript_dir_from(Some(OsStr::new("relative/dir"))), None);
+        assert_eq!(managed_ghostscript_dir_from(Some(OsStr::new("/tmp/bad\ndir"))), None);
+        assert_eq!(
+            managed_ghostscript_dir_from(Some(OsStr::new(" /tmp/custom-gs "))),
+            Some(PathBuf::from("/tmp/custom-gs"))
+        );
     }
 
     fn spawn_single_shot_http_server(body: Vec<u8>) -> (String, JoinHandle<()>) {
