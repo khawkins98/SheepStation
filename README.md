@@ -57,20 +57,10 @@ under UTM):
 | **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
 
-For period context, single-CPU CINEBENCH 2003 (`315.5 CB-CPU`, `312-319`) and AltiVec Fractal Carbon
-(`13,063.5 MFlops`) outpace every real Power Mac G4 ever shipped (including Dual 1.25 GHz G4 MDD
-at `220-224 CB-CPU` using both CPUs and Dual 1.42 GHz G4 FW800 at `10,800 MFlops` using both CPUs)
-and beat a single-CPU 2.0 GHz Power Mac G5 on CINEBENCH (`219 CB-CPU`, `+44%`) and Dual 2.0 GHz G5
-on Fractal Carbon (`11,260 MFlops`, `+16%`). Cold startup (`14.0 s` on the 2 GB clean disk, `12.5 s`
-on the Photoshop disk) is ~3× faster than a real Dual 1.0 GHz MDD G4 (`43-47 s`). On classic Mac
-suites, SheepStation leads all four 800×600 MacBench 5.0 tests: Processor (`9,294` vs. `5,364`,
-`1.73×`), Graphics (`24,479` vs. `15,582`, `1.57×`), Disk (`22,797` vs. `8,909`, `2.56×`), and
-CD-ROM (`54,216` vs. `20,005`, `2.71×`), finishing the full 4-test suite ~2.0× faster (`102.9 s` vs.
-`203.6 s`) at 2.77× less host CPU (`64.4 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads
-FPU (`363.5` vs. `62.4`, `5.83×`), Math (`22,778` vs. `5,339`, `4.27×`), Benchmark Mix (`640.2` vs.
-`300.2`, `2.13×`), and 16-bit QuickDraw color blits (`185.2` vs. `176.3`, `+5.1%`), while QEMU
-11.0.2 leads the short CPU micro-loop (`199.6` vs. `174.3`, `1.15×`) and 8-bit QuickDraw color blits
-(`95.0` vs. `88.8`, `1.07×`).
+- **G5-class AltiVec on one core:** Fractal Carbon (`13,064 MFlops`) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
+- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 (`316 CB-CPU`, `88.1 s`) beats a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
+- **Faster real apps, bit-exact output:** Photoshop 7.0.1 Unsharp Mask (`2.15 s`, `1.72 s` host CPU) and iTunes 2.0.4 MP3 encoding (`2.13 s` host CPU) match QEMU byte-for-byte.
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.57×` to `2.71×` QEMU) plus Speedometer 4.02 FPU (`5.83×`), Math (`4.27×`), Mix (`2.13×`), and 16-bit QuickDraw (`185.2` vs. `176.3`); QEMU still leads Speedometer's short CPU micro-loop (`1.15×`) and 8-bit QuickDraw (`1.07×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
