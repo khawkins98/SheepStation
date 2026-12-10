@@ -32,6 +32,7 @@ for p in (str(HERE), str(TOOLS_DIR)):
         sys.path.insert(0, p)
 
 from sse2e import (  # noqa: E402
+    fast_path,
     hilite,
     menus,
     newworld,
@@ -468,6 +469,7 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
     finally:
         if proc.wait(0.05) is None:
             proc.terminate()
+        fast_path.receipts(proc.log_text(), runner="powerbook-battery-check-laptop")
 
 
 def _run_desktop(source_disk: Path, work_dir: Path) -> None:
@@ -514,6 +516,7 @@ def _run_desktop(source_disk: Path, work_dir: Path) -> None:
     finally:
         if proc.wait(0.05) is None:
             proc.terminate()
+        fast_path.receipts(proc.log_text(), runner="powerbook-battery-check-desktop")
 
 
 def main(argv: list[str] | None = None) -> int:
