@@ -75,6 +75,7 @@ static std::atomic<bool> main_mute{false};
 // callback thread, hence atomic. Never reported to the guest (see audio_set_host_quiet).
 static std::atomic<bool> host_quiet{false};
 static std::atomic<bool> host_rpc_quiet{false};
+static std::atomic<bool> vm_sleep_quiet{false};
 static bool speaker_mute = false;
 
 static SDL_Thread *startup_thread;
@@ -1196,6 +1197,11 @@ bool audio_get_host_rpc_quiet(void)
 	return host_rpc_quiet.load(std::memory_order_relaxed);
 }
 
+void audio_set_vm_sleep_quiet(bool quiet)
+{
+	vm_sleep_quiet.store(quiet, std::memory_order_relaxed);
+}
+
 void audio_set_main_volume(uint32 vol)
 {
 	// We only have one-channel volume right now.
@@ -1226,7 +1232,8 @@ static float get_audio_volume() {
 	 * blocks never pass through. Enforce it at the mix so both producers obey. */
 	if (main_mute.load(std::memory_order_relaxed) || speaker_mute ||
 	    host_quiet.load(std::memory_order_relaxed) ||
-	    host_rpc_quiet.load(std::memory_order_relaxed))
+	    host_rpc_quiet.load(std::memory_order_relaxed) ||
+	    vm_sleep_quiet.load(std::memory_order_relaxed))
 		return 0.0f;
 	return get_audio_volume_unmuted();
 }

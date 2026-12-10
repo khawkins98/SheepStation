@@ -67,6 +67,7 @@ static PmuDevice *g_pmu_diag_instance = NULL;
 
 static std::atomic<int> g_pmu_trace_cached{-1};
 static std::atomic<uint8_t> g_pmu_host_color_mod{255u};
+static std::atomic<bool> g_pmu_backlight_sleep_blackout{false};
 
 static bool pmu_trace_enabled(void)
 {
@@ -664,6 +665,7 @@ void PmuReset(PmuDevice *p, uint32_t (*now_mac)(void *opaque), void *now_opaque)
 	(void)pmu_trace_enabled();
 	g_pmu_trace_n = 0;
 	g_pmu_host_color_mod.store(255u, std::memory_order_relaxed);
+	g_pmu_backlight_sleep_blackout.store(false, std::memory_order_relaxed);
 	memset(p, 0, sizeof(*p));
 	p->last_b = PMU_TACK | PMU_TREQ;
 	p->tack_low = 0;
@@ -1050,7 +1052,14 @@ void PmuBacklightPublishHostMod(uint8_t mod)
 	g_pmu_host_color_mod.store(mod, std::memory_order_relaxed);
 }
 
+void PmuBacklightSetSleepBlackout(bool sleeping)
+{
+	g_pmu_backlight_sleep_blackout.store(sleeping, std::memory_order_relaxed);
+}
+
 uint8_t PmuBacklightHostColorMod(void)
 {
+	if (g_pmu_backlight_sleep_blackout.load(std::memory_order_relaxed))
+		return 0u;
 	return g_pmu_host_color_mod.load(std::memory_order_relaxed);
 }

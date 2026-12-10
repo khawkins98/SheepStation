@@ -65,6 +65,10 @@ extern void audio_set_host_quiet(bool quiet);
 // power-hold enter/exit cannot clobber user mute or vice versa.
 extern void audio_set_host_rpc_quiet(bool quiet);
 extern bool audio_get_host_rpc_quiet(void);
+// Orthogonal host sleep silence so VM suspend/wake never overwrites user mute or shutdown mute.
+extern void audio_set_vm_sleep_quiet(bool quiet);
+// Orthogonal host sleep silence so VM suspend/wake never overwrites user mute or shutdown mute.
+extern void audio_set_vm_sleep_quiet(bool quiet);
 extern void audio_set_main_volume(uint32 vol);
 extern void audio_set_speaker_mute(bool mute);
 extern void audio_set_speaker_volume(uint32 vol);

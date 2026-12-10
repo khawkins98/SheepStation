@@ -198,6 +198,8 @@ enum {
   RPC_METHOD_INPUT_BUTTON     = 57, // (int32 button [0=left,1=right,2=middle], int32 down [0|1]) -> ACK
   RPC_METHOD_INPUT_KEY        = 58, // (int32 mac_keycode [0..0x7f], int32 down [0|1]) -> ACK
   RPC_METHOD_EXTFS_SAVE_TRACE = 59, // (string arm:<nonce>:<leaf>|status:<nonce>|stop:<nonce>) -> JSON + ACK
+  RPC_METHOD_SET_VM_SLEEP     = 60, // (int32 sleeping, string reason) -> JSON {"ok":bool,"sleeping":bool}
+  RPC_METHOD_GET_VM_SLEEP     = 61, // () -> JSON {"sleeping":bool}
 };
 
 // C2.0: server-side connection for receiving launcher commands

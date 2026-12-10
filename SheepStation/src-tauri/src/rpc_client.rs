@@ -57,6 +57,10 @@ pub const METHOD_INPUT_POINTER: i32 = 56;
 pub const METHOD_INPUT_BUTTON: i32 = 57;
 #[allow(dead_code)]
 pub const METHOD_INPUT_KEY: i32 = 58;
+#[allow(dead_code)]
+pub const METHOD_SET_VM_SLEEP: i32 = 60;
+#[allow(dead_code)]
+pub const METHOD_GET_VM_SLEEP: i32 = 61;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -101,6 +105,7 @@ pub enum ConsoleEvent {
     FilesDropped { seq: u64, paths: Vec<String> },
     FocusChanged { seq: u64, focused: bool },
     MenuAction { seq: u64, action: String },
+    SleepState { seq: u64, sleeping: bool },
 }
 
 impl RpcClient {
@@ -326,6 +331,41 @@ impl RpcClient {
     #[allow(dead_code)]
     pub fn set_host_audio_quiet(&mut self, quiet: bool) -> Result<(), String> {
         self.invoke_int32(METHOD_HOST_AUDIO_QUIET, if quiet { 1 } else { 0 })
+    }
+
+    #[allow(dead_code)]
+    pub fn set_vm_sleep(&mut self, sleeping: bool, reason: Option<&str>) -> Result<bool, String> {
+        let reason = reason.unwrap_or("rpc");
+        self.with_read_timeout(Duration::from_secs(7), |client| {
+            client.write_i32(RPC_MESSAGE_START)?;
+            client.write_i32(METHOD_SET_VM_SLEEP)?;
+            client.write_i32(RPC_TYPE_INT32)?;
+            client.write_i32(if sleeping { 1 } else { 0 })?;
+            client.write_i32(RPC_TYPE_STRING)?;
+            client.write_i32(reason.len() as i32)?;
+            client
+                .stream
+                .write_all(reason.as_bytes())
+                .map_err(|e| format!("RPC write string: {}", e))?;
+            client.write_i32(RPC_MESSAGE_END)?;
+            let raw = client.read_string_reply()?;
+            let v: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid set_vm_sleep JSON: {}", e))?;
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            let actual = v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false);
+            if !ok {
+                return Err(format!("Mac sleep transition failed (sleeping={actual})"));
+            }
+            Ok(actual)
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn get_vm_sleep(&mut self) -> Result<bool, String> {
+        let raw = self.invoke_get_string(METHOD_GET_VM_SLEEP)?;
+        let v: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid get_vm_sleep JSON: {}", e))?;
+        Ok(v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false))
     }
 
     #[allow(dead_code)]
@@ -1241,6 +1281,77 @@ mod tests {
         client.input_button(2, false).unwrap();
         client.input_key(0x37, true).unwrap();
         client.input_key(0x00, false).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sleep_state_event_and_rpcs_encode_and_parse() {
+        let parsed: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"sleep_state","seq":7,"sleeping":true}"#).unwrap();
+        assert_eq!(parsed, ConsoleEvent::SleepState { seq: 7, sleeping: true });
+
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut head = [0u8; 24];
+            server_stream.read_exact(&mut head).unwrap();
+            let words: Vec<i32> = head
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                words[..5],
+                [RPC_MESSAGE_START, METHOD_SET_VM_SLEEP, RPC_TYPE_INT32, 1, RPC_TYPE_STRING]
+            );
+            let len = words[5] as usize;
+            let mut reason = vec![0u8; len];
+            server_stream.read_exact(&mut reason).unwrap();
+            assert_eq!(reason, b"ui-sleep");
+            let mut tail = [0u8; 4];
+            server_stream.read_exact(&mut tail).unwrap();
+            assert_eq!(i32::from_be_bytes(tail), RPC_MESSAGE_END);
+
+            let reply = br#"{"ok":true,"sleeping":true}"#;
+            for w in [
+                RPC_MESSAGE_REPLY,
+                RPC_TYPE_STRING,
+                reply.len() as i32,
+            ] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(reply).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            let mut get_req = [0u8; 12];
+            server_stream.read_exact(&mut get_req).unwrap();
+            let get_words: Vec<i32> = get_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                get_words,
+                [RPC_MESSAGE_START, METHOD_GET_VM_SLEEP, RPC_MESSAGE_END]
+            );
+            let get_reply = br#"{"sleeping":false}"#;
+            for w in [
+                RPC_MESSAGE_REPLY,
+                RPC_TYPE_STRING,
+                get_reply.len() as i32,
+            ] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(get_reply).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert_eq!(client.set_vm_sleep(true, Some("ui-sleep")).unwrap(), true);
+        assert_eq!(client.get_vm_sleep().unwrap(), false);
         server.join().unwrap();
     }
 }

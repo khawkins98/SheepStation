@@ -46,6 +46,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "nw_vm_provider_page_policy.h"	// #1947 F2: provider-page seam skip at RAMBase 0
 #include "macos_util.h"
 #include "machine_profile.h"
+#include "vm_sleep.h"
 #include "ns_sysinfo_prefix.h"
 #include "newworld_ram_capacity.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 */
@@ -12997,6 +12998,7 @@ extern "C" int ppc_jit_aarch64_sfx_capsule_get_json(char *buf, int bufsz)
 // #2985: any thread, including during teardown; NsCpuRef makes a late request a no-op.
 extern "C" void ns_request_cpu_exec_return(void)
 {
+	ns_vm_sleep_abort_for_shutdown();
 	NsCpuRef cpu;
 	if (cpu)
 		cpu->request_exec_return();

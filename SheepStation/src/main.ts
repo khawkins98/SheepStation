@@ -316,6 +316,7 @@ let currentView: View = "library";
 let vms: VmProfile[] = [];
 let selectedVmId: string | null = null;
 let runningVmIds: Set<string> = new Set();
+const sleepingVmIds: Set<string> = new Set();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
 const sdl3ResolutionLocked = new Set<string>();
@@ -2537,6 +2538,7 @@ async function refreshNewWorldSupport() {
 
 function renderVmRow(vm: VmProfile): string {
   const isRunning = runningVmIds.has(vm.id);
+  const isSleeping = isRunning && sleepingVmIds.has(vm.id);
   const isSelected = vm.id === selectedVmId;
   const screenshotSrc = vmScreenshots.get(vm.id);
   // Once the guest has reported its own version, that is strictly better than the generation this
@@ -2546,6 +2548,11 @@ function renderVmRow(vm: VmProfile): string {
   const targetLabel = detected || machineTargetSummary(vm);
   const launchTs = vmLaunchTimestamps.get(vm.id);
   const elapsed = isRunning && launchTs ? formatElapsed(launchTs) : "";
+  const stateLabel = !isRunning
+    ? "Stopped"
+    : isSleeping
+      ? `Sleeping${elapsed ? " · " + elapsed : ""}`
+      : `Running${elapsed ? " · " + elapsed : ""}`;
   return `
     <div class="vm-row ${isRunning ? "vm-row--running" : ""} ${isSelected ? "vm-row--selected" : ""}"
          data-id="${escapeAttr(vm.id)}"
@@ -2564,7 +2571,7 @@ function renderVmRow(vm: VmProfile): string {
       <div class="vm-row__info">
         <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}</span>
         <span class="vm-row__meta">${targetLabel}</span>
-        <span class="vm-row__state">${isRunning ? `Running${elapsed ? " · " + elapsed : ""}` : "Stopped"}</span>
+        <span class="vm-row__state">${stateLabel}</span>
       </div>
     </div>
   `;
@@ -2740,9 +2747,11 @@ function renderDetailPane(): string {
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
+  const sleeping = sleepingVmIds.has(vm.id);
   return `
     <div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
+      <button class="btn btn-secondary" data-action="${sleeping ? "wake" : "sleep"}" data-id="${id}">${sleeping ? "Wake" : "Sleep"}</button>
       <button class="btn btn-secondary" data-action="console-power" data-id="${id}">Power…</button>
       <button class="btn btn-primary" data-action="show-vm" data-id="${id}">Bring Display to Front</button>
     </div></div>
@@ -5791,6 +5800,29 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "sleep":
+    case "wake": {
+      if (!id) break;
+      const wantSleep = action === "sleep";
+      try {
+        const sleeping = await invoke<boolean>("set_vm_sleep", { id, sleeping: wantSleep });
+        if (sleeping) {
+          sleepingVmIds.add(id);
+        } else {
+          sleepingVmIds.delete(id);
+        }
+        render();
+      } catch (err) {
+        console.error(`Failed to ${wantSleep ? "sleep" : "wake"} Mac:`, err);
+        showToast(
+          `Couldn't ${wantSleep ? "put this Mac to sleep" : "wake this Mac"}: ${err}`,
+          "error",
+          6000,
+        );
+      }
+      break;
+    }
+
     case "stop": {
       const stopVm = vms.find((vm) => vm.id === id);
       if (!stopVm) break;
@@ -7300,6 +7332,7 @@ const runningPoller = new RunningPoller({
       sdl3ResizeStateByVm.delete(id);
       sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
+      sleepingVmIds.delete(id);
       consoleActivityLastByVm.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
         consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
@@ -7786,7 +7819,7 @@ function showVmActionsMenu(
   menu.dataset.vmId = vmId;
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${vmName}`);
-  const powerItems = (vmForMenu ? powerActions(vmForMenu, isRunning) : [])
+  const powerItems = (vmForMenu ? powerActions(vmForMenu, isRunning, sleepingVmIds.has(vmId)) : [])
     .map((power) => `<button class="context-menu__item${power.danger ? " context-menu__item--danger" : ""}" data-action="${power.action}" data-id="${escapeAttr(vmId)}"${power.danger ? ' title="Terminates the emulator immediately. Unsaved work is lost."' : ""}>${workspaceIcon("power", 16)} ${escapeHtml(power.label)}</button>`)
     .join("");
   menu.innerHTML = `
@@ -8018,6 +8051,15 @@ async function init() {
 
   vms = await loadVms();
   runningVmIds = await checkRunning();
+  try {
+    const sleepingIds = await invoke<string[]>("get_sleeping_vms");
+    sleepingVmIds.clear();
+    for (const id of sleepingIds) {
+      if (runningVmIds.has(id)) sleepingVmIds.add(id);
+    }
+  } catch {
+    /* keep empty sleep state if backend has none yet */
+  }
 
   if (import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1") {
     // WHY inject at the asynchronous command boundary: a missing emulator is
@@ -8376,6 +8418,17 @@ async function init() {
 
   listen<Sdl3ConsoleEventEnvelope>("sdl3-console-event", (event) => {
     void handleSdl3ConsoleEvent(event.payload);
+  });
+
+  listen<{ id?: string; sleeping?: boolean }>("vm-sleep-state", (event) => {
+    const targetId = event.payload?.id;
+    if (!targetId) return;
+    if (event.payload?.sleeping) {
+      sleepingVmIds.add(targetId);
+    } else {
+      sleepingVmIds.delete(targetId);
+    }
+    if (currentView === "library") render();
   });
 
   listen<{ id?: string }>("sdl3-window-frame-changed", (event) => {

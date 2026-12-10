@@ -277,6 +277,10 @@ struct GuestClock {
 	std::atomic<uint64_t> idle_noted_ns[GUEST_CLOCK_IDLE_N];   /* after the ceiling */
 	std::atomic<uint64_t> idle_notes[GUEST_CLOCK_IDLE_N];
 	std::atomic<uint64_t> idle_ceiled[GUEST_CLOCK_IDLE_N];     /* notes the ceiling cut */
+
+	/* Owner-driven host sleep/wake suspension: owner writes, heartbeat reads. */
+	std::atomic<bool>     suspend_active;
+	std::atomic<uint64_t> suspend_resume_wall_ns;
 };
 
 /* Initialise.  base_guest_ns is the guest-ns value the clock starts at (the glue passes the
@@ -306,6 +310,13 @@ extern void     GuestClockConfigureClamp(GuestClock *c, uint64_t max_step_ns,
 /* HEARTBEAT THREAD ONLY (mode=clamp): stamp `now_ns`; a gap since the previous stamp above the
  * threshold records [previous + period, now) as a freeze span. */
 extern void     GuestClockHeartbeat(GuestClock *c, uint64_t now_ns);
+
+/* OWNER ONLY: quiesce clock across a host-initiated VM suspend/wake window without
+ * crediting sleep time or charging clamp freeze clips on resume. */
+extern void     GuestClockSuspendBegin(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
+                                       const uint64_t *units);
+extern void     GuestClockSuspendEnd(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
+                                     const uint64_t *units);
 
 /* NS_GUEST_CLOCK_MAX_STEP_US: one decimal integer of microseconds within
  * [GUEST_CLOCK_MIN_MAX_STEP_NS, GUEST_CLOCK_MAX_MAX_STEP_NS].  NULL/empty returns `dflt_ns`;
