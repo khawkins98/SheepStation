@@ -16,10 +16,6 @@ row here in the same PR.
 A release candidate is meant to be 1.0 unless testing finds a problem worth fixing first, so please
 report what you find. Keep backups of any Mac disk you care about.
 
-**Coming from a SiliconSheep alpha?** The private alphas for invited testers shipped under the
-app's earlier name, SiliconSheep. SheepStation does not move their data automatically; the
-[upgrade steps](../SheepStation/README.md#upgrading-from-siliconsheep) say what to move.
-
 ## What works
 
 - **Mac OS 9.2.2, from the universal installer CD.** You supply a disc image of the universal Mac
@@ -55,7 +51,6 @@ New since the alphas:
   are now accepted, and picking a `.zip` or other archive instead of a disc image tells you to
   extract it first. The universal 9.2.2 installer is still the tested, recommended image
   ([installer media guide](INSTALLER-MEDIA.md)).
-- **The app is now SheepStation**, with its own data folders (see the upgrade note above).
 - **Each Mac runs in its own native macOS window** with a compact toolbar and menus, close and
   resize confirmations, drag-and-drop for files and discs, and two-way Unicode clipboard sharing.
   The Library window handles setup, settings, media and bug reports.
@@ -122,11 +117,29 @@ too much for these browsers. Full guide, limits and troubleshooting:
 
 ## Opening the app the first time
 
-`v1.0.0-rc.1` is signed ad hoc, not notarised with an Apple Developer ID
-([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so macOS blocks the first
-double-click on a downloaded copy with **"SheepStation.app" Not Opened**. Click **Done**, then open
-**System Settings → Privacy & Security** and click **Open Anyway**. The full steps, and a Terminal
-alternative, are in
+`v1.0.0-rc.1` isn't signed with an Apple Developer ID or notarised by Apple yet
+([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so the first time you open a
+downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
+Trash**. That is expected for an unsigned app. To open it anyway:
+
+1. Click **Done** (not Move to Trash).
+2. Open **System Settings → Privacy & Security** and scroll down to the security section. You'll
+   see a message that "SheepStation.app" was blocked. Click **Open Anyway**.
+3. Confirm with **Open Anyway** again if asked, and enter your password or use Touch ID.
+
+macOS remembers this, so later launches open normally. On macOS 15 and later, the old
+Control-click → **Open** shortcut no longer works; use the steps above.
+
+**Prefer Terminal?** After moving the app to Applications, this removes the download quarantine
+from the whole app in one step:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/SheepStation.app
+```
+
+Only do either for a copy downloaded from the
+[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1), whose
+SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.1-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
 ## Known issues
