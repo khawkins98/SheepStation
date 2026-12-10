@@ -194,8 +194,15 @@ attached for the next start: a disc in the drive at startup makes the ROM try to
 disc goes in through the same runtime insert the Software Library uses. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**Network Check**, **Shared Folder Helper**, **Desktop Setup**, **Guest System Report**, **System
-Preset**, and **Get Classic Software**).
+**SheepStation Printer**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
+**Guest System Report**, **System Preset**, and **Get Classic Software**).
+
+- **SheepStation Printer** installs the `SheepStation PDF` PPD into
+  `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
+  printer pointing at `10.0.2.2` (in-process slirp route on port 515, no host port bound), sets it
+  as the default printer, and offers **Print Test Page**. Jobs are converted with Ghostscript
+  (`gs -dSAFER`, falling back to `.ps` if `gs` is absent) and saved into your chosen prints folder
+  (default `~/Documents/SheepStation Prints/`).
 
 - **Desktop Setup** optionally adds a `Classic Mac Links` folder on the Desktop (Macintosh Garden,
   Mac OS 9 Lives, FrogFind, 68k.news, and SheepStation), reversibly moves stock Mac OS 9 Desktop

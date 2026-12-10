@@ -387,7 +387,10 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
   `NS_M18_GUEST_VM_OFF=0`, **Off** writes `NS_M18_GUEST_VM_OFF=1`. **SheepSSL**: Automatic stores
   no `sheepssl` key, so the engine default applies (on in release builds since `#3757`); On and Off
   store `sheepssl on` / `sheepssl off`. An engine built without `--with-sheepssl` shows the setting
-  as unavailable (`pnpm build:release` builds with it). Quiet shutdown mutes host audio while the
+  as unavailable (`pnpm build:release` builds with it). **PDF Printer**: stores `printer on` /
+  `printer off` and optional `printer_dir <path>` in prefs, plus `printer_open_preview` in
+  `profile.json`; gated on `NewSheep-Engine-Capability/printer/1` and `ether slirp`, with an
+  output-folder `kqueue` watcher while the Mac runs. Quiet shutdown mutes host audio while the
   Power beep is dismissed (`NS_QUIET_SHUTDOWN=0` keeps the beep; `#2560`, `#2561`).
 - **Windows and devices.** The Mac window is the `SheepStation Machine.app` helper running the
   Native SDL3 Console (`#3816`, `#3815`; `@novnc/novnc` and the Console WebView are retired). Setup
@@ -435,7 +438,7 @@ Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD
   `Setup Guest Tools` / `setup-guest-tools` / `APPL` / `NSGT`) places the wizard app at the disc
   root.
 - Each component defines `id`, `name`, `version`, `description`, `folder` (31-character HFS limit),
-  optional `instructions` and `guide_url`, optional `applies_when` (`sheepssl-on`) with
+  optional `instructions` and `guide_url`, optional `applies_when` (`sheepssl-on`, `printer-on`) with
   `not_applicable_note`, and `files` (each with `name`, `type`, `creator`, and exactly one of
   `source`, `artifact`, or `host` with `reserve_bytes`).
 - Components participating in the wizard set all four wizard fields: `wizard_order` (integer
