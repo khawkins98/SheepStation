@@ -160,6 +160,7 @@ for f in ram_forms:
 ram_bcctr_forms = ('ram-bctr', 'ram-bctrl', 'ram-beqctr', 'rom-bctr')
 for f in ram_bcctr_forms:
     assert f'[JIT-ILOOKUP-SELFTEST] ram-target bcctr form={f} PASS' in text, f
+assert '[JIT-ILOOKUP-SELFTEST] arena-cross PASS' in text
 assert '[JIT-ILOOKUP-SELFTEST] ram-target PASS' in text
 # finding 1: the real C writer's entries were served (not only ns_xl_fc_record-packed ones)
 for f in ram_forms:

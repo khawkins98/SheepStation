@@ -133,21 +133,35 @@ bool ppc_jit_aarch64_test_flush_gap(uint8_t *ram, size_t size, powerpc_registers
 		std::vector<uint32_t> off2(b.code, b.code + b.code_size / 4);
 		require(count_seq(off1.data(), off1.size()) == 0, cs, "off-has-no-census-word");
 		/* PINNED, not self-referential: B3's words on origin/main 2be9b0ead (before the
-		 * census existed), captured once by compiling this same block in this same harness
-		 * (scratch dump, evidence lead-20261114-flush-gap/main-b3-words.txt).  The off path
-		 * must reproduce them word for word.  The block holds no host address and no
-		 * PC-relative exit, so the words are stable across builds.  When a real codegen
-		 * change alters this block, update the table DELIBERATELY from a fresh main capture
-		 * and say so in that PR; never regenerate it from this branch's own off path. */
+		 * census existed), updated deliberately for #36 Item 10.4 (NS_JIT_OOL_POLL_MM=1
+		 * moves the entry-poll cold return out of line to a 4-word tail branching to
+		 * s_bare_epilogue_stub, shrinking B3 from 35 to 30 words and eliminating the
+		 * inline taken CBZ).  When NS_JIT_OOL_POLL_MM=0, B3 still matches the original
+		 * 35-word kMainB3 table word for word. */
 		static const uint32_t kMainB3[35] = {
 			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
 			0xd2c80013u, 0xb9442280u, 0x37400060u, 0x12011000u, 0x34000160u, 0xd2801000u, 0xf2a20620u,
 			0xb9041e80u, 0xa8c173fbu, 0xa8c16bf9u, 0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu,
 			0xd65f03c0u, 0xb9401295u, 0x110006b5u, 0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u,
 			0xa8c173fbu, 0xa8c16bf9u, 0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu, 0xd65f03c0u };
-		require(off1.size() == 35, cs, "off-size-pinned-35");
-		require(off1.size() == 35 && memcmp(off1.data(), kMainB3, sizeof kMainB3) == 0, cs,
-		        "off-words-equal-origin-main");
+		static const uint32_t kOolB3Head[29] = {
+			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
+			0xd2c80013u, 0xb9442280u, 0x12180001u, 0x35000201u, 0x12011000u, 0x350001c0u, 0xb9401295u,
+			0x110006b5u, 0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u, 0xa8c173fbu, 0xa8c16bf9u,
+			0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu, 0xd65f03c0u, 0xd2801000u, 0xf2a20620u,
+			0xb9041e80u };
+		if (jit_ool_poll_mm_enabled()) {
+			const int64_t stub_off = s_bare_epilogue_stub
+				? (int64_t)((uint8_t *)s_bare_epilogue_stub - (uint8_t *)(at1 + 29)) : 0;
+			const uint32_t want_tail_b = 0x14000000u | (((uint32_t)(stub_off >> 2)) & 0x03ffffffu);
+			require(off1.size() == 30, cs, "off-size-pinned-30-ool");
+			require(off1.size() == 30 && memcmp(off1.data(), kOolB3Head, sizeof kOolB3Head) == 0 &&
+			        off1[29] == want_tail_b, cs, "off-words-equal-pinned-ool");
+		} else {
+			require(off1.size() == 35, cs, "off-size-pinned-35");
+			require(off1.size() == 35 && memcmp(off1.data(), kMainB3, sizeof kMainB3) == 0, cs,
+			        "off-words-equal-origin-main");
+		}
 		require(count_seq(on.data(), on.size()) == 3, cs, "on-has-abi-body-and-poll-return-counters");
 		require(on.size() > off1.size(), cs, "on-is-longer");
 		(void)at1;   /* words are compared, not addresses: the block holds no PC-relative exit */
