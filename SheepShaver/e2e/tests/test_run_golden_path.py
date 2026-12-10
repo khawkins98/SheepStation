@@ -96,6 +96,11 @@ def test_golden_only_install_stage_delegates_admission(monkeypatch, tmp_path, na
     if name == "install":
         assert command[:2] == [sys.executable, str(golden.HERE / "run_native_atapi_install.py")]
         assert "--existing-library" in command and "--existing-vm-id" in command
+    elif name == "create":
+        assert command[:10] == [
+            str(golden.HOST_LEASE), "shared", "--purpose", f"golden path {name}", "--",
+            str(golden.HOST_LEASE), "gui", "--purpose", f"golden path {name}", "--",
+        ]
     else:
         assert command[:5] == [str(golden.HOST_LEASE), "shared", "--purpose",
                                f"golden path {name}", "--"]

@@ -1,0 +1,45 @@
+SheepStation Printer (PDF)
+==========================
+
+SheepStation PDF lets you print from any classic Mac OS 9 application
+(SimpleText, AppleWorks, Photoshop, etc.) directly to PDF files saved on
+your host Mac.
+
+Automatic setup
+---------------
+1. Make sure Networking is set to "Internet (NAT)" and PDF Printer is
+   enabled in SheepStation's Mac Settings (Networking).
+2. Double-click "Setup Printer" in this folder.
+   It installs the "SheepStation PDF" printer description (PPD), creates
+   the "SheepStation PDF" desktop printer pointing at 10.0.2.2, and sets
+   it as your default printer.
+3. Click "Print Test Page" to verify end-to-end printing, or click "Done".
+4. In any Mac OS 9 application, choose File -> Print and click Print.
+   The finished PDF appears in your chosen prints folder on the host Mac
+   (by default: Documents/SheepStation Prints).
+
+Note on Ghostscript
+-------------------
+SheepStation converts Mac OS 9 PostScript jobs to PDF using Ghostscript
+(gs) installed on your host Mac (for example via Homebrew:
+`brew install ghostscript`). If Ghostscript is not installed, print jobs
+are saved as PostScript (.ps) files instead.
+
+Manual setup fallback (Desktop Printer Utility)
+-----------------------------------------------
+If automatic setup cannot run on your System Folder:
+1. Copy the "SheepStation PDF" file from this folder into:
+      System Folder : Extensions : Printer Descriptions
+2. Open:
+      Applications (Mac OS 9) : Utilities : Desktop Printer Utility
+3. Choose "LaserWriter 8" and "Printer (LPR)", then click OK.
+4. Click "Change..." under PostScript Printer Description (PPD) File and
+   select "SheepStation PDF".
+5. Click "Change..." under Internet Printer and enter:
+      Printer Address: 10.0.2.2
+      Queue:           sheepstation
+   Click OK.
+6. Click Create and save the desktop printer as "SheepStation PDF" on
+   the Desktop.
+7. Select the desktop printer icon and choose Printing -> Set Default
+   Printer.

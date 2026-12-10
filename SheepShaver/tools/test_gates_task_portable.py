@@ -26,11 +26,10 @@ import check_addresses_tsv as address_catalogue  # noqa: E402
 # silently overridden by them. test_ns_measurement_lease owns the hold's own behaviour.
 _NO_LEASE = tempfile.mkdtemp(prefix="gates-unit-no-measurement-")
 os.environ["NS_BOOT_LOCK_ROOT"] = os.path.join(_NO_LEASE, "ns-boot-lock")
-os.environ["NS_MEASUREMENT_LEASE"] = os.path.join(_NO_LEASE, "ns-measurement-lease")
-# The golden gate drains shared boots and checks the benchmark lease (2026-11-08): never
-# the host's real pool, or a unit would wait on (and count against) other agents' boots.
-os.environ["NS_BOOT_SHARED_ROOT"] = os.path.join(_NO_LEASE, "ns-boot-shared")
+os.environ["NS_BOOT_FLOCK_ROOT"] = os.path.join(_NO_LEASE, "ns-boot-flock")
+os.environ["NS_BOOT_SHARED_ROOT"] = os.path.join(_NO_LEASE, "ns-boot-flock")
 os.environ["NS_HOST_EXCLUSIVE_ROOT"] = os.path.join(_NO_LEASE, "ss-host-exclusive")
+os.environ["NS_GUI_LOCK_ROOT"] = os.path.join(_NO_LEASE, "ns-gui-lock")
 os.environ.pop("NS_GATES_IGNORE_MEASUREMENT", None)
 os.environ.pop("NS_GATES_QOS", None)
 # gates.sh also queues on ONE host-wide gate lock. These units usually run INSIDE a real
@@ -328,9 +327,8 @@ class TaskCoverage(unittest.TestCase):
             unix.mkdir()
             sheep_tools = root / "SheepShaver/tools"
             sheep_tools.mkdir()
-            # The golden gate admits through ns-host-lease -> ns-boot-lock.sh (2026-11-08).
-            for name in ("golden_path_gate.py", "ns_lease_reclaim.py", "ns-host-lease", "ns-boot-lock.sh",
-                         "ns-measurement-lease.sh"):
+            # The golden gate admits through ns-host-lease -> ns-boot-lock.sh -> ns_flock.py (#39).
+            for name in ("golden_path_gate.py", "ns_flock.py", "ns-host-lease", "ns-boot-lock.sh"):
                 shutil.copy2(ROOT / "SheepShaver/tools" / name, sheep_tools / name)
             sheep = sheep_tools / "sheep"
             sheep.write_text("#!/bin/sh\n"
@@ -403,7 +401,6 @@ case " $* " in
   *' e2e-smoke-tour '*|*' e2e-smoke '*) echo 'product smoke fixture' ;;
   *' e2e-test '*) printf '%s' "$E2E_TEST_OUTPUT"; exit "$E2E_TEST_STATUS" ;;
   *' e2e-test-host-integration '*)
-    test "$NS_MEASUREMENT_LEASE_WAITED" = 1 || exit 98
     printf '%s' "$E2E_HOST_OUTPUT"; exit "$E2E_HOST_STATUS" ;;
   *' e2e-golden-path '*) echo "golden args: $GOLDEN_ARGS" >> "$CALLS"; printf '%s' "$GOLDEN_MAKE_OUTPUT"; exit "$GOLDEN_MAKE_STATUS" ;;
 esac
@@ -467,7 +464,10 @@ esac
                    "GOLDEN_MAKE_STATUS": str(golden_make_status),
                    "GOLDEN_MAKE_OUTPUT": golden_make_output,
                    "NS_BOOT_LOCK_ROOT": str(root / "boot-lock"),
-                   "NS_MEASUREMENT_LEASE": str(root / "measurement-lease")}
+                   "NS_BOOT_FLOCK_ROOT": str(root / "boot-flock"),
+                   "NS_BOOT_SHARED_ROOT": str(root / "boot-flock"),
+                   "NS_GUI_LOCK_ROOT": str(root / "gui-lock"),
+                   "NS_HOST_WAIT": "1"}
             if oldworld_assets is not None:
                 # #2527: the full tier asks the e2e harness's own resolver whether the
                 # OldWorld slots exist, so the fixture carries the real modules.
@@ -538,11 +538,13 @@ esac
         self.assertIn("GATE product smoke prerequisites: UNMEASURED", result.stdout)
         self.assertNotIn("e2e-smoke", calls)
 
-    def test_product_smoke_splits_shared_offline_and_exclusive_tour_locks(self):
+    def test_product_smoke_splits_shared_offline_and_gui_tour_locks(self):
         with tempfile.TemporaryDirectory() as lock_dir:
             lock_root = Path(lock_dir) / "ns-gates-lock"
+            gui_root = Path(lock_dir) / "ns-gui-lock"
             result, calls = self.run_tier(tier="product-smoke", node_modules=True,
-                                          extra_env={"NS_GATES_LOCK_ROOT": str(lock_root)})
+                                          extra_env={"NS_GATES_LOCK_ROOT": str(lock_root),
+                                                     "NS_GUI_LOCK_ROOT": str(gui_root)})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             rows = [dict(kv.split("=", 1) for kv in line.split())
                     for line in (lock_root / "history.log").read_text().splitlines()]
@@ -552,17 +554,17 @@ esac
                     ("acquire", "shared", None),
                     ("gate", "shared", "e2e-smoke-offline%20(SheepStation%20check%20+%20build)"),
                     ("release", "shared", None),
-                    ("acquire", "exclusive", None),
-                    ("gate", "exclusive", "e2e-smoke-tour%20(SheepStation%20surface%20tour)"),
-                    ("release", "exclusive", None),
                 ],
                 rows,
             )
+            self.assertEqual([line.split()[-1] for line in calls.splitlines()],
+                             ["e2e-smoke-offline", "e2e-smoke-tour"])
 
-        # With a concurrent shared holder alive: e2e-smoke-offline overlaps it in
-        # shared mode, while e2e-smoke-tour requires exclusive mode and blocks.
+        # #39: With a concurrent shared gate holder alive on /tmp/ns-gates-lock, BOTH
+        # e2e-smoke-offline (shared gate pool) AND e2e-smoke-tour (/tmp/ns-gui-lock) succeed!
         with tempfile.TemporaryDirectory() as lock_dir:
             lock_root = Path(lock_dir) / "ns-gates-lock"
+            gui_root = Path(lock_dir) / "ns-gui-lock"
             holder = subprocess.Popen(
                 ["bash", "-c", ACQUIRE + "sleep 60", "fixture", str(GATES), "task", "concurrent shared"],
                 env=lock_env(lock_root, NS_GATES_SHARED_MAX="2"),
@@ -576,26 +578,62 @@ esac
                 result, calls = self.run_tier(
                     tier="product-smoke", node_modules=True,
                     extra_env={"NS_GATES_LOCK_ROOT": str(lock_root),
+                               "NS_GUI_LOCK_ROOT": str(gui_root),
                                "NS_GATES_SHARED_MAX": "2",
-                               "NS_GATES_LOCK_WAIT": "3"},
+                               "NS_GATES_LOCK_WAIT": "5"},
                 )
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertIn("GATE e2e-smoke-offline (SheepStation check + build): PASS", result.stdout)
-                self.assertIn("GATE host gate lock: UNMEASURED", result.stdout)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual([line.split()[-1] for line in calls.splitlines()],
-                                 ["e2e-smoke-offline"])
+                                 ["e2e-smoke-offline", "e2e-smoke-tour"])
             finally:
                 if holder.poll() is None:
                     holder.kill()
                 holder.wait(timeout=30)
                 holder.stdout.close()
 
+        # With a concurrent holder on /tmp/ns-gui-lock, e2e-smoke-offline still runs, while
+        # e2e-smoke-tour blocks on /tmp/ns-gui-lock and reports UNMEASURED on timeout.
+        with tempfile.TemporaryDirectory() as lock_dir:
+            lock_root = Path(lock_dir) / "ns-gates-lock"
+            gui_root = Path(lock_dir) / "ns-gui-lock"
+            gui_ready = Path(lock_dir) / "gui-ready"
+            gui_holder = subprocess.Popen(
+                [sys.executable, str(ROOT / "SheepShaver/tools/ns_flock.py"), "run",
+                 "--root", str(gui_root), "--mode", "exclusive", "--cap", "1", "--",
+                 sys.executable, "-c",
+                 "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('1'); time.sleep(60)",
+                 str(gui_ready)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 15
+                while not gui_ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(gui_ready.exists(), "gui holder did not start")
+                result, calls = self.run_tier(
+                    tier="product-smoke", node_modules=True,
+                    extra_env={"NS_GATES_LOCK_ROOT": str(lock_root),
+                               "NS_GUI_LOCK_ROOT": str(gui_root),
+                               "NS_HOST_WAIT": "1"},
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("GATE e2e-smoke-offline (SheepStation check + build): PASS", result.stdout)
+                self.assertIn("GATE gui focus lock: UNMEASURED", result.stdout)
+                self.assertEqual([line.split()[-1] for line in calls.splitlines()],
+                                 ["e2e-smoke-offline"])
+            finally:
+                if gui_holder.poll() is None:
+                    gui_holder.kill()
+                gui_holder.wait(timeout=30)
+
         # NS_GATES_LOCK_MODE=exclusive overrides the shared offline phase to exclusive.
         with tempfile.TemporaryDirectory() as lock_dir:
             lock_root = Path(lock_dir) / "ns-gates-lock"
+            gui_root = Path(lock_dir) / "ns-gui-lock"
             forced_ex, _ = self.run_tier(
                 tier="product-smoke", node_modules=True,
                 extra_env={"NS_GATES_LOCK_ROOT": str(lock_root),
+                           "NS_GUI_LOCK_ROOT": str(gui_root),
                            "NS_GATES_LOCK_MODE": "exclusive"},
             )
             self.assertEqual(forced_ex.returncode, 0, forced_ex.stdout + forced_ex.stderr)
@@ -603,21 +641,23 @@ esac
                     for line in (lock_root / "history.log").read_text().splitlines()]
             self.assertEqual(
                 [(r["event"], r["mode"]) for r in rows if r["event"] == "acquire"],
-                [("acquire", "exclusive"), ("acquire", "exclusive")],
+                [("acquire", "exclusive")],
                 rows,
             )
 
         # When e2e-smoke-offline fails, its shared lock is released and e2e-smoke-tour never runs.
         with tempfile.TemporaryDirectory() as lock_dir:
             lock_root = Path(lock_dir) / "ns-gates-lock"
+            gui_root = Path(lock_dir) / "ns-gui-lock"
             failed, calls = self.run_tier(
                 tier="product-smoke", node_modules=True,
                 extra_env={"NS_GATES_LOCK_ROOT": str(lock_root),
+                           "NS_GUI_LOCK_ROOT": str(gui_root),
                            "E2E_SMOKE_OFFLINE_STATUS": "1"},
             )
             self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
             self.assertEqual([line.split()[-1] for line in calls.splitlines()], ["e2e-smoke-offline"])
-            self.assertFalse((lock_root / "owner").exists())
+            self.assertEqual(list((lock_root / "holders").iterdir()), [])
             rows = [dict(kv.split("=", 1) for kv in line.split())
                     for line in (lock_root / "history.log").read_text().splitlines()]
             self.assertEqual(
@@ -842,7 +882,6 @@ esac
                               ("SheepShaver/src/Unix/main_unix.cpp", 0),
                               ("SheepShaver/src/Unix/sysdeps.h", 0),
                               ("SheepShaver/src/Unix/serial_unix.cpp", 0),
-                              ("SheepShaver/src/Unix/ns-measurement-lease.mk", 0),
                               ("SheepShaver/src/dummy/ati_pm4_host_platform_dummy.cpp", 0),
                               ("SheepShaver/src/ns_bootstack_resource_runtime.cpp", 0),
                               ("SheepShaver/src/macos_util.cpp", 0),
@@ -967,7 +1006,8 @@ esac
         self.assertIn("GATE e2e-oldworld (paravirtual OldWorld smoke): UNMEASURED", result.stdout)
         self.assertIn("rom iso", result.stdout)
         self.assertNotIn("e2e-oldworld", calls)
-        self.assertIn("GATE e2e-smoke (SheepStation product smoke): PASS", result.stdout)
+        self.assertIn("GATE e2e-smoke-offline (SheepStation check + build): PASS", result.stdout)
+        self.assertIn("GATE e2e-smoke-tour (SheepStation surface tour): PASS", result.stdout)
         self.assertRegex(result.stdout, r"GATES full: PASS \(.*optional UNMEASURED: e2e-oldworld")
         gate = next(g for g in result.gate_receipt["gates"]
                     if g["name"] == "e2e-oldworld (paravirtual OldWorld smoke)")
@@ -1283,6 +1323,9 @@ class TaskObserverCompositeRoute(unittest.TestCase):
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt",
                          root / "tools/observer-tier-surfaces.txt")
+            (root / "SheepShaver/tools").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "SheepShaver/tools/ns_flock.py",
+                         root / "SheepShaver/tools/ns_flock.py")
             materialize_observer_registry(root)
             gates = root / "tools/gates.sh"
             if remove_helper:
@@ -1467,6 +1510,9 @@ class ObserverCoverageSelection(unittest.TestCase):
             shutil.copy2(GATES, root / "tools/gates.sh")
             shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt",
                          root / "tools/observer-tier-surfaces.txt")
+            (root / "SheepShaver/tools").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "SheepShaver/tools/ns_flock.py",
+                         root / "SheepShaver/tools/ns_flock.py")
             materialize_observer_registry(root)
             selected = root / "SheepShaver/tools/bridge-operand-binding-test.cpp"
             init_fixture_repo(root)
@@ -2323,6 +2369,7 @@ class ObserverRoute(unittest.TestCase):
             from test_observer_registry import CPP_CONTROLS, lane_inputs
             for name in lane_inputs(ROOT) | set(CPP_CONTROLS) | {
                 "tools/test_observer_registry.py", "tools/observer-tier-surfaces.txt",
+                "SheepShaver/tools/ns_flock.py",
             }:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -2452,14 +2499,23 @@ class ObserverToolsHostLeaseWitness(unittest.TestCase):
     SLOT_BOOT = Path(__file__).resolve().parent / "ss-slot-boot.sh"
 
     def held_lease(self, root):
-        """A lease root held by a LIVE foreign owner, standing in for a boot."""
-        lock = Path(root) / "lock"
-        lock.mkdir(parents=True)
-        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        self.addCleanup(owner.wait)
-        self.addCleanup(owner.terminate)
-        (lock / "owner_pid").write_text(f"{owner.pid}\n")
-        (lock / "token").write_text("a-token-that-is-not-ours\n")
+        """A boot-flock root held exclusively by a LIVE foreign owner (#39)."""
+        root = Path(root)
+        ready = root.parent / f"held-ready-{os.getpid()}-{time.monotonic_ns()}"
+        owner = subprocess.Popen(
+            [sys.executable, str(ROOT / "SheepShaver/tools/ns_flock.py"), "run",
+             "--root", str(root), "--mode", "exclusive", "--cap", "1", "--",
+             sys.executable, "-c",
+             "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('1'); time.sleep(120)",
+             str(ready)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(lambda: owner.wait(timeout=30))
+        self.addCleanup(owner.kill)
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "foreign exclusive holder did not start")
         return owner.pid
 
     # ---- scorer: only a published witness may downgrade a FAIL ----------
@@ -2521,11 +2577,14 @@ class ObserverToolsHostLeaseWitness(unittest.TestCase):
     # ---- witness: only a LIVE foreign owner counts ----------------------
 
     def lease_owner(self, root):
+        env = {**os.environ, "GATES_LIB_ONLY": "1",
+               "NS_HOST_EXCLUSIVE_ROOT": str(root)}
+        env.pop("NS_BOOT_FLOCK_ROOT", None)
+        env.pop("NS_BOOT_SHARED_ROOT", None)
         return subprocess.run(
             ["bash", "-c", 'source "$1"; gates_host_lease_owner',
              "fixture", str(GATES)],
-            env={**os.environ, "GATES_LIB_ONLY": "1",
-                 "NS_HOST_EXCLUSIVE_ROOT": str(root)},
+            env=env,
             text=True, capture_output=True, timeout=120)
 
     def test_witness_fires_only_for_a_live_owner(self):
@@ -2584,12 +2643,14 @@ class ObserverToolsHostLeaseWitness(unittest.TestCase):
                    "NS_SLOTS_ROOT": str(root / "slots"),
                    "NS_HOST_EXCLUSIVE_TOKEN": "",
                    "NS_HOST_EXCLUSIVE_WAIT_SECONDS": "2"}
+            env.pop("NS_BOOT_FLOCK_ROOT", None)
+            env.pop("NS_BOOT_SHARED_ROOT", None)
+            env.pop("NS_BOOT_ADMITTED", None)
             blocked = subprocess.run(
                 argv, text=True, capture_output=True, timeout=60,
                 env={**env, "NS_HOST_EXCLUSIVE_ROOT": str(root / "foreign")})
             self.assertNotEqual(blocked.returncode, 0)
-            self.assertIn(str(pid), blocked.stderr + blocked.stdout)
-            self.assertIn("machine-wide benchmark lease", blocked.stderr + blocked.stdout)
+            self.assertIn("timed out waiting for shared boot pool", blocked.stderr + blocked.stdout)
             self.assertFalse(list((root / "slots").glob("slot*/runs/*")),
                              "a blocked wrapper must not have reached a run")
             # Same foreign boot still held; only the lease root changes.
@@ -2871,10 +2932,18 @@ class HostGateLock(unittest.TestCase):
         def mode(tier, **extra):
             return subprocess.run(["bash", "-c", 'source "$1"; gates_host_lock_mode "$2"', "f", str(GATES), tier],
                                   env=lock_env(self.root, **extra), text=True, capture_output=True, timeout=120).stdout.strip()
-        for tier in ("tools", "host-cpp", "e2e-offline", "observer", "observer-fast", "observer-full", "inner", "task", "task-observer"):
+        def needs_lock(tier):
+            return subprocess.run(["bash", "-c", 'source "$1"; gates_tier_needs_host_lock "$2"', "f", str(GATES), tier],
+                                  env=lock_env(self.root), text=True, capture_output=True, timeout=120).returncode == 0
+        for tier in ("tools", "host-cpp", "e2e-offline", "observer", "observer-fast", "observer-full",
+                     "inner", "task", "task-observer", "nvram", "full", "full-observer"):
             self.assertEqual(mode(tier), "shared", tier)
-        for tier in ("golden", "product-smoke", "nvram", "full", "full-observer", "docs", "holder-tier", ""):
+        for tier in ("golden", "product-smoke", "docs", "holder-tier", ""):
             self.assertEqual(mode(tier), "exclusive", tier)
+        for tier in ("docs", "observer-fast", "host-cpp", "tools", "golden"):
+            self.assertFalse(needs_lock(tier), f"{tier} should be lock-free on /tmp/ns-gates-lock")
+        for tier in ("e2e-offline", "observer", "observer-full", "inner", "task", "task-observer", "nvram", "full", "full-observer"):
+            self.assertTrue(needs_lock(tier), f"{tier} should use /tmp/ns-gates-lock")
         self.assertEqual(mode("task", NS_GATES_LOCK_MODE="exclusive"), "exclusive")
         # The override can only ask for MORE isolation, never less.
         self.assertEqual(mode("golden", NS_GATES_LOCK_MODE="shared"), "exclusive")
@@ -2965,21 +3034,28 @@ class HostGateLock(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tools").mkdir()
+            (root / "SheepShaver/tools").mkdir(parents=True)
             shutil.copy2(GATES, root / "tools/gates.sh")
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt", root / "tools/observer-tier-surfaces.txt")
+            shutil.copy2(ROOT / "SheepShaver/tools/ns_flock.py", root / "SheepShaver/tools/ns_flock.py")
+            venv_bin = root / "SheepShaver/e2e/.venv/bin"
+            venv_bin.mkdir(parents=True)
+            (venv_bin / "python").write_text("#!/bin/sh\nexit 0\n")
+            (venv_bin / "python").chmod(0o755)
+            (root / "SheepShaver/e2e/.venv/.installed").write_text("installed\n")
             materialize_observer_registry(root)
             init_fixture_repo(root)
             env = {**os.environ, "NS_GATES_LOCK_ROOT": str(self.root), "NS_GATES_LOCK_WAIT": "2",
                    "GATES_TMPDIR": str(root / ".git/gate-logs")}
             env.pop("GATES_LIB_ONLY", None)
-            result = subprocess.run(["bash", str(root / "tools/gates.sh"), "tools", "--reason", "queued unit"],
+            result = subprocess.run(["bash", str(root / "tools/gates.sh"), "e2e-offline", "--reason", "queued unit"],
                                     cwd=root, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         gates = [line for line in result.stdout.splitlines() if line.startswith("GATE ")]
         self.assertEqual(len(gates), 1, result.stdout)
         self.assertTrue(gates[0].startswith("GATE host gate lock: UNMEASURED"), gates[0])
-        self.assertIn("GATES tools: UNMEASURED (0/1 gates, failed: host gate lock", result.stdout)
+        self.assertIn("GATES e2e-offline: UNMEASURED (0/1 gates, failed: host gate lock", result.stdout)
 
     def test_docs_tier_does_not_queue(self):
         self.hold()
@@ -3616,8 +3692,6 @@ class HostCppTierScope(unittest.TestCase):
                          "check_recipes.py", "check_test_references.py"):
                 (root / "tools" / name).write_text("import sys\nprint('ran:' + sys.argv[0])\n")
             (root / "SheepShaver/tools").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "SheepShaver/tools/ns-measurement-lease.sh",
-                         root / "SheepShaver/tools/ns-measurement-lease.sh")
             (root / "SheepShaver/tools/test_env_catalogue_parity.py").write_text(
                 "import unittest\n"
                 "class T(unittest.TestCase):\n"

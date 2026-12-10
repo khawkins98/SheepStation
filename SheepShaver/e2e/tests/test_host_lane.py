@@ -12,36 +12,23 @@ import pytest
 E2E = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("delegated", [False, True])
-def test_host_lane_checks_measurement_at_fixture_lock_boundary(tmp_path, delegated):
+def test_host_lane_runs_under_fixture_mutex_without_measurement_lease(tmp_path):
     e2e = tmp_path / "e2e"
     e2e.mkdir()
     shutil.copyfile(E2E / "Makefile", e2e / "Makefile")
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    shutil.copy2(E2E.parent / "tools/ns-measurement-lease.sh", tools)
     (tmp_path / "Makefile").write_text("e2e/.venv/.installed:\n")
     executable = e2e / ".venv/bin/python"
     executable.parent.mkdir(parents=True)
-    executable.write_text('#!/bin/sh\ntest "$NS_MEASUREMENT_LEASE_WAITED" = 1 && touch launched\n')
+    executable.write_text('#!/bin/sh\ntouch launched\n')
     executable.chmod(0o755)
     mutex = tmp_path / "mutex"
-    # Publish a live lease between the outer check and the simulated lock's
-    # child exec, with no scheduler-dependent sleep or shared state.
-    mutex.write_text(f'#!/bin/sh\nprintf "measurement=1\\npid={os.getpid()}\\n" > "$NS_MEASUREMENT_LEASE"\n'
-                     'exec "$@"\n')
+    mutex.write_text('#!/bin/sh\ntouch mutex_used\nexec "$@"\n')
     mutex.chmod(0o755)
-    env = {**os.environ, "NS_MEASUREMENT_LEASE": str(tmp_path / "measurement"),
-           "NS_BOOT_LOCK_ROOT": str(tmp_path / "boot"), "NS_GATES_IGNORE_MEASUREMENT": "0",
-           "NS_MEASUREMENT_WAIT": "0", "NS_MEASUREMENT_LEASE_WAITED": str(int(delegated))}
     result = subprocess.run(["make", "test-host-integration", f"E2E_HOST_LOCK={mutex}"],
-                            cwd=e2e, env=env, text=True, capture_output=True, timeout=15)
-    assert (e2e / "launched").exists() == delegated
-    if delegated:
-        assert result.returncode == 0, result.stdout + result.stderr
-    else:
-        assert result.returncode != 0
-        assert "E2E-HOST: UNMEASURED (measurement admission changed" in result.stdout
+                            cwd=e2e, env=dict(os.environ), text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (e2e / "mutex_used").exists()
+    assert (e2e / "launched").exists()
 
 
 @pytest.mark.parametrize("terminal", [True, False])

@@ -1131,8 +1131,8 @@ def ordinary_passthrough(tokens):
         seen.add(key)
         if key == "--slot":
             index += 1
-            if index >= len(tokens) or tokens[index] not in tuple(str(n) for n in range(8)):
-                raise ValueError("ordinary --slot requires one value 0..7")
+            if index >= len(tokens) or tokens[index] not in tuple(str(n) for n in range(16)):
+                raise ValueError("ordinary --slot requires one value 0..15")
         index += 1
 
 
@@ -1801,8 +1801,7 @@ def cmd_boot(args: argparse.Namespace) -> int:
         print(f"sheep: launch refused: {exc}", file=sys.stderr)
         return 2
 
-    cmd = admitted_command(cmd, f"sheep boot --profile {prof.name}",
-                           getattr(args, "admission_wait", None))
+    cmd = admitted_command(cmd, f"sheep boot --profile {prof.name}")
     try:
         print(f"  running: {' '.join(cmd)}\n")
         return run_child(cmd, child_env)
@@ -2084,51 +2083,29 @@ def nvram_transition_fds(cmd: list[str]) -> tuple[int, ...]:
     return (fd,)
 
 HOST_LEASE = TOOLS_DIR / "ns-host-lease"
-# Exit status of a `--admission-wait` boot whose admission wait ran out (#2979). Distinct from
-# ns-boot-lock's default refusal (3, which ss-slot-boot.sh and the emulator can also return).
-# SheepStation's boot_admission.rs mirrors it.
-ADMISSION_TIMEOUT_EXIT_CODE = 76
 
 
-def _nonnegative_seconds(value: str) -> int:
-    if not value.isdigit():
-        raise argparse.ArgumentTypeError("must be whole seconds (0 or more)")
-    return int(value)
+def admitted_command(cmd: list[str], purpose: str) -> list[str]:
+    """Run a CLI boot under a SHARED boot token via ns-host-lease (#39).
 
+    WHY (technical): `sheep boot` used to take no admission at all, so a developer CLI boot
+    could overlap an exclusive benchmark hold or exceed NS_BOOT_SHARED_MAX. Now CLI boots
+    wait while an exclusive hold exists and count toward the shared pool (default 6). Inside
+    an existing admission (NS_BOOT_ADMITTED) ns-boot-lock passes straight through, so nested
+    boots never wait on their own parent.
 
-def admitted_command(cmd: list[str], purpose: str,
-                     admission_wait: int | None = None) -> list[str]:
-    """Run a boot under a SHARED boot token (Ken's host-concurrency decision 2, 2026-11-08).
-
-    WHY (technical): `sheep boot` used to take no admission at all, so it could start
-    during an exclusive hold (golden path, `--exclusive` slot boot, timing cell) and was
-    not counted toward NS_BOOT_SHARED_MAX. Plain terms: a hand or app boot could land in
-    the middle of someone's benchmark. Now it waits while an exclusive hold exists and
-    counts toward the cap. Inside an existing admission (NS_BOOT_ADMITTED, or a child of
-    the exclusive lock's owner such as the golden journey) ns-boot-lock passes straight
-    through, so nested boots never wait on their own parent.
-
-    Opt-out: NS_SHEEP_BOOT_NO_TOKEN=1 launches with no token, for the maintainer's hand
-    launches. It is printed, because such a boot is invisible to every other admission.
-    WHAT THIS DOES NOT ESTABLISH: a quiet host (shared boots overlap), or admission for a
-    direct ss-slot-boot.sh call, which still takes no token.
-
-    `admission_wait` (`sheep boot --admission-wait S`, #2979) is for a supervising app: it bounds
-    the wait to S seconds instead of NS_HOST_WAIT (7200 s), asks for ns-boot-lock's
-    machine-readable [BOOT-ADMISSION] lines, and makes a timeout exit
-    ADMISSION_TIMEOUT_EXIT_CODE. WHY an explicit flag, not "am I packaged" detection: the app
-    knows it wants a short visible wait, and a CLI user, gate or e2e runner never passes it, so
-    their argv, wait and messages stay exactly as before. Inside an existing admission
-    (golden journey) ns-boot-lock still passes straight through; the bound never applies there.
+    Opt-out: NS_SHEEP_BOOT_NO_TOKEN=1 launches with no token (used by the end-user
+    SheepStation app, which runs uncapped, and by maintainer hand launches). It is printed
+    so dev-host logs stay honest about untokened boots.
+    WHAT THIS DOES NOT ESTABLISH: a quiet host (shared boots overlap). Direct
+    `ss-slot-boot.sh` calls also join `/tmp/ns-boot-flock` unless `NS_BOOT_ADMITTED`
+    or `NS_SHEEP_BOOT_NO_TOKEN=1` is set.
     """
     if os.environ.get("NS_SHEEP_BOOT_NO_TOKEN") == "1":
         print("sheep: NS_SHEEP_BOOT_NO_TOKEN=1 -- booting WITHOUT a shared boot token; "
               "exclusive holds and the boot cap cannot see this boot")
         return cmd
-    if admission_wait is None:
-        return [str(HOST_LEASE), "shared", "--purpose", purpose, "--", *cmd]
-    return [str(HOST_LEASE), "shared", "--purpose", purpose, "--wait", str(admission_wait),
-            "--refuse-rc", str(ADMISSION_TIMEOUT_EXIT_CODE), "--status-lines", "--", *cmd]
+    return [str(HOST_LEASE), "shared", "--purpose", purpose, "--", *cmd]
 
 
 def existing_install_fds(env: dict[str, str]) -> tuple[int, ...]:
@@ -2882,11 +2859,6 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--deep", action="store_true", help="md5 the big assets during preflight")
     b.add_argument("--skip-build-check", action="store_true",
                    help="do not fail on a stale binary (you are asserting you know)")
-    b.add_argument("--admission-wait", type=_nonnegative_seconds, metavar="SECONDS", default=None,
-                   help="for a supervising app (SheepStation): wait at most SECONDS for a shared "
-                        "boot token instead of NS_HOST_WAIT (7200 s), print machine-readable "
-                        "[BOOT-ADMISSION] lines, and exit %d if the wait runs out (#2979)"
-                        % ADMISSION_TIMEOUT_EXIT_CODE)
     b.add_argument("-v", "--verbose", action="store_true", help="show passing preflight checks")
     b.add_argument("passthrough", nargs="*",
                    help="further args passed through to ss-slot-boot.sh (a bare -q, --slot N "

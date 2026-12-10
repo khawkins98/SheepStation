@@ -1,39 +1,24 @@
-//! The packaged app's bounded, visible wait for a shared boot token (#2979).
+//! Launch status and post-launch failure tracking for SheepStation (#2979, #3512, #39).
 //!
-//! WHY (technical): since #2978 the app bundles `ns-host-lease`, so every `sheep boot` it starts
-//! takes a shared boot-admission token (#2911). The launcher's default wait is NS_HOST_WAIT
-//! (7200 s), which suits a shared development Mac and nothing else: a fourth Mac, or any Mac
-//! started while a development gate holds the host, sat in a silent queue for up to two hours.
-//! Plain terms: the Mac looked hung. Maintainer decision 2026-11-14, "short, visible wait": the
-//! app asks for at most [`APP_ADMISSION_WAIT_S`] seconds, shows that it is waiting and why, and
-//! then fails with a message the user can act on.
-//!
-//! The carrier is an explicit `sheep boot --admission-wait S` flag on the app's own boot argv.
-//! The CLI, gates and e2e runners never pass it, so their wait and messages are unchanged; the
-//! scripts carry no "am I packaged" heuristic. With the flag, `ns-boot-lock.sh` prints
-//! `[BOOT-ADMISSION]` lines (grammar in its `admission()` comment) and a timeout exits
-//! [`ADMISSION_TIMEOUT_EXIT_CODE`].
-//!
-//! WHAT THIS DOES NOT ESTABLISH: who holds the tokens (an app Mac, a CLI boot and a gate's shared
-//! run all count alike), or that a free token stays free; the reason is the launcher's last report.
+//! WHY (technical): end-user SheepStation Macs are uncapped (#39): every app boot sets
+//! `NS_SHEEP_BOOT_NO_TOKEN=1` so it launches directly through `ss-slot-boot.sh` without taking a
+//! dev-host admission token or queuing behind development gates. This module still tracks:
+//!   - pre-launch launcher failures (non-zero exit before `ss-slot-boot: launching ` or
+//!     `[BOOT-ADMISSION] state=admitted`), surfaced as "<Mac> did not start";
+//!   - post-launch fail-closed `EX_SOFTWARE` exits (exit 70, #3512, e.g. same-PID Restart failure);
+//!   - optional `[BOOT-ADMISSION]` / queue lines if an operator explicitly runs the app under a
+//!     dev-host admission wrapper.
 
-/// Seconds the app waits for a boot token before refusing the start (maintainer: "about a minute").
-pub const APP_ADMISSION_WAIT_S: u32 = 60;
+/// Environment variable set on every SheepStation app boot so end-user Macs run uncapped (#39).
+pub const UNLOCKED_BOOT_ENV: (&str, &str) = ("NS_SHEEP_BOOT_NO_TOKEN", "1");
 
-/// `sheep boot --admission-wait`'s exit status when the wait ran out. Mirrors
-/// `ADMISSION_TIMEOUT_EXIT_CODE` in SheepShaver/tools/sheep.
+/// Legacy exit status if a developer wrapper reports a bounded admission timeout.
 pub const ADMISSION_TIMEOUT_EXIT_CODE: i32 = 76;
 
 /// `EX_SOFTWARE` exit status recorded when the emulator fails closed during
 /// an internal reset/runtime transition (for example #3512 `StartRuntime()`
 /// failure on same-PID Restart).
 pub const SOFTWARE_FAILURE_EXIT_CODE: i32 = 70;
-
-/// The `sheep boot` options every app boot carries. They must precede the `--` that starts the
-/// slot wrapper's arguments, or sheep would forward them to ss-slot-boot.sh.
-pub fn sheep_boot_admission_args() -> [String; 2] {
-    ["--admission-wait".to_string(), APP_ADMISSION_WAIT_S.to_string()]
-}
 
 /// Whether this launch is still queued behind another emulator run on this Mac.
 ///
@@ -161,6 +146,13 @@ pub fn launch_queue_wait(line: &str) -> Option<Option<String>> {
 /// it prints nothing else while it sleeps -- so it clears the wait, as before #2979.
 pub fn next_launch_queue(prev: &LaunchQueueState, line: &str, now_ms: u64) -> Option<LaunchQueueState> {
     if !prev.admitted {
+        // #39: uncapped app boots (NS_SHEEP_BOOT_NO_TOKEN=1) bypass ns-boot-lock and do not
+        // print `[BOOT-ADMISSION] state=admitted`. `ss-slot-boot: launching ` marks the exact
+        // handoff from launcher setup to the emulator process, so pre-launch failures still
+        // surface as "did not start" while post-launch exit 70 (#3512) classifies cleanly.
+        if line.trim().starts_with("ss-slot-boot: launching ") {
+            return Some(LaunchQueueState { admitted: true, ..Default::default() });
+        }
         if let Some(event) = parse_admission_line(line) {
             return Some(match event {
                 AdmissionLine::Waiting { reason, bound_s, max } => LaunchQueueState {
@@ -219,10 +211,10 @@ pub fn is_restart_fatal_line(line: &str) -> bool {
 /// What the Library/Console should say about a run that stopped, or `None` for an ordinary stop.
 ///
 /// A bounded-wait timeout is reported as such. Any OTHER non-zero exit of a sheep-managed run
-/// that never reported `state=admitted` (a launcher error, a refused launch, a crash of the
-/// lock script) is a start that did not happen: it gets "did not start" plus the launcher's
-/// last line, not a silent "stopped". Every app boot carries `--admission-wait`, so a run that
-/// reached its guest has always reported admission (directly or `via=parent`). Direct,
+/// that never reported `state=admitted` or `ss-slot-boot: launching ` (a launcher error, a
+/// refused launch, a crash of the wrapper) is a start that did not happen: it gets "did not
+/// start" plus the launcher's last line, not a silent "stopped". End-user app boots run uncapped
+/// (`NS_SHEEP_BOOT_NO_TOKEN=1`) and transition to admitted on `ss-slot-boot: launching `. Direct,
 /// non-sheep launches print no admission lines and are never judged here. Cancel exits and a
 /// clean 0 are ordinary stops. After admission, `EX_SOFTWARE` (exit 70, #3512) is surfaced as
 /// a fail-closed software/restart stop rather than a silent normal quit.
@@ -292,9 +284,31 @@ mod tests {
     }
 
     #[test]
-    fn app_boot_args_bound_the_wait_to_a_minute() {
-        assert_eq!(sheep_boot_admission_args(), ["--admission-wait".to_string(), "60".to_string()]);
+    fn app_boot_env_opts_out_of_dev_host_token_cap() {
+        assert_eq!(UNLOCKED_BOOT_ENV, ("NS_SHEEP_BOOT_NO_TOKEN", "1"));
         assert_eq!(ADMISSION_TIMEOUT_EXIT_CODE, 76);
+    }
+
+    #[test]
+    fn slot_boot_launching_line_marks_uncapped_boot_as_admitted() {
+        let launched = run(&[
+            "sheep: NS_SHEEP_BOOT_NO_TOKEN=1 -- booting WITHOUT a shared boot token",
+            "ss-slot-boot: acquired slot0",
+            "ss-slot-boot: launching (timeout=0s label=siliconsheep) -> /tmp/boot.log",
+        ]);
+        assert!(launched.admitted && !launched.waiting && !launched.timed_out);
+        let tail = vec![
+            "[RESTART] FATAL: NewWorld producers failed to restart".to_string(),
+            "[DUMP-DONE] exit=70".to_string(),
+        ];
+        let report = exit_report(&launched, Some(SOFTWARE_FAILURE_EXIT_CODE), true, &tail).unwrap();
+        assert!(report.runtime_failed && report.restart_failed && !report.failed);
+
+        // A failure before `ss-slot-boot: launching ` still reports as a pre-launch refusal.
+        let pre_launch = run(&["ss-slot-boot: ERROR: missing ROM"]);
+        assert!(!pre_launch.admitted);
+        let refused = exit_report(&pre_launch, Some(2), true, &["ss-slot-boot: ERROR: missing ROM".into()]).unwrap();
+        assert!(refused.failed && !refused.runtime_failed);
     }
 
     #[test]

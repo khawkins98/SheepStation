@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test guest-tools-disc guest-tools-launcher \
+.PHONY: sheepssl-unit-test printer-unit-test guest-tools-disc guest-tools-launcher \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -9,6 +9,9 @@
 # library; runs on default builds too.
 sheepssl-unit-test:
 	sh src/sheepssl/sheepssl-unit-test.sh
+
+printer-unit-test:
+	sh src/printer/printer-unit-test.sh
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's
@@ -37,8 +40,9 @@ guest-tools-disc:
 	    $(GUEST_TOOLS_ARGS)
 
 vde-reconnect-policy-test:
-	c++ -std=c++11 -Wall -Wextra -o /tmp/vde_reconnect_policy_test src/Unix/vde_reconnect_test.cpp
-	/tmp/vde_reconnect_policy_test
+	@bin="$$(mktemp "$${TMPDIR:-/tmp}/vde_reconnect_policy_test.XXXXXX")"; \
+	trap 'rm -f "$$bin"' EXIT; \
+	c++ -std=c++11 -Wall -Wextra -o "$$bin" src/Unix/vde_reconnect_test.cpp && "$$bin"
 
 # This is deliberately a build-only target: a meaningful result requires a live
 # VDE switch and a boot whose guest networking provider is known to be active.

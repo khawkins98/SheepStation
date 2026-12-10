@@ -270,8 +270,8 @@ OFF images; the admission check verifies the named source and preference only.
   first**: [#1608](https://github.com/khawkins98/NewSheep/issues/1608)'s "20/80" (run 20, stop 80) is `sigstop:80/20` here; the plan prints the stopped
   fraction. `bite=<scope.key><op><n>` voids an arm whose stimulus receipt (`gclk.*` from a
   `[GCLK] ... ratio=` line, `stim.*`, `load.during_max`) shows it did not bite.
-- **Every arm** holds `/tmp/ns-boot-lock` (owner file with `pid`/`started`/`purpose`/`expires`),
-  passes `--exclusive` and its own `--slot`, gets `sheep`'s fresh per-run media clone, the
+- **Every arm** acquires exclusive `/tmp/ns-boot-flock` admission (`ns_flock.py`),
+  passes `--exclusive` and its own `--slot` (in `0..15`), gets `sheep`'s fresh per-run media clone, the
   [TESTING.md pin set](../../docs/TESTING.md#run-to-run-determinism-runs-the-input-pin-set-1938-stage-0),
   `NS_EXIT_RAMDUMP` (for `$AF0`), and `ns-loadgate.sh sample/monitor/report` (recorded, never
   gating). Identity is the slot lease through `exact_lease_identity()`; env that did not reach the
@@ -292,18 +292,17 @@ OFF images; the admission check verifies the named source and preference only.
   `boot.log`, `lease`, `launch`, prefs, loadgate log, identity and command, under `--evidence`
   (default `<dumps root>/<label-prefix>/`; the root is `NS_DUMPS_DIR` or see
   [Developer dumps root](../../docs/planning/newsheep/ASSETS-AND-TOOLING.md#developer-dumps-root)).
-- **Host hygiene.** If any cell is `clean=1`, every arm's owner file carries `measurement=1`,
-  and the whole matrix holds `/tmp/ns-measurement-lease`. This makes `tools/gates.sh`,
-  `make build-ss`, `make test-jit`, any `make` in `src/Unix` and `autogen.sh` wait instead of
-  compiling into a later clean cell
+- **Host hygiene.** Every arm serializes emulators via exclusive `/tmp/ns-boot-flock`
+  admission; the separate build/gate measurement hold (`ns-measurement-lease.sh` /
+  `gate-hold`) was retired in [#39](https://github.com/khawkins98/SheepStation/issues/39)
   ([README-slots](README-slots.md#measurement-leases-hold-builds-and-gates-1938-host-hygiene)).
-  A pre-registered matrix with all cells `clean=0` omits both markers: other agents may build,
-  while boot ownership and media isolation still apply. Its plan and report say `outcome-only`;
-  it cannot score timing bands or wall-clock progress. Use an admitted guest point for an
-  outcome whose wall-time censoring could otherwise change the result. Record overlapping
-  builds as a possible cause of a changed outcome; an unbalanced overlap cannot isolate the
-  named stressor as the cause. A gate run that overlaps intentional CPU stress cannot claim
-  a quiet-host cost score merely because the outcome boot omitted its build lease.
+  A pre-registered matrix with all cells `clean=0` runs as `outcome-only`: it cannot score
+  timing bands or wall-clock progress, and overlapping builds are recorded as context rather
+  than voiding the arm. Use an admitted guest point for an outcome whose wall-time censoring
+  could otherwise change the result. Record overlapping builds as a possible cause of a changed
+  outcome; an unbalanced overlap cannot isolate the named stressor as the cause. A gate run that
+  overlaps intentional CPU stress cannot claim a quiet-host cost score merely because the outcome
+  boot omitted its build lease.
   A **compiler census** (`clang`, `cc1`, `cc1plus`, `ld`, `ld64`, `ccache`, `make`, `gcc`, `g++`,
   and `-m unittest`/`pytest` runners outside the harness's own process tree) is sampled before
   launch, every `--census-interval` seconds (default `--load-interval`) and after the arm. In a
@@ -412,7 +411,7 @@ environment selectors) is refused with a one-line error ([#2939](https://github.
 `heavy-finder` recipe); name `--profile` explicitly for any diagnostic.
 
 `preflight` uses the same selection policy. Ordinary launches accept the typed label,
-timeout and GUI options plus forwarded `--slot N` (0..7), `--quiet` and `--dry-run`.
+timeout and GUI options plus forwarded `--slot N` (0..15), `--quiet` and `--dry-run`.
 Custom `--env`, prefs, config and other forwarded emulator options require an explicit
 profile, so an unknown option cannot replace the ROM or selected medium after preflight.
 Ambient engine (`NS_SLOT_BINARY`), source/bootpath/Trampoline, packet-drive placement,

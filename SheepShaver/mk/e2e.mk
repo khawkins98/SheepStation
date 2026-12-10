@@ -20,7 +20,7 @@
 	e2e-siliconsheep-native-install e2e-siliconsheep-install e2e-installer-canary \
 	e2e-webview-variations e2e-webview-standard-resize e2e-webview-ati-resize \
 	e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion \
-	e2e-webview-launch-recovery e2e-webview-admission-wait e2e-webview-shutdown-stall \
+	e2e-webview-launch-recovery e2e-webview-shutdown-stall \
 	e2e-webview-console-optical e2e-webview-console-exchange e2e-webview-console-routing \
 	e2e-webview-console-settings e2e-webview-console-performance \
 	e2e-siliconsheep-webview e2e-siliconsheep-import e2e-siliconsheep-optical \
@@ -82,7 +82,7 @@ e2e-net-vde-922:
 	@test -n "$(SYSTEM)" && test -f "$(SYSTEM)" || { echo "E2E-NET-VDE-922: UNMEASURED supply SYSTEM=<owned installed 9.2.2 image>"; exit 3; }
 	@command -v vde_switch >/dev/null || { echo "E2E-NET-VDE-922: UNMEASURED vde_switch is absent"; exit 3; }
 	$(MAKE) build-ss e2e/.venv/.installed
-	@bash -c 'GATES_LIB_ONLY=1 source ../tools/gates.sh; TIER=e2e-net-vde-922; export NS_GATES_SKIP_HOST_LOCK=0; gates_host_lock_acquire exclusive || { echo "E2E-NET-VDE-922: UNMEASURED host gate lock unavailable"; exit 3; }; trap gates_host_lock_release EXIT; cd e2e && "$$@"' -- $(NS_E2E_ADMIT) .venv/bin/python -u run_net_vde_922.py --system "$(abspath $(SYSTEM))" $(E2E_NET_VDE_ARGS)
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python -u run_net_vde_922.py --system "$(abspath $(SYSTEM))" $(E2E_NET_VDE_ARGS)
 
 # #3757 SheepSSL qualification (opt-in, not in `make e2e`): one boot, one browser, one bridge
 # setting, on a private disk-apps-922 clone with native NVRAM off. Needs an emulator configured
@@ -313,8 +313,6 @@ e2e-webview-ati-settings: WEBVIEW_VARIATION_PHASE := ati-settings
 e2e-webview-host-3d-policy: WEBVIEW_VARIATION_PHASE := host-3d-policy
 e2e-webview-install-completion: WEBVIEW_VARIATION_PHASE := install-completion
 e2e-webview-launch-recovery: WEBVIEW_VARIATION_PHASE := launch-recovery
-# #2979: the app's bounded boot-admission wait, on private lock roots under a real shared token.
-e2e-webview-admission-wait: WEBVIEW_VARIATION_PHASE := admission-wait
 # #3013: the stalled Shut Down notice. Needs NS_RTC_EPOCH (declared clock diagnostic) and
 # NS_SHUTDOWN_STALL_EXPECT=stall|healthy exported, and an as-installed source whose weekly
 # Software Update check fires (stall) or does not (healthy) at that pinned time.
@@ -325,13 +323,13 @@ e2e-webview-console-exchange: WEBVIEW_VARIATION_PHASE := console-exchange
 e2e-webview-console-routing: WEBVIEW_VARIATION_PHASE := console-routing
 e2e-webview-console-settings: WEBVIEW_VARIATION_PHASE := console-settings
 e2e-webview-console-performance: WEBVIEW_VARIATION_PHASE := console-performance
-e2e-webview-standard-resize e2e-webview-ati-resize e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion e2e-webview-launch-recovery e2e-webview-admission-wait e2e-webview-shutdown-stall e2e-webview-console-optical e2e-webview-console-exchange e2e-webview-console-routing e2e-webview-console-settings e2e-webview-console-performance: build-ss e2e/.venv/.installed
+e2e-webview-standard-resize e2e-webview-ati-resize e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion e2e-webview-launch-recovery e2e-webview-shutdown-stall e2e-webview-console-optical e2e-webview-console-exchange e2e-webview-console-routing e2e-webview-console-settings e2e-webview-console-performance: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test:app
-	cd e2e && $(if $(filter admission-wait,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT)) .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
+	cd e2e && $(if $(filter console-performance,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
 
 e2e-siliconsheep-webview: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test
-	cd e2e && .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
+	cd e2e && ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
 
 e2e-siliconsheep-import: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build

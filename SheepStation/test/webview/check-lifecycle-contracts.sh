@@ -16,7 +16,7 @@ export NS_SILICONSHEEP_UI_TEST_ISO="$scratch"
 
 phases=(ati-resize standard-resize ati-settings console-close console-exchange console-interaction console-lifecycle
   console-live console-optical console-performance console-routing console-settings confirms create
-  dialogs host-3d-policy install-completion launch-recovery media-lifecycle admission-wait shutdown-stall return tour)
+  dialogs host-3d-policy install-completion launch-recovery media-lifecycle shutdown-stall return tour)
 for phase in "${phases[@]}"; do
   export NS_SILICONSHEEP_UI_TEST_PHASE="$phase"
   [ "$phase" = return ] && export NS_SILICONSHEEP_UI_TEST_SHARED="$scratch"

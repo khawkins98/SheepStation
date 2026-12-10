@@ -86,7 +86,7 @@
 set -euo pipefail
 
 SLOTS_ROOT="${NS_SLOTS_ROOT:-/tmp/ss-slots}"
-MAX_SLOT=7
+MAX_SLOT=15
 GRACE=10
 MAX_AGE=""
 DRY_RUN=0

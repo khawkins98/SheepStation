@@ -91,6 +91,8 @@ prefs_desc common_prefs_items[] = {
 	{"host_domain", TYPE_STRING, true,	"handle DNS requests for this domain on the host (slirp only)"},
 	{"redir", TYPE_STRING, true,		"port forwarding for slirp"},
 	{"sheepssl", TYPE_STRING, false,	"SheepSSL: let classic browsers open https:// sites through a host TLS bridge: on, off or auto (unset = auto = on by default in --with-sheepssl builds; true/false accepted). slirp only, builds configured --with-sheepssl; NS_SHEEPSSL overrides. See DIAGNOSTICS.md"},
+	{"printer", TYPE_STRING, false,		"SheepStation PDF printer: receive Mac OS 9 LaserWriter 8 LPR jobs on 10.0.2.2:515 and convert to PDF via Ghostscript: on, off or auto (unset = on with slirp; NS_PRINTER overrides)."},
+	{"printer_dir", TYPE_STRING, false,	"SheepStation PDF printer output folder (unset = ~/Documents/SheepStation Prints; NS_PRINTER_DIR overrides)."},
 	{"title", TYPE_STRING, false,	"window title"},
 	{"architecture", TYPE_STRING, false, "system architecture: coherent (default, Coherent Memory), newclassic (New Classic, experimental, #2851); NS_ARCHITECTURE overrides. See USER-HANDBOOK."},
 	{"sound_buffer", TYPE_INT32, false,	"sound buffer length"},

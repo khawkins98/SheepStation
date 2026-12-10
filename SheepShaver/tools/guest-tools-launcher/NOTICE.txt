@@ -11,6 +11,7 @@ These programs are on the SheepStation Guest Tools disc:
 - Get Classic Software
 - System Preset
 - Desktop Setup
+- Setup Printer
 
 Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
 same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68
@@ -30,7 +31,7 @@ The launcher programs use these runtime libraries and import stubs from the tool
   Regents of the University of California, Red Hat, Inc. and others; BSD-style licences, see
   newlib's COPYING.NEWLIB.
 - Import stubs for InterfaceLib and AppearanceLib, NavigationLib in Get Classic Software,
-  and ObjectSupportLib in Desktop Setup, generated from Retro68's Multiversal Interfaces.
+  and ObjectSupportLib in Desktop Setup and Setup Printer, generated from Retro68's Multiversal Interfaces.
   These contain no code; the functions are Mac OS's own, in the guest's ROM and System
   Folder.
 

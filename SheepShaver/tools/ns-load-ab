@@ -127,7 +127,7 @@ DEFAULT_SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
 DEFAULT_LOCK_ROOT = Path("/tmp/ns-boot-lock")
 # Same default and env override as ns-measurement-lease.sh, which is what builds/gates read.
 DEFAULT_MEASUREMENT_LEASE = Path(os.environ.get("NS_MEASUREMENT_LEASE", "/tmp/ns-measurement-lease"))
-MAX_SLOT = 7                     # ss-slot-boot.sh MAX_SLOT
+MAX_SLOT = 15                    # ss-slot-boot.sh MAX_SLOT (#39)
 RTC_EPOCH_DEFAULT = "3061152000"  # the #1938 pin (docs/TESTING.md)
 SEL7_MARKER = "FIRST POST sel= 7 "  # #1608 throttle.py SEL7 alias: first post-publish VMMarkResident
 THROTTLE_END_MARGIN_S = 15.0     # throttling stops this long before the wrapper timeout
@@ -654,27 +654,8 @@ class MatrixMeasurementLease:
         self.gate_holder = None
 
     def hold_gates(self, purpose: str) -> None:
-        """Ken's decision 3 (2026-11-08): before measurement=1 is published, running gate runs
-        finish and no new one is admitted until release() or the 45-min cap (ns-host-lease
-        gate-hold). Publishing first would make a running gate's build wait on the marker
-        while this waits on that gate. A drain that does not finish within NS_HOST_WAIT is
-        logged and the matrix proceeds, as before this hold existed; the compiler census
-        still voids a contaminated clean cell."""
-        try:
-            out = subprocess.run([str(HERE / "ns-host-lease"), "gate-hold", "--owner-pid",
-                                  str(os.getpid()), "--purpose", purpose[:200]],
-                                 text=True, capture_output=True)
-        except OSError as exc:
-            self.log(f"[ns-load-ab] gate-hold unavailable ({exc}); gates are NOT held off")
-            return
-        m = re.search(r"GATE-HOLD holder_pid=(\d+) result=(\S+)", out.stdout)
-        if m:
-            self.gate_holder = int(m.group(1))
-        if out.returncode != 0:
-            self.log(f"[ns-load-ab] gate runs did not drain ({out.stderr.strip()}); "
-                     "proceeding -- the compiler census voids a contaminated clean cell")
-        else:
-            self.log(f"[ns-load-ab] {out.stderr.strip()}")
+        """Retired in #39: compiler census remains active without stalling host gates."""
+        return None
 
     def acquire(self, purpose: str, expires: dt.datetime):
         cur = read_kv(self.path)
@@ -1862,7 +1843,7 @@ class Runner:
                          expires, str(adir), self.a.lock_wait)
             slot = free_slot(self.a.slots_root, self.used_slots)
             if slot is None:
-                raise Harness("no free slot in 0..7")
+                raise Harness(f"no free slot in 0..{MAX_SLOT}")
             arm.slot = slot
             self.used_slots.add(slot)
             self.loadgate("sample", "--phase", "pre", "--log", str(lg))

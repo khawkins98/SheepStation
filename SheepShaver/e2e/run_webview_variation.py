@@ -58,10 +58,6 @@ VARIATIONS: dict[str, Variation] = {
     "install-completion": Variation("eject the installer and automatically start the installed disk",
                                     needs_iso=True, qualifies_navigation=False),
     "launch-recovery": Variation("keep an asynchronous start failure durable and retryable"),
-    # No guest navigation: the phase observes launcher admission, not the Finder.
-    "admission-wait": Variation(
-        "show, bound, cancel and refuse the app's boot-admission wait on private lock roots",
-        qualifies_navigation=False),
     # #3013: needs an as-installed source (--guest-su-schedule as-installed) and the declared
     # NS_RTC_EPOCH clock diagnostic plus NS_SHUTDOWN_STALL_EXPECT=stall|healthy in the environment.
     "shutdown-stall": Variation(
@@ -92,7 +88,6 @@ PHASE_EVIDENCE = {
     "host-3d-policy": "host-3d-policy.json",
     "install-completion": "install-completion.json",
     "launch-recovery": "launch-recovery.json",
-    "admission-wait": "admission-wait.json",
     "shutdown-stall": "shutdown-stall.json",
     "console-optical": "console-optical.json",
     "console-exchange": "console-exchange-activity.json",
@@ -226,30 +221,6 @@ def su_schedule_token(mode: str, edit: dict | None) -> str:
     if mode == "off" and edit is None:
         return "su_schedule=off-not-applied"
     return gsu.summary_token(edit)
-
-
-def private_admission_env(work: Path) -> dict[str, str]:
-    """Boot-admission roots for the admission-wait phase (#2979), all inside `work`.
-
-    WHY (technical): the phase must fill the token cap and hold it to make the app wait, time out
-    and cancel. Doing that on the host's real /tmp roots would queue or refuse every other agent's
-    boot (#2953/#2968). Plain terms: the test's pretend "other Mac" must live in its own sandbox.
-    NS_BOOT_SHARED_MAX=2 lets one fixture process fill the cap with two tokens and still leaves a
-    free slot beside a dead token for the crashed-Mac scenario. NS_BOOT_ADMITTED is cleared
-    (empty) because `make` runs this runner under a real shared token, which the app's boots
-    would otherwise inherit and pass straight through without consulting these roots. The
-    phase therefore occupies exactly that one real token, one guest at a time. What this does
-    NOT establish: behaviour against the real roots or other accounts' tokens.
-    """
-    roots = work / "admission-roots"
-    roots.mkdir(parents=True, exist_ok=True)
-    return {
-        "NS_BOOT_LOCK_ROOT": str(roots / "lock"),
-        "NS_BOOT_SHARED_ROOT": str(roots / "shared"),
-        "NS_BOOT_LOCK_RECLAIMS": str(roots / "reclaims"),
-        "NS_BOOT_SHARED_MAX": "2",
-        "NS_BOOT_ADMITTED": "",
-    }
 
 
 def pass_line(phase: str, elapsed: float, needs_guest: bool, mode: str, edit: dict | None) -> str:
@@ -445,8 +416,6 @@ def main(argv: list[str] | None = None) -> int:
                 "NS_SLOT_BINARY": str(emulator),
                 "NS_SHEEPSSL_DIR": os.environ.get("NS_SHEEPSSL_DIR") or str(work / "sheepssl"),
             }
-            if args.phase == "admission-wait":
-                env.update(private_admission_env(work))
             expected_evidence = artifacts / PHASE_EVIDENCE[args.phase]
             # `--work` intentionally supports a retained diagnostic directory. Remove an older verdict so
             # a retry whose selected test is skipped cannot inherit success from the previous invocation.

@@ -183,3 +183,13 @@ extern "C" __attribute__((used)) const char ns_sheepssl_auto_marker[] =
 	"NewSheep-Engine-SheepSSL-Auto/off";
 #endif
 #endif
+
+/*
+ *  PDF printer capability marker (Issue #13).
+ *
+ *  Always compiled (does not depend on ENABLE_SHEEPSSL). SheepStation scans for
+ *  this string statically in engine_identity.rs so Mac Settings hides/disables
+ *  the PDF printer controls on engines that predate it.
+ */
+extern "C" __attribute__((used)) const char ns_printer_capability_marker[] =
+	"NewSheep-Engine-Capability/printer/1";

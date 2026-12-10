@@ -89,6 +89,10 @@ pub fn identify(path: &Path) -> EngineIdentity {
 /// both accept, so the number is reported but nothing depends on it.
 pub const SHEEPSSL_CAPABILITY_PREFIX: &[u8] = b"NewSheep-Engine-Capability/sheepssl/";
 
+/// The PDF printer capability marker prefix (Issue #13). Engines with the in-process LPD PDF
+/// printer carry `NewSheep-Engine-Capability/printer/<n>` in `user_strings_unix.cpp`.
+pub const PRINTER_CAPABILITY_PREFIX: &[u8] = b"NewSheep-Engine-Capability/printer/";
+
 /// What Automatic (unset or `auto`) means in this engine (#3757): the engine derives this marker
 /// from `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`. Present => on. Absent, including the
 /// `/off` marker and engines older than it, => off, which is what those engines do.
@@ -120,6 +124,26 @@ pub fn has_sheepssl_bytes(bytes: &[u8]) -> bool {
     sheepssl_contract(bytes).is_some()
 }
 
+/// The PDF printer marker's contract number, or `None` when the bytes carry no marker.
+pub fn printer_contract(bytes: &[u8]) -> Option<u32> {
+    let mut rest = bytes;
+    while let Some(start) = find(rest, PRINTER_CAPABILITY_PREFIX) {
+        let after = &rest[start + PRINTER_CAPABILITY_PREFIX.len()..];
+        let digits: Vec<u8> =
+            after.iter().take(9).take_while(|byte| byte.is_ascii_digit()).copied().collect();
+        if let Some(contract) = std::str::from_utf8(&digits).ok().and_then(|text| text.parse().ok()) {
+            return Some(contract);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// Whether `bytes` carry the PDF printer capability marker followed by a contract number.
+pub fn has_printer_bytes(bytes: &[u8]) -> bool {
+    printer_contract(bytes).is_some()
+}
+
 /// What one read of the engine file says about SheepSSL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SheepSslSupport {
@@ -129,17 +153,24 @@ pub struct SheepSslSupport {
     pub automatic_on: bool,
 }
 
-/// Identity and SheepSSL support from ONE read of the engine file. An unreadable file reports
-/// no capability: nothing is known, and the setting must not claim to work.
-pub fn scan(path: &Path) -> (EngineIdentity, SheepSslSupport) {
+/// Identity, SheepSSL support, and PDF printer capability from ONE read of the engine file.
+pub fn scan_with_printer(path: &Path) -> (EngineIdentity, SheepSslSupport, Option<u32>) {
     match std::fs::read(path) {
         Ok(bytes) => {
             let contract = sheepssl_contract(&bytes);
             let automatic_on = contract.is_some() && sheepssl_automatic_on(&bytes);
-            (identify_bytes(&bytes), SheepSslSupport { contract, automatic_on })
+            let printer = printer_contract(&bytes);
+            (identify_bytes(&bytes), SheepSslSupport { contract, automatic_on }, printer)
         }
-        Err(error) => (EngineIdentity::Unreadable(error.to_string()), SheepSslSupport::default()),
+        Err(error) => (EngineIdentity::Unreadable(error.to_string()), SheepSslSupport::default(), None),
     }
+}
+
+/// Identity and SheepSSL support from ONE read of the engine file. An unreadable file reports
+/// no capability: nothing is known, and the setting must not claim to work.
+pub fn scan(path: &Path) -> (EngineIdentity, SheepSslSupport) {
+    let (id, ssl, _) = scan_with_printer(path);
+    (id, ssl)
 }
 
 /// The plain-language warning for an engine that is not identifiable as NewSheep, or `None`.
@@ -236,6 +267,10 @@ mod tests {
         assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/off\0"));
         assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/once\0"));
         assert!(!sheepssl_automatic_on(b"NewSheep-Engine-SheepSSL-Auto/on"));
+        assert_eq!(printer_contract(b"NewSheep-Engine-Capability/printer/1\0"), Some(1));
+        assert!(has_printer_bytes(b"\0NewSheep-Engine-Capability/printer/1\0"));
+        assert!(!has_printer_bytes(b"NewSheep-Engine-Capability/printer/x\0"));
+        assert!(!has_printer_bytes(b"NewSheep-Engine-Capability/printer/"));
     }
 
     #[test]

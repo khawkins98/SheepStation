@@ -5610,6 +5610,7 @@ echo "METRIC altivec_dead_xo_fail=0"
 # Batch mode: produce all per-vector REGDUMPs up front with ONE process per mode.
 # B_DIR1 holds the reference set, B_DIR2 the comparison set; the scoring loop then
 # just diffs the pre-split files (no per-vector process launch).
+PARALLEL_DONE=0
 if [ "$NS_HARNESS_BATCH" = "1" ]; then
     echo "HARNESS batch=1 (one process per mode)" >&2
     if [ "$NS_HARNESS_MODE" = "jit" ]; then
@@ -5621,6 +5622,24 @@ if [ "$NS_HARNESS_BATCH" = "1" ]; then
         run_batch interp "$B_DIR1" "${TEST_ORDER[@]}"   # determinism run 1
         run_batch interp "$B_DIR2" "${TEST_ORDER[@]}"   # determinism run 2
     fi
+elif [ "${NS_JIT_TEST_JOBS:-}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+    # #39: parallelize isolated per-vector spawns across NS_JIT_TEST_JOBS workers
+    # (default min(4, cpu_count) via conformance_pool.resolve_jobs). Each vector
+    # still runs in its own fresh SheepShaver process and $HOME directory; the
+    # scoring loop below still evaluates all outputs strictly in TEST_ORDER.
+    WORK_LIST="$RUN_DIR/work-list.tsv"
+    : > "$WORK_LIST"
+    for name in "${TEST_ORDER[@]}"; do
+        eval "hex=\"\${T_${name}}\""
+        printf '%s\t%s\n' "$name" "$hex" >> "$WORK_LIST"
+    done
+    python3 "$SCRIPT_DIR/run_vectors_pool.py" \
+        --bin "$BIN" \
+        --run-dir "$RUN_DIR" \
+        --mode "$NS_HARNESS_MODE" \
+        --vectors "$WORK_LIST" \
+        --fpu-exceptions "${NS_HARNESS_FPU_EXCEPTIONS:-0}"
+    PARALLEL_DONE=1
 fi
 
 # Independent QEMU 11.0.2/750 expectations for the FPSCR family. A pure
@@ -5860,6 +5879,9 @@ for name in "${TEST_ORDER[@]}"; do
         # Pre-split per-vector REGDUMP files from the batch runs above.
         out1="$B_DIR1/${name}.txt"
         out2="$B_DIR2/${name}.txt"
+    elif [ "$PARALLEL_DONE" = "1" ]; then
+        # Per-vector REGDUMP files were already produced by run_vectors_pool.py.
+        :
     elif [ "$NS_HARNESS_MODE" = "jit" ]; then
         # Equivalence: interpreter REGDUMP (reference) vs JIT REGDUMP.
         run_ppc_test "$name" "$hex" "$out1"           # interpreter (reference)

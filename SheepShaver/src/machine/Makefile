@@ -1,10 +1,4 @@
 # Standalone unit tests for the machine layer (no emulator build needed).
-
-# Hold these compiles while a SCORED measurement runs (#2081 item 1), exactly as a plain
-# `make` in src/Unix does; the helper path ../../tools/ns-measurement-lease.sh resolves
-# from here too. `-include`: a tree without the .mk (a test fixture) builds unheld, the
-# same fallback the .mk uses when its helper is absent. Details: ../Unix/ns-measurement-lease.mk.
--include ../Unix/ns-measurement-lease.mk
 CXX      = clang++
 CXXFLAGS = -std=c++11 -Wall -g
 # The standalone test build defines out sysdeps.h; force-include the standard headers it

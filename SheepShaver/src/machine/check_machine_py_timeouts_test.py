@@ -9,13 +9,11 @@ SheepShaver/src/machine/Makefile (`test` and `check-portable`) must bound
 every subprocess.run() (and sibling call/check_call/check_output/Popen) with
 an explicit non-None timeout=.
 
-Two narrow, counted allowances exist so neither can silently widen:
-1. `tools/ns-measurement-lease.sh wait` in test_ata_production_memory_join.py
-   (waiting for an active scored-measurement lease can legitimately exceed 30s).
-2. The single `subprocess.Popen` in check_serial_unix_open_test.py's
-   `test_failed_open_reaps_pty_child_without_hanging`, which immediately enters
-   `proc.wait(timeout=1.5)` and kills its process group in `finally`.
-Pinning each allowance to exactly 1 call ensures future untimed calls fail.
+One narrow, counted allowance exists so it cannot silently widen:
+- The single `subprocess.Popen` in check_serial_unix_open_test.py's
+  `test_failed_open_reaps_pty_child_without_hanging`, which immediately enters
+  `proc.wait(timeout=1.5)` and kills its process group in `finally`.
+Pinning this allowance to exactly 1 call ensures future untimed calls fail.
 """
 
 import ast
@@ -55,18 +53,8 @@ def _contains_str_suffix(node, suffix):
 
 
 def _is_lease_wait_call(script_name, call_node):
-    """Return True only for `tools/ns-measurement-lease.sh wait` in test_ata_production_memory_join.py."""
-    if script_name != LEASE_WAIT_SCRIPT or not call_node.args:
-        return False
-    cmd_arg = call_node.args[0]
-    if not isinstance(cmd_arg, (ast.List, ast.Tuple)) or len(cmd_arg.elts) < 2:
-        return False
-    exe_expr, subcmd_expr = cmd_arg.elts[0], cmd_arg.elts[1]
-    return (
-        _contains_str_suffix(exe_expr, "tools/ns-measurement-lease.sh")
-        and isinstance(subcmd_expr, ast.Constant)
-        and subcmd_expr.value == "wait"
-    )
+    """Retired in #39: ns-measurement-lease.sh is gone, so zero untimed calls are exempt."""
+    return False
 
 
 def _has_non_none_timeout(call_node):
@@ -210,12 +198,8 @@ class MachinePyTimeoutsTest(unittest.TestCase):
         self.assertEqual(untimed, [], "untimed subprocess.run call(s):\n" + "\n".join(untimed))
         self.assertEqual(
             len(exempt),
-            1,
-            f"expected exactly 1 tools/ns-measurement-lease.sh wait exemption, found {len(exempt)}: {exempt}",
-        )
-        self.assertTrue(
-            exempt[0].startswith(f"{LEASE_WAIT_SCRIPT}:"),
-            f"unexpected exemption location: {exempt}",
+            0,
+            f"expected 0 untimed lease-wait exemptions after #39, found {len(exempt)}: {exempt}",
         )
         self.assertEqual(
             len(bounded_popens),
@@ -243,29 +227,13 @@ class MachinePyTimeoutsTest(unittest.TestCase):
         )
         self.assertEqual(none_lines, [2])
 
-        # Lease-wait exemption is scoped strictly to tools/ns-measurement-lease.sh in test_ata_production_memory_join.py.
+        # Lease-wait exemption was retired in #39; every untimed subprocess.run fails.
         _, cross_file_lines, cross_exempt, _, _ = audit_script_source(
-            "other_script.py",
+            LEASE_WAIT_SCRIPT,
             "import subprocess\nsubprocess.run(['tools/ns-measurement-lease.sh', 'wait'], check=True)\n",
         )
         self.assertEqual(cross_file_lines, [2])
         self.assertEqual(cross_exempt, [])
-
-        _, bare_lease_lines, bare_lease_exempt, _, _ = audit_script_source(
-            LEASE_WAIT_SCRIPT,
-            "import subprocess\nsubprocess.run(['ns-measurement-lease.sh', 'wait'], check=True)\n",
-        )
-        self.assertEqual(bare_lease_lines, [2])
-        self.assertEqual(bare_lease_exempt, [])
-
-        _, join_untimed, join_exempt, _, _ = audit_script_source(
-            LEASE_WAIT_SCRIPT,
-            "import subprocess\n"
-            "subprocess.run(['tools/ns-measurement-lease.sh', 'wait'], check=True)\n"
-            "subprocess.run(['tools/ns-measurement-lease.sh', 'wait'], check=True)\n",
-        )
-        self.assertEqual(join_untimed, [])
-        self.assertEqual(len(join_exempt), 2)
 
         # Untimed Popen (both chained and assigned without timed wait), call/check_call/check_output,
         # and import aliases/from-imports must all be rejected.

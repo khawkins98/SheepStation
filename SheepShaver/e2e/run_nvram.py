@@ -502,10 +502,9 @@ def main(argv=None):
         parser.error("--engine requires --backend app")
     args.engine = (args.engine or BINARY).resolve()
     if args.admission_mode:
-        # App prefs retain their creation-time VNC port. A later launch in an
-        # isolated library can collide with another library's active port, so
-        # this backend needs serialized host admission, even for outcome tests.
-        print("exclusive" if args.backend == "app" or "reset" in args.stages or args.stage == "reset" else "shared")
+        # App-backend and reset stages isolate their per-bundle VNC port (#39),
+        # so all e2e-nvram stages run safely under shared boot admission.
+        print("shared")
         return 0
     args.system, args.app = args.system.resolve(), args.app.resolve()
     if args.stage:

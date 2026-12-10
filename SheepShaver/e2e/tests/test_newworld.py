@@ -2067,14 +2067,21 @@ def _run_slot_tail(tmp_path, tail, token=None, producer="runner", evidence=True,
 
 
 def test_production_exclusive_tail_reaches_inherited_slot_lease(tmp_path):
+    # #39: parent HostExclusiveLease sets NS_BOOT_ADMITTED=exclusive; child ss-slot-boot.sh
+    # inherits the unified flock lease without deadlocking on its own parent.
     tail = _slot_tail(run_newworld.boot_command(
         _boot_command_args(host_exclusive=True), Path("/tmp/media.iso")))
-    host_root, lock, token, evidence, binary, marker = _isolated_slot_fixture(tmp_path)
+    host_root = tmp_path / "host-exclusive"
+    marker = tmp_path / "stub-ran"
+    binary = tmp_path / "stub-emulator"
+    binary.write_text(
+        f"#!/bin/sh\nprintf ran > {marker}\n"
+        "echo PowerPC CPU emulator by i1816-slot-fixture\n")
+    binary.chmod(0o755)
     env = dict(os.environ,
                NS_SLOTS_ROOT=str(tmp_path / "slots"),
-               NS_HOST_EXCLUSIVE_ROOT=str(host_root),
-               NS_HOST_EXCLUSIVE_TOKEN=token,
-               NS_HOST_EXCLUSIVE_EVIDENCE=str(evidence),
+               NS_BOOT_FLOCK_ROOT=str(host_root),
+               NS_BOOT_ADMITTED="exclusive",
                NS_HOST_EXCLUSIVE_PGREP_NAME=f"i1816-{os.getpid()}-never",
                NS_HOST_EXCLUSIVE_PGREP_QEMU=f"i1816-qemu-{os.getpid()}-never")
     result = subprocess.run(
@@ -2084,46 +2091,30 @@ def test_production_exclusive_tail_reaches_inherited_slot_lease(tmp_path):
     rundir = Path(re.search(r"RUNDIR=(\S+)", result.stdout).group(1))
     assert _slot_record(rundir / "launch")["host_exclusive"] == "inherited"
     assert marker.exists(), "the stub is the in-band control that the slot actually launched"
-    assert (lock / "token").read_text() == f"{token}\n"
 
 
-def test_production_exclusive_tail_reaches_wrapper_owned_inherited_lease(tmp_path):
+def test_production_exclusive_tail_refuses_under_shared_admission(tmp_path):
     tail = _slot_tail(run_newworld.boot_command(
         _boot_command_args(host_exclusive=True), Path("/tmp/media.iso")))
-    host_root, lock, token, evidence, binary, marker = _isolated_slot_fixture(
-        tmp_path, producer="slot-boot")
+    host_root = tmp_path / "host-exclusive"
+    marker = tmp_path / "stub-ran"
+    binary = tmp_path / "stub-emulator"
+    binary.write_text(
+        f"#!/bin/sh\nprintf ran > {marker}\n"
+        "echo PowerPC CPU emulator by i1816-slot-fixture\n")
+    binary.chmod(0o755)
     env = dict(os.environ,
                NS_SLOTS_ROOT=str(tmp_path / "slots"),
-               NS_HOST_EXCLUSIVE_ROOT=str(host_root),
-               NS_HOST_EXCLUSIVE_TOKEN=token,
+               NS_BOOT_FLOCK_ROOT=str(host_root),
+               NS_BOOT_ADMITTED="shared",
+               NS_HOST_EXCLUSIVE_WAIT_SECONDS="1",
                NS_HOST_EXCLUSIVE_PGREP_NAME=f"i1816-{os.getpid()}-never",
                NS_HOST_EXCLUSIVE_PGREP_QEMU=f"i1816-qemu-{os.getpid()}-never")
     result = subprocess.run(
         [str(run_newworld.SHEEP.parent / "ss-slot-boot.sh"), "--timeout", "0",
          "--binary", str(binary), *tail], text=True, capture_output=True, env=env, timeout=15)
-    assert result.returncode == 0, result.stderr
-    rundir = Path(re.search(r"RUNDIR=(\S+)", result.stdout).group(1))
-    assert _slot_record(rundir / "launch")["host_exclusive"] == "inherited"
-    assert marker.exists(), "a wrapper-owned parent must retain descendant inheritance"
-    assert (lock / "token").read_text() == f"{token}\n"
-
-
-@pytest.mark.parametrize("token,remove_owner,evidence,producer", [
-    (None, False, True, "runner"), ("foreign-token", False, True, "runner"),
-    ("parent", True, True, "runner"),
-    ("parent", False, False, "runner"),
-    ("parent", False, True, "slot-boot"),
-])
-def test_production_exclusive_tail_refuses_partial_or_foreign_parent_token(
-        tmp_path, token, remove_owner, evidence, producer):
-    tail = _slot_tail(run_newworld.boot_command(
-        _boot_command_args(host_exclusive=True), Path("/tmp/media.iso")))
-    result, lock, parent_token, marker = _run_slot_tail(
-        tmp_path, tail, token=token, evidence=evidence, producer=producer,
-        remove_owner=remove_owner)
     assert result.returncode == 2
-    assert not marker.exists(), "untrusted parent binding must not launch the stub"
-    assert (lock / "token").read_text() == f"{parent_token}\n"
+    assert not marker.exists(), "exclusive under shared admission must not launch the stub"
 
 
 def test_scenario_preflight_pins_binary_override(tmp_path, monkeypatch):

@@ -15,6 +15,7 @@ mod native_target;
 mod python_runtime;
 mod volumes;
 mod vde_setup;
+mod printer;
 mod system_architecture;
 mod ram_policy;
 mod boot_admission;
@@ -175,6 +176,13 @@ fn sheepssl_engine_support() -> engine_identity::SheepSslSupport {
 /// No engine found, or an unreadable one, counts as no: the setting must not claim to work.
 fn sheepssl_engine_built() -> bool {
     sheepssl_engine_support().contract.is_some()
+}
+
+/// Whether the engine this app would launch includes the in-process PDF printer (Issue #13).
+fn printer_engine_built() -> bool {
+    emulator_locator::locate_detailed()
+        .map(|located| engine_identity::scan_with_printer(&located.path).2.is_some())
+        .unwrap_or(false)
 }
 
 /// Refuse an explicit On where it would silently do nothing. Automatic and Off are always
@@ -514,8 +522,6 @@ fn build_newworld_boot_command_with_transport(
         // empty packet drive at device 1 so a later RPC can insert media without rebooting.
         .args(["--env", "NS_M18_ATAPI_DEVICE=1"])
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -529,6 +535,8 @@ fn build_newworld_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -604,8 +612,6 @@ fn build_native_newworld_command_with_transport(
         let vm_dir = vm_dir.ok_or("Native boot requires a Mac's folder")?;
         command
             .args(["--timeout", "0"])
-            // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-            .args(boot_admission::sheep_boot_admission_args())
             .args(["--", "--setenv"])
             .arg(format!("HOME={}", vm_dir.to_string_lossy()))
             .arg("--setenv")
@@ -619,6 +625,8 @@ fn build_native_newworld_command_with_transport(
             .arg(vm_dir.join("prefs"))
             .args(["--label", "siliconsheep"])
             .current_dir(vm_dir)
+            // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+            .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
             .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
             .env("NS_SLOT_STREAM_BOOTLOG", "1");
         if let Some(vars) = env_vars {
@@ -904,8 +912,6 @@ fn build_newworld_persistent_boot_command_with_transport(
     }
     command
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -919,6 +925,8 @@ fn build_newworld_persistent_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -1056,6 +1064,7 @@ struct RunningVm {
     reader_thread: Option<std::thread::JoinHandle<()>>,
     event_thread: Option<std::thread::JoinHandle<()>>,
     thumbnail_thread: Option<std::thread::JoinHandle<()>>,
+    _printer_watcher: Option<printer::VmWatcherGuard>,
 }
 
 impl Drop for RunningVm {
@@ -2503,6 +2512,14 @@ fn guest_tools_mac_facts_for(
     pf: &prefs::PrefsFile,
     support: engine_identity::SheepSslSupport,
 ) -> guest_tools::MacFacts {
+    guest_tools_mac_facts_with_printer(pf, support, printer_engine_built())
+}
+
+fn guest_tools_mac_facts_with_printer(
+    pf: &prefs::PrefsFile,
+    support: engine_identity::SheepSslSupport,
+    printer_built: bool,
+) -> guest_tools::MacFacts {
     let network_ok = sheepssl_network_allowed(pf);
     let pref = pf.get(SHEEPSSL_PREF);
     guest_tools::MacFacts {
@@ -2511,6 +2528,11 @@ fn guest_tools_mac_facts_for(
             network_ok,
             support.contract.is_some(),
             support.automatic_on,
+        ),
+        printer_on: printer::printer_effective(
+            pf.get(printer::PRINTER_PREF),
+            network_ok,
+            printer_built,
         ),
     }
 }
@@ -4642,6 +4664,19 @@ fn update_vm_setting_for_state(
         // own launch env (NS_AUTO_CONFIRM_REPAIR), not from the prefs file, and only at launch.
         return vm::update_metadata(id, |vm| vm.auto_confirm_repair = Some(enabled));
     }
+    if key == "printer_open_preview" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("Open in Preview setting must be 'true' or 'false'.".to_string()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing PDF printer settings.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        return vm::update_metadata(id, |vm| vm.printer_open_preview = Some(enabled));
+    }
     validate_vm_setting_value(key, value)?;
     let running = state.running.lock().map_err(|e| e.to_string())?;
     if key != "frameskip" && running.contains_key(id) {
@@ -4744,6 +4779,20 @@ fn apply_vm_setting_policy(
 ) {
     if key == SHEEPSSL_PREF {
         vm::apply_sheepssl_choice(pf, value);
+        return;
+    }
+    if key == printer::PRINTER_PREF {
+        pf.remove_all(printer::PRINTER_PREF);
+        if let Ok(on) = printer::parse_printer_choice(value) {
+            pf.set(printer::PRINTER_PREF, if on { "on" } else { "off" });
+        }
+        return;
+    }
+    if key == printer::PRINTER_DIR_PREF {
+        pf.remove_all(printer::PRINTER_DIR_PREF);
+        if let Ok(Some(valid)) = printer::validate_printer_dir(value) {
+            pf.set(printer::PRINTER_DIR_PREF, &valid);
+        }
         return;
     }
     if key == "ramsize" { pf.remove_all(key); }
@@ -4902,6 +4951,8 @@ fn set_shared_folder(
 fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
     match key {
         SHEEPSSL_PREF => vm::parse_sheepssl_choice(value).map(|_| ()),
+        printer::PRINTER_PREF => printer::parse_printer_choice(value).map(|_| ()),
+        printer::PRINTER_DIR_PREF => printer::validate_printer_dir(value).map(|_| ()),
         "ethernet_adapter" => match value {
             "gmac" | "host-call" => Ok(()),
             _ => Err("Unknown Ethernet adapter.".into()),
@@ -5306,8 +5357,11 @@ fn spawn_vm(
         None
     };
     let mut resolved_env_vars = env_vars.unwrap_or_default();
-    // SheepSSL is the Mac's `sheepssl` pref only; see SHEEPSSL_ENV.
+    // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
     resolved_env_vars.remove(SHEEPSSL_ENV);
+    resolved_env_vars.remove(printer::PRINTER_ENV);
+    resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
+    resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -5607,6 +5661,8 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove(printer::PRINTER_ENV);
+    cmd.env_remove(printer::PRINTER_DIR_ENV);
     if !managed_by_sheep {
         if let Some(ref vars) = env_vars {
             for (k, v) in vars {
@@ -5663,6 +5719,7 @@ fn spawn_vm(
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
     let app_handle = app;
     let app_for_sdl3_launch = app_handle.clone();
+    let app_for_printer_watcher = app_handle.clone();
     let reader_thread = if let Some(stderr) = stderr {
         Some(std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
@@ -5948,6 +6005,38 @@ fn spawn_vm(
     };
 
     let startup_sound = start_host_startup_sound(&profile, &vm_dir);
+    let printer_watcher = {
+        let pf = prefs::load_prefs(&vm_dir.join("prefs")).ok();
+        let active = pf.as_ref().is_some_and(|p| {
+            printer::printer_effective(
+                p.get(printer::PRINTER_PREF),
+                sheepssl_network_allowed(p),
+                printer_engine_built(),
+            )
+        });
+        if active {
+            if let Some(out_dir) = printer::effective_printer_dir(
+                pf.as_ref().and_then(|p| p.get(printer::PRINTER_DIR_PREF)),
+            ) {
+                let open_preview = profile.printer_open_preview.unwrap_or(false);
+                let app_clone = app_for_printer_watcher;
+                Some(printer::VmWatcherGuard::start(
+                    id.to_string(),
+                    out_dir,
+                    open_preview,
+                    move |ev| {
+                        if let Some(ref handle) = app_clone {
+                            let _ = handle.emit("printer-job-saved", &ev);
+                        }
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
     Ok(RunningVm {
         child,
         startup_sound,
@@ -5967,6 +6056,7 @@ fn spawn_vm(
         reader_thread,
         event_thread,
         thumbnail_thread,
+        _printer_watcher: printer_watcher,
     })
 }
 
@@ -7948,9 +8038,10 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
     // file between reads, and the read is one pass over an ~8 MB file. Only status reporting
     // pays for it; `find_emulator_binary` (every launch) does not. A warning never blocks: the
     // #2529 decision allows another NewSheep build, including one older than the marker.
-    let (identity, sheepssl_support) = engine_identity::scan(&located.path);
+    let (identity, sheepssl_support, printer_contract) = engine_identity::scan_with_printer(&located.path);
     let identified = matches!(identity, engine_identity::EngineIdentity::NewSheep { .. });
     let offer_back = bundled_available && located.source == EngineSource::Chosen;
+    let gs = printer::ghostscript_status();
     EmulatorStatus {
         found: true,
         path: located.path.to_string_lossy().to_string(),
@@ -7961,6 +8052,16 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
         warning: engine_identity::warning_for(&identity, offer_back),
         sheepssl: sheepssl_support.contract.is_some(),
         sheepssl_automatic_on: sheepssl_support.automatic_on,
+        printer: printer_contract.is_some(),
+        ghostscript_available: gs.available,
+        ghostscript_source: gs.source.to_string(),
+        ghostscript_managed_installed: gs.managed_installed,
+        ghostscript_installer_available: gs.installer_available,
+        ghostscript_version: gs.version,
+        ghostscript_installer_bytes: gs.installer_bytes,
+        default_printer_dir: printer::default_printer_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -7968,17 +8069,30 @@ fn current_emulator_status() -> EmulatorStatus {
     let bundled_available = emulator_locator::bundled().is_some();
     match emulator_locator::locate_detailed() {
         Ok(located) => emulator_status_for(located, bundled_available),
-        Err(detail) => EmulatorStatus {
-            found: false,
-            path: String::new(),
-            detail,
-            source: String::new(),
-            bundled_available,
-            identified: false,
-            warning: None,
-            sheepssl: false,
-            sheepssl_automatic_on: false,
-        },
+        Err(detail) => {
+            let gs = printer::ghostscript_status();
+            EmulatorStatus {
+                found: false,
+                path: String::new(),
+                detail,
+                source: String::new(),
+                bundled_available,
+                identified: false,
+                warning: None,
+                sheepssl: false,
+                sheepssl_automatic_on: false,
+                printer: false,
+                ghostscript_available: gs.available,
+                ghostscript_source: gs.source.to_string(),
+                ghostscript_managed_installed: gs.managed_installed,
+                ghostscript_installer_available: gs.installer_available,
+                ghostscript_version: gs.version,
+                ghostscript_installer_bytes: gs.installer_bytes,
+                default_printer_dir: printer::default_printer_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            }
+        }
     }
 }
 
@@ -8028,6 +8142,22 @@ struct EmulatorStatus {
     /// `NewSheep-Engine-SheepSSL-Auto/on` marker, #3757). Mac Settings says "Automatic:
     /// currently on/off" from it.
     sheepssl_automatic_on: bool,
+    /// Whether the engine carries the in-process PDF printer capability marker (Issue #13).
+    printer: bool,
+    /// Whether Ghostscript (`gs`) is available to convert guest PostScript to PDF.
+    ghostscript_available: bool,
+    /// Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`.
+    ghostscript_source: String,
+    /// Whether SheepStation's managed Ghostscript converter is installed on disk.
+    ghostscript_managed_installed: bool,
+    /// Whether the bundled PDF converter manifest has a pinned download for this host.
+    ghostscript_installer_available: bool,
+    /// Version of the installed or available standalone Ghostscript PDF converter.
+    ghostscript_version: String,
+    /// Expected download size in bytes for the standalone Ghostscript converter archive.
+    ghostscript_installer_bytes: u64,
+    /// Default host directory where finished PDFs/PS files are saved.
+    default_printer_dir: String,
 }
 
 /// When the bundled engine sits inside `SheepStation Machine.app/Contents/MacOS/SheepShaver`,
@@ -8314,6 +8444,45 @@ fn library_location() -> Result<LibraryLocation, String> {
 struct LibraryLocation {
     exists: bool,
     path: String,
+}
+
+#[tauri::command]
+async fn open_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::open_recent_print(&path))
+        .await
+        .map_err(|e| format!("Could not open printed file: {e}"))?
+}
+
+#[tauri::command]
+async fn reveal_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::reveal_recent_print_in_finder(&path))
+        .await
+        .map_err(|e| format!("Could not reveal printed file in Finder: {e}"))?
+}
+
+#[tauri::command]
+async fn install_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
+        printer::install_pdf_converter()?;
+        Ok::<EmulatorStatus, String>(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter install task failed: {e}"))??;
+    // Emit from Rust so multi-window sync succeeds even if the initiating Settings window closed.
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn remove_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
+        printer::remove_pdf_converter()?;
+        Ok::<EmulatorStatus, String>(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter removal task failed: {e}"))??;
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
 }
 
 #[tauri::command]
@@ -10733,6 +10902,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             },
         );
         assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
@@ -10998,8 +11168,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_DEVICE=1",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11024,6 +11192,7 @@ sys.exit(cli.main(sys.argv[1:]))
             Some(Path::new("/tmp/Test Mac.sheepvm"))
         );
         for (key, expected) in [
+            ("NS_SHEEP_BOOT_NO_TOKEN", "1"),
             ("NS_SLOT_BINARY", "/bin/SheepShaver"),
             ("NS_SLOT_STREAM_BOOTLOG", "1"),
         ] {
@@ -11073,8 +11242,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_IMAGE=/tmp/runtime.iso",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11682,16 +11849,18 @@ sys.exit(cli.main(sys.argv[1:]))
         }
     }
 
-    /// #2979: every app boot asks sheep for the bounded, reported admission wait, as a sheep
-    /// option (before `--`, never forwarded to the slot wrapper); preflights take no token.
+    /// #39: every app boot runs uncapped via NS_SHEEP_BOOT_NO_TOKEN=1 (no dev-host boot token
+    /// cap or --admission-wait flag); preflights set neither.
     #[test]
-    fn every_app_boot_carries_the_bounded_admission_wait_and_preflights_do_not() {
+    fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() {
         fn argv(command: &std::process::Command) -> Vec<String> {
             command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         }
-        fn bounded_before_separator(args: &[String]) -> bool {
-            let separator = args.iter().position(|a| a == "--").unwrap_or(args.len());
-            args[..separator].windows(2).any(|pair| pair == ["--admission-wait", "60"])
+        fn has_no_token_env(command: &std::process::Command) -> bool {
+            command.get_envs().any(|(k, v)| {
+                k == crate::boot_admission::UNLOCKED_BOOT_ENV.0
+                    && v == Some(std::ffi::OsStr::new(crate::boot_admission::UNLOCKED_BOOT_ENV.1))
+            })
         }
         let dir = Path::new("/tmp/Test Native Mac.sheepvm");
         let boots = [
@@ -11704,10 +11873,12 @@ sys.exit(cli.main(sys.argv[1:]))
             crate::system_architecture::build_newclassic_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/s.dsk", dir, None),
         ];
         for boot in &boots {
-            assert!(bounded_before_separator(&argv(boot)), "unbounded app boot: {:?}", argv(boot));
+            assert!(has_no_token_env(boot), "app boot missing NS_SHEEP_BOOT_NO_TOKEN=1: {:?}", argv(boot));
+            assert!(!argv(boot).iter().any(|a| a == "--admission-wait"), "unexpected --admission-wait: {:?}", argv(boot));
         }
         let preflight = build_native_newworld_command("preflight", "/bundle/sheep", "/bin/SheepShaver",
             Some("/tmp/i.iso"), None, None, None, None, None).unwrap();
+        assert!(!has_no_token_env(&preflight));
         assert!(!argv(&preflight).iter().any(|a| a == "--admission-wait"));
     }
 
@@ -12479,6 +12650,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             }
         };
 
@@ -13092,6 +13264,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             },
         );
         let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -14358,6 +14531,10 @@ macro_rules! silicon_sheep_invoke_handler {
             get_shutdown_watch,
             get_launch_admission_timeout,
             library_load_error,
+            open_printed_file,
+            reveal_printed_file,
+            install_pdf_converter,
+            remove_pdf_converter,
             reveal_vm_library,
             library_location,
             native_system_disk_bytes,
@@ -15295,6 +15472,7 @@ mod tests {
                     reader_thread: None,
                     event_thread: None,
                     thumbnail_thread: None,
+                    _printer_watcher: None,
                 },
             );
 

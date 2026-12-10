@@ -425,10 +425,12 @@ def test_install_admission_mode(monkeypatch, argv, sample_seconds, mode):
 
 def private_admission_env(tmp_path):
     env = {key: value for key, value in os.environ.items() if not key.startswith("NS_")}
+    flock = str(tmp_path / "boot-flock")
     env.update(
         NS_BOOT_LOCK_ROOT=str(tmp_path / "boot-lock"),
-        NS_BOOT_SHARED_ROOT=str(tmp_path / "boot-shared"),
-        NS_HOST_EXCLUSIVE_ROOT=str(tmp_path / "machine-lease"),
+        NS_BOOT_FLOCK_ROOT=flock,
+        NS_BOOT_SHARED_ROOT=flock,
+        NS_HOST_EXCLUSIVE_ROOT=flock,
         NS_HOST_WAIT="5",
     )
     return env
@@ -442,10 +444,9 @@ def test_native_install_cli_takes_shared_admission(tmp_path):
         cwd=native.HERE, env=private_admission_env(tmp_path), capture_output=True,
         text=True, timeout=20)
     assert result.returncode == 2, result.stderr
-    assert "shared token 0 of 3 acquired (native install journey)" in result.stderr
+    assert "shared slot 0 of 6 acquired (native install journey)" in result.stderr
     assert "ROM v02.28 is offered only for Mac OS 9.2.2" in result.stderr
-    assert not list((tmp_path / "boot-shared").glob("token*"))
-    assert not (tmp_path / "machine-lease" / "lock").exists()
+    assert not list((tmp_path / "boot-flock" / "holders").iterdir())
 
 
 @pytest.mark.parametrize("pre_admit", [None, "shared", "exclusive"])
@@ -467,27 +468,20 @@ def request_shared(wait="1"):
 
 def fake_journey(argv, parser, args):
     assert argv == ["--guest-release", "922"]
-    boot_lock = Path(os.environ["NS_BOOT_LOCK_ROOT"])
-    shared_root = Path(os.environ["NS_BOOT_SHARED_ROOT"])
-    if boot_lock.exists():
-        assert sys.argv[1] == "exclusive"
-        owned = boot_lock
-        expected_mode = "exclusive"
-        assert not list(shared_root.glob("token*"))
-    else:
-        owned, = shared_root.glob("token*")
-        expected_mode = "shared"
-    before = (owned / "owner").read_bytes()
-    fields = dict(line.split("=", 1) for line in before.decode().splitlines())
+    flock_root = Path(os.environ["NS_BOOT_FLOCK_ROOT"])
+    holders = sorted(p for p in (flock_root / "holders").iterdir() if p.name.isdigit())
+    assert len(holders) == 1, holders
+    owned = holders[0]
+    expected_mode = "exclusive" if sys.argv[1] == "exclusive" else "shared"
+    before = owned.read_bytes()
+    fields = dict(line.split("=", 1) for line in before.decode().splitlines() if "=" in line)
     owner = int(fields["pid"])
     assert owner != os.getpid() and native.run_newworld._pid_is_ancestor(owner)
     assert fields["mode"] == expected_mode
     assert "NS_HOST_EXCLUSIVE_TOKEN" not in os.environ
-    assert not (Path(os.environ["NS_HOST_EXCLUSIVE_ROOT"]) / "lock").exists()
     for _ in range(2):
         assert request_shared() == 0
-        assert (owned / "owner").read_bytes() == before
-        assert len(list(shared_root.glob("token*"))) == (expected_mode == "shared")
+        assert owned.read_bytes() == before
     return 0
 
 native._main = fake_journey
@@ -539,7 +533,7 @@ with session.HostExclusiveLease(
                 cwd=native.HERE, env=env, timeout=60, artifacts=tmp_path,
             )
             assert control.returncode == 3, control.stderr
-            assert "waiting for a shared boot token" in control.stderr
+            assert "waiting for shared lock" in control.stderr
         finally:
             if holder.stdin is not None:
                 try:
@@ -567,7 +561,7 @@ with session.HostExclusiveLease(
                     except OSError:
                         pass
         assert holder.returncode == 0, holder_stderr
-        assert not (tmp_path / "machine-lease" / "lock").exists()
+        assert not list((tmp_path / "boot-flock" / "holders").glob("*"))
 
         # Positive #3696 integration check: a descendant under its own parent's
         # HostExclusiveLease passes through without self-deadlocking.
@@ -580,15 +574,13 @@ with session.HostExclusiveLease(
             "already admitted exclusive by a parent; running shared command directly"
             in descendant.stderr
         )
-        assert not (tmp_path / "machine-lease" / "lock").exists()
-        assert not list((tmp_path / "boot-shared").glob("token*"))
+        assert not list((tmp_path / "boot-flock" / "holders").glob("*"))
     result = subprocess.run(command, cwd=native.HERE, env=env, capture_output=True,
                             text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("command directly") == (3 if pre_admit == "exclusive" else 2)
     assert not (tmp_path / "boot-lock").exists()
-    assert not list((tmp_path / "boot-shared").glob("token*"))
-    assert not (tmp_path / "machine-lease" / "lock").exists()
+    assert not list((tmp_path / "boot-flock" / "holders").glob("*"))
 
 
 def test_functional_lease_admits_high_unrelated_cpu_without_quiet_wait(monkeypatch,

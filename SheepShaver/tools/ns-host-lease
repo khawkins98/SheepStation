@@ -1,69 +1,37 @@
 #!/usr/bin/env python3
-"""ns-host-lease -- the one front door for host admission on this shared Mac.
+"""ns-host-lease -- unified front door for host concurrency locks (#39).
 
 Usage:
-  ns-host-lease shared    [--purpose T] [--wait S] [--refuse-rc N] [--status-lines] -- COMMAND...
+  ns-host-lease shared    [--purpose T] [--wait S] [--refuse-rc N] -- COMMAND...
   ns-host-lease exclusive [--purpose T] [--wait S] [--drain-wait S] [--refuse-rc N] -- COMMAND...
-  ns-host-lease gate-hold --owner-pid PID [--purpose T] [--cap S] [--wait S]
+  ns-host-lease gui       [--purpose T] [--wait S] [--refuse-rc N] -- COMMAND...
   ns-host-lease status
 
-Classes (host-concurrency design, docs/planning/2026-11-07-HOST-CONCURRENCY-CONSOLIDATION.md;
-Ken's decisions of 2026-11-08):
-  shared     an outcome-only boot. Counts toward NS_BOOT_SHARED_MAX (default 3) and waits
-             while an exclusive hold exists. A bare `sheep boot` takes this class.
-  exclusive  a boot or journey that needs the guest side of the host to itself (golden
-             path, `--exclusive` slot boots, e2e-bench). Waits for the exclusive lock,
-             then drains running shared boots; no new shared boot is admitted meanwhile.
-  measurement  `ns-boot-lock.sh exclusive --measurement` (one arm) or an ns-load-ab matrix
-             with a clean=1 cell. Before its measurement=1 marker is published it runs
-             `gate-hold`: running gate runs finish, then no new gate run (shared or
-             exclusive tier) is admitted until the owner exits or the cap expires.
-
-GATE-HOLD (Ken's decision 3, 2026-11-08). A detached holder writes
-$NS_GATES_LOCK_ROOT/measurement (state=draining), which tools/gates.sh reads before admitting
-any run, then takes LOCK_EX on the gate lock ($NS_GATES_LOCK_ROOT/lock) -- it is granted only
-once every running gate run (shared LOCK_SH or exclusive LOCK_EX, any gates.sh version) has
-released. `gate-hold` returns 0 once drained (state=held) and 3 if the drain did not finish
-within --wait (NS_HOST_WAIT, 7200 s; the holder then withdraws). The hold ends when the owner
-pid exits. CAP: after --cap seconds (NS_MEASUREMENT_GATE_CAP_S, default 2700 = 45 min) from
-the marker's start, the holder releases the gate lock, sets state=expired, and appends a
-`[MEASUREMENT-GATE-HOLD] EXCEEDED` line to the measurement receipts file, so gates resume and
-the owner can see that its later arms were not protected. An older gates.sh never reads the
-marker but still waits on the LOCK_EX, so it is held too, and resumes at the cap.
-WHAT GATE-HOLD DOES NOT ESTABLISH: anything about builds or boots outside gates.sh (the
-measurement=1 marker and the boot lock govern those), or protection after the cap.
-
-WHY ONE FRONT DOOR: callers used to choose between ns-boot-lock.sh, a hand-rolled
-`mkdir /tmp/ns-boot-lock`, the benchmark lease and the measurement markers, and the docs
-disagreed about which did what. Plain terms: one command, three named classes, one wait
-bound (NS_HOST_WAIT, 7200 s).
-
-HOW, AND COMPATIBILITY: the boot pool's primitive stays ns-boot-lock.sh's protocol
-(`/tmp/ns-boot-lock` owner file with mode=, `/tmp/ns-boot-shared/tokenK`), so every
-older checkout's ns-boot-lock.sh, golden path and hand-rolled lock still sees and is seen
-by these holds. This tool execs ns-boot-lock.sh; it adds no second lock. Removing the
-legacy markers is a later, dated step announced in HANDOFF.
-
---status-lines (shared only) asks ns-boot-lock.sh for its machine-readable [BOOT-ADMISSION]
-lines, which a supervising app (SheepStation, via `sheep boot --admission-wait`) reads to show
-a bounded, visible wait (#2979). Without it the output is unchanged.
-
-WHAT IT DOES NOT ESTABLISH: admission for launchers that do not call it (a direct
-ss-slot-boot.sh, a hand-typed emulator), or a quiet host for a shared boot.
+Classes (all backed by #3021-hardened kernel flock via ns_flock.py):
+  shared     outcome-only boot pool (/tmp/ns-boot-flock, NS_BOOT_SHARED_MAX default 6).
+  exclusive  whole-host exclusive boot lock (explicit wall-clock benchmarks only:
+             --host-exclusive, e2e-bench, console-performance). Drains running shared
+             boots and blocks new ones; never blocks offline builds/unit gates.
+  gui        exclusive macOS desktop-focus lock (/tmp/ns-gui-lock) for packaged
+             WebView/GUI journeys (e2e-smoke-tour, golden WebView stages). Never blocks
+             headless builds, unit tests, or headless emulator boots.
 """
 from __future__ import annotations
 
 import os
-import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 TOOLS = Path(__file__).resolve().parent
 BOOT_LOCK = TOOLS / "ns-boot-lock.sh"
+NS_FLOCK = TOOLS / "ns_flock.py"
 HOST_WAIT_DEFAULT = 7200
-GATE_CAP_DEFAULT = 2700   # 45 min (Ken, 2026-11-08: "about 45 min, your call")
+GUI_LOCK_DEFAULT = "/tmp/ns-gui-lock"
+GATES_LOCK_DEFAULT = "/tmp/ns-gates-lock"
+BOOT_FLOCK_DEFAULT = "/tmp/ns-boot-flock"
 
 
 def host_wait() -> str:
@@ -74,19 +42,19 @@ def host_wait() -> str:
 
 
 def usage(code: int = 2) -> int:
-    # The "Usage:" block of the module docstring.
     print(__doc__.split("Classes")[0].strip(), file=sys.stderr)
     return code
 
 
-def admit(mode: str, argv: list[str]) -> int:
-    allowed = {"--purpose", "--wait", "--refuse-rc"} | ({"--drain-wait"} if mode == "exclusive" else set())
-    # Value-less flags. --status-lines is shared-only: ns-boot-lock refuses it for exclusive.
-    flags = {"--status-lines"} if mode == "shared" else set()
-    opts, i = [], 0
+def admit_boot(mode: str, argv: list[str]) -> int:
+    allowed = {"--purpose", "--wait", "--refuse-rc"} | (
+        {"--drain-wait"} if mode == "exclusive" else set()
+    )
+    opts: list[str] = []
+    i = 0
     while i < len(argv) and argv[i] != "--":
-        if argv[i] in flags:
-            opts.append(argv[i])
+        if argv[i] == "--measurement" and mode == "exclusive":
+            opts.append("--measurement")
             i += 1
             continue
         if argv[i] not in allowed or i + 1 >= len(argv):
@@ -94,7 +62,7 @@ def admit(mode: str, argv: list[str]) -> int:
             return 2
         opts += [argv[i], argv[i + 1]]
         i += 2
-    command = argv[i + 1:]
+    command = argv[i + 1 :]
     if not command:
         print(f"ns-host-lease: {mode}: no command after --", file=sys.stderr)
         return 2
@@ -103,304 +71,60 @@ def admit(mode: str, argv: list[str]) -> int:
     os.execv("/bin/bash", ["bash", str(BOOT_LOCK), mode, *opts, "--", *command])
 
 
-def _pid_alive(pid: int) -> bool:
-    # ps, not kill(0): EPERM on another login's live pid must not read as dead.
-    return subprocess.call(["ps", "-p", str(pid)], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL) == 0
-
-
-# ---- files under the gate root are untrusted input (#3021) ------------------------------------
-# WHY (technical): $NS_GATES_LOCK_ROOT is a shared /tmp directory, so another local account can
-# plant a symlink, fifo or hard link at any name in it; a path-based open, append or chmod there
-# follows the plant onto the victim's own files. Plain terms: another user could make your
-# measurement write into, or change the mode of, a file of yours. RULE (as ns-boot-lock.sh's
-# lockfs): the root is opened O_NOFOLLOW and must be a real directory, ours or root's, or
-# another account's in the shared sticky shape (1777); every entry is opened relative to that
-# fd with O_NOFOLLOW|O_NONBLOCK and checked by fstat (regular; one link for appends); creates
-# are O_EXCL and modes are set with fchmod. Text read back is cleaned and bounded. It does NOT
-# stop the owner of a foreign root from emptying or cluttering it (denial of service).
-_DIR_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_DIRECTORY", 0)
-
-
-def _clean(text: str, limit: int = 4096) -> str:
-    return "".join(c if c.isprintable() and c.isascii() or c in "\t\n" else "?" for c in text[:limit])
-
-
-def _open_ancestors(path: Path) -> int:
-    # O_NOFOLLOW protects only the final component of an open. Walk from a trusted fd,
-    # as boot admission does, so a planted ancestor cannot redirect marker replacement
-    # into a private directory. Permit trusted aliases such as macOS /tmp -> private/tmp.
-    # A foreign sticky directory is an endpoint only, never an ancestor. This does not
-    # prevent its owner from disrupting the cooperative gate protocol after admission.
-    if ".." in path.parts:
-        raise OSError("parent traversal is not supported; use an explicit trusted path")
-    todo = list(Path(os.path.abspath(path)).parts[1:])
-    fd, links = os.open("/", _DIR_FLAGS), 0
-    try:
-        while todo:
-            name = todo.pop(0)
-            if name in ("", "."):
-                continue
-            if name == "..":
-                raise OSError("parent traversal is not supported")
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                try:
-                    os.mkdir(name, 0o755, dir_fd=fd)
-                except FileExistsError:
-                    pass
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISLNK(st.st_mode):
-                links += 1
-                if st.st_uid not in (0, os.geteuid()) or links > 40:
-                    raise OSError("untrusted directory alias")
-                target = os.readlink(name, dir_fd=fd)
-                if target.startswith("/"):
-                    replacement = os.open("/", _DIR_FLAGS)
-                    os.close(fd)
-                    fd = replacement
-                todo = target.split("/") + todo
-                continue
-            child = os.open(name, _DIR_FLAGS, dir_fd=fd)
-            st = os.fstat(child)
-            if st.st_uid not in (0, os.geteuid()) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
-                os.close(child)
-                raise OSError("unsafe ancestor; choose a root under trusted directories")
-            os.close(fd)
-            fd = child
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def _open_root(root: Path) -> int:
-    """A dir fd for a usable shared root; SystemExit(2) for one we cannot trust."""
-    parent, fd = -1, -1
-    try:
-        if ".." in root.parts or not root.name:
-            raise OSError("use an explicit root without parent traversal")
-        parent = _open_ancestors(root.parent)
-        try:
-            os.mkdir(root.name, 0o755, dir_fd=parent)
-        except FileExistsError:
-            pass
-        fd = os.open(root.name, _DIR_FLAGS, dir_fd=parent)
-        st = os.fstat(fd)
-        if not stat.S_ISDIR(st.st_mode) or (
-                st.st_uid not in (os.geteuid(), 0) and (st.st_mode & 0o1777) != 0o1777):
-            raise OSError("foreign root requires shared sticky mode (1777)")
-        return fd
-    except OSError as error:
-        if fd >= 0:
-            os.close(fd)
-        print(f"ns-host-lease: refusing the gate lock root {root}: {error}", file=sys.stderr)
-        raise SystemExit(2)
-    finally:
-        if parent >= 0:
-            os.close(parent)
-
-
-def _open_entry(root_fd: int, name: str, flags: int, mode: int = 0o644, append: bool = False) -> int:
-    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=root_fd)
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or (append and st.st_nlink != 1):
-        os.close(fd)
-        raise OSError(f"{name}: not a regular single-link file")
-    return fd
-
-
-def _read_entry(root_fd: int, name: str, limit: int = 4096) -> str:
-    fd = _open_entry(root_fd, name, os.O_RDONLY)
-    try:
-        return _clean(os.read(fd, limit).decode(errors="replace"), limit)
-    finally:
-        os.close(fd)
-
-
-def _append_path(path: Path, line: str) -> None:
-    """Append to a file outside any root we hold open: never through a symlink or a hard link."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            raise OSError(f"{path}: not a regular single-link file")
-        os.write(fd, line.encode())
-    finally:
-        os.close(fd)
-
-
-def _write_atomic(root_fd: int, name: str, text: str) -> None:
-    tmp = f".{name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=root_fd)
-    try:
-        os.fchmod(fd, 0o644)
-        os.write(fd, text.encode())
-        os.close(fd)
-        os.replace(tmp, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-    except OSError:
-        os.unlink(tmp, dir_fd=root_fd)
-        raise
-
-
-def _history(root_fd: int, event: str, purpose: str, started: float, waited: float, held: str) -> None:
-    line = ("event=%s at=%d tier=measurement pid=%d arrived=%d waited_s=%d held_s=%s cwd=%s mode=measurement\n"
-            % (event, int(time.time()), os.getpid(), int(started), int(waited), held,
-               _clean(purpose, 200).replace(" ", "%20").replace("\n", "?").replace("\t", "?")))
-    try:
-        fd = _open_entry(root_fd, "history.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666, append=True)
-        try:
-            os.write(fd, line.encode())
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
-
-
-def gate_hold(argv: list[str]) -> int:
-    import argparse
-    ap = argparse.ArgumentParser(prog="ns-host-lease gate-hold")
-    ap.add_argument("--owner-pid", type=int, required=True)
-    ap.add_argument("--purpose", default="measurement")
-    ap.add_argument("--cap", type=int, default=int(os.environ.get("NS_MEASUREMENT_GATE_CAP_S", GATE_CAP_DEFAULT)))
-    ap.add_argument("--wait", type=int, default=int(host_wait()))
-    ap.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
-    args = ap.parse_args(argv)
-    root = _open_root(Path(os.environ.get("NS_GATES_LOCK_ROOT", "/tmp/ns-gates-lock")))
-    status_r, status_w = os.pipe()
-    if not args.foreground:
-        child = os.fork()
-        if child:
-            # Parent: report the drain result, leave the holder running detached.
-            os.close(status_w)
-            with os.fdopen(status_r) as r:
-                answer = r.read().strip()
-            print(f"ns-host-lease: gate-hold {answer or 'FAILED'} (holder pid {child})", file=sys.stderr)
-            print(f"GATE-HOLD holder_pid={child} result={(answer or 'FAILED').split()[0]}", flush=True)
-            return 0 if answer.startswith("DRAINED") else 3
-        os.setsid()
-        os.close(status_r)
-        # Detach from the caller's streams, or a caller capturing output waits for EOF
-        # for the whole hold.
-        null = os.open(os.devnull, os.O_RDWR)
-        for stream_fd in (0, 1, 2):
-            os.dup2(null, stream_fd)
-        os.close(null)
-    else:
-        os.close(status_r)
-        os.close(status_w)
-        status_w = -1
-    return _hold(args, root, status_w)
-
-
-def _hold(args, root: int, status_w: int) -> int:
-    import fcntl
-    import signal
-    marker = "measurement"
-    purpose = _clean(args.purpose, 200).replace("\n", "?")
-    receipts = Path(os.environ.get("NS_MEASUREMENT_RECEIPTS", "/tmp/ns-measurement-lease.receipts"))
-    started = time.time()
-    fd = _open_entry(root, "lock", os.O_RDWR | os.O_CREAT, 0o666)
-    state = {"value": "draining", "held": False}
-
-    def publish(value: str) -> None:
-        state["value"] = value
-        _write_atomic(root, marker, f"pid={os.getpid()}\nowner_pid={args.owner_pid}\npurpose={purpose}\n"
-                              f"started_epoch={int(started)}\ncap_s={args.cap}\nstate={value}\n")
-
-    def answer(text: str) -> None:
-        if status_w >= 0:
-            try:
-                os.write(status_w, (text + "\n").encode())
-                os.close(status_w)
-            except OSError:
-                pass
-
-    def finish(*_):
-        try:
-            if _read_entry(root, marker).startswith(f"pid={os.getpid()}\n"):
-                os.unlink(marker, dir_fd=root)
-        except OSError:
-            pass
-        held_s = "%d" % (time.time() - started) if state["held"] else "-"
-        _history(root, "measure-release", args.purpose, started, 0, held_s)
-        os._exit(0)
-
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, finish)
-    publish("draining")
-    deadline = started + args.wait
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            pass
-        if not _pid_alive(args.owner_pid):
-            answer("OWNER-GONE")
-            finish()
-        if time.time() >= deadline:
-            answer(f"TIMEOUT after {int(time.time() - started)}s; running gate runs did not finish")
-            finish()
-        time.sleep(1)
-    state["held"] = True
-    publish("held")
-    waited = time.time() - started
-    _history(root, "measure-acquire", args.purpose, started, waited, "-")
-    answer(f"DRAINED after {int(waited)}s")
-    while _pid_alive(args.owner_pid):
-        if state["value"] == "held" and time.time() - started >= args.cap:
-            os.close(fd)   # gates resume: any gates.sh version can take the lock again
-            state["held"] = False
-            publish("expired")
-            line = (f"[MEASUREMENT-GATE-HOLD] EXCEEDED ts={int(time.time())} cap_s={args.cap} "
-                    f"owner_pid={args.owner_pid} purpose={purpose}; gate runs resumed, "
-                    "later work in this measurement is NOT protected from gates\n")
-            try:
-                _append_path(receipts, line)
-            except OSError:
-                print("ns-host-lease: could not append " + line.strip(), file=sys.stderr)
-            _history(root, "measure-expired", args.purpose, started, waited, "%d" % args.cap)
-        time.sleep(1)
-    finish()
-    return 0
+def admit_gui(argv: list[str]) -> int:
+    allowed = {"--purpose", "--wait", "--refuse-rc"}
+    purpose = "gui journey"
+    wait_s = host_wait()
+    refuse_rc = "3"
+    i = 0
+    while i < len(argv) and argv[i] != "--":
+        if argv[i] not in allowed or i + 1 >= len(argv):
+            print(f"ns-host-lease: gui: unknown or incomplete option {argv[i]!r}", file=sys.stderr)
+            return 2
+        opt, val = argv[i], argv[i + 1]
+        if opt == "--purpose":
+            purpose = val
+        elif opt == "--wait":
+            wait_s = val
+        elif opt == "--refuse-rc":
+            refuse_rc = val
+        i += 2
+    command = argv[i + 1 :]
+    if not command:
+        print("ns-host-lease: gui: no command after --", file=sys.stderr)
+        return 2
+    gui_root = os.environ.get("NS_GUI_LOCK_ROOT", GUI_LOCK_DEFAULT)
+    os.execv(
+        sys.executable,
+        [
+            sys.executable, "-I", "-S", str(NS_FLOCK), "run",
+            "--root", gui_root,
+            "--mode", "exclusive",
+            "--wait", wait_s,
+            "--refuse-rc", refuse_rc,
+            "--purpose", purpose,
+            "--label", "ns-gui-lock",
+            "--admit-env", "NS_GUI_ADMITTED",
+            "--", *command,
+        ],
+    )
 
 
 def status() -> int:
     sys.stdout.reconfigure(line_buffering=True)
     print("== boot pool (ns-boot-lock.sh)")
     subprocess.call(["bash", str(BOOT_LOCK), "status"])
-    gates = Path(os.environ.get("NS_GATES_LOCK_ROOT", "/tmp/ns-gates-lock"))
+    gates = os.environ.get("NS_GATES_LOCK_ROOT", GATES_LOCK_DEFAULT)
+    gates_cap = os.environ.get("NS_GATES_SHARED_MAX", "3")
     print(f"== gate lock ({gates})")
-
-    def entry(fd: int, name: str):  # cleaned text, or None when absent or not a safe file
-        try:
-            return " ".join(_read_entry(fd, name).split())
-        except OSError:
-            return None
-    try:
-        root = os.open(gates, _DIR_FLAGS)
-    except OSError:
-        root = -1
-    holders, hfd = [], -1
-    if root >= 0:
-        try:
-            hfd = os.open("holders", _DIR_FLAGS, dir_fd=root)
-            holders = sorted(n for n in os.listdir(hfd) if n.isdigit())
-        except OSError:
-            pass
-    live = [h for h in holders if subprocess.call(["ps", "-p", h], stdout=subprocess.DEVNULL) == 0]
-    for h in live:
-        print("    " + (entry(hfd, h) or ""))
-    if not live:
-        owner = entry(root, "owner") if root >= 0 else None
-        print("    " + (owner if owner is not None else "no holder"))
-    marker = entry(root, "measurement") if root >= 0 else None
-    print("    measurement gate-hold: " + (marker if marker is not None else "none"))
-    print("== measurement markers")
-    lease = TOOLS / "ns-measurement-lease.sh"
-    subprocess.call(["bash", str(lease), "check"])
+    subprocess.call(
+        [sys.executable, "-I", "-S", str(NS_FLOCK), "status", "--root", gates, "--cap", gates_cap]
+    )
+    gui = os.environ.get("NS_GUI_LOCK_ROOT", GUI_LOCK_DEFAULT)
+    print(f"== gui focus lock ({gui})")
+    subprocess.call(
+        [sys.executable, "-I", "-S", str(NS_FLOCK), "status", "--root", gui, "--cap", "1"]
+    )
     return 0
 
 
@@ -409,11 +133,11 @@ def main(argv: list[str]) -> int:
         return usage()
     cmd, rest = argv[0], argv[1:]
     if cmd in ("shared", "exclusive"):
-        return admit(cmd, rest)
+        return admit_boot(cmd, rest)
+    if cmd == "gui":
+        return admit_gui(rest)
     if cmd == "status":
         return status()
-    if cmd == "gate-hold":
-        return gate_hold(rest)
     if cmd in ("-h", "--help"):
         return usage(0)
     print(f"ns-host-lease: unknown class {cmd!r}", file=sys.stderr)

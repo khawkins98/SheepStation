@@ -27,7 +27,6 @@ def sections(source):
 class NativeTransitionProducerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run([str(ROOT/'tools/ns-measurement-lease.sh'), 'wait'], check=True, capture_output=True)
         cls.tmp = tempfile.TemporaryDirectory(prefix='synthetic-native-transition-')
         cls.directory = Path(cls.tmp.name)
         adapter, setter, sdr1 = sections(CPU.read_text())
