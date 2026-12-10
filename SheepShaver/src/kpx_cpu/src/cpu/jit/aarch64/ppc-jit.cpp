@@ -4288,10 +4288,13 @@ extern "C" void ppc_jit_aarch64_sfx_queue_reset_latest(void)
 }
 
 /* Forward declarations — lazy CR0 must be materialized before evicting
- * the register it depends on. Defined in the lazy CR0 section below. */
+ * the register it depends on. Defined in the lazy CR0 section below.
+ * Live host carry (s_live_ca) must be materialized before any NZCV-clobbering
+ * boundary, XLATE flush, branch, C-call, or block exit. */
 static bool lazy_cr0_valid = false;
 static int  lazy_cr0_reg = -1;
 static void emit_materialize_cr0(void);
+static void emit_flush_live_ca(void);
 
 /* Evict one slot: write back if dirty, mark free.
  * If the evicted register is lazy_cr0_reg, materialize CR0 first
@@ -4660,6 +4663,7 @@ static void ra_fp_flush_all(void) {
 static const struct jit_bc_entry *jit_bc_lookup(uint32_t pc);
 static inline const struct jit_bc_entry *ns_xl_chain_key_probe(uint32_t pc) { return jit_bc_lookup(pc); }
 static void ns_xl_flush_and_clean(void) {
+	emit_flush_live_ca();
 	/* #3493 Step 2: pinned arena GPRs (W21..W24) are flushed only on the cold XLATE slow
 	 * exit arm (not before every hot hit/served access), with pinned update-form writebacks
 	 * deferred until after emit_guest_* completes. */
@@ -7810,6 +7814,57 @@ static uint32_t *s_live_nzcv_code_ptr = NULL;
 static uint8_t s_dead_cr_mask = 0;
 static bool s_jit_skip_any_armed = false;
 
+/* Bisect switch NS_JIT_NO_OE=1: fall back to interpreter for all OE=1 arithmetic. */
+static inline bool jit_no_oe_enabled(void) {
+	static int no_oe = -1;
+	if (__builtin_expect(no_oe < 0, false)) {
+		const char *e = getenv("NS_JIT_NO_OE");
+		no_oe = (e && *e == '1') ? 1 : 0;
+	}
+	return no_oe != 0;
+}
+
+/* Intra-block live host carry (NZCV.C tracks XER[CA]) and dead-XER[CA] elision.
+ *
+ * Contract for live host carry (s_live_ca):
+ *  - JIT_CA_MEM:        XER[CA] is authoritative in PPCR_XER_CA only.
+ *  - JIT_CA_LIVE_CLEAN: NZCV.C == XER[CA] and PPCR_XER_CA already matches.
+ *  - JIT_CA_LIVE_DIRTY: NZCV.C == XER[CA], NOT yet materialized to PPCR_XER_CA.
+ *  - emit_flush_live_ca() MUST run before any NZCV clobber, faulting memory op,
+ *    trap, branch, C-call, block exit, or PPCR_XER_CA reader (mfxer/mcrxr).
+ *  - Defense in depth: lazy_flush_cr0(), ns_xl_flush_and_clean(), epilogues,
+ *    and the conservative allowlist gate at the top of compile_one() all flush
+ *    dirty live carry before emitting any non-allowlisted code.
+ *  - emit_flush_live_ca() emits CSET+STRB (which preserves NZCV) and advances
+ *    s_live_nzcv_code_ptr when it was live at jit_code_ptr, keeping live-NZCV
+ *    branch fusion (e.g. addic. + bne) intact across the flush.
+ *
+ * Contract for dead-XER[CA] elision (s_dead_xer_ca):
+ *  - Mirrors s_dead_cr_mask: set by compile_block() only when every intervening
+ *    op before an unconditional XER[CA] overwrite (PPC_CA_KILL) is guaranteed-
+ *    native, non-faulting, non-exiting, and does not read XER[CA] (PPC_CA_PASS),
+ *    within the same XLATE page and well inside code-cache headroom. */
+enum JitLiveCaState {
+	JIT_CA_MEM = 0,
+	JIT_CA_LIVE_CLEAN,
+	JIT_CA_LIVE_DIRTY
+};
+static JitLiveCaState s_live_ca = JIT_CA_MEM;
+static bool s_dead_xer_ca = false;
+
+enum PpcXerCaEffect {
+	PPC_CA_BARRIER = 0,
+	PPC_CA_PASS,
+	PPC_CA_KILL
+};
+
+enum PpcLiveCaAction {
+	LIVE_CA_FLUSH = 0,
+	LIVE_CA_PRESERVE,
+	LIVE_CA_CONSUME,
+	LIVE_CA_OVERWRITE
+};
+
 static inline int jit_live_nzcv_branch_cond(uint32_t bi) {
 	if (s_live_nzcv_kind == JIT_NZCV_NONE || jit_code_ptr != s_live_nzcv_code_ptr)
 		return -1;
@@ -7910,6 +7965,14 @@ static inline bool ppc_op_cr_scan(uint32_t sop, uint8_t *killed_cr_mask) {
 		case 954: /* extsb */
 			if (sop & 1u) *killed_cr_mask = 1u;
 			return true;
+		case 520: /* subfco */
+		case 522: /* addco */
+		case 552: /* subfo */
+		case 616: /* nego */
+		case 778: /* addo */
+			if (jit_no_oe_enabled()) return false;
+			if (sop & 1u) *killed_cr_mask = 1u;
+			return true;
 		default:
 			return false;
 		}
@@ -7983,18 +8046,203 @@ static inline bool ppc_op_fprf_scan(uint32_t sop, uint8_t *killed_mask) {
 }
 #endif
 
-/* Core 9-instruction CR-field write from live NZCV (replaces 10-instruction
- * 3xCSET + 3xADD chain). Maps mutually exclusive (LT, GT, EQ) -> shift (2, 1, 0)
- * via CSET + CSINC, then (2 << shift) yields (8, 4, 2) | XER.SO. Preserves NZCV.
+/* True if op writes XER[CA] natively (producer for intra-block dead-XER[CA] scan). */
+static inline bool ppc_op_writes_xer_ca(uint32_t op) {
+	const uint32_t opc = op >> 26;
+	if (opc == 8 || opc == 12 || opc == 13)
+		return true;
+	if (opc == 31) {
+		const uint32_t xo = (op >> 1) & 0x3FFu;
+		switch (xo) {
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 136: /* subfe */
+		case 138: /* adde */
+		case 200: /* subfze */
+		case 202: /* addze */
+		case 232: /* subfme */
+		case 234: /* addme */
+		case 792: /* sraw */
+		case 824: /* srawi */
+			return true;
+		case 520: /* subfco */
+		case 522: /* addco */
+			return !jit_no_oe_enabled();
+		default:
+			return false;
+		}
+	}
+	return false;
+}
+
+/* Classify a subsequent instruction for intra-block dead-XER[CA] lookahead.
+ * PPC_CA_KILL: guaranteed-native, non-faulting, unconditionally overwrites XER[CA]
+ *              without reading it.
+ * PPC_CA_PASS: guaranteed-native, non-faulting, neither reads nor writes XER[CA].
+ * PPC_CA_BARRIER: anything that may read XER[CA] (adde/subfe/addze/subfze/addme/
+ *                 subfme/mfxer/mcrxr), fault (any memory op), trap, branch, exit,
+ *                 or fall back to the interpreter. */
+static inline PpcXerCaEffect ppc_op_xer_ca_scan(uint32_t sop) {
+	const uint32_t opc = sop >> 26;
+	switch (opc) {
+	case 8:  /* subfic */
+	case 12: /* addic */
+	case 13: /* addic. */
+		return PPC_CA_KILL;
+	case 14: /* addi */
+		return s_sfx_queue_probe_enabled ? PPC_CA_BARRIER : PPC_CA_PASS;
+	case 7:  /* mulli */
+	case 10: /* cmpli */
+	case 11: /* cmpi */
+	case 15: /* addis */
+	case 20: /* rlwimi */
+	case 21: /* rlwinm */
+	case 23: /* rlwnm */
+	case 24: /* ori */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+	case 28: /* andi. */
+	case 29: /* andis. */
+		return PPC_CA_PASS;
+	case 31: {
+		const uint32_t xo = (sop >> 1) & 0x3FFu;
+		switch (xo) {
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 792: /* sraw */
+		case 824: /* srawi */
+			return PPC_CA_KILL;
+		case 520: /* subfco */
+		case 522: /* addco */
+			return jit_no_oe_enabled() ? PPC_CA_BARRIER : PPC_CA_KILL;
+		case 0:   /* cmp */
+		case 11:  /* mulhwu */
+		case 24:  /* slw */
+		case 26:  /* cntlzw */
+		case 28:  /* and */
+		case 32:  /* cmpl */
+		case 40:  /* subf */
+		case 60:  /* andc */
+		case 75:  /* mulhw */
+		case 104: /* neg */
+		case 124: /* nor */
+		case 235: /* mullw */
+		case 266: /* add */
+		case 284: /* eqv */
+		case 316: /* xor */
+		case 412: /* orc */
+		case 444: /* or */
+		case 459: /* divwu */
+		case 476: /* nand */
+		case 491: /* divw */
+		case 536: /* srw */
+		case 747: /* mullwo */
+		case 922: /* extsh */
+		case 954: /* extsb */
+			return PPC_CA_PASS;
+		case 552: /* subfo */
+		case 616: /* nego */
+		case 778: /* addo */
+			return jit_no_oe_enabled() ? PPC_CA_BARRIER : PPC_CA_PASS;
+		default:
+			return PPC_CA_BARRIER;
+		}
+	}
+	default:
+		return PPC_CA_BARRIER;
+	}
+}
+
+/* Classify how compile_one(op) interacts with live host carry in NZCV.C.
+ * Only proven non-NZCV-clobbering Rc=0 ALU ops return LIVE_CA_PRESERVE; only
+ * carry-consuming ops return LIVE_CA_CONSUME; only guaranteed-native carry-
+ * overwriting ops return LIVE_CA_OVERWRITE. Every other op flushes eagerly. */
+static inline PpcLiveCaAction ppc_op_live_ca_action(uint32_t op) {
+	const uint32_t opc = op >> 26;
+	switch (opc) {
+	case 8:  /* subfic */
+	case 12: /* addic */
+	case 13: /* addic. */
+		return LIVE_CA_OVERWRITE;
+	case 14: /* addi */
+		return s_sfx_queue_probe_enabled ? LIVE_CA_FLUSH : LIVE_CA_PRESERVE;
+	case 7:  /* mulli */
+	case 15: /* addis */
+	case 24: /* ori */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+		return LIVE_CA_PRESERVE;
+	case 20: /* rlwimi */
+	case 21: /* rlwinm */
+	case 23: /* rlwnm */
+		return (op & 1u) ? LIVE_CA_FLUSH : LIVE_CA_PRESERVE;
+	case 31: {
+		const uint32_t xo = (op >> 1) & 0x3FFu;
+		switch (xo) {
+		case 136: /* subfe */
+		case 138: /* adde */
+		case 200: /* subfze */
+		case 202: /* addze */
+		case 232: /* subfme */
+		case 234: /* addme */
+			return LIVE_CA_CONSUME;
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 792: /* sraw */
+		case 824: /* srawi */
+			return LIVE_CA_OVERWRITE;
+		case 520: /* subfco */
+		case 522: /* addco */
+			return jit_no_oe_enabled() ? LIVE_CA_FLUSH : LIVE_CA_OVERWRITE;
+		case 11:  /* mulhwu */
+		case 24:  /* slw */
+		case 26:  /* cntlzw */
+		case 28:  /* and */
+		case 40:  /* subf */
+		case 60:  /* andc */
+		case 75:  /* mulhw */
+		case 104: /* neg */
+		case 124: /* nor */
+		case 235: /* mullw */
+		case 266: /* add */
+		case 284: /* eqv */
+		case 316: /* xor */
+		case 412: /* orc */
+		case 444: /* or */
+		case 459: /* divwu */
+		case 476: /* nand */
+		case 536: /* srw */
+		case 922: /* extsh */
+		case 954: /* extsb */
+			return (op & 1u) ? LIVE_CA_FLUSH : LIVE_CA_PRESERVE;
+		default:
+			return LIVE_CA_FLUSH;
+		}
+	}
+	default:
+		return LIVE_CA_FLUSH;
+	}
+}
+
+/* Core 9-instruction (8 when so_reg >= 0) CR-field write from live NZCV.
+ * Maps mutually exclusive (LT, GT, EQ) -> shift (2, 1, 0) via CSET + CSINC,
+ * then (2 << shift) yields (8, 4, 2) | XER.SO. Preserves NZCV.
+ * When so_reg >= 0 (e.g. RTMP3 just computed by emit_write_xer_ov_so_from_overflow),
+ * skips the redundant LDRB [RSTATE, #XER_SO] and its store-forwarding stall.
  * Caller guarantees lt_cond and EQ are mutually exclusive (holds for signed LT,
- * unsigned CC, and MI on any 32-bit flag-setting op). */
-static void emit_cr_field_from_nzcv_core(uint32_t crd, uint32_t lt_cond) {
+ * unsigned CC, and MI on any 32-bit flag-setting op) and so_reg != RTMP0/1/2. */
+static void emit_cr_field_from_nzcv_core(uint32_t crd, uint32_t lt_cond, int so_reg = -1) {
 	a64_movz(RTMP1, 2, 0);                                                 /* MOV W1, #2 */
 	emit32(0x1A9F07E0 | ((lt_cond ^ 1u) << 12) | RTMP0);                   /* CSET W0, lt_cond */
 	emit32(0x1A800400 | (RTMP0 << 16) | (0x0u << 12) | (RTMP0 << 5) | RTMP2); /* CSINC W2, W0, W0, EQ */
 	emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP2);             /* LSLV W2, W1, W2 -> {8,4,2} */
-	emit_read_xer_so(RTMP0);                                               /* LDRB W0, [RSTATE, #XER_SO] */
-	emit32(0x2A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2);             /* ORR W2, W2, W0 */
+	if (so_reg < 0) {
+		emit_read_xer_so(RTMP0);                                           /* LDRB W0, [RSTATE, #XER_SO] */
+		so_reg = RTMP0;
+	}
+	emit32(0x2A000000 | ((uint32_t)so_reg << 16) | (RTMP2 << 5) | RTMP2);  /* ORR W2, W2, W(so_reg) */
 	uint32_t lsb = (7u - crd) * 4u;
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 	emit32(0x33000000 | (((32u - lsb) & 31u) << 16) | (3u << 10) | (RTMP2 << 5) | RTMP0); /* BFI */
@@ -8003,12 +8251,12 @@ static void emit_cr_field_from_nzcv_core(uint32_t crd, uint32_t lt_cond) {
 
 /* Update CR0 from live N/Z flags (already set by ADDS/SUBS/ANDS/BICS/NEGS/CMP #0).
  * Uses MI (N==1) so V=1 on signed arithmetic overflow never corrupts CR0.LT/GT.
- * 9 instructions total (was 11 with trailing CMP Wn, #0). */
-static void emit_update_cr0_from_nz(bool flags_clean_v) {
+ * 9 instructions total (8 when so_reg >= 0; was 11 with trailing CMP Wn, #0). */
+static void emit_update_cr0_from_nz(bool flags_clean_v, int so_reg = -1) {
 	const bool cr0w = __builtin_expect(cr0w_enabled(), false);
 	if (!cr0w && (s_dead_cr_mask & 1u) != 0)
 		return;
-	emit_cr_field_from_nzcv_core(0, 0x4u /* MI: N==1, ignores V */);
+	emit_cr_field_from_nzcv_core(0, 0x4u /* MI: N==1, ignores V */, so_reg);
 
 	/* NS_JIT_CR0W_LOG: log (compile_pc, CR) when 68k r24 in [lo,hi). RTMP0/1/2 are free here
 	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is clobbered when logging,
@@ -8281,11 +8529,69 @@ static void emit_read_xer_ca(int rd) {
 	emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | rd); /* LDRB Wt, [Xn, #off] */
 }
 
-/* Write ARM64 carry flag (from last ADDS/SUBS) into XER.CA byte */
+/* Write ARM64 carry flag (from last ADDS/SUBS/ADCS) into XER.CA byte.
+ * Preserves NZCV (CSET and STRB do not modify flags). */
 static void emit_write_xer_ca_from_carry(void) {
 	/* CSET Wd, CS (carry set) — Wd = 1 if C=1, else 0 */
 	emit32(0x1A9F37E0 | RTMP2); /* CSET W(RTMP2), CS = CSINC WZR, WZR, CC */
 	emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP2); /* STRB */
+}
+
+/* Materialize any deferred live host carry (NZCV.C) back to PPCR_XER_CA.
+ * Preserves NZCV and advances s_live_nzcv_code_ptr if it was live right here,
+ * so live-NZCV branch fusion (e.g. addic. + bne) stays intact across a flush. */
+static void emit_flush_live_ca(void) {
+	if (s_live_ca == JIT_CA_LIVE_DIRTY) {
+		const bool preserve_nzcv = (s_live_nzcv_kind != JIT_NZCV_NONE &&
+		                            jit_code_ptr == s_live_nzcv_code_ptr);
+		emit_write_xer_ca_from_carry();
+		if (preserve_nzcv)
+			s_live_nzcv_code_ptr = jit_code_ptr;
+	}
+	s_live_ca = JIT_CA_MEM;
+}
+
+/* Ensure host NZCV.C holds architectural XER[CA] before ADCS.
+ * Zero instructions when XER[CA] is already live in NZCV.C.
+ * Clobbers RTMP2 only when loading from PPCR_XER_CA; preserves RTMP0/RTMP1. */
+static inline void emit_ensure_live_ca_in_nzcv(void) {
+	if (s_live_ca != JIT_CA_MEM)
+		return;
+	emit_read_xer_ca(RTMP2);
+	emit32(0x7100041F | (RTMP2 << 5)); /* CMP W(RTMP2), #1 -> C = CA_in */
+}
+
+/* Record carry produced in NZCV.C by the just-emitted ADDS/SUBS/ADCS:
+ *  - s_dead_xer_ca: proven dead before next overwrite -> 0 insns, JIT_CA_MEM.
+ *  - !cr0_will_clobber_nzcv: keep live in NZCV.C -> 0 insns, JIT_CA_LIVE_DIRTY.
+ *  - cr0_will_clobber_nzcv (cr0w diagnostic armed): materialize now, JIT_CA_MEM. */
+static inline void emit_finish_xer_ca_from_carry(bool cr0_will_clobber_nzcv) {
+	if (s_dead_xer_ca) {
+		s_live_ca = JIT_CA_MEM;
+		return;
+	}
+	if (!cr0_will_clobber_nzcv) {
+		s_live_ca = JIT_CA_LIVE_DIRTY;
+		return;
+	}
+	emit_write_xer_ca_from_carry();
+	s_live_ca = JIT_CA_MEM;
+}
+
+/* Flag-setting 32-bit add with signed 16-bit immediate (addic / addic.).
+ * For simm in [0, 4095], ADDS #simm sets exact N, Z, V, C (carry-out of Wn+simm).
+ * For simm in [-4095, -1], let k = -simm in [1, 4095]: unsigned Wn + (2^32 - k)
+ * carries out iff Wn >= k, which equals ARM64 SUBS #k carry (!borrow), with
+ * identical N, Z, V. Clobbers RTMP1 only when |simm| > 4095. */
+static inline void emit_adds_imm32(int rd, int rn, int32_t simm) {
+	if (simm >= 0 && simm <= 4095) {
+		emit32(0x31000000 | ((uint32_t)simm << 10) | ((uint32_t)rn << 5) | (uint32_t)rd); /* ADDS Wd, Wn, #imm12 */
+	} else if (simm < 0 && simm >= -4095) {
+		emit32(0x71000000 | ((uint32_t)(-simm) << 10) | ((uint32_t)rn << 5) | (uint32_t)rd); /* SUBS Wd, Wn, #imm12 */
+	} else {
+		emit_load_imm32(RTMP1, simm);
+		emit32(0x2B000000 | (RTMP1 << 16) | ((uint32_t)rn << 5) | (uint32_t)rd); /* ADDS Wd, Wn, W1 */
+	}
 }
 
 /* Set XER.CA byte to a specific value (0 or 1) */
@@ -8304,15 +8610,17 @@ static void emit_set_xer_ca(int val) {
  * these to compute 68k condition codes, so they are extremely hot.
  * Must run while NZCV still holds the arithmetic flags (i.e. before any
  * CMP / flag-setting instruction such as emit_update_cr0).
- * Clobbers RTMP1 and RTMP2; preserves RTMP0 (the result) and NZCV. */
+ * Clobbers RTMP2 and RTMP3; leaves updated XER.SO (0 or 1) in RTMP3 so a
+ * following emit_update_cr0_from_nz(..., RTMP3) skips reloading XER.SO;
+ * preserves RTMP0, RTMP1, and NZCV. */
 static void emit_write_xer_ov_so_from_overflow(void) {
 	/* CSET Wd, VS — Wd = 1 if V=1 (signed overflow) */
 	emit32(0x1A9F77E0 | RTMP2); /* CSET W(RTMP2), VS = CSINC WZR,WZR,VC */
 	emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP2); /* STRB → OV */
 	/* SO is sticky: SO |= OV */
-	emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1); /* LDRB ← SO */
-	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);        /* ORR */
-	emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1); /* STRB → SO */
+	emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP3); /* LDRB ← SO */
+	emit32(0x2A000000 | (RTMP2 << 16) | (RTMP3 << 5) | RTMP3);        /* ORR */
+	emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP3); /* STRB → SO */
 }
 
 /* Load effective address: if rA==0, use 0; otherwise load GPR[rA].
@@ -10123,6 +10431,7 @@ struct jit_icount_unexecuted_scope {
 
 /* Restore the ABI frame and return without publishing a guest PC. */
 static void emit_bare_epilogue(void) {
+	emit_flush_live_ca();
 	emit_icount_exit();
 	a64_ldp_post(27, 28, A64_SP, 16);
 	a64_ldp_post(25, 26, A64_SP, 16);
@@ -10250,6 +10559,7 @@ public:
 
 /* Emit: store next_pc to regs->pc, epilogue, ret */
 static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
+	emit_flush_live_ca();
 	const bool trace_input_edge = jit_input_edge_trace_enabled() &&
 	    jit_input_edge_arena_pc(chain_site_compile_owner_pc) &&
 	    jit_input_edge_arena_pc(next_pc);
@@ -10601,6 +10911,7 @@ static void emit_vm_postpublish_producer_receipt(uint32_t pc)
  * minus the interpreter decode/call for an instruction with no architectural
  * effect. Caller must flush lazy CR state first. */
 static void emit_unchained_epilogue_with_pc(uint32_t next_pc) {
+	emit_flush_live_ca();
 	ra_flush_all();
 	emit_load_imm32(RTMP0, (int32_t)next_pc);
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
@@ -14385,6 +14696,7 @@ static void jit_fatal_map_publish(uint32_t pc, uint32_t *code_start,
 
 /* Materialize CR0 from current NZCV state (call only when lazy_cr0_valid) */
 static void emit_materialize_cr0(void) {
+	emit_flush_live_ca();
 	if (!lazy_cr0_valid) return;
 	/* Re-CMP if needed — NZCV may have been clobbered by intervening insns.
 	 * For safety, always re-CMP the saved register. */
@@ -14423,8 +14735,9 @@ static void lazy_update_cr0(int result_reg) {
 	emit_update_cr0(result_reg);
 }
 
-/* Ensure CR0 is materialized — call before branches testing CR0, mfcr, block exits */
+/* Ensure CR0 and any live host carry are materialized -- call before branches, mfcr, observers, block exits */
 static void lazy_flush_cr0(void) {
+	emit_flush_live_ca();
 	if (lazy_cr0_valid)
 		emit_materialize_cr0();
 }
@@ -15213,8 +15526,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	 * compiled natively; pjit_unavail_gate_emit_check() puts one MSR test in
 	 * front of the first gated word of each unit in the block. */
 	if (__builtin_expect(ns_vec_gate::any_enabled(), false) &&
-	    ns_vec_gate::is_gated(op))
+	    ns_vec_gate::is_gated(op)) {
+		emit_flush_live_ca();
 		pjit_unavail_gate_emit_check(op, pc);
+	}
 	uint32_t opc = PPC_OPC(op);
 	uint32_t rd, ra, rb;
 	int16_t simm;
@@ -15367,6 +15682,17 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (skip_xo19[xo19]) return false;
 	}
 
+	/* Live host carry (NZCV.C == XER[CA]) entry gate: flush eagerly before
+	 * emitting any opcode outside the proven preserve/consume/overwrite sets.
+	 * Runs after all early-decline skip checks so declined words still emit
+	 * zero bytes here and flush via the caller's lazy_flush_cr0(). */
+	if (s_live_ca != JIT_CA_MEM) {
+		const PpcLiveCaAction ca_act = ppc_op_live_ca_action(op);
+		if (ca_act == LIVE_CA_FLUSH)
+			emit_flush_live_ca();
+		else if (ca_act == LIVE_CA_OVERWRITE)
+			s_live_ca = JIT_CA_MEM;
+	}
 
 	switch (opc) {
 
@@ -15619,11 +15945,16 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0xEB80801F | (RTMP0 << 16) | (RTMP1 << 5)); /* CMP X1, X0 ASR #32 */
 			emit32(0x1A9F07E0 | RTMP2); /* CSET W2, NE — OV = high != sign-ext */
 			emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP2); /* STRB OV */
-			/* SO |= OV (sticky) */
-			emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1); /* LDRB SO */
-			emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* ORR */
-			emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1); /* STRB SO */
-			if (op & 1) lazy_update_cr0(hD);
+			/* SO |= OV (sticky); keep updated SO in RTMP3 for Rc=1 CR0 fast path */
+			emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP3); /* LDRB SO */
+			emit32(0x2A000000 | (RTMP2 << 16) | (RTMP3 << 5) | RTMP3); /* ORR */
+			emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP3); /* STRB SO */
+			if (op & 1) {
+				if (__builtin_expect(cr0w_enabled(), false) || (s_dead_cr_mask & 1u) == 0) {
+					emit32(0x7100001F | (hD << 5)); /* CMP W(hD), #0 (preserves RTMP3) */
+					emit_update_cr0_from_nz(true, RTMP3);
+				}
+			}
 			return true;
 		}
 		case 235: /* mullw */
@@ -16040,23 +16371,20 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	int hB = ra_load(rb); int hA = ra_load(ra);
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 136: /* subfe rD,rA,rB (rD = ~rA + rB + CA; CA = carry-out) */
-		{	/* ADCS approach (P0b): materialize CA into host C flag via CMP,
-			 * then one ADCS computes ~rA + rB + CA with correct carry-out.
-			 * Technique from Dolphin JitArm64_Integer.cpp (carry-in via ADCS)
-			 * and IMPLEMENTATION-BACKLOG.md A2.  Fixes the old 64-bit-sum bug
-			 * where the non-flag ADD of CA dropped the carry when wrapping. */
+		{	/* ADCS approach (P0b): reuse live host NZCV.C when available, else
+			 * load PPCR_XER_CA + CMP #1, then one ADCS computes ~rA + rB + CA
+			 * with exact carry-out and leaves CA live in NZCV.C. */
 			int hA = ra_load(ra); int hB = ra_load(rb);
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100041F | (RTMP2 << 5)); /* CMP W(RTMP2), #1 → C = CA_in */
+			emit_ensure_live_ca_in_nzcv();
 			emit32(0x2A2003E0 | (hA << 16) | RTMP0); /* MVN W0, W(hA) — does not affect flags */
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (RTMP0 << 5) | hD); /* ADCS W(hD), W0, W(hB) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
@@ -16064,7 +16392,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	int hA = ra_load(ra); int hB = ra_load(rb);
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
@@ -16078,19 +16406,15 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * NS_JIT_NO_OE=1: bisect switch — fall back to the interpreter for all
 		 * OE variants (diagnostic only). */
 		case 522: case 520: case 778: case 552: case 616:
-		{
-			static int no_oe = -1;
-			if (no_oe < 0) { const char *e = getenv("NS_JIT_NO_OE"); no_oe = (e && *e == '1') ? 1 : 0; }
-			if (no_oe) return false;
-		}
+			if (jit_no_oe_enabled()) return false;
 		switch (xo) {
 		case 522: /* addco rD,rA,rB (set CA, OV, SO) */
 		{	int hA = ra_load(ra); int hB = ra_load(rb);
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) emit_update_cr0_from_nz(false);
+			if (op & 1) emit_update_cr0_from_nz(false, RTMP3);
 			return true;
 		}
 
@@ -16098,9 +16422,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	int hB = ra_load(rb); int hA = ra_load(ra);
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) emit_update_cr0_from_nz(false);
+			if (op & 1) emit_update_cr0_from_nz(false, RTMP3);
 			return true;
 		}
 
@@ -16109,7 +16433,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x2B000000 | (hB << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),W(hB) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) emit_update_cr0_from_nz(false);
+			if (op & 1) emit_update_cr0_from_nz(false, RTMP3);
 			return true;
 		}
 
@@ -16118,85 +16442,83 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_store(rd);
 			emit32(0x6B000000 | (hA << 16) | (hB << 5) | hD); /* SUBS W(hD),W(hB),W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) emit_update_cr0_from_nz(false);
+			if (op & 1) emit_update_cr0_from_nz(false, RTMP3);
 			return true;
 		}
 
 		case 616: /* nego rD,rA (rD = -rA; set OV, SO) */
 		{	int hA = ra_load(ra);
 			int hD = ra_store(rd);
-			a64_movz(RTMP0, 0, 0);
-			emit32(0x6B000000 | (hA << 16) | (RTMP0 << 5) | hD); /* SUBS W(hD),0,W(hA) */
+			emit32(0x6B0003E0 | (hA << 16) | hD); /* NEGS W(hD), W(hA) = SUBS W(hD), WZR, W(hA) */
 			emit_write_xer_ov_so_from_overflow();
-			if (op & 1) emit_update_cr0_from_nz(false);
+			if (op & 1) emit_update_cr0_from_nz(false, RTMP3);
 			return true;
 		}
 		}
 		return false; /* nested OE switch fell through (unreachable) */
 
 		case 138: /* adde rD,rA,rB (rD = rA + rB + CA; CA = carry-out) */
-		{	/* ADCS approach (P0b): same technique as subfe above — CMP to
-			 * set host C = CA_in, then ADCS for correct three-operand carry.
-			 * Fixes backlog A1 (carry-wrap bug). */
+		{	/* ADCS approach (P0b): reuse live host NZCV.C across carry chains
+			 * (1 A64 insn/op in steady state), else materialize from PPCR_XER_CA. */
 			int hA = ra_load(ra); int hB = ra_load(rb);
-			emit_read_xer_ca(RTMP2);
-			emit32(0x7100041F | (RTMP2 << 5)); /* CMP W(RTMP2), #1 → C = CA_in */
+			emit_ensure_live_ca_in_nzcv();
 			int hD = ra_store(rd);
 			emit32(0x3A000000 | (hB << 16) | (hA << 5) | hD); /* ADCS W(hD), W(hA), W(hB) */
-			emit_write_xer_ca_from_carry();
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
-		case 234: /* addme rD,rA (rD = rA + CA - 1, set CA) */
-		{	/* 64-bit sum: carry-out = bit 32, avoids ADDS/ADCS double-count. */
+		case 234: /* addme rD,rA (rD = rA + CA + 0xFFFFFFFF, set CA) */
+		{	/* Single ADCS against -1 (0xFFFFFFFF): exact 32-bit sum, exact carry-out
+			 * (avoids the old 64-bit 8-insn sequence and keeps X(hD) zero-extended
+			 * for #1925, plus reuses live host NZCV.C and sets N/Z for Rc=1). */
 			int hA = ra_load(ra);
-			a64_mov_reg(RTMP0, hA);
-			emit_read_xer_ca(RTMP1);
-			a64_add_reg(RTMP0, RTMP0, RTMP1);
-			emit_load_imm32(RTMP2, -1);
-			a64_add_reg(RTMP0, RTMP0, RTMP2);
-			emit_lsr64_imm(RTMP1, RTMP0, 32);
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* STRB CA */
-			/* #1925: X0 still holds the carry in bit 32; a 64-bit MOV would put
-			 * it in rD's host register and break the RA zero-extension
-			 * invariant (ra_load) for the next X-reading consumer. */
+			emit_ensure_live_ca_in_nzcv();
+			emit32(0x12800000 | RTMP0); /* MOVN W0, #0 (= 0xFFFFFFFF), preserves NZCV */
 			int hD = ra_store(rd);
-			emit32(0x2A0003E0 | (RTMP0 << 16) | hD); /* MOV W(hD), W0 */
-			if (op & 1) lazy_update_cr0(hD);
+			emit32(0x3A000000 | (RTMP0 << 16) | (hA << 5) | hD); /* ADCS W(hD), W(hA), W0 */
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 202: /* addze rD,rA (rD = rA + CA, set CA) */
 		{	int hA = ra_load(ra);
-			emit_read_xer_ca(RTMP1);
-			int hD = ra_store(rd);
-			emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD), W(hA), CA */
-			emit_write_xer_ca_from_carry();
+			if (s_live_ca != JIT_CA_MEM) {
+				int hD = ra_store(rd);
+				emit32(0x3A000000 | (31u << 16) | (hA << 5) | hD); /* ADCS W(hD), W(hA), WZR */
+			} else {
+				emit_read_xer_ca(RTMP1);
+				int hD = ra_store(rd);
+				emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD), W(hA), CA */
+			}
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
-		case 232: /* subfme rD,rA (rD = ~rA + CA - 1, set CA) */
-		{	/* 64-bit sum: carry-out = bit 32 (same approach as addme). */
+		case 232: /* subfme rD,rA (rD = ~rA + CA + 0xFFFFFFFF, set CA) */
+		{	/* Single ADCS (~rA + 0xFFFFFFFF + CA_in), matching addme above. */
 			int hA = ra_load(ra);
-			emit32(0x2A2003E0 | (hA << 16) | RTMP0); /* MVN W0 = ~rA */
-			emit_read_xer_ca(RTMP1);
-			a64_add_reg(RTMP0, RTMP0, RTMP1);
-			emit_load_imm32(RTMP2, -1);
-			a64_add_reg(RTMP0, RTMP0, RTMP2);
-			emit_lsr64_imm(RTMP1, RTMP0, 32);
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* STRB CA */
-			/* #1925: narrow as in addme -- bit 32 of X0 is the carry. */
+			emit_ensure_live_ca_in_nzcv();
+			emit32(0x2A2003E0 | (hA << 16) | RTMP0); /* MVN W0, W(hA), preserves NZCV */
+			emit32(0x12800000 | RTMP1);              /* MOVN W1, #0 (= 0xFFFFFFFF), preserves NZCV */
 			int hD = ra_store(rd);
-			emit32(0x2A0003E0 | (RTMP0 << 16) | hD); /* MOV W(hD), W0 */
-			if (op & 1) lazy_update_cr0(hD);
+			emit32(0x3A000000 | (RTMP1 << 16) | (RTMP0 << 5) | hD); /* ADCS W(hD), W0, W1 */
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
+			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
 		case 200: /* subfze rD,rA (rD = ~rA + CA, set CA) */
 		{	int hA = ra_load(ra);
-			emit32(0x2A2003E0 | (hA << 16) | RTMP0); /* MVN W0 = ~rA */
-			emit_read_xer_ca(RTMP1);
-			int hD = ra_store(rd);
-			emit32(0x2B000000 | (RTMP1 << 16) | (RTMP0 << 5) | hD); /* ADDS W(hD), ~rA, CA */
-			emit_write_xer_ca_from_carry();
+			emit32(0x2A2003E0 | (hA << 16) | RTMP0); /* MVN W0 = ~rA, preserves NZCV */
+			if (s_live_ca != JIT_CA_MEM) {
+				int hD = ra_store(rd);
+				emit32(0x3A000000 | (31u << 16) | (RTMP0 << 5) | hD); /* ADCS W(hD), W0, WZR */
+			} else {
+				emit_read_xer_ca(RTMP1);
+				int hD = ra_store(rd);
+				emit32(0x2B000000 | (RTMP1 << 16) | (RTMP0 << 5) | hD); /* ADDS W(hD), ~rA, CA */
+			}
+			emit_finish_xer_ca_from_carry((op & 1) && __builtin_expect(cr0w_enabled(), false));
 			if (op & 1) emit_update_cr0_from_nz(false);
 			return true;
 		}
@@ -17183,10 +17505,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 12: /* addic rD,rA,SIMM (sets XER[CA]) */
 	{	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		int hA = ra_load(ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
 		int hD = ra_store(rd);
-		emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),SIMM */
-		emit_write_xer_ca_from_carry();
+		emit_adds_imm32(hD, hA, (int32_t)simm);
+		emit_finish_xer_ca_from_carry(false);
 		return true;
 	}
 
@@ -17318,11 +17639,15 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 8: /* subfic rD,rA,SIMM (rD = SIMM - rA, set CA) */
 	{	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		int hA = ra_load(ra);
-		emit_load_imm32(RTMP0, (int32_t)simm);
 		int hD = ra_store(rd);
 		/* ARM64 SUBS: Wd = SIMM - rA, sets C = !borrow = (SIMM >= rA unsigned) = PPC CA */
-		emit32(0x6B000000 | (hA << 16) | (RTMP0 << 5) | hD); /* SUBS W(hD), SIMM, W(hA) */
-		emit_write_xer_ca_from_carry();
+		if (simm == 0) {
+			emit32(0x6B0003E0 | (hA << 16) | hD); /* NEGS W(hD), W(hA) = SUBS W(hD), WZR, W(hA) */
+		} else {
+			emit_load_imm32(RTMP0, (int32_t)simm);
+			emit32(0x6B000000 | (hA << 16) | (RTMP0 << 5) | hD); /* SUBS W(hD), SIMM, W(hA) */
+		}
+		emit_finish_xer_ca_from_carry(false);
 		return true;
 	}
 
@@ -18709,10 +19034,9 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 	case 13: /* addic. rD,rA,SIMM (sets XER[CA] + CR0) */
 	{	rd = PPC_RD(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
 		int hA = ra_load(ra);
-		emit_load_imm32(RTMP1, (int32_t)simm);
 		int hD = ra_store(rd);
-		emit32(0x2B000000 | (RTMP1 << 16) | (hA << 5) | hD); /* ADDS W(hD),W(hA),SIMM */
-		emit_write_xer_ca_from_carry();
+		emit_adds_imm32(hD, hA, (int32_t)simm);
+		emit_finish_xer_ca_from_carry(__builtin_expect(cr0w_enabled(), false));
 		emit_update_cr0_from_nz(false);
 		return true;
 	}
@@ -21653,6 +21977,8 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
 	s_dead_cr_mask = 0;
+	s_live_ca = JIT_CA_MEM;
+	s_dead_xer_ca = false;
 	ra_reset();
 	ra_fp_reset();
 	bool all_exit = false;
@@ -21794,6 +22120,8 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
 	s_dead_cr_mask = 0;
+	s_live_ca = JIT_CA_MEM;
+	s_dead_xer_ca = false;
 	ra_reset();
 	ra_fp_reset();
 	if (!compile_one(op_nop, block_pc2 + 0u, &all_exit) ||
@@ -26258,6 +26586,7 @@ static int try_emit_seq_span_coalesce(
 		++s_xl_seq_refused;
 		return 0;
 	}
+	emit_flush_live_ca();
 	if (lazy_cr0_valid) {
 		for (int k = 0; k < run_len; ++k) {
 			if (out_run[k].alu_kind != SEQ_ALU_NONE || (!out_run[k].is_store && !out_run[k].is_fp)) {
@@ -27466,6 +27795,8 @@ bool ppc_jit_aarch64_compile_body(
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
 	s_dead_cr_mask = 0;
+	s_live_ca = JIT_CA_MEM;
+	s_dead_xer_ca = false;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -27897,16 +28228,17 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 #endif
-		/* Intra-block dead-CR and dead-FPRF lookahead: if the current op is a pure
-		 * CR-writing integer op (or FPRF-writing scalar FP op) and a subsequent pure
-		 * non-faulting op in the same block/page unconditionally overwrites the same
-		 * field before any read/exit/fault, mark it dead so the store is skipped. */
+		/* Intra-block dead-CR, dead-XER[CA], and dead-FPRF lookahead: if the
+		 * current op writes CR, XER[CA], or FPSCR[FPRF] and a subsequent pure
+		 * non-faulting op in the same block/page unconditionally overwrites the
+		 * same field before any read/exit/fault, mark it dead so the store is
+		 * skipped safely. */
 		s_dead_cr_mask = 0;
+		s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		s_dead_fprf = false;
 #endif
 		{
-			uint8_t cur_cr_write = 0;
 			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    + xl_cold_pending_bytes()
@@ -27924,13 +28256,18 @@ bool ppc_jit_aarch64_compile_body(
 			    false;
 #endif
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
-			if (!vm_data_deopt && !cr0w_enabled() && !s_jit_skip_any_armed &&
+			uint8_t cur_cr_write = 0;
+			const bool want_cr_scan = !cr0w_enabled() &&
+			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0;
+			const bool want_ca_scan = ppc_op_writes_xer_ca(op);
+			if ((want_cr_scan || want_ca_scan) &&
+			    !vm_data_deopt && !s_jit_skip_any_armed &&
 			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
-			    !xl_cold_near_tbz_split &&
-			    emitted_bytes + 4096u < byte_lim &&
-			    ppc_op_cr_scan(op, &cur_cr_write) && cur_cr_write != 0) {
+			    !xl_cold_near_tbz_split && emitted_bytes + 4096u < byte_lim) {
+				bool cr_alive = want_cr_scan;
+				bool ca_alive = want_ca_scan;
 				uint32_t scan_pc = cur_pc + 4u;
-				for (int step = 1; step <= 16 && (i + step) < compile_insn_limit; ++step, scan_pc += 4u) {
+				for (int step = 1; step <= 16 && (i + step) < compile_insn_limit && (cr_alive || ca_alive); ++step, scan_pc += 4u) {
 					if (s_max_insns > 0 && (n_compiled + step) >= s_max_insns) break;
 					if (jit_chain_break_target(scan_pc)) break;
 					if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u) break;
@@ -27944,11 +28281,23 @@ bool ppc_jit_aarch64_compile_body(
 					const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
 					                     ((uint32_t)sp[2] << 8) | sp[3];
 					if (sop == 0) break;
-					uint8_t killed = 0;
-					if (!ppc_op_cr_scan(sop, &killed)) break;
-					if (killed & cur_cr_write) {
-						s_dead_cr_mask = (uint8_t)(killed & cur_cr_write);
-						break;
+					if (cr_alive) {
+						uint8_t killed = 0;
+						if (!ppc_op_cr_scan(sop, &killed)) {
+							cr_alive = false;
+						} else if (killed & cur_cr_write) {
+							s_dead_cr_mask = (uint8_t)(killed & cur_cr_write);
+							cr_alive = false;
+						}
+					}
+					if (ca_alive) {
+						const PpcXerCaEffect eff = ppc_op_xer_ca_scan(sop);
+						if (eff == PPC_CA_BARRIER) {
+							ca_alive = false;
+						} else if (eff == PPC_CA_KILL) {
+							s_dead_xer_ca = true;
+							ca_alive = false;
+						}
 					}
 				}
 			}
@@ -27997,6 +28346,7 @@ bool ppc_jit_aarch64_compile_body(
 		}
 		if (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits)) {
 			s_dead_cr_mask = 0;
+			s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			s_dead_fprf = false;
 #endif
@@ -28037,6 +28387,7 @@ bool ppc_jit_aarch64_compile_body(
 			break;
 		}
 		s_dead_cr_mask = 0;
+		s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		s_dead_fprf = false;
 #endif
@@ -29586,6 +29937,8 @@ ppc_jit_aarch64_compile_canonical(
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
 	s_dead_cr_mask = 0;
+	s_live_ca = JIT_CA_MEM;
+	s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 	s_dead_fprf = false;
 #endif
@@ -29645,6 +29998,8 @@ ppc_jit_aarch64_compile_canonical(
 			NsPpcOpcodeHasArchitecturalDataAccess(op);
 		bool scalar_all_paths_exit = true;
 		jit_icount_pos = n_compiled + 1;
+		if (vm_data_access)
+			emit_flush_live_ca();
 		const bool scalar_terminated = !ns_core99_native_engine_active() &&
 			vm_data_access && !arena_emulator &&
 			emit_canonical_scalar_terminator(op, cur_pc,
@@ -29654,6 +30009,7 @@ ppc_jit_aarch64_compile_canonical(
 		const bool vm_data_deopt = vm_data_access && !scalar_terminated &&
 			(subpage_shadow || !session->data_real_mode());
 		s_dead_cr_mask = 0;
+		s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		s_dead_fprf = false;
 #endif

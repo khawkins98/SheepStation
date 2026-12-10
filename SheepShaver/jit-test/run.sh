@@ -5414,6 +5414,26 @@ TEST_ORDER+=(string_lswx_r30_wrap)
 T_ea_wrap_xform="3c609000 60634000 3c808000 3ca01234 60a55678 7ca3212e 7cc3202e 3ce01000 60e74004 3d00ffff 6108fffc 7d27406e 3d40ffff 614afffe 3d601000 616b4002 7cab532e 7d8b522e 81a70000"
 TEST_ORDER+=(ea_wrap_xform)
 
+# #36 Item 10.5: live host carry (NZCV.C), ADCS addme/subfme, dead-XER[CA], OE SO forwarding
+# addme. across all 4 (rA, CA_in) carry boundaries + srw(32) #1925 upper-half check
+T_live_ca_addme_bounds="38600000 38800001 38a0ffff 39400020 30030000 7cc301d5 30050001 7ce301d5 30030000 7d0401d5 7d2501d5 7d2b5430"
+TEST_ORDER+=(live_ca_addme_bounds)
+# subfme. across all 4 (rA, CA_in) carry boundaries
+T_live_ca_subfme_bounds="3860ffff 3880fffe 38a00000 30050000 7cc301d1 30030001 7ce301d1 30050000 7d0401d1 7d2501d1"
+TEST_ORDER+=(live_ca_subfme_bounds)
+# Live carry chain preserved across pure Rc=0 ALU ops + mixed addc./addze./subfze/adde/subfe.
+T_live_ca_chain_preserve="3860ffff 38800001 38a00010 7cc32015 38e50007 54e8103a 7d230195 610a0003 7d650190 7d832114 7da41911"
+TEST_ORDER+=(live_ca_chain_preserve)
+# Dirty live carry MUST flush before mfxer, cmpwi, memory stw/lwz, and mcrxr
+T_live_ca_flush_barriers="3860ffff 38800001 38a00000 7cc32014 7ce102a6 7cc32014 2c860000 7d050194 7cc32014 91010100 81210100 7d450194 7cc32014 7d000400 7d6102a6"
+TEST_ORDER+=(live_ca_flush_barriers)
+# addic/subfic immediate edge boundaries (-4095, 0) + addic. + beq fusion with live CA flush
+T_live_ca_addic_branch_fuse="38600001 38800000 38a00ffe 38c00fff 30e5f001 7dc102a6 3106f001 7de102a6 21240000 7e0102a6 21430000 7e2102a6 3563ffff 41820008 39800bad 7da40194"
+TEST_ORDER+=(live_ca_addic_branch_fuse)
+# Dead XER[CA] across subfco. -> addc + OE=1 XER_SO forwarding on subfco./nego./addo./mullwo.
+T_dead_ca_oe_so_forward="3c608000 38800001 7ca32411 7cc42014 7ce102a6 7d0304d1 7d242615 7d4102a6 7d800400 3d600001 7d8b5dd7 7da102a6"
+TEST_ORDER+=(dead_ca_oe_so_forward)
+
 string_oracle_expected() {
     case "$1" in
         string_stswi_lswi_nb7)
