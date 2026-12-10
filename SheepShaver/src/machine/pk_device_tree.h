@@ -38,6 +38,9 @@ void pk_dt_cell(std::vector<PkDtNode> &tree, size_t node, const char *name,
                 uint32_t v, const char *src);
 const PkDtProp *pk_dt_get(const std::vector<PkDtNode> &tree, size_t node, const char *name);
 size_t pk_dt_prop_count(const std::vector<PkDtNode> &tree);
+/* Pure base device-tree builder shared between Desktop (PowerMac3,1 + via-cuda)
+ * and Laptop (PowerBook3,2 + via-pmu) shapes. */
+void pk_dt_build_base_tree(std::vector<PkDtNode> &tree, bool is_laptop);
 
 /* Big-endian packed device-tree serializer.
  * `pk_dt_emit_buffer` writes the node/property payload starting at offset 0

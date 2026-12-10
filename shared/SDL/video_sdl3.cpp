@@ -68,6 +68,7 @@
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #ifdef SHEEPSHAVER
+#include "dev_pmu.h"
 #include "rpc.h"
 #include "rpc_server.h"
 #include "console_frame.h"
@@ -1943,6 +1944,25 @@ static int present_sdl_video()
 		sdl_update_video_rect.w = host_surface->w;
 		sdl_update_video_rect.h = host_surface->h;
 	}
+#ifdef SHEEPSHAVER
+	static uint8_t s_last_presented_backlight_mod = 255u;
+	static SDL_Texture *s_last_backlight_texture = NULL;
+	static SDL_Texture *s_last_backlight_cursor_texture = NULL;
+	const uint8_t backlight_mod = PmuBacklightHostColorMod();
+	const bool backlight_sync_needed =
+	    (backlight_mod != s_last_presented_backlight_mod ||
+	     sdl_texture != s_last_backlight_texture ||
+	     sdl_cursor_texture != s_last_backlight_cursor_texture);
+	if (backlight_sync_needed &&
+	    SDL_RectEmpty(&sdl_update_video_rect) &&
+	    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+		/* Force an SDL present when PMU backlight changed on an idle desktop. */
+		sdl_update_video_rect.x = 0;
+		sdl_update_video_rect.y = 0;
+		sdl_update_video_rect.w = host_surface->w;
+		sdl_update_video_rect.h = host_surface->h;
+	}
+#endif
 	if (SDL_RectEmpty(&sdl_update_video_rect)) {
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		UNLOCK_PALETTE;
@@ -2123,6 +2143,16 @@ static int present_sdl_video()
     SDL_UnlockMutex(sdl_update_video_mutex);
 
     // Copy the texture to the display
+#ifdef SHEEPSHAVER
+	if (backlight_sync_needed) {
+		SDL_SetTextureColorMod(sdl_texture, backlight_mod, backlight_mod, backlight_mod);
+		if (sdl_cursor_texture)
+			SDL_SetTextureColorMod(sdl_cursor_texture, backlight_mod, backlight_mod, backlight_mod);
+		s_last_presented_backlight_mod = backlight_mod;
+		s_last_backlight_texture = sdl_texture;
+		s_last_backlight_cursor_texture = sdl_cursor_texture;
+	}
+#endif
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
 		return -1;
 	}

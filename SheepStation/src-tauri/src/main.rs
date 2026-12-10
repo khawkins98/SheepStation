@@ -17,6 +17,7 @@ mod volumes;
 mod vde_setup;
 mod printer;
 mod system_architecture;
+mod machine_type;
 mod ram_policy;
 mod boot_admission;
 mod shutdown_watch;
@@ -1054,6 +1055,8 @@ struct RunningVm {
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
     // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
     env_vars: Option<HashMap<String, String>>,
+    /// Form factor pinned once at launch (`"desktop"` | `"laptop"`), invariant across host power transitions.
+    resolved_machine_type: Option<String>,
     guest_vm_runtime_status: Arc<Mutex<GuestVmRuntimeStatus>>,
     launch_queue: Arc<Mutex<LaunchQueueState>>,
     /// #3013: this run's pending Shut Down and what the guest was seen running since. A new
@@ -4561,6 +4564,10 @@ fn update_vm_setting_for_state(
         drop(running);
         return Ok(());
     }
+    if key == "machine_type" {
+        let parsed = machine_type::parse_setting(value)?;
+        return vm::set_machine_type(id, parsed);
+    }
     if key == "system_architecture" {
         // #2871: manifest-owned like Virtual Memory; read at launch, so locked while running.
         let running = state.running.lock().map_err(|e| e.to_string())?;
@@ -5402,6 +5409,19 @@ fn spawn_vm(
         for key in ETHERNET_ADAPTER_ENV { resolved_env_vars.remove(key); }
     }
     system_architecture::scrub_env(&mut resolved_env_vars);
+    machine_type::scrub_env(&mut resolved_env_vars);
+    let resolved_machine_type = if profile.machine_target == "newworld" && !newclassic {
+        let resolved = machine_type::resolve_for_startup(
+            &profile,
+            machine_type::host_has_internal_battery(),
+        );
+        resolved_env_vars.insert("NS_MACHINE_FORM_FACTOR".to_string(), resolved.to_string());
+        Some(resolved.to_string())
+    } else if profile.machine_target == "newworld" {
+        Some(machine_type::DESKTOP.to_string())
+    } else {
+        None
+    };
     // New Classic has no ATI card, guest Virtual Memory or extra ATA/.Disk volumes (#2851
     // PK-14), so the launch inputs for them are not forwarded: an ATI or VM switch would ask a
     // machine without those device models to configure them.
@@ -5661,6 +5681,7 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     cmd.env_remove(printer::PRINTER_ENV);
     cmd.env_remove(printer::PRINTER_DIR_ENV);
     if !managed_by_sheep {
@@ -6049,6 +6070,7 @@ fn spawn_vm(
         rom_selection: rom_selection.map(|(binding, _)| binding),
         _storage_lock: storage_lock,
         env_vars,
+        resolved_machine_type,
         guest_vm_runtime_status,
         launch_queue,
         shutdown_watch,
@@ -7338,6 +7360,38 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
 struct VmLaunchInfo {
     launched_at_ms: u64,
     run_id: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MachineTypeStatus {
+    configured: String,
+    effective_next_start: String,
+    running_as: Option<String>,
+    host_has_internal_battery: bool,
+}
+
+#[tauri::command]
+fn get_machine_type_status(
+    id: String,
+    state: State<AppState>,
+) -> Result<MachineTypeStatus, String> {
+    let profile = vm::get_profile(&id)?;
+    let has_battery = machine_type::host_has_internal_battery();
+    let configured = machine_type::configured(&profile).to_string();
+    let effective_next_start = machine_type::resolve_for_startup(&profile, has_battery).to_string();
+    let running_as = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(&id)
+            .and_then(|vm| vm.resolved_machine_type.clone())
+    };
+    Ok(MachineTypeStatus {
+        configured,
+        effective_next_start,
+        running_as,
+        host_has_internal_battery: has_battery,
+    })
 }
 
 /// Status belongs only to the currently supervised run. A stopped run's receipt remains in its
@@ -10895,6 +10949,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -10914,6 +10969,28 @@ sys.exit(cli.main(sys.argv[1:]))
         let still_unchanged = crate::vm::get_profile(id).unwrap();
         assert_eq!(still_unchanged.host_3d_backend.as_deref(), Some("cpu"));
         assert_eq!(still_unchanged.auto_confirm_repair, Some(true));
+
+        // Machine type can be updated while running without mutating the running identity,
+        // and any caller-supplied NS_MACHINE_FORM_FACTOR override is scrubbed before launch.
+        let mut scrubbed = HashMap::from([(
+            "NS_MACHINE_FORM_FACTOR".to_string(),
+            "laptop".to_string(),
+        )]);
+        crate::machine_type::scrub_env(&mut scrubbed);
+        assert!(scrubbed.is_empty());
+        update_vm_setting_for_state(id, "machine_type", "laptop", &state).unwrap();
+        assert_eq!(crate::vm::get_profile(id).unwrap().machine_type.as_deref(), Some("laptop"));
+        {
+            let mut rv_map = state.running.lock().unwrap();
+            let rv = rv_map.get_mut(id).unwrap();
+            rv.resolved_machine_type = Some("desktop".to_string());
+        }
+        update_vm_setting_for_state(id, "machine_type", "auto", &state).unwrap();
+        assert_eq!(crate::vm::get_profile(id).unwrap().machine_type.as_deref(), Some("auto"));
+        assert_eq!(
+            state.running.lock().unwrap().get(id).unwrap().resolved_machine_type.as_deref(),
+            Some("desktop")
+        );
 
         let mut rv = state.running.lock().unwrap().remove(id).unwrap();
         let _ = rv.child.wait();
@@ -12643,6 +12720,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(queue)),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -13257,6 +13335,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -14526,6 +14605,7 @@ macro_rules! silicon_sheep_invoke_handler {
             defer_software_update_offer,
             decline_software_update_offer,
             get_vm_launch_times,
+            get_machine_type_status,
             get_guest_vm_runtime_status,
             get_launch_queue_state,
             get_shutdown_watch,
@@ -15465,6 +15545,7 @@ mod tests {
                     rom_selection: None,
                     _storage_lock: lease,
                     env_vars: None,
+                    resolved_machine_type: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),

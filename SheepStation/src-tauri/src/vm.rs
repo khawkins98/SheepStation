@@ -250,6 +250,11 @@ pub struct VmProfile {
     /// Memory (#2871 Phase C). Applied at launch by system_architecture.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_architecture: Option<String>,
+    /// Per-Mac Machine type (`auto`, `laptop`, `desktop`).
+    /// `None` (saved before this setting) always stays `desktop` unless changed by the user;
+    /// newly created NewWorld Macs default to `Some("auto")`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_type: Option<String>,
     /// #2871: the APFS snapshot of the system disk taken before the latest New Classic session
     /// (`newclassic-snapshot.dsk` in the bundle; newclassic_snapshot.rs). `None` when there is
     /// none. Not copied by Duplicate and not a full-state restore field: it describes this
@@ -479,6 +484,10 @@ pub struct CreateVmRequest {
     /// For app-launched e2e lanes that must pin it; the New Mac assistant does not send it.
     #[serde(default)]
     pub sheepssl: Option<String>,
+    /// Optional Machine type (`auto`, `laptop`, `desktop`) for a NEW Mac; absent defaults to
+    /// `auto` on NewWorld and `None` (desktop) on OldWorld.
+    #[serde(default)]
+    pub machine_type: Option<String>,
 }
 
 fn default_machine_target() -> String {
@@ -1932,6 +1941,7 @@ pub fn normalize_newworld_prefs(pf: &mut crate::prefs::PrefsFile) {
         }
     }
     migrate_branch_era_sheepssl(pf);
+    pf.remove_all("machine_form_factor");
 }
 
 fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profile: &VmProfile) {
@@ -1952,8 +1962,8 @@ fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profil
 
 pub fn is_newworld_profile_owned_pref(key: &str) -> bool {
     // `architecture` is written from the manifest's system_architecture at launch (#2871), so
-    // the generic prefs editor must not write a second, disagreeing copy.
-    matches!(key, "rom" | "machine" | "disk" | "cdrom" | "architecture")
+    // the generic prefs editor must not write a second, disagreeing copy. Same for `machine_form_factor`.
+    matches!(key, "rom" | "machine" | "disk" | "cdrom" | "architecture" | "machine_form_factor")
         || NEWWORLD_PROFILE_OWNED_PREFS
             .iter()
             .any(|(owned, _)| *owned == key)
@@ -2908,6 +2918,15 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         (None, None)
     };
 
+    let machine_type = if req.machine_target == "newworld" {
+        match req.machine_type.as_deref() {
+            Some(val) => crate::machine_type::parse_setting(val)?,
+            None => Some(crate::machine_type::AUTO.to_string()),
+        }
+    } else {
+        None
+    };
+
     let profile = VmProfile {
         id,
         name: req.name.clone(),
@@ -2937,6 +2956,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         printer_open_preview: None,
         guest_virtual_memory: None,
         system_architecture: None,
+        machine_type,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),
@@ -3173,6 +3193,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         printer_open_preview: None,
         guest_virtual_memory: None,
         system_architecture: None,
+        machine_type: None,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),
@@ -3275,6 +3296,20 @@ pub fn set_guest_virtual_memory(id: &str, choice: Option<bool>) -> Result<(), St
     }
     crate::ram_policy::validate_saved(&proposed, i64::from(proposed.ram_mb) * crate::ram_policy::MIB)?;
     update_metadata(id, |vm| vm.guest_virtual_memory = stored)
+}
+
+/// Store the per-Mac Machine type (`auto`, `laptop`, `desktop`). Applies on next start;
+/// can be updated while running without changing the running Mac's pinned identity.
+pub fn set_machine_type(id: &str, value: Option<String>) -> Result<(), String> {
+    let profile = get_profile(id)?;
+    if profile.machine_target != "newworld" {
+        return Err("Machine type can be changed only for Mac OS 9.2.2 (New World) Macs.".to_string());
+    }
+    let validated = match value.as_deref() {
+        Some(v) => crate::machine_type::parse_setting(v)?,
+        None => None,
+    };
+    update_metadata(id, |vm| vm.machine_type = validated.clone())
 }
 
 /// Store the per-Mac system architecture (#2871). `value` is already parsed: `None` is
@@ -4045,6 +4080,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         guest_virtual_memory: source.guest_virtual_memory,
         // Same rule: a copy runs on the same system architecture.
         system_architecture: source.system_architecture.clone(),
+        machine_type: source.machine_type.clone(),
         // #2871: the snapshot is this bundle's file and is not copied (copy_dir_recursive).
         newclassic_snapshot: None,
         description: source.description,
@@ -5855,6 +5891,7 @@ mod tests {
             system_disk_gib: None,
             native_nvram: None,
             sheepssl: None,
+            machine_type: None,
         }
     }
 
@@ -6047,6 +6084,7 @@ mod tests {
         printer_open_preview: None,
             guest_virtual_memory: None,
             system_architecture: None,
+            machine_type: None,
             newclassic_snapshot: None,
             description: None,
             created_at: Some(now_timestamp()),
@@ -7488,8 +7526,26 @@ mod tests {
             assert_eq!(get_profile(&copy.id).unwrap().system_architecture.as_deref(), Some("newclassic"));
 
             let old_world = create_profile(&sample_request()).unwrap();
+            assert_eq!(old_world.machine_type, None);
             assert!(set_system_architecture(&old_world.id, Some("newclassic".into())).is_err());
             set_system_architecture(&old_world.id, None).unwrap();
+
+            // Per-Mac Machine type: new NewWorld Macs default to `auto`; legacy None stays
+            // Desktop; explicit setting updates and copies on duplicate; OldWorld refuses.
+            let ext_iso = vm_library_dir().with_file_name("external-machine-type-test.iso");
+            fs::write(&ext_iso, vec![0u8; 4096]).unwrap();
+            let mut nw_req = sample_request();
+            nw_req.machine_target = "newworld".to_string();
+            nw_req.disk_mode = "existing".to_string();
+            nw_req.disk_path = ext_iso.to_string_lossy().into_owned();
+            let new_nw = create_profile(&nw_req).unwrap();
+            let _ = fs::remove_file(&ext_iso);
+            assert_eq!(new_nw.machine_type.as_deref(), Some("auto"));
+            set_machine_type(&new_nw.id, Some("laptop".into())).unwrap();
+            assert_eq!(get_profile(&new_nw.id).unwrap().machine_type.as_deref(), Some("laptop"));
+            let nw_copy = duplicate_profile(&new_nw.id, "Copy of NewWorld").unwrap();
+            assert_eq!(get_profile(&nw_copy.id).unwrap().machine_type.as_deref(), Some("laptop"));
+            assert!(set_machine_type(&old_world.id, Some("laptop".into())).is_err());
         });
         })();
         crate::manifest_store::test_fork_control_complete();
@@ -9590,6 +9646,16 @@ mod tests {
     }
 
     #[test]
+    fn newworld_normalization_cleans_stale_machine_form_factor() {
+        let mut pf = crate::prefs::PrefsFile::parse(
+            "machine newworld\nmachine_form_factor laptop\ndisk /tmp/a.dsk\n",
+        );
+        normalize_newworld_prefs(&mut pf);
+        assert!(pf.get_all("disk").is_empty());
+        assert!(pf.get_all("machine_form_factor").is_empty());
+    }
+
+    #[test]
     fn newworld_normalization_seeds_defaults_without_changing_appletalk_policy() {
         let mut pf = crate::prefs::PrefsFile::parse("machine newworld\n");
         normalize_newworld_prefs(&mut pf);
@@ -9902,7 +9968,7 @@ mod tests {
         crate::RunningVm { child, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
             run_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             rpc:None, rpc_borrowed:false, managed_by_sheep:false, rom_selection:None,
-            _storage_lock:lease, env_vars:None,
+            _storage_lock:lease, env_vars:None, resolved_machine_type:None,
             guest_vm_runtime_status:std::sync::Arc::new(Mutex::new(crate::GuestVmRuntimeStatus::default())),
             launch_queue:std::sync::Arc::new(Mutex::new(crate::LaunchQueueState::default())),
             shutdown_watch:std::sync::Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),

@@ -15,6 +15,8 @@ NewWorldMachine::NewWorldMachine()
 	memset(&scc_, 0, sizeof(scc_));
 	memset(&via_, 0, sizeof(via_));
 	memset(&cuda_, 0, sizeof(cuda_));
+	memset(&pmu_, 0, sizeof(pmu_));
+	memset(&gpio_, 0, sizeof(gpio_));
 	memset(&adb_, 0, sizeof(adb_));
 	memset(&openpic_, 0, sizeof(openpic_));
 	memset(&usb_ohci_, 0, sizeof(usb_ohci_));
@@ -64,6 +66,7 @@ NewWorldMachine::NewWorldMachine()
 	memset(&macio_mmio_, 0, sizeof(macio_mmio_));
 	memset(&scc_mmio_, 0, sizeof(scc_mmio_));
 	memset(&via_mmio_, 0, sizeof(via_mmio_));
+	memset(&gpio_mmio_, 0, sizeof(gpio_mmio_));
 	memset(&openpic_mmio_, 0, sizeof(openpic_mmio_));
 	memset(&ata_mmio_, 0, sizeof(ata_mmio_));
 	memset(&ata_dbdma_mmio_, 0, sizeof(ata_dbdma_mmio_));
@@ -463,6 +466,8 @@ bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)
 	scc_mmio_ = MMIODevice{ "scc8530", &scc_, SCCRead, SCCWrite,
 	                       SCCReadIsIdle };
 	via_mmio_ = MMIODevice{ "via6522", &via_, VIARead, VIAWrite, NULL };
+	gpio_mmio_ = MMIODevice{ "keylargo-gpio", &gpio_, KeyLargoGPIORead,
+	                         KeyLargoGPIOWrite, NULL };
 	openpic_mmio_ = MMIODevice{ "openpic", &openpic_, config.openpic_read,
 	                           config.openpic_write, NULL };
 
@@ -476,6 +481,9 @@ bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)
 	                              MMIO_TRAPPED, &scc_mmio_) &&
 	       config.register_region(kViaCore99Base, 0x2000u,
 	                              MMIO_TRAPPED, &via_mmio_) &&
+	       (!core_config_.use_pmu ||
+	        config.register_region(KEYLARGO_GPIO_BASE, KEYLARGO_GPIO_SPAN,
+	                               MMIO_TRAPPED, &gpio_mmio_)) &&
 	       (!core_openpic_enabled_ ||
 	        config.register_region(OPENPIC_CORE99_BASE, OPENPIC_REGION_SPAN,
 	                               MMIO_TRAPPED, &openpic_mmio_));
@@ -849,8 +857,13 @@ void NewWorldMachine::ResetConfiguredCore(bool preserve_cuda_pram,
 {
 	const NewWorldCoreConfig &c = core_config_;
 	uint8_t pram[CUDA_PRAM_SIZE];
-	if (preserve_cuda_pram)
+	uint8_t pmu_pram[PMU_PRAM_SIZE];
+	uint8_t pmu_nvram[PMU_NVRAM_SIZE];
+	if (preserve_cuda_pram) {
 		memcpy(pram, cuda_.pram, sizeof(pram));
+		memcpy(pmu_pram, pmu_.pram, sizeof(pmu_pram));
+		memcpy(pmu_nvram, pmu_.nvram, sizeof(pmu_nvram));
+	}
 
 	if (c.openpic_enabled) {
 		OpenPICReset(&openpic_, OPENPIC_CORE99_BASE);
@@ -862,8 +875,38 @@ void NewWorldMachine::ResetConfiguredCore(bool preserve_cuda_pram,
 	         c.via_now_ticks, c.via_clock_opaque);
 	ADBStubReset(&adb_);
 	CudaReset(&cuda_, c.cuda_now_mac, c.cuda_clock_opaque);
-	if (preserve_cuda_pram)
+	PmuReset(&pmu_, c.cuda_now_mac, c.cuda_clock_opaque);
+	KeyLargoGPIOReset(&gpio_, KEYLARGO_GPIO_BASE);
+	if (preserve_cuda_pram) {
 		memcpy(cuda_.pram, pram, sizeof(pram));
+		memcpy(pmu_.pram, pmu_pram, sizeof(pmu_pram));
+		memcpy(pmu_.nvram, pmu_nvram, sizeof(pmu_nvram));
+	}
+}
+
+struct PmuGpioExtIntUpdate {
+	KeyLargoGPIO *gpio;
+	bool asserted;
+};
+
+static void pmu_gpio_extint_locked(void *opaque)
+{
+	PmuGpioExtIntUpdate *u = static_cast<PmuGpioExtIntUpdate *>(opaque);
+	KeyLargoGPIOSetExtInt1(u->gpio, u->asserted);
+}
+
+static void pmu_extirq_dispatch(void *opaque, bool asserted)
+{
+	NewWorldMachine *m = static_cast<NewWorldMachine *>(opaque);
+	/* Keep strict lock order: VIA -> GPIO -> OpenPIC. In standalone unit tests
+	 * without a registered bus region, fall back to direct update. */
+	if (m->core_config().locked_call) {
+		PmuGpioExtIntUpdate u = { &m->gpio(), asserted };
+		if (m->core_config().locked_call(KEYLARGO_GPIO_BASE,
+		                                 pmu_gpio_extint_locked, &u))
+			return;
+	}
+	KeyLargoGPIOSetExtInt1(&m->gpio(), asserted);
 }
 
 void NewWorldMachine::ResetCoreCold()
@@ -892,22 +935,39 @@ void NewWorldMachine::BindCore()
 	if (!core_configured_)
 		return;
 	const NewWorldCoreConfig &bindings = core_config_;
-	CudaBindADB(&cuda_, bindings.cuda_adb, bindings.cuda_adb_opaque);
-	CudaBindSystemControl(&cuda_, bindings.cuda_system_control,
-	                      bindings.cuda_system_control_opaque);
-	VIABindCuda(&via_, &cuda_);
-	VIABindScheduler(&via_, bindings.scheduler, bindings.locked_call);
-	if (bindings.cuda_timer_delivery_enabled) {
-		CudaBindTimerDelivery(&cuda_, bindings.cuda_schedule,
-		                      bindings.cuda_schedule_opaque,
-		                      bindings.cuda_latch, bindings.cuda_latch_opaque);
-		CudaBindIERReady(&cuda_, bindings.cuda_ier_ready);
-		/* #1128: let the Cuda stall report read the VIA's interrupt state. This
-		 * machine owns both devices, so the binding lives here rather than
-		 * coupling the device headers to each other. */
-		CudaBindVIAState(&cuda_, &NewWorldMachine::CudaVIAStateThunk);
-		CudaSetTimerDeliveryPassive(
-		    &cuda_, bindings.cuda_timer_delivery_passive ? 1 : 0);
+	if (bindings.use_pmu) {
+		PmuBindADB(&pmu_, bindings.cuda_adb, bindings.cuda_adb_opaque);
+		PmuBindBatteryStore(&pmu_, bindings.pmu_battery_store);
+		PmuBindSystemControl(&pmu_, bindings.cuda_system_control,
+		                     bindings.cuda_system_control_opaque);
+		PmuBindExtIrq(&pmu_, pmu_extirq_dispatch, this);
+		PmuBindBacklight(&pmu_, bindings.pmu_backlight, bindings.pmu_backlight_opaque);
+		VIABindPmu(&via_, &pmu_);
+		VIABindScheduler(&via_, bindings.scheduler, bindings.locked_call);
+		if (bindings.cuda_timer_delivery_enabled) {
+			PmuBindTimerDelivery(&pmu_, bindings.cuda_schedule,
+			                     bindings.cuda_schedule_opaque,
+			                     bindings.cuda_latch, bindings.cuda_latch_opaque);
+			PmuBindIERReady(&pmu_, bindings.cuda_ier_ready);
+		}
+	} else {
+		CudaBindADB(&cuda_, bindings.cuda_adb, bindings.cuda_adb_opaque);
+		CudaBindSystemControl(&cuda_, bindings.cuda_system_control,
+		                      bindings.cuda_system_control_opaque);
+		VIABindCuda(&via_, &cuda_);
+		VIABindScheduler(&via_, bindings.scheduler, bindings.locked_call);
+		if (bindings.cuda_timer_delivery_enabled) {
+			CudaBindTimerDelivery(&cuda_, bindings.cuda_schedule,
+			                      bindings.cuda_schedule_opaque,
+			                      bindings.cuda_latch, bindings.cuda_latch_opaque);
+			CudaBindIERReady(&cuda_, bindings.cuda_ier_ready);
+			/* #1128: let the Cuda stall report read the VIA's interrupt state. This
+			 * machine owns both devices, so the binding lives here rather than
+			 * coupling the device headers to each other. */
+			CudaBindVIAState(&cuda_, &NewWorldMachine::CudaVIAStateThunk);
+			CudaSetTimerDeliveryPassive(
+			    &cuda_, bindings.cuda_timer_delivery_passive ? 1 : 0);
+		}
 	}
 
 	if (bindings.openpic_enabled) {
@@ -917,5 +977,8 @@ void NewWorldMachine::BindCore()
 		                 bindings.scc_irq_output_opaque);
 		VIABindIRQOutput(&via_, bindings.via_irq_output,
 		                 bindings.via_irq_output_opaque);
+		if (bindings.use_pmu)
+			KeyLargoGPIOBindIRQOutput(&gpio_, bindings.gpio_irq_output,
+			                          bindings.gpio_irq_output_opaque);
 	}
 }

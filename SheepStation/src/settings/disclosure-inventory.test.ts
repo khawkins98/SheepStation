@@ -169,6 +169,7 @@ describe("disclosure inventory", () => {
         "display:setting-screen-w",
         "display:setting-video_mode_list",
         "general:setting-description",
+        "general:setting-machine-type",
         "general:setting-name",
         "input:setting-hotkey",
         "input:setting-init_grab",

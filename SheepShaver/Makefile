@@ -1827,11 +1827,15 @@ e2e-smoke-tour:
 # that agree with the published policy (sse2e/vm_policy.py), a clean $AF0 exit
 # block and no modal alert in UIDUMP. Copied evidence rigs booted it on the 9.2.1-era
 # heavy-ata-aim-addbus recipe instead, which ss-slot-boot.sh now refuses on 9.2.2 media.
-.PHONY: e2e-nvram
+.PHONY: e2e-nvram e2e-powerbook
 e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
 	$(NVRAM_CREATOR_BUILD)
 	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)
+
+# PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
+e2e-powerbook: build-ss e2e/.venv/.installed
+	cd e2e && .venv/bin/python -u run_powerbook_battery_check.py $(POWERBOOK_ARGS)
 
 # The golden path (#830): New World ROM + Mac OS 9.2 through the SheepStation Console -- the
 # configuration a real user gets. Composed of independently runnable stages, so a failure can be
