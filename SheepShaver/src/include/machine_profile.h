@@ -34,6 +34,11 @@ enum MachineProfile {
 	MACHINE_NEWCLASSIC = 2
 };
 
+enum MachineFormFactor {
+	MACHINE_FORM_DESKTOP = 0,
+	MACHINE_FORM_LAPTOP  = 1
+};
+
 // Immutable machine-policy snapshot. Diagnostic observers are deliberately
 // absent: they may control capture, but they must not become inputs to guest-
 // visible machine construction. The bitset covers the reviewed graduated-gate
@@ -48,6 +53,7 @@ struct MachineConfig {
 	bool ati_agp_topology;
 	bool ati_r100_identity;
 	bool ati_rage128ps_identity;
+	MachineFormFactor form_factor;
 };
 
 typedef const char *(*MachineConfigEnvLookup)(const char *name, void *opaque);
@@ -60,6 +66,8 @@ struct MachineConfigInputs {
 	 * `newclassic`, which selects MACHINE_NEWCLASSIC (see MachineConfigResolve). Last so
 	 * existing three-field initialisers leave it NULL. */
 	const char *architecture_pref;
+	/* Issue #10: `machine_form_factor` pref (`desktop` | `laptop`; NULL = unset/desktop). */
+	const char *machine_form_factor_pref;
 };
 
 // Pure decision function (unit-tested standalone; no emulator dependencies).
@@ -89,6 +97,17 @@ extern bool MachineProfileIsNewWorld(void);
 // prints a receipt; it never widens to paravirtual or newworld.
 extern bool MachineProfileIsNewClassic(void);
 extern const char *MachineProfileName(MachineProfile profile);
+
+// PowerBook / Desktop form factor (Issue #10). Pure parser + process accessors.
+// Laptop mode (via-pmu + PowerBook OF profile) applies only to MACHINE_NEWWORLD;
+// non-NewWorld profiles force desktop.
+extern MachineFormFactor MachineFormFactorParse(const char *pref,
+                                                const char *env_form_factor,
+                                                MachineProfile profile,
+                                                const char **warning);
+extern const char *MachineFormFactorName(MachineFormFactor form_factor);
+extern MachineFormFactor CurrentMachineFormFactor(void);
+extern bool MachineIsLaptop(void);
 
 // Centralized diagnostic env flags (NS_NW_MODEL, NS_NW_SYNTH_ENTRY, ...):
 // true iff the variable is set, non-empty, and not "0".

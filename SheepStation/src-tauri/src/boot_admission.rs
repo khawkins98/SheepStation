@@ -205,7 +205,9 @@ pub const CANCEL_EXIT_CODES: [i32; 2] = [130, 143];
 
 /// Whether a stderr line records a fail-closed same-PID Restart refusal (#3512).
 pub fn is_restart_fatal_line(line: &str) -> bool {
-    line.contains("[RESTART] FATAL:") || line.contains("[CUDA] authentic guest RESET refused:")
+    line.contains("[RESTART] FATAL:")
+        || line.contains("[CUDA] authentic guest RESET refused:")
+        || line.contains("[PMU] authentic guest RESET refused:")
 }
 
 /// What the Library/Console should say about a run that stopped, or `None` for an ordinary stop.

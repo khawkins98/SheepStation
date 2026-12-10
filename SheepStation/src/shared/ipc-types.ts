@@ -54,6 +54,8 @@ export interface VmProfile {
   guest_virtual_memory?: boolean | null;
   /** #2871: Settings → Advanced → System architecture. Absent is Coherent Memory, the default. */
   system_architecture?: "newclassic" | null;
+  /** Per-Mac Machine type (`auto`, `laptop`, `desktop`). Absent legacy manifests stay Desktop. */
+  machine_type?: "auto" | "laptop" | "desktop" | null;
   /** #2871: the APFS snapshot taken before the latest New Classic session. Absent when there is none. */
   newclassic_snapshot?: { taken_at: string } | null;
   /** #2681: native NVRAM device bound at creation (experimental). Absent on every other Mac. */
@@ -299,4 +301,11 @@ export interface ClassicSoftwareEntry {
   source: ClassicSoftwareSource;
   url: string;
   selectable: boolean;
+}
+
+export interface MachineTypeStatus {
+  configured: "auto" | "laptop" | "desktop";
+  effectiveNextStart: "laptop" | "desktop";
+  runningAs?: "laptop" | "desktop" | null;
+  hostHasInternalBattery: boolean;
 }

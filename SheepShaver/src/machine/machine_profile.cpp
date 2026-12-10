@@ -18,7 +18,8 @@
 #endif
 
 static MachineConfig g_config = {
-	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false
+	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
+	MACHINE_FORM_DESKTOP
 };
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 static bool g_config_initialized = false;
@@ -108,6 +109,58 @@ const char *MachineProfileName(MachineProfile profile)
 	case MACHINE_NEWCLASSIC: return "newclassic";
 	default:                  return "paravirtual";
 	}
+}
+
+static bool parse_form_factor_one(const char *s, MachineFormFactor *out)
+{
+	if (s == NULL)
+		return false;
+	if (strcasecmp(s, "desktop") == 0 || strcasecmp(s, "powermac") == 0) {
+		*out = MACHINE_FORM_DESKTOP;
+		return true;
+	}
+	if (strcasecmp(s, "laptop") == 0 || strcasecmp(s, "powerbook") == 0) {
+		*out = MACHINE_FORM_LAPTOP;
+		return true;
+	}
+	return false;
+}
+
+const char *MachineFormFactorName(MachineFormFactor form_factor)
+{
+	return form_factor == MACHINE_FORM_LAPTOP ? "laptop" : "desktop";
+}
+
+MachineFormFactor MachineFormFactorParse(const char *pref,
+                                         const char *env_form_factor,
+                                         MachineProfile profile,
+                                         const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	MachineFormFactor form = MACHINE_FORM_DESKTOP;
+	bool chosen = false;
+
+	if (env_form_factor != NULL && *env_form_factor != '\0') {
+		if (parse_form_factor_one(env_form_factor, &form)) {
+			chosen = true;
+		} else if (warning) {
+			*warning = "NS_MACHINE_FORM_FACTOR has an unknown value (expected desktop|laptop) - ignored";
+		}
+	}
+	if (!chosen && pref != NULL && *pref != '\0') {
+		if (parse_form_factor_one(pref, &form)) {
+			chosen = true;
+		} else if (warning && *warning == NULL) {
+			*warning = "machine_form_factor pref has an unknown value (expected desktop|laptop) - using desktop";
+		}
+	}
+	if (form == MACHINE_FORM_LAPTOP && profile != MACHINE_NEWWORLD) {
+		if (warning)
+			*warning = "laptop machine_form_factor requires newworld profile - forcing desktop";
+		return MACHINE_FORM_DESKTOP;
+	}
+	return form;
 }
 
 MachineProfile MachineProfileParse(const char *pref, const char *env_machine,
@@ -576,7 +629,8 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
                                    const char **warning)
 {
 	MachineConfig config = {
-		MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false
+		MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
+		MACHINE_FORM_DESKTOP
 	};
 	config.profile = MachineProfileParse(
 	        inputs.machine_pref, lookup_env(inputs, "NS_MACHINE"),
@@ -630,6 +684,13 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	        input_flag(inputs, "NS_EXPERIMENTAL_ATI_R100_IDENTITY");
 	config.ati_rage128ps_identity =
 	        input_flag(inputs, "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY");
+	const char *form_warning = NULL;
+	config.form_factor = MachineFormFactorParse(
+	        inputs.machine_form_factor_pref,
+	        lookup_env(inputs, "NS_MACHINE_FORM_FACTOR"),
+	        config.profile, &form_warning);
+	if (warning && *warning == NULL && form_warning != NULL)
+		*warning = form_warning;
 	return config;
 }
 
@@ -645,7 +706,8 @@ void MachineConfigInit(void)
 		return;
 	const char *warning = NULL;
 	MachineConfigInputs inputs = {
-		PrefsFindString("machine"), process_env_lookup, NULL, PrefsFindString("architecture")
+		PrefsFindString("machine"), process_env_lookup, NULL,
+		PrefsFindString("architecture"), PrefsFindString("machine_form_factor")
 	};
 	g_config = MachineConfigResolve(inputs, &warning);
 	g_config_initialized = true;
@@ -654,6 +716,17 @@ void MachineConfigInit(void)
 	fprintf(stderr, "[MACHINE] profile=%s mmio_bus=%s\n",
 	        MachineProfileName(g_config.profile),
 	        g_config.uses_mmio_bus ? "yes" : "no");
+	if (g_config.profile == MACHINE_NEWWORLD) {
+		const char *fe = getenv("NS_MACHINE_FORM_FACTOR");
+		const char *fp = PrefsFindString("machine_form_factor");
+		const char *fsrc = (fe && *fe) ? "env" : (fp && *fp) ? "pref" : "default";
+		const bool laptop = (g_config.form_factor == MACHINE_FORM_LAPTOP);
+		fprintf(stderr, "[MACHINE-FORM] form_factor=%s model=%s via=%s source=%s\n",
+		        MachineFormFactorName(g_config.form_factor),
+		        laptop ? "PowerBook3,2" : "PowerMac3,1",
+		        laptop ? "pmu" : "cuda",
+		        fsrc);
+	}
 	if (g_config.profile == MACHINE_NEWCLASSIC) {
 		/* #2851: New Classic owns its [ARCHITECTURE] receipt (main_unix.cpp's finalize is
 		 * NewWorld-only). source names which setting selected it. */
@@ -695,4 +768,15 @@ bool MachineProfileIsNewWorld(void)
 bool MachineProfileIsNewClassic(void)
 {
 	return g_config.profile == MACHINE_NEWCLASSIC;
+}
+
+MachineFormFactor CurrentMachineFormFactor(void)
+{
+	return g_config.form_factor;
+}
+
+bool MachineIsLaptop(void)
+{
+	return g_config.profile == MACHINE_NEWWORLD &&
+	       g_config.form_factor == MACHINE_FORM_LAPTOP;
 }

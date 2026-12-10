@@ -222,8 +222,12 @@ def run_restart_gate(cycles: int = 2, timeout: float = 240.0) -> int:
             acked = False
             while time.monotonic() < ack_deadline:
                 text = proc.log_text()
-                if text.count("[CUDA] authentic guest RESET acknowledged") >= cycle:
-                    print(f"Cycle {cycle}: Verified [CUDA] authentic guest RESET acknowledged")
+                reset_acks = (
+                    text.count("[CUDA] authentic guest RESET acknowledged")
+                    + text.count("[PMU] authentic guest RESET acknowledged")
+                )
+                if reset_acks >= cycle:
+                    print(f"Cycle {cycle}: Verified authentic guest RESET acknowledged")
                     acked = True
                     break
                 if proc.wait(0.1) is not None:

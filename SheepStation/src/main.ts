@@ -268,6 +268,7 @@ import type {
   ExchangeDiskPlan,
   GuestVmRuntimeStatus,
   ImportPlan,
+  MachineTypeStatus,
   RomInfo,
   ClassicSoftwareEntry,
   Sdl3ConsoleEventEnvelope,
@@ -985,9 +986,34 @@ function loadDiscTitles(): DiscTitleRecord {
 /** `guest_tools_status` per Mac: which components apply, and whether this build has the disc. */
 const guestToolsStatusByVm = new Map<string, GuestToolsStatus>();
 const guestToolsStatusSeq = new Map<string, number>();
+const machineTypeStatusByVm = new Map<string, MachineTypeStatus>();
+const machineTypeStatusSeq = new Map<string, number>();
 const sdl3GuestToolsStatusPending = new Set<string>();
 const guestToolsPromptedThisSession = new Set<string>();
 let guestToolsPromptOpen = false;
+
+function invalidateMachineTypeStatus(vmId: string): void {
+  machineTypeStatusByVm.delete(vmId);
+  if (currentView === "settings" && selectedVmId === vmId) {
+    void refreshMachineTypeStatus(vmId);
+  }
+}
+
+async function refreshMachineTypeStatus(vmId: string, rerender = true): Promise<MachineTypeStatus | null> {
+  const seq = (machineTypeStatusSeq.get(vmId) ?? 0) + 1;
+  machineTypeStatusSeq.set(vmId, seq);
+  try {
+    const status = await invoke<MachineTypeStatus>("get_machine_type_status", { id: vmId });
+    if (machineTypeStatusSeq.get(vmId) !== seq) return machineTypeStatusByVm.get(vmId) ?? null;
+    const before = JSON.stringify(machineTypeStatusByVm.get(vmId) ?? null);
+    machineTypeStatusByVm.set(vmId, status);
+    const changed = before !== JSON.stringify(status);
+    if (rerender && changed) render();
+    return status;
+  } catch {
+    return null;
+  }
+}
 
 /** Ask the backend once per Mac per render cycle that needs it; re-render when it answers. */
 async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<GuestToolsStatus | null> {
@@ -3902,6 +3928,7 @@ function renderSettings(): string {
   const vm = vms.find((candidate) => candidate.id === selectedVmId);
   // Fetched once per Mac; the answer re-renders. Refreshed after a start or stop (vm-updated).
   if (vm && !guestToolsStatusByVm.has(vm.id)) void refreshGuestToolsStatus(vm.id);
+  if (vm && !machineTypeStatusByVm.has(vm.id)) void refreshMachineTypeStatus(vm.id);
   if (!vm) return `<main class="console-unavailable"><h1>Mac unavailable</h1><p>This Mac is no longer in your library.</p><button class="btn btn-secondary" data-action="back-to-library">Close</button></main>`;
   return `<main class="configuration-window">
     ${renderMacSettingsPanel(runningVmIds.has(vm.id), {
@@ -3923,6 +3950,7 @@ function renderSettings(): string {
         pdfConverterBusy,
         defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
+        machineType: machineTypeStatusByVm.get(vm.id) ?? null,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -4360,6 +4388,9 @@ function bindEvents() {
   document.getElementById("setting-system-architecture")?.addEventListener("change", (ev) => {
     if (selectedVmId) void applySystemArchitectureSetting(ev.currentTarget as HTMLSelectElement, selectedVmId);
   });
+  document.getElementById("setting-machine-type")?.addEventListener("change", (ev) => {
+    if (selectedVmId) void applyMachineTypeSetting(ev.currentTarget as HTMLSelectElement, selectedVmId);
+  });
 
   const mouseGrabScaleInput = document.getElementById("setting-mousegrabscale") as HTMLInputElement | null;
   const mouseGrabScaleOutput = document.getElementById("mousegrabscale-value") as HTMLOutputElement | null;
@@ -4667,6 +4698,23 @@ function captureDebugEnvVars(vmId = selectedVmId) {
   // The Virtual Memory pair is not captured here: the Mac's manifest owns it (#2503) and
   // applyGuestVmSetting() saves it from Overview or Mac Memory.
   saveDebugEnvVars(vmId, next);
+}
+
+async function applyMachineTypeSetting(select: HTMLSelectElement, vmId: string) {
+  const vm = vms.find((candidate) => candidate.id === vmId);
+  if (!vm) return;
+  const value = select.value;
+  pendingConfigurationSaveCount++;
+  try {
+    await invoke("update_vm_setting", { id: vmId, key: "machine_type", value });
+    vms = await loadVms();
+    await refreshMachineTypeStatus(vmId, false);
+    await emit("vm-updated", { id: vmId });
+    showToast(runningVmIds.has(vmId) ? "Saved (applies on next start)" : "Saved", "success", 2000);
+  } catch (err) {
+    showToast(`Could not save Machine type: ${err}`, "error", 6000);
+  } finally { finishConfigurationSave(); }
+  render();
 }
 
 /**
@@ -7257,13 +7305,16 @@ const runningPoller = new RunningPoller({
         consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
       }
       vdeLaunchNoticesByVm.delete(id);
+      invalidateMachineTypeStatus(id);
       if (selectedVmId === id) {
         syncAdmissionCountdown();
       }
       if (!isSettingsWindow) await emit("vm-running-state", { id, running: false });
     },
     changed: async (next) => {
+      const startedIds = [...next].filter((id) => !runningVmIds.has(id));
       runningVmIds = next;
+      for (const id of startedIds) invalidateMachineTypeStatus(id);
       if (runningVmIds.size === 0) {
         vms = await loadVms();
         await loadScreenshots();
@@ -8083,12 +8134,15 @@ async function init() {
     registerSettingsUnlisten(listen("vm-updated", async (event) => {
       if ((event.payload as { id?: string })?.id && (event.payload as { id?: string }).id !== settingsVmId) return;
       const guestToolsWarm = reloadGuestToolsStatus(settingsVmId, false);
+      const machineTypeWarm = refreshMachineTypeStatus(settingsVmId, false);
       vms = await loadVms();
       await loadVmPrefs(settingsVmId);
-      await guestToolsWarm;
+      await Promise.all([guestToolsWarm, machineTypeWarm]);
       if (!settingsClosed) render();
     }));
     registerSettingsUnlisten(listen("vm-samepid-restarted", async (event) => {
+      const restartedId = (event.payload as { id?: string })?.id;
+      if (restartedId) invalidateMachineTypeStatus(restartedId);
       await handleSettingsSamePidRestart(
         event.payload as { id?: string; runId?: number },
         settingsVmId,
@@ -8280,6 +8334,7 @@ async function init() {
   listen("vm-samepid-restarted", async (event) => {
     const payload = event.payload as { id?: string; runId?: number };
     if (payload?.id) {
+      invalidateMachineTypeStatus(payload.id);
       try {
         const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
         sdl3ResizeSessions.restarted(payload, runs[payload.id]?.runId);
@@ -8305,6 +8360,7 @@ async function init() {
 
   listen<{ id?: string; launchId?: number }>("vm-process-started", (event) => {
     const { id, launchId } = event.payload ?? {};
+    if (id) invalidateMachineTypeStatus(id);
     if (id && typeof launchId === "number") sdl3GuestScreens.begin(id);
     if (id && typeof launchId === "number" && vdeLaunchNoticeFor(id).observe({ launchId, detail: null }) && currentView === "library" && selectedVmId === id) {
       render();

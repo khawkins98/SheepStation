@@ -31,6 +31,7 @@
 
 #include "dev_via6522.h"
 #include "dev_cuda.h"
+#include "dev_pmu.h"
 #include "event_sched.h"
 #include "mmio_access_pc.h"   /* #3161 access-time guest PC */
 #include <stdio.h>    // snprintf only (buffer formatting — no FILE* I/O; §2g note in header)
@@ -125,6 +126,24 @@ static inline void cuda_apply(VIA6522 *v, uint8_t flags)
 void VIABindCuda(VIA6522 *v, CudaDevice *c)
 {
 	v->cuda = c;
+	if (c)
+		v->pmu = NULL;
+}
+
+void VIABindPmu(VIA6522 *v, PmuDevice *p)
+{
+	v->pmu = p;
+	if (p)
+		v->cuda = NULL;
+}
+
+static inline void pmu_apply(VIA6522 *v, uint8_t flags)
+{
+	if (flags & PMU_SEAM_CLEAR_SR_INT) v->ifr_latched &= ~IFR_SR;
+	if (flags & PMU_SEAM_RAISE_SR_INT) {
+		v->ifr_latched |= IFR_SR;
+		ns_m18_irq_trace("SRC-apply-raise", IFR_SR, v->ifr_latched);
+	}
 }
 
 // --- Wave-2 W2-3: summary interrupt output (predicate + contract in header) ---
@@ -476,6 +495,8 @@ static uint64_t via_read_inner(VIA6522 *v, uint32_t addr, unsigned size)
 	v->reg_reads[reg]++;   // M6a Wave 2 #4: read histogram (under the bus lock)
 	switch (reg) {
 	case R_ORB:
+		if (v->pmu)
+			return PmuDeriveORB(v->pmu, v->orb);
 		if (v->cuda)
 			// C1: bit 3 recomputed.  NO CudaSettle here (CV-10): TREQ derivation
 			// is synchronous, but raise delivery is IFR-read-only — settling on
@@ -498,6 +519,14 @@ static uint64_t via_read_inner(VIA6522 *v, uint32_t addr, unsigned size)
 	                    return r & 0xFF; }
 	case R_T2CH:      { uint16_t r = timer_count_now(v, false); return r >> 8; }
 	case R_SR:
+		if (v->pmu) {
+			uint8_t val = 0;
+			const uint8_t before = v->ifr_latched;
+			pmu_apply(v, PmuSRRead(v->pmu, &val));
+			via_sr_order_record(v, VIA_SR_ORDER_READ_SR, before,
+			                    v->ifr_latched, val);
+			return val;
+		}
 		if (v->cuda) {
 			uint8_t val;
 			const uint8_t before = v->ifr_latched;
@@ -511,7 +540,9 @@ static uint64_t via_read_inner(VIA6522 *v, uint32_t addr, unsigned size)
 	case R_PCR:       return v->pcr;
 	case R_IFR: {
 		const uint8_t before = v->ifr_latched;
-		if (v->cuda)
+		if (v->pmu)
+			pmu_apply(v, PmuSettle(v->pmu));
+		else if (v->cuda)
 			cuda_apply(v, CudaSettle(v->cuda));   // CV-10: the ONE delivery surface
 		const uint8_t value = ifr_now(v);
 		via_sr_order_record(v, VIA_SR_ORDER_READ_IFR, before,
@@ -605,7 +636,7 @@ void VIAWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		// Cuda handshake lines live in ORB bits 3/4/5 (M3b C3: TREQ=3 input,
 		// TACK=4, TIP=5, active-LOW — donor study §3.2 prose had 3/4; corrected).
 		// Loud stub only while UNBOUND (M1 behavior); bound forwards to the model.
-		if (!v->cuda && ((v->orb ^ b) & 0x38)) cuda_touch(v, "ORB handshake bits 3/4/5");
+		if (!v->cuda && !v->pmu && ((v->orb ^ b) & 0x38)) cuda_touch(v, "ORB handshake bits 3/4/5");
 		// C3 polarity forensics: trace value TRANSITIONS (capture-only, §2g;
 		// runs in both bound and unbound modes).
 		v->orb_write_count++;
@@ -613,7 +644,9 @@ void VIAWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		    (v->orb_wtrace_n == 0 || v->orb_wtrace[v->orb_wtrace_n - 1] != b))
 			v->orb_wtrace[v->orb_wtrace_n++] = b;
 		v->orb = b;
-		if (v->cuda)
+		if (v->pmu)
+			pmu_apply(v, PmuORBWritten(v->pmu, b, v->acr));
+		else if (v->cuda)
 			cuda_apply(v, CudaORBWritten(v->cuda, b, v->acr));
 		break;
 	case R_ORA:
@@ -639,6 +672,11 @@ void VIAWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		v->ifr_latched &= ~IFR_T2;
 		break;
 	case R_SR:
+		if (v->pmu) {
+			pmu_apply(v, PmuSRWritten(v->pmu, b));
+			if (v->acr & 0x10) PmuSRShiftOutStarted(v->pmu);
+			break;
+		}
 		if (v->cuda) {
 			cuda_apply(v, CudaSRWritten(v->cuda, b));
 			// 6522 shift-OUT (ACR.4): writing SR starts an 8-bit shift; IFR.SR
@@ -655,7 +693,8 @@ void VIAWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		// s381: clearing ACR.4 (shift-out -> shift-in) is the Cuda driver's
 		// SEND->RECEIVE turnaround — commit the shifted-out command + queue the
 		// response.  No-op unless the timer seam is bound (NS_CUDA_SR_TIMER).
-		if (v->cuda) CudaACRWritten(v->cuda, b);
+		if (v->pmu) PmuACRWritten(v->pmu, b);
+		else if (v->cuda) CudaACRWritten(v->cuda, b);
 		break;
 	case R_PCR:       v->pcr = b; break;
 	case R_IFR:

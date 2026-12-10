@@ -223,6 +223,26 @@ int main()
 	test_serialization_alignment_and_determinism();
 	test_capacity_refusal_no_oob();
 	test_ether_ndrv_patch();
+
+	std::vector<PkDtNode> desk, book;
+	pk_dt_build_base_tree(desk, false);
+	pk_dt_build_base_tree(book, true);
+	const PkDtProp *dm = pk_dt_get(desk, 0, "model");
+	const PkDtProp *bm = pk_dt_get(book, 0, "model");
+	assert(dm && std::strcmp((const char *)&dm->val[0], "PowerMac3,1") == 0);
+	assert(bm && std::strcmp((const char *)&bm->val[0], "PowerBook3,2") == 0);
+	bool saw_pmu = false, saw_pmgt = false, saw_batt = false, saw_bl = false;
+	for (size_t i = 0; i < book.size(); i++) {
+		const PkDtProp *nm = pk_dt_get(book, i, "name");
+		if (!nm) continue;
+		const char *s = (const char *)&nm->val[0];
+		if (std::strcmp(s, "via-pmu") == 0) saw_pmu = true;
+		if (std::strcmp(s, "power-mgt") == 0) saw_pmgt = true;
+		if (std::strcmp(s, "battery") == 0) saw_batt = true;
+		if (std::strcmp(s, "backlight") == 0) saw_bl = true;
+	}
+	assert(saw_pmu && saw_pmgt && saw_batt && saw_bl);
+
 	std::printf("test_pk_device_tree: PASS\n");
 	return 0;
 }
