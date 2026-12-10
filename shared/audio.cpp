@@ -495,7 +495,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 					Execute68kTrap(0xa01f, &r);	// DisposePtr()
 					audio_data = 0;
 				}
-				AudioStatus.num_sources = 0;
+				__atomic_store_n(&AudioStatus.num_sources, 0, __ATOMIC_RELEASE);
 				audio_exit_stream();
 			}
 			return noErr;
@@ -594,12 +594,13 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 		// Sound component functions (delegated)
 		case kSoundComponentAddSourceSelect:
 			D(bug(" AddSource\n"));
-			AudioStatus.num_sources++;
+			if (__atomic_add_fetch(&AudioStatus.num_sources, 1, __ATOMIC_RELEASE) == 1)
+				audio_enter_stream();
 			goto delegate;
 
 		case kSoundComponentRemoveSourceSelect:
 			D(bug(" RemoveSource\n"));
-			AudioStatus.num_sources--;
+			__atomic_sub_fetch(&AudioStatus.num_sources, 1, __ATOMIC_RELEASE);
 			goto delegate;
 
 		case kSoundComponentGetInfoSelect:

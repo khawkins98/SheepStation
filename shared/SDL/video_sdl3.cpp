@@ -307,6 +307,7 @@ static std::atomic<uint32_t> s_refresh_present_generation{1};
 // as a recoverable fallback without presenting a second generic app window.
 // Standalone SheepShaver launches leave this true and retain legacy behavior.
 static std::atomic<bool> s_native_window_visible{true};
+static std::atomic<bool> s_sdl_video_driver_headless{false};
 // True only when the window is hidden by NS_SDL_HIDE_WINDOW rather than the Console (#3656),
 // so the creation receipt does not claim a SiliconSheep Console arm it is not running.
 static std::atomic<bool> s_native_hidden_by_request{false};
@@ -635,14 +636,17 @@ static int redraw_func(void *arg);
 static int present_sdl_video();
 static bool console_managed()
 {
-	return ns_console_is_managed_env(
+	static const bool cached = ns_console_is_managed_env(
 		getenv("NS_CONSOLE_MANAGED"),
 		getenv("NS_SILICONSHEEP_CONSOLE"));
+	return cached;
 }
 
 static bool native_sdl3_chrome_enabled()
 {
-	return ns_console_is_native_sdl3_env(getenv("NS_CONSOLE_MANAGED"));
+	static const bool cached = ns_console_is_native_sdl3_env(
+		getenv("NS_CONSOLE_MANAGED"));
+	return cached;
 }
 
 static std::atomic<bool> s_resolution_locked{false};
@@ -695,8 +699,11 @@ static int s_console_frame_last_h = 0;
 
 bool console_frame_enabled()
 {
-	const char *owner = getenv("NS_CONSOLE_OWNER_PID");
-	return console_managed() && owner && *owner != '\0';
+	static const bool cached = []() {
+		const char *owner = getenv("NS_CONSOLE_OWNER_PID");
+		return console_managed() && owner && *owner != '\0';
+	}();
+	return cached;
 }
 
 bool take_console_frame(uint32_t session, ConsoleFrame &frame)
@@ -761,8 +768,7 @@ static void sample_console_frame_locked()
 			const auto *row = reinterpret_cast<const uint32_t *>(
 			    static_cast<const uint8_t *>(host_surface->pixels) + y * host_surface->pitch);
 			auto *dst = s_console_frame.bgra.data() + static_cast<size_t>(y) * w;
-			for (int x = 0; x < w; ++x)
-				dst[x] = ati_surface_rgba8888_to_argb8888(row[x]) | 0xff000000u;
+			ati_convert_surface_rgba8888_to_argb8888_row(row, dst, w);
 		}
 		return;
 	}
@@ -1990,10 +1996,7 @@ static int present_sdl_video()
 		if (host_surface == guest_surface && s_ati_native_scanout_active) {
 			const int w = sdl_update_video_rect.w;
 			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				const uint32_t * __restrict row_src = srcPixels;
-				uint32_t * __restrict row_dst = dstPixels;
-				for (int x = 0; x < w; ++x)
-					row_dst[x] = ati_surface_rgba8888_to_argb8888(row_src[x]);
+				ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
@@ -3846,6 +3849,13 @@ bool VideoInit(bool classic)
 		"default";
 	s_native_window_visible.store(native_visible, std::memory_order_release);
 	s_native_hidden_by_request.store(!native_visible && hide_requested, std::memory_order_release);
+	{
+		const char *video_drv = SDL_GetCurrentVideoDriver();
+		s_sdl_video_driver_headless.store(
+			video_drv != NULL &&
+			(strcmp(video_drv, "dummy") == 0 || strcmp(video_drv, "offscreen") == 0),
+			std::memory_order_release);
+	}
 	if (console_managed())
 		SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
 	// #1849 launch receipt. WHY (technical): three independent controls were being
@@ -7133,9 +7143,10 @@ static bool ns_ati_native_scanout_tick(void)
 
 	static uint32 last_base = 0;
 	static int last_row_bytes = 0, last_width = 0, last_height = 0,
-	           last_pixel_size = 0;
+	           last_pixel_size = 0, last_host_width = 0, last_host_height = 0;
 	static uint32 last_indexed_clut_seed = 0;
 	static vector<uint8> scanout_snapshot;
+	static vector<AtiRowSpan> scanout_row_spans;
 
 	if (s_ati_native_scanout_reset_requested.exchange(false, std::memory_order_acq_rel)) {
 		s_ati_native_scanout_active = false;
@@ -7144,6 +7155,8 @@ static bool ns_ati_native_scanout_tick(void)
 		last_width = 0;
 		last_height = 0;
 		last_pixel_size = 0;
+		last_host_width = 0;
+		last_host_height = 0;
 		last_indexed_clut_seed = 0;
 	}
 
@@ -7270,11 +7283,16 @@ static bool ns_ati_native_scanout_tick(void)
 	}
 
 	const uint8 *src = (const uint8 *)Mac2HostAddr(base);
-	const bool unchanged = !resized_to_guest && s_ati_native_scanout_active && base == last_base &&
-	    row_bytes == last_row_bytes &&
+	const int bytes_per_pixel = is_xrgb8888 ? 4 : (is_rgb555 ? 2 : 1);
+	const bool same_layout = !resized_to_guest && s_ati_native_scanout_active &&
+	    base == last_base && row_bytes == last_row_bytes &&
 	    width == last_width && height == last_height && pixel_size == last_pixel_size &&
-	    (!is_indexed8 || indexed_clut_seed == last_indexed_clut_seed) &&
-	    memcmp(snapshot, src, (size_t)source_bytes) == 0;
+	    drv->s->w == last_host_width && drv->s->h == last_host_height &&
+	    (!is_indexed8 || indexed_clut_seed == last_indexed_clut_seed);
+	const int first_dirty_y = same_layout
+	    ? ati_find_first_dirty_row(src, snapshot, width, height, row_bytes, bytes_per_pixel)
+	    : 0;
+	const bool unchanged = same_layout && first_dirty_y < 0;
 	/* One token follows the exact converted frame through the asynchronous
 	 * presenter and VNC worker. Without it, equal/change-coalesced hashes from
 	 * adjacent refreshes can be paired and falsely blamed on the wrong stage. */
@@ -7330,8 +7348,28 @@ static bool ns_ati_native_scanout_tick(void)
 	/* Snapshot first, then convert only that immutable copy. If the guest
 	 * changes BAR0 concurrently, the new bytes either made this snapshot or
 	 * differ at the next tick. Converting live bytes and snapshotting afterward
-	 * could instead mark an unseen intermediate frame as already presented. */
-	memcpy(snapshot, src, (size_t)source_bytes);
+	 * could instead mark an unseen intermediate frame as already presented.
+	 * On steady-state same-layout frames without diagnostic pipeline hashing,
+	 * diff and copy only the changed pixel spans into snapshot so unchanged
+	 * rows/margins stay untouched in both snapshot and staging surface. */
+	const bool full_update = !same_layout || r100_artifact_pipeline_hash_enabled();
+	AtiDirtyRect src_dirty = {0, 0, width, height};
+	if (full_update) {
+		memcpy(snapshot, src, (size_t)source_bytes);
+	} else {
+		if (scanout_row_spans.size() < (size_t)height)
+			scanout_row_spans.resize((size_t)height);
+		if (!ati_snapshot_diff_and_copy_rows(src, snapshot, width, height, row_bytes,
+		                                     bytes_per_pixel, first_dirty_y,
+		                                     scanout_row_spans.data(), &src_dirty)) {
+			if (console_frame_enabled())
+				sample_console_frame_locked();
+			if (SDL_MUSTLOCK(drv->s))
+				SDL_UnlockSurface(drv->s);
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return true;
+		}
+	}
 
 #ifdef SHEEPSHAVER
 	/* The manifest is an oracle for the frame actually converted below. Sample
@@ -7345,18 +7383,42 @@ static bool ns_ati_native_scanout_tick(void)
 	    snapshot, source_bytes);
 #endif
 
-	if (is_rgb555)
-		ati_convert_rgb555_snapshot(snapshot, descriptor,
-		                            (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                            drv->s->pitch);
-	else if (is_xrgb8888)
-		ati_convert_xrgb8888_snapshot(snapshot, descriptor,
-		                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                              drv->s->pitch);
-	else
-		ati_convert_indexed8_snapshot(snapshot, descriptor, indexed_clut,
-		                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                              drv->s->pitch);
+	SDL_Rect dirty_rect = {0, 0, drv->s->w, drv->s->h};
+	if (full_update) {
+		if (is_rgb555)
+			ati_convert_rgb555_snapshot(snapshot, descriptor,
+			                            (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                            drv->s->pitch);
+		else if (is_xrgb8888)
+			ati_convert_xrgb8888_snapshot(snapshot, descriptor,
+			                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                              drv->s->pitch);
+		else
+			ati_convert_indexed8_snapshot(snapshot, descriptor, indexed_clut,
+			                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                              drv->s->pitch);
+	} else {
+		AtiDirtyRect dst_dirty;
+		if (is_rgb555)
+			dst_dirty = ati_convert_rgb555_dirty_spans(
+			    snapshot, descriptor, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		else if (is_xrgb8888)
+			dst_dirty = ati_convert_xrgb8888_dirty_spans(
+			    snapshot, descriptor, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		else
+			dst_dirty = ati_convert_indexed8_dirty_spans(
+			    snapshot, descriptor, indexed_clut, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		dirty_rect = {dst_dirty.x, dst_dirty.y, dst_dirty.w, dst_dirty.h};
+		int wx = 0, wy = 0;
+		if (NSATIWatchManifestPoint(0, &wx, &wy)) {
+			// Armed watch/lifecycle diagnostics expect all 4 watch points covered
+			// in present-input and VNC stages; fall back to full rect only then.
+			dirty_rect = {0, 0, drv->s->w, drv->s->h};
+		}
+	}
 	if (is_rgb555 || is_xrgb8888)
 		ati_watch_manifest_surface_stage("scan-post", refresh_generation,
 			drv->s, NULL);
@@ -7399,8 +7461,8 @@ static bool ns_ati_native_scanout_tick(void)
 
 	if (SDL_MUSTLOCK(drv->s))
 		SDL_UnlockSurface(drv->s);
-	SDL_Rect full = {0, 0, drv->s->w, drv->s->h};
-	SDL_GetRectUnion(&sdl_update_video_rect, &full, &sdl_update_video_rect);
+	if (dirty_rect.w > 0 && dirty_rect.h > 0)
+		SDL_GetRectUnion(&sdl_update_video_rect, &dirty_rect, &sdl_update_video_rect);
 	SDL_UnlockMutex(sdl_update_video_mutex);
 
 	if (!was_active || base != last_base || row_bytes != last_row_bytes ||
@@ -7418,6 +7480,8 @@ static bool ns_ati_native_scanout_tick(void)
 	last_width = width;
 	last_height = height;
 	last_pixel_size = pixel_size;
+	last_host_width = drv->s->w;
+	last_host_height = drv->s->h;
 	last_indexed_clut_seed = is_indexed8 ? indexed_clut_seed : 0;
 	return true;
 }
@@ -7856,6 +7920,19 @@ void VideoRefresh(void)
 
 
 #ifndef USE_CPU_EMUL_SERVICES
+// Sub-frame input polling (#428) avoids the ~15ms phase lock between Cocoa's
+// 60 Hz display vsync mouse delivery and our 60 Hz redraw loop. When the native
+// window is hidden, the SDL video driver is headless (dummy/offscreen), or host
+// input is locked out (NS_INPUT_LOCKOUT), no physical host window mouse events
+// can arrive, so sleeping straight to the next 60 Hz frame deadline removes
+// ~940 idle wakeups/s while keeping 60 Hz scanout, VNC, and E2E SHM intact.
+static bool redraw_subframe_poll_active(void)
+{
+	return s_native_window_visible.load(std::memory_order_acquire) &&
+	       !s_sdl_video_driver_headless.load(std::memory_order_acquire) &&
+	       !ns_input_lockout_enabled();
+}
+
 static int redraw_func(void *arg)
 {
 	uint64 start = GetTicks_usec();
@@ -7898,16 +7975,20 @@ static int redraw_func(void *arg)
 
 		// Wait
 		next += VIDEO_REFRESH_DELAY;
-		if (input_poll_delay > 0) {
+		if (input_poll_delay > 0 && redraw_subframe_poll_active()) {
 			// Sleep to the frame deadline in input-poll slices, draining host input
 			// after each one. Only the WAIT is subdivided; the frame still presents
 			// once per VIDEO_REFRESH_DELAY below.
 			for (;;) {
+				if (redraw_thread_cancel)
+					break;
 				const int64 remaining = int64(next) - int64(GetTicks_usec());
 				if (remaining <= 0)
 					break;
 				Delay_usec(uint32(remaining < input_poll_delay ? remaining
 				                                              : input_poll_delay));
+				if (redraw_thread_cancel)
+					break;
 				// A paused iteration still waits for its frame deadline. Once
 				// the pause is acknowledged, neither this poll nor the frame
 				// path may consume input until the caller resumes redraw.
@@ -7925,6 +8006,8 @@ static int redraw_func(void *arg)
 			else if (delay < -VIDEO_REFRESH_DELAY)
 				next = GetTicks_usec();
 		}
+		if (redraw_thread_cancel)
+			break;
 		ticks++;
 
 		// Pause if requested (during video mode switches)

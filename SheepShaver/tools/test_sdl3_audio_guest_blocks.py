@@ -30,6 +30,8 @@ def bodies(source):
     names = ["static bool audio_guest_extent_ok(", "static uint8 *audio_guest_span(",
              "static bool audio_guest_fields_ok(", "static bool audio_copy_guest_samples(",
              "struct SDL3InterruptBlock",
+             "static void wake_interrupt_thread()",
+             "void audio_enter_stream()",
              "static SDL3InterruptBlock take_interrupt_audio_block(",
              "bool audio_enqueue_native_buffer(", "static int time_to_stream_bytes(",
              "static SDL3InterruptBlock prepare_interrupt_audio_block(",
@@ -40,7 +42,9 @@ def bodies(source):
         pieces.append(function(source, name) + (";" if name.startswith("struct") else ""))
         if name.startswith("struct"):
             pieces.append("static std::mutex interrupt_block_mutex;\n"
-                          "static SDL3InterruptBlock pending_interrupt_block;")
+                          "static SDL3InterruptBlock pending_interrupt_block;\n"
+                          "static std::mutex interrupt_wake_mutex;\n"
+                          "static std::condition_variable interrupt_wake_cv;")
     return "\n".join(pieces)
 
 
@@ -52,6 +56,7 @@ PRELUDE = r'''
 #include <climits>
 #include <vector>
 #include <mutex>
+#include <condition_variable>
 #include <utility>
 #include <atomic>
 #include <thread>
@@ -212,6 +217,37 @@ int main(){
  std::thread producer([&]{cpu=true;desc(descriptor,0x1600);for(unsigned i=0;i<200;i++){memset(ram+0x600,i&255,8);AudioInterrupt();std::this_thread::yield();}producer_done=true;});
  producer.join();consumer.join();CHECK(consumed>0);
  AudioInterrupt();stop_threads();CHECK(!take_interrupt_audio_block().valid);
+ // Idle sleep/wake contract: with num_sources == 0, interrupt_thread_func sleeps
+ // on the condvar (zero 200 Hz polling), wakes immediately on audio_enter_stream(),
+ // and wakes cleanly on stop_threads() without deadlock.
+ {
+  AudioStatus.num_sources = 0;
+  audio_census_no_source_loops.store(0);
+  interrupt_thread_quit.store(false);
+  queued = 0;
+  submitted.clear();
+  desc(descriptor, 0x1600);
+  for (unsigned i = 0; i < 8; i++) ram[0x600 + i] = i + 1;
+  std::thread idle_t([&]{ cpu = false; interrupt_thread_func(nullptr); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  CHECK(audio_census_no_source_loops.load() == 1);
+  // Adding a source wakes the sleeping thread immediately and delivers audio.
+  __atomic_store_n(&AudioStatus.num_sources, 1, __ATOMIC_RELEASE);
+  audio_enter_stream();
+  idle_t.join();
+  CHECK(submitted == std::vector<uint8>({1,2,3,4,5,6,7,8}));
+ }
+ {
+  // Shutdown while idle (num_sources == 0) must wake and exit cleanly.
+  AudioStatus.num_sources = 0;
+  audio_census_no_source_loops.store(0);
+  interrupt_thread_quit.store(false);
+  std::thread quit_t([&]{ cpu = false; interrupt_thread_func(nullptr); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(audio_census_no_source_loops.load() == 1);
+  stop_threads();
+  quit_t.join();
+ }
  printf("SDL3-AUDIO checks=%u PASS resolver=SEAM guest_MMU/PP/sound/lifecycle=UNMEASURED\n",checks.load());
 }
 '''
