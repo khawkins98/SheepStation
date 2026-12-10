@@ -64,7 +64,7 @@ or too divergent to copy.
 
 | Repository | Relevant refs | Flavor and why it remains watched | Tier | License | Last-seen ref tip(s) | Checked |
 |---|---|---|---|---|---|---:|
-| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT; pull request 30 adds desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media work. | Technique | GPL-2.0-or-later; PR-file caveat* | `394a5a1952`; PR 30 closed unmerged at `4afe3947b4` (2026-09-14) | 2026-12-10 |
+| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT. Pull request 30 (desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media) was closed unmerged; that work continues in RandoOnSteam's fork. | Technique | GPL-2.0-or-later; PR-file caveat* | `394a5a1952`; PR 30 closed unmerged at `4afe3947b4` (2026-09-14) | 2026-12-10 |
 | [Cronocide/macemu](https://github.com/Cronocide/macemu) | `master` | Parallel Linux AArch64 dyngen JIT; new monolithic RAVE/GL HLE, diagnostics and JIT follow-up needs provenance and behavioral review. | Technique | GPL-2.0-or-later* | `27e892cc3b` (the 2026-08-11 row recorded headline `35ca6d61b2`; 18 later June commits were missed) | 2026-12-10 |
 | [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | `master` | SheepShaver on Apple Silicon/macOS 26/Xcode 26/SDL3; build-shim reconnaissance, not the same JIT. | Direct | GPL-2.0-or-later* | `e3faca1ade` | 2026-12-10 |
 | [zydeco/macemu](https://github.com/zydeco/macemu) | `rootless` | Native/rootless macOS UI, Xcode and static-dependency ideas; largely BasiliskII and divergent. | Technique | GPL-2.0-or-later* | `841a7cc048` | 2026-12-10 |
@@ -80,8 +80,10 @@ or too divergent to copy.
 | [uyjulian/macemu](https://github.com/uyjulian/macemu) | `core_cleanup`, `kanjitalk755_aranym_wip` | BasiliskII/macOS simplification and ARAnyM 68K-JIT archaeology; no direct SheepShaver path. | Technique | GPL-2.0-or-later* | `3ebf793799`; `1fa7698b36` | 2026-12-10 |
 | [DMJC/macemu](https://github.com/DMJC/macemu) | `codex/update-basilisk-2-for-adb-joystick-support` | BasiliskII SDL joystick-to-ADB work; input technique if controller support becomes relevant. | Technique | GPL-2.0-or-later* | `5cedcccfe1` | 2026-12-10 |
 | [asvitkine/macemu](https://github.com/asvitkine/macemu) | `master`, `extfs-macos9-fixes`, `fix/sdl3-recenter-on-resize`, `feat/rave-metal` | Source of most upstream SheepShaver fixes in late 2026 (ExtFS, SDL3, Mach timer, `stfiwx`); kanjitalk PR #332's gfxaccel port; likely to become a separate fork. | Direct | GPL-2.0-or-later* | `9c7eba74d0`; `b5205563aa` (cebix PR #297); `4ca9d4bf35`; `a2a4a7da80` | 2026-12-10 |
-| [invariablyafk/macemu](https://github.com/invariablyafk/macemu), [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | topic branches (`fix-*`, `sdl-clipboard`, `fix/etherhelper-deadlock`) | Small, well-analysed macOS fixes kept on topic branches, not `master`: Mach timer lost wake-up, slirp SYN template, styled-clipboard crash, etherhelper deadlock. | Direct | GPL-2.0-or-later* | `c338b1edab`, `143db2951b`; `f06fa0ed1f`, `fbbb0c8af5` | 2026-12-10 |
-| [e-z-g/macemu](https://github.com/e-z-g/macemu) | `master` | arm64 `testandset`/unlock (our `spin_lock` is a no-op on arm64), scripted macOS runs, Android. | Direct + technique | GPL-2.0-or-later* | `16620f9bfb` | 2026-12-10 |
+| [invariablyafk/macemu](https://github.com/invariablyafk/macemu) | `fix-mach-timer-lost-wakeup`, `fix-slirp-syn-template` | Small, well-analysed macOS fixes on topic branches: the Mach timer lost wake-up (since cherry-picked to kanjitalk755) and the slirp SYN template (unmerged anywhere). | Direct | GPL-2.0-or-later* | `c338b1edab`; `143db2951b` | 2026-12-10 |
+| [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | `sdl-clipboard`, `fix/etherhelper-deadlock`, `fb-export` | Topic-branch macOS fixes: the etherhelper deadlock, and a per-run `styl` clamp (our offset guard already prevents the crash). | Direct + technique | GPL-2.0-or-later* | `78df321cef`; `fbbb0c8af5`; `58a90ba35d` | 2026-12-10 |
+| [zenwheel/macemu](https://github.com/zenwheel/macemu) | `sheepshaver-udptunnel`, `appletalk-bridge` | Scott Jann: a native arm64 macOS SheepShaver build, a udptunnel, and an AMQP AppleTalk bridge (relevant to #3580). Missed by the first pass of this sweep, which recorded it as a mirror. | Technique | GPL-2.0-or-later* | `4207d527dd`; `529b95b151` | 2026-12-10 |
+| [e-z-g/macemu](https://github.com/e-z-g/macemu) | `master`, `carmen-android` | arm64 `testandset`/unlock (our `spin_lock` is a no-op on arm64), scripted macOS runs, Android. | Direct + technique | GPL-2.0-or-later* | `16620f9bfb`; `9e1f479423` | 2026-12-10 |
 | [RandoOnSteam/PocketShaver](https://github.com/RandoOnSteam/PocketShaver) | `master`, `osxguestnewglenginehack` | Continuation of PocketShaver PR 30 (desktop OpenGL/Glide HLE) and donor of kanjitalk PR #332. Scenario inventory only. | Technique | GPL-2.0-or-later for its own files; Sierra files vary* | `5e993413ce`; `9a57ba3847` | 2026-12-10 |
 | [metalsnake-classic-mac-ports/ouro-macemu](https://github.com/metalsnake-classic-mac-ports/ouro-macemu) | `ouro` | Fix collector plus headless runs, scripting monitor and resource-load trace. | Technique | GPL-2.0-or-later* | `d6865db922` | 2026-12-10 |
 | [billcavalieri/macemu](https://github.com/billcavalieri/macemu) | `sheepforce` | Independent NewWorld 9.2.1 effort with its own ARM64 JIT, per-VM control socket, MCP server and guest agent. JIT and audio not yet reviewed. | Technique | GPL-2.0-or-later*; some new files lack a grant | `6e90d26cde` | 2026-12-10 |
@@ -96,16 +98,21 @@ sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
 
 ### Fork-network delta since the August audit
 
-- **VERIFIED coverage (2026-12-10):** about 340 forks across the kanjitalk755, cebix, rcarmo and
-  SheepStation networks plus forks of forks. **Every branch** of each fork created or pushed since
+- **Coverage (2026-12-10):** about 340 forks across the kanjitalk755, cebix, rcarmo, PocketShaver
+  and SheepStation networks plus forks of forks. **Every branch** of each fork created or pushed since
   2026-08-11 was compared with its parent, and a GitHub search for non-fork projects returned 112
-  hits. New rows above: asvitkine, invariablyafk/LoetLuemmel, e-z-g, RandoOnSteam, ouro-macemu,
-  billcavalieri and cat7.
-- **Four confirmed SheepStation bugs** came from this sweep: the arm64 no-op `spin_lock`, the Mach
-  timer lost wake-up, the ExtFS `HFileParam` overrun and the styled-clipboard crash. Details and
-  credits are in [register §1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#1-correctness-bugs-sheepstation-still-has).
+  hits. New rows above: asvitkine, invariablyafk, LoetLuemmel, zenwheel, e-z-g, RandoOnSteam,
+  ouro-macemu, billcavalieri and cat7. An independent red-team pass found that zenwheel had been
+  recorded as a mirror; other forks with only out-of-scope work are listed in the register.
+- **Three confirmed SheepStation bugs** came from this sweep: the arm64 no-op `spin_lock`, the Mach
+  timer lost wake-up, and the ExtFS parameter-block overruns. A fourth, a styled-clipboard crash,
+  was withdrawn after review, because our code already guards it. Details and credits are in [register §1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#1-correctness-bugs-sheepstation-still-has).
 - **Process gaps the sweep exposed**, now in the [refresh procedure](#refresh-procedure):
-  - Three of those four fixes lived on topic branches or unmerged forks, not on any `master`.
+  - One of the three bug fixes existed only on an unmerged fork (e-z-g's `master`), and the timer fix
+    first appeared on an invariablyafk topic branch. Two other P2 fixes (the slirp SYN template and
+    the etherhelper deadlock) are still only on topic branches.
+  - The first draft of the register called the clipboard item VERIFIED after reading the call site
+    but not the guard five lines above it.
   - cat7's 9.2 work is a copied repository, not a GitHub fork.
   - The Cronocide row had recorded a headline commit rather than the branch tip.
   - The June #717 cross-check saw Cronocide's AArch64 test-and-set fix (`ad80ac80`) but assumed our
@@ -138,7 +145,8 @@ sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
 
 > **Update 2026-12-10:** RandoOnSteam closed PR 30 unmerged on 2026-09-14 and continued on their own
 > `master`. asvitkine then opened [kanjitalk755 PR #332](https://github.com/kanjitalk755/macemu/pull/332)
-> from that branch. The kanjitalk755 maintainer has said it will not be merged. 35 of the Sierra
+> based on that branch. The kanjitalk755 maintainer wrote "I don't think this PR will be merged"
+> (the PR is still open). 35 of the Sierra
 > Burkhart files in it have no GPL grant line, and 6 files have no header. The decision note and
 > the 14-scenario test inventory are in
 > [register §6](planning/2026-12-10-MACEMU-FORK-IDEAS.md#6-graphics-rage128-pm4--metal-route). The table below is the August assessment.
@@ -150,7 +158,7 @@ consolidated NQD, RAVE, OpenGL and DrawSprocket HLE on 2026-06-09. Cronocide `35
 translated that design to GLES. [Pull request 30](https://github.com/carbjo/PocketShaver/pull/30), opened by
 RandoOnSteam, independently translates the same Metal architecture to desktop OpenGL/SDL.
 
-**VERIFIED PR state:** open and unmerged; 41 commits, 137 files, +29,282/-15,757; exact head
+**VERIFIED PR state as of 2026-08-11** (closed unmerged since): open; 41 commits, 137 files, +29,282/-15,757; exact head
 [`b6151cb9`](https://github.com/RandoOnSteam/PocketShaver/commit/b6151cb9d6b151c0a25c95bdd6219d0c0a707f9c).
 It has no reported automated checks. Its discussion records Apple build/symlink/black-screen fixes,
 while Glide remains incomplete and some titles still fail or render incorrectly.
@@ -233,12 +241,12 @@ primary licence texts, not legal advice.
 | Ref | Commits in window | Content finding | Verdict |
 |---|---:|---|---|
 | `cebix/master` | 10 (5 non-merge) | All five are the same changes as kanjitalk755 commits (`stfiwx`, ExtFS, K&R cleanup). | Covered under kanjitalk755. |
-| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Four pickup candidates; see the register. |
+| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Four pickup candidates; see the register. Minor items (`ZapPRAM` `vmdir`, slirp `-std=gnu99`) are classified there. |
 | `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
 
-The ranked candidates (P1: four confirmed bugs plus two measure-first leads; P2: about sixteen) are
+The ranked candidates (P1: three confirmed bugs plus two measure-first leads; P2: seventeen) are
 in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). No issues have been opened for
-them yet. Per step 9 of the procedure, open one per accepted candidate.
+them yet. Per step 13 of the procedure, open one per accepted candidate.
 
 ## August 2026 delta (historical)
 
@@ -271,6 +279,9 @@ them yet. Per step 9 of the procedure, open one per accepted candidate.
 | **Closed** | `c1f2ebcb0`, `a9081e587` slow-store byte order and reentrant-direct graduation | Repairs rcarmo's older helper/reentrant control surface. SheepStation has different arena, MMIO, PML and fast-dispatch contracts. Do not transplant; reopen only from a local failing vector or trajectory divergence. |
 
 ## Related-project roundup
+
+This is the August 2026 roundup, kept as history. Its #681, #890 and #891 leads are closed; for
+current related-project leads, see the [December 2026 delta](#december-2026-delta) and the register.
 
 | Priority | Project anchors | Why it matters and boundary |
 |---|---|---|
@@ -366,12 +377,13 @@ Then:
 1. Record each default-branch tip and date in the registry. Resolve tips with
    `gh api repos/<r>/commits/<ref>`; never record a commit picked from a log or PR as the tip. The
    2026-08-11 Cronocide row recorded a headline commit and missed 18 later ones.
-2. Enumerate the GitHub fork networks of `kanjitalk755/macemu`, `cebix/macemu`, `rcarmo/macemu-jit`
-   and `khawkins98/SheepStation`, **plus forks of forks**. Do not rely on the existing watchlist,
+2. Enumerate the GitHub fork networks of `kanjitalk755/macemu`, `cebix/macemu`, `rcarmo/macemu-jit`,
+   `carbjo/PocketShaver` and `khawkins98/SheepStation`, **plus forks of forks**. Do not rely on the existing watchlist,
    because new forks are the main discovery channel. For each fork created or pushed since the last
-   sweep, compare **every branch** with its actual parent, not just the default branch: in December
-   2026, three of the four confirmed bugs were fixed only on topic branches or unmerged forks. Add
-   non-mirror branches to the table.
+   sweep, compare **every branch** with its actual parent, not just the default branch. In December
+   2026, the timer fix first appeared on a topic branch, and the slirp SYN-template and etherhelper
+   fixes still exist only on topic branches. Before calling a fork a mirror, confirm that no branch is
+   ahead of its parent. Add non-mirror branches to the table.
 3. Search GitHub for non-fork repositories as well (`sheepshaver`, `mac os 9 emulator`,
    `powerpc mac emulator`, `mac99`, `macemu`, sorted by update). Copied repositories such as
    `cat7/macemu-cat7` are invisible to fork enumeration.
@@ -396,15 +408,20 @@ Then:
    ([Engine and release-bundle licence policy](#engine-and-release-bundle-licence-policy-3740)).
    For QEMU, list `hw/ppc`, `hw/intc/openpic.c`, `hw/misc/macio` and `target/ppc` changes since the
    pinned oracle version and record each behaviour change as a known oracle delta.
-10. **Re-test "already safe" verdicts against the compiled product.** When a finding touches a
+10. **Look for an existing guard before calling a bug present.** For every "bug present" claim,
+    read the call site with at least 15 lines of context and grep the function for a check on the
+    same variables. Label it VERIFIED only after that, or after a red test. (The December 2026 draft
+    missed a guard five lines above a clipboard call.) Have a second reviewer who did not write the
+    claims re-check the P1s.
+11. **Re-test "already safe" verdicts against the compiled product.** When a finding touches a
     primitive that an earlier verdict relied on (a lock, an atomic, a bounds check), confirm the
     primitive's compiled form on macOS arm64, for example with `clang++ -E` against the product
     `config.h`, before marking it covered. The June #717 cross-check relied on a `spin_lock` that
     compiles to nothing on arm64.
-11. **Licence and credit evidence per file.** Count files that carry a copyright line but no
+12. **Licence and credit evidence per file.** Count files that carry a copyright line but no
     licence grant, and headerless files. Record who wrote each idea (person and login, exact
     commit), and note when donor commits carry AI co-author trailers.
-12. Update verdicts, exact last-seen tips and the checked date even when the result is “no relevant
+13. Update verdicts, exact last-seen tips and the checked date even when the result is “no relevant
     change.” Write the sweep's ideas, evidence and credits to a dated register in `docs/planning/`
     (status header, retirement condition and credits table, as in
     [`2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md)). Keep only tips,

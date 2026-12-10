@@ -20,6 +20,16 @@ This is the first full sweep since the **2026-08-11** audit. It covers:
 Every "SheepStation today" claim was checked against `origin/main` (`13242c2c`/`07c6343a`). Nothing
 from a third party was built or run.
 
+**Corrections after an independent red-team review (2026-12-10):**
+
+- **§1.4 was not a bug.** `clip_macosx64.mm` already guards the offsets, so the item is demoted to
+  P3, leaving three confirmed bugs.
+- **§6.1's fog claim was wrong.** A single fogged draw is not rejected. Fog may be drawn without fog
+  rather than falling back.
+- **Additions:** §1.1 (another writer, plus an A/B lever), §1.3 (two more overruns), and the
+  zenwheel fork (§9).
+- **Smaller wording fixes** throughout.
+
 **Claim labels.** **VERIFIED** means the commit or code was read. **SUSPECTED** means inferred and
 not measured. A guest-visible effect on Mac OS 9.2.2 is SUSPECTED unless stated otherwise. These are
 ideas and leads, not ports. Each one goes through the
@@ -39,9 +49,9 @@ Credit goes in the code comment where a technique is used, not only in the PR (s
 | [1.1](#11-arm64-spin_lock-is-a-no-op-so-interruptflags-updates-are-not-atomic) | `spin_lock` is a no-op on arm64, so `InterruptFlags` updates are not atomic | **P1** | e-z-g | **Bug present** (VERIFIED, preprocessor-probed) |
 | [1.2](#12-mach-timer-thread-loses-wake-ups) | Mach timer thread loses wake-ups, so Time Manager tasks go overdue | **P1** | invariablyafk; asvitkine | **Bug present** (VERIFIED) |
 | [1.3](#13-extfs-writes-past-the-80-byte-hfileparam-and-lacks-os-9-fsm-selectors) | ExtFS writes past the 80-byte `HFileParam` and lacks two Mac OS 9 FSM selectors | **P1** | asvitkine | **Bug present** (VERIFIED) |
-| [1.4](#14-styled-clipboard-crash) | Malformed `styl` clipboard data aborts the emulator | **P1** | Pit Förster (LoetLuemmel) | **Bug present** (VERIFIED, product build) |
+| [1.4](#14-p3-styled-clipboard-already-guarded) | Malformed `styl` data: keep the valid runs' styling | P3 (corrected) | Pit Förster (LoetLuemmel) | Already guarded; we drop all styling instead of crashing |
 | [1.5](#15-openpic-loses-edge-irqs-masked-by-ctpr) | OpenPIC loses edge IRQs masked by CTPR (QEMU fix) | P1, measure first | Kirill A. Korinsky (QEMU) | Old oracle behaviour, copied on purpose |
-| [6.1](#61-fog-and-the-pm4-envelope-scenario-inventory) | Fog makes every Metal PM4 draw fall back; scenario inventory | P1, measure first | Sierra Burkhart, Cronocide, RandoOnSteam, asvitkine | Missing |
+| [6.1](#61-fog-and-the-pm4-envelope-scenario-inventory) | Fogged draws may be drawn by Metal *without* fog; scenario inventory | P1, measure first | Sierra Burkhart, Cronocide, RandoOnSteam, asvitkine | Fog never read (VERIFIED); pixels unmeasured |
 | [2.1](#21-slirp-sends-protocol-0-segments-while-a-connect-is-pending) | slirp sends protocol-0, zero-address segments while a connect is pending | P2 | invariablyafk | Present (VERIFIED) |
 | [2.2](#22-re-read-host-dns-after-network-changes) | Re-read the host DNS server after network changes | P2 | Benjamin Herrenschmidt (Snow) | Missing |
 | [2.3](#23-nat-policy-lan-https-and-host-loopback) | NAT policy: keep LAN HTTPS out of SheepSSL; make host-loopback access deliberate | P2 | Benjamin Herrenschmidt (Snow) | Always on (VERIFIED) |
@@ -62,8 +72,8 @@ Credit goes in the code comment where a technique is used, not only in the PR (s
 | P3 | Smaller items: [§2.4](#24-p3-etherhelper-deadlock), [§3.3](#33-p3-sdl-disk-audio-timing), [§4.3](#43-p3-extfs-items), [§5.3](#53-p3-cpu-items), [§6.3](#63-p3-graphics-adjacent), [§6.4](#64-p3-cronocide-nqd-raster-ops), [§7.5](#75-p3-host-and-ux), [§8.4](#84-p3-tooling) | P3 | see sections | |
 
 The two new forks most worth watching are billcavalieri `sheepforce` and cat7/macemu-cat7 (see
-[§9](#9-projects-to-watch)). The headline graphics news is that kanjitalk755 PR #332 will not
-merge (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
+[§9](#9-projects-to-watch)). The headline graphics news is that kanjitalk755's maintainer does not
+expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
 
 ---
 
@@ -84,13 +94,21 @@ merge (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
     `clang++ -E` against a macOS arm64 `config.h`, which printed `SPIN=no TAS=no`.
   - As a result, `atomic_or`/`atomic_and`/`atomic_add` in `Unix/main_unix.cpp` (`#if EMULATED_PPC`)
     are plain read-modify-writes.
-  - They are the only writers of `InterruptFlags`. Host threads set bits (the 60 Hz VIA tick, the
-    Time Manager, audio, ether, serial). The CPU thread clears them (`ClearInterruptFlag`, called
-    from `emul_op.cpp`).
-  - A race can drop a pending interrupt bit or bring back one that was just cleared.
-  - `spcflags` itself is `std::atomic` and not affected, so the #717 verdict stands.
+  - Apart from a boot-generation reset (`__atomic_store_n` at `main_unix.cpp:16837`), they are the
+    only writers of `InterruptFlags`. Host threads set bits (the 60 Hz VIA tick, the Time Manager,
+    audio, ether, serial). The CPU thread clears them (`ClearInterruptFlag`, called from
+    `emul_op.cpp`).
+  - Two kinds of race result. A set racing a clear can drop a pending bit or revive one that was just
+    cleared. Two host threads setting bits at the same time can also lose one of them.
+  - **There is a ready A/B lever:** the opt-in `NS_VIRT_EVENTS=cpu` mode (`main_unix.cpp` around
+    23956) queues off-thread `SetInterruptFlag` calls and applies them on the CPU thread, which removes
+    the race without the fix.
+  - `spcflags` itself is `std::atomic` and not affected. But #717's argument that its relaxed readers
+    are correct relied on interrupt payloads being locked. Re-check that argument once `InterruptFlags`
+    is really atomic (SUSPECTED still fine).
 - **Docs now wrong:**
   - `SheepShaver/docs/CONCURRENCY-MODEL.md` cites `atomic_or`/`atomic_and` as the synchronisation.
+    This PR adds a caveat there.
   - The #717 note in `docs/FORK-ECOSYSTEM.md` assumes the lock is real.
   - `ClearInterruptFlag`'s "racy-benign" comment also assumes it.
 - **Class:** technique (simpler to write locally). **Tier:** 2. Credit e-z-g for finding it.
@@ -99,7 +117,8 @@ merge (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
   The fix: reimplement the three functions with `__atomic_fetch_{or,and,add}`, and add an aarch64
   `testandset` plus a release-store unlock so any future `spin_lock` user is real. Consider a
   `static_assert` or configure check so the no-op cannot silently come back. Gates: `make test-jit`
-  and a 9.2.2 e2e run. Then correct `CONCURRENCY-MODEL.md`.
+  and a 9.2.2 e2e run. To test whether 9.2.2 actually hits the race, compare a soak with
+  `NS_VIRT_EVENTS=cpu` against one without it.
 
 ### 1.2 Mach timer thread loses wake-ups
 
@@ -144,10 +163,17 @@ merge (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
   [`32b0e8757a`](https://github.com/cebix/macemu/commit/32b0e8757a) (PR
   [#298](https://github.com/cebix/macemu/pull/298)), dated 2026-11-14.
 - **What we have:** VERIFIED in `shared/extfs.cpp`.
-  - **The overrun:** `fs_get_file_info` writes `ioFlBkDat`/`ioFlParID`/`ioFlClpSiz` (offsets 80–107)
-    and `ioFlXFndrInfo` into what may be an 80-byte `HFileParam`. Our own #1958 page-safety table,
-    `extfs_hfs_pb_extent`, explicitly admits `ioFlClpSiz+4`, so the overrun is mapped rather than
-    prevented.
+  - **The overrun:** when `hfs` is set, `fs_get_file_info` writes `ioFlXFndrInfo`,
+    `ioFlBkDat`/`ioFlParID` and `ioFlClpSiz`, which together cover offsets 80–107, into what may be
+    an 80-byte `HFileParam`. Upstream fixed this by deleting the `hfs` branch. Our own #1958
+    page-safety table, `extfs_hfs_pb_extent`, explicitly admits `ioFlClpSiz+4`, so the overrun is
+    mapped rather than prevented.
+  - **A second overrun in the same commit:** non-HFS `PBGetVol` passes a 50-byte `IOParam` straight
+    to `UTGetDefaultVol`, which writes `ioWDDirID` past its end (`fs_get_vol`, `extfs.cpp:1709-1720`).
+  - **`GetVolParms`** writes a whole field when `actual > offset`, so `ioReqCount = 1` writes 2 bytes,
+    and a NULL `ioBuffer` is not rejected (`extfs.cpp:1699-1704`).
+  - **Already fixed here:** the 16-bit `vRefNum` read in `fs_volume_mount` (`extfs.cpp:1578`). Do not
+    re-port it.
   - **Name write-back:** `ioNamePtr` is written back unconditionally, not only when indexing.
   - **Error mapping:** `errno2oserr` still has `case 0: return noErr`.
   - **Missing dispatch:** there is none for `kFSMOpenDF`/`kFSMMakeFSSpec`, although the enum values
@@ -165,22 +191,18 @@ merge (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
   `ioFDirIndex=0` must not write `ioNamePtr`. Fix `extfs_hfs_pb_extent` and its span gate in the same
   change. Then add guest journeys for `FSpOpenDF`/`FSMakeFSSpec` on `/Unix`.
 
-### 1.4 Styled-clipboard crash
+### 1.4 (P3) Styled clipboard: already guarded
 
-- **Credit:** Pit Förster (LoetLuemmel),
-  [`f06fa0ed1f`](https://github.com/LoetLuemmel/macemu/commit/f06fa0ed1f415ac7a77817359485e935bb63747b)
-  (2026-08-06). It is not upstream yet.
-- **What it does:** `AttributedStringFromMacTEXTAndStyl` passes guest style-run offsets straight to
-  `-[NSData subdataWithRange:]`. Any of `startChar < 0`, `nextChar > length` or `nextChar < startChar`
-  raises `NSRangeException`, and SIGABRT kills the emulator. The fix clamps the offsets and skips
-  empty runs. The author hit this on arm64 macOS 15.7 when copying from styled TextEdit.
-- **What we have:** VERIFIED. `shared/MacOSX/clip_macosx64.mm` reads both offsets and calls
-  `subdataWithRange:NSMakeRange(startChar, nextChar - startChar)` (around line 496) with no clamp. The
-  element-count check is already correct. `configure.ac` builds `clip_macosx64.mm` whenever Carbon is
-  present on a 64-bit build, so this is the product path.
-- **Class:** direct. **Tier:** 3.
-- **First step:** a host test that feeds the six run layouts from the commit message. Four of them must
-  abort before the fix and none after.
+**Corrected.** This was listed as a P1 crash. In fact `shared/MacOSX/clip_macosx64.mm:491` already
+checks `startChar < 0 || nextChar < startChar || nextChar > length` before the `subdataWithRange:`
+call at line 496, and the `styl` size check is already present at line 406. A malformed `styl`
+returns nil, and the caller falls back to a plain-text paste rather than crashing (VERIFIED).
+
+What remains is the donor's refinement. Pit Förster (LoetLuemmel,
+[`f06fa0ed1f`](https://github.com/LoetLuemmel/macemu/commit/f06fa0ed1f415ac7a77817359485e935bb63747b))
+clamps each run and skips only the empty ones, so valid runs keep their styling. We drop styling for
+the whole scrap. This is a small UX item. If done, a host test should feed the six run layouts from
+the commit message and expect styled output for the valid runs.
 
 ### 1.5 OpenPIC loses edge IRQs masked by CTPR
 
@@ -427,18 +449,17 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 
 ### 6.1 Fog and the PM4 envelope: scenario inventory
 
-Our Metal preflight (`SheepShaver/src/MacOSX/ati_pm4_metal.mm`) **falls back** on any of the
-following (VERIFIED):
+Our Metal path (`SheepShaver/src/MacOSX/ati_pm4_metal.mm`) **falls back** on texture address-mode
+bits, on filters other than nearest/nearest or trilinear, on combine values other than the two
+supported ones, on blend state outside the supported set, on draws with both Z test and Z write off,
+and on `PRIM_TEX_CNTL` bit 14. A *batch* whose members differ in any context word, `FOG_COLOR`
+included, also falls back. That is the only fog-related test (`test_ati_pm4_metal.mm:341`).
 
-- any nonzero `CTX_FOG_COLOR`;
-- texture address-mode bits;
-- filters other than nearest/nearest or trilinear;
-- combine values other than the two supported ones;
-- blend state outside the supported set;
-- draws with both Z test and Z write off;
-- `TEX_CNTL` bit 14.
-
-Apart from the probe register name and the fallback test, `ati_pm4_metal.mm` has no fog references.
+**Fog is never read on a single draw (VERIFIED: `ati_pm4_metal.mm` has no fog references, and the
+unsupported-state mask checks only depth, texture, blend and perspective bits).** So a fog-enabled
+draw is probably *handled* by Metal and drawn without fog. That would be wrong pixels, not a
+fallback (SUSPECTED), which makes this a correctness question for the shipped route, not only a
+coverage gap.
 
 The HLE forks are the best available inventory of which games exercise which states. Our route runs
 ATI's own guest RAVE/GL driver, so in every gate the **expected pixels come from the guest's own
@@ -446,8 +467,8 @@ software rendering** of the same draw, never from an HLE's interpretation (Tier 
 
 | # | Scenario | Title / API | Lead (credit) | Today |
 |---|---|---|---|---|
-| 1 | Fog mode 4 with density = yon (QD3D menus) | Bugdom | Cronocide [`3402b69947`](https://github.com/Cronocide/macemu/commit/3402b69947950e9a80accf48c62a713367e3e209) | fallback |
-| 2 | ATI private fog tags (`kQATIFog*`) | Myth II "Salvation" | asvitkine via RandoOnSteam PR #2 `82309e2106` | fallback |
+| 1 | Fog mode 4 with density = yon (QD3D menus) | Bugdom | Cronocide [`3402b69947`](https://github.com/Cronocide/macemu/commit/3402b69947950e9a80accf48c62a713367e3e209) | fog ignored (SUSPECTED) |
+| 2 | ATI private fog tags (`kQATIFog*`) | Myth II "Salvation" | asvitkine via RandoOnSteam PR #2 `82309e2106` | fog ignored (SUSPECTED) |
 | 3 | Flat shading / provoking vertex | `glShadeModel(GL_FLAT)` | Sierra Burkhart [`9c464f0fd3`](https://github.com/carbjo/PocketShaver/commit/9c464f0fd37bed94c8a17ef9a926977b4b24937e); Cronocide [`c44a78369b`](https://github.com/Cronocide/macemu/commit/c44a78369b09fe572746d4ffc4fcd1c84861a491) | SUSPECTED handled |
 | 4 | Multiplicative blend must not show the desktop through | Quake III | Sierra [`b0de08f86e`](https://github.com/carbjo/PocketShaver/commit/b0de08f86e908ee4c21956e822a188a23f16a69d) | blend subset |
 | 5 | Sorted transparency; ties keep submission order | RAVE z-sort | Sierra [`5b21d6d84a`](https://github.com/carbjo/PocketShaver/commit/5b21d6d84ada30948c056615ba52999142346d63) | driver side |
@@ -461,9 +482,15 @@ software rendering** of the same draw, never from an HLE's interpretation (Tier 
 | 13 | Indexed textures; mips generated from level 0 | RAVE | Sierra [`88940fc05e`](https://github.com/carbjo/PocketShaver/commit/88940fc05e2c380d641b896b15d225ec47788a84) | trilinear only |
 | 14 | Streaming reads at 30–40 fps | 4x4 Evolution | Sierra [`7985478505`](https://github.com/carbjo/PocketShaver/commit/798547850500a82078ea0ffcb0e6b5f19c284051) | see [§6.2](#62-cap-idle-sleep-while-a-3d-client-owns-the-screen) |
 
-**First step:** using the PM4 trace, count how many Bugdom, Myth II and Deus Ex draws hit
-`FALLBACK_STATE` because of fog. Then add a red `test_ati_pm4_metal.mm` case using the fog register
-words captured from the trace. Open question: how ATI's driver programs Rage128 fog for mode 4 with
+**First step:**
+
+1. Find which Rage128 context bit enables fog. Linux `r128_reg.h` has `R128_FOG_ENABLE (1<<7)` in
+   `TEX_CNTL`, but confirm it against our register layout.
+2. Count fog-enabled draws in a Bugdom, Myth II and Deus Ex PM4 trace.
+3. Add a red `test_ati_pm4_metal.mm` case using fog words captured from the trace. A fogged draw must
+   either fall back or match the guest's software-rendered pixels.
+
+Counting `FALLBACK_STATE` would find zero, because fog never causes a fallback today. Open question: how ATI's driver programs Rage128 fog for mode 4 with
 density = yon. Cronocide's ramp is a fitted guess, so this needs a real-hardware or QEMU-plus-ATI
 trace.
 
@@ -499,9 +526,11 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 [PR #332](https://github.com/kanjitalk755/macemu/pull/332) (asvitkine, +67.5k lines) ports the HLE
 `gfxaccel` engine to SDL2 desktop OpenGL.
 
-- **Merge likelihood: very low (VERIFIED from the thread).** kanjitalk755 put it on hold, then wrote
-  "I don't think this PR will be merged". carbjo and RonaldPR agree, and asvitkine plans a separate
-  fork.
+- **Merge likelihood: very low (VERIFIED from the thread; the PR is still open).** kanjitalk755
+  asked for it to be put on hold, then wrote "I don't think this PR will be merged". In the same
+  thread, carbjo said they want their repository to stay hand-written. RonaldPR said they are
+  uncomfortable with the amount of AI-written code and will keep building from the existing fork.
+  asvitkine plans a separate fork.
 - **Provenance:** 100 of its 105 new files are byte-identical to RandoOnSteam `master` `5e993413ce`.
   That branch forked before Sierra Burkhart's November fixes (carbjo PR #38), so #332 lacks them.
 - **Credit and licence:**
@@ -527,7 +556,9 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 2. Cronocide ported it to GLES (`35ca6d61b2`).
 3. RandoOnSteam ported it to desktop OpenGL/SDL (PocketShaver PR 30, which RandoOnSteam closed without
    comment on 2026-09-14, then continued on their own `master`).
-4. asvitkine opened #332 from RandoOnSteam's `master`.
+4. asvitkine opened #332 (`asvitkine/macemu:feat/gfxaccel-gl-sdl2`, `5c8c439b8e`), based on
+   RandoOnSteam's `master`: 100 of 105 added files are identical, 5 differ, and 18 existing files are
+   modified.
 
 ---
 
@@ -540,7 +571,8 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 - **What we have:** VERIFIED. `shared/SDL/video_sdl3.cpp` calls `deliver_mouse_wheel(event.wheel.y < 0)`
   once per event regardless of magnitude, so a macOS trackpad's stream of fractional events
   over-scrolls.
-- **Fix:** use SDL3's accumulated `event.wheel.integer_y`.
+- **Fix:** use SDL3's accumulated `event.wheel.integer_y` (added in SDL 3.2.12), or keep a local
+  accumulator if older SDL3 must still build.
 - **First step:** a unit test that feeds 20 events of `y = 0.1` and expects 2 steps, not 20.
 
 ### 7.2 SDL3 init failure is undetectable
@@ -568,8 +600,9 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 
 - **Credit:** nerdistmonk,
   [`f33c6a9b99`](https://github.com/nerdistmonk/basilisk68k/commit/f33c6a9b99bb6456a695e1527d66e21806be657b).
-- **What we have:** VERIFIED. `shared/Unix/serial_unix.cpp` ORs `PARENB`/`PARODD` into `c_oflag`, where
-  they have no effect, so parity is never applied. Non-standard rates (3600, 7200, 14400, 28800) are
+- **What we have:** VERIFIED. `shared/Unix/serial_unix.cpp` ORs `PARENB`/`PARODD` into `c_oflag`, so parity
+  is never set in `c_cflag`. On Darwin those bit values mean `CRDLY` in `c_oflag`, and they do nothing
+  only because `OPOST` is cleared (`serial_unix.cpp:82`). Non-standard rates (3600, 7200, 14400, 28800) are
   also rounded. Our KillIO and close hangs are already fixed independently.
 - **First step:** extend `check_serial_unix_open_test.py` to assert that `c_cflag` has
   `PARENB|PARODD` after an odd-parity `SerReset`. For exact rates, use `IOSSIOSPEED` on macOS.
@@ -604,12 +637,13 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 
 ### 8.1 Fuzz harnesses
 
-- **Credit:** SavantEnvs,
+- **Credit:** SavantEnvs (authored by the bot account `fas-devbot`, committed by `mayhem-sync`),
   [`274123c42c`](https://github.com/SavantEnvs/macemu/commit/274123c42cc5069fef65ecc100960e5a54ff3621)
   (Mayhem/libFuzzer targets for `slirp_input`, `tcp_emu`, `DecodeROM`, prefs, sparsebundle and
   bincue). The harness files have no licence headers, so write fresh ones (Tier 2).
 - **What we have:** no fuzz targets. Guest-controlled parsers include slirp, the new printer's LPD
-  control file and PostScript intake, and the clipboard codecs (see [§1.4](#14-styled-clipboard-crash)).
+  control file and PostScript intake, and the clipboard codecs (§1.4 shows that codec already guards
+  its offsets, which is the kind of check a fuzzer would confirm).
 - **First step:** ASan libFuzzer targets for `slirp_input` and the LPD control-file parser in the
   `tools` tier, each run for a fixed number of executions in CI.
 
@@ -674,10 +708,11 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 | [cat7/macemu-cat7](https://github.com/cat7/macemu-cat7) | A third independent 9.1/9.2 path (stock SheepShaver, host-side NanoKernel 2 services, presented as a G4), plus USB pass-through, sound input and a host printer. It is not a GitHub fork, so fork enumeration misses it. | Inherited GPL-2.0-or-later; no repo licence metadata |
 | [asvitkine/macemu](https://github.com/asvitkine/macemu) | Source of most of the upstream fixes this window. It will likely become asvitkine's own fork with gfxaccel. Watch `extfs-macos9-fixes`, `fix/sdl3-recenter-on-resize`, `vm-bundle-support` and `imgui-prefs-*`. | GPL-2.0-or-later headers |
 | [RandoOnSteam/PocketShaver](https://github.com/RandoOnSteam/PocketShaver) | Continues the desktop OpenGL/Glide line; source of #332. | Its own files carry GPL grants; Sierra's files vary |
-| [invariablyafk/macemu](https://github.com/invariablyafk/macemu), [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | Small, carefully analysed macOS bug fixes (§1.2, §1.4, §2.1, §2.4). Watch all branches, not just `master`. | GPL-2.0-or-later |
+| [invariablyafk/macemu](https://github.com/invariablyafk/macemu), [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | Small, carefully analysed macOS bug fixes (§1.2, §2.1, §2.4; §1.4 turned out to be guarded here already). Watch all branches, not just `master`. | GPL-2.0-or-later |
 | [metalsnake-classic-mac-ports/ouro-macemu](https://github.com/metalsnake-classic-mac-ports/ouro-macemu) `ouro` | Collects fixes from other forks, plus headless runs, a scripting monitor and the resource trace. | GPL-2.0-or-later |
 | [e-z-g/macemu](https://github.com/e-z-g/macemu) | arm64 concurrency (§1.1) and scripted macOS runs. | GPL-2.0-or-later |
 | alollini/ShapeShiftShaver, matjam/os9-enforcer (MIT) | A G4 bit-accuracy probe (possible CPU oracle), and a memory-protection and preemption patch for 9.2.2 NewWorld that could serve as a stress target. | ShapeShiftShaver has no licence metadata |
+| [zenwheel/macemu](https://github.com/zenwheel/macemu) (Scott Jann) | `sheepshaver-udptunnel` (`4207d527dd` "SheepShaver: build and run natively on arm64 macOS", `2606c90bae` udptunnel) and `appletalk-bridge` (AMQP Ethernet), 2026-11-19. Another arm64 macOS SheepShaver build, and AppleTalk bridging relevant to #3580. **Missed by the first pass** (it was recorded as a mirror). | Inherited GPL-2.0-or-later |
 | [Shaah/SheepStation](https://github.com/Shaah/SheepStation) | The first fork of the public SheepStation repo. It is a pure mirror (0 ahead) and was recorded only. | — |
 
 These are dropped from active watching: robxnano (four refs dormant since late 2024) and uyjulian
@@ -685,32 +720,20 @@ These are dropped from active watching: robxnano (four refs dormant since late 2
 
 ---
 
-## 10. Ledger refresh: tips as of 2026-12-10
+## 10. Ledger refresh
 
-This table is folded into [`UPSTREAM-LINEAGE-SYNC.md`](../UPSTREAM-LINEAGE-SYNC.md), together with the new watchlist rows and refresh-procedure changes.
-
-| Repository | Ref | 2026-08-11 tip | Current tip | Date | Note |
-|---|---|---|---|---|---|
-| cebix/macemu | master | `96e512bd6` | `0fc600a0ea` | 12-04 | 10 commits (5 non-merge), all also in kanjitalk |
-| kanjitalk755/macemu | master | `efefb991e` | `78c5a920df` | 12-08 | 63 commits (49 non-merge). §1.2, §1.3, §4.1, §7.2 |
-| rcarmo/macemu-jit | master | `3e799295e` | `ba4a541f7a` | 09-06 | 1 commit, BasiliskII only |
-| carbjo/PocketShaver | master / PR 30 | `a77461f994` / `b6151cb9d6` | `394a5a1952` / `4afe3947b4` (closed) | 12-06 | 78 non-merge |
-| Cronocide/macemu | master | `35ca6d61b2` | `27e892cc3b` | 11-16 | 18 June-dated commits sit after the recorded tip; scenario leads only |
-| mihaip/macemu | infinite-mac-kanjitalk755 / new `resedit-mode` | `b8f4eb889d` | `678e5ca152` / `21d0ae3135` | 11-25 | §4.3, §5.1, §8.2 |
-| SegHaxx/macemu-flatpak | flatpak | `f3295d824e` | `2d82db4c16` | 09-26 | metadata only |
-| 20 other watchlist refs | — | unchanged | unchanged | — | all still resolve |
-| DingusPPC | master | `b3eb501277` | `82aa59be4a` | 12-06 | 127 commits; §3.1 |
-| Snow | master | `337d81036f` | `85608d80e9` | 12-07 | 642 commits; §2.2, §2.3, §3.1, §4.2 |
-| Infinite Mac | main | `196672e571` | `47890b9139` | 12-07 | about 240 commits |
-| UTM | main | `8e4de50817` | `3d4b8d8cb1` | 11-18 | 459 commits, nothing on a live seam |
-| VirtualBuddy | main | `01a2f1f422` | `17bf207090` | 12-08 | §4.3 |
-| QEMU (new row) | master | — (oracle pinned at 11.0.2 `e545d8bb9d`) | `20c0565dea` | 12-10 | §1.5, §8.4 |
-
-The ledger also records #681's closure (2026-08-25) and the closed PR 30. The #717 note in
+The branch tips, new watchlist rows and refresh-procedure changes from this sweep live in
+[`UPSTREAM-LINEAGE-SYNC.md`](../UPSTREAM-LINEAGE-SYNC.md), the one canonical home for tips. The
+ledger also records #681's closure (2026-08-25) and the closed PocketShaver PR 30. The #717 note in
 `FORK-ECOSYSTEM.md` and `SheepShaver/docs/CONCURRENCY-MODEL.md` carry a §1.1 caveat.
 
-The fork-network sweep covered about 340 forks across four networks plus 112 search hits. The new or
-updated forks with their own work are listed in §9. Everything else was a mirror.
+The fork-network sweep covered about 340 forks across the kanjitalk755, cebix, rcarmo, PocketShaver
+and SheepStation networks, plus 112 search hits.
+
+- Forks with relevant work of their own are in §9.
+- Forks with their own but out-of-scope work are in Considered and dropped.
+- The rest were mirrors.
+- The red-team review found one relevant fork the first pass had labelled a mirror (zenwheel, §9).
 
 ---
 
@@ -724,7 +747,7 @@ is used.
 | e-z-g | §1.1, §3.3 |
 | invariablyafk | §1.2, §2.1 |
 | Alexei Svitkine (asvitkine) | §1.2, §1.3, §4.1, §4.3, §7.2, §7.5; #332 |
-| Pit Förster (LoetLuemmel) | §1.4, §2.4 |
+| Pit Förster (LoetLuemmel) | §1.4 (P3), §2.4 |
 | Kirill A. Korinsky (QEMU) and Mark Cave-Ayland (QEMU maintainer) | §1.5, §8.4 |
 | Benjamin Herrenschmidt (ozbenh, Snow) | §2.2, §2.3, §3.1, §4.2 |
 | Carl Björkman (carbjo) | §3.1, §6.3, §7.1 |
@@ -742,15 +765,30 @@ is used.
 | nerdistmonk | §7.4, §7.5 |
 | Ricky Zhang (rickyzhang82), Terence Ordona (tordona) | §7.5 |
 | SavantEnvs | §8.1 |
-| MetalSnake (metalsnake-classic-mac-ports) | §8.2 |
+| MetalSnake (`Metal-Snake`; org `metalsnake-classic-mac-ports`) | §8.2 |
+| Scott Jann (zenwheel) | §9 |
 
-Several donor commits (Cronocide, cat7, LoetLuemmel, SavantEnvs, MetalSnake, nerdistmonk) carry
-AI-assistant co-author trailers. That does not change their licence, but it is one more reason to
+Several donor commits (Cronocide, cat7, LoetLuemmel, SavantEnvs, MetalSnake, nerdistmonk, e-z-g) carry
+AI-assistant co-author or session trailers. That does not change their licence, but it is one more reason to
 check each file's header before any Tier 3 port.
 
 ## Considered and dropped
 
+- **Same-bug-but-unreachable or minor (kanjitalk755 window):**
+  - `052ed9c02f` also fixes `ZapPRAM` ignoring `vmdir`. `shared/Unix/xpram_unix.cpp` has the same bug,
+    but only the GTK prefs editor calls it.
+  - `78c5a920df` switches slirp to `-std=gnu99`. Ours uses a gnu89 probe in `configure.ac`. File it
+    with §7.5 toolchain hygiene.
+  - kanjitalk755 PR #329 (asvitkine's larger ExtFS rework, closed in favour of #330) is the twin of
+    cebix #297 (§4.3).
+- **Forks with their own commits, out of scope or minor:**
+  - dbarth `patches`: UDP tunnel peer, IOSurface screen share, `onclose` pref.
+  - benbaez `apple-silicon-build-fixes`: a macOS 26 build fix that does **not** add an aarch64
+    `testandset`.
+  - takasky85/sheepshaverimagewriter: ImageWriter output to a file; compare §7.5 printing.
+  - Ploos-AS/MacSandbox, raytran08 `netbsd-wscons`, quatric/macemu-wii, sierra760 `jit-ios`.
 - **Already in SheepStation:**
+  - The styled-clipboard offset guard (LoetLuemmel `f06fa0ed1f`): see §1.4.
   - `stfiwx` (asvitkine `40bbf669e2`): in both the interpreter and the JIT, with a QEMU-oracle test.
   - The audio_sdl3 shutdown deadlock fix.
   - Fatal Mach exceptions without GUI teardown (lucaji `e2989b6552`): a different design.
