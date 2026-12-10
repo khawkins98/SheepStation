@@ -209,9 +209,6 @@ static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_upda
 static int last_cursor_x = 0;
 static int last_cursor_y = 0;
 static bool last_cursor_visible = false;
-#ifdef SHEEPSHAVER
-static uint8_t s_last_presented_backlight_mod = 255u;
-#endif
 
 /*
  * Native ATI scanout preserves the legacy SDL/VNC surface size and scales a
@@ -1740,12 +1737,6 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		if (!sdl_cursor_texture)
 			return;
 		SDL_SetTextureBlendMode(sdl_cursor_texture, SDL_BLENDMODE_BLEND);
-#ifdef SHEEPSHAVER
-		const uint8_t init_mod = PmuBacklightHostColorMod();
-		SDL_SetTextureColorMod(sdl_texture, init_mod, init_mod, init_mod);
-		SDL_SetTextureColorMod(sdl_cursor_texture, init_mod, init_mod, init_mod);
-		s_last_presented_backlight_mod = init_mod;
-#endif
 
 		SDL_PropertiesID props = SDL_GetTextureProperties(sdl_texture);
 		texture_format = (SDL_PixelFormat)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
@@ -1910,11 +1901,6 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		SDL_SetTextureScaleMode(replacement, SDL_SCALEMODE_NEAREST);
 	SDL_DestroyTexture(sdl_texture);
 	sdl_texture = replacement;
-#ifdef SHEEPSHAVER
-	const uint8_t resize_mod = PmuBacklightHostColorMod();
-	SDL_SetTextureColorMod(sdl_texture, resize_mod, resize_mod, resize_mod);
-	s_last_presented_backlight_mod = resize_mod;
-#endif
 	s_ati_texture_resync_needed = false;
 	apply_logical_presentation(host_surface->w, host_surface->h);
 	SDL_RunOnMainThread(ati_fit_window_to_staging_on_main, NULL, false);
@@ -1959,11 +1945,18 @@ static int present_sdl_video()
 		sdl_update_video_rect.h = host_surface->h;
 	}
 #ifdef SHEEPSHAVER
+	static uint8_t s_last_presented_backlight_mod = 255u;
+	static SDL_Texture *s_last_backlight_texture = NULL;
+	static SDL_Texture *s_last_backlight_cursor_texture = NULL;
 	const uint8_t backlight_mod = PmuBacklightHostColorMod();
-	if (backlight_mod != s_last_presented_backlight_mod &&
+	const bool backlight_sync_needed =
+	    (backlight_mod != s_last_presented_backlight_mod ||
+	     sdl_texture != s_last_backlight_texture ||
+	     sdl_cursor_texture != s_last_backlight_cursor_texture);
+	if (backlight_sync_needed &&
 	    SDL_RectEmpty(&sdl_update_video_rect) &&
 	    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
-		/* Force an SDL present when only PMU backlight changed on an idle desktop. */
+		/* Force an SDL present when PMU backlight changed on an idle desktop. */
 		sdl_update_video_rect.x = 0;
 		sdl_update_video_rect.y = 0;
 		sdl_update_video_rect.w = host_surface->w;
@@ -2151,11 +2144,13 @@ static int present_sdl_video()
 
     // Copy the texture to the display
 #ifdef SHEEPSHAVER
-	if (backlight_mod != s_last_presented_backlight_mod) {
+	if (backlight_sync_needed) {
 		SDL_SetTextureColorMod(sdl_texture, backlight_mod, backlight_mod, backlight_mod);
 		if (sdl_cursor_texture)
 			SDL_SetTextureColorMod(sdl_cursor_texture, backlight_mod, backlight_mod, backlight_mod);
 		s_last_presented_backlight_mod = backlight_mod;
+		s_last_backlight_texture = sdl_texture;
+		s_last_backlight_cursor_texture = sdl_cursor_texture;
 	}
 #endif
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
