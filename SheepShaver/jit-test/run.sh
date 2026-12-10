@@ -5434,6 +5434,26 @@ TEST_ORDER+=(live_ca_addic_branch_fuse)
 T_dead_ca_oe_so_forward="3c608000 38800001 7ca32411 7cc42014 7ce102a6 7d0304d1 7d242615 7d4102a6 7d800400 3d600001 7d8b5dd7 7da102a6"
 TEST_ORDER+=(dead_ca_oe_so_forward)
 
+# #36 Item 10.6: Integer ALU/shift/div/CR micro-bloat sweep
+# divw/divw. cold-tail matrix: normal, /0 (pos/neg/INT_MIN), INT_MIN/-1, x/-1, hD==hA/hB/both
+T_int_sweep_divw_matrix="38600064 38800007 38a0fff9 38c00000 38e0ffff 3d008000 7d2323d6 7d432bd6 7d6333d6 7d8533d6 7da833d6 7dc83bd6 7de33bd6 7e053bd6 7e263bd6 3a40fffb 7e5233d6 3e608000 7e733bd7 3a800000 7e85a3d6 3aa0ffff 7ea8abd6 3ac0ffff 7ed6b3d6"
+TEST_ORDER+=(int_sweep_divw_matrix)
+# srawi/srawi./sraw/sraw. CCMP + dead-CA + aliasing + count>=32
+T_int_sweep_sraw_ccmp="3c608000 60630005 3880000f 7c650670 7dc102a6 7c660e71 7de102a6 3ce08000 7ce7fe70 7e0102a6 7c881670 7e2102a6 7c691e70 7d442014 3d608000 3980001f 7d6d6630 7e4102a6 39800020 7d736630 7e8102a6 3aa00021 3ac0fffe 7ed5ae31 7ee102a6 3b000005 7c79c630 7f442014"
+TEST_ORDER+=(int_sweep_sraw_ccmp)
+# CR logical ops (all 8 + crclr/crset + bit 0/31) + mcrf (CR0/CR7) + mtcrf (0/1/contig/non-contig)
+T_int_sweep_cr_ops="3c60a5c3 606396f0 7c6ff120 4c400a02 4c600b82 4c800982 4ca00842 4cc00902 4ce00a42 4d010342 4d200b42 4d4001c2 4d6109c2 4fe00242 4c1ff982 7c800026 4f800000 4c180000 7ca00026 3cc01234 60c65678 7cc00120 7cc01120 7ce00026 7cc3c120 7d000026 7cca5120 7d200026"
+TEST_ORDER+=(int_sweep_cr_ops)
+# mfxer/mtxer/mcrxr packed-word roundtrip + CNT/CMP preservation across CR0 and CR7
+T_int_sweep_xer_packed="3c60e000 6063ab55 7c6103a6 7c8102a6 7f800400 7ca102a6 7cc00026 3ce0a000 60e71234 7ce103a6 7c000400 7d0102a6 7d200026"
+TEST_ORDER+=(int_sweep_xer_packed)
+# rlwinm UBFX/UBFIZ/copy/wrap + ori/oris/xori/xoris logical-imm & fallback + eqv. EON
+T_int_sweep_rlwinm_imm_eqv="3c601234 60635678 5464003e 5465863e 5466053e 546715ba 5468263e 5469653f 608a0001 608b5a3c 648c8000 648d5a3c 688e00ff 688f5a3c 6c9000f0 6c915a3c 7c725a39"
+TEST_ORDER+=(int_sweep_rlwinm_imm_eqv)
+# stwcx. live-NZCV EQ-only fusion: success->bne, fail->bne, fail->blt (must NOT branch!)
+T_int_sweep_stwcx_nzcv="38600200 38801234 38a00000 38c00000 38e00000 90810200 7d011828 39205678 7d21192d 40820008 38a00001 7d21192d 40820008 38c00bad 7d21192d 41800008 38e0600d"
+TEST_ORDER+=(int_sweep_stwcx_nzcv)
+
 string_oracle_expected() {
     case "$1" in
         string_stswi_lswi_nb7)

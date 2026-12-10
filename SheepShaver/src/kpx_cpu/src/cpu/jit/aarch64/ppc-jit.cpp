@@ -7671,6 +7671,28 @@ static void emit_and_imm32(int wd, int wn, uint32_t mask, int scratch) {
 	}
 }
 
+/* ORR Wd, Wn, #imm -- 1-insn ARM64 logical immediate when encodable, else MOV+ORR. */
+static void emit_orr_imm32(int wd, int wn, uint32_t imm, int scratch) {
+	uint32_t enc;
+	if (a64_encode_logical_imm(imm, false, &enc)) {
+		emit32(0x32000000u | enc | ((uint32_t)wn << 5) | (uint32_t)wd); /* ORR Wd, Wn, #imm */
+	} else {
+		emit_load_imm32(scratch, (int32_t)imm);
+		emit32(0x2A000000u | ((uint32_t)scratch << 16) | ((uint32_t)wn << 5) | (uint32_t)wd); /* ORR Wd, Wn, Wscratch */
+	}
+}
+
+/* EOR Wd, Wn, #imm -- 1-insn ARM64 logical immediate when encodable, else MOV+EOR. */
+static void emit_eor_imm32(int wd, int wn, uint32_t imm, int scratch) {
+	uint32_t enc;
+	if (a64_encode_logical_imm(imm, false, &enc)) {
+		emit32(0x52000000u | enc | ((uint32_t)wn << 5) | (uint32_t)wd); /* EOR Wd, Wn, #imm */
+	} else {
+		emit_load_imm32(scratch, (int32_t)imm);
+		emit32(0x4A000000u | ((uint32_t)scratch << 16) | ((uint32_t)wn << 5) | (uint32_t)wd); /* EOR Wd, Wn, Wscratch */
+	}
+}
+
 /* Flag-setting ANDS Wd, Wn, #mask (sets N/Z from result, C=0, V=0).
  * Used by andi./andis. so CR0 update needs no trailing CMP Wn, #0. */
 static void emit_ands_imm32(int wd, int wn, uint32_t mask, int scratch) {
@@ -7806,7 +7828,8 @@ enum JitNzcvKind {
 	JIT_NZCV_NONE = 0,
 	JIT_NZCV_SIGNED_CMP,
 	JIT_NZCV_UNSIGNED_CMP,
-	JIT_NZCV_RESULT_NZ
+	JIT_NZCV_RESULT_NZ,
+	JIT_NZCV_EQ_ONLY
 };
 static JitNzcvKind s_live_nzcv_kind = JIT_NZCV_NONE;
 static uint32_t s_live_nzcv_crd = 0;
@@ -7891,9 +7914,62 @@ static inline int jit_live_nzcv_branch_cond(uint32_t bi) {
 		case 2: return 0x0; /* EQ (Z == 1) */
 		default: return -1; /* GT/LE depend on V; SO not in NZCV */
 		}
+	case JIT_NZCV_EQ_ONLY:
+		return ((bi & 3u) == 2u) ? 0x0 /* EQ (Z == 1) */ : -1;
 	default:
 		return -1;
 	}
+}
+
+/* Per-block out-of-line cold tail queue for divw (rB == 0 or INT_MIN / -1).
+ * Emitted in compile_block() AFTER emit_xl_cold_tails() so XLATE TBZ imm14
+ * reach is never widened. Pure PC-relative intra-block branches keep every
+ * block compatible with jit_content_reuse. */
+struct DivwColdEntry {
+	uint32_t *br_cold;    /* B.LS placeholder in hot body */
+	uint32_t *after_sdiv; /* resume address immediately after SDIV */
+	int hA;
+	int hD;
+};
+static constexpr int DIVW_COLD_MAX = 256;
+static DivwColdEntry s_divw_cold[DIVW_COLD_MAX];
+static int s_divw_cold_count = 0;
+static bool s_divw_cold_enabled = false;
+static inline size_t divw_cold_pending_bytes(void) {
+	return (size_t)s_divw_cold_count * 20u; /* 5 insns per entry */
+}
+struct DivwColdScope {
+	bool prev_enabled;
+	int prev_count;
+	DivwColdScope() : prev_enabled(s_divw_cold_enabled), prev_count(s_divw_cold_count) {
+		s_divw_cold_count = 0;
+		s_divw_cold_enabled = true;
+	}
+	~DivwColdScope() {
+		s_divw_cold_count = prev_count;
+		s_divw_cold_enabled = prev_enabled;
+	}
+};
+static void emit_divw_cold_body(int hA, int hD) {
+	/* Entered with W0 = rB + 1 in {0 (rB==-1), 1 (rB==0)} and hA untouched.
+	 * NEGS sets V=1 iff rA == INT_MIN; CCMP compares W0 vs 0 when VC, else
+	 * forces NZCV=#2 (Z=0 -> NE). Thus EQ holds iff (rB==-1 && rA!=INT_MIN). */
+	emit32(0x6B0003E0u | ((uint32_t)hA << 16) | RTMP1);                              /* NEGS W1, W(hA) */
+	emit32(0x131F7C00u | ((uint32_t)hA << 5) | RTMP2);                               /* ASR W2, W(hA), #31 */
+	emit32(0x7A407802u | ((uint32_t)RTMP0 << 5));                                    /* CCMP W0, #0, #2, VC */
+	emit32(0x1A800000u | (RTMP2 << 16) | (0x0u << 12) | (RTMP1 << 5) | (uint32_t)hD);/* CSEL W(hD), W1, W2, EQ */
+}
+static void emit_divw_cold_tails(void) {
+	for (int i = 0; i < s_divw_cold_count; ++i) {
+		const DivwColdEntry &e = s_divw_cold[i];
+		uint32_t *cold = jit_code_ptr;
+		const int32_t br_off = (int32_t)((uint8_t *)cold - (uint8_t *)e.br_cold);
+		*e.br_cold = 0x54000009u | (((uint32_t)(br_off >> 2) & 0x7FFFFu) << 5);      /* B.LS cold */
+		emit_divw_cold_body(e.hA, e.hD);
+		const int32_t ret_off = (int32_t)((uint8_t *)e.after_sdiv - (uint8_t *)jit_code_ptr);
+		emit32(0x14000000u | ((uint32_t)(ret_off >> 2) & 0x03FFFFFFu));              /* B after_sdiv */
+	}
+	s_divw_cold_count = 0;
 }
 
 /* Classify whether a PPC instruction is a guaranteed-native, non-faulting,
@@ -8598,10 +8674,10 @@ static inline void emit_adds_imm32(int rd, int rn, int32_t simm) {
 static void emit_set_xer_ca(int val) {
 	if (val) {
 		emit_load_imm32(RTMP0, 1);
+		emit32(0x39000000u | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB W0 */
 	} else {
-		a64_movz(RTMP0, 0, 0);
+		emit32(0x3900001Fu | (PPCR_XER_CA << 10) | (RSTATE << 5));         /* STRB WZR */
 	}
-	emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB */
 }
 
 /* Write ARM64 overflow flag (from the last ADDS/SUBS) into XER.OV and
@@ -15762,8 +15838,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (rd == 0 && ra == 0 && uimm == 0) return true; /* NOP */
 		int hS = ra_load(rd); int hA = ra_store(ra); /* load before store: rd may == ra */
 		if (uimm) {
-			emit_load_imm32(RTMP0, (int32_t)(uint32_t)uimm);
-			emit32(0x2A000000 | (RTMP0 << 16) | (hS << 5) | hA); /* ORR */
+			emit_orr_imm32(hA, hS, (uint32_t)uimm, RTMP0);
 		} else if (hS != hA) {
 			a64_mov_reg(hA, hS);
 		}
@@ -15775,8 +15850,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
 		if (uimm) {
-			emit_load_imm32(RTMP0, (int32_t)((uint32_t)uimm << 16));
-			emit32(0x2A000000 | (RTMP0 << 16) | (hS << 5) | hA);
+			emit_orr_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
 		} else if (hS != hA) {
 			a64_mov_reg(hA, hS);
 		}
@@ -15788,8 +15862,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
 		if (uimm) {
-			emit_load_imm32(RTMP0, (int32_t)(uint32_t)uimm);
-			emit32(0x4A000000 | (RTMP0 << 16) | (hS << 5) | hA); /* EOR */
+			emit_eor_imm32(hA, hS, (uint32_t)uimm, RTMP0);
 		} else if (hS != hA) {
 			a64_mov_reg(hA, hS);
 		}
@@ -15801,8 +15874,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		ra = PPC_RA(op); rd = PPC_RS(op); uimm = PPC_UIMM(op);
 		int hS = ra_load(rd); int hA = ra_store(ra);
 		if (uimm) {
-			emit_load_imm32(RTMP0, (int32_t)((uint32_t)uimm << 16));
-			emit32(0x4A000000 | (RTMP0 << 16) | (hS << 5) | hA);
+			emit_eor_imm32(hA, hS, (uint32_t)uimm << 16, RTMP0);
 		} else if (hS != hA) {
 			a64_mov_reg(hA, hS);
 		}
@@ -15967,35 +16039,33 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{
 			/* PPC divw: if rB==0 or (rA==0x80000000 && rB==-1) the result is
 			 * architecturally undefined; the reference interpreter returns
-			 * (int32)rA >> 31 (all sign bits). Otherwise rA / rB. ARM SDIV
-			 * alone gives 0 for div-by-0 and 0x80000000 for MIN/-1, which
-			 * disagree with the interpreter, so both cases are guarded here.
+			 * (int32)rA >> 31 (all sign bits). Otherwise rA / rB.
 			 *
-			 * Uses RA for GPR reads/write; RTMP0-3 for scratch. */
+			 * 4-insn hot path (zero post-SDIV CSEL stalls, single not-taken branch):
+			 *   ADD W0, W(hB), #1        ; 0 if rB==-1, 1 if rB==0
+			 *   CMP W0, #1               ; unsigned <= 1 iff rB in {-1, 0}
+			 *   B.LS cold_divw           ; out-of-line fixup (hA still untouched!)
+			 *   SDIV W(hD), W(hA), W(hB) ; exact quotient for all other rB */
 			int hA = ra_load(ra); int hB = ra_load(rb);
-			/* Allocate hD up front, BEFORE any flag-setting. ra_store can trigger RA
-			 * eviction; if lazy CR0 is ever made truly lazy, an eviction here would
-			 * emit CMP+CSET and clobber NZCV + RTMP0-2 — which the CMP/CSEL below
-			 * depend on. Hoisting removes that latent hazard (adversarial-review item,
-			 * 2026-06-07). hA/hB stay live until the EOR/MVN; hD aliasing rA/rB is safe
-			 * because the final CSEL (hD's only write) is after the last hA/hB read. */
 			int hD = ra_store(rd);
-			emit32(0x1AC00C00 | (hB << 16) | (hA << 5) | RTMP2); /* SDIV W2,W(hA),W(hB) */
-			/* fallback = (int32)rA >> 31  → ASR W3, W(hA), #31 */
-			emit32(0x13000000 | (31 << 16) | (0x1F << 10) | (hA << 5) | RTMP3);
-			/* special if rB==0:  CMP W(hB),#0 ; CSEL W2 = (EQ) ? W3 : W2 */
-			emit32(0x7100001F | (hB << 5));                            /* CMP W(hB), #0 */
-			emit32(0x1A800000 | (RTMP2 << 16) | (RTMP3 << 5) | RTMP2); /* CSEL W2,W3,W2,EQ */
-			/* special if MIN/-1: detect via (rA ^ 0x80000000) | (~rB) == 0. */
-			emit_load_imm32(RTMP0, (int32_t)0x80000000);
-			emit32(0x4A000000 | (RTMP0 << 16) | (hA << 5) | RTMP0);   /* EOR W0,W(hA),W0 */
-			emit32(0x2A2003E0 | (hB << 16) | RTMP1);                  /* MVN W1, W(hB) */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR W0,W0,W1 */
-			emit32(0x7100001F | (RTMP0 << 5));                         /* CMP W0, #0 */
-			/* Write the result directly into hD via the final CSEL — eliminates the
-			 * trailing MOV (P0f-style) on the recurrence critical path. hD allocated
-			 * above (before flag-setting) so no allocator call sits between CMP and CSEL. */
-			emit32(0x1A800000 | (RTMP2 << 16) | (RTMP3 << 5) | hD); /* CSEL W(hD),W3,W2,EQ */
+			emit32(0x11000400u | ((uint32_t)hB << 5) | RTMP0); /* ADD W0, W(hB), #1 */
+			emit32(0x7100041Fu | (RTMP0 << 5));                /* CMP W0, #1 */
+			uint32_t *br_cold = jit_code_ptr;
+			emit32(0);                                         /* B.LS cold_divw */
+			emit32(0x1AC00C00u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* SDIV */
+			if (s_divw_cold_enabled && s_divw_cold_count < DIVW_COLD_MAX) {
+				s_divw_cold[s_divw_cold_count++] = { br_cold, jit_code_ptr, hA, hD };
+			} else {
+				uint32_t *br_done = jit_code_ptr;
+				emit32(0);                                     /* B done */
+				uint32_t *cold = jit_code_ptr;
+				const int32_t cold_off = (int32_t)((uint8_t *)cold - (uint8_t *)br_cold);
+				*br_cold = 0x54000009u | (((uint32_t)(cold_off >> 2) & 0x7FFFFu) << 5); /* B.LS */
+				emit_divw_cold_body(hA, hD);
+				uint32_t *done = jit_code_ptr;
+				const int32_t done_off = (int32_t)((uint8_t *)done - (uint8_t *)br_done);
+				*br_done = 0x14000000u | ((uint32_t)(done_off >> 2) & 0x03FFFFFFu); /* B */
+			}
 			if (op & 1) lazy_update_cr0(hD);
 			return true;
 		}
@@ -16008,22 +16078,41 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 144: /* mtcrf CRM,rS */
 		{
 			uint32_t crm = (op >> 12) & 0xFF;
+			if (crm == 0)
+				return true;
 			int hS = ra_load(PPC_RS(op));
 			if (crm == 0xFF) {
 				/* Move entire CR */
 				a64_str_w_imm(hS, RSTATE, PPCR_CR);
 			} else {
 				/* Selective CR field update */
-				uint32_t mask = 0;
-				for (int i = 0; i < 8; i++)
-					if (crm & (0x80 >> i)) mask |= (0xF0000000U >> (i * 4));
 				lazy_flush_cr0();
 				a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-				emit_load_imm32(RTMP2, (int32_t)~mask);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND clear */
-				emit_load_imm32(RTMP2, (int32_t)mask);
-				emit32(0x0A000000 | (RTMP2 << 16) | (hS << 5) | RTMP0);    /* AND source */
-				emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1); /* ORR */
+				/* Fast path for a single contiguous run of CR fields (covers all
+				 * single-field mtocrf and contiguous multi-field masks): UBFX+BFI (3-4 insns). */
+				uint32_t lo_f = (uint32_t)__builtin_ctz(crm);
+				uint32_t shifted = crm >> lo_f;
+				if ((shifted & (shifted + 1u)) == 0) {
+					uint32_t nf = (uint32_t)__builtin_popcount(crm);
+					uint32_t lsb = lo_f * 4u;
+					uint32_t width = nf * 4u;
+					if (lsb == 0) {
+						/* BFXIL W1, W(hS), #0, #width */
+						emit32(0x33000000u | ((width - 1u) << 10) | ((uint32_t)hS << 5) | RTMP1);
+					} else {
+						/* UBFX W0, W(hS), #lsb, #width; BFI W1, W0, #lsb, #width */
+						emit32(0x53000000u | (lsb << 16) | ((lsb + width - 1u) << 10) | ((uint32_t)hS << 5) | RTMP0);
+						emit32(0x33000000u | (((32u - lsb) & 31u) << 16) | ((width - 1u) << 10) | (RTMP0 << 5) | RTMP1);
+					}
+				} else {
+					/* General non-contiguous mask: CR ^= (CR ^ rS) & mask (loads mask once). */
+					uint32_t mask = 0;
+					for (int i = 0; i < 8; i++)
+						if (crm & (0x80 >> i)) mask |= (0xF0000000U >> (i * 4));
+					emit32(0x4A000000u | ((uint32_t)hS << 16) | (RTMP1 << 5) | RTMP0); /* EOR W0, W1, W(hS) */
+					emit_and_imm32(RTMP0, RTMP0, mask, RTMP2);                         /* AND W0, W0, #mask */
+					emit32(0x4A000000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);        /* EOR W1, W1, W0 */
+				}
 				a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
 			}
 			return true;
@@ -16046,25 +16135,22 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_ldr_w_imm(hD, RSTATE, PPCR_VRSAVE);
 				return true;
 			}
-			if (spr == 1) { /* XER — pack {so,ov,ca,compare_byte,byte_count} into PPC format */
-				a64_movz(RTMP0, 0, 0);
-				emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 31); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 30); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
-				emit_load_imm32(RTMP2, 29); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				emit32(0x39400000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
-				emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
-				/* #3249: XER[16-23] = compare byte << 8 (LDRB; ORR RTMP0, RTMP0, RTMP1, LSL #8),
-				 * matching powerpc_xer_register::get(). */
-				emit32(0x39400000 | (PPCR_XER_CMP << 10) | (RSTATE << 5) | RTMP1);
-				emit32(0x2A000000 | (8 << 10) | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);
+			if (spr == 1) { /* XER -- pack {so,ov,ca,compare_byte,byte_count} into PPC format */
+				static_assert(PPCR_XER_SO % 4 == 0 &&
+				              PPCR_XER_OV == PPCR_XER_SO + 1 &&
+				              PPCR_XER_CA == PPCR_XER_SO + 2 &&
+				              PPCR_XER_CNT == PPCR_XER_SO + 3,
+				              "XER bytes must be packed little-endian {SO,OV,CA,CNT}");
+				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_XER_SO);                             /* W0 = {CNT,CA,OV,SO} */
+				emit32(0x39400000u | (PPCR_XER_CMP << 10) | (RSTATE << 5) | RTMP1);    /* LDRB W1, XER_CMP (#3249) */
+				emit32(0x53187C00u | (RTMP0 << 5) | RTMP2);                            /* LSR W2, W0, #24 (CNT) */
+				emit32(0x2A000000u | (8u << 10) | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2);  /* ORR W2, W2, W1, LSL #8 */
+				emit32(0x2A000000u | (31u << 10) | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* ORR W2, W2, W0, LSL #31 (SO) */
+				emit32(0x53000000u | (8u << 16) | (8u << 10) | (RTMP0 << 5) | RTMP1);     /* UBFX W1, W0, #8, #1 (OV) */
+				emit32(0x2A000000u | (30u << 10) | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2); /* ORR W2, W2, W1, LSL #30 */
+				emit32(0x53000000u | (16u << 16) | (16u << 10) | (RTMP0 << 5) | RTMP1);   /* UBFX W1, W0, #16, #1 (CA) */
 				int hD = ra_store(rd);
-				a64_mov_reg(hD, RTMP0);
+				emit32(0x2A000000u | (29u << 10) | (RTMP1 << 16) | (RTMP2 << 5) | (uint32_t)hD); /* ORR hD, W2, W1, LSL #29 */
 				return true;
 			}
 			/* #2927 WP5 C2: SRR0/SRR1 and SPRG0-3 reads are plain field loads in
@@ -16097,28 +16183,18 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				a64_str_w_imm(hS, RSTATE, PPCR_VRSAVE);
 				return true;
 			}
-			if (spr == 1) { /* XER — unpack PPC format into {so,ov,ca,byte_count} */
-				/* SO = bit 31 */
-				a64_mov_reg(RTMP1, hS);
-				emit_load_imm32(RTMP2, 31); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP1);
-				/* OV = bit 30 */
-				a64_mov_reg(RTMP1, hS);
-				emit_load_imm32(RTMP2, 30); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1);
-				/* CA = bit 29 */
-				a64_mov_reg(RTMP1, hS);
-				emit_load_imm32(RTMP2, 29); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-				emit32(0x12000000 | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);
-				/* byte_count = bits 6:0 */
-				emit_load_imm32(RTMP2, 0x7F); emit32(0x0A000000 | (RTMP2 << 16) | (hS << 5) | RTMP1);
-				emit32(0x39000000 | (PPCR_XER_CNT << 10) | (RSTATE << 5) | RTMP1);
-				/* #3249: compare byte = bits 15:8 (UBFX RTMP1, hS, #8, #8; STRB), as
-				 * powerpc_xer_register::set() keeps it; other reserved bits are dropped there too. */
-				emit32(0x53000000 | (8 << 16) | (15 << 10) | (hS << 5) | RTMP1);
-				emit32(0x39000000 | (PPCR_XER_CMP << 10) | (RSTATE << 5) | RTMP1);
+			if (spr == 1) { /* XER -- unpack PPC format into {so,ov,ca,byte_count} + compare_byte */
+				emit32(0x531F7C00u | ((uint32_t)hS << 5) | RTMP0);                            /* LSR W0, hS, #31 (SO) */
+				emit32(0x53000000u | (30u << 16) | (30u << 10) | ((uint32_t)hS << 5) | RTMP1);/* UBFX W1, hS, #30, #1 (OV) */
+				emit32(0x2A000000u | (8u << 10) | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);      /* ORR W0, W0, W1, LSL #8 */
+				emit32(0x53000000u | (29u << 16) | (29u << 10) | ((uint32_t)hS << 5) | RTMP1);/* UBFX W1, hS, #29, #1 (CA) */
+				emit32(0x2A000000u | (16u << 10) | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);     /* ORR W0, W0, W1, LSL #16 */
+				emit_and_imm32(RTMP1, hS, 0x7Fu, RTMP2);                                      /* AND W1, hS, #0x7F (CNT) */
+				emit32(0x2A000000u | (24u << 10) | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);     /* ORR W0, W0, W1, LSL #24 */
+				a64_str_w_imm(RTMP0, RSTATE, PPCR_XER_SO);                                    /* STR {CNT,CA,OV,SO} */
+				/* #3249: compare byte = bits 15:8 (UBFX RTMP1, hS, #8, #8; STRB). */
+				emit32(0x53000000u | (8u << 16) | (15u << 10) | ((uint32_t)hS << 5) | RTMP1);
+				emit32(0x39000000u | (PPCR_XER_CMP << 10) | (RSTATE << 5) | RTMP1);
 				return true;
 			}
 			/* #2927 WP5 C2: SPRG0-3 writes are a bare field store in execute_mtspr with no
@@ -16145,30 +16221,26 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			uint32_t sh = (op >> 11) & 0x1F;
 			uint32_t rs = PPC_RS(op);
 			int hS = ra_load(rs);
+			int hA = ra_store(ra);
 			if (sh == 0) {
-				int hA = ra_store(ra);
 				if (hA != hS) a64_mov_reg(hA, hS);
-				emit_set_xer_ca(0);
+				if (!s_dead_xer_ca)
+					emit_set_xer_ca(0);
+			} else if (s_dead_xer_ca) {
+				/* XER[CA] proven dead -> single ASR instruction! */
+				emit32(0x13000000u | (sh << 16) | (0x1Fu << 10) | ((uint32_t)hS << 5) | (uint32_t)hA);
 			} else {
-				/* CA = (rS < 0) && ((rS & ((1<<sh)-1)) != 0) */
-				a64_mov_reg(RTMP1, hS); /* RTMP1 = original rS for CA */
-				int hA = ra_store(ra);
-				/* ASR Wd, Wn, #sh */
-				emit32(0x13000000 | (sh << 16) | (0x1F << 10) | (hS << 5) | hA);
-				/* Compute CA: CA = (rS < 0) && (shifted-out bits nonzero) */
-				uint32_t mask = (1u << sh) - 1;
-				emit_load_imm32(RTMP2, (int32_t)mask);
-				emit32(0x6A000000 | (RTMP2 << 16) | (RTMP1 << 5) | 0x1F); /* TST Wn, mask */
-				a64_movz(RTMP0, 0, 0);
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x1A800000 | (RTMP0 << 16) | (0x1 << 12) | (RTMP2 << 5) | RTMP0); /* CSEL RTMP0 = 1 if shifted-out bits nonzero (NE), else 0 */
-				/* Extract sign bit of original rS */
-				emit32(0x13010000 | (31 << 10) | (RTMP1 << 5) | RTMP1 | (31 << 16)); /* UBFX #31,#1 */
-				/* CA = shifted_out_nonzero & negative */
-				emit32(0x0A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* AND */
-				emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* Write CA to XER.CA byte */
+				/* CA = (rS < 0) && ((rS & ((1<<sh)-1)) != 0).
+				 * ((1u << sh) - 1u) for sh in 1..31 is always a 1-insn ARM64 logical imm.
+				 * TST + CCMP read hS before ASR writes hA (safe when hA == hS);
+				 * ASR preserves NZCV for CSET+STRB (5 insns total). */
+				emit_ands_imm32(31 /* WZR */, hS, (1u << sh) - 1u, RTMP2);      /* TST W(hS), #mask */
+				emit32(0x7A401800u | ((uint32_t)hS << 5));                       /* CCMP W(hS), #0, #0, NE */
+				emit32(0x13000000u | (sh << 16) | (0x1Fu << 10) | ((uint32_t)hS << 5) | (uint32_t)hA); /* ASR */
+				emit32(0x1A9F57E0u | RTMP0);                                     /* CSET W0, MI */
+				emit32(0x39000000u | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0); /* STRB CA */
 			}
-			if (op & 1) { int hA2 = ra_load(ra); lazy_update_cr0(hA2); }
+			if (op & 1) lazy_update_cr0(hA);
 			return true;
 		}
 		case 24: /* slw rA,rS,rB (shift left word) */
@@ -16224,17 +16296,18 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			uint32_t rs = PPC_RS(op);
 			int hS = ra_load(rs);
 			int hB = ra_load(rb);
-			emit32(0x93407C00 | (hS << 5) | RTMP2); /* SXTW X2, W(hS) */
-			emit32(0x9AC02800 | (hB << 16) | (RTMP2 << 5) | RTMP0); /* ASRV X0, X2, X(hB) */
-			emit32(0x9AC02000 | (hB << 16) | (RTMP0 << 5) | RTMP1); /* LSLV X1, X0, X(hB) */
-			emit32(0xEB00001F | (RTMP2 << 16) | (RTMP1 << 5)); /* CMP X1, X2 */
-			emit32(0x1A9F07E0 | (0x0 << 12) | RTMP1); /* CSET W1, NE (inv cond = EQ) */
-			emit32(0x53007C00 | (31 << 16) | (RTMP2 << 5) | RTMP2); /* LSR W2, W2, #31: sign */
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND W1, W1, W2 */
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* STRB CA */
+			emit32(0x93407C00u | ((uint32_t)hS << 5) | RTMP2);                    /* SXTW X2, W(hS) */
+			emit32(0x9AC02800u | ((uint32_t)hB << 16) | (RTMP2 << 5) | RTMP0);    /* ASRV X0, X2, X(hB) */
+			if (!s_dead_xer_ca) {
+				emit32(0x9AC02000u | ((uint32_t)hB << 16) | (RTMP0 << 5) | RTMP1);/* LSLV X1, X0, X(hB) */
+				emit32(0xEB00001Fu | (RTMP2 << 16) | (RTMP1 << 5));               /* CMP X1, X2 */
+				emit32(0x7A401800u | (RTMP2 << 5));                               /* CCMP W2, #0, #0, NE */
+				emit32(0x1A9F57E0u | RTMP1);                                      /* CSET W1, MI */
+				emit32(0x39000000u | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1);/* STRB CA */
+			}
 			int hA = ra_store(ra);
-			emit32(0x2A0003E0 | (RTMP0 << 16) | hA); /* MOV W(hA), W0: low word, zero-extended */
-			if (op & 1) { int hA2 = ra_load(ra); lazy_update_cr0(hA2); }
+			emit32(0x2A0003E0u | (RTMP0 << 16) | (uint32_t)hA); /* MOV W(hA), W0: low word, zero-extended */
+			if (op & 1) lazy_update_cr0(hA);
 			return true;
 		}
 
@@ -16538,8 +16611,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 284: /* eqv rA,rS,rB (XNOR) */
 		{	int hS = ra_load(PPC_RS(op)); int hB = ra_load(rb); int hA = ra_store(ra);
-			emit32(0x4A000000 | (hB << 16) | (hS << 5) | RTMP0); /* EOR W0,W(hS),W(hB) */
-			emit32(0x2A2003E0 | (RTMP0 << 16) | hA); /* MVN W(hA),W0 = XNOR */
+			emit32(0x4A200000u | ((uint32_t)hB << 16) | ((uint32_t)hS << 5) | (uint32_t)hA); /* EON W(hA),W(hS),W(hB) */
 			if (op & 1) lazy_update_cr0(hA);
 			return true;
 		}
@@ -16891,32 +16963,23 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 598:  /* sync  — synchronize */
 		case 854:  /* eieio — enforce in-order execution of I/O */
 			return true;
-		case 512: /* mcrxr crD — move XER[SO,OV,CA] to CR field, clear XER flags */
+		case 512: /* mcrxr crD -- move XER[SO,OV,CA] to CR field, clear XER flags */
 		{
-			uint32_t crd_f = (op >> 23) & 0x7;
-			/* Build nibble: bit3=SO, bit2=OV, bit1=CA, bit0=0 */
-			emit32(0x39400000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0); /* LDRB so */
-			emit_load_imm32(RTMP1, 3); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #3 */
-			emit32(0x39400000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP1); /* LDRB ov */
-			emit_load_imm32(RTMP2, 2); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #2 */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
-			emit32(0x39400000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP1); /* LDRB ca */
-			emit_load_imm32(RTMP2, 1); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL #1 */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* OR */
-			/* RTMP0 = {SO,OV,CA,0} nibble. Insert into CR field */
-			uint32_t dst_sh = (7 - crd_f) * 4;
-			if (dst_sh) { emit_load_imm32(RTMP1, dst_sh); emit32(0x1AC02000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); }
+			uint32_t crd_f = (op >> 23) & 0x7u;
+			uint32_t dst_sh = (7u - crd_f) * 4u;
 			lazy_flush_cr0();
+			/* Packed little-endian load {CNT, CA, OV, SO}; clear SO/OV/CA while preserving CNT & CMP. */
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_XER_SO);
+			emit32(0x53000000u | (((32u - 3u) & 31u) << 16) | (0u << 10) | (RTMP0 << 5) | RTMP2); /* UBFIZ W2, W0, #3, #1 (SO<<3) */
+			emit32(0x53000000u | (8u << 16) | (8u << 10) | (RTMP0 << 5) | RTMP1);                 /* UBFX W1, W0, #8, #1 (OV) */
+			emit32(0x2A000000u | (2u << 10) | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2);              /* ORR W2, W2, W1, LSL #2 */
+			emit32(0x53000000u | (16u << 16) | (16u << 10) | (RTMP0 << 5) | RTMP1);               /* UBFX W1, W0, #16, #1 (CA) */
+			emit32(0x2A000000u | (1u << 10) | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2);              /* ORR W2, W2, W1, LSL #1 */
+			emit_and_imm32(RTMP0, RTMP0, 0xFF000000u, RTMP1);                                     /* keep CNT, clear SO/OV/CA */
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_XER_SO);
 			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR);
-			emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
-			emit32(0x2A000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP1);
+			emit32(0x33000000u | (((32u - dst_sh) & 31u) << 16) | (3u << 10) | (RTMP2 << 5) | RTMP1); /* BFI W1, W2, #dst_sh, #4 */
 			a64_str_w_imm(RTMP1, RSTATE, PPCR_CR);
-			/* Clear XER SO/OV/CA */
-			a64_movz(RTMP0, 0, 0);
-			emit32(0x39000000 | (PPCR_XER_SO << 10) | (RSTATE << 5) | RTMP0);
-			emit32(0x39000000 | (PPCR_XER_OV << 10) | (RSTATE << 5) | RTMP0);
-			emit32(0x39000000 | (PPCR_XER_CA << 10) | (RSTATE << 5) | RTMP0);
 			return true;
 		}
 		case 20: /* lwarx rD,rA,rB — load word and reserve (P3a).
@@ -16981,10 +17044,16 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit_read_xer_so(RTMP1);                                  /* LDRB W1,[RSTATE,#XER_SO] */
 			emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP3); /* ADD W3,W1,W2 LSL #1 */
 			lazy_flush_cr0();  /* lazy CR0 is eager in practice, but be explicit before a direct CR write */
+			/* Set Z=1 iff success (RTMP2==1) before the flag-preserving CR RMW so
+			 * `lwarx; ...; stwcx.; bne-` fuses via JIT_NZCV_EQ_ONLY without reloading PPCR_CR. */
+			emit32(0x7100041Fu | (RTMP2 << 5));                       /* CMP W2, #1 */
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 			emit32(0x33000000 | (4 << 16) | (3 << 10) | (RTMP3 << 5) | RTMP0); /* BFI W0,W3,#28,#4 */
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 			lazy_cr0_valid = false;
+			s_live_nzcv_kind = JIT_NZCV_EQ_ONLY;
+			s_live_nzcv_crd = 0;
+			s_live_nzcv_code_ptr = jit_code_ptr;
 			return true;
 		}
 
@@ -17520,21 +17589,28 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		uint32_t me = (op >> 1) & 0x1F;
 		int hS = ra_load(rs);
 		int hA = ra_store(ra);
-		/* Single-instruction fast paths for the two most common rlwinm forms
-		 * (hot in array-index / shift code — e.g. 4× slwi in the 0x1ed6e310
-		 * matrix block). Both replace the general EXTR(rotate)+AND(mask) pair
-		 * with one ARM64 UBFM. Conditions are exact: the (SH,MB,ME) triple fully
-		 * determines the op, so no false positives.
-		 *   slwi rA,rS,n : sh∈[1,31], mb==0,      me==31-sh  ->  LSL Wd,Wn,#sh
-		 *   srwi rA,rS,n : sh∈[1,31], me==31,     mb==32-sh  ->  LSR Wd,Wn,#(mb) */
-		if (sh >= 1 && sh <= 31 && mb == 0 && me == 31 - sh) {
-			uint32_t immr = (32 - sh) & 0x1F, imms = 31 - sh;
-			emit32(0x53000000 | (immr << 16) | (imms << 10) | (hS << 5) | hA); /* LSL Wd,Wn,#sh */
+		/* Single-instruction ARM64 UBFM fast paths for non-wrapping rlwinm forms:
+		 *  - Pure copy: sh==0 && mb==0 && me==31 -> MOV (0 insns if hA==hS)
+		 *  - UBFX (covers extrwi, srwi, clrlwi): me==31 and ((32-sh)&31) + (32-mb) <= 32
+		 *  - UBFIZ (covers slwi and masked-slwi): sh in [1,31], mb<=me, me==31-sh */
+		if (sh == 0 && mb == 0 && me == 31) {
+			if (hA != hS) a64_mov_reg(hA, hS);
 			if (op & 1) lazy_update_cr0(hA);
 			return true;
 		}
-		if (sh >= 1 && sh <= 31 && me == 31 && mb == 32 - sh) {
-			emit32(0x53000000 | (mb << 16) | (31 << 10) | (hS << 5) | hA); /* LSR Wd,Wn,#(32-sh) */
+		if (me == 31) {
+			uint32_t lsb = (32u - sh) & 31u;
+			uint32_t width = 32u - mb;
+			if (lsb + width <= 32u) {
+				emit32(0x53000000u | (lsb << 16) | ((lsb + width - 1u) << 10) | ((uint32_t)hS << 5) | (uint32_t)hA); /* UBFX */
+				if (op & 1) lazy_update_cr0(hA);
+				return true;
+			}
+		}
+		if (sh >= 1 && sh <= 31 && mb <= me && me == 31u - sh) {
+			uint32_t immr = 32u - sh;
+			uint32_t imms = me - mb;
+			emit32(0x53000000u | (immr << 16) | (imms << 10) | ((uint32_t)hS << 5) | (uint32_t)hA); /* UBFIZ / LSL */
 			if (op & 1) lazy_update_cr0(hA);
 			return true;
 		}
@@ -18319,26 +18395,17 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		           * flushes it, leaving stale JIT blocks for overwritten code. */
 			return false;
 
-		case 0: /* mcrf crfD,crfS — copy CR field */
+		case 0: /* mcrf crfD,crfS -- copy CR field (4 insns via UBFX+BFI) */
 		{
-			uint32_t crfD = (op >> 23) & 0x7;
-			uint32_t crfS = (op >> 18) & 0x7;
+			uint32_t crfD = (op >> 23) & 0x7u;
+			uint32_t crfS = (op >> 18) & 0x7u;
 			if (crfD == crfS) return true; /* NOP */
 			lazy_flush_cr0();
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			uint32_t src_sh = (7 - crfS) * 4;
-			uint32_t dst_sh = (7 - crfD) * 4;
-			/* Extract source field */
-			a64_mov_reg(RTMP1, RTMP0);
-			if (src_sh) { emit_load_imm32(RTMP2, src_sh); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSR */ }
-			emit_load_imm32(RTMP2, 0xF);
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
-			/* Shift to destination position */
-			if (dst_sh) { emit_load_imm32(RTMP2, dst_sh); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL */ }
-			/* Clear destination field and OR in new value */
-			emit_load_imm32(RTMP2, ~(0xFU << dst_sh));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND clear dest */
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR merge */
+			uint32_t src_sh = (7u - crfS) * 4u;
+			uint32_t dst_sh = (7u - crfD) * 4u;
+			emit32(0x53000000u | (src_sh << 16) | ((src_sh + 3u) << 10) | (RTMP0 << 5) | RTMP1);     /* UBFX W1, W0, #src_sh, #4 */
+			emit32(0x33000000u | (((32u - dst_sh) & 31u) << 16) | (3u << 10) | (RTMP1 << 5) | RTMP0); /* BFI W0, W1, #dst_sh, #4 */
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 			return true;
 		}
@@ -18353,69 +18420,51 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 417: /* crorc  crbD,crbA,crbB */
 		case 225: /* crnand crbD,crbA,crbB */
 		{
-			uint32_t crbD = (op >> 21) & 0x1F;
-			uint32_t crbA = (op >> 16) & 0x1F;
-			uint32_t crbB = (op >> 11) & 0x1F;
+			uint32_t crbD = (op >> 21) & 0x1Fu;
+			uint32_t crbA = (op >> 16) & 0x1Fu;
+			uint32_t crbB = (op >> 11) & 0x1Fu;
+			uint32_t bitA = 31u - crbA;
+			uint32_t bitB = 31u - crbB;
+			uint32_t bitD = 31u - crbD;
 			lazy_flush_cr0();
 			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
-			/* Extract bit A: (CR >> (31-crbA)) & 1 → RTMP1 */
-			a64_mov_reg(RTMP1, RTMP0);
-			if (31 - crbA) { emit_load_imm32(RTMP2, 31 - crbA); emit32(0x1AC02400 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); }
-			emit_load_imm32(RTMP2, 1);
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-			/* Extract bit B: (CR >> (31-crbB)) & 1 → RTMP2 */
-			a64_mov_reg(RTMP2, RTMP0);
-			if (31 - crbB) { uint32_t sh = 31 - crbB; emit_load_imm32(RTMP0, sh); emit32(0x1AC02400 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); }
-			emit_load_imm32(RTMP0, 1);
-			emit32(0x0A000000 | (RTMP0 << 16) | (RTMP2 << 5) | RTMP2); /* AND #1 */
-			/* Compute result bit → RTMP1 */
+			/* 3-insn fast paths for crclr (crxor d,a,a) and crset (creqv d,a,a). */
+			if (crbA == crbB && xo == 193) {
+				emit_and_imm32(RTMP0, RTMP0, ~(1u << bitD), RTMP1);
+				a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+				return true;
+			}
+			if (crbA == crbB && xo == 289) {
+				emit_orr_imm32(RTMP0, RTMP0, 1u << bitD, RTMP1);
+				a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
+				return true;
+			}
+			/* General 6-7 insn path: single CR load, UBFX bitA/bitB, bitop, BFI bitD.
+			 * BFI width=1 reads only bit 0 of RTMP1, so inverted bitops (ORN/EON/MVN)
+			 * do not need a trailing AND #1. */
+			emit32(0x53000000u | (bitA << 16) | (bitA << 10) | (RTMP0 << 5) | RTMP1); /* UBFX W1, W0, #bitA, #1 */
+			emit32(0x53000000u | (bitB << 16) | (bitB << 10) | (RTMP0 << 5) | RTMP2); /* UBFX W2, W0, #bitB, #1 */
 			switch (xo) {
 			case 257: /* crand:  a & b */
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+				emit32(0x0A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
 			case 449: /* cror:   a | b */
-				emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+				emit32(0x2A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
 			case 193: /* crxor:  a ^ b */
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
-			case 33:  /* crnor:  ~(a | b) = NOR */
-				emit32(0x2A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* OR */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN RTMP1 = ~RTMP1 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
+				emit32(0x4A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
 			case 129: /* crandc: a & ~b */
-				emit32(0x0A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* BIC */ break;
-			case 289: /* creqv:  ~(a ^ b) = XNOR */
-				emit32(0x4A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* XOR */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN RTMP1 = ~RTMP1 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
+				emit32(0x0A200000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
 			case 417: /* crorc:  a | ~b */
-				/* ORN gives a | ~b over the FULL 32-bit register: with 1-bit inputs the
-				 * result is 0xFFFFFFFE/0xFFFFFFFF, and the merge below ORs that whole
-				 * value into CR (CR becomes ~0) — this was the root cause of the
-				 * deterministic 68k-region boot crash (crorc miscompilation).
-				 * It is also wrong on truth value: crorc(0,1) must be 0.
-				 * Mask back to bit 0, same as the MVN-based ops above. */
-				emit32(0x2A200000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* ORN */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
+				emit32(0x2A200000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+			case 289: /* creqv:  ~(a ^ b) */
+				emit32(0x4A200000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); break;
+			case 33:  /* crnor:  ~(a | b) */
+				emit32(0x2A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+				emit32(0x2A2003E0u | (RTMP1 << 16) | RTMP1); break;
 			case 225: /* crnand: ~(a & b) */
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND */
-				emit32(0x2A2003E0 | (RTMP1 << 16) | RTMP1); /* MVN RTMP1 = ~RTMP1 */
-				emit_load_imm32(RTMP2, 1);
-				emit32(0x0A000000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND #1 */
-				break;
+				emit32(0x0A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1);
+				emit32(0x2A2003E0u | (RTMP1 << 16) | RTMP1); break;
 			}
-			/* Write result bit into CR at position (31-crbD) */
-			lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR); /* reload CR */
-			uint32_t dst_bit = 31 - crbD;
-			emit_load_imm32(RTMP2, ~(1u << dst_bit));
-			emit32(0x0A000000 | (RTMP2 << 16) | (RTMP0 << 5) | RTMP0); /* AND: clear dest bit */
-			if (dst_bit) { emit_load_imm32(RTMP2, dst_bit); emit32(0x1AC02000 | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* LSL result */ }
-			emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR: merge */
+			emit32(0x33000000u | (((32u - bitD) & 31u) << 16) | (0u << 10) | (RTMP1 << 5) | RTMP0); /* BFI/BFXIL #bitD, #1 */
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 			return true;
 		}
@@ -27797,6 +27846,7 @@ bool ppc_jit_aarch64_compile_body(
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
+	DivwColdScope divw_cold_scope;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -27921,6 +27971,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		    + fp_cold_pending_bytes()
 #endif
+		    + divw_cold_pending_bytes()
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
@@ -28246,7 +28297,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			    + fp_cold_pending_bytes()
 #endif
-			    ;
+			    + divw_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    (s_xl_cold_count > 0 &&
@@ -28480,6 +28531,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		emit_fp_cold_tails();
 #endif
+		emit_divw_cold_tails();
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
