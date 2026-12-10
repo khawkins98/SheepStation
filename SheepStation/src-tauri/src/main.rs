@@ -420,6 +420,61 @@ fn build_newworld_preflight_command(
     Ok(command)
 }
 
+/// The process the engine authorises for console input and frame RPCs (`NS_CONSOLE_OWNER_PID`,
+/// checked by `rpc_server.cpp` against the Unix-socket peer). Normally this app. A `ui-test`
+/// acceptance `launch --console-owner-pid` hands it to the harness that spawned the acceptance
+/// process (#29), so the golden install stage can drive the guest over RPC input and SHM frames
+/// now that the SDL3 Console opens no VNC listener.
+/// Bound: compiled only with `ui-test`, settable once, and only to this process's own parent
+/// (see `acceptance_console_owner`), so shipping builds always name this app. It does not widen
+/// the engine's same-UID check, and it does not authorise any process other than that parent.
+#[cfg(feature = "ui-test")]
+static CONSOLE_OWNER_OVERRIDE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+fn console_owner_pid() -> u32 {
+    #[cfg(feature = "ui-test")]
+    if let Some(pid) = CONSOLE_OWNER_OVERRIDE.get() {
+        return *pid;
+    }
+    std::process::id()
+}
+
+/// Parses `--console-owner-pid PID` for acceptance `launch`. Refused outside `ui-test` builds and
+/// for any PID other than this process's parent (the harness that spawned it).
+fn acceptance_console_owner(args: &[String]) -> Result<Option<u32>, String> {
+    let Some(text) = args
+        .windows(2)
+        .find(|pair| pair[0] == "--console-owner-pid")
+        .map(|pair| pair[1].clone())
+    else {
+        if args.iter().any(|arg| arg == "--console-owner-pid") {
+            return Err("--console-owner-pid requires a PID".to_string());
+        }
+        return Ok(None);
+    };
+    let pid: u32 = text
+        .parse()
+        .map_err(|_| format!("--console-owner-pid: not a PID: {text}"))?;
+    check_console_owner_pid(pid, std::os::unix::process::parent_id())?;
+    #[cfg(feature = "ui-test")]
+    {
+        Ok(Some(pid))
+    }
+    #[cfg(not(feature = "ui-test"))]
+    {
+        Err("--console-owner-pid is available only in ui-test builds".to_string())
+    }
+}
+
+fn check_console_owner_pid(pid: u32, parent: u32) -> Result<(), String> {
+    if pid == 0 || pid != parent {
+        return Err(format!(
+            "--console-owner-pid {pid} must be the acceptance process's parent ({parent})"
+        ));
+    }
+    Ok(())
+}
+
 fn apply_console_transport_to_sheep_command(
     command: &mut Command,
     transport: vm::ConsoleTransport,
@@ -431,7 +486,7 @@ fn apply_console_transport_to_sheep_command(
                 .arg("--setenv")
                 .arg("NS_CONSOLE_MANAGED=1")
                 .arg("--setenv")
-                .arg(format!("NS_CONSOLE_OWNER_PID={}", std::process::id()))
+                .arg(format!("NS_CONSOLE_OWNER_PID={}", console_owner_pid()))
                 .arg("--setenv")
                 .arg("NS_SDL_HIDE_WINDOW=0");
             if !window_title.is_empty() {
@@ -7444,7 +7499,8 @@ fn acceptance_emit(payload: serde_json::Value) {
 
 /// Explicit non-GUI surface for #475's packaged lifecycle gate. It calls the same production
 /// create/launch/restart/mark-installed functions as Tauri commands, but keeps all VM state under
-/// a caller-supplied isolated library. Guest interaction remains VNC + authentic ADB.
+/// a caller-supplied isolated library. Guest interaction is authentic ADB, driven over RPC input
+/// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
         "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
@@ -7821,6 +7877,13 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "launch" => {
             let id = acceptance_arg(args, "--id")?;
             let env_vars = acceptance_env(args)?;
+            // #29: optional, ui-test only; see CONSOLE_OWNER_OVERRIDE.
+            if let Some(_pid) = acceptance_console_owner(args)? {
+                #[cfg(feature = "ui-test")]
+                CONSOLE_OWNER_OVERRIDE
+                    .set(_pid)
+                    .map_err(|_| "console owner already set".to_string())?;
+            }
             let inspector = Arc::new(Mutex::new(HashMap::new()));
             let mut running = HashMap::new();
             let next_run_id = Arc::new(AtomicU64::new(1));
@@ -14992,6 +15055,41 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn console_owner_pid_must_be_the_parent_process() {
+        assert!(check_console_owner_pid(4242, 4242).is_ok());
+        assert!(check_console_owner_pid(4241, 4242).is_err());
+        assert!(check_console_owner_pid(0, 0).is_err());
+    }
+
+    #[test]
+    fn acceptance_console_owner_is_optional_and_validated() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(acceptance_console_owner(&args(&["--id", "x"])).unwrap(), None);
+        assert!(acceptance_console_owner(&args(&["--id", "x", "--console-owner-pid"])).is_err());
+        assert!(acceptance_console_owner(&args(&["--console-owner-pid", "abc"])).is_err());
+        // Any PID other than this test process's parent is refused in every build.
+        let not_parent = (std::os::unix::process::parent_id() + 1).to_string();
+        assert!(acceptance_console_owner(&args(&["--console-owner-pid", &not_parent])).is_err());
+    }
+
+    #[test]
+    fn acceptance_console_owner_parent_is_accepted_only_in_ui_test_builds() {
+        let parent = std::os::unix::process::parent_id().to_string();
+        let args = vec!["--console-owner-pid".to_string(), parent.clone()];
+        let result = acceptance_console_owner(&args);
+        #[cfg(feature = "ui-test")]
+        assert_eq!(result.unwrap(), Some(parent.parse::<u32>().unwrap()));
+        #[cfg(not(feature = "ui-test"))]
+        assert!(result.unwrap_err().contains("only in ui-test builds"));
+    }
+
+    #[test]
+    fn console_owner_defaults_to_this_app() {
+        // The override is never set in unit tests, so the engine is told to trust this process.
+        assert_eq!(console_owner_pid(), std::process::id());
+    }
+
     use super::*;
 
     #[test]

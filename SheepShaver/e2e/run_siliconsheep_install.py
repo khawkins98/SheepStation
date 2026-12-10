@@ -58,6 +58,30 @@ DESKTOP_BOX = (0, 20, 800, 600)
 COMBINED_OPTICAL_ICON_BOX = (425, 85, 505, 215)
 
 
+# #29: a packaged (SDL3 Console) launch opens no VNC listener. The harness drives the guest over
+# the engine's C2.0 RPC input calls and SHM frame snapshots instead; `siliconsheep.PackagedAcceptance`
+# `console_owner_pid` is what makes the engine accept them from this process.
+RPC_LISTEN = "[RPC] C2.0 server listening at "
+
+
+def packaged_rpc_socket(log_text: str) -> Path | None:
+    """The one RPC endpoint this exact run's log announced, or None when there is not exactly one.
+
+    Two announcements in one log would mean two engines or generations wrote it, so neither can
+    be trusted to belong to this launch.
+    """
+    if log_text.count(RPC_LISTEN) != 1:
+        return None
+    return rpc.socket_path_from_log(log_text)
+
+
+def packaged_console(socket_path: Path, *, timeout: float = 20.0):
+    """An `RpcConsole` (VNC-compatible click/capture/key surface) on a packaged engine."""
+    from sse2e.console_frame import RpcConsole
+
+    return RpcConsole(rpc.RpcClient.connect(socket_path, timeout=timeout), owns_rpc=True)
+
+
 def wait_for_window_absent(dump_dir: Path, proc: subprocess.Popen[str], title: str,
                            timeout: float = 20.0):
     """Require the guest window to disappear; an RPC acknowledgement is not an unmount."""

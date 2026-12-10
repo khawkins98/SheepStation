@@ -627,6 +627,9 @@ def _main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    # #29: the SDL3 Console opens no VNC listener; this process drives the guest over RPC/SHM
+    # as the engine's console owner (the app checks this PID is its parent).
+    adapter.console_owner_pid = os.getpid()
     created = None
     if args.existing_library:
         vm_id = str(args.existing_vm_id)
@@ -643,7 +646,6 @@ def _main(argv: list[str] | None = None) -> int:
         # Standalone shared-folder lane pins SheepSSL off; --existing-library keeps golden-path's default (#3757).
         adapter.set_sheepssl(vm_id, "off")
     vm_home = library / vm_id
-    declared_vnc_port = optical.isolate_vnc_port(vm_home)
     if not args.existing_library:
         connected = adapter.set_shared_folder(vm_id, shared)["setting"]
         if connected != {"connected": True, "path": str(shared.resolve())}:
@@ -693,11 +695,10 @@ def _main(argv: list[str] | None = None) -> int:
         raise siliconsheep.AcceptanceError(
             "shared-folder boot reached Finder but did not mount the ExtFS Unix volume"
         )
-    if optical.vnc_port(vm_home) != declared_vnc_port:
-        raise siliconsheep.AcceptanceError("packaged launch replaced the isolated VNC port")
-    if not run_newworld.wait_for_socket(declared_vnc_port, 20.0):
-        raise siliconsheep.AcceptanceError("shared-folder boot did not expose VNC")
-    vnc = Vnc(port=declared_vnc_port)
+    first_socket = installer.packaged_rpc_socket(first_log.read_text(errors="replace"))
+    if first_socket is None:
+        raise siliconsheep.AcceptanceError("shared-folder boot log has no unique RPC listener")
+    vnc = installer.packaged_console(first_socket)
     if not args.existing_library:
         # Import medium: it has no Setup Assistant startup item (see quit_first_boot_assistant).
         installer.quit_first_boot_assistant(vnc, ui, proc, first_log, required=False)
@@ -774,7 +775,10 @@ def _main(argv: list[str] | None = None) -> int:
             f"{RESTART_EXTFS_ERROR}: restarted guest reached Finder but "
             f"{EXTFS_MOUNTED_MARKER!r} did not appear within 30s"
         )
-    second_vnc = Vnc(port=declared_vnc_port)
+    restart_socket = installer.packaged_rpc_socket(restart_log.read_text(errors="replace"))
+    if restart_socket is None:
+        raise siliconsheep.AcceptanceError("restarted boot log has no unique RPC listener")
+    second_vnc = installer.packaged_console(restart_socket)
     finder_focus_desktop(second_vnc, ui, proc, failure_dir=artifacts,
                          site="restart-focus")
     opens.open(second_vnc, ui, proc, "Unix", site="restart-open", container_reissue=UNIX_REISSUES)

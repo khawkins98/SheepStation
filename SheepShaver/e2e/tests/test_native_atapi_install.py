@@ -888,12 +888,12 @@ def test_initialize_only_stops_before_installer_navigation():
 
 def test_initialize_only_never_uses_coordinate_repress_after_first_click():
     source = Path(native.__file__).read_text()
-    first_click = source.index("vnc._client.mousePress(1)")
+    first_click = source.index("raw_press(vnc)")
     confirmation = source.index(
         'uidump.click_item(vnc, init_prompt, init_dialog, text="Initialize"', first_click)
     convergence = source[first_click:confirmation]
     assert 'front.title == "Drive Setup" and not args.initialize_only' in convergence
-    assert convergence.count("vnc._client.mousePress(1)") == 2  # initial + 922-only retry site
+    assert convergence.count("raw_press(vnc)") == 2  # initial + 922-only retry site
     assert "initialize-only click did not publish an authenticated confirmation" in source
     assert "initialize-only confirmation produced no stable target layout" in source
 
@@ -4814,3 +4814,30 @@ def test_packaged_log_cold_boot_refuses_stale_log_with_restart_marker(tmp_path):
         vm_home, boot_log, proc, timeout=0.1, expected_generation=2,
     )
     assert res2 == boot_log
+
+
+def test_guest_console_is_vnc_for_a_port_and_rpc_for_a_socket(monkeypatch):
+    # #29: direct slot boots keep VNC; packaged launches (no VNC listener) use RPC/SHM.
+    made = {}
+    monkeypatch.setattr(native, "Vnc", lambda port: made.setdefault("vnc", port))
+    monkeypatch.setattr(installer, "packaged_console", lambda path: made.setdefault("rpc", path))
+    native.open_guest_console(5901)
+    native.open_guest_console(Path("/tmp/ss-rpc/slot0.sock"))
+    assert made == {"vnc": 5901, "rpc": Path("/tmp/ss-rpc/slot0.sock")}
+
+
+def test_unique_rpc_socket_is_unmeasured_without_one_listener():
+    with pytest.raises(native.JourneyUnmeasured, match="no unique RPC listener"):
+        native.unique_rpc_socket("[SYSV] osVersion=0x0922\n", "native installer")
+
+
+def test_packaged_installer_endpoint_skips_vnc(tmp_path, monkeypatch):
+    log = tmp_path / "boot.log"
+    log.write_text("[RPC] C2.0 server listening at /tmp/ss-rpc/slot0.sock\n"
+                   "[SYSV] osVersion=0x0922\n")
+    monkeypatch.setattr(native.run_newworld, "wait_for_text",
+                        lambda *a, **k: (log.read_text(), 1.0))
+    monkeypatch.setattr(native, "vnc_port", lambda *_: pytest.fail("packaged path read VNC prefs"))
+    guest = SimpleNamespace(sysv="0922", name="Mac OS 9.2.2")
+    endpoint, sysv = native.wait_for_installer_endpoint(log, None, guest, rpc_console=True)
+    assert endpoint == Path("/tmp/ss-rpc/slot0.sock") and sysv == 1.0
