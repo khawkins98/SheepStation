@@ -877,7 +877,7 @@ NS_E2E_SLOT=2 SheepShaver/tools/ns-boot-lock.sh shared --purpose "Photoshop VM-o
 SheepShaver/e2e/.venv/bin/python SheepShaver/e2e/run_photoshop_smoke.py
 ```
 
-Choose an unowned slot in `0..7`; `8` is invalid. The shared boot token does not
+Choose an unowned slot in `0..15`; `16` is invalid. The shared boot admission does not
 reserve a particular slot, so inspect its live lease before launch. The artifact
 directory must be a new path **inside this checkout's** `SheepShaver/e2e/artifacts/`;
 an external path is refused before boot.
@@ -1106,7 +1106,7 @@ private clone of the productivity disk, profile `newworld-e2e-v0228`, default VM
 guest-controlled on that 256 MiB profile, so the guest starts VM; the lanes accept either policy
 only with its witnesses).
 The Make targets acquire shared admission and let the slot wrapper choose a free slot and
-VNC port. Set `NS_E2E_SLOT=0..7` to request an exact slot. A direct `run_apps_922.py`
+VNC port. Set `NS_E2E_SLOT=0..15` to request an exact slot. A direct `run_apps_922.py`
 invocation needs an ancestor admitted by `tools/ns-boot-lock.sh shared` (or an existing
 exclusive admission).
 `make e2e-sound-panel-922` opens System Folder > Control Panels > Sound, waits for the Sound modal,
@@ -2363,9 +2363,10 @@ once in different boot slots.
   arrivals issue `PBMountVol` at the idle seam, so the guest File Manager creates and validates
   the VCB without relying on a foreground event loop to consume a posted notification. With these
   layers, default concurrent gates can stage and write independently. Each gate still owns its
-  verdict: unrelated host-load or guest-timing failures do not become passes. The 8-slot ceiling
-  (`ss-slot-boot.sh` slots 0..7) caps concurrency. A 9th ordinary `sheep boot` fails immediately
-  with `no free slot`; callers that want queuing must implement it explicitly.
+  verdict: unrelated host-load or guest-timing failures do not become passes. Ordinary `sheep boot`
+  calls queue in `/tmp/ns-boot-flock` (default `NS_BOOT_SHARED_MAX=6`), and the 16-slot ceiling
+  (`ss-slot-boot.sh` slots `0..15`) bounds concurrent unqueued slot launches (a 17th fails
+  immediately with `no free slot`).
 - **Why serialization used to be necessary:** the old code `rmtree()`'d ONE fixed artifact dir at
   startup, so a second run in another slot destroyed the first run's live `system.dsk` mid-boot.
   That is fixed; the invariant is proven hermetically (no live boot) in `tests/test_run_isolation.py`.

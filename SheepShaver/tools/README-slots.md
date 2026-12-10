@@ -242,8 +242,8 @@ SheepShaver/tools/ns-host-lease status     # boot pool, gate lock, and gui focus
 
 **Functional boots and performance measurements have different admission.**
 For a functional `run_newworld.py` journey, use `--slot-exclusive`: it forwards
-the slot wrapper's `--exclusive` below, without the benchmark CPU-idle window.
-Hold the separate mkdir boot lock before launching. Record load with canonical
+the slot wrapper's `--exclusive` below (which takes exclusive `/tmp/ns-boot-flock`
+admission), without the benchmark CPU-idle window. Record load with canonical
 `ns-loadgate.sh sample`, `monitor` and `report`; do not call `wait` or require
 `QUIET` merely for functional correctness. High load alone does not refuse or
 void that journey. Keep identity, private-media, bounded timeouts and all guest
@@ -569,128 +569,39 @@ witness and appends a CAUTION naming the lease owner to the step's detail. It do
 so it must not adjudicate one: an earlier draft downgraded the step to UNMEASURED and
 promptly excused two unrelated real failures on its first live gate run.
 
-Current practice is to hold `/tmp/ns-boot-lock` **and** pass `--exclusive`. Take the
-lock with an atomic `mkdir /tmp/ns-boot-lock`, write an owner file inside it, and remove
-it on exit. A hand-rolled lock is read by no launcher, so it never replaces this flag. A lock
-taken by `ns-boot-lock.sh exclusive` is different: its owner file says `mode=exclusive`, and
-`--exclusive` waits while its owner is alive and is not this boot's own parent (or the boot was
-admitted with `NS_BOOT_ADMITTED=exclusive`). It waits before taking the lease and backs off if
-the lock appears just after, so it never holds the lease while waiting. `run_newworld.py
---host-exclusive` takes the lease in its batch parent, so its slot wrappers inherit it and skip
-this check; its `HostExclusiveLease` applies the same rule itself. Under
-`NS_BOOT_ADMITTED=shared`, `--exclusive` exits 2 at once rather than wait on a run that is
-draining its own token. Agents still
-use it to serialise with each other, including work such as `make e2e-oldworld` or
-`make e2e-bench` that does not pass through the wrapper. The mkdir lock has no queue. An agent that releases it and
-then re-acquires it can be overtaken by another waiter, so re-check the owner file
-before assuming the order. The owner file's contents and the rule for a lock whose
-owner has died are specified below.
+For exclusive runs, use `ns-host-lease exclusive --purpose "..." -- <cmd>` (or
+`ss-slot-boot.sh --exclusive`, which acquires the same `/tmp/ns-boot-flock` exclusive
+`flock(2)`). Under `NS_BOOT_ADMITTED=shared`, `--exclusive` exits 2 at once rather
+than deadlocking on a parent's shared slot. `run_newworld.py --host-exclusive` takes
+the exclusive flock in its batch parent, so its slot wrappers inherit it.
 
 ### The `/tmp/ns-boot-lock` owner file, and when a lock is dead ([#1608](https://github.com/khawkins98/NewSheep/issues/1608) follow-up)
 
-Write `/tmp/ns-boot-lock/owner` immediately after the `mkdir` succeeds, and remove the
-directory from an `EXIT` trap. The file is `key=value`, one per line. **Three keys are
-mandatory:**
+**Retired in [#39](https://github.com/khawkins98/SheepStation/issues/39).** Do **not**
+hand-roll `mkdir /tmp/ns-boot-lock`, write `/tmp/ns-boot-lock/owner`, or manually
+reclaim dead lock directories anymore. All boot admission now runs on the unified
+FIFO-fair kernel `flock(2)` pool at `/tmp/ns-boot-flock` via `ns-host-lease` /
+`ns-boot-lock.sh` / `ss-slot-boot.sh` (`SheepShaver/tools/ns_flock.py`), where the
+kernel releases locks immediately on exit or `SIGKILL` with no 60 s reclaim window.
 
-| key | required | what it must contain |
-| --- | --- | --- |
-| `pid=` | **yes** | The PID of a process that stays alive for the whole hold — your shell, your wrapper, your runner. Not a PID that exits between steps. |
-| `started=` | **yes** | When the lock was taken, `date -Iseconds` (local time with offset). |
-| `purpose=` | **yes** | One line: what is being run, and its bound. Enough for a waiter to recognise a legitimate long hold. |
-| `expires=` | no, but write it for any hold over the 6-minute cap | The latest time this hold is expected to end. Advisory only — see below. |
-| `measurement=1` | only for a **`clean=1`** run or a matrix containing one | Exactly this line. Asks builds and gates to wait while you hold the lock; see [below](#measurement-leases-hold-builds-and-gates-1938-host-hygiene). Omit it for functional boots and pre-registered outcome-only `clean=0` matrices. |
-| `agent=`, `host=`, `rundir=` | no | Whatever helps a human find you. |
+During mixed-checkout cutover, `ns_flock.py` checks legacy `/tmp/ns-boot-lock/owner`
+**read-only** when operating on the real `/tmp/ns-boot-flock` root (waiting if a
+live foreign pre-PR `mode=exclusive` owner holds it, and ignoring dead, ancestor, or
+hand-rolled entries without ever mutating or reclaiming `/tmp/ns-boot-lock`).
 
-```
-pid=54321
-started=2026-09-19T14:02:11+01:00
-purpose=#1704 stvx write repro, ss-slot-boot --profile heavy-finder-v0227-vmon --timeout 330
-expires=2026-09-19T14:09:30+01:00
-rundir=/Users/Shared/macemu/dumps/i1704-20260919/T1
-```
-
-**Why `pid=` is mandatory.** Without it a waiter cannot tell a sanctioned 900 s
-convergence run from a crashed agent that never ran its `EXIT` trap, and must assume the
-worst — i.e. wait. Measured 2026-09-19: an owner file of a single line with no PID, no
-timestamp and no purpose blocked a waiting agent for **42 minutes** against a documented
-6-minute cap, and the waiter correctly refused to steal it. Writing `pid=` is what
-protects *your* long run from being reclaimed.
-
-**Classifying a lock you are waiting on.** Read the owner file, then:
-
-- **LIVE** — `pid=` parses and `kill -0 <pid>` succeeds. ⛔ **Never reclaim a live lock,
-  no matter how long it has been held, and never for being past its `expires=` or past
-  the 6-minute cap.** A live over-run is a conversation with its owner, not a reclaim.
-  Wait, or escalate to the maintainer.
-- **DEAD** — `pid=` parses and `kill -0 <pid>` fails (no such process). Reclaimable, with
-  the grace step below.
-- **UNATTRIBUTED** — no parseable `pid=`, or no `owner` file at all. There is nothing to
-  probe, so it is reclaimable only once the lock directory's own mtime is more than
-  **16 minutes** old (the 900 s convergence cap plus a minute of grace). Until then treat
-  it as LIVE.
-
-**Reclaiming a dead lock.** Any agent waiting for the lock may reclaim it. Reclaiming
-means *removing the directory*, and nothing else:
-
-1. Wait **60 s**, then re-read. If the `owner` file changed, or a `pid=` now answers
-   `kill -0`, it was not dead — go back to waiting. (This is the PID-reuse and
-   slow-writer guard.)
-2. Copy the dead owner file's contents somewhere you can quote.
-3. `rmdir`/`rm -rf /tmp/ns-boot-lock`, then take it yourself with the usual atomic
-   `mkdir` — if that `mkdir` loses to another waiter, you lost the race; wait normally.
-4. **Record it.** Append one line to `/tmp/ns-boot-lock.reclaims` (it survives the
-   directory), and carry the same facts in your own new owner file:
-
-   ```
-   reclaimed_from_pid=54321
-   reclaimed_started=2026-09-19T14:02:11+01:00
-   reclaimed_at=2026-09-19T14:51:38+01:00
-   ```
-
-5. **Say so in any claim that rests on the boot you then ran.** A reclaimed lock means a
-   previous boot ended abnormally, so the host may hold strays, half-written artefacts, or
-   a dirty image — the run after a reclaim is not a clean-host run until you have shown it
-   is.
-
-⛔ **Reclaiming is not killing.** It removes a directory; it signals no process. **Never
-kill a process you did not start**, and never by name — a surviving SheepShaver belonging
-to the dead owner is a separate problem, handled by exact PID through
+⛔ **Never kill a process you did not start**, and never by name — a surviving
+SheepShaver belonging to an ended run is handled by exact PID through
 [`ss-reap.sh`](#the-reaper-ss-reapsh) by whoever owns it, and never with `--all`.
 
 ### Measurement leases hold builds and gates ([#1938](https://github.com/khawkins98/NewSheep/issues/1938) host hygiene)
 
-The boot lock serialises boots. It does not serialise compiles. Gate runs have their own host-wide
-queue, `/tmp/ns-gates-lock` ([#2072](https://github.com/khawkins98/NewSheep/issues/2072); shared and exclusive classes, see
-[below](#host-gate-lock-classes-2026-11-07)), which orders gate runs against one another but does
-not hold them off a measurement; the lease below does that. The gate lock is described in
-[CONTRIBUTING](../../CONTRIBUTING.md#build-and-gate-selection). On 2026-09-24 ([#1938](https://github.com/khawkins98/NewSheep/issues/1938) arm-1
-RESULT comment, VERIFIED) another agent's builds and gates ran during a pre-registered
-measurement matrix and pushed its "quiet" cells to load5 11-17.5. load5 cannot show this inside a
-loaded cell, because there the stressor is itself the load.
-
-**The marker.** A runner with a `clean=1` cell adds the line `measurement=1` to a `key=value` file that also
-has a numeric `pid=` for a process alive for the whole hold (plus `started=` and `purpose=`, as
-above). Two files are read:
-
-| file | scope | who writes it |
-| --- | --- | --- |
-| `/tmp/ns-boot-lock/owner` (`NS_BOOT_LOCK_ROOT`) | one arm | `ns-load-ab`, when its matrix contains a clean cell |
-| `/tmp/ns-measurement-lease` (`NS_MEASUREMENT_LEASE`) | a whole matrix, **including the gaps between arms** when the boot lock is released | `ns-load-ab`, when its matrix contains a clean cell (`--measurement-lease`) |
-
-A marker counts only while its `pid=` is alive. If the pid is dead or missing, the marker is
-reported as `IGNORED` and does not hold anything, so a crashed runner cannot stall every build on
-the host. A boot hold without `measurement=1` never holds a build. This applies to functional
-boots and pre-registered outcome-only matrices
-([HOW-WE-WORK](../../docs/dev/HOW-WE-WORK.md#boots)). Other runners with a clean cell should write the same key.
-Today only `ns-load-ab` does.
-
-**Status (retired in [#39](https://github.com/khawkins98/SheepStation/issues/39)).** The separate
+**Retired in [#39](https://github.com/khawkins98/SheepStation/issues/39).** The separate
 build/gate measurement hold (`ns-measurement-lease.sh`, `src/Unix/ns-measurement-lease.mk`,
 `SheepStation/tools/measurement-command.sh`, and `ns-host-lease gate-hold`) was retired in `#39`.
-Timing-scored `clean=1` benchmarks now serialize emulators through `ns-host-lease exclusive`
+Timing-scored `clean=1` benchmarks serialize emulators through `ns-host-lease exclusive`
 (`/tmp/ns-boot-flock`) and detect foreign compiles via `ns-load-ab`'s compiler census
-(`VOID-CONTAMINATED` on overlap). Historical context from `#1938`/`#2064`/`#2340` is kept in git
-history; callers no longer need to wrap builds or tests in a measurement-lease wait.
+(`VOID-CONTAMINATED` on overlap). Historical `#1938`/`#2064`/`#2340` context remains in git
+history; callers no longer wrap builds or tests in a measurement-lease wait.
 
 **Which checks need clean cells.** The hold protects a check only when a compile could change its
 score:
