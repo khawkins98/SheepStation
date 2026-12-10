@@ -6,8 +6,24 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
-## Unreleased
+## v1.0.0-rc.1 — 2026-12-10
 
+The first public release and the release candidate for 1.0.
+
+- **Faster on Apple silicon.** A broad JIT and device performance wave: most AltiVec vector and
+  scalar floating-point instructions now compile to native ARM64, with lighter address
+  translation, TLB and dispatch work. In the maintainer's head-to-head runs on an Apple M5
+  against QEMU 11.0.2 (`mac99` G4, 256 MB, Virtual Memory on), Mac OS 9.2.2 starts in about half
+  the time and workloads such as Photoshop 7.0.1, iTunes MP3 encoding, CINEBENCH 2003 and AltiVec
+  Fractal Carbon run about 1.7 to 16 times faster, with identical output
+  ([benchmarks](docs/BENCHMARKS.md)).
+- **Faster disks.** New World hard disks and CDs use Multiword DMA by default, cutting clean-install
+  copy time by about 15%; **Mac Settings → Advanced → Storage bus** chooses the transfer mode or
+  turns DMA off. ATI Rage 128 Pro 2D drawing gains faster paths.
+- **More installer discs work.** The MacOS9Lives "Unsupported G4s" disc (Mac OS ROM `10.2.1`) and
+  9.2.2 discs carrying ROM `8.8.1` are admitted, CD images that end on a 512-byte boundary mount,
+  and choosing a `.zip`, `.7z` or other archive instead of a disc image now asks you to extract it
+  first. The universal 9.2.2 installer remains the tested, recommended image.
 - **New Mac setup fixes.** Installer preflight works before the VM library exists,
   preserves storage-access failures, and distinguishes launcher failures from invalid
   media. The default fresh-install flow refuses older ROM families, and bundled

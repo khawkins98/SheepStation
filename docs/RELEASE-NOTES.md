@@ -16,10 +16,6 @@ row here in the same PR.
 A release candidate is meant to be 1.0 unless testing finds a problem worth fixing first, so please
 report what you find. Keep backups of any Mac disk you care about.
 
-**Coming from a SiliconSheep alpha?** The private alphas for invited testers shipped under the
-app's earlier name, SiliconSheep. SheepStation does not move their data automatically; the
-[upgrade steps](../SheepStation/README.md#upgrading-from-siliconsheep) say what to move.
-
 ## What works
 
 - **Mac OS 9.2.2, from the universal installer CD.** You supply a disc image of the universal Mac
@@ -43,7 +39,18 @@ Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) are still in the app 
 
 New since the alphas:
 
-- **The app is now SheepStation**, with its own data folders (see the upgrade note above).
+- **Faster on Apple silicon.** Most AltiVec vector and floating-point instructions now run as
+  native Apple silicon code, alongside lighter memory and dispatch work. In the maintainer's
+  benchmarks on an Apple M5 against QEMU 11.0.2 (256 MB, Virtual Memory on), Mac OS 9.2.2 starts in
+  about half the time and apps such as Photoshop 7.0.1 and iTunes run noticeably faster, with
+  identical output. Figures and method: [README Performance](../README.md#performance) and
+  [BENCHMARKS.md](BENCHMARKS.md).
+- **Faster disks.** Hard disks and CDs use DMA transfers by default (the install copy is about 15% quicker).
+  **Mac Settings → Advanced → Storage bus** changes the mode if a disk misbehaves.
+- **More installer discs work.** The MacOS9Lives "Unsupported G4s" disc and some other 9.2.2 discs
+  are now accepted, and picking a `.zip` or other archive instead of a disc image tells you to
+  extract it first. The universal 9.2.2 installer is still the tested, recommended image
+  ([installer media guide](INSTALLER-MEDIA.md)).
 - **Each Mac runs in its own native macOS window** with a compact toolbar and menus, close and
   resize confirmations, drag-and-drop for files and discs, and two-way Unicode clipboard sharing.
   The Library window handles setup, settings, media and bug reports.
@@ -110,11 +117,29 @@ too much for these browsers. Full guide, limits and troubleshooting:
 
 ## Opening the app the first time
 
-`v1.0.0-rc.1` is signed ad hoc, not notarised with an Apple Developer ID
-([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so macOS blocks the first
-double-click on a downloaded copy with **"SheepStation.app" Not Opened**. Click **Done**, then open
-**System Settings → Privacy & Security** and click **Open Anyway**. The full steps, and a Terminal
-alternative, are in
+`v1.0.0-rc.1` isn't signed with an Apple Developer ID or notarised by Apple yet
+([#2548](https://github.com/khawkins98/NewSheep/issues/2548)), so the first time you open a
+downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
+Trash**. That is expected for an unsigned app. To open it anyway:
+
+1. Click **Done** (not Move to Trash).
+2. Open **System Settings → Privacy & Security** and scroll down to the security section. You'll
+   see a message that "SheepStation.app" was blocked. Click **Open Anyway**.
+3. Confirm with **Open Anyway** again if asked, and enter your password or use Touch ID.
+
+macOS remembers this, so later launches open normally. On macOS 15 and later, the old
+Control-click → **Open** shortcut no longer works; use the steps above.
+
+**Prefer Terminal?** After moving the app to Applications, this removes the download quarantine
+from the whole app in one step:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/SheepStation.app
+```
+
+Only do either for a copy downloaded from the
+[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1), whose
+SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.1-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
 ## Known issues
@@ -153,6 +178,7 @@ us if you needed to.
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
 | ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Default Display** (**Standard Display**) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
+| Disk DMA transfers | **Mac Settings → Advanced → Storage bus**, choose **PIO: Compatibility** |
 | Remembered PRAM settings | **Mac Settings → PRAM**, set **Remember PRAM settings** to **Off** |
 
 ## Reporting a problem

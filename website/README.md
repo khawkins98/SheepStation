@@ -17,7 +17,7 @@ shared page styles, `landing.css` the magazine-style landing page and closing mo
 `setup-booklet.css` the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared
 navigation and footer links consistent across the pages.
 
-All pages describe the upcoming public `v1.0.0-rc.1` pre-release and current `main` builds.
+All pages describe the public `v1.0.0-rc.1` release candidate and current `main` builds.
 Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
 screenshots can be refreshed without regenerating mockup artwork.
 
@@ -57,18 +57,15 @@ Pages, change repository visibility, or publish automatically.
 
 After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
 selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-artifact/deployment model. Download buttons currently point to `https://github.com/khawkins98/sheepstation/releases` as a
-pre-release placeholder while `v1.0.0-rc.1` is prepared, with build-from-source pointers to the
-public README. The live hero captures show the native SDL3 Console from a development build.
+artifact/deployment model. Download buttons point to the `v1.0.0-rc.1` release page
+(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1`), with build-from-source
+pointers to the public README. Update them when a newer release replaces rc.1. The live hero captures show the native SDL3 Console from a development build.
 
-Before publishing the public 1.0 release candidate:
+Still to do for the 1.0 release (the `v1.0.0-rc.1` download links are done):
 
 - Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
   Record the source and dimensions in ARTWORK.md.
 - Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
   7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
   vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
-- Once the public `v1.0.0-rc.1` tag and DMG asset are uploaded, update the main download links
-  and release copy. Verify the minimum macOS version and first-launch instructions against the
-  actual candidate bundle.
 - Link Ken's upcoming follow-up blog post on `story.html` and root `README.md` once published.
