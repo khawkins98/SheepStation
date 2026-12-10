@@ -796,6 +796,7 @@ class RpcMultipeerEventsTest(unittest.TestCase):
             shutil.copy2(SHAVER_UNIX / "rpc_server.h", sub / "rpc_server.h")
             shutil.copy2(SHAVER_UNIX / "rpc_server.cpp", sub / "rpc_server.cpp")
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)

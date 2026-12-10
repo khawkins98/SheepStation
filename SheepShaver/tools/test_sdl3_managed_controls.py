@@ -404,6 +404,7 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
                 boundary, boundary + "\nif (ret == RPC_METHOD_SUBSCRIBE_EVENTS) ns_test_subscription_ack_boundary();")
             (sub / "rpc_server.cpp").write_text(server)
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)
