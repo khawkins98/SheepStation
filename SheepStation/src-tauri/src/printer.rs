@@ -1591,7 +1591,50 @@ mod tests {
         let m = load_bundled_converter_manifest().unwrap();
         assert_eq!(m.schema_version, 1);
         assert_eq!(m.license, "AGPL-3.0-only");
-        assert!(m.targets.contains_key("aarch64-macos"));
+        let target = m.targets.get("aarch64-macos").expect("aarch64-macos target missing");
+        assert!(
+            target_is_pinned(target, false),
+            "aarch64-macos PDF converter target must carry a pinned HTTPS URL and 64-hex SHA-256"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live HTTPS access to the published GitHub Release asset"]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn live_bundled_manifest_downloads_verifies_and_removes() {
+        let m = load_bundled_converter_manifest().unwrap();
+        let base = std::env::temp_dir().join(format!("ss-gs-live-https-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let install_root = base.join("tools").join("ghostscript");
+
+        install_pdf_converter_with(&m, &install_root, false).unwrap();
+        let gs = managed_ghostscript_bin_in(&install_root).expect("installed bin/gs missing");
+        assert!(install_root.join("LICENSE").is_file());
+        assert!(install_root.join("COPYING").is_file());
+        assert!(install_root.join("MANIFEST.json").is_file());
+        assert_eq!(read_managed_stamp_version(&install_root).as_deref(), Some(m.version.as_str()));
+
+        // Convert a real PostScript test snippet to PDF with the downloaded binary.
+        let ps_path = base.join("in.ps");
+        let pdf_path = base.join("out.pdf");
+        std::fs::write(
+            &ps_path,
+            "%!PS-Adobe-3.0\n/Helvetica findfont 14 scalefont setfont\n72 720 moveto (Live HTTPS PDF OK) show\nshowpage\n%%EOF\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new(&gs)
+            .args(["-P-", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dQUIET", "-sDEVICE=pdfwrite"])
+            .arg(format!("-sOutputFile={}", pdf_path.display()))
+            .arg("-f")
+            .arg(&ps_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "downloaded gs failed pdfwrite conversion");
+        assert!(std::fs::read(&pdf_path).unwrap().starts_with(b"%PDF-"));
+
+        remove_pdf_converter_in(&install_root).unwrap();
+        assert!(!install_root.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
