@@ -1707,9 +1707,12 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		install_sdl_event_filter();
 
 		if (!sdl_renderer) {
-			if (!render_driver_str.empty()) {
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver_str.c_str());
-			} else {
+			// "auto" is the documented spelling for "no preference" (prefs_unix.cpp's
+			// sdlrender help text), but SDL3 has no render driver of that name, so
+			// passing it through verbatim made SDL_CreateRenderer fail outright.
+			const bool custom_render_driver =
+				!render_driver_str.empty() && render_driver_str != "auto";
+			auto set_default_render_driver = [&]() {
 #ifdef WIN32
 				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #elif defined(SDL_PLATFORM_MACOS)
@@ -1717,15 +1720,32 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 #else
 				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
 #endif
-			}
+			};
+			if (custom_render_driver)
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver_str.c_str());
+			else
+				set_default_render_driver();
 
 			if (sdl_vsync) {
 				SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
 			}
 
 			sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
-			if (!sdl_renderer)
+			// A misspelt or unavailable sdlrender pref used to leave the guest with
+			// no renderer and no message. Retry exactly once with the platform
+			// default; a failure of the default itself is reported and returned as
+			// before. Credit: asvitkine, kanjitalk755/macemu 052ed9c02f (renderer
+			// fallback); reimplemented here.
+			if (!sdl_renderer && custom_render_driver) {
+				fprintf(stderr, "[VIDEO] sdlrender \"%s\" failed (%s); retrying with the default renderer\n",
+				        render_driver_str.c_str(), SDL_GetError());
+				set_default_render_driver();
+				sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
+			}
+			if (!sdl_renderer) {
+				fprintf(stderr, "[VIDEO] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 				return;
+			}
 			sdl_renderer_thread_id = SDL_ThreadID();
 
 			printf("Using SDL_Renderer driver: %s\n", SDL_GetRendererName(sdl_renderer));
