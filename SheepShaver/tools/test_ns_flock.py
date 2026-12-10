@@ -187,10 +187,10 @@ class TestNsFlockConcurrency(unittest.TestCase):
                     "run", "--root", str(self.root), "--mode", "shared", "--cap", "6",
                     "--poll", "0.05", "--purpose", f"worker-{i}", "--",
                     sys.executable, "-c",
-                    f"import pathlib, time; pathlib.Path({str(marker)!r}).write_text('ok'); time.sleep(10)",
+                    f"import pathlib, time; pathlib.Path({str(marker)!r}).write_text('ok'); time.sleep(30)",
                 )
                 procs.append(p)
-            deadline = time.monotonic() + 10.0
+            deadline = time.monotonic() + 20.0
             while len(list(ready_dir.iterdir())) < 6 and time.monotonic() < deadline:
                 time.sleep(0.05)
             ready_files = sorted(p.name for p in ready_dir.iterdir())
@@ -236,16 +236,20 @@ class TestNsFlockConcurrency(unittest.TestCase):
 
     def test_exclusive_drains_shared_and_blocks_later_shared_fifo(self) -> None:
         m_sh1 = Path(self._tmp.name) / "sh1"
+        release_sh1 = Path(self._tmp.name) / "release-sh1"
         order_log = Path(self._tmp.name) / "order.log"
+        queue_dir = self.root / "queue"
         sh1 = _popen_cli(
             "run", "--root", str(self.root), "--mode", "shared", "--cap", "6", "--poll", "0.05", "--",
             sys.executable, "-c",
-            f"import pathlib, time; pathlib.Path({str(m_sh1)!r}).write_text('1'); time.sleep(0.8); "
+            f"import pathlib, time; pathlib.Path({str(m_sh1)!r}).write_text('1'); "
+            f"deadline = time.monotonic() + 20.0\n"
+            f"while not pathlib.Path({str(release_sh1)!r}).exists() and time.monotonic() < deadline: time.sleep(0.02)\n"
             f"open({str(order_log)!r}, 'a').write('sh1-done\\n')",
         )
         ex = sh2 = None
         try:
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + 15.0
             while not m_sh1.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(m_sh1.exists())
@@ -256,18 +260,31 @@ class TestNsFlockConcurrency(unittest.TestCase):
                 f"open({str(order_log)!r}, 'a').write('ex-start\\n'); import time; time.sleep(0.2); "
                 f"open({str(order_log)!r}, 'a').write('ex-done\\n')",
             )
-            time.sleep(0.15)  # let exclusive publish its FIFO ticket
+            # Wait deterministically until exclusive has published its FIFO ticket
+            # before spawning sh2 (avoids startup races on loaded CI runners).
+            deadline = time.monotonic() + 15.0
+            while not list(queue_dir.glob("*.ex")) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(list(queue_dir.glob("*.ex")), "exclusive ticket never appeared in queue/")
+
             sh2 = _popen_cli(
                 "run", "--root", str(self.root), "--mode", "shared", "--cap", "6", "--poll", "0.05", "--",
                 sys.executable, "-c",
                 f"open({str(order_log)!r}, 'a').write('sh2-start\\n')",
             )
+            deadline = time.monotonic() + 15.0
+            while not list(queue_dir.glob("*.sh")) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(list(queue_dir.glob("*.sh")), "sh2 ticket never appeared behind exclusive")
+
+            release_sh1.write_text("go")
             for p in (sh1, ex, sh2):
-                _, err = p.communicate(timeout=10)
+                _, err = p.communicate(timeout=20)
                 self.assertEqual(p.returncode, 0, err)
             lines = order_log.read_text().splitlines()
             self.assertEqual(lines, ["sh1-done", "ex-start", "ex-done", "sh2-start"])
         finally:
+            release_sh1.write_text("go")
             for p in (sh1, ex, sh2):
                 if p is not None:
                     _close_proc(p)
