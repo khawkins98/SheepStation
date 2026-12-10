@@ -119,9 +119,11 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("[JIT-CHAIN] SATURATED", record)
 
     def test_chain_site_pool_capacity_and_default(self):
-        self.assertIn("#define JIT_CHAIN_SITE_POOL 262144", self.source)
-        self.assertIn("#define JIT_CHAIN_SITE_POOL_DEFAULT 262144", self.source)
+        self.assertIn("#define JIT_CHAIN_SITE_POOL 524288", self.source)
+        self.assertIn("#define JIT_CHAIN_SITE_POOL_DEFAULT 524288", self.source)
         self.assertIn('getenv("NS_JIT_CHAIN_POOL")', self.source)
+        self.assertIn("chain_site_saturation_logged = false;", self.source)
+        self.assertIn("chain_pool_near_full", self.source)
 
     def test_cumulative_chain_telemetry_is_atexit_visible(self):
         self.assertIn("static void jit_chain_stats_dump(void)", self.source)

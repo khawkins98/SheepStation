@@ -51,14 +51,22 @@ under UTM):
 | **CINEBENCH 2003 3D render** (1 CPU) | **148.0 s** (`184 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~3.2× faster** |
 | **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **3.7–4.4 s** | 11.3–11.7 s | **~2.7× faster** |
 | **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
-| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **14.4–14.7 s** | 30.2–31.0 s | **~2.1× faster** |
+| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **14.2–14.5 s** | 30.2–31.0 s | **~2.15× faster** |
+| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.52 s** | 5.03 s | **2.00× faster** |
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.90–3.11 s** | 5.03 s | **~1.67× faster** |
 
 For period context, single-CPU CINEBENCH 2003 (`184 CB-CPU`) and AltiVec Fractal Carbon
 (`6,090 MFlops`) outpace every real single-CPU Power Mac G4 ever shipped (`120 CB-CPU` 1-CPU /
 `220–224 CB-CPU` dual-CPU on a Dual 1.25 GHz Power Mac G4 MDD; `1,500 MFlops` on a G4/450), and
-cold startup (`14.6 s`) is ~3× faster than a real Dual 1.0 GHz MDD G4 (`43–47 s`). On classic Mac suites, SheepStation leads all four 800×600 MacBench 5.0 tests: Processor (`7,383–7,402` vs. `5,364`, ~1.38×), Graphics (`22,774–22,829` vs. `15,582`, ~1.46×), Disk (`19,308–19,610` vs. `8,909`, ~2.2×), and CD-ROM (`57,627–58,062` vs. `20,005`, ~2.9×), finishing the full 4-test suite ~1.9× faster (`105.8 s` vs. `203.6 s`) at 2.6× less host CPU (`69.0 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads FPU (~5.1×), Math (~4.4×), and Benchmark Mix (~1.8×), while QEMU 11.0.2 still slightly leads the short CPU micro-loop (`199.6` vs. `166.9`, ~1.20×) and short QuickDraw color blits (`176.3` vs. `168.7` 16-bit, `95.0` vs. `81.7` 8-bit).
+cold startup (`14.3 s` on the 2 GB clean disk, `12.7 s` on the Photoshop disk) is ~3× faster than a
+real Dual 1.0 GHz MDD G4 (`43–47 s`). On classic Mac suites, SheepStation leads all four 800×600
+MacBench 5.0 tests: Processor (`8,345–8,371` vs. `5,364`, `1.56×`), Graphics (`23,846–24,114` vs.
+`15,582`, `1.54×`), Disk (`20,893–21,343` vs. `8,909`, `2.37×`), and CD-ROM (`56,664–60,730` vs.
+`20,005`, `2.93×`), finishing the full 4-test suite ~2.0× faster (`103.1 s` vs. `203.6 s`) at 2.7×
+less host CPU (`66.1 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads FPU (~5.5×), Math
+(~4.0×), and Benchmark Mix (~2.0×), reaches near-parity on 16-bit QuickDraw color blits (`175.6`
+vs. `176.3`, within `0.4%`), while QEMU 11.0.2 still leads the short CPU micro-loop (`199.6` vs.
+`170.8`, ~1.17×) and 8-bit QuickDraw color blits (`95.0` vs. `81.7`, ~1.16×).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 

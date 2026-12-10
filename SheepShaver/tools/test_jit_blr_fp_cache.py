@@ -62,6 +62,7 @@ EXEMPT = {
     "emit_xl_miss_call:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
     "emit_string_x:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
+    "emit_xl_cold_tails:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_xl_slow_exit_body:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_xl_slow_exit_stub:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
