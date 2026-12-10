@@ -43,6 +43,7 @@
 #include "machine_profile.h"
 #include "pseudo_kernel.h"
 #include "mmio_bus.h"
+#include "vm_sleep.h"
 #include "host_mapping_probe.h"
 #include "paged_mmu.h"
 #include "paged_mmu_live.h"
@@ -724,6 +725,32 @@ static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	audio_set_host_rpc_quiet(val != 0);
 	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
 	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_set_vm_sleep(rpc_connection_t *conn) {
+	int32_t sleeping_val = 0;
+	char *reason = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &sleeping_val,
+	                        RPC_TYPE_STRING, &reason, RPC_TYPE_INVALID) < 0) {
+		free(reason);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = ns_vm_sleep_set(sleeping_val != 0,
+	                                (reason && reason[0]) ? reason : "rpc", 5000u);
+	free(reason);
+	char reply[96];
+	snprintf(reply, sizeof(reply), "{\"ok\":%s,\"sleeping\":%s}",
+	         ok ? "true" : "false",
+	         ns_vm_sleep_is_active() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_vm_sleep(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	char reply[64];
+	snprintf(reply, sizeof(reply), "{\"sleeping\":%s}",
+	         ns_vm_sleep_is_active() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
@@ -1712,6 +1739,13 @@ void ns_rpc_emit_menu_action(const char *action) {
 	(void)ns_rpc_emit_guest_menu_action(action);
 }
 
+void ns_rpc_emit_sleep_state(bool sleeping) {
+	ns_rpc_enqueue_event([sleeping](uint64_t seq) {
+		return std::string("{\"event\":\"sleep_state\",\"seq\":") + std::to_string(seq) +
+		       ",\"sleeping\":" + (sleeping ? "true" : "false") + "}";
+	});
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -1764,6 +1798,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
+	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
+	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SUBSCRIBE_EVENTS, ns_rpc_handle_subscribe_events },
 };
 

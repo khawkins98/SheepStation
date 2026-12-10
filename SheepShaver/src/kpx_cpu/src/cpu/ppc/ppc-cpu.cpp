@@ -46,6 +46,7 @@
 #ifdef SHEEPSHAVER
 #include "process_census_entry_diag.h"
 #include "machine_profile.h"   /* M3a Task 4: newworld gate in check_spcflags */
+#include "vm_sleep.h"
 #include "pseudo_kernel.h"     /* #2847 PK-0 block hook */
 #include "ns_chrp_transition_receipt.h"
 #include "ns_chrp_transition_observer.h"
@@ -36320,6 +36321,11 @@ bool powerpc_cpu::check_spcflags()
             ns_ui_snapshot_mailbox_service();
             ns_xlate_hle_scope_leave(xl_scope);
         }
+        /* Layer 1 host VM suspend: park at the depth-1 safe point without touching JIT/ROM. */
+        if (__builtin_expect(ns_vm_sleep_is_requested(), 0) && execute_depth <= 1 &&
+            !spcflags().test(SPCFLAG_CPU_TERMINAL_UNWIND)) {
+            ns_vm_sleep_cpu_park_if_requested();
+        }
     }
 
 	/* #1981 NS_GUEST_CLOCK=cpu: a host thread asked for a clock checkpoint.  The paced clock
@@ -44258,6 +44264,9 @@ void powerpc_cpu::execute(uint32 entry)
 	    MachineProfileIsNewWorld() && ExcAsyncPending()) {
 		trigger_interrupt();
 		ns_wp3_line_witness::line_post("depth-trigger", execute_depth);
+	}
+	if (__builtin_expect(ns_vm_sleep_is_requested(), 0) && execute_depth == 1) {
+		trigger_interrupt();
 	}
 	if (__builtin_expect(ns_wp3_line_witness::enabled, false) && execute_depth == 1 &&
 	    MachineProfileIsNewWorld())

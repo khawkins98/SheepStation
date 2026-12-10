@@ -461,6 +461,14 @@ int main()
 	CHECK(PmuBacklightColorMod(25u, true, 2u) > PmuBacklightColorMod(70u, true, 3u));
 	PmuBacklightPublishHostMod(PmuBacklightColorMod(25u, true, 2u));
 	CHECK(PmuBacklightHostColorMod() == 230u);
+	/* Orthogonal sleep blackout masks any brightness without clobbering the underlying mod */
+	PmuBacklightSetSleepBlackout(true);
+	CHECK(PmuBacklightHostColorMod() == 0u);
+	PmuBacklightPublishHostMod(180u);
+	CHECK(PmuBacklightHostColorMod() == 0u);
+	PmuBacklightSetSleepBlackout(false);
+	CHECK(PmuBacklightHostColorMod() == 180u);
+	PmuBacklightSetSleepBlackout(true);
 	PmuReset(&p, fake_now_mac, NULL);
 	CHECK(PmuBacklightHostColorMod() == 255u);
 

@@ -72,6 +72,7 @@
 #include "rpc.h"
 #include "rpc_server.h"
 #include "console_frame.h"
+#include "vm_sleep.h"
 #endif
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
@@ -865,6 +866,7 @@ template <typename Fn>
 static bool run_sdl_main_sync(Fn &&fn);
 static void apply_mouse_grab_on_main_thread(bool want, const char *source);
 static bool request_mouse_grab_on_main_thread(bool want, const char *source);
+
 static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event);
 static void install_sdl_event_filter();
 static void uninstall_sdl_event_filter();
@@ -5125,6 +5127,11 @@ static std::vector<std::string> s_drop_batch_paths;
 // Some events need to be processed or dropped as SDL generates them.
 // Registered via SDL_SetEventFilter() so returning EVENT_DROP_FROM_QUEUE (false)
 // actually prevents the event from being added to SDL's event queue.
+#ifdef SHEEPSHAVER
+static std::atomic<uint32_t> s_sleep_swallow_scancode{0};
+static std::atomic<uint32_t> s_sleep_swallow_mouse_button{0};
+#endif
+
 static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 {
 	(void)userdata;
@@ -5138,6 +5145,52 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 	// host input when lockout is OFF) still trip VNCInputPhaseForeign().
 	if (ns_input_lockout_should_drop_event(event, ns_input_lockout_enabled()))
 		return EVENT_DROP_FROM_QUEUE;
+
+#ifdef SHEEPSHAVER
+	if (ns_vm_sleep_is_active()) {
+		switch (event->type) {
+		case SDL_EVENT_KEY_DOWN:
+			if (!event->key.repeat) {
+				if (event->key.scancode != 0)
+					s_sleep_swallow_scancode.store((uint32_t)event->key.scancode,
+					                               std::memory_order_release);
+				ns_vm_sleep_request_wake("sdl-key");
+			}
+			return EVENT_DROP_FROM_QUEUE;
+		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (event->button.button != 0)
+				s_sleep_swallow_mouse_button.store((uint32_t)event->button.button,
+				                                   std::memory_order_release);
+			ns_vm_sleep_request_wake("sdl-mouse");
+			return EVENT_DROP_FROM_QUEUE;
+		case SDL_EVENT_KEY_UP:
+		case SDL_EVENT_TEXT_INPUT:
+		case SDL_EVENT_TEXT_EDITING:
+		case SDL_EVENT_MOUSE_MOTION:
+		case SDL_EVENT_MOUSE_BUTTON_UP:
+		case SDL_EVENT_MOUSE_WHEEL:
+			return EVENT_DROP_FROM_QUEUE;
+		default:
+			break;
+		}
+	} else {
+		if (event->type == SDL_EVENT_KEY_UP) {
+			const uint32_t sc = (uint32_t)event->key.scancode;
+			uint32_t expected = sc;
+			if (sc != 0 && s_sleep_swallow_scancode.compare_exchange_strong(
+			                   expected, 0, std::memory_order_acq_rel)) {
+				return EVENT_DROP_FROM_QUEUE;
+			}
+		} else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+			const uint32_t btn = (uint32_t)event->button.button;
+			uint32_t expected = btn;
+			if (btn != 0 && s_sleep_swallow_mouse_button.compare_exchange_strong(
+			                    expected, 0, std::memory_order_acq_rel)) {
+				return EVENT_DROP_FROM_QUEUE;
+			}
+		}
+	}
+#endif
 
     if (NSInputPhaseEnabled()) {
         bool foreign=false;
@@ -5201,6 +5254,8 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 #ifdef SHEEPSHAVER
 			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(false);
+			s_sleep_swallow_scancode.store(0, std::memory_order_release);
+			s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
 #endif
 			suppress_capture_click_release.store(false, std::memory_order_release);
 			suppress_hotkey_f5_release.store(false, std::memory_order_release);
@@ -7924,7 +7979,37 @@ static int redraw_func(void *arg)
 		return d;
 	}();
 
+#ifdef SHEEPSHAVER
+	bool prev_sleeping = false;
+#endif
 	while (!redraw_thread_cancel) {
+#ifdef SHEEPSHAVER
+		const bool now_sleeping = ns_vm_sleep_is_active();
+		if (now_sleeping != prev_sleeping) {
+			prev_sleeping = now_sleeping;
+			if (sdl_update_video_mutex) {
+				SDL_LockMutex(sdl_update_video_mutex);
+				if (host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+					sdl_update_video_rect.x = 0;
+					sdl_update_video_rect.y = 0;
+					sdl_update_video_rect.w = host_surface->w;
+					sdl_update_video_rect.h = host_surface->h;
+				}
+				SDL_UnlockMutex(sdl_update_video_mutex);
+			}
+			schedule_refresh_present();
+			if (now_sleeping) {
+				s_sleep_swallow_scancode.store(0, std::memory_order_release);
+				s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
+			}
+		}
+		if (now_sleeping) {
+			handle_events();
+			ns_vm_sleep_wait_if_active_ms(200u);
+			next = GetTicks_usec();
+			continue;
+		}
+#endif
 
 		// Wait
 		next += VIDEO_REFRESH_DELAY;

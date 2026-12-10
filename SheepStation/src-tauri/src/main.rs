@@ -1313,6 +1313,14 @@ struct TargetSupport {
     detail: String,
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn ns_host_power_watch_start(
+        callback: extern "C" fn(libc::c_int, *mut libc::c_void),
+        ctx: *mut libc::c_void,
+    ) -> libc::c_int;
+}
+
 struct AppState {
     running: Mutex<HashMap<String, RunningVm>>,
     inspector: Arc<Mutex<HashMap<String, VmInspectorState>>>,
@@ -1324,6 +1332,8 @@ struct AppState {
     writable_converged: Mutex<HashMap<String, u64>>,
     /// Most recently focused or launched SDL3-managed Mac for host menu bar fallback routing.
     last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
+    sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
+    host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -6546,15 +6556,38 @@ fn spawn_sdl3_event_thread(
         while !stop_signal.is_stopped() {
             match client.read_event_or_timeout() {
                 Ok(Some(event)) => {
-                    if matches!(
-                        event,
-                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. }
-                    ) {
-                        if let Some(app_state) = app.try_state::<AppState>() {
-                            if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
-                                *guard = Some(vm_id.clone());
+                    match &event {
+                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
+                                    *guard = Some(vm_id.clone());
+                                }
                             }
                         }
+                        rpc_client::ConsoleEvent::SleepState { sleeping, .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                if let Ok(mut guard) = app_state.sleeping_vm_ids.lock() {
+                                    if *sleeping {
+                                        guard.insert(vm_id.clone());
+                                    } else {
+                                        guard.remove(&vm_id);
+                                    }
+                                }
+                                if !sleeping {
+                                    if let Ok(mut host_guard) = app_state.host_sleep_paused_vm_ids.lock() {
+                                        host_guard.remove(&vm_id);
+                                    }
+                                }
+                            }
+                            let sleep_payload =
+                                serde_json::json!({ "id": &vm_id, "sleeping": sleeping });
+                            if let Some(main_win) = app.get_webview_window("main") {
+                                let _ = main_win.emit("vm-sleep-state", sleep_payload);
+                            } else {
+                                let _ = app.emit("vm-sleep-state", sleep_payload);
+                            }
+                        }
+                        _ => {}
                     }
                     let payload = serde_json::json!({ "id": &vm_id, "event": &event });
                     if let Some(main_win) = app.get_webview_window("main") {
@@ -6666,6 +6699,143 @@ fn set_vm_host_audio_quiet(id: String, quiet: bool, state: State<AppState>) -> R
         Some(()) => Ok(()),
         None => Err("That Mac is not running".to_string()),
     }
+}
+
+fn emit_vm_sleep_state(app: &tauri::AppHandle, id: &str, sleeping: bool) {
+    use tauri::{Emitter, Manager};
+    let payload = serde_json::json!({ "id": id, "sleeping": sleeping });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vm-sleep-state", payload);
+    } else {
+        let _ = app.emit("vm-sleep-state", payload);
+    }
+}
+
+fn perform_vm_sleep(
+    app: Option<&tauri::AppHandle>,
+    state: &AppState,
+    id: &str,
+    sleeping: bool,
+    reason: &str,
+    from_host_power: bool,
+) -> Result<bool, String> {
+    match with_borrowed_rpc(state, id, |client| client.set_vm_sleep(sleeping, Some(reason)))? {
+        Some(actual) => {
+            if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
+                if actual {
+                    guard.insert(id.to_string());
+                } else {
+                    guard.remove(id);
+                }
+            }
+            if !from_host_power {
+                if let Ok(mut host_guard) = state.host_sleep_paused_vm_ids.lock() {
+                    host_guard.remove(id);
+                }
+            }
+            if let Some(app) = app {
+                emit_vm_sleep_state(app, id, actual);
+            }
+            Ok(actual)
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_sleep(
+    id: String,
+    sleeping: bool,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    perform_vm_sleep(
+        Some(&app),
+        &state,
+        &id,
+        sleeping,
+        if sleeping { "ui-sleep" } else { "ui-wake" },
+        false,
+    )
+}
+
+#[tauri::command]
+fn get_vm_sleep(id: String, state: State<AppState>) -> Result<bool, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.get_vm_sleep())? {
+        Some(sleeping) => {
+            if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
+                if sleeping {
+                    guard.insert(id);
+                } else {
+                    guard.remove(&id);
+                }
+            }
+            Ok(sleeping)
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_sleeping_vms(state: State<AppState>) -> Vec<String> {
+    state
+        .sleeping_vm_ids
+        .lock()
+        .map(|guard| guard.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn handle_host_power_transition(app: &tauri::AppHandle, will_sleep: bool) {
+    use tauri::Manager;
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if will_sleep {
+        let already_sleeping = app_state
+            .sleeping_vm_ids
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let to_pause: Vec<String> = app_state
+            .running
+            .lock()
+            .map(|r| {
+                r.keys()
+                    .filter(|id| !already_sleeping.contains(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in to_pause {
+            if matches!(
+                perform_vm_sleep(Some(app), &app_state, &id, true, "host-sleep", true),
+                Ok(true)
+            ) {
+                if let Ok(mut host_guard) = app_state.host_sleep_paused_vm_ids.lock() {
+                    host_guard.insert(id);
+                }
+            }
+        }
+    } else {
+        let to_resume: Vec<String> = app_state
+            .host_sleep_paused_vm_ids
+            .lock()
+            .map(|mut guard| guard.drain().collect())
+            .unwrap_or_default();
+        for id in to_resume {
+            let _ = perform_vm_sleep(Some(app), &app_state, &id, false, "host-wake", true);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_host_power_event(will_sleep: libc::c_int, ctx: *mut libc::c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let app = unsafe { &*(ctx as *const tauri::AppHandle) };
+    handle_host_power_transition(app, will_sleep != 0);
 }
 
 #[tauri::command]
@@ -7144,6 +7314,14 @@ fn send_vm_signal(pid: u32, signal: i32, action: &str) -> Result<(), String> {
 
 #[tauri::command]
 fn request_guest_shutdown(id: String, state: State<AppState>) -> Result<(), String> {
+    let was_sleeping = state
+        .sleeping_vm_ids
+        .lock()
+        .map(|g| g.contains(&id))
+        .unwrap_or(false);
+    if was_sleeping {
+        let _ = perform_vm_sleep(None, &state, &id, false, "shutdown", false);
+    }
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let vm = running.get_mut(&id).ok_or("That Mac is not running")?;
     let pid = if vm.managed_by_sheep {
@@ -7222,6 +7400,14 @@ fn request_guest_restart(id: String, state: State<AppState>) -> Result<u64, Stri
 }
 
 fn request_guest_restart_for_state(id: &str, state: &AppState) -> Result<u64, String> {
+    let was_sleeping = state
+        .sleeping_vm_ids
+        .lock()
+        .map(|g| g.contains(id))
+        .unwrap_or(false);
+    if was_sleeping {
+        let _ = perform_vm_sleep(None, state, id, false, "restart", false);
+    }
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let vm = running.get_mut(id).ok_or("That Mac is not running")?;
     let profile = vm::get_profile(id)?;
@@ -7277,6 +7463,13 @@ fn get_running_vms(state: State<AppState>) -> Vec<String> {
         )
     };
     join_reaped_threads(reaped_threads);
+    let active_ids: HashSet<&str> = candidates.iter().map(|(id, _)| id.as_str()).collect();
+    if let Ok(mut sleeping) = state.sleeping_vm_ids.lock() {
+        sleeping.retain(|id| active_ids.contains(id.as_str()));
+    }
+    if let Ok(mut paused) = state.host_sleep_paused_vm_ids.lock() {
+        paused.retain(|id| active_ids.contains(id.as_str()));
+    }
     converge_pending_volumes_if_needed(&candidates, &state);
     candidates.into_iter().map(|(id, _)| id).collect()
 }
@@ -10908,6 +11101,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -12688,6 +12883,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -13282,6 +13479,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         for id in [nw_id, nc_id] {
@@ -13782,6 +13981,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         let stop_child = |id: &str| {
@@ -14710,6 +14911,9 @@ macro_rules! silicon_sheep_invoke_handler {
             get_vm_console_transport,
             set_vm_window_title,
             set_vm_host_audio_quiet,
+            set_vm_sleep,
+            get_vm_sleep,
+            get_sleeping_vms,
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,
@@ -14828,6 +15032,8 @@ fn main() {
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -15206,6 +15412,14 @@ fn main() {
                     }
                 }
             });
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle_ptr =
+                    Box::into_raw(Box::new(app.handle().clone())) as *mut libc::c_void;
+                unsafe {
+                    let _ = ns_host_power_watch_start(on_host_power_event, app_handle_ptr);
+                }
+            }
             Ok(())
         });
 
@@ -15519,6 +15733,8 @@ mod tests {
                 su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
                 last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             });
 
             assert_eq!(

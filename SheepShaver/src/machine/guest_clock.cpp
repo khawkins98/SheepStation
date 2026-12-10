@@ -97,6 +97,8 @@ void GuestClockInit(GuestClock *c, uint64_t base_guest_ns, uint64_t wall_ns, uin
 		c->idle_notes[k].store(0, std::memory_order_relaxed);
 		c->idle_ceiled[k].store(0, std::memory_order_relaxed);
 	}
+	c->suspend_active.store(false, std::memory_order_relaxed);
+	c->suspend_resume_wall_ns.store(0, std::memory_order_relaxed);
 }
 
 void GuestClockConfigureWork(GuestClock *c, const uint64_t units[GUEST_CLOCK_WORK_LANES],
@@ -131,7 +133,19 @@ void GuestClockConfigureClamp(GuestClock *c, uint64_t max_step_ns, uint64_t hb_p
 
 void GuestClockHeartbeat(GuestClock *c, uint64_t now_ns)
 {
-	const uint64_t hb = c->hb_last_ns.load(std::memory_order_relaxed);   /* single writer */
+	/* Load suspend_active (acquire) before reading suspend_resume_wall_ns so any
+	 * resume anchor written before clearing suspend_active is visible here. */
+	const bool suspended = c->suspend_active.load(std::memory_order_acquire);
+	const uint64_t hb_raw = c->hb_last_ns.load(std::memory_order_relaxed);   /* single writer */
+	if (suspended) {
+		c->hb_beats.store(c->hb_beats.load(std::memory_order_relaxed) + 1,
+		                  std::memory_order_relaxed);
+		if (now_ns > hb_raw)
+			c->hb_last_ns.store(now_ns, std::memory_order_release);
+		return;
+	}
+	const uint64_t res = c->suspend_resume_wall_ns.load(std::memory_order_acquire);
+	const uint64_t hb = res > hb_raw ? res : hb_raw;
 	if (now_ns <= hb)
 		return;
 	const uint64_t gap = now_ns - hb;
@@ -284,7 +298,9 @@ static inline uint64_t overlap(uint64_t a, uint64_t b, uint64_t s, uint64_t e)
  * in the opposite order), so a fresh stamp always comes with its span. */
 static uint64_t frozen_overlap(const GuestClock *c, uint64_t a, uint64_t b)
 {
-	const uint64_t hb = c->hb_last_ns.load(std::memory_order_acquire);
+	const uint64_t hb_raw = c->hb_last_ns.load(std::memory_order_acquire);
+	const uint64_t res = c->suspend_resume_wall_ns.load(std::memory_order_acquire);
+	const uint64_t hb = res > hb_raw ? res : hb_raw;
 	const uint64_t n = c->fz_count.load(std::memory_order_acquire);
 	uint64_t h = 0, newest_end = 0;
 	for (uint64_t k = 0; k < n && k < (uint64_t)GUEST_CLOCK_CLAMP_FREEZE_RING; k++) {
@@ -490,6 +506,37 @@ uint64_t GuestClockReadOwnerAt(GuestClock *c, uint64_t wall_ns, const uint64_t *
 	c->last_returned_ns = v;
 	publish(c, v);
 	return v;
+}
+
+void GuestClockSuspendBegin(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
+                            const uint64_t *units)
+{
+	if (c->suspend_active.load(std::memory_order_relaxed))
+		return;
+	GuestClockCheckpointAt(c, wall_ns, cpu_ns, units);
+	c->suspend_active.store(true, std::memory_order_release);
+}
+
+void GuestClockSuspendEnd(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
+                          const uint64_t *units)
+{
+	if (!c->suspend_active.load(std::memory_order_relaxed))
+		return;
+	c->pending_idle_ns.exchange(0, std::memory_order_acq_rel);
+	if (wall_ns > c->ckpt_wall_ns)
+		c->ckpt_wall_ns = wall_ns;
+	if (cpu_ns > c->ckpt_cpu_ns)
+		c->ckpt_cpu_ns = cpu_ns;
+	if (units) {
+		for (int l = 0; l < GUEST_CLOCK_WORK_LANES; l++) {
+			if (units[l] > c->ckpt_units[l])
+				c->ckpt_units[l] = units[l];
+		}
+	}
+	/* Publish the resume wall anchor before clearing suspend_active so the heartbeat thread
+	 * never computes a false freeze span across the sleep window. */
+	c->suspend_resume_wall_ns.store(c->ckpt_wall_ns, std::memory_order_release);
+	c->suspend_active.store(false, std::memory_order_release);
 }
 
 uint64_t GuestClockNoteIdle(GuestClock *c, GuestClockIdleKind kind, uint64_t slept_ns)

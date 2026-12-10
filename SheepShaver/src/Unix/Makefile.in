@@ -499,7 +499,7 @@ $(OBJ_DIR)/guest_isi_live.o: ../kpx_cpu/guest_isi_live.cpp \
 	../include/exc_core.h \
 	$(GUEST_INSTRUCTION_MMU_HEADERS)
 $(OBJ_DIR)/main_unix.o: ../kpx_cpu/guest_data_mmu_live_platform.h
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: ../include/ns_wp3.h ../include/ns_wp3_trap_latch.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: ../include/ns_wp3.h ../include/ns_wp3_trap_latch.h ../include/vm_sleep.h
 # ppc-cpu.o is listed first, not last: test_guest_instruction_mmu_scope takes the first
 # rule whose target list ends in ppc-cpu.o as ppc-cpu's main dependency list.
 $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/emul_op.o $(OBJ_DIR)/ppc-jit.o: ../include/ns_wp3_bridge.h
@@ -549,8 +549,8 @@ $(OBJ_DIR)/nvram_durable_flash.o: ../include/nvram_durable_flash.h ../include/nv
 $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h ../include/rom_identity_digest.hpp
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
-$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h rpc_server.h
-$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../ui_introspect.h ../../../shared/Unix/rpc.h
+$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h rpc_server.h
+$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h

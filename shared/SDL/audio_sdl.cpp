@@ -60,6 +60,7 @@ static std::atomic<bool> main_mute{false};
 // callback thread, hence atomic. Never reported to the guest (see audio_set_host_quiet).
 static std::atomic<bool> host_quiet{false};
 static std::atomic<bool> host_rpc_quiet{false};
+static std::atomic<bool> vm_sleep_quiet{false};
 static bool speaker_mute = false;
 
 // --- Lock-free ring buffer ---
@@ -658,6 +659,11 @@ bool audio_get_host_rpc_quiet(void)
 	return host_rpc_quiet.load(std::memory_order_relaxed);
 }
 
+void audio_set_vm_sleep_quiet(bool quiet)
+{
+	vm_sleep_quiet.store(quiet, std::memory_order_relaxed);
+}
+
 void audio_set_main_volume(uint32 vol)
 {
 	// We only have one-channel volume right now.
@@ -686,7 +692,8 @@ static int get_audio_volume_unmuted() {
 static int get_audio_volume() {
 	if (main_mute || speaker_mute ||
 	    host_quiet.load(std::memory_order_relaxed) ||
-	    host_rpc_quiet.load(std::memory_order_relaxed))
+	    host_rpc_quiet.load(std::memory_order_relaxed) ||
+	    vm_sleep_quiet.load(std::memory_order_relaxed))
 		return 0;
 	return get_audio_volume_unmuted();
 }

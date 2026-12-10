@@ -42,9 +42,22 @@ describe("power actions", () => {
     expect(canRestartMac(newWorld)).toBe(true);
     expect(canRestartMac(newClassic)).toBe(false);
     expect(canRestartMac(oldWorld)).toBe(false);
-    expect(powerActions(newWorld, true).map((a) => a.action)).toEqual(["stop", "restart", "force-stop"]);
-    expect(powerActions(newClassic, true).map((a) => a.action)).toEqual(["stop", "force-stop"]);
-    expect(powerActions(oldWorld, true).map((a) => a.action)).toEqual(["stop", "force-stop"]);
+    expect(powerActions(newWorld, true).map((a) => a.action)).toEqual(["sleep", "stop", "restart", "force-stop"]);
+    expect(powerActions(newClassic, true).map((a) => a.action)).toEqual(["sleep", "stop", "force-stop"]);
+    expect(powerActions(oldWorld, true).map((a) => a.action)).toEqual(["sleep", "stop", "force-stop"]);
+  });
+
+  it("toggles Sleep and Wake based on sleeping state without marking it destructive", () => {
+    const awakeAction = powerActions(newWorld, true, false).find((a) => a.action === "sleep");
+    expect(awakeAction).toEqual({ action: "sleep", label: "Sleep", danger: false });
+    const sleepingAction = powerActions(newWorld, true, true).find((a) => a.action === "wake");
+    expect(sleepingAction).toEqual({ action: "wake", label: "Wake", danger: false });
+    expect(powerActions(newWorld, true, true).map((a) => a.action)).toEqual([
+      "wake",
+      "stop",
+      "restart",
+      "force-stop",
+    ]);
   });
 
   it("offers only Start when the Mac is stopped", () => {

@@ -1020,6 +1020,68 @@ static void test_clamp_gate_off_cpu_unchanged(void)
 	CHECK(c.clamp_clips.load() == 0);
 }
 
+static void test_suspend_resume_clamp_cpu_work(void)
+{
+	/* mode=clamp: 10s host sleep produces zero jump, zero clamp_clips, zero busy gaps, and resumes 1:1. */
+	{
+		static GuestClock c;
+		init_clamp(&c);
+		uint64_t wall = 0;
+		for (int i = 0; i < 20; i++) {
+			wall += 500 * US;
+			GuestClockHeartbeat(&c, wall);
+			GuestClockReadOwner(&c, wall);
+		}
+		CHECK(GuestClockReadPublished(&c) == BASE + 10 * MS);
+		GuestClockSuspendBegin(&c, wall, 0, NULL);
+		/* Simulate heartbeat ticking (or stopped during lid sleep) over 10s. */
+		GuestClockHeartbeat(&c, wall + 5000 * MS);
+		wall += 10000 * MS;
+		GuestClockSuspendEnd(&c, wall, 0, NULL);
+		CHECK(GuestClockReadPublished(&c) == BASE + 10 * MS);
+		CHECK(c.clamp_clips.load() == 0);
+		CHECK(c.clipped_ns.load() == 0);
+		CHECK(c.clamp_busy_gaps.load() == 0);
+		CHECK(c.fz_count.load() == 0);
+		/* Post-wake 1:1 advance whether CPU or heartbeat wakes first. */
+		wall += 500 * US;
+		CHECK(GuestClockReadOwner(&c, wall) == BASE + 10 * MS + 500 * US);
+		GuestClockHeartbeat(&c, wall + 100 * US);
+		wall += 500 * US;
+		CHECK(GuestClockCheckpoint(&c, wall, 0) == BASE + 11 * MS);
+		CHECK(c.clamp_clips.load() == 0);
+		CHECK(c.clipped_ns.load() == 0);
+		CHECK(c.clamp_busy_gaps.load() == 0);
+	}
+	/* mode=cpu: 10s host sleep does not credit or clip wall/cpu deltas. */
+	{
+		static GuestClock c;
+		init(&c, 0, 0);
+		GuestClockCheckpoint(&c, 20 * MS, 10 * MS);
+		GuestClockSuspendBegin(&c, 20 * MS, 10 * MS, NULL);
+		GuestClockNoteIdle(&c, GUEST_CLOCK_IDLE_NAP, 5 * MS);
+		GuestClockSuspendEnd(&c, 10020 * MS, 20 * MS, NULL);
+		CHECK(GuestClockReadPublished(&c) == BASE + 10 * MS);
+		CHECK(GuestClockCheckpoint(&c, 10025 * MS, 25 * MS) == BASE + 15 * MS);
+	}
+	/* mode=work: re-anchors wall and work units cleanly. */
+	{
+		static GuestClock c;
+		uint64_t base_u[GUEST_CLOCK_WORK_LANES] = {0};
+		uint64_t ps[GUEST_CLOCK_WORK_LANES] = {1000000000ULL, 0, 0, 0, 0}; /* 1 ms per unit in ps */
+		GuestClockInit(&c, BASE, 0, 0, 0, 0);
+		GuestClockConfigureWork(&c, base_u, ps, 50 * MS, false, true);
+		uint64_t u[GUEST_CLOCK_WORK_LANES] = {10, 0, 0, 0, 0};
+		CHECK(GuestClockCheckpointAt(&c, 10 * MS, 0, u) == BASE + 10 * MS);
+		GuestClockSuspendBegin(&c, 10 * MS, 0, u);
+		u[0] = 25;
+		GuestClockSuspendEnd(&c, 10010 * MS, 0, u);
+		CHECK(GuestClockReadPublished(&c) == BASE + 10 * MS);
+		u[0] = 30;
+		CHECK(GuestClockCheckpointAt(&c, 10015 * MS, 0, u) == BASE + 15 * MS);
+	}
+}
+
 int main(void)
 {
 	test_parse();
@@ -1052,6 +1114,7 @@ int main(void)
 	test_clamp_fuzz();
 	test_clamp_cross_thread();
 	test_clamp_gate_off_cpu_unchanged();
+	test_suspend_resume_clamp_cpu_work();
 	if (failures) {
 		fprintf(stderr, "test_guest_clock: %d FAILURE(S)\n", failures);
 		return 1;
