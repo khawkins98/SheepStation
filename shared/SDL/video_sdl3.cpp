@@ -3455,7 +3455,13 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 		const bool wayland = sdl_video_driver_is_wayland();
 		if (wayland && !token.empty())
 			setenv("XDG_ACTIVATION_TOKEN", token.c_str(), 1);
+		// The app's "Show Emulator Window" un-hides through this raise path rather than the
+		// visibility RPC, so report the same transition here; a raise of an already-visible
+		// window stays silent.
+		const bool was_hidden = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_HIDDEN) != 0;
 		show_and_raise_window_on_main(sdl_window);
+		if (was_hidden)
+			fprintf(stderr, "[VIDEO] native fallback window shown\n");
 		if (wayland && !token.empty())
 			unsetenv("XDG_ACTIVATION_TOKEN");
 #ifdef SDL_PLATFORM_MACOS

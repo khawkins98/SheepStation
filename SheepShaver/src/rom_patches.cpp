@@ -6392,8 +6392,39 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 {
 	const uint32 generation = g_shared_owner_generation;
 	uint32 initial_handle = 0, initial_dce = 0;
-	if (checked && (!ns_shared_owner_slot(&initial_handle, &initial_dce) ||
-	    initial_handle != 0 || !DiskBackendsAwaitFreshRegistration())) return 0;
+	if (checked) {
+		// Name the precondition that refused, so a FAILED single-owner install is diagnosable
+		// from boot.log; each of these used to return 0 silently.
+		const bool slot_ok = ns_shared_owner_slot(&initial_handle, &initial_dce);
+		const bool fresh = DiskBackendsAwaitFreshRegistration();
+		if (!slot_ok || initial_handle != 0 || !fresh) {
+			// Name the occupant too: the driver already at unit 62 decides the fix.
+			char occupant[33] = "";
+			uint16 occ_flags = 0;
+			if (slot_ok && initial_dce != 0 && ns_shared_owner_ram(initial_dce, dCtlFlags + 2)) {
+				occ_flags = ReadMacInt16(initial_dce + dCtlFlags);
+				uint32 drvr = ReadMacInt32(initial_dce + dCtlDriver);
+				if ((occ_flags & (1 << dRAMBased)) && ns_shared_owner_ram(drvr, 4))
+					drvr = ReadMacInt32(drvr);
+				if (drvr != 0 && ns_shared_owner_ram(drvr, 0x12 + 1)) {
+					const uint8 len = ReadMacInt8(drvr + 0x12);
+					if (len > 0 && len < sizeof(occupant) && ns_shared_owner_ram(drvr + 0x13, len)) {
+						for (uint8 i = 0; i < len; ++i) {
+							const uint8 c = ReadMacInt8(drvr + 0x13 + i);
+							occupant[i] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
+						}
+						occupant[len] = 0;
+					}
+				}
+			}
+			fprintf(stderr, "[EXTFS-SINGLE-OWNER] refused before install: unit62-readable=%d "
+			        "unit62-handle=%08x unit62-dce=%08x unit62-flags=%04x unit62-driver='%s' "
+			        "disk-backends-fresh=%d\n",
+			        slot_ok ? 1 : 0, (unsigned)initial_handle, (unsigned)initial_dce,
+			        (unsigned)occ_flags, occupant, fresh ? 1 : 0);
+			return 0;
+		}
+	}
 	M68kRegisters r;
 	if (checked) memset(&r, 0, sizeof(r));
 	SheepArray<SIZEOF_IOParam> pb_var;
