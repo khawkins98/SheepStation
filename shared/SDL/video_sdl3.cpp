@@ -1849,6 +1849,15 @@ static void ati_fit_window_to_staging_on_main(void *)
 	const SDL_WindowFlags wf = SDL_GetWindowFlags(sdl_window);
 	if (wf & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))
 		return;
+#ifdef SHEEPSHAVER
+	/* The managed SDL3 Console is this visible window, not a hidden one. When the user picked a
+	 * size from "Choose another size", the guest mode fits inside the window they already have
+	 * (the documented manual-pick contract); only nearest-fit and guest-initiated changes may
+	 * resize it. Bound: managed Console only, and only for that manual ticket, so standalone
+	 * window following is unchanged. */
+	if (native_sdl3_chrome_enabled() && VideoDisplayResizeKeepsHostWindow())
+		return;
+#endif
 	const float m = get_mag_rate();
 	const int wanted_w=(int)(m*w), wanted_h=(int)(m*h);
 	int current_w=0,current_h=0;

@@ -25,6 +25,9 @@ struct NSDisplayResizeState {
  uint32_t device = 0, device_record = 0, driver_status_calls = 0;
  int refnum = 0, error = 0;
  bool native = false, explicit_choices = false;
+ // A commit that named an offered size ("Choose another size") rather than accepting the
+ // nearest fit. The SDL3 Console keeps its window for these; see keeps_host_window().
+ bool manual_choice = false;
  uint32_t current_bits=0, target_bits=0;
  unsigned choice_count=0;
  NSDisplayResizeChoice choices[NS_RESIZE_MAX_CHOICES] = {};
@@ -53,7 +56,7 @@ class NSDisplayResizeControl {
   state_.target_width = 0; state_.target_height = 0;
   state_.device = 0; state_.device_record = 0; state_.driver_status_calls = 0;
   state_.refnum = 0; state_.error = 0;
-  state_.native = false; state_.explicit_choices = false;
+  state_.native = false; state_.explicit_choices = false; state_.manual_choice = false;
   state_.current_bits = 0; state_.target_bits = 0;
   state_.choice_count = 0;
   for (unsigned i = 0; i < NS_RESIZE_MAX_CHOICES; ++i)
@@ -64,6 +67,19 @@ class NSDisplayResizeControl {
   state_.finished_us = 0;
  }
 public:
+ // True while a manual pick's transaction is queued or switching, and for 2 s after it
+ // completes (the renderer resizes its texture on a later present). The managed SDL3 Console
+ // fits the guest inside its current window for these, as the handbook documents ("manual
+ // picks fit inside the current window"); nearest-fit commits still let the window follow.
+ // Bound: only the most recent ticket counts, and only while that ticket was manual, so a later
+ // guest-initiated mode change (Monitors) or a nearest-fit resize is never suppressed.
+ bool keeps_host_window(uint64_t now) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!state_.manual_choice) return false;
+  if (state_.phase == NS_RESIZE_QUEUED || active(state_.phase)) return true;
+  return state_.phase == NS_RESIZE_COMPLETE && now >= state_.finished_us &&
+         now - state_.finished_us < 2000000;
+ }
  NSDisplayResizeState snapshot() {
   std::lock_guard<std::mutex> lock(mutex_);
   return state_;
@@ -88,6 +104,7 @@ public:
      if(!selected) { state_.phase=NS_RESIZE_REFUSED;state_.error=-5;return state_; }
      state_.mode=selected->mode;state_.depth=selected->depth;state_.target_bits=selected->bits;
      state_.target_width=width;state_.target_height=height;
+     state_.manual_choice=true;
     }
     // Choosing the advertised current entry means Keep Current: issue no guest
     // call. This does not certify that the guest has not changed independently
