@@ -197,6 +197,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 		const uint64_t saved_epoch = g_guest_tlb_fetch_epoch;
 		const bool saved_front = jit_bc_front_enabled;
 		const int saved_ir0 = s_ilk_ram_ir0_enabled, saved_ir0_rom = s_ilk_ram_ir0_rom_preset;
+		const bool ram_flat = jit_indirect_lookup_ram_flat_enabled();
 		const uint32_t saved_s1_low = ns_s1_low_armed;
 		const uint32_t IR = 0x20u, PR = 0x4000u;
 		const uint32_t TR = base + 0x00320000u, W2 = TR + 0x100u, PB = base + 0x00340000u;
@@ -468,9 +469,9 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				(void)jit_bc_lookup(TR);   /* the hash walk re-remembers TR in its slot */
 				rok = rok && expect_hit("alias-restored", 0, IR);
 			}
-			if (rok) {   /* icbi: range invalidation nulls code in place, chain_code stays */
+			if (rok) {   /* icbi: range invalidation nulls code in place (and clears flat slot) */
 				ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
-				rok = expect_miss("icbi", 0, IR, JIT_ILK_RAM_MISS_CODE);
+				rok = expect_miss("icbi", 0, IR, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_CODE);
 				put(TR, 0x38840003u);
 				begin("icbi-recompile");
 				rok = rok && rcheck(kcompile(TR, KT, TR, tgt), "recompile");
@@ -494,25 +495,32 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			rok = rok && rcheck(e != NULL && e->code && e->chain_code && e->complete && e->xl_key == KT, "entry");
 			if (rok) {   /* white-box entry states (incomplete with a live chain entry is forged) */
 				e->complete = false;
-				rok = expect_miss("forged-incomplete", 0, IR, JIT_ILK_RAM_MISS_INCOMPLETE);
+				jit_bc_front_remember(e);
+				rok = expect_miss("forged-incomplete", 0, IR, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_INCOMPLETE);
 				e->complete = true;
 				uint32_t *ch = e->chain_code;
 				e->chain_code = NULL;
+				jit_bc_front_remember(e);
 				rok = rok && expect_miss("chain-null", 0, IR, JIT_ILK_RAM_MISS_CHAIN);
 				e->chain_code = ch;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(TR)];
+				const uint32_t fidx_tr = jit_bc_front_index(TR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_tr];
 				*slot = NULL;
+				s_jit_bc_front_flat_block.slot[fidx_tr] = { 0u, 0u, NULL };
 				rok = rok && expect_miss("front-empty", 0, IR, JIT_ILK_RAM_MISS_FRONT_EMPTY);
-				*slot = e;
+				jit_bc_front_remember(e);
 				rok = rok && expect_hit("states-restored", 0, IR);
 			}
 			if (rok) {   /* forged: a class-2 memo answer and a front entry for a non-RAM PC (the real
 				         * memo stores class 2 only for ram_pc, so only not_ram refuses this state) */
 				jit_bc_entry fake = *e;
 				fake.pc = NR;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(NR)];
+				const uint32_t fidx_nr = jit_bc_front_index(NR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_nr];
 				jit_bc_entry *const saved_slot = *slot;
+				const jit_bc_front_flat_entry saved_flat = s_jit_bc_front_flat_block.slot[fidx_nr];
 				*slot = &fake;
+				s_jit_bc_front_flat_block.slot[fidx_nr] = { fake.pc, fake.xl_key, fake.chain_code };
 				set_memo(memo_nr, (NR & 0xfffff000u) | 1u, KT, g_guest_tlb_fetch_epoch, 2u);
 				begin("forged-not-ram");
 				const RC a = rsnap();
@@ -520,6 +528,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				rok = rcheck(out == 0, "miss") && rcheck(rmoved(a, JIT_ILK_RAM_MISS_NOT_RAM), "counted");
 				end();
 				*slot = saved_slot;
+				s_jit_bc_front_flat_block.slot[fidx_nr] = saved_flat;
 				memcpy(memo_nr, saved_memo_nr, sizeof saved_memo_nr);
 			}
 			/* ---- #3218 the IR=0 arm: TR's block recompiled under the IR=0 key and entered at
@@ -560,9 +569,9 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			}
 			/* an IR=0 block entered at IR=1: the memo answers key page | 1, the block holds page | 0 */
 			rok = rok && expect_miss("ir0-block-at-ir1", 0, IR, JIT_ILK_RAM_MISS_FRONT_KEY);
-			if (rok) {   /* icbi nulls code in place: miss, then the recompiled body runs */
+			if (rok) {   /* icbi nulls code in place (and clears flat slot): miss, then recompiled body runs */
 				ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
-				rok = expect_miss("ir0-icbi", 0, 0, JIT_ILK_RAM_MISS_IR0_CODE);
+				rok = expect_miss("ir0-icbi", 0, 0, ram_flat ? JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY : JIT_ILK_RAM_MISS_IR0_CODE);
 				put(TR, 0x38840003u);
 				begin("ir0-icbi-recompile");
 				rok = rok && rcheck(kcompile(TR, K0, TR, tgt), "recompile");
@@ -596,16 +605,20 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			rok = rok && rcheck(e0 != NULL && e0->code && e0->chain_code && e0->complete && e0->xl_key == K0, "ir0-entry");
 			if (rok) {   /* white-box entry states */
 				e0->complete = false;
-				rok = expect_miss("ir0-forged-incomplete", 0, 0, JIT_ILK_RAM_MISS_IR0_INCOMPLETE);
+				jit_bc_front_remember(e0);
+				rok = expect_miss("ir0-forged-incomplete", 0, 0, ram_flat ? JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY : JIT_ILK_RAM_MISS_IR0_INCOMPLETE);
 				e0->complete = true;
 				uint32_t *ch = e0->chain_code;
 				e0->chain_code = NULL;
+				jit_bc_front_remember(e0);
 				rok = rok && expect_miss("ir0-chain-null", 0, 0, JIT_ILK_RAM_MISS_IR0_CHAIN);
 				e0->chain_code = ch;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(TR)];
+				const uint32_t fidx_tr0 = jit_bc_front_index(TR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_tr0];
 				*slot = NULL;
+				s_jit_bc_front_flat_block.slot[fidx_tr0] = { 0u, 0u, NULL };
 				rok = rok && expect_miss("ir0-front-empty", 0, 0, JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY);
-				*slot = e0;
+				jit_bc_front_remember(e0);
 				rok = rok && expect_hit("ir0-states-restored", 0, 0);
 			}
 			/* forged front entries (a copy of TR's live IR=0 entry, keyed for the forged PC) where the
@@ -617,15 +630,19 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				jit_bc_entry fake = *e0;
 				fake.pc = at;
 				fake.xl_key = ns_xl_ir0_key(at);
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(at)];
+				const uint32_t fidx_at = jit_bc_front_index(at);
+				jit_bc_entry **slot = &jit_bc_front[fidx_at];
 				jit_bc_entry *const saved_slot = *slot;
+				const jit_bc_front_flat_entry saved_flat = s_jit_bc_front_flat_block.slot[fidx_at];
 				*slot = &fake;
+				s_jit_bc_front_flat_block.slot[fidx_at] = { fake.pc, fake.xl_key, fake.chain_code };
 				begin(c);
 				const RC a = rsnap();
 				const int out = rrun(src, at, 0, 0);
 				const bool r = rcheck(out == 0, "miss") && rcheck(rmoved(a, reason), "counted");
 				end();
 				*slot = saved_slot;
+				s_jit_bc_front_flat_block.slot[fidx_at] = saved_flat;
 				return r;
 			};
 			if (rok) {
@@ -1076,7 +1093,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
 					const RC a4 = rsnap();
 					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "icbi-miss") &&
-					      bc_check(rmoved(a4, JIT_ILK_RAM_MISS_CODE), "icbi-counted");
+					      bc_check(rmoved(a4, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_CODE), "icbi-counted");
 					rok = rok && bc_check(kcompile(TR, KT, TR, tgt), "recompile-after-icbi");
 					bc_end();
 				}

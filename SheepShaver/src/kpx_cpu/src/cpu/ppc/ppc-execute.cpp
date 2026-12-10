@@ -9233,7 +9233,7 @@ static uint64_t s_xl_fc_miss_stale, s_xl_fc_miss_cls[3];   /* same tag, older ep
 /* The entry, its slot formula and its packing live in ns_xlate_fetch_memo.h, shared with the
  * generated readers (the cross-page guard and the #2927 C4 RAM-target stub), so the writer and
  * every reader decode one definition (a drift would mis-key or silently disable them). */
-static ns_xl_fc_entry s_xl_fc[NS_XL_FC_SLOTS];
+__attribute__((aligned(4096))) static ns_xl_fc_entry s_xl_fc[NS_XL_FC_SLOTS];
 extern "C" void *ns_xlate_jit_fetch_memo_entry(uint32_t pc) { return &s_xl_fc[ns_xl_fc_slot(pc)]; }
 extern "C" int ns_xlate_jit_fetch_class(uint32_t pc, uint32_t msr, uint32_t *key,
                                         const uint8_t **host)
@@ -9336,8 +9336,8 @@ extern "C" int ns_xlate_jit_fetch_class(uint32_t pc, uint32_t msr, uint32_t *key
 	const uint32_t fc_tag = ns_xl_fc_tag(pc, msr);   /* page | PR | valid */
 	ns_xl_fc_entry &fe = s_xl_fc[ns_xl_fc_slot(pc)];
 	const uint64_t fc_epoch = g_guest_tlb_fetch_epoch;
-	/* epoch_hi_cls_ctr = epoch bits 32..47 | cls | counter index (ns_xlate_fetch_memo.h); the
-	 * epoch moves ~1.6 M times per boot, so 48 bits cannot wrap within any session. */
+	/* epoch_cls_ctr = epoch bits 0..47 | cls << 48 | counter index << 56 (ns_xlate_fetch_memo.h);
+	 * the epoch moves ~1.6 M times per boot, so 48 bits cannot wrap within any session. */
 	if ((pc & 3u) == 0 && fe.tag == fc_tag && ns_xl_fc_epoch(fe) == ns_xl_fc_epoch_held(fc_epoch)) {
 		const uint32_t cls = ns_xl_fc_cls(fe);
 		++*s_xl_fc_ctrs[ns_xl_fc_ctr(fe) & 3u];

@@ -996,8 +996,46 @@ struct jit_bc_front_block {
 	uint64_t ram_hits, ram_hits_ir0;
 	struct jit_bc_entry *slot[JIT_BC_FRONT_SLOTS];
 };
+/* #36 Item 10.1 (NS_JIT_JUMP_CACHE_RAM_FLAT): 4 KiB-aligned flat 16B front-cache entries for
+ * emit_ilk_ram_stub.  Packs {pc, xl_key, chain_code} contiguously so a RAM indirect lookup loads
+ * all three in one LDP with zero pointer chasing, one ADRP base, and exact hit counters at
+ * slot[-16] / slot[-8] via LDUR/STUR.  Kept in lockstep with jit_bc_front[] at every writer
+ * (remember, forget, range invalidation, xlate_done key update, flush) while leaving
+ * jit_bc_front[] and jit_bc_entry intact for jit_bc_lookup and shadow verify mode. */
+struct jit_bc_front_flat_entry {
+	uint32_t pc;
+	uint32_t xl_key;
+	uint32_t *chain_code;
+};
+struct alignas(4096) jit_bc_front_flat_block {
+	uint8_t pad[4096 - 16];
+	uint64_t ram_hits, ram_hits_ir0;
+	jit_bc_front_flat_entry slot[JIT_BC_FRONT_SLOTS];
+};
+static_assert(sizeof(jit_bc_front_flat_entry) == 16 &&
+              offsetof(jit_bc_front_flat_entry, pc) == 0 &&
+              offsetof(jit_bc_front_flat_entry, xl_key) == 4 &&
+              offsetof(jit_bc_front_flat_entry, chain_code) == 8,
+              "flat RAM front entry must be 16B {pc, xl_key, chain_code} for LDP + LSL #4");
+static_assert(offsetof(jit_bc_front_flat_block, slot) == 4096,
+              "jit_bc_front_flat_block.slot must be 4 KiB-aligned for single-insn ADRP");
+static_assert(offsetof(jit_bc_front_flat_block, slot) -
+              offsetof(jit_bc_front_flat_block, ram_hits) == 16 &&
+              offsetof(jit_bc_front_flat_block, slot) -
+              offsetof(jit_bc_front_flat_block, ram_hits_ir0) == 8,
+              "ram_hits/ram_hits_ir0 must sit at slot[-16]/slot[-8] for LDUR/STUR");
 static struct jit_bc_front_block s_jit_bc_front_block;
+static struct jit_bc_front_flat_block s_jit_bc_front_flat_block;
 static struct jit_bc_entry *(&jit_bc_front)[JIT_BC_FRONT_SLOTS] = s_jit_bc_front_block.slot;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+static bool jit_ilk_ram_flat_mut_admit_incomplete(uint32_t xl_key);
+static bool jit_ilk_ram_flat_mut_drop_forget(uint32_t xl_key);
+static bool jit_ilk_ram_flat_mut_drop_inval_range(uint32_t xl_key);
+#else
+static inline bool jit_ilk_ram_flat_mut_admit_incomplete(uint32_t) { return false; }
+static inline bool jit_ilk_ram_flat_mut_drop_forget(uint32_t) { return false; }
+static inline bool jit_ilk_ram_flat_mut_drop_inval_range(uint32_t) { return false; }
+#endif
 static bool jit_bc_front_enabled = false;
 static bool jit_bc_front_profile = false;
 static uint64_t jit_bc_front_hits = 0;
@@ -1025,16 +1063,36 @@ static inline void jit_bc_front_remember(struct jit_bc_entry *entry)
 	if ((entry->pc >= 0x50000000u && entry->pc < 0x50400000u) ||
 	    (entry->pc >= 0x68000000u && entry->pc < 0x68100000u))
 		return;
-	jit_bc_front[jit_bc_front_index(entry->pc)] = entry;
+	const uint32_t fidx = jit_bc_front_index(entry->pc);
+	jit_bc_front[fidx] = entry;
+	jit_bc_front_flat_entry &fe = s_jit_bc_front_flat_block.slot[fidx];
+	if (entry->code &&
+	    (entry->complete || __builtin_expect(jit_ilk_ram_flat_mut_admit_incomplete(entry->xl_key), 0))) {
+		fe.pc = entry->pc;
+		fe.xl_key = entry->xl_key;
+		fe.chain_code = entry->chain_code;
+	} else {
+		fe.pc = 0u;
+		fe.xl_key = 0u;
+		fe.chain_code = NULL;
+	}
 }
 
 static inline void jit_bc_front_forget(uint32_t pc, struct jit_bc_entry *entry)
 {
 	if (!jit_bc_front_enabled)
 		return;
-	struct jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(pc)];
+	const uint32_t fidx = jit_bc_front_index(pc);
+	struct jit_bc_entry **slot = &jit_bc_front[fidx];
 	if (*slot == entry)
 		*slot = NULL;
+	jit_bc_front_flat_entry &fe = s_jit_bc_front_flat_block.slot[fidx];
+	if (fe.pc == pc &&
+	    __builtin_expect(!jit_ilk_ram_flat_mut_drop_forget(entry ? entry->xl_key : fe.xl_key), 1)) {
+		fe.pc = 0u;
+		fe.xl_key = 0u;
+		fe.chain_code = NULL;
+	}
 }
 
 static void jit_bc_front_dump(void)
@@ -1410,6 +1468,7 @@ static void jit_bc_flush(void) {
 	/* Pool slots are reused after a full/metadata flush. Drop every remembered
 	 * pointer before that reuse so no old PC can alias a new entry. */
 	memset(jit_bc_front, 0, sizeof(jit_bc_front));
+	memset(s_jit_bc_front_flat_block.slot, 0, sizeof(s_jit_bc_front_flat_block.slot));
 	/* Also clear chain patch sites — all recorded epilogues are now invalid */
 	for (int i = 0; i < JIT_BC_BUCKETS; i++) chain_site_heads[i] = -1;
 	for (int i = 0; i < JIT_BC_PAGE_BUCKETS; i++) chain_site_page_heads[i] = -1;
@@ -5847,10 +5906,8 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
 	g.lit_load = jit_code_ptr; emit32(0x18000000u);                        /* LDR W0,=key literal */
 	emit32(0x6B00001Fu | (0u << 16) | (1u << 5));                         /* CMP W1,W0 */
 	g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u);                /* B.NE slow */
-	emit32(0xB9400000u | (2u << 10) | (16u << 5) | 1u);                   /* LDR W1,[X16,#8] epoch lo */
-	emit32(0xB9400000u | (3u << 10) | (16u << 5) | 3u);                   /* LDR W3,[X16,#12] */
-	emit32(0x53000000u | ((uint32_t)NS_XL_FC_EPOCH_HI_SHIFT << 16) | (31u << 10) | (3u << 5) | 3u); /* LSR W3,W3,#16 (epoch hi) */
-	emit32(0xAA000000u | (3u << 16) | (32u << 10) | (1u << 5) | 1u);      /* ORR X1,X1,X3,LSL #32 */
+	emit32(0xF9400000u | (1u << 10) | (16u << 5) | 1u);                   /* LDR X1,[X16,#8] epoch_cls_ctr */
+	emit32(0x92400000u | ((uint32_t)(NS_XL_FC_EPOCH_BITS - 1) << 10) | (1u << 5) | 1u); /* AND X1,X1,#0xffffffffffff */
 	emit_load_imm64(2, (uint64_t)(uintptr_t)&g_guest_tlb_fetch_epoch);
 	emit32(0xF9400000u | (2u << 5) | 2u);                                 /* LDR X2,[X2] */
 	emit32(0xEB00001Fu | (2u << 16) | (1u << 5));                         /* CMP X1,X2 */
@@ -12296,10 +12353,23 @@ enum { JIT_ILK_RAM_REFUSE_SWITCH = 0, JIT_ILK_RAM_REFUSE_NK_COPY, JIT_ILK_RAM_RE
        JIT_ILK_RAM_REFUSE_FRONT_OFF, JIT_ILK_RAM_REFUSE_NO_STUB, JIT_ILK_RAM_REFUSE_COUNT };
 static const char *const s_ilk_ram_refuse_name[JIT_ILK_RAM_REFUSE_COUNT] = {
 	"switch", "nk_copy_access", "unarmed", "front_off", "no_stub" };
-/* The hit words are stored in front of jit_bc_front (#3174, jit_bc_front_block). */
-static uint64_t &s_ilk_ram_hits = s_jit_bc_front_block.ram_hits;
+/* The hit words are stored in front of s_jit_bc_front_flat_block.slot (#3174 / #36 Item 10.1). */
+static uint64_t &s_ilk_ram_hits = s_jit_bc_front_flat_block.ram_hits;
 static uint64_t s_ilk_ram_sites = 0;
-static uint64_t &s_ilk_ram_hits_ir0 = s_jit_bc_front_block.ram_hits_ir0;   /* #3218: IR=0 arm hits (not in hits=) */
+static uint64_t &s_ilk_ram_hits_ir0 = s_jit_bc_front_flat_block.ram_hits_ir0;   /* #3218: IR=0 arm hits (not in hits=) */
+/* #36 Item 10.1: flat 16B RAM front cache + ADRP globals + RAM-first probe (default ON; =0 rolls back). */
+#define JIT_JUMP_CACHE_RAM_FLAT_DEFAULT 1
+static int s_ilk_ram_flat_enabled = -1;
+static inline bool jit_indirect_lookup_ram_flat_enabled(void)
+{
+	if (__builtin_expect(s_ilk_ram_flat_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_JUMP_CACHE_RAM_FLAT");
+		s_ilk_ram_flat_enabled = (e && *e) ? (strcmp(e, "0") != 0) : JIT_JUMP_CACHE_RAM_FLAT_DEFAULT;
+		fprintf(stderr, "[JIT-ILOOKUP-RAM] ram_flat=%d (NS_JIT_JUMP_CACHE_RAM_FLAT, #36; %s)\n",
+		        s_ilk_ram_flat_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_ilk_ram_flat_enabled == 1;
+}
 static uint64_t s_ilk_ram_miss[JIT_ILK_RAM_MISS_COUNT];
 static uint64_t s_ilk_ram_refused[JIT_ILK_RAM_REFUSE_COUNT];
 /* Taken even-CTR bcctr to RAM targets through the same validated RAM stub
@@ -12349,6 +12419,30 @@ enum { JIT_ILK_RAM_MUT_MEMO_DECODE = JIT_ILK_RAM_CHK_COUNT, JIT_ILK_RAM_MUT_MEMO
        JIT_ILK_RAM_MUT_ICOUNT_HIT,
        JIT_ILK_RAM_MUT_COUNT };
 static int s_ilk_ram_test_drop = -1;
+static bool jit_ilk_ram_flat_mut_admit_incomplete(uint32_t xl_key)
+{
+	if (__builtin_expect(s_ilk_ram_test_drop < 0, 1))
+		return false;
+	const bool is_ir0 = (xl_key & 3u) == 0u;
+	return is_ir0 ? (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_IR0_INCOMPLETE)
+	              : (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_INCOMPLETE);
+}
+static bool jit_ilk_ram_flat_mut_drop_forget(uint32_t xl_key)
+{
+	if (__builtin_expect(s_ilk_ram_test_drop < 0, 1))
+		return false;
+	const bool is_ir0 = (xl_key & 3u) == 0u;
+	return is_ir0 ? (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_IR0_FRONT_EMPTY)
+	              : (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_FRONT_EMPTY);
+}
+static bool jit_ilk_ram_flat_mut_drop_inval_range(uint32_t xl_key)
+{
+	if (__builtin_expect(s_ilk_ram_test_drop < 0, 1))
+		return false;
+	const bool is_ir0 = (xl_key & 3u) == 0u;
+	return is_ir0 ? (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_IR0_CODE)
+	              : (s_ilk_ram_test_drop == JIT_ILK_RAM_CHK_CODE);
+}
 /* NS_M18_NK_COPY_ACCESS (#1170 copy-access fault chain, default off).  WHY (technical): while one
  * of its custody frames is open the C dispatcher forces the interpreter
  * (ppc-cpu.cpp: jit_enabled = jit_runtime_enabled() && !ns_nk_copy_access_active(...)), and that
@@ -12589,13 +12683,13 @@ static void jit_ilk_ram_ir0_policy(bool laid, int why)
 struct JitIlkRamMemoDecode {
 	uint32_t slot_lo, slot_hi, slots;          /* slot = ((t >> lo) ^ (t >> hi)) & (slots - 1) */
 	uint32_t pr_msr_bit, pr_tag_bit;           /* tag = page | MSR[pr_msr_bit] << pr_tag_bit | 1 */
-	uint32_t epoch_hi_shift;                   /* epoch = lo | (word >> shift) << 32 (bare LSR) */
-	uint32_t cls_shift, cls_bits;              /* class = UBFX(word, shift, bits) */
+	uint32_t epoch_bits;                       /* low epoch_bits of epoch_cls_ctr */
+	uint32_t cls_shift, cls_bits;              /* class = UBFX(epoch_cls_ctr, shift, bits) */
 };
 static JitIlkRamMemoDecode jit_ilk_ram_memo_decode(void)
 {
 	const JitIlkRamMemoDecode d = { NS_XL_FC_SLOT_SHIFT_LO, NS_XL_FC_SLOT_SHIFT_HI, NS_XL_FC_SLOTS,
-	                                NS_XL_FC_TAG_PR_MSR_BIT, NS_XL_FC_TAG_PR_BIT, NS_XL_FC_EPOCH_HI_SHIFT,
+	                                NS_XL_FC_TAG_PR_MSR_BIT, NS_XL_FC_TAG_PR_BIT, NS_XL_FC_EPOCH_BITS,
 	                                NS_XL_FC_CLS_SHIFT, NS_XL_FC_CLS_BITS };
 	return d;
 }
@@ -12605,16 +12699,16 @@ static inline uint32_t jit_ilk_ram_memo_slot(const JitIlkRamMemoDecode &d, uint3
 }
 /* The emitted memo checks (memo_tag, memo_epoch, memo_class, then the key load), instruction for
  * instruction: true = all three pass, *key = the loaded key.  The epoch is compared against the
- * full 64-bit value, as the stub's CMP x0, x17 does. */
+ * full 64-bit value, as the stub's CMP x3, x17 does. */
 static bool jit_ilk_ram_memo_model(const JitIlkRamMemoDecode &d, const ns_xl_fc_entry &e, uint32_t t,
                                    uint32_t msr, uint64_t epoch, uint32_t *key)
 {
 	const uint32_t tag = (t & 0xfffff000u) | (((msr >> d.pr_msr_bit) & 1u) << d.pr_tag_bit) | 1u;
 	if (e.tag != tag)
 		return false;
-	if (((uint64_t)e.epoch_lo | ((uint64_t)(e.epoch_hi_cls_ctr >> d.epoch_hi_shift) << 32)) != epoch)
+	if ((e.epoch_cls_ctr & ((UINT64_C(1) << d.epoch_bits) - 1u)) != epoch)
 		return false;
-	if (((e.epoch_hi_cls_ctr >> d.cls_shift) & ((1u << d.cls_bits) - 1u)) != NS_XL_FC_CLS_JIT_KEY)
+	if ((uint32_t)((e.epoch_cls_ctr >> d.cls_shift) & ((UINT64_C(1) << d.cls_bits) - 1u)) != NS_XL_FC_CLS_JIT_KEY)
 		return false;
 	*key = e.key;
 	return true;
@@ -12702,6 +12796,7 @@ static void emit_ilk_ram_stub(void)
 		return;
 	}
 	const bool ir0 = s_ilk_ram_ir0_why == 0;
+	const bool ram_flat = jit_indirect_lookup_ram_flat_enabled();
 	jit_cache_begin_write();
 	jit_code_ptr = jit_cache_wp;
 	uint32_t *const stub = jit_code_ptr;
@@ -12713,25 +12808,63 @@ static void emit_ilk_ram_stub(void)
 		if (chk == drop) { emit32(0xD503201Fu); return; }              /* NOP: check removed */
 		fails[n_fail++] = { jit_code_ptr, reason }; emit32(insn);
 	};
+	auto try_emit_adrp = [](int rd, uintptr_t target) -> bool {
+		const int64_t page_delta = ((int64_t)(target & ~(uintptr_t)0xfffu) -
+		                            (int64_t)((uintptr_t)jit_code_ptr & ~(uintptr_t)0xfffu)) >> 12;
+		if (page_delta < -(1ll << 20) || page_delta >= (1ll << 20))
+			return false;
+		const uint32_t imm = (uint32_t)page_delta;
+		emit32(0x90000000u | ((imm & 3u) << 29) | (((imm >> 2) & 0x7ffffu) << 5) | (uint32_t)rd);
+		return true;
+	};
+	auto emit_load_global64 = [&](int rd, const void *addr) {
+		const uintptr_t t = (uintptr_t)addr;
+		const uintptr_t pgoff = t & 0xfffu;
+		if (ram_flat && (pgoff & 7u) == 0 && try_emit_adrp(rd, t)) {
+			emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | ((uint32_t)rd << 5) | (uint32_t)rd);
+		} else {
+			emit_load_imm64(rd, (uint64_t)t);
+			emit32(0xF9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);
+		}
+	};
+	auto emit_load_global32 = [&](int rd, const void *addr) {
+		const uintptr_t t = (uintptr_t)addr;
+		const uintptr_t pgoff = t & 0xfffu;
+		if (ram_flat && (pgoff & 3u) == 0 && try_emit_adrp(rd, t)) {
+			emit32(0xB9400000u | ((uint32_t)(pgoff >> 2) << 10) | ((uint32_t)rd << 5) | (uint32_t)rd);
+		} else {
+			emit_load_imm64(rd, (uint64_t)t);
+			emit32(0xB9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);
+		}
+	};
 	/* not_ram: target < 0x50000000 */
 	emit_load_imm32(RTMP1, (int32_t)0x50000000u);
 	emit32(0x6B00001Fu | (RTMP1 << 16) | (RTMP2 << 5));               /* CMP w2, w1 */
 	fail(0x54000002u, JIT_ILK_RAM_MISS_NOT_RAM, JIT_ILK_RAM_CHK_NOT_RAM);                       /* B.HS */
 	/* mask: 64-bit, read now */
-	emit_load_imm64(RTMP0, (uint64_t)(uintptr_t)ns_dispatch_observe_mask_addr());
-	emit32(0xF9400000u | (RTMP0 << 5) | RTMP0);                       /* LDR x0, [x0] */
+	emit_load_global64(RTMP0, (const void *)ns_dispatch_observe_mask_addr());
 	fail(0xB5000000u | RTMP0, JIT_ILK_RAM_MISS_MASK, JIT_ILK_RAM_CHK_MASK);                  /* CBNZ x0 */
 	/* flags: every bit but JIT_EXEC_RETURN; bit 11 is told apart in the shared miss tail */
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_SPCFLAGS);
 	emit_and_imm32(RTMP0, RTMP0, ~JIT_SPCFLAG_JIT_EXEC_RETURN, RTMP3);
 	uint32_t *to_flags = jit_code_ptr; emit32(0);                      /* CBNZ w0, flags tail */
-	/* xlate: requested and armed */
-	emit_load_imm64(RTMP0, (uint64_t)(uintptr_t)&ns_xlate_requested);
-	emit32(0xB9400000u | (RTMP0 << 5) | RTMP0);                       /* LDR w0, [x0] */
-	fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_REQ);   /* CBZ w0 */
-	emit_load_imm64(RTMP0, (uint64_t)(uintptr_t)&ns_xlate_armed);
-	emit32(0xB9400000u | (RTMP0 << 5) | RTMP0);
-	fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_ARMED);
+	/* xlate: requested and armed (share one ADRP when on the same 4 KiB page) */
+	{
+		const uintptr_t req_a = (uintptr_t)&ns_xlate_requested;
+		const uintptr_t arm_a = (uintptr_t)&ns_xlate_armed;
+		if (ram_flat && ((req_a >> 12) == (arm_a >> 12)) && ((req_a & 3u) == 0) &&
+		    ((arm_a & 3u) == 0) && try_emit_adrp(16, req_a)) {
+			emit32(0xB9400000u | ((uint32_t)((req_a & 0xfffu) >> 2) << 10) | (16u << 5) | RTMP0);
+			fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_REQ);
+			emit32(0xB9400000u | ((uint32_t)((arm_a & 0xfffu) >> 2) << 10) | (16u << 5) | RTMP0);
+			fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_ARMED);
+		} else {
+			emit_load_global32(RTMP0, (const void *)&ns_xlate_requested);
+			fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_REQ);   /* CBZ w0 */
+			emit_load_global32(RTMP0, (const void *)&ns_xlate_armed);
+			fail(0x34000000u | RTMP0, JIT_ILK_RAM_MISS_XLATE, JIT_ILK_RAM_CHK_XLATE_ARMED);
+		}
+	}
 	/* ir: MSR[IR] (bit 5).  The IR=0 arm (#3218) stays unlaid on v02.27 (lay-time refusal in
 	 * jit_ilk_ram_ir0_v0227); the retired research vector route's ns_vector_custody_latched
 	 * run-time check was removed in #3380 once that route was deleted (#2210). */
@@ -12746,51 +12879,83 @@ static void emit_ilk_ram_stub(void)
 	else {
 		ir0_tbz = jit_code_ptr; emit32(0x36280011u);                  /* TBZ w17, #5, ir0 arm */
 	}
-	/* memo entry: x16 = base + slot * 16 */
+	/* memo entry: x16 = base + slot * 16; single LDP loads {tag, key} -> x0 and epoch_cls_ctr -> x1 */
 	emit32(0x53007C00u | (md.slot_lo << 16) | (RTMP2 << 5) | RTMP0);                /* LSR w0, w2, #12 */
 	emit32(0x4A400000u | (RTMP2 << 16) | (md.slot_hi << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #23 */
 	emit32(0x53000000u | ((uint32_t)(__builtin_ctz(md.slots) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#11 */
-	emit_load_imm64(16, (uint64_t)(uintptr_t)ns_xlate_jit_fetch_memo_entry(0));
+	{
+		const uintptr_t memo_base = (uintptr_t)ns_xlate_jit_fetch_memo_entry(0);
+		if (ram_flat && (memo_base & 0xfffu) == 0 && try_emit_adrp(16, memo_base)) {
+			/* 1-insn ADRP for 4 KiB-aligned s_xl_fc */
+		} else {
+			emit_load_imm64(16, (uint64_t)memo_base);
+		}
+	}
 	emit32(0x8B000000u | (RTMP0 << 16) | (4u << 10) | (16u << 5) | 16u);          /* ADD x16, x16, x0, LSL #4 */
-	/* memo_tag: ns_xl_fc_tag(t, msr) = (t & 0xfffff000) | PR << 1 | 1 (ns_xlate_fetch_memo.h).  The
-	 * two logical immediates are fixed encodings, so the header's values are pinned here. */
+	emit32(0xA9400000u | (RTMP1 << 10) | (16u << 5) | RTMP0);                     /* LDP x0, x1, [x16] */
+	/* memo_tag: ns_xl_fc_tag(t, msr) = (t & 0xfffff000) | PR << 1 | 1 (ns_xlate_fetch_memo.h). */
 	static_assert(NS_XL_FC_TAG_PAGE_MASK == 0xfffff000u && NS_XL_FC_TAG_VALID == 1u,
 	              "the RAM stub's AND #0xfffff000 / ORR #1 encodings");
 	emit32(0x53000000u | (md.pr_msr_bit << 16) | (md.pr_msr_bit << 10) | (17u << 5) | 17u); /* UBFX w17, w17, #14, #1 */
-	emit32(0x12000000u | (20u << 16) | (19u << 10) | (RTMP2 << 5) | RTMP1);      /* AND w1, w2, #0xfffff000 */
-	emit32(0x2A000000u | (17u << 16) | (md.pr_tag_bit << 10) | (RTMP1 << 5) | RTMP1); /* ORR w1, w1, w17, LSL #1 */
-	emit32(0x32000000u | (RTMP1 << 5) | RTMP1);                                   /* ORR w1, w1, #1 */
-	emit32(0xB9400000u | (16u << 5) | RTMP0);                                     /* LDR w0, [x16] tag */
-	emit32(0x6B00001Fu | (RTMP1 << 16) | (RTMP0 << 5));                           /* CMP w0, w1 */
+	emit32(0x12000000u | (20u << 16) | (19u << 10) | (RTMP2 << 5) | RTMP3);      /* AND w3, w2, #0xfffff000 */
+	emit32(0x2A000000u | (17u << 16) | (md.pr_tag_bit << 10) | (RTMP3 << 5) | RTMP3); /* ORR w3, w3, w17, LSL #1 */
+	emit32(0x32000000u | (RTMP3 << 5) | RTMP3);                                   /* ORR w3, w3, #1 */
+	emit32(0x6B00001Fu | (RTMP3 << 16) | (RTMP0 << 5));                           /* CMP w0, w3 */
 	fail(0x54000001u, JIT_ILK_RAM_MISS_MEMO_TAG, JIT_ILK_RAM_CHK_MEMO_TAG);                                  /* B.NE */
-	/* memo_epoch: epoch_lo | (epoch_hi_cls_ctr >> 16) << 32 == g_guest_tlb_fetch_epoch (the memo
-	 * keeps 48 bits; an epoch past 2^48 would only make every probe miss).  The bare LSR is exact
-	 * because the header asserts the high epoch is the word's top field. */
-	emit32(0xB9400000u | (3u << 10) | (16u << 5) | RTMP3);                        /* LDR w3, [x16, #12] */
-	emit32(0xB9400000u | (2u << 10) | (16u << 5) | RTMP0);                        /* LDR w0, [x16, #8] */
-	emit32(0x53000000u | (md.epoch_hi_shift << 16) | (31u << 10) | (RTMP3 << 5) | RTMP1); /* LSR w1, w3, #16 */
-	emit32(0xAA000000u | (RTMP1 << 16) | (32u << 10) | (RTMP0 << 5) | RTMP0);    /* ORR x0, x0, x1, LSL #32 */
-	emit_load_imm64(17, (uint64_t)(uintptr_t)&g_guest_tlb_fetch_epoch);
-	emit32(0xF9400000u | (17u << 5) | 17u);                                       /* LDR x17, [x17] */
-	emit32(0xEB00001Fu | (17u << 16) | (RTMP0 << 5));                             /* CMP x0, x17 */
+	/* memo_epoch: (epoch_cls_ctr & 0xffffffffffff) == g_guest_tlb_fetch_epoch */
+	emit32(0x92400000u | ((md.epoch_bits - 1u) << 10) | (RTMP1 << 5) | RTMP3);    /* AND x3, x1, #0xffffffffffff */
+	emit_load_global64(17, (const void *)&g_guest_tlb_fetch_epoch);
+	emit32(0xEB00001Fu | (17u << 16) | (RTMP3 << 5));                             /* CMP x3, x17 */
 	fail(0x54000001u, JIT_ILK_RAM_MISS_MEMO_EPOCH, JIT_ILK_RAM_CHK_MEMO_EPOCH);                                /* B.NE */
-	/* memo_class: (epoch_hi_cls_ctr >> 8) & 0xff == 2 */
-	emit32(0x53000000u | (md.cls_shift << 16) | ((md.cls_shift + md.cls_bits - 1u) << 10) |
-	       (RTMP3 << 5) | RTMP0);                                                 /* UBFX w0, w3, #8, #8 */
-	emit32(0x7100001Fu | (NS_XL_FC_CLS_JIT_KEY << 10) | (RTMP0 << 5));           /* CMP w0, #2 */
+	/* memo_class: UBFX(epoch_cls_ctr, cls_shift, cls_bits) == 2 */
+	emit32(0xD3400000u | (md.cls_shift << 16) | ((md.cls_shift + md.cls_bits - 1u) << 10) |
+	       (RTMP1 << 5) | RTMP1);                                                 /* UBFX x1, x1, #48, #8 */
+	emit32(0x7100001Fu | (NS_XL_FC_CLS_JIT_KEY << 10) | (RTMP1 << 5));           /* CMP w1, #2 */
 	fail(0x54000001u, JIT_ILK_RAM_MISS_MEMO_CLASS, JIT_ILK_RAM_CHK_MEMO_CLASS);                                /* B.NE */
-	emit32(0xB9400000u | (1u << 10) | (16u << 5) | 17u);                          /* LDR w17, [x16, #4] key */
+	emit32(0xD360FC11u);                                                          /* LSR x17, x0, #32 (key) */
+	uint32_t *flat_pc_key_branch[2] = { NULL, NULL };
 	/* The block-front checks and the hit tail, emitted once per arm with that arm's reasons, checks
 	 * and hit counter (w17 = the key the arm requires).  `base` 0 = the IR=1 (stage-1) reasons; the
 	 * IR=0 copy's reasons and checks are the stage-1 front ones moved by a fixed distance. */
 	auto emit_front_and_hit = [&](int r_off, int c_off, uint64_t *hits, uint32_t verify_arm) {
-		/* front slot: jit_bc_front[((t >> 2) ^ (t >> 18)) & 65535] (jit_bc_front_index) */
+		/* front slot: ((t >> 2) ^ (t >> 18)) & 65535 (jit_bc_front_index) */
 		emit32(0x53007C00u | (JIT_BC_FRONT_SHIFT_LO << 16) | (RTMP2 << 5) | RTMP0);   /* LSR w0, w2, #2 */
 		emit32(0x4A400000u | (RTMP2 << 16) | (JIT_BC_FRONT_SHIFT_HI << 10) | (RTMP0 << 5) | RTMP0); /* EOR w0,w0,w2,LSR #18 */
 		emit32(0x53000000u | ((uint32_t)(__builtin_ctz(JIT_BC_FRONT_SLOTS) - 1) << 10) | (RTMP0 << 5) | RTMP0); /* UBFX w0,w0,#0,#16 */
-		/* #3174: the slot array's address goes to x16 (free here: the memo entry pointer's last use
-		 * was the key load above, and the IR=0 arm never set it) so it survives to the hit count,
-		 * which then reaches s_ilk_ram_hits[_ir0] in front of the array (emit_ilk_hit_count). */
+		if (ram_flat && verify_arm == 0) {
+			/* #36 Item 10.1: flat 16B {pc, xl_key, chain_code} lookup, zero pointer chase. */
+			const uintptr_t flat_base = (uintptr_t)&s_jit_bc_front_flat_block.slot[0];
+			if ((flat_base & 0xfffu) == 0 && try_emit_adrp(16, flat_base)) {
+				/* 1-insn ADRP; x16 stays at &slot[0] for LDUR/STUR hit count at [-16]/[-8] */
+			} else {
+				emit_load_imm64(16, (uint64_t)flat_base);
+			}
+			emit32(0x8B000000u | (RTMP0 << 16) | (4u << 10) | (16u << 5) | RTMP0);    /* ADD x0, x16, x0, LSL #4 */
+			emit32(0xA9400000u | (RTMP3 << 10) | (RTMP0 << 5) | RTMP0);               /* LDP x0, x3, [x0] */
+			if (drop == JIT_ILK_RAM_CHK_FRONT_PC + c_off) {
+				/* Mutant: drop pc check (keep empty + xl_key check) -> killed by alias */
+				fail(0xB4000000u | RTMP3, JIT_ILK_RAM_MISS_FRONT_EMPTY + r_off, -1);
+				emit32(0xD360FC00u);                                                  /* LSR x0, x0, #32 */
+				emit32(0x6B00001Fu | (17u << 16) | (RTMP0 << 5));                     /* CMP w0, w17 */
+				fail(0x54000001u, JIT_ILK_RAM_MISS_FRONT_KEY + r_off, -1);
+			} else if (drop == JIT_ILK_RAM_CHK_FRONT_KEY + c_off) {
+				/* Mutant: drop xl_key check (keep empty + pc check) -> killed by remap / ir0-ir1-block */
+				fail(0xB4000000u | RTMP3, JIT_ILK_RAM_MISS_FRONT_EMPTY + r_off, -1);
+				emit32(0x6B00001Fu | (RTMP2 << 16) | (RTMP0 << 5));                   /* CMP w0, w2 */
+				fail(0x54000001u, JIT_ILK_RAM_MISS_FRONT_PC + r_off, -1);
+			} else {
+				emit32(0xAA000000u | (17u << 16) | (32u << 10) | (RTMP2 << 5) | RTMP1); /* ORR x1, x2, x17, LSL #32 */
+				emit32(0xEB00001Fu | (RTMP1 << 16) | (RTMP0 << 5));                   /* CMP x0, x1 */
+				flat_pc_key_branch[r_off ? 1 : 0] = jit_code_ptr;
+				emit32(0x54000001u);                                                  /* B.NE cold_split */
+				fail(0xB4000000u | RTMP3, JIT_ILK_RAM_MISS_CHAIN + r_off, JIT_ILK_RAM_CHK_CHAIN + c_off); /* CBZ x3 */
+			}
+			emit_ilk_hit_count(hits, 16, &s_jit_bc_front_flat_block.slot[0], RTMP1, RTMP0);
+			a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
+			emit32(0xD65F03C0u);                                                      /* RET */
+			return;
+		}
+		/* Legacy pointer-chasing path (NS_JIT_JUMP_CACHE_RAM_FLAT=0 or shadow verify mode). */
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&jit_bc_front[0]);
 		emit32(0xF8607800u | (RTMP0 << 16) | (16u << 5) | RTMP3);                    /* LDR x3, [x16, x0, LSL #3] */
 		fail(0xB4000000u | RTMP3, JIT_ILK_RAM_MISS_FRONT_EMPTY + r_off, JIT_ILK_RAM_CHK_FRONT_EMPTY + c_off); /* CBZ x3 */
@@ -12831,7 +12996,7 @@ static void emit_ilk_ram_stub(void)
 			emit32(0xD65F03C0u);                                              /* RET */
 			return;
 		}
-		/* hit: count (exact; x16 = &jit_bc_front[0], #3174), PC = target, return x3 = chain entry */
+		/* hit: count (exact), PC = target, return x3 = chain entry */
 		emit_ilk_hit_count(hits, 16, &jit_bc_front[0], RTMP1, RTMP0);
 		a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 		emit32(0xD65F03C0u);                                              /* RET */
@@ -12940,6 +13105,22 @@ static void emit_ilk_ram_stub(void)
 			*b |= (off & 0x3fffu) << 5;
 		else                                          /* B.cond / CBZ / CBNZ imm19 */
 			*b |= (off & 0x7ffffu) << 5;
+	}
+	/* Cold 4-insn miss attribution split for flat 64-bit {pc, xl_key} mismatch:
+	 * distinguishes empty/invalidated (x3 == NULL), pc mismatch (w0 != w2), and xl_key mismatch. */
+	for (int a = 0; a < 2; ++a) {
+		if (!flat_pc_key_branch[a]) continue;
+		const int r_off = a ? (JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY - JIT_ILK_RAM_MISS_FRONT_EMPTY) : 0;
+		uint32_t *split = jit_code_ptr;
+		patch19(flat_pc_key_branch[a], split);
+		uint32_t *b_empty = jit_code_ptr; emit32(0xB4000000u | RTMP3);      /* CBZ x3, miss_front_empty */
+		emit32(0x6B00001Fu | (RTMP2 << 16) | (RTMP0 << 5));                 /* CMP w0, w2 */
+		uint32_t *b_pc = jit_code_ptr; emit32(0x54000001u);                 /* B.NE miss_front_pc */
+		uint32_t *b_key = jit_code_ptr; emit32(0x14000000u);                /* B miss_front_key */
+		patch19(b_empty, entry[JIT_ILK_RAM_MISS_FRONT_EMPTY + r_off]);
+		patch19(b_pc, entry[JIT_ILK_RAM_MISS_FRONT_PC + r_off]);
+		const int32_t koff = (int32_t)((uint8_t *)entry[JIT_ILK_RAM_MISS_FRONT_KEY + r_off] - (uint8_t *)b_key);
+		*b_key = 0x14000000u | (((uint32_t)koff >> 2) & 0x03ffffffu);
 	}
 	s_ilk_ram_stub_words = (uint64_t)(jit_code_ptr - stub);
 	jit_cache_wp = jit_code_ptr;
@@ -13252,10 +13433,11 @@ extern "C" void ppc_jit_aarch64_ilk_verify_note(uint32_t, int, const void *, int
  *    (`t.flat_chain`, #3493 Step 1), `s_direct_arena_chain_block.chain_table[]` stores direct
  *    `chain_code` pointers kept in step at all arena writers while leaving `jit_bc_entry` intact. */
 static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitIlkTable &t,
-                                    bool ram_tgt = false, bool ram_bcctr = false)
+                                    bool ram_tgt = false, bool ram_bcctr = false, bool ram_first = false)
 {
 	const uint32_t span = t.span;
-	uint32_t *to_range, *to_mask, *to_flags, *to_tag[3] = { NULL, NULL, NULL };
+	uint32_t *to_range = NULL, *to_rom = NULL, *ram_first_miss = NULL;
+	uint32_t *to_mask, *to_flags, *to_tag[3] = { NULL, NULL, NULL };
 	auto cbz_x = [](uint32_t *at, uint32_t *to, int rt, bool nz) {
 		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
 		*at = (nz ? 0xB5000000u : 0xB4000000u) | (((off >> 2) & 0x7FFFF) << 5) | (uint32_t)rt;
@@ -13273,11 +13455,29 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	const bool range_pow2 = span >= 8u && (span & (span - 1u)) == 0 && (t.base & (span - 1u)) == 0 &&
 	                        (t.base >> __builtin_ctz(span)) < 4096u;
 	const uint32_t span_log2 = range_pow2 ? (uint32_t)__builtin_ctz(span) : 0;
-	uint32_t range_cond;
-	if (range_pow2) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	const bool do_ram_first = ram_first && ram_tgt && range_pow2;
+#else
+	const bool do_ram_first = false;
+	(void)ram_first;
+#endif
+	uint32_t range_cond = 0x1u;
+	uint32_t *rom_probe = NULL;
+	if (do_ram_first) {
+		/* #36 Item 10.1: RAM sources return to RAM ~13x more often than ROM; branch B.EQ to the
+		 * cold ROM probe and fall straight through into BL s_ilk_ram_stub (0 taken branches). */
+		emit32(0x53007C00u | (span_log2 << 16) | (RTMP2 << 5) | RTMP1);          /* LSR w1, w2, #log2(span) */
+		emit32(0x7100001Fu | ((t.base >> span_log2) << 10) | (RTMP1 << 5));      /* CMP w1, #(base >> log2) */
+		to_rom = jit_code_ptr; emit32(0);                                        /* B.EQ rom_probe */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		ram_first_miss = emit_ilk_ram_site(pc, lk, charge, ram_bcctr);           /* CBZ x3, miss_range */
+#endif
+		rom_probe = jit_code_ptr;
+	} else if (range_pow2) {
 		emit32(0x53007C00u | (span_log2 << 16) | (RTMP2 << 5) | RTMP1);          /* LSR w1, w2, #log2(span) */
 		emit32(0x7100001Fu | ((t.base >> span_log2) << 10) | (RTMP1 << 5));      /* CMP w1, #(base >> log2) */
 		range_cond = 0x1u;                                                        /* B.NE miss_range */
+		to_range = jit_code_ptr; emit32(0);
 	} else {
 		/* w1 = target - table base; unsigned >= span -> miss */
 		emit_load_imm32(RTMP1, (int32_t)t.base);
@@ -13285,13 +13485,13 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 		emit_load_imm32(RTMP3, (int32_t)span);
 		emit32(0x6B00001Fu | (RTMP3 << 16) | (RTMP1 << 5));           /* CMP w1, w3 */
 		range_cond = 0x2u;                                             /* B.HS miss_range */
+		to_range = jit_code_ptr; emit32(0);
 	}
-	to_range = jit_code_ptr; emit32(0);
 	/* observer mask (64-bit, read now, not at compile time) */
 	{
 		const uintptr_t mask_addr = (uintptr_t)ns_dispatch_observe_mask_addr();
 		const uintptr_t pgoff = mask_addr & 0xfffu;
-		if (t.flat_chain && (pgoff & 7u) == 0 && try_emit_adrp(RTMP0, mask_addr)) {
+		if ((pgoff & 7u) == 0 && try_emit_adrp(RTMP0, mask_addr)) {
 			emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | (RTMP0 << 5) | RTMP0); /* LDR x0, [x0, #pgoff] */
 		} else {
 			emit_load_imm64(RTMP0, (uint64_t)mask_addr);
@@ -13345,7 +13545,7 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	/* #2927 C4 stage 4 + RAM bcctr: a range miss first asks the RAM-target stub;
 	 * its miss joins the range-miss count below with w2 intact, so miss_range=
 	 * keeps meaning "range misses that took today's exit". */
-	if (ram_tgt) {
+	if (ram_tgt && !do_ram_first) {
 		uint32_t *ram_miss = emit_ilk_ram_site(pc, lk, charge, ram_bcctr);
 		const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)ram_miss);
 		*ram_miss = 0xB4000000u | (((off >> 2) & 0x7FFFF) << 5) | RTMP3;   /* CBZ x3 */
@@ -13354,6 +13554,7 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	(void)ram_tgt;
 	(void)ram_bcctr;
 #endif
+	uint32_t *miss_range_count = jit_code_ptr;
 	a64_movz(RTMP1, JIT_ILK_MISS_RANGE, 0); to_count[0] = jit_code_ptr; emit32(0);
 	uint32_t *miss_mask = jit_code_ptr;
 	a64_movz(RTMP1, JIT_ILK_MISS_MASK, 0); to_count[1] = jit_code_ptr; emit32(0);
@@ -13376,7 +13577,12 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 		const int32_t off = (int32_t)((uint8_t *)count - (uint8_t *)flush_tbnz);
 		*flush_tbnz = 0x37000000u | (11u << 19) | (((off >> 2) & 0x3FFF) << 5) | RTMP0;
 	}
-	{
+	if (do_ram_first) {
+		const int32_t rom_off = (int32_t)((uint8_t *)rom_probe - (uint8_t *)to_rom);
+		*to_rom = 0x54000000u | (((rom_off >> 2) & 0x7FFFF) << 5) | 0x0u;   /* B.EQ rom_probe */
+		const int32_t m_off = (int32_t)((uint8_t *)miss_range_count - (uint8_t *)ram_first_miss);
+		*ram_first_miss = 0xB4000000u | (((m_off >> 2) & 0x7FFFF) << 5) | RTMP3; /* CBZ x3, miss_range_count */
+	} else {
 		const int32_t off = (int32_t)((uint8_t *)miss_range - (uint8_t *)to_range);
 		*to_range = 0x54000000u | (((off >> 2) & 0x7FFFF) << 5) | range_cond;   /* B.NE or B.HS */
 	}
@@ -13399,15 +13605,17 @@ static void emit_indirect_lookup(uint32_t pc, bool lk, int charge, bool bclr_sit
 	const bool ram_tgt = bclr_site ? (!lk && jit_indirect_lookup_ram_tgt_site())
 	                               : jit_indirect_lookup_ram_bcctr_site();
 	const bool ram_bcctr = !bclr_site;
+	const bool ram_first = xl_ram_src && ram_tgt && jit_indirect_lookup_ram_flat_enabled();
 #else
 	const bool xl_ram_src = false;
 	const bool ram_tgt = false;
 	const bool ram_bcctr = false;
+	const bool ram_first = false;
 	(void)bclr_site;
 #endif
 	const JitIlkTable rom = { 0x50000000u, jit_indirect_lookup_span(), &g_direct_rom[0],
 	                          xl_ram_src ? &s_ilk_hits_xl_ram : &s_ilk_hits, &s_ilk_miss[0], false };
-	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr);
+	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr, ram_first);
 }
 /* Stage 3b: arena targets [0x68000000, 0x68100000) from an arena source (see the block above).
  * Stage 3c (`bcctr`): the same table and range, its own hit and miss words. */
@@ -25656,6 +25864,7 @@ extern "C" void ppc_jit_aarch64_xlate_done(uint32_t pc, uint32_t key)
 	if (e && e->xl_key != key) {
 		++s_xl_key_compiles;
 		e->xl_key = key;
+		jit_bc_front_remember(e);
 	}
 }
 /* #2871 perf3: cross-page chain receipt (static site counts; guard_fail is a dynamic count and
@@ -26139,6 +26348,17 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 		if (e->pc >= 0x68000000u && e->pc < 0x68100000u &&
 		    __builtin_expect(s_arena_flat_mutant != ARENA_FLAT_MUT_DROP_INVAL_RANGE, 1))
 			s_direct_arena_chain_block.chain_table[(e->pc - 0x68000000u) >> 2] = NULL;
+		else if (jit_bc_front_enabled &&
+		         !(e->pc >= 0x50000000u && e->pc < 0x50400000u) &&
+		         !(e->pc >= 0x68000000u && e->pc < 0x68100000u) &&
+		         __builtin_expect(!jit_ilk_ram_flat_mut_drop_inval_range(e->xl_key), 1)) {
+			jit_bc_front_flat_entry &fe = s_jit_bc_front_flat_block.slot[jit_bc_front_index(e->pc)];
+			if (fe.pc == e->pc) {
+				fe.pc = 0u;
+				fe.xl_key = 0u;
+				fe.chain_code = NULL;
+			}
+		}
 		/* Range invalidation leaves the pool record in place. Retire its
 		 * compile-time receipt too, or repeated recompiles retain stale maps
 		 * until the next full cache flush. */

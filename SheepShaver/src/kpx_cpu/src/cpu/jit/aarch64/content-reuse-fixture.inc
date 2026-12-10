@@ -222,9 +222,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         const uint32_t IR = 0x20u;
         uint32_t *memo = (uint32_t *)ns_xlate_jit_fetch_memo_entry(EA_Y);
         auto set_memo = [&](uint32_t tag, uint32_t key) {
-            memo[0] = tag; memo[1] = key;
-            memo[2] = (uint32_t)g_guest_tlb_fetch_epoch;
-            memo[3] = ((uint32_t)(g_guest_tlb_fetch_epoch >> 32) & 0xffffu) << 16 | (2u << 8) | 2u;
+            ns_xl_fc_record(*(ns_xl_fc_entry *)(void *)memo, tag, key, g_guest_tlb_fetch_epoch, 2u, 2u);
         };
         auto compile_xl = [&](uint32_t ea, uint32_t pa_page, uint32_t key, ppc_jit_block &blk) {
             blk = {};
