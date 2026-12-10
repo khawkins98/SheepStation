@@ -3497,9 +3497,13 @@ describe("SheepStation packaged WebView", () => {
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
       ] : [
+        // Follow Window Size picks the LARGEST catalogue mode that fits (NSDisplayNearestMode),
+        // and every step below must change the guest framebuffer. 1250x950 and 1250x1080 both
+        // fit 1152x870 at most (1280-wide modes do not fit 1250), so the third step goes down to
+        // the Console minimum (640x480) instead; it differs from its neighbours on any screen.
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(1250, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
-        { width: bounded(1250, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(1080, workArea.height, CONSOLE_MIN_HEIGHT) },
+        { width: CONSOLE_MIN_WIDTH, height: CONSOLE_MIN_HEIGHT },
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
       ];
       console.log(`[resize] work area ${workArea.width}x${workArea.height}, sweep ` +
