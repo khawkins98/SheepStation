@@ -3962,6 +3962,24 @@ static int           ra_vec_host_to_ppc[RA_VEC_NUM_REGS];
 static bool          ra_vec_dirty[RA_VEC_NUM_REGS];
 static int           ra_vec_lru[RA_VEC_NUM_REGS];
 static int           ra_vec_clock;
+/* Bitmask of V16..V31 VR slots known to hold denormal-free binary32 values
+ * whenever VSCR[NJ]==1 (populated by NJ-flushed FP producers & vcfsx/vcfux,
+ * cleared on every non-FP write, load miss, eviction, or block reset). */
+static uint16_t      ra_vr_nj_clean_mask;
+#define RSHADOW_VSCR 15
+static bool          s_vscr_hoisted = false;
+
+static int s_jit_altivec_fp_fast = -1;
+static inline bool jit_altivec_fp_fast_enabled(void) {
+	if (__builtin_expect(s_jit_altivec_fp_fast < 0, 0)) {
+		const char *e = getenv("NS_JIT_ALTIVEC_FP_FAST");
+		const bool from_env = (e && *e);
+		s_jit_altivec_fp_fast = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VFP-FAST] enabled=%d (NS_JIT_ALTIVEC_FP_FAST; %s)\n",
+		        s_jit_altivec_fp_fast, from_env ? "env" : "default");
+	}
+	return s_jit_altivec_fp_fast != 0;
+}
 
 static int s_jit_fp_vr_unified = -1;
 static inline bool jit_fp_vr_unified_enabled(void) {
@@ -4006,6 +4024,7 @@ static inline void ra_vec_mark_dirty_host(int host) {
 		int slot = host - RA_VEC_FIRST_REG;
 		ra_vec_dirty[slot] = true;
 		ra_vec_lru[slot] = ++ra_vec_clock;
+		ra_vr_nj_clean_mask &= ~(uint16_t)(1u << slot);
 	}
 }
 
@@ -4565,6 +4584,9 @@ static void ra_fp_reset(void) {
 		ra_vec_lru[i] = 0;
 	}
 	ra_vec_clock = 0;
+	ra_vr_nj_clean_mask = 0;
+	if (s_vscr_hoisted)
+		a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 }
 
 static void ra_vec_evict(int slot) {
@@ -4584,6 +4606,7 @@ static void ra_vec_evict(int slot) {
 	ra_vec_kind[slot] = RA_VEC_FREE;
 	ra_vec_host_to_ppc[slot] = -1;
 	ra_vec_dirty[slot] = false;
+	ra_vr_nj_clean_mask &= ~(uint16_t)(1u << slot);
 }
 
 /* Allocate a free slot in [lo, hi), or evict the LRU non-pinned slot in [lo, hi).
@@ -6320,6 +6343,8 @@ static inline bool emit_xl_adrp_table(int rd, uintptr_t table)
 }
 static inline void emit_xl_msr_hoist_reload_if_active(void)
 {
+	if (s_vscr_hoisted)
+		a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 	if (s_xl_msr_hoisted) {
 		if (ns_xl_fast_tight_enabled())
 			emit_xl_pack_msr_to_w12();
@@ -8823,6 +8848,7 @@ static int ra_vr_load(int vr_num, uint16_t pin_mask = 0) {
 	ra_vec_host_to_ppc[slot] = vr_num;
 	ra_vec_dirty[slot] = false;
 	ra_vec_lru[slot] = ++ra_vec_clock;
+	ra_vr_nj_clean_mask &= ~(uint16_t)(1u << slot);
 	return host;
 }
 
@@ -8832,6 +8858,7 @@ static int ra_vr_store(int vr_num, uint16_t pin_mask = 0) {
 		int slot = host - RA_VEC_FIRST_REG;
 		ra_vec_dirty[slot] = true;
 		ra_vec_lru[slot] = ++ra_vec_clock;
+		ra_vr_nj_clean_mask &= ~(uint16_t)(1u << slot);
 		return host;
 	}
 	const int lo = jit_fp_vr_unified_enabled() ? 0 : (RA_VR_FIRST_REG - RA_VEC_FIRST_REG);
@@ -8842,6 +8869,7 @@ static int ra_vr_store(int vr_num, uint16_t pin_mask = 0) {
 	ra_vec_host_to_ppc[slot] = vr_num;
 	ra_vec_dirty[slot] = true;
 	ra_vec_lru[slot] = ++ra_vec_clock;
+	ra_vr_nj_clean_mask &= ~(uint16_t)(1u << slot);
 	return host;
 }
 
@@ -10128,6 +10156,8 @@ static void emit_vcvt_fixed_to_fp(uint32_t uimm, int vb, int vd, bool is_signed)
 		const uint32_t imm = (64u - uimm) << 16;
 		emit32((is_signed ? 0x4F00E400u : 0x6F00E400u) | imm | ((uint32_t)hB << 5) | (uint32_t)hD); /* [SU]CVTF hD.4S, hB.4S, #uimm */
 	}
+	if (jit_vr_ra_enabled())
+		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
 	ra_vr_commit_or(hD, vd);
 }
 
@@ -10232,9 +10262,310 @@ static void emit_vfp_nj_flush(int vreg, int vmask01, int vtmp)
  * and vcmpgefp (12K) accounted for ~7.5M Photoshop 7.0.1 AltiVec fallbacks.
  *
  * Encodings verified with Apple clang/objdump. Scratch v0-v6, RTMP0. */
+/* #36: Out-of-line cold tails for AltiVec FP fast path (NS_JIT_ALTIVEC_FP_FAST=1).
+ *
+ * Hot path keeps VSCR hoisted in W15 (RSHADOW_VSCR) once per block, executes
+ * NEON FP ops directly on allocated V16..V31 registers, guards IEEE-754 NaN
+ * precedence via output FCMEQ + UMINV + FMOV + CBZ (zero serial latency on hD,
+ * preserves ARM64 NZCV / lazy CR0), and routes VSCR[NJ]==1 and NaN cases to
+ * per-block cold tails emitted after the block epilogue.
+ *
+ * Invariants:
+ *  - On aliased ops (hD == hA|hB|hC), hot/NJ arithmetic writes scratch v3 so
+ *    original hA/hB/hC remain intact for cold NaN A->B->C precedence selection.
+ *  - cold_nj never mutates cached hA/hB/hC in place (flushes into scratch v0..v2
+ *    only for inputs not already tracked in ra_vr_nj_clean_mask).
+ *  - TBNZ W15,#16 reach (+/-32 KiB) is bounded both by vfp_cold_can_emit() per
+ *    op and by the block-split guard in ppc_jit_aarch64_compile(). */
+enum VfpColdKind : uint8_t {
+	VFP_COLD_FUSED  = 0,
+	VFP_COLD_BINARY = 1,
+	VFP_COLD_RSQRTE = 2,
+};
+
+struct VfpColdEntry {
+	VfpColdKind kind;
+	uint8_t hA, hB, hC, hD;
+	uint8_t res_reg;
+	uint8_t clean_mask;
+	bool    neg_sub;
+	bool    flush_result;
+	bool    nan_fixup;
+	bool    aliased;
+	uint32_t op_base;
+	uint32_t *nj_branch;
+	uint32_t *nan_branch;
+	uint32_t *resume_pc;
+};
+
+static constexpr int VFP_COLD_MAX = 192;
+static VfpColdEntry s_vfp_cold[VFP_COLD_MAX];
+static int          s_vfp_cold_count = 0;
+static size_t       s_vfp_cold_est_bytes = 0;
+static bool         s_vfp_cold_active = false;
+static uint32_t    *s_vfp_cold_first_tbz = NULL;
+
+struct VfpColdScope {
+	VfpColdScope() {
+		s_vfp_cold_count = 0;
+		s_vfp_cold_est_bytes = 0;
+		s_vfp_cold_active = true;
+		s_vfp_cold_first_tbz = NULL;
+		s_vscr_hoisted = false;
+		ra_vr_nj_clean_mask = 0;
+	}
+	~VfpColdScope() {
+		s_vfp_cold_count = 0;
+		s_vfp_cold_est_bytes = 0;
+		s_vfp_cold_active = false;
+		s_vfp_cold_first_tbz = NULL;
+		s_vscr_hoisted = false;
+		ra_vr_nj_clean_mask = 0;
+	}
+};
+
+static inline size_t vfp_cold_pending_bytes(void) {
+	return s_vfp_cold_est_bytes;
+}
+
+static inline bool vfp_cold_can_emit(size_t est_bytes) {
+	if (!s_vfp_cold_active || !s_vscr_hoisted || s_vfp_cold_count >= VFP_COLD_MAX)
+		return false;
+	const size_t xl_pending =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		xl_cold_pending_bytes();
+#else
+		0u;
+#endif
+	const size_t hot_span = s_vfp_cold_first_tbz
+		? (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) : 0u;
+	return (hot_span + xl_pending + s_vfp_cold_est_bytes + est_bytes + 512u) < 30720u;
+}
+
+static inline bool ppc_op_uses_vscr_nj(uint32_t op) {
+	if ((op >> 26) != 4u)
+		return false;
+	const uint32_t sub_xo = op & 0x7FFu;
+	if (sub_xo == 10u || sub_xo == 74u || sub_xo == 330u ||
+	    sub_xo == 454u || sub_xo == 710u || sub_xo == 1034u || sub_xo == 1098u)
+		return true;
+	const uint32_t sub_ao = op & 0x3Fu;
+	return sub_ao == 46u || sub_ao == 47u; /* vmaddfp / vnmsubfp */
+}
+
+static void emit_vfp_cold_tails(void)
+{
+	if (s_vfp_cold_count <= 0)
+		return;
+	auto patch_tbnz = [](uint32_t *br, uint32_t *target) {
+		intptr_t diff = target - br;
+		assert(diff >= -8192 && diff < 8192);
+		*br = 0x37800000u | (((uint32_t)diff & 0x3fffu) << 5) | RSHADOW_VSCR;
+	};
+	auto patch_cbz = [](uint32_t *br, uint32_t *target) {
+		intptr_t diff = target - br;
+		assert(diff >= -262144 && diff < 262144);
+		*br = 0x34000000u | (((uint32_t)diff & 0x7ffffu) << 5) | (uint32_t)RTMP0;
+	};
+	auto emit_b_back = [](uint32_t *target) {
+		int32_t diff = (int32_t)(target - jit_code_ptr);
+		emit32(0x14000000u | ((uint32_t)diff & 0x03ffffffu));
+	};
+
+	for (int idx = 0; idx < s_vfp_cold_count; ++idx) {
+		const VfpColdEntry &e = s_vfp_cold[idx];
+		uint32_t *nj_nan_br = NULL;
+
+		if (e.nj_branch) {
+			patch_tbnz(e.nj_branch, jit_code_ptr);
+			emit32(0x4F006425u); /* MOVI v5.4S, #0x01, LSL #24 (0x01000000) */
+			if (e.kind == VFP_COLD_FUSED) {
+				int fA = e.hA;
+				if (!(e.clean_mask & 1u)) {
+					emit_mov_q(0, e.hA);
+					emit_vfp_nj_flush(0, 5, 4);
+					fA = 0;
+				}
+				int fB = e.hB;
+				if (!(e.clean_mask & 2u)) {
+					if (e.hB == e.hA) {
+						fB = fA;
+					} else {
+						emit_mov_q(1, e.hB);
+						emit_vfp_nj_flush(1, 5, 4);
+						fB = 1;
+					}
+				}
+				int fC = e.hC;
+				if (!(e.clean_mask & 4u)) {
+					if (e.hC == e.hA) {
+						fC = fA;
+					} else if (e.hC == e.hB) {
+						fC = fB;
+					} else {
+						emit_mov_q(2, e.hC);
+						emit_vfp_nj_flush(2, 5, 4);
+						fC = 2;
+					}
+				}
+				if (e.neg_sub)
+					emit32(0x6EA0F800u | ((uint32_t)fB << 5) | (uint32_t)e.res_reg); /* FNEG res_reg, fB */
+				else
+					emit_mov_q(e.res_reg, fB);
+				emit32(0x4E20CC00u | ((uint32_t)fC << 16) | ((uint32_t)fA << 5) | (uint32_t)e.res_reg); /* FMLA res_reg, fA, fC */
+				emit_vfp_nj_flush(e.res_reg, 5, 4);
+				emit32(0x4E20E400u | ((uint32_t)e.res_reg << 16) | ((uint32_t)e.res_reg << 5) | 4u); /* FCMEQ v4, res_reg, res_reg */
+				emit32(0x6EB1A884u); /* UMINV s4, v4.4S */
+				emit32(0x1E260080u); /* FMOV  w0, s4 */
+				nj_nan_br = jit_code_ptr;
+				emit32(0x34000000u | RTMP0); /* CBZ w0, cold_nan */
+				if (e.neg_sub)
+					emit32(0x6EA0F800u | ((uint32_t)e.res_reg << 5) | (uint32_t)e.hD); /* FNEG hD, res_reg */
+				else if (e.aliased)
+					emit_mov_q(e.hD, e.res_reg);
+				emit_b_back(e.resume_pc);
+			} else if (e.kind == VFP_COLD_BINARY) {
+				int fA = e.hA;
+				if (!(e.clean_mask & 1u)) {
+					emit_mov_q(0, e.hA);
+					emit_vfp_nj_flush(0, 5, 4);
+					fA = 0;
+				}
+				int fB = e.hB;
+				if (!(e.clean_mask & 2u)) {
+					if (e.hB == e.hA) {
+						fB = fA;
+					} else {
+						emit_mov_q(1, e.hB);
+						emit_vfp_nj_flush(1, 5, 4);
+						fB = 1;
+					}
+				}
+				emit32(e.op_base | ((uint32_t)fB << 16) | ((uint32_t)fA << 5) | (uint32_t)e.res_reg);
+				if (e.flush_result)
+					emit_vfp_nj_flush(e.res_reg, 5, 4);
+				if (e.nan_fixup) {
+					emit32(0x4E20E400u | ((uint32_t)e.res_reg << 16) | ((uint32_t)e.res_reg << 5) | 4u);
+					emit32(0x6EB1A884u);
+					emit32(0x1E260080u);
+					nj_nan_br = jit_code_ptr;
+					emit32(0x34000000u | RTMP0);
+					if (e.aliased)
+						emit_mov_q(e.hD, e.res_reg);
+				}
+				emit_b_back(e.resume_pc);
+			} else { /* VFP_COLD_RSQRTE */
+				emit_mov_q(0, e.hB);
+				emit_vfp_nj_flush(0, 5, 4);
+				emit32(0x6EA1F801u); /* FSQRT v1.4S, v0.4S */
+				emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
+				emit32(0x6E20FC00u | (1u << 16) | (2u << 5) | (uint32_t)e.hD); /* FDIV hD, v2, v1 */
+				emit_b_back(e.resume_pc);
+			}
+		}
+
+		if (e.nan_branch) {
+			patch_cbz(e.nan_branch, jit_code_ptr);
+			if (nj_nan_br)
+				patch_cbz(nj_nan_br, jit_code_ptr);
+			if (e.kind == VFP_COLD_FUSED) {
+				if (e.neg_sub) {
+					emit32(0x6EA0F800u | ((uint32_t)e.res_reg << 5) | 3u); /* FNEG v3.4S, res_reg.4S */
+					emit32(0x4E23E464u); /* FCMEQ v4.4S, v3.4S, v3.4S (~isnan(result)) */
+					emit32(0x4F0367E6u); /* MOVI  v6.4S, #0x7f, LSL #24 */
+					emit32(0x4F065406u); /* ORR   v6.4S, #0xc0, LSL #16 (0x7fc00000) */
+					emit32(0x6EE41CC3u); /* BIF   v3.16B, v6.16B, v4.16B */
+				} else {
+					emit_mov_q(3, e.res_reg);
+				}
+				/* Exact ALTIVECPEM 3.2.5 NaN precedence A -> B -> C with quietening. */
+				emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 */
+				emit32(0x4E20E400u | ((uint32_t)e.hC << 16) | ((uint32_t)e.hC << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)e.hC << 5) | 6u);
+				emit32(0x6E661C64u); /* BSL v4, v3, v6 */
+				emit32(0x4E20E400u | ((uint32_t)e.hB << 16) | ((uint32_t)e.hB << 5) | 7u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)e.hB << 5) | 6u);
+				emit32(0x6E661C87u); /* BSL v7, v4, v6 */
+				emit32(0x4E20E400u | ((uint32_t)e.hA << 16) | ((uint32_t)e.hA << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)e.hA << 5) | 6u);
+				emit32(0x6E661CE4u); /* BSL v4, v7, v6 */
+				emit_mov_q(e.hD, 4);
+				emit_b_back(e.resume_pc);
+			} else { /* VFP_COLD_BINARY */
+				emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 */
+				emit32(0x4E20E400u | ((uint32_t)e.hB << 16) | ((uint32_t)e.hB << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)e.hB << 5) | 6u);
+				emit32(0x6E661C04u | ((uint32_t)e.res_reg << 5)); /* BSL v4, res_reg, v6 */
+				emit32(0x4E20E400u | ((uint32_t)e.hA << 16) | ((uint32_t)e.hA << 5) | 3u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)e.hA << 5) | 6u);
+				emit32(0x6E661C83u); /* BSL v3, v4, v6 */
+				emit_mov_q(e.hD, 3);
+				emit_b_back(e.resume_pc);
+			}
+		}
+	}
+	s_vfp_cold_count = 0;
+	s_vfp_cold_est_bytes = 0;
+	s_vfp_cold_first_tbz = NULL;
+}
+
 static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
                             bool flush_result, bool apply_nan_fixup)
 {
+	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(144u)) {
+		const uint32_t op_base = op_v2_v0_v1 & 0xFFE0FC00u;
+		int hA = ra_vr_load(va);
+		int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
+		uint8_t clean_mask = 0;
+		if (ra_vr_nj_clean_mask & ra_vec_pin_bit(hA)) clean_mask |= 1u;
+		if (ra_vr_nj_clean_mask & ra_vec_pin_bit(hB)) clean_mask |= 2u;
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+		if (flush_result || apply_nan_fixup)
+			ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
+		const bool need_nj = flush_result || (clean_mask != 3u);
+		const bool aliased = apply_nan_fixup && (hD == hA || hD == hB);
+		const int res_reg = aliased ? 3 : hD;
+
+		uint32_t *nj_br = NULL;
+		if (need_nj) {
+			nj_br = jit_code_ptr;
+			if (!s_vfp_cold_first_tbz)
+				s_vfp_cold_first_tbz = nj_br;
+			emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
+		}
+		emit32(op_base | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)res_reg);
+		uint32_t *nan_br = NULL;
+		if (apply_nan_fixup) {
+			emit32(0x4E20E400u | ((uint32_t)res_reg << 16) | ((uint32_t)res_reg << 5) | 4u);
+			emit32(0x6EB1A884u); /* UMINV s4, v4.4S */
+			emit32(0x1E260080u); /* FMOV  w0, s4 */
+			nan_br = jit_code_ptr;
+			emit32(0x34000000u | RTMP0); /* CBZ w0, cold_nan */
+			if (aliased)
+				emit_mov_q(hD, res_reg);
+		}
+		if (nj_br || nan_br) {
+			VfpColdEntry &ce = s_vfp_cold[s_vfp_cold_count++];
+			ce.kind = VFP_COLD_BINARY;
+			ce.hA = (uint8_t)hA;
+			ce.hB = (uint8_t)hB;
+			ce.hC = 0;
+			ce.hD = (uint8_t)hD;
+			ce.res_reg = (uint8_t)res_reg;
+			ce.clean_mask = clean_mask;
+			ce.neg_sub = false;
+			ce.flush_result = flush_result;
+			ce.nan_fixup = apply_nan_fixup;
+			ce.aliased = aliased;
+			ce.op_base = op_base;
+			ce.nj_branch = nj_br;
+			ce.nan_branch = nan_br;
+			ce.resume_pc = jit_code_ptr;
+			s_vfp_cold_est_bytes += 144u;
+		}
+		return;
+	}
+
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
@@ -10270,6 +10601,43 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 
 static void emit_vrsqrtefp(int vb, int vd)
 {
+	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(48u)) {
+		int hB = ra_vr_load(vb);
+		uint8_t clean_mask = (ra_vr_nj_clean_mask & ra_vec_pin_bit(hB)) ? 1u : 0u;
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hB));
+		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
+		uint32_t *nj_br = NULL;
+		if (!clean_mask) {
+			nj_br = jit_code_ptr;
+			if (!s_vfp_cold_first_tbz)
+				s_vfp_cold_first_tbz = nj_br;
+			emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
+		}
+		emit32(0x6EA1F800u | ((uint32_t)hB << 5) | 1u); /* FSQRT v1.4S, hB.4S */
+		emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
+		emit32(0x6E20FC00u | (1u << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, v1.4S */
+		if (nj_br) {
+			VfpColdEntry &ce = s_vfp_cold[s_vfp_cold_count++];
+			ce.kind = VFP_COLD_RSQRTE;
+			ce.hA = 0;
+			ce.hB = (uint8_t)hB;
+			ce.hC = 0;
+			ce.hD = (uint8_t)hD;
+			ce.res_reg = (uint8_t)hD;
+			ce.clean_mask = 0;
+			ce.neg_sub = false;
+			ce.flush_result = false;
+			ce.nan_fixup = false;
+			ce.aliased = false;
+			ce.op_base = 0;
+			ce.nj_branch = nj_br;
+			ce.nan_branch = NULL;
+			ce.resume_pc = jit_code_ptr;
+			s_vfp_cold_est_bytes += 48u;
+		}
+		return;
+	}
+
 	emit_load_vr(0, vb);
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
 	uint32_t *skip_nj = jit_code_ptr;
@@ -10290,24 +10658,73 @@ static void emit_vrsqrtefp(int vb, int vd)
 /* #3239 Phase 2D: vmaddfp vD, vA, vB, vC (VA 4/46, ALTIVECPEM Rev. 3 p. 6-71).
  *
  * WHY (technical): Computes RndToNearFP32(vA * vC + vB) in a single fused
- * rounding via NEON FMLA v3.4S, v0.4S, v2.4S (with v3 seeded from v1=vB),
- * applying VSCR[NJ] denormal flushing on vA/vB/vC before FMLA and on v3 after,
- * then enforcing exact AltiVec NaN precedence A -> B -> C with quietening
- * (|= 0x00400000) via branchless FCMEQ + ORR + BSL (overriding FMLA's own
- * accumulator-first / SNaN-over-QNaN selection).  Preserves lazy CR0 (TBZ
- * never touches NZCV), avoids reading/relying on host FPSR flags, and is
- * alias-safe for all 15 ternary register equality partitions.
- * WHY (plain): vmaddfp (~5.61M hits) was the #1 remaining AltiVec fallback on
- * Photoshop 7.0.1.
+ * rounding via NEON FMLA, applying VSCR[NJ] denormal flushing on vA/vB/vC
+ * before FMLA and on the result after, then enforcing exact AltiVec NaN
+ * precedence A -> B -> C with quietening (|= 0x00400000). Preserves lazy CR0,
+ * avoids reading/relying on host FPSR flags, and is alias-safe for all 15
+ * ternary register equality partitions.
  *
  * The vnmsubfp form (VA 4/47, p. 6-109) shares the NJ and input-NaN
- * handling. Its arithmetic rounds (A*C)-B once, then flips the sign.
- * Host rounding follows the C++ interpreter's fmaf, including scalar FPSCR
- * changes inherited by both routes. The manual specifies nearest rounding.
- *
- * Encodings verified with Apple clang/objdump. Scratch v0-v7, RTMP0. */
+ * handling. Its arithmetic rounds (A*C)-B once, then flips the sign. */
 static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtract)
 {
+	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(192u)) {
+		int hA = ra_vr_load(va);
+		int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
+		int hC = ra_vr_load(vc, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+		uint8_t clean_mask = 0;
+		if (ra_vr_nj_clean_mask & ra_vec_pin_bit(hA)) clean_mask |= 1u;
+		if (ra_vr_nj_clean_mask & ra_vec_pin_bit(hB)) clean_mask |= 2u;
+		if (ra_vr_nj_clean_mask & ra_vec_pin_bit(hC)) clean_mask |= 4u;
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
+		const bool aliased = (hD == hA || hD == hB || hD == hC);
+		const int res_reg = aliased ? 3 : hD;
+
+		uint32_t *nj_br = jit_code_ptr;
+		if (!s_vfp_cold_first_tbz)
+			s_vfp_cold_first_tbz = nj_br;
+		emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
+
+		if (negative_subtract)
+			emit32(0x6EA0F800u | ((uint32_t)hB << 5) | (uint32_t)res_reg); /* FNEG res_reg.4S, hB.4S */
+		else
+			emit_mov_q(res_reg, hB);
+		emit32(0x4E20CC00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | (uint32_t)res_reg); /* FMLA res_reg, hA, hC */
+
+		/* Output-NaN fast guard: in IEEE 754, any NaN input or invalid op
+		 * produces a NaN output. Keep this off hD's latency chain. */
+		emit32(0x4E20E400u | ((uint32_t)res_reg << 16) | ((uint32_t)res_reg << 5) | 4u); /* FCMEQ v4, res_reg, res_reg */
+		emit32(0x6EB1A884u); /* UMINV s4, v4.4S */
+		emit32(0x1E260080u); /* FMOV  w0, s4 */
+		uint32_t *nan_br = jit_code_ptr;
+		emit32(0x34000000u | RTMP0); /* CBZ w0, cold_nan */
+
+		if (negative_subtract)
+			emit32(0x6EA0F800u | ((uint32_t)res_reg << 5) | (uint32_t)hD); /* FNEG hD.4S, res_reg.4S */
+		else if (aliased)
+			emit_mov_q(hD, res_reg);
+
+		VfpColdEntry &ce = s_vfp_cold[s_vfp_cold_count++];
+		ce.kind = VFP_COLD_FUSED;
+		ce.hA = (uint8_t)hA;
+		ce.hB = (uint8_t)hB;
+		ce.hC = (uint8_t)hC;
+		ce.hD = (uint8_t)hD;
+		ce.res_reg = (uint8_t)res_reg;
+		ce.clean_mask = clean_mask;
+		ce.neg_sub = negative_subtract;
+		ce.flush_result = true;
+		ce.nan_fixup = true;
+		ce.aliased = aliased;
+		ce.op_base = 0;
+		ce.nj_branch = nj_br;
+		ce.nan_branch = nan_br;
+		ce.resume_pc = jit_code_ptr;
+		s_vfp_cold_est_bytes += 192u;
+		return;
+	}
+
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
 	emit_load_vr(2, vc);
@@ -27601,6 +28018,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 	FpColdScope fp_cold_scope;
 #endif
+	VfpColdScope vfp_cold_scope;
 
 	gs_r24_block_begin(code_start, in_arena_emulator);
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
@@ -27924,6 +28342,42 @@ bool ppc_jit_aarch64_compile_body(
 	}
 #endif
 
+	/* #36: Hoist PPCR_VSCR once per block into W15 (RSHADOW_VSCR) when the block
+	 * contains any AltiVec FP op that observes VSCR[NJ]. Runs after chain_entry_start,
+	 * entry poll, pre-body observers, and ra_fp_reset() so both ABI and chained entries
+	 * load fresh VSCR (mtvscr ends the block; mid-block C calls reload W15). */
+	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled()) {
+		bool has_vfp_nj = false;
+		uint32_t scan_pc = pc;
+		for (int s = 0; s < compile_insn_limit; ++s, scan_pc += 4u) {
+			if (s > 0 && jit_chain_break_target(scan_pc)) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) &&
+			    s > 0 && (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+				break;
+#endif
+			const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+			if (!sp) break;
+			const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+			                     ((uint32_t)sp[2] << 8) | sp[3];
+			if (sop == 0) break;
+			if (ppc_op_uses_vscr_nj(sop)) {
+				has_vfp_nj = true;
+				break;
+			}
+			const uint32_t sopc = sop >> 26;
+			if (sopc == 16 || sopc == 17 || sopc == 18 || sopc == 19 || sopc == 3) break;
+			if (sopc == 31) {
+				const uint32_t sxo = (sop >> 1) & 0x3ffu;
+				if (sxo == 4 || sxo == 146) break;
+			}
+		}
+		if (has_vfp_nj) {
+			a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
+			s_vscr_hoisted = true;
+		}
+	}
+
 	/* NS_JIT_MAX_INSNS=<n>: cap the number of PPC instructions compiled per block.
 	 * Diagnostic knob for isolating cross-instruction state leaks within a block
 	 * (e.g., lazy CR0 / RA / temp register clobbers).  n<=0 means unlimited. */
@@ -27963,7 +28417,14 @@ bool ppc_jit_aarch64_compile_body(
 #else
 		    false;
 #endif
-		if (n_compiled > 0 && (xl_cold_tbz_near_limit ||
+		const bool vfp_cold_tbz_near_limit =
+		    (s_vfp_cold_first_tbz != NULL &&
+		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		         xl_cold_pending_bytes() +
+#endif
+		         vfp_cold_pending_bytes() + 2048u >= 28672u);
+		if (n_compiled > 0 && (xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
 		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()
@@ -27972,6 +28433,7 @@ bool ppc_jit_aarch64_compile_body(
 		    + fp_cold_pending_bytes()
 #endif
 		    + divw_cold_pending_bytes()
+		    + vfp_cold_pending_bytes()
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
@@ -28297,15 +28759,20 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			    + fp_cold_pending_bytes()
 #endif
-			    + divw_cold_pending_bytes();
+			    + divw_cold_pending_bytes()
+			    + vfp_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    (s_xl_cold_count > 0 &&
 			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
-			         xl_cold_pending_bytes() + 8192u >= 28672u);
-#else
-			    false;
+			         xl_cold_pending_bytes() + 8192u >= 28672u) ||
 #endif
+			    (s_vfp_cold_first_tbz != NULL &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			         xl_cold_pending_bytes() +
+#endif
+			         vfp_cold_pending_bytes() + 4096u >= 28672u);
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
 			uint8_t cur_cr_write = 0;
 			const bool want_cr_scan = !cr0w_enabled() &&
@@ -28528,6 +28995,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
 #endif
+		emit_vfp_cold_tails();
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		emit_fp_cold_tails();
 #endif

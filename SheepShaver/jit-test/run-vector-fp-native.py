@@ -18,10 +18,27 @@ ONE = 0x3f800000
 NEGZERO = 0x80000000
 INF = 0x7f800000
 QNAN = 0x7fc00000
+def match_native_route(form, words):
+    if form == "vnmsubfp":
+        # Either fast path (FNEG + FMLA + FCMEQ/UMINV/FMOV/CBZ + FNEG on V16..V31)
+        # or legacy inline rollback (FNEG v3,v1; FMLA v3,v0,v2; FNEG v3,v3).
+        has_fneg = any((w & 0xFFFFFC00) == 0x6EA0F800 for w in words)
+        has_fmla = any((w & 0xFFE0FC00) == 0x4E20CC00 for w in words)
+        return has_fneg and has_fmla
+    if form == "vcmpgtfp":
+        return any((w & 0xFFE0FC00) == 0x6EA0E400 for w in words)
+    if form == "vrsqrtefp":
+        has_fsqrt = any((w & 0xFFFFFC00) == 0x6EA1F800 for w in words)
+        has_fmov1 = 0x4F03F602 in words
+        has_fdiv = any((w & 0xFFE0FC00) == 0x6E20FC00 for w in words)
+        return has_fsqrt and has_fmov1 and has_fdiv
+    return False
+
+
 ROUTES = {
-    "vnmsubfp": ("NS_JIT_SKIP_VAO", "47", "6ea0f823 4e22cc03 6ea0f863"),
-    "vcmpgtfp": ("NS_JIT_SKIP_VXO", "710", "6ea1e402"),
-    "vrsqrtefp": ("NS_JIT_SKIP_VXO", "330", "6ea1f801 4f03f602 6e21fc41"),
+    "vnmsubfp": ("NS_JIT_SKIP_VAO", "47"),
+    "vcmpgtfp": ("NS_JIT_SKIP_VXO", "710"),
+    "vrsqrtefp": ("NS_JIT_SKIP_VXO", "330"),
 }
 
 # Independent literal expectations in both NJ modes. The selected-input NaN
@@ -48,7 +65,7 @@ def run(form, program, site, opcode, forced, visits=1, check_fpscr=False):
     env.update(NS_TEST_JIT="1", NS_TEST_DUMP="1", NS_TEST_HEX=" ".join(map(GEN["H"], program)),
                NS_JIT_DEBUG_PC=f"{site:x}", NS_JIT_DUMP_ARM64=f"{site:x}",
                NS_WP3_BRIDGE_COUNTS="1")
-    skip_env, xo, instructions = ROUTES[form]
+    skip_env, xo = ROUTES[form]
     if forced:
         env[skip_env] = xo
     result = subprocess.run([BIN, "--config", PREFS], env=env, cwd=ROOT, text=True,
@@ -57,8 +74,8 @@ def run(form, program, site, opcode, forced, visits=1, check_fpscr=False):
     expected_source = f"JIT-DBG {site:08x}: source +0 op={opcode:08x}"
     emitted = re.search(rf"\[JIT-DUMP-ARM64\] ppc={site:08x}\.\.[^\n]*\n"
                         r"((?:  \+[^\n]*\n)+)", log)
-    code = " ".join(re.sub(r"\+[0-9a-f]+:", "", emitted[1]).split()) if emitted else ""
-    native = f" {instructions} " in f" {code} "
+    words = [int(tok, 16) for tok in re.sub(r"\+[0-9a-f]+:", "", emitted[1]).split()] if emitted else []
+    native = match_native_route(form, words)
     bridge = re.search(r"^\[WP3-BRIDGE\].* phase=opcode-test .* classes=(.*)$", log, re.M)
     hits = re.search(rf"(?:^|,){form}:(\d+)(?:,|$)", bridge[1]) if bridge else None
     fallback = f"FALLBACK->inline-interp at +0 op={opcode:08x}" in log
