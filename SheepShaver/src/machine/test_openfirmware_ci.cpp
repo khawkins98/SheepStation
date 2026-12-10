@@ -1586,6 +1586,52 @@ static void check_cpu_model(void)
 	PVR = saved_pvr;
 }
 
+static void check_powerbook_topology(void)
+{
+	CHECK(setenv("NS_M18_OFCI_ADB", "1", 1) == 0);
+	of_ci_context *pb = of_ci_create_core99_for_form(true, false, false);
+	CHECK(pb != NULL);
+
+	of_phandle root = of_dt_finddevice(pb, "/");
+	CHECK(root != OF_INVALID_PHANDLE);
+	char buf[128];
+	int rc = -1;
+	memset(buf, 0, sizeof(buf));
+	ci(pb, "getprop", 4, 1, root, P("model"), P(buf), sizeof(buf), &rc);
+	CHECK(rc == OF_CI_OK && strcmp(buf, "PowerBook3,2") == 0);
+
+	CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-pmu") != OF_INVALID_PHANDLE);
+	CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-cuda") == OF_INVALID_PHANDLE);
+
+	of_phandle pmgt = of_dt_finddevice(pb, "/pci/mac-io/via-pmu/power-mgt");
+	CHECK(pmgt != OF_INVALID_PHANDLE);
+	memset(buf, 0, sizeof(buf));
+	ci(pb, "getprop", 4, 1, pmgt, P("compatible"), P(buf), sizeof(buf), &rc);
+	CHECK(rc == OF_CI_OK && strcmp(buf, "via-pmu-99") == 0);
+	memset(buf, 0, sizeof(buf));
+	ci(pb, "getprop", 4, 1, pmgt, P("registry-name"), P(buf), sizeof(buf), &rc);
+	CHECK(rc == OF_CI_OK && strcmp(buf, "extint-gpio1") == 0);
+	CHECK(of_dt_getproplen(pb, pmgt, "prim-info") > 0);
+
+	CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-pmu/rtc") != OF_INVALID_PHANDLE);
+
+	of_phandle gpio1 = of_dt_finddevice(pb, "/pci/mac-io/gpio/extint-gpio1");
+	CHECK(gpio1 != OF_INVALID_PHANDLE);
+	unsigned char irq[8];
+	memset(irq, 0, sizeof(irq));
+	of_cell irql = ci(pb, "getprop", 4, 1, gpio1, P("interrupts"), P(irq), sizeof(irq), &rc);
+	CHECK(rc == OF_CI_OK && (int64_t)irql == 8);
+	CHECK(get_be32(irq) == 0x2Fu);
+
+	CHECK(of_dt_finddevice(pb, "/pci/mac-io/battery") != OF_INVALID_PHANDLE);
+	CHECK(of_dt_finddevice(pb, "/pci/mac-io/backlight") != OF_INVALID_PHANDLE);
+
+	of_phandle kbd = of_dt_finddevice(pb, "/pci/mac-io/via-pmu/adb/keyboard");
+	CHECK(kbd != OF_INVALID_PHANDLE);
+	CHECK(of_dt_getproplen(pb, kbd, "AAPL,has-embedded-fn-keys") == 4);
+	of_ci_destroy(pb);
+}
+
 int main(int argc, char **argv)
 {
 	/* This standalone fixture intentionally exercises the historically
@@ -1648,6 +1694,12 @@ int main(int argc, char **argv)
 	if (argc == 2 && strcmp(argv[1], "--cpu-model") == 0) {
 		check_cpu_model();
 		printf("test_openfirmware_ci: CPU model /cpus node: PASS (%d checks)\n",
+		       n_pass);
+		return 0;
+	}
+	if (argc == 2 && strcmp(argv[1], "--powerbook") == 0) {
+		check_powerbook_topology();
+		printf("test_openfirmware_ci: PowerBook3,2 topology: PASS (%d checks)\n",
 		       n_pass);
 		return 0;
 	}
@@ -1987,6 +2039,27 @@ int main(int argc, char **argv)
 
 	of_ci_destroy(ctx);
 	check_cpu_model();
+
+	/* PowerBook3,2 (via-pmu) Laptop OF profile check (ADB gated on env) */
+	{
+		of_ci_context *pb = of_ci_create_core99_for_form(true, false, false);
+		CHECK(pb != NULL);
+		of_phandle root = of_dt_finddevice(pb, "/");
+		CHECK(root != OF_INVALID_PHANDLE);
+		char buf[128];
+		int rc = -1;
+		memset(buf, 0, sizeof(buf));
+		ci(pb, "getprop", 4, 1, root, P("model"), P(buf), sizeof(buf), &rc);
+		CHECK(rc == OF_CI_OK && strcmp(buf, "PowerBook3,2") == 0);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-pmu") != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-cuda") == OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-pmu/power-mgt") != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/via-pmu/rtc") != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/gpio/extint-gpio1") != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/battery") != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(pb, "/pci/mac-io/backlight") != OF_INVALID_PHANDLE);
+		of_ci_destroy(pb);
+	}
 
 	printf("test_openfirmware_ci: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;

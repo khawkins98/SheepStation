@@ -89,9 +89,29 @@ METHOD_UI_SNAPSHOT = 17
 READY_MARKER = "[READY] desktop settled"
 RESET_ACK_MARKER = "[CUDA] authentic guest RESET acknowledged"
 CUDA_UNWIND_MARKER = "[CUDA] authentic guest RESET acknowledged; unwinding CPU"
+PMU_RESET_ACK_MARKER = "[PMU] authentic guest RESET acknowledged"
+PMU_UNWIND_MARKER = "[PMU] authentic guest RESET acknowledged; unwinding CPU"
 RESTART_REBIND_MARKER = "[RESTART] machine reset/rebind complete"
 NVRAM_RESTART_RETAINED_MARKER = "[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained"
 POWERDOWN_ACK_MARKER = "[CUDA] authentic guest POWERDOWN acknowledged"
+PMU_POWERDOWN_ACK_MARKER = "[PMU] authentic guest POWERDOWN acknowledged"
+
+
+def _find_reset_unwind(text: str, start: int = 0) -> tuple[int, str] | None:
+    best: tuple[int, str] | None = None
+    for marker in (CUDA_UNWIND_MARKER, PMU_UNWIND_MARKER):
+        idx = text.find(marker, start)
+        if idx >= 0 and (best is None or idx < best[0]):
+            best = (idx, marker)
+    return best
+
+
+def _has_reset_ack(text: str) -> bool:
+    return RESET_ACK_MARKER in text or PMU_RESET_ACK_MARKER in text
+
+
+def _has_powerdown_ack(text: str) -> bool:
+    return POWERDOWN_ACK_MARKER in text or PMU_POWERDOWN_ACK_MARKER in text
 
 
 def install_shim_module(module_name: str, target: object, names: frozenset[str] | set[str]) -> None:
@@ -2795,15 +2815,16 @@ class GuestSession:
             self.verify(require_live=True)
             full_text = self.log_text()
             slice_text = full_text[gen0_offset:]
-            if RESET_ACK_MARKER in slice_text and CUDA_UNWIND_MARKER in slice_text:
+            if _has_reset_ack(slice_text) and _find_reset_unwind(full_text, gen0_offset) is not None:
                 break
             time.sleep(0.2)
-        if CUDA_UNWIND_MARKER not in full_text[gen0_offset:]:
+        unwind_hit = _find_reset_unwind(full_text, gen0_offset)
+        if unwind_hit is None:
             raise RuntimeError(
                 f"same-PID restart did not observe {CUDA_UNWIND_MARKER!r} within {unwind_timeout:.0f}s"
             )
-        unwind_idx = full_text.find(CUDA_UNWIND_MARKER, gen0_offset)
-        gen1_offset = unwind_idx + len(CUDA_UNWIND_MARKER)
+        unwind_idx, matched_unwind = unwind_hit
+        gen1_offset = unwind_idx + len(matched_unwind)
         if gen1_offset < len(full_text) and full_text[gen1_offset] == "\n":
             gen1_offset += 1
 
@@ -2877,7 +2898,7 @@ class GuestSession:
         exit_code = self.runner.wait(wait_timeout if wait_timeout is not None else max(30.0, timeout))
         log_text = self.log_text()
         current_text = log_text[self._epoch_offset:]
-        powerdown = POWERDOWN_ACK_MARKER in current_text
+        powerdown = _has_powerdown_ack(current_text)
         vm_info = vm_policy.read(current_text).to_dict()
         outcome = self.runner.slot_outcome()
         out: dict[str, Any] = {

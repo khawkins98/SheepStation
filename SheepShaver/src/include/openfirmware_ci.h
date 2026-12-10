@@ -87,6 +87,11 @@ typedef int (*of_call_method_fn)(void *opaque, const char *method,
 
 /* Build / tear down a context holding the Core99 device tree. */
 of_ci_context *of_ci_create_core99(void);
+/* Build Core99 device tree explicitly for Desktop (is_laptop=false, PowerMac3,1
+ * + via-cuda) or Laptop (is_laptop=true, PowerBook3,2 + via-pmu). */
+of_ci_context *of_ci_create_core99_for_form(bool is_laptop,
+                                            bool firmware_nvram,
+                                            bool raw_nvram);
 
 /* Boot-latched Ethernet owner shared by OF, the backend and native opcodes. */
 enum of_ethernet_driver { OF_ETHER_GMAC, OF_ETHER_BUILTIN, OF_ETHER_PCI };

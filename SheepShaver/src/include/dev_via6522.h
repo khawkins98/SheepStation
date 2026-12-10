@@ -34,6 +34,7 @@ struct VIASROrderRecord {
 
 class EventScheduler;   // event_sched.h not required by pure users
 struct CudaDevice;      // dev_cuda.h not required by pure users (M3b seam)
+struct PmuDevice;       // dev_pmu.h not required by pure users (Issue #10)
 
 struct VIA6522 {
 	uint32_t base;
@@ -91,6 +92,8 @@ struct VIA6522 {
 	bool sr_order_enabled;
 	uint64_t sr_order_total;
 	VIASROrderRecord sr_order[128];
+	// Issue #10: bound KeyLargo PMU model (APPENDED LAST per stale-.o rule).
+	PmuDevice *pmu;
 	// (append any future fields HERE, last)
 };
 
@@ -199,6 +202,7 @@ extern void VIABindScheduler(VIA6522 *v, EventScheduler *sched,
 // Unbound (NULL/never called): M1 behavior exactly — cuda_touch loud stub,
 // stored sr/orb echo. The ORB write-value trace (orb_wtrace) runs in BOTH modes.
 extern void VIABindCuda(VIA6522 *v, CudaDevice *c);
+extern void VIABindPmu(VIA6522 *v, PmuDevice *p);
 
 // S4 (Operation NewSheep): set IFR bits + recompute the IRQ summary output from
 // OUTSIDE the VIARead/VIAWrite register path.  This is the delivery surface the

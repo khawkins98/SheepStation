@@ -4380,6 +4380,7 @@ static NewWorldMachine newworld_machine;
 static SCC8530 &scc = newworld_machine.scc();
 static VIA6522 &via = newworld_machine.via();
 static CudaDevice &cuda = newworld_machine.cuda();
+static PmuDevice &pmu = newworld_machine.pmu();
 static ADBStub &adb = newworld_machine.adb();
 
 // --- Wave-2 W2-3: OpenPIC bus wiring (env-gated NS_NW_PIC, default OFF) -------
@@ -15859,6 +15860,11 @@ static void nw_via_irq_edge(void *, bool asserted)
 	PICInputCtx c = { OPENPIC_IRQ_VIA_CUDA, asserted };   // 0x19
 	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
 }
+static void nw_gpio_irq_edge(void *, bool asserted)
+{
+	PICInputCtx c = { OPENPIC_IRQ_EXTINT_GPIO1, asserted };   // 0x2F
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
 static bool ns_diag_guest_readable(uint32_t addr, uint32_t len);   /* #2582; defined below */
 /* #2604: the [HB] ATA suffix (contract and limits: ns_ata_hb.h).  Called on the CPU thread
  * by the heartbeat; appends nothing unless the ATA model is on the bus (NS_M18_DEV_ATA), so
@@ -16533,6 +16539,11 @@ static void nw_pic_vwin_shadow_reset()
 		vm_phys_write_memory_4(vbase + ioff, 0);
 		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
 	}
+	if (MachineIsLaptop()) {
+		const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+		vm_phys_write_memory_4(vbase + ioff, 0);
+		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+	}
 }
 
 static void ns_newworld_restart_pic_reset(void *)
@@ -16567,10 +16578,18 @@ static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 	bindings.openpic_output = nw_pic_output_edge;
 	bindings.scc_irq_output = nw_scc_irq_edge;
 	bindings.via_irq_output = nw_via_irq_edge;
+	bindings.use_pmu = MachineIsLaptop();
+	if (bindings.use_pmu) {
+		HostBatteryRefresh(HostBatteryGlobalStore());
+		bindings.pmu_battery_store = HostBatteryGlobalStore();
+		bindings.gpio_irq_output = nw_gpio_irq_edge;
+	}
 	if (!newworld_machine.ConfigureCore(bindings)) {
 		fprintf(stderr, "[MMIO] FATAL: NewWorld core configured more than once\n");
 		QuitEmulator();
 	}
+	if (bindings.use_pmu)
+		PmuRegisterDiagInstance(&pmu);
 }
 
 static void ns_newworld_configure_storage(bool shared_atapi_requested,
@@ -16927,11 +16946,20 @@ static void cuda_autopoll60_via_locked(void *opaque)
 		tick->adb->mouse_addr = tick->mouse_addr;
 		const uint16_t mask = (uint16_t)((1u << tick->keyboard_addr) |
 		                                 (1u << tick->mouse_addr));
-		CudaSyncADBFromHLE(tick->cuda, tick->enabled ? 1 : 0, mask);
+		if (newworld_machine.use_pmu())
+			PmuSyncADBFromHLE(&pmu, tick->enabled ? 1 : 0, mask);
+		else
+			CudaSyncADBFromHLE(tick->cuda, tick->enabled ? 1 : 0, mask);
 	}
-	if (tick->poll)
-		tick->retire_deferred =
-		    CudaAutopollTickGated(tick->cuda, tick->retire_hold ? 1 : 0) != 0;
+	if (tick->poll) {
+		if (newworld_machine.use_pmu()) {
+			tick->retire_deferred =
+			    PmuAutopollTickGated(&pmu, tick->retire_hold ? 1 : 0) != 0;
+		} else {
+			tick->retire_deferred =
+			    CudaAutopollTickGated(tick->cuda, tick->retire_hold ? 1 : 0) != 0;
+		}
+	}
 }
 
 /* #137/#138 (NS_M18_PIC_VWIN, default-OFF): route the guest's OpenPIC virtual-window
@@ -17325,12 +17353,19 @@ bool ns_newworld_restart_enabled()
 }
 static void cuda_system_control_adapter(void *, uint8 command)
 {
-	if (command != CUDA_CMD_POWERDOWN && command != CUDA_CMD_RESET_SYSTEM)
+	uint8 canonical = command;
+	if (newworld_machine.use_pmu()) {
+		if (command == PMU_SHUTDOWN)
+			canonical = CUDA_CMD_POWERDOWN;
+		else if (command == PMU_RESET)
+			canonical = CUDA_CMD_RESET_SYSTEM;
+	}
+	if (canonical != CUDA_CMD_POWERDOWN && canonical != CUDA_CMD_RESET_SYSTEM)
 		return;
 	// MMIO may run on the Mach exception-handler thread. Publish only the
 	// terminal intent here; the emulation thread consumes it after execute()
 	// unwinds and remains the sole writer of the legacy main-loop booleans.
-	cuda_system_control_request.store(command, std::memory_order_release);
+	cuda_system_control_request.store(canonical, std::memory_order_release);
 	ns_request_cpu_exec_return();
 }
 
@@ -17714,6 +17749,15 @@ static void mmio_dump_stats_atexit(void)
 		        adb_retire_gate()->max_streak);
 	}
 	CudaDumpPacketTrace(stderr);   // no-op unless NS_CUDA_TRACE=1
+	if (newworld_machine.use_pmu()) {
+		const char *pmu_pending = PmuTakePendingWarning(&pmu);
+		if (pmu_pending)
+			fprintf(stderr, "[PMU] warning: %s\n", pmu_pending);
+		char pmu_stats[512];
+		if (PmuFormatStats(&pmu, pmu_stats, sizeof(pmu_stats)))
+			fprintf(stderr, "[PMU] %s\n", pmu_stats);
+		PmuDumpPacketTrace(stderr);
+	}
 	// Wave-2 W2-3: OpenPIC counters + warning latch + the Q8 first-IACK record
 	// (term-dump path: NS_TERM_DUMP=1 turns SIGTERM into exit(1), so this
 	// atexit IS the slot-boot capture). Silent unless NS_NW_PIC registered it.
@@ -21605,11 +21649,12 @@ static void *emul_func(void *arg)
 			fprintf(stderr, "[NVRAM] saved at guest %s (PRAM settings preserved)\n",
 			        cuda_request == CUDA_CMD_POWERDOWN ? "POWERDOWN" : "RESET");
 		}
+		const char *ctrl_tag = newworld_machine.use_pmu() ? "[PMU]" : "[CUDA]";
 		if (cuda_request == CUDA_CMD_POWERDOWN) {
 			power_off_requested = true;
 			fprintf(stderr,
-			        "[CUDA] authentic guest POWERDOWN acknowledged; "
-			        "Shutdown complete.\n");
+			        "%s authentic guest POWERDOWN acknowledged; "
+			        "Shutdown complete.\n", ctrl_tag);
 		}
 		if (cuda_request == CUDA_CMD_RESET_SYSTEM) {
             if (!ns_nvram_clean_exit_permitted()) {
@@ -21620,14 +21665,14 @@ static void *emul_func(void *arg)
                 // reopen firmware phase in-process; fail closed (#3360 Stage 3).
                 restart_requested=false;
                 g_ns_intended_exit_code=70;power_off_requested=true;
-                fprintf(stderr,"[CUDA] authentic guest RESET refused: standalone bank checkpoint without native wire cannot reset in-process\n");
+                fprintf(stderr,"%s authentic guest RESET refused: standalone bank checkpoint without native wire cannot reset in-process\n", ctrl_tag);
             } else if (MachineProfileIsNewWorld()) {
 				// #3360 Stage 3: same-PID Restart is unconditional on NewWorld profiles.
 				// When native NVRAM is wired, ns_newworld_reset_machine() drains/unbinds
 				// BankCheckpoint and reopens firmware phase in-process, failing closed
 				// (exit 70) if durability or reopen fails.
 				restart_requested = true;
-				fprintf(stderr, "[CUDA] authentic guest RESET acknowledged; unwinding CPU\n");
+				fprintf(stderr, "%s authentic guest RESET acknowledged; unwinding CPU\n", ctrl_tag);
 				exit_emul_ppc();
 				if (!ns_newworld_reset_machine()) {
 					restart_requested = false;
@@ -21637,8 +21682,8 @@ static void *emul_func(void *arg)
 			} else {
 				power_off_requested = true;
 				fprintf(stderr,
-				        "[CUDA] authentic guest RESET acknowledged on non-NewWorld profile; "
-				        "stopping cleanly.\n");
+				        "%s authentic guest RESET acknowledged on non-NewWorld profile; "
+				        "stopping cleanly.\n", ctrl_tag);
 			}
 		}
 
@@ -22241,12 +22286,14 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 		do_poll && bridge_ready
 	};
 	// #2565 witness: snapshot before the arm/poll.
-	const bool tail_was_outstanding = tick.poll && adb_tail_pre_arm();
-	const uint64 tail_pkts_before = cuda.autopoll_pkts;
+	const bool tail_was_outstanding = !newworld_machine.use_pmu() && tick.poll && adb_tail_pre_arm();
+	const uint64 tail_pkts_before = newworld_machine.use_pmu()
+	    ? pmu.autopoll_pkts : cuda.autopoll_pkts;
 	const uint64 tail_in_tail_before = cuda.apoll_dequeue_in_tail;
 	uint64 tail_kbd_before = 0;
 	ADBHardwareKeyLastDelivery(&tail_kbd_before, NULL, NULL);
-	if (tick.poll && !cuda_hle_native_request_arm(keyboard_addr, mouse_addr))
+	if (tick.poll && !newworld_machine.use_pmu() &&
+	    !cuda_hle_native_request_arm(keyboard_addr, mouse_addr))
 		tick.poll = false;
 	// #2565 fix: while the previous report's request is still armed (the guest has
 	// not retired it), ask the device to withhold this poll rather than dequeue the
@@ -22255,7 +22302,7 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	// bounded escape: it posts anyway (the pre-gate behaviour) and says so loudly
 	// once, so a retirement this bridge can never observe slows input visibly
 	// instead of stopping it silently.
-	if (tick.poll) {
+	if (tick.poll && !newworld_machine.use_pmu()) {
 		ADBRetireGate *gate = adb_retire_gate();
 		const int decision = adb_retire_gate_decide(gate, tail_was_outstanding);
 		tick.retire_hold = decision == ADB_RETIRE_GATE_HOLD;
@@ -22270,7 +22317,7 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	}
 	if (tick.sync || tick.poll)
 		MMIOBusWithRegion(via.base, cuda_autopoll60_via_locked, &tick);
-	if (tick.poll) {
+	if (tick.poll && !newworld_machine.use_pmu()) {
 		adb_retire_gate_after(adb_retire_gate(), tick.retire_deferred,
 		                      tick.retire_deferred && ADBHardwareKeyPending() > 0);
 		adb_tail_post(tail_pkts_before, tail_in_tail_before, tail_kbd_before,
@@ -22443,6 +22490,13 @@ static long tick60_irq_div(void)
 	return s_irq_div;
 }
 
+static void pmu_1hz_via_locked(void *opaque)
+{
+	const HostBatterySnapshot *snap = static_cast<const HostBatterySnapshot *>(opaque);
+	PmuNotifyBatteryChange(&pmu, *snap);
+	PmuOneSecTick(&pmu);
+}
+
 // Pseudo Mac 1Hz interrupt, update local time. Returns true when a 0x20c write was made or queued.
 static bool tick60_time_1hz(int *tick_counter_p, bool on_cpu)
 {
@@ -22450,8 +22504,17 @@ static bool tick60_time_1hz(int *tick_counter_p, bool on_cpu)
 	int &tick_counter = *tick_counter_p;
 	if (++tick_counter > 60) {
 		tick_counter = 0;
+		if (newworld_machine.use_pmu()) {
+			HostBatteryRefresh(HostBatteryGlobalStore());
+			HostBatterySnapshot snap;
+			if (HostBatteryGlobalStore()->Read(&snap))
+				MMIOBusWithRegion(via.base, pmu_1hz_via_locked, &snap);
+		}
 		const uint32 mac_time = MachineProfileIsNewWorld()
-		                      ? CudaCurrentMacTime(&cuda) : TimerDateTime();
+		                      ? (newworld_machine.use_pmu()
+		                             ? PmuCurrentMacTime(&pmu)
+		                             : CudaCurrentMacTime(&cuda))
+		                      : TimerDateTime();
 		wrote = true;
 		/* #1999 NS_VIRT_EVENTS=cpu: the tick thread queues the write; the CPU thread applies
 		 * it (ve_apply) and records it as a CPU-ring VEVENT.  The VALUE is still sampled here,

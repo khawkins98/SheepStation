@@ -1,0 +1,84 @@
+/*
+ *  host_battery.h - Read-only host battery telemetry & deterministic test feed
+ *  (Issue #10: PowerBook profile with via-pmu and battery).
+ *
+ *  THREADING / FAULT-PATH CONTRACT (§2g):
+ *    - HostBatteryRefresh() runs ONLY on a safe host thread (startup or 1 Hz
+ *      host tick). It may read the test-feed file or query macOS IOKit
+ *      IOPowerSources.
+ *    - HostBatteryStore::Read() is lock-free, allocation-free, and stdio-free
+ *      (seqlock over POD HostBatterySnapshot), safe to call from dev_pmu under
+ *      the VIA bus region lock on the Mach exception-handler thread.
+ */
+
+#ifndef HOST_BATTERY_H
+#define HOST_BATTERY_H
+
+#include <atomic>
+#include <stddef.h>
+#include <stdint.h>
+
+struct HostBatterySnapshot {
+	uint64_t sequence;
+	bool     telemetry_available;
+	bool     battery_present;
+	bool     ac_connected;
+	bool     is_charging;
+	bool     is_charged;
+	int32_t  charge_percent;     /* 0..100, or -1 when unavailable/absent */
+	int32_t  current_mah;
+	int32_t  max_mah;
+	int32_t  current_ma;         /* >0 charging, <0 discharging, 0 idle */
+	int32_t  voltage_mv;
+	int32_t  time_remaining_min; /* -1 when unknown/calculating */
+	bool     lid_closed;
+};
+
+/* Lock-free single-writer / multi-reader snapshot store (safe on fault path). */
+class HostBatteryStore {
+public:
+	HostBatteryStore();
+
+	void Reset();
+	/* Publish a new snapshot if any observable field changed. Returns true iff
+	 * the observable state changed (sequence incremented). Safe host threads only. */
+	bool Publish(const HostBatterySnapshot &next);
+	/* Lock-free consistent snapshot read. Returns false only if never published. */
+	bool Read(HostBatterySnapshot *out) const;
+
+private:
+	std::atomic<uint64_t> seq_;
+	HostBatterySnapshot   snap_;
+};
+
+/* Initialize a snapshot to explicit unavailable fallback defaults. */
+extern void HostBatteryInitUnavailable(HostBatterySnapshot *out);
+
+/* Normalize/derive missing capacity/current/voltage fields consistently. */
+extern void HostBatteryNormalizeSnapshot(HostBatterySnapshot *snap);
+
+/* True iff observable fields (everything except `sequence`) are equal. */
+extern bool HostBatteryObservableEqual(const HostBatterySnapshot &a,
+                                       const HostBatterySnapshot &b);
+
+/* Parse key=value lines or comma/semicolon-separated tokens into `out`.
+ * Returns true if at least one recognized key was parsed. */
+extern bool HostBatteryParseKeyValueText(const char *text,
+                                         HostBatterySnapshot *out);
+
+/* Read and parse a deterministic test-feed file (`NS_BATTERY_TEST_FEED`). */
+extern bool HostBatteryReadTestFeedFile(const char *path,
+                                        HostBatterySnapshot *out);
+
+/* Query the host power source (NS_BATTERY_TEST_FEED > NS_BATTERY_TEST_STATE >
+ * macOS IOPowerSources internal battery; explicit unavailable fallback when
+ * absent). Safe host threads only. */
+extern void HostBatteryQueryHost(HostBatterySnapshot *out);
+
+/* Refresh `store` from HostBatteryQueryHost(). Returns true iff state changed. */
+extern bool HostBatteryRefresh(HostBatteryStore *store);
+
+/* Global runtime store shared with NewWorldMachine / dev_pmu. */
+extern HostBatteryStore *HostBatteryGlobalStore(void);
+
+#endif /* HOST_BATTERY_H */

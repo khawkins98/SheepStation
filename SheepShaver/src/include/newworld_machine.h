@@ -12,6 +12,8 @@
 
 #include "adb_stub.h"
 #include "dev_cuda.h"
+#include "dev_pmu.h"
+#include "dev_keylargo_gpio.h"
 #include "dev_ata.h"
 #include "dev_atapi.h"
 #include "dev_dbdma.h"
@@ -156,6 +158,15 @@ struct NewWorldCoreConfig {
 	void *scc_irq_output_opaque;
 	void (*via_irq_output)(void *opaque, bool asserted);
 	void *via_irq_output_opaque;
+
+	// Issue #10: KeyLargo via-pmu + extint-gpio1 (Appended last so aggregate
+	// initializers without these fields zero-initialize use_pmu = false).
+	bool use_pmu;
+	const HostBatteryStore *pmu_battery_store;
+	void (*gpio_irq_output)(void *opaque, bool asserted);
+	void *gpio_irq_output_opaque;
+	PmuBacklightFn pmu_backlight;
+	void *pmu_backlight_opaque;
 };
 
 struct NewWorldBackendInfo {
@@ -275,6 +286,10 @@ public:
 	SCC8530 &scc() { return scc_; }
 	VIA6522 &via() { return via_; }
 	CudaDevice &cuda() { return cuda_; }
+	PmuDevice &pmu() { return pmu_; }
+	KeyLargoGPIO &gpio() { return gpio_; }
+	bool use_pmu() const { return core_config_.use_pmu; }
+	const NewWorldCoreConfig &core_config() const { return core_config_; }
 	ADBStub &adb() { return adb_; }
 	OpenPICDevice &openpic() { return openpic_; }
 	UsbOhci &usb_ohci() { return usb_ohci_; }
@@ -314,6 +329,8 @@ private:
 	SCC8530 scc_;
 	VIA6522 via_;
 	CudaDevice cuda_;
+	PmuDevice pmu_;
+	KeyLargoGPIO gpio_;
 	ADBStub adb_;
 	OpenPICDevice openpic_;
 	UsbOhci usb_ohci_;
@@ -366,6 +383,7 @@ private:
 	MMIODevice macio_mmio_;
 	MMIODevice scc_mmio_;
 	MMIODevice via_mmio_;
+	MMIODevice gpio_mmio_;
 	MMIODevice openpic_mmio_;
 	MMIODevice ata_mmio_;
 	MMIODevice ata_dbdma_mmio_;
