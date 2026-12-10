@@ -1,9 +1,10 @@
 # Shared Folder single-driver mode
 
-The standalone engine keeps `NS_EXTFS_SINGLE_DISK_OWNER` **off by default**.
-The SheepStation app launch path now enables `NS_EXTFS_SINGLE_DISK_OWNER=1` for
-qualified installed native-separate Coherent 9.2.2/v02.28 shared-folder boots;
-live default-path acceptance is to be verified on the rebuilt app. Its target is
+The standalone engine keeps `NS_EXTFS_SINGLE_DISK_OWNER` **off by default**, and
+since #33 so does the SheepStation app (see [App launch policy](#app-launch-policy)):
+on app-managed Macs the CD driver holds unit 62, so the candidate cannot install
+there. The app's eligibility rules for qualified installed native-separate Coherent
+9.2.2/v02.28 shared-folder boots are kept for when the default returns (#38). Its target is
 the supported NewWorld v02.28 ROM with detected
 Mac OS 9.2.2, a configured shared folder, the existing supplementary classic driver
 already armed, and the unit-62 policy enabled. Other configurations keep their
@@ -80,7 +81,13 @@ unit62-driver='.AppleCD'`) and the Unix volume never mounts, while the classic f
 works. `SINGLE_DISK_OWNER_APP_DEFAULT` in `SheepStation/src-tauri/src/main.rs` is therefore
 `false`: the eligibility rules below still decide when the app *would* opt in, and an explicit
 or inherited `NS_EXTFS_SINGLE_DISK_OWNER=1` still opts in. Re-enable the default only once
-single-owner copes with an occupied unit 62.
+single-owner copes with an occupied unit 62 (#38).
+
+This is a trade, not a robustness gain. The classic path is the one whose switch-off
+control showed a Finder quit notice in the first private trials, while single-owner
+showed none; those single-owner trials had no CD drive attached, so unit 62 was free.
+With the default off, app Macs mount Unix again but carry that intermittent Finder-quit
+risk until #38 lands.
 
 The SheepStation app launch path derives a boot-only value after resolving the
 actual ROM and enforcing this Mac's prefs. When the default is enabled, it generates

@@ -153,7 +153,7 @@ SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.1-macos-arm64
 | **Panic Audion 3.0.2 Classic** can crash if you encode an MP3 and then open a file in the same session (an Audion bug; it happens on QEMU too). | Quit and reopen Audion between encoding and opening or playing tracks. | [#3536](https://github.com/khawkins98/NewSheep/issues/3536) |
 | **A Mac occasionally quits early in startup** before Mac OS appears (seen twice in launch testing, with no crash report). | Start the Mac again; it started normally on retry. If it keeps happening, make a bug report. | Not yet tracked publicly (see [Details for developers](#details-for-developers)) |
 | macOS says the app "could not be verified" the first time you open it. | Follow [Opening the app the first time](#opening-the-app-the-first-time). Developer ID signing and Apple notarisation aren't done yet. | [#2548](https://github.com/khawkins98/NewSheep/issues/2548) |
-| With a **Shared Folder** connected (it is off by default), its **Unix** volume does not appear in the Mac in `v1.0.0-rc.1`. | To move files, use a **Work Disk** instead. Fixed for the next release: the app no longer turns on the driver that fails. | [#33](https://github.com/khawkins98/sheepstation/pull/33) |
+| With a **Shared Folder** connected (it is off by default), its **Unix** volume does not appear in the Mac in `v1.0.0-rc.1`. | To move files, use a **Work Disk** instead. The next release mounts it again with the older Shared Folder driver, which can occasionally make the Finder quit while a Shared Folder is connected; if that happens, restart the Mac and use a Work Disk for important files. A sturdier fix is tracked separately. | [#33](https://github.com/khawkins98/sheepstation/pull/33), [#38](https://github.com/khawkins98/sheepstation/issues/38) |
 
 Other limits:
 
@@ -208,9 +208,12 @@ evidence is in the [overnight report](https://github.com/khawkins98/SheepStation
   separately scoped debugger-controlled spawn can capture the first signal.
 - **Shared Folder in rc.1:** the app opted eligible Macs into the single-owner Shared Folder
   driver, which needs unit 62; on an installed 9.2.2 Mac with its CD drive attached, `.AppleCD`
-  already holds that unit, the install refuses and `Unix` never mounts. #33 turns the default off
-  (the classic free-slot path mounts and passes the golden round trip); the single-owner redesign
-  is tracked separately ([SHARED-FOLDER-SINGLE-OWNER](dev/SHARED-FOLDER-SINGLE-OWNER.md)).
+  already holds that unit, the install refuses and `Unix` never mounts. #33 turns the default off.
+  The classic free-slot path mounts and passes the golden round trip, but it brings back the
+  intermittent Finder quit that single-owner was built to remove (seen in the earlier
+  switch-off control). That is a trade, not a robustness fix; the redesign that lets
+  single-owner coexist with the CD drive is #38
+  ([SHARED-FOLDER-SINGLE-OWNER](dev/SHARED-FOLDER-SINGLE-OWNER.md)).
 - **Window title** may name a background app briefly instead of the foreground one.
 - **A pasted Save filename** was ignored once (the file was saved under a content-derived name);
   cause unresolved.
