@@ -8422,6 +8422,16 @@ struct LibraryLocation {
 }
 
 #[tauri::command]
+fn open_printed_file(path: String) -> Result<(), String> {
+    printer::open_recent_print(&path)
+}
+
+#[tauri::command]
+fn reveal_printed_file(path: String) -> Result<(), String> {
+    printer::reveal_recent_print_in_finder(&path)
+}
+
+#[tauri::command]
 fn reveal_vm_library() -> Result<(), String> {
     let library = vm::vm_library_path();
     if !library.exists() {
@@ -14466,6 +14476,8 @@ macro_rules! silicon_sheep_invoke_handler {
             get_shutdown_watch,
             get_launch_admission_timeout,
             library_load_error,
+            open_printed_file,
+            reveal_printed_file,
             reveal_vm_library,
             library_location,
             native_system_disk_bytes,

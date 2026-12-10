@@ -11,32 +11,64 @@
  * the routing lives in ONE place rather than at seventy-five of them; nothing about a caller
  * changes except where its message ends up.
  *
- * The reason errors stopped being toasts is the reason they never expired: the app puts real
- * content in them -- a bug-report zip path, an exported filename, a hash prefix, a Terminal
- * command to run. That belongs somewhere it can be read at the reader's pace and selected, which
- * a 13px strip in the corner of the window was not. Informational and success toasts still fade,
- * because they say nothing worth keeping.
+ * Passive info/success toasts stay `pointer-events: none` and fade out automatically. Actionable
+ * download-style notifications (for example a saved PDF print offering "Open PDF" / "Show in
+ * Finder") opt into `.toast--interactive` with hover-paused auto-dismiss and an explicit dismiss
+ * control.
  */
 import { escapeHtml } from "./escape.ts";
 import { reportError } from "./error-modal.ts";
 
 type ToastType = "info" | "success" | "error";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+  primary?: boolean;
+}
+
+export interface ToastOptions {
+  actions?: ToastAction[];
+  dismissible?: boolean;
+}
+
 interface Toast {
   id: number;
   message: string;
   type: ToastType;
+  actions: ToastAction[];
+  dismissible: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 let toasts: Toast[] = [];
 let toastCounter = 0;
 
+function clearToastTimer(toast: Toast): void {
+  if (toast.timer !== null) {
+    clearTimeout(toast.timer);
+    toast.timer = null;
+  }
+}
+
+function scheduleToastDismiss(toast: Toast, delayMs: number): void {
+  clearToastTimer(toast);
+  toast.timer = setTimeout(() => dismissToast(toast.id), delayMs);
+}
+
 function dismissToast(id: number): void {
+  const existing = toasts.find((toast) => toast.id === id);
+  if (existing) clearToastTimer(existing);
   toasts = toasts.filter((toast) => toast.id !== id);
   renderToasts();
 }
 
-export function showToast(message: string, type: ToastType = "info", durationMs = 5000) {
+export function showToast(
+  message: string,
+  type: ToastType = "info",
+  durationMs = 5000,
+  options?: ToastOptions,
+) {
   // The one branch. `durationMs` is still accepted for errors so every existing call site keeps
   // working unchanged; it has no meaning for a dialog, which is dismissed rather than waited out.
   if (type === "error") {
@@ -44,9 +76,12 @@ export function showToast(message: string, type: ToastType = "info", durationMs 
     return;
   }
   const id = ++toastCounter;
-  toasts.push({ id, message, type });
+  const actions = options?.actions ? [...options.actions] : [];
+  const dismissible = options?.dismissible === true || actions.length > 0;
+  const toast: Toast = { id, message, type, actions, dismissible, timer: null };
+  toasts.push(toast);
   renderToasts();
-  setTimeout(() => dismissToast(id), durationMs);
+  scheduleToastDismiss(toast, durationMs);
 }
 
 export function renderToasts() {
@@ -62,14 +97,59 @@ export function renderToasts() {
     window.addEventListener("resize", () => placeToastContainer(document.getElementById("toast-container")));
   }
   placeToastContainer(container);
-  // Every toast that reaches here fades on its own, so none of them carries a dismiss control:
-  // the ✕ and the never-expiring toast both existed for errors, which are dialogs now.
   container.innerHTML = toasts
-    .map((toast) => `<div class="toast toast-${toast.type}">
+    .map((toast) => {
+      const interactive = toast.actions.length > 0 || toast.dismissible;
+      if (!interactive) {
+        return `<div class="toast toast-${toast.type}">
       <span class="toast__accent" aria-hidden="true"></span>
       <span class="toast__message">${escapeHtml(toast.message)}</span>
-    </div>`)
+    </div>`;
+      }
+      const actionsHtml = toast.actions.length > 0
+        ? `<div class="toast__actions">${toast.actions
+            .map(
+              (action, idx) =>
+                `<button type="button" class="toast__action${action.primary ? " toast__action--primary" : ""}" data-toast-id="${toast.id}" data-toast-action="${idx}">${escapeHtml(action.label)}</button>`,
+            )
+            .join("")}</div>`
+        : "";
+      const closeHtml = toast.dismissible
+        ? `<button type="button" class="toast__close" data-toast-dismiss="${toast.id}" aria-label="Dismiss notification">&times;</button>`
+        : "";
+      return `<div class="toast toast-${toast.type} toast--interactive" data-toast-card="${toast.id}">
+      <div class="toast__row">
+        <span class="toast__accent" aria-hidden="true"></span>
+        <span class="toast__message">${escapeHtml(toast.message)}</span>
+        ${closeHtml}
+      </div>
+      ${actionsHtml}
+    </div>`;
+    })
     .join("");
+
+  // Bind interactive action, dismiss, and hover-pause handlers without inline JS.
+  for (const toast of toasts) {
+    if (toast.actions.length === 0 && !toast.dismissible) continue;
+    const card = container.querySelector<HTMLElement>(`[data-toast-card="${toast.id}"]`);
+    if (!card) continue;
+    card.addEventListener("mouseenter", () => clearToastTimer(toast));
+    card.addEventListener("mouseleave", () => scheduleToastDismiss(toast, 4000));
+    const closeBtn = card.querySelector<HTMLButtonElement>(`[data-toast-dismiss="${toast.id}"]`);
+    closeBtn?.addEventListener("click", () => dismissToast(toast.id));
+    for (let idx = 0; idx < toast.actions.length; idx++) {
+      const actionBtn = card.querySelector<HTMLButtonElement>(
+        `[data-toast-id="${toast.id}"][data-toast-action="${idx}"]`,
+      );
+      const handler = toast.actions[idx]?.onClick;
+      if (actionBtn && handler) {
+        actionBtn.addEventListener("click", () => {
+          handler();
+          dismissToast(toast.id);
+        });
+      }
+    }
+  }
 }
 
 /** Gap, in CSS pixels, between the toast and the top edge of the guest display. */

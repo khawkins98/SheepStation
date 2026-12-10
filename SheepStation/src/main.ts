@@ -7913,14 +7913,44 @@ async function init() {
   } catch { /* keep the shipped list rather than showing nothing */ }
   bindMenuCommands();
   listen("printer-job-saved", (event) => {
-    // Only the Library window displays global print-saved toasts so Settings/Inspector
-    // windows don't duplicate notifications.
+    // Only the Library window displays global print-saved notifications so Settings/Inspector
+    // windows don't duplicate them.
     if (currentView !== "library") return;
-    const payload = event.payload as { filename?: string; format?: string; openedInPreview?: boolean } | null;
+    const payload = event.payload as {
+      path?: string;
+      filename?: string;
+      format?: string;
+      openedInPreview?: boolean;
+    } | null;
     if (!payload?.filename) return;
     const fmt = payload.format === "pdf" ? "PDF" : "PostScript";
     const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
-    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 6000);
+    const filePath = payload.path;
+    const actions = filePath
+      ? [
+          {
+            label: payload.format === "pdf" ? "Open PDF" : "Open",
+            primary: true,
+            onClick: () => {
+              void invoke("open_printed_file", { path: filePath }).catch((err) =>
+                showToast(`Could not open ${payload.filename}: ${err}`, "error"),
+              );
+            },
+          },
+          {
+            label: "Show in Finder",
+            onClick: () => {
+              void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+                showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
+              );
+            },
+          },
+        ]
+      : undefined;
+    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
+      actions,
+      dismissible: Boolean(actions),
+    });
   });
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;

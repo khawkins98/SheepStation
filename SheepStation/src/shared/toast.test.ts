@@ -36,4 +36,8 @@ describe("toast styling", () => {
   it("does not animate under reduced motion", () => {
     expect(stylesCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.toast \{ animation: none; \}/);
   });
+
+  it("enables pointer events only on opt-in interactive toasts", () => {
+    expect(rule(".toast--interactive")).toMatch(/pointer-events: auto;/);
+  });
 });

@@ -1,7 +1,7 @@
 //! SheepStation PDF printer host integration: prefs, Ghostscript detection,
 //! and native kqueue output-folder watcher (Issue #13).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -279,6 +279,109 @@ fn classify_print_output(name: &OsStr) -> Option<&'static str> {
     }
 }
 
+const MAX_RECENT_PRINTS: usize = 64;
+
+fn recent_prints() -> &'static Mutex<VecDeque<PathBuf>> {
+    static RECENT: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
+    RECENT.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn record_recent_print(path: &Path) {
+    let mut list = recent_prints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    list.retain(|p| p != path);
+    list.push_back(path.to_path_buf());
+    while list.len() > MAX_RECENT_PRINTS {
+        list.pop_front();
+    }
+}
+
+fn verify_recent_print_path(raw: &str) -> Result<(PathBuf, &'static str), String> {
+    let candidate = Path::new(raw);
+    let allowed = {
+        let list = recent_prints()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        list.iter().any(|p| p == candidate)
+    };
+    if !allowed {
+        return Err("That printed file is no longer in the recent prints list.".into());
+    }
+    let name = candidate
+        .file_name()
+        .ok_or_else(|| "Invalid printed file path.".to_string())?;
+    let fmt = classify_print_output(name)
+        .ok_or_else(|| "Unsupported printed file type.".to_string())?;
+    let meta = std::fs::symlink_metadata(candidate)
+        .map_err(|_| "Printed file could not be found on disk.".to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("Refusing to open non-regular file.".into());
+    }
+    Ok((candidate.to_path_buf(), fmt))
+}
+
+/// Open a recently observed print output (Preview for PDF, default app for PostScript).
+/// Only paths recorded by the folder watcher are accepted; symlinks are refused.
+pub fn open_recent_print(raw_path: &str) -> Result<(), String> {
+    let (path, fmt) = verify_recent_print_path(raw_path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        if fmt == "pdf" {
+            cmd.arg("-a").arg("Preview");
+        }
+        let ok = cmd
+            .arg("--")
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err("macOS could not open the printed file.".into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, fmt);
+        Err("Opening printed files is only supported on macOS.".into())
+    }
+}
+
+/// Reveal and select a recently observed print output in Finder (`open -R`).
+/// Only paths recorded by the folder watcher are accepted; symlinks are refused.
+pub fn reveal_recent_print_in_finder(raw_path: &str) -> Result<(), String> {
+    let (path, _) = verify_recent_print_path(raw_path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let ok = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg("--")
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err("macOS could not reveal the printed file in Finder.".into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("Revealing printed files is only supported on macOS.".into())
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn open_file_in_preview(path: &Path) -> bool {
     std::process::Command::new("/usr/bin/open")
@@ -352,6 +455,7 @@ fn scan_for_new_files(
             (any_p, first)
         };
 
+        record_recent_print(&full_path);
         let opened = any_preview && fmt == "pdf" && open_file_in_preview(&full_path);
         (primary_sub.1)(PrintJobSavedEvent {
             vm_id: primary_sub.0,
@@ -604,5 +708,33 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn recent_print_allowlist_refuses_untracked_and_symlink_paths() {
+        let dir = std::env::temp_dir().join(format!("ss-printer-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let untracked = dir.join("Untracked.pdf");
+        std::fs::write(&untracked, b"%PDF-1.4\n").unwrap();
+        assert!(verify_recent_print_path(&untracked.to_string_lossy()).is_err());
+
+        let tracked = dir.join("Tracked.pdf");
+        std::fs::write(&tracked, b"%PDF-1.4\n").unwrap();
+        record_recent_print(&tracked);
+        let (verified, fmt) = verify_recent_print_path(&tracked.to_string_lossy()).unwrap();
+        assert_eq!(verified, tracked);
+        assert_eq!(fmt, "pdf");
+
+        // Replacing a previously recorded file with a symlink must be refused.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&tracked).unwrap();
+            std::os::unix::fs::symlink(&untracked, &tracked).unwrap();
+            assert!(verify_recent_print_path(&tracked.to_string_lossy()).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
