@@ -157,6 +157,7 @@ struct PmuDevice {
 	uint8_t  extirq_asserted;
 	uint8_t  adb_reply[PMU_RSP_BUF_SIZE];
 	uint8_t  adb_reply_size;
+	uint8_t  adb_reply_auto;
 
 	// --- ADB autopoll ---
 	uint8_t  autopoll_on;

@@ -4,6 +4,7 @@
 
 #include "dev_pmu.h"
 
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,14 +65,17 @@ static PmuTraceEntry g_pmu_trace[PMU_TRACE_CAP];
 static unsigned g_pmu_trace_n = 0;
 static PmuDevice *g_pmu_diag_instance = NULL;
 
+static std::atomic<int> g_pmu_trace_cached{-1};
+
 static bool pmu_trace_enabled(void)
 {
-	static int cached = -1;
-	if (cached < 0) {
+	int v = g_pmu_trace_cached.load(std::memory_order_relaxed);
+	if (v < 0) {
 		const char *e = getenv("NS_PMU_TRACE");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		v = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		g_pmu_trace_cached.store(v, std::memory_order_relaxed);
 	}
-	return cached != 0;
+	return v != 0;
 }
 
 static void pmu_trace_record(uint8_t cmd, const uint8_t *in_b, uint8_t in_l,
@@ -204,7 +208,7 @@ static void pmu_cmd_smart_battery_state(PmuDevice *p, uint8_t in_len)
 		const uint16_t mx  = (uint16_t)(snap.max_mah < 0 ? 0 :
 		                     (snap.max_mah > 0xffff ? 0xffff : snap.max_mah));
 		int32_t ma = snap.current_ma;
-		if (ma < -32768) ma = -32768;
+		if (ma < -32767) ma = -32767;
 		if (ma > 32767)  ma = 32767;
 		const uint16_t mv  = (uint16_t)(snap.voltage_mv < 0 ? 0 :
 		                     (snap.voltage_mv > 0xffff ? 0xffff : snap.voltage_mv));
@@ -234,9 +238,9 @@ static void pmu_cmd_legacy_battery_state(PmuDevice *p)
 			flags |= 0x02u;
 		p->cmd_rsp[0] = flags;
 		write_be16(&p->cmd_rsp[1], 330u);
-		const uint8_t amp = (snap.current_ma < 0)
-		    ? (uint8_t)((-snap.current_ma > 2550) ? 255 : (-snap.current_ma / 10))
-		    : 0u;
+		const uint8_t amp = (snap.current_ma <= -2550)
+		    ? 255u
+		    : ((snap.current_ma < 0) ? (uint8_t)((-snap.current_ma) / 10) : 0u);
 		p->cmd_rsp[5] = amp;
 		const int32_t pct = (snap.charge_percent < 0) ? 0 :
 		                    (snap.charge_percent > 100 ? 100 : snap.charge_percent);
@@ -273,6 +277,7 @@ static void pmu_cmd_adb(PmuDevice *p, uint8_t in_len)
 	if ((int)adb_len > (int)in_len - 3 || adb_len > 250) {
 		p->adb_reply_size = 1;
 		p->adb_reply[0] = 0x00u;
+		p->adb_reply_auto = 0;
 		p->intbits |= PMU_INT_ADB;
 		pmu_update_extirq(p);
 		return;
@@ -300,6 +305,7 @@ static void pmu_cmd_adb(PmuDevice *p, uint8_t in_len)
 		p->adb_reply_size = 1;
 	}
 
+	p->adb_reply_auto = 0;
 	p->intbits |= PMU_INT_ADB;
 	pmu_update_extirq(p);
 }
@@ -447,6 +453,9 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 		p->cmd_rsp_sz = 1;
 		break;
 
+	case PMU_PCEJECT:
+		break;
+
 	case PMU_BATTERY_STATE:
 		pmu_cmd_legacy_battery_state(p);
 		break;
@@ -462,17 +471,21 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 		}
 		break;
 
-	case PMU_INT_ACK:
+	case PMU_INT_ACK: {
 		p->cmd_int_ack++;
-		if (p->intbits & PMU_INT_ADB) {
-			p->cmd_rsp[0] = (uint8_t)(p->intbits & (PMU_INT_ADB | PMU_INT_ADB_AUTO));
+		/* Honor intmask so masked higher-priority sources never preempt an unmasked
+		 * lower-priority source, and keep ADB auto-poll separate from PMU_INT_PCEJECT. */
+		const uint8_t active = (uint8_t)(p->intbits & p->intmask);
+		if (active & PMU_INT_ADB) {
+			p->cmd_rsp[0] = (uint8_t)(PMU_INT_ADB | (p->adb_reply_auto ? PMU_INT_ADB_AUTO : 0u));
 			const uint8_t rsz = p->adb_reply_size;
 			if (rsz > 0)
 				memcpy(&p->cmd_rsp[1], p->adb_reply, rsz);
 			p->cmd_rsp_sz = (uint8_t)(1u + rsz);
-			p->intbits &= (uint8_t)~(PMU_INT_ADB | PMU_INT_ADB_AUTO);
+			p->intbits &= (uint8_t)~PMU_INT_ADB;
 			p->adb_reply_size = 0;
-		} else if (p->intbits & PMU_INT_ENVIRONMENT) {
+			p->adb_reply_auto = 0;
+		} else if (active & PMU_INT_ENVIRONMENT) {
 			/* PMU-99's P99InterruptHandler dispatches a single interrupt source per
 			 * PMU_INT_ACK using a 256-byte lookup table; bit combinations like 0xC0
 			 * are dropped (>6). Deliver strictly one bit at a time so remaining
@@ -481,29 +494,29 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 			p->cmd_rsp[1] = pmu_env_byte(p);
 			p->cmd_rsp_sz = 2;
 			p->intbits &= (uint8_t)~PMU_INT_ENVIRONMENT;
-		} else if (p->intbits & PMU_INT_BATTERY) {
+		} else if (active & PMU_INT_BATTERY) {
 			p->cmd_rsp[0] = PMU_INT_BATTERY;
 			p->cmd_rsp_sz = 1;
 			p->intbits &= (uint8_t)~PMU_INT_BATTERY;
-		} else if (p->intbits & PMU_INT_SNDBRT) {
+		} else if (active & PMU_INT_SNDBRT) {
 			p->cmd_rsp[0] = PMU_INT_SNDBRT;
 			p->cmd_rsp_sz = 1;
 			p->intbits &= (uint8_t)~PMU_INT_SNDBRT;
-		} else if (p->intbits & PMU_INT_PCEJECT) {
+		} else if (active & PMU_INT_PCEJECT) {
 			p->cmd_rsp[0] = PMU_INT_PCEJECT;
 			p->cmd_rsp_sz = 1;
 			p->intbits &= (uint8_t)~PMU_INT_PCEJECT;
-		} else if (p->intbits & PMU_INT_TICK) {
+		} else if (active & PMU_INT_TICK) {
 			p->cmd_rsp[0] = PMU_INT_TICK;
 			p->cmd_rsp_sz = 1;
 			p->intbits &= (uint8_t)~PMU_INT_TICK;
 		} else {
 			p->cmd_rsp[0] = 0x00u;
 			p->cmd_rsp_sz = 1;
-			p->intbits = 0;
 		}
 		pmu_update_extirq(p);
 		break;
+	}
 
 	case PMU_CPU_SPEED:
 		p->cmd_rsp[0] = 0;
@@ -647,6 +660,8 @@ void PmuReset(PmuDevice *p, uint32_t (*now_mac)(void *opaque), void *now_opaque)
 {
 	if (!p)
 		return;
+	(void)pmu_trace_enabled();
+	g_pmu_trace_n = 0;
 	memset(p, 0, sizeof(*p));
 	p->last_b = PMU_TACK | PMU_TREQ;
 	p->tack_low = 0;
@@ -890,9 +905,10 @@ int PmuAutopollTickGated(PmuDevice *p, int retire_hold)
 			p->adb_reply[0] = cmd;
 			memcpy(&p->adb_reply[1], reply, (size_t)copy_len);
 			p->adb_reply_size = (uint8_t)(copy_len + 1);
+			p->adb_reply_auto = 1u;
 			p->autopoll_index = addr;
 			p->autopoll_pkts++;
-			p->intbits |= (PMU_INT_ADB | PMU_INT_ADB_AUTO);
+			p->intbits |= PMU_INT_ADB;
 			pmu_update_extirq(p);
 			return 0;
 		}

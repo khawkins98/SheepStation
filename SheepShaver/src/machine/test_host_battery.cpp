@@ -125,10 +125,17 @@ int main()
 	HostBatteryInitUnavailable(&unavail_snap);
 	CHECK(HostBatteryShouldThrottleIdle(true, unavail_snap, 1u, true) == false);  /* unavailable */
 
-	/* Sleep/wake jump detection */
+	/* Large current_mah normalization (no signed overflow UB) */
+	HostBatterySnapshot huge;
+	CHECK(HostBatteryParseKeyValueText(
+	    "available=1,present=1,ac=1,charging=1,current_mah=50000000,max_mah=4400", &huge));
+	CHECK(huge.charge_percent == 100 && huge.current_mah == 4400);
+
+	/* Sleep/wake jump detection (monotonic vs wall clock) */
 	CHECK(HostBatteryDetectSleepWakeJump(0, 1000, 0, 10) == false);                /* initial baseline */
 	CHECK(HostBatteryDetectSleepWakeJump(1000, 1001, 50, 51) == false);            /* normal 1s tick */
 	CHECK(HostBatteryDetectSleepWakeJump(1000, 1003, 50, 53) == false);            /* <=5s jitter */
+	CHECK(HostBatteryDetectSleepWakeJump(1000, 1020, 50, 70) == false);            /* 20s pause: uptime kept pace */
 	CHECK(HostBatteryDetectSleepWakeJump(1000, 1030, 50, 51) == true);             /* 29s host sleep */
 	CHECK(HostBatteryDetectSleepWakeJump(1000, 990, 50, 51) == true);              /* backward clock step */
 

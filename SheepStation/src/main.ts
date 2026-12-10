@@ -992,6 +992,13 @@ const sdl3GuestToolsStatusPending = new Set<string>();
 const guestToolsPromptedThisSession = new Set<string>();
 let guestToolsPromptOpen = false;
 
+function invalidateMachineTypeStatus(vmId: string): void {
+  machineTypeStatusByVm.delete(vmId);
+  if (currentView === "settings" && selectedVmId === vmId) {
+    void refreshMachineTypeStatus(vmId);
+  }
+}
+
 async function refreshMachineTypeStatus(vmId: string, rerender = true): Promise<MachineTypeStatus | null> {
   const seq = (machineTypeStatusSeq.get(vmId) ?? 0) + 1;
   machineTypeStatusSeq.set(vmId, seq);
@@ -7212,13 +7219,16 @@ const runningPoller = new RunningPoller({
         consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
       }
       vdeLaunchNoticesByVm.delete(id);
+      invalidateMachineTypeStatus(id);
       if (selectedVmId === id) {
         syncAdmissionCountdown();
       }
       if (!isSettingsWindow) await emit("vm-running-state", { id, running: false });
     },
     changed: async (next) => {
+      const startedIds = [...next].filter((id) => !runningVmIds.has(id));
       runningVmIds = next;
+      for (const id of startedIds) invalidateMachineTypeStatus(id);
       if (runningVmIds.size === 0) {
         vms = await loadVms();
         await loadScreenshots();
@@ -8045,6 +8055,8 @@ async function init() {
       if (!settingsClosed) render();
     }));
     registerSettingsUnlisten(listen("vm-samepid-restarted", async (event) => {
+      const restartedId = (event.payload as { id?: string })?.id;
+      if (restartedId) invalidateMachineTypeStatus(restartedId);
       await handleSettingsSamePidRestart(
         event.payload as { id?: string; runId?: number },
         settingsVmId,
@@ -8152,6 +8164,7 @@ async function init() {
   listen("vm-samepid-restarted", async (event) => {
     const payload = event.payload as { id?: string; runId?: number };
     if (payload?.id) {
+      invalidateMachineTypeStatus(payload.id);
       try {
         const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
         sdl3ResizeSessions.restarted(payload, runs[payload.id]?.runId);
@@ -8177,6 +8190,7 @@ async function init() {
 
   listen<{ id?: string; launchId?: number }>("vm-process-started", (event) => {
     const { id, launchId } = event.payload ?? {};
+    if (id) invalidateMachineTypeStatus(id);
     if (id && typeof launchId === "number") sdl3GuestScreens.begin(id);
     if (id && typeof launchId === "number" && vdeLaunchNoticeFor(id).observe({ launchId, detail: null }) && currentView === "library" && selectedVmId === id) {
       render();

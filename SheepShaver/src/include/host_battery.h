@@ -34,6 +34,23 @@ struct HostBatterySnapshot {
 	bool     lid_closed;
 };
 
+/* Lock-free atomic ring slot so Read() is data-race-free under C++11 (§2g). */
+struct AtomicBatterySlot {
+	std::atomic<uint64_t> sequence;
+	std::atomic<uint8_t>  telemetry_available;
+	std::atomic<uint8_t>  battery_present;
+	std::atomic<uint8_t>  ac_connected;
+	std::atomic<uint8_t>  is_charging;
+	std::atomic<uint8_t>  is_charged;
+	std::atomic<uint8_t>  lid_closed;
+	std::atomic<int32_t>  charge_percent;
+	std::atomic<int32_t>  current_mah;
+	std::atomic<int32_t>  max_mah;
+	std::atomic<int32_t>  current_ma;
+	std::atomic<int32_t>  voltage_mv;
+	std::atomic<int32_t>  time_remaining_min;
+};
+
 /* Lock-free single-writer / multi-reader snapshot store (safe on fault path). */
 class HostBatteryStore {
 public:
@@ -48,7 +65,8 @@ public:
 
 private:
 	std::atomic<uint64_t> seq_;
-	HostBatterySnapshot   snap_;
+	AtomicBatterySlot     slots_[4];
+	HostBatterySnapshot   last_published_; /* writer-only cache */
 };
 
 /* Initialize a snapshot to explicit unavailable fallback defaults. */

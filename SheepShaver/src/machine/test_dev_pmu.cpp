@@ -386,6 +386,56 @@ int main()
 	pmu_xfer(&p, PMU_WAKEUP_TIMER_CTRL, wctrl, 5, true, rsp, &rlen, true);
 	CHECK(rlen == 0 && p.cmd_unknown == 0u);
 
+	/* 9b. Red-team regressions: intmask/ADB-auto isolation, INT32_MIN/INT16_MIN, PCEJECT */
+	uint8_t ej = 0x01u;
+	rlen = 0;
+	pmu_xfer(&p, PMU_PCEJECT, &ej, 1, false, rsp, &rlen, false);
+	CHECK(p.cmd_unknown == 0u);
+
+	/* Auto-poll reply sets PMU_INT_ADB_AUTO in ACK reply, not PMU_INT_PCEJECT in intbits */
+	uint8_t pce_only = PMU_INT_PCEJECT;
+	rlen = 0;
+	pmu_xfer(&p, PMU_SET_INTR_MASK, &pce_only, 1, false, rsp, &rlen, false);
+	adb.poll_len = 2;
+	adb.poll_reply[0] = 0x22u;
+	adb.poll_reply[1] = 0x33u;
+	PmuAutopollTick(&p);
+	CHECK(pic.level == false); /* ADB masked; must not trigger PMU_INT_PCEJECT */
+
+	/* Masked high-priority intbits must not preempt unmasked lower-priority tick */
+	PmuOneSecTick(&p);
+	uint8_t tick_mask = PMU_INT_TICK;
+	rlen = 0;
+	pmu_xfer(&p, PMU_SET_INTR_MASK, &tick_mask, 1, false, rsp, &rlen, false);
+	CHECK(pic.level == true);
+	rlen = 0;
+	pmu_xfer(&p, PMU_INT_ACK, NULL, 0, false, rsp, &rlen, true);
+	CHECK(rlen == 1 && rsp[0] == PMU_INT_TICK);
+	/* Unmask ADB -> pending autopoll reply still delivers with PMU_INT_ADB_AUTO */
+	rlen = 0;
+	pmu_xfer(&p, PMU_SET_INTR_MASK, &mask, 1, false, rsp, &rlen, false);
+	CHECK(pic.level == true);
+	rlen = 0;
+	pmu_xfer(&p, PMU_INT_ACK, NULL, 0, false, rsp, &rlen, true);
+	CHECK(rlen == 4 && rsp[0] == (PMU_INT_ADB | PMU_INT_ADB_AUTO));
+
+	/* Signed current clamps: smart battery [-32767, 32767], legacy extreme negative safe
+	 * (note: INT32_MIN itself is reserved as kUnsetCurrentMa sentinel in HostBatteryNormalizeSnapshot). */
+	HostBatterySnapshot ext_s;
+	HostBatteryInitUnavailable(&ext_s);
+	ext_s.telemetry_available = true;
+	ext_s.battery_present = true;
+	ext_s.ac_connected = false;
+	ext_s.charge_percent = 50;
+	ext_s.current_ma = -2147483647;
+	CHECK(batt.Publish(ext_s));
+	rlen = 0;
+	pmu_xfer(&p, PMU_SMART_BATTERY_STATE, &bay1, 1, true, rsp, &rlen, true);
+	CHECK(rlen == 10 && (int16_t)((rsp[6] << 8) | rsp[7]) == -32767);
+	rlen = 8;
+	pmu_xfer(&p, PMU_BATTERY_STATE, NULL, 0, false, rsp, &rlen, false);
+	CHECK(rsp[5] == 255u);
+
 	/* 10. Timer delivery seam + IER.SR reschedule */
 	FakeTimer tm = { 0, NULL, NULL, 0, 0 };
 	PmuBindTimerDelivery(&p, fake_schedule, &tm, fake_latch, &tm);

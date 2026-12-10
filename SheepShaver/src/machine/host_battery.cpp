@@ -84,7 +84,9 @@ void HostBatteryNormalizeSnapshot(HostBatterySnapshot *snap)
 	if (snap->max_mah <= 0)
 		snap->max_mah = kDefaultMaxMah;
 	if (snap->charge_percent < 0 && snap->current_mah >= 0 && snap->max_mah > 0) {
-		snap->charge_percent = (snap->current_mah * 100 + snap->max_mah / 2) / snap->max_mah;
+		const int64_t pct =
+		    ((int64_t)snap->current_mah * 100 + snap->max_mah / 2) / snap->max_mah;
+		snap->charge_percent = (pct > 100) ? 100 : (int32_t)pct;
 	}
 	if (snap->charge_percent < 0)
 		snap->charge_percent = 0;
@@ -92,7 +94,8 @@ void HostBatteryNormalizeSnapshot(HostBatterySnapshot *snap)
 		snap->charge_percent = 100;
 
 	if (snap->current_mah < 0)
-		snap->current_mah = (snap->charge_percent * snap->max_mah + 50) / 100;
+		snap->current_mah =
+		    (int32_t)(((int64_t)snap->charge_percent * snap->max_mah + 50) / 100);
 	if (snap->current_mah > snap->max_mah)
 		snap->current_mah = snap->max_mah;
 
@@ -104,19 +107,21 @@ void HostBatteryNormalizeSnapshot(HostBatterySnapshot *snap)
 
 	if (snap->current_ma == kUnsetCurrentMa) {
 		if (snap->ac_connected && snap->is_charging && !snap->is_charged) {
-			const int32_t rem_mah = snap->max_mah - snap->current_mah;
+			const int64_t rem_mah = (int64_t)snap->max_mah - snap->current_mah;
 			if (snap->time_remaining_min > 0 && rem_mah > 0) {
-				int32_t ma = (rem_mah * 60) / snap->time_remaining_min;
+				int64_t ma = (rem_mah * 60) / snap->time_remaining_min;
 				if (ma < 100) ma = 100;
-				snap->current_ma = ma;
+				if (ma > 32767) ma = 32767;
+				snap->current_ma = (int32_t)ma;
 			} else {
 				snap->current_ma = 1500;
 			}
 		} else if (!snap->ac_connected) {
 			if (snap->time_remaining_min > 0 && snap->current_mah > 0) {
-				int32_t ma = (snap->current_mah * 60) / snap->time_remaining_min;
+				int64_t ma = ((int64_t)snap->current_mah * 60) / snap->time_remaining_min;
 				if (ma < 100) ma = 100;
-				snap->current_ma = -ma;
+				if (ma > 32767) ma = 32767;
+				snap->current_ma = -(int32_t)ma;
 			} else {
 				snap->current_ma = -1200;
 			}
@@ -126,24 +131,53 @@ void HostBatteryNormalizeSnapshot(HostBatterySnapshot *snap)
 	}
 }
 
+static void write_slot(AtomicBatterySlot *slot, const HostBatterySnapshot &s)
+{
+	slot->sequence.store(s.sequence, std::memory_order_relaxed);
+	slot->telemetry_available.store(s.telemetry_available ? 1u : 0u, std::memory_order_relaxed);
+	slot->battery_present.store(s.battery_present ? 1u : 0u, std::memory_order_relaxed);
+	slot->ac_connected.store(s.ac_connected ? 1u : 0u, std::memory_order_relaxed);
+	slot->is_charging.store(s.is_charging ? 1u : 0u, std::memory_order_relaxed);
+	slot->is_charged.store(s.is_charged ? 1u : 0u, std::memory_order_relaxed);
+	slot->lid_closed.store(s.lid_closed ? 1u : 0u, std::memory_order_relaxed);
+	slot->charge_percent.store(s.charge_percent, std::memory_order_relaxed);
+	slot->current_mah.store(s.current_mah, std::memory_order_relaxed);
+	slot->max_mah.store(s.max_mah, std::memory_order_relaxed);
+	slot->current_ma.store(s.current_ma, std::memory_order_relaxed);
+	slot->voltage_mv.store(s.voltage_mv, std::memory_order_relaxed);
+	slot->time_remaining_min.store(s.time_remaining_min, std::memory_order_relaxed);
+}
+
+static void read_slot(const AtomicBatterySlot &slot, HostBatterySnapshot *out)
+{
+	out->sequence = slot.sequence.load(std::memory_order_relaxed);
+	out->telemetry_available = slot.telemetry_available.load(std::memory_order_relaxed) != 0;
+	out->battery_present = slot.battery_present.load(std::memory_order_relaxed) != 0;
+	out->ac_connected = slot.ac_connected.load(std::memory_order_relaxed) != 0;
+	out->is_charging = slot.is_charging.load(std::memory_order_relaxed) != 0;
+	out->is_charged = slot.is_charged.load(std::memory_order_relaxed) != 0;
+	out->lid_closed = slot.lid_closed.load(std::memory_order_relaxed) != 0;
+	out->charge_percent = slot.charge_percent.load(std::memory_order_relaxed);
+	out->current_mah = slot.current_mah.load(std::memory_order_relaxed);
+	out->max_mah = slot.max_mah.load(std::memory_order_relaxed);
+	out->current_ma = slot.current_ma.load(std::memory_order_relaxed);
+	out->voltage_mv = slot.voltage_mv.load(std::memory_order_relaxed);
+	out->time_remaining_min = slot.time_remaining_min.load(std::memory_order_relaxed);
+}
+
 HostBatteryStore::HostBatteryStore() : seq_(0)
 {
-	HostBatteryInitUnavailable(&snap_);
+	HostBatteryInitUnavailable(&last_published_);
+	for (unsigned i = 0; i < 4; ++i)
+		write_slot(&slots_[i], last_published_);
 }
 
 void HostBatteryStore::Reset()
 {
-	HostBatterySnapshot init;
-	HostBatteryInitUnavailable(&init);
-	uint64_t cur = seq_.load(std::memory_order_relaxed);
-	if (cur & 1u)
-		cur++;
-	seq_.store(cur + 1u, std::memory_order_relaxed);
-	std::atomic_thread_fence(std::memory_order_release);
-	init.sequence = 0;
-	snap_ = init;
-	std::atomic_thread_fence(std::memory_order_release);
-	seq_.store(cur + 2u, std::memory_order_release);
+	HostBatteryInitUnavailable(&last_published_);
+	last_published_.sequence = 0;
+	write_slot(&slots_[0], last_published_);
+	seq_.store(0, std::memory_order_release);
 }
 
 bool HostBatteryStore::Publish(const HostBatterySnapshot &next_in)
@@ -151,19 +185,15 @@ bool HostBatteryStore::Publish(const HostBatterySnapshot &next_in)
 	HostBatterySnapshot next = next_in;
 	HostBatteryNormalizeSnapshot(&next);
 
-	if (HostBatteryObservableEqual(snap_, next))
+	const uint64_t cur = seq_.load(std::memory_order_relaxed);
+	if (cur != 0 && HostBatteryObservableEqual(last_published_, next))
 		return false;
 
-	uint64_t cur = seq_.load(std::memory_order_relaxed);
-	if (cur & 1u)
-		cur++;
-	const uint64_t next_seq = snap_.sequence + 1u;
+	const uint64_t next_seq = cur + 1u;
 	next.sequence = next_seq;
-	seq_.store(cur + 1u, std::memory_order_relaxed);
-	std::atomic_thread_fence(std::memory_order_release);
-	snap_ = next;
-	std::atomic_thread_fence(std::memory_order_release);
-	seq_.store(cur + 2u, std::memory_order_release);
+	last_published_ = next;
+	write_slot(&slots_[next_seq & 3u], next);
+	seq_.store(next_seq, std::memory_order_release);
 	return true;
 }
 
@@ -171,20 +201,20 @@ bool HostBatteryStore::Read(HostBatterySnapshot *out) const
 {
 	if (!out)
 		return false;
-	for (unsigned spins = 0; spins < 1024u; ++spins) {
+	for (unsigned tries = 0; tries < 8u; ++tries) {
 		const uint64_t s1 = seq_.load(std::memory_order_acquire);
-		if (s1 & 1u)
-			continue;
-		const HostBatterySnapshot copy = snap_;
+		HostBatterySnapshot copy;
+		read_slot(slots_[s1 & 3u], &copy);
 		std::atomic_thread_fence(std::memory_order_acquire);
 		const uint64_t s2 = seq_.load(std::memory_order_acquire);
-		if (s1 == s2) {
+		if (copy.sequence == s1 && (s2 - s1) < 3u) {
 			*out = copy;
 			return true;
 		}
 	}
-	HostBatteryInitUnavailable(out);
-	return false;
+	const uint64_t s_last = seq_.load(std::memory_order_acquire);
+	read_slot(slots_[s_last & 3u], out);
+	return true;
 }
 
 static bool parse_bool_val(const char *val, bool *out)
@@ -396,6 +426,8 @@ static bool query_macos_iops_battery(HostBatterySnapshot *out)
 	const CFIndex count = CFArrayGetCount(list);
 	for (CFIndex i = 0; i < count; ++i) {
 		CFTypeRef src = CFArrayGetValueAtIndex(list, i);
+		if (!src)
+			continue;
 		CFDictionaryRef desc = IOPSGetPowerSourceDescription(info, src);
 		if (!desc)
 			continue;
@@ -428,7 +460,7 @@ static bool query_macos_iops_battery(HostBatterySnapshot *out)
 		cf_dict_get_int32(desc, CFSTR(kIOPSCurrentCapacityKey), &cur_cap);
 		cf_dict_get_int32(desc, CFSTR(kIOPSMaxCapacityKey), &max_cap);
 		if (max_cap > 0 && max_cap <= 100 && cur_cap >= 0) {
-			out->charge_percent = (cur_cap * 100) / max_cap;
+			out->charge_percent = (int32_t)(((int64_t)cur_cap * 100) / max_cap);
 			out->max_mah = kDefaultMaxMah;
 			out->current_mah = -1;
 		} else if (max_cap > 100 && cur_cap >= 0) {
@@ -527,8 +559,6 @@ bool HostBatteryDetectSleepWakeJump(int64_t prev_wall_s,
 		return false;
 	const int64_t wall_delta = now_wall_s - prev_wall_s;
 	const int64_t up_delta = now_uptime_s - prev_uptime_s;
-	if (wall_delta > 5)
-		return true;
 	const int64_t diff = wall_delta - up_delta;
 	return diff > 5 || diff < -5;
 }

@@ -1435,14 +1435,17 @@ static int extract_rom_prop_parcel(const char *key_a, const char *key_b,
 		char pa[33], pb[33];
 		memcpy(pa, C + p + 0x18, 32); pa[32] = '\0';
 		memcpy(pb, C + p + 0x38, 32); pb[32] = '\0';
-		if (is_prop && (flags & 0xcu) && esz >= 0x3cu &&
-		    strcmp(pa, key_a) == 0 && strcmp(pb, key_b) == 0) {
+		const bool pair_match =
+		    (strcmp(pa, key_a) == 0 && strcmp(pb, key_b) == 0) ||
+		    (strcmp(pa, key_b) == 0 && strcmp(pb, key_a) == 0);
+		if (is_prop && (flags & 0xcu) && esz >= 0x3cu && pair_match) {
 			uint8_t *pef = NULL;
 			uint32_t pef_len = 0;
 			for (uint32_t e = 0; e < n_ent; ++e) {
-				uint32_t eo = p + 0x58u + e * esz;
-				if (eo + 0x3cu > csiz)
+				const uint64_t eo64 = (uint64_t)p + 0x58u + (uint64_t)e * esz;
+				if (eo64 + 0x3cu > csiz)
 					break;
+				const uint32_t eo = (uint32_t)eo64;
 				char ename[33];
 				memcpy(ename, C + eo + 0x1c, 32);
 				ename[32] = '\0';

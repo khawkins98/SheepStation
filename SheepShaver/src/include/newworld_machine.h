@@ -329,8 +329,6 @@ private:
 	SCC8530 scc_;
 	VIA6522 via_;
 	CudaDevice cuda_;
-	PmuDevice pmu_;
-	KeyLargoGPIO gpio_;
 	ADBStub adb_;
 	OpenPICDevice openpic_;
 	UsbOhci usb_ohci_;
@@ -383,13 +381,16 @@ private:
 	MMIODevice macio_mmio_;
 	MMIODevice scc_mmio_;
 	MMIODevice via_mmio_;
-	MMIODevice gpio_mmio_;
 	MMIODevice openpic_mmio_;
 	MMIODevice ata_mmio_;
 	MMIODevice ata_dbdma_mmio_;
 	MMIODevice atapi_mmio_;
 	MMIODevice usb_mmio_;
 	MMIODevice display_mmio_;
+	/* PowerBook extensions appended last to preserve existing layout offsets. */
+	PmuDevice pmu_;
+	KeyLargoGPIO gpio_;
+	MMIODevice gpio_mmio_;
 };
 
 #endif

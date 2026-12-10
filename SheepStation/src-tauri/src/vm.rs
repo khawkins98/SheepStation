@@ -1939,6 +1939,7 @@ pub fn normalize_newworld_prefs(pf: &mut crate::prefs::PrefsFile) {
         }
     }
     migrate_branch_era_sheepssl(pf);
+    pf.remove_all("machine_form_factor");
 }
 
 fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profile: &VmProfile) {
@@ -1955,9 +1956,6 @@ fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profil
     }
     // #2871: the manifest owns the system architecture; the prefs file only carries it.
     crate::system_architecture::apply_pref(pf, profile);
-    // Strip any stale hand-edited machine_form_factor pref; launch resolves machine_type
-    // once at startup and passes NS_MACHINE_FORM_FACTOR in the child env.
-    pf.remove_all("machine_form_factor");
 }
 
 pub fn is_newworld_profile_owned_pref(key: &str) -> bool {
@@ -9639,6 +9637,16 @@ mod tests {
         }
         assert!(pf.get_all("disk").is_empty());
         assert!(pf.get_all("cdrom").is_empty());
+    }
+
+    #[test]
+    fn newworld_normalization_cleans_stale_machine_form_factor() {
+        let mut pf = crate::prefs::PrefsFile::parse(
+            "machine newworld\nmachine_form_factor laptop\ndisk /tmp/a.dsk\n",
+        );
+        normalize_newworld_prefs(&mut pf);
+        assert!(pf.get_all("disk").is_empty());
+        assert!(pf.get_all("machine_form_factor").is_empty());
     }
 
     #[test]

@@ -22581,7 +22581,10 @@ static bool tick60_time_1hz(int *tick_counter_p, bool on_cpu)
 			s_prev_wall_s = (int64_t)ws.tv_sec;
 			s_prev_uptime_s = (int64_t)us.tv_sec;
 
-			HostBatteryRefresh(HostBatteryGlobalStore());
+			/* Under NS_VIRT_TICK=icount (on_cpu), HostBatteryRefresh runs on the host timer
+			 * thread so fopen/IOKit never executes inside the CPU retirement loop (§2g). */
+			if (!on_cpu)
+				HostBatteryRefresh(HostBatteryGlobalStore());
 			HostBatterySnapshot snap;
 			const bool has_snap = HostBatteryGlobalStore()->Read(&snap);
 			g_battery_idle_throttle.store(
@@ -23657,8 +23660,13 @@ static void *tick_func(void *arg)
 #endif
 
 		// Pseudo Mac 1Hz interrupt, update local time: tick60_time_1hz() (#1950).
-		if (!vt_armed)
+		static int host_batt_tick = 0;
+		if (!vt_armed) {
 			tick60_time_1hz(&tick_counter, false);
+		} else if (newworld_machine.use_pmu() && (++host_batt_tick > 60)) {
+			host_batt_tick = 0;
+			HostBatteryRefresh(HostBatteryGlobalStore());
+		}
 
 		// M8 Task B re-pin (one-iteration rule, plan addendum): the deferred-
 		// EE-edge STARVATION BACKSTOP. Task A's passive latch relies on "the

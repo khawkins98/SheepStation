@@ -5627,6 +5627,7 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     if !managed_by_sheep {
         if let Some(ref vars) = env_vars {
             for (k, v) in vars {
