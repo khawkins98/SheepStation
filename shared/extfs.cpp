@@ -303,6 +303,24 @@ const int STACK_SIZE = 0x10000;
 // Allocation block and clump size as reported to MacOS (these are of course
 // not the real values and have no meaning on the host OS)
 const int AL_BLK_SIZE = 0x4000;
+
+// Host file sizes are off_t; HFS file lengths are 32-bit and the File Manager
+// treats EOF as a signed SInt32. A plain (uint32) cast wrapped a 5 GiB host
+// file to 1 GiB and turned a 3 GiB one into a negative EOF. Clamp instead, to
+// 0x7fffffff - AL_BLK_SIZE so the physical length rounded up to the next
+// allocation block ((size | (AL_BLK_SIZE - 1)) + 1) is still a positive SInt32.
+// The guest then sees the first ~2 GiB of such a file; this does not make the
+// rest reachable. A negative size is reported as 0. Credit: Photosounder,
+// Photosounder/macemu 6ee810156b, with asvitkine's follow-up
+// kanjitalk755/macemu e6d6dd5187 (64-bit argument, size <= 0 -> 0);
+// reimplemented here.
+static uint32 extfs_host_size_to_mac(int64 size)
+{
+	const int64 max_size = 0x7fffffff - AL_BLK_SIZE;
+	if (size <= 0)
+		return 0;
+	return size > max_size ? (uint32)max_size : (uint32)size;
+}
 const int CLUMP_SIZE = 0x4000;
 
 // Drive number of our pseudo-drive
@@ -1857,7 +1875,7 @@ read_next_de:
 	get_finfo(full_path, pb + ioFlFndrInfo, hfs ? pb + ioFlXFndrInfo : 0, false);
 
 	WriteMacInt16(pb + ioFlStBlk, 0);
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_host_size_to_mac(st.st_size);
 	WriteMacInt32(pb + ioFlLgLen, file_size);
 	WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt16(pb + ioFlRStBlk, 0);
@@ -2018,7 +2036,7 @@ read_next_de:
 		WriteMacInt16(pb + ioDrNmFls, count);
 	} else {
 		WriteMacInt16(pb + ioFlStBlk, 0);
-		uint32 file_size = (uint32) st.st_size;
+		uint32 file_size = extfs_host_size_to_mac(st.st_size);
 		WriteMacInt32(pb + ioFlLgLen, file_size);
 		WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 		WriteMacInt16(pb + ioFlRStBlk, 0);
@@ -2143,7 +2161,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	// Initialize FCB, fd is stored in fcbCatPos
 	WriteMacInt32(fcb + fcbFlNm, fs_item->id);
 	WriteMacInt8(fcb + fcbFlags, ((flag == O_WRONLY || flag == O_RDWR) ? fcbWriteMask : 0) | (resource_fork ? fcbResourceMask : 0) | (write_ok ? 0 : fcbFileLockedMask));
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_host_size_to_mac(st.st_size);
 	WriteMacInt32(fcb + fcbEOF, file_size);
 	WriteMacInt32(fcb + fcbPLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt32(fcb + fcbCrPs, 0);
@@ -2282,7 +2300,7 @@ static int16 fs_get_eof(uint32 pb)
 		return errno2oserr();
 
 	// Adjust FCBs
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_host_size_to_mac(st.st_size);
 	WriteMacInt32(fcb + fcbEOF, file_size);
 	WriteMacInt32(fcb + fcbPLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt32(pb + ioMisc, file_size);
