@@ -1680,7 +1680,10 @@ enum {
 	ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE = 4,
 	ARENA_PIN_MUT_UPDATE_FORM_SLOW_CLOBBER = 5,
 	ARENA_PIN_MUT_DROP_BLR_FLUSH = 6,
-	ARENA_PIN_MUT_ALLOW_CROSS_ARENA_CHAIN = 7
+	ARENA_PIN_MUT_ALLOW_CROSS_ARENA_CHAIN = 7,
+	ARENA_PIN_MUT_LR_FWD_STALE = 8,
+	ARENA_PIN_MUT_DROP_XL_PRELOAD = 9,
+	ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD = 10
 };
 static int s_arena_pin_mutant = ARENA_PIN_MUT_NONE;
 #ifndef JIT_ARENA_PIN_GPRS_DEFAULT
@@ -1697,6 +1700,36 @@ static inline bool jit_arena_pin_gprs_enabled(void)
 	}
 	return s_arena_pin_gprs_enabled == 1;
 }
+#ifndef JIT_LR_FORWARD_DEFAULT
+#define JIT_LR_FORWARD_DEFAULT 1
+#endif
+static int s_lr_forward_enabled = -1;
+static inline bool jit_lr_forward_enabled(void)
+{
+	if (__builtin_expect(s_lr_forward_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_LR_FORWARD");
+		s_lr_forward_enabled = (e && *e) ? (strcmp(e, "0") != 0) : JIT_LR_FORWARD_DEFAULT;
+		fprintf(stderr, "[JIT-LR-FWD] armed=%d (NS_JIT_LR_FORWARD, #36; %s)\n",
+		        s_lr_forward_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_lr_forward_enabled == 1;
+}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+#ifndef JIT_ARENA_XL_HOIST_DEFAULT
+#define JIT_ARENA_XL_HOIST_DEFAULT 1
+#endif
+static int s_arena_xl_hoist_enabled = -1;
+static inline bool jit_arena_xl_hoist_enabled(void)
+{
+	if (__builtin_expect(s_arena_xl_hoist_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_ARENA_XLATE_HOIST");
+		s_arena_xl_hoist_enabled = (e && *e) ? (strcmp(e, "0") != 0) : JIT_ARENA_XL_HOIST_DEFAULT;
+		fprintf(stderr, "[JIT-ARENA-XL-HOIST] armed=%d (NS_JIT_ARENA_XLATE_HOIST, #36; %s)\n",
+		        s_arena_xl_hoist_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_arena_xl_hoist_enabled == 1;
+}
+#endif
 static bool jit_pc_is_phase_auto_site(uint32_t pc);
 static inline bool jit_chain_arena_mismatch(uint32_t owner_pc, uint32_t target_pc)
 {
@@ -4281,6 +4314,14 @@ extern "C" int ppc_jit_mmio_site_guest_pc(const void *host_pc, uint32_t *guest_p
 	return (int)jit_mmio_site_pc_map.lookup((uintptr_t)host_pc, guest_pc_out);
 }
 
+/* Intra-block mtlr rS -> bclr/blr forwarding (#36): tracks which PPC GPR
+ * currently holds the architectural PPCR_LR value written by mtlr in this
+ * straight-line basic block (-1 = unknown/invalidated).  mtlr still stores
+ * PPCR_LR to RSTATE so any intervening faulting load/store or observer sees
+ * exact architectural LR; bclr/blr reads the live host RA reg via MOV instead
+ * of LDR [RSTATE, #PPCR_LR] to eliminate the store-to-load forwarding stall. */
+static int s_lr_shadow_ppc = -1;
+
 static void ra_reset(void) {
 	for (int i = 0; i < 32; i++) ra_ppc_to_host[i] = -1;
 	for (int i = 0; i < RA_NUM_REGS; i++) {
@@ -4289,6 +4330,7 @@ static void ra_reset(void) {
 		ra_lru[i] = 0;
 	}
 	ra_clock = 0;
+	s_lr_shadow_ppc = -1;
 	gs_r24_note_reset();
 }
 
@@ -4457,23 +4499,26 @@ static void ra_evict(int slot) {
 			a64_str_w_imm(host, RSTATE, PPCR_GPR(ppc));
 		gs_r24_note_evict(ppc);
 		ra_ppc_to_host[ppc] = -1;
+		if (ppc == s_lr_shadow_ppc)
+			s_lr_shadow_ppc = -1;
 	}
 	ra_host_to_ppc[slot] = -1;
 	ra_dirty[slot] = false;
 }
 
-/* #3493 Track 1 Step 2: pin hot DR 68k GPRs (r24->x21, r27->x22, r29->x23, r3->x24)
- * across arena->arena chained jumps, keeping x25..x28 as 4 dynamic LRU slots. */
+/* #3493 Track 1 Step 2 + #36: pin hot DR 68k GPRs (r24->x21, r27->x22, r29->x23,
+ * r3->x24, r4->x25) across arena->arena chained jumps, keeping x26..x28 as 3
+ * dynamic LRU slots (>= max 3 GPR operands of any PPC integer op). */
 static bool s_arena_pin_active = false;
-static constexpr int ARENA_PIN_COUNT = 4;
-static constexpr int ARENA_PIN_PPC[ARENA_PIN_COUNT] = { 24, 27, 29, 3 };
+static constexpr int ARENA_PIN_COUNT = 5;
+static constexpr int ARENA_PIN_PPC[ARENA_PIN_COUNT] = { 24, 27, 29, 3, 4 };
 static inline bool ra_slot_is_pinned(int slot)
 {
 	return s_arena_pin_active && slot >= 0 && slot < ARENA_PIN_COUNT;
 }
 static inline bool ra_ppc_is_pinned(int ppc)
 {
-	return s_arena_pin_active && (ppc == 24 || ppc == 27 || ppc == 29 || ppc == 3);
+	return s_arena_pin_active && (ppc == 24 || ppc == 27 || ppc == 29 || ppc == 3 || ppc == 4);
 }
 static void emit_arena_pin_preload(void)
 {
@@ -4575,6 +4620,9 @@ static int ra_load(int n) {
 
 /* Get ARM64 reg for writing PPC GPR n (marks dirty, allocates if needed) */
 static int ra_store(int n) {
+	if (n == s_lr_shadow_ppc &&
+	    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_LR_FWD_STALE, 1))
+		s_lr_shadow_ppc = -1;
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
 		int slot = host - RA_FIRST_REG;
@@ -4686,6 +4734,9 @@ static void emit_load_gpr(int rd, int n) {
 }
 
 static void emit_store_gpr(int rs, int n) {
+	if (n == s_lr_shadow_ppc &&
+	    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_LR_FWD_STALE, 1))
+		s_lr_shadow_ppc = -1;
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
 		if (host != rs) a64_mov_reg(host, rs);
@@ -4891,6 +4942,8 @@ static void emit_load_gpr64(int xd, int n) {
 
 /* See COHERENCE WARNING on emit_load_gpr64_tmp above — same applies here. */
 static void emit_store_gpr64(int xs, int n) {
+	if (n == s_lr_shadow_ppc)
+		s_lr_shadow_ppc = -1;
 	/* Store low 32: STR Ws, [RSTATE, #gpr_lo] */
 	a64_str_w_imm(xs, RSTATE, PPCR_GPR(n));
 	/* Store high 32: LSR Xtmp, Xs, #32; STR Wtmp, [RSTATE, #gpr_hi]
@@ -6581,16 +6634,15 @@ static inline bool emit_xl_adrp_table(int rd, uintptr_t table)
 	}
 	return false;
 }
-static inline void emit_xl_msr_hoist_reload_if_active(void)
+static inline void emit_xl_hoist_load_regs(bool drop_msr_for_mutant = false)
 {
 	if (s_vscr_hoisted)
 		a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
-	if (s_xl_msr_hoisted) {
+	if (s_xl_msr_hoisted && !drop_msr_for_mutant) {
 		if (ns_xl_fast_tight_enabled())
 			emit_xl_pack_msr_to_w12();
 		else
 			emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_MSR); /* LDR W12,[RSTATE,#MSR] */
-		++s_xl_msr_hoist_reloads;
 	}
 	if (s_xl_tlb_ld_hoisted) {
 		const uintptr_t t0 = (uintptr_t)&ns_xlate_jit_tlb[0][0];
@@ -6606,6 +6658,12 @@ static inline void emit_xl_msr_hoist_reload_if_active(void)
 				emit_load_imm64(RSHADOW_TLB_ST, (uint64_t)t1);
 		}
 	}
+}
+static inline void emit_xl_msr_hoist_reload_if_active(void)
+{
+	if (s_xl_msr_hoisted)
+		++s_xl_msr_hoist_reloads;
+	emit_xl_hoist_load_regs();
 }
 static inline void ppc_op_xlate_mem_rw_weight(uint32_t op, int &loads, int &stores)
 {
@@ -6931,6 +6989,8 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	s.to_done[1] = jit_code_ptr; emit32(0x14000000u);                           /* B done */
 }
+#else
+static inline void emit_xl_msr_hoist_reload_if_active(void) {}
 #endif
 
 /* Stage 5 counts attempted native arena data operations before either XLATE
@@ -11269,6 +11329,7 @@ static uint32_t *emit_input_edge_trace(uint32_t owner_pc, uint32_t target_pc,
 	}
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&jit_input_edge_capture);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 	return patch_slot;
 }
 
@@ -11316,6 +11377,7 @@ static void emit_a0_watch(uint32_t pc)
 	emit_load_imm32(1, (int32_t)pc);
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&jit_a0_watch_report);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 	const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 	*skip = 0x54000000 | (((off >> 2) & 0x7FFFF) << 5) | 0x2; /* B.HS */
 }
@@ -11812,6 +11874,7 @@ static void emit_vm_postpublish_scheduler_transition(uint32_t pc)
 	 * so dropping the FP cache is lossless; later FP instructions reload
 	 * from RSTATE instead of reading a clobbered host register. */
 	ra_fp_reset();
+	emit_xl_msr_hoist_reload_if_active();
 }
 
 static bool vm_postpublish_producer_receipt_site(uint32_t pc)
@@ -11866,6 +11929,7 @@ static void emit_vm_postpublish_producer_receipt(uint32_t pc)
 	 * so dropping the FP cache is lossless; later FP instructions reload
 	 * from RSTATE instead of reading a clobbered host register. */
 	ra_fp_reset();
+	emit_xl_msr_hoist_reload_if_active();
 }
 
 /* Publish the next PC and return through the dispatcher without a chain site.
@@ -14335,6 +14399,7 @@ static void emit_pc_sample(uint32_t block_start_pc) {
 	emit_load_imm32(RTMP1, (int32_t)block_start_pc);/* W1 = block_pc */
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_m18_pc_sample);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 	if (skip) {                                     /* CBNZ W1, <here> */
 		int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 		*skip = 0x35000000 | (((off >> 2) & 0x7FFFF) << 5) | RTMP1;
@@ -14418,6 +14483,7 @@ static void emit_ext_eoi_dr_stage(uint32_t block_start_pc) {
 		a64_ldr_w_imm(1, RSTATE, PPCR_GPR(24));
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_ext_eoi_frame_stage);
 		a64_blr(16);
+		emit_xl_msr_hoist_reload_if_active();
 		int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 		*skip = 0x34000000 | (((off >> 2) & 0x7FFFF) << 5) | 17;
 		return;
@@ -14438,6 +14504,7 @@ static void emit_ext_eoi_dr_stage(uint32_t block_start_pc) {
 	a64_ldr_w_imm(7, RSTATE, PPCR_GPR(25));
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_ext_eoi_dr_stage);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip);
 	*skip = 0x34000000 | (((off >> 2) & 0x7FFFF) << 5) | 17;
 }
@@ -14661,6 +14728,7 @@ static void emit_virt_tick_body_entry(void)
 	a64_mov_reg(0, RSTATE);
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_virt_tick_crossed);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 	const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)below);
 	*below = 0x54000000 | (((off >> 2) & 0x7FFFF) << 5) | 0x3; /* B.LO (CC) */
 }
@@ -14737,6 +14805,7 @@ static void emit_chrp_relocated_entry_observer(uint32_t pc)
 #endif
 	emit_load_imm64(16,(uint64_t)callback);
 	a64_blr(16);
+	emit_xl_msr_hoist_reload_if_active();
 }
 
 /* #1546 IEXEC is an interior generated-instruction boundary, unlike the
@@ -15249,8 +15318,8 @@ static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec
 	    in_bl_margin(s_xl_slow_exit_stub) &&
 	    in_bl_margin(s_xl_legacy_stub) &&
 	    in_bl_margin(s_xl_ea_wrap_tramp))
-		return (arena_pin ? 200u : 184u) + extra;
-	return 432u + extra;
+		return (184u + (arena_pin ? (size_t)ARENA_PIN_COUNT * 4u : 0u)) + extra;
+	return 436u + extra;
 }
 static void emit_xl_ea_wrap_tramp(void)
 {
@@ -15670,6 +15739,7 @@ static void emit_dr_stack_transition_instruction(uint32_t site_pc, uint32_t opco
 	// lives in callee-saved x21-x28 and the callback does not write guest
 	// GPRs, so ra_reset() is not needed here.
 	ra_fp_reset();
+	emit_xl_msr_hoist_reload_if_active();
 }
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -15696,12 +15766,18 @@ static void emit_saverec_return_instruction(uint32_t pc, uint32_t word)
 }
 #endif
 
+static int (*s_emulop_fline_test_fn)(void) = NULL; /* fixture-only; NULL in production */
+static int s_emulop_bridge_state = -1;
+
 static void emit_emulop_fline_bridge(uint32_t loop_top_pc) {
 	/* The BLR clobbers NZCV (lazy CR0) and x0-x17; the C bridge reads/writes
 	 * 68k state from the regs struct via execute_emul_op. Flush both first. */
 	lazy_flush_cr0();
 	ra_flush_all();
-	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_m18_emulop_fline_bridge);
+	if (__builtin_expect(s_emulop_fline_test_fn != NULL, 0))
+		emit_load_imm64(16, (uint64_t)(uintptr_t)s_emulop_fline_test_fn);
+	else
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_m18_emulop_fline_bridge);
 	a64_blr(16);
 	/* #3489: ra_flush_all() above stored every dirty GPR/FPR into RSTATE without
 	 * clearing ra_dirty[].  On the handled arm, ns_m18_emulop_fline_bridge writes
@@ -15714,12 +15790,19 @@ static void emit_emulop_fline_bridge(uint32_t loop_top_pc) {
 	ra_reset();
 	ra_fp_reset();
 	if (s_arena_pin_active) {
-		/* Reload W21..W24 from RSTATE (bridge may have updated gpr[24] on handled arm)
+		/* Reload W21..W25 from RSTATE (bridge may have updated gpr[24] on handled arm)
 		 * and re-bind pinned RA slots before both handled and unhandled arms. */
 		emit_arena_pin_preload();
 		gs_r24_set(GS_R24_REG_BASE + 21);
 		ra_bind_arena_pins();
 	}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	/* BLR clobbered caller-saved W12/X13/X14 (and W15); reload BEFORE cbz_loc
+	 * (preserves W0!) so BOTH the handled arena chain to loop_top_pc and the
+	 * unhandled fallthrough see valid hoisted MSR and TLB base pointers. */
+	if (__builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD, 1))
+		emit_xl_msr_hoist_reload_if_active();
+#endif
 	/* w0 = handled? CBZ skips the resume-exit when not handled (real F-line),
 	 * falling through to the normal frame-builder codegen for this instruction. */
 	uint32_t *cbz_loc = jit_code_ptr;
@@ -15733,33 +15816,33 @@ static void emit_emulop_fline_bridge(uint32_t loop_top_pc) {
 	*cbz_loc = 0x34000000 | (((off >> 2) & 0x7FFFF) << 5) | 0; /* CBZ W0, fallthrough */
 	gs_r24_restore(r24_fline_saved);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	/* BLR clobbered caller-saved x12; reload hoisted MSR on unhandled fallthrough. */
-	emit_xl_msr_hoist_reload_if_active();
+	if (__builtin_expect(s_arena_pin_mutant == ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD, 0))
+		emit_xl_msr_hoist_reload_if_active();
 #endif
 }
 
 /* Gate: HEAVY-on (ns_m18_natmem_emu_base != 0) AND not opted out. Cached once. */
 static inline bool ns_m18_emulop_bridge_enabled(void) {
-	static int s_state = -1;
-	if (__builtin_expect(s_state < 0, false)) {
+	if (__builtin_expect(s_emulop_bridge_state < 0, false)) {
 		const char *e = getenv("NS_M18_NO_EMULOP_BRIDGE");
-		s_state = (e && *e && *e != '0') ? 0 : 1;
-		if (s_state && !ns_m18_emulop_bridge_recipe(
+		s_emulop_bridge_state = (e && *e && *e != '0') ? 0 : 1;
+		if (s_emulop_bridge_state && !ns_m18_emulop_bridge_recipe(
 		        &s_emulop_raise_pc, &s_emulop_loop_top_pc)) {
-			s_state = 0;
+			s_emulop_bridge_state = 0;
 			fprintf(stderr, "[EMULOP-BRIDGE] REFUSED: sealed ROM plan did not "
 			        "publish a versioned raise/loop recipe\n");
-		} else if (s_state)
+		} else if (s_emulop_bridge_state)
 			fprintf(stderr, "[EMULOP-BRIDGE] armed (intercept F-line EMUL_OPs at 0x%08x; "
 			        "resume 0x%08x; opt-out NS_M18_NO_EMULOP_BRIDGE)\n",
 			        s_emulop_raise_pc, s_emulop_loop_top_pc);
 	}
-	return s_state != 0;
+	return s_emulop_bridge_state != 0;
 }
 
 /* Emit: if lk=1, save pc+4 to PPCR_LR (bcl / bctrl / blrl semantics) */
 static void emit_save_lr_if_link(uint32_t cur_pc, bool lk) {
 	if (!lk) return;
+	s_lr_shadow_ppc = -1;
 	emit_load_imm32(RTMP0, (int32_t)(cur_pc + 4));
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
 }
@@ -17260,6 +17343,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hS = ra_load(PPC_RS(op));
 			if (spr == 8) { /* LR */
 				a64_str_w_imm(hS, RSTATE, PPCR_LR);
+				s_lr_shadow_ppc = (int)PPC_RS(op);
 				return true;
 			}
 			if (spr == 9) { /* CTR */
@@ -18602,6 +18686,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			    &ppc_jit_aarch64_rage128ps_selected_sink_store);
 			a64_blr(16);
 			ra_fp_reset();
+			emit_xl_msr_hoist_reload_if_active();
 			emit_epilogue_with_pc(pc + 4u);
 			if (all_paths_exit) *all_paths_exit = true;
 		}
@@ -19141,7 +19226,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			    gap_observe || jip_observe || passive_native_emission.active);
 			const bool ilk = ilk_kind != JIT_ILK_NONE;
 			if (indirect_ft || ilk) lazy_flush_cr0();
-			a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR);
+			const int lr_host = (s_lr_shadow_ppc >= 0 && jit_lr_forward_enabled())
+				? ra_ppc_to_host[s_lr_shadow_ppc] : -1;
+			if (lr_host >= 0)
+				a64_mov_reg(RTMP2, lr_host);
+			else
+				a64_ldr_w_imm(RTMP2, RSTATE, PPCR_LR);
 			uint32_t *mm_tbz = jit_code_ptr;
 			const uint8_t r24_mm_saved = gs_r24_save();
 			emit32(0); /* placeholder TBZ W2, #0, skip */
@@ -20388,6 +20478,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 						gs_r24_note_store((int)r, hR);
 					}
 				}
+				if (s_lr_shadow_ppc >= (int)rd)
+					s_lr_shadow_ppc = -1;
 				++s_xl_multi_lmw_sites;
 				s_xl_multi_words_saved += (uint64_t)(31u - rd);
 				return true;
@@ -28041,6 +28133,8 @@ static int try_emit_seq_span_coalesce(
 			if (out_run[k].width == 4) jit_fpr_f32_mark(out_run[k].rd);
 			else jit_fpr_f32_clear(out_run[k].rd);
 		} else if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
+			if ((int)out_run[k].rd == s_lr_shadow_ppc)
+				s_lr_shadow_ppc = -1;
 			int hR = ra_ppc_to_host[out_run[k].rd];
 			if (hR >= 0) {
 				ra_dirty[hR - RA_FIRST_REG] = true;
@@ -28049,6 +28143,8 @@ static int try_emit_seq_span_coalesce(
 		}
 	}
 	if (has_update) {
+		if ((int)ra == s_lr_shadow_ppc)
+			s_lr_shadow_ppc = -1;
 		/* Pattern 2 update: write rA = rA + d_last strictly AFTER done:. */
 		emit_add_imm32(hA, hA, out_run[run_len - 1].simm);
 		ra_dirty[hA - RA_FIRST_REG] = true;
@@ -29531,12 +29627,34 @@ bool ppc_jit_aarch64_compile_body(
 	 * branch, so a chained block re-using this frame inherits the correct base. */
 	emit_load_mem_base(pc);
 	if (s_arena_pin_active) {
-		/* #3493 Step 2: preload pinned DR GPRs (r24->W21, r27->W22, r29->W23, r3->W24)
-		 * once at ABI entry before chain_entry_start; arena->arena chains skip this. */
+		/* #3493 Step 2 + #36: preload pinned DR GPRs (r24->W21, r27->W22, r29->W23,
+		 * r3->W24, r4->W25) once at ABI entry before chain_entry_start; arena->arena
+		 * chains skip this. */
 		emit_arena_pin_preload();
 		gs_r24_set(GS_R24_REG_BASE + 21);
 	}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+	/* #36: cross-block arena XLATE MSR/TLB pinning.  Every pinned arena block in a
+	 * given JIT epoch agrees on arena_xl_hoist (chain isolation forbids cross-arena
+	 * and phase_auto_site chaining, and ns_xlate_armed flips flush the cache), so
+	 * preloading W12 (packed MSR), X13 (&tlb[0]), and X14 (&tlb[1]) once at ABI
+	 * entry eliminates per-op MSR packing + ADRP on 1-load/1-store arena blocks too.
+	 * Every arena-reachable C-call reloads W12/X13/X14 via emit_xl_msr_hoist_reload_if_active(). */
+	const bool arena_xl_hoist =
+		s_arena_pin_active && ns_xlate_armed && ns_xl_fast_hit_enabled() &&
+		ns_xl_msr_hoist_enabled() && ns_xl_fast_tight_enabled() &&
+		jit_arena_xl_hoist_enabled() &&
+		!ns_dr_stack_transition_observe_enabled() &&
+		!pc_sample_enabled() && !ns_nk_integrity_enabled() &&
+		s_xlfh_test_drop < 0 && s_xl_msr_hoist_test_drop == 0 &&
+		s_xl_fast_tight_mutant == 0;
+	if (arena_xl_hoist) {
+		s_xl_msr_hoisted = true;
+		s_xl_tlb_ld_hoisted = true;
+		s_xl_tlb_st_hoisted = true;
+		++s_xl_msr_hoist_blocks;
+		emit_xl_hoist_load_regs(__builtin_expect(s_arena_pin_mutant == ARENA_PIN_MUT_DROP_XL_PRELOAD, 0));
+	}
 	/* Fixture-only prechain mutant: hoisting W12 before chain_entry_start leaves W12 stale on chained entry. */
 	if (__builtin_expect(s_xl_msr_hoist_test_drop == 2, 0)) {
 		if (ns_xl_fast_tight_enabled())
@@ -29682,6 +29800,7 @@ bool ppc_jit_aarch64_compile_body(
 			emit32(0xB9400000 | (guest_r << 10) | (RSTATE << 5) | arg_x);
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_profile_phase_span_boundary);
 		a64_blr(16);
+		emit_xl_msr_hoist_reload_if_active();
 	}
 
 	/* Relocation-safe semantic timestamp.  Like the phase-span helper, this is
@@ -29703,6 +29822,7 @@ bool ppc_jit_aarch64_compile_body(
 		a64_ldr_w_imm(7, RSTATE, PPCR_GPR(2));
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_target_words_hit);
 		a64_blr(16);
+		emit_xl_msr_hoist_reload_if_active();
 	}
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -29717,6 +29837,7 @@ bool ppc_jit_aarch64_compile_body(
 		a64_ldr_w_imm(6, RSTATE, PPCR_LR);
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_sacrifice_vm_decision_hit);
 		a64_blr(16);
+		emit_xl_msr_hoist_reload_if_active();
 	}
 #endif
 
@@ -29793,6 +29914,7 @@ bool ppc_jit_aarch64_compile_body(
 	ra_fp_reset();
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (!arena_xl_hoist) {
 	s_xl_msr_hoisted = false;
 	s_xl_tlb_ld_hoisted = false;
 	s_xl_tlb_st_hoisted = false;
@@ -29850,6 +29972,7 @@ bool ppc_jit_aarch64_compile_body(
 				}
 			}
 		}
+	}
 	}
 #endif
 
@@ -30128,7 +30251,12 @@ bool ppc_jit_aarch64_compile_body(
 			} else {
 				ra_flush_all();
 			}
-			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
+			const int lr_host = (s_lr_shadow_ppc >= 0 && jit_lr_forward_enabled())
+				? ra_ppc_to_host[s_lr_shadow_ppc] : -1;
+			if (lr_host >= 0)
+				a64_mov_reg(RTMP0, lr_host);
+			else
+				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_LR);
 			uint32_t *mm_tbz = jit_code_ptr;
 			const uint8_t r24_blr_mm_saved = gs_r24_save();
 			emit32(0); /* placeholder TBZ raw LR bit 0, native return */

@@ -109,7 +109,19 @@ assert rc_pin0 == 0 and '[JIT-ILOOKUP-ARENA-SELFTEST] PASS\n' in text_pin0, (rc_
 assert '[JIT-ARENA-PIN] armed=0 (NS_JIT_ARENA_PIN_GPRS, #3493 Step 2; env)' in text_pin0, text_pin0[-2000:]
 print('arena-lookup pin=0 rollback fixture: PASS')
 
-# 1c. #3493 Step 1 & Step 2: required-RED mutation controls
+rc_lrf0, text_lrf0 = run({**FIXTURE, 'NS_JIT_LR_FORWARD': '0'})
+(out / 'fixture-legacy-lrf0.log').write_text(text_lrf0)
+assert rc_lrf0 == 0 and '[JIT-ILOOKUP-ARENA-SELFTEST] PASS\n' in text_lrf0, (rc_lrf0, text_lrf0[-2000:])
+assert '[JIT-LR-FWD] armed=0 (NS_JIT_LR_FORWARD, #36; env)' in text_lrf0, text_lrf0[-2000:]
+print('arena-lookup lr-forward=0 rollback fixture: PASS')
+
+rc_xlh0, text_xlh0 = run({**FIXTURE, 'NS_JIT_ARENA_XLATE_HOIST': '0'})
+(out / 'fixture-legacy-xlh0.log').write_text(text_xlh0)
+assert rc_xlh0 == 0 and '[JIT-ILOOKUP-ARENA-SELFTEST] PASS\n' in text_xlh0, (rc_xlh0, text_xlh0[-2000:])
+assert '[JIT-ARENA-XL-HOIST] armed=0 (NS_JIT_ARENA_XLATE_HOIST, #36; env)' in text_xlh0, text_xlh0[-2000:]
+print('arena-lookup arena-xlate-hoist=0 rollback fixture: PASS')
+
+# 1c. #3493 Step 1 & Step 2 + #36: required-RED mutation controls
 FLAT_MUTANTS = (
     ('arena_flat_drop_inval_range', 'range-kill'),
     ('arena_flat_drop_inval_pc', 'pc-kill'),
@@ -122,6 +134,9 @@ FLAT_MUTANTS = (
     ('pin_update_form_slow_clobber', 'pin-update-form-slow-no-clobber'),
     ('pin_drop_blr_flush_or_materialize', 'dispatch-eq-miss'),
     ('pin_allow_cross_arena_chain', 'pin-cross-arena-refused'),
+    ('lr_fwd_stale', 'lr-fwd-stale-bclr'),
+    ('pin_drop_xl_preload', 'pin-xlate-1load-1store-hoist'),
+    ('pin_drop_emulop_xl_reload', 'pin-emulop-handled-xl-reload'),
 )
 for mname, want_reason in FLAT_MUTANTS:
     rc_m, text_m = run({**FIXTURE, 'NS_TEST_JIT_ARENA_LOOKUP_MUTANT': mname})
