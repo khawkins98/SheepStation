@@ -2624,6 +2624,67 @@ textarea.input { resize: vertical; min-height: 50px; }
   transform: translateY(-1px);
 }
 .toast__message { flex: 1; min-width: 0; white-space: pre-wrap; text-wrap: pretty; }
+/* Download-style actionable toast (e.g. saved print offering Open PDF / Show in Finder).
+ * Plain `.toast` stays `pointer-events: none` so passive status messages never block clicks. */
+.toast--interactive {
+  pointer-events: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.toast__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ss-space-sm);
+}
+.toast__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 15px;
+}
+.toast__action {
+  appearance: none;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm, 4px);
+  background: transparent;
+  color: var(--ss-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.toast__action:hover {
+  background: var(--ss-surface-hover, rgba(127, 127, 127, 0.12));
+}
+.toast__action--primary {
+  border-color: var(--ss-accent);
+  background: var(--ss-accent);
+  color: #ffffff;
+}
+.toast__action--primary:hover {
+  filter: brightness(1.06);
+  background: var(--ss-accent);
+}
+.toast__close {
+  flex: none;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ss-text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.toast__close:hover { color: var(--ss-text); }
+.toast__action:focus-visible,
+.toast__close:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: 1px;
+}
 
 /* Covers the surface during a multi-minute disk copy. Blocking is deliberate: it is what stops a
    second click reaching the button that is already working. z-index sits ABOVE .modal-overlay

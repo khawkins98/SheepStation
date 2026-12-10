@@ -3913,6 +3913,15 @@ function renderSettings(): string {
         writableVolumes: writableVolumesFor(vm.id), guestVmRuntimeStatus: guestVmRuntimeStatusByVm.value(vm.id),
         sheepsslEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.sheepssl) : null,
         sheepsslAutomaticOn: Boolean(engineStatus?.found && engineStatus.sheepsslAutomaticOn),
+        printerEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.printer) : null,
+        ghostscriptAvailable: engineStatus ? Boolean(engineStatus.ghostscriptAvailable) : null,
+        ghostscriptSource: engineStatus?.ghostscriptSource ?? null,
+        ghostscriptManagedInstalled: Boolean(engineStatus?.ghostscriptManagedInstalled),
+        ghostscriptInstallerAvailable: Boolean(engineStatus?.ghostscriptInstallerAvailable),
+        ghostscriptVersion: engineStatus?.ghostscriptVersion,
+        ghostscriptInstallerBytes: engineStatus?.ghostscriptInstallerBytes,
+        pdfConverterBusy,
+        defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
       }),
     })}
@@ -4431,6 +4440,8 @@ function bindEvents() {
         "setting-ethernet-adapter": ["ethernet_adapter", (v) => v],
         "setting-ether": ["ether", (v) => v],
         "setting-sheepssl": ["sheepssl", (v) => v === "on" || v === "off" ? v : "auto"],
+        "setting-printer": ["printer", (v) => v === "off" ? "off" : "on"],
+        "setting-printer_open_preview": ["printer_open_preview", (v) => v === "true" ? "true" : "false"],
         "setting-fastappletalk": ["fastappletalk", (v) => v],
         "setting-vncserver": ["vncserver", (v) => v],
         "setting-vncport": ["vncport", (v) => v],
@@ -6249,6 +6260,64 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "pick-setting-printer-dir": {
+      const folderResult = await openDialog({ title: "Choose Prints Folder", directory: true, multiple: false });
+      const folderPath = typeof folderResult === "string" ? folderResult : null;
+      if (folderPath && selectedVmId) {
+        pendingConfigurationSaveCount += 1;
+        try {
+          await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: folderPath });
+          await loadVmPrefs(selectedVmId);
+          await emit("vm-updated", { id: selectedVmId });
+          showToast("Prints folder updated for the next start", "success");
+          render();
+        } catch (err) {
+          showToast(`Could not update prints folder: ${err}`, "error", 8000);
+        } finally {
+          finishConfigurationSave();
+        }
+      }
+      break;
+    }
+
+    case "reset-setting-printer-dir": {
+      if (!selectedVmId) break;
+      pendingConfigurationSaveCount += 1;
+      try {
+        await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: "" });
+        await loadVmPrefs(selectedVmId);
+        await emit("vm-updated", { id: selectedVmId });
+        showToast("Prints folder reset to default", "success");
+        render();
+      } catch (err) {
+        showToast(`Could not reset prints folder: ${err}`, "error", 8000);
+      } finally {
+        finishConfigurationSave();
+      }
+      break;
+    }
+
+    case "install-pdf-converter": {
+      await runInstallPdfConverter();
+      break;
+    }
+
+    case "remove-pdf-converter": {
+      if (pdfConverterBusy) break;
+      pdfConverterBusy = "remove";
+      render();
+      try {
+        engineStatus = await invoke<EmulatorStatus>("remove_pdf_converter");
+        showToast("Removed SheepStation PDF converter", "success");
+      } catch (err) {
+        showToast(`Could not remove PDF converter: ${err}`, "error", 8000);
+      } finally {
+        pdfConverterBusy = null;
+        render();
+      }
+      break;
+    }
+
     case "disconnect-setting-extfs": {
       if (!selectedVmId) break;
       try {
@@ -6987,6 +7056,23 @@ let emulatorUnavailable = false;
  * persists until the user changes engines, not in a toast that is gone in seconds.
  */
 let engineStatus: EmulatorStatus | null = null;
+let pdfConverterBusy: "install" | "remove" | null = null;
+
+async function runInstallPdfConverter(): Promise<void> {
+  if (pdfConverterBusy) return;
+  pdfConverterBusy = "install";
+  render();
+  showToast("Downloading and verifying PDF converter…", "info", 8000);
+  try {
+    engineStatus = await invoke<EmulatorStatus>("install_pdf_converter");
+    showToast("PDF converter installed — future print jobs will save as PDF", "success", 6000);
+  } catch (err) {
+    showToast(`Could not install PDF converter: ${err}`, "error", 10000);
+  } finally {
+    pdfConverterBusy = null;
+    render();
+  }
+}
 /**
  * Whether developer-facing surfaces are shown: Diagnostics, the JIT controls, and the Inspector.
  *
@@ -7973,7 +8059,7 @@ async function init() {
         return;
       }
       event.preventDefault();
-      if (storageBusy || document.querySelector(".modal-overlay")) { showToast("Finish the current operation or dismiss its dialog before closing settings.", "info"); return; }
+      if (storageBusy || pdfConverterBusy || document.querySelector(".modal-overlay")) { showToast("Finish the current operation or dismiss its dialog before closing settings.", "info"); return; }
       // Blur fires pending field changes before waiting. Destroy only this settings view,
       // after its saves settle; closing settings must never close or stop the Mac.
       (document.activeElement as HTMLElement | null)?.blur();
@@ -8026,6 +8112,14 @@ async function init() {
         void thisWindow.destroy();
       }
     }));
+    registerSettingsUnlisten(listen("pdf-converter-changed", () => {
+      void invoke<EmulatorStatus>("check_emulator_status")
+        .then((status) => {
+          engineStatus = status;
+          if (!settingsClosed && settingsSection === "network") render();
+        })
+        .catch(() => {});
+    }));
     registerSettingsUnlisten(getCurrentWebview().onDragDropEvent(async (event) => {
       if (event.payload.type === "leave") { highlightVolumeDropRow(null); return; }
       const volume = volumeRowUnderPointer(event.payload.position);
@@ -8065,6 +8159,82 @@ async function init() {
     renderInspectorWindow(inspectorVmId, vms.find((v) => v.id === inspectorVmId)?.name || "this Mac");
     return;
   }
+
+  // Library-only global print notification & converter status sync (registered after
+  // Settings/Inspector/AppSettings early returns so auxiliary windows never duplicate toasts
+  // or get overwritten by Library render()).
+  listen("printer-job-saved", (event) => {
+    if (currentView !== "library") return;
+    const payload = event.payload as {
+      path?: string;
+      filename?: string;
+      format?: string;
+      openedInPreview?: boolean;
+    } | null;
+    if (!payload?.filename) return;
+    const isPdf = payload.format === "pdf";
+    const fmt = isPdf ? "PDF" : "PostScript";
+    const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
+    const filePath = payload.path;
+    const actions = filePath
+      ? [
+          ...(isPdf
+            ? [
+                {
+                  label: "Open PDF",
+                  primary: true,
+                  onClick: () => {
+                    void invoke("open_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not open ${payload.filename}: ${err}`, "error"),
+                    );
+                  },
+                },
+                {
+                  label: "Show in Finder",
+                  onClick: () => {
+                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
+                    );
+                  },
+                },
+              ]
+            : [
+                {
+                  label: "Show in Finder",
+                  primary: true,
+                  onClick: () => {
+                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
+                    );
+                  },
+                },
+                ...(engineStatus?.ghostscriptInstallerAvailable &&
+                !engineStatus?.ghostscriptAvailable &&
+                !pdfConverterBusy
+                  ? [
+                      {
+                        label: "Install PDF Converter",
+                        onClick: () => {
+                          void runInstallPdfConverter();
+                        },
+                      },
+                    ]
+                  : []),
+              ]),
+        ]
+      : undefined;
+    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
+      actions,
+      dismissible: Boolean(actions),
+    });
+  });
+  listen("pdf-converter-changed", () => {
+    void invoke<EmulatorStatus>("check_emulator_status")
+      .then((status) => {
+        engineStatus = status;
+      })
+      .catch(() => {});
+  });
 
   // The chooser and assistant are separate windows with their own geometry and state.
   if (!isAssistantWindow && params.get("selected")) selectedVmId = params.get("selected");

@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test guest-tools-disc guest-tools-launcher \
+.PHONY: sheepssl-unit-test printer-unit-test guest-tools-disc guest-tools-launcher \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -9,6 +9,9 @@
 # library; runs on default builds too.
 sheepssl-unit-test:
 	sh src/sheepssl/sheepssl-unit-test.sh
+
+printer-unit-test:
+	sh src/printer/printer-unit-test.sh
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's
