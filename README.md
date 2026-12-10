@@ -14,7 +14,9 @@ lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Appl
 startup ROM.
 
 <p align="center">
-  <img src="website/assets/console-native-about.webp" alt="Mac OS 9.2.2 About This Computer running inside a native SheepStation macOS window with Virtual Memory enabled" width="640">
+  <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4"><img src="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.gif" alt="A real-time recording of Mac OS 9.2.2 in SheepStation: the Mac OS 9.2 startup screen, the Finder desktop, the Apple menu opening About This Computer with 256 MB of memory and Virtual Memory on, then Adobe Photoshop 7.0 launching, its color settings prompt, the Open dialog, and an image opening in Photoshop. It ends on the SheepStation CD cover." width="640"></a>
+  <br>
+  <sub>Power-on to Photoshop 7 in real time, about 70 seconds. <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4">Watch the MP4</a> for full quality and playback controls.</sub>
 </p>
 
 > [!IMPORTANT]
@@ -147,7 +149,8 @@ kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this po
 QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
 [credits page](https://khawkins98.github.io/SheepStation/credits.html), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
-[August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/).
+[August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
+and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/).
 
 ## License and trademarks
 
