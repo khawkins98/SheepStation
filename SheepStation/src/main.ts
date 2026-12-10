@@ -3913,6 +3913,9 @@ function renderSettings(): string {
         writableVolumes: writableVolumesFor(vm.id), guestVmRuntimeStatus: guestVmRuntimeStatusByVm.value(vm.id),
         sheepsslEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.sheepssl) : null,
         sheepsslAutomaticOn: Boolean(engineStatus?.found && engineStatus.sheepsslAutomaticOn),
+        printerEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.printer) : null,
+        ghostscriptAvailable: engineStatus ? Boolean(engineStatus.ghostscriptAvailable) : null,
+        defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
       }),
     })}
@@ -4431,6 +4434,8 @@ function bindEvents() {
         "setting-ethernet-adapter": ["ethernet_adapter", (v) => v],
         "setting-ether": ["ether", (v) => v],
         "setting-sheepssl": ["sheepssl", (v) => v === "on" || v === "off" ? v : "auto"],
+        "setting-printer": ["printer", (v) => v === "off" ? "off" : "on"],
+        "setting-printer_open_preview": ["printer_open_preview", (v) => v === "true" ? "true" : "false"],
         "setting-fastappletalk": ["fastappletalk", (v) => v],
         "setting-vncserver": ["vncserver", (v) => v],
         "setting-vncport": ["vncport", (v) => v],
@@ -6249,6 +6254,43 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "pick-setting-printer-dir": {
+      const folderResult = await openDialog({ title: "Choose Prints Folder", directory: true, multiple: false });
+      const folderPath = typeof folderResult === "string" ? folderResult : null;
+      if (folderPath && selectedVmId) {
+        pendingConfigurationSaveCount += 1;
+        try {
+          await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: folderPath });
+          await loadVmPrefs(selectedVmId);
+          await emit("vm-updated", { id: selectedVmId });
+          showToast("Prints folder updated for the next start", "success");
+          render();
+        } catch (err) {
+          showToast(`Could not update prints folder: ${err}`, "error", 8000);
+        } finally {
+          finishConfigurationSave();
+        }
+      }
+      break;
+    }
+
+    case "reset-setting-printer-dir": {
+      if (!selectedVmId) break;
+      pendingConfigurationSaveCount += 1;
+      try {
+        await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: "" });
+        await loadVmPrefs(selectedVmId);
+        await emit("vm-updated", { id: selectedVmId });
+        showToast("Prints folder reset to default", "success");
+        render();
+      } catch (err) {
+        showToast(`Could not reset prints folder: ${err}`, "error", 8000);
+      } finally {
+        finishConfigurationSave();
+      }
+      break;
+    }
+
     case "disconnect-setting-extfs": {
       if (!selectedVmId) break;
       try {
@@ -7870,6 +7912,16 @@ async function init() {
     wizardState.systemDiskGiB = normalizeSystemDiskGiB(wizardState.systemDiskGiB, nativeSystemDiskChoices);
   } catch { /* keep the shipped list rather than showing nothing */ }
   bindMenuCommands();
+  listen("printer-job-saved", (event) => {
+    // Only the Library window displays global print-saved toasts so Settings/Inspector
+    // windows don't duplicate notifications.
+    if (currentView !== "library") return;
+    const payload = event.payload as { filename?: string; format?: string; openedInPreview?: boolean } | null;
+    if (!payload?.filename) return;
+    const fmt = payload.format === "pdf" ? "PDF" : "PostScript";
+    const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
+    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 6000);
+  });
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;
     if (typeof enabled !== "boolean" || enabled === developerToolsEnabled) return;

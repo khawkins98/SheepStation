@@ -796,6 +796,64 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
     });
   });
 
+  describe("SheepStation PDF printer setting", () => {
+    const withPrefs = (prefs: Record<string, string>, fn: () => void) => {
+      const mocked = vi.mocked(getPref);
+      const previous = mocked.getMockImplementation();
+      mocked.mockImplementation((key) => prefs[key] ?? "");
+      try {
+        fn();
+      } finally {
+        if (previous) mocked.mockImplementation(previous);
+        else mocked.mockReset();
+      }
+    };
+    const printerSelect = (html: string) => html.match(/<select class="input" id="setting-printer"[^>]*>/)?.[0] ?? "";
+
+    it("enables the PDF printer under Internet (NAT) and reports Ghostscript status", () => {
+      withPrefs({ ether: "slirp" }, () => {
+        const withGs = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+          defaultPrinterDir: "/Users/test/Documents/SheepStation Prints",
+        });
+        expect(printerSelect(withGs)).not.toContain("disabled");
+        expect(withGs).toContain("PDF (Ghostscript found)");
+        expect(withGs).toContain("/Users/test/Documents/SheepStation Prints");
+        expect(withGs).not.toContain('id="printer-reason"');
+
+        const noGs = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+        });
+        expect(noGs).toContain("Install Ghostscript for PDF; saving PostScript");
+      });
+    });
+
+    it("shows a note and disables controls when networking is not Internet (NAT) or engine lacks capability", () => {
+      withPrefs({ ether: "vde" }, () => {
+        const vde = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+        });
+        expect(printerSelect(vde)).toContain("disabled");
+        expect(vde).toContain("Available only with Internet (NAT) networking.");
+      });
+      withPrefs({ ether: "slirp" }, () => {
+        const unbuilt = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: false,
+          ghostscriptAvailable: true,
+        });
+        expect(printerSelect(unbuilt)).toContain("disabled");
+        expect(unbuilt).toContain("built without the PDF printer");
+      });
+    });
+  });
+
   it("does not show the 9.2.2 note on an Old World Mac", () => {
     const html = renderSettingsSectionContent({ ...profile(), machine_target: "oldworld" } as VmProfile, false, "network", context);
     expect(html).not.toContain("network-922-note");
