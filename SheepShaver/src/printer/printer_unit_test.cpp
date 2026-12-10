@@ -568,6 +568,59 @@ void test_lpd_protocols_and_security()
 			CHECK(send_str(fd, kMinimalPs));
 		});
 		CHECK(eof_job.is_job && eof_job.format == "ps" && eof_job.status == "no-converter");
+
+		/* Live LaserWriter 8.7.1 quirk: trailing 0x00 byte right before EOF after data ACK. */
+		JobResult nul_eof = run_lpd_dialog(eof_cfg, 17, [&](int fd) {
+			CHECK(send_str(fd, "\x02sheepstation\n"));
+			CHECK(recv_ack(fd) == 0);
+			const std::string cf = "JNulEof\n";
+			CHECK(send_str(fd, "\x02" + std::to_string(cf.size()) + " cfA017\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, cf));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, "\x03" + std::to_string(kMinimalPs.size()) + " dfA017\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, kMinimalPs));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+			/* Trailing NUL followed by immediate TCP FIN (no LF) */
+			CHECK(send_all(fd, "\x00", 1));
+		});
+		CHECK(nul_eof.is_job && nul_eof.format == "ps" && nul_eof.status == "no-converter");
+
+		/* Non-NUL truncated subcommand line followed by EOF must still fail with io-error. */
+		JobResult trunc_cmd = run_lpd_dialog(eof_cfg, 18, [&](int fd) {
+			CHECK(send_str(fd, "\x02sheepstation\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, "\x02" "10 cfA018")); /* missing \n */
+		});
+		CHECK(trunc_cmd.is_job && trunc_cmd.status == "io-error");
+
+		/* Live LaserWriter 8.7.1 quirk: 4x repeated 0x02 <queue>\n + repeated 0x03 data header. */
+		JobResult lw8_repeat = run_lpd_dialog(eof_cfg, 19, [&](int fd) {
+			for (int i = 0; i < 4; ++i) {
+				CHECK(send_str(fd, "\x02sheepstation\n"));
+				CHECK(recv_ack(fd) == 0);
+			}
+			const std::string cf = "JRepeatHdr\n";
+			CHECK(send_str(fd, "\x02" + std::to_string(cf.size()) + " cfA019\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, cf));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+			const std::string dhdr = "\x03" + std::to_string(kMinimalPs.size()) + " dfA019\n";
+			CHECK(send_str(fd, dhdr));
+			CHECK(recv_ack(fd) == 0);
+			/* Duplicate 0x03 header before the real PostScript body */
+			CHECK(send_str(fd, dhdr));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, kMinimalPs));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+		});
+		CHECK(lw8_repeat.is_job && lw8_repeat.format == "ps" && lw8_repeat.status == "no-converter");
+		CHECK(lw8_repeat.bytes == kMinimalPs.size());
 	}
 
 	/* 15. Runtime lifecycle: host_service_attach cap returns HOST_SERVICE_ATTACH_REFUSED (-2),

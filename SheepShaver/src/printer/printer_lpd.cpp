@@ -38,7 +38,8 @@ constexpr int kMaxActiveConns = 8;
 constexpr int kMaxConcurrentGs = 2;
 constexpr size_t kMaxLineBytes = 1024;
 constexpr size_t kIoChunkBytes = 16384;
-constexpr int kMaxSubcommandIters = 16;
+constexpr int kMaxSubcommandIters = 32;
+constexpr int kMaxHeaderRepeats = 8;
 
 struct Generation {
 	std::atomic<bool> stopping{false};
@@ -149,7 +150,8 @@ ReadStatus read_byte_until(int fd, uint8_t &out, std::chrono::steady_clock::time
 }
 
 /* Read one LF-terminated LPD command/subcommand line under a single overall deadline.
- * Rejects mid-line EOF (RFC 1179 requires LF termination). */
+ * Rejects mid-line EOF (RFC 1179 requires LF termination), except pure-NUL trailing
+ * padding before EOF (observed live from Mac OS 9.2.2 LaserWriter 8.7.1). */
 ReadStatus read_line_until(int fd, std::string &line, std::chrono::steady_clock::time_point deadline,
                            const std::atomic<bool> *stop_flag)
 {
@@ -158,7 +160,11 @@ ReadStatus read_line_until(int fd, std::string &line, std::chrono::steady_clock:
 		uint8_t b = 0;
 		ReadStatus st = read_byte_until(fd, b, deadline, stop_flag);
 		if (st != ReadStatus::ok) {
-			if (st == ReadStatus::eof && !line.empty()) return ReadStatus::io_err;
+			if (st == ReadStatus::eof && !line.empty()) {
+				const bool all_nul = std::all_of(line.begin(), line.end(),
+				                                 [](char c) { return c == '\0'; });
+				return all_nul ? ReadStatus::eof : ReadStatus::io_err;
+			}
 			return st;
 		}
 		line.push_back(static_cast<char>(b));
@@ -648,7 +654,7 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 	ControlFileInfo ctrl_info;
 	bool got_control = false;
 	bool got_data = false;
-	bool saw_queue_repeat = false;
+	int queue_repeats = 0;
 	bool aborted = false;
 	std::string fail_status;
 	std::string staging_dir;
@@ -706,10 +712,12 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 		uint64_t count = 0;
 		std::string name;
 		if (!parse_subcommand_header(srest, count, name)) {
-			/* Phase 0 live finding: LaserWriter 8.7.1 sometimes repeats the initial
-			 * `0x02 <queue>\n` header once before sending subcommands. */
-			if (scode == 2 && !got_control && !got_data && !saw_queue_repeat && srest == queue) {
-				saw_queue_repeat = true;
+			/* Phase 0 + live E2E finding: Mac OS 9.2.2 LaserWriter 8.7.1 can repeat
+			 * the initial `0x02 <queue>\n` header multiple times (up to 4x observed
+			 * live) before sending subcommands. Ack up to kMaxHeaderRepeats times. */
+			if (scode == 2 && !got_control && !got_data &&
+			    queue_repeats < kMaxHeaderRepeats && srest == queue) {
+				++queue_repeats;
 				if (!send_ack(fd, 0, stop_flag)) {
 					fail_status = "io-error";
 					break;
@@ -818,6 +826,27 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 			data_bytes = 0;
 			const bool eof_delimited = (count == 0);
 			uint64_t rem = count;
+			/* Live E2E finding: LaserWriter 8.7.1 can also emit a duplicate copy of
+			 * the exact `0x03 <count> <name>\n` header immediately before the PS body
+			 * and wait for another 0x00 ACK. Only buffer while data_bytes == 0 and
+			 * incoming bytes remain a prefix of exact_hdr (valid PS starts with '%'). */
+			const std::string exact_hdr = (eof_delimited || count >= sub_line.size()) ? sub_line : std::string();
+			std::string prefix_buf;
+			int data_hdr_repeats = 0;
+			auto flush_bytes = [&](const uint8_t *buf, size_t len) -> bool {
+				if (len == 0) return true;
+				if (data_bytes + static_cast<uint64_t>(len) > cfg.max_job_bytes) {
+					fail_status = "over-cap";
+					return false;
+				}
+				if (!write_fd_all(ps_fd, buf, len)) {
+					fail_status = "disk-full";
+					return false;
+				}
+				data_bytes += static_cast<uint64_t>(len);
+				if (!eof_delimited) rem -= static_cast<uint64_t>(len);
+				return true;
+			};
 			while (eof_delimited || rem > 0) {
 				int ready = wait_readable_until(fd, next_deadline(), stop_flag);
 				if (ready == 0) { fail_status = "timeout"; break; }
@@ -831,20 +860,42 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 					break;
 				}
 				if (n == 0) {
+					if (!prefix_buf.empty()) {
+						flush_bytes(reinterpret_cast<const uint8_t *>(prefix_buf.data()), prefix_buf.size());
+						prefix_buf.clear();
+					}
 					if (eof_delimited) break;
 					fail_status = "truncated";
 					break;
 				}
-				if (data_bytes + static_cast<uint64_t>(n) > cfg.max_job_bytes) {
-					fail_status = "over-cap";
-					break;
+				size_t off = 0;
+				const size_t got = static_cast<size_t>(n);
+				while (data_bytes == 0 && data_hdr_repeats < kMaxHeaderRepeats &&
+				       !exact_hdr.empty() && off < got) {
+					prefix_buf.push_back(static_cast<char>(chunk[off++]));
+					if (exact_hdr.compare(0, prefix_buf.size(), prefix_buf) != 0) {
+						if (!flush_bytes(reinterpret_cast<const uint8_t *>(prefix_buf.data()), prefix_buf.size())) {
+							break;
+						}
+						prefix_buf.clear();
+						break;
+					}
+					if (prefix_buf.size() == exact_hdr.size()) {
+						/* Exact repeated 0x03 data header: ACK and stay at offset 0. */
+						prefix_buf.clear();
+						++data_hdr_repeats;
+						if (!send_ack(fd, 0, stop_flag)) {
+							fail_status = "io-error";
+							break;
+						}
+					}
 				}
-				if (!write_fd_all(ps_fd, chunk.data(), static_cast<size_t>(n))) {
-					fail_status = "disk-full";
-					break;
+				if (!fail_status.empty()) break;
+				if (off < got) {
+					size_t tail = got - off;
+					if (!eof_delimited && tail > rem) tail = static_cast<size_t>(rem);
+					if (!flush_bytes(chunk.data() + off, tail)) break;
 				}
-				data_bytes += static_cast<uint64_t>(n);
-				if (!eof_delimited) rem -= static_cast<uint64_t>(n);
 			}
 			int close_rc = close(ps_fd);
 			if (fail_status.empty() && close_rc != 0) {
