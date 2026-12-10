@@ -1,12 +1,13 @@
 # Upstream Lineage and Pickup Ledger
 
-**Last checked:** 2026-08-11  
-**NewSheep base:** `86a144831fa926fda4d829eefd42a5932b8b35bb` (`origin/main`)  
-**Comparison boundary:** 2026-06-04
+**Last checked:** 2026-12-10\
+**SheepStation base:** `07c6343a39` (`origin/main`)\
+**Comparison boundary:** 2026-08-11 (the previous sweep)
 
-> ⚠ **Stale relative to `origin/main`:** 161 commits landed since `86a144831` as of
-> 2026-09-05. Pickup-queue statuses are historical; all four trackers are closed.
-> See `CHANGELOG.md` from 2026-08-12 for current state.
+> The 2026-12-10 sweep's ideas, evidence and credits are in
+> [`planning/2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md). This ledger keeps the tips,
+> verdicts and procedure. The August 2026 sections below are historical; all four August
+> trackers are closed.
 
 This registry records:
 
@@ -34,10 +35,10 @@ were inspected on that date. Fetched tip makes each row reproducible.
 
 | Remote | Repository | Relationship and relevance | License | Fetched default-branch tip | Checked |
 |---|---|---|---|---|---:|
-| `cebix` | [cebix/macemu](https://github.com/cebix/macemu) | Original macemu lineage; slow-moving historical upstream. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `96e512bd6` (2025-01-06) | 2026-08-11 |
-| `kanjitalk755` | [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) | De-facto community upstream; first check for portable SheepShaver, SDL and Linux fixes. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `efefb991e` (2026-08-09) | 2026-08-11 |
-| `upstream` | [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit) | Direct parent of the original fork; now an independently developed ARM64 JIT line and semantic reference. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `3e799295e` (2026-08-03) | 2026-08-11 |
-| `origin` | [khawkins98/sheepstation](https://github.com/khawkins98/sheepstation) | This project (internal archive `khawkins98/NewSheep`): macOS arm64, NewWorld machine work and SheepStation. | GPL-2.0-or-later (`COPYING`, `COPYRIGHT`, source headers) | `86a144831` (2026-08-11) | 2026-08-11 |
+| `cebix` | [cebix/macemu](https://github.com/cebix/macemu) | Original macemu lineage; slow-moving historical upstream. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `0fc600a0ea` (2026-12-04) | 2026-12-10 |
+| `kanjitalk755` | [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) | De-facto community upstream; first check for portable SheepShaver, SDL and Linux fixes. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `78c5a920df` (2026-12-08) | 2026-12-10 |
+| `upstream` | [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit) | Direct parent of the original fork; now an independently developed ARM64 JIT line and semantic reference. | GPL-2.0-or-later (source headers; GPLv2 `SheepShaver/COPYING`) | `ba4a541f7a` (2026-09-06) | 2026-12-10 |
+| `origin` | [khawkins98/SheepStation](https://github.com/khawkins98/SheepStation) | This project (internal archive `khawkins98/NewSheep`): macOS arm64, NewWorld machine work and SheepStation. | GPL-2.0-or-later (`COPYING`, `COPYRIGHT`, source headers) | `07c6343a39` (2026-12-10) | 2026-12-10 |
 
 ### History shape
 
@@ -52,7 +53,7 @@ were inspected on that date. Fetched tip makes each row reproducible.
 
 This is the compact, repeatable watch manifest. `Last-seen ref tip` is the exact commit observed on
 each relevant ref, not GitHub's repository `pushed_at` value (which can move for non-code reasons).
-All rows were checked on 2026-08-11. Detailed historical findings and low-yield mirrors remain in
+All rows were re-checked on 2026-12-10; every named ref still resolves. Detailed historical findings and low-yield mirrors remain in
 [`FORK-ECOSYSTEM.md`](FORK-ECOSYSTEM.md); that larger survey is evidence, while this table controls
 future recurring checks.
 
@@ -63,26 +64,54 @@ or too divergent to copy.
 
 | Repository | Relevant refs | Flavor and why it remains watched | Tier | License | Last-seen ref tip(s) | Checked |
 |---|---|---|---|---|---|---:|
-| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT; pull request 30 adds desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media work. | Technique | GPL-2.0-or-later; PR-file caveat* | `a77461f994`; PR `b6151cb9d6` | 2026-08-11 |
-| [Cronocide/macemu](https://github.com/Cronocide/macemu) | `master` | Parallel Linux AArch64 dyngen JIT; new monolithic RAVE/GL HLE, diagnostics and JIT follow-up needs provenance and behavioral review. | Technique | GPL-2.0-or-later* | `35ca6d61b2` | 2026-08-11 |
-| [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | `master` | SheepShaver on Apple Silicon/macOS 26/Xcode 26/SDL3; build-shim reconnaissance, not the same JIT. | Direct | GPL-2.0-or-later* | `e3faca1ade` | 2026-08-11 |
-| [zydeco/macemu](https://github.com/zydeco/macemu) | `rootless` | Native/rootless macOS UI, Xcode and static-dependency ideas; largely BasiliskII and divergent. | Technique | GPL-2.0-or-later* | `841a7cc048` | 2026-08-11 |
-| [sirmick/macemu](https://github.com/sirmick/macemu) | `master`, `phoenix-mac-planning` | Apple-Silicon headless/IPC streaming plus Unicorn/UAE planning; product and backend-separation ideas. | Technique | GPL-2.0-or-later* | `7a3235113c`; `390b9ffbc5` | 2026-08-11 |
-| [audiocontrol-org/macemu](https://github.com/audiocontrol-org/macemu) | `feature/scsi-network-bridge`, `os9-minimal` | Network SCSI, OldWorld diagnostics and host-driven guest automation; useful harness techniques, different boot target. | Technique | GPL-2.0-or-later* | `8f67ef4e8b`; `be74c92243` | 2026-08-11 |
-| [mihaip/macemu](https://github.com/mihaip/macemu) | `infinite-mac-kanjitalk755` | Browser/Emscripten delivery, removable media, input and JS metrics; product and host/guest API patterns. | Technique | GPL-2.0-or-later* | `b8f4eb889d` | 2026-08-11 |
-| [mstevenson/macemu](https://github.com/mstevenson/macemu) | `standardize-fullscreen-shortcut`, `close-button-exit`, `default-disk-images` | Primarily BasiliskII/macOS window and media UX; techniques can inform SheepStation. | Technique | GPL-2.0-or-later* | `bf366644b2`; `5b2d8aceee`; `4cf1022e6f` | 2026-08-11 |
-| [robxnano/macemu](https://github.com/robxnano/macemu) | `qt6`, `meson`, `prefs-dir`, `keyboard-grab` | Build-system, prefs-location and desktop input modernization; one input change already integrated. | Direct + technique | GPL-2.0-or-later* | `92737114ee`; `cf68e729c9`; `d2c414da08`; `e2a210ef3d` | 2026-08-11 |
-| [SegHaxx/macemu-flatpak](https://github.com/SegHaxx/macemu-flatpak) | `flatpak` | XDG/Flatpak, 64-bit cleanup and legacy-backend removal; large BasiliskII-heavy idea mine. | Technique | GPL-2.0-or-later* | `f3295d824e` | 2026-08-11 |
-| [siddhartha77/macemu](https://github.com/siddhartha77/macemu) | `master` | Guest/host clock decoupling, currently BasiliskII-focused but relevant to determinism. | Technique | GPL-2.0-or-later* | `ea2057210c` | 2026-08-11 |
-| [seanmadawala/macemu](https://github.com/seanmadawala/macemu) | `master` | SheepShaver GTK4 and PulseAudio modernization; Linux-only host integration. | Technique | GPL-2.0-or-later* | `67ce9a297e` | 2026-08-11 |
-| [vasi/macemu](https://github.com/vasi/macemu), [jrepp/macemu](https://github.com/jrepp/macemu) | `archpower`, `master` | Small modern-host, signal-handler and Linux/FreeBSD portability fixes that often reach community upstream. | Direct | GPL-2.0-or-later* | `aff612c41b`; `ef1d8163e4` | 2026-08-11 |
-| [uyjulian/macemu](https://github.com/uyjulian/macemu) | `core_cleanup`, `kanjitalk755_aranym_wip` | BasiliskII/macOS simplification and ARAnyM 68K-JIT archaeology; no direct SheepShaver path. | Technique | GPL-2.0-or-later* | `3ebf793799`; `1fa7698b36` | 2026-08-11 |
-| [DMJC/macemu](https://github.com/DMJC/macemu) | `codex/update-basilisk-2-for-adb-joystick-support` | BasiliskII SDL joystick-to-ADB work; input technique if controller support becomes relevant. | Technique | GPL-2.0-or-later* | `5cedcccfe1` | 2026-08-11 |
+| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT; pull request 30 adds desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media work. | Technique | GPL-2.0-or-later; PR-file caveat* | `394a5a1952`; PR 30 closed unmerged at `4afe3947b4` (2026-09-14) | 2026-12-10 |
+| [Cronocide/macemu](https://github.com/Cronocide/macemu) | `master` | Parallel Linux AArch64 dyngen JIT; new monolithic RAVE/GL HLE, diagnostics and JIT follow-up needs provenance and behavioral review. | Technique | GPL-2.0-or-later* | `27e892cc3b` (the 2026-08-11 row recorded headline `35ca6d61b2`; 18 later June commits were missed) | 2026-12-10 |
+| [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | `master` | SheepShaver on Apple Silicon/macOS 26/Xcode 26/SDL3; build-shim reconnaissance, not the same JIT. | Direct | GPL-2.0-or-later* | `e3faca1ade` | 2026-12-10 |
+| [zydeco/macemu](https://github.com/zydeco/macemu) | `rootless` | Native/rootless macOS UI, Xcode and static-dependency ideas; largely BasiliskII and divergent. | Technique | GPL-2.0-or-later* | `841a7cc048` | 2026-12-10 |
+| [sirmick/macemu](https://github.com/sirmick/macemu) | `master`, `phoenix-mac-planning` | Apple-Silicon headless/IPC streaming plus Unicorn/UAE planning; product and backend-separation ideas. | Technique | GPL-2.0-or-later* | `7a3235113c`; `390b9ffbc5` | 2026-12-10 |
+| [audiocontrol-org/macemu](https://github.com/audiocontrol-org/macemu) | `feature/scsi-network-bridge`, `os9-minimal` | Network SCSI, OldWorld diagnostics and host-driven guest automation; useful harness techniques, different boot target. | Technique | GPL-2.0-or-later* | `8f67ef4e8b`; `be74c92243` | 2026-12-10 |
+| [mihaip/macemu](https://github.com/mihaip/macemu) | `infinite-mac-kanjitalk755`, `resedit-mode` (new) | Browser/Emscripten delivery, removable media, input and JS metrics; product and host/guest API patterns. | Technique | GPL-2.0-or-later* | `678e5ca152`; `21d0ae3135` | 2026-12-10 |
+| [mstevenson/macemu](https://github.com/mstevenson/macemu) | `standardize-fullscreen-shortcut`, `close-button-exit`, `default-disk-images` | Primarily BasiliskII/macOS window and media UX; techniques can inform SheepStation. | Technique | GPL-2.0-or-later* | `bf366644b2`; `5b2d8aceee`; `4cf1022e6f` | 2026-12-10 |
+| [robxnano/macemu](https://github.com/robxnano/macemu) | `qt6`, `meson`, `prefs-dir`, `keyboard-grab` | Build-system, prefs-location and desktop input modernization; one input change already integrated. | Direct + technique | GPL-2.0-or-later* | `92737114ee`; `cf68e729c9`; `d2c414da08`; `e2a210ef3d` | 2026-12-10 |
+| [SegHaxx/macemu-flatpak](https://github.com/SegHaxx/macemu-flatpak) | `flatpak` | XDG/Flatpak, 64-bit cleanup and legacy-backend removal; large BasiliskII-heavy idea mine. | Technique | GPL-2.0-or-later* | `2d82db4c16` (metadata only) | 2026-12-10 |
+| [siddhartha77/macemu](https://github.com/siddhartha77/macemu) | `master` | Guest/host clock decoupling, currently BasiliskII-focused but relevant to determinism. | Technique | GPL-2.0-or-later* | `ea2057210c` | 2026-12-10 |
+| [seanmadawala/macemu](https://github.com/seanmadawala/macemu) | `master` | SheepShaver GTK4 and PulseAudio modernization; Linux-only host integration. | Technique | GPL-2.0-or-later* | `67ce9a297e` | 2026-12-10 |
+| [vasi/macemu](https://github.com/vasi/macemu), [jrepp/macemu](https://github.com/jrepp/macemu) | `archpower`, `master` | Small modern-host, signal-handler and Linux/FreeBSD portability fixes that often reach community upstream. | Direct | GPL-2.0-or-later* | `aff612c41b`; `ef1d8163e4` | 2026-12-10 |
+| [uyjulian/macemu](https://github.com/uyjulian/macemu) | `core_cleanup`, `kanjitalk755_aranym_wip` | BasiliskII/macOS simplification and ARAnyM 68K-JIT archaeology; no direct SheepShaver path. | Technique | GPL-2.0-or-later* | `3ebf793799`; `1fa7698b36` | 2026-12-10 |
+| [DMJC/macemu](https://github.com/DMJC/macemu) | `codex/update-basilisk-2-for-adb-joystick-support` | BasiliskII SDL joystick-to-ADB work; input technique if controller support becomes relevant. | Technique | GPL-2.0-or-later* | `5cedcccfe1` | 2026-12-10 |
+| [asvitkine/macemu](https://github.com/asvitkine/macemu) | `master`, `extfs-macos9-fixes`, `fix/sdl3-recenter-on-resize`, `feat/rave-metal` | Source of most upstream SheepShaver fixes in late 2026 (ExtFS, SDL3, Mach timer, `stfiwx`); kanjitalk PR #332's gfxaccel port; likely to become a separate fork. | Direct | GPL-2.0-or-later* | `9c7eba74d0`; `b5205563aa` (cebix PR #297); `4ca9d4bf35`; `a2a4a7da80` | 2026-12-10 |
+| [invariablyafk/macemu](https://github.com/invariablyafk/macemu), [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | topic branches (`fix-*`, `sdl-clipboard`, `fix/etherhelper-deadlock`) | Small, well-analysed macOS fixes kept on topic branches, not `master`: Mach timer lost wake-up, slirp SYN template, styled-clipboard crash, etherhelper deadlock. | Direct | GPL-2.0-or-later* | `c338b1edab`, `143db2951b`; `f06fa0ed1f`, `fbbb0c8af5` | 2026-12-10 |
+| [e-z-g/macemu](https://github.com/e-z-g/macemu) | `master` | arm64 `testandset`/unlock (our `spin_lock` is a no-op on arm64), scripted macOS runs, Android. | Direct + technique | GPL-2.0-or-later* | `16620f9bfb` | 2026-12-10 |
+| [RandoOnSteam/PocketShaver](https://github.com/RandoOnSteam/PocketShaver) | `master`, `osxguestnewglenginehack` | Continuation of PocketShaver PR 30 (desktop OpenGL/Glide HLE) and donor of kanjitalk PR #332. Scenario inventory only. | Technique | GPL-2.0-or-later for its own files; Sierra files vary* | `5e993413ce`; `9a57ba3847` | 2026-12-10 |
+| [metalsnake-classic-mac-ports/ouro-macemu](https://github.com/metalsnake-classic-mac-ports/ouro-macemu) | `ouro` | Fix collector plus headless runs, scripting monitor and resource-load trace. | Technique | GPL-2.0-or-later* | `d6865db922` | 2026-12-10 |
+| [billcavalieri/macemu](https://github.com/billcavalieri/macemu) | `sheepforce` | Independent NewWorld 9.2.1 effort with its own ARM64 JIT, per-VM control socket, MCP server and guest agent. JIT and audio not yet reviewed. | Technique | GPL-2.0-or-later*; some new files lack a grant | `6e90d26cde` | 2026-12-10 |
+| [cat7/macemu-cat7](https://github.com/cat7/macemu-cat7) (not a GitHub fork) | `usb-passthrough`, `scsi`, `vmnet` | 9.1/9.2 on stock SheepShaver, sound input, host printer, USB pass-through. Invisible to fork enumeration. | Technique | GPL-2.0-or-later*; no repo licence metadata | `66e7f4867f`; `a07b9ecc93`; `73836a50f1` | 2026-12-10 |
 
 `*` means the repository inherits GPL-2.0-or-later headers and `COPYING`, but the row has not
 granted a blanket conclusion for every newly added file or dependency. Re-check both before reuse.
 
-### Fork-network delta since the June survey
+**Cadence:** the four robxnano refs (dormant since late 2024) and uyjulian `core_cleanup` (dormant
+since 2025-09) may be checked every other sweep. `khawkins98/SheepStation` forks are recorded in the
+sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
+
+### Fork-network delta since the August audit
+
+- **VERIFIED coverage (2026-12-10):** about 340 forks across the kanjitalk755, cebix, rcarmo and
+  SheepStation networks plus forks of forks. **Every branch** of each fork created or pushed since
+  2026-08-11 was compared with its parent, and a GitHub search for non-fork projects returned 112
+  hits. New rows above: asvitkine, invariablyafk/LoetLuemmel, e-z-g, RandoOnSteam, ouro-macemu,
+  billcavalieri and cat7.
+- **Four confirmed SheepStation bugs** came from this sweep: the arm64 no-op `spin_lock`, the Mach
+  timer lost wake-up, the ExtFS `HFileParam` overrun and the styled-clipboard crash. Details and
+  credits are in [register §1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#1-correctness-bugs-sheepstation-still-has).
+- **Process gaps the sweep exposed**, now in the [refresh procedure](#refresh-procedure):
+  - Three of those four fixes lived on topic branches or unmerged forks, not on any `master`.
+  - cat7's 9.2 work is a copied repository, not a GitHub fork.
+  - The Cronocide row had recorded a headline commit rather than the branch tip.
+  - The June #717 cross-check saw Cronocide's AArch64 test-and-set fix (`ad80ac80`) but assumed our
+    interrupt payloads were already locked, without compiling the lock for arm64.
+
+### Fork-network delta since the June survey (historical, 2026-08-11)
 
 - **VERIFIED coverage:** 95 kanjitalk forks and 207 cebix forks were enumerated (302 unique
   repositories); 20 reported pushes after 2026-06-10. Relevant branch tips, rather than repository
@@ -106,6 +135,13 @@ granted a blanket conclusion for every newly added file or dependency. Re-check 
   branch. Query named refs rather than treating repository `pushed_at` as target-relevant evidence.
 
 ### PocketShaver and pull request 30
+
+> **Update 2026-12-10:** RandoOnSteam closed PR 30 unmerged on 2026-09-14 and continued on their own
+> `master`. asvitkine then opened [kanjitalk755 PR #332](https://github.com/kanjitalk755/macemu/pull/332)
+> from that branch. The kanjitalk755 maintainer has said it will not be merged. 35 of the Sierra
+> Burkhart files in it have no GPL grant line, and 6 files have no header. The decision note and
+> the 14-scenario test inventory are in
+> [register §6](planning/2026-12-10-MACEMU-FORK-IDEAS.md#6-graphics-rage128-pm4--metal-route). The table below is the August assessment.
 
 PocketShaver is a major active fork that the June catalog and the initial August filter understated.
 Its original Metal acceleration work predates both lateral OpenGL ports: Sierra Burkhart's
@@ -140,11 +176,12 @@ product references. Commit links below are review anchors, not permission to cop
 
 | Repository | Relevant ref and last-seen tip | Relationship and relevance | License | Checked |
 |---|---|---|---|---:|
-| [DingusPPC](https://github.com/dingusdev/dingusppc) | `master` [`b3eb501277`](https://github.com/dingusdev/dingusppc/commit/b3eb501277cce7ae3998d4d9b5dfc754e1affe23) (2026-08-11) | Full-system PPC Mac emulator and machine-device behavior oracle. Project policy is reference-not-port. | **GPL-3.0** | 2026-08-11 |
-| [Snow](https://github.com/twvd/snow) | `master` [`337d81036f`](https://github.com/twvd/snow/commit/337d81036f277336ff0e918d7aba9a54ad49fd34) (2026-08-06) | Independent Rust classic-Mac emulator; useful for interaction and device-behavior comparisons. | MIT | 2026-08-11 |
-| [Infinite Mac](https://github.com/mihaip/infinite-mac) | `main` [`196672e571`](https://github.com/mihaip/infinite-mac/commit/196672e5712eea15885a51ab97849af43d51f133) (2026-08-08) | Browser delivery/product reference incorporating multiple emulator cores. | Apache-2.0 | 2026-08-11 |
-| [UTM](https://github.com/utmapp/UTM) | `main` [`8e4de50817`](https://github.com/utmapp/UTM/commit/8e4de50817e76a83d6840212311627a78dd4f8b2) (2026-08-05) | Mature QEMU frontend; VM-manager workflow and diagnostics reference. | Apache-2.0 | 2026-08-11 |
-| [VirtualBuddy](https://github.com/insidegui/VirtualBuddy) | `main` [`01a2f1f422`](https://github.com/insidegui/VirtualBuddy/commit/01a2f1f422f7f0cdf977ff38a5b3ee56d1b187c4) (2026-08-10) | Native SwiftUI VM manager; SheepStation information-architecture and lifecycle reference. | BSD-2-Clause | 2026-08-11 |
+| [DingusPPC](https://github.com/dingusdev/dingusppc) | `master` [`82aa59be4a`](https://github.com/dingusdev/dingusppc/commit/82aa59be4a51fd1c891925433d8afe2f6477fb49) (2026-12-06) | Full-system PPC Mac emulator and machine-device behavior oracle. Project policy is reference-not-port. | **GPL-3.0** | 2026-12-10 |
+| [Snow](https://github.com/twvd/snow) | `master` [`85608d80e9`](https://github.com/twvd/snow/commit/85608d80e9cdb5ce2d684daaf2a5b059a7c5cf91) (2026-12-07) | Independent Rust classic-Mac emulator; useful for interaction, device-behavior, NAT and AFP comparisons. | MIT | 2026-12-10 |
+| [Infinite Mac](https://github.com/mihaip/infinite-mac) | `main` [`47890b9139`](https://github.com/mihaip/infinite-mac/commit/47890b9139803070ab01ef0813a833b20f054948) (2026-12-07) | Browser delivery/product reference incorporating multiple emulator cores. | Apache-2.0 | 2026-12-10 |
+| [UTM](https://github.com/utmapp/UTM) | `main` [`3d4b8d8cb1`](https://github.com/utmapp/UTM/commit/3d4b8d8cb1ce93a8b1a9610695c12487685f0c15) (2026-11-18) | Mature QEMU frontend; VM-manager workflow and diagnostics reference. | Apache-2.0 | 2026-12-10 |
+| [VirtualBuddy](https://github.com/insidegui/VirtualBuddy) | `main` [`17bf207090`](https://github.com/insidegui/VirtualBuddy/commit/17bf2070906734308e38175020b4693f230bac10) (2026-12-08) | Native SwiftUI VM manager; SheepStation information-architecture and lifecycle reference. | BSD-2-Clause | 2026-12-10 |
+| [QEMU](https://gitlab.com/qemu-project/qemu) | `master` [`20c0565dea`](https://github.com/qemu/qemu/commit/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746) (2026-12-10); the trajectory oracle is pinned at 11.0.2 `e545d8bb9d` | `mac99` trajectory and device oracle (`ss-trajdiff`). Known deltas after 11.0.2: OpenPIC CTPR edge handling (`2c87618bcc`), DEC zero write (`901bb23ef4`), macio IDE DMA callback (`defe8cc7d4`). | GPL-2.0 (some files MIT-style) | 2026-12-10 |
 
 QEMU, Dolphin, Elliot Nunn's NanoKernel/OldKern/tbxi work and the other specification sources are
 catalogued at finer granularity in
@@ -189,7 +226,21 @@ primary licence texts, not legal advice.
   for the per-component licence table and the separate-process (aggregation) boundary between
   `SheepShaver` and the Tauri `SheepStation` executable.
 
-## August 2026 delta
+## December 2026 delta
+
+### Lineage activity since 2026-08-11
+
+| Ref | Commits in window | Content finding | Verdict |
+|---|---:|---|---|
+| `cebix/master` | 10 (5 non-merge) | All five are the same changes as kanjitalk755 commits (`stfiwx`, ExtFS, K&R cleanup). | Covered under kanjitalk755. |
+| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Four pickup candidates; see the register. |
+| `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
+
+The ranked candidates (P1: four confirmed bugs plus two measure-first leads; P2: about sixteen) are
+in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). No issues have been opened for
+them yet. Per step 9 of the procedure, open one per accepted candidate.
+
+## August 2026 delta (historical)
 
 ### Lineage activity since 2026-06-04
 
@@ -223,7 +274,7 @@ primary licence texts, not legal advice.
 
 | Priority | Project anchors | Why it matters and boundary |
 |---|---|---|
-| **P1 while [#681](https://github.com/khawkins98/NewSheep/issues/681) is live** | DingusPPC ATI [fills](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8), [pattern blits](https://github.com/dingusdev/dingusppc/commit/5c5faa626e72f5676bfff7f206b00440af87761c), [SGRAM color](https://github.com/dingusdev/dingusppc/commit/e2a28ec2873f707dea0392060760d025331ac2bb) | Timely behavioral checklist for the ATI frontier. **Oracle only:** DingusPPC is GPL-3.0; importing its code would remove SheepStation's GPLv2 option. Do not widen the local model without authentic guest traces and a guest-visible A/B. |
+| **Historical: [#681](https://github.com/khawkins98/NewSheep/issues/681) closed 2026-08-25** | DingusPPC ATI [fills](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8), [pattern blits](https://github.com/dingusdev/dingusppc/commit/5c5faa626e72f5676bfff7f206b00440af87761c), [SGRAM color](https://github.com/dingusdev/dingusppc/commit/e2a28ec2873f707dea0392060760d025331ac2bb) | Timely behavioral checklist for the ATI frontier. **Oracle only:** DingusPPC is GPL-3.0; importing its code would remove SheepStation's GPLv2 option. Do not widen the local model without authentic guest traces and a guest-visible A/B. |
 | **P1 correctness cross-check** | DingusPPC [VX/FEX update](https://github.com/dingusdev/dingusppc/commit/c916954187e94586a77a2c78108802ad1d205404) | Independently strengthens the rcarmo FPSCR question. Use PPC architecture behavior as the contract, not DingusPPC code. |
 | **P1 input test** | Snow separate ADB [button reports](https://github.com/twvd/snow/commit/f23dda7d781b317460cc4611fca4a65522bb4b98) | **SUSPECTED code-shape gap:** SheepStation USB HID and HLE ADB mouse paths retain only current and last-reported button masks, so a down+up burst before a poll may collapse. Add a red-first edge-burst test. Snow's relative-capture change is no longer a live lead: [#570](https://github.com/khawkins98/NewSheep/issues/570) is closed and the Release/focus/no-duplicate gate is present. |
 | **P2 machine layer** | DingusPPC DBDMA [LOAD/STORE_QUAD](https://github.com/dingusdev/dingusppc/commit/834006d3119528977f2a32a2a6fa02777c18ade7) and ATAPI [boot-read](https://github.com/dingusdev/dingusppc/commit/4055dd07c4d7f82d6ef3b07f2327da8e0875a4b1) fixes | Useful oracle cases when the corresponding SheepStation consumer is active. No evidence currently makes them a priority port. |
@@ -232,6 +283,9 @@ primary licence texts, not legal advice.
 | **Watch** | UTM recent scripting, VLAN and graphics diagnostics | Mature-VM-manager patterns, but no current SheepStation seam is as direct as the items above. |
 
 ## Pickup queue
+
+This is the August 2026 queue; all four trackers are closed. December candidates are in the
+[December 2026 delta](#december-2026-delta).
 
 Execution is intentionally consolidated into four trackers:
 
@@ -309,30 +363,66 @@ done
 
 Then:
 
-1. Record each default-branch tip and date in the registry.
-2. Enumerate the GitHub fork networks of both `kanjitalk755/macemu` and `cebix/macemu`; do not rely
-   on the existing watchlist, because new forks are the main discovery channel. Compare every
-   recently active candidate against its actual parent, then add non-mirror branches to the table.
-3. For every watchlist row, query all named refs, record their exact tips even when unchanged, and
+1. Record each default-branch tip and date in the registry. Resolve tips with
+   `gh api repos/<r>/commits/<ref>`; never record a commit picked from a log or PR as the tip. The
+   2026-08-11 Cronocide row recorded a headline commit and missed 18 later ones.
+2. Enumerate the GitHub fork networks of `kanjitalk755/macemu`, `cebix/macemu`, `rcarmo/macemu-jit`
+   and `khawkins98/SheepStation`, **plus forks of forks**. Do not rely on the existing watchlist,
+   because new forks are the main discovery channel. For each fork created or pushed since the last
+   sweep, compare **every branch** with its actual parent, not just the default branch: in December
+   2026, three of the four confirmed bugs were fixed only on topic branches or unmerged forks. Add
+   non-mirror branches to the table.
+3. Search GitHub for non-fork repositories as well (`sheepshaver`, `mac os 9 emulator`,
+   `powerpc mac emulator`, `mac99`, `macemu`, sorted by update). Copied repositories such as
+   `cat7/macemu-cat7` are invisible to fork enumeration.
+4. For every watchlist row, query all named refs, record their exact tips even when unchanged, and
    inspect commits between the prior and current tips. A changed repository `pushed_at` with an
-   unchanged ref is not source activity. Mark removed or renamed refs explicitly.
-4. Query open pull requests for every watch repository, plus recently active forks-of-forks. Record
+   unchanged ref is not source activity. Mark removed or renamed refs explicitly. Also list the
+   branches and open PRs of the people who author most upstream fixes in the window (in late 2026,
+   asvitkine).
+5. Query open pull requests for every watch repository, plus recently active forks-of-forks. Record
    relevant PR head SHAs separately from default branches; an unmerged PR can hold the largest
    active delta, as [PocketShaver pull request 30](https://github.com/carbjo/PocketShaver/pull/30) demonstrated.
-5. Classify findings as direct, technique-only, already-upstream, no relevant change, or
+6. Classify findings as direct, technique-only, already-upstream, no relevant change, or
    unresolved provenance. BasiliskII-only does not mean irrelevant: inspect portable algorithms,
    host integration and test techniques, but state that the code path does not directly apply.
-6. For kanjitalk755, reduce by exact subject and patch identity, then inspect every survivor in
+7. For kanjitalk755, reduce by exact subject and patch identity, then inspect every survivor in
    full context.
-7. For rcarmo, group changes by semantic family; compare the local producer, consumer, tests and
+8. For rcarmo, group changes by semantic family; compare the local producer, consumer, tests and
    runtime contract. Do not interpret its raw commit count as a gap.
-8. Query the related projects' default branches and license metadata. Inspect only commits matching
+9. Query the related projects' default branches and license metadata. Inspect only commits matching
    a live SheepStation seam, and reject any pickup that would link OpenSSL (`Apache-2.0`) or another
    GPLv2-incompatible library into `SheepShaver` or release dylib bundles
    ([Engine and release-bundle licence policy](#engine-and-release-bundle-licence-policy-3740)).
-9. Update verdicts, exact last-seen tips and the checked date even when the result is “no relevant
-   change.” Open one issue/quest per accepted candidate; never turn the periodic sweep into a bulk
-   merge.
+   For QEMU, list `hw/ppc`, `hw/intc/openpic.c`, `hw/misc/macio` and `target/ppc` changes since the
+   pinned oracle version and record each behaviour change as a known oracle delta.
+10. **Re-test "already safe" verdicts against the compiled product.** When a finding touches a
+    primitive that an earlier verdict relied on (a lock, an atomic, a bounds check), confirm the
+    primitive's compiled form on macOS arm64, for example with `clang++ -E` against the product
+    `config.h`, before marking it covered. The June #717 cross-check relied on a `spin_lock` that
+    compiles to nothing on arm64.
+11. **Licence and credit evidence per file.** Count files that carry a copyright line but no
+    licence grant, and headerless files. Record who wrote each idea (person and login, exact
+    commit), and note when donor commits carry AI co-author trailers.
+12. Update verdicts, exact last-seen tips and the checked date even when the result is “no relevant
+    change.” Write the sweep's ideas, evidence and credits to a dated register in `docs/planning/`
+    (status header, retirement condition and credits table, as in
+    [`2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md)). Keep only tips,
+    verdicts and pointers here. Open one issue/quest per accepted candidate; never turn the periodic
+    sweep into a bulk merge.
+
+**Splitting the sweep.** The work divides cleanly into six independent slices that can be reviewed
+in parallel, each writing one section of the register:
+
+1. vertical lineage (cebix, kanjitalk755 and its main contributors);
+2. other ARM64 JIT lines;
+3. the graphics/HLE line (PocketShaver and descendants);
+4. existing watchlist rows;
+5. new forks and non-fork search;
+6. related projects and the QEMU oracle.
+
+Assign the overlaps explicitly (in December 2026 the timer fix and mihaip's cache fix were each
+found by two slices).
 
 For pure upstream backports, follow [`CONTRIBUTING.md`](../CONTRIBUTING.md): cite the upstream SHA
 in the code comment and CHANGELOG, explain the technique and safety invariant, and mark untestable

@@ -1,6 +1,7 @@
 # macemu Fork Ecosystem Survey
 
-_Last full survey: 2026-06-09. **Delta refresh: 2026-08-11**; see
+_Last full survey: 2026-06-09. **Delta refreshes: 2026-08-11 and 2026-12-10** (the December
+findings are in [`planning/2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md)); see
 [Survey method & refresh](#survey-method--refresh). Covers the kanjitalk755/macemu and
 cebix/macemu networks for changes relevant to this macOS arm64 port._
 
@@ -24,10 +25,10 @@ tips are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md).
 | Outcome | Source | Status |
 |---|---|---|
 | FPSCR/CR1 semantic family | [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit) | ✅ [#889](https://github.com/khawkins98/NewSheep/issues/889) via [#896](https://github.com/khawkins98/NewSheep/issues/896)/[#897](https://github.com/khawkins98/NewSheep/issues/897); whole harness plus bounded exact-QEMU assertions pass. |
-| Host-accelerated graphics study | PocketShaver/Cronocide | 🚧 [#888](https://github.com/khawkins98/NewSheep/issues/888) / draft [#894](https://github.com/khawkins98/NewSheep/issues/894); bounded authentic Metal handling is proven, controlled performance remains open. |
-| Small red-first pickups, beginning with input edges | Snow and other audited sources | 🚧 [#890](https://github.com/khawkins98/NewSheep/issues/890). |
-| VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ◐ [#898](https://github.com/khawkins98/NewSheep/issues/898) proves host transport; [#891](https://github.com/khawkins98/NewSheep/issues/891) remains open for guest-authored traffic. |
-| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717). |
+| Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: the HLE line continues as kanjitalk755 PR #332, which will not be merged and is not adopted. |
+| Small red-first pickups, beginning with input edges | Snow and other audited sources | ✅ [#890](https://github.com/khawkins98/NewSheep/issues/890) closed (all six checklist items). |
+| VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ✅ [#891](https://github.com/khawkins98/NewSheep/issues/891) closed after [#898](https://github.com/khawkins98/NewSheep/issues/898) proved host transport; whether guest-authored traffic recovery was separately measured is unverified (see the ledger). |
+| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. ⚠ Its premise that `InterruptFlags` is locked is false on arm64 (2026-12-10; see the #717 entry below). |
 | Contiguous-allocation and bulk-memory content comparison | eyeonpower / AndrewNile | Watch; reopen only if a current local seam or failing gate appears. |
 
 > **Already integrated:** baseline VDE and the SDL3 `UnlockTexture` blit removal; see
@@ -217,6 +218,12 @@ portable work. The table is the quick answer; later sections give commit-level d
   epoch mailbox; interrupt payloads use atomic/locked source contracts. Relaxed readers are
   therefore correct here. Falsifier: any future flag that solely publishes associated payload
   must acquire at its consumer or give that payload an independent mailbox.
+  **⚠ Premise falsified 2026-12-10 (the `spcflags` verdict itself stands):** "interrupt payloads use
+  atomic/locked source contracts" is not true on arm64. `Unix/sysdeps.h` has no `__aarch64__`
+  `testandset`, so `spin_lock` compiles to nothing, and `atomic_or`/`atomic_and` on `InterruptFlags`
+  are plain read-modify-writes. The same `ad80ac80` commit fixed exactly this in Cronocide's tree,
+  and e-z-g fixed it again (`2abc99f02e`). See
+  [register §1.1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#11-arm64-spin_lock-is-a-no-op-so-interruptflags-updates-are-not-atomic).
 - **August delta:** the 56-file, 28k-line `35ca6d61` commit is not a Rage128 implementation; its
   synthetic host RAVE/OpenGL engine would bypass SheepStation's authentic NDRV/PM4 producer. Its JIT
   additions are behind SheepStation's native vector work, and its NQD path retains a documented
