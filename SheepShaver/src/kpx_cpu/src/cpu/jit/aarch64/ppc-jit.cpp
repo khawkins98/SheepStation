@@ -12869,7 +12869,7 @@ static_assert((JIT_DIRECT_ARENA_SIZE << 2) == 0x00100000u, "the arena probe span
  *  - ns_progress_hwm_record: records arena entries only; its Ticks latch can fire on any entry, but
  *    while it is unseen NS_DOBS_GUEST_TICKS holds the mask word non-zero, so every stub misses.
  *  - ns_nk_copy_entry_audit: two ROM PCs only.
- *  - fn: the block, which a hit enters at chain_code (prologue already run by the source).
+ *  - ppc_jit_invoke / fn: the block, which a hit enters at chain_code (prologue already run by the source).
  *  - ppc_jit_aarch64_ilk_verify_note: the #3218 shadow-verify grader (ns_ilk_verify.h); it acts
  *    only on a prediction the stub left pending, and in verify mode the stub takes no hit.
  *  - the per-dispatch counters after the block (jit_block_count, [READY-WORK]/[HB] blocks=, region
@@ -12889,7 +12889,7 @@ static_assert((JIT_DIRECT_ARENA_SIZE << 2) == 0x00100000u, "the arena probe span
  *  - ppc_jit_aarch64_xlate_lookup, ppc_jit_aarch64_xlate_prepare, ppc_jit_aarch64_lookup_fast,
  *    ppc_jit_aarch64_compile, ppc_jit_aarch64_xlate_done: as above (a hit is the entry
  *    xlate_lookup would return for key page | 0, so prepare and done change nothing).
- *  - fn: the block, entered at chain_code as for an IR=1 hit.
+ *  - ppc_jit_invoke / fn: the block, entered at chain_code as for an IR=1 hit.
  *  - ppc_jit_aarch64_ilk_verify_note: verify mode only, where the arm predicts and takes no hit.
  *  - ns_dispatch_observe_load, ns_dispatch_observe_cold, dobs_site2, ns_m18_ijit_owner_armed,
  *    force_exact, ns_fl_fetch_note, ns_q7_pc_note: the shared mask test.
