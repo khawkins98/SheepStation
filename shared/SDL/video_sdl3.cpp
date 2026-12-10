@@ -5641,6 +5641,36 @@ static void deliver_mouse_wheel(bool down)
 	}
 }
 
+// Turn SDL3's fractional wheel deltas into whole guest scroll steps.
+// A trackpad reports many small deltas (0.1 and less) per gesture; sending one
+// guest step per event regardless of size made a gentle two-finger swipe
+// scroll dozens of lines. The remainder carries over to the next event, and a
+// change of direction drops the leftover so the first step the other way is
+// not delayed. The 1e-3 epsilon absorbs float rounding, so a run of deltas that
+// should total a whole step (three of 1/3, ten of 0.1) is not left a hair short.
+// Steps per event are capped at NS_WHEEL_MAX_STEPS_PER_EVENT (excess dropped)
+// so one large flick cannot queue an unbounded burst of ADB key presses (each
+// step already sends mouse_wheel_lines key pairs). SDL3's own integer_y
+// accumulator needs 3.2.12, newer than configure's `sdl3 >= 3.0` floor, so
+// this is a local accumulator. Credit: carbjo, PocketShaver 761d66fcb1
+// (accumulate fractional wheel deltas); reimplemented here.
+enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 8 };
+static int ns_wheel_accumulate_steps(double &accum, float delta)
+{
+	if ((accum > 0 && delta < 0) || (accum < 0 && delta > 0))
+		accum = 0;
+	accum += delta;
+	const double eps = 1e-3;
+	int steps = (int)(accum + (accum > 0 ? eps : -eps));
+	accum -= steps;
+	if (steps > NS_WHEEL_MAX_STEPS_PER_EVENT)
+		steps = NS_WHEEL_MAX_STEPS_PER_EVENT;
+	else if (steps < -NS_WHEEL_MAX_STEPS_PER_EVENT)
+		steps = -NS_WHEEL_MAX_STEPS_PER_EVENT;
+	return steps;
+}
+static double ns_wheel_accum_y = 0;
+
 static void handle_events(void)
 {
 #if defined(SHEEPSHAVER) && !defined(WIN32)
@@ -5871,10 +5901,13 @@ static void handle_events(void)
 				break;
 			}
 
-			case SDL_EVENT_MOUSE_WHEEL:
-				if (event.wheel.y)
-					deliver_mouse_wheel(event.wheel.y < 0);
-			break;
+			case SDL_EVENT_MOUSE_WHEEL: {
+				// Positive y scrolls up, matching the old `y < 0` == down test.
+				const int steps = ns_wheel_accumulate_steps(ns_wheel_accum_y, event.wheel.y);
+				for (int i = 0; i < (steps < 0 ? -steps : steps); ++i)
+					deliver_mouse_wheel(steps < 0);
+				break;
+			}
 
 			// Keyboard
 			case SDL_EVENT_KEY_DOWN: {
