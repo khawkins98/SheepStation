@@ -3334,7 +3334,7 @@ describe("SheepStation packaged WebView", () => {
           };
         };
         await tauri.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
-          target: "main",
+          target: { kind: "WebviewWindow", label: "main" },
           event: "sdl3-menu-command",
           payload: { id: targetId, menuId: idMenu },
         });
