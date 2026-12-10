@@ -71,8 +71,10 @@ public:
  // completes (the renderer resizes its texture on a later present). The managed SDL3 Console
  // fits the guest inside its current window for these, as the handbook documents ("manual
  // picks fit inside the current window"); nearest-fit commits still let the window follow.
- // Bound: only the most recent ticket counts, and only while that ticket was manual, so a later
- // guest-initiated mode change (Monitors) or a nearest-fit resize is never suppressed.
+ // Bound: only the most recent ticket counts, and only while that ticket was manual. Limits: a
+ // guest-initiated change (Monitors) inside the 2 s grace is also kept in the window, a manual
+ // ticket stuck in QUEUED keeps the window until a new request replaces it, and a texture follow
+ // arriving more than 2 s after completion still resizes the window.
  bool keeps_host_window(uint64_t now) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!state_.manual_choice) return false;

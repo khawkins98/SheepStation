@@ -686,16 +686,6 @@ static bool sdl_video_driver_is_wayland()
 #ifdef SHEEPSHAVER
 static std::mutex s_console_frame_mutex;
 static std::atomic<bool> s_console_frame_requested{false};
-// Diagnostic for console frame requests that find no frame (Console stall during held drags):
-// when the redraw loop last started a pass and last finished do_video_refresh().
-static std::atomic<uint64_t> s_redraw_pass_ns{0};
-static std::atomic<uint64_t> s_redraw_refresh_done_ns{0};
-static std::atomic<uint64_t> s_console_frame_empty_report_ns{0};
-// Diagnostic: which early exit of ns_ati_native_scanout_tick() ran last (0 = reached the end).
-static std::atomic<int> s_ati_tick_exit{0};
-// Diagnostic: which link of MainDevice -> GDevice -> PixMap failed last, and at what address.
-static std::atomic<int> s_ati_meta_fail_step{0};
-static std::atomic<uint32_t> s_ati_meta_fail_addr{0};
 static ConsoleFrame s_console_frame;
 static uint64_t s_console_frame_generation = 1;
 static uint64_t s_console_frame_sequence = 0;
@@ -720,26 +710,6 @@ bool take_console_frame(uint32_t session, ConsoleFrame &frame)
 	}
 	s_console_frame_requested.store(true, std::memory_order_relaxed);
 	frame = std::move(s_console_frame);
-	if (frame.bgra.empty()) {
-		// At most once a second: is the redraw loop paused, stuck inside a refresh, or running
-		// without sampling? Diagnostic only; it changes no frame or loop behaviour.
-		const uint64_t now = SDL_GetTicksNS();
-		const uint64_t last = s_console_frame_empty_report_ns.load(std::memory_order_relaxed);
-		if (now - last >= 1000000000ULL) {
-			s_console_frame_empty_report_ns.store(now, std::memory_order_relaxed);
-			const uint64_t pass = s_redraw_pass_ns.load(std::memory_order_relaxed);
-			const uint64_t done = s_redraw_refresh_done_ns.load(std::memory_order_relaxed);
-			fprintf(stderr, "[CONSOLE-FRAME] empty: redraw-pass-age-ms=%lld refresh-done-age-ms=%lld "
-			        "paused=%d ati-native=%d ati-tick-exit=%d meta-fail-step=%d meta-fail-addr=%08x\n",
-			        pass ? (long long)((now - pass) / 1000000ULL) : -1LL,
-			        done ? (long long)((now - done) / 1000000ULL) : -1LL,
-			        thread_stop_req.load(std::memory_order_relaxed) ? 1 : 0,
-			        s_ati_native_scanout_active ? 1 : 0,
-			        s_ati_tick_exit.load(std::memory_order_relaxed),
-			        s_ati_meta_fail_step.load(std::memory_order_relaxed),
-			        (unsigned)s_ati_meta_fail_addr.load(std::memory_order_relaxed));
-		}
-	}
 	return !frame.bgra.empty();
 }
 
@@ -6590,23 +6560,13 @@ struct NsAtiPixmapMetadata {
 };
 static bool ns_ati_read_pixmap_metadata(NsAtiPixmapMetadata *m)
 {
-    auto fail = [](int step, uint32 addr) {
-        s_ati_meta_fail_step.store(step, std::memory_order_relaxed);
-        s_ati_meta_fail_addr.store(addr, std::memory_order_relaxed);
+    if (!ns_ati_read_metadata_u32(0x08a4, &m->gdH) || !m->gdH ||
+        !ns_ati_read_metadata_u32(m->gdH, &m->gd) || !m->gd ||
+        (uint64_t)m->gd + 0x19u > 0xffffffffu ||
+        !ns_ati_read_metadata_u32(m->gd + 0x16, &m->pmH) || !m->pmH ||
+        !ns_ati_read_metadata_u32(m->pmH, &m->pm) || !m->pm)
         return false;
-    };
-    if (!ns_ati_read_metadata_u32(0x08a4, &m->gdH)) return fail(1, 0x08a4);
-    if (!m->gdH) return fail(2, 0x08a4);
-    if (!ns_ati_read_metadata_u32(m->gdH, &m->gd)) return fail(3, m->gdH);
-    if (!m->gd) return fail(4, m->gdH);
-    if ((uint64_t)m->gd + 0x19u > 0xffffffffu) return fail(5, m->gd);
-    if (!ns_ati_read_metadata_u32(m->gd + 0x16, &m->pmH)) return fail(6, m->gd + 0x16);
-    if (!m->pmH) return fail(7, m->gd + 0x16);
-    if (!ns_ati_read_metadata_u32(m->pmH, &m->pm)) return fail(8, m->pmH);
-    if (!m->pm) return fail(9, m->pmH);
-    if (!ns_ati_read_metadata_bytes(m->pm, sizeof(m->header), m->header)) return fail(10, m->pm);
-    s_ati_meta_fail_step.store(0, std::memory_order_relaxed);
-    return true;
+    return ns_ati_read_metadata_bytes(m->pm, sizeof(m->header), m->header);
 }
 static bool ns_ati_pixmap_metadata_unchanged(const NsAtiPixmapMetadata &m)
 {
@@ -7185,7 +7145,9 @@ static void ns_display_bridge_tick(void)
  * the last good staging frame when a PixMap read is transient or torn; without this, such a
  * bail-out also dropped the requested frame, and while the guest was busy (a held drag measured
  * 3 s+, golden console stage) every capture returned "still initializing". Called only with no
- * video lock held. */
+ * video lock held. Bound: used only for the two transient read exits (metadata read failed, or the
+ * PixMap changed mid-read); an unsupported format or a PixMap outside the ATI aperture still
+ * yields no frame, so a real scanout failure stays visible to capture clients. */
 static void ati_sample_retained_console_frame()
 {
 	if (!s_ati_native_scanout_active ||
@@ -7203,7 +7165,6 @@ static void ati_sample_retained_console_frame()
 
 static bool ns_ati_native_scanout_tick(void)
 {
-	s_ati_tick_exit.store(0, std::memory_order_relaxed);
 	if (!MachineAtiAperturesEnabled() || !drv || !drv->s || !the_buffer_copy)
 		return false;
 
@@ -7225,7 +7186,7 @@ static bool ns_ati_native_scanout_tick(void)
 
     NsAtiPixmapMetadata metadata;
     if (!ns_ati_read_pixmap_metadata(&metadata))
-        { s_ati_tick_exit.store(1, std::memory_order_relaxed); ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
     const uint32 pm = metadata.pm;
     const uint8 *ph = metadata.header;
     const uint32 base = ns_ati_metadata_u32(ph);
@@ -7249,7 +7210,7 @@ static bool ns_ati_native_scanout_tick(void)
 	 * can describe native scanout. ATI VRAM intentionally lies above normal RAM,
 	 * so the ordinary-RAM validator is not appropriate here. */
 	if (base < fb_aperture_base || base >= fb_aperture_base + fb_aperture_size)
-		{ s_ati_tick_exit.store(2, std::memory_order_relaxed); ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
+		return s_ati_native_scanout_active;
 
 	const bool is_rgb555 = ati_scanout_is_measured_rgb555(descriptor);
 	/* The bootstrap VModes PixMap is also 32-bit, but it predates native ATI
@@ -7264,7 +7225,7 @@ static bool ns_ati_native_scanout_tick(void)
 	const bool has_live_indexed_clut = is_indexed8 &&
 	    ns_ati_read_live_clut(pm, indexed_clut, &indexed_clut_seed);
     if (!ns_ati_pixmap_metadata_unchanged(metadata))
-        { s_ati_tick_exit.store(3, std::memory_order_relaxed); ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
 	(void)has_live_indexed_clut;
 	(void)indexed_clut_seed;
 	/* These are the formats measured at the mechanism site. Bail loudly on
@@ -7285,14 +7246,14 @@ static bool ns_ati_native_scanout_tick(void)
 			        base, row_bytes, width, height, pixel_type, pixel_size,
 			        cmp_count, cmp_size);
 		}
-		{ s_ati_tick_exit.store(4, std::memory_order_relaxed); ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
+		return s_ati_native_scanout_active;
 	}
 
 	/* Validate the complete padded source extent against the mapped PCI BAR. */
 	const uint64 source_bytes = (uint64)row_bytes * (uint64)height;
 	const uint64 bar_offset = (uint64)base - fb_aperture_base;
 	if (source_bytes > (uint64)fb_aperture_size - bar_offset)
-		{ s_ati_tick_exit.store(5, std::memory_order_relaxed); ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
+		return s_ati_native_scanout_active;
 	/* The boot VModes copy is only 640x480x32, while the measured Finder mode
 	 * is 800x600 with padded 0xd00-byte rows (1,996,800 bytes). Keep a separate
 	 * snapshot sized only after the complete BAR extent passes validation;
@@ -7992,7 +7953,6 @@ static int redraw_func(void *arg)
 				next = GetTicks_usec();
 		}
 		ticks++;
-		s_redraw_pass_ns.store(SDL_GetTicksNS(), std::memory_order_relaxed);
 
 		// Pause if requested (during video mode switches)
 		if (thread_stop_req) {
@@ -8002,7 +7962,6 @@ static int redraw_func(void *arg)
 
 		// Process pending events and update display
 		do_video_refresh();
-		s_redraw_refresh_done_ns.store(SDL_GetTicksNS(), std::memory_order_relaxed);
 	}
 
 #if DEBUG
