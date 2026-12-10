@@ -23607,8 +23607,8 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
             const uint8_t sg = (uint8_t)(sites[3 * i] >> 24);
             site = soff == (uint32_t)k;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-            if (sg == 1u && soff + JIT_XL_CROSS_LIT_WORDS == (uint32_t)k)
-                site = true; /* mutable target-key literal patched on link */
+            if ((sg == 1u || sg == 2u) && soff + JIT_XL_CROSS_LIT_WORDS == (uint32_t)k)
+                site = true; /* cross-chain key literal (patched on link for sg==1, unused for sg==2) */
 #else
             (void)sg;
 #endif
