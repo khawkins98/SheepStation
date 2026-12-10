@@ -1795,7 +1795,7 @@ static double disp_time_arm(enum DispArm arm, uint8_t *mem, size_t total,
 				ppc_jit_entry_fn f = use_lookup                               \
 				    ? ppc_jit_aarch64_lookup_fast(pcs[b]) : fn[b];            \
 				if (regs.spcflags) break;  /* the dispatcher's poll */        \
-				f((void *)&regs);                                             \
+				ppc_jit_invoke(f, (void *)&regs);                             \
 			}                                                                 \
 		} while (0)
 
@@ -2377,7 +2377,7 @@ static int run_native_guard_policy_test() {
   PPCRegs regs;memset(&regs,0,sizeof(regs));regs.gpr[6]=10;regs.pc=pc;
   bridge_regs=&regs;bridge_calls=0;
   last_fn=reinterpret_cast<ppc_jit_entry_fn>(block.code);
-  last_fn(&regs);
+  ppc_jit_invoke(last_fn, &regs);
   bridge_regs=NULL;
   if(bridge_calls!=1 || regs.pc!=pc+8 || regs.gpr[6]!=11)return 3;
   ++checks;
@@ -2388,7 +2388,7 @@ static int run_native_guard_policy_test() {
  const unsigned iterations=20000;double best=1e30;
  for(unsigned round=0;round<5;++round){
   timespec begin,end;clock_gettime(BENCH_CLOCK,&begin);
-  for(unsigned i=0;i<iterations;++i)last_fn(&timed);
+  for(unsigned i=0;i<iterations;++i)ppc_jit_invoke(last_fn, &timed);
   clock_gettime(BENCH_CLOCK,&end);
   const double ns=(end.tv_sec-begin.tv_sec)*1e9+end.tv_nsec-begin.tv_nsec;
   if(ns<best)best=ns;
@@ -2718,7 +2718,7 @@ int main(int argc, char **argv) {
 				jit_guard_active = 1;
 				ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
 				alarm(1); /* 1-second timeout per block */
-				fn((void *)&jit_regs);
+				ppc_jit_invoke(fn, (void *)&jit_regs);
 			}
 			alarm(0); /* cancel timeout on ALL exit paths — normal return, SIGSEGV,
 			             or the fallback longjmp (which skips the in-body alarm(0)),

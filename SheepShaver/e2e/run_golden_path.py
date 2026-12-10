@@ -309,8 +309,17 @@ def run_stage(stage: Stage, *, base_env: dict[str, str], library: Path, work: Pa
             native_artifacts.mkdir(parents=True, exist_ok=True)
             env["NS_PHASE_ARTIFACT_ROOT"] = str(native_artifacts)
             (native_artifacts / "native-nvram-lifecycle.json").unlink(missing_ok=True)
+        gui_lease = [
+            str(REPO / "SheepShaver" / "tools" / "ns-host-lease"),
+            "gui",
+            "--purpose",
+            f"golden path {stage.name}",
+            "--",
+        ]
         try:
-            run([*shared_admission, "pnpm", "exec", "wdio", "run", "test/webview/wdio.conf.ts"],
+            # Acquire boot admission BEFORE /tmp/ns-gui-lock so desktop focus is
+            # never held idle while queued behind other boots (#39).
+            run([*shared_admission, *gui_lease, "pnpm", "exec", "wdio", "run", "test/webview/wdio.conf.ts"],
                 cwd=SILICONSHEEP, env=env)
         except GoldenPathError as error:
             if stage.phase == "console-lifecycle":

@@ -701,6 +701,27 @@ int main()
 	        0x10000000u, 0x10000000u, true, 0x1fbfff88u, 0x1fc00000u);
 	CHECK(sizes.valid == true);
 
+	// --- Issue #10: MachineFormFactorParse & MachineConfigResolve form_factor ---
+	unsetenv("NS_MACHINE_FORM_FACTOR");
+	const char *fw = NULL;
+	CHECK(MachineFormFactorParse(NULL, NULL, MACHINE_NEWWORLD, &fw) == MACHINE_FORM_DESKTOP && fw == NULL);
+	CHECK(MachineFormFactorParse("laptop", NULL, MACHINE_NEWWORLD, &fw) == MACHINE_FORM_LAPTOP && fw == NULL);
+	CHECK(MachineFormFactorParse("powerbook", NULL, MACHINE_NEWWORLD, &fw) == MACHINE_FORM_LAPTOP && fw == NULL);
+	CHECK(MachineFormFactorParse("laptop", "desktop", MACHINE_NEWWORLD, &fw) == MACHINE_FORM_DESKTOP && fw == NULL);
+	CHECK(MachineFormFactorParse("desktop", "laptop", MACHINE_NEWWORLD, &fw) == MACHINE_FORM_LAPTOP && fw == NULL);
+	CHECK(MachineFormFactorParse("laptop", NULL, MACHINE_PARAVIRTUAL, &fw) == MACHINE_FORM_DESKTOP && fw != NULL);
+	CHECK(MachineFormFactorParse(NULL, "laptop", MACHINE_NEWCLASSIC, &fw) == MACHINE_FORM_DESKTOP && fw != NULL);
+	CHECK(MachineFormFactorParse("laptop", "bogus", MACHINE_NEWWORLD, &fw) == MACHINE_FORM_LAPTOP && fw != NULL);
+	CHECK(MachineFormFactorParse("bogus", NULL, MACHINE_NEWWORLD, &fw) == MACHINE_FORM_DESKTOP && fw != NULL);
+	CHECK(strcmp(MachineFormFactorName(MACHINE_FORM_DESKTOP), "desktop") == 0);
+	CHECK(strcmp(MachineFormFactorName(MACHINE_FORM_LAPTOP), "laptop") == 0);
+
+	MachineConfigInputs ff_in = { "newworld", test_env_lookup, NULL, NULL, "laptop" };
+	CHECK(MachineConfigResolve(ff_in, &fw).form_factor == MACHINE_FORM_LAPTOP);
+	setenv("NS_MACHINE_FORM_FACTOR", "desktop", 1);
+	CHECK(MachineConfigResolve(ff_in, &fw).form_factor == MACHINE_FORM_DESKTOP);
+	unsetenv("NS_MACHINE_FORM_FACTOR");
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

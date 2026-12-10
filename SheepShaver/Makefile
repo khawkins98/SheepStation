@@ -323,7 +323,7 @@ TOOL_UNITTEST_RUNNER ?=
 # it read an empty recipe and the catalogue-parity route silently stops being
 # checked. That regression was caught here on this very change.
 test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness test-pragmatic-controls
-	@cd tools && NS_HOST_EXCLUSIVE_ROOT=/tmp/ns-tool-units-no-host-lease NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT=/tmp/ns-tool-units-no-boot-lock NS_BOOT_SHARED_ROOT=/tmp/ns-tool-units-boot-shared NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT=/tmp/ns-tool-units-gates-lock $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v \
+	@tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/ns-tool-units.XXXXXX")"; trap 'rm -rf "$$tmp"' EXIT; cd tools && NS_HOST_EXCLUSIVE_ROOT="$$tmp/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT="$$tmp/no-boot-lock" NS_BOOT_FLOCK_ROOT="$$tmp/boot-flock" NS_BOOT_SHARED_ROOT="$$tmp/boot-shared" NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT="$$tmp/gates-lock" NS_GUI_LOCK_ROOT="$$tmp/gui-lock" $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v \
 	    test_ss_screen_verdict test_ss_visual_capture_region \
 	    test_input_phase test_input_phase_sdl test_input_lockout_sdl test_env_catalogue_parity test_paged_read_phase test_vm_verify_exit_contract test_cursor_lowmem_exit_contract test_exit_ramdump_order test_exit_dump_guest_reads test_usb_absolute_observation test_native_input_observer test_timed_ram_dump test_exc_range_receipt test_decode_trace test_cfm_contract_launch_owner test_sdl2_mainthread_contract test_sdl3_main_sync test_sdl2_finder_handoff \
 	    test_sheep_assets test_sheep_profiles test_sheep_preflight test_sheep_boot_argv test_sheep_doctor_remedies test_sheep_media test_sheep_preformat test_sheep_runs test_rom_media test_rom_media_overflow test_rom_media_partitions test_ss_determinism_diff test_ns_load_ab \
@@ -356,7 +356,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_ramtop_band_guard \
 	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity \
 	    test_boot_signature_provenance test_build_identity \
-	    test_ns_loadgate test_ns_measurement_lease test_ss_measurement_lease test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_ns_lease_reclaim test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
+	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
 	    test_slot_stale_profile_guard \
 	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool
 
@@ -476,7 +476,7 @@ test-sdl2-link-freshness:
 # configure.ac now selects the AArch64 JIT on ARM64 Linux and macOS. Delegating
 # to its generated Makefile prevents the old Linux fallback from hiding compile
 # failures and then hand-linking an unrelated GTK/X11 library set.
-BUILD_JOBS := $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+BUILD_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
 video-ndrv-check:
 	@python3 tools/gen_video_ndrv.py --check
@@ -489,18 +489,9 @@ ijit-runtime-link-audit:
 		$(MAKE) -C src/Unix -pn | grep 'obj/ijit_68k_owner_runtime.o' >/dev/null; \
 	} || { echo 'ERROR: configured Unix Makefile omits IJIT runtime; rerun autogen/configure' >&2; exit 1; }
 
-# Scored-measurement hold (#1938 host hygiene).  The boot lock serialises boots,
-# not compiles: a parallel build during a pre-registered matrix pushed its quiet
-# cells to load5 11-17.5.  This waits (bounded, NS_MEASUREMENT_WAIT) while a live
-# `measurement=1` marker is published; an ordinary boot hold does not block.
-# Listed FIRST in build-ss and the first test-jit rule, so it runs before either
-# compiles.  It does not hold a recipe that bypasses these two targets.
-# Override, printed loudly: NS_GATES_IGNORE_MEASUREMENT=1.  README-slots owns the marker.
-.PHONY: measurement-lease-wait
-measurement-lease-wait:
-	@bash tools/ns-measurement-lease.sh wait --who "make $(MAKECMDGOALS)"
-
-build-ss: measurement-lease-wait video-ndrv-check ijit-runtime-link-audit
+# Separate build/gate measurement-lease hold was retired in #39; builds run without
+# waiting on timing benchmarks (ns-load-ab's compiler census voids contaminated cells).
+build-ss: video-ndrv-check ijit-runtime-link-audit
 
 # Faster rebuilds (optional): configure once with the compiler drivers wrapped in
 # tools/ns-ccache, using the configure block in the root README.md ("Standalone SheepShaver"),
@@ -1109,7 +1100,7 @@ test-rom-bench-guard:
 
 test-jit: test-rom-bench-guard
 
-test-jit: measurement-lease-wait test-loader-read-hooks test-vrfin-rounding test-native-vector test-jit-harness-env test-madd-nan-matrix test-madd-nan-cwd test-addsub-nan-matrix test-addsub-nan-cwd test-vloge-snan-matrix
+test-jit: test-loader-read-hooks test-vrfin-rounding test-native-vector test-jit-harness-env test-madd-nan-matrix test-madd-nan-cwd test-addsub-nan-matrix test-addsub-nan-cwd test-vloge-snan-matrix
 
 # #3089/#3091/#3094: exact target-route and independent literal/state oracles complement
 # the ordinary interpreter/JIT vectors; matching shared failures cannot pass.
@@ -1217,14 +1208,20 @@ test-vnmsubfp-fused: build-ss
 		"$$tmpdir/test-vnmsubfp-fused"
 	@python3 jit-test/run-vector-fp-native.py vnmsubfp
 
-.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
-test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc
 test-vcmpgtfp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
 test-vrsqrtefp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vrsqrtefp
 test-vr-ra: build-ss
 	@python3 jit-test/run-vr-ra.py
+test-altivec-fp-fast: build-ss
+	@python3 jit-test/run-altivec-fp-fast.py
+test-self-loop-persist: build-ss
+	@python3 jit-test/run-self-loop-persist.py
+test-altivec-sat-qc: build-ss
+	@python3 jit-test/run-altivec-sat-qc.py
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss
@@ -1836,11 +1833,15 @@ e2e-smoke-tour:
 # that agree with the published policy (sse2e/vm_policy.py), a clean $AF0 exit
 # block and no modal alert in UIDUMP. Copied evidence rigs booted it on the 9.2.1-era
 # heavy-ata-aim-addbus recipe instead, which ss-slot-boot.sh now refuses on 9.2.2 media.
-.PHONY: e2e-nvram
+.PHONY: e2e-nvram e2e-powerbook
 e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
 	$(NVRAM_CREATOR_BUILD)
 	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)
+
+# PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
+e2e-powerbook: build-ss e2e/.venv/.installed
+	cd e2e && .venv/bin/python -u run_powerbook_battery_check.py $(POWERBOOK_ARGS)
 
 # The golden path (#830): New World ROM + Mac OS 9.2 through the SheepStation Console -- the
 # configuration a real user gets. Composed of independently runnable stages, so a failure can be
@@ -1865,7 +1866,7 @@ E2E_OFFLINE_HOST_TARGET := e2e-test-host-integration
 endif
 
 e2e-test: e2e/.venv/.installed
-	cd e2e && .venv/bin/python -m pytest -q -n auto $(E2E_OFFLINE_LANE)
+	cd e2e && .venv/bin/python -m pytest -q -n $(if $(NS_E2E_PYTEST_JOBS),$(NS_E2E_PYTEST_JOBS),auto) $(E2E_OFFLINE_LANE)
 
 e2e-test-host-integration: e2e/.venv/.installed
 	$(MAKE) -C e2e test-host-integration

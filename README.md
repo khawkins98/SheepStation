@@ -14,7 +14,9 @@ lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Appl
 startup ROM.
 
 <p align="center">
-  <img src="website/assets/console-native-about.webp" alt="Mac OS 9.2.2 About This Computer running inside a native SheepStation macOS window with Virtual Memory enabled" width="640">
+  <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4"><img src="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.gif" alt="A real-time recording of Mac OS 9.2.2 in SheepStation: the Mac OS 9.2 startup screen, the Finder desktop, the Apple menu opening About This Computer with 256 MB of memory and Virtual Memory on, then Adobe Photoshop 7.0 launching, its color settings prompt, the Open dialog, and an image opening in Photoshop. It ends on the SheepStation CD cover." width="640"></a>
+  <br>
+  <sub>Power-on to Photoshop 7 in real time, about 70 seconds. <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4">Watch the MP4</a> for full quality and playback controls.</sub>
 </p>
 
 > [!IMPORTANT]
@@ -47,18 +49,18 @@ under UTM):
 
 | Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
 |---|---:|---:|---:|
-| **AltiVec Fractal Carbon 1.3** (G4 vector) | **2.2 s** (`6,090 MFlops`) | 34.8 s (`388 MFlops`) | **~15.8× faster** |
-| **CINEBENCH 2003 3D render** (1 CPU) | **148.0 s** (`184 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~3.2× faster** |
-| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **3.7–4.4 s** | 11.3–11.7 s | **~2.7× faster** |
+| **AltiVec Fractal Carbon 1.3** (G4 vector) | **1.0 s** (`13,064 MFlops`) | 34.8 s (`388 MFlops`) | **~34× faster** |
+| **CINEBENCH 2003 3D render** (1 CPU) | **88.1 s** (`316 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~5.4× faster** (`5.6×` score) |
+| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **2.13 s CPU** (`4.1–4.3 s` wall) | 11.3–11.7 s | **~2.7× faster** |
+| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.15 s** (`1.72 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.34× faster** (`2.94×` less CPU) |
 | **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
-| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **14.4–14.7 s** | 30.2–31.0 s | **~2.1× faster** |
+| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.90–3.11 s** | 5.03 s | **~1.67× faster** |
 
-For period context, single-CPU CINEBENCH 2003 (`184 CB-CPU`) and AltiVec Fractal Carbon
-(`6,090 MFlops`) outpace every real single-CPU Power Mac G4 ever shipped (`120 CB-CPU` 1-CPU /
-`220–224 CB-CPU` dual-CPU on a Dual 1.25 GHz Power Mac G4 MDD; `1,500 MFlops` on a G4/450), and
-cold startup (`14.6 s`) is ~3× faster than a real Dual 1.0 GHz MDD G4 (`43–47 s`). On classic Mac suites, SheepStation leads all four 800×600 MacBench 5.0 tests: Processor (`7,383–7,402` vs. `5,364`, ~1.38×), Graphics (`22,774–22,829` vs. `15,582`, ~1.46×), Disk (`19,308–19,610` vs. `8,909`, ~2.2×), and CD-ROM (`57,627–58,062` vs. `20,005`, ~2.9×), finishing the full 4-test suite ~1.9× faster (`105.8 s` vs. `203.6 s`) at 2.6× less host CPU (`69.0 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads FPU (~5.1×), Math (~4.4×), and Benchmark Mix (~1.8×), while QEMU 11.0.2 still slightly leads the short CPU micro-loop (`199.6` vs. `166.9`, ~1.20×) and short QuickDraw color blits (`176.3` vs. `168.7` 16-bit, `95.0` vs. `81.7` 8-bit).
+- **G5-class AltiVec on one core:** Fractal Carbon (`13,064 MFlops`) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
+- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 (`316 CB-CPU`, `88.1 s`) beats a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
+- **Faster real apps, bit-exact output:** Photoshop 7.0.1 Unsharp Mask (`2.15 s`, `1.72 s` host CPU) and iTunes 2.0.4 MP3 encoding (`2.13 s` host CPU) match QEMU byte-for-byte.
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.57×` to `2.71×` QEMU) plus Speedometer 4.02 FPU (`5.83×`), Math (`4.27×`), Mix (`2.13×`), and 16-bit QuickDraw (`185.2` vs. `176.3`); QEMU still leads Speedometer's short CPU micro-loop (`1.15×`) and 8-bit QuickDraw (`1.07×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
@@ -139,7 +141,8 @@ kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this po
 QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
 [credits page](https://khawkins98.github.io/SheepStation/credits.html), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
-[August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/).
+[August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
+and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/).
 
 ## License and trademarks
 

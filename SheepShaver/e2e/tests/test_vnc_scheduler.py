@@ -17,10 +17,6 @@ def test_production_vnc_scheduler_real_library(tmp_path):
         capture_output=True, text=True, timeout=30)
     if flags.returncode:
         pytest.skip("UNMEASURED: real LibVNCServer development library absent")
-    repo = Path(__file__).resolve().parents[3]
-    if os.environ.get("NS_MEASUREMENT_LEASE_WAITED") != "1":
-        subprocess.run([str(repo / "SheepShaver/tools/ns-measurement-lease.sh"), "wait"],
-                       check=True, timeout=7200)
     binary = tmp_path / "vnc_scheduler_fixture"
     source = Path(__file__).with_name("vnc_scheduler_fixture.cpp")
     command = ["c++", "-std=c++11", "-Wall", "-Wextra", "-pthread", str(source),

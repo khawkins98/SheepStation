@@ -62,6 +62,8 @@ static OpenPICDevice openpic;
 static bool nw_pic_vwin_on = true;
 // #2670: the GMAC gate appends source 0x1c to the wired set; off keeps the 7 above.
 static bool gmac_on = false;
+static bool laptop_on = false;
+static bool MachineIsLaptop() { return laptop_on; }
 static std::atomic<uint32_t> nw_pic_vwin_epoch{0};
 static bool pic_trace_on() { return false; }
 static uint32_t ns_device_access_guest_pc(const char **k) { if (k) *k = "none"; return 0; }
@@ -193,6 +195,24 @@ int main(int argc, char **argv) {
         nw_pic_vwin_shadow_reset();
         assert(vm_phys_read_memory_4(0x20380) == 0 && vm_phys_read_memory_4(0x20390) == 0);
         assert(logical_reads == 0);
+    } else if (!strcmp(argv[1], "laptop")) {
+        // Issue #10: shadow IVPR/IDR for 0x2f extint-gpio1 (0x205e0/0x205f0) replay
+        // only when MachineIsLaptop() is true; desktop leaves 0x2f untouched.
+        const uint32_t gpio_ivpr = (1u << 22) | (2u << 16) | 0x02u;
+        vm_phys_write_memory_4(0x205e0, __builtin_bswap32(gpio_ivpr));
+        vm_phys_write_memory_4(0x205f0, __builtin_bswap32(1u));
+        const uint32_t reset_ivpr = openpic.ivpr[0x2f];
+        pic_vwin_sync_locked(&openpic);
+        assert(openpic.ivpr[0x2f] == reset_ivpr);
+        check_model(0);
+        laptop_on = true;
+        ++nw_pic_vwin_epoch;
+        pic_vwin_sync_locked(&openpic);
+        assert(openpic.ivpr[0x2f] == gpio_ivpr && openpic.idr[0x2f] == 1u);
+        check_model(0);
+        nw_pic_vwin_shadow_reset();
+        assert(vm_phys_read_memory_4(0x205e0) == 0 && vm_phys_read_memory_4(0x205f0) == 0);
+        assert(logical_reads == 0);
     } else { return 2; }
     puts("PASS physical PIC surrogate");
 }
@@ -234,7 +254,7 @@ class PicVwinPhysicalShadowCase(unittest.TestCase):
         return subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=30)
 
     def test_production_replay_ordering_and_restart(self):
-        for mode in ("replay", "ordering", "reset", "gmac"):
+        for mode in ("replay", "ordering", "reset", "gmac", "laptop"):
             with self.subTest(mode=mode):
                 result = self.run_fixture(self.binary, mode)
                 self.assertEqual(result.returncode, 0, result.stderr)

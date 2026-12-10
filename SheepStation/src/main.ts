@@ -268,6 +268,7 @@ import type {
   ExchangeDiskPlan,
   GuestVmRuntimeStatus,
   ImportPlan,
+  MachineTypeStatus,
   RomInfo,
   ClassicSoftwareEntry,
   Sdl3ConsoleEventEnvelope,
@@ -315,6 +316,7 @@ let currentView: View = "library";
 let vms: VmProfile[] = [];
 let selectedVmId: string | null = null;
 let runningVmIds: Set<string> = new Set();
+const sleepingVmIds: Set<string> = new Set();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
 const sdl3ResolutionLocked = new Set<string>();
@@ -985,9 +987,34 @@ function loadDiscTitles(): DiscTitleRecord {
 /** `guest_tools_status` per Mac: which components apply, and whether this build has the disc. */
 const guestToolsStatusByVm = new Map<string, GuestToolsStatus>();
 const guestToolsStatusSeq = new Map<string, number>();
+const machineTypeStatusByVm = new Map<string, MachineTypeStatus>();
+const machineTypeStatusSeq = new Map<string, number>();
 const sdl3GuestToolsStatusPending = new Set<string>();
 const guestToolsPromptedThisSession = new Set<string>();
 let guestToolsPromptOpen = false;
+
+function invalidateMachineTypeStatus(vmId: string): void {
+  machineTypeStatusByVm.delete(vmId);
+  if (currentView === "settings" && selectedVmId === vmId) {
+    void refreshMachineTypeStatus(vmId);
+  }
+}
+
+async function refreshMachineTypeStatus(vmId: string, rerender = true): Promise<MachineTypeStatus | null> {
+  const seq = (machineTypeStatusSeq.get(vmId) ?? 0) + 1;
+  machineTypeStatusSeq.set(vmId, seq);
+  try {
+    const status = await invoke<MachineTypeStatus>("get_machine_type_status", { id: vmId });
+    if (machineTypeStatusSeq.get(vmId) !== seq) return machineTypeStatusByVm.get(vmId) ?? null;
+    const before = JSON.stringify(machineTypeStatusByVm.get(vmId) ?? null);
+    machineTypeStatusByVm.set(vmId, status);
+    const changed = before !== JSON.stringify(status);
+    if (rerender && changed) render();
+    return status;
+  } catch {
+    return null;
+  }
+}
 
 /** Ask the backend once per Mac per render cycle that needs it; re-render when it answers. */
 async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<GuestToolsStatus | null> {
@@ -2511,6 +2538,7 @@ async function refreshNewWorldSupport() {
 
 function renderVmRow(vm: VmProfile): string {
   const isRunning = runningVmIds.has(vm.id);
+  const isSleeping = isRunning && sleepingVmIds.has(vm.id);
   const isSelected = vm.id === selectedVmId;
   const screenshotSrc = vmScreenshots.get(vm.id);
   // Once the guest has reported its own version, that is strictly better than the generation this
@@ -2520,6 +2548,11 @@ function renderVmRow(vm: VmProfile): string {
   const targetLabel = detected || machineTargetSummary(vm);
   const launchTs = vmLaunchTimestamps.get(vm.id);
   const elapsed = isRunning && launchTs ? formatElapsed(launchTs) : "";
+  const stateLabel = !isRunning
+    ? "Stopped"
+    : isSleeping
+      ? `Sleeping${elapsed ? " · " + elapsed : ""}`
+      : `Running${elapsed ? " · " + elapsed : ""}`;
   return `
     <div class="vm-row ${isRunning ? "vm-row--running" : ""} ${isSelected ? "vm-row--selected" : ""}"
          data-id="${escapeAttr(vm.id)}"
@@ -2538,7 +2571,7 @@ function renderVmRow(vm: VmProfile): string {
       <div class="vm-row__info">
         <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}</span>
         <span class="vm-row__meta">${targetLabel}</span>
-        <span class="vm-row__state">${isRunning ? `Running${elapsed ? " · " + elapsed : ""}` : "Stopped"}</span>
+        <span class="vm-row__state">${stateLabel}</span>
       </div>
     </div>
   `;
@@ -2714,9 +2747,11 @@ function renderDetailPane(): string {
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
+  const sleeping = sleepingVmIds.has(vm.id);
   return `
     <div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
+      <button class="btn btn-secondary" data-action="${sleeping ? "wake" : "sleep"}" data-id="${id}">${sleeping ? "Wake" : "Sleep"}</button>
       <button class="btn btn-secondary" data-action="console-power" data-id="${id}">Power…</button>
       <button class="btn btn-primary" data-action="show-vm" data-id="${id}">Bring Display to Front</button>
     </div></div>
@@ -3902,6 +3937,7 @@ function renderSettings(): string {
   const vm = vms.find((candidate) => candidate.id === selectedVmId);
   // Fetched once per Mac; the answer re-renders. Refreshed after a start or stop (vm-updated).
   if (vm && !guestToolsStatusByVm.has(vm.id)) void refreshGuestToolsStatus(vm.id);
+  if (vm && !machineTypeStatusByVm.has(vm.id)) void refreshMachineTypeStatus(vm.id);
   if (!vm) return `<main class="console-unavailable"><h1>Mac unavailable</h1><p>This Mac is no longer in your library.</p><button class="btn btn-secondary" data-action="back-to-library">Close</button></main>`;
   return `<main class="configuration-window">
     ${renderMacSettingsPanel(runningVmIds.has(vm.id), {
@@ -3913,7 +3949,17 @@ function renderSettings(): string {
         writableVolumes: writableVolumesFor(vm.id), guestVmRuntimeStatus: guestVmRuntimeStatusByVm.value(vm.id),
         sheepsslEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.sheepssl) : null,
         sheepsslAutomaticOn: Boolean(engineStatus?.found && engineStatus.sheepsslAutomaticOn),
+        printerEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.printer) : null,
+        ghostscriptAvailable: engineStatus ? Boolean(engineStatus.ghostscriptAvailable) : null,
+        ghostscriptSource: engineStatus?.ghostscriptSource ?? null,
+        ghostscriptManagedInstalled: Boolean(engineStatus?.ghostscriptManagedInstalled),
+        ghostscriptInstallerAvailable: Boolean(engineStatus?.ghostscriptInstallerAvailable),
+        ghostscriptVersion: engineStatus?.ghostscriptVersion,
+        ghostscriptInstallerBytes: engineStatus?.ghostscriptInstallerBytes,
+        pdfConverterBusy,
+        defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
+        machineType: machineTypeStatusByVm.get(vm.id) ?? null,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -4351,6 +4397,9 @@ function bindEvents() {
   document.getElementById("setting-system-architecture")?.addEventListener("change", (ev) => {
     if (selectedVmId) void applySystemArchitectureSetting(ev.currentTarget as HTMLSelectElement, selectedVmId);
   });
+  document.getElementById("setting-machine-type")?.addEventListener("change", (ev) => {
+    if (selectedVmId) void applyMachineTypeSetting(ev.currentTarget as HTMLSelectElement, selectedVmId);
+  });
 
   const mouseGrabScaleInput = document.getElementById("setting-mousegrabscale") as HTMLInputElement | null;
   const mouseGrabScaleOutput = document.getElementById("mousegrabscale-value") as HTMLOutputElement | null;
@@ -4431,6 +4480,8 @@ function bindEvents() {
         "setting-ethernet-adapter": ["ethernet_adapter", (v) => v],
         "setting-ether": ["ether", (v) => v],
         "setting-sheepssl": ["sheepssl", (v) => v === "on" || v === "off" ? v : "auto"],
+        "setting-printer": ["printer", (v) => v === "off" ? "off" : "on"],
+        "setting-printer_open_preview": ["printer_open_preview", (v) => v === "true" ? "true" : "false"],
         "setting-fastappletalk": ["fastappletalk", (v) => v],
         "setting-vncserver": ["vncserver", (v) => v],
         "setting-vncport": ["vncport", (v) => v],
@@ -4656,6 +4707,23 @@ function captureDebugEnvVars(vmId = selectedVmId) {
   // The Virtual Memory pair is not captured here: the Mac's manifest owns it (#2503) and
   // applyGuestVmSetting() saves it from Overview or Mac Memory.
   saveDebugEnvVars(vmId, next);
+}
+
+async function applyMachineTypeSetting(select: HTMLSelectElement, vmId: string) {
+  const vm = vms.find((candidate) => candidate.id === vmId);
+  if (!vm) return;
+  const value = select.value;
+  pendingConfigurationSaveCount++;
+  try {
+    await invoke("update_vm_setting", { id: vmId, key: "machine_type", value });
+    vms = await loadVms();
+    await refreshMachineTypeStatus(vmId, false);
+    await emit("vm-updated", { id: vmId });
+    showToast(runningVmIds.has(vmId) ? "Saved (applies on next start)" : "Saved", "success", 2000);
+  } catch (err) {
+    showToast(`Could not save Machine type: ${err}`, "error", 6000);
+  } finally { finishConfigurationSave(); }
+  render();
 }
 
 /**
@@ -5732,6 +5800,29 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "sleep":
+    case "wake": {
+      if (!id) break;
+      const wantSleep = action === "sleep";
+      try {
+        const sleeping = await invoke<boolean>("set_vm_sleep", { id, sleeping: wantSleep });
+        if (sleeping) {
+          sleepingVmIds.add(id);
+        } else {
+          sleepingVmIds.delete(id);
+        }
+        render();
+      } catch (err) {
+        console.error(`Failed to ${wantSleep ? "sleep" : "wake"} Mac:`, err);
+        showToast(
+          `Couldn't ${wantSleep ? "put this Mac to sleep" : "wake this Mac"}: ${err}`,
+          "error",
+          6000,
+        );
+      }
+      break;
+    }
+
     case "stop": {
       const stopVm = vms.find((vm) => vm.id === id);
       if (!stopVm) break;
@@ -6245,6 +6336,64 @@ async function handleAction(e: Event) {
         } catch (err) {
           showToast(`Could not connect shared folder: ${err}`, "error", 10000);
         }
+      }
+      break;
+    }
+
+    case "pick-setting-printer-dir": {
+      const folderResult = await openDialog({ title: "Choose Prints Folder", directory: true, multiple: false });
+      const folderPath = typeof folderResult === "string" ? folderResult : null;
+      if (folderPath && selectedVmId) {
+        pendingConfigurationSaveCount += 1;
+        try {
+          await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: folderPath });
+          await loadVmPrefs(selectedVmId);
+          await emit("vm-updated", { id: selectedVmId });
+          showToast("Prints folder updated for the next start", "success");
+          render();
+        } catch (err) {
+          showToast(`Could not update prints folder: ${err}`, "error", 8000);
+        } finally {
+          finishConfigurationSave();
+        }
+      }
+      break;
+    }
+
+    case "reset-setting-printer-dir": {
+      if (!selectedVmId) break;
+      pendingConfigurationSaveCount += 1;
+      try {
+        await invoke("update_vm_setting", { id: selectedVmId, key: "printer_dir", value: "" });
+        await loadVmPrefs(selectedVmId);
+        await emit("vm-updated", { id: selectedVmId });
+        showToast("Prints folder reset to default", "success");
+        render();
+      } catch (err) {
+        showToast(`Could not reset prints folder: ${err}`, "error", 8000);
+      } finally {
+        finishConfigurationSave();
+      }
+      break;
+    }
+
+    case "install-pdf-converter": {
+      await runInstallPdfConverter();
+      break;
+    }
+
+    case "remove-pdf-converter": {
+      if (pdfConverterBusy) break;
+      pdfConverterBusy = "remove";
+      render();
+      try {
+        engineStatus = await invoke<EmulatorStatus>("remove_pdf_converter");
+        showToast("Removed SheepStation PDF converter", "success");
+      } catch (err) {
+        showToast(`Could not remove PDF converter: ${err}`, "error", 8000);
+      } finally {
+        pdfConverterBusy = null;
+        render();
       }
       break;
     }
@@ -6987,6 +7136,23 @@ let emulatorUnavailable = false;
  * persists until the user changes engines, not in a toast that is gone in seconds.
  */
 let engineStatus: EmulatorStatus | null = null;
+let pdfConverterBusy: "install" | "remove" | null = null;
+
+async function runInstallPdfConverter(): Promise<void> {
+  if (pdfConverterBusy) return;
+  pdfConverterBusy = "install";
+  render();
+  showToast("Downloading and verifying PDF converter…", "info", 8000);
+  try {
+    engineStatus = await invoke<EmulatorStatus>("install_pdf_converter");
+    showToast("PDF converter installed — future print jobs will save as PDF", "success", 6000);
+  } catch (err) {
+    showToast(`Could not install PDF converter: ${err}`, "error", 10000);
+  } finally {
+    pdfConverterBusy = null;
+    render();
+  }
+}
 /**
  * Whether developer-facing surfaces are shown: Diagnostics, the JIT controls, and the Inspector.
  *
@@ -7166,18 +7332,22 @@ const runningPoller = new RunningPoller({
       sdl3ResizeStateByVm.delete(id);
       sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
+      sleepingVmIds.delete(id);
       consoleActivityLastByVm.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
         consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
       }
       vdeLaunchNoticesByVm.delete(id);
+      invalidateMachineTypeStatus(id);
       if (selectedVmId === id) {
         syncAdmissionCountdown();
       }
       if (!isSettingsWindow) await emit("vm-running-state", { id, running: false });
     },
     changed: async (next) => {
+      const startedIds = [...next].filter((id) => !runningVmIds.has(id));
       runningVmIds = next;
+      for (const id of startedIds) invalidateMachineTypeStatus(id);
       if (runningVmIds.size === 0) {
         vms = await loadVms();
         await loadScreenshots();
@@ -7649,7 +7819,7 @@ function showVmActionsMenu(
   menu.dataset.vmId = vmId;
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${vmName}`);
-  const powerItems = (vmForMenu ? powerActions(vmForMenu, isRunning) : [])
+  const powerItems = (vmForMenu ? powerActions(vmForMenu, isRunning, sleepingVmIds.has(vmId)) : [])
     .map((power) => `<button class="context-menu__item${power.danger ? " context-menu__item--danger" : ""}" data-action="${power.action}" data-id="${escapeAttr(vmId)}"${power.danger ? ' title="Terminates the emulator immediately. Unsaved work is lost."' : ""}>${workspaceIcon("power", 16)} ${escapeHtml(power.label)}</button>`)
     .join("");
   menu.innerHTML = `
@@ -7881,6 +8051,15 @@ async function init() {
 
   vms = await loadVms();
   runningVmIds = await checkRunning();
+  try {
+    const sleepingIds = await invoke<string[]>("get_sleeping_vms");
+    sleepingVmIds.clear();
+    for (const id of sleepingIds) {
+      if (runningVmIds.has(id)) sleepingVmIds.add(id);
+    }
+  } catch {
+    /* keep empty sleep state if backend has none yet */
+  }
 
   if (import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1") {
     // WHY inject at the asynchronous command boundary: a missing emulator is
@@ -7973,7 +8152,7 @@ async function init() {
         return;
       }
       event.preventDefault();
-      if (storageBusy || document.querySelector(".modal-overlay")) { showToast("Finish the current operation or dismiss its dialog before closing settings.", "info"); return; }
+      if (storageBusy || pdfConverterBusy || document.querySelector(".modal-overlay")) { showToast("Finish the current operation or dismiss its dialog before closing settings.", "info"); return; }
       // Blur fires pending field changes before waiting. Destroy only this settings view,
       // after its saves settle; closing settings must never close or stop the Mac.
       (document.activeElement as HTMLElement | null)?.blur();
@@ -7997,12 +8176,15 @@ async function init() {
     registerSettingsUnlisten(listen("vm-updated", async (event) => {
       if ((event.payload as { id?: string })?.id && (event.payload as { id?: string }).id !== settingsVmId) return;
       const guestToolsWarm = reloadGuestToolsStatus(settingsVmId, false);
+      const machineTypeWarm = refreshMachineTypeStatus(settingsVmId, false);
       vms = await loadVms();
       await loadVmPrefs(settingsVmId);
-      await guestToolsWarm;
+      await Promise.all([guestToolsWarm, machineTypeWarm]);
       if (!settingsClosed) render();
     }));
     registerSettingsUnlisten(listen("vm-samepid-restarted", async (event) => {
+      const restartedId = (event.payload as { id?: string })?.id;
+      if (restartedId) invalidateMachineTypeStatus(restartedId);
       await handleSettingsSamePidRestart(
         event.payload as { id?: string; runId?: number },
         settingsVmId,
@@ -8025,6 +8207,14 @@ async function init() {
         closeAuthorized = true;
         void thisWindow.destroy();
       }
+    }));
+    registerSettingsUnlisten(listen("pdf-converter-changed", () => {
+      void invoke<EmulatorStatus>("check_emulator_status")
+        .then((status) => {
+          engineStatus = status;
+          if (!settingsClosed && settingsSection === "network") render();
+        })
+        .catch(() => {});
     }));
     registerSettingsUnlisten(getCurrentWebview().onDragDropEvent(async (event) => {
       if (event.payload.type === "leave") { highlightVolumeDropRow(null); return; }
@@ -8065,6 +8255,82 @@ async function init() {
     renderInspectorWindow(inspectorVmId, vms.find((v) => v.id === inspectorVmId)?.name || "this Mac");
     return;
   }
+
+  // Library-only global print notification & converter status sync (registered after
+  // Settings/Inspector/AppSettings early returns so auxiliary windows never duplicate toasts
+  // or get overwritten by Library render()).
+  listen("printer-job-saved", (event) => {
+    if (currentView !== "library") return;
+    const payload = event.payload as {
+      path?: string;
+      filename?: string;
+      format?: string;
+      openedInPreview?: boolean;
+    } | null;
+    if (!payload?.filename) return;
+    const isPdf = payload.format === "pdf";
+    const fmt = isPdf ? "PDF" : "PostScript";
+    const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
+    const filePath = payload.path;
+    const actions = filePath
+      ? [
+          ...(isPdf
+            ? [
+                {
+                  label: "Open PDF",
+                  primary: true,
+                  onClick: () => {
+                    void invoke("open_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not open ${payload.filename}: ${err}`, "error"),
+                    );
+                  },
+                },
+                {
+                  label: "Show in Finder",
+                  onClick: () => {
+                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
+                    );
+                  },
+                },
+              ]
+            : [
+                {
+                  label: "Show in Finder",
+                  primary: true,
+                  onClick: () => {
+                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
+                    );
+                  },
+                },
+                ...(engineStatus?.ghostscriptInstallerAvailable &&
+                !engineStatus?.ghostscriptAvailable &&
+                !pdfConverterBusy
+                  ? [
+                      {
+                        label: "Install PDF Converter",
+                        onClick: () => {
+                          void runInstallPdfConverter();
+                        },
+                      },
+                    ]
+                  : []),
+              ]),
+        ]
+      : undefined;
+    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
+      actions,
+      dismissible: Boolean(actions),
+    });
+  });
+  listen("pdf-converter-changed", () => {
+    void invoke<EmulatorStatus>("check_emulator_status")
+      .then((status) => {
+        engineStatus = status;
+      })
+      .catch(() => {});
+  });
 
   // The chooser and assistant are separate windows with their own geometry and state.
   if (!isAssistantWindow && params.get("selected")) selectedVmId = params.get("selected");
@@ -8110,6 +8376,7 @@ async function init() {
   listen("vm-samepid-restarted", async (event) => {
     const payload = event.payload as { id?: string; runId?: number };
     if (payload?.id) {
+      invalidateMachineTypeStatus(payload.id);
       try {
         const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");
         sdl3ResizeSessions.restarted(payload, runs[payload.id]?.runId);
@@ -8135,6 +8402,7 @@ async function init() {
 
   listen<{ id?: string; launchId?: number }>("vm-process-started", (event) => {
     const { id, launchId } = event.payload ?? {};
+    if (id) invalidateMachineTypeStatus(id);
     if (id && typeof launchId === "number") sdl3GuestScreens.begin(id);
     if (id && typeof launchId === "number" && vdeLaunchNoticeFor(id).observe({ launchId, detail: null }) && currentView === "library" && selectedVmId === id) {
       render();
@@ -8150,6 +8418,17 @@ async function init() {
 
   listen<Sdl3ConsoleEventEnvelope>("sdl3-console-event", (event) => {
     void handleSdl3ConsoleEvent(event.payload);
+  });
+
+  listen<{ id?: string; sleeping?: boolean }>("vm-sleep-state", (event) => {
+    const targetId = event.payload?.id;
+    if (!targetId) return;
+    if (event.payload?.sleeping) {
+      sleepingVmIds.add(targetId);
+    } else {
+      sleepingVmIds.delete(targetId);
+    }
+    if (currentView === "library") render();
   });
 
   listen<{ id?: string }>("sdl3-window-frame-changed", (event) => {

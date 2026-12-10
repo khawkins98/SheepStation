@@ -58,11 +58,11 @@ put = re.search(r'static inline void ns_xlate_jit_tlb_put\(unsigned table, uint3
 assert put, 'ns_xlate_jit_tlb_put missing'
 body = put.group(1)
 for needle in ('[(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)]', 'e->base = base;',
-               'e->tag = (ea & 0xfffff000u)', 'e->ftag = ns_xlate_jit_ftag(ea, msr);'):
+               'e->tag = (ea & 0xfffff000u)', 'e->ftag = ns_xlate_jit_ftag(ea, msr, base);'):
     assert needle in body, ('writer lost', needle)
-ftag = re.search(r'static inline uint32_t ns_xlate_jit_ftag\(uint32_t ea, uint32_t msr\)\s*\{\s*'
-                 r'return \(ea & 0xfffff000u\) \| 0xffeu \| \(\(msr >> 14\) & 1u\);\s*\}', hdr)
-assert ftag, 'ftag encoding changed: the emitter comparator (ORR #0xfff, BFXIL #14,#1) must change with it'
+ftag = re.search(r'static inline uint32_t ns_xlate_jit_ftag\(uint32_t ea, uint32_t msr, uint64_t base\)\s*\{\s*'
+                 r'return \(ea & 0xfffff000u\) \| \(base \? 0xffeu : 0xdfeu\) \| \(\(msr >> 14\) & 1u\);\s*\}', hdr)
+assert ftag, 'ftag encoding changed: the emitter comparator must change with it'
 # (b) no other writer: every assignment to an entry field outside the helper, in any source file.
 writers = []
 for path in (src / 'kpx_cpu').rglob('*.cpp'):
@@ -302,6 +302,8 @@ for c in (
     'seq-coalesce/observer-parity',
     'seq-coalesce/stage6-edp-straddle',
     'seq-coalesce/widened-updates-and-alu-gaps',
+    'seq-coalesce/fp-loads-stores',
+    'self-loop/xlate-fault-and-hoist',
 ):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
 rc_sq_off, text_sq_off = run({'NS_JIT_SEQ_SPAN_COALESCE': '0'})
@@ -376,4 +378,94 @@ assert rc_hc_off == 0 and m_hc_off and m_hc_off.group(1) == m_hc_off.group(2) an
 assert hc_off and hc_off.group(1) == '0' and hc_off.group(2) == '0' and hc_off.group(3) == '0' and hc_off.group(4) == '0', (hc_off and hc_off.groups())
 print(f'xlate-fast-hit hot-cold: PASS (default armed=1 sites={hc_on.group(2)} hot={hc_on.group(3)}B '
       f'cold={hc_on.group(4)}B total={fh.group(4)}B slow_stub={hc_on.group(5)} miss_bl={hc_on.group(6)}, =0 armed=0)')
+
+# 11. #15: XLATE fast-hit tightening (packed W12 DR/PR, X13/X14 TLB base hoist, cold EA-wrap)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_FAST_TIGHT': '0'}, '0'), ({'NS_JIT_XLATE_FAST_TIGHT': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-FAST-TIGHT] armed={want} (NS_JIT_XLATE_FAST_TIGHT, #15; {src_word})' in t, (env, t[-2000:])
+    assert f'fast_tight={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+ft_on = re.search(r'\[JIT-XLFH-SELFTEST\] fast_tight armed=(\d+) sites=(\d+) tlb_hoisted=(\d+) wrap_absorbed=(\d+)', fx_text)
+assert ft_on and ft_on.group(1) == '1' and int(ft_on.group(2)) > 0 and int(ft_on.group(3)) > 0 and int(ft_on.group(4)) > 0, (ft_on and ft_on.groups())
+for c in ('fast-tight/ea-wrap-cold', 'fast-tight/tlb-hoist-poison'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_ft_off, text_ft_off = run({'NS_JIT_XLATE_FAST_TIGHT': '0'})
+(out / 'fast-tight-off.log').write_text(text_ft_off)
+m_ft_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_ft_off)
+ft_off = re.search(r'\[JIT-XLFH-SELFTEST\] fast_tight armed=(\d+) sites=(\d+) tlb_hoisted=(\d+) wrap_absorbed=(\d+)', text_ft_off)
+assert rc_ft_off == 0 and m_ft_off and m_ft_off.group(1) == m_ft_off.group(2) and m_ft_off.group(3) == '0', (rc_ft_off, text_ft_off[-2000:])
+assert ft_off and ft_off.group(1) == '0' and ft_off.group(2) == '0' and ft_off.group(3) == '0' and ft_off.group(4) == '0', (ft_off and ft_off.groups())
+for mname, want_fail in (('ea_wrap_cold_drop', 'fast-tight/ea-wrap-cold'), ('tlb_hoist_clobber', 'fast-tight/tlb-hoist-poison')):
+    rc_m, text_m = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': mname})
+    (out / f'mutant-{mname}.log').write_text(text_m)
+    assert f'[JIT-XLFH-SELFTEST] fast_tight_mutant={mname} ' in text_m, (mname, text_m[-2000:])
+    dead_m = died_in(text_m)
+    failed_m = f'[JIT-XLFH-SELFTEST] FAIL case={want_fail}' in text_m and '[JIT-XLFH-SELFTEST] FAIL\n' in text_m
+    assert failed_m or (dead_m == want_fail), (mname, want_fail, rc_m, dead_m, text_m[-2000:])
+    how_m = want_fail if failed_m else f'process died in {dead_m}'
+    print(f'xlate-fast-hit fast-tight mutant {mname}: RED as required ({how_m})')
+print(f'xlate-fast-hit fast-tight: PASS (default armed=1 sites={ft_on.group(2)} tlb_hoisted={ft_on.group(3)} '
+      f'wrap_absorbed={ft_on.group(4)}, =0 armed=0, {m_ft_off.group(1)} cases)')
+
+# 12. #36: single-probe 128-bit lvx/lvxl/stvx/stvxl XLATE fast path (NS_JIT_VEC_XLATE_FAST)
+for env, want in (({}, '1'), ({'NS_JIT_VEC_XLATE_FAST': '0'}, '0'), ({'NS_JIT_VEC_XLATE_FAST': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-VEC-FAST] armed={want} (NS_JIT_VEC_XLATE_FAST, #36; {src_word})' in t, (env, t[-2000:])
+    assert f'vec_fast={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+vf_on = re.search(r'\[JIT-XLFH-SELFTEST\] vec_fast armed=(\d+) lvx=(\d+) stvx=(\d+) probes_saved=(\d+) cold_split=(\d+) refused=(\d+)', fx_text)
+assert vf_on and vf_on.group(1) == '1' and int(vf_on.group(2)) > 0 and int(vf_on.group(3)) > 0 and \
+    int(vf_on.group(4)) == 3 * (int(vf_on.group(2)) + int(vf_on.group(3))) and int(vf_on.group(5)) > 0, (vf_on and vf_on.groups())
+for c in ('vec-fast/lvx-stvx-ra-and-align', 'vec-fast/lve-untouched', 'vec-fast/hot-code-and-mmio-site-pc'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_vf_off, text_vf_off = run({'NS_JIT_VEC_XLATE_FAST': '0'})
+(out / 'vec-fast-off.log').write_text(text_vf_off)
+m_vf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_vf_off)
+vf_off = re.search(r'\[JIT-XLFH-SELFTEST\] vec_fast armed=(\d+) lvx=(\d+) stvx=(\d+) probes_saved=(\d+) cold_split=(\d+) refused=(\d+)', text_vf_off)
+assert rc_vf_off == 0 and m_vf_off and m_vf_off.group(1) == m_vf_off.group(2) and m_vf_off.group(3) == '0', (rc_vf_off, text_vf_off[-2000:])
+assert vf_off and vf_off.group(1) == '0', (vf_off and vf_off.groups())
+print(f'xlate-fast-hit vec-fast: PASS (default armed=1 lvx={vf_on.group(2)} stvx={vf_on.group(3)} '
+      f'probes_saved={vf_on.group(4)} cold_split={vf_on.group(5)}, =0 armed=0, {m_vf_off.group(1)} cases)')
+
+# 13. #36 Item #5: cold XLATE dirty-register flush + deferred update-form rA writeback (NS_JIT_XLATE_COLD_FLUSH)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_COLD_FLUSH': '0'}, '0'), ({'NS_JIT_XLATE_COLD_FLUSH': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-COLD-FLUSH] armed={want} (NS_JIT_XLATE_COLD_FLUSH, #36; {src_word})' in t, (env, t[-2000:])
+    assert f'cold_flush={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+cf_on = re.search(r'\[JIT-XLFH-SELFTEST\] cold_flush armed=(\d+) sites=(\d+) hot_stores_saved=(\d+) cold_stores=(\d+) fallback=(\d+)', fx_text)
+assert cf_on and cf_on.group(1) == '1' and int(cf_on.group(2)) > 0 and int(cf_on.group(3)) > 0 and \
+    int(cf_on.group(4)) > 0 and int(cf_on.group(5)) > 0, (cf_on and cf_on.groups())
+for c in ('cold-flush/dirty-gpr-fpr-vr-slow-exit', 'cold-flush/stvx-dirty-vr-keep',
+          'cold-flush/seq-fp-prealloc-slow-exit', '24reg/d8-d15-abi-and-xlate-miss'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_cf_off, text_cf_off = run({'NS_JIT_XLATE_COLD_FLUSH': '0'})
+(out / 'cold-flush-off.log').write_text(text_cf_off)
+m_cf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_cf_off)
+cf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cold_flush armed=(\d+) sites=(\d+) hot_stores_saved=(\d+) cold_stores=(\d+) fallback=(\d+)', text_cf_off)
+assert rc_cf_off == 0 and m_cf_off and m_cf_off.group(1) == m_cf_off.group(2) and m_cf_off.group(3) == '0', (rc_cf_off, text_cf_off[-2000:])
+assert cf_off and cf_off.group(1) == '0', (cf_off and cf_off.groups())
+for mname, want_fail in (
+    ('cold_flush_drop_slow', 'cold-flush/dirty-gpr-fpr-vr-slow-exit'),
+    ('cold_flush_update_clobber', 'cold-flush/dirty-gpr-fpr-vr-slow-exit'),
+):
+    rc_m, text_m = run({'NS_TEST_JIT_XLATE_FAST_HIT_MUTANT': mname})
+    (out / f'mutant-{mname}.log').write_text(text_m)
+    assert f'[JIT-XLFH-SELFTEST] cold_flush_mutant={mname} ' in text_m, (mname, text_m[-2000:])
+    assert f'[JIT-XLFH-SELFTEST] FAIL case={want_fail}' in text_m and '[JIT-XLFH-SELFTEST] FAIL\n' in text_m, (mname, want_fail, text_m[-2000:])
+    print(f'xlate-fast-hit cold-flush mutant {mname}: RED as required ({want_fail})')
+print(f'xlate-fast-hit cold-flush: PASS (default armed=1 sites={cf_on.group(2)} hot_stores_saved={cf_on.group(3)} '
+      f'cold_stores={cf_on.group(4)} fallback={cf_on.group(5)}, =0 armed=0, {m_cf_off.group(1)} cases)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

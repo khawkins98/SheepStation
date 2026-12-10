@@ -152,7 +152,7 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		raw[PPCR_GPR(24) / 4] = 0x68010000u;
 		raw[PPCR_LR / 4] = 0x68060140u;
 		raw[PPCR_PC / 4] = pc_evict;
-		((ppc_jit_entry_fn)(void *)blk_ev.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_ev.code, regs);
 		check(raw[PPCR_GPR(24) / 4] == 0x68010002u && raw[PPCR_PC / 4] == 0x68060140u, "evict-exec-r24");
 
 		/* Case 3: Cold ra_store(24) defers register promotion until insn_code_end. */
@@ -180,7 +180,7 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		raw[PPCR_GPR(25) / 4] = 0u;
 		raw[PPCR_LR / 4] = 0x68060240u;
 		raw[PPCR_PC / 4] = pc_store;
-		((ppc_jit_entry_fn)(void *)blk_st.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_st.code, regs);
 		check(raw[PPCR_GPR(24) / 4] == 0x68055554u && raw[PPCR_GPR(25) / 4] == 0x68055554u, "cold-store-exec");
 
 		/* Case 4: Cold lmw r20..r31 promotes r24 to a register at insn_code_end; subsequent
@@ -347,7 +347,7 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 			raw[PPCR_GPR(5) / 4] = 800000u;
 			raw[PPCR_LR / 4] = 0x68060880u;
 			raw[PPCR_PC / 4] = pc_reg_a;
-			((ppc_jit_entry_fn)(void *)ra.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
 			if (raw[PPCR_GPR(5) / 4] != 0u) {
 				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] reg loop exit early r5=%u pc=%08x\n",
 				        raw[PPCR_GPR(5) / 4], raw[PPCR_PC / 4]);
@@ -359,7 +359,7 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 			raw[PPCR_GPR(12) / 4] = 500000u;
 			raw[PPCR_LR / 4] = 0x68060980u;
 			raw[PPCR_PC / 4] = pc_mem_a;
-			((ppc_jit_entry_fn)(void *)ma.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ma.code, regs);
 			if (raw[PPCR_GPR(12) / 4] != 0u) {
 				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] mem loop exit early r12=%u pc=%08x\n",
 				        raw[PPCR_GPR(12) / 4], raw[PPCR_PC / 4]);

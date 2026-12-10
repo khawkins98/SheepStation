@@ -215,7 +215,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 4)
+        self.assertEqual(MANIFEST["disc_version"], 5)
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -615,6 +615,7 @@ class Build(unittest.TestCase):
                 "open-start-page",
                 "set-time-zone",
                 "setup-guest-tools",
+                "setup-printer",
                 "shared-folder-helper",
                 "system-preset",
             ],
@@ -623,6 +624,7 @@ class Build(unittest.TestCase):
             "secure-web-certificate": 1,
             "classic-web-starter": 2,
             "set-time-zone": 1,
+            "sheepstation-printer": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
             "desktop-setup": 1,
@@ -658,6 +660,12 @@ class Build(unittest.TestCase):
         self.assertIn(("System Preset", "Read Me"), files)
         self.assertNotIn(b"\n", files[("System Preset", "Read Me")])
         self.assertIn(b"ITEM|20|1|run|set-time-zone|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|25|1|run|sheepstation-printer|", files[("Guest Tools Index",)])
+        self.assertIn(("SheepStation Printer", "Setup Printer"), files)
+        self.assertIn(("SheepStation Printer", "SheepStation PDF"), files)
+        self.assertIn(b"*ColorDevice: True", files[("SheepStation Printer", "SheepStation PDF")])
+        self.assertIn(("SheepStation Printer", "Read Me"), files)
+        self.assertNotIn(b"\n", files[("SheepStation Printer", "Read Me")])
         self.assertIn(b"ITEM|30|1|interactive|network-check|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|45|0|interactive|desktop-setup|", files[("Guest Tools Index",)])

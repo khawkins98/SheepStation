@@ -4,7 +4,7 @@
 Runs the private NS_TEST_JIT_CONTENT_REUSE fixture under NS_JIT_CONTENT_REUSE=0
 (control/rollback), =1 (treatment) and =shadow (comparator), in both invalidation
 walks, and checks the default (unset -> on since 2026-10-25), the observer refusal
-and malformed-value rules, and the coupled block-pool default (262144 when reuse is
+and malformed-value rules, and the coupled block-pool default (524288 when reuse is
 effectively on, 131072 when off, explicit NS_JIT_BLOCK_POOL always wins). No guest,
 ROM or media; no speed claim.
 """
@@ -26,7 +26,7 @@ base = dict(NS_TEST_HEX='60000000', NS_TEST_DUMP='1', NS_TEST_JIT='1', NS_TEST_J
 clean = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
 clean['HOME'] = str(home)
 cases = []
-CASES = ('positive', 'bytes', 'occupancy', 'generation', 'mmio', 'context', 'retarget')
+CASES = ('positive', 'bytes', 'occupancy', 'generation', 'mmio', 'context', 'retarget', 'xlate-s1')
 
 
 def run(name, extra, effective, pool=None, pool_source=None):
@@ -47,7 +47,7 @@ def run(name, extra, effective, pool=None, pool_source=None):
     pr = re.search(r'/ \d+ pool \(effective (\d+) source=(\S+) content_reuse=(\S+)\)', text)
     assert pr, (name, 'pool receipt')
     assert pr[3] == effective, (name, 'pool receipt reuse', pr[3])
-    want_pool = pool if pool is not None else (131072 if effective == '0' else 262144)
+    want_pool = pool if pool is not None else (131072 if effective == '0' else 524288)
     want_src = pool_source or ('default' if effective == '0' else 'default-reuse')
     assert (int(pr[1]), pr[2]) == (want_pool, want_src), (name, 'pool', pr[1], pr[2], want_pool, want_src)
     m = re.search(r'case=positive cycles=(\d+) hits=(\d+) shadow_match=(\d+) PASS', text)
@@ -85,7 +85,8 @@ run('pool-explicit-reuse-off', {'NS_JIT_CONTENT_REUSE': '0', 'NS_JIT_BLOCK_POOL'
 run('pool-invalid-falls-back', {'NS_JIT_BLOCK_POOL': 'x'}, '1')
 for key, value in (('NS_JIT_PROFILE', str(out / 'profile')), ('NS_JIT_FATAL_MAP', '1'),
                    ('NS_JIT_PHASE_LEDGER', '1'), ('NS_JIT_INVALIDATION_SHADOW_AUDIT', '1'),
-                   ('NS_JIT_DUMP_ARM64', '0x10300000'), ('NS_JIT_CHAIN_WATCH', '0x10300100')):
+                   ('NS_JIT_DUMP_ARM64', '0x10300000'), ('NS_JIT_CHAIN_WATCH', '0x10300100'),
+                   ('NS_JIT_COMPILE_CENSUS', '1')):
     for mode in (None, '1', 'shadow'):
         extra = {key: value} if mode is None else {'NS_JIT_CONTENT_REUSE': mode, key: value}
         if key == 'NS_JIT_INVALIDATION_SHADOW_AUDIT':

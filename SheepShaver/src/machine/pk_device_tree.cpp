@@ -206,6 +206,74 @@ bool pk_dt_emit_packed(const std::vector<PkDtNode> &tree, uint8_t *out, size_t c
 	return true;
 }
 
+void pk_dt_build_base_tree(std::vector<PkDtNode> &tree, bool is_laptop)
+{
+	const size_t root = pk_dt_node(tree, 0);
+	pk_dt_str(tree, root, "name", "device-tree", "OF root convention (OF-CI root)");
+	if (is_laptop) {
+		static const char kCompat[] = "PowerBook3,2\0MacRISC2\0MacRISC\0Power Macintosh";
+		pk_dt_str(tree, root, "model", "PowerBook3,2", "product OF-CI root model");
+		pk_dt_prop(tree, root, "compatible", kCompat, sizeof kCompat, "product OF-CI root compatible");
+	} else {
+		static const char kCompat[] = "PowerMac3,1\0MacRISC2\0MacRISC\0Power Macintosh";
+		pk_dt_str(tree, root, "model", "PowerMac3,1", "product OF-CI root model");
+		pk_dt_prop(tree, root, "compatible", kCompat, sizeof kCompat, "product OF-CI root compatible");
+	}
+	pk_dt_cell(tree, root, "#address-cells", 1, "OF convention; product OF-CI root");
+	pk_dt_cell(tree, root, "#size-cells", 1, "OF convention; importer reads it before descending");
+
+	const size_t macio = pk_dt_node(tree, root);
+	pk_dt_str(tree, macio, "name", "mac-io", "product OF-CI mac-io");
+	pk_dt_str(tree, macio, "device_type", "mac-io", "product OF-CI mac-io");
+	pk_dt_str(tree, macio, "compatible", "Keylargo", "product OF-CI mac-io");
+	pk_dt_cell(tree, macio, "AAPL,address", 0xf3000000u, "product OF-CI MACIO_ADDR (#324/#338)");
+
+	if (is_laptop) {
+		const size_t pmu = pk_dt_node(tree, macio);
+		pk_dt_str(tree, pmu, "name", "via-pmu", "product OF-CI via-pmu");
+		pk_dt_str(tree, pmu, "device_type", "via-pmu", "product OF-CI via-pmu");
+		pk_dt_str(tree, pmu, "compatible", "pmu", "product OF-CI via-pmu compatible");
+
+		const size_t rtc = pk_dt_node(tree, pmu);
+		pk_dt_str(tree, rtc, "name", "rtc", "product OF-CI via-pmu rtc");
+		pk_dt_str(tree, rtc, "device_type", "rtc", "product OF-CI via-pmu rtc");
+		pk_dt_str(tree, rtc, "compatible", "rtc", "product OF-CI via-pmu rtc");
+
+		const size_t pmgt = pk_dt_node(tree, pmu);
+		pk_dt_str(tree, pmgt, "name", "power-mgt", "product OF-CI power-mgt");
+		pk_dt_str(tree, pmgt, "device_type", "power-mgt", "product OF-CI power-mgt");
+		pk_dt_str(tree, pmgt, "compatible", "via-pmu-99", "product OF-CI via-pmu-99");
+
+		const size_t batt = pk_dt_node(tree, macio);
+		pk_dt_str(tree, batt, "name", "battery", "product OF-CI battery");
+		pk_dt_str(tree, batt, "device_type", "battery", "product OF-CI battery");
+
+		const size_t bl = pk_dt_node(tree, macio);
+		pk_dt_str(tree, bl, "name", "backlight", "product OF-CI backlight");
+		pk_dt_str(tree, bl, "device_type", "backlight", "product OF-CI backlight");
+		pk_dt_str(tree, bl, "backlight-control", "pmu", "product OF-CI backlight control");
+	} else {
+		const size_t cuda = pk_dt_node(tree, macio);
+		pk_dt_str(tree, cuda, "name", "via-cuda", "product OF-CI via-cuda");
+		pk_dt_str(tree, cuda, "device_type", "via-cuda", "product OF-CI via-cuda (Parcelfile key b)");
+		pk_dt_str(tree, cuda, "compatible", "cuda", "product OF-CI via-cuda (Parcelfile key a)");
+	}
+
+	const size_t disk = pk_dt_node(tree, macio);
+	pk_dt_str(tree, disk, "name", "disk", "product OF-CI boot-volume block node disk@1 name");
+	pk_dt_str(tree, disk, "device_type", "block", "product OF-CI boot-volume block node device_type");
+	pk_dt_cell(tree, disk, "reg", 0, "REASON: StartLib +0x4bb0 unit compare for bootpath @0");
+
+	static const char *const kOfStd[] = { "chosen", "options", "aliases", "openprom" };
+	for (size_t i = 0; i < sizeof kOfStd / sizeof kOfStd[0]; i++) {
+		const size_t n = pk_dt_node(tree, root);
+		pk_dt_str(tree, n, "name", kOfStd[i], "OF standard node (product OF-CI has it); StartLib reads it");
+		if (i == 0)
+			pk_dt_str(tree, n, "bootpath", "/mac-io/disk@0:0",
+			          "product /chosen bootpath form (C arm log); terminal = PK-7 disk node");
+	}
+}
+
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 
 /*
@@ -320,41 +388,9 @@ static bool pk_dt_parcel_pass(std::vector<PkDtNode> &tree, size_t root,
 bool PkBuildDeviceTree(uint32_t hwinfo, PkDtForgeFn forge_fn)
 {
 	std::vector<PkDtNode> tree;
-	const size_t root = pk_dt_node(tree, 0);
-	static const char kCompat[] = "PowerMac3,1\0MacRISC2\0MacRISC\0Power Macintosh";
-	pk_dt_str(tree, root, "name", "device-tree", "OF root convention (OF-CI root)");
-	pk_dt_str(tree, root, "model", "PowerMac3,1", "product OF-CI root model");
-	pk_dt_prop(tree, root, "compatible", kCompat, sizeof kCompat, "product OF-CI root compatible");
-	pk_dt_cell(tree, root, "#address-cells", 1, "OF convention; product OF-CI root");
-	pk_dt_cell(tree, root, "#size-cells", 1, "OF convention; importer reads it before descending");
-
-	const size_t macio = pk_dt_node(tree, root);
-	pk_dt_str(tree, macio, "name", "mac-io", "product OF-CI mac-io");
-	pk_dt_str(tree, macio, "device_type", "mac-io", "product OF-CI mac-io");
-	pk_dt_str(tree, macio, "compatible", "Keylargo", "product OF-CI mac-io");
-	/* PK-5 run1: System-loaded fragment searches for name == "mac-io" and reads
-	 * its 4-byte "AAPL,address" (0xF3000000 = mac-io latch region). */
-	pk_dt_cell(tree, macio, "AAPL,address", 0xf3000000u, "product OF-CI MACIO_ADDR (#324/#338)");
-
-	const size_t cuda = pk_dt_node(tree, macio);
-	pk_dt_str(tree, cuda, "name", "via-cuda", "product OF-CI via-cuda");
-	pk_dt_str(tree, cuda, "device_type", "via-cuda", "product OF-CI via-cuda (Parcelfile key b)");
-	pk_dt_str(tree, cuda, "compatible", "cuda", "product OF-CI via-cuda (Parcelfile key a)");
-
-	/* PK-7: the .Disk HLE's boot drive node for StartLib GetStartupDevice. */
-	const size_t disk = pk_dt_node(tree, macio);
-	pk_dt_str(tree, disk, "name", "disk", "product OF-CI boot-volume block node disk@1 name");
-	pk_dt_str(tree, disk, "device_type", "block", "product OF-CI boot-volume block node device_type");
-	pk_dt_cell(tree, disk, "reg", 0, "REASON: StartLib +0x4bb0 unit compare for bootpath @0");
-
-	static const char *const kOfStd[] = { "chosen", "options", "aliases", "openprom" };
-	for (size_t i = 0; i < sizeof kOfStd / sizeof kOfStd[0]; i++) {
-		const size_t n = pk_dt_node(tree, root);
-		pk_dt_str(tree, n, "name", kOfStd[i], "OF standard node (product OF-CI has it); StartLib reads it");
-		if (i == 0)
-			pk_dt_str(tree, n, "bootpath", "/mac-io/disk@0:0",
-			          "product /chosen bootpath form (C arm log); terminal = PK-7 disk node");
-	}
+	const bool is_laptop = (CurrentMachineFormFactor() == MACHINE_FORM_LAPTOP);
+	pk_dt_build_base_tree(tree, is_laptop);
+	const size_t root = 0;
 
 	{
 		static const uint8_t kSheepVideoNdrv[] = {

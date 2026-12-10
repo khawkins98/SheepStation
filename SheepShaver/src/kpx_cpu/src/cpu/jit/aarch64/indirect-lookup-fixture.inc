@@ -197,6 +197,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 		const uint64_t saved_epoch = g_guest_tlb_fetch_epoch;
 		const bool saved_front = jit_bc_front_enabled;
 		const int saved_ir0 = s_ilk_ram_ir0_enabled, saved_ir0_rom = s_ilk_ram_ir0_rom_preset;
+		const bool ram_flat = jit_indirect_lookup_ram_flat_enabled();
 		const uint32_t saved_s1_low = ns_s1_low_armed;
 		const uint32_t IR = 0x20u, PR = 0x4000u;
 		const uint32_t TR = base + 0x00320000u, W2 = TR + 0x100u, PB = base + 0x00340000u;
@@ -282,7 +283,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			raw[PPCR_MSR / 4] = msr;
 			raw[PPCR_LR / 4] = target; raw[PPCR_CTR / 4] = 0x9abcdef0u;
 			raw[PPCR_SPCFLAGS / 4] = flags;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 			return (r4 == inc && npc == target + 0x100u) ? 1 : (r4 == 0 && npc == target) ? 0 : -1;
@@ -468,9 +469,9 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				(void)jit_bc_lookup(TR);   /* the hash walk re-remembers TR in its slot */
 				rok = rok && expect_hit("alias-restored", 0, IR);
 			}
-			if (rok) {   /* icbi: range invalidation nulls code in place, chain_code stays */
+			if (rok) {   /* icbi: range invalidation nulls code in place (and clears flat slot) */
 				ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
-				rok = expect_miss("icbi", 0, IR, JIT_ILK_RAM_MISS_CODE);
+				rok = expect_miss("icbi", 0, IR, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_CODE);
 				put(TR, 0x38840003u);
 				begin("icbi-recompile");
 				rok = rok && rcheck(kcompile(TR, KT, TR, tgt), "recompile");
@@ -494,25 +495,32 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			rok = rok && rcheck(e != NULL && e->code && e->chain_code && e->complete && e->xl_key == KT, "entry");
 			if (rok) {   /* white-box entry states (incomplete with a live chain entry is forged) */
 				e->complete = false;
-				rok = expect_miss("forged-incomplete", 0, IR, JIT_ILK_RAM_MISS_INCOMPLETE);
+				jit_bc_front_remember(e);
+				rok = expect_miss("forged-incomplete", 0, IR, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_INCOMPLETE);
 				e->complete = true;
 				uint32_t *ch = e->chain_code;
 				e->chain_code = NULL;
+				jit_bc_front_remember(e);
 				rok = rok && expect_miss("chain-null", 0, IR, JIT_ILK_RAM_MISS_CHAIN);
 				e->chain_code = ch;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(TR)];
+				const uint32_t fidx_tr = jit_bc_front_index(TR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_tr];
 				*slot = NULL;
+				s_jit_bc_front_flat_block.slot[fidx_tr] = { 0u, 0u, NULL };
 				rok = rok && expect_miss("front-empty", 0, IR, JIT_ILK_RAM_MISS_FRONT_EMPTY);
-				*slot = e;
+				jit_bc_front_remember(e);
 				rok = rok && expect_hit("states-restored", 0, IR);
 			}
 			if (rok) {   /* forged: a class-2 memo answer and a front entry for a non-RAM PC (the real
 				         * memo stores class 2 only for ram_pc, so only not_ram refuses this state) */
 				jit_bc_entry fake = *e;
 				fake.pc = NR;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(NR)];
+				const uint32_t fidx_nr = jit_bc_front_index(NR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_nr];
 				jit_bc_entry *const saved_slot = *slot;
+				const jit_bc_front_flat_entry saved_flat = s_jit_bc_front_flat_block.slot[fidx_nr];
 				*slot = &fake;
+				s_jit_bc_front_flat_block.slot[fidx_nr] = { fake.pc, fake.xl_key, fake.chain_code };
 				set_memo(memo_nr, (NR & 0xfffff000u) | 1u, KT, g_guest_tlb_fetch_epoch, 2u);
 				begin("forged-not-ram");
 				const RC a = rsnap();
@@ -520,6 +528,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				rok = rcheck(out == 0, "miss") && rcheck(rmoved(a, JIT_ILK_RAM_MISS_NOT_RAM), "counted");
 				end();
 				*slot = saved_slot;
+				s_jit_bc_front_flat_block.slot[fidx_nr] = saved_flat;
 				memcpy(memo_nr, saved_memo_nr, sizeof saved_memo_nr);
 			}
 			/* ---- #3218 the IR=0 arm: TR's block recompiled under the IR=0 key and entered at
@@ -560,9 +569,9 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			}
 			/* an IR=0 block entered at IR=1: the memo answers key page | 1, the block holds page | 0 */
 			rok = rok && expect_miss("ir0-block-at-ir1", 0, IR, JIT_ILK_RAM_MISS_FRONT_KEY);
-			if (rok) {   /* icbi nulls code in place: miss, then the recompiled body runs */
+			if (rok) {   /* icbi nulls code in place (and clears flat slot): miss, then recompiled body runs */
 				ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
-				rok = expect_miss("ir0-icbi", 0, 0, JIT_ILK_RAM_MISS_IR0_CODE);
+				rok = expect_miss("ir0-icbi", 0, 0, ram_flat ? JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY : JIT_ILK_RAM_MISS_IR0_CODE);
 				put(TR, 0x38840003u);
 				begin("ir0-icbi-recompile");
 				rok = rok && rcheck(kcompile(TR, K0, TR, tgt), "recompile");
@@ -596,16 +605,20 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			rok = rok && rcheck(e0 != NULL && e0->code && e0->chain_code && e0->complete && e0->xl_key == K0, "ir0-entry");
 			if (rok) {   /* white-box entry states */
 				e0->complete = false;
-				rok = expect_miss("ir0-forged-incomplete", 0, 0, JIT_ILK_RAM_MISS_IR0_INCOMPLETE);
+				jit_bc_front_remember(e0);
+				rok = expect_miss("ir0-forged-incomplete", 0, 0, ram_flat ? JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY : JIT_ILK_RAM_MISS_IR0_INCOMPLETE);
 				e0->complete = true;
 				uint32_t *ch = e0->chain_code;
 				e0->chain_code = NULL;
+				jit_bc_front_remember(e0);
 				rok = rok && expect_miss("ir0-chain-null", 0, 0, JIT_ILK_RAM_MISS_IR0_CHAIN);
 				e0->chain_code = ch;
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(TR)];
+				const uint32_t fidx_tr0 = jit_bc_front_index(TR);
+				jit_bc_entry **slot = &jit_bc_front[fidx_tr0];
 				*slot = NULL;
+				s_jit_bc_front_flat_block.slot[fidx_tr0] = { 0u, 0u, NULL };
 				rok = rok && expect_miss("ir0-front-empty", 0, 0, JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY);
-				*slot = e0;
+				jit_bc_front_remember(e0);
 				rok = rok && expect_hit("ir0-states-restored", 0, 0);
 			}
 			/* forged front entries (a copy of TR's live IR=0 entry, keyed for the forged PC) where the
@@ -617,15 +630,19 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				jit_bc_entry fake = *e0;
 				fake.pc = at;
 				fake.xl_key = ns_xl_ir0_key(at);
-				jit_bc_entry **slot = &jit_bc_front[jit_bc_front_index(at)];
+				const uint32_t fidx_at = jit_bc_front_index(at);
+				jit_bc_entry **slot = &jit_bc_front[fidx_at];
 				jit_bc_entry *const saved_slot = *slot;
+				const jit_bc_front_flat_entry saved_flat = s_jit_bc_front_flat_block.slot[fidx_at];
 				*slot = &fake;
+				s_jit_bc_front_flat_block.slot[fidx_at] = { fake.pc, fake.xl_key, fake.chain_code };
 				begin(c);
 				const RC a = rsnap();
 				const int out = rrun(src, at, 0, 0);
 				const bool r = rcheck(out == 0, "miss") && rcheck(rmoved(a, reason), "counted");
 				end();
 				*slot = saved_slot;
+				s_jit_bc_front_flat_block.slot[fidx_at] = saved_flat;
 				return r;
 			};
 			if (rok) {
@@ -829,7 +846,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				const size_t off_words = src.code_size / 4u;
 				const RC c = rsnap();
 				rok = rok && rcheck(rrun(src, TR, 0, IR) == 0, "miss") && rcheck(rmoved(c, -2), "no-ram-counter");
-				((ppc_jit_entry_fn)(void *)tgt.code)(regs);   /* the dispatcher's next block */
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);   /* the dispatcher's next block */
 				bool same = memcmp(hit_regs, raw, sizeof hit_regs) == 0;
 				if (!same)
 					for (unsigned w = 0; w < PPCR_SPCFLAGS / 4; ++w)
@@ -945,7 +962,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					const uint64_t dl_m = ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT] - l0;
 					const uint64_t t1 = ns_icount_state()->total;
 					const uint64_t l1 = ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT];
-					if (rok) ((ppc_jit_entry_fn)(void *)tgt.code)(regs);
+					if (rok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);
 					d_tgt = ns_icount_state()->total - t1;
 					const uint64_t dl_t = ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT] - l1;
 					rok = rok && rcheck(out == 0, "miss") &&
@@ -1009,7 +1026,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					raw[PPCR_MSR / 4] = msr;
 					raw[PPCR_LR / 4] = 0x12345678u; raw[PPCR_CTR / 4] = target;
 					raw[PPCR_SPCFLAGS / 4] = flags;
-					((ppc_jit_entry_fn)(void *)b.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 					return (r4 == inc && npc == (target & ~3u) + 0x100u) ? 1
@@ -1047,7 +1064,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_CR / 4] = CR0_EQ;
 					raw[PPCR_MSR / 4] = IR; raw[PPCR_LR / 4] = 0x12345678u;
 					raw[PPCR_CTR / 4] = TR | 1u; raw[PPCR_SPCFLAGS / 4] = 0;
-					((ppc_jit_entry_fn)(void *)src.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					const RC b = rsnap();
 					uint64_t moved = (b.hits - a.hits) + (b.hits_ir0 - a.hits_ir0) + (b.rom_hits - a.rom_hits);
@@ -1076,7 +1093,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					ppc_jit_aarch64_invalidate_range(TR, TR + 4u);
 					const RC a4 = rsnap();
 					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "icbi-miss") &&
-					      bc_check(rmoved(a4, JIT_ILK_RAM_MISS_CODE), "icbi-counted");
+					      bc_check(rmoved(a4, ram_flat ? JIT_ILK_RAM_MISS_FRONT_EMPTY : JIT_ILK_RAM_MISS_CODE), "icbi-counted");
 					rok = rok && bc_check(kcompile(TR, KT, TR, tgt), "recompile-after-icbi");
 					bc_end();
 				}
@@ -1112,7 +1129,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					const RC a = rsnap();
 					rok = rok && bc_check(bc_run(src, TR, 0, IR) == 0, "miss-off") &&
 					      bc_check(rmoved(a, -2), "no-ram-counter");
-					((ppc_jit_entry_fn)(void *)tgt.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);
 					rok = rok && bc_check(memcmp(bc_hit_regs, raw, sizeof bc_hit_regs) == 0,
 					                      "hit-equals-old-exit-then-dispatch");
 					s_ilk_ram_bcctr_enabled = 1;
@@ -1144,6 +1161,136 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					bc_end();
 				}
 				if (rok) fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] ram-target bcctr form=%s PASS\n", bf->name);
+			}
+		}
+		if (rok && !ram_only) {
+			/* #36 Item 10.7: ROM/RAM -> 68k DR Arena ([0x68000000, 0x68100000)) fallback inside
+			 * s_ilk_ram_stub.  Verifies entry->code ABI tail-call (pinned r24 preload + RMEMBASE),
+			 * negative controls (flags, flush, mask, VM shadow, emu_base==0, invalidation), icount
+			 * parity, and NS_JIT_JUMP_CACHE_ARENA_CROSS=0 rollback. */
+			const uint32_t AB = 0x68000000u, ASZ = 0x00100000u;
+			uint8_t *const want = (uint8_t *)(uintptr_t)((uint64_t)NATMEM_OFFSET + AB);
+			void *amap = mmap(want, ASZ, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+			if (amap != (void *)want) {
+				if (amap != MAP_FAILED) munmap(amap, ASZ);
+				fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] FAIL reason=arena-cross-mmap\n");
+				rok = false;
+			} else {
+				uint8_t *const abuf = (uint8_t *)amap;
+				const uint32_t TA = AB + 0x00060100u, WA = TA + 0x100u;
+				auto aput = [&](uint32_t at, uint32_t word) {
+					uint8_t *p = abuf + (at - AB);
+					p[0] = word >> 24; p[1] = word >> 16; p[2] = word >> 8; p[3] = word;
+				};
+				const uint64_t saved_emu = ns_m18_natmem_emu_base;
+				const uint32_t saved_shadow = ns_m18_vm_shadow_active_flag;
+				const int saved_arena_en = s_ilk_arena_enabled;
+				const int saved_arena_cross = s_ilk_arena_cross_enabled;
+				const uint32_t saved_r24 = raw[PPCR_GPR(24) / 4];
+				ns_m18_natmem_emu_base = (uint64_t)NATMEM_OFFSET;
+				ns_m18_vm_shadow_active_flag = 0;
+				s_ilk_arena_enabled = 1;
+				s_ilk_arena_cross_enabled = 1;
+				s_ilk_ram_bcctr_enabled = 1;
+				/* Arena target TA: addi r4,r4,1 ; addi r24,r24,2 ; b WA (verifies entry->code
+				 * ABI preload of pinned W21=r24 and full frame unwind via tail-call tramp). */
+				aput(TA, 0x38840001u); aput(TA + 4u, 0x3b180002u); aput(TA + 8u, branch(TA + 8u, WA));
+				struct AForm { const char *name; uint32_t op; bool rom_src; bool ctr; bool lk; };
+				const AForm aforms[] = {
+					{ "ram-blr",   0x4e800020u, false, false, false },
+					{ "rom-blr",   0x4e800020u, true,  false, false },
+					{ "rom-bctrl", 0x4e800421u, true,  true,  true  },
+				};
+				for (const AForm &af : aforms) {
+					if (!rok) break;
+					const uint32_t S = af.rom_src ? S_ROM : S_RAM;
+					ppc_jit_aarch64_flush();
+					put(S, af.op);
+					ppc_jit_block src = {}, atgt = {};
+					rok = rok && require(compile(TA, atgt), "arena-cross-compile-tgt") &&
+					      require(af.rom_src ? compile(S, src) : kcompile(S, (S & 0xfffff000u) | 1u, S, src), "arena-cross-compile-src") &&
+					      require(s_ilk_ram_arena_cross_laid, "arena-cross-laid");
+					auto arun = [&](uint32_t target, uint32_t flags) -> int {
+						raw[PPCR_GPR(4) / 4] = 0;
+						raw[PPCR_GPR(24) / 4] = 0x50012e72u;
+						raw[PPCR_PC / 4] = S;
+						raw[PPCR_CR / 4] = CR0_EQ;
+						raw[PPCR_MSR / 4] = IR;
+						raw[PPCR_LR / 4] = af.ctr ? 0x12345678u : target;
+						raw[PPCR_CTR / 4] = af.ctr ? target : 0x87654321u;
+						raw[PPCR_SPCFLAGS / 4] = flags;
+						ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
+						raw[PPCR_SPCFLAGS / 4] = saved_flags;
+						if (raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_GPR(24) / 4] == 0x50012e74u &&
+						    raw[PPCR_PC / 4] == WA)
+							return 1;
+						if (raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_GPR(24) / 4] == 0x50012e72u &&
+						    raw[PPCR_PC / 4] == target)
+							return 0;
+						return -1;
+					};
+					/* 1. positive hit */
+					const uint64_t ha0 = s_ilk_ram_hits_arena;
+					rok = rok && require(arun(TA, 0) == 1, "arena-cross-hit") &&
+					      require(s_ilk_ram_hits_arena == ha0 + 1, "arena-cross-hit-counted") &&
+					      require(raw[PPCR_LR / 4] == (af.lk ? S + 4u : (af.ctr ? 0x12345678u : TA)), "arena-cross-lr");
+					uint32_t hit_regs[PPCR_SPCFLAGS / 4];
+					memcpy(hit_regs, raw, sizeof hit_regs);
+					/* 2. flags (bit 0 -> miss_flags; bit 11 -> miss_flush) */
+					const RC f0 = rsnap();
+					rok = rok && require(arun(TA, 1u) == 0 && rmoved(f0, JIT_ILK_RAM_MISS_FLAGS), "arena-cross-flags");
+					const RC f1 = rsnap();
+					rok = rok && require(arun(TA, 1u << 11) == 0 && rmoved(f1, JIT_ILK_RAM_MISS_FLUSH), "arena-cross-flush");
+					/* 3. observer mask */
+					ns_dispatch_observe_arm(1ull << 31);
+					const RC m0 = rsnap();
+					rok = rok && require(arun(TA, 0) == 0 && rmoved(m0, JIT_ILK_RAM_MISS_MASK), "arena-cross-mask");
+					*mask = 0;
+					/* 4. VM shadow active -> miss_not_ram */
+					ns_m18_vm_shadow_active_flag = 1;
+					const RC v0 = rsnap();
+					rok = rok && require(arun(TA, 0) == 0 && rmoved(v0, JIT_ILK_RAM_MISS_NOT_RAM), "arena-cross-vm-shadow");
+					ns_m18_vm_shadow_active_flag = 0;
+					/* 5. emu_base == 0 -> miss_not_ram */
+					ns_m18_natmem_emu_base = 0;
+					const RC e0 = rsnap();
+					rok = rok && require(arun(TA, 0) == 0 && rmoved(e0, JIT_ILK_RAM_MISS_NOT_RAM), "arena-cross-no-emu");
+					ns_m18_natmem_emu_base = (uint64_t)NATMEM_OFFSET;
+					/* 6. invalidated target -> miss_not_ram */
+					jit_bc_invalidate_pc(TA);
+					const RC i0 = rsnap();
+					rok = rok && require(arun(TA, 0) == 0 && rmoved(i0, JIT_ILK_RAM_MISS_NOT_RAM), "arena-cross-inval");
+					/* 7. rollback switch off -> miss_not_ram, differential match with ABI dispatch */
+					s_ilk_arena_cross_enabled = 0;
+					ppc_jit_aarch64_flush();
+					rok = rok && require(compile(TA, atgt), "arena-cross-off-tgt") &&
+					      require(af.rom_src ? compile(S, src) : kcompile(S, (S & 0xfffff000u) | 1u, S, src), "arena-cross-off-src") &&
+					      require(!s_ilk_ram_arena_cross_laid, "arena-cross-off-unlaid");
+					const RC o0 = rsnap();
+					rok = rok && require(arun(TA, 0) == 0 && rmoved(o0, JIT_ILK_RAM_MISS_NOT_RAM), "arena-cross-off-miss");
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)atgt.code, regs);
+					rok = rok && require(memcmp(hit_regs, raw, sizeof hit_regs) == 0, "arena-cross-diff-eq");
+					s_ilk_arena_cross_enabled = 1;
+					/* 8. icount parity (when NS_ICOUNT_EXACT=1) */
+					if (rok && ns_icount_armed()) {
+						ppc_jit_aarch64_flush();
+						put(S, 0x60000000u); put(S + 4u, 0x60000000u); put(S + 8u, af.op);
+						rok = rok && require(compile(TA, atgt), "arena-cross-ic-tgt") &&
+						      require(af.rom_src ? compile(S, src) : kcompile(S, (S & 0xfffff000u) | 1u, S, src), "arena-cross-ic-src");
+						const uint64_t t0 = ns_icount_state()->total;
+						rok = rok && require(arun(TA, 0) == 1, "arena-cross-ic-hit");
+						const uint64_t dt = ns_icount_state()->total - t0;
+						rok = rok && require(dt == 6u, "arena-cross-ic-charge");
+						put(S, af.op); put(S + 4u, 0u); put(S + 8u, 0u);
+					}
+				}
+				raw[PPCR_GPR(24) / 4] = saved_r24;
+				s_ilk_arena_cross_enabled = saved_arena_cross;
+				s_ilk_arena_enabled = saved_arena_en;
+				ns_m18_vm_shadow_active_flag = saved_shadow;
+				ns_m18_natmem_emu_base = saved_emu;
+				munmap(amap, ASZ);
+				if (rok) fprintf(stderr, "[JIT-ILOOKUP-SELFTEST] arena-cross PASS\n");
 			}
 		}
 		s_ilk_ram_bcctr_enabled = saved_bcctr;
@@ -1240,7 +1387,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 					raw[PPCR_LR / 4] = rf.ctr ? 0x12345678u : T;
 					raw[PPCR_CTR / 4] = rf.ctr ? T : 0x9abcdef0u;
 					raw[PPCR_SPCFLAGS / 4] = 0;
-					((ppc_jit_entry_fn)(void *)src.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					hit = raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W;
 					built = hit || (raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == T);
@@ -1340,7 +1487,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			raw[PPCR_LR / 4] = x.ctr ? 0x12345678u : target;
 			raw[PPCR_CTR / 4] = x.ctr ? target : x.dnz ? 5u : 0x9abcdef0u;
 			raw[PPCR_SPCFLAGS / 4] = flags;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 			return (r4 == 1 && npc == W) ? 1 : (r4 == 0 && npc == target) ? 0 : -1;
@@ -1434,7 +1581,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 				}
 				if (arm == LIFT_OFF && ok && have_hit_regs) {
 					/* today's exit, then the dispatcher's next block: same register file as the hit */
-					((ppc_jit_entry_fn)(void *)tgt.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);
 					bool same = memcmp(hit_regs, raw, sizeof hit_regs) == 0;
 					if (!same)
 						for (unsigned w = 0; w < PPCR_SPCFLAGS / 4; ++w)
@@ -1497,7 +1644,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 			raw[PPCR_LR / 4] = f.ctr ? 0x12345678u : target;
 			raw[PPCR_CTR / 4] = f.ctr ? target : f.dnz ? (taken ? 5u : 1u) : 0x9abcdef0u;
 			raw[PPCR_SPCFLAGS / 4] = flags;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			const uint32_t r4 = raw[PPCR_GPR(4) / 4], pc = raw[PPCR_PC / 4];
 			if (r4 == 1 && pc == W) return HIT;
@@ -1715,7 +1862,7 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_reg
 		 * cannot reach: real ROM-target hits against the old exit, every word (GPRs, CR, XER,
 		 * LR, CTR, PC, FPRs). */
 		{
-			((ppc_jit_entry_fn)(void *)tgt.code)(regs);   /* the dispatcher's next block */
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);   /* the dispatcher's next block */
 			bool same = memcmp(hit_regs, raw, sizeof hit_regs) == 0;
 			if (!same)
 				for (unsigned w = 0; w < PPCR_SPCFLAGS / 4; ++w)

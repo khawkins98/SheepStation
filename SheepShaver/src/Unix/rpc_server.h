@@ -25,6 +25,7 @@ void ns_rpc_emit_files_dropped(const char *const *paths, size_t count);
 void ns_rpc_emit_focus_changed(bool focused);
 void ns_rpc_emit_menu_action(const char *action);
 bool ns_rpc_emit_guest_menu_action(const char *action);
+void ns_rpc_emit_sleep_state(bool sleeping);
 
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size);
 int ns_runtime_optical_eject(char *status, size_t status_size);

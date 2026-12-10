@@ -264,8 +264,8 @@ def test_host_exclusive_lease_refuses_when_boot_lock_active(tmp_path, monkeypatc
         idle_seconds=0.0, max_other_cpu=50.0, wait_seconds=0.0, root=lease_root, admit_busy=True
     ) as held:
         assert held.token
-        assert (lease_root / "lock").exists()
-    assert not (lease_root / "lock").exists()
+        assert (lease_root / "holders" / f"{os.getpid()}.token").exists()
+    assert not (lease_root / "holders" / f"{os.getpid()}.token").exists()
 
 
 def test_snapshot_transports_and_lease_bound_client(tmp_path, monkeypatch):
@@ -518,7 +518,7 @@ def test_guest_session_enter_and_start_release_exclusive_lease_on_failure(tmp_pa
     with pytest.raises(session.LifecycleLeaseNotPublished, match="boom"):
         with sess1:
             pass
-    assert not (lease_root / "lock").exists()
+    assert not (lease_root / "holders" / f"{os.getpid()}.token").exists()
     assert lease1._monitor is not None and not lease1._monitor.is_alive()
     assert runners[0].terminated is True
     assert sess1.admission is None
@@ -539,10 +539,10 @@ def test_guest_session_enter_and_start_release_exclusive_lease_on_failure(tmp_pa
         runner_factory=failing_runner,
     )
     sess2.admit()
-    assert (lease_root / "lock").exists()
+    assert (lease_root / "holders" / f"{os.getpid()}.token").exists()
     with pytest.raises(session.LifecycleLeaseNotPublished, match="boom"):
         sess2.start()
-    assert not (lease_root / "lock").exists()
+    assert not (lease_root / "holders" / f"{os.getpid()}.token").exists()
     assert lease2._monitor is not None and not lease2._monitor.is_alive()
     assert runners[1].terminated is True
     assert sess2.admission is None
@@ -594,8 +594,8 @@ def test_guest_session_close_releases_exclusive_lease_when_terminate_raises(tmp_
     )
     with pytest.raises(RuntimeError, match="terminate failed"):
         with sess:
-            assert (lease_root / "lock").exists()
-    assert not (lease_root / "lock").exists()
+            assert (lease_root / "holders" / f"{os.getpid()}.token").exists()
+    assert not (lease_root / "holders" / f"{os.getpid()}.token").exists()
     assert lease._monitor is not None and not lease._monitor.is_alive()
     assert sess.admission is None
 

@@ -1,10 +1,4 @@
 # Standalone unit tests for the machine layer (no emulator build needed).
-
-# Hold these compiles while a SCORED measurement runs (#2081 item 1), exactly as a plain
-# `make` in src/Unix does; the helper path ../../tools/ns-measurement-lease.sh resolves
-# from here too. `-include`: a tree without the .mk (a test fixture) builds unheld, the
-# same fallback the .mk uses when its helper is absent. Details: ../Unix/ns-measurement-lease.mk.
--include ../Unix/ns-measurement-lease.mk
 CXX      = clang++
 CXXFLAGS = -std=c++11 -Wall -g
 # The standalone test build defines out sysdeps.h; force-include the standard headers it
@@ -104,6 +98,7 @@ TESTS += test_checkload_xlate_staging
 TESTS += test_mmio_access_pc
 TESTS += test_pk_vec_state
 TESTS += test_pk_device_tree test_pk_diagnostics
+TESTS += test_host_battery test_dev_pmu
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-string-fastpath check-machine-py-timeouts
@@ -216,6 +211,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_openfirmware_ci --ati-display-probe
 	./test_openfirmware_ci --ati-agp-topology
 	./test_openfirmware_ci --cpu-model
+	./test_openfirmware_ci --powerbook
 	./test_openfirmware_ci --bad-ihandles
 	./test_openfirmware_ci --bounds
 	./test_trampoline_loader
@@ -271,6 +267,8 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_pk_vec_state
 	./test_pk_device_tree
 	./test_pk_diagnostics
+	./test_host_battery
+	./test_dev_pmu
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -487,7 +485,7 @@ test_host_subpage_alias: test_host_subpage_alias.cpp ../include/host_subpage_ali
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_host_subpage_alias.cpp
 
 test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
-                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp adb_stub.cpp \
+                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
                        dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
 	                   dev_usb_ohci.cpp \
 	                   usb_mass_storage.cpp \
@@ -496,6 +494,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
                        ../include/newworld_machine.h ../../../shared/include/native_pointer_trace.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_machine.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
+	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
 	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
 	    dev_usb_ohci.cpp \
 	    usb_mass_storage.cpp \
@@ -506,12 +505,13 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 # defines the EventScheduler members itself to record which timer IDs the production
 # machine schedules and cancels. Linking event_sched.cpp too would be a duplicate symbol.
 test_newworld_timer_identities: test_newworld_timer_identities.cpp newworld_machine.cpp \
-                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp adb_stub.cpp \
+                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
                        dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        mmio_bus.cpp ../include/newworld_machine.h ../include/event_sched.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_timer_identities.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
+	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
 	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
 	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
 	    mmio_bus.cpp machine_profile.cpp
@@ -535,9 +535,9 @@ test_mmio_aperture: test_mmio_aperture.cpp mmio_bus.cpp ../include/mmio_bus.h
 test_dev_scc8530: test_dev_scc8530.cpp dev_scc8530.cpp mmio_bus.cpp ../include/dev_scc8530.h ../include/mmio_bus.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_scc8530.cpp dev_scc8530.cpp
 
-test_dev_via6522: ../include/adb_hle_callback_bytes.hpp test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp event_sched.cpp mmio_bus.cpp \
-                  ../include/dev_via6522.h ../include/dev_cuda.h ../include/event_sched.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp
+test_dev_via6522: ../include/adb_hle_callback_bytes.hpp test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp host_battery.cpp event_sched.cpp mmio_bus.cpp \
+                  ../include/dev_via6522.h ../include/dev_cuda.h ../include/dev_pmu.h ../include/event_sched.h ../include/mmio_bus.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp host_battery.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp
 
 test_a64_mmio_decode: test_a64_mmio_decode.cpp a64_mmio_decode.cpp ../include/a64_mmio_decode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_a64_mmio_decode.cpp a64_mmio_decode.cpp
@@ -673,6 +673,12 @@ test_exc_chain: test_exc_chain.cpp exc_core.cpp virt_clock.cpp ../include/exc_co
 # (No event_sched link either: dev_cuda is lazy-only, plan rev 2 M4.)
 test_dev_cuda: test_dev_cuda.cpp dev_cuda.cpp ../include/dev_cuda.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_cuda.cpp dev_cuda.cpp
+
+test_host_battery: test_host_battery.cpp host_battery.cpp ../include/host_battery.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_host_battery.cpp host_battery.cpp
+
+test_dev_pmu: test_dev_pmu.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp ../include/dev_pmu.h ../include/dev_keylargo_gpio.h ../include/host_battery.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_pmu.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp
 
 test_adb_stub: test_adb_stub.cpp adb_stub.cpp ../include/adb_stub.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_adb_stub.cpp adb_stub.cpp

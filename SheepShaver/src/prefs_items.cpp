@@ -44,6 +44,7 @@ prefs_desc common_prefs_items[] = {
 	{"serialb", TYPE_STRING, false,     "device name of Mac serial port B"},
 	{"rom", TYPE_STRING, false,         "path of ROM file"},
 	{"machine", TYPE_STRING, false,     "machine profile: paravirtual (default) or newworld"},
+	{"machine_form_factor", TYPE_STRING, false, "newworld machine form factor: desktop (default) or laptop"},
 	{"bootdrive", TYPE_INT32, false,    "boot drive number"},
 	{"bootdriver", TYPE_INT32, false,   "boot driver number"},
 	{"ramsize", TYPE_INT32, false,      "size of Mac RAM in bytes"},
@@ -91,6 +92,8 @@ prefs_desc common_prefs_items[] = {
 	{"host_domain", TYPE_STRING, true,	"handle DNS requests for this domain on the host (slirp only)"},
 	{"redir", TYPE_STRING, true,		"port forwarding for slirp"},
 	{"sheepssl", TYPE_STRING, false,	"SheepSSL: let classic browsers open https:// sites through a host TLS bridge: on, off or auto (unset = auto = on by default in --with-sheepssl builds; true/false accepted). slirp only, builds configured --with-sheepssl; NS_SHEEPSSL overrides. See DIAGNOSTICS.md"},
+	{"printer", TYPE_STRING, false,		"SheepStation PDF printer: receive Mac OS 9 LaserWriter 8 LPR jobs on 10.0.2.2:515 and convert to PDF via Ghostscript: on, off or auto (unset = on with slirp; NS_PRINTER overrides)."},
+	{"printer_dir", TYPE_STRING, false,	"SheepStation PDF printer output folder (unset = ~/Documents/SheepStation Prints; NS_PRINTER_DIR overrides)."},
 	{"title", TYPE_STRING, false,	"window title"},
 	{"architecture", TYPE_STRING, false, "system architecture: coherent (default, Coherent Memory), newclassic (New Classic, experimental, #2851); NS_ARCHITECTURE overrides. See USER-HANDBOOK."},
 	{"sound_buffer", TYPE_INT32, false,	"sound buffer length"},
@@ -140,6 +143,7 @@ void AddPrefsDefaults(void)
 	// Machine Layer profile (docs/planning/MACHINE-LAYER-PLAN.md). paravirtual =
 	// today's proven path; newworld = the Core99 fidelity profile (M0+).
 	PrefsAddString("machine", "paravirtual");
+	PrefsAddString("machine_form_factor", "desktop");
 
 	// On aarch64 the native JIT (ppc-jit.cpp, USE_AARCH64_JIT) runs unconditionally;
 	// this pref controls the legacy kpx_cpu codegen JIT only. Default true on all builds.

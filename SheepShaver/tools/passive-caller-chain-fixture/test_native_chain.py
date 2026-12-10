@@ -42,10 +42,8 @@ class NativeChainIntegration(unittest.TestCase):
         self.assertTrue(all(r['gap_omission_mutant']=='HOST_CHAIN_ONLY' for r in experiment['cells']))
         self.assertIs(experiment['caller_ready'],False)
         commands=json.loads((out/'commands.json').read_text())
-        self.assertEqual(commands[0]['name'],'measurement-admission')
+        self.assertEqual(commands[0]['name'],'toolchain')
         self.assertEqual(commands[0]['exit'],0)
-        self.assertEqual(commands[0]['argv'][0],'/bin/bash')
-        self.assertEqual(commands[0]['argv'][2],'wait')
         self.assertEqual(next(r['exit'] for r in commands if r['name']=='runtime-caller-refusal'),3)
         closure=json.loads((out/'closure-after.json').read_text())
         self.assertEqual(closure['compiled_nonce_refusal_exit'],4)
@@ -67,9 +65,6 @@ class NativeChainIntegration(unittest.TestCase):
                 with self.assertRaises(ValueError):runner.check_ledger(data,'positive1',manifest['nonce'],manifest['run'],process['pid'])
         (retained/'independent-mutation-controls.json').write_text(json.dumps({k:'REFUSED' for k in mutations})+'\n')
         source=json.loads((out/'source-receipt-before.json').read_text())
-        self.assertEqual(commands[0]['argv'][1],str(runner.ROOT/runner.LEASE))
-        self.assertEqual(source['measurement_admission_command_index'],0)
-        self.assertEqual(source['measurement_lease_helper_sha256'],source['inputs'][str(runner.ROOT/runner.LEASE)]['sha256'])
         wrong=copy.deepcopy(source['inputs']);first=next(iter(wrong));wrong[first]['sha256']='0'*64
         with self.assertRaisesRegex(ValueError,'FATAL_HARNESS_IDENTITY source'):
             runner.verify_inputs(wrong,out/'sources',Path(source['compiler']),source['compiler_sha256'])

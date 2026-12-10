@@ -106,6 +106,7 @@ _PHASES = (
     ("dialogLost", "[BOOT] Shut Down dialog disappeared"),
     ("dialogCleared", "[BOOT] dialog cleared"),
     ("acknowledged", "[CUDA] authentic guest"),
+    ("acknowledged", "[PMU] authentic guest"),
 )
 _REGION = re.compile(r"^\[JIT [0-9.]+s\] first compile in 64KB region ([0-9a-fA-F]{8})")
 _APP = re.compile(r"^\[APP\] frontApp='([^']*)' modal=(\d+) win=\S+ title='([^']*)'")

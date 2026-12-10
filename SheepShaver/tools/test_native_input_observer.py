@@ -22,8 +22,6 @@ def structure(source, signature):
 class NativeInputObserverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run([str(ROOT / 'SheepShaver/tools/ns-measurement-lease.sh'), 'wait'],
-                       check=True, timeout=30)
         cls.sdl = (ROOT / 'shared/SDL/video_sdl3.cpp').read_text()
         cls.main = (ROOT / 'SheepShaver/src/Unix/main_unix.cpp').read_text()
         fixture = (ROOT / 'SheepShaver/tools/native_input_observer_fixture.cpp').read_text()

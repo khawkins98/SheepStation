@@ -13,10 +13,17 @@ def restart_cycle_contract_error(text: str, cycles: int) -> str | None:
     for marker in ("[SYSV]", "[BOOT]", "[READY]"):
         if sum(line.startswith(marker) for line in lines) < cycles:
             return f"fewer than {cycles} {marker} lifecycle markers"
-    if sum(line.startswith("[CUDA] authentic guest RESET acknowledged;") for line in lines) < cycles:
+    if sum(
+        line.startswith("[CUDA] authentic guest RESET acknowledged;")
+        or line.startswith("[PMU] authentic guest RESET acknowledged;")
+        for line in lines
+    ) < cycles:
         return "missing authentic RESET acknowledgement for every cycle"
-    if not any(line.startswith("[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.")
-               for line in lines):
+    if not any(
+        line.startswith("[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.")
+        or line.startswith("[PMU] authentic guest POWERDOWN acknowledged; Shutdown complete.")
+        for line in lines
+    ):
         return "missing final authentic POWERDOWN"
     if "[DUMP-DONE]" not in text:
         return "missing DUMP-DONE"

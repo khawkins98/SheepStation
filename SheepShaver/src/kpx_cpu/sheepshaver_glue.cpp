@@ -46,6 +46,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "nw_vm_provider_page_policy.h"	// #1947 F2: provider-page seam skip at RAMBase 0
 #include "macos_util.h"
 #include "machine_profile.h"
+#include "vm_sleep.h"
 #include "ns_sysinfo_prefix.h"
 #include "newworld_ram_capacity.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 */
@@ -12997,6 +12998,7 @@ extern "C" int ppc_jit_aarch64_sfx_capsule_get_json(char *buf, int bufsz)
 // #2985: any thread, including during teardown; NsCpuRef makes a late request a no-op.
 extern "C" void ns_request_cpu_exec_return(void)
 {
+	ns_vm_sleep_abort_for_shutdown();
 	NsCpuRef cpu;
 	if (cpu)
 		cpu->request_exec_return();
@@ -18933,7 +18935,7 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
 			r->lr==RAMBase+0x8000u && r->ctr==0x12345678u &&
 			r->msr==0x2030u && r->srr0==0x87654320u && r->srr1==0x3000u;
 	};
-	seed(); ((ppc_jit_entry_fn)(void *)tb.code)(r);
+	seed(); ppc_jit_invoke((ppc_jit_entry_fn)(void *)tb.code, r);
 	uint32 pc=0,r4=0,r9=0,lane=0;
 	if(ppc_jit_aarch64_chrp_test_hits(&pc,&r4,&r9,&lane)!=(active?1u:0u) ||
 	   (active && (
@@ -18941,11 +18943,11 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
 	   lane!=NS_CHRP_RELOCATED_LEGACY_NATIVE_JIT)) || !preserved())
 		{fprintf(stderr,"[JIT-CHRP-CHAIN-SELFTEST] detail=abi hits=%u pc=%08x r4=%08x r9=%08x lane=%u preserved=%u\n",ppc_jit_aarch64_chrp_test_hits(NULL,NULL,NULL,NULL),pc,r4,r9,lane,preserved());return false;}
 	seed();r->spcflags.set(SPCFLAG_CPU_EXEC_RETURN);
-	((ppc_jit_entry_fn)(void *)tb.code)(r);
+	ppc_jit_invoke((ppc_jit_entry_fn)(void *)tb.code, r);
 	if(ppc_jit_aarch64_chrp_test_hits(NULL,NULL,NULL,NULL)!=(active?1u:0u) || r->pc!=target || !preserved()){
 		fprintf(stderr,"[JIT-CHRP-CHAIN-SELFTEST] detail=pending-spcflags hits=%u pc=%08x preserved=%u\n",ppc_jit_aarch64_chrp_test_hits(NULL,NULL,NULL,NULL),r->pc,preserved());return false;}
 	r->spcflags.clear(SPCFLAG_CPU_EXEC_RETURN);
-	seed();r->pc=source;((ppc_jit_entry_fn)(void *)sb.code)(r);
+	seed();r->pc=source;ppc_jit_invoke((ppc_jit_entry_fn)(void *)sb.code, r);
 	if(ppc_jit_aarch64_chrp_test_hits(&pc,&r4,&r9,&lane)!=(active?2u:0u) ||
 	   (active && (pc!=target || r4!=0x44444444u || r9!=0x99999999u)) || !preserved())
 		{fprintf(stderr,"[JIT-CHRP-CHAIN-SELFTEST] detail=chain hits=%u pc=%08x r4=%08x r9=%08x preserved=%u\n",ppc_jit_aarch64_chrp_test_hits(NULL,NULL,NULL,NULL),pc,r4,r9,preserved());return false;}
@@ -19014,7 +19016,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 
 		/* Warm the direct chain and prove it reaches the target translation. */
 		reset_state(source_pc, sentinel);
-		((ppc_jit_entry_fn)(void *)source_block.code)(cpu->regs_for_jit());
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)source_block.code, cpu->regs_for_jit());
 		if (reg32(powerpc_registers::PC) != sentinel ||
 		    reg32(powerpc_registers::GPR(3)) != 1 ||
 		    reg32(powerpc_registers::GPR(4)) != 2) {
@@ -19041,7 +19043,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 		/* The caller must now execute its restored LDP+RET epilogue, returning
 		 * target_pc to C without running any stale target instruction. */
 		reset_state(source_pc, sentinel);
-		((ppc_jit_entry_fn)(void *)source_block.code)(cpu->regs_for_jit());
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)source_block.code, cpu->regs_for_jit());
 		if (reg32(powerpc_registers::PC) != target_pc ||
 		    reg32(powerpc_registers::GPR(3)) != 0 ||
 		    reg32(powerpc_registers::GPR(4)) != 0) {
@@ -19063,7 +19065,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 		 * translation, so validate through the caller rather than invoking the
 		 * target block directly. */
 		reset_state(source_pc, sentinel);
-		((ppc_jit_entry_fn)(void *)source_block.code)(cpu->regs_for_jit());
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)source_block.code, cpu->regs_for_jit());
 		if (reg32(powerpc_registers::PC) != sentinel ||
 		    reg32(powerpc_registers::GPR(3)) != 1 ||
 		    reg32(powerpc_registers::GPR(4)) != 9) {
@@ -19102,7 +19104,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			return false;
 		}
 		reset_state(source_pc, sentinel);
-		((ppc_jit_entry_fn)(void *)source_block.code)(cpu->regs_for_jit());
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)source_block.code, cpu->regs_for_jit());
 		const char *skip_env = getenv("NS_JIT_CHAIN_SKIP_STALE_OWNER");
 		const bool skip_stale = !skip_env || !skip_env[0] || strcmp(skip_env, "0") != 0;
 		const bool treatment_ok =
@@ -19132,7 +19134,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 				return false;
 			}
 			reset_state(source_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)fresh_source.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)fresh_source.code, cpu->regs_for_jit());
 			ppc_jit_chain_owner_stats owner_stats = {};
 			ppc_jit_aarch64_get_chain_owner_stats(&owner_stats);
 			if (reg32(powerpc_registers::PC) != sentinel ||
@@ -19212,7 +19214,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			 * target. Then invalidate the target and call the retained source code:
 			 * only a correctly tracked reused site restores its LDP+RET epilogue. */
 			reset_state(source3_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)fresh.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)fresh.code, cpu->regs_for_jit());
 			if (reg32(powerpc_registers::PC) != sentinel ||
 			    reg32(powerpc_registers::GPR(3)) != 1 ||
 			    reg32(powerpc_registers::GPR(4)) != 2) {
@@ -19227,7 +19229,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			ppc_jit_aarch64_invalidate_range_profiled(
 				target_pc, target_pc + 4, &effect);
 			reset_state(source3_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)fresh.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)fresh.code, cpu->regs_for_jit());
 			ppc_jit_chain_owner_stats after = {};
 			ppc_jit_aarch64_get_chain_owner_stats(&after);
 			if (ppc_jit_aarch64_has_block(target_pc) ||
@@ -19318,7 +19320,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			}
 
 			reset_state(max_source_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)source.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)source.code, cpu->regs_for_jit());
 			if (reg32(powerpc_registers::PC) != sentinel ||
 			    reg32(powerpc_registers::GPR(3)) != 0 ||
 			    reg32(powerpc_registers::GPR(4)) != 0) {
@@ -19360,7 +19362,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			 * maximum block, then be repatched to a fresh translation whose changed
 			 * last word reaches tail_pc. */
 			reset_state(max_source_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)source.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)source.code, cpu->regs_for_jit());
 			if (reg32(powerpc_registers::PC) != max_target_pc ||
 			    reg32(powerpc_registers::GPR(3)) != 0 ||
 			    reg32(powerpc_registers::GPR(4)) != 0 ||
@@ -19373,7 +19375,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 				return false;
 			}
 			reset_state(max_source_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)source.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)source.code, cpu->regs_for_jit());
 			if (reg32(powerpc_registers::PC) != tail_pc) {
 				fprintf(stderr,
 				        "[JIT-CHAIN-SELFTEST] FAIL phase=index-max mode=%d reason=fresh pc=%08x expected=%08x\n",
@@ -19418,7 +19420,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 				return false;
 			}
 			reset_state(incomplete_source_pc, sentinel);
-			((ppc_jit_entry_fn)(void *)caller.code)(cpu->regs_for_jit());
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)caller.code, cpu->regs_for_jit());
 			if (reg32(powerpc_registers::PC) != incomplete_target_pc) {
 				fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=incomplete-%s reason=containment pc=%08x\n",
 				        target_first ? "target-first" : "caller-first",
@@ -19445,7 +19447,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 			return false;
 		}
 		reset_state(branch_pc, sentinel);
-		((ppc_jit_entry_fn)(void *)branch.code)(cpu->regs_for_jit());
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)branch.code, cpu->regs_for_jit());
 		if (reg32(powerpc_registers::PC) != branch_pc + 4) {
 			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=bc-all-path-exit pc=%08x\n",
 			        reg32(powerpc_registers::PC));
@@ -19551,7 +19553,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
             if (!check(reg32(powerpc_registers::PC)==line-4 &&
                        reg32(powerpc_registers::GPR(3))==0 &&
                        reg32(powerpc_registers::GPR(4))==0,phase)) return false;
-            ((ppc_jit_entry_fn)(void*)target_block.code)(cpu->regs_for_jit());
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)target_block.code, cpu->regs_for_jit());
             return true;
         };
         fresh();
@@ -19561,7 +19563,7 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
         ppc_jit_block t={},c={},b={};
         if (!check(build(target,&t)&&build(caller,&c),"compile")) return false;
         reset_state(caller,sentinel);
-        ((ppc_jit_entry_fn)(void*)c.code)(cpu->regs_for_jit());
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)c.code, cpu->regs_for_jit());
         if (!execute_target(t,"warm-dispatch")) return false;
         if (!check(reg32(powerpc_registers::PC)==sentinel&&reg32(powerpc_registers::GPR(3))==1&&reg32(powerpc_registers::GPR(4))==2,"warm")) return false;
         word(target+4,0x38800009);
@@ -19571,11 +19573,11 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
         bool opt = !line_option || !strcmp(line_option,"1");
         if (!check(eff.blocks_invalidated==1&&eff.chains_reverted==(incoming_dispatch?0u:1u)&&(!opt||eff.blocks_scanned==1)&&!ppc_jit_aarch64_has_block(target),"victim-chain")) return false;
         reset_state(caller,sentinel);
-        ((ppc_jit_entry_fn)(void*)c.code)(cpu->regs_for_jit());
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)c.code, cpu->regs_for_jit());
         if (!check(reg32(powerpc_registers::PC)==target&&reg32(powerpc_registers::GPR(3))==0&&reg32(powerpc_registers::GPR(4))==0&&!ppc_jit_aarch64_has_block(target),"revoked-dispatch")) return false;
         if (!check(build(target,&t),"revoked-reactivate")) return false;
         reset_state(caller,sentinel);
-        ((ppc_jit_entry_fn)(void*)c.code)(cpu->regs_for_jit());
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)c.code, cpu->regs_for_jit());
         if (!execute_target(t,"fresh-dispatch")) return false;
         if (!check(reg32(powerpc_registers::PC)==sentinel&&reg32(powerpc_registers::GPR(3))==1&&reg32(powerpc_registers::GPR(4))==9,"fresh-body")) return false;
         /* Exact aliases and nonexact ranges still use the original selector. */
@@ -21022,7 +21024,7 @@ have_ram:
                             memcpy(expected,retry_regs,fb);memcpy(expected+fe,(uint8_t*)retry_regs+fe,sizeof(expected)-fe);
                             memcpy(retry_regs,saved,fb);memcpy((uint8_t*)retry_regs+fe,saved+fe,sizeof(saved)-fe);
                             const uint64_t before_count=ns_icount_state()->total;
-                            ((ppc_jit_entry_fn)(void*)bodies[i].code)(retry_regs);
+                            ppc_jit_invoke((ppc_jit_entry_fn)(void *)bodies[i].code, retry_regs);
                             const uint64_t executed=ns_icount_state()->total-before_count;
                             ok=(!ns_icount_armed() || executed==n[i]) && memcmp(expected,retry_regs,fb)==0 && memcmp(expected+fe,(uint8_t*)retry_regs+fe,sizeof(expected)-fe)==0;
                             fprintf(stderr,"[JIT-RETRY-TAIL-SELFTEST] leader=%08x variant=%u full-state=%s\n",pcs[i],variant,ok?"PASS":"FAIL");
@@ -21070,9 +21072,9 @@ have_ram:
                         cpu->set_msr_for_test(initial_msr);
                         const uint64_t native_icount_before=ns_icount_state()->total;
                         const uint64_t native_lane_before=ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT];
-                        ((ppc_jit_entry_fn)(void *)retry_caller.code)(retry_regs);
+                        ppc_jit_invoke((ppc_jit_entry_fn)(void *)retry_caller.code, retry_regs);
                         if (retry_regs->pc == 0x00f1591cu)
-                            ((ppc_jit_entry_fn)(void *)revived.code)(retry_regs);
+                            ppc_jit_invoke((ppc_jit_entry_fn)(void *)revived.code, retry_regs);
                         const uint64_t native_icount=ns_icount_state()->total-native_icount_before;
                         const uint64_t native_lane=ns_icount_state()->lane[NS_VIRT_TICK_LANE_JIT]-native_lane_before;
                         const bool memory_ok=memcmp(test_ram,expected_memory.data(),test_ram_size)==0;
@@ -21308,7 +21310,7 @@ have_ram:
 						 * directly (bypassing execute()). Fires seeds at this block PC. */
 						ns_seed_mem_check_pc(cur);
 						ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
-						fn(cpu->regs_for_jit());
+						ppc_jit_invoke(fn, cpu->regs_for_jit());
 						++native_blocks;
 					}
 					/* #1279: the historical completion line is also emitted on

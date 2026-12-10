@@ -68,9 +68,11 @@
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #ifdef SHEEPSHAVER
+#include "dev_pmu.h"
 #include "rpc.h"
 #include "rpc_server.h"
 #include "console_frame.h"
+#include "vm_sleep.h"
 #endif
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
@@ -307,6 +309,7 @@ static std::atomic<uint32_t> s_refresh_present_generation{1};
 // as a recoverable fallback without presenting a second generic app window.
 // Standalone SheepShaver launches leave this true and retain legacy behavior.
 static std::atomic<bool> s_native_window_visible{true};
+static std::atomic<bool> s_sdl_video_driver_headless{false};
 // True only when the window is hidden by NS_SDL_HIDE_WINDOW rather than the Console (#3656),
 // so the creation receipt does not claim a SiliconSheep Console arm it is not running.
 static std::atomic<bool> s_native_hidden_by_request{false};
@@ -635,14 +638,17 @@ static int redraw_func(void *arg);
 static int present_sdl_video();
 static bool console_managed()
 {
-	return ns_console_is_managed_env(
+	static const bool cached = ns_console_is_managed_env(
 		getenv("NS_CONSOLE_MANAGED"),
 		getenv("NS_SILICONSHEEP_CONSOLE"));
+	return cached;
 }
 
 static bool native_sdl3_chrome_enabled()
 {
-	return ns_console_is_native_sdl3_env(getenv("NS_CONSOLE_MANAGED"));
+	static const bool cached = ns_console_is_native_sdl3_env(
+		getenv("NS_CONSOLE_MANAGED"));
+	return cached;
 }
 
 static std::atomic<bool> s_resolution_locked{false};
@@ -695,8 +701,11 @@ static int s_console_frame_last_h = 0;
 
 bool console_frame_enabled()
 {
-	const char *owner = getenv("NS_CONSOLE_OWNER_PID");
-	return console_managed() && owner && *owner != '\0';
+	static const bool cached = []() {
+		const char *owner = getenv("NS_CONSOLE_OWNER_PID");
+		return console_managed() && owner && *owner != '\0';
+	}();
+	return cached;
 }
 
 bool take_console_frame(uint32_t session, ConsoleFrame &frame)
@@ -761,8 +770,7 @@ static void sample_console_frame_locked()
 			const auto *row = reinterpret_cast<const uint32_t *>(
 			    static_cast<const uint8_t *>(host_surface->pixels) + y * host_surface->pitch);
 			auto *dst = s_console_frame.bgra.data() + static_cast<size_t>(y) * w;
-			for (int x = 0; x < w; ++x)
-				dst[x] = ati_surface_rgba8888_to_argb8888(row[x]) | 0xff000000u;
+			ati_convert_surface_rgba8888_to_argb8888_row(row, dst, w);
 		}
 		return;
 	}
@@ -864,6 +872,7 @@ template <typename Fn>
 static bool run_sdl_main_sync(Fn &&fn);
 static void apply_mouse_grab_on_main_thread(bool want, const char *source);
 static bool request_mouse_grab_on_main_thread(bool want, const char *source);
+
 static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event);
 static void install_sdl_event_filter();
 static void uninstall_sdl_event_filter();
@@ -1952,6 +1961,25 @@ static int present_sdl_video()
 		sdl_update_video_rect.w = host_surface->w;
 		sdl_update_video_rect.h = host_surface->h;
 	}
+#ifdef SHEEPSHAVER
+	static uint8_t s_last_presented_backlight_mod = 255u;
+	static SDL_Texture *s_last_backlight_texture = NULL;
+	static SDL_Texture *s_last_backlight_cursor_texture = NULL;
+	const uint8_t backlight_mod = PmuBacklightHostColorMod();
+	const bool backlight_sync_needed =
+	    (backlight_mod != s_last_presented_backlight_mod ||
+	     sdl_texture != s_last_backlight_texture ||
+	     sdl_cursor_texture != s_last_backlight_cursor_texture);
+	if (backlight_sync_needed &&
+	    SDL_RectEmpty(&sdl_update_video_rect) &&
+	    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+		/* Force an SDL present when PMU backlight changed on an idle desktop. */
+		sdl_update_video_rect.x = 0;
+		sdl_update_video_rect.y = 0;
+		sdl_update_video_rect.w = host_surface->w;
+		sdl_update_video_rect.h = host_surface->h;
+	}
+#endif
 	if (SDL_RectEmpty(&sdl_update_video_rect)) {
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		UNLOCK_PALETTE;
@@ -1999,10 +2027,7 @@ static int present_sdl_video()
 		if (host_surface == guest_surface && s_ati_native_scanout_active) {
 			const int w = sdl_update_video_rect.w;
 			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				const uint32_t * __restrict row_src = srcPixels;
-				uint32_t * __restrict row_dst = dstPixels;
-				for (int x = 0; x < w; ++x)
-					row_dst[x] = ati_surface_rgba8888_to_argb8888(row_src[x]);
+				ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
@@ -2132,6 +2157,16 @@ static int present_sdl_video()
     SDL_UnlockMutex(sdl_update_video_mutex);
 
     // Copy the texture to the display
+#ifdef SHEEPSHAVER
+	if (backlight_sync_needed) {
+		SDL_SetTextureColorMod(sdl_texture, backlight_mod, backlight_mod, backlight_mod);
+		if (sdl_cursor_texture)
+			SDL_SetTextureColorMod(sdl_cursor_texture, backlight_mod, backlight_mod, backlight_mod);
+		s_last_presented_backlight_mod = backlight_mod;
+		s_last_backlight_texture = sdl_texture;
+		s_last_backlight_cursor_texture = sdl_cursor_texture;
+	}
+#endif
     if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
 		return -1;
 	}
@@ -3861,6 +3896,13 @@ bool VideoInit(bool classic)
 		"default";
 	s_native_window_visible.store(native_visible, std::memory_order_release);
 	s_native_hidden_by_request.store(!native_visible && hide_requested, std::memory_order_release);
+	{
+		const char *video_drv = SDL_GetCurrentVideoDriver();
+		s_sdl_video_driver_headless.store(
+			video_drv != NULL &&
+			(strcmp(video_drv, "dummy") == 0 || strcmp(video_drv, "offscreen") == 0),
+			std::memory_order_release);
+	}
 	if (console_managed())
 		SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
 	// #1849 launch receipt. WHY (technical): three independent controls were being
@@ -5110,6 +5152,11 @@ static std::vector<std::string> s_drop_batch_paths;
 // Some events need to be processed or dropped as SDL generates them.
 // Registered via SDL_SetEventFilter() so returning EVENT_DROP_FROM_QUEUE (false)
 // actually prevents the event from being added to SDL's event queue.
+#ifdef SHEEPSHAVER
+static std::atomic<uint32_t> s_sleep_swallow_scancode{0};
+static std::atomic<uint32_t> s_sleep_swallow_mouse_button{0};
+#endif
+
 static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 {
 	(void)userdata;
@@ -5123,6 +5170,52 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 	// host input when lockout is OFF) still trip VNCInputPhaseForeign().
 	if (ns_input_lockout_should_drop_event(event, ns_input_lockout_enabled()))
 		return EVENT_DROP_FROM_QUEUE;
+
+#ifdef SHEEPSHAVER
+	if (ns_vm_sleep_is_active()) {
+		switch (event->type) {
+		case SDL_EVENT_KEY_DOWN:
+			if (!event->key.repeat) {
+				if (event->key.scancode != 0)
+					s_sleep_swallow_scancode.store((uint32_t)event->key.scancode,
+					                               std::memory_order_release);
+				ns_vm_sleep_request_wake("sdl-key");
+			}
+			return EVENT_DROP_FROM_QUEUE;
+		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (event->button.button != 0)
+				s_sleep_swallow_mouse_button.store((uint32_t)event->button.button,
+				                                   std::memory_order_release);
+			ns_vm_sleep_request_wake("sdl-mouse");
+			return EVENT_DROP_FROM_QUEUE;
+		case SDL_EVENT_KEY_UP:
+		case SDL_EVENT_TEXT_INPUT:
+		case SDL_EVENT_TEXT_EDITING:
+		case SDL_EVENT_MOUSE_MOTION:
+		case SDL_EVENT_MOUSE_BUTTON_UP:
+		case SDL_EVENT_MOUSE_WHEEL:
+			return EVENT_DROP_FROM_QUEUE;
+		default:
+			break;
+		}
+	} else {
+		if (event->type == SDL_EVENT_KEY_UP) {
+			const uint32_t sc = (uint32_t)event->key.scancode;
+			uint32_t expected = sc;
+			if (sc != 0 && s_sleep_swallow_scancode.compare_exchange_strong(
+			                   expected, 0, std::memory_order_acq_rel)) {
+				return EVENT_DROP_FROM_QUEUE;
+			}
+		} else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+			const uint32_t btn = (uint32_t)event->button.button;
+			uint32_t expected = btn;
+			if (btn != 0 && s_sleep_swallow_mouse_button.compare_exchange_strong(
+			                    expected, 0, std::memory_order_acq_rel)) {
+				return EVENT_DROP_FROM_QUEUE;
+			}
+		}
+	}
+#endif
 
     if (NSInputPhaseEnabled()) {
         bool foreign=false;
@@ -5186,6 +5279,8 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 #ifdef SHEEPSHAVER
 			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(false);
+			s_sleep_swallow_scancode.store(0, std::memory_order_release);
+			s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
 #endif
 			suppress_capture_click_release.store(false, std::memory_order_release);
 			suppress_hotkey_f5_release.store(false, std::memory_order_release);
@@ -7170,9 +7265,10 @@ static bool ns_ati_native_scanout_tick(void)
 
 	static uint32 last_base = 0;
 	static int last_row_bytes = 0, last_width = 0, last_height = 0,
-	           last_pixel_size = 0;
+	           last_pixel_size = 0, last_host_width = 0, last_host_height = 0;
 	static uint32 last_indexed_clut_seed = 0;
 	static vector<uint8> scanout_snapshot;
+	static vector<AtiRowSpan> scanout_row_spans;
 
 	if (s_ati_native_scanout_reset_requested.exchange(false, std::memory_order_acq_rel)) {
 		s_ati_native_scanout_active = false;
@@ -7181,6 +7277,8 @@ static bool ns_ati_native_scanout_tick(void)
 		last_width = 0;
 		last_height = 0;
 		last_pixel_size = 0;
+		last_host_width = 0;
+		last_host_height = 0;
 		last_indexed_clut_seed = 0;
 	}
 
@@ -7307,11 +7405,16 @@ static bool ns_ati_native_scanout_tick(void)
 	}
 
 	const uint8 *src = (const uint8 *)Mac2HostAddr(base);
-	const bool unchanged = !resized_to_guest && s_ati_native_scanout_active && base == last_base &&
-	    row_bytes == last_row_bytes &&
+	const int bytes_per_pixel = is_xrgb8888 ? 4 : (is_rgb555 ? 2 : 1);
+	const bool same_layout = !resized_to_guest && s_ati_native_scanout_active &&
+	    base == last_base && row_bytes == last_row_bytes &&
 	    width == last_width && height == last_height && pixel_size == last_pixel_size &&
-	    (!is_indexed8 || indexed_clut_seed == last_indexed_clut_seed) &&
-	    memcmp(snapshot, src, (size_t)source_bytes) == 0;
+	    drv->s->w == last_host_width && drv->s->h == last_host_height &&
+	    (!is_indexed8 || indexed_clut_seed == last_indexed_clut_seed);
+	const int first_dirty_y = same_layout
+	    ? ati_find_first_dirty_row(src, snapshot, width, height, row_bytes, bytes_per_pixel)
+	    : 0;
+	const bool unchanged = same_layout && first_dirty_y < 0;
 	/* One token follows the exact converted frame through the asynchronous
 	 * presenter and VNC worker. Without it, equal/change-coalesced hashes from
 	 * adjacent refreshes can be paired and falsely blamed on the wrong stage. */
@@ -7357,8 +7460,28 @@ static bool ns_ati_native_scanout_tick(void)
 	/* Snapshot first, then convert only that immutable copy. If the guest
 	 * changes BAR0 concurrently, the new bytes either made this snapshot or
 	 * differ at the next tick. Converting live bytes and snapshotting afterward
-	 * could instead mark an unseen intermediate frame as already presented. */
-	memcpy(snapshot, src, (size_t)source_bytes);
+	 * could instead mark an unseen intermediate frame as already presented.
+	 * On steady-state same-layout frames without diagnostic pipeline hashing,
+	 * diff and copy only the changed pixel spans into snapshot so unchanged
+	 * rows/margins stay untouched in both snapshot and staging surface. */
+	const bool full_update = !same_layout || r100_artifact_pipeline_hash_enabled();
+	AtiDirtyRect src_dirty = {0, 0, width, height};
+	if (full_update) {
+		memcpy(snapshot, src, (size_t)source_bytes);
+	} else {
+		if (scanout_row_spans.size() < (size_t)height)
+			scanout_row_spans.resize((size_t)height);
+		if (!ati_snapshot_diff_and_copy_rows(src, snapshot, width, height, row_bytes,
+		                                     bytes_per_pixel, first_dirty_y,
+		                                     scanout_row_spans.data(), &src_dirty)) {
+			if (console_frame_enabled())
+				sample_console_frame_locked();
+			if (SDL_MUSTLOCK(drv->s))
+				SDL_UnlockSurface(drv->s);
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return true;
+		}
+	}
 
 #ifdef SHEEPSHAVER
 	/* The manifest is an oracle for the frame actually converted below. Sample
@@ -7372,18 +7495,42 @@ static bool ns_ati_native_scanout_tick(void)
 	    snapshot, source_bytes);
 #endif
 
-	if (is_rgb555)
-		ati_convert_rgb555_snapshot(snapshot, descriptor,
-		                            (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                            drv->s->pitch);
-	else if (is_xrgb8888)
-		ati_convert_xrgb8888_snapshot(snapshot, descriptor,
-		                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                              drv->s->pitch);
-	else
-		ati_convert_indexed8_snapshot(snapshot, descriptor, indexed_clut,
-		                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
-		                              drv->s->pitch);
+	SDL_Rect dirty_rect = {0, 0, drv->s->w, drv->s->h};
+	if (full_update) {
+		if (is_rgb555)
+			ati_convert_rgb555_snapshot(snapshot, descriptor,
+			                            (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                            drv->s->pitch);
+		else if (is_xrgb8888)
+			ati_convert_xrgb8888_snapshot(snapshot, descriptor,
+			                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                              drv->s->pitch);
+		else
+			ati_convert_indexed8_snapshot(snapshot, descriptor, indexed_clut,
+			                              (uint32 *)drv->s->pixels, drv->s->w, drv->s->h,
+			                              drv->s->pitch);
+	} else {
+		AtiDirtyRect dst_dirty;
+		if (is_rgb555)
+			dst_dirty = ati_convert_rgb555_dirty_spans(
+			    snapshot, descriptor, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		else if (is_xrgb8888)
+			dst_dirty = ati_convert_xrgb8888_dirty_spans(
+			    snapshot, descriptor, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		else
+			dst_dirty = ati_convert_indexed8_dirty_spans(
+			    snapshot, descriptor, indexed_clut, scanout_row_spans.data(), src_dirty,
+			    (uint32 *)drv->s->pixels, drv->s->w, drv->s->h, drv->s->pitch);
+		dirty_rect = {dst_dirty.x, dst_dirty.y, dst_dirty.w, dst_dirty.h};
+		int wx = 0, wy = 0;
+		if (NSATIWatchManifestPoint(0, &wx, &wy)) {
+			// Armed watch/lifecycle diagnostics expect all 4 watch points covered
+			// in present-input and VNC stages; fall back to full rect only then.
+			dirty_rect = {0, 0, drv->s->w, drv->s->h};
+		}
+	}
 	if (is_rgb555 || is_xrgb8888)
 		ati_watch_manifest_surface_stage("scan-post", refresh_generation,
 			drv->s, NULL);
@@ -7426,8 +7573,8 @@ static bool ns_ati_native_scanout_tick(void)
 
 	if (SDL_MUSTLOCK(drv->s))
 		SDL_UnlockSurface(drv->s);
-	SDL_Rect full = {0, 0, drv->s->w, drv->s->h};
-	SDL_GetRectUnion(&sdl_update_video_rect, &full, &sdl_update_video_rect);
+	if (dirty_rect.w > 0 && dirty_rect.h > 0)
+		SDL_GetRectUnion(&sdl_update_video_rect, &dirty_rect, &sdl_update_video_rect);
 	SDL_UnlockMutex(sdl_update_video_mutex);
 
 	if (!was_active || base != last_base || row_bytes != last_row_bytes ||
@@ -7445,6 +7592,8 @@ static bool ns_ati_native_scanout_tick(void)
 	last_width = width;
 	last_height = height;
 	last_pixel_size = pixel_size;
+	last_host_width = drv->s->w;
+	last_host_height = drv->s->h;
 	last_indexed_clut_seed = is_indexed8 ? indexed_clut_seed : 0;
 	return true;
 }
@@ -7883,6 +8032,19 @@ void VideoRefresh(void)
 
 
 #ifndef USE_CPU_EMUL_SERVICES
+// Sub-frame input polling (#428) avoids the ~15ms phase lock between Cocoa's
+// 60 Hz display vsync mouse delivery and our 60 Hz redraw loop. When the native
+// window is hidden, the SDL video driver is headless (dummy/offscreen), or host
+// input is locked out (NS_INPUT_LOCKOUT), no physical host window mouse events
+// can arrive, so sleeping straight to the next 60 Hz frame deadline removes
+// ~940 idle wakeups/s while keeping 60 Hz scanout, VNC, and E2E SHM intact.
+static bool redraw_subframe_poll_active(void)
+{
+	return s_native_window_visible.load(std::memory_order_acquire) &&
+	       !s_sdl_video_driver_headless.load(std::memory_order_acquire) &&
+	       !ns_input_lockout_enabled();
+}
+
 static int redraw_func(void *arg)
 {
 	uint64 start = GetTicks_usec();
@@ -7921,20 +8083,54 @@ static int redraw_func(void *arg)
 		return d;
 	}();
 
+#ifdef SHEEPSHAVER
+	bool prev_sleeping = false;
+#endif
 	while (!redraw_thread_cancel) {
+#ifdef SHEEPSHAVER
+		const bool now_sleeping = ns_vm_sleep_is_active();
+		if (now_sleeping != prev_sleeping) {
+			prev_sleeping = now_sleeping;
+			if (sdl_update_video_mutex) {
+				SDL_LockMutex(sdl_update_video_mutex);
+				if (host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+					sdl_update_video_rect.x = 0;
+					sdl_update_video_rect.y = 0;
+					sdl_update_video_rect.w = host_surface->w;
+					sdl_update_video_rect.h = host_surface->h;
+				}
+				SDL_UnlockMutex(sdl_update_video_mutex);
+			}
+			schedule_refresh_present();
+			if (now_sleeping) {
+				s_sleep_swallow_scancode.store(0, std::memory_order_release);
+				s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
+			}
+		}
+		if (now_sleeping) {
+			handle_events();
+			ns_vm_sleep_wait_if_active_ms(200u);
+			next = GetTicks_usec();
+			continue;
+		}
+#endif
 
 		// Wait
 		next += VIDEO_REFRESH_DELAY;
-		if (input_poll_delay > 0) {
+		if (input_poll_delay > 0 && redraw_subframe_poll_active()) {
 			// Sleep to the frame deadline in input-poll slices, draining host input
 			// after each one. Only the WAIT is subdivided; the frame still presents
 			// once per VIDEO_REFRESH_DELAY below.
 			for (;;) {
+				if (redraw_thread_cancel)
+					break;
 				const int64 remaining = int64(next) - int64(GetTicks_usec());
 				if (remaining <= 0)
 					break;
 				Delay_usec(uint32(remaining < input_poll_delay ? remaining
 				                                              : input_poll_delay));
+				if (redraw_thread_cancel)
+					break;
 				// A paused iteration still waits for its frame deadline. Once
 				// the pause is acknowledged, neither this poll nor the frame
 				// path may consume input until the caller resumes redraw.
@@ -7952,6 +8148,8 @@ static int redraw_func(void *arg)
 			else if (delay < -VIDEO_REFRESH_DELAY)
 				next = GetTicks_usec();
 		}
+		if (redraw_thread_cancel)
+			break;
 		ticks++;
 
 		// Pause if requested (during video mode switches)

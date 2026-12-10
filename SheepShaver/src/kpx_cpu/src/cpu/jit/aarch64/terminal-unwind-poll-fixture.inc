@@ -43,7 +43,7 @@ int ppc_jit_aarch64_test_entry_poll_flag(uint8_t *ram, size_t size, powerpc_regi
 		}
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = A;
 		raw[PPCR_SPCFLAGS / 4] = flag;
-		((ppc_jit_entry_fn)(void *)b.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 		if (r4 == 0 && npc == A) outcome = 1;
 		else if (r4 == 1 && npc == W) outcome = 0;

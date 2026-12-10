@@ -102,34 +102,40 @@ def main():
         )
         sys.exit(1)
 
-    # #1260 deliberately keeps unlowered saturating-add forms on the interpreter
-    # because it records sticky VSCR[SAT]. Keep this source contract alongside
-    # the generated mfvscr readback vectors so no one restores a status-dropping
-    # NEON emitter. vaddshs (832) and vsubshs (1856) now record sticky VSCR[SAT]
-    # natively via emit_vsat_halfword(); verify those two routes explicitly too.
-    sat_fallback_xos = (512, 576, 640, 768, 896)
-    for xo in sat_fallback_xos:
-        if not re.search(r'\bcase\s+%d\s*:\s*return\s+false\s*;' % xo, block):
-            sys.stderr.write(
-                "ALTIVEC-XO-GUARD: FAIL -- #1260 requires XO %d to return false "
-                "until native code records sticky VSCR[SAT]\n" % xo
-            )
-            sys.exit(1)
-
+    # #1260 / #36: All 12 saturating add/sub forms and all 6 saturating pack
+    # forms now lower natively via emit_vsat_addsub() and emit_vpk_*_sat() with
+    # exact sticky VSCR[SAT] (hardware FPSR.QC + software rollback). Verify every
+    # route explicitly so no one can restore a status-dropping NEON emitter.
     sat_native_routes = (
-        (832, r'\bcase\s+832\s*:\s*emit_vsat_halfword\s*\(\s*va\s*,\s*vb\s*,\s*vd\s*,\s*false\s*\)\s*;\s*return\s+true\s*;'),
-        (1856, r'\bcase\s+1856\s*:\s*emit_vsat_halfword\s*\(\s*va\s*,\s*vb\s*,\s*vd\s*,\s*true\s*\)\s*;\s*return\s+true\s*;'),
+        (512,  r'\bcase\s+512\s*:\s*emit_vsat_addsub\s*\('),
+        (576,  r'\bcase\s+576\s*:\s*emit_vsat_addsub\s*\('),
+        (640,  r'\bcase\s+640\s*:\s*emit_vsat_addsub\s*\('),
+        (768,  r'\bcase\s+768\s*:\s*emit_vsat_addsub\s*\('),
+        (832,  r'\bcase\s+832\s*:\s*emit_vsat_addsub\s*\('),
+        (896,  r'\bcase\s+896\s*:\s*emit_vsat_addsub\s*\('),
+        (1536, r'\bcase\s+1536\s*:\s*emit_vsat_addsub\s*\('),
+        (1600, r'\bcase\s+1600\s*:\s*emit_vsat_addsub\s*\('),
+        (1664, r'\bcase\s+1664\s*:\s*emit_vsat_addsub\s*\('),
+        (1792, r'\bcase\s+1792\s*:\s*emit_vsat_addsub\s*\('),
+        (1856, r'\bcase\s+1856\s*:\s*emit_vsat_addsub\s*\('),
+        (1920, r'\bcase\s+1920\s*:\s*emit_vsat_addsub\s*\('),
+        (142,  r'\bcase\s+142\s*:\s*emit_vpk_h2b_sat\s*\('),
+        (270,  r'\bcase\s+270\s*:\s*emit_vpk_h2b_sat\s*\('),
+        (398,  r'\bcase\s+398\s*:\s*emit_vpk_h2b_sat\s*\('),
+        (206,  r'\bcase\s+206\s*:\s*emit_vpk_w2h_sat\s*\('),
+        (334,  r'\bcase\s+334\s*:\s*emit_vpk_w2h_sat\s*\('),
+        (462,  r'\bcase\s+462\s*:\s*emit_vpk_w2h_sat\s*\('),
     )
     for xo, pattern in sat_native_routes:
         if not re.search(pattern, block):
             sys.stderr.write(
-                "ALTIVEC-XO-GUARD: FAIL -- #1260 requires XO %d to lower via "
-                "emit_vsat_halfword() so sticky VSCR[SAT] stays recorded\n" % xo
+                "ALTIVEC-XO-GUARD: FAIL -- #1260/#36 requires XO %d to lower via "
+                "emit_vsat_addsub()/emit_vpk_*_sat() so sticky VSCR[SAT] stays recorded\n" % xo
             )
             sys.exit(1)
 
-    print("ALTIVEC-XO-GUARD: OK (%d vxo cases, all decodable; %d VX/VXR decode XOs; #1260 SAT fallback=%d, native-sat=%d)"
-          % (len(vxo_cases), len(vx_xos), len(sat_fallback_xos), len(sat_native_routes)))
+    print("ALTIVEC-XO-GUARD: OK (%d vxo cases, all decodable; %d VX/VXR decode XOs; #1260/#36 native-sat=%d)"
+          % (len(vxo_cases), len(vx_xos), len(sat_native_routes)))
     sys.exit(0)
 
 

@@ -407,8 +407,8 @@ def test_storage_witness_refuses_fifo_in_a_bounded_subprocess(tmp_path):
     assert result.returncode != 0 and "bounded regular file" in result.stderr
 
 
-@pytest.mark.parametrize("backend,expected", [([], "exclusive"), (["--stages", "health"], "shared"), (["--stages", "reset"], "exclusive"), (["--backend", "app"], "exclusive"),
-                                              (["--backend=app"], "exclusive")])
+@pytest.mark.parametrize("backend,expected", [([], "shared"), (["--stages", "health"], "shared"), (["--stages", "reset"], "shared"), (["--backend", "app"], "shared"),
+                                              (["--backend=app"], "shared")])
 def test_admission_query_is_bounded_and_creates_no_guest_state(tmp_path, backend, expected):
     import sys
     artifacts = tmp_path / "must-not-exist"

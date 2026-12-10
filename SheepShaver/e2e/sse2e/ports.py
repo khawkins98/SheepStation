@@ -38,7 +38,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-POOL = range(5960, 6000)          # clear of the slot range 5900+N and the legacy 5950-5955
+_TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+import ns_flock  # noqa: E402
+
+POOL = range(5960, 6000)          # clear of the slot range 5900+N (0..15) and legacy 5950-5955
 _CLAIMS: list[int] = []           # this process's locked descriptors, closed by release_all()
 
 
@@ -77,34 +82,16 @@ def _legacy_claim_live(port: int) -> bool:
 
 
 def _claim(port: int, root: Path | None = None) -> int | None:
-    """Return a descriptor holding the port's lock under `root` (default: the VNC claim root),
-    or None if another process holds it. Only the VNC root has legacy mkdir claims to honour."""
+    """Return a descriptor holding the port's #3021-hardened flock under `root`,
+    or None if another process holds it or the root/entry is unsafe."""
     if root is None:
         root = _root()
         if _legacy_claim_live(port):
             return None
-    path = root / f"{port}.lock"
-    # A lock file another uid created is 0644 in the 1777 root: open it read-only (flock works
-    # on any descriptor) instead of letting PermissionError abort the whole allocation, and
-    # skip the port only if even that fails.
-    writable = True
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o666)
+        return ns_flock.claim_port_lock(root, port)
     except OSError:
-        writable = False
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-        except OSError:
-            return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
         return None
-    if writable:                 # the pid is for humans only; ownership is the lock itself
-        os.ftruncate(fd, 0)
-        os.write(fd, f"pid={os.getpid()}\n".encode())
-    return fd
 
 
 def release_all() -> None:
@@ -278,6 +265,22 @@ def run_with_webdriver_port(command: Sequence[str], env: dict[str, str] | None =
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
         release_all()
+
+
+def isolate_vnc_port(vm_home: Path) -> int:
+    """Rewrite a VM bundle's prefs to a kernel-flocked free VNC port (#39).
+
+    Claims a unique port from POOL via vnc_port() (holding its #3021-hardened
+    flock for the runner's lifetime) so concurrent isolated app libraries (e.g.
+    e2e-nvram --backend app) never race on VNC ports under shared admission.
+    """
+    port = vnc_port(5900)
+    prefs_path = vm_home / "prefs"
+    if prefs_path.is_file():
+        lines = [line for line in prefs_path.read_text().splitlines()
+                 if not line.startswith("vncport ")]
+        prefs_path.write_text("\n".join([*lines, f"vncport {port}"]) + "\n")
+    return port
 
 
 def main(argv: Sequence[str] | None = None) -> int:

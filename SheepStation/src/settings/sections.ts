@@ -16,7 +16,7 @@ import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
-import type { DiskBackup, GuestVmRuntimeStatus, VmProfile } from "../shared/ipc-types.ts";
+import type { DiskBackup, GuestVmRuntimeStatus, MachineTypeStatus, VmProfile } from "../shared/ipc-types.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import {
   followWindowSizeOn,
@@ -80,8 +80,28 @@ export interface SettingsRenderContext {
    * `sheepsslAutomaticOn` (the engine's `SheepSSL-Auto/on` marker). Absent reads as off.
    */
   sheepsslAutomaticOn?: boolean;
+  /** Whether the engine carries the in-process PDF printer capability marker (Issue #13). */
+  printerEngine?: boolean | null;
+  /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
+  ghostscriptAvailable?: boolean | null;
+  /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
+  ghostscriptSource?: string | null;
+  /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
+  ghostscriptManagedInstalled?: boolean;
+  /** Whether the bundled converter manifest has a pinned download for this host. */
+  ghostscriptInstallerAvailable?: boolean;
+  /** Version of the installed or available standalone Ghostscript converter. */
+  ghostscriptVersion?: string;
+  /** Expected download size in bytes for the standalone Ghostscript converter archive. */
+  ghostscriptInstallerBytes?: number;
+  /** Whether a PDF converter install or removal is currently in progress. */
+  pdfConverterBusy?: "install" | "remove" | null;
+  /** Default host directory where finished PDFs/PS files are saved. */
+  defaultPrinterDir?: string;
   /** `guest_tools_status` for this Mac (#3757); `undefined`/`null` means not checked yet. */
   guestTools?: GuestToolsStatus | null;
+  /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
+  machineType?: MachineTypeStatus | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.
@@ -91,6 +111,13 @@ export function sheepSslChoice(saved: string | null | undefined): SheepSslChoice
   if (saved === "on" || saved === "true") return "on";
   if (saved === "off") return "off";
   return "auto";
+}
+
+/** Whether the per-Mac PDF printer is enabled (Issue #13). Unset defaults to On. */
+export function printerEnabled(saved: string | null | undefined): boolean {
+  const norm = (saved ?? "").trim().toLowerCase();
+  if (norm === "off" || norm === "false" || norm === "0" || norm === "no") return false;
+  return true;
 }
 
 /**
@@ -156,6 +183,108 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
         </select>
         ${reason ? `<p class="ss-text-muted" id="sheepssl-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
         <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Guest Tools" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
+      </div>`;
+}
+
+/**
+ * Per-Mac SheepStation PDF printer settings (Issue #13) on the Networking page.
+ * Uses slirp's in-process 10.0.2.2:515 LPD route, so it requires Internet (NAT)
+ * and an engine carrying `NewSheep-Engine-Capability/printer/1`.
+ */
+function renderPrinterSetting(
+  vm: VmProfile,
+  context: SettingsRenderContext,
+): string {
+  const on = printerEnabled(getPref("printer"));
+  const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
+  const savedDir = (getPref("printer_dir") || "").trim();
+  const displayDir = savedDir || context.defaultPrinterDir || "~/Documents/SheepStation Prints";
+  const openPreview = vm.printer_open_preview === true;
+  const printerEngine = context.printerEngine;
+
+  const reason = printerEngine === false
+    ? "Unavailable: the SheepShaver engine in use was built without the PDF printer."
+    : printerEngine !== true
+      ? "Checking whether this SheepShaver engine includes the PDF printer…"
+      : !natOn
+        ? "Available only with Internet (NAT) networking. Switch Networking to Internet (NAT) to print from Mac OS 9."
+        : "";
+
+  const subDisabled = Boolean(reason) || !on;
+
+  return `<div class="form-group" id="printer-settings-group">
+        <label for="setting-printer">SheepStation PDF printer</label>
+        <select class="input" id="setting-printer" aria-describedby="printer-help" ${reason ? "disabled" : ""}>
+          <option value="on" ${on ? "selected" : ""}>On (default)</option>
+          <option value="off" ${!on ? "selected" : ""}>Off</option>
+        </select>
+        ${reason ? `<p class="ss-text-muted" id="printer-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
+        <p class="ss-text-muted" id="printer-help">Receives Mac OS 9 LaserWriter 8 LPR print jobs on <code>10.0.2.2:515</code> without binding a host port. Start this Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Printer" to install the SheepStation PDF desktop printer.</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-printer_dir">Save prints to</label>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input type="text" class="input" id="setting-printer_dir" value="${escapeAttr(displayDir)}" readonly style="flex: 1;" ${subDisabled ? "disabled" : ""} />
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pick-setting-printer-dir" ${subDisabled ? "disabled" : ""}>Choose Folder…</button>
+          ${savedDir ? `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-setting-printer-dir" ${subDisabled ? "disabled" : ""}>Use Default</button>` : ""}
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="setting-printer_open_preview">Open in Preview after printing</label>
+        <select class="input" id="setting-printer_open_preview" ${subDisabled ? "disabled" : ""}>
+          <option value="false" ${!openPreview ? "selected" : ""}>Off (save quietly)</option>
+          <option value="true" ${openPreview ? "selected" : ""}>On (open finished PDFs in Preview)</option>
+        </select>
+      </div>`;
+}
+
+/**
+ * Host-wide PDF converter status and on-demand Install/Remove actions (Issue #34).
+ * Rendered OUTSIDE the running-Mac `<fieldset disabled>` lock because the engine
+ * resolves `gs` per print job, so installing or removing the converter takes effect
+ * on the very next print without shutting down Mac OS 9.
+ */
+function renderPdfConverterSection(context: SettingsRenderContext): string {
+  const on = printerEnabled(getPref("printer"));
+  const ghostscriptAvailable = context.ghostscriptAvailable;
+  const ghostscriptSource = context.ghostscriptSource ?? (ghostscriptAvailable === true ? "system" : ghostscriptAvailable === false ? "none" : null);
+  const managedInstalled = context.ghostscriptManagedInstalled === true || ghostscriptSource === "managed";
+  if (!on && !managedInstalled) return "";
+
+  const installerAvailable = context.ghostscriptInstallerAvailable === true;
+  const version = (context.ghostscriptVersion || "").trim();
+  const sizeMb = context.ghostscriptInstallerBytes && context.ghostscriptInstallerBytes > 0
+    ? Math.max(1, Math.round(context.ghostscriptInstallerBytes / (1024 * 1024)))
+    : 12;
+  const busy = context.pdfConverterBusy ?? null;
+
+  const gsStatus = ghostscriptSource === "managed"
+    ? `PDF (SheepStation PDF converter${version ? ` ${version}` : ""} installed)`
+    : ghostscriptAvailable === true
+      ? "PDF (Ghostscript found on this Mac)"
+      : ghostscriptAvailable === false
+        ? installerAvailable
+          ? `PostScript only — install the optional PDF converter (~${sizeMb} MB, Ghostscript${version ? ` ${version}` : ""}, AGPL-3.0) to save PDFs.`
+          : "PostScript only — install Ghostscript for PDF (for example: brew install ghostscript)."
+        : "Checking Ghostscript availability…";
+
+  const converterAction = ghostscriptAvailable === false && installerAvailable
+    ? `<div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-install-pdf-converter" data-action="install-pdf-converter" ${busy ? "disabled" : ""}>${busy === "install" ? "Installing PDF Converter…" : "Install PDF Converter"}</button>
+        <span class="ss-text-muted">Downloaded on demand and verified with SHA-256. Takes effect on the next print job.</span>
+      </div>`
+    : managedInstalled
+      ? `<div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-remove-pdf-converter" data-action="remove-pdf-converter" ${busy ? "disabled" : ""}>${busy === "remove" ? "Removing…" : "Remove PDF Converter"}</button>
+        </div>`
+      : "";
+
+  return `<div class="form-group" id="printer-converter-group" style="margin-top: 16px; align-items: start;">
+        <div class="settings-field-heading"><label>PDF converter</label></div>
+        <div>
+          <p class="ss-text-muted" id="printer-gs-status" style="margin-top: 0;">${escapeHtml(gsStatus)}</p>
+          ${converterAction}
+        </div>
       </div>`;
 }
 
@@ -834,7 +963,9 @@ export function renderSettingsSectionContent(
         <label for="setting-vncport">VNC Port</label>
         <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
       </div>
+      ${renderPrinterSetting(vm, context)}
       </fieldset>
+      ${renderPdfConverterSection(context)}
     `;
     })(),
     input: `

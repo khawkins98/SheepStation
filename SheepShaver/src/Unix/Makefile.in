@@ -4,10 +4,6 @@
 @SET_MAKE@
 SHELL = /bin/sh
 
-# Wait while a scored measurement holds the host (#2064); prints nothing when none
-# does.  Why, bounds, override and what it skips: ns-measurement-lease.mk.
-include ns-measurement-lease.mk
-
 prefix = @prefix@
 exec_prefix = @exec_prefix@
 bindir = @bindir@
@@ -22,7 +18,7 @@ CXX = @CXX@
 GCR = @GCR@
 CFLAGS = @CFLAGS@
 CXXFLAGS = @CXXFLAGS@
-CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../CrossPlatform -I../slirp -I../sheepssl
+CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../CrossPlatform -I../slirp -I../sheepssl -I../printer
 DEFS = @DEFS@ -D_REENTRANT -DDATADIR=\"$(datadir)/$(APP)\" -DNS_MMIO_BACKPATCH
 LDFLAGS = @LDFLAGS@
 LIBS = @LIBS@
@@ -60,6 +56,9 @@ SHEEPSSL_SRCS = @SHEEPSSL_SRCS@
 SHEEPSSL_CPPFLAGS = @SHEEPSSL_CPPFLAGS@
 LIBS += @SHEEPSSL_LIBS@
 
+# SheepStation PDF printer (Issue #13): always built (independent of SheepSSL).
+PRINTER_SRCS = ../printer/printer_policy.cpp ../printer/printer_lpd.cpp
+
 STANDALONE_GUI = @STANDALONE_GUI@
 GUI_CFLAGS = @GUI_CFLAGS@
 GUI_LIBS = @GUI_LIBS@
@@ -84,7 +83,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     nvram_native_bridge.cpp nvram_durable_flash.cpp nvram_bank_checkpoint.cpp nvram_store_unix.cpp \
     nvram_native_wire.cpp nvram_launch_owner.cpp ../machine/nvram_firmware_format.cpp \
     ../machine/nvram_image.cpp ../machine/nvram_micron_flash.cpp ../machine/nvram_firmware_transaction.cpp \
-    ../machine/dev_cuda.cpp ../machine/adb_stub.cpp ../machine/dev_openpic.cpp \
+    ../machine/dev_cuda.cpp ../machine/dev_pmu.cpp ../machine/dev_keylargo_gpio.cpp ../machine/host_battery.cpp ../machine/adb_stub.cpp ../machine/dev_openpic.cpp \
     ../machine/newworld_machine.cpp \
     ../machine/dev_ata.cpp \
     ../machine/dev_atapi.cpp \
@@ -135,7 +134,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
     sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) \
-    $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS)
+    $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS) $(PRINTER_SRCS)
 APP = SheepShaver
 APP_EXE = $(APP)$(EXEEXT)
 APP_APP = $(APP).app
@@ -500,7 +499,7 @@ $(OBJ_DIR)/guest_isi_live.o: ../kpx_cpu/guest_isi_live.cpp \
 	../include/exc_core.h \
 	$(GUEST_INSTRUCTION_MMU_HEADERS)
 $(OBJ_DIR)/main_unix.o: ../kpx_cpu/guest_data_mmu_live_platform.h
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: ../include/ns_wp3.h ../include/ns_wp3_trap_latch.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-execute.o: ../include/ns_wp3.h ../include/ns_wp3_trap_latch.h ../include/vm_sleep.h
 # ppc-cpu.o is listed first, not last: test_guest_instruction_mmu_scope takes the first
 # rule whose target list ends in ppc-cpu.o as ppc-cpu's main dependency list.
 $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/emul_op.o $(OBJ_DIR)/ppc-jit.o: ../include/ns_wp3_bridge.h
@@ -550,8 +549,8 @@ $(OBJ_DIR)/nvram_durable_flash.o: ../include/nvram_durable_flash.h ../include/nv
 $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h ../include/rom_identity_digest.hpp
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
-$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h rpc_server.h
-$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../ui_introspect.h ../../../shared/Unix/rpc.h
+$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h rpc_server.h
+$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h

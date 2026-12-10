@@ -85,7 +85,27 @@ static BenchInvocationResult bench_guard_invoke(void (*fn)(void *),
     Regs regs;
     for (long i = 0; i < calls; ++i) {
         regs = *seed;
+#if defined(__aarch64__)
+        {
+            register void *x0_regs __asm__("x0") = &regs;
+            register void (*x16_fn)(void *) __asm__("x16") = fn;
+            __asm__ __volatile__(
+                "blr %[fn]\n"
+                : [regs] "+r"(x0_regs), [fn] "+r"(x16_fn)
+                :
+                : "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+                  "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+                  "x17", "x30",
+                  "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+                  "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
+                  "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+                  "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+                  "cc", "memory"
+            );
+        }
+#else
         fn(&regs);
+#endif
     }
     bench_guard_active = 0;
     if (clock_gettime(clock, &end)) return {BENCH_INVALID, 0, 0, 0};

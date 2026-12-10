@@ -66,6 +66,7 @@
 #include "prefs.h"
 #include "rom_decode.hpp"
 #include "ether_ndrv_patch.h"
+#include "machine_profile.h"
 
 /*
  * The established SheepShaver native display NDRV. NewWorld deliberately
@@ -549,6 +550,19 @@ static const uint8_t IRQ_IDE[8]      = {0,0,0,0x0d, 0,0,0,0x0e};
  * only GPIO/DMA sub-channels are sense=0. That matches the hardware: a 6522's IRQ
  * output is an open-drain LEVEL line by the chip's design, not an edge. */
 static const uint8_t IRQ_CUDA2[8]    = {0,0,0,0x19, 0,0,0,1};              /* level  */
+static const uint8_t IRQ_EXTINT_GPIO1_2[8] = {0,0,0,0x2f, 0,0,0,1};        /* level  */
+static const uint8_t REG_GPIO[8]     = {0xF3,0x00,0x00,0x50, 0,0,0,0x30};  /* (0xF3000050, 0x30) */
+static const uint8_t GPIO_ADDR[4]    = {0xF3,0x00,0x00,0x50};
+static const uint8_t GPIO1_ADDR[4]   = {0xF3,0x00,0x00,0x59};
+static const uint8_t REG_GPIO1[4]    = {0,0,0,9};
+static const uint8_t PMU_VERSION_KL[4] = {0x00,0xd0,0x74,0x0c};
+static const uint8_t KBD_FN_KEYS[4]  = {0xff,0xf0,0x00,0x00};
+static const uint8_t BACKLIGHT_REG[4] = {0,0,0xf3,0x00};
+static const uint8_t PMU_PRIM_INFO[] = {
+	0x00,0x00,0x00,0xff, 0x00,0x00,0x00,0x60, 0x00,0x00,0x3e,0x80,
+	0x00,0x01,0x7f,0xb5, 0x02,0x02,0xd6,0x07, 0x00,0x00,0x00,0x00,
+	0x00,0x01,0x13,0x00, 0x46,0x00,0x02,0x20, 0x10,0x14,0x00
+};
 static const uint8_t IRQ_ESCC2[16]   = {0,0,0,0x25, 0,0,0,1,
                                         0,0,0,0x24, 0,0,0,1};              /* level  */
 static const uint8_t IRQ_ESCC_A2[8]  = {0,0,0,0x25, 0,0,0,1};              /* level  */
@@ -1366,8 +1380,14 @@ static int ofci_powermgr_parcel_on(void)
  * trampoline_loader.cpp's slice_compressed_prcl + rom_decode.hpp decode_lzss.
  * Reused verbatim from s374 (proven-faithful extraction; only the CALLER's
  * authored property keys are corrected in s376). */
-static int extract_via_cuda_prop_parcel(uint8_t **pef_out, uint32_t *pef_len_out,
-                                        char *name_out, size_t name_sz)
+/* Shared ROM 'prcl' device-matched prop-parcel extractor. Walks the compressed
+ * 'prcl' container in the user's ROM for a 'prop' parcel matching key_a / key_b
+ * and extracts the entry named `prop_tag` (and optional library name entry
+ * `code,AAPL,MacOS,name`). Fail-closed: returns 0 on any miss. */
+static int extract_rom_prop_parcel(const char *key_a, const char *key_b,
+                                   const char *prop_tag,
+                                   uint8_t **pef_out, uint32_t *pef_len_out,
+                                   char *name_out, size_t name_sz)
 {
 	*pef_out = NULL; *pef_len_out = 0; if (name_sz) name_out[0] = '\0';
 
@@ -1404,63 +1424,71 @@ static int extract_via_cuda_prop_parcel(uint8_t **pef_out, uint32_t *pef_len_out
 
 	#define BE32(base,o) (((uint32_t)(base)[(o)+0]<<24)|((uint32_t)(base)[(o)+1]<<16)| \
 	                       ((uint32_t)(base)[(o)+2]<<8)|((uint32_t)(base)[(o)+3]))
-	/* Walk the parcel chain (starts at container offset 0x14, next-chained via the
-	 * first BE cell; a 'prop' parcel with flags & 0xc is a device-matched parcel). */
 	int result = 0;
 	uint32_t p = 0x14;
-	while (p + 16 <= csiz) {
+	while ((uint64_t)p + 0x58u <= csiz) {
 		uint32_t nxt   = BE32(C, p + 0x00);
 		uint32_t flags = BE32(C, p + 0x0c);
+		uint32_t n_ent = BE32(C, p + 0x10);
+		uint32_t esz   = BE32(C, p + 0x14);
 		bool is_prop   = (memcmp(C + p + 4, "prop", 4) == 0);
-		uint32_t hi    = (nxt && nxt <= csiz) ? nxt : csiz;
-		uint32_t region = hi - p; if (region > 0x400) region = 0x400;   /* header window */
-		if (is_prop && (flags & 0xc) && region > 0x40) {
-			/* Locate the device-match keys + descriptors by their tag literals
-			 * (data-driven, ROM-authoritative; no rigid field offsets). */
-			uint8_t *H = C + p;
-			auto memfind = [](const uint8_t *hay, uint32_t n, const char *needle) -> int {
-				uint32_t ln = (uint32_t)strlen(needle);
-				if (ln == 0 || ln > n) return -1;
-				for (uint32_t i = 0; i + ln <= n; i++)
-					if (memcmp(hay + i, needle, ln) == 0) return (int)i;
-				return -1;
-			};
-			bool has_cuda    = memfind(H, region, "cuda")     >= 0;
-			bool has_viacuda = memfind(H, region, "via-cuda") >= 0;
-			int pef_tag = memfind(H, region, "pef,AAPL,MacOS,PowerPC,register");
-			if (pef_tag < 0) pef_tag = memfind(H, region, "pef,AAPL,MacOS,PowerPC,prepare");
-			int lz  = memfind(H, region, "lzss");
-			int nm  = memfind(H, region, "code,AAPL,MacOS,name");
-			if (has_cuda && has_viacuda && pef_tag >= 0 && lz >= 0 && nm >= 4) {
-				uint32_t unc = BE32(H, lz + 4);    /* uncompressed size */
-				uint32_t comp = BE32(H, lz + 12);  /* compressed size   */
-				uint32_t src  = BE32(H, lz + 16);  /* lzss src = container offset */
-				uint32_t name_off = BE32(H, nm - 4);
-				if (unc >= 12 && unc <= 0x40000 && comp > 0 &&
-				    (uint64_t)src + comp <= csiz && name_off < csiz) {
-					/* library name (C string in the container) */
-					uint32_t k = name_off;
-					while (k < csiz && C[k] && (k - name_off) < name_sz - 1) { name_out[k - name_off] = (char)C[k]; k++; }
-					name_out[(k - name_off < name_sz) ? (k - name_off) : name_sz - 1] = '\0';
-					/* decompress the real PEF */
-					uint8_t *pef = (uint8_t *)malloc(unc + 16);
-					if (pef) {
-						memset(pef, 0, unc + 16);
-						decode_lzss(C + src, pef, (int)comp);
-						if (memcmp(pef, "Joy!peff", 8) == 0) {
-							*pef_out = pef; *pef_len_out = unc; result = 1;
-							fprintf(stderr, "[POWERMGR-PARCEL] extracted device-matched prop parcel "
-							        "'%s' @container+0x%x (PEF %u bytes, decompressed from lzss "
-							        "src+0x%x comp=0x%x) from ROM '%s'\n",
-							        name_out, p, unc, src, comp, rom_path);
+		char pa[33], pb[33];
+		memcpy(pa, C + p + 0x18, 32); pa[32] = '\0';
+		memcpy(pb, C + p + 0x38, 32); pb[32] = '\0';
+		const bool pair_match =
+		    (strcmp(pa, key_a) == 0 && strcmp(pb, key_b) == 0) ||
+		    (strcmp(pa, key_b) == 0 && strcmp(pb, key_a) == 0);
+		if (is_prop && (flags & 0xcu) && esz >= 0x3cu && pair_match) {
+			uint8_t *pef = NULL;
+			uint32_t pef_len = 0;
+			for (uint32_t e = 0; e < n_ent; ++e) {
+				const uint64_t eo64 = (uint64_t)p + 0x58u + (uint64_t)e * esz;
+				if (eo64 + 0x3cu > csiz)
+					break;
+				const uint32_t eo = (uint32_t)eo64;
+				char ename[33];
+				memcpy(ename, C + eo + 0x1c, 32);
+				ename[32] = '\0';
+				uint32_t unc  = BE32(C, eo + 0x0c);
+				uint32_t comp = BE32(C, eo + 0x14);
+				uint32_t src  = BE32(C, eo + 0x18);
+				if (strcmp(ename, "code,AAPL,MacOS,name") == 0 && name_out && name_sz > 0) {
+					if (src < csiz) {
+						uint32_t k = src;
+						while (k < csiz && C[k] && (k - src) < name_sz - 1) {
+							name_out[k - src] = (char)C[k];
+							k++;
+						}
+						name_out[(k - src < name_sz) ? (k - src) : name_sz - 1] = '\0';
+					}
+				} else if (!pef && strcmp(ename, prop_tag) == 0 &&
+				           unc >= 12 && unc <= 0x80000 && comp > 0 &&
+				           (uint64_t)src + comp <= csiz) {
+					uint8_t *buf = (uint8_t *)malloc(unc + 16);
+					if (buf) {
+						memset(buf, 0, unc + 16);
+						if (memcmp(C + eo + 8, "lzss", 4) == 0)
+							decode_lzss(C + src, buf, (int)comp);
+						else
+							memcpy(buf, C + src, unc < comp ? unc : comp);
+						if (memcmp(buf, "Joy!peff", 8) == 0) {
+							pef = buf;
+							pef_len = unc;
 						} else {
-							free(pef);
-							fprintf(stderr, "[POWERMGR-PARCEL] decompressed blob is not a PEF (magic %02x%02x%02x%02x)\n",
-							        pef[0], pef[1], pef[2], pef[3]);
+							free(buf);
 						}
 					}
-					break;
 				}
+			}
+			if (pef) {
+				*pef_out = pef;
+				*pef_len_out = pef_len;
+				result = 1;
+				fprintf(stderr, "[POWERMGR-PARCEL] extracted prop parcel '%s'/'%s' (%s) "
+				        "@container+0x%x (PEF %u bytes) from ROM '%s'\n",
+				        key_a, key_b, name_out && name_out[0] ? name_out : prop_tag,
+				        p, pef_len, rom_path);
+				break;
 			}
 		}
 		if (nxt <= p) break;
@@ -1468,8 +1496,42 @@ static int extract_via_cuda_prop_parcel(uint8_t **pef_out, uint32_t *pef_len_out
 	}
 	#undef BE32
 	free(data);
-	if (!result) fprintf(stderr, "[POWERMGR-PARCEL] no device-matched via-cuda prop parcel found\n");
+	if (!result)
+		fprintf(stderr, "[POWERMGR-PARCEL] no prop parcel '%s'/'%s' (%s) found\n",
+		        key_a, key_b, prop_tag);
 	return result;
+}
+
+static int extract_via_cuda_prop_parcel(uint8_t **pef_out, uint32_t *pef_len_out,
+                                        char *name_out, size_t name_sz)
+{
+	return extract_rom_prop_parcel("cuda", "via-cuda",
+	                               "pef,AAPL,MacOS,PowerPC,register",
+	                               pef_out, pef_len_out, name_out, name_sz);
+}
+
+static void attach_parcel_pef_props(struct of_node *node, const char *key_a,
+                                    const char *key_b, const char *pef_prop_name,
+                                    bool include_code_name)
+{
+	uint8_t *pef = NULL;
+	uint32_t len = 0;
+	char lib_name[64];
+	if (!extract_rom_prop_parcel(key_a, key_b, pef_prop_name,
+	                             &pef, &len, lib_name, sizeof lib_name))
+		return;
+	node_add_prop(node, pef_prop_name, pef, (int)len, false);
+	struct of_prop *pf = node->props; while (pf && pf->next) pf = pf->next;
+	if (pf) pf->owned = true;
+	if (include_code_name && lib_name[0]) {
+		char *name_dup = strdup(lib_name);
+		if (name_dup) {
+			node_add_prop(node, "code,AAPL,MacOS,name",
+			              name_dup, (int)strlen(name_dup) + 1, false);
+			struct of_prop *pn = node->props; while (pn && pn->next) pn = pn->next;
+			if (pn) pn->owned = true;
+		}
+	}
 }
 
 /* #194 s402: the KeyLargo ATA AIM 'driver' parcel producer. Mac OS 9 uses ATA
@@ -2064,7 +2126,7 @@ static void disk_serve_selftest(void)
 	        disk_iso_path() ? disk_iso_path() : "<missing NS_M18_DISK_ISO>");
 }
 
-static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
+static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bool raw_nvram = false)
 {
 	of_ci_context *ctx = (of_ci_context *)calloc(1, sizeof(*ctx));
 	ctx->next_phandle = 1; /* 0 reserved as OF_INVALID_PHANDLE */
@@ -2086,14 +2148,20 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	node_add_str(root, "name", "device-tree");
 	node_add_str(root, "device_type", "bootrom");
 	if (ofci_machine_id_props_on()) {
-		/* Faithful PowerMac3,1 machine identity (default-ON gate; see
-		 * ofci_machine_id_props_on above). model = machine-id string;
-		 * compatible = NULL-separated list machine-id\0family\0generic\0.
-		 * The list has embedded NULs, so pass explicit length via
-		 * node_add_prop (node_add_str would stop at the first NUL). */
-		static const char kCompatList[] = "PowerMac3,1\0MacRISC2\0MacRISC\0Power Macintosh";
-		node_add_str(root, "model", "PowerMac3,1");
-		node_add_prop(root, "compatible", kCompatList, (int)sizeof(kCompatList), false);
+		if (is_laptop) {
+			static const char kBookCompat[] = "PowerBook3,2\0MacRISC2\0MacRISC\0Power Macintosh";
+			node_add_str(root, "model", "PowerBook3,2");
+			node_add_prop(root, "compatible", kBookCompat, (int)sizeof(kBookCompat), false);
+		} else {
+			/* Faithful PowerMac3,1 machine identity (default-ON gate; see
+			 * ofci_machine_id_props_on above). model = machine-id string;
+			 * compatible = NULL-separated list machine-id\0family\0generic\0.
+			 * The list has embedded NULs, so pass explicit length via
+			 * node_add_prop (node_add_str would stop at the first NUL). */
+			static const char kCompatList[] = "PowerMac3,1\0MacRISC2\0MacRISC\0Power Macintosh";
+			node_add_str(root, "model", "PowerMac3,1");
+			node_add_prop(root, "compatible", kCompatList, (int)sizeof(kCompatList), false);
+		}
 	} else {
 		/* Opt-out (NS_M18_OFCI_MACHINE_ID=0): historical values, byte-identical to
 		 * the pre-#212 tree. "Power Macintosh" is really the generic LAST entry of
@@ -2450,15 +2518,13 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	 * the CONTENT is now real (was 28 zero bytes). */
 	{
 		static const uint32_t MAP_SRCS[] =
-		    {0x19,0x25,0x24,0x0d,0x0e,0x1c,0x1d,0x1b};
-		/* Keep the established first seven rows byte-identical. The AGP source
-		 * is an eighth row only when the complete second-root topology exists;
-		 * publishing it earlier would let the ROM configure a source no device
-		 * can drive. Without any display, retain the historical six-row map. */
-		const int total_rows = (int)(sizeof(MAP_SRCS) / sizeof(MAP_SRCS[0]));
-		const int nrows = MachineAtiAgpTopologyEnabled()
-		    ? total_rows
-		    : (ofci_display_device_on() ? total_rows - 1 : total_rows - 2);
+		    {0x19,0x25,0x24,0x0d,0x0e,0x1c,0x1d,0x1b,0x2f};
+		/* Keep the established first seven rows byte-identical on Desktop.
+		 * Laptop adds extint-gpio1 (0x2f) for via-pmu external interrupts. */
+		const int base_rows = MachineAtiAgpTopologyEnabled()
+		    ? 8
+		    : (ofci_display_device_on() ? 7 : 6);
+		const int nrows = base_rows + (is_laptop ? 1 : 0);
 		/* #284: a row is {child-unit..., child-irq..., parent-phandle, parent-irq...}.
 		 * The irq spec is #interrupt-cells wide -- so with the real 2-cell domain a row
 		 * is {src,sense, phandle, src,sense} = 5 cells = 20 bytes, not 3 cells / 12.
@@ -2469,7 +2535,8 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 		const int rowsz = ncell * 4;
 		uint8_t *map = (uint8_t *)malloc((size_t)nrows * rowsz);
 		for (int i = 0; i < nrows; i++) {
-			uint32_t s = MAP_SRCS[i], ph = pic->phandle;
+			uint32_t s = (i < base_rows) ? MAP_SRCS[i] : 0x2fu;
+			uint32_t ph = pic->phandle;
 			uint8_t *r = map + i * rowsz;
 			int k = 0;
 			#define PUT(v) do { uint32_t _v=(v); r[k++]=(uint8_t)(_v>>24); r[k++]=(uint8_t)(_v>>16); \
@@ -2536,6 +2603,115 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	if (ofci_adb_on())
 		node_add_cells(escc, "AAPL,address", ESCC_ADDR, 4);   /* 0xF3012000 */
 
+	if (is_laptop) {
+		struct of_node *gpio = node_add_child(macio, node_new(ctx, "gpio@50"));
+		node_add_str(gpio, "name", "gpio");
+		node_add_str(gpio, "device_type", "gpio");
+		node_add_str(gpio, "compatible", "mac-io-gpio");
+		node_add_cells(gpio, "reg", REG_GPIO, 8);
+		node_add_cells(gpio, "AAPL,address", GPIO_ADDR, 4);
+		node_add_cells(gpio, "#address-cells", CELL_ONE, 4);
+		node_add_cells(gpio, "#size-cells", CELL_ZERO_PLACEHOLDER(), 4);
+		node_add_prop(gpio, "built-in", "", 0, false);
+
+		struct of_node *ext1 = node_add_child(gpio, node_new(ctx, "extint-gpio1@9"));
+		node_add_str(ext1, "name", "extint-gpio1");
+		node_add_str(ext1, "device_type", "extint-gpio1");
+		{
+			static const char kGpio1Compat[] = "keywest-gpio1\0gpio";
+			node_add_prop(ext1, "compatible", kGpio1Compat, (int)sizeof(kGpio1Compat), false);
+		}
+		node_add_cells(ext1, "reg", REG_GPIO1, 4);
+		node_add_cells(ext1, "AAPL,address", GPIO1_ADDR, 4);
+		node_add_cells(ext1, "AAPL,interrupt-priorities", CELL_ONE, 4);
+		if (ofci_aapl_interrupts_on() && ofci_ic_cells2_on())
+			node_add_cells(ext1, "AAPL,interrupts", IRQ_EXTINT_GPIO1_2, 8);
+		if (ofci_interrupts_on() && ofci_ic_cells2_on())
+			node_add_cells(ext1, "interrupts", IRQ_EXTINT_GPIO1_2, 8);
+		node_add_cell32(ext1, "interrupt-parent", pic->phandle);
+		node_add_prop(ext1, "built-in", "", 0, false);
+
+		struct of_node *pmu = node_add_child(macio, node_new(ctx, "via-pmu@16000"));
+		node_add_str(pmu, "name", "via-pmu");
+		node_add_str(pmu, "device_type", "via-pmu");
+		if (ofci_compat_pilot_on())
+			node_add_str(pmu, "compatible", "pmu");
+		node_add_cells(pmu, "reg", REG_VIACUDA, 8);
+		node_add_cells(pmu, "pmu-version", PMU_VERSION_KL, 4);
+		node_add_cells(pmu, "#address-cells", CELL_ONE, 4);
+		node_add_cells(pmu, "#size-cells", CELL_ZERO_PLACEHOLDER(), 4);
+		if (ofci_aapl_interrupts_on() && ofci_ic_cells2_on())
+			node_add_cells(pmu, "AAPL,interrupts", IRQ_CUDA2, 8);
+		else if (ofci_aapl_interrupts_on())
+			node_add_cells(pmu, "AAPL,interrupts", IRQ_CUDA, 4);
+		if (ofci_interrupts_on() && ofci_ic_cells2_on())
+			node_add_cells(pmu, "interrupts", IRQ_CUDA2, 8);
+		node_add_cell32(pmu, "interrupt-parent", pic->phandle);
+		if (ofci_adb_on())
+			node_add_cells(pmu, "AAPL,address", VIACUDA_ADDR, 4);
+
+		struct of_node *rtc = node_add_child(pmu, node_new(ctx, "rtc"));
+		node_add_str(rtc, "name", "rtc");
+		node_add_str(rtc, "device_type", "rtc");
+		node_add_str(rtc, "compatible", "rtc");
+		if (ofci_powermgr_parcel_on() && ofci_compat_pilot_on())
+			attach_parcel_pef_props(rtc, "via-pmu", "rtc",
+			                        "driver,AAPL,MacOS,PowerPC", false);
+
+		if (ofci_adb_on()) {
+			struct of_node *adb = node_add_child(pmu, node_new(ctx, "adb"));
+			node_add_str(adb, "name", "adb");
+			node_add_str(adb, "device_type", "adb");
+			if (ofci_compat_pilot_on())
+				node_add_str(adb, "compatible", "pmu-99");
+			node_add_cells(adb, "#address-cells", CELL_ONE, 4);
+			node_add_cells(adb, "#size-cells", CELL_ZERO_PLACEHOLDER(), 4);
+
+			struct of_node *kbd = node_add_child(adb, node_new(ctx, "keyboard@2"));
+			node_add_str(kbd, "name", "keyboard");
+			node_add_str(kbd, "device_type", "keyboard");
+			node_add_cell32(kbd, "reg", 2);
+			node_add_cells(kbd, "AAPL,has-embedded-fn-keys", KBD_FN_KEYS, 4);
+
+			struct of_node *mouse = node_add_child(adb, node_new(ctx, "mouse@3"));
+			node_add_str(mouse, "name", "mouse");
+			node_add_str(mouse, "device_type", "mouse");
+			node_add_cell32(mouse, "reg", 3);
+			node_add_cell32(mouse, "#buttons", 1);
+
+			node_add_str(aliases, "keyboard", "/pci@f2000000/mac-io@c/via-pmu@16000/adb/keyboard@2");
+			node_add_str(aliases, "mouse",    "/pci@f2000000/mac-io@c/via-pmu@16000/adb/mouse@3");
+			node_add_str(aliases, "adb",      "/pci@f2000000/mac-io@c/via-pmu@16000/adb");
+		}
+		node_add_str(aliases, "via-pmu", "/pci@f2000000/mac-io@c/via-pmu@16000");
+		node_add_str(aliases, "rtc",     "/pci@f2000000/mac-io@c/via-pmu@16000/rtc");
+
+		struct of_node *pmgt = node_add_child(pmu, node_new(ctx, "power-mgt"));
+		node_add_str(pmgt, "name", "power-mgt");
+		node_add_str(pmgt, "device_type", "power-mgt");
+		if (ofci_compat_pilot_on())
+			node_add_str(pmgt, "compatible", "via-pmu-99");
+		node_add_str(pmgt, "registry-name", "extint-gpio1");
+		node_add_cells(pmgt, "max-aux-power", CELL_ZERO, 4);
+		node_add_prop(pmgt, "prim-info", PMU_PRIM_INFO, (int)sizeof(PMU_PRIM_INFO), false);
+		if (ofci_powermgr_parcel_on() && ofci_compat_pilot_on())
+			attach_parcel_pef_props(pmgt, "via-pmu-99", "power-mgt",
+			                        "pef,AAPL,MacOS,PowerPC,register", true);
+
+		struct of_node *batt = node_add_child(macio, node_new(ctx, "battery@0"));
+		node_add_str(batt, "name", "battery");
+		node_add_str(batt, "device_type", "battery");
+		node_add_cells(batt, "reg", CELL_ZERO, 4);
+
+		struct of_node *bl = node_add_child(macio, node_new(ctx, "backlight@f300"));
+		node_add_str(bl, "name", "backlight");
+		node_add_str(bl, "device_type", "backlight");
+		node_add_cells(bl, "reg", BACKLIGHT_REG, 4);
+		node_add_str(bl, "backlight-control", "pmu");
+		if (ofci_powermgr_parcel_on() && ofci_compat_pilot_on())
+			attach_parcel_pef_props(bl, "backlight", "backlight",
+			                        "driver,AAPL,MacOS,PowerPC", true);
+	} else {
 	struct of_node *cuda = node_add_child(macio, node_new(ctx, "via-cuda@16000"));
 	node_add_str(cuda, "name", "via-cuda");
 	node_add_str(cuda, "device_type", "via-cuda");
@@ -2650,6 +2826,7 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 		node_add_str(rtc, "device_type", "rtc");
 		node_add_str(rtc, "compatible", "rtc");
 	}
+	} /* !is_laptop */
 	/* A display alias belongs to the display endpoint, not to ADB enumeration.
 	 * Preserve the legacy alias condition when the new endpoint is disabled,
 	 * while ensuring the authoritative device remains discoverable if ADB is
@@ -3659,13 +3836,23 @@ static of_ci_context *create_core99(bool firmware_nvram, bool raw_nvram = false)
 	return ctx;
 }
 
-of_ci_context *of_ci_create_core99(void) { return create_core99(false); }
+of_ci_context *of_ci_create_core99(void)
+{
+	return create_core99_impl(MachineIsLaptop(), false);
+}
+
+of_ci_context *of_ci_create_core99_for_form(bool is_laptop,
+                                            bool firmware_nvram,
+                                            bool raw_nvram)
+{
+	return create_core99_impl(is_laptop, firmware_nvram, raw_nvram);
+}
 
 static of_ci_context *create_nvram(const of_nvram_backend *backend, bool legacy, bool raw_nvram = false) {
     if (!backend || !backend->owner || !backend->snapshot || !backend->prepare ||
         !backend->persist || !backend->finish || !backend->acknowledge ||
         !backend->dispose || !backend->execute) return NULL;
-    of_ci_context *ctx = create_core99(!legacy || raw_nvram, raw_nvram);
+    of_ci_context *ctx = create_core99_impl(MachineIsLaptop(), !legacy || raw_nvram, raw_nvram);
     if (!ctx) return NULL;
     ctx->nvram = (of_nvram_state *)calloc(1, sizeof(of_nvram_state));
     if (!ctx->nvram) { of_ci_destroy(ctx); return NULL; }

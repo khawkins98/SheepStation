@@ -47,6 +47,14 @@ MUTANTS = {
         "    if (jit_content_reuse_mmio_overlap(r->code, r->end)) reason = 1; // CR-MUTATION:mmio\n",
         "    // CR-MUTATION:mmio removed\n",
         "reason=mmio-ineligible"),
+    "xl-intrapage-key": (
+        "                    s_xl_compile_key == 0xffffffffu || t->xl_key != s_xl_compile_key) continue; // CR-MUTATION:xl-intrapage-key\n",
+        "                    false) continue; // CR-MUTATION:xl-intrapage-key removed\n",
+        "reason=xlate-intrapage-cross-key-refused"),
+    "xl-cross-lit": (
+        "        if (lit_loc) { *lit_loc = lit_val; if (!lo || lit_loc < lo) lo = lit_loc; if (!hi || lit_loc > hi) hi = lit_loc; } // CR-MUTATION:xl-cross-lit\n",
+        "        (void)lit_loc; (void)lit_val; // CR-MUTATION:xl-cross-lit removed\n",
+        "reason=xlate-cross-lit-retarget"),
 }
 
 

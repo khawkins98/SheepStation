@@ -796,6 +796,110 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
     });
   });
 
+  describe("SheepStation PDF printer setting", () => {
+    const withPrefs = (prefs: Record<string, string>, fn: () => void) => {
+      const mocked = vi.mocked(getPref);
+      const previous = mocked.getMockImplementation();
+      mocked.mockImplementation((key) => prefs[key] ?? "");
+      try {
+        fn();
+      } finally {
+        if (previous) mocked.mockImplementation(previous);
+        else mocked.mockReset();
+      }
+    };
+    const printerSelect = (html: string) => html.match(/<select class="input" id="setting-printer"[^>]*>/)?.[0] ?? "";
+
+    it("enables the PDF printer under Internet (NAT) and reports Ghostscript status", () => {
+      withPrefs({ ether: "slirp" }, () => {
+        const withSystemGs = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+          ghostscriptSource: "system",
+          defaultPrinterDir: "/Users/test/Documents/SheepStation Prints",
+        });
+        expect(printerSelect(withSystemGs)).not.toContain("disabled");
+        expect(withSystemGs).toContain("PDF (Ghostscript found on this Mac)");
+        expect(withSystemGs).not.toContain("data-action=\"install-pdf-converter\"");
+        expect(withSystemGs).not.toContain("data-action=\"remove-pdf-converter\"");
+        expect(withSystemGs).toContain("/Users/test/Documents/SheepStation Prints");
+        expect(withSystemGs).not.toContain('id="printer-reason"');
+
+        const withManagedGs = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+          ghostscriptSource: "managed",
+          ghostscriptManagedInstalled: true,
+          ghostscriptVersion: "10.08.0",
+        });
+        expect(withManagedGs).toContain("PDF (SheepStation PDF converter 10.08.0 installed)");
+        expect(withManagedGs).toContain("data-action=\"remove-pdf-converter\"");
+
+        const noGsWithInstaller = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: true,
+          ghostscriptVersion: "10.08.0",
+          ghostscriptInstallerBytes: 12355736,
+        });
+        expect(noGsWithInstaller).toContain("PostScript only");
+        expect(noGsWithInstaller).toContain("data-action=\"install-pdf-converter\"");
+        expect(noGsWithInstaller).toContain("Install PDF Converter");
+
+        const noGsUnpinned = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: false,
+        });
+        expect(noGsUnpinned).toContain("PostScript only");
+        expect(noGsUnpinned).toContain("brew install ghostscript");
+        expect(noGsUnpinned).not.toContain("data-action=\"install-pdf-converter\"");
+
+        // Host-wide Install / Remove PDF Converter controls stay outside the running-Mac
+        // disabled fieldset so users can install the converter while Mac OS 9 is running.
+        const runningInstall = renderSettingsSectionContent(profile(), true, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: true,
+          ghostscriptVersion: "10.08.0",
+        });
+        const lockedPart = runningInstall.match(/<fieldset[^>]*disabled[^>]*>([\s\S]*?)<\/fieldset>/)?.[1] ?? "";
+        expect(lockedPart).toContain('id="setting-printer"');
+        expect(lockedPart).not.toContain('id="btn-install-pdf-converter"');
+        expect(runningInstall).toContain('id="btn-install-pdf-converter"');
+      });
+    });
+
+    it("shows a note and disables controls when networking is not Internet (NAT) or engine lacks capability", () => {
+      withPrefs({ ether: "vde" }, () => {
+        const vde = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+        });
+        expect(printerSelect(vde)).toContain("disabled");
+        expect(vde).toContain("Available only with Internet (NAT) networking.");
+      });
+      withPrefs({ ether: "slirp" }, () => {
+        const unbuilt = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: false,
+          ghostscriptAvailable: true,
+        });
+        expect(printerSelect(unbuilt)).toContain("disabled");
+        expect(unbuilt).toContain("built without the PDF printer");
+      });
+    });
+  });
+
   it("does not show the 9.2.2 note on an Old World Mac", () => {
     const html = renderSettingsSectionContent({ ...profile(), machine_target: "oldworld" } as VmProfile, false, "network", context);
     expect(html).not.toContain("network-922-note");

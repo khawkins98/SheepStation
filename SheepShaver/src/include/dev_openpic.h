@@ -117,6 +117,7 @@
 #define OPENPIC_IRQ_IDE1     0x0E
 #define OPENPIC_IRQ_USB      0x1D       // PCI 00:1a.0 INTA via UniNorth output 2
 #define OPENPIC_IRQ_GMAC     0x1C       // #2670: PCI 00:0d.0 INTA via UniNorth output 1
+#define OPENPIC_IRQ_EXTINT_GPIO1 0x2F   // KeyLargo extint-gpio1 (PMU external interrupt)
 /* Default-off #331 AGP topology: QEMU's Core99 UniNorth swizzle maps
  * 00:10.0 INTA to AGP output 0, and mac_newworld wires each host's outputs
  * 0..3 to OpenPIC 0x1b..0x1e. Real hardware establishes the separate AGP

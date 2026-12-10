@@ -86,7 +86,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(single, exits)
         self.assertIn("jit_chain_break_single_blocks++;", compile_body[single:exits])
         self.assertIn("emit_epilogue_with_pc(cur_pc);", compile_body[single:exits])
-        case_36 = self.source.index("case 36:")
+        case_36 = self.source.index("case 36: /* stw")
         case_37 = self.source.index("case 37:", case_36)
         stw = self.source[case_36:case_37]
         trace = stw.index("emit_arena_stlog(4")
@@ -119,9 +119,11 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("[JIT-CHAIN] SATURATED", record)
 
     def test_chain_site_pool_capacity_and_default(self):
-        self.assertIn("#define JIT_CHAIN_SITE_POOL 262144", self.source)
-        self.assertIn("#define JIT_CHAIN_SITE_POOL_DEFAULT 262144", self.source)
+        self.assertIn("#define JIT_CHAIN_SITE_POOL 1048576", self.source)
+        self.assertIn("#define JIT_CHAIN_SITE_POOL_DEFAULT 1048576", self.source)
         self.assertIn('getenv("NS_JIT_CHAIN_POOL")', self.source)
+        self.assertIn("chain_site_saturation_logged = false;", self.source)
+        self.assertIn("chain_pool_near_full", self.source)
 
     def test_cumulative_chain_telemetry_is_atexit_visible(self):
         self.assertIn("static void jit_chain_stats_dump(void)", self.source)
@@ -131,7 +133,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("atexit(jit_chain_stats_dump);", init)
         for field in (
             "recorded=%llu", "high_water=%d/%d", "dropped=%llu",
-            "patched=%llu", "reverted=%llu",
+            "patched=%llu", "reverted=%llu", "reach_misses=%llu",
         ):
             self.assertIn(field, self.source)
 
@@ -203,7 +205,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("ppc_jit_aarch64_test_fail_next_insert", self.source)
 
     def test_block_pool_has_same_binary_legacy_cap_selector(self):
-        self.assertIn("#define JIT_BC_POOL     262144", self.source)
+        self.assertIn("#define JIT_BC_POOL     524288", self.source)
         self.assertIn("#define JIT_BC_POOL_DEFAULT 131072", self.source)
         self.assertIn('getenv("NS_JIT_BLOCK_POOL")', self.source)
         self.assertIn("#define JIT_BC_POOL_REUSE_DEFAULT JIT_BC_POOL", self.source)
@@ -215,6 +217,14 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         flush = self.source.index("jit_bc_flush();", init)
         self.assertLess(reuse, pool)
         self.assertLess(pool, flush)
+
+    def test_midpoint_stub_island_skip_precedes_code_start(self):
+        for fn in ("bool ppc_jit_aarch64_compile(", "ppc_jit_aarch64_compile_canonical("):
+            start = self.source.index(fn)
+            body = self.source[start:]
+            skip = body.index("jit_cache_skip_stub_island(")
+            code_start = body.index("uint32_t *code_start = jit_cache_wp;")
+            self.assertLess(skip, code_start, fn)
 
     def test_incomplete_blocks_are_never_published_as_chain_targets(self):
         insert_start = self.source.index("static bool jit_bc_insert(")

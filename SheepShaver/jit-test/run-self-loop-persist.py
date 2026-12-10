@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Verify tight single-block self-loop register persistence (#36 Item #6):
+parity vs interpreter and NS_JIT_SELF_LOOP_PERSIST=0 across bdnz (<=7 and 8 GPRs,
+>8 refusal), bc (fused NZCV, non-fused CR, lazy CR0), bdnzt/bdnzf (early CR exit
+and CTR==0 exit), scalar FP, AltiVec (unified & split pools), memory streaming
+loops (stbu/lwzu/lfd+fmadd+stfd), 1-insn bdnz spin, and observer/verify refusals."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+BIN = ROOT / "src/Unix/SheepShaver"
+CHECKS = runpy.run_path(str(HERE / "run-merge-unpack-alias.py"))
+
+START = 0x10004000
+DATA_BASE = 0x10010000
+
+
+def li(rd, simm):
+    return (14 << 26) | (rd << 21) | (simm & 0xFFFF)
+
+
+def lis(rd, simm):
+    return (15 << 26) | (rd << 21) | (simm & 0xFFFF)
+
+
+def ori(ra, rs, uimm):
+    return (24 << 26) | (rs << 21) | (ra << 16) | (uimm & 0xFFFF)
+
+
+def addi(rd, ra, simm):
+    return (14 << 26) | (rd << 21) | (ra << 16) | (simm & 0xFFFF)
+
+
+def addic_dot(rd, ra, simm):
+    return (13 << 26) | (rd << 21) | (ra << 16) | (simm & 0xFFFF)
+
+
+def add(rd, ra, rb, rc=0):
+    return (31 << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (266 << 1) | rc
+
+
+def xor_op(ra, rs, rb):
+    return (31 << 26) | (rs << 21) | (ra << 16) | (rb << 11) | (316 << 1)
+
+
+def cmpw(crf, ra, rb):
+    return (31 << 26) | (crf << 23) | (ra << 16) | (rb << 11) | (0 << 1)
+
+
+def cmpwi(crf, ra, simm):
+    return (11 << 26) | (crf << 23) | (ra << 16) | (simm & 0xFFFF)
+
+
+def mtctr(rs):
+    # mtspr 9, rS -> spr field = (9 & 31) << 5 | (9 >> 5) = 9 << 5
+    return (31 << 26) | (rs << 21) | (9 << 16) | (467 << 1)
+
+
+def mfctr(rd):
+    return (31 << 26) | (rd << 21) | (9 << 16) | (339 << 1)
+
+
+def bc(bo, bi, bd_bytes):
+    return (16 << 26) | (bo << 21) | (bi << 16) | (bd_bytes & 0xFFFC)
+
+
+def bdnz(bd_bytes):
+    return bc(16, 0, bd_bytes)
+
+
+def b_rel(li_bytes):
+    return (18 << 26) | (li_bytes & 0x03FFFFFC)
+
+
+def stw(rs, ra, d):
+    return (36 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def stwu(rs, ra, d):
+    return (37 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def stbu(rs, ra, d):
+    return (39 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lwz(rd, ra, d):
+    return (32 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lwzu(rd, ra, d):
+    return (33 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lbzu(rd, ra, d):
+    return (35 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lfd(fd, ra, d):
+    return (50 << 26) | (fd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def stfd(fs, ra, d):
+    return (54 << 26) | (fs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def enc_a(opc, fd, fa, fb, fc, xo):
+    return (opc << 26) | (fd << 21) | (fa << 16) | (fb << 11) | (fc << 6) | (xo << 1)
+
+
+def vspltisw(vd, simm5):
+    return (4 << 26) | (vd << 21) | ((simm5 & 0x1F) << 16) | 908
+
+
+def vadduwm(vd, va, vb):
+    return (4 << 26) | (vd << 21) | (va << 16) | (vb << 11) | 128
+
+
+def vxor(vd, va, vb):
+    return (4 << 26) | (vd << 21) | (va << 16) | (vb << 11) | 1220
+
+
+def vaddfp(vd, va, vb):
+    return (4 << 26) | (vd << 21) | (va << 16) | (vb << 11) | 10
+
+
+def vcfsx(vd, vb, uimm=0):
+    return (4 << 26) | (vd << 21) | ((uimm & 0x1F) << 16) | (vb << 11) | 842
+
+
+def vmaddfp(vd, va, vb, vc):
+    return (4 << 26) | (vd << 21) | (va << 16) | (vb << 11) | (vc << 6) | 46
+
+
+def load_u32(rd, val):
+    hi = (val >> 16) & 0xFFFF
+    lo = val & 0xFFFF
+    return [lis(rd, hi), ori(rd, rd, lo)]
+
+
+def load_f64_via_mem(fd, base_reg, scratch_reg, offset, val):
+    bits = int.from_bytes(struct.pack(">d", val), "big")
+    hi = (bits >> 32) & 0xFFFFFFFF
+    lo = bits & 0xFFFFFFFF
+    return (
+        load_u32(scratch_reg, hi)
+        + [stw(scratch_reg, base_reg, offset)]
+        + load_u32(scratch_reg, lo)
+        + [stw(scratch_reg, base_reg, offset + 4)]
+        + [lfd(fd, base_reg, offset)]
+    )
+
+
+def build_split_program(setup_words, loop_words, epilogue_words=None):
+    """Place setup at START, jump over a zero word to loop_pc so loop_pc starts
+    its own standalone JIT block cleanly."""
+    # setup + b(+8) + 0x00000000 + loop_words + epilogue + 0x00000000
+    pre = list(setup_words) + [b_rel(8), 0x00000000]
+    loop_pc = START + len(pre) * 4
+    words = pre + list(loop_words) + list(epilogue_words or []) + [0x00000000]
+    return words, loop_pc
+
+
+def run_prog(binary, prefs, home, words, site_pc, *, route="jit", extra_env=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+    env.update(
+        HOME=str(home),
+        NS_USE_JIT="0",
+        NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
+        NS_TEST_DUMP="1",
+    )
+    if route != "interp":
+        env.update(
+            NS_TEST_JIT="1",
+            NS_JIT_DUMP_ARM64=f"{site_pc:08x}",
+        )
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.run([str(binary), "--config", str(prefs)], env=env,
+                          capture_output=True, text=True, timeout=30)
+    log = proc.stdout + proc.stderr
+    if proc.returncode != 0 or "REGDUMP:" not in log:
+        raise RuntimeError(f"run failed route={route} rc={proc.returncode}\n{log}")
+    regs = CHECKS["actual_fields"](log)
+    return regs, log
+
+
+def parse_report(log):
+    m = re.search(
+        r"\[JIT-SELF-LOOP\] REPORT armed=(-?\d+) blocks=(\d+) bdnz=(\d+) bc=(\d+) "
+        r"bdnzc=(\d+) ctr_reg=(\d+) poll_reg=(\d+) mem_loops=(\d+) "
+        r"refused_ra=(\d+) refused_regs=(\d+)",
+        log,
+    )
+    if not m:
+        raise AssertionError(f"missing [JIT-SELF-LOOP] REPORT in log:\n{log[-2000:]}")
+    keys = (
+        "armed", "blocks", "bdnz", "bc", "bdnzc", "ctr_reg",
+        "poll_reg", "mem_loops", "refused_ra", "refused_regs",
+    )
+    return {k: int(v) for k, v in zip(keys, m.groups())}
+
+
+def dump_arm64_words(log, site_pc):
+    hdr = f"[JIT-DUMP-ARM64] ppc={site_pc:08x}.."
+    lines = log.splitlines()
+    for i, line in enumerate(lines):
+        if hdr in line:
+            words = []
+            for cont in lines[i + 1:]:
+                m = re.match(r"\s*\+[0-9a-fA-F]+:\s+([0-9a-fA-F ]+)$", cont)
+                if not m:
+                    break
+                words.extend(int(tok, 16) for tok in m.group(1).split())
+            return words
+    raise AssertionError(f"missing ARM64 dump for {site_pc:08x} in:\n{log[-2000:]}")
+
+
+def assert_parity(name, ref, got, keys):
+    for k in keys:
+        if ref.get(k) != got.get(k):
+            raise AssertionError(f"{name}: mismatch on {k}: interp={ref.get(k)} got={got.get(k)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--binary", type=Path, default=BIN)
+    args = ap.parse_args()
+    binary = args.binary.resolve()
+
+    out = Path(tempfile.mkdtemp(prefix="self-loop-persist-"))
+    prefs = out / "private.prefs"
+    prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
+    home = out / "home"
+    home.mkdir()
+
+    passed = 0
+
+    def verify_case(name, words, loop_pc, check_keys, *, expect_fn=None, codegen_fn=None, extra_env=None):
+        nonlocal passed
+        ref, _ = run_prog(binary, prefs, home, words, loop_pc, route="interp")
+        off, log_off = run_prog(
+            binary, prefs, home, words, loop_pc, route="jit",
+            extra_env={"NS_JIT_SELF_LOOP_PERSIST": "0", **(extra_env or {})},
+        )
+        on, log_on = run_prog(
+            binary, prefs, home, words, loop_pc, route="jit",
+            extra_env={"NS_JIT_SELF_LOOP_PERSIST": "1", **(extra_env or {})},
+        )
+        assert_parity(f"{name} (off vs interp)", ref, off, check_keys)
+        assert_parity(f"{name} (on vs interp)", ref, on, check_keys)
+        rep_off = parse_report(log_off)
+        if rep_off["armed"] != 0 or rep_off["blocks"] != 0:
+            raise AssertionError(f"{name}: rollback report unexpected: {rep_off}")
+        rep_on = parse_report(log_on)
+        if expect_fn:
+            expect_fn(rep_on)
+        if codegen_fn:
+            codegen_fn(dump_arm64_words(log_on, loop_pc), dump_arm64_words(log_off, loop_pc))
+        passed += 1
+
+    # 1. Tight bdnz integer loop (<= 7 GPRs -> W28 live CTR, >64 iters -> decimated poll fires)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 1), li(5, 200), mtctr(5)],
+        [add(3, 3, 4), addi(4, 4, 3), bdnz(-8)],
+        [mfctr(6)],
+    )
+    verify_case(
+        "bdnz-live-ctr", words, lpc, ["r3", "r4", "r5", "r6"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnz-live-ctr report={r}")),
+        codegen_fn=lambda w_on, w_off: (
+            (0x5100079C in w_on and 0x7200179F in w_on and 0x7200179F not in w_off)
+            or (_ for _ in ()).throw(AssertionError("bdnz-live-ctr missing SUB/TST W28"))
+        ),
+    )
+
+    # 2. bdnz with 8 GPRs (all X21..X28 used -> CTR in RSTATE, TST W0,#63)
+    words, lpc = build_split_program(
+        [li(3, 1), li(4, 2), li(5, 3), li(6, 4), li(7, 5), li(8, 6), li(9, 7), li(10, 8),
+         li(11, 150), mtctr(11)],
+        [add(3, 3, 4), add(5, 5, 6), add(7, 7, 8), add(9, 9, 10), addi(4, 4, 1), bdnz(-20)],
+        [mfctr(12)],
+    )
+    verify_case(
+        "bdnz-8gpr", words, lpc, ["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] == 0
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnz-8gpr report={r}")),
+        codegen_fn=lambda w_on, _: (
+            0x7200141F in w_on or (_ for _ in ()).throw(AssertionError("bdnz-8gpr missing TST W0,#63"))
+        ),
+    )
+
+    # 3. bdnz with 9 GPRs (> 8 -> refused cleanly via refused_regs)
+    words, lpc = build_split_program(
+        [li(3, 1), li(4, 2), li(5, 3), li(6, 4), li(7, 5), li(8, 6), li(9, 7), li(10, 8), li(11, 9),
+         li(12, 50), mtctr(12)],
+        [add(3, 3, 4), add(5, 5, 6), add(7, 7, 8), add(9, 9, 10), add(11, 11, 3), bdnz(-20)],
+        [mfctr(13)],
+    )
+    verify_case(
+        "bdnz-9gpr-refuse", words, lpc, ["r3", "r5", "r7", "r9", "r11", "r13"],
+        expect_fn=lambda r: (
+            r["blocks"] == 0 and r["refused_regs"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnz-9gpr-refuse report={r}")),
+    )
+
+    # 4. bc with live-NZCV fusion (cmpw + bne, <= 7 GPRs -> W28 hPoll countdown)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 0), li(5, 200)],
+        [add(3, 3, 4), addi(4, 4, 1), cmpw(0, 4, 5), bc(4, 2, -12)],  # bne cr0
+    )
+    verify_case(
+        "bc-fused-hpoll", words, lpc, ["r3", "r4", "r5", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bc"] >= 1 and r["poll_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bc-fused-hpoll report={r}")),
+        codegen_fn=lambda w_on, _: (
+            0x7100079C in w_on or (_ for _ in ()).throw(AssertionError("bc-fused-hpoll missing SUBS W28,#1"))
+        ),
+    )
+
+    # 5. bc non-fused CR2 (intervening insn between cmpw cr2 and blt cr2)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 0), li(5, 140)],
+        [cmpw(2, 4, 5), addi(4, 4, 1), add(3, 3, 4), bc(12, 8, -12)],  # blt cr2 (BI=8)
+    )
+    verify_case(
+        "bc-nonfused-cr2", words, lpc, ["r3", "r4", "r5", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bc"] >= 1 and r["poll_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bc-nonfused-cr2 report={r}")),
+    )
+
+    # 6. bc consuming lazy CR0 from addic. (and intervening non-Rc op)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 150)],
+        [addic_dot(4, 4, -1), addi(3, 3, 7), bc(4, 2, -8)],  # bne cr0
+    )
+    verify_case(
+        "bc-lazy-cr0", words, lpc, ["r3", "r4", "cr", "xer"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bc"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bc-lazy-cr0 report={r}")),
+    )
+
+    # 7a. bdnzf (BO=0, BI=2: dec CTR, branch if CTR!=0 && CR0.EQ==0) early exit on CR match
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 0), li(5, 37), li(6, 100), mtctr(6)],
+        [addi(4, 4, 1), add(3, 3, 4), cmpw(0, 4, 5), bc(0, 2, -12)],  # bdnzf eq
+        [mfctr(7)],
+    )
+    verify_case(
+        "bdnzf-early-cr-exit", words, lpc, ["r3", "r4", "r7", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnzc"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnzf-early-cr-exit report={r}")),
+    )
+
+    # 7b. bdnzf exiting on CTR==0 while CR0.EQ stays 0 (150 iters)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 0), li(5, 999), li(6, 150), mtctr(6)],
+        [addi(4, 4, 1), add(3, 3, 4), cmpw(0, 4, 5), bc(0, 2, -12)],
+        [mfctr(7)],
+    )
+    verify_case(
+        "bdnzf-ctr-zero-exit", words, lpc, ["r3", "r4", "r7", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnzc"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnzf-ctr-zero-exit report={r}")),
+    )
+
+    # 7c. bdnzt (BO=8, BI=0: dec CTR, branch if CTR!=0 && CR0.LT==1) with live-NZCV fusion
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 0), li(5, 80), li(6, 200), mtctr(6)],
+        [addi(4, 4, 1), add(3, 3, 4), cmpw(0, 4, 5), bc(8, 0, -12)],  # bdnzt lt
+        [mfctr(7)],
+    )
+    verify_case(
+        "bdnzt-fused-lt", words, lpc, ["r3", "r4", "r7", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnzc"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnzt-fused-lt report={r}")),
+    )
+
+    # 8. Scalar FP tight loop (fmadd + fadd + bdnz, 150 iters; exercises dead-FPRF + OOL + self-loop)
+    setup_fp = (
+        load_u32(10, DATA_BASE)
+        + load_f64_via_mem(1, 10, 11, 0, 0.25)
+        + load_f64_via_mem(2, 10, 11, 8, 1.0078125)
+        + load_f64_via_mem(3, 10, 11, 16, 0.125)
+        + load_f64_via_mem(4, 10, 11, 24, 0.5)
+        + [li(5, 150), mtctr(5)]
+    )
+    loop_fp = [
+        enc_a(63, 1, 1, 3, 2, 29),  # fmadd f1, f1, f2, f3
+        enc_a(63, 4, 4, 1, 0, 21),  # fadd  f4, f4, f1
+        bdnz(-8),
+    ]
+    words, lpc = build_split_program(setup_fp, loop_fp, [mfctr(6)])
+    verify_case(
+        "scalar-fp-fmadd-loop", words, lpc, ["f1", "f2", "f3", "f4", "fpscr", "r6"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
+        ) or (_ for _ in ()).throw(AssertionError(f"scalar-fp-fmadd-loop report={r}")),
+    )
+
+    # 9. AltiVec tight loop (unified and split pools, 150 iters)
+    setup_vr = [
+        vspltisw(1, 1), vspltisw(2, 3), vspltisw(3, 5), vspltisw(4, 2),
+        vcfsx(5, 1), vcfsx(6, 2), vcfsx(7, 4),
+        li(5, 150), mtctr(5),
+    ]
+    loop_vr = [
+        vadduwm(1, 1, 2),
+        vxor(3, 3, 1),
+        vaddfp(5, 5, 6),
+        vmaddfp(7, 5, 6, 7),
+        bdnz(-16),
+    ]
+    words, lpc = build_split_program(setup_vr, loop_vr, [mfctr(6)])
+    for unified in ("1", "0"):
+        verify_case(
+            f"altivec-loop-unified-{unified}", words, lpc, ["v1", "v3", "v5", "v7", "r6"],
+            extra_env={"NS_JIT_FP_VR_UNIFIED": unified},
+            expect_fn=lambda r: (
+                r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
+            ) or (_ for _ in ()).throw(AssertionError(f"altivec-loop report={r}")),
+        )
+
+    # 10a. Memory streaming loop: 1-store stbu memset + lwzu checksum
+    words, lpc = build_split_program(
+        load_u32(3, DATA_BASE - 1) + [li(4, 0x5A), li(5, 256), mtctr(5)],
+        [stbu(4, 3, 1), addi(4, 4, 1), bdnz(-8)],
+        load_u32(6, DATA_BASE - 4) + [li(7, 0), lwzu(8, 6, 4), add(7, 7, 8), lwzu(8, 6, 4), add(7, 7, 8), mfctr(9)],
+    )
+    verify_case(
+        "mem-stbu-1store", words, lpc, ["r3", "r4", "r7", "r8", "r9"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["mem_loops"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"mem-stbu-1store report={r}")),
+    )
+
+    # 10b. Memory streaming loop: lfd + fmadd + stfd + addi + bdnz
+    setup_mem_fp = (
+        load_u32(3, DATA_BASE + 0x100)
+        + load_u32(4, DATA_BASE + 0x400)
+        + load_f64_via_mem(1, 3, 11, 0, 1.5)
+        + load_f64_via_mem(2, 3, 11, 8, 2.25)
+        + load_f64_via_mem(3, 3, 11, 16, 0.75)
+        + [stfd(1, 3, 24), stfd(2, 3, 32), stfd(3, 3, 40)]
+        + [li(5, 4), mtctr(5)]
+    )
+    loop_mem_fp = [
+        lfd(4, 3, 0),
+        enc_a(63, 4, 4, 2, 1, 29),  # fmadd f4, f4, f1, f2
+        stfd(4, 4, 0),
+        addi(3, 3, 8),
+        addi(4, 4, 8),
+        bdnz(-20),
+    ]
+    ep_mem_fp = load_u32(6, DATA_BASE + 0x400) + [lfd(5, 6, 0), lfd(6, 6, 8), lfd(7, 6, 16), lfd(8, 6, 24), mfctr(9)]
+    words, lpc = build_split_program(setup_mem_fp, loop_mem_fp, ep_mem_fp)
+    verify_case(
+        "mem-fp-stream", words, lpc, ["r3", "r4", "r9", "f4", "f5", "f6", "f7", "f8", "fpscr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["mem_loops"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"mem-fp-stream report={r}")),
+    )
+
+    # 11. 1-instruction spin loop (bdnz .) for 200 iterations
+    words, lpc = build_split_program(
+        [li(5, 200), mtctr(5)],
+        [bdnz(0)],
+        [mfctr(6)],
+    )
+    verify_case(
+        "bdnz-1insn-spin", words, lpc, ["r6"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] >= 1
+        ) or (_ for _ in ()).throw(AssertionError(f"bdnz-1insn-spin report={r}")),
+    )
+
+    # 12. Observer/verify refusal checks (NS_JIT_NO_CHAIN=1, NS_JIT_MAX_INSNS=16, NS_JIT_VERIFY=1)
+    words, lpc = build_split_program(
+        [li(3, 0), li(4, 1), li(5, 100), mtctr(5)],
+        [add(3, 3, 4), addi(4, 4, 2), bdnz(-8)],
+        [mfctr(6)],
+    )
+    ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+    for env_key, env_val in (
+        ("NS_JIT_NO_CHAIN", "1"),
+        ("NS_JIT_MAX_INSNS", "16"),
+        ("NS_JIT_VERIFY", "1"),
+    ):
+        got, log = run_prog(
+            binary, prefs, home, words, lpc, route="jit",
+            extra_env={"NS_JIT_SELF_LOOP_PERSIST": "1", env_key: env_val},
+        )
+        assert_parity(f"refusal-{env_key}", ref, got, ["r3", "r4", "r6"])
+        rep = parse_report(log)
+        if rep["blocks"] != 0:
+            raise AssertionError(f"refusal-{env_key}: expected blocks=0, got {rep}")
+        passed += 1
+
+    print(f"SELF-LOOP-PERSIST PASS: cases={passed} failures=0")
+
+
+if __name__ == "__main__":
+    main()

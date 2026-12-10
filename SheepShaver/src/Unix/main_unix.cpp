@@ -194,6 +194,8 @@
 #include "ns_time_mode.h" /* #2036 NS_TIME_MODE presets for the guest-time switches */
 #include "ns_cpu_model.h" /* #3599 NS_CPU_MODEL env-only diagnostic G3/G4 PVR override */
 #include "event_sched.h"
+#include "dev_pmu.h"
+#include "vm_sleep.h"
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/personality.h>
 #endif
@@ -499,6 +501,7 @@ static void sighup_handler(int)
 #if EMULATED_PPC
 extern "C" void ns_request_cpu_exec_return(void);
 #endif
+static void vm_sleep_abort_for_shutdown(void);
 volatile sig_atomic_t g_ns_term_draining = 0;
 
 static ns_term_drain::Controller &ns_term_dump_drain_controller(void)
@@ -546,6 +549,7 @@ static void *ns_term_dump_drain(void *)
 			    (void)ns_nk_integrity_term_request_and_wait(250);
 	    },
 	    []() {
+		    vm_sleep_abort_for_shutdown();
 #if EMULATED_PPC
 		    ns_request_cpu_exec_return();
 #endif
@@ -3269,8 +3273,13 @@ extern "C" void ns_guest_clock_cpu_checkpoint(void)
 	gclk_checkpoint(gclk_wall_ns());
 }
 
+static std::atomic<bool> g_battery_idle_throttle{false};
+
 extern "C" void ns_guest_clock_nap_sleep(long slice_ns)
 {
+	if (g_battery_idle_throttle.load(std::memory_order_relaxed) &&
+	    slice_ns < 2000000L)
+		slice_ns = 2000000L;
 	const uint64_t a = gclk_wall_ns();
 	struct timespec ts = { 0, slice_ns };
 	nanosleep(&ts, NULL);
@@ -3291,6 +3300,196 @@ static void gclk_mmio_idle_sleep(unsigned usec)
 	GuestClockNoteIdle(&g_gclk, GUEST_CLOCK_IDLE_MMIO, b > a ? b - a : 0);
 }
 
+static pthread_mutex_t vm_sleep_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vm_sleep_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t vm_sleep_state_cv = PTHREAD_COND_INITIALIZER;
+static bool vm_sleep_abort = false;
+static std::atomic<bool> vm_sleep_resync_time_20c{false};
+static char vm_sleep_reason[64] = "rpc";
+static char vm_sleep_wake_reason[64] = "rpc";
+
+static void vm_sleep_copy_reason(char (&dst)[64], const char *reason, const char *fallback)
+{
+	const char *src = (reason && reason[0]) ? reason : fallback;
+	snprintf(dst, sizeof(dst), "%s", src);
+}
+
+static void vm_sleep_pmu_resync_if_needed(void);
+
+static void vm_sleep_timespec_after_ms(struct timespec *ts, uint32_t ms)
+{
+	clock_gettime(CLOCK_REALTIME, ts);
+	ts->tv_sec += (time_t)(ms / 1000u);
+	ts->tv_nsec += (long)((ms % 1000u) * 1000000u);
+	if (ts->tv_nsec >= 1000000000L) {
+		ts->tv_sec += ts->tv_nsec / 1000000000L;
+		ts->tv_nsec %= 1000000000L;
+	}
+}
+
+static void vm_sleep_cpu_park(void)
+{
+	pthread_mutex_lock(&vm_sleep_mtx);
+	if (vm_sleep_abort || !ns_vm_sleep_is_requested() || ns_vm_sleep_is_active()) {
+		pthread_mutex_unlock(&vm_sleep_mtx);
+		return;
+	}
+	const uint64_t suspend_cpu =
+	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+	GuestClockSuspendBegin(&g_gclk, gclk_wall_ns(), suspend_cpu, gclk_units());
+	PmuBacklightSetSleepBlackout(true);
+	audio_set_vm_sleep_quiet(true);
+	ns_vm_sleep_active_word().store(1, std::memory_order_release);
+	pthread_cond_broadcast(&vm_sleep_state_cv);
+	char enter_reason[64];
+	snprintf(enter_reason, sizeof(enter_reason), "%s", vm_sleep_reason);
+	pthread_mutex_unlock(&vm_sleep_mtx);
+
+	fprintf(stderr, "[VM-SLEEP] entered reason=%s\n", enter_reason);
+	ns_rpc_emit_sleep_state(true);
+
+	pthread_mutex_lock(&vm_sleep_mtx);
+	while (ns_vm_sleep_is_requested() && !vm_sleep_abort) {
+		pthread_cond_wait(&vm_sleep_cv, &vm_sleep_mtx);
+	}
+	const uint64_t resume_cpu =
+	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+	GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), resume_cpu, gclk_units());
+	PmuBacklightSetSleepBlackout(false);
+	audio_set_vm_sleep_quiet(false);
+	vm_sleep_resync_time_20c.store(true, std::memory_order_release);
+	ns_vm_sleep_active_word().store(0, std::memory_order_release);
+	ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+	char exit_reason[64];
+	snprintf(exit_reason, sizeof(exit_reason), "%s",
+	         vm_sleep_abort ? "shutdown" : vm_sleep_wake_reason);
+	pthread_cond_broadcast(&vm_sleep_cv);
+	pthread_cond_broadcast(&vm_sleep_state_cv);
+	pthread_mutex_unlock(&vm_sleep_mtx);
+
+	vm_sleep_pmu_resync_if_needed();
+	fprintf(stderr, "[VM-SLEEP] exited reason=%s\n", exit_reason);
+	ns_rpc_emit_sleep_state(false);
+}
+
+static bool vm_sleep_set(bool sleeping, const char *reason, uint32_t timeout_ms)
+{
+	const uint32_t bound_ms = timeout_ms ? timeout_ms : 5000u;
+	struct timespec deadline;
+	vm_sleep_timespec_after_ms(&deadline, bound_ms);
+
+	pthread_mutex_lock(&vm_sleep_mtx);
+	if (sleeping) {
+		if (vm_sleep_abort || !tick_thread_active) {
+			pthread_mutex_unlock(&vm_sleep_mtx);
+			return false;
+		}
+		if (ns_vm_sleep_is_active()) {
+			pthread_mutex_unlock(&vm_sleep_mtx);
+			return true;
+		}
+		vm_sleep_copy_reason(vm_sleep_reason, reason, "rpc");
+		ns_vm_sleep_requested_word().store(1, std::memory_order_release);
+		pthread_mutex_unlock(&vm_sleep_mtx);
+
+		// Kick CPU out of tight blocks / OP_IDLE_TIME so it reaches check_spcflags().
+		TriggerInterrupt();
+		idle_resume();
+
+		pthread_mutex_lock(&vm_sleep_mtx);
+		while (!ns_vm_sleep_is_active() && !vm_sleep_abort &&
+		       ns_vm_sleep_is_requested()) {
+			struct timespec step_dl;
+			vm_sleep_timespec_after_ms(&step_dl, 50u);
+			const bool at_limit = (step_dl.tv_sec > deadline.tv_sec) ||
+			    (step_dl.tv_sec == deadline.tv_sec && step_dl.tv_nsec > deadline.tv_nsec);
+			if (pthread_cond_timedwait(&vm_sleep_state_cv, &vm_sleep_mtx,
+			                           at_limit ? &deadline : &step_dl) == ETIMEDOUT) {
+				struct timespec now;
+				clock_gettime(CLOCK_REALTIME, &now);
+				if (now.tv_sec > deadline.tv_sec ||
+				    (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+					break;
+				}
+				// Re-nudge in case the first TriggerInterrupt raced a nested depth > 1 return.
+				pthread_mutex_unlock(&vm_sleep_mtx);
+				TriggerInterrupt();
+				idle_resume();
+				pthread_mutex_lock(&vm_sleep_mtx);
+			}
+		}
+		const bool active = ns_vm_sleep_is_active();
+		if (!active) {
+			ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+		}
+		pthread_mutex_unlock(&vm_sleep_mtx);
+		return active;
+	}
+
+	vm_sleep_copy_reason(vm_sleep_wake_reason, reason, "rpc");
+	ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+	pthread_cond_broadcast(&vm_sleep_cv);
+	while (ns_vm_sleep_is_active()) {
+		if (pthread_cond_timedwait(&vm_sleep_state_cv, &vm_sleep_mtx, &deadline) == ETIMEDOUT) {
+			break;
+		}
+	}
+	const bool awake = !ns_vm_sleep_is_active();
+	pthread_mutex_unlock(&vm_sleep_mtx);
+	return awake;
+}
+
+static void vm_sleep_request_wake(const char *reason)
+{
+	pthread_mutex_lock(&vm_sleep_mtx);
+	if (ns_vm_sleep_is_requested() || ns_vm_sleep_is_active()) {
+		vm_sleep_copy_reason(vm_sleep_wake_reason, reason, "wake");
+		ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+		pthread_cond_broadcast(&vm_sleep_cv);
+	}
+	pthread_mutex_unlock(&vm_sleep_mtx);
+}
+
+static void vm_sleep_abort_for_shutdown(void)
+{
+	pthread_mutex_lock(&vm_sleep_mtx);
+	vm_sleep_abort = true;
+	vm_sleep_copy_reason(vm_sleep_wake_reason, "shutdown", "shutdown");
+	ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+	pthread_cond_broadcast(&vm_sleep_cv);
+	pthread_cond_broadcast(&vm_sleep_state_cv);
+	pthread_mutex_unlock(&vm_sleep_mtx);
+}
+
+static void vm_sleep_wait_if_active_ms(uint32_t ms)
+{
+	if (!ns_vm_sleep_is_active())
+		return;
+	struct timespec ts;
+	vm_sleep_timespec_after_ms(&ts, ms ? ms : 50u);
+	pthread_mutex_lock(&vm_sleep_mtx);
+	if (ns_vm_sleep_is_active() && !vm_sleep_abort) {
+		pthread_cond_timedwait(&vm_sleep_cv, &vm_sleep_mtx, &ts);
+	}
+	pthread_mutex_unlock(&vm_sleep_mtx);
+}
+
+static void vm_sleep_wait_if_active_sched(void)
+{
+	if (ns_vm_sleep_is_active() && !vm_sleep_abort) {
+		vm_sleep_wait_if_active_ms(200u);
+	}
+}
+
+static const NsVmSleepOps k_vm_sleep_ops = {
+	vm_sleep_set,
+	vm_sleep_request_wake,
+	vm_sleep_abort_for_shutdown,
+	vm_sleep_cpu_park,
+	vm_sleep_wait_if_active_sched,
+	vm_sleep_wait_if_active_ms,
+};
+
 /* mode=clamp freeze detector: stamps the host clock every ~0.5 ms (guest_clock.h, THE RULE).
  * USER_INTERACTIVE on macOS so the scheduler does not deschedule it ALONE (which would read as
  * a freeze; the owner bounds that by its own gap, see WHAT mode=clamp DOES NOT ESTABLISH).  Cost:
@@ -3302,7 +3501,13 @@ static void *gclk_heartbeat_main(void *)
 #endif
 	const struct timespec ts = { 0, (long)g_gclk.clamp_hb_period_ns };
 	for (;;) {
+		if (ns_vm_sleep_is_active()) {
+			ns_vm_sleep_wait_if_active_ms(200u);
+			continue;
+		}
 		nanosleep(&ts, NULL);
+		if (ns_vm_sleep_is_active())
+			continue;
 		GuestClockHeartbeat(&g_gclk, gclk_wall_ns());
 	}
 	return NULL;
@@ -4115,6 +4320,15 @@ static void sched_pump_armed_loop(void)
 	                      "work deadlines decide when timers fire)"
 	                    : "decides WHEN on host time and asks the CPU thread to fire");
 	for (;;) {
+		if (ns_vm_sleep_is_active()) {
+			ns_vm_sleep_wait_if_active_sched();
+			pthread_mutex_lock(&sched_pump_mtx);
+			const bool quit = sched_pump_quit;
+			pthread_mutex_unlock(&sched_pump_mtx);
+			if (quit)
+				break;
+			continue;
+		}
 		uint64_t next = 0, now = 0;
 		const bool any = g_event_sched->next_deadline(&next, &now);
 		uint64_t slice = CAP_NS;
@@ -4212,6 +4426,15 @@ static void *sched_pump_main(void *)
 		fprintf(stderr, "[ESCHED] pump-stat instrument ENABLED (diagnostic only)\n");
 	}
 	for (;;) {
+		if (ns_vm_sleep_is_active()) {
+			ns_vm_sleep_wait_if_active_sched();
+			pthread_mutex_lock(&sched_pump_mtx);
+			const bool quit = sched_pump_quit;
+			pthread_mutex_unlock(&sched_pump_mtx);
+			if (quit)
+				break;
+			continue;
+		}
 		bool pump_again = false;
 		g_sched_callbacks_active.fetch_add(1, std::memory_order_acq_rel);
 		uint64_t slice = g_event_sched->run_due_events(&pump_again);
@@ -4260,6 +4483,7 @@ static void sched_pump_stop(void)   // atexit: stop callbacks before the [VCLK] 
 	// crash time, this join would hang the crash diagnostics - bounded-join
 	// hardening is an M3 item.
 	if (!sched_pump_started) return;
+	vm_sleep_abort_for_shutdown();
 	pthread_mutex_lock(&sched_pump_mtx);
 	sched_pump_quit = true;
 	pthread_cond_signal(&sched_pump_cv);
@@ -4380,7 +4604,20 @@ static NewWorldMachine newworld_machine;
 static SCC8530 &scc = newworld_machine.scc();
 static VIA6522 &via = newworld_machine.via();
 static CudaDevice &cuda = newworld_machine.cuda();
+static PmuDevice &pmu = newworld_machine.pmu();
 static ADBStub &adb = newworld_machine.adb();
+
+static void vm_sleep_pmu_resync_locked(void *)
+{
+	PmuResyncRTC(&pmu);
+}
+
+static void vm_sleep_pmu_resync_if_needed(void)
+{
+	if (MachineProfileIsNewWorld() && newworld_machine.use_pmu()) {
+		MMIOBusWithRegion(via.base, vm_sleep_pmu_resync_locked, NULL);
+	}
+}
 
 // --- Wave-2 W2-3: OpenPIC bus wiring (env-gated NS_NW_PIC, default OFF) -------
 // Plan: docs/archive/2026-06/superpowers/plans/2026-06-11-wave2-interrupt-chain.md Task W2-3.
@@ -15859,6 +16096,11 @@ static void nw_via_irq_edge(void *, bool asserted)
 	PICInputCtx c = { OPENPIC_IRQ_VIA_CUDA, asserted };   // 0x19
 	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
 }
+static void nw_gpio_irq_edge(void *, bool asserted)
+{
+	PICInputCtx c = { OPENPIC_IRQ_EXTINT_GPIO1, asserted };   // 0x2F
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
 static bool ns_diag_guest_readable(uint32_t addr, uint32_t len);   /* #2582; defined below */
 /* #2604: the [HB] ATA suffix (contract and limits: ns_ata_hb.h).  Called on the CPU thread
  * by the heartbeat; appends nothing unless the ATA model is on the bus (NS_M18_DEV_ATA), so
@@ -16533,6 +16775,11 @@ static void nw_pic_vwin_shadow_reset()
 		vm_phys_write_memory_4(vbase + ioff, 0);
 		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
 	}
+	if (MachineIsLaptop()) {
+		const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+		vm_phys_write_memory_4(vbase + ioff, 0);
+		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+	}
 }
 
 static void ns_newworld_restart_pic_reset(void *)
@@ -16543,6 +16790,20 @@ static void ns_newworld_restart_pic_reset(void *)
 	/* The shadow comparison cache is generation-scoped: identical register
 	 * values still have to be replayed into the freshly reset PIC model. */
 	nw_pic_vwin_epoch.fetch_add(1, std::memory_order_release);
+}
+
+static std::atomic<uint8_t> g_pmu_backlight_level{100};
+static std::atomic<bool> g_pmu_backlight_on{true};
+static std::atomic<uint64_t> g_pmu_backlight_updates{0};
+
+/* Called under via.base lock on CPU/fault or timer thread: atomic stores only (§2g). */
+static void pmu_backlight_cb(void *, uint8_t level, bool on)
+{
+	g_pmu_backlight_level.store(level, std::memory_order_relaxed);
+	g_pmu_backlight_on.store(on, std::memory_order_relaxed);
+	const uint64_t updates =
+	    g_pmu_backlight_updates.fetch_add(1, std::memory_order_relaxed) + 1u;
+	PmuBacklightPublishHostMod(PmuBacklightColorMod(level, on, updates));
 }
 
 static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
@@ -16567,10 +16828,22 @@ static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 	bindings.openpic_output = nw_pic_output_edge;
 	bindings.scc_irq_output = nw_scc_irq_edge;
 	bindings.via_irq_output = nw_via_irq_edge;
+	bindings.use_pmu = MachineIsLaptop();
+	if (bindings.use_pmu) {
+		HostBatteryRefresh(HostBatteryGlobalStore());
+		bindings.pmu_battery_store = HostBatteryGlobalStore();
+		bindings.pmu_backlight = pmu_backlight_cb;
+		bindings.pmu_backlight_opaque = NULL;
+		bindings.gpio_irq_output = nw_gpio_irq_edge;
+	} else {
+		PmuBacklightPublishHostMod(255u);
+	}
 	if (!newworld_machine.ConfigureCore(bindings)) {
 		fprintf(stderr, "[MMIO] FATAL: NewWorld core configured more than once\n");
 		QuitEmulator();
 	}
+	if (bindings.use_pmu)
+		PmuRegisterDiagInstance(&pmu);
 }
 
 static void ns_newworld_configure_storage(bool shared_atapi_requested,
@@ -16927,11 +17200,20 @@ static void cuda_autopoll60_via_locked(void *opaque)
 		tick->adb->mouse_addr = tick->mouse_addr;
 		const uint16_t mask = (uint16_t)((1u << tick->keyboard_addr) |
 		                                 (1u << tick->mouse_addr));
-		CudaSyncADBFromHLE(tick->cuda, tick->enabled ? 1 : 0, mask);
+		if (newworld_machine.use_pmu())
+			PmuSyncADBFromHLE(&pmu, tick->enabled ? 1 : 0, mask);
+		else
+			CudaSyncADBFromHLE(tick->cuda, tick->enabled ? 1 : 0, mask);
 	}
-	if (tick->poll)
-		tick->retire_deferred =
-		    CudaAutopollTickGated(tick->cuda, tick->retire_hold ? 1 : 0) != 0;
+	if (tick->poll) {
+		if (newworld_machine.use_pmu()) {
+			tick->retire_deferred =
+			    PmuAutopollTickGated(&pmu, tick->retire_hold ? 1 : 0) != 0;
+		} else {
+			tick->retire_deferred =
+			    CudaAutopollTickGated(tick->cuda, tick->retire_hold ? 1 : 0) != 0;
+		}
+	}
 }
 
 /* #137/#138 (NS_M18_PIC_VWIN, default-OFF): route the guest's OpenPIC virtual-window
@@ -16991,6 +17273,8 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_ctpr_raw;
 	static uint32_t last_ivpr_raw[sizeof wired / sizeof wired[0]];
 	static uint32_t last_idr_raw[sizeof wired / sizeof wired[0]];
+	static uint32_t last_extint_ivpr_raw;
+	static uint32_t last_extint_idr_raw;
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
 	if (full_replay) {
@@ -16999,6 +17283,8 @@ static void pic_vwin_sync_locked(void *opaque)
 			last_ivpr_raw[i] = ~0u;
 			last_idr_raw[i] = ~0u;
 		}
+		last_extint_ivpr_raw = ~0u;
+		last_extint_idr_raw = ~0u;
 		seen_epoch = epoch;
 	}
 
@@ -17025,6 +17311,23 @@ static void pic_vwin_sync_locked(void *opaque)
 		}
 		if (!full_replay && idr_raw != last_idr_raw[i]) {
 			last_idr_raw[i] = idr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+	}
+	if (MachineIsLaptop()) {
+		const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+		const uint32_t ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+		const uint32_t idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		if (full_replay && idr_raw != last_extint_idr_raw) {
+			last_extint_idr_raw = idr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+		if (ivpr_raw != last_extint_ivpr_raw) {
+			last_extint_ivpr_raw = ivpr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff, 4, ivpr_raw);
+		}
+		if (!full_replay && idr_raw != last_extint_idr_raw) {
+			last_extint_idr_raw = idr_raw;
 			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
 		}
 	}
@@ -17325,12 +17628,19 @@ bool ns_newworld_restart_enabled()
 }
 static void cuda_system_control_adapter(void *, uint8 command)
 {
-	if (command != CUDA_CMD_POWERDOWN && command != CUDA_CMD_RESET_SYSTEM)
+	uint8 canonical = command;
+	if (newworld_machine.use_pmu()) {
+		if (command == PMU_SHUTDOWN)
+			canonical = CUDA_CMD_POWERDOWN;
+		else if (command == PMU_RESET)
+			canonical = CUDA_CMD_RESET_SYSTEM;
+	}
+	if (canonical != CUDA_CMD_POWERDOWN && canonical != CUDA_CMD_RESET_SYSTEM)
 		return;
 	// MMIO may run on the Mach exception-handler thread. Publish only the
 	// terminal intent here; the emulation thread consumes it after execute()
 	// unwinds and remains the sole writer of the legacy main-loop booleans.
-	cuda_system_control_request.store(command, std::memory_order_release);
+	cuda_system_control_request.store(canonical, std::memory_order_release);
 	ns_request_cpu_exec_return();
 }
 
@@ -17714,6 +18024,20 @@ static void mmio_dump_stats_atexit(void)
 		        adb_retire_gate()->max_streak);
 	}
 	CudaDumpPacketTrace(stderr);   // no-op unless NS_CUDA_TRACE=1
+	if (newworld_machine.use_pmu()) {
+		const char *pmu_pending = PmuTakePendingWarning(&pmu);
+		if (pmu_pending)
+			fprintf(stderr, "[PMU] warning: %s\n", pmu_pending);
+		char pmu_stats[512];
+		if (PmuFormatStats(&pmu, pmu_stats, sizeof(pmu_stats)))
+			fprintf(stderr, "[PMU] %s\n", pmu_stats);
+		fprintf(stderr, "[PMU-BACKLIGHT] level=%u on=%u updates=%llu mod=%u\n",
+		        (unsigned)g_pmu_backlight_level.load(std::memory_order_relaxed),
+		        g_pmu_backlight_on.load(std::memory_order_relaxed) ? 1u : 0u,
+		        (unsigned long long)g_pmu_backlight_updates.load(std::memory_order_relaxed),
+		        (unsigned)PmuBacklightHostColorMod());
+		PmuDumpPacketTrace(stderr);
+	}
 	// Wave-2 W2-3: OpenPIC counters + warning latch + the Q8 first-IACK record
 	// (term-dump path: NS_TERM_DUMP=1 turns SIGTERM into exit(1), so this
 	// atexit IS the slot-boot capture). Silent unless NS_NW_PIC registered it.
@@ -18520,6 +18844,7 @@ int main(int argc, char **argv)
 {
 	g_main_thread = pthread_self();
 	g_main_thread_set.store(true, std::memory_order_release);
+	ns_vm_sleep_register_ops(&k_vm_sleep_ops);
     if(!ns_nvram::native_wire_parse(argc,argv)) return 70;
 	/* #2036: expand NS_TIME_MODE before ANY guest-time switch is read (all reads are later,
 	 * inside init functions). A preset fills only unset variables; unknown values are fatal. */
@@ -21209,6 +21534,7 @@ static void Quit(void)
 
 	// C2.0: clean up RPC server
 	ns_rpc_exit_server();
+	vm_sleep_abort_for_shutdown();
 
 	/* Device timers can DMA into guest RAM (notably the OHCI frame tick).  The
 	 * historical atexit-only stop ran after Quit() had released RAM, leaving a
@@ -21605,11 +21931,12 @@ static void *emul_func(void *arg)
 			fprintf(stderr, "[NVRAM] saved at guest %s (PRAM settings preserved)\n",
 			        cuda_request == CUDA_CMD_POWERDOWN ? "POWERDOWN" : "RESET");
 		}
+		const char *ctrl_tag = newworld_machine.use_pmu() ? "[PMU]" : "[CUDA]";
 		if (cuda_request == CUDA_CMD_POWERDOWN) {
 			power_off_requested = true;
 			fprintf(stderr,
-			        "[CUDA] authentic guest POWERDOWN acknowledged; "
-			        "Shutdown complete.\n");
+			        "%s authentic guest POWERDOWN acknowledged; "
+			        "Shutdown complete.\n", ctrl_tag);
 		}
 		if (cuda_request == CUDA_CMD_RESET_SYSTEM) {
             if (!ns_nvram_clean_exit_permitted()) {
@@ -21620,14 +21947,14 @@ static void *emul_func(void *arg)
                 // reopen firmware phase in-process; fail closed (#3360 Stage 3).
                 restart_requested=false;
                 g_ns_intended_exit_code=70;power_off_requested=true;
-                fprintf(stderr,"[CUDA] authentic guest RESET refused: standalone bank checkpoint without native wire cannot reset in-process\n");
+                fprintf(stderr,"%s authentic guest RESET refused: standalone bank checkpoint without native wire cannot reset in-process\n", ctrl_tag);
             } else if (MachineProfileIsNewWorld()) {
 				// #3360 Stage 3: same-PID Restart is unconditional on NewWorld profiles.
 				// When native NVRAM is wired, ns_newworld_reset_machine() drains/unbinds
 				// BankCheckpoint and reopens firmware phase in-process, failing closed
 				// (exit 70) if durability or reopen fails.
 				restart_requested = true;
-				fprintf(stderr, "[CUDA] authentic guest RESET acknowledged; unwinding CPU\n");
+				fprintf(stderr, "%s authentic guest RESET acknowledged; unwinding CPU\n", ctrl_tag);
 				exit_emul_ppc();
 				if (!ns_newworld_reset_machine()) {
 					restart_requested = false;
@@ -21637,8 +21964,8 @@ static void *emul_func(void *arg)
 			} else {
 				power_off_requested = true;
 				fprintf(stderr,
-				        "[CUDA] authentic guest RESET acknowledged on non-NewWorld profile; "
-				        "stopping cleanly.\n");
+				        "%s authentic guest RESET acknowledged on non-NewWorld profile; "
+				        "stopping cleanly.\n", ctrl_tag);
 			}
 		}
 
@@ -21758,6 +22085,7 @@ void RequestHostForceQuit(void)
 	 * as its special flag is observed, and the main thread must never miss the
 	 * lifecycle reason and accidentally honor a simultaneous restart. */
 	host_force_quit_request.request();
+	vm_sleep_abort_for_shutdown();
 	fprintf(stderr,
 	        "[HOST-QUIT] force request published; waiting for CPU unwind\n");
 	ns_request_cpu_exec_return();
@@ -22241,12 +22569,14 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 		do_poll && bridge_ready
 	};
 	// #2565 witness: snapshot before the arm/poll.
-	const bool tail_was_outstanding = tick.poll && adb_tail_pre_arm();
-	const uint64 tail_pkts_before = cuda.autopoll_pkts;
+	const bool tail_was_outstanding = !newworld_machine.use_pmu() && tick.poll && adb_tail_pre_arm();
+	const uint64 tail_pkts_before = newworld_machine.use_pmu()
+	    ? pmu.autopoll_pkts : cuda.autopoll_pkts;
 	const uint64 tail_in_tail_before = cuda.apoll_dequeue_in_tail;
 	uint64 tail_kbd_before = 0;
 	ADBHardwareKeyLastDelivery(&tail_kbd_before, NULL, NULL);
-	if (tick.poll && !cuda_hle_native_request_arm(keyboard_addr, mouse_addr))
+	if (tick.poll && !newworld_machine.use_pmu() &&
+	    !cuda_hle_native_request_arm(keyboard_addr, mouse_addr))
 		tick.poll = false;
 	// #2565 fix: while the previous report's request is still armed (the guest has
 	// not retired it), ask the device to withhold this poll rather than dequeue the
@@ -22255,7 +22585,7 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	// bounded escape: it posts anyway (the pre-gate behaviour) and says so loudly
 	// once, so a retirement this bridge can never observe slows input visibly
 	// instead of stopping it silently.
-	if (tick.poll) {
+	if (tick.poll && !newworld_machine.use_pmu()) {
 		ADBRetireGate *gate = adb_retire_gate();
 		const int decision = adb_retire_gate_decide(gate, tail_was_outstanding);
 		tick.retire_hold = decision == ADB_RETIRE_GATE_HOLD;
@@ -22270,7 +22600,7 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	}
 	if (tick.sync || tick.poll)
 		MMIOBusWithRegion(via.base, cuda_autopoll60_via_locked, &tick);
-	if (tick.poll) {
+	if (tick.poll && !newworld_machine.use_pmu()) {
 		adb_retire_gate_after(adb_retire_gate(), tick.retire_deferred,
 		                      tick.retire_deferred && ADBHardwareKeyPending() > 0);
 		adb_tail_post(tail_pkts_before, tail_in_tail_before, tail_kbd_before,
@@ -22443,15 +22773,73 @@ static long tick60_irq_div(void)
 	return s_irq_div;
 }
 
+struct Pmu1HzArgs {
+	const HostBatterySnapshot *snap;
+	bool has_snap;
+	bool resync_rtc;
+};
+
+static bool battery_throttle_env_allow(void)
+{
+	static const bool s_allow = []{
+		const char *e = getenv("NS_BATTERY_THROTTLE");
+		return !(e && strcmp(e, "0") == 0);
+	}();
+	return s_allow;
+}
+
+static void pmu_1hz_via_locked(void *opaque)
+{
+	const Pmu1HzArgs *args = static_cast<const Pmu1HzArgs *>(opaque);
+	if (args->resync_rtc)
+		PmuResyncRTC(&pmu);
+	if (args->has_snap)
+		PmuNotifyBatteryChange(&pmu, *args->snap);
+	PmuOneSecTick(&pmu);
+}
+
 // Pseudo Mac 1Hz interrupt, update local time. Returns true when a 0x20c write was made or queued.
 static bool tick60_time_1hz(int *tick_counter_p, bool on_cpu)
 {
 	bool wrote = false;
 	int &tick_counter = *tick_counter_p;
-	if (++tick_counter > 60) {
+	const bool wake_resync =
+	    !on_cpu && vm_sleep_resync_time_20c.exchange(false, std::memory_order_acq_rel);
+	if (++tick_counter > 60 || wake_resync) {
 		tick_counter = 0;
+		if (newworld_machine.use_pmu()) {
+			struct timespec ws = { 0, 0 }, us = { 0, 0 };
+			clock_gettime(CLOCK_REALTIME, &ws);
+#if defined(__APPLE__)
+			clock_gettime(CLOCK_UPTIME_RAW, &us);
+#else
+			clock_gettime(CLOCK_MONOTONIC, &us);
+#endif
+			static int64_t s_prev_wall_s = 0, s_prev_uptime_s = 0;
+			const bool resync_rtc = HostBatteryDetectSleepWakeJump(
+			    s_prev_wall_s, (int64_t)ws.tv_sec,
+			    s_prev_uptime_s, (int64_t)us.tv_sec) || wake_resync;
+			s_prev_wall_s = (int64_t)ws.tv_sec;
+			s_prev_uptime_s = (int64_t)us.tv_sec;
+
+			/* Under NS_VIRT_TICK=icount (on_cpu), HostBatteryRefresh runs on the host timer
+			 * thread so fopen/IOKit never executes inside the CPU retirement loop (§2g). */
+			if (!on_cpu)
+				HostBatteryRefresh(HostBatteryGlobalStore());
+			HostBatterySnapshot snap;
+			const bool has_snap = HostBatteryGlobalStore()->Read(&snap);
+			g_battery_idle_throttle.store(
+			    has_snap && HostBatteryShouldThrottleIdle(
+			        true, snap, g_time_scale, battery_throttle_env_allow()),
+			    std::memory_order_relaxed);
+			Pmu1HzArgs args = { &snap, has_snap, resync_rtc };
+			MMIOBusWithRegion(via.base, pmu_1hz_via_locked, &args);
+		}
 		const uint32 mac_time = MachineProfileIsNewWorld()
-		                      ? CudaCurrentMacTime(&cuda) : TimerDateTime();
+		                      ? (newworld_machine.use_pmu()
+		                             ? PmuCurrentMacTime(&pmu)
+		                             : CudaCurrentMacTime(&cuda))
+		                      : TimerDateTime();
 		wrote = true;
 		/* #1999 NS_VIRT_EVENTS=cpu: the tick thread queues the write; the CPU thread applies
 		 * it (ve_apply) and records it as a CPU-ring VEVENT.  The VALUE is still sampled here,
@@ -23250,9 +23638,11 @@ static inline uint64 tick_clock_us(bool paced)
 static void tick_sleep_paced_until(uint64 target_us)
 {
 	for (;;) {
+		if (ns_vm_sleep_is_active() || tick_thread_cancel)
+			return;
 		ns_request_cpu_clock_checkpoint();
 		const uint64 now = tick_clock_us(true);
-		if (now >= target_us || tick_thread_cancel)
+		if (now >= target_us || tick_thread_cancel || ns_vm_sleep_is_active())
 			return;
 		const uint64 d = target_us - now;
 		Delay_usec(d < 1000 ? d : 1000);
@@ -23313,6 +23703,20 @@ static void *tick_func(void *arg)
 	uint64 rate_next_sample_us = start;    /* first sample only anchors the window */
 
 	while (!tick_thread_cancel) {
+		if (ns_vm_sleep_is_active()) {
+			while (!tick_thread_cancel && ns_vm_sleep_is_active()) {
+				if (host_shutdown_requested) {
+					ns_vm_sleep_request_wake("sigusr1-shutdown");
+				} else if (host_restart_requested) {
+					ns_vm_sleep_request_wake("sighup-restart");
+				}
+				ns_vm_sleep_wait_if_active_ms(50u);
+			}
+			next = tick_clock_us(gclk_paced);
+			next_adb = (gclk_paced && adb_host_clock) ? GetTicks_usec() : next;
+			rate_next_sample_us = next;
+			continue;
+		}
 
 		// Wait
 		next += 16625;
@@ -23336,7 +23740,8 @@ static void *tick_func(void *arg)
 			/* Compare like with like: a host-clock ADB deadline against the tick's deadline
 			 * projected onto the host clock (host_deadline_us is `next` itself unarmed). */
 			const uint64 adb_horizon = adb_host_clock ? host_deadline_us : next;
-			while (adb_us && !tick_inhibit.load(std::memory_order_acquire) && (int64)(next_adb - adb_horizon) < 0) {
+			while (adb_us && !tick_inhibit.load(std::memory_order_acquire) &&
+			       !ns_vm_sleep_is_active() && (int64)(next_adb - adb_horizon) < 0) {
 				if (!adb_host_clock) {
 					tick_sleep_paced_until(next_adb);   // #1981: guest-time deadline (cpu/work)
 				} else {
@@ -23344,9 +23749,13 @@ static void *tick_func(void *arg)
 				if (d > 0)
 					Delay_usec(d);
 				}
+				if (ns_vm_sleep_is_active())
+					break;
 				next_adb += adb_us;
 				nw_adb_bridge_service(false, true);
 			}
+			if (ns_vm_sleep_is_active())
+				continue;
 			const uint64 adb_now = adb_host_clock ? GetTicks_usec() : tick_clock_us(gclk_paced);
 			if (adb_us && (int64)(next_adb - adb_now) < -(int64)adb_us)
 				next_adb = adb_now;   // fell far behind: resync, no catch-up burst
@@ -23367,6 +23776,8 @@ static void *tick_func(void *arg)
 			g_tick_health.resync();
 			next = tick_clock_us(gclk_paced);
 		}
+		if (ns_vm_sleep_is_active())
+			continue;
 		/* #2604: one completed wake (see g_tick_thread_wakes). */
 		__atomic_fetch_add(&g_tick_thread_wakes, 1, __ATOMIC_RELAXED);
 		/* #1151 deliberate lateness injection (default-OFF).  Applied AFTER the
@@ -23513,8 +23924,13 @@ static void *tick_func(void *arg)
 #endif
 
 		// Pseudo Mac 1Hz interrupt, update local time: tick60_time_1hz() (#1950).
-		if (!vt_armed)
+		static int host_batt_tick = 0;
+		if (!vt_armed) {
 			tick60_time_1hz(&tick_counter, false);
+		} else if (newworld_machine.use_pmu() && (++host_batt_tick > 60)) {
+			host_batt_tick = 0;
+			HostBatteryRefresh(HostBatteryGlobalStore());
+		}
 
 		// M8 Task B re-pin (one-iteration rule, plan addendum): the deferred-
 		// EE-edge STARVATION BACKSTOP. Task A's passive latch relies on "the

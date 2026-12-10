@@ -88,7 +88,7 @@ MAX_NAME = 31          # HFS file and folder names
 MAX_VOLUME_NAME = 27   # HFS volume names
 MAX_RESERVE = 64 * 1024
 HOST_GENERATORS = ("sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone")
-APPLICABILITY_CHECKS = ("sheepssl-on",)
+APPLICABILITY_CHECKS = ("sheepssl-on", "printer-on")
 LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
@@ -106,6 +106,7 @@ ARTIFACT_FILENAMES = {
     "system-preset": "SystemPreset.bin",
     "setup-guest-tools": "SetupGuestTools.bin",
     "open-start-page": "OpenStartPage.bin",
+    "setup-printer": "SetupPrinter.bin",
 }
 
 

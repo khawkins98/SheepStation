@@ -12,7 +12,7 @@
  */
 export interface PowerAction {
   /** The `data-action` the button carries. */
-  action: "launch" | "restart" | "stop" | "force-stop";
+  action: "launch" | "sleep" | "wake" | "restart" | "stop" | "force-stop";
   label: string;
   /** Destructive verbs are styled as such and are never the default. */
   danger: boolean;
@@ -35,11 +35,17 @@ export function canRestartMac(
 export function powerActions(
   vm: { machine_target: string; system_architecture?: string | null },
   isRunning: boolean,
+  isSleeping = false,
 ): PowerAction[] {
   if (!isRunning) {
     return [{ action: "launch", label: "Start", danger: false }];
   }
   return [
+    {
+      action: isSleeping ? "wake" : "sleep",
+      label: isSleeping ? "Wake" : "Sleep",
+      danger: false,
+    },
     { action: "stop", label: "Shut Down", danger: false },
     ...(canRestartMac(vm) ? [{ action: "restart" as const, label: "Restart", danger: false }] : []),
     { action: "force-stop", label: "Force Stop", danger: true },

@@ -38,7 +38,7 @@ TOOLS_DIR = SHEEPSHAVER / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import ns_lease_reclaim  # noqa: E402
+import ns_flock  # noqa: E402
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (  # noqa: E402
@@ -73,7 +73,7 @@ SLOT_EXIT_LINE_RE = re.compile(
     r"TIMED_OUT=(?P<timed_out>[01]) LOG=")
 LEASE_EXIT_STATUS_RE = re.compile(r"^(?P<exit>\d+)(?P<timed_out> \(timed out\))?$")
 
-HOST_EXCLUSIVE_ROOT = Path("/tmp/ss-host-exclusive")
+HOST_EXCLUSIVE_ROOT = Path("/tmp/ns-boot-flock")
 HOST_EXCLUSIVE_PLUMBING_ENV = frozenset({
     "NS_HOST_EXCLUSIVE_ROOT",
     "NS_HOST_EXCLUSIVE_TOKEN",
@@ -89,9 +89,29 @@ METHOD_UI_SNAPSHOT = 17
 READY_MARKER = "[READY] desktop settled"
 RESET_ACK_MARKER = "[CUDA] authentic guest RESET acknowledged"
 CUDA_UNWIND_MARKER = "[CUDA] authentic guest RESET acknowledged; unwinding CPU"
+PMU_RESET_ACK_MARKER = "[PMU] authentic guest RESET acknowledged"
+PMU_UNWIND_MARKER = "[PMU] authentic guest RESET acknowledged; unwinding CPU"
 RESTART_REBIND_MARKER = "[RESTART] machine reset/rebind complete"
 NVRAM_RESTART_RETAINED_MARKER = "[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained"
 POWERDOWN_ACK_MARKER = "[CUDA] authentic guest POWERDOWN acknowledged"
+PMU_POWERDOWN_ACK_MARKER = "[PMU] authentic guest POWERDOWN acknowledged"
+
+
+def _find_reset_unwind(text: str, start: int = 0) -> tuple[int, str] | None:
+    best: tuple[int, str] | None = None
+    for marker in (CUDA_UNWIND_MARKER, PMU_UNWIND_MARKER):
+        idx = text.find(marker, start)
+        if idx >= 0 and (best is None or idx < best[0]):
+            best = (idx, marker)
+    return best
+
+
+def _has_reset_ack(text: str) -> bool:
+    return RESET_ACK_MARKER in text or PMU_RESET_ACK_MARKER in text
+
+
+def _has_powerdown_ack(text: str) -> bool:
+    return POWERDOWN_ACK_MARKER in text or PMU_POWERDOWN_ACK_MARKER in text
 
 
 def install_shim_module(module_name: str, target: object, names: frozenset[str] | set[str]) -> None:
@@ -376,33 +396,15 @@ def _pid_is_ancestor(pid: int) -> bool:
 
 
 def ns_boot_lock_blocks_exclusive() -> bool:
-    """True while an admitted `ns-boot-lock.sh exclusive` run that is not ours holds its lock."""
+    """True while a legacy pre-PR `/tmp/ns-boot-lock/owner` exclusive run holds its lock."""
     if os.environ.get("NS_BOOT_ADMITTED") == "exclusive":
         return False
-    owner_file = Path(os.environ.get("NS_BOOT_LOCK_ROOT", "/tmp/ns-boot-lock")) / "owner"
-    try:
-        lines = owner_file.read_text().splitlines()
-    except OSError:
-        return False
-    if "mode=exclusive" not in lines:
-        return False
-    pid = next(
-        (int(line[4:]) for line in lines if line.startswith("pid=") and line[4:].isdigit()),
-        0,
-    )
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        pass
-    except (OSError, ValueError):
-        return False
-    return not _pid_is_ancestor(pid)
+    legacy_root = Path(os.environ.get("NS_BOOT_LOCK_ROOT", "/tmp/ns-boot-lock"))
+    return ns_flock.legacy_boot_lock_live(legacy_root) is not None
 
 
 class HostExclusiveLease:
-    """Queue once, drain existing emulators, then reserve the host for a batch."""
+    """Acquire the unified exclusive boot flock, drain emulators, and monitor host CPU (#39)."""
 
     def __init__(
         self,
@@ -416,7 +418,13 @@ class HostExclusiveLease:
         record_load_only: bool = False,
     ):
         self.root = (
-            root or Path(os.environ.get("NS_HOST_EXCLUSIVE_ROOT", str(HOST_EXCLUSIVE_ROOT)))
+            root
+            or Path(
+                os.environ.get("NS_BOOT_FLOCK_ROOT")
+                or os.environ.get("NS_BOOT_SHARED_ROOT")
+                or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
+                or str(HOST_EXCLUSIVE_ROOT)
+            )
         ).absolute()
         self.lock = self.root / "lock"
         self.idle_seconds = idle_seconds
@@ -427,8 +435,14 @@ class HostExclusiveLease:
         self.record_load_only = record_load_only
         self.owner_pid = os.getpid()
         self.token = f"{self.owner_pid}-{uuid.uuid4().hex}"
-        self._lock_identity: tuple[int, int] | None = None
-        self.evidence_path = self.lock / "evidence.json"
+        self._flock_pool: ns_flock.FlockPool | None = None
+        self._holders_fd: int | None = None
+        self._root_fd: int | None = None
+        self._owns_token_files: bool = False
+        self._token_name: str | None = None
+        self._evidence_name: str | None = None
+        self._evidence_dir: Path | None = None
+        self.evidence_path = self.root / f"evidence.{self.owner_pid}.json"
         self._previous_env: dict[str, str | None] = {}
         self._stop = threading.Event()
         self._monitor: threading.Thread | None = None
@@ -457,25 +471,22 @@ class HostExclusiveLease:
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
-        return ns_lease_reclaim.pid_alive(pid)
-
-    def _reclaim_stale(self) -> bool:
-        try:
-            removed, _owner = ns_lease_reclaim.reclaim_dead_lease(
-                self.lock,
-                alive=self._pid_alive,
-                emulator_running=lambda: any(
-                    _is_emulator_process(process) for process in _host_processes().values()
-                ),
-            )
-        except HostExclusiveError:
-            return False
-        return removed
+        return ns_flock.pid_alive(pid)
 
     def _write_evidence(self) -> None:
-        temporary = self.lock / "evidence.tmp"
-        temporary.write_text(json.dumps(self.evidence, indent=2, sort_keys=True) + "\n")
-        temporary.replace(self.evidence_path)
+        payload = json.dumps(self.evidence, indent=2, sort_keys=True) + "\n"
+        if self._holders_fd is not None and self._evidence_name is not None:
+            ns_flock.write_atomic_entry(self._holders_fd, self._evidence_name, payload, mode=0o644)
+            return
+        # Direct unit tests invoking _wait_for_idle() without __enter__() use a
+        # private tmp_path root; still refuse symlinks via write_atomic_entry.
+        parent_fd = ns_flock.open_trusted_root(
+            self.evidence_path.parent, create=True, shared_sticky=False
+        )
+        try:
+            ns_flock.write_atomic_entry(parent_fd, self.evidence_path.name, payload, mode=0o644)
+        finally:
+            os.close(parent_fd)
 
     def _foreign_emulators(
         self, processes: dict[int, dict[str, object]],
@@ -619,44 +630,86 @@ class HostExclusiveLease:
             previous, previous_at = processes, sampled_at
 
     def __enter__(self) -> "HostExclusiveLease":
-        self.root.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.wait_seconds
-        while True:
-            if ns_boot_lock_blocks_exclusive():
+        if "NS_BOOT_LOCK_ROOT" in os.environ:
+            legacy_root: Path | None = Path(os.environ["NS_BOOT_LOCK_ROOT"])
+        elif self.root == HOST_EXCLUSIVE_ROOT.absolute():
+            legacy_root = Path("/tmp/ns-boot-lock")
+        else:
+            legacy_root = None
+        already_exclusive = os.environ.get("NS_BOOT_ADMITTED") == "exclusive"
+        if not already_exclusive:
+            while legacy_root is not None and ns_boot_lock_blocks_exclusive():
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("timed out waiting for an ns-boot-lock.sh exclusive run")
-                time.sleep(1.0)
-                continue
-            try:
-                self.lock.mkdir()
-                if ns_boot_lock_blocks_exclusive():
-                    self.lock.rmdir()
-                    continue
-                created = self.lock.stat(follow_symlinks=False)
-                self._lock_identity = (created.st_dev, created.st_ino)
-                break
-            except FileExistsError:
-                if self._reclaim_stale():
-                    continue
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("timed out waiting for the machine-wide benchmark lease")
-                time.sleep(1.0)
+                    raise TimeoutError(
+                        "timed out waiting for ns-boot-lock.sh exclusive run to finish"
+                    )
+                time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
+            remaining = max(0.0, deadline - time.monotonic())
+            pool = ns_flock.FlockPool(
+                self.root,
+                mode="exclusive",
+                cap=1,
+                owner_pid=self.owner_pid,
+                purpose=f"HostExclusiveLease ({self.evidence['mode']})",
+                legacy_boot_root=legacy_root,
+            )
+            if not pool.acquire(wait_s=remaining, poll_s=0.25):
+                pool.release()
+                raise TimeoutError("timed out waiting for the unified exclusive boot lock")
+            self._flock_pool = pool
         try:
-            (self.lock / "owner_pid").write_text(f"{self.owner_pid}\n")
-            (self.lock / "token").write_text(self.token + "\n")
-            self.evidence["acquired_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-            self.evidence["thermal_before"] = _thermal_snapshot()
-            self._write_evidence()
+            # #3021-hardened access to holders/ even when inheriting NS_BOOT_ADMITTED=exclusive.
+            if self._flock_pool is not None:
+                hfd = self._flock_pool.holders_fd
+            else:
+                self._root_fd = ns_flock.open_trusted_root(self.root, create=True, shared_sticky=True)
+                self._holders_fd = ns_flock.open_sub_dir(
+                    self._root_fd, "holders", create=True, shared_sticky=True
+                )
+                hfd = self._holders_fd
+            # Guard nested same-PID HostExclusiveLease from clobbering outer owner's token.
+            outer_same_pid = (
+                already_exclusive
+                and os.environ.get("NS_HOST_EXCLUSIVE_TOKEN", "").startswith(f"{self.owner_pid}-")
+                and os.environ.get("NS_HOST_EXCLUSIVE_ROOT", "") == str(self.root)
+            )
+            holders_dir = self.root / "holders"
+            if outer_same_pid:
+                self._owns_token_files = False
+                self._token_name = None
+                self._evidence_name = None
+                self.evidence_path = Path(
+                    os.environ.get(
+                        "NS_HOST_EXCLUSIVE_EVIDENCE",
+                        str(holders_dir / f"{self.owner_pid}.evidence.json"),
+                    )
+                )
+            else:
+                self._holders_fd = hfd if self._flock_pool is None else self._flock_pool.holders_fd
+                self._token_name = f"{self.owner_pid}.token"
+                self._evidence_name = f"{self.owner_pid}.evidence.json"
+                self._owns_token_files = True
+                ns_flock.write_atomic_entry(hfd, self._token_name, f"{self.token}\n", mode=0o644)
+                self._token_path = holders_dir / self._token_name
+                self.evidence_path = holders_dir / self._evidence_name
+                self.evidence["acquired_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                self.evidence["thermal_before"] = _thermal_snapshot()
+                self._write_evidence()
             for name, value in {
+                "NS_BOOT_ADMITTED": "exclusive",
                 "NS_HOST_EXCLUSIVE_ROOT": str(self.root),
-                "NS_HOST_EXCLUSIVE_TOKEN": self.token,
+                "NS_HOST_EXCLUSIVE_TOKEN": (
+                    os.environ["NS_HOST_EXCLUSIVE_TOKEN"] if outer_same_pid else self.token
+                ),
                 "NS_HOST_EXCLUSIVE_EVIDENCE": str(self.evidence_path),
             }.items():
                 self._previous_env[name] = os.environ.get(name)
                 os.environ[name] = value
             if self.admit_busy:
                 self.evidence["admitted_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-                self._write_evidence()
+                if self._owns_token_files:
+                    self._write_evidence()
             else:
                 self._wait_for_idle(deadline)
         except BaseException:
@@ -677,10 +730,28 @@ class HostExclusiveLease:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = previous
-        if self._lock_identity is not None:
-            ns_lease_reclaim.release_owned_lease(
-                self.lock, self.owner_pid, self.token, self._lock_identity
-            )
+        if self._owns_token_files and self._holders_fd is not None:
+            for entry in (self._token_name, self._evidence_name):
+                if entry is not None:
+                    try:
+                        os.unlink(entry, dir_fd=self._holders_fd)
+                    except OSError:
+                        pass
+            self._owns_token_files = False
+            self._token_path = None
+        if self._flock_pool is not None:
+            self._holders_fd = None
+            self._flock_pool.release()
+            self._flock_pool = None
+        else:
+            for attr in ("_holders_fd", "_root_fd"):
+                fd = getattr(self, attr, None)
+                if fd is not None and fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                setattr(self, attr, None)
 
 
 class OutputReader:
@@ -988,13 +1059,25 @@ def wait_for_lifecycle_lease(
 def _own_wrapper_holds_host_lease(
     relay_pid: int, processes: dict[int, dict[str, object]],
 ) -> bool:
-    """True when the machine-wide host lease's owner is a descendant of our relay (#2326)."""
-    root = Path(os.environ.get("NS_HOST_EXCLUSIVE_ROOT", "") or HOST_EXCLUSIVE_ROOT)
+    """True when a descendant of our relay holds an exclusive boot flock (#2326, #39)."""
+    root = Path(
+        os.environ.get("NS_BOOT_FLOCK_ROOT")
+        or os.environ.get("NS_BOOT_SHARED_ROOT")
+        or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
+        or str(HOST_EXCLUSIVE_ROOT)
+    )
+    holders = root / "holders"
     try:
-        owner = int((root / "lock" / "owner_pid").read_text().strip())
-    except (OSError, ValueError):
+        entries = list(holders.iterdir())
+    except OSError:
         return False
-    return owner != relay_pid and _is_descendant(owner, relay_pid, processes)
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        owner = int(entry.name)
+        if owner != relay_pid and _is_descendant(owner, relay_pid, processes):
+            return True
+    return False
 
 
 def revalidate_lifecycle_lease(
@@ -2795,15 +2878,16 @@ class GuestSession:
             self.verify(require_live=True)
             full_text = self.log_text()
             slice_text = full_text[gen0_offset:]
-            if RESET_ACK_MARKER in slice_text and CUDA_UNWIND_MARKER in slice_text:
+            if _has_reset_ack(slice_text) and _find_reset_unwind(full_text, gen0_offset) is not None:
                 break
             time.sleep(0.2)
-        if CUDA_UNWIND_MARKER not in full_text[gen0_offset:]:
+        unwind_hit = _find_reset_unwind(full_text, gen0_offset)
+        if unwind_hit is None:
             raise RuntimeError(
                 f"same-PID restart did not observe {CUDA_UNWIND_MARKER!r} within {unwind_timeout:.0f}s"
             )
-        unwind_idx = full_text.find(CUDA_UNWIND_MARKER, gen0_offset)
-        gen1_offset = unwind_idx + len(CUDA_UNWIND_MARKER)
+        unwind_idx, matched_unwind = unwind_hit
+        gen1_offset = unwind_idx + len(matched_unwind)
         if gen1_offset < len(full_text) and full_text[gen1_offset] == "\n":
             gen1_offset += 1
 
@@ -2877,7 +2961,7 @@ class GuestSession:
         exit_code = self.runner.wait(wait_timeout if wait_timeout is not None else max(30.0, timeout))
         log_text = self.log_text()
         current_text = log_text[self._epoch_offset:]
-        powerdown = POWERDOWN_ACK_MARKER in current_text
+        powerdown = _has_powerdown_ack(current_text)
         vm_info = vm_policy.read(current_text).to_dict()
         outcome = self.runner.slot_outcome()
         out: dict[str, Any] = {

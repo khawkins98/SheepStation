@@ -1562,9 +1562,9 @@ class OrdinaryRomSelectionCase(unittest.TestCase):
             sheep_cli.ordinary_passthrough(["--test-boot", "--test-boot"])
 
     def test_safe_slot_output_options_preserve_default_and_authority_options_refuse(self):
-        self.args.passthrough = ["--slot", "7", "--quiet", "--dry-run"]
+        self.args.passthrough = ["--slot", "15", "--quiet", "--dry-run"]
         self.assertEqual(self.select(media=self.info).name, "newworld-legacy-product-v0228")
-        for tokens in (["--slot"], ["--slot", "8"], ["--slot", "1", "--slot", "2"],
+        for tokens in (["--slot"], ["--slot", "16"], ["--slot", "1", "--slot", "2"],
                        ["-q", "--quiet"], ["--dry-run", "--dry-run"],
                        ["--prefs", "/x"], ["--setenv", "ROM=/x"], ["--config", "/x"]):
             with self.subTest(tokens=tokens), self.assertRaises(ValueError):
@@ -1681,60 +1681,27 @@ class BootAdmission(unittest.TestCase):
     def test_wrapped_child_takes_and_releases_a_real_token(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            env = {"NS_BOOT_LOCK_ROOT": str(t / "lock"), "NS_BOOT_SHARED_ROOT": str(t / "shared"),
+            env = {"NS_BOOT_LOCK_ROOT": str(t / "lock"), "NS_BOOT_FLOCK_ROOT": str(t / "flock"),
+                   "NS_BOOT_SHARED_ROOT": str(t / "flock"),
                    "NS_HOST_EXCLUSIVE_ROOT": str(t / "hx"), "NS_BOOT_ADMITTED": ""}
             seen = t / "seen"
             cmd = sheep_cli.admitted_command(
-                ["bash", "-c", f'ls "$NS_BOOT_SHARED_ROOT" > {seen}; echo "$NS_BOOT_ADMITTED" >> {seen}'], "t")
+                ["bash", "-c", f'ls "$NS_BOOT_FLOCK_ROOT/holders" > {seen}; echo "$NS_BOOT_ADMITTED" >> {seen}'], "t")
             with mock.patch.dict(os.environ, env), redirect_stdout(StringIO()):
                 os.environ.pop("NS_BOOT_ADMITTED", None)
                 self.assertEqual(sheep_cli.run_child(cmd, {}), 0)
-            self.assertEqual(seen.read_text().split(), ["token0", "shared"])
-            self.assertEqual(list((t / "shared").glob("token*")), [])
+            lines = seen.read_text().split()
+            self.assertEqual(lines[-1], "shared")
+            self.assertTrue(any(tok.isdigit() for tok in lines[:-1]), lines)
+            self.assertEqual(list((t / "flock" / "holders").iterdir()), [])
 
-    def test_admission_wait_bounds_reports_and_names_its_timeout_status(self):
-        # #2979: the app's boots carry an explicit bound; the CLI form above stays byte-identical.
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("NS_SHEEP_BOOT_NO_TOKEN", None)
-            cmd = sheep_cli.admitted_command(["/x/ss-slot-boot.sh"], "sheep boot --profile p", 60)
-        self.assertEqual(cmd, [str(sheep_cli.HOST_LEASE), "shared", "--purpose", "sheep boot --profile p",
-                               "--wait", "60", "--refuse-rc", "76", "--status-lines", "--",
-                               "/x/ss-slot-boot.sh"])
-        self.assertEqual(sheep_cli.ADMISSION_TIMEOUT_EXIT_CODE, 76)
-
-    def test_admission_wait_is_a_boot_option_not_forwarded_to_the_slot_wrapper(self):
-        parsed = {}
-
-        def capture(args):
-            parsed["wait"] = args.admission_wait
-            parsed["passthrough"] = list(args.passthrough)
-            return 0
-
-        with mock.patch.object(sheep_cli, "cmd_boot", capture):
-            sheep_cli.main(["boot", "--admission-wait", "60", "--", "--label", "x"])
-            self.assertEqual(parsed["wait"], 60)
-            self.assertNotIn("--admission-wait", parsed["passthrough"])
-            sheep_cli.main(["boot"])
-            self.assertIsNone(parsed["wait"], "the CLI default must stay unbounded (NS_HOST_WAIT)")
-        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            sheep_cli.main(["boot", "--admission-wait", "soon"])
-
-    def test_admission_timeout_exits_with_the_named_status_and_leaves_no_token(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            env = {"NS_BOOT_LOCK_ROOT": str(t / "lock"), "NS_BOOT_SHARED_ROOT": str(t / "shared"),
-                   "NS_HOST_EXCLUSIVE_ROOT": str(t / "hx"), "NS_BOOT_LOCK_RECLAIMS": str(t / "rec"),
-                   "NS_BOOT_SHARED_MAX": "1", "NS_BOOT_LOCK_POLL_S": "0.2", "NS_BOOT_ADMITTED": ""}
-            token = t / "shared" / "token0"
-            token.mkdir(parents=True)
-            (token / "owner").write_text(f"pid={os.getpid()}\nmode=shared\n")
-            cmd = sheep_cli.admitted_command(["bash", "-c", f"touch {t}/ran"], "t", 1)
-            # Bounded here, not by the lock: an ignored --wait must fail this test, not hang it.
-            r = subprocess.run(cmd, env={**os.environ, **env}, text=True, capture_output=True, timeout=60)
-            self.assertEqual(r.returncode, sheep_cli.ADMISSION_TIMEOUT_EXIT_CODE, r.stderr)
-            self.assertIn("[BOOT-ADMISSION] state=timeout reason=shared-cap", r.stderr)
-            self.assertFalse((t / "ran").exists())
-            self.assertEqual([p.name for p in (t / "shared").glob("token*")], ["token0"])
+    def test_no_token_env_bypasses_host_lease_for_uncapped_launches(self):
+        # #39: end-user SheepStation Macs and maintainer opt-out launches bypass ns-host-lease.
+        buf = StringIO()
+        with mock.patch.dict(os.environ, {"NS_SHEEP_BOOT_NO_TOKEN": "1"}), redirect_stdout(buf):
+            cmd = sheep_cli.admitted_command(["/x/ss-slot-boot.sh"], "sheep boot --profile p")
+        self.assertEqual(cmd, ["/x/ss-slot-boot.sh"])
+        self.assertIn("NS_SHEEP_BOOT_NO_TOKEN=1", buf.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

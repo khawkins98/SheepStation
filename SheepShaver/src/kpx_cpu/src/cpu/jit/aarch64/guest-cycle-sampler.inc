@@ -283,6 +283,9 @@ static GsThreadRow *gs_trows;
 static GsThreadName gs_names[GsNameLimit];
 static unsigned gs_nrows, gs_ntrows, gs_nnames;
 static GsExtent *gs_blocks;
+static constexpr unsigned GsStubLimit = 64;
+static GsExtent gs_stubs[GsStubLimit];
+static unsigned gs_nr_stubs;
 static GsWord *gs_words;
 static GsR24Span *gs_spans;
 static unsigned gs_nr_blocks, gs_nr_words, gs_nr_spans, gs_reset_count;
@@ -338,7 +341,7 @@ static void guest_probe_rewind()
 	if (gs_armed_state != 1) return;
 	std::lock_guard<std::mutex> lock(gs_map_lock);
 	++gs_reset_count;
-	gs_nr_blocks = gs_nr_words = gs_nr_spans = 0;
+	gs_nr_blocks = gs_nr_stubs = gs_nr_words = gs_nr_spans = 0;
 }
 
 static void gs_add_extent(uint32_t lo, uint32_t hi, uint32_t pc)
@@ -357,8 +360,14 @@ static void guest_probe_note_stub(const uint32_t *begin, const uint32_t *end, ui
 	std::lock_guard<std::mutex> lock(gs_map_lock);
 	const uintptr_t base = uintptr_t(jit_cache_base);
 	if (uintptr_t(begin) < base || uintptr_t(end) > base + jit_cache_size) return;
+	const uint32_t lo = uint32_t(uintptr_t(begin) - base);
+	const uint32_t hi = uint32_t(uintptr_t(end) - base);
+	if (lo >= hi) return;
 	++gs_stub_notes;
-	gs_add_extent(uint32_t(uintptr_t(begin) - base), uint32_t(uintptr_t(end) - base), kind);
+	/* Keep stubs separate from gs_blocks so midpoint-island stubs (>128 MiB
+	 * caches) do not break gs_blocks monotonicity and drop lower-half blocks. */
+	if (gs_nr_stubs < GsStubLimit)
+		gs_stubs[gs_nr_stubs++] = {lo, hi, kind, 0, 0, 0, 0};
 }
 
 static void guest_probe_publish(uint32_t *begin, uint32_t *end, uint32_t pc)
@@ -433,6 +442,15 @@ static void gs_resolve(GsRow &row, uint8_t &out_r24_loc, bool &out_has_span)
 	std::unique_lock<std::mutex> lock(gs_map_lock, std::try_to_lock);
 	if (!lock) return;
 	const uint32_t at = uint32_t(row.host_pc - gs_base);
+	for (unsigned i = 0; i < gs_nr_stubs; ++i) {
+		if (at >= gs_stubs[i].lo && at < gs_stubs[i].hi) {
+			if (gs_stubs[i].pc == GsStubMmioThunk) { row.flags |= GsMmioThunk; return; }
+			if (gs_stubs[i].pc == GsStubRamTarget) { row.flags |= GsRamStub; return; }
+			row.flags |= GsBlock;
+			row.block_pc = gs_stubs[i].pc;
+			return;
+		}
+	}
 	const auto *block = gs_find(gs_blocks, 0, gs_nr_blocks, at);
 	if (!block) return;
 	if (block->pc == GsStubMmioThunk) { row.flags |= GsMmioThunk; return; }

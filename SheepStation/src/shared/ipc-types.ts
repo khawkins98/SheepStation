@@ -45,6 +45,8 @@ export interface VmProfile {
   // Unset/null means "inherit the emulator's own default" (on). Only an explicit false
   // opt-out is pushed into the launch env.
   auto_confirm_repair?: boolean | null;
+  /** Issue #13: open finished guest PDFs in Preview automatically after printing. */
+  printer_open_preview?: boolean | null;
   /**
    * #2503/#3451: absent is Follow Mac OS (the default), true is On, false is Off. See
    * settings/guest-vm-choice.ts for what each one writes at launch.
@@ -52,6 +54,8 @@ export interface VmProfile {
   guest_virtual_memory?: boolean | null;
   /** #2871: Settings → Advanced → System architecture. Absent is Coherent Memory, the default. */
   system_architecture?: "newclassic" | null;
+  /** Per-Mac Machine type (`auto`, `laptop`, `desktop`). Absent legacy manifests stay Desktop. */
+  machine_type?: "auto" | "laptop" | "desktop" | null;
   /** #2871: the APFS snapshot taken before the latest New Classic session. Absent when there is none. */
   newclassic_snapshot?: { taken_at: string } | null;
   /** #2681: native NVRAM device bound at creation (experimental). Absent on every other Mac. */
@@ -257,6 +261,22 @@ export interface EmulatorStatus {
   sheepssl?: boolean;
   /** Whether that engine turns SheepSSL on for a Mac left on Automatic (#3757). */
   sheepsslAutomaticOn?: boolean;
+  /** Whether the engine includes the in-process PDF printer (Issue #13). */
+  printer?: boolean;
+  /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
+  ghostscriptAvailable?: boolean;
+  /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
+  ghostscriptSource?: "system" | "managed" | "none" | string;
+  /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
+  ghostscriptManagedInstalled?: boolean;
+  /** Whether the bundled converter manifest has a pinned download for this host. */
+  ghostscriptInstallerAvailable?: boolean;
+  /** Version of the installed or available standalone Ghostscript converter. */
+  ghostscriptVersion?: string;
+  /** Expected download size in bytes for the standalone Ghostscript converter archive. */
+  ghostscriptInstallerBytes?: number;
+  /** Default host directory where finished PDFs/PS files are saved. */
+  defaultPrinterDir?: string;
 }
 
 export interface RomInfo {
@@ -281,4 +301,11 @@ export interface ClassicSoftwareEntry {
   source: ClassicSoftwareSource;
   url: string;
   selectable: boolean;
+}
+
+export interface MachineTypeStatus {
+  configured: "auto" | "laptop" | "desktop";
+  effectiveNextStart: "laptop" | "desktop";
+  runningAs?: "laptop" | "desktop" | null;
+  hostHasInternalBattery: boolean;
 }

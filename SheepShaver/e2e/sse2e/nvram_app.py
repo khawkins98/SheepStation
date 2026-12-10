@@ -15,7 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from sse2e import hilite, newworld, session, siliconsheep, system_alert
+from sse2e import hilite, newworld, ports, session, siliconsheep, system_alert
 from sse2e.nvram_lane import Monitor
 from sse2e import nvram_storage as storage
 from sse2e.session import _launch_home
@@ -372,6 +372,7 @@ def worker(args, lane) -> int:
     lane.write(root / "created.json", created)
     profile = created["profile"]
     bundle = adapter.library / profile["id"]
+    ports.isolate_vnc_port(bundle)
     managed = Path(profile["system_disk"]).resolve()
     if managed == args.system.resolve() or managed.parent != bundle.resolve():
         raise hilite.HarnessRefusal("app did not import the source into its own private bundle")

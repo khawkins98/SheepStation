@@ -76,11 +76,6 @@ def run(work, core_only):
     (work/'source-hashes.json').write_text(json.dumps(hashes, indent=2)+'\n')
     env = {k:v for k,v in os.environ.items() if not k.startswith(('NS_', 'SHEEP'))}
     env['NS_MACHINE'] = 'newworld'
-    # This compiler bypasses the configured app Makefile, so observe the same
-    # host measurement lease before starting it (ordinary functional boots do
-    # not hold this lease). A blocked admission is not a test result.
-    subprocess.run([str(HERE.parent.parent/'tools/ns-measurement-lease.sh'),
-                    'wait', '--who', 'test_ata_production_memory_join'], check=True)
     print('COMPILE', shlex.join(command), flush=True)
     result = {'compile_exit': subprocess.run(command, env=env, timeout=120).returncode}
     if result['compile_exit'] != 0:

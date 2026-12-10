@@ -15,7 +15,9 @@ mod native_target;
 mod python_runtime;
 mod volumes;
 mod vde_setup;
+mod printer;
 mod system_architecture;
+mod machine_type;
 mod ram_policy;
 mod boot_admission;
 mod shutdown_watch;
@@ -175,6 +177,13 @@ fn sheepssl_engine_support() -> engine_identity::SheepSslSupport {
 /// No engine found, or an unreadable one, counts as no: the setting must not claim to work.
 fn sheepssl_engine_built() -> bool {
     sheepssl_engine_support().contract.is_some()
+}
+
+/// Whether the engine this app would launch includes the in-process PDF printer (Issue #13).
+fn printer_engine_built() -> bool {
+    emulator_locator::locate_detailed()
+        .map(|located| engine_identity::scan_with_printer(&located.path).2.is_some())
+        .unwrap_or(false)
 }
 
 /// Refuse an explicit On where it would silently do nothing. Automatic and Off are always
@@ -569,8 +578,6 @@ fn build_newworld_boot_command_with_transport(
         // empty packet drive at device 1 so a later RPC can insert media without rebooting.
         .args(["--env", "NS_M18_ATAPI_DEVICE=1"])
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -584,6 +591,8 @@ fn build_newworld_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -659,8 +668,6 @@ fn build_native_newworld_command_with_transport(
         let vm_dir = vm_dir.ok_or("Native boot requires a Mac's folder")?;
         command
             .args(["--timeout", "0"])
-            // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-            .args(boot_admission::sheep_boot_admission_args())
             .args(["--", "--setenv"])
             .arg(format!("HOME={}", vm_dir.to_string_lossy()))
             .arg("--setenv")
@@ -674,6 +681,8 @@ fn build_native_newworld_command_with_transport(
             .arg(vm_dir.join("prefs"))
             .args(["--label", "siliconsheep"])
             .current_dir(vm_dir)
+            // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+            .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
             .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
             .env("NS_SLOT_STREAM_BOOTLOG", "1");
         if let Some(vars) = env_vars {
@@ -983,8 +992,6 @@ fn build_newworld_persistent_boot_command_with_transport(
     }
     command
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -998,6 +1005,8 @@ fn build_newworld_persistent_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -1125,6 +1134,8 @@ struct RunningVm {
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
     // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
     env_vars: Option<HashMap<String, String>>,
+    /// Form factor pinned once at launch (`"desktop"` | `"laptop"`), invariant across host power transitions.
+    resolved_machine_type: Option<String>,
     guest_vm_runtime_status: Arc<Mutex<GuestVmRuntimeStatus>>,
     launch_queue: Arc<Mutex<LaunchQueueState>>,
     /// #3013: this run's pending Shut Down and what the guest was seen running since. A new
@@ -1135,6 +1146,7 @@ struct RunningVm {
     reader_thread: Option<std::thread::JoinHandle<()>>,
     event_thread: Option<std::thread::JoinHandle<()>>,
     thumbnail_thread: Option<std::thread::JoinHandle<()>>,
+    _printer_watcher: Option<printer::VmWatcherGuard>,
 }
 
 impl Drop for RunningVm {
@@ -1380,6 +1392,14 @@ struct TargetSupport {
     detail: String,
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn ns_host_power_watch_start(
+        callback: extern "C" fn(libc::c_int, *mut libc::c_void),
+        ctx: *mut libc::c_void,
+    ) -> libc::c_int;
+}
+
 struct AppState {
     running: Mutex<HashMap<String, RunningVm>>,
     inspector: Arc<Mutex<HashMap<String, VmInspectorState>>>,
@@ -1391,6 +1411,8 @@ struct AppState {
     writable_converged: Mutex<HashMap<String, u64>>,
     /// Most recently focused or launched SDL3-managed Mac for host menu bar fallback routing.
     last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
+    sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
+    host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -2582,6 +2604,14 @@ fn guest_tools_mac_facts_for(
     pf: &prefs::PrefsFile,
     support: engine_identity::SheepSslSupport,
 ) -> guest_tools::MacFacts {
+    guest_tools_mac_facts_with_printer(pf, support, printer_engine_built())
+}
+
+fn guest_tools_mac_facts_with_printer(
+    pf: &prefs::PrefsFile,
+    support: engine_identity::SheepSslSupport,
+    printer_built: bool,
+) -> guest_tools::MacFacts {
     let network_ok = sheepssl_network_allowed(pf);
     let pref = pf.get(SHEEPSSL_PREF);
     guest_tools::MacFacts {
@@ -2590,6 +2620,11 @@ fn guest_tools_mac_facts_for(
             network_ok,
             support.contract.is_some(),
             support.automatic_on,
+        ),
+        printer_on: printer::printer_effective(
+            pf.get(printer::PRINTER_PREF),
+            network_ok,
+            printer_built,
         ),
     }
 }
@@ -4618,6 +4653,10 @@ fn update_vm_setting_for_state(
         drop(running);
         return Ok(());
     }
+    if key == "machine_type" {
+        let parsed = machine_type::parse_setting(value)?;
+        return vm::set_machine_type(id, parsed);
+    }
     if key == "system_architecture" {
         // #2871: manifest-owned like Virtual Memory; read at launch, so locked while running.
         let running = state.running.lock().map_err(|e| e.to_string())?;
@@ -4721,6 +4760,19 @@ fn update_vm_setting_for_state(
         // own launch env (NS_AUTO_CONFIRM_REPAIR), not from the prefs file, and only at launch.
         return vm::update_metadata(id, |vm| vm.auto_confirm_repair = Some(enabled));
     }
+    if key == "printer_open_preview" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("Open in Preview setting must be 'true' or 'false'.".to_string()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing PDF printer settings.".to_string());
+        }
+        let _storage = vm::lock_storage(id)?;
+        return vm::update_metadata(id, |vm| vm.printer_open_preview = Some(enabled));
+    }
     validate_vm_setting_value(key, value)?;
     let running = state.running.lock().map_err(|e| e.to_string())?;
     if key != "frameskip" && running.contains_key(id) {
@@ -4823,6 +4875,20 @@ fn apply_vm_setting_policy(
 ) {
     if key == SHEEPSSL_PREF {
         vm::apply_sheepssl_choice(pf, value);
+        return;
+    }
+    if key == printer::PRINTER_PREF {
+        pf.remove_all(printer::PRINTER_PREF);
+        if let Ok(on) = printer::parse_printer_choice(value) {
+            pf.set(printer::PRINTER_PREF, if on { "on" } else { "off" });
+        }
+        return;
+    }
+    if key == printer::PRINTER_DIR_PREF {
+        pf.remove_all(printer::PRINTER_DIR_PREF);
+        if let Ok(Some(valid)) = printer::validate_printer_dir(value) {
+            pf.set(printer::PRINTER_DIR_PREF, &valid);
+        }
         return;
     }
     if key == "ramsize" { pf.remove_all(key); }
@@ -4981,6 +5047,8 @@ fn set_shared_folder(
 fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
     match key {
         SHEEPSSL_PREF => vm::parse_sheepssl_choice(value).map(|_| ()),
+        printer::PRINTER_PREF => printer::parse_printer_choice(value).map(|_| ()),
+        printer::PRINTER_DIR_PREF => printer::validate_printer_dir(value).map(|_| ()),
         "ethernet_adapter" => match value {
             "gmac" | "host-call" => Ok(()),
             _ => Err("Unknown Ethernet adapter.".into()),
@@ -5385,8 +5453,11 @@ fn spawn_vm(
         None
     };
     let mut resolved_env_vars = env_vars.unwrap_or_default();
-    // SheepSSL is the Mac's `sheepssl` pref only; see SHEEPSSL_ENV.
+    // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
     resolved_env_vars.remove(SHEEPSSL_ENV);
+    resolved_env_vars.remove(printer::PRINTER_ENV);
+    resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
+    resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -5427,6 +5498,19 @@ fn spawn_vm(
         for key in ETHERNET_ADAPTER_ENV { resolved_env_vars.remove(key); }
     }
     system_architecture::scrub_env(&mut resolved_env_vars);
+    machine_type::scrub_env(&mut resolved_env_vars);
+    let resolved_machine_type = if profile.machine_target == "newworld" && !newclassic {
+        let resolved = machine_type::resolve_for_startup(
+            &profile,
+            machine_type::host_has_internal_battery(),
+        );
+        resolved_env_vars.insert("NS_MACHINE_FORM_FACTOR".to_string(), resolved.to_string());
+        Some(resolved.to_string())
+    } else if profile.machine_target == "newworld" {
+        Some(machine_type::DESKTOP.to_string())
+    } else {
+        None
+    };
     // New Classic has no ATI card, guest Virtual Memory or extra ATA/.Disk volumes (#2851
     // PK-14), so the launch inputs for them are not forwarded: an ATI or VM switch would ask a
     // machine without those device models to configure them.
@@ -5686,6 +5770,9 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove("NS_MACHINE_FORM_FACTOR");
+    cmd.env_remove(printer::PRINTER_ENV);
+    cmd.env_remove(printer::PRINTER_DIR_ENV);
     if !managed_by_sheep {
         if let Some(ref vars) = env_vars {
             for (k, v) in vars {
@@ -5742,6 +5829,7 @@ fn spawn_vm(
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
     let app_handle = app;
     let app_for_sdl3_launch = app_handle.clone();
+    let app_for_printer_watcher = app_handle.clone();
     let reader_thread = if let Some(stderr) = stderr {
         Some(std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
@@ -6027,6 +6115,38 @@ fn spawn_vm(
     };
 
     let startup_sound = start_host_startup_sound(&profile, &vm_dir);
+    let printer_watcher = {
+        let pf = prefs::load_prefs(&vm_dir.join("prefs")).ok();
+        let active = pf.as_ref().is_some_and(|p| {
+            printer::printer_effective(
+                p.get(printer::PRINTER_PREF),
+                sheepssl_network_allowed(p),
+                printer_engine_built(),
+            )
+        });
+        if active {
+            if let Some(out_dir) = printer::effective_printer_dir(
+                pf.as_ref().and_then(|p| p.get(printer::PRINTER_DIR_PREF)),
+            ) {
+                let open_preview = profile.printer_open_preview.unwrap_or(false);
+                let app_clone = app_for_printer_watcher;
+                Some(printer::VmWatcherGuard::start(
+                    id.to_string(),
+                    out_dir,
+                    open_preview,
+                    move |ev| {
+                        if let Some(ref handle) = app_clone {
+                            let _ = handle.emit("printer-job-saved", &ev);
+                        }
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
     Ok(RunningVm {
         child,
         startup_sound,
@@ -6039,6 +6159,7 @@ fn spawn_vm(
         rom_selection: rom_selection.map(|(binding, _)| binding),
         _storage_lock: storage_lock,
         env_vars,
+        resolved_machine_type,
         guest_vm_runtime_status,
         launch_queue,
         shutdown_watch,
@@ -6046,6 +6167,7 @@ fn spawn_vm(
         reader_thread,
         event_thread,
         thumbnail_thread,
+        _printer_watcher: printer_watcher,
     })
 }
 
@@ -6513,15 +6635,38 @@ fn spawn_sdl3_event_thread(
         while !stop_signal.is_stopped() {
             match client.read_event_or_timeout() {
                 Ok(Some(event)) => {
-                    if matches!(
-                        event,
-                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. }
-                    ) {
-                        if let Some(app_state) = app.try_state::<AppState>() {
-                            if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
-                                *guard = Some(vm_id.clone());
+                    match &event {
+                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
+                                    *guard = Some(vm_id.clone());
+                                }
                             }
                         }
+                        rpc_client::ConsoleEvent::SleepState { sleeping, .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                if let Ok(mut guard) = app_state.sleeping_vm_ids.lock() {
+                                    if *sleeping {
+                                        guard.insert(vm_id.clone());
+                                    } else {
+                                        guard.remove(&vm_id);
+                                    }
+                                }
+                                if !sleeping {
+                                    if let Ok(mut host_guard) = app_state.host_sleep_paused_vm_ids.lock() {
+                                        host_guard.remove(&vm_id);
+                                    }
+                                }
+                            }
+                            let sleep_payload =
+                                serde_json::json!({ "id": &vm_id, "sleeping": sleeping });
+                            if let Some(main_win) = app.get_webview_window("main") {
+                                let _ = main_win.emit("vm-sleep-state", sleep_payload);
+                            } else {
+                                let _ = app.emit("vm-sleep-state", sleep_payload);
+                            }
+                        }
+                        _ => {}
                     }
                     let payload = serde_json::json!({ "id": &vm_id, "event": &event });
                     if let Some(main_win) = app.get_webview_window("main") {
@@ -6633,6 +6778,143 @@ fn set_vm_host_audio_quiet(id: String, quiet: bool, state: State<AppState>) -> R
         Some(()) => Ok(()),
         None => Err("That Mac is not running".to_string()),
     }
+}
+
+fn emit_vm_sleep_state(app: &tauri::AppHandle, id: &str, sleeping: bool) {
+    use tauri::{Emitter, Manager};
+    let payload = serde_json::json!({ "id": id, "sleeping": sleeping });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vm-sleep-state", payload);
+    } else {
+        let _ = app.emit("vm-sleep-state", payload);
+    }
+}
+
+fn perform_vm_sleep(
+    app: Option<&tauri::AppHandle>,
+    state: &AppState,
+    id: &str,
+    sleeping: bool,
+    reason: &str,
+    from_host_power: bool,
+) -> Result<bool, String> {
+    match with_borrowed_rpc(state, id, |client| client.set_vm_sleep(sleeping, Some(reason)))? {
+        Some(actual) => {
+            if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
+                if actual {
+                    guard.insert(id.to_string());
+                } else {
+                    guard.remove(id);
+                }
+            }
+            if !from_host_power {
+                if let Ok(mut host_guard) = state.host_sleep_paused_vm_ids.lock() {
+                    host_guard.remove(id);
+                }
+            }
+            if let Some(app) = app {
+                emit_vm_sleep_state(app, id, actual);
+            }
+            Ok(actual)
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_sleep(
+    id: String,
+    sleeping: bool,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    perform_vm_sleep(
+        Some(&app),
+        &state,
+        &id,
+        sleeping,
+        if sleeping { "ui-sleep" } else { "ui-wake" },
+        false,
+    )
+}
+
+#[tauri::command]
+fn get_vm_sleep(id: String, state: State<AppState>) -> Result<bool, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.get_vm_sleep())? {
+        Some(sleeping) => {
+            if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
+                if sleeping {
+                    guard.insert(id);
+                } else {
+                    guard.remove(&id);
+                }
+            }
+            Ok(sleeping)
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_sleeping_vms(state: State<AppState>) -> Vec<String> {
+    state
+        .sleeping_vm_ids
+        .lock()
+        .map(|guard| guard.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn handle_host_power_transition(app: &tauri::AppHandle, will_sleep: bool) {
+    use tauri::Manager;
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if will_sleep {
+        let already_sleeping = app_state
+            .sleeping_vm_ids
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let to_pause: Vec<String> = app_state
+            .running
+            .lock()
+            .map(|r| {
+                r.keys()
+                    .filter(|id| !already_sleeping.contains(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in to_pause {
+            if matches!(
+                perform_vm_sleep(Some(app), &app_state, &id, true, "host-sleep", true),
+                Ok(true)
+            ) {
+                if let Ok(mut host_guard) = app_state.host_sleep_paused_vm_ids.lock() {
+                    host_guard.insert(id);
+                }
+            }
+        }
+    } else {
+        let to_resume: Vec<String> = app_state
+            .host_sleep_paused_vm_ids
+            .lock()
+            .map(|mut guard| guard.drain().collect())
+            .unwrap_or_default();
+        for id in to_resume {
+            let _ = perform_vm_sleep(Some(app), &app_state, &id, false, "host-wake", true);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_host_power_event(will_sleep: libc::c_int, ctx: *mut libc::c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let app = unsafe { &*(ctx as *const tauri::AppHandle) };
+    handle_host_power_transition(app, will_sleep != 0);
 }
 
 #[tauri::command]
@@ -7111,6 +7393,14 @@ fn send_vm_signal(pid: u32, signal: i32, action: &str) -> Result<(), String> {
 
 #[tauri::command]
 fn request_guest_shutdown(id: String, state: State<AppState>) -> Result<(), String> {
+    let was_sleeping = state
+        .sleeping_vm_ids
+        .lock()
+        .map(|g| g.contains(&id))
+        .unwrap_or(false);
+    if was_sleeping {
+        let _ = perform_vm_sleep(None, &state, &id, false, "shutdown", false);
+    }
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let vm = running.get_mut(&id).ok_or("That Mac is not running")?;
     let pid = if vm.managed_by_sheep {
@@ -7189,6 +7479,14 @@ fn request_guest_restart(id: String, state: State<AppState>) -> Result<u64, Stri
 }
 
 fn request_guest_restart_for_state(id: &str, state: &AppState) -> Result<u64, String> {
+    let was_sleeping = state
+        .sleeping_vm_ids
+        .lock()
+        .map(|g| g.contains(id))
+        .unwrap_or(false);
+    if was_sleeping {
+        let _ = perform_vm_sleep(None, state, id, false, "restart", false);
+    }
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let vm = running.get_mut(id).ok_or("That Mac is not running")?;
     let profile = vm::get_profile(id)?;
@@ -7244,6 +7542,13 @@ fn get_running_vms(state: State<AppState>) -> Vec<String> {
         )
     };
     join_reaped_threads(reaped_threads);
+    let active_ids: HashSet<&str> = candidates.iter().map(|(id, _)| id.as_str()).collect();
+    if let Ok(mut sleeping) = state.sleeping_vm_ids.lock() {
+        sleeping.retain(|id| active_ids.contains(id.as_str()));
+    }
+    if let Ok(mut paused) = state.host_sleep_paused_vm_ids.lock() {
+        paused.retain(|id| active_ids.contains(id.as_str()));
+    }
     converge_pending_volumes_if_needed(&candidates, &state);
     candidates.into_iter().map(|(id, _)| id).collect()
 }
@@ -7327,6 +7632,38 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
 struct VmLaunchInfo {
     launched_at_ms: u64,
     run_id: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MachineTypeStatus {
+    configured: String,
+    effective_next_start: String,
+    running_as: Option<String>,
+    host_has_internal_battery: bool,
+}
+
+#[tauri::command]
+fn get_machine_type_status(
+    id: String,
+    state: State<AppState>,
+) -> Result<MachineTypeStatus, String> {
+    let profile = vm::get_profile(&id)?;
+    let has_battery = machine_type::host_has_internal_battery();
+    let configured = machine_type::configured(&profile).to_string();
+    let effective_next_start = machine_type::resolve_for_startup(&profile, has_battery).to_string();
+    let running_as = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(&id)
+            .and_then(|vm| vm.resolved_machine_type.clone())
+    };
+    Ok(MachineTypeStatus {
+        configured,
+        effective_next_start,
+        running_as,
+        host_has_internal_battery: has_battery,
+    })
 }
 
 /// Status belongs only to the currently supervised run. A stopped run's receipt remains in its
@@ -8035,9 +8372,10 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
     // file between reads, and the read is one pass over an ~8 MB file. Only status reporting
     // pays for it; `find_emulator_binary` (every launch) does not. A warning never blocks: the
     // #2529 decision allows another NewSheep build, including one older than the marker.
-    let (identity, sheepssl_support) = engine_identity::scan(&located.path);
+    let (identity, sheepssl_support, printer_contract) = engine_identity::scan_with_printer(&located.path);
     let identified = matches!(identity, engine_identity::EngineIdentity::NewSheep { .. });
     let offer_back = bundled_available && located.source == EngineSource::Chosen;
+    let gs = printer::ghostscript_status();
     EmulatorStatus {
         found: true,
         path: located.path.to_string_lossy().to_string(),
@@ -8048,6 +8386,16 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
         warning: engine_identity::warning_for(&identity, offer_back),
         sheepssl: sheepssl_support.contract.is_some(),
         sheepssl_automatic_on: sheepssl_support.automatic_on,
+        printer: printer_contract.is_some(),
+        ghostscript_available: gs.available,
+        ghostscript_source: gs.source.to_string(),
+        ghostscript_managed_installed: gs.managed_installed,
+        ghostscript_installer_available: gs.installer_available,
+        ghostscript_version: gs.version,
+        ghostscript_installer_bytes: gs.installer_bytes,
+        default_printer_dir: printer::default_printer_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -8055,17 +8403,30 @@ fn current_emulator_status() -> EmulatorStatus {
     let bundled_available = emulator_locator::bundled().is_some();
     match emulator_locator::locate_detailed() {
         Ok(located) => emulator_status_for(located, bundled_available),
-        Err(detail) => EmulatorStatus {
-            found: false,
-            path: String::new(),
-            detail,
-            source: String::new(),
-            bundled_available,
-            identified: false,
-            warning: None,
-            sheepssl: false,
-            sheepssl_automatic_on: false,
-        },
+        Err(detail) => {
+            let gs = printer::ghostscript_status();
+            EmulatorStatus {
+                found: false,
+                path: String::new(),
+                detail,
+                source: String::new(),
+                bundled_available,
+                identified: false,
+                warning: None,
+                sheepssl: false,
+                sheepssl_automatic_on: false,
+                printer: false,
+                ghostscript_available: gs.available,
+                ghostscript_source: gs.source.to_string(),
+                ghostscript_managed_installed: gs.managed_installed,
+                ghostscript_installer_available: gs.installer_available,
+                ghostscript_version: gs.version,
+                ghostscript_installer_bytes: gs.installer_bytes,
+                default_printer_dir: printer::default_printer_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            }
+        }
     }
 }
 
@@ -8115,6 +8476,22 @@ struct EmulatorStatus {
     /// `NewSheep-Engine-SheepSSL-Auto/on` marker, #3757). Mac Settings says "Automatic:
     /// currently on/off" from it.
     sheepssl_automatic_on: bool,
+    /// Whether the engine carries the in-process PDF printer capability marker (Issue #13).
+    printer: bool,
+    /// Whether Ghostscript (`gs`) is available to convert guest PostScript to PDF.
+    ghostscript_available: bool,
+    /// Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`.
+    ghostscript_source: String,
+    /// Whether SheepStation's managed Ghostscript converter is installed on disk.
+    ghostscript_managed_installed: bool,
+    /// Whether the bundled PDF converter manifest has a pinned download for this host.
+    ghostscript_installer_available: bool,
+    /// Version of the installed or available standalone Ghostscript PDF converter.
+    ghostscript_version: String,
+    /// Expected download size in bytes for the standalone Ghostscript converter archive.
+    ghostscript_installer_bytes: u64,
+    /// Default host directory where finished PDFs/PS files are saved.
+    default_printer_dir: String,
 }
 
 /// When the bundled engine sits inside `SheepStation Machine.app/Contents/MacOS/SheepShaver`,
@@ -8401,6 +8778,45 @@ fn library_location() -> Result<LibraryLocation, String> {
 struct LibraryLocation {
     exists: bool,
     path: String,
+}
+
+#[tauri::command]
+async fn open_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::open_recent_print(&path))
+        .await
+        .map_err(|e| format!("Could not open printed file: {e}"))?
+}
+
+#[tauri::command]
+async fn reveal_printed_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || printer::reveal_recent_print_in_finder(&path))
+        .await
+        .map_err(|e| format!("Could not reveal printed file in Finder: {e}"))?
+}
+
+#[tauri::command]
+async fn install_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
+        printer::install_pdf_converter()?;
+        Ok::<EmulatorStatus, String>(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter install task failed: {e}"))??;
+    // Emit from Rust so multi-window sync succeeds even if the initiating Settings window closed.
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn remove_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(|| {
+        printer::remove_pdf_converter()?;
+        Ok::<EmulatorStatus, String>(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter removal task failed: {e}"))??;
+    let _ = app.emit("pdf-converter-changed", ());
+    Ok(status)
 }
 
 #[tauri::command]
@@ -10772,6 +11188,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -10813,6 +11231,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -10820,6 +11239,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             },
         );
         assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
@@ -10831,6 +11251,28 @@ sys.exit(cli.main(sys.argv[1:]))
         let still_unchanged = crate::vm::get_profile(id).unwrap();
         assert_eq!(still_unchanged.host_3d_backend.as_deref(), Some("cpu"));
         assert_eq!(still_unchanged.auto_confirm_repair, Some(true));
+
+        // Machine type can be updated while running without mutating the running identity,
+        // and any caller-supplied NS_MACHINE_FORM_FACTOR override is scrubbed before launch.
+        let mut scrubbed = HashMap::from([(
+            "NS_MACHINE_FORM_FACTOR".to_string(),
+            "laptop".to_string(),
+        )]);
+        crate::machine_type::scrub_env(&mut scrubbed);
+        assert!(scrubbed.is_empty());
+        update_vm_setting_for_state(id, "machine_type", "laptop", &state).unwrap();
+        assert_eq!(crate::vm::get_profile(id).unwrap().machine_type.as_deref(), Some("laptop"));
+        {
+            let mut rv_map = state.running.lock().unwrap();
+            let rv = rv_map.get_mut(id).unwrap();
+            rv.resolved_machine_type = Some("desktop".to_string());
+        }
+        update_vm_setting_for_state(id, "machine_type", "auto", &state).unwrap();
+        assert_eq!(crate::vm::get_profile(id).unwrap().machine_type.as_deref(), Some("auto"));
+        assert_eq!(
+            state.running.lock().unwrap().get(id).unwrap().resolved_machine_type.as_deref(),
+            Some("desktop")
+        );
 
         let mut rv = state.running.lock().unwrap().remove(id).unwrap();
         let _ = rv.child.wait();
@@ -11085,8 +11527,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_DEVICE=1",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11111,6 +11551,7 @@ sys.exit(cli.main(sys.argv[1:]))
             Some(Path::new("/tmp/Test Mac.sheepvm"))
         );
         for (key, expected) in [
+            ("NS_SHEEP_BOOT_NO_TOKEN", "1"),
             ("NS_SLOT_BINARY", "/bin/SheepShaver"),
             ("NS_SLOT_STREAM_BOOTLOG", "1"),
         ] {
@@ -11160,8 +11601,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_IMAGE=/tmp/runtime.iso",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11813,16 +12252,18 @@ sys.exit(cli.main(sys.argv[1:]))
         }
     }
 
-    /// #2979: every app boot asks sheep for the bounded, reported admission wait, as a sheep
-    /// option (before `--`, never forwarded to the slot wrapper); preflights take no token.
+    /// #39: every app boot runs uncapped via NS_SHEEP_BOOT_NO_TOKEN=1 (no dev-host boot token
+    /// cap or --admission-wait flag); preflights set neither.
     #[test]
-    fn every_app_boot_carries_the_bounded_admission_wait_and_preflights_do_not() {
+    fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() {
         fn argv(command: &std::process::Command) -> Vec<String> {
             command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         }
-        fn bounded_before_separator(args: &[String]) -> bool {
-            let separator = args.iter().position(|a| a == "--").unwrap_or(args.len());
-            args[..separator].windows(2).any(|pair| pair == ["--admission-wait", "60"])
+        fn has_no_token_env(command: &std::process::Command) -> bool {
+            command.get_envs().any(|(k, v)| {
+                k == crate::boot_admission::UNLOCKED_BOOT_ENV.0
+                    && v == Some(std::ffi::OsStr::new(crate::boot_admission::UNLOCKED_BOOT_ENV.1))
+            })
         }
         let dir = Path::new("/tmp/Test Native Mac.sheepvm");
         let boots = [
@@ -11835,10 +12276,12 @@ sys.exit(cli.main(sys.argv[1:]))
             crate::system_architecture::build_newclassic_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/s.dsk", dir, None),
         ];
         for boot in &boots {
-            assert!(bounded_before_separator(&argv(boot)), "unbounded app boot: {:?}", argv(boot));
+            assert!(has_no_token_env(boot), "app boot missing NS_SHEEP_BOOT_NO_TOKEN=1: {:?}", argv(boot));
+            assert!(!argv(boot).iter().any(|a| a == "--admission-wait"), "unexpected --admission-wait: {:?}", argv(boot));
         }
         let preflight = build_native_newworld_command("preflight", "/bundle/sheep", "/bin/SheepShaver",
             Some("/tmp/i.iso"), None, None, None, None, None).unwrap();
+        assert!(!has_no_token_env(&preflight));
         assert!(!argv(&preflight).iter().any(|a| a == "--admission-wait"));
     }
 
@@ -12571,6 +13014,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -12603,6 +13048,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(queue)),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -12610,6 +13056,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             }
         };
 
@@ -13163,6 +13610,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         for id in [nw_id, nc_id] {
@@ -13216,6 +13665,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rom_selection: None,
                 _storage_lock: lease,
                 env_vars: None,
+                resolved_machine_type: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                 shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -13223,6 +13673,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
+                _printer_watcher: None,
             },
         );
         let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -13661,6 +14112,8 @@ sys.exit(cli.main(sys.argv[1:]))
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         };
 
         let stop_child = |id: &str| {
@@ -14484,11 +14937,16 @@ macro_rules! silicon_sheep_invoke_handler {
             defer_software_update_offer,
             decline_software_update_offer,
             get_vm_launch_times,
+            get_machine_type_status,
             get_guest_vm_runtime_status,
             get_launch_queue_state,
             get_shutdown_watch,
             get_launch_admission_timeout,
             library_load_error,
+            open_printed_file,
+            reveal_printed_file,
+            install_pdf_converter,
+            remove_pdf_converter,
             reveal_vm_library,
             library_location,
             native_system_disk_bytes,
@@ -14584,6 +15042,9 @@ macro_rules! silicon_sheep_invoke_handler {
             get_vm_console_transport,
             set_vm_window_title,
             set_vm_host_audio_quiet,
+            set_vm_sleep,
+            get_vm_sleep,
+            get_sleeping_vms,
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,
@@ -14702,6 +15163,8 @@ fn main() {
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -15080,6 +15543,14 @@ fn main() {
                     }
                 }
             });
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle_ptr =
+                    Box::into_raw(Box::new(app.handle().clone())) as *mut libc::c_void;
+                unsafe {
+                    let _ = ns_host_power_watch_start(on_host_power_event, app_handle_ptr);
+                }
+            }
             Ok(())
         });
 
@@ -15428,6 +15899,8 @@ mod tests {
                 su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
                 last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             });
 
             assert_eq!(
@@ -15454,6 +15927,7 @@ mod tests {
                     rom_selection: None,
                     _storage_lock: lease,
                     env_vars: None,
+                    resolved_machine_type: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -15461,6 +15935,7 @@ mod tests {
                     reader_thread: None,
                     event_thread: None,
                     thumbnail_thread: None,
+                    _printer_watcher: None,
                 },
             );
 
