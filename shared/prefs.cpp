@@ -497,7 +497,10 @@ void PrefsRemoveItem(const char *name, int index)
 		free(p->data);
 		prefs_node *q = the_prefs;
 		if (q == p) {
-			the_prefs = NULL;
+			// Unlink only the head; setting the_prefs = NULL here discarded
+			// every later prefs item along with it. Credit: asvitkine,
+			// kanjitalk755/macemu 052ed9c02f (same fix); reimplemented here.
+			the_prefs = p->next;
 			delete p;
 			return;
 		}
