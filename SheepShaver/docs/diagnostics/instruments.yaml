@@ -13254,3 +13254,17 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_SELF_LOOP_PERSIST"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_persist_enabled"
+    purpose: "Tight single-block self-loop register persistence (#36 item 6): detects backward bdnz/bc/bdnzt/bdnzf loops targeting block_start_pc with <= 8 GPRs and <= pool FPRs+VRs, pre-loads live registers in a pre-header, hoists MSR/TLB (even for 1-mem-op loops) and FP/AltiVec unavailable-gate checks, keeps live CTR or a 64-iteration spcflags poll countdown in spare W28 when <= 7 GPRs are touched, and branches directly back to loop_top with a decimated spcflags poll (PPCR_SPCFLAGS_POLL_MASK) and cold exit/bailout flushes. Literal 0 rolls back to block-chaining self-loops."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-SELF-LOOP]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT (non-arena, non-DR, chaining enabled, observers unarmed)"
+    blind_to: "multi-block loops, loops exceeding RA capacity, arena/DR blocks, NS_JIT_VERIFY=1, NS_JIT_NO_CHAIN=1, NS_ICOUNT_EXACT, profiler/observer runs, and canonical blocks"
+    issue: "#36"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: "jit-test/run-self-loop-persist.py; jit-test/run-xlate-fast-hit.py"

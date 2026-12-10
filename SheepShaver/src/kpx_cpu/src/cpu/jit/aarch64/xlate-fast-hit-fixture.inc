@@ -1560,6 +1560,125 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				        (unsigned long long)(s_xl_seq_ops_saved - fp_saved_before));
 			}
 		}
+		{
+			/* #36 item 6: tight XLATE self-loop register persistence:
+			 *  (a) 1-load lwzu+add+bdnz crossing into fault page P2 on iter 3 -> proves
+			 *      iter>=1 dirty-register marking + back-edge CTR writeback parity vs =0;
+			 *  (b) 1-store stbu+addi+bdnz over 80 iters (crosses 64-iter poll boundary) ->
+			 *      proves 1-mem-op MSR/TLB hoist + exact memory/register parity vs =0;
+			 *  (c) AltiVec lvx+vadduwm+stvx+addi+addi+bdnz crossing into P2 on iter 2 ->
+			 *      proves VR RA dirty-marking + iter>=1 fault parity under XLATE. */
+			const int saved_sl = s_jit_self_loop_persist;
+			const uint64_t sl_blocks_before = s_sl_blocks;
+			const uint64_t sl_mem_before = s_sl_mem_loops;
+			bool sl_ok = true;
+
+			auto run_sl_xlate = [&](const uint32_t *insns, unsigned n_insns,
+			                        uint32_t r3_init, uint32_t r4_init, uint32_t r5_init,
+			                        uint32_t r6_init, uint32_t ctr_init, uint32_t fault_ea,
+			                        int arm_sl, uint32_t *regs_out, uint8_t *f_out,
+			                        uint64_t &hoist_delta, uint64_t &slow_delta) -> bool {
+				seed_mem();
+				s_jit_self_loop_persist = arm_sl;
+				s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+				s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+				s_xlfh_fx_readonly = false;
+				s_xlfh_fx_fault_ea = fault_ea;
+				s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+				tlb_clear();
+				fill_entry(P, MSR_BASE, F, false);
+				fill_entry(P, MSR_BASE, F, true);
+				for (unsigned k = 0; k < n_insns; ++k) put(CODE + k * 4u, insns[k]);
+				put(CODE + n_insns * 4u, 0x00000000u); /* zero sentinel so =0 and =1 both stop at CODE + n*4 */
+				ppc_jit_aarch64_flush();
+				memset(raw, 0, PPCR_MSR + 4);
+				raw[PPCR_GPR(3) / 4] = r3_init;
+				raw[PPCR_GPR(4) / 4] = r4_init;
+				raw[PPCR_GPR(5) / 4] = r5_init;
+				raw[PPCR_GPR(6) / 4] = r6_init;
+				raw[PPCR_CTR / 4] = ctr_init;
+				raw[PPCR_LR / 4] = 0x12340000u;
+				raw[PPCR_PC / 4] = CODE;
+				raw[PPCR_MSR / 4] = MSR_BASE;
+				const uint64_t h0 = s_xl_msr_hoist_blocks;
+				ppc_jit_block b = {};
+				ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+				bool cok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+				hoist_delta = s_xl_msr_hoist_blocks - h0;
+				if (!cok) { s_xlfh_fx_fault_ea = 0; return false; }
+				uint64_t m0, fi0, sl0, m1, fi1, sl1;
+				counts(m0, fi0, sl0);
+				for (int step = 0; step < 256 && raw[PPCR_PC / 4] == CODE; ++step)
+					((ppc_jit_entry_fn)(void *)b.code)(regs);
+				counts(m1, fi1, sl1);
+				s_xlfh_fx_fault_ea = 0;
+				slow_delta = sl1 - sl0;
+				memcpy(regs_out, raw, PPCR_MSR + 4);
+				memcpy(f_out, host_of + F, 4096);
+				return true;
+			};
+
+			/* (a) 1-load lwzu + add + bdnz: iter 0..2 hit F+0xff4..0xffc, iter 3 faults at P2! */
+			const uint32_t sl_lwzu[] = {
+				D(33, 4, 3, 4),                              /* lwzu r4, 4(r3) */
+				(31u << 26) | (5u << 21) | (5u << 16) | (4u << 11) | (266u << 1), /* add r5, r5, r4 */
+				(16u << 26) | (16u << 21) | (0xFFF8u),       /* bdnz -8 */
+			};
+			uint64_t hd_off = 0, sd_off = 0, hd_on = 0, sd_on = 0;
+			const bool a_ok =
+			    run_sl_xlate(sl_lwzu, 3, P + 0xff0u, 0, 0, 0, 10, P2, 0, sr_off, sf_off, hd_off, sd_off) &&
+			    run_sl_xlate(sl_lwzu, 3, P + 0xff0u, 0, 0, 0, 10, P2, 1, sr_on,  sf_on,  hd_on,  sd_on) &&
+			    memcmp(sr_on, sr_off, sizeof sr_on) == 0 &&
+			    sd_on == 1 && hd_on >= 1 && sr_on[PPCR_CTR / 4] == 7u;
+
+			/* (b) 1-store stbu + addi + bdnz over 80 iterations (crosses 64-iter poll boundary). */
+			const uint32_t sl_stbu[] = {
+				D(39, 4, 3, 1),                              /* stbu r4, 1(r3) */
+				D(14, 4, 4, 1),                              /* addi r4, r4, 1 */
+				(16u << 26) | (16u << 21) | (0xFFF8u),       /* bdnz -8 */
+			};
+			const bool b_ok =
+			    run_sl_xlate(sl_stbu, 3, P + 0x100u - 1u, 0x21u, 0, 0, 80, 0, 0, sr_off, sf_off, hd_off, sd_off) &&
+			    run_sl_xlate(sl_stbu, 3, P + 0x100u - 1u, 0x21u, 0, 0, 80, 0, 1, sr_on,  sf_on,  hd_on,  sd_on) &&
+			    memcmp(sr_on, sr_off, sizeof sr_on) == 0 &&
+			    memcmp(sf_on, sf_off, 4096) == 0 &&
+			    hd_on >= 1 && sr_on[PPCR_CTR / 4] == 0u;
+
+			/* (c) AltiVec lvx + vadduwm + stvx + addi + addi + bdnz faulting on iter 2 at P2! */
+			const uint32_t sl_vec[] = {
+				(31u << 26) | (4u << 21) | (0u << 16) | (3u << 11) | (103u << 1), /* lvx v4, 0, r3 */
+				(4u << 26)  | (5u << 21) | (5u << 16) | (4u << 11) | 128u,        /* vadduwm v5, v5, v4 */
+				(31u << 26) | (5u << 21) | (0u << 16) | (6u << 11) | (231u << 1), /* stvx v5, 0, r6 */
+				D(14, 3, 3, 16),                                                  /* addi r3, r3, 16 */
+				D(14, 6, 6, 16),                                                  /* addi r6, r6, 16 */
+				(16u << 26) | (16u << 21) | (0xFFECu),                            /* bdnz -20 */
+			};
+			s_xlfh_fx_span_min_width = 16u;
+			const bool c_ok =
+			    run_sl_xlate(sl_vec, 6, P + 0xfe0u, 0, 0, P + 0x200u, 6, P2, 0, sr_off, sf_off, hd_off, sd_off) &&
+			    run_sl_xlate(sl_vec, 6, P + 0xfe0u, 0, 0, P + 0x200u, 6, P2, 1, sr_on,  sf_on,  hd_on,  sd_on) &&
+			    memcmp(sr_on, sr_off, sizeof sr_on) == 0 &&
+			    memcmp(sf_on, sf_off, 4096) == 0 &&
+			    sd_on == 1 && sr_on[PPCR_CTR / 4] == 4u;
+			s_xlfh_fx_span_min_width = 4u;
+
+			sl_ok = a_ok && b_ok && c_ok &&
+			        (s_sl_blocks >= sl_blocks_before + 3u && s_sl_mem_loops >= sl_mem_before + 3u);
+			s_jit_self_loop_persist = saved_sl;
+			if (!sl_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/xlate-fault-and-hoist a=%d b=%d c=%d blocks=%llu mem=%llu ctr=%u sd=%llu hd=%llu\n",
+				        a_ok ? 1 : 0, b_ok ? 1 : 0, c_ok ? 1 : 0,
+				        (unsigned long long)(s_sl_blocks - sl_blocks_before),
+				        (unsigned long long)(s_sl_mem_loops - sl_mem_before),
+				        sr_on[PPCR_CTR / 4], (unsigned long long)sd_on, (unsigned long long)hd_on);
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/xlate-fault-and-hoist PASS blocks=%llu mem=%llu\n",
+				        (unsigned long long)(s_sl_blocks - sl_blocks_before),
+				        (unsigned long long)(s_sl_mem_loops - sl_mem_before));
+			}
+		}
 
 		s_xl_seq_coalesce = saved_seq;
 		s_xl_seq_coalesce_mutant = old_seq_mut;

@@ -1217,8 +1217,8 @@ test-vnmsubfp-fused: build-ss
 		"$$tmpdir/test-vnmsubfp-fused"
 	@python3 jit-test/run-vector-fp-native.py vnmsubfp
 
-.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast
-test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist
 test-vcmpgtfp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
 test-vrsqrtefp-native: build-ss
@@ -1227,6 +1227,8 @@ test-vr-ra: build-ss
 	@python3 jit-test/run-vr-ra.py
 test-altivec-fp-fast: build-ss
 	@python3 jit-test/run-altivec-fp-fast.py
+test-self-loop-persist: build-ss
+	@python3 jit-test/run-self-loop-persist.py
 
 .PHONY: test-madd-nan-cwd
 test-madd-nan-cwd: build-ss

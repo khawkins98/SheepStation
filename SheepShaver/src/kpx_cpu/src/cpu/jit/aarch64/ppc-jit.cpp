@@ -25197,6 +25197,8 @@ static const char *const jit_content_reuse_refuse_names[JIT_CR_REFUSE_COUNT] = {
 /* Everything the main compiler reads that can change WITHOUT a cache flush and
  * that shapes the emitted body (design §2). Generation is kept per record,
  * separately, so the interned table survives flushes. */
+static bool jit_self_loop_persist_enabled(void);
+
 struct JitContentReuseContext {
     JitRetainedBodyContext body; /* body.generation is always zero here */
     const uint8_t *ram; size_t ram_size;
@@ -25204,7 +25206,7 @@ struct JitContentReuseContext {
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
-    bool complete_split, icount;
+    bool complete_split, icount, self_loop_persist;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -25311,6 +25313,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.insn_limit = (uint32_t)policy.instructions; c.reserve = policy.reserve;
     c.complete_split = jit_complete_split_blocks_enabled();
     c.icount = ns_icount_armed();
+    c.self_loop_persist = jit_self_loop_persist_enabled();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
     c.xl_emit = s_xl_jit_emit;
@@ -25344,7 +25347,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
         a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
-        a.icount == b.icount;
+        a.icount == b.icount && a.self_loop_persist == b.self_loop_persist;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
 static int jit_content_reuse_intern(const JitContentReuseContext &c)
@@ -27743,7 +27746,769 @@ static int try_emit_seq_span_coalesce(
 	return run_len;
 }
 #endif
+#endif
 
+/* ============================================================================
+ * Tight Single-Block Self-Loop Register Persistence (#36 Item #6)
+ *
+ * Detects single-block backward loops ending in bdnz / bc / bdnzt / bdnzf
+ * targeting block_start_pc where every body instruction is natively compiled,
+ * non-branching, non-trapping, and touches <= 8 GPRs and <= pool FPRs+VRs.
+ *
+ * Pre-header (outside loop_top) loads every touched GPR, FPR, and VR into
+ * fixed RA slots, hoists MSR/TLB even for 1-mem-op loops, hoists MSR[FP]/
+ * MSR[VEC] unavailable-gate checks when NS_FP_GATE/NS_VEC_GATE is armed, and
+ * uses one spare callee-saved slot (W28) for live CTR (bdnz/bdnzc) or a
+ * 64-iteration spcflags poll countdown (bc) when <= 7 GPRs are touched.
+ *
+ * Soundness invariants:
+ *  1. Every touched GPR/FPR/VR (including write-only regs) is pre-loaded in
+ *     the pre-header so even iter-0 mid-loop faults see exact entry values.
+ *  2. When mem_ops > 0, all regs written anywhere in the loop are marked dirty
+ *     at loop_top before insn 0 so ns_xl_flush_and_clean flushes iter >= 1
+ *     mutations before any early memory op can slow-exit, and live CTR is
+ *     stored to PPCR_CTR on the back-edge before the next iteration runs.
+ *  3. At branch_idx, compile-time RA maps are compared byte-for-byte against
+ *     the loop_top snapshot (plus aux_slot still unused and reach < 256 KiB);
+ *     any mismatch falls back to the ordinary closing branch (hCTR untouched).
+ *  4. Back-edge spcflags poll runs at least every 64 iterations using
+ *     PPCR_SPCFLAGS_POLL_MASK (0x8000000F) so interrupts and host-quit unwinds
+ *     stay bounded.
+ *
+ * Rollback switch: NS_JIT_SELF_LOOP_PERSIST=0 (default ON).
+ * ============================================================================ */
+static int s_jit_self_loop_persist = -1;
+static uint64_t s_sl_blocks = 0, s_sl_bdnz = 0, s_sl_bc = 0, s_sl_bdnzc = 0;
+static uint64_t s_sl_ctr_reg = 0, s_sl_poll_reg = 0, s_sl_mem_loops = 0;
+static uint64_t s_sl_refused_ra = 0, s_sl_refused_regs = 0;
+
+static void jit_self_loop_report_atexit(void)
+{
+	if (s_jit_self_loop_persist < 0)
+		return;
+	fprintf(stderr,
+	        "[JIT-SELF-LOOP] REPORT armed=%d blocks=%llu bdnz=%llu bc=%llu bdnzc=%llu "
+	        "ctr_reg=%llu poll_reg=%llu mem_loops=%llu refused_ra=%llu refused_regs=%llu\n",
+	        s_jit_self_loop_persist,
+	        (unsigned long long)s_sl_blocks, (unsigned long long)s_sl_bdnz,
+	        (unsigned long long)s_sl_bc, (unsigned long long)s_sl_bdnzc,
+	        (unsigned long long)s_sl_ctr_reg, (unsigned long long)s_sl_poll_reg,
+	        (unsigned long long)s_sl_mem_loops, (unsigned long long)s_sl_refused_ra,
+	        (unsigned long long)s_sl_refused_regs);
+}
+
+static bool jit_self_loop_persist_enabled(void)
+{
+	if (__builtin_expect(s_jit_self_loop_persist < 0, 0)) {
+		const char *e = getenv("NS_JIT_SELF_LOOP_PERSIST");
+		const bool from_env = (e && *e);
+		s_jit_self_loop_persist = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		atexit(jit_self_loop_report_atexit);
+		fprintf(stderr, "[JIT-SELF-LOOP] armed=%d (NS_JIT_SELF_LOOP_PERSIST; %s)\n",
+		        s_jit_self_loop_persist, from_env ? "env" : "default");
+	}
+	return s_jit_self_loop_persist != 0;
+}
+
+static bool jit_self_loop_env_disallows(void)
+{
+	static int s_disallowed = -1;
+	if (__builtin_expect(s_disallowed < 0, 0)) {
+		const char *ev = getenv("NS_JIT_VERIFY");
+		const char *eo = getenv("NS_JIT_SKIP_OPC");
+		const char *ex = getenv("NS_JIT_SKIP_XO");
+		const char *evx = getenv("NS_JIT_SKIP_VXO");
+		const char *eva = getenv("NS_JIT_SKIP_VAO");
+		const char *ec = getenv("NS_JIT_CR_TRACE");
+		const bool verify = (ev && *ev && strcmp(ev, "0") != 0);
+		const bool skip = (eo && *eo) || (ex && *ex) || (evx && *evx) || (eva && *eva);
+		const bool crtrace = (ec && *ec);
+		s_disallowed = (verify || skip || crtrace) ? 1 : 0;
+	}
+	return s_disallowed != 0;
+}
+
+enum SelfLoopKind : uint8_t {
+	SL_NONE = 0,
+	SL_BDNZ,
+	SL_BC,
+	SL_BDNZ_COND
+};
+
+struct SelfLoopPlan {
+	bool active;
+	SelfLoopKind kind;
+	int branch_idx;
+	uint32_t branch_pc;
+	uint32_t word0;
+	uint32_t gpr_mask;
+	uint32_t written_gpr_mask;
+	uint32_t fpr_mask;
+	uint32_t written_fpr_mask;
+	uint32_t vr_mask;
+	uint32_t written_vr_mask;
+	int load_ops;
+	int store_ops;
+	int mem_ops;
+	bool has_fp;
+	bool has_vec;
+	int aux_slot; /* -1 if all 8 GPR slots used; else RA_NUM_REGS - 1 (W28) */
+	int aux_host; /* -1 or RA_FIRST_REG + aux_slot */
+};
+
+/* Audited allowlist of natively compiled, non-branching, non-trapping PPC body
+ * ops that preserve RA slots and never read/write CTR or MSR.  Fills register
+ * masks (used and written), memory op counts, and FP/AltiVec unit flags. */
+static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
+{
+	const uint32_t opc = op >> 26;
+	auto use_gpr = [&](uint32_t r) { p.gpr_mask |= (1u << (r & 31u)); };
+	auto def_gpr = [&](uint32_t r) {
+		const uint32_t b = 1u << (r & 31u);
+		p.gpr_mask |= b;
+		p.written_gpr_mask |= b;
+	};
+	auto use_fpr = [&](uint32_t f) { p.fpr_mask |= (1u << (f & 31u)); p.has_fp = true; };
+	auto def_fpr = [&](uint32_t f) {
+		const uint32_t b = 1u << (f & 31u);
+		p.fpr_mask |= b;
+		p.written_fpr_mask |= b;
+		p.has_fp = true;
+	};
+	auto use_vr = [&](uint32_t v) { p.vr_mask |= (1u << (v & 31u)); p.has_vec = true; };
+	auto def_vr = [&](uint32_t v) {
+		const uint32_t b = 1u << (v & 31u);
+		p.vr_mask |= b;
+		p.written_vr_mask |= b;
+		p.has_vec = true;
+	};
+
+	switch (opc) {
+	case 7:  /* mulli rD, rA, simm */
+	case 8:  /* subfic rD, rA, simm */
+	case 12: /* addic rD, rA, simm */
+	case 13: /* addic. rD, rA, simm */
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RD(op));
+		return true;
+	case 10: /* cmpli crfD, L, rA, uimm */
+	case 11: /* cmpi  crfD, L, rA, simm */
+		if ((op & (1u << 21)) != 0) return false; /* L=1 (64-bit) */
+		use_gpr(PPC_RA(op));
+		return true;
+	case 14: /* addi rD, rA, simm */
+	case 15: /* addis rD, rA, simm */
+		if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+		def_gpr(PPC_RD(op));
+		return true;
+	case 20: /* rlwimi rA, rS, SH, MB, ME */
+		use_gpr(PPC_RS(op));
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RA(op));
+		return true;
+	case 21: /* rlwinm rA, rS, SH, MB, ME */
+		use_gpr(PPC_RS(op));
+		def_gpr(PPC_RA(op));
+		return true;
+	case 23: /* rlwnm rA, rS, rB, MB, ME */
+		use_gpr(PPC_RS(op));
+		use_gpr(PPC_RB(op));
+		def_gpr(PPC_RA(op));
+		return true;
+	case 24: /* ori rA, rS, uimm (0x60000000 = nop touches no regs) */
+		if (op == 0x60000000u) return true;
+		/* fallthrough */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+	case 28: /* andi. */
+	case 29: /* andis. */
+		use_gpr(PPC_RS(op));
+		def_gpr(PPC_RA(op));
+		return true;
+
+	/* Integer D-form loads */
+	case 32: case 34: case 40: case 42: /* lwz, lbz, lhz, lha */
+		if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+		def_gpr(PPC_RD(op));
+		p.load_ops++;
+		return true;
+	case 33: case 35: case 41: case 43: /* lwzu, lbzu, lhzu, lhau */
+		if (PPC_RA(op) == 0 || PPC_RA(op) == PPC_RD(op)) return false;
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RA(op));
+		def_gpr(PPC_RD(op));
+		p.load_ops++;
+		return true;
+
+	/* Integer D-form stores */
+	case 36: case 38: case 44: /* stw, stb, sth */
+		use_gpr(PPC_RS(op));
+		if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+		p.store_ops++;
+		return true;
+	case 37: case 39: case 45: /* stwu, stbu, sthu */
+		if (PPC_RA(op) == 0) return false;
+		use_gpr(PPC_RS(op));
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RA(op));
+		p.store_ops++;
+		return true;
+
+	/* Scalar FP D-form loads */
+	case 48: case 50: /* lfs, lfd */
+		if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+		def_fpr(PPC_RD(op));
+		p.load_ops++;
+		return true;
+	case 49: case 51: /* lfsu, lfdu */
+		if (PPC_RA(op) == 0) return false;
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RA(op));
+		def_fpr(PPC_RD(op));
+		p.load_ops++;
+		return true;
+
+	/* Scalar FP D-form stores */
+	case 52: case 54: /* stfs, stfd */
+		use_fpr(PPC_RS(op));
+		if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+		p.store_ops++;
+		return true;
+	case 53: case 55: /* stfsu, stfdu */
+		if (PPC_RA(op) == 0) return false;
+		use_fpr(PPC_RS(op));
+		use_gpr(PPC_RA(op));
+		def_gpr(PPC_RA(op));
+		p.store_ops++;
+		return true;
+
+	case 31: {
+		const uint32_t xo = (op >> 1) & 0x3FFu;
+		switch (xo) {
+		case 0: case 32: /* cmp, cmpl */
+			if ((op & (1u << 21)) != 0) return false;
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			return true;
+		case 8: case 10: case 11: case 40: case 75:
+		case 136: case 138: case 235: case 266:
+		case 459: case 491: /* binary ALU (OE=0) + divwu/divw */
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RD(op));
+			return true;
+		case 104: case 200: case 202: case 232: case 234: /* neg, subfze, addze, subfme, addme */
+			use_gpr(PPC_RA(op));
+			def_gpr(PPC_RD(op));
+			return true;
+		case 26: case 824: case 922: case 954: /* cntlzw, srawi, extsh, extsb */
+			use_gpr(PPC_RS(op));
+			def_gpr(PPC_RA(op));
+			return true;
+		case 24: case 28: case 60: case 124: case 284:
+		case 316: case 412: case 444: case 476: case 536: case 792:
+			use_gpr(PPC_RS(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RA(op));
+			return true;
+
+		/* Indexed integer loads */
+		case 23: case 87: case 279: case 343: case 534: case 790:
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RD(op));
+			p.load_ops++;
+			return true;
+		case 55: case 119: case 311: case 375:
+			if (PPC_RA(op) == 0 || PPC_RA(op) == PPC_RD(op)) return false;
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RA(op));
+			def_gpr(PPC_RD(op));
+			p.load_ops++;
+			return true;
+
+		/* Indexed integer stores */
+		case 151: case 215: case 407: case 662: case 918:
+			use_gpr(PPC_RS(op));
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			p.store_ops++;
+			return true;
+		case 183: case 247: case 439:
+			if (PPC_RA(op) == 0) return false;
+			use_gpr(PPC_RS(op));
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RA(op));
+			p.store_ops++;
+			return true;
+
+		/* Indexed scalar FP loads */
+		case 535: case 599: /* lfsx, lfdx */
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_fpr(PPC_RD(op));
+			p.load_ops++;
+			return true;
+		case 567: case 631: /* lfsux, lfdux */
+			if (PPC_RA(op) == 0) return false;
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RA(op));
+			def_fpr(PPC_RD(op));
+			p.load_ops++;
+			return true;
+
+		/* Indexed scalar FP stores */
+		case 663: case 727: /* stfsx, stfdx */
+			use_fpr(PPC_RS(op));
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			p.store_ops++;
+			return true;
+		case 695: case 759: /* stfsux, stfdux */
+			if (PPC_RA(op) == 0) return false;
+			use_fpr(PPC_RS(op));
+			use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_gpr(PPC_RA(op));
+			p.store_ops++;
+			return true;
+
+		/* AltiVec permute-shift vector builders (no memory access) */
+		case 6: case 38: /* lvsl, lvsr */
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_vr(PPC_RD(op));
+			return true;
+
+		/* AltiVec 128-bit load/store: lvx/lvxl preserve VR RA under XLATE fast path
+		 * (non-XLATE emit_lvx_words calls ra_vr_flush_and_invalidate, so refuse
+		 * lvx/lvxl there when VR RA is active to avoid a wasted pre-header). */
+		case 103: case 359: /* lvx, lvxl */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (jit_vr_ra_enabled() &&
+			    !(s_xl_jit_emit && ns_xl_fast_hit_enabled() && ns_jit_vec_xlate_fast_enabled() &&
+			      !jit_xlate_multi_lanes_refused(false)))
+				return false;
+#else
+			if (jit_vr_ra_enabled())
+				return false;
+#endif
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			def_vr(PPC_RD(op));
+			p.load_ops++;
+			return true;
+		case 231: case 487: /* stvx, stvxl */
+			use_vr(PPC_RS(op));
+			if (PPC_RA(op) != 0) use_gpr(PPC_RA(op));
+			use_gpr(PPC_RB(op));
+			p.store_ops++;
+			return true;
+
+		default:
+			return false;
+		}
+	}
+
+	case 59: { /* single-precision scalar FP arithmetic */
+		if (op & 1u) return false;
+#if defined(PPC_ENABLE_FPU_EXCEPTIONS) && PPC_ENABLE_FPU_EXCEPTIONS
+		return false;
+#else
+		if (!jit_scalar_fp_enabled()) return false;
+		const uint32_t xo5 = (op >> 1) & 0x1Fu;
+		const uint32_t frd = PPC_RD(op), fra = PPC_RA(op);
+		const uint32_t frb = (op >> 11) & 0x1Fu, frc = (op >> 6) & 0x1Fu;
+		switch (xo5) {
+		case 18: case 20: case 21: /* fdivs, fsubs, fadds */
+			use_fpr(fra); use_fpr(frb); def_fpr(frd); return true;
+		case 25: /* fmuls */
+			use_fpr(fra); use_fpr(frc); def_fpr(frd); return true;
+		case 28: case 29: case 30: case 31: /* fmsubs, fmadds, fnmsubs, fnmadds */
+			use_fpr(fra); use_fpr(frb); use_fpr(frc); def_fpr(frd); return true;
+		default:
+			return false;
+		}
+#endif
+	}
+
+	case 63: { /* double-precision scalar FP ops */
+		if (op & 1u) return false;
+		const uint32_t xo10 = (op >> 1) & 0x3FFu;
+		const uint32_t xo5 = (op >> 1) & 0x1Fu;
+		const uint32_t frd = PPC_RD(op), fra = PPC_RA(op);
+		const uint32_t frb = (op >> 11) & 0x1Fu, frc = (op >> 6) & 0x1Fu;
+		switch (xo10) {
+		case 40: case 72: case 136: case 264: /* fneg, fmr, fnabs, fabs */
+			use_fpr(frb); def_fpr(frd); return true;
+		case 23: /* fsel */
+			use_fpr(fra); use_fpr(frb); use_fpr(frc); def_fpr(frd); return true;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		case 0: case 32: /* fcmpu, fcmpo */
+			if (!jit_scalar_fp_enabled()) return false;
+			use_fpr(fra); use_fpr(frb); return true;
+		case 12: case 14: case 15: /* frsp, fctiw, fctiwz */
+			if (!jit_scalar_fp_enabled()) return false;
+			use_fpr(frb); def_fpr(frd); return true;
+#endif
+		default:
+			break;
+		}
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		if (!jit_scalar_fp_enabled()) return false;
+		switch (xo5) {
+		case 18: case 20: case 21: /* fdiv, fsub, fadd */
+			use_fpr(fra); use_fpr(frb); def_fpr(frd); return true;
+		case 25: /* fmul */
+			use_fpr(fra); use_fpr(frc); def_fpr(frd); return true;
+		case 28: case 29: case 30: case 31: /* fmsub, fmadd, fnmsub, fnmadd */
+			use_fpr(fra); use_fpr(frb); use_fpr(frc); def_fpr(frd); return true;
+		default:
+			return false;
+		}
+#else
+		return false;
+#endif
+	}
+
+	case 4: { /* AltiVec via NEON (audited native VX/VA subset) */
+		const uint32_t vd = (op >> 21) & 0x1Fu;
+		const uint32_t va = (op >> 16) & 0x1Fu;
+		const uint32_t vb = (op >> 11) & 0x1Fu;
+		const uint32_t vc = (op >> 6) & 0x1Fu;
+		const uint32_t vxo = op & 0x7FFu;
+		switch (vxo) {
+		/* Immediate splats: write vD only */
+		case 780: case 844: case 908:
+			def_vr(vd);
+			return true;
+		/* Unary (vB -> vD) */
+		case 330: case 522: case 524: case 586: case 588: case 652:
+		case 778: case 842: case 846: case 906: case 970: case 974:
+			use_vr(vb);
+			def_vr(vd);
+			return true;
+		/* Native binary (vA, vB -> vD) */
+		case 0: case 2: case 4: case 6: case 8: case 10: case 12: case 14:
+		case 64: case 66: case 68: case 70: case 72: case 74: case 76: case 78:
+		case 128: case 130: case 132: case 134: case 140:
+		case 258: case 260: case 264: case 268: case 270:
+		case 322: case 324: case 328: case 332:
+		case 386: case 388: case 396:
+		case 454: case 462:
+		case 514: case 516: case 518: case 520:
+		case 578: case 580: case 582: case 584:
+		case 642: case 644: case 646:
+		case 710:
+		case 770: case 772: case 774: case 776:
+		case 832: case 834: case 836: case 838: case 840:
+		case 898: case 900: case 902:
+		case 1024: case 1026: case 1028: case 1034:
+		case 1088: case 1092: case 1098:
+		case 1152: case 1156: case 1158:
+		case 1220: case 1282: case 1284: case 1346: case 1410:
+		case 1544: case 1608: case 1672: case 1856: case 1928:
+			use_vr(va);
+			use_vr(vb);
+			def_vr(vd);
+			return true;
+		default:
+			break;
+		}
+		const uint32_t vao = op & 0x3Fu;
+		switch (vao) {
+		case 44: /* vsldoi: vA, vB -> vD (bits 6..10 = SHB immediate) */
+			use_vr(va);
+			use_vr(vb);
+			def_vr(vd);
+			return true;
+		case 32: case 33: case 34: case 38: case 41:
+		case 42: case 43: case 46: case 47:
+			use_vr(va);
+			use_vr(vb);
+			use_vr(vc);
+			def_vr(vd);
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	default:
+		return false;
+	}
+}
+
+static bool jit_self_loop_prescan(
+	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
+	bool in_dr_emulator, bool in_arena_emulator, int s_max_insns,
+	int sacrifice_vm_site, SelfLoopPlan &plan)
+{
+	plan = {};
+	plan.aux_slot = -1;
+	plan.aux_host = -1;
+	if (!jit_self_loop_persist_enabled()) return false;
+	if (!jit_compile_chaining_allowed() || jit_chain_runtime_disabled()) return false;
+	if (in_dr_emulator || in_arena_emulator || s_arena_pin_active) return false;
+	if (pc >= s_test_skip_poll_lo && pc < s_test_skip_poll_hi) return false;
+	if (ns_icount_armed() || ns_icount_verify()) return false;
+	if (jit_profile_enabled || jit_fgap_codegen() || pc_sample_enabled())
+		return false;
+	if (s_max_insns > 0 || s_jit_skip_any_armed || jit_self_loop_env_disallows()) return false;
+	if (cr0w_enabled() || s_crtrace_pc != 0) return false;
+	if (jit_chain_break_armed || jit_vm_activation_boundaries_armed || jit_input_edge_trace_enabled())
+		return false;
+	if (jit_2043_pio_armed() || jit_2043_cdef_decision_armed() || jit_pointer_chase_armed)
+		return false;
+	if (wp3_arena_census_armed() || wp4_native_requested()) return false;
+	if (ns_virt_tick_armed() || ns_virt_tick_counting()) return false;
+	if (s_sfx_queue_probe_enabled || jit_fatal_map_armed) return false;
+	if (passive_native_emission.active || (s_jit_compile_policy && s_jit_compile_policy->canonical))
+		return false;
+	if (jit_target_words_enabled || sacrifice_vm_site != 0 || ext_eoi_ring_codegen_enabled())
+		return false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (ns_cpu_state_snapshot_enabled() || ns_dr_stack_transition_observe_enabled() ||
+	    ns_dispatch_68k_observers_armed())
+		return false;
+	if (ns_m18_vm_shadow_active_flag != 0) return false;
+	if (ns_fptb_force_interp != 0 || ns_fptb_hook_jit != 0 || ns_fptb_tag_bridge != 0)
+		return false;
+	if (s_xl_msr_hoist_test_clobber_mid || s_xl_msr_hoist_test_drop != 0 ||
+	    s_xlfh_test_drop >= 0 || s_xl_fast_tight_mutant != 0 || s_xl_seq_coalesce_mutant != 0 ||
+	    s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_NONE)
+		return false;
+	if (ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled()) return false;
+#endif
+
+	const int max_scan = (compile_insn_limit < 64) ? compile_insn_limit : 64;
+	uint32_t scan_pc = pc;
+	for (int idx = 0; idx < max_scan; ++idx, scan_pc += 4u) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (idx > 0 && s_xl_fetch_page != 0xffffffffu &&
+		    (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+			return false;
+#endif
+		const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+		if (!sp) return false;
+		const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+		                     ((uint32_t)sp[2] << 8) | sp[3];
+		if (sop == 0) return false;
+		if (idx == 0) plan.word0 = sop;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (seq_span_pc_has_observer(scan_pc, sop)) return false;
+#endif
+		if ((sop >> 26) == 16u) {
+			/* Potential self-loop closing conditional branch (bdnz/bc/bdnzt/bdnzf). */
+			const uint32_t bo = (sop >> 21) & 0x1Fu;
+			const bool aa = (sop & 2u) != 0;
+			const bool lk = (sop & 1u) != 0;
+			if (lk) return false;
+			int32_t bd = (int32_t)(int16_t)(sop & 0xFFFCu);
+			const uint32_t target_pc = aa ? (uint32_t)bd : (scan_pc + (uint32_t)bd);
+			if (target_pc != pc) return false;
+
+			const bool no_ctr_test = (bo & 0x04u) != 0;
+			const bool ctr_eq_zero = (bo & 0x02u) != 0;
+			const bool no_cond_test = (bo & 0x10u) != 0;
+			if (no_cond_test && !no_ctr_test && !ctr_eq_zero)
+				plan.kind = SL_BDNZ;
+			else if (no_ctr_test && !no_cond_test)
+				plan.kind = SL_BC;
+			else if (!no_ctr_test && !no_cond_test && !ctr_eq_zero)
+				plan.kind = SL_BDNZ_COND;
+			else
+				return false;
+
+			const int gpr_cnt = __builtin_popcount(plan.gpr_mask);
+			const int fpr_cnt = __builtin_popcount(plan.fpr_mask);
+			const int vr_cnt = jit_vr_ra_enabled() ? __builtin_popcount(plan.vr_mask) : 0;
+			bool regs_ok = (gpr_cnt <= RA_NUM_REGS);
+			if (regs_ok) {
+				if (jit_fp_vr_unified_enabled()) {
+					regs_ok = (fpr_cnt + vr_cnt <= RA_VEC_NUM_REGS);
+				} else {
+					regs_ok = (fpr_cnt <= RA_FP_NUM_REGS && vr_cnt <= RA_VR_NUM_REGS);
+				}
+			}
+			if (!regs_ok) {
+				++s_sl_refused_regs;
+				return false;
+			}
+			plan.active = true;
+			plan.branch_idx = idx;
+			plan.branch_pc = scan_pc;
+			plan.mem_ops = plan.load_ops + plan.store_ops;
+			if (gpr_cnt < RA_NUM_REGS) {
+				plan.aux_slot = RA_NUM_REGS - 1;
+				plan.aux_host = RA_FIRST_REG + plan.aux_slot;
+			}
+			return true;
+		}
+		if (!jit_self_loop_scan_op(sop, plan))
+			return false;
+	}
+	return false;
+}
+
+static void emit_self_loop_closing_branch(
+	uint32_t op, uint32_t block_start_pc, uint32_t cur_pc,
+	uint32_t *loop_top, const SelfLoopPlan &plan)
+{
+	const uint32_t bo = (op >> 21) & 0x1Fu;
+	const uint32_t bi = (op >> 16) & 0x1Fu;
+	const bool branch_if_set = (bo & 0x08u) != 0;
+	const bool mem_loop = (plan.mem_ops > 0);
+	const bool has_hctr = (plan.kind != SL_BC) && (plan.aux_host >= 0);
+	const bool has_hpoll = (plan.kind == SL_BC) && (plan.aux_host >= 0);
+	const int hAux = plan.aux_host;
+
+	/* Flush any live host carry and pending lazy CR0 BEFORE checking live NZCV
+	 * so neither the back-edge nor the exits observe stale carry or lazy CR0. */
+	emit_flush_live_ca();
+	lazy_flush_cr0();
+	const int fused_cond = (plan.kind != SL_BDNZ) ? jit_live_nzcv_branch_cond(bi) : -1;
+
+	uint32_t *exit_br1 = NULL;
+	uint32_t exit_br1_op = 0; /* 0=CBZ, 1=B.cond, 2=TBZ/TBNZ */
+	uint32_t *exit_br2 = NULL;
+	uint32_t exit_br2_op = 0;
+
+	if (plan.kind == SL_BDNZ) {
+		const int ctr_reg = has_hctr ? hAux : RTMP0;
+		if (!has_hctr)
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x51000400u | ((uint32_t)ctr_reg << 5) | (uint32_t)ctr_reg); /* SUB Wctr, Wctr, #1 */
+		if (!has_hctr)
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		exit_br1 = jit_code_ptr;
+		exit_br1_op = 0x34000000u | (uint32_t)ctr_reg; /* CBZ Wctr, loop_exit */
+		emit32(0);
+		if (has_hctr && mem_loop)
+			a64_str_w_imm(hAux, RSTATE, PPCR_CTR);
+		/* Decimate spcflags poll every 64 iterations: TST Wctr, #63; B.NE loop_top */
+		emit32(0x7200141Fu | ((uint32_t)ctr_reg << 5));
+		int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit_code_ptr);
+		emit32(0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+	} else if (plan.kind == SL_BC) {
+		if (fused_cond >= 0) {
+			const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
+			const uint32_t exit_cond = taken_cond ^ 1u;
+			exit_br1 = jit_code_ptr;
+			exit_br1_op = 0x54000000u | exit_cond; /* B.<exit_cond> loop_exit */
+			emit32(0);
+		} else {
+			const uint32_t bit_pos = 31u - bi;
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+			exit_br1 = jit_code_ptr;
+			exit_br1_op = (branch_if_set ? 0x36000000u : 0x37000000u) |
+			              ((bit_pos & 0x1Fu) << 19) | (uint32_t)RTMP0; /* TBZ/TBNZ */
+			emit32(0);
+		}
+		if (has_hpoll) {
+			emit32(0x71000400u | ((uint32_t)hAux << 5) | (uint32_t)hAux); /* SUBS WhPoll, WhPoll, #1 */
+			int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit_code_ptr);
+			emit32(0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+			a64_movz(hAux, 64, 0);
+		}
+	} else { /* SL_BDNZ_COND: decrement CTR unconditionally; branch iff CTR!=0 && CR[BI]==cond */
+		const int ctr_reg = has_hctr ? hAux : RTMP0;
+		if (!has_hctr)
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		emit32(0x51000400u | ((uint32_t)ctr_reg << 5) | (uint32_t)ctr_reg); /* SUB (preserves NZCV!) */
+		if (!has_hctr)
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_CTR);
+		exit_br1 = jit_code_ptr;
+		exit_br1_op = 0x34000000u | (uint32_t)ctr_reg; /* CBZ Wctr, loop_exit */
+		emit32(0);
+		if (fused_cond >= 0) {
+			const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
+			const uint32_t exit_cond = taken_cond ^ 1u;
+			exit_br2 = jit_code_ptr;
+			exit_br2_op = 0x54000000u | exit_cond; /* B.<exit_cond> loop_exit */
+			emit32(0);
+		} else {
+			const uint32_t bit_pos = 31u - bi;
+			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_CR); /* RTMP1 preserves RTMP0 when !has_hctr */
+			exit_br2 = jit_code_ptr;
+			exit_br2_op = (branch_if_set ? 0x36000000u : 0x37000000u) |
+			              ((bit_pos & 0x1Fu) << 19) | (uint32_t)RTMP1; /* TBZ/TBNZ */
+			emit32(0);
+		}
+		if (has_hctr && mem_loop)
+			a64_str_w_imm(hAux, RSTATE, PPCR_CTR);
+		emit32(0x7200141Fu | ((uint32_t)ctr_reg << 5)); /* TST Wctr, #63 */
+		int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit_code_ptr);
+		emit32(0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+	}
+
+	/* Poll spcflags (every 64 iters for bdnz/bdnzc/hpoll, every iter for 8-GPR bc):
+	 * test armed bits 8/9 (NS_GUEST_CLOCK=cpu, NS_VIRT_EVENTS=cpu) plus
+	 * PPCR_SPCFLAGS_POLL_MASK (0x8000000F, bits 0..3 and 31). */
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_SPCFLAGS);
+	uint32_t *gc_tbnz = NULL, *ve_tbnz = NULL;
+	if (ns_guest_clock_armed()) {
+		gc_tbnz = jit_code_ptr;
+		emit32(0); /* TBNZ W0, #8, spcflags_bail */
+	}
+	if (ns_virt_events_armed()) {
+		ve_tbnz = jit_code_ptr;
+		emit32(0); /* TBNZ W0, #9, spcflags_bail */
+	}
+	emit32(0x12011000u | ((uint32_t)RTMP0 << 5) | (uint32_t)RTMP0);
+	int32_t poll_back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit_code_ptr);
+	emit32(0x34000000u | (((uint32_t)(poll_back_off >> 2) & 0x7FFFFu) << 5) | (uint32_t)RTMP0); /* CBZ W0, loop_top */
+
+	/* Cold spcflags bailout: flush live CTR + all dirty RA regs and return at block_start_pc. */
+	uint32_t *spcflags_bail = jit_code_ptr;
+	if (gc_tbnz) {
+		const int32_t off = (int32_t)((uint8_t *)spcflags_bail - (uint8_t *)gc_tbnz);
+		*gc_tbnz = 0x37000000u | (8u << 19) | (((uint32_t)(off >> 2) & 0x3FFFu) << 5) | (uint32_t)RTMP0;
+	}
+	if (ve_tbnz) {
+		const int32_t off = (int32_t)((uint8_t *)spcflags_bail - (uint8_t *)ve_tbnz);
+		*ve_tbnz = 0x37000000u | (9u << 19) | (((uint32_t)(off >> 2) & 0x3FFFu) << 5) | (uint32_t)RTMP0;
+	}
+	const uint8_t r24_bail_saved = gs_r24_save();
+	if (has_hctr && !mem_loop)
+		a64_str_w_imm(hAux, RSTATE, PPCR_CTR);
+	ra_flush_all();
+	emit_load_imm32(RTMP0, (int32_t)block_start_pc);
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	emit_bare_epilogue();
+	gs_r24_restore(r24_bail_saved);
+
+	/* loop_exit: patch exit branch(es), flush final CTR + dirty regs, chain to cur_pc + 4. */
+	uint32_t *loop_exit = jit_code_ptr;
+	auto patch_exit = [&](uint32_t *br, uint32_t base_op) {
+		if (!br) return;
+		const int32_t off = (int32_t)((uint8_t *)loop_exit - (uint8_t *)br);
+		if ((base_op & 0x7E000000u) == 0x36000000u)
+			*br = base_op | (((uint32_t)(off >> 2) & 0x3FFFu) << 5); /* TBZ/TBNZ imm14 */
+		else
+			*br = base_op | (((uint32_t)(off >> 2) & 0x7FFFFu) << 5); /* CBZ / B.cond imm19 */
+	};
+	patch_exit(exit_br1, exit_br1_op);
+	patch_exit(exit_br2, exit_br2_op);
+	if (has_hctr)
+		a64_str_w_imm(hAux, RSTATE, PPCR_CTR);
+	emit_epilogue_with_pc(cur_pc + 4u, 0);
+
+	/* Telemetry counters. */
+	++s_sl_blocks;
+	if (plan.kind == SL_BDNZ) ++s_sl_bdnz;
+	else if (plan.kind == SL_BC) ++s_sl_bc;
+	else ++s_sl_bdnzc;
+	if (has_hctr) ++s_sl_ctr_reg;
+	if (has_hpoll) ++s_sl_poll_reg;
+	if (mem_loop) ++s_sl_mem_loops;
+}
+
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
 static void ns_xl_prof_maybe_start(void)
 {
 	if (__builtin_expect(s_xl_prof >= 0, 1))
@@ -27794,6 +28559,7 @@ extern "C" void ppc_jit_aarch64_xlate_prof_report(void)
 	ns_xl_sampler_report();
 }
 #endif
+
 bool ppc_jit_aarch64_compile_body(uint32_t pc, const uint8_t *ram, size_t ramsize,
                                   ppc_jit_block *out);
 bool ppc_jit_aarch64_compile(
@@ -28686,6 +29452,24 @@ bool ppc_jit_aarch64_compile_body(
 		ra_dirty[0] = false;
 		ra_lru[0] = ++ra_clock;
 	}
+	/* NS_JIT_MAX_INSNS=<n>: cap the number of PPC instructions compiled per block.
+	 * Diagnostic knob for isolating cross-instruction state leaks within a block
+	 * (e.g., lazy CR0 / RA / temp register clobbers).  n<=0 means unlimited. */
+	static int s_max_insns_checked = 0;
+	static int s_max_insns = 0;
+	if (!s_max_insns_checked) {
+		s_max_insns_checked = 1;
+		const char *e = getenv("NS_JIT_MAX_INSNS");
+		s_max_insns = (e && *e) ? atoi(e) : 0;
+		if (s_max_insns > 0)
+			fprintf(stderr, "[JIT] NS_JIT_MAX_INSNS=%d (diagnostic block-length cap)\n", s_max_insns);
+	}
+
+	SelfLoopPlan sl_plan = {};
+	jit_self_loop_prescan(pc, compile_insn_limit, ram, ramsize,
+	                      in_dr_emulator, in_arena_emulator, s_max_insns,
+	                      sacrifice_vm_site, sl_plan);
+
 	ra_fp_reset();
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -28716,7 +29500,8 @@ bool ppc_jit_aarch64_compile_body(
 					if (sxo == 4 || sxo == 146) break; /* tw / mtmsr */
 				}
 			}
-			if (load_ops + store_ops >= 2) {
+			const int hoist_min = sl_plan.active ? 1 : 2;
+			if (load_ops + store_ops >= hoist_min) {
 				const bool tight = ns_xl_fast_tight_enabled();
 				s_xl_msr_hoisted = true;
 				++s_xl_msr_hoist_blocks;
@@ -28728,11 +29513,11 @@ bool ppc_jit_aarch64_compile_body(
 				}
 				if (tight) {
 					const bool clobber_mut = (__builtin_expect(s_xl_fast_tight_mutant == 2, 0));
-					if (load_ops >= 2) {
+					if (load_ops >= hoist_min) {
 						if (clobber_mut || emit_xl_adrp_table(RSHADOW_TLB_LD, (uintptr_t)&ns_xlate_jit_tlb[0][0]))
 							s_xl_tlb_ld_hoisted = true;
 					}
-					if (store_ops >= 2) {
+					if (store_ops >= hoist_min) {
 						if (clobber_mut) {
 							s_xl_tlb_st_hoisted = true;
 						} else if (s_xl_tlb_ld_hoisted) {
@@ -28750,8 +29535,8 @@ bool ppc_jit_aarch64_compile_body(
 
 	/* #36: Hoist PPCR_VSCR once per block into W15 (RSHADOW_VSCR) when the block
 	 * contains any AltiVec FP op that observes VSCR[NJ]. Runs after chain_entry_start,
-	 * entry poll, pre-body observers, and ra_fp_reset() so both ABI and chained entries
-	 * load fresh VSCR (mtvscr ends the block; mid-block C calls reload W15). */
+	 * entry poll, pre-body observers, and ra_fp_reset() (and before sl_loop_top) so
+	 * ABI, chained, and self-loop iterations all see fresh VSCR. */
 	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled()) {
 		bool has_vfp_nj = false;
 		uint32_t scan_pc = pc;
@@ -28784,17 +29569,110 @@ bool ppc_jit_aarch64_compile_body(
 		}
 	}
 
-	/* NS_JIT_MAX_INSNS=<n>: cap the number of PPC instructions compiled per block.
-	 * Diagnostic knob for isolating cross-instruction state leaks within a block
-	 * (e.g., lazy CR0 / RA / temp register clobbers).  n<=0 means unlimited. */
-	static int s_max_insns_checked = 0;
-	static int s_max_insns = 0;
-	if (!s_max_insns_checked) {
-		s_max_insns_checked = 1;
-		const char *e = getenv("NS_JIT_MAX_INSNS");
-		s_max_insns = (e && *e) ? atoi(e) : 0;
-		if (s_max_insns > 0)
-			fprintf(stderr, "[JIT] NS_JIT_MAX_INSNS=%d (diagnostic block-length cap)\n", s_max_insns);
+	uint32_t *sl_loop_top = NULL;
+	int sl_entry_gpr[32];
+	int sl_entry_fpr[32];
+	int sl_entry_vr[32];
+	if (sl_plan.active) {
+		/* Hoist MSR[FP]/MSR[VEC] unavailable-gate checks into the pre-header
+		 * (before pre-loading any RA regs) so gated FP/AltiVec loops never pay
+		 * ra_flush_all() + LDR MSR + TBNZ per iteration.  If either required
+		 * unit is disabled on entry, execute word0 via the interpreter bridge
+		 * (which raises 0x800/0xF20 at the exact faulting PC and order). */
+		const bool need_fp_gate = sl_plan.has_fp && ns_vec_gate::fp_enabled();
+		const bool need_vec_gate = sl_plan.has_vec && ns_vec_gate::enabled();
+		if (need_fp_gate || need_vec_gate) {
+			a64_ldr_w_imm(16, RSTATE, PPCR_MSR);
+			uint32_t *fp_tbz = NULL;
+			uint32_t *ok_tbnz = NULL;
+			if (need_fp_gate && need_vec_gate) {
+				pjit_unavail_gate_checked[1] = true;
+				pjit_unavail_gate_checked[0] = true;
+				ns_vec_gate_jit_sites[1]++;
+				ns_vec_gate_jit_sites[0]++;
+				fp_tbz = jit_code_ptr;
+				emit32(0); /* TBZ W16, #13, unavail_bail */
+				ok_tbnz = jit_code_ptr;
+				emit32(0); /* TBNZ W16, #25, gate_ok */
+			} else if (need_fp_gate) {
+				pjit_unavail_gate_checked[1] = true;
+				ns_vec_gate_jit_sites[1]++;
+				ok_tbnz = jit_code_ptr;
+				emit32(0); /* TBNZ W16, #13, gate_ok */
+			} else {
+				pjit_unavail_gate_checked[0] = true;
+				ns_vec_gate_jit_sites[0]++;
+				ok_tbnz = jit_code_ptr;
+				emit32(0); /* TBNZ W16, #25, gate_ok */
+			}
+			const uint8_t r24_gate_saved = gs_r24_save();
+			uint32_t *unavail_bail = jit_code_ptr;
+			if (fp_tbz) {
+				int32_t off = (int32_t)((uint8_t *)unavail_bail - (uint8_t *)fp_tbz);
+				*fp_tbz = 0x36000000u | (13u << 19) | (((uint32_t)(off >> 2) & 0x3fffu) << 5) | 16u;
+			}
+			emit_inline_interp_call(sl_plan.word0, pc);
+			const uint32_t ok_bit = (need_vec_gate) ? 25u : 13u;
+			int32_t ok_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)ok_tbnz);
+			*ok_tbnz = 0x37000000u | (ok_bit << 19) | (((uint32_t)(ok_off >> 2) & 0x3fffu) << 5) | 16u;
+			gs_r24_restore(r24_gate_saved);
+		}
+
+		/* Pre-header: load every touched GPR, FPR, and VR into fixed RA slots
+		 * (including write-only regs so even an iter-0 mid-loop fault flushes
+		 * exact architectural entry values). */
+		for (int r = 0; r < 32; ++r) {
+			if (sl_plan.gpr_mask & (1u << r))
+				(void)ra_load(r);
+		}
+		for (int f = 0; f < 32; ++f) {
+			if (sl_plan.fpr_mask & (1u << f))
+				(void)ra_fp_load(f);
+		}
+		if (jit_vr_ra_enabled()) {
+			for (int v = 0; v < 32; ++v) {
+				if (sl_plan.vr_mask & (1u << v))
+					(void)ra_vr_load(v);
+			}
+		}
+		if (sl_plan.aux_host >= 0) {
+			if (sl_plan.kind == SL_BC)
+				a64_movz(sl_plan.aux_host, 64, 0);
+			else
+				a64_ldr_w_imm(sl_plan.aux_host, RSTATE, PPCR_CTR);
+		}
+
+		ra_vr_nj_clean_mask = 0;
+		sl_loop_top = jit_code_ptr;
+		memcpy(sl_entry_gpr, ra_ppc_to_host, sizeof(sl_entry_gpr));
+		memcpy(sl_entry_fpr, ra_fp_ppc_to_host, sizeof(sl_entry_fpr));
+		memcpy(sl_entry_vr, ra_vr_ppc_to_host, sizeof(sl_entry_vr));
+
+		/* When mem_ops > 0, mark every register written anywhere in the loop
+		 * dirty at loop_top BEFORE insn 0 so iter >= 1 mutations are flushed
+		 * before any early memory op can slow-exit to the interpreter. */
+		if (sl_plan.mem_ops > 0) {
+			for (int r = 0; r < 32; ++r) {
+				if (sl_plan.written_gpr_mask & (1u << r)) {
+					int h = ra_ppc_to_host[r];
+					if (h >= 0) ra_dirty[h - RA_FIRST_REG] = true;
+				}
+			}
+			for (int f = 0; f < 32; ++f) {
+				if (sl_plan.written_fpr_mask & (1u << f)) {
+					int h = ra_fp_ppc_to_host[f];
+					if (h >= 0) ra_vec_dirty[h - RA_VEC_FIRST_REG] = true;
+				}
+			}
+			if (jit_vr_ra_enabled()) {
+				for (int v = 0; v < 32; ++v) {
+					if (sl_plan.written_vr_mask & (1u << v)) {
+						int h = ra_vr_ppc_to_host[v];
+						if (h >= 0) ra_vec_dirty[h - RA_VEC_FIRST_REG] = true;
+					}
+				}
+			}
+		}
 	}
 
 	/* NS_LOG_PPCF=1: log where guest code materializes the 'ppcf' gestalt selector
@@ -29278,7 +30156,23 @@ bool ppc_jit_aarch64_compile_body(
 			}
 #endif
 		}
-		if (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits)) {
+		bool sl_handled = false;
+		if (sl_plan.active && i == sl_plan.branch_idx && cur_pc == sl_plan.branch_pc && !vm_data_deopt) {
+			const bool ra_invariant_ok =
+			    memcmp(ra_ppc_to_host, sl_entry_gpr, sizeof(sl_entry_gpr)) == 0 &&
+			    memcmp(ra_fp_ppc_to_host, sl_entry_fpr, sizeof(sl_entry_fpr)) == 0 &&
+			    memcmp(ra_vr_ppc_to_host, sl_entry_vr, sizeof(sl_entry_vr)) == 0 &&
+			    (sl_plan.aux_slot < 0 || ra_host_to_ppc[sl_plan.aux_slot] < 0) &&
+			    ((uint8_t *)jit_code_ptr - (uint8_t *)sl_loop_top) < 262144;
+			if (ra_invariant_ok) {
+				emit_self_loop_closing_branch(op, pc, cur_pc, sl_loop_top, sl_plan);
+				compile_one_exits = true;
+				sl_handled = true;
+			} else {
+				++s_sl_refused_ra;
+			}
+		}
+		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits))) {
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS

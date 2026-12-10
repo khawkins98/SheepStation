@@ -303,6 +303,7 @@ for c in (
     'seq-coalesce/stage6-edp-straddle',
     'seq-coalesce/widened-updates-and-alu-gaps',
     'seq-coalesce/fp-loads-stores',
+    'self-loop/xlate-fault-and-hoist',
 ):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
 rc_sq_off, text_sq_off = run({'NS_JIT_SEQ_SPAN_COALESCE': '0'})
