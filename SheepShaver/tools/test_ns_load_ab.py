@@ -820,18 +820,12 @@ class MatrixLeaseTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_gate_hold_starts_with_the_lease_and_ends_at_release(self):
+    def test_gate_hold_is_retired_and_does_not_touch_gates_lock(self):
+        # #39: gate-hold daemon retired; MatrixMeasurementLease only writes its advisory file.
         ml = ab.MatrixMeasurementLease(self.path, log=lambda *_: None)
-        ml.acquire("matrix gate-hold", self.exp)
-        marker = ab.read_kv(self.gates / "measurement")
-        self.assertEqual(marker.get("state"), "held")
-        self.assertEqual(marker.get("owner_pid"), str(os.getpid()))
-        self.assertIsNotNone(ml.gate_holder)
+        ml.acquire("matrix advisory", self.exp)
+        self.assertFalse((self.gates / "measurement").exists())
         ml.release()
-        deadline = ab.time.monotonic() + 10
-        while (self.gates / "measurement").exists() and ab.time.monotonic() < deadline:
-            ab.time.sleep(0.1)
-        self.assertFalse((self.gates / "measurement").exists(), "gates still held after release")
 
     def test_write_and_release(self):
         ml = ab.MatrixMeasurementLease(self.path, log=lambda *_: None)

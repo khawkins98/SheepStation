@@ -34,7 +34,7 @@ class RetainRunDirTest(unittest.TestCase):
         self.source = self.root / "source"
         self.tools = self.source / "SheepShaver" / "tools"
         self.tools.mkdir(parents=True)
-        for name in ("ss-slot-boot.sh", "ns-boot-lock.sh"):
+        for name in ("ss-slot-boot.sh", "ns-boot-lock.sh", "ns_flock.py"):
             shutil.copy2(SOURCE_TOOLS / name, self.tools / name)
         rom = self.root / "Mac OS ROM"
         disk = self.root / "disk"

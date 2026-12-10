@@ -12954,46 +12954,32 @@ records:
     receipt: "Pinned JSON corpus, source/binary/oracle hashes, per-lane snapshots, native block lengths and comparator negative controls."
   - name: "NS_SHEEP_BOOT_NO_TOKEN"
     source_anchor: "SheepShaver/tools/sheep"
-    purpose: "Host-concurrency decision 2 (Ken, 2026-11-08): a bare `sheep boot` runs its slot boot under `ns-host-lease shared`, taking one shared boot token (counted toward NS_BOOT_SHARED_MAX, waiting while an exclusive hold exists). Literal 1 opts out for the maintainer's hand launches: the boot runs with no token and sheep prints that exclusive holds and the boot cap cannot see it. Any other value, or absent, takes the token. Inside an existing admission (NS_BOOT_ADMITTED, or a descendant of the exclusive lock's owner) the token passes straight through."
-    default: "absent (token taken)"
+    purpose: "Opt out of the dev-host shared boot pool (`ns-host-lease shared`, cap `NS_BOOT_SHARED_MAX`, default 6). Literal 1 launches `ss-slot-boot.sh` directly with no boot token (used by the end-user SheepStation app so desktop users are uncapped, and by maintainer hand launches). Any other value, or absent, takes a shared boot slot in `/tmp/ns-boot-flock`. Inside an existing admission (`NS_BOOT_ADMITTED`), the token passes straight through."
+    default: "absent (shared slot taken on CLI; 1 in SheepStation app)"
     off_state: "receipt-only"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "Launcher-side only; prints `sheep: NS_SHEEP_BOOT_NO_TOKEN=1 -- booting WITHOUT a shared boot token` when set. With the token, ns-boot-lock prints `shared token K of N acquired`."
-    blind_to: "Does not change the guest or emulator. A direct ss-slot-boot.sh call never took a token and still does not."
-    issue: null
+    lane_visibility: "Launcher-side only; prints `sheep: NS_SHEEP_BOOT_NO_TOKEN=1 -- booting WITHOUT a shared boot token` when set. With a slot, ns_flock prints `shared slot K of N acquired`."
+    blind_to: "Does not change the guest or emulator. Direct ss-slot-boot.sh calls also join /tmp/ns-boot-flock unless NS_BOOT_ADMITTED or NS_SHEEP_BOOT_NO_TOKEN=1 is set."
+    issue: "39"
     added: "2026-11-08"
     superseded_by: null
-    receipt: "The sheep opt-out line, or the ns-boot-lock shared-token line, in the launch output."
+    receipt: "The sheep opt-out line, or the ns-boot-lock shared-slot line, in the launch output."
   - name: "NS_HOST_WAIT"
     source_anchor: "SheepShaver/tools/ns-host-lease"
-    purpose: "Host-concurrency decision 4 (Ken, 2026-11-08): the one admission wait bound, in seconds (default 7200), read by ns-host-lease and as the default of ns-boot-lock.sh --wait. The golden path uses it only to bound its shared-boot drain; it refuses an occupied exclusive lock at once."
+    purpose: "Admission wait bound, in seconds (default 7200), read by `ns-host-lease`, `ns-boot-lock.sh`, and `golden_path_gate.py` for `/tmp/ns-boot-flock` and `/tmp/ns-gui-lock`."
     default: "7200"
     off_state: "receipt-only"
     couples_behaviour: "false"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "Launcher/gate side only; a timeout prints the waiting lock's status."
-    blind_to: "Does not bound the gate lock (NS_GATES_LOCK_WAIT) or the measurement wait (NS_MEASUREMENT_WAIT) yet; those keep their own variables, both defaulting to the same 7200 s."
-    issue: null
+    lane_visibility: "Launcher/gate side only; a timeout prints the waiting pool's status."
+    blind_to: "Does not bound `/tmp/ns-gates-lock` (`NS_GATES_LOCK_WAIT`, also defaulting to 7200 s)."
+    issue: "39"
     added: "2026-11-08"
     superseded_by: null
-    receipt: "Admission timeout lines from ns-boot-lock naming the lock it waited for."
-  - name: "NS_MEASUREMENT_GATE_CAP_S"
-    source_anchor: "SheepShaver/tools/ns-host-lease"
-    purpose: "Host-concurrency decision 3 (Ken, 2026-11-08): the cap, in seconds (default 2700 = 45 min), on how long a measurement's gate-hold keeps new gate runs out. Counted from the hold's start (including the drain). At the cap the holder releases the gate lock, marks $NS_GATES_LOCK_ROOT/measurement state=expired, and appends `[MEASUREMENT-GATE-HOLD] EXCEEDED` to the measurement receipts file; gate runs then resume and skip their per-gate measurement wait for that hold."
-    default: "2700"
-    off_state: "receipt-only"
-    couples_behaviour: "false"
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: "Gate/measurement side only: the marker file, history.log events measure-acquire/measure-expired/measure-release, and the receipts file."
-    blind_to: "Does not shorten the measurement itself or its measurement=1 marker for builds outside gates.sh; work after the cap is not protected from gates."
-    issue: null
-    added: "2026-11-08"
-    superseded_by: null
-    receipt: "history.log measure-expired line and the EXCEEDED receipt line."
+    receipt: "Admission timeout lines from ns-boot-lock / ns-host-lease naming the lock it waited for."
   - name: "NS_GUEST_SAMPLER_DIR"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/guest-cycle-sampler.inc"
     purpose: "[#3040](https://github.com/khawkins98/NewSheep/issues/3040) / [#3450](https://github.com/khawkins98/NewSheep/issues/3450) passive Mach suspend sampler, DEFAULT OFF; an existing absolute directory arms it at JIT init / first compile. A same-process sampler thread suspends the emulation thread every 2.5-4.5 ms in every run state and records host PC, LR, up to 16 frame records for C++/stub frames, and live 68k r24 resolved across in-arena GsR24Span offsets (x21..x28, [x20+96], [x0+96], or gs_regs_ptr->gpr[24]). Keeps FASTPATH=LIVE (zero g_dispatch_observe_mask bits), preserves NS_JIT_CONTENT_REUSE=1, and emits zero extra ARM64 instructions. Timestamps use CLOCK_UPTIME_RAW (identical to Python time.monotonic_ns() copyPhase.startHostNs/endHostNs). Once a second it records per-thread instructions and cycles via PROC_PIDTHREADCOUNTS. Writes cycle-sampler-<pid>.bin (schema 4, 224 B rows), .threads.bin (64 B), .meta.tsv and .symbols.tsv at exit."

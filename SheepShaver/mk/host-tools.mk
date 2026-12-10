@@ -37,8 +37,9 @@ guest-tools-disc:
 	    $(GUEST_TOOLS_ARGS)
 
 vde-reconnect-policy-test:
-	c++ -std=c++11 -Wall -Wextra -o /tmp/vde_reconnect_policy_test src/Unix/vde_reconnect_test.cpp
-	/tmp/vde_reconnect_policy_test
+	@bin="$$(mktemp "$${TMPDIR:-/tmp}/vde_reconnect_policy_test.XXXXXX")"; \
+	trap 'rm -f "$$bin"' EXIT; \
+	c++ -std=c++11 -Wall -Wextra -o "$$bin" src/Unix/vde_reconnect_test.cpp && "$$bin"
 
 # This is deliberately a build-only target: a meaningful result requires a live
 # VDE switch and a boot whose guest networking provider is known to be active.

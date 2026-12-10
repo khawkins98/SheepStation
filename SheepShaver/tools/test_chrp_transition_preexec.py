@@ -53,7 +53,7 @@ class ChrpTransitionPreexecTest(unittest.TestCase):
         self.source = self.root / "source"
         self.tools = self.source / "SheepShaver" / "tools"
         self.tools.mkdir(parents=True)
-        for name in ("ss-slot-boot.sh", "ns-boot-lock.sh", "chrp-transition-custody.py"):
+        for name in ("ss-slot-boot.sh", "ns-boot-lock.sh", "ns_flock.py", "chrp-transition-custody.py"):
             shutil.copy2(SOURCE_TOOLS / name, self.tools / name)
 
         self.rom = self.root / "Mac OS ROM"

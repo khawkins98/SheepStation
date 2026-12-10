@@ -237,12 +237,8 @@ class HostSubprocessTimeouts(unittest.TestCase):
             lines = audit_source(name, (ROOT / name).read_text(encoding="utf-8"))["lease"]
             if lines:
                 lease[name] = len(lines)
-        # Each is `ns-measurement-lease.sh wait` with the script's own --max-wait bound; a new
-        # one must be added here deliberately, so an admission wait cannot spread unreviewed.
-        self.assertEqual(lease, {
-            "SheepShaver/tools/test_native_transition_producer.py": 1,
-            "SheepShaver/tools/test_usb_absolute_observation.py": 1,
-        })
+        # Retired in #39: ns-measurement-lease.sh is gone, so zero untimed lease waits remain.
+        self.assertEqual(lease, {})
 
     def test_controls_the_audit_rejects_each_unbounded_form(self):
         cases = {

@@ -2793,7 +2793,7 @@ def app_dependency_problems(app: Path,
 
 
 def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
-    argv = [str(APP_ROOT / "tools" / "measurement-command.sh"), "pnpm", "exec", "tauri", "build",
+    argv = ["pnpm", "exec", "tauri", "build",
             "--bundles", "app", "--config", str(overlay_path)]
     print("+ " + " ".join(argv), flush=True)
     if subprocess.run(argv, cwd=APP_ROOT, env={**os.environ, **(env or {}),

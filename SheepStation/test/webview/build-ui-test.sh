@@ -33,7 +33,7 @@ trap restore_schemas EXIT INT TERM
 # schemas. Preserve the caller's exact bytes so the pre-commit smoke neither leaves
 # test capabilities behind nor erases an unrelated edit when the build fails.
 cd "$app_root"
-VITE_SILICONSHEEP_UI_TEST=1 "$app_root/tools/measurement-command.sh" pnpm exec tauri build \
+VITE_SILICONSHEEP_UI_TEST=1 pnpm exec tauri build \
   --config src-tauri/tauri.ui-test.conf.json \
   --features ui-test \
   "$@"

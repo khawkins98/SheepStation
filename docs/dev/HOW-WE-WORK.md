@@ -305,20 +305,16 @@ or a high load average is not grounds to delay, refuse or void a functional run.
 Never weaken pixel, clock, shutdown or identity checks to get a pass.
 The distinct lease mechanisms and CPU units are owned by README-slots below.
 
-- **Admission is by claim class** (2026-09-29; maintainer-approved up to 3 outcome-only boots on
-  2026-09-25). **Outcome-only** boots (`clean=0`: did it reach Finder, pass, crash) run under
-  `SheepShaver/tools/ns-boot-lock.sh shared --purpose "..." -- <launch>`, up to **3 at once**, each
+- **Admission is by claim class** (updated in [#39](https://github.com/khawkins98/SheepStation/issues/39) after live M5 validation at N=1/3/6/8). **Outcome-only** boots (`clean=0`: did it reach Finder, pass, crash) run under
+  `SheepShaver/tools/ns-host-lease shared --purpose "..." -- <launch>` (or `ns-boot-lock.sh shared`), up to **`NS_BOOT_SHARED_MAX=6` at once** across 16 slots (`slot0..slot15`), each
   through `sheep boot` / `ss-slot-boot.sh` **without** `--exclusive` (own slot, private media).
-  **Timing, measurement (`clean=1`) and convergence** runs use `ns-boot-lock.sh exclusive`, which
-  waits for the machine-wide benchmark lease and drains every shared boot first. Measured: three
-  concurrent `heavy-finder` boots all `BOOT-VERDICT: PASS`, READY 16.5–17.0 s against 16.1 s solo
-  (one binary, load5 ≤ 2.0; `/Users/Shared/macemu/dumps/par-boots-20260929-r2/`). One run each,
-  not a rate; concurrent boots are never timing-comparable.
+  **Timing, measurement (`clean=1`) and convergence** runs use `ns-host-lease exclusive` / `ns-boot-lock.sh exclusive`, which
+  takes the unified kernel `flock` pool (`/tmp/ns-boot-flock`) exclusively and drains every running shared boot first.
+  **End-user SheepStation app** launches set `NS_SHEEP_BOOT_NO_TOKEN=1` and run uncapped without dev-host boot tokens.
   **Count-based comparison boots** (work executed to a marker: `[READY-WORK]` block counts,
   bridged instruction classes, host instructions retired; see
   [Accepting performance work](#accepting-performance-work)) use the **shared** token, because
-  those counts are not load-sensitive the way seconds are. `ns-boot-lock.sh exclusive
-  --measurement` is only for claims scored in wall-clock or CPU seconds. On 2026-11-12 several
+  those counts are not load-sensitive the way seconds are. `ns-boot-lock.sh exclusive` is only for claims scored in wall-clock or CPU seconds. On 2026-11-12 several
   agents queued exclusive requests for count-only runs, and the queue starved for about an hour
   ([#2927](https://github.com/khawkins98/NewSheep/issues/2927)).
 - **CONVERGENCE RUN — a sanctioned exception to the 6-minute cap** (maintainer-authorised
@@ -373,27 +369,17 @@ The distinct lease mechanisms and CPU units are owned by README-slots below.
   [`I2043-CDEF16-RM-DECISION.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/I2043-CDEF16-RM-DECISION.md)).
 - Other boots run **at most 6 minutes**, except the registered cases above. Make the arm reach
   its event sooner (a leaner env) when possible.
-- **Hold a boot admission for every boot, without exception:** `ns-boot-lock.sh shared` or
-  `exclusive`. `exclusive` is `/tmp/ns-boot-lock` itself (atomic `mkdir`, then an owner file, removed
-  on exit), so a hand-rolled `mkdir /tmp/ns-boot-lock` still counts as exclusive, but it does **not**
-  wait for shared boots to drain. Use the tool. The owner file is **`key=value` with
-  `pid=`, `started=` and `purpose=` mandatory**, and a lock is reclaimable **only** when its
-  `pid=` no longer answers `kill -0` (or it never had one, and the directory is >16 min old).
-  ⛔ A live lock is never stolen, however long it has been held. Schema, the 60 s grace step, and
-  what a reclaimer must record:
-  [README-slots](../../SheepShaver/tools/README-slots.md#the-tmpns-boot-lock-owner-file-and-when-a-lock-is-dead-1608-follow-up).
-  The lock serialises boots, not compiles. A run with a pre-registered **`clean=1` cell** also writes
-  `measurement=1`, which makes `tools/gates.sh`, `make build-ss`, `make test-jit`, any `make`
-  in `src/Unix` and `autogen.sh` wait ([#2070](https://github.com/khawkins98/NewSheep/issues/2070); the full list, and what is not held, is in
-  [README-slots](../../SheepShaver/tools/README-slots.md#measurement-leases-hold-builds-and-gates-1938-host-hygiene)).
-  A pre-registered outcome-only `clean=0` run records foreign builds and their load but does
-  not hold builds. It cannot be used for a timing band or a claim based on wall-clock progress.
-  A matrix containing **any** `clean=1` cell holds the build lease for the whole matrix,
-  including gaps, so a build cannot enter a later clean cell.
+- **Hold a boot admission for every dev/CI boot:** `ns-host-lease shared` (or `exclusive` for
+  timing benchmarks). All boot admission (`ns-host-lease`, `ns-boot-lock.sh`, `ss-slot-boot.sh`,
+  `HostExclusiveLease`) shares one FIFO-fair, `#3021`-hardened kernel `flock` pool at
+  `/tmp/ns-boot-flock` (`SheepShaver/tools/ns_flock.py`), with a read-only transition check on
+  legacy `/tmp/ns-boot-lock/owner` for mixed checkouts. Kernel `flock` releases immediately on
+  process exit or SIGKILL, so there are no stale boot locks to reclaim. The separate build-holding
+  measurement lease (`ns-measurement-lease.sh` / `gate-hold`) was retired in [#39](https://github.com/khawkins98/SheepStation/issues/39);
+  `ns-load-ab` retains its compiler census to void timing cells if a foreign build overlaps.
 - **`--exclusive` applies only when you launch through `ss-slot-boot.sh`, and only for an exclusive-class
-  run:** it drains every emulator on the host, so a shared boot must not pass it. Pass it as well as
-  the lock ([README-slots](../../SheepShaver/tools/README-slots.md#one-arm-at-a-time---exclusive)); the
-  wrapper does not read the mkdir lock, so neither replaces the other.
+  run:** it acquires exclusive `/tmp/ns-boot-flock` admission and drains every emulator on the host,
+  so a shared boot must not pass it ([README-slots](../../SheepShaver/tools/README-slots.md#one-arm-at-a-time---exclusive)).
   ⚠ **A direct-runner boot cannot pass it, and `make e2e` is one.** `make e2e` runs
   `SheepShaver/e2e/run_smoke.py`, which launches `src/Unix/SheepShaver` itself
   (`sse2e/scenario.py:35`, `Runner(argv=[emulator, "--config", prefs])`) and never invokes the
@@ -416,8 +402,9 @@ The distinct lease mechanisms and CPU units are owned by README-slots below.
   launch identity ([#2299](https://github.com/khawkins98/NewSheep/issues/2299)). `E2E_NEWWORLD_ARGS` timing modes stay unwrapped (they take the
   host-exclusive lease). The runner's own `preflight()` is not a substitute: it refuses only when the boot
   image *it was handed* is already open, and it deliberately kills nothing.
-- The mkdir lock has **no queue**. An agent that releases it and then re-acquires it can be
-  overtaken by another waiter, so re-check the owner file before assuming your turn.
+- `/tmp/ns-boot-flock` uses a **FIFO ticket queue** (`/tmp/ns-boot-flock/queue/`): an exclusive
+  waiter is never starved by later shared arrivals, and crashed waiters release their ticket
+  immediately via kernel `flock`.
 - **Record load for every measured boot; gate admission only when the claim needs it.**
   Use [`ns-loadgate.sh`](../../SheepShaver/tools/ns-loadgate.sh), not a private substitute.
   - **Functional correctness:** take `sample --phase pre --log <file>`, run
@@ -577,11 +564,13 @@ Standing rules when an orchestrator or lead drives multiple concurrent PRs:
 - **(a) Gate once *after* red-team review.** Iterate on fast focused checks (`unittest`,
   `make -C SheepShaver build-ss`, `pnpm test`, doc checks) while building and addressing review
   feedback. Run the narrowest branch-tip `tools/gates.sh` tier once after fixes are bundled.
-- **(b) Match `/tmp/ns-gates-lock` capacity.** Keep `<= 3` active writers per swarm (`Team
-  makeups` above), run at most **2** concurrent shared-lock `tools/gates.sh` invocations across a
-  swarm (matching default `NS_GATES_SHARED_MAX=2` for `tools`, `e2e-offline`, `observer*`, `inner`,
-  `task`, `task-observer`), and **never** launch parallel `product-smoke` (or `golden`/`nvram`/
-  `full`) waves — exclusive tiers serialize on the lock.
+- **(b) Match `/tmp/ns-gates-lock` and `/tmp/ns-gui-lock` capacity.** Keep `<= 3` active writers
+  per swarm (`Team makeups` above), run at most **3** concurrent shared-lock `tools/gates.sh`
+  invocations across a swarm (matching default `NS_GATES_SHARED_MAX=3` for `e2e-offline`,
+  `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`;
+  `docs`, `observer-fast`, `host-cpp`, `tools`, and `golden` are lock-free on `/tmp/ns-gates-lock`),
+  and serialize interactive GUI WebView runs (`product-smoke` tour, `golden` WebView stages) on
+  `/tmp/ns-gui-lock`.
 - **(c) Ban swarm-wide rebase storms.** When an unrelated PR lands on `main`, keep already-gated,
   reviewed, `MERGEABLE` branches at their verified tip instead of rebasing and re-gating the
   swarm ([re-verifying rules](../../CONTRIBUTING.md#re-verifying-when-main-moves)).
@@ -597,7 +586,7 @@ Copy-pasteable prompt block (drop verbatim into multi-agent / swarm orchestrator
 
 1. **Pick the narrowest eligible gate tier.** Select from `CONTRIBUTING.md#build-and-gate-selection` (`docs` -> `tools` -> `e2e-offline` -> `product-smoke` -> `task` / `task-observer`; `full` / `golden` / `nvram` only when required; plain `make test-jit` when JIT, CPU, MMU, ROM, or general emulator code changes). Never run `task`, `task-observer`, or `product-smoke` when `docs`, `tools`, or `e2e-offline` covers the changed paths; never set `NS_GATES_SKIP_HOST_LOCK=1`.
 2. **Iterate fast; gate once *after* red-team review.** During development and review fixes, run focused checks (`unittest`, `make -C SheepShaver build-ss`, `pnpm test`, `python3 tools/check_doc_links.py`) instead of repeating heavy `tools/gates.sh` tiers. Red-team the diff first, separate blocking defects from non-blocking polish, bundle cosmetic nits before the single branch-tip gate (or defer to a follow-up), and run the branch-tip gate once after code fixes land.
-3. **Match `/tmp/ns-gates-lock` capacity.** Keep `<= 3` active writer worktrees per swarm. Never exceed **2** concurrent shared-lock `tools/gates.sh` runs (`tools`, `e2e-offline`, `observer*`, `inner`, `task`, `task-observer`; default `NS_GATES_SHARED_MAX=2`) across the swarm, and **never** launch parallel `product-smoke` (or `golden`/`nvram`/`full`) waves — exclusive tiers serialize on `/tmp/ns-gates-lock`.
+3. **Match `/tmp/ns-gates-lock` and `/tmp/ns-gui-lock` capacity.** Keep `<= 3` active writer worktrees per swarm. Never exceed **3** concurrent shared-lock `tools/gates.sh` runs (`e2e-offline`, `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`; default `NS_GATES_SHARED_MAX=3`; `docs`/`observer-fast`/`host-cpp`/`tools`/`golden` are lock-free), and do not launch overlapping GUI WebView tours (`product-smoke`, `golden`) — interactive GUI stages serialize on `/tmp/ns-gui-lock`.
 4. **Never re-gate on PR-body edits, doc edits, or unrelated `main` movement.** PR-body edits do not change `HEAD`; `.md` edits are verified with `tools/gates.sh docs` (~2s, no lock) on doc-only branches or the five doc scripts on code branches (if a `.md` commit advances `HEAD`, keep the prior code-gate `<old-SHA>` receipt alongside the new-SHA doc `PASS`). Keep an already-gated, reviewed, `MERGEABLE` tip as-is when unrelated PRs land on `main` (`CONTRIBUTING.md#re-verifying-when-main-moves`).
 5. **Resolve only bounded mechanical conflicts with `git merge origin/main`.** Never rebase or force-push a reviewed branch. Only if a conflict hits dual `SheepShaver/docs/diagnostics/instruments.yaml` entries, regenerated `SheepShaver/docs/DIAGNOSTIC-INDEX.md`, independent `Makefile` list/target additions, independent doc/table rows, or independent adjacent-line additions in non-CPU/non-JIT test scripts: merge `origin/main`, keep both additions (or regenerate `DIAGNOSTIC-INDEX.md` with `python3 tools/env_inventory.py emit > SheepShaver/docs/DIAGNOSTIC-INDEX.md`), verify zero conflict markers (`tools/gates.sh docs` on doc-only PRs, or `python3 tools/check_no_conflict_markers.py` on code PRs), and run cheap targeted sanity (`make -C SheepShaver build-ss` if C++ touched + focused tests for conflicted files) without re-running `task`/`task-observer`/`product-smoke`. **Hard stop:** any conflict in `kpx_cpu/`, `machine/`, `emul_op.cpp`, ROM/MMU logic, or any non-additive edit requires a full branch-tip gate at the new SHA.
 6. **Preserve exact-SHA receipt honesty.** Record the exact gated base commit and tip SHA in `## Branch-tip gates`. After a mechanical conflict merge, keep the pre-conflict receipt SHA and append a `Post-conflict reconciliation` line naming the new SHA, conflicted path(s), focused sanity `PASS` lines, and explicitly marking the heavy gate `UNMEASURED at <new-SHA> (carried from reviewed tip <old-SHA>; mechanical conflict only)`. Never claim an unrun or skipped gate passed.
@@ -606,7 +595,7 @@ Copy-pasteable prompt block (drop verbatim into multi-agent / swarm orchestrator
 **BANNED ANTI-PATTERNS:**
 - Swarm-wide rebase/re-gate storms whenever an unrelated PR lands on `main`.
 - Running `task`, `task-observer`, or `product-smoke` on every intermediate commit, after PR-body/doc edits, or after mechanical conflict merges.
-- Launching `> 2` concurrent shared `tools/gates.sh` runs or parallel `product-smoke` waves across worktrees.
+- Launching `> 3` concurrent shared `tools/gates.sh` runs or overlapping GUI WebView tour waves across worktrees.
 - Rebasing/force-pushing reviewed PR branches, hand-merging `SheepShaver/docs/DIAGNOSTIC-INDEX.md`, or claiming a pre-conflict gate SHA certifies a post-merge SHA without marking the new SHA `UNMEASURED`.
 - Demanding a fresh heavy gate for red-team polish nits after branch-tip gating instead of bundling polish beforehand or deferring to a follow-up.
 ```

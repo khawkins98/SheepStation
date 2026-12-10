@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sse2e import hilite, siliconsheep
+from sse2e import hilite, ports, siliconsheep
 from sse2e import nvram_storage as storage
 from sse2e.nvram_golden import read_json
 from sse2e.nvram_app import AppRun, app_refusal, app_result_judge, cold_inject
@@ -133,6 +133,7 @@ def worker(args, lane) -> int:
         lane.write(folder / "created.json", created)
         profile = created["profile"]
         bundle = adapter.library / profile["id"]
+        ports.isolate_vnc_port(bundle)
         managed = Path(profile["system_disk"]).resolve()
         if (not profile.get("native_nvram_device") or managed == args.system.resolve()
                 or managed.parent != bundle.resolve()):

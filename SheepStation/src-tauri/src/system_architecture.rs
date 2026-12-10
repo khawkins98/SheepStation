@@ -177,8 +177,6 @@ pub fn build_newclassic_boot_command_with_transport(
     command
         .args(["boot", "--profile", NEWCLASSIC_PROFILE, "--system", system_disk])
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(crate::boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -207,6 +205,11 @@ pub fn build_newclassic_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(
+            crate::boot_admission::UNLOCKED_BOOT_ENV.0,
+            crate::boot_admission::UNLOCKED_BOOT_ENV.1,
+        )
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");

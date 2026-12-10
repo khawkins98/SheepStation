@@ -330,5 +330,95 @@ class RunMergeUnpackAliasMockedTest(unittest.TestCase):
                           mt["results"][-1]["infrastructure_errors"])
 
 
+class RunVectorsPoolTest(unittest.TestCase):
+    def test_parallel_and_serial_output_parity_and_isolation(self):
+        pool_mod = load_module(JIT_TEST / "run_vectors_pool.py", "run_vectors_pool")
+        vectors = [("vec_a", "38600001"), ("vec_b", "38600002"), ("vec_c", "38600003")]
+
+        def run_case(mode: str, jobs: int, root: Path):
+            tsv = root / "vectors.tsv"
+            tsv.write_text("".join(f"{n}\t{h}\n" for n, h in vectors), encoding="utf-8")
+            run_dir = root / f"run-{mode}-{jobs}"
+            run_dir.mkdir()
+            lock = threading.Lock()
+            active_homes = set()
+            collisions = []
+            seen_envs = {}
+
+            def fake_run(cmd, env=None, stdout=None, stderr=None, timeout=None, check=False):
+                self.assertEqual(timeout, pool_mod.PER_SPAWN_TIMEOUT_S)
+                home = Path(env["HOME"])
+                self.assertTrue(home.is_dir())
+                self.assertTrue((home / "prefs").is_file())
+                with lock:
+                    if home in active_homes:
+                        collisions.append(home)
+                    active_homes.add(home)
+                try:
+                    time.sleep(0.002 if env["NS_TEST_JIT"] else 0.005)
+                    if env["NS_TEST_HEX"] == "38600003" and env["NS_TEST_JIT"] == "1":
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    stdout.write(
+                        f"banner\nREGDUMP: GPR3={env['NS_TEST_HEX']} JIT={env['NS_TEST_JIT']}\n".encode()
+                    )
+                    stdout.flush()
+                    with lock:
+                        seen_envs[home.name] = (
+                            env["NS_TEST_HEX"],
+                            env["NS_TEST_JIT"],
+                            env["NS_TEST_REQUIRE_FPU_EXCEPTIONS"],
+                        )
+                    return subprocess.CompletedProcess(cmd, 0)
+                finally:
+                    with lock:
+                        active_homes.remove(home)
+
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_JOBS": str(jobs)}), \
+                    mock.patch.object(pool_mod.subprocess, "run", side_effect=fake_run):
+                rc = pool_mod.main([
+                    "--bin", "/fake/SheepShaver",
+                    "--run-dir", str(run_dir),
+                    "--mode", mode,
+                    "--vectors", str(tsv),
+                    "--fpu-exceptions", "1",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(collisions, [])
+            return run_dir, seen_envs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d1, e1 = run_case("jit", 1, root)
+            d4, e4 = run_case("jit", 4, root)
+            self.assertEqual(e1, e4)
+            for name, _ in vectors:
+                for suffix in ("-run1.txt", "-run2.txt"):
+                    self.assertEqual(
+                        (d1 / f"{name}{suffix}").read_bytes(),
+                        (d4 / f"{name}{suffix}").read_bytes(),
+                    )
+            # Timed-out arm still produces empty regdump file without crashing pool.
+            self.assertEqual((d4 / "vec_c-run2.txt").read_bytes(), b"")
+            self.assertIn("test-vec_a", e4)
+            self.assertIn("test-vec_a_jit", e4)
+            self.assertEqual(e4["test-vec_a_jit"], ("38600001", "1", "1"))
+
+            di, ei = run_case("interp", 2, root)
+            self.assertIn("test-vec_a_r2", ei)
+            self.assertEqual(ei["test-vec_a_r2"], ("38600001", "", "1"))
+            self.assertIn(b"REGDUMP:", (di / "vec_c-run2.txt").read_bytes())
+
+            # Invalid NS_JIT_TEST_JOBS exits 2 cleanly.
+            tsv = root / "vectors.tsv"
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_JOBS": "0"}):
+                rc = pool_mod.main([
+                    "--bin", "/fake/SheepShaver",
+                    "--run-dir", str(di),
+                    "--mode", "jit",
+                    "--vectors", str(tsv),
+                ])
+            self.assertEqual(rc, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

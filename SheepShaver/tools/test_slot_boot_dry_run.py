@@ -37,6 +37,7 @@ import shutil
 import shlex
 import subprocess
 import signal
+import sys
 import tempfile
 import threading
 import time
@@ -292,12 +293,12 @@ class ExclusiveLease(DryRunCase):
         # 12 chars, so the Linux 15-char comm holds it whole.
         self.qemu_name = f"nq{tag[:6]}-ppc"
         self.hostx = self.tmp / "hostx"
-        self.lock = self.hostx / "lock"
         self.events = self.tmp / "events"
-        # The stub records, while it runs, whether the lease is held and by whom.
+        # The stub records, while it runs, the active boot-flock holder PIDs.
         self.binary.write_text(
             "#!/bin/sh\n"
-            f"echo \"start $(date +%s) owner=$(cat {self.lock}/owner_pid 2>/dev/null)\" >> {self.events}\n"
+            f"holders=\"$(ls {self.hostx}/holders 2>/dev/null | tr '\\n' ',' | sed 's/,$//')\"\n"
+            f"echo \"start $(date +%s) holders=${{holders}} admitted=${{NS_BOOT_ADMITTED:-}}\" >> {self.events}\n"
             "if [ -n \"${STUB_RELEASE:-}\" ]; then\n"
             f"  _end=$(( $(date +%s) + ${{STUB_SLEEP:-{HANG_S}}} ))\n"
             "  while [ ! -f \"$STUB_RELEASE\" ] && [ \"$(date +%s)\" -lt \"$_end\" ]; do sleep 0.1; done\n"
@@ -311,6 +312,8 @@ class ExclusiveLease(DryRunCase):
     def env(self, **extra):
         env = dict(os.environ,
                    NS_SLOTS_ROOT=str(self.slots_root),
+                   NS_BOOT_FLOCK_ROOT=str(self.hostx),
+                   NS_BOOT_SHARED_ROOT=str(self.hostx),
                    NS_HOST_EXCLUSIVE_ROOT=str(self.hostx),
                    NS_HOST_EXCLUSIVE_PGREP_NAME=self.proc_name,
                    NS_HOST_EXCLUSIVE_PGREP_QEMU=f"{self.qemu_name}.*",
@@ -320,6 +323,31 @@ class ExclusiveLease(DryRunCase):
         env.update(extra)
         return env
 
+    def boot_flock_free(self) -> bool:
+        probe = subprocess.run(
+            [sys.executable, str(SLOT_BOOT.with_name("ns_flock.py")), "run",
+             "--root", str(self.hostx), "--mode", "exclusive", "--wait", "0", "--", "true"],
+            capture_output=True, text=True, timeout=30,
+        )
+        return probe.returncode == 0
+
+    def hold_exclusive_flock(self) -> subprocess.Popen:
+        ready = self.tmp / f"ex-ready-{uuid.uuid4().hex[:6]}"
+        proc = subprocess.Popen(
+            [sys.executable, str(SLOT_BOOT.with_name("ns_flock.py")), "run",
+             "--root", str(self.hostx), "--mode", "exclusive", "--cap", "1", "--",
+             sys.executable, "-c",
+             "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('1'); time.sleep(120)",
+             str(ready)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self._cleanup_proc, proc)
+        deadline = time.monotonic() + HANG_S
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "exclusive flock fixture never acquired")
+        return proc
+
     def wrapper(self, *args):
         return [str(SLOT_BOOT), "--timeout", "0", "--binary", str(self.binary), *args]
 
@@ -328,26 +356,17 @@ class ExclusiveLease(DryRunCase):
                               env=self.env(**extra), timeout=HANG_S)
 
 
-    def false_success_claim_env(self, inject_host=False):
+    def false_success_claim_env(self):
         bindir = self.tmp / "claim-commands"
         bindir.mkdir()
         interpreter = shutil.which("python3")
         real_mkdir = shutil.which("mkdir")
-        injection = (f'p=pathlib.Path({str(self.lock)!r}); p.mkdir(exist_ok=True); '
-                     f'(p/"owner_pid").write_text({str(os.getpid())!r}+"\\n"); '
-                     '(p/"token").write_text("boundary-winner\\n")')
         (bindir / "mkdir").write_text(
             '#!/bin/sh\nif [ "$1" = -p ]; then exec '+shlex.quote(real_mkdir)+' "$@"; fi\n'
             'exec '+shlex.quote(interpreter)+' - "$1" <<\'PY_FALSE\'\n'
-            'import os, pathlib, sys\n'
-            + (f'if sys.argv[1] == {str(self.lock)!r}: {injection}\n' if inject_host else '')
-            + 'try: os.mkdir(sys.argv[1])\nexcept FileExistsError: pass\nPY_FALSE\n')
-        # Put a foreign creator precisely between the wrapper's precheck and
-        # syscall. Old CLI-based code takes the same boundary through fake mkdir.
-        (bindir / "python3").write_text(
-            '#!/bin/sh\nif [ "$1" = - ] && [ "$2" = '+shlex.quote(str(self.lock))+' ]; then\n'
-            + shlex.quote(interpreter)+' -c '+shlex.quote('import pathlib; '+injection)+'\nfi\n'
-            'exec '+shlex.quote(interpreter)+' "$@"\n')
+            'import os, sys\n'
+            'try: os.mkdir(sys.argv[1])\n'
+            'except FileExistsError: pass\nPY_FALSE\n')
         for command in bindir.iterdir():
             command.chmod(0o755)
         return {"PATH": f"{bindir}:{os.environ['PATH']}"}
@@ -373,16 +392,6 @@ class ExclusiveLease(DryRunCase):
         self.assertIn("slot 0 is busy", proc.stderr)
         self.assertFalse(self.events.exists(), "loser launched the private stub payload")
         self.assertEqual((lock / "wrapper_pid").read_text(), f"{os.getpid()}\n")
-
-    def test_whole_wrapper_host_race_preserves_foreign_owner(self):
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="0",
-                                **self.false_success_claim_env(inject_host=True))
-        self.retain_claim_boundary(proc, self.lock)
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("timed out acquiring", proc.stderr)
-        self.assertFalse(self.events.exists(), "loser launched the private stub payload")
-        self.assertEqual((self.lock / "owner_pid").read_text(), f"{os.getpid()}\n")
-        self.assertEqual((self.lock / "token").read_text(), "boundary-winner\n")
 
     def gnu_stat_env(self, *, fallback: str, remove_lock: bool = False) -> dict:
         """Emulate GNU `stat -f %m`: failed stdout must not poison fallback output."""
@@ -464,18 +473,18 @@ class ExclusiveLease(DryRunCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         events = self.events.read_text().splitlines()
         wrapper_pid = parse_record(self.rundir_of(proc).parent.parent / "lease")["wrapper_pid"]
-        self.assertIn(f"owner={wrapper_pid}", events[0],
-                      "the lease must be held BY THIS WRAPPER while the emulator runs")
-        self.assertFalse(self.lock.exists(), "the lease must be released after the run")
+        self.assertIn(f"holders={wrapper_pid}", events[0],
+                      "the unified exclusive lock must be held BY THIS WRAPPER while running")
+        self.assertIn("admitted=exclusive", events[0])
+        self.assertTrue(self.boot_flock_free(), "the lease must be released after the run")
         self.assertEqual(parse_record(self.rundir_of(proc) / "launch")["host_exclusive"],
                          "acquired")
 
-    def test_without_the_flag_no_lease_is_taken(self):
-        """Control: the owner seen above must come from --exclusive, not the fixture."""
+    def test_without_the_flag_no_exclusive_lease_is_taken(self):
+        """Control: a plain run takes shared admission, not exclusive."""
         proc = self.run_wrapper()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("owner=", self.events.read_text())
-        self.assertNotRegex(self.events.read_text(), r"owner=\d")
+        self.assertIn("admitted=shared", self.events.read_text())
         self.assertEqual(parse_record(self.rundir_of(proc) / "launch")["host_exclusive"], "off")
 
     def _cleanup_proc(self, proc: subprocess.Popen):
@@ -503,9 +512,6 @@ class ExclusiveLease(DryRunCase):
         return proc, stderr_path
 
     def test_a_plain_launcher_queues_behind_an_exclusive_run(self):
-        # Synchronize the first stub with a release marker so loaded CI runners
-        # (Contabo 6 vCPU / 4-job fanout) cannot finish the first run before the
-        # second wrapper reaches the lease check.
         release = self.tmp / "release-first"
         first = subprocess.Popen(self.wrapper("--exclusive"), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True,
@@ -516,65 +522,25 @@ class ExclusiveLease(DryRunCase):
             self.assertIsNone(first.poll(), "exclusive run exited before writing start event")
             self.assertLess(time.monotonic(), deadline, "exclusive run never started")
             time.sleep(0.05)
-        second, second_stderr_path = self._start_waiting_wrapper(
-            "second", "machine-wide benchmark lease is active",
-            timeout_message="second wrapper never observed active lease",
-        )
-        second_stderr = second_stderr_path.read_text(encoding="utf-8")
-        self.assertIsNone(second.poll(), f"second wrapper exited early: {second_stderr}")
+        second = subprocess.Popen(self.wrapper(), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=self.env())
+        self.addCleanup(self._cleanup_proc, second)
+        time.sleep(1.0)
+        self.assertIsNone(second.poll(), "second wrapper exited while exclusive run was held")
         self.assertEqual(len(self.events.read_text().splitlines()), 1,
-                         "second stub launched while first lease was held")
+                         "second stub launched while first exclusive lease was held")
         release.touch()
         _, first_err = first.communicate(timeout=HANG_S)
-        second.communicate(timeout=HANG_S)
-        second_stderr = second_stderr_path.read_text(encoding="utf-8")
+        _, second_err = second.communicate(timeout=HANG_S)
         self.assertEqual(first.returncode, 0, first_err)
-        self.assertEqual(second.returncode, 0, second_stderr)
-        self.assertIn("machine-wide benchmark lease is active", second_stderr)
+        self.assertEqual(second.returncode, 0, second_err)
         rows = [line.split() for line in self.events.read_text().splitlines()]
         first_end = int(rows[1][1])
         second_start = int(rows[2][1])
         self.assertEqual([rows[0][0], rows[1][0], rows[2][0]], ["start", "end", "start"],
                          f"the runs overlapped: {rows}")
         self.assertGreaterEqual(second_start, first_end)
-
-    def test_gnu_stat_stdout_falls_back_to_a_numeric_host_lease_mtime(self):
-        """GNU's failed BSD form writes prose before the usable GNU fallback."""
-        self.lock.mkdir(parents=True)
-        proc = self.run_wrapper("--exclusive", **self.gnu_stat_env(fallback="printf '0\\n'; exit 0"))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("reclaiming", proc.stderr)
-        self.assertTrue(self.events.exists(), "numeric fallback must let the isolated stub run")
-        self.assertFalse(self.lock.exists(), "the wrapper must release only its own replacement lease")
-
-    def test_malformed_host_lease_mtime_waits_instead_of_reclaiming(self):
-        """Negative control: an unknown age is a bounded wait, never stale-by-zero."""
-        self.lock.mkdir(parents=True)
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2",
-                                **self.gnu_stat_env(fallback="printf 'not-a-time\\n'; exit 0"))
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("timed out", proc.stderr)
-        self.assertFalse(self.events.exists(), "unknown lease age must not launch the stub")
-        self.assertTrue(self.lock.exists(), "unknown lease age must not reclaim the lock")
-
-    def test_failed_numeric_host_lease_mtime_waits_instead_of_reclaiming(self):
-        """Negative control: a failed stat is unknown even if it printed digits."""
-        self.lock.mkdir(parents=True)
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2",
-                                **self.gnu_stat_env(fallback="printf '0\\n'; exit 1"))
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("timed out", proc.stderr)
-        self.assertFalse(self.events.exists(), "failed numeric output must not launch the stub")
-        self.assertTrue(self.lock.exists(), "failed numeric output must not reclaim the lock")
-
-    def test_vanished_host_lease_rechecks_before_acquiring(self):
-        """Negative control: removal during mtime lookup cannot feed stale arithmetic."""
-        self.lock.mkdir(parents=True)
-        proc = self.run_wrapper("--exclusive", **self.gnu_stat_env(
-            fallback="exit 1", remove_lock=True))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(self.events.exists(), "the wrapper should re-evaluate then acquire")
-        self.assertFalse(self.lock.exists())
 
     def test_gnu_stat_stdout_falls_back_for_an_ownerless_slot_lock(self):
         """The slot stale-lock path shares the same portability boundary."""
@@ -589,95 +555,35 @@ class ExclusiveLease(DryRunCase):
         self.assertTrue(self.events.exists())
         self.assertFalse(slot_lock.exists())
 
-    def boot_lock(self, owner_pid, mode="exclusive"):
-        d = self.tmp / "bootlock"
-        d.mkdir()
-        (d / "owner").write_text(f"pid={owner_pid}\nstarted=x\npurpose=test\n"
-                                 + (f"mode={mode}\n" if mode else ""))
-        return d
-
-    def live_foreign_pid(self):
-        p = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(lambda: (p.kill(), p.wait(timeout=30)))
-        return p.pid
-
-    def test_waits_for_an_admitted_ns_boot_lock_exclusive_run(self):
-        # #2269 follow-up: an ns-boot-lock.sh exclusive holder between admission and its
-        # emulator start must not be overtaken by a slot-wrapper --exclusive boot.
-        self.boot_lock(self.live_foreign_pid())
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2")
+    def test_live_exclusive_flock_holder_blocks_and_sigkill_releases_immediately(self):
+        holder = self.hold_exclusive_flock()
+        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="1")
         self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("ns-boot-lock.sh exclusive run holds", proc.stderr)
-        self.assertFalse(self.events.exists(), "launched beside an admitted exclusive run")
-        self.assertFalse(self.lock.exists(), "held the machine-wide lease while waiting")
-
-    def test_a_hand_rolled_boot_lock_does_not_block(self):
-        # Agents hold `mkdir /tmp/ns-boot-lock` AND pass --exclusive (README-slots); that
-        # owner file has no mode= line, and the wrapper must keep ignoring it.
-        self.boot_lock(self.live_foreign_pid(), mode=None)
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="5")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("timed out acquiring exclusive boot lock", proc.stderr)
+        self.assertFalse(self.events.exists(), "launched while exclusive flock held")
+        holder.kill()
+        holder.wait(timeout=30)
+        proc2 = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="5")
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
         self.assertTrue(self.events.exists())
 
     def test_its_own_admitted_exclusive_run_passes(self):
-        self.boot_lock(self.live_foreign_pid())
+        self.hold_exclusive_flock()
         proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="5",
                                 NS_BOOT_ADMITTED="exclusive")
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(parse_record(self.rundir_of(proc) / "launch")["host_exclusive"],
+                         "inherited")
         self.assertTrue(self.events.exists())
 
     def test_exclusive_under_a_shared_admission_is_refused(self):
-        # A shared-admitted boot waiting on an exclusive run that drains its own token
-        # would deadlock until the deadline; refuse at once, as ns-boot-lock.sh does.
         proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="30",
                                 NS_BOOT_ADMITTED="shared")
         self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("SHARED ns-boot-lock admission", proc.stderr)
+        self.assertIn("SHARED", proc.stderr)
         self.assertFalse(self.events.exists())
-        self.assertFalse(self.lock.exists())
-
-    def test_a_dead_ns_boot_lock_owner_does_not_block(self):
-        self.boot_lock(99999999)
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="5")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
-    def test_an_ancestor_owner_does_not_block(self):
-        self.boot_lock(os.getpid())
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="5")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
-    def test_a_live_owner_is_never_stolen(self):
-        self.lock.mkdir(parents=True)
-        (self.lock / "owner_pid").write_text(f"{os.getpid()}\n")
-        (self.lock / "token").write_text("someone-else\n")
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2")
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("timed out", proc.stderr)
-        self.assertFalse(self.events.exists(), "the emulator ran without the lease")
-        self.assertEqual((self.lock / "token").read_text(), "someone-else\n")
-
-    def test_a_dead_owner_is_reclaimed_when_no_emulator_remains(self):
-        self.lock.mkdir(parents=True)
-        (self.lock / "owner_pid").write_text("99999999\n")
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="10")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("reclaiming", proc.stderr)
-        self.assertFalse(self.lock.exists())
-
-    def test_a_dead_owner_is_not_reclaimed_while_an_emulator_still_runs(self):
-        """A SIGKILLed wrapper can leave its emulator running; that lease is not stale."""
-        self.lock.mkdir(parents=True)
-        (self.lock / "owner_pid").write_text("99999999\n")
-        self.foreign_emulator(300)   # must outlive the 2 s drain bound by a wide margin
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2")
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertFalse(self.events.exists())
-        self.assertEqual((self.lock / "owner_pid").read_text(), "99999999\n")
 
     def test_it_waits_for_a_running_emulator_to_exit_before_launching(self):
-        # Synchronize the foreign emulator exit with a release marker so loaded
-        # Contabo CI runners (6 vCPU / 4-job fanout; runs 47324339815, 47377236014)
-        # cannot let the fixture exit before ss-slot-boot.sh enters its drain loop.
         release = self.tmp / "release-foreign"
         foreign = self.foreign_emulator(HANG_S + 60, release=release)
         proc, stderr_path = self._start_waiting_wrapper(
@@ -688,7 +594,7 @@ class ExclusiveLease(DryRunCase):
         stderr = stderr_path.read_text(encoding="utf-8")
         self.assertIsNone(proc.poll(), f"wrapper exited while foreign emulator ran: {stderr}")
         self.assertIsNone(foreign.poll(), "foreign emulator exited prematurely")
-        self.assertTrue(self.lock.exists(), "wrapper should hold host lease while draining")
+        self.assertFalse(self.boot_flock_free(), "wrapper should hold exclusive flock while draining")
         self.assertFalse(self.events.exists(), "stub launched while foreign emulator was alive")
         released_at = int(time.time())
         release.touch()
@@ -699,19 +605,11 @@ class ExclusiveLease(DryRunCase):
         self.assertIn("waiting for running SheepShaver/QEMU processes to exit", stderr)
         self.assertTrue(self.events.exists())
         start = int(self.events.read_text().split()[1])
-        # `date +%s` has 1 s resolution, hence the slack of 1.
         self.assertGreaterEqual(start, released_at - 1,
                                 "the stub launched before the foreign emulator exited")
-        self.assertFalse(self.lock.exists())
+        self.assertTrue(self.boot_flock_free())
 
     def mentions_qemu_waiter(self, seconds: int) -> subprocess.Popen:
-        """A process that is NOT QEMU but whose command line names it.
-
-        Shape of the 2026-11-21 deadlock (#3117 app census attempt 1): another agent's
-        queued `ns-boot-lock.sh ... -- bash -c '<script naming qemu-system-ppc>'`. The old
-        `pgrep -f qemu-system-ppc` drain matched that waiter's argument text, the waiter
-        waited for our lock, and the two exclusive runs blocked each other until timeout.
-        """
         proc = subprocess.Popen(["bash", "-c", f'sleep "$1"; exit 0 # {self.qemu_name} --rig',
                                  "waiter", str(seconds)], start_new_session=True)
         reaper = threading.Thread(target=proc.wait, daemon=True)
@@ -726,8 +624,6 @@ class ExclusiveLease(DryRunCase):
             reaper.join(timeout=HANG_S)
         self.addCleanup(reap)
         deadline = time.monotonic() + HANG_S
-        # Control: the old argument-text rule DOES see this waiter, so the case below is
-        # not vacuous.
         while str(proc.pid) not in subprocess.run(["pgrep", "-f", self.qemu_name],
                                                   capture_output=True, text=True, timeout=60).stdout.split():
             self.assertLess(time.monotonic(), deadline, "waiter fixture never visible")
@@ -741,49 +637,25 @@ class ExclusiveLease(DryRunCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("waiting for running SheepShaver/QEMU processes", proc.stderr)
         self.assertTrue(self.events.exists(), "the stub never launched")
-        self.assertFalse(self.lock.exists())
+        self.assertTrue(self.boot_flock_free())
 
     def test_a_process_whose_executable_is_qemu_blocks_the_drain(self):
         """Not weakened: a real QEMU (by executable name) still holds the drain."""
-        self.mentions_qemu_waiter(300)   # present too: the block must come from the name
+        self.mentions_qemu_waiter(300)
         self.foreign_emulator(300, name=self.qemu_name)
         proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2")
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("timed out waiting for other emulators", proc.stderr)
         self.assertFalse(self.events.exists())
-        self.assertFalse(self.lock.exists(), "a refused run must not keep the host locked")
+        self.assertTrue(self.boot_flock_free(), "a refused run must not keep the host locked")
 
     def test_a_drain_timeout_releases_the_lease(self):
-        self.foreign_emulator(300)   # must outlive the 2 s drain bound by a wide margin
+        self.foreign_emulator(300)
         proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_WAIT_SECONDS="2")
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("timed out waiting for other emulators", proc.stderr)
         self.assertFalse(self.events.exists())
-        self.assertFalse(self.lock.exists(), "a refused run must not keep the host locked")
-
-    def test_a_parents_lease_is_inherited_and_left_in_place(self):
-        self.lock.mkdir(parents=True)
-        (self.lock / "owner_pid").write_text(f"{os.getpid()}\n")
-        token = f"slot-boot-{os.getpid()}-parent-token"
-        (self.lock / "token").write_text(f"{token}\n")
-        proc = self.run_wrapper("--exclusive", NS_HOST_EXCLUSIVE_TOKEN=token)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(parse_record(self.rundir_of(proc) / "launch")["host_exclusive"],
-                         "inherited")
-        self.assertEqual((self.lock / "token").read_text(), f"{token}\n",
-                         "a child must never release its parent's lease")
-
-    def test_release_spares_a_successor_generation(self):
-        """If the lock was replaced under us, releasing it would void another run's claim."""
-        self.binary.write_text(
-            "#!/bin/sh\n"
-            f"echo other > {self.lock}/token\n"
-            f"echo \"start $(date +%s)\" >> {self.events}\n"
-            "echo 'PowerPC CPU emulator by exclusive-lease-test'\n", encoding="utf-8")
-        proc = self.run_wrapper("--exclusive")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(self.lock.is_dir())
-        self.assertEqual((self.lock / "token").read_text(), "other\n")
+        self.assertTrue(self.boot_flock_free(), "a refused run must not keep the host locked")
 
     def test_dry_run_records_the_request_without_acquiring(self):
         rundir = self.tmp / "dry"
@@ -830,7 +702,7 @@ class StrictDirectoryClaims(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}",
                         SCRIPT_DIR=str(SLOT_BOOT.parent),
                         SLOTS_ROOT=str(self.tmp / "slots"),
-                        HOST_EXCLUSIVE_ROOT=str(self.tmp / "hostx"),
+                        BOOT_FLOCK_ROOT=str(self.tmp / "hostx"),
                         NS_HOST_EXCLUSIVE_WAIT_SECONDS="0", NS_HOST_EXCLUSIVE_TOKEN="", NS_BOOT_ADMITTED="",
                         NS_SLOT_TEST_CLAIM_DELAY="")
         # A private boundary harness executes the unmodified production bodies.
@@ -849,11 +721,10 @@ class StrictDirectoryClaims(unittest.TestCase):
                                 'die() { echo "ss-slot-boot: ERROR: $*" >&2; exit 2; }\n'
                                 'log() { echo "$*" >&2; }\n'
                                 'wait_for_host_exclusive() { :; }\n'
-                                'boot_lock_blocks_exclusive() { return 1; }\n'
                                 'host_emulator_running() { return 1; }\n'
                                 'lease_lock_mtime() { printf "0\\n"; }\n'
                                 'SLOT="" SLOTDIR="" LOCKDIR=""\n'
-                                'HOST_EXCLUSIVE_STATE=off HOST_EXCLUSIVE_TOKEN_OWN=""\n'
+                                'HOST_EXCLUSIVE_STATE=off HOST_EXCLUSIVE_HOLDER_PID=""\n'
                                 + '\n'.join(bodies))
 
     def command(self, name, body):
@@ -878,9 +749,6 @@ class StrictDirectoryClaims(unittest.TestCase):
 
     def test_slot_contenders_false_success_cli_cannot_publish_loser(self):
         self.contenders("slot")
-
-    def test_host_contenders_false_success_cli_cannot_publish_loser(self):
-        self.contenders("host")
 
     def contenders(self, kind):
         lock = (self.tmp / "slots/slot0/lock" if kind == "slot" else self.tmp / "hostx/lock")
@@ -927,41 +795,11 @@ class StrictDirectoryClaims(unittest.TestCase):
         for proc in procs:
             proc.communicate(timeout=HANG_S)
 
-    def test_host_loser_cancel_does_not_remove_owner(self):
-        lock = self.tmp / "hostx/lock"
-        lock.mkdir(parents=True)
-        (lock / "owner_pid").write_text(f"{os.getpid()}\n")
-        (lock / "token").write_text("retained-winner\n")
-        before = self.snapshot(lock)
-        waiting = self.tmp / "loser-waiting"
-        self.command("sleep", 'printf "%s\\n" "$PPID" > '+shlex.quote(str(waiting))+'\n'
-                     'exec '+shlex.quote(shutil.which("sleep"))+' "$@"\n')
-        # The receipt is emitted only after the real claim returned contention.
-        # Signal only the exact losing fixture, never a process-name census.
-        proc = subprocess.Popen(["bash", "-c", 'source "$1"; acquire_host_exclusive',
-                                 "claim", str(self.harness)], env=dict(self.env, NS_HOST_EXCLUSIVE_WAIT_SECONDS="30"),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.communicate(timeout=30)))
-        deadline = time.monotonic() + HANG_S
-        while not waiting.exists() or waiting.read_text().strip() != str(proc.pid):
-            self.assertIsNone(proc.poll(), "loser exited before reaching contention wait")
-            self.assertLess(time.monotonic(), deadline, "loser never reached contention wait")
-            time.sleep(0.02)
-        self.assertEqual(waiting.read_text().strip(), str(proc.pid))
-        self.assertIsNone(proc.poll(), "loser did not remain waiting")
-        proc.terminate()
-        stdout, stderr = proc.communicate(timeout=HANG_S)
-        after = self.snapshot(lock)
-        self.retain(dict(kind="cancel", loser=proc.pid, rc=proc.returncode, owners=after, stderr=stderr))
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(after, before)
-
     def test_operational_error_refuses_slot_and_host(self):
         for kind in ("slot", "host"):
             with self.subTest(kind=kind):
                 root = self.tmp / ("slots/slot0" if kind == "slot" else "hostx")
                 root.mkdir(parents=True, exist_ok=True)
-                # Parent setup appears successful, then ENOTDIR at the syscall.
                 self.command("mkdir", 'exit 0\n')
                 root.rmdir()
                 root.write_text("not a directory")
@@ -969,7 +807,6 @@ class StrictDirectoryClaims(unittest.TestCase):
                 proc = self.run_claim(claim+'; echo UNEXPECTED-ADMISSION')
                 self.retain(dict(kind=kind+"-ENOTDIR", rc=proc.returncode, stderr=proc.stderr))
                 self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertIn("cannot", proc.stderr)
                 self.assertNotIn("UNEXPECTED-ADMISSION", proc.stdout)
 
     def test_python_startup_failure_is_not_contention_or_fallback(self):
@@ -986,7 +823,7 @@ class StrictDirectoryClaims(unittest.TestCase):
     def test_missing_python_refuses_without_external_mkdir_fallback(self):
         # Real command lookup fails, while parent creation still works through
         # the adversarial mkdir fixture's absolute interpreter path.
-        for command in ("date", "cat", "sleep", "sed", "head", "tail", "tr"):
+        for command in ("date", "cat", "sleep", "sed", "head", "tail", "tr", "mktemp", "rm"):
             (self.bindir / command).symlink_to(shutil.which(command))
         for claim in ("try_acquire 0", "acquire_host_exclusive"):
             with self.subTest(claim=claim):
@@ -1274,7 +1111,7 @@ class RefusalsStillFire(DryRunCase):
                             expect="no bootable disk configured for this launch")
 
     def test_out_of_range_slot(self):
-        self.assert_refused("--slot", "9", expect="--slot must be 0..7")
+        self.assert_refused("--slot", "16", expect="--slot must be 0..15")
 
     def test_setenv_packing_a_second_assignment(self):
         """#1938: --setenv is one unsplit token, so `A=x B=y` would set A to 'x B=y' and

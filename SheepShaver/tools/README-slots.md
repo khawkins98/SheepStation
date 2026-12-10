@@ -17,8 +17,8 @@ The slot number alone never makes a caller-supplied writable image safe to share
 > `rom_md5` in `<RUNDIR>/launch`, not from its label, and bound every negative by the timeout you
 > actually waited. See [`../../docs/newworld-boot/BOOT-PAIRING-MATRIX.md`](../../docs/newworld-boot/BOOT-PAIRING-MATRIX.md).
 
-> **All eight slots holding leases is NORMAL, and is not a reason to clear them.** A fresh agent
-> arriving cold will find `/tmp/ss-slots/slot0..slot7` populated with leases from wrappers that have
+> **All sixteen slots holding leases is NORMAL, and is not a reason to clear them.** A fresh agent
+> arriving cold will find `/tmp/ss-slots/slot0..slot15` populated with leases from wrappers that have
 > long since exited, plus stray files from other lanes. That is the expected steady state of a shared
 > host, **not** a stuck system:
 > - **`/tmp/ss-slots/` is GLOBAL across every agent and the user.** Identify YOUR runs by
@@ -178,7 +178,7 @@ directly with either template attaches only its ROM and installer CD, not the Fi
 > **`sheep boot --env` is the opposite: ONE `K=V` per flag, never split** — `sheep` and
 > `ss-slot-boot.sh --setenv` refuse (exit 2) a value containing ` NAME=`; pass one flag per variable ([#1938](https://github.com/khawkins98/NewSheep/issues/1938)).
 
-The wrapper acquires one of eight slots, renders run-local prefs/NVRAM/log paths, applies the
+The wrapper acquires one of sixteen slots (`slot0..slot15`), renders run-local prefs/NVRAM/log paths, applies the
 resolved profile and CLI overlays, and records exact process/media ownership in its lease.
 `--unset VAR` removes a resolved default; an explicit CLI `--env` wins over profile values.
 A key assigned more than once (a child profile flipping its parent's gate, or `--env`
@@ -198,134 +198,45 @@ slot, and retains logs under `slotN/runs/<timestamp>.<pid>/`.
 
 ## Parallel outcome-only boots: `ns-boot-lock.sh`
 
-Boot admission has two classes (policy: [HOW-WE-WORK "Boots"](../../docs/dev/HOW-WE-WORK.md#boots)).
-Its shared-token and exclusive-lock claims require Python 3 and use `os.mkdir`: only
-the process that creates the directory may publish an owner and run the command.
-An existing directory waits; other creation errors, a missing/broken Python, or an
-owner-publication failure refuse admission with exit 2. Only the creator registers
-cleanup, so a publication failure removes its own claim before exiting.
-
-Command-line `mkdir` success is insufficient on uutils coreutils 0.10.0: two concurrent
-non-recursive calls can both return success for one directory ([#2356](https://github.com/khawkins98/NewSheep/issues/2356)). This repair
-covers `ns-boot-lock.sh`; other clients, including `ss-slot-boot.sh`'s slot and host-lease
-claims, were made strict separately in [#2370](https://github.com/khawkins98/NewSheep/issues/2370).
-The reclaim grace periods and inherited-admission rules below remain in force; this
-does not add generation identity or protect against external directory replacement.
+Boot admission has two classes on one FIFO-fair, `#3021`-hardened kernel `flock` pool at
+`/tmp/ns-boot-flock` (`SheepShaver/tools/ns_flock.py`; policy:
+[HOW-WE-WORK "Boots"](../../docs/dev/HOW-WE-WORK.md#boots)). Kernel `flock` releases immediately
+when a holder exits or is SIGKILLed, so there are no stale boot locks or reclaim grace windows.
+A read-only check on legacy `/tmp/ns-boot-lock/owner` keeps mixed checkouts safe during cutover.
 
 ```sh
-# Outcome-only (clean=0): up to NS_BOOT_SHARED_MAX (default 3) at once. No --exclusive.
-SheepShaver/tools/ns-boot-lock.sh shared --purpose "#NNNN smoke" -- \
+# Outcome-only (clean=0): up to NS_BOOT_SHARED_MAX (default 6) at once. No --exclusive.
+SheepShaver/tools/ns-host-lease shared --purpose "#NNNN smoke" -- \
     SheepShaver/tools/sheep boot --profile newworld-native-product-v0228 --optical <iso-922 path> \
         --timeout 180 --label my-run
 
 # Timing, measurement (clean=1) or convergence: the host to yourself. Count-based work
 # comparisons (blocks, bridged classes, instructions retired) stay on `shared`: see HOW-WE-WORK "Boots".
-SheepShaver/tools/ns-boot-lock.sh exclusive --purpose "#NNNN timing pair" --measurement -- <launch>
+SheepShaver/tools/ns-host-lease exclusive --purpose "#NNNN timing pair" -- <launch>
 
-SheepShaver/tools/ns-boot-lock.sh status     # who holds what
+# Interactive macOS GUI WebView focus (independent of headless boots and builds):
+SheepShaver/tools/ns-host-lease gui --purpose "webview tour" -- <command>
+
+SheepShaver/tools/ns-host-lease status     # boot pool, gate lock, and gui focus lock
 ```
 
-- **`shared`** takes a token under `/tmp/ns-boot-shared/tokenK`. It waits while `/tmp/ns-boot-lock` or
-  the machine-wide lease `/tmp/ss-host-exclusive/lock` exists, and steps aside if either appears
-  just as it wins a token.
-- **`exclusive`** waits for the machine-wide lease, takes `/tmp/ns-boot-lock` with the usual owner
-  file, then waits for every live shared token to drain. If the machine-wide lease appears during
-  the drain (a `ss-slot-boot.sh --exclusive` boot), it releases `/tmp/ns-boot-lock` and queues again.
-  Once it is past the drain, a later `ss-slot-boot.sh --exclusive` waits for it in turn.
+- **`shared`** takes `LOCK_SH` on `/tmp/ns-boot-flock/lock` plus one of `NS_BOOT_SHARED_MAX`
+  (default **6**) per-slot flocks under `/tmp/ns-boot-flock/shared/slot.K`.
+- **`exclusive`** takes `LOCK_EX` on `/tmp/ns-boot-flock/lock` via the same FIFO queue
+  (`/tmp/ns-boot-flock/queue/`), draining running shared holders without starvation. `ss-slot-boot.sh --exclusive`
+  and `HostExclusiveLease` use this same pool (replacing the legacy `/tmp/ss-host-exclusive/lock`
+  `mkdir` layer and `ns_lease_reclaim.py`).
 - Admission passes through to a child only when the parent's is at least as strong:
-  `NS_BOOT_ADMITTED` holds the parent's mode, and an `exclusive` request under a `shared` parent
-  exits 2 rather than running beside other shared boots.
-- Both wrap the command and release on any exit. Stale tokens follow the reclaim rules below: a live
-  PID is never reclaimed, a dead PID after the 60 s re-check, and every reclaim is appended to
-  `/tmp/ns-boot-lock.reclaims`. The post-grace re-check and the removal (and the `dead-since`
-  record) run while holding a `flock` on the dead directory itself, so two waiters that judged the
-  same dead token cannot both reclaim it. Before this, the second one's removal could delete the
-  first one's new live token, and both boots ran (CI run 43671200460, cap 1, two payloads at once;
-  the CLI/gate path had the window since [#2216](https://github.com/khawkins98/NewSheep/issues/2216)). A waiter that finds the lock busy re-checks on
-  its next pass. No lock file is created, and a token path that is a symlink, fifo or plain file
-  is never followed or reclaimed. A holder's exit removes its token only while the owner record
-  still names it. Across accounts this fails closed: a dead token that this account cannot open
-  (mode without read), or one that another account is reclaiming right now, is not reclaimed by
-  this account, the same limit as another account's dead token in the sticky root.
-- **Everything under the lock roots is untrusted input
-  ([#3021](https://github.com/khawkins98/NewSheep/issues/3021)).** The roots are shared `/tmp`
-  paths, so another account on the Mac can plant a symlink, fifo, hard link or directory there,
-  or write any text into an owner file it creates. `ns-boot-lock.sh`, `ns-host-lease` and the
-  slot wrapper therefore:
-  - open every file under a root without following a symlink or blocking on a fifo, and append
-    only to a regular single-link file (a planted path is refused, never followed);
-  - create files with `O_EXCL` inside a directory opened by fd, and set modes with `fchmod`,
-    never by path;
-  - treat recorded text (owner files, purposes, `dead-since`, pids) as data: control
-    characters become `?`, reads are bounded (4 KiB), a reclaim-log line is one line of at most
-    1 KiB, and numbers are matched by strict patterns before any arithmetic.
-
-  A shared root (`/tmp/ns-boot-shared`, the gate lock root) must be a real directory owned by
-  this account or root, or another account's directory in the shared sticky shape (1777).
-  Boot admission retains descriptors for the accepted roots through its wait and cleanup;
-  later token mutations are relative to those descriptors. Root replacement refuses new
-  admission. Configured ancestors must be owned by this account or root, with no group/other
-  writes unless protected by a trusted owner's sticky bit; trusted system aliases such as
-  macOS `/tmp` are resolved within that traversal. Unsupported ancestry is refused rather
-  than relocating the host-wide pool. An unavailable/unsafe audit parent drops audit output.
-
-  Recursive cleanup walks only its already-open token and child descriptors while holding the
-  token's flock. It never traverses a replacement entry, and no external remover outlives the
-  helper. An already-pending syscall can finish after helper death, and a final `rmdir` race
-  can remove an empty replacement; neither grants recursive authority over that replacement.
-  A foreign root owner can still deny service by filling, renaming or replacing its entries.
-  These controls do not enforce the cap against a malicious account ignoring the protocol.
-  Shared free claims validate the root, create the directory and publish the owner in one
-  helper; final exact-claim validation still precedes the admitted receipt. Creation and Bash
-  registration are not atomic: cancellation or a crash in that transfer can leave a closed,
-  unpublished or dead-wrapper claim for normal recovery. A deliberately blocked foreground
-  helper can defer the wrapper's signal trap until it returns. Unknown helper replies grant
-  no cleanup authority; recovery never infers ownership from a PID or nonce alone.
-
-  The slot root (`/tmp/ss-slots`) must be this account's directory under trusted ancestors,
-  with group/other write bits already closed. An existing writable root is refused unchanged:
-  closing its mode cannot validate children planted earlier. Set `NS_SLOTS_ROOT` to a new
-  private directory under a trusted parent; do not recursively repair or delete existing live
-  state. Secure existing roots and leases remain usable. A root-mode check does not authenticate
-  the history of imported contents or state previously exposed by another tool.
-- **The machine-wide lease is reclaimed under the same kind of lock
-  ([#3022](https://github.com/khawkins98/NewSheep/issues/3022)).** Stale removal of
-  `/tmp/ss-host-exclusive/lock` (`ns-boot-lock.sh`, `ss-slot-boot.sh`, `run_newworld.py`) and the
-  golden-path gate's orphan release of the boot lock now go through `ns_lease_reclaim.py`. It
-  re-judges the owner (a dead `owner_pid`; or an empty lock at least 5 s old; and no
-  emulator running) and removes the lease while holding a `flock` on the lease directory itself.
-  Two waiters can therefore no longer both remove one dead lease, the second one taking the next
-  owner's live lease with it. A liveness probe that gets EPERM (another account's live process)
-  now reads the owner as alive in every caller, and an unreadable, nonregular or invalid owner record is kept.
-  Ownerless recovery uses an empty-directory removal so a late owner publication preserves
-  the claim. Owner cleanup checks the lease's PID and token. Mixed checkouts still have the original
-  race whenever an older non-locking remover participates.
-
-- A hand-rolled strict directory claim for `/tmp/ns-boot-lock` does not drain shared boots.
-- **SheepStation's boots wait at most 60 s, visibly ([#2979](https://github.com/khawkins98/NewSheep/issues/2979)).**
-  The app passes `sheep boot --admission-wait 60`, which becomes `ns-host-lease shared --wait 60
-  --refuse-rc 76 --status-lines`. `--status-lines` adds one machine-readable line per state change
-  on stderr (`[BOOT-ADMISSION] state=waiting reason=shared-cap|exclusive|stale bound_s=N max=N`,
-  `state=admitted waited_s=N`, `state=timeout reason=... waited_s=N bound_s=N`) beside the usual
-  human lines, and a timeout exits 76. The app shows the reason and a Cancel button while waiting,
-  and "did not start" when the wait runs out. Without the flag nothing changes: `sheep boot`, the
-  slot wrapper, gates and e2e runners keep the `NS_HOST_WAIT` (7200 s) wait and their messages.
-  Inside an existing admission (the golden journey) the boot passes straight through and prints
-  `state=admitted waited_s=0 via=parent`. A shared token is held for a Mac's whole run, so a
-  fourth app Mac waits for one of three to shut down, not just to finish starting. The roots are
-  machine-wide: other accounts' boots count toward the cap, and a dead holder's token in
-  `/tmp/ns-boot-shared` can be reclaimed only by its own account (the directory is sticky, 1777).
-  With `--status-lines` the shared waiter takes a free slot before touching any dead token, so a
-  crashed Mac's token costs nothing while another slot is free. Only when every slot is held does
-  it try to reclaim a dead one. The grace that proves the holder dead counts from when that token
-  was first seen dead, recorded as `dead-since` (an epoch and the owner file's checksum, written
-  atomically) inside the token directory. A start that cannot finish the grace inside its bound
-  waits out the bound and leaves the token; the next start (Retry) finishes the grace rather than
-  restarting it. A changed owner ignores the record, a live pid is never reclaimed, and the record
-  is removed with the token. A dead token this run failed to remove is not retried in the same run.
-  The deadline is checked per token, so a timeout lands within the bound plus one poll step, and
-  the reported reason is exclusive > stale > shared-cap. A `state=timeout` line is always
-  preceded by a `state=waiting` line. Without `--status-lines` the CLI path is unchanged.
+  `NS_BOOT_ADMITTED` holds the parent's mode (`shared` or `exclusive`), and an `exclusive` request
+  under a `shared` parent exits 2 rather than deadlocking.
+- **End-user SheepStation app boots are uncapped ([#39](https://github.com/khawkins98/SheepStation/issues/39)).**
+  The packaged app sets `NS_SHEEP_BOOT_NO_TOKEN=1` on every Mac launch so end-user Macs never
+  queue behind development gates or hit a dev-host token cap.
+- **Everything under the lock roots is untrusted input ([#3021](https://github.com/khawkins98/NewSheep/issues/3021)).**
+  `ns_flock.py` walks ancestor directories with `O_NOFOLLOW | O_DIRECTORY`, verifies root
+  ownership/sticky bits, opens lock/ticket/metadata files with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
+  (refusing symlinks, FIFOs, and hard links), validates `slot` roots via `check-slots-root`, and
+  sanitizes recorded metadata.
 
 ## Whole-host timing lease
 
@@ -359,7 +270,8 @@ e2e/.venv/bin/python e2e/run_newworld.py --runs 3 \
     --ab-pref fastappletalk --ab-kind timing --host-exclusive
 ```
 
-The runner creates `/tmp/ss-host-exclusive/lock`, waits for existing SheepShaver
+The runner acquires an exclusive lock on `/tmp/ns-boot-flock` (`NS_BOOT_FLOCK_ROOT`,
+replacing the retired `/tmp/ss-host-exclusive/lock`), waits for existing SheepShaver
 and QEMU processes to drain, then requires a continuous quiet CPU window before
 starting. Its token lets only the batch's descendants pass; other updated
 `ss-slot-boot.sh` launchers queue before taking a slot. The runner samples unrelated
@@ -568,14 +480,12 @@ Assistant or any other dialog in front is not measured. No profile opts in.
 For an ordinary diagnostic arm that must not share the machine (a load- or
 timing-sensitive stall such as [#1608](https://github.com/khawkins98/NewSheep/issues/1608)), pass `--exclusive` to `ss-slot-boot.sh`
 (through `sheep boot ... -- --exclusive`, or `ss-visual-capture.py --boot-arg=--exclusive`).
-The wrapper takes the same `/tmp/ss-host-exclusive/lock`, writes its own PID and a
-token, waits for running SheepShaver/QEMU processes to exit, launches, and releases
-the lock when the run ends, including on timeout, refusal or interrupt. Other
-updated launchers queue behind it. A lock whose owner PID is dead is reclaimed only
-when no emulator remains, and release removes only the lock generation carrying
-this wrapper's token. `ns-boot-lock.sh` applies the same reclaim rule while it waits
-on this lease (logged as `state=HOSTX-DEAD-OWNER` in `/tmp/ns-boot-lock.reclaims`).
-Before [#2307](https://github.com/khawkins98/NewSheep/issues/2307) it only waited, so a leaked lease stalled every admitted boot. `host_exclusive=acquired|inherited|off|dry-run-not-acquired`
+The wrapper acquires an exclusive kernel `flock(2)` on `/tmp/ns-boot-flock` via
+`ns_flock.py` (replacing the retired `/tmp/ss-host-exclusive/lock` `mkdir` layer),
+waits for running SheepShaver/QEMU processes to exit, launches, and releases
+the lock when the run ends (including on timeout, refusal, interrupt, or crash —
+the kernel closes the lock FD automatically with no dead-PID reclaim window).
+Other updated launchers queue behind it. `host_exclusive=acquired|inherited|off|dry-run-not-acquired`
 lands in `launch` and the lease. `NS_HOST_EXCLUSIVE_WAIT_SECONDS` (default `NS_HOST_WAIT`, 7200 s)
 bounds acquisition and drain together.
 
@@ -627,9 +537,9 @@ host-wide exclusion acceptance was measured by its private-root unit tests.
 A no-guest unit test that runs `ss-slot-boot.sh` against a fake emulator arbitrates
 nothing on this machine, so it must never join the queue for it. Setting only
 `NS_SLOTS_ROOT` is the trap: the per-slot lock moves into the fixture, but the
-wrapper still waits on the real `/tmp/ss-host-exclusive/lock`, so another agent's
+wrapper still waits on the real `/tmp/ns-boot-flock`, so another agent's
 `--exclusive` boot stalls the test for up to `NS_HOST_EXCLUSIVE_WAIT_SECONDS`
-(1800s by default). Six cases did exactly that, and the observer tier scored the
+(7200s by default). Six cases did exactly that, and the observer tier scored the
 stall as a code failure -- one of them as a bare `0 != 1`, indistinguishable after
 the fact from a regression.
 
@@ -639,7 +549,8 @@ inherited parent token cannot pull the test back onto the host lease:
 ```python
 env = {**os.environ,
        "NS_SLOTS_ROOT": str(tmp / "slots"),
-       "NS_HOST_EXCLUSIVE_ROOT": str(tmp / "host-exclusive"),
+       "NS_BOOT_FLOCK_ROOT": str(tmp / "boot-flock"),
+       "NS_HOST_EXCLUSIVE_ROOT": str(tmp / "boot-flock"),
        "NS_HOST_EXCLUSIVE_TOKEN": ""}
 ```
 
@@ -773,55 +684,13 @@ boots and pre-registered outcome-only matrices
 ([HOW-WE-WORK](../../docs/dev/HOW-WE-WORK.md#boots)). Other runners with a clean cell should write the same key.
 Today only `ns-load-ab` does.
 
-**Who waits.** [`ns-measurement-lease.sh`](ns-measurement-lease.sh) `check` exits 0 when clear
-and 3 when a measurement is held. `wait` polls every `NS_MEASUREMENT_POLL` s (default 15) for up
-to `NS_MEASUREMENT_WAIT` s (default 3600) and exits 3 if the lease is still held at that bound.
-It is called by:
-
-- `tools/gates.sh`, before **every** gate of every tier except `docs`. A gate that is still held
-  at the bound is reported as `GATE <name>: UNMEASURED (scored measurement lease held ...; gate
-  NOT RUN ...)`. It is not reported as FAIL.
-- `make build-ss` and `make test-jit` (the `measurement-lease-wait` prerequisite, listed first).
-- **Any `make` in `SheepShaver/src/Unix`** ([#2064](https://github.com/khawkins98/NewSheep/issues/2064)): `make -C SheepShaver/src/Unix`,
-  `cd src/Unix && make -j8`, `taskpolicy -b make ...`, and every SheepShaver target that recurses
-  into it. `Makefile.in` includes [`ns-measurement-lease.mk`](../src/Unix/ns-measurement-lease.mk),
-  which waits at parse time, so under `-j` no object starts compiling before the wait ends. It
-  prints nothing on a clear host (`wait --quiet`). Still held at the bound, the build stops with
-  `measurement lease: not building (helper exit 3 ...)` and compiles nothing. It skips `-n`,
-  `clean`/`distclean`/`depend`/`dep`/`uninstall`, and sub-makes below one that already waited
-  (`NS_MEASUREMENT_LEASE_WAITED`).
-- `src/Unix/autogen.sh` ([#2064](https://github.com/khawkins98/NewSheep/issues/2064)), before it runs any generator or `configure`.
-- SheepStation's `pnpm dev`, `build`, `test`, `typecheck`, `vite:dev`, and `vite:build`,
-  plus the direct
-  `test/webview/build-ui-test.sh` and `test/private-storage.sh` build/test scripts ([#2340](https://github.com/khawkins98/NewSheep/issues/2340)).
-  [`measurement-command.sh`](../../SheepStation/tools/measurement-command.sh) waits before
-  starting Tauri, Cargo or the frontend compiler, preserving arguments, environment and exit
-  status. `build:ui-test`, `build:ui-test:app`, `test:private-storage`, `check` and the default
-  `test:webview` build reach these same entrypoints. GUI-only drivers and `test:webview --no-build`
-  do not compile. `product-smoke` already waits through `tools/gates.sh`; no extra gate hold is
-  added. The private-lease fixture runs with `pnpm test:measurement-lease` (also in `pnpm check`),
-  without starting a real compiler, guest or host-wide measurement.
-
-**Not held:** `./configure` typed by hand, `make -C SheepShaver/src/machine`, tool unit-test
-compiles, arbitrary hand-typed `cargo`/`pnpm exec tauri` commands,
-`SheepShaver/Makefile` targets that do not reach `build-ss`, and any older checkout. For
-those, run `bash SheepShaver/tools/ns-measurement-lease.sh wait --who "<what>"` first. The hold is
-checked once, when the build starts. A measurement that starts during a long build is not
-protected from the rest of it; this once-at-start admission cannot halt an already-running
-compiler or the later rebuilds of an admitted long-lived `pnpm dev` session.
-
-**Override:** `NS_GATES_IGNORE_MEASUREMENT=1` proceeds anyway, with a banner on stderr naming
-the held lease. Anything built under the override may contaminate that measurement. When a lease
-**is** held, the helper also writes a **receipt**. It prints one line on stderr and appends the same
-line to `/tmp/ns-measurement-lease.receipts` (`NS_MEASUREMENT_RECEIPTS`):
-
-```
-[MEASUREMENT-LEASE] RECEIPT ts=<epoch> who=make all in <dir> (make pid N) caller_pid=<pid> user=<login> cwd=<dir> lease=[MEASUREMENT-LEASE] HELD source=... purpose=...
-```
-
-A lease owner attributes a `VOID-CONTAMINATED` arm by matching `ts=` against the arm's window.
-No receipt is written when no lease is held. `ns-load-ab` does not read the file yet: the census
-voids the arm on its own, and the receipt says whose build it was. Tell the owner anyway.
+**Status (retired in [#39](https://github.com/khawkins98/SheepStation/issues/39)).** The separate
+build/gate measurement hold (`ns-measurement-lease.sh`, `src/Unix/ns-measurement-lease.mk`,
+`SheepStation/tools/measurement-command.sh`, and `ns-host-lease gate-hold`) was retired in `#39`.
+Timing-scored `clean=1` benchmarks now serialize emulators through `ns-host-lease exclusive`
+(`/tmp/ns-boot-flock`) and detect foreign compiles via `ns-load-ab`'s compiler census
+(`VOID-CONTAMINATED` on overlap). Historical context from `#1938`/`#2064`/`#2340` is kept in git
+history; callers no longer need to wrap builds or tests in a measurement-lease wait.
 
 **Which checks need clean cells.** The hold protects a check only when a compile could change its
 score:
@@ -879,8 +748,10 @@ has two classes on one `flock` file:
 
 | Class | Tiers | Concurrency |
 | --- | --- | --- |
-| shared | `tools`, `observer*`, `inner`, `task`, `task-observer` (build, unit tests, lint) | up to `NS_GATES_SHARED_MAX` runs (default **2**), via `LOCK_SH` plus one of N slot flocks in `shared/` |
-| exclusive | `golden`, `product-smoke`, `nvram`, `full`, `full-observer`, and any unclassified tier (boot or GUI) | alone (`LOCK_EX`); waits for every shared holder |
+| lock-free | `docs`, `observer-fast`, `host-cpp`, `tools`, `golden` | no `/tmp/ns-gates-lock` (`golden` uses `/tmp/ns-boot-flock` shared + `/tmp/ns-gui-lock` per WebView stage) |
+| shared | `e2e-offline`, `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`, `product-smoke` offline | up to `NS_GATES_SHARED_MAX` runs (default **3**), via `LOCK_SH` plus per-slot flocks in `shared/` (`BUILD_JOBS=6`, `NS_E2E_PYTEST_JOBS=4`) |
+| gui-focus | `product-smoke` tour, `full*` tour, `run_golden_path.py` WebView stages | serialized on `/tmp/ns-gui-lock` (`ns-host-lease gui`), independent of headless builds and boots |
+| exclusive | `NS_GATES_LOCK_MODE=exclusive` or unclassified tier | alone (`LOCK_EX`); waits for every shared holder |
 
 Both classes share one arrival-order queue ([#2179](https://github.com/khawkins98/NewSheep/issues/2179)), so a waiting exclusive run is never overtaken
 by later shared arrivals. A `gates.sh` from before the shared class takes `LOCK_EX` on the same file
@@ -1420,7 +1291,7 @@ Copied evidence rigs in the dumps root (`NS_DUMPS_DIR`) do exactly this; do not 
   user's prefs/disks. Slot boots always use generated per-run prefs, but a path supplied through
   `NS_M18_ATA_IMAGE` is still shared unless the caller requests `--clone-ata` or provides a private
   copy.
-- **VNC port allocation**: slot N owns port **5900+N** (slot0→5900 … slot7→5907).
+- **VNC port allocation**: slot N owns port **5900+N** (slot0→5900 … slot15→5915).
   The wrapper enforces this automatically: if a template enables `vncserver true`, the
   `vncport` line is rewritten to the slot's port. The user's interactive config keeps
   5999. A plain diagnostic boot whose prefs do not enable `vncserver` uses no VNC port at all

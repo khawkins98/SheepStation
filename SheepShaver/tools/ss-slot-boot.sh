@@ -1,7 +1,7 @@
 #!/bin/bash
 # ss-slot-boot.sh — parallel-boot slot protocol wrapper for SheepShaver diagnostic boots.
 #
-# Acquires a slot under /tmp/ss-slots/slotN (N=0..7) with an atomic mkdir lock + a
+# Acquires a slot under /tmp/ss-slots/slotN (N=0..15) with an atomic mkdir lock + a
 # lease file, generates per-slot prefs from a template, runs an isolated diagnostic
 # boot with a SIGTERM timeout (so NS_TERM_DUMP atexit dumps fire), records the exit
 # status in the lease, and releases the slot. Never touches other slots' processes.
@@ -73,7 +73,7 @@
 #   --ata-identity ID  Canonical identity of a disposable ATA copy's source. `sheep boot`
 #                      supplies this for managed assets/media so BOOT-SIG compares the input,
 #                      not a random per-run temporary path. Direct callers normally omit it.
-#   --slot N           Request a specific slot (default: first free of 0..7)
+#   --slot N           Request a specific slot (default: first free of 0..15)
 #   --binary PATH      Emulator binary (default: <repo>/SheepShaver/src/Unix/SheepShaver,
 #                      or $NS_SLOT_BINARY)
 #   --chrp-transition-pre-identity FILE --chrp-transition-elf FILE
@@ -241,8 +241,8 @@
 set -euo pipefail
 
 SLOTS_ROOT="${NS_SLOTS_ROOT:-/tmp/ss-slots}"
-HOST_EXCLUSIVE_ROOT="${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ss-host-exclusive}"
-MAX_SLOT=7
+BOOT_FLOCK_ROOT="${NS_BOOT_FLOCK_ROOT:-${NS_BOOT_SHARED_ROOT:-${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ns-boot-flock}}}"
+MAX_SLOT=15
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_BINARY="${NS_SLOT_BINARY:-$SCRIPT_DIR/../src/Unix/SheepShaver}"
 
@@ -301,7 +301,7 @@ ATA_CANONICAL_IDENTITY=""
 EXCLUSIVE=0               # --exclusive: acquire the machine-wide lease for this run
 TEST_BOOT=0               # --test-boot: harness launch; defaults host clipboard sharing off (#3741)
 HOST_EXCLUSIVE_STATE="off"  # recorded in lease/launch: off|acquired|inherited|dry-run-not-acquired
-HOST_EXCLUSIVE_TOKEN_OWN=""  # token this wrapper wrote; release only a lock carrying it
+HOST_EXCLUSIVE_HOLDER_PID=""  # background ns_flock.py hold-for-parent pid when acquired
 
 # Print the whole header comment block (everything up to the `set -euo pipefail` line)
 # rather than a hardcoded line range: a fixed `sed -n '2,69p'` silently truncated --help
@@ -979,7 +979,7 @@ fi
 # The admission helper validates trusted ancestors and creates only a missing private root.
 # Secure existing roots are accepted; this does not authenticate previously imported contents.
 secure_slots_root() {
-    "$SCRIPT_DIR/ns-boot-lock.sh" __slots "$1" >/dev/null 2>&1
+    python3 "$SCRIPT_DIR/ns_flock.py" check-slots-root "$1" >/dev/null 2>&1
 }
 if [[ $DRY_RUN -ne 1 ]] && ! secure_slots_root "$SLOTS_ROOT"; then
     die "refusing slot root $SLOTS_ROOT: use a new private directory under trusted ancestors via NS_SLOTS_ROOT; existing state was not changed"
@@ -1004,221 +1004,136 @@ lease_lock_mtime() { # $1 = lock directory
     return 1
 }
 
-# A timing batch may reserve the whole machine, not merely one emulator slot.
-# Per-slot locking deliberately permits parallel research, which is useful for
-# diagnostics but invalidates practical wall-time comparisons.  The batch
-# parent creates this marker before draining existing emulators and passes its
-# opaque token to its own children.  Everyone else waits, so a six-run A/B does
-# not repeatedly lose the host between arms.  A dead owner is reclaimed only
-# when no SheepShaver/QEMU remains; never infer staleness from age alone.
-wait_for_host_exclusive() {
-    local lock="$HOST_EXCLUSIVE_ROOT/lock"
-    local announced=0 deadline now owner token
-    deadline=$(( $(date +%s) + ${NS_HOST_EXCLUSIVE_WAIT_SECONDS:-${NS_HOST_WAIT:-7200}} ))
-    while [[ -d "$lock" ]]; do
-        if [[ -n "${NS_HOST_EXCLUSIVE_TOKEN:-}" ]]; then
-            token="$(python3 "$SCRIPT_DIR/ns_lease_reclaim.py" read "$lock" token)" ||
-                die "cannot read the machine-wide benchmark lease token"
-            [[ "$token" == "$NS_HOST_EXCLUSIVE_TOKEN" ]] && return 0
-        fi
-        # Recheck liveness and remove under the same flock as the other waiters.
-        # The helper also distinguishes a missing owner from an unreadable owner.
-        if owner="$(python3 "$SCRIPT_DIR/ns_lease_reclaim.py" hostx "$lock")"; then
-            log "stale machine-wide benchmark lease (owner=${owner:-missing}) and no emulator remains — reclaiming"
-            continue
-        fi
-        if [[ $announced -eq 0 ]]; then
-            owner="$(python3 "$SCRIPT_DIR/ns_lease_reclaim.py" read "$lock" owner_pid)" ||
-                die "cannot inspect the machine-wide benchmark lease"
-            [[ "$owner" =~ ^[1-9][0-9]*$ ]] || owner=unknown
-            log "machine-wide benchmark lease is active (owner=$owner) — waiting"
-            announced=1
-        fi
-        now=$(date +%s)
-        [[ $now -lt $deadline ]] || die "timed out waiting for machine-wide benchmark lease"
-        sleep 1
-    done
-}
-
-# SKIPPED under --dry-run: this lease arbitrates access to the MACHINE for a running
-# emulator. Nothing runs here, so blocking for up to NS_HOST_EXCLUSIVE_WAIT_SECONDS (30 min
-# by default) to write a 2 KB text record would be the exact shared-host cost --dry-run
-# exists to remove — and it protects no measurement, because a dry run produces none.
-# A foreign emulator is any SheepShaver or QEMU PPC process on the host. Both
-# names are overridable ONLY so the unit tests can run on a shared host where
-# real boots are live; production never sets them.
-# Both checks match the EXECUTABLE NAME (`pgrep -x`: the basename of argv[0] on macOS,
-# the kernel comm on Linux, whole-name anchored ERE), never the argument text. WHY: the
-# QEMU check used to be `pgrep -f qemu-system-ppc`, which also matched any process whose
-# command line merely MENTIONED qemu -- e.g. another agent's queued `ns-boot-lock.sh ...
-# -- bash -c '... qemu-system-ppc ...'` waiter. Two exclusive waiters then deadlocked:
-# this drain waited for that waiter, which waited for our lock (2026-11-21, #3117 app
-# census attempt 1). Plain terms: a script that only talks about QEMU is not QEMU.
-# The default `qemu-system-ppc.*` still blocks every real qemu-system-ppc/-ppc64 or
-# suffixed build however it is invoked (full path, symlink, exec from a wrapper), the
-# same rule as run_newworld.py _is_emulator_process(). It does not see a QEMU renamed
-# to something else, and a truncated Linux comm (15 chars) still begins qemu-system-ppc.
-# NS_HOST_EXCLUSIVE_PGREP_QEMU overrides the name pattern, like _NAME (meant for tests).
-# It is a pgrep -x NAME pattern now, not -f argv text: an old '^[^ ]*qemu-system-ppc'
-# workaround matches only the exact name and would miss qemu-system-ppc64.
+# Machine-wide exclusive admission (#39): unified onto /tmp/ns-boot-flock via ns_flock.py.
+# Replaces the legacy mkdir /tmp/ss-host-exclusive/lock + ns_lease_reclaim.py layer.
 host_emulator_running() {
     pgrep -x "${NS_HOST_EXCLUSIVE_PGREP_NAME:-SheepShaver}" >/dev/null 2>&1 ||
         pgrep -x "${NS_HOST_EXCLUSIVE_PGREP_QEMU:-qemu-system-ppc.*}" >/dev/null 2>&1
 }
 
-# Release ONLY the lock generation this wrapper created: the owner PID and the
-# token must both still be ours. A stale reclaim by another launcher followed by
-# its own acquisition leaves a lock with a different owner, and deleting that
-# would silently void someone else's exclusivity.
 release_host_exclusive() {
-    [[ "$HOST_EXCLUSIVE_STATE" == "acquired" && -n "$HOST_EXCLUSIVE_TOKEN_OWN" ]] || return 0
-    local lock="$HOST_EXCLUSIVE_ROOT/lock"
-    python3 "$SCRIPT_DIR/ns_lease_reclaim.py" release-owned "$lock" "$$" \
-        "$HOST_EXCLUSIVE_TOKEN_OWN" || true
-    HOST_EXCLUSIVE_STATE="released"
+    if [[ -n "${HOST_EXCLUSIVE_STFILE:-}" ]]; then
+        rm -f "$HOST_EXCLUSIVE_STFILE" 2>/dev/null || true
+        HOST_EXCLUSIVE_STFILE=""
+    fi
+    if [[ -n "${HOST_EXCLUSIVE_HOLDER_PID:-}" ]]; then
+        kill -TERM "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || true
+        wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || true
+        HOST_EXCLUSIVE_HOLDER_PID=""
+        if [[ "$HOST_EXCLUSIVE_STATE" == "acquired" ]]; then
+            HOST_EXCLUSIVE_STATE="released"
+        fi
+    fi
 }
 
-# --exclusive (#1608 follow-up). Agents improvised `mkdir /tmp/ns-boot-lock` because
-# the lease above could only be WAITED on by a slot launcher, never taken, so an
-# ordinary diagnostic arm had no way to say "nothing else runs while I measure".
-# This takes the SAME lease the Python batch owner uses (mkdir as the cross-language
-# atomic claim, then owner_pid + token), so neither side needs to know which
-# language holds it. Order matters: claim first, THEN drain, so a launcher arriving
-# during the drain queues behind us instead of racing in.
-#
-# What it does NOT establish: CPU quiet. Unlike run_newworld.py it does not sample
-# unrelated load, and it cannot stop a launcher that does not honour the lease; a
-# timing claim still needs the batch runner's evidence. It serialises cooperating
-# emulator launches, nothing more.
-host_exclusive_owner_is_ancestor() {  # $1 = live numeric owner PID
-    local owner="$1" cursor="$$" parent
-    while [[ "$cursor" =~ ^[1-9][0-9]*$ ]]; do
-        [[ "$cursor" == "$owner" ]] && return 0
-        parent="$(ps -o ppid= -p "$cursor" 2>/dev/null | tr -d '[:space:]')"
-        [[ "$parent" != "$cursor" ]] || return 1
-        cursor="$parent"
+wait_for_host_exclusive() {
+    # If already admitted by an ancestor (ns-boot-lock/ns-host-lease/HostExclusiveLease)
+    # or explicitly unqueued (end-user SheepStation app), nothing to wait on here.
+    [[ -n "${NS_BOOT_ADMITTED:-}" || "${NS_SHEEP_BOOT_NO_TOKEN:-0}" == "1" ]] && return 0
+    # #3696: recognize a kernel-verified live ancestor holder even if NS_BOOT_ADMITTED was stripped.
+    local anc
+    anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+    if [[ "$anc" == "exclusive" || "$anc" == "shared" ]]; then
+        export NS_BOOT_ADMITTED="$anc"
+        return 0
+    fi
+    local wait_s="${NS_HOST_EXCLUSIVE_WAIT_SECONDS:-${NS_HOST_WAIT:-7200}}"
+    local legacy_root=""
+    if [[ -n "${NS_BOOT_LOCK_ROOT:-}" ]]; then
+        legacy_root="$NS_BOOT_LOCK_ROOT"
+    elif [[ "$BOOT_FLOCK_ROOT" == "/tmp/ns-boot-flock" ]]; then
+        legacy_root="/tmp/ns-boot-lock"
+    fi
+    local stfile
+    stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-wait.XXXXXX")" || die "mktemp failed"
+    HOST_EXCLUSIVE_STFILE="$stfile"
+    trap 'release_host_exclusive' EXIT
+    trap 'release_host_exclusive; exit 130' INT TERM
+    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+        --root "$BOOT_FLOCK_ROOT" --mode shared --cap "${NS_BOOT_SHARED_MAX:-6}" \
+        --parent-pid "$$" --status-file "$stfile" \
+        --legacy-boot-root "$legacy_root" \
+        --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s" &
+    HOST_EXCLUSIVE_HOLDER_PID=$!
+    while :; do
+        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            export NS_BOOT_ADMITTED="shared"
+            return 0
+        fi
+        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+            local rc=0
+            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            HOST_EXCLUSIVE_HOLDER_PID=""
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            [[ $rc -eq 3 ]] && die "timed out waiting for shared boot pool ($BOOT_FLOCK_ROOT)"
+            die "boot admission failed (rc=$rc) for $BOOT_FLOCK_ROOT"
+        fi
+        sleep 0.05
     done
-    return 1
-}
-
-# An `ns-boot-lock.sh exclusive` run that has passed its drain holds $NS_BOOT_LOCK_ROOT and may
-# be between "admitted" and "its emulator is running" (venv start, preflight, disk copy) or
-# between successive boots, when the running-emulator drain below sees nothing. WHY
-# (technical): this wrapper's --exclusive took only the machine-wide lease and never read that
-# lock, so it could launch beside an admitted benchmark (#2269 follow-up). Plain terms: two
-# "exclusive" timing runs could share the host. Only a lock written BY ns-boot-lock.sh
-# (`mode=exclusive` in its owner file) with a live owner blocks; a hand-rolled
-# `mkdir /tmp/ns-boot-lock` keeps its documented "no launcher reads it" behaviour, because
-# agents hold one AND pass --exclusive (README-slots). A run admitted exclusive
-# (NS_BOOT_ADMITTED=exclusive) or descending from the owner is that run's own boot.
-# What this does NOT establish: exclusion from launchers that use neither protocol.
-read_boot_lock_owner() {  # $1 = lock directory; its owner record, or nothing
-    python3 - "$1" <<'PY_OWNER' 2>/dev/null
-import os, stat, sys
-try:
-    d = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_DIRECTORY", 0))
-    fd = os.open("owner", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
-    if stat.S_ISREG(os.fstat(fd).st_mode):
-        sys.stdout.buffer.write(bytes(b if 32 <= b < 127 or b in (9, 10) else 63 for b in os.read(fd, 4096)))
-except OSError:
-    pass
-PY_OWNER
-}
-
-boot_lock_blocks_exclusive() {
-    local d="${NS_BOOT_LOCK_ROOT:-/tmp/ns-boot-lock}" owner record
-    [[ "${NS_BOOT_ADMITTED:-}" == exclusive ]] && return 1
-    # The owner file is untrusted input under /tmp (#3021): read it without following a planted
-    # symlink or blocking on a planted fifo, cleaned and bounded, as ns-boot-lock.sh does.
-    record="$(read_boot_lock_owner "$d")"
-    grep -qx 'mode=exclusive' <<< "$record" || return 1
-    owner="$(sed -n 's/^pid=//p' <<< "$record" | head -1)"
-    [[ "$owner" =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner" 2>/dev/null || return 1
-    host_exclusive_owner_is_ancestor "$owner" && return 1
-    return 0
 }
 
 acquire_host_exclusive() {
-    local lock="$HOST_EXCLUSIVE_ROOT/lock" deadline announced=0 bl_announced=0 owner token evidence
-    # Only an inherited token needs an early read. A fresh claim must reach
-    # strict_mkdir, which distinguishes setup errors from contention.
-    if [[ -n "${NS_HOST_EXCLUSIVE_TOKEN:-}" ]] &&
-          token="$(python3 "$SCRIPT_DIR/ns_lease_reclaim.py" read "$lock" token)" &&
-          [[ "$token" == "$NS_HOST_EXCLUSIVE_TOKEN" ]]; then
-        owner="$(python3 "$SCRIPT_DIR/ns_lease_reclaim.py" read "$lock" owner_pid)" ||
-            die "--exclusive: cannot read the inherited machine-wide lease owner"
-        evidence="${NS_HOST_EXCLUSIVE_EVIDENCE:-}"
-        # A matching opaque token alone is not a lease identity.  The timing
-        # runner publishes owner/token/evidence as one tuple, while a wrapper
-        # owner publishes its distinct slot-boot token without evidence for a
-        # descendant wrapper.  Check the producer's complete live form here so
-        # a half-published or forged parent cannot launch under its lease; this
-        # does not change acquisition or the behaviour of a foreign waiter.
-        if [[ "$owner" =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner" 2>/dev/null &&
-              host_exclusive_owner_is_ancestor "$owner"; then
-            if [[ "$token" == "$owner-"* && -n "$evidence" && -f "$lock/evidence.json" &&
-                  "$(realpath "$evidence" 2>/dev/null || true)" == "$(realpath "$lock/evidence.json" 2>/dev/null || true)" ]]; then
-                HOST_EXCLUSIVE_STATE="inherited"
-            elif [[ "$token" == "slot-boot-$owner-"* && -z "$evidence" ]]; then
-                HOST_EXCLUSIVE_STATE="inherited"
-            fi
-        fi
-        [[ "$HOST_EXCLUSIVE_STATE" == "inherited" ]] ||
-            die "--exclusive: refused incomplete inherited machine-wide lease"
-        # A parent (e.g. run_newworld.py --host-exclusive) already holds it for us.
+    if [[ "${NS_BOOT_ADMITTED:-}" == "exclusive" ]]; then
         HOST_EXCLUSIVE_STATE="inherited"
-        log "--exclusive: machine-wide lease already held by this run's parent (validated inheritance)"
+        log "--exclusive: exclusive boot lock already held by parent (NS_BOOT_ADMITTED=exclusive)"
         return 0
     fi
-    deadline=$(( $(date +%s) + ${NS_HOST_EXCLUSIVE_WAIT_SECONDS:-${NS_HOST_WAIT:-7200}} ))
-    mkdir -p "$HOST_EXCLUSIVE_ROOT"
-    # Mirrors ns-boot-lock.sh's refusal: a boot admitted SHARED holds a token that an
-    # exclusive ns-boot-lock run is draining, so waiting on that run below would deadlock
-    # until our deadline. Fail fast instead.
-    [[ "${NS_BOOT_ADMITTED:-}" == shared ]] &&
-        die "--exclusive under a SHARED ns-boot-lock admission (NS_BOOT_ADMITTED=shared); run the parent under 'ns-boot-lock.sh exclusive' instead"
-    while :; do
-        wait_for_host_exclusive
-        # Wait for an admitted ns-boot-lock exclusive run BEFORE taking the lease: holding the
-        # lease while waiting would block that run's own non-exclusive slot boots on it.
-        while boot_lock_blocks_exclusive; do
-            if [[ $bl_announced -eq 0 ]]; then
-                log "--exclusive: an ns-boot-lock.sh exclusive run holds ${NS_BOOT_LOCK_ROOT:-/tmp/ns-boot-lock} -- waiting"
-                bl_announced=1
-            fi
-            [[ $(date +%s) -lt $deadline ]] || die "--exclusive: timed out waiting for the ns-boot-lock.sh exclusive run"
-            sleep 1
-        done
-        if strict_mkdir "$lock"; then
-            HOST_EXCLUSIVE_TOKEN_OWN="slot-boot-$$-$(date +%s)-$RANDOM$RANDOM"
-            printf '%s\n' "$$" > "$lock/owner_pid"
-            printf '%s\n' "$HOST_EXCLUSIVE_TOKEN_OWN" > "$lock/token"
-            # Re-check: an ns-boot-lock exclusive run may have passed its own lease check
-            # between our wait and our mkdir. It backs off when it sees our lease during its
-            # drain; if it is already past that, we back off instead, so neither starts beside
-            # the other and the lease is never held while we wait on it.
-            if boot_lock_blocks_exclusive; then
-                python3 "$SCRIPT_DIR/ns_lease_reclaim.py" release-owned "$lock" "$$" \
-                    "$HOST_EXCLUSIVE_TOKEN_OWN" || true
-                HOST_EXCLUSIVE_TOKEN_OWN=""
-                [[ $(date +%s) -lt $deadline ]] || die "--exclusive: timed out acquiring the machine-wide lease"
-                sleep 1
-                continue
-            fi
-            HOST_EXCLUSIVE_STATE="acquired"
-            break
-        else
-            [[ $? == 1 ]] || die "--exclusive: cannot claim machine-wide lease $lock"
+    [[ "${NS_BOOT_ADMITTED:-}" == "shared" ]] &&
+        die "--exclusive under a SHARED boot admission (NS_BOOT_ADMITTED=shared); run the parent under 'ns-host-lease exclusive' instead"
+    if [[ -z "${NS_BOOT_ADMITTED:-}" ]]; then
+        local anc
+        anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+        if [[ "$anc" == "exclusive" ]]; then
+            export NS_BOOT_ADMITTED="exclusive"
+            HOST_EXCLUSIVE_STATE="inherited"
+            log "--exclusive: exclusive boot lock already held by ancestor"
+            return 0
+        elif [[ "$anc" == "shared" ]]; then
+            die "--exclusive under a SHARED ancestor admission; run the parent under 'ns-host-lease exclusive' instead"
         fi
-        # Lost the mkdir race to another claimant between its wait and ours; wait again.
-        [[ $(date +%s) -lt $deadline ]] || die "--exclusive: timed out acquiring the machine-wide lease"
-        sleep 1
-    done
-    # Released on every exit from here on. The slot EXIT/INT/TERM traps installed
-    # later replace this one and call release_host_exclusive via release_slot.
+    fi
+    local wait_s="${NS_HOST_EXCLUSIVE_WAIT_SECONDS:-${NS_HOST_WAIT:-7200}}"
+    local legacy_root=""
+    if [[ -n "${NS_BOOT_LOCK_ROOT:-}" ]]; then
+        legacy_root="$NS_BOOT_LOCK_ROOT"
+    elif [[ "$BOOT_FLOCK_ROOT" == "/tmp/ns-boot-flock" ]]; then
+        legacy_root="/tmp/ns-boot-lock"
+    fi
+    local deadline=$(( $(date +%s) + wait_s ))
+    local stfile announced=0
+    stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-ex.XXXXXX")" || die "mktemp failed"
+    HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
     trap 'release_host_exclusive; exit 130' INT TERM
-    log "--exclusive: acquired machine-wide lease $lock (owner=$$)"
+    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+        --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
+        --parent-pid "$$" --status-file "$stfile" \
+        --legacy-boot-root "$legacy_root" \
+        --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s" &
+    HOST_EXCLUSIVE_HOLDER_PID=$!
+    while :; do
+        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            HOST_EXCLUSIVE_STATE="acquired"
+            export NS_BOOT_ADMITTED="exclusive"
+            break
+        fi
+        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+            local rc=0
+            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            HOST_EXCLUSIVE_HOLDER_PID=""
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            [[ $rc -eq 3 ]] && die "--exclusive: timed out acquiring exclusive boot lock ($BOOT_FLOCK_ROOT)"
+            die "--exclusive: failed to acquire exclusive boot lock ($BOOT_FLOCK_ROOT, rc=$rc)"
+        fi
+        sleep 0.05
+    done
+    log "--exclusive: acquired unified exclusive boot lock $BOOT_FLOCK_ROOT (owner=$$)"
     while host_emulator_running; do
         if [[ $announced -eq 0 ]]; then
             log "--exclusive: waiting for running SheepShaver/QEMU processes to exit"
@@ -1230,9 +1145,7 @@ acquire_host_exclusive() {
         fi
         sleep 1
     done
-    # Exported so a descendant launcher (none today) passes the wait instead of deadlocking.
-    export NS_HOST_EXCLUSIVE_ROOT="$HOST_EXCLUSIVE_ROOT"
-    export NS_HOST_EXCLUSIVE_TOKEN="$HOST_EXCLUSIVE_TOKEN_OWN"
+    export NS_BOOT_ADMITTED="exclusive"
 }
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -1327,7 +1240,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
     # Use the caller's --slot if given, else 0, and say so: the number is a stand-in, not
     # a claim of ownership, and nothing binds the port.
     SLOT="${WANT_SLOT:-0}"
-    [[ "$SLOT" =~ ^[0-7]$ ]] || die "--slot must be 0..$MAX_SLOT (got '$SLOT')"
+    [[ "$SLOT" =~ ^([0-9]|1[0-5])$ ]] || die "--slot must be 0..$MAX_SLOT (got '$SLOT')"
     log "dry run: NOT acquiring a slot; rendering the record as if slot$SLOT"
 else
     if [[ -n "$WANT_SLOT" ]]; then

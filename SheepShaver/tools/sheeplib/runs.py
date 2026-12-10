@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-MAX_SLOT = 7   # same bound as ss-reap.sh
+MAX_SLOT = 15   # same bound as ss-reap.sh and ss-slot-boot.sh (#39)
 ENDED_WINDOW_S = 15 * 60   # "just ended": long enough to glance back at the boot you watched
 # The UI-AUTH exit block (where the $AF0 samples are) measured ~235 KB at the END of a
 # ~650 KB boot.log; reading the last 1 MB keeps a 4x margin without reading a 100 MB log whole.

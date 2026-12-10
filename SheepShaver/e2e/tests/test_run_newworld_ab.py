@@ -1102,14 +1102,16 @@ def test_host_exclusive_lease_is_inherited_and_released(tmp_path, monkeypatch, v
     with run_newworld.HostExclusiveLease(
         idle_seconds=0, max_other_cpu=0, wait_seconds=2, root=root,
     ) as lease:
-        assert (root / "lock" / "owner_pid").read_text().strip() == str(os.getpid())
+        assert (root / "holders" / f"{os.getpid()}.token").read_text().strip() == lease.token
         assert os.environ["NS_HOST_EXCLUSIVE_TOKEN"] == lease.token
         assert os.environ["NS_HOST_EXCLUSIVE_ROOT"] == str(root.resolve())
+        assert os.environ["NS_BOOT_ADMITTED"] == "exclusive"
         evidence = run_newworld.host_exclusive_evidence()
         assert evidence is not None
         assert evidence["admitted_other_cpu_percent"] == 0
 
-    assert not (root / "lock").exists()
+    assert not (root / "holders" / f"{os.getpid()}.token").exists()
+    assert not (root / "holders" / str(os.getpid())).exists()
     assert "NS_HOST_EXCLUSIVE_TOKEN" not in os.environ
     assert "NS_HOST_EXCLUSIVE_EVIDENCE" not in os.environ
     assert "NS_HOST_EXCLUSIVE_ROOT" not in os.environ
@@ -1207,7 +1209,8 @@ def test_host_exclusive_cancellation_during_admission_releases_lease(tmp_path, m
     with pytest.raises(KeyboardInterrupt):
         lease.__enter__()
 
-    assert not (root / "lock").exists()
+    assert not (root / "holders" / f"{os.getpid()}.token").exists()
+    assert not (root / "holders" / str(os.getpid())).exists()
     assert "NS_HOST_EXCLUSIVE_TOKEN" not in os.environ
 
 
@@ -1403,8 +1406,7 @@ def _run_admitted_host_exclusive_calibration(tmp_path, monkeypatch, *,
         baseline_path, _ = run_newworld.prepare_baseline_manifest(
             args.artifact_dir / "baseline-manifest.json", Path(args.media),
             args.profile, binary=Path(args.binary))
-        owner = int((Path(os.environ["NS_HOST_EXCLUSIVE_ROOT"]) /
-                     "lock" / "owner_pid").read_text().strip())
+        owner = int(os.environ["NS_HOST_EXCLUSIVE_TOKEN"].split("-", 1)[0])
         simulated_child = owner + 10000
         monkeypatch.setattr(run_newworld.os, "getpid", lambda: simulated_child)
         monkeypatch.setattr(run_newworld, "_host_processes", lambda: {

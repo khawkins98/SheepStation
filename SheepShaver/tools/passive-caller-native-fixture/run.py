@@ -63,7 +63,6 @@ def main():
         (out/'commands.json').write_text(json.dumps(commands,indent=2)+'\n')
         if r.returncode: raise RuntimeError(name+' exit '+str(r.returncode)+'; see '+str(out/(name+'.stderr')))
         return r.stdout
-    run(['SheepShaver/tools/ns-measurement-lease.sh','wait','--who','passive-caller-native-fixture','--max-wait','45'],'measurement',55)
     run([compiler,'--version'],'toolchain',20)
     before_cpu=sha(ROOT/CPU)
     text=(ROOT/CPU).read_text()

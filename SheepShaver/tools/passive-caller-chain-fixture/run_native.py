@@ -22,7 +22,6 @@ HERE=Path(__file__).resolve().parent
 JIT=Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp')
 CPU=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp')
 EXEC=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp')
-LEASE=Path('SheepShaver/tools/ns-measurement-lease.sh')
 INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','shared/include','shared/CrossPlatform']
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def save(p,obj):Path(p).write_text(json.dumps(obj,indent=2,sort_keys=True)+'\n')
@@ -199,7 +198,7 @@ def main():
     out.mkdir(parents=True,exist_ok=False)
     nonce=uuid.uuid4().hex;run=uuid.uuid4().hex
     save(out/'PREREGISTRATION.json',dict(nonce=nonce,run=run,owner='FIXTURE',deadline_seconds=30,
-      measurement_admission='normal helper wait before compiler scans/build, bounded45 seconds; no override; nonzero refuses',
+      measurement_admission='retired in #39 (no build-side measurement lease wait)',
       order=['positive1','adversary1','positive2','adversary2'],expected=['HOST_CHAIN_ONLY','REFUSED_TRANSFER_GAP']*2,
       arrival='fixture-instrumented native post-poll/pre-body; normal ABI source00f0ff00 and direct-chain OUTER/INTERNAL/WRITER',
       dependencies='real registers/TLS/bridge/Reader/writer prefix; FIXTURE CPU owner/PML/fallback dispatch',
@@ -222,12 +221,6 @@ def main():
             row['exit']=code;row['end_ns']=time.time_ns();save(out/'commands.json',commands)
         if code!=expected_exit:raise RuntimeError(name+' exit '+str(code)+' expected '+str(expected_exit))
         return (out/(name+'.stdout')).read_text()
-    # Hand-invoked compiler work must respect scored shared-host measurements.
-    # Use the real helper with a finite bound; a held lease refuses this attempt
-    # rather than silently compiling over another owner's timing window.
-    lease_source_hash=sha(ROOT/LEASE)
-    run_cmd(['/bin/bash',ROOT/LEASE,'wait','--who','passive-caller-chain-native','--max-wait','45'],'measurement-admission',55)
-    if sha(ROOT/LEASE)!=lease_source_hash:raise ValueError('FATAL_HARNESS_IDENTITY measurement helper drift')
     run_cmd([compiler,'--version'],'toolchain',20)
     extract(out)
     (out/'fixture-identity.h').write_text('#define FIXTURE_NONCE "'+nonce+'"\n#define FIXTURE_RUN "'+run+'"\n')
@@ -239,7 +232,7 @@ def main():
     # every other explicit input; do not broaden accepted dependency roots.
     sdk=Path(run_cmd(['/usr/bin/xcrun','--sdk','macosx','--show-sdk-path'],'selected-sdk',30).strip()).resolve()
     sdk_settings=(sdk/'SDKSettings.json').resolve()
-    deps={ROOT/JIT,ROOT/CPU,ROOT/EXEC,ROOT/LEASE,HERE/'run_native.py',HERE/'test_native_chain.py',ROOT/'SheepShaver/tools/passive-caller-observer/check_packet.py',HERE/'check_chain.py',HERE/'README.md',*src,*out.glob('*.inc'),out/'emitter.patch',out/'PREREGISTRATION.json'}
+    deps={ROOT/JIT,ROOT/CPU,ROOT/EXEC,HERE/'run_native.py',HERE/'test_native_chain.py',ROOT/'SheepShaver/tools/passive-caller-observer/check_packet.py',HERE/'check_chain.py',HERE/'README.md',*src,*out.glob('*.inc'),out/'emitter.patch',out/'PREREGISTRATION.json'}
     if a.api_contract:deps.add(a.api_contract.resolve())
     for i,s in enumerate(src):
         extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if i==0 else ['-DHAVE_CONFIG_H'] if i==1 else []
@@ -253,8 +246,7 @@ def main():
         elif s==sdk_settings and s.is_file():rel=Path('_sdk/SDKSettings.json')
         else:raise ValueError('unexpected non-system dependency '+str(s))
         dest=snap/rel;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(s,dest);identities[str(s)]=dict(path=str(rel),sha256=sha(s))
-    if identities[str(ROOT/LEASE)]['sha256']!=lease_source_hash:raise ValueError('FATAL_HARNESS_IDENTITY measurement helper drift')
-    save(out/'source-receipt-before.json',dict(measurement_lease_helper_sha256=lease_source_hash,measurement_admission_command_index=0,nonce=nonce,run=run,compiler=str(compiler),compiler_sha256=compiler_hash,python=str(python_path),python_sha256=python_hash,inputs=identities,short_tmp=str(short)))
+    save(out/'source-receipt-before.json',dict(nonce=nonce,run=run,compiler=str(compiler),compiler_sha256=compiler_hash,python=str(python_path),python_sha256=python_hash,inputs=identities,short_tmp=str(short)))
     def verify():
         verify_inputs(identities,snap,compiler,compiler_hash)
         if sha(python_path)!=python_hash:raise ValueError('FATAL_HARNESS_IDENTITY Python drift')

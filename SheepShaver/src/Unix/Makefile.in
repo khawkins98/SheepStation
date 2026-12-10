@@ -4,10 +4,6 @@
 @SET_MAKE@
 SHELL = /bin/sh
 
-# Wait while a scored measurement holds the host (#2064); prints nothing when none
-# does.  Why, bounds, override and what it skips: ns-measurement-lease.mk.
-include ns-measurement-lease.mk
-
 prefix = @prefix@
 exec_prefix = @exec_prefix@
 bindir = @bindir@

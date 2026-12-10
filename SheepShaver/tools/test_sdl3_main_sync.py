@@ -14,8 +14,6 @@ FIXTURE = ROOT / 'SheepShaver/tools/sdl3_main_sync_fixture.cpp'
 class SDL3MainSyncTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run([str(ROOT / 'SheepShaver/tools/ns-measurement-lease.sh'), 'wait'],
-                       check=True, timeout=30)
         source = SOURCE.read_text()
         start = source.index('static std::atomic<uint64_t> g_sdl_main_sync_inactive_refusals{0};')
         fn_start = source.index('template <typename Fn>\nstatic bool run_sdl_main_sync(Fn &&fn)\n{', start)

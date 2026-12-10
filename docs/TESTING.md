@@ -85,7 +85,7 @@ For standalone host C++/tooling changes (SheepSSL policy, VDE reconnect/peer,
 Guest Tools launcher/disc, and [`SheepShaver/mk/host-tools.mk`](../SheepShaver/mk/host-tools.mk)) plus
 non-gate docs, `tools/gates.sh host-cpp` runs the doc checks (including
 `check_test_references.py`), `gate-poke-lint`, `test_env_catalogue_parity`,
-`sheepssl-unit-test`, and `vde-reconnect-policy-test` under the shared gate lock
+`sheepssl-unit-test`, and `vde-reconnect-policy-test` lock-free (no `/tmp/ns-gates-lock`)
 with no emulator build or boot. Non-policy Make targets included by
 `SheepShaver/Makefile` live in [`SheepShaver/mk/host-tools.mk`](../SheepShaver/mk/host-tools.mk) and
 [`SheepShaver/mk/e2e.mk`](../SheepShaver/mk/e2e.mk).
@@ -680,7 +680,7 @@ and never powers off. Lanes that end in an authentic Shut Down handle it in two 
   after the request (dialog cleared, no panel sighting before it) is
   `UNMEASURED(guest-software-update-running)`, never PASS; any exit, error or crash stays FAIL.
 - **A declared step.** `e2e-simpletext-922`, `e2e-sound-panel-922`, `e2e-installed-target` and the
-  `e2e-webview-*` guest phases (including `admission-wait`) default to `--guest-su-schedule off`:
+  `e2e-webview-*` guest phases default to `--guest-su-schedule off`:
   the two-byte weekday mask is cleared in the run's private clone (never the source), and the
   verdict line says `su_schedule=disabled-on-clone(sha=...)`. The guest keeps the real date.
   Installed-target is a product gate run constantly, and a gate that is UNMEASURED one evening a
