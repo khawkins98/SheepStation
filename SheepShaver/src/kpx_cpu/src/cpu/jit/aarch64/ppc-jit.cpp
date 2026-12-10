@@ -163,6 +163,29 @@ static uint8_t  *jit_cache_base = NULL;
 static size_t    jit_cache_size = 0;
 static uint32_t *jit_cache_wp   = NULL;
 static uint32_t *jit_cache_end  = NULL;
+/* Midpoint shared-stub island for >128 MiB code caches (#36): reserves 16 KiB at
+ * [128 MiB - 144 KiB, 128 MiB - 128 KiB) so every block in [0, 255.75 MiB) stays
+ * strictly inside both ARM64 +/-128 MiB B/BL reach and the +/-0x07fe0000 NEAR
+ * margin used by xl_cold_entry_max_bytes() and jit_cr_stub_reach(). */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+static constexpr size_t JIT_STUB_ISLAND_OFFSET = 0x07fdc000u;
+static constexpr size_t JIT_STUB_ISLAND_SIZE   = 0x00004000u;
+#endif
+static uint32_t *s_stub_island_start = NULL;
+static uint32_t *s_stub_island_end   = NULL;
+
+static inline void jit_cache_skip_stub_island(size_t need)
+{
+	if (!s_stub_island_start || !s_stub_island_end || !jit_cache_wp)
+		return;
+	if (s_stub_island_end > jit_cache_end)
+		return;
+	const uintptr_t wp = (uintptr_t)jit_cache_wp;
+	const uintptr_t is0 = (uintptr_t)s_stub_island_start;
+	const uintptr_t is1 = (uintptr_t)s_stub_island_end;
+	if (wp < is1 && (wp >= is0 || (is0 - wp) <= need))
+		jit_cache_wp = s_stub_island_end;
+}
 
 /* #3040 passive Mach cycle sampler and 68k r24 span tracking (guest-cycle-sampler.inc, default off). */
 namespace {
@@ -239,7 +262,7 @@ struct jit_compile_policy_scope {
  */
 #define JIT_BC_BUCKETS  65536               /* must be power of 2 */
 #define JIT_BC_MASK     (JIT_BC_BUCKETS - 1)
-#define JIT_BC_POOL     262144              /* physical capacity for same-binary large-working-set experiments */
+#define JIT_BC_POOL     524288              /* physical capacity for same-binary large-working-set experiments (#36) */
 #define JIT_BC_POOL_DEFAULT 131072          /* default when content reuse is off (characterized pre-#2601 production default) */
 #define JIT_BC_POOL_REUSE_DEFAULT JIT_BC_POOL /* #2601 default when content reuse is effectively on */
 
@@ -425,11 +448,11 @@ static bool jit_rage128ps_selected_sink_store_enabled(uint32_t pc)
 
 /* Physical capacity of the chain-site pool. The ACTIVE cap is
  * chain_site_pool_limit. Blocks average ~1.26-1.33 chain sites each, so sizing
- * the pool at 2x JIT_BC_POOL (524,288) prevents chain-site saturation before
- * the 262,144 block metadata pool rolls over, while keeping the fail-closed
+ * the pool at 2x JIT_BC_POOL (1,048,576) prevents chain-site saturation before
+ * the 524,288 block metadata pool rolls over, while keeping the fail-closed
  * overflow contract and diagnostic override via NS_JIT_CHAIN_POOL. */
-#define JIT_CHAIN_SITE_POOL 524288
-#define JIT_CHAIN_SITE_POOL_DEFAULT 524288
+#define JIT_CHAIN_SITE_POOL 1048576
+#define JIT_CHAIN_SITE_POOL_DEFAULT 1048576
 #define JIT_CHAIN_SITE_PREFLIGHT_HEADROOM 64
 struct jit_chain_site {
 	uint32_t  target_pc; /* PPC PC this site wants to chain to */
@@ -486,6 +509,7 @@ static uint64_t chain_sites_recorded = 0;
 static uint64_t chain_sites_dropped = 0;
 static uint64_t chain_sites_patched = 0;
 static uint64_t chain_sites_reverted = 0;
+static uint64_t jit_b_imm26_reach_misses = 0;
 static int chain_sites_high_water = 0;
 static bool chain_site_saturation_logged = false;
 static uint32_t chain_site_compile_owner_pc = 0;
@@ -2101,6 +2125,8 @@ static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 				chain_sites_patched++;
 				jit_chain_note_skip_poll_edge(site->owner_pc, pc);
 				jit_chain_watch_patched(pc);
+			} else {
+				++jit_b_imm26_reach_misses;
 			}
 		}
 		prev = idx;
@@ -11462,6 +11488,8 @@ static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
 					emit_direct_chain = true;
 					direct_chain_word = jit_encode_b_imm26(off);
 				}
+			} else {
+				++jit_b_imm26_reach_misses;
 			}
 		}
 		/* Runtime back-patching: if this is not already a tracked direct chain,
@@ -12948,6 +12976,13 @@ static void emit_ilk_ram_stub(void)
 			        "epoch/class word differs from ns_xlate_fetch_memo.h's writer); no RAM-target stub laid "
 			        "(every site refused no_stub)\n");
 		s_ilk_ram_stub_selfcheck_failed = true;
+		if (s_ilk_ram_ir0_why == 0)
+			s_ilk_ram_ir0_why = 3;   /* no_stub */
+		jit_ilk_ram_ir0_policy(false, s_ilk_ram_ir0_why);
+		return;
+	}
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 2048) {
 		if (s_ilk_ram_ir0_why == 0)
 			s_ilk_ram_ir0_why = 3;   /* no_stub */
 		jit_ilk_ram_ir0_policy(false, s_ilk_ram_ir0_why);
@@ -15053,6 +15088,41 @@ static void emit_xl_slow_exit_stub(void)
 	jit_cache_flush(stub, bytes);
 	jit_cache_end_write(stub, bytes);
 	s_xl_slow_exit_stub = stub;
+}
+static void emit_jit_shared_stubs(void)
+{
+	s_stub_island_start = NULL;
+	s_stub_island_end = NULL;
+	if (!jit_cache_base || !jit_cache_wp)
+		return;
+	/* When the code cache exceeds ARM64 +/-128 MiB B/BL reach, lay all five
+	 * shared stubs in the midpoint island [JIT_STUB_ISLAND_OFFSET, +16 KiB)
+	 * and leave jit_cache_wp at cache start. Smaller caches (<=128 MiB) keep
+	 * the stubs at cache start so small-cache fixtures remain unchanged. */
+	if (jit_cache_size > (size_t)0x08000000u &&
+	    jit_cache_size >= JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE) {
+		uint32_t *const island_start = (uint32_t *)(jit_cache_base + JIT_STUB_ISLAND_OFFSET);
+		uint32_t *const island_end = (uint32_t *)(jit_cache_base + JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE);
+		uint32_t *const saved_wp = jit_cache_wp;
+		uint32_t *const saved_end = jit_cache_end;
+		jit_cache_wp = island_start;
+		jit_cache_end = island_end;
+		emit_ilk_ram_stub();
+		emit_xl_legacy_stub();
+		emit_xl_miss_tramp();
+		emit_xl_slow_exit_stub();
+		emit_xl_ea_wrap_tramp();
+		jit_cache_wp = saved_wp;
+		jit_cache_end = saved_end;
+		s_stub_island_start = island_start;
+		s_stub_island_end = island_end;
+		return;
+	}
+	emit_ilk_ram_stub();      /* #2927 C4 stage 4: after the thunk, before any block compile */
+	emit_xl_legacy_stub();    /* #15: shared out-of-line legacy base-selection stub */
+	emit_xl_miss_tramp();     /* #15: shared BL trampoline to ns_xlate_jit_miss_stub */
+	emit_xl_slow_exit_stub(); /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
+	emit_xl_ea_wrap_tramp();  /* shared BL trampoline to ns_ea_wrap_stub */
 }
 static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos)
 {
@@ -21847,6 +21917,7 @@ static void mmio_thunk_ensure_near(size_t reserve)
 {
 	if (!mmio_thunk_entry || !mmio_patch_reach_enabled() || n_mmio_thunks <= 0)
 		return;
+	jit_cache_skip_stub_island(mmio_thunk_bytes + reserve);
 	const uint8_t *wp = (const uint8_t *)jit_cache_wp;
 	const uint8_t *last = (const uint8_t *)mmio_thunks[n_mmio_thunks - 1];
 	if (wp < last || (size_t)(wp - last) < MMIO_THUNK_STRIDE)
@@ -23930,14 +24001,15 @@ static void jit_chain_stats_dump(void)
 	dumped = true;
 	ppc_jit_aarch64_startup_optimization_report("exit");
 	fprintf(stderr,
-	        "[JIT-CHAIN] recorded=%llu high_water=%d/%d dropped=%llu patched=%llu reverted=%llu stale_recycled=%llu reused=%llu\n",
+	        "[JIT-CHAIN] recorded=%llu high_water=%d/%d dropped=%llu patched=%llu reverted=%llu stale_recycled=%llu reused=%llu reach_misses=%llu\n",
 	        (unsigned long long)chain_sites_recorded, chain_sites_high_water,
 	        chain_site_pool_limit ? chain_site_pool_limit : JIT_CHAIN_SITE_POOL_DEFAULT,
 	        (unsigned long long)chain_sites_dropped,
 	        (unsigned long long)chain_sites_patched,
 	        (unsigned long long)chain_sites_reverted,
 	        (unsigned long long)chain_owner_sites_stale_recycled,
-	        (unsigned long long)chain_owner_sites_reused);
+	        (unsigned long long)chain_owner_sites_reused,
+	        (unsigned long long)jit_b_imm26_reach_misses);
 	fprintf(stderr,
 	        "[JIT-CHAIN-SKIPPOLL] edges=%llu self_loops=%llu self_refused=%llu "
 	        "unknown_owner=%llu of patched=%llu (#1952 #2289)\n",
@@ -24223,11 +24295,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
 	}
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	emit_ilk_ram_stub();   /* #2927 C4 stage 4: after the thunk, before any block compile */
-	emit_xl_legacy_stub(); /* #15: shared out-of-line legacy base-selection stub */
-	emit_xl_miss_tramp();  /* #15: shared BL trampoline to ns_xlate_jit_miss_stub */
-	emit_xl_slow_exit_stub(); /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
-	emit_xl_ea_wrap_tramp(); /* shared BL trampoline to ns_ea_wrap_stub */
+	emit_jit_shared_stubs();
 #endif
 	atexit(jit_report_misses);
 	return true;
@@ -24420,11 +24488,15 @@ void ppc_jit_aarch64_exit(void)
 		n_mmio_thunks = 0;
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+		s_ilk_ram_stub = NULL;
 		s_xl_legacy_stub = NULL;
 		s_xl_legacy_stub_words = 0;
 		s_xl_miss_tramp = NULL;
 		s_xl_slow_exit_stub = NULL;
+		s_xl_ea_wrap_tramp = NULL;
 #endif
+		s_stub_island_start = NULL;
+		s_stub_island_end = NULL;
 		jit_cache_free(jit_cache_base, jit_cache_size);
 		jit_cache_base = NULL;
 	}
@@ -24884,15 +24956,10 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 	}
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	/* #2927 C4 stage 4: the RAM-target stub lives at the start of the cache too; the rewind above
-	 * would let the next block overwrite it, so re-lay it (or leave it unlaid: no site then). */
-	if (jit_cache_base) {
-		emit_ilk_ram_stub();
-		emit_xl_legacy_stub();
-		emit_xl_miss_tramp();
-		emit_xl_slow_exit_stub();
-		emit_xl_ea_wrap_tramp();
-	}
+	/* #2927/#36: re-lay the shared stubs (at cache start for <=128 MiB caches
+	 * or in the midpoint stub island for >128 MiB caches) after the rewind. */
+	if (jit_cache_base)
+		emit_jit_shared_stubs();
 #endif
 }
 
@@ -29120,9 +29187,12 @@ bool ppc_jit_aarch64_compile_body(
 	const int compile_insn_limit = emission_policy.instructions;
 	const size_t compile_reserve = emission_policy.reserve;
 #ifdef NS_MMIO_BACKPATCH
+	jit_cache_skip_stub_island(compile_reserve + mmio_thunk_bytes);
 	/* #3174: keep an MMIO thunk copy within BL range of the block about to be
 	 * emitted (between blocks, before the write region opens). */
 	mmio_thunk_ensure_near(compile_reserve);
+#else
+	jit_cache_skip_stub_island(compile_reserve);
 #endif
 	size_t compile_available=0;
 	if (!jit_compile_cache_available(&compile_available)) return false;
@@ -31707,7 +31777,10 @@ ppc_jit_aarch64_compile_canonical(
 	const int compile_insn_limit = emission_policy.instructions;
 	const size_t compile_reserve = emission_policy.reserve;
 #ifdef NS_MMIO_BACKPATCH
+	jit_cache_skip_stub_island(compile_reserve + mmio_thunk_bytes);
 	mmio_thunk_ensure_near(compile_reserve);   /* #3174: see the legacy compiler */
+#else
+	jit_cache_skip_stub_island(compile_reserve);
 #endif
 	size_t compile_available=0;
 	if (!jit_compile_cache_available(&compile_available) ||

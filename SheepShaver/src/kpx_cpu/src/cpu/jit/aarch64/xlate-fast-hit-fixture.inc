@@ -846,6 +846,127 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				} else {
 					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=b-imm26/range PASS\n");
 				}
+				/* #36 midpoint stub island + bump skip-over + upper-half BL reach +
+				 * jit_b_imm26_reach_misses on a real 256 MiB MAP_JIT allocation. */
+				if (mh_ok && ool_legacy_switch && hot_cold_switch) {
+					const size_t big_sz = (size_t)256u << 20;
+					uint8_t *big_base = (uint8_t *)jit_cache_alloc(big_sz);
+					bool mid_ok = (big_base != NULL);
+					bool s0 = false, s1 = false, s2 = false, s3 = false, s4 = false, s5 = false;
+					if (big_base) {
+						uint8_t *const sv_base = jit_cache_base;
+						const size_t sv_size = jit_cache_size;
+						uint32_t *const sv_end = jit_cache_end;
+						const uint64_t sv_reach_misses = jit_b_imm26_reach_misses;
+						jit_cache_base = big_base;
+						jit_cache_size = big_sz;
+						jit_cache_end = (uint32_t *)(big_base + big_sz);
+						jit_cache_full_reset(JIT_CACHE_EXPLICIT);
+
+						const auto in_island = [&](const uint32_t *p) -> bool {
+							return p && s_stub_island_start && s_stub_island_end &&
+							       p >= s_stub_island_start && p < s_stub_island_end;
+						};
+						s0 = (s_stub_island_start == (uint32_t *)(big_base + JIT_STUB_ISLAND_OFFSET)) &&
+						     (s_stub_island_end == (uint32_t *)(big_base + JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE)) &&
+						     (jit_cache_wp < s_stub_island_start) &&
+						     in_island(s_xl_legacy_stub) &&
+						     in_island(s_xl_miss_tramp) &&
+						     in_island(s_xl_slow_exit_stub) &&
+						     in_island(s_xl_ea_wrap_tramp) &&
+						     (!s_ilk_ram_stub || in_island(s_ilk_ram_stub));
+
+						uint8_t saved_island[JIT_STUB_ISLAND_SIZE];
+						if (s0)
+							memcpy(saved_island, s_stub_island_start, sizeof(saved_island));
+
+						const uint32_t mid_pc_lo  = CODE + 0x400u;
+						const uint32_t mid_pc_sk  = CODE + 0x500u;
+						const uint32_t mid_pc_hi  = CODE + 0x600u;
+						const uint32_t mid_pc_hi2 = CODE + 0x700u;
+						const uint32_t mid_pc_lo2 = CODE + 0x800u;
+						const uint32_t b_hi_to_lo = 0x48000000u | (((uint32_t)(int32_t)(mid_pc_lo - (mid_pc_hi + 4u))) & 0x03fffffcu);
+						const uint32_t b_hi2_to_lo2 = 0x48000000u | (((uint32_t)(int32_t)(mid_pc_lo2 - (mid_pc_hi2 + 4u))) & 0x03fffffcu);
+						put(mid_pc_lo,       0x80640000u); /* lwz r3,0(r4) */
+						put(mid_pc_lo + 4u,  0x4e800020u); /* blr */
+						put(mid_pc_sk,       0x80640000u); /* lwz r3,0(r4) */
+						put(mid_pc_sk + 4u,  0x4e800020u); /* blr */
+						put(mid_pc_hi,       0x80640000u); /* lwz r3,0(r4) */
+						put(mid_pc_hi + 4u,  b_hi_to_lo);  /* b mid_pc_lo (>128 MiB compile-time chain miss) */
+						put(mid_pc_hi2,      0x80640000u); /* lwz r3,0(r4) */
+						put(mid_pc_hi2 + 4u, b_hi2_to_lo2);/* b mid_pc_lo2 (>128 MiB backpatch chain miss) */
+						put(mid_pc_lo2,      0x80640000u); /* lwz r3,0(r4) */
+						put(mid_pc_lo2 + 4u, 0x4e800020u); /* blr */
+
+						const auto compile_mid = [&](uint32_t pc_c, ppc_jit_block &blk_c) -> bool {
+							ppc_jit_aarch64_xlate_prepare(pc_c, 0x1001u, host_of + CODE);
+							const bool ok = ppc_jit_aarch64_compile(pc_c, ram, size, &blk_c);
+							ppc_jit_aarch64_xlate_done(pc_c, 0x1001u);
+							return ok && blk_c.code && blk_c.complete;
+						};
+
+						/* 1) Lower-half compile: NEAR reach, direct BL, zero BLR fallback. */
+						const uint64_t blr_before_lo = s_xl_ool_legacy_blr;
+						ppc_jit_block blk_lo = {};
+						s1 = compile_mid(mid_pc_lo, blk_lo) &&
+						     blk_lo.code < s_stub_island_start &&
+						     jit_cr_stub_reach(blk_lo.code, blk_lo.code + blk_lo.code_size / 4u) == JIT_CR_STUB_NEAR &&
+						     s_xl_ool_legacy_blr == blr_before_lo;
+
+						/* 2) Bump-allocator skip-over right before the island: must jump past
+						 * s_stub_island_end without overwriting any stub byte. */
+						jit_cache_wp = (uint32_t *)((uint8_t *)s_stub_island_start - 0x4000u);
+						ppc_jit_block blk_sk = {};
+						s2 = compile_mid(mid_pc_sk, blk_sk) &&
+						     blk_sk.code >= s_stub_island_end &&
+						     s0 && memcmp(saved_island, s_stub_island_start, sizeof(saved_island)) == 0;
+
+						/* 3) Upper-half near 255 MiB: still JIT_CR_STUB_NEAR, zero BLR fallback,
+						 * and cross-half compile-time chain to blk_lo (>128 MiB apart) increments reach_misses. */
+						jit_cache_wp = (uint32_t *)(big_base + 0x0ff00000u);
+						const uint64_t blr_before_hi = s_xl_ool_legacy_blr;
+						const uint64_t miss_before = jit_b_imm26_reach_misses;
+						ppc_jit_block blk_hi = {};
+						s3 = compile_mid(mid_pc_hi, blk_hi) &&
+						     blk_hi.code >= (uint32_t *)(big_base + 0x0ff00000u) &&
+						     jit_cr_stub_reach(blk_hi.code, blk_hi.code + blk_hi.code_size / 4u) == JIT_CR_STUB_NEAR &&
+						     s_xl_ool_legacy_blr == blr_before_hi &&
+						     jit_b_imm26_reach_misses == miss_before + 1u;
+
+						/* 4) Deferred cross-half chain site: patch_chain_sites() rejects >128 MiB
+						 * and increments jit_b_imm26_reach_misses cleanly. */
+						ppc_jit_block blk_hi2 = {}, blk_lo2 = {};
+						const bool hi2_ok = compile_mid(mid_pc_hi2, blk_hi2);
+						jit_cache_wp = (uint32_t *)(big_base + 0x00010000u);
+						const uint64_t miss_before_patch = jit_b_imm26_reach_misses;
+						s4 = hi2_ok && compile_mid(mid_pc_lo2, blk_lo2) &&
+						     blk_lo2.code < s_stub_island_start &&
+						     jit_b_imm26_reach_misses == miss_before_patch + 1u;
+
+						/* 5) Full reset re-lays stubs in the island and rewinds wp to cache start. */
+						jit_cache_full_reset(JIT_CACHE_EXPLICIT);
+						s5 = (jit_cache_wp < s_stub_island_start) &&
+						     in_island(s_xl_legacy_stub) &&
+						     in_island(s_xl_miss_tramp) &&
+						     in_island(s_xl_slow_exit_stub) &&
+						     in_island(s_xl_ea_wrap_tramp);
+
+						mid_ok = s0 && s1 && s2 && s3 && s4 && s5;
+						jit_b_imm26_reach_misses = sv_reach_misses;
+						jit_cache_base = sv_base;
+						jit_cache_size = sv_size;
+						jit_cache_end = sv_end;
+						jit_cache_full_reset(JIT_CACHE_EXPLICIT);
+						jit_cache_free(big_base, big_sz);
+					}
+					if (!mid_ok) {
+						mh_ok = false;
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=midpoint-stubs/256m s=%d,%d,%d,%d,%d,%d\n",
+						        s0 ? 1 : 0, s1 ? 1 : 0, s2 ? 1 : 0, s3 ? 1 : 0, s4 ? 1 : 0, s5 ? 1 : 0);
+					} else {
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=midpoint-stubs/256m PASS\n");
+					}
+				}
 				/* #3489 EmulOp bridge handled-arm r24 preservation: if r24 (or any GPR) is
 				 * dirty in the RA cache when emit_emulop_fline_bridge runs, pre-call flush
 				 * must store it before BLR X16, and the handled-arm epilogue after BLR X16
