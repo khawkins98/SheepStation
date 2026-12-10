@@ -3921,64 +3921,93 @@ static void emit_store_fpr_raw(int fs, int fpr_num) {
 /* FMOV Dd, Dn — scalar double register-register move. */
 static void emit_fmov_d(int dd, int dn) { emit32(0x1E604000 | (dn << 5) | dd); }
 
-/* ---- FP register allocator (P5b) ----
- * Mirrors the integer RA, for PPC FPRs → ARM64 V16–V23 (caller-saved, unused by
- * other codegen; FP/AltiVec scratch is V0–V3, so disjoint). Kills the per-op
- * struct round-trip (and its store→load serialization) for FP-heavy code (Math /
- * Fractal). Full machinery (reset/evict/load/store/flush_all) is defined after the
- * integer RA; the state + the RA-aware bridge live here so emit_load/store_fpr can
- * use them. Ordinary ra_fp_flush_all() sites terminate the block. The passive
- * branch observer is the explicit exception: it can resume cached FP work, so
- * its call wrapper preserves Q16-Q23 even after a flush. No prologue save is
- * needed; callback preservation prevents later reuse/reflush of clobbered FP. */
-#define RA_FP_NUM_REGS  8
-#define RA_FP_FIRST_REG 16   /* V16 */
-static int  ra_fp_ppc_to_host[32];        /* PPC FPR → ARM64 V-reg, -1 = not cached */
-static int  ra_fp_host_to_ppc[RA_FP_NUM_REGS];
-static bool ra_fp_dirty[RA_FP_NUM_REGS];
-static int  ra_fp_lru[RA_FP_NUM_REGS];
-static int  ra_fp_clock;
-
-/* ---- Intra-block AltiVec VR register allocator (V24-V31) ----
- * Caches up to 8 live PPC VRs in ARM64 caller-saved V24-V31 (completely disjoint
- * from V0-V7 AltiVec/FP scratch and V16-V23 scalar FP RA). Eliminates redundant
- * 128-bit Q-register struct round-trips inside AltiVec blocks (replacing STR Q +
- * LDR Q pairs with 0-latency MOV Vd.16B, Vs.16B register renames).
+/* ---- Unified FP/AltiVec register allocator (V16-V31, 16 slots) ----
+ * Shares ARM64 caller-saved V16-V31 dynamically between PPC FPRs and PPC VRs
+ * via a single LRU pool. Pure AltiVec blocks get all 16 regs for VRs, pure
+ * scalar FP blocks get all 16 regs for FPRs, and mixed blocks share cleanly
+ * with zero prologue cost (V0-V7 stay scratch; every mid-block C-call/stub
+ * wrapper already preserves full 128-bit Q16-Q31).
+ *
  * Coherence invariants:
  *  - Every block entry/exit/chain/interp-call/C-observer site calls ra_fp_reset()
- *    or ra_fp_flush_all(), which delegate to ra_vr_reset() / ra_vr_flush_all().
- *  - ns_xl_flush_and_clean() flushes and marks dirty VR slots clean before every
- *    XLATE memory access.
- *  - Direct PPCR_VR memory helpers (emit_record_cr6_from_vr, emit_stvx_words,
- *    emit_stve_element) flush the referenced VR first; emit_lvx_words and
- *    emit_lve_element flush+invalidate the target VR before writing RSTATE.
- *  - Mid-block C-call wrappers that preserve FP RA without resetting (MMIO slim
- *    thunk, emit_passive_native_call, pointer_chase_hit, and all full-bank thunks)
- *    preserve Q16-Q31.
- * Default ON (=1); NS_JIT_VR_RA=0 is an exact rollback to raw struct LDR/STR Q. */
-#define RA_VR_NUM_REGS  8
-#define RA_VR_FIRST_REG 24   /* V24..V31 */
-static int  ra_vr_ppc_to_host[32];
-static int  ra_vr_host_to_ppc[RA_VR_NUM_REGS];
-static bool ra_vr_dirty[RA_VR_NUM_REGS];
-static int  ra_vr_lru[RA_VR_NUM_REGS];
-static int  ra_vr_clock;
-static int  s_jit_vr_ra = -1;
+ *    or ra_fp_flush_all(), which operate over all 16 unified slots.
+ *  - ns_xl_flush_and_clean() flushes and marks dirty FPR/VR slots clean before
+ *    every XLATE memory access.
+ *  - Direct PPCR_VR memory helpers (emit_stvx_words, emit_stve_element) flush
+ *    the referenced VR first; emit_lvx_words and emit_lve_element
+ *    flush+invalidate the target VR before writing RSTATE.
+ *  - Mid-block C-call wrappers that preserve FP/VR RA without resetting (MMIO
+ *    slim thunk, emit_passive_native_call, pointer_chase_hit, and all full-bank
+ *    thunks) preserve Q16-Q31.
+ * Rollback switches:
+ *  - NS_JIT_FP_VR_UNIFIED=0 reverts to split 8-reg pools (FPR V16..V23, VR V24..V31).
+ *  - NS_JIT_VR_RA=0 is an exact rollback of VR caching to raw RSTATE LDR/STR Q. */
+#define RA_VEC_NUM_REGS  16
+#define RA_VEC_FIRST_REG 16  /* V16..V31 */
+#define RA_FP_NUM_REGS   8   /* legacy split-pool slice V16..V23 */
+#define RA_FP_FIRST_REG  16
+#define RA_VR_NUM_REGS   8   /* legacy split-pool slice V24..V31 */
+#define RA_VR_FIRST_REG  24
+
+enum ra_vec_kind_t : uint8_t {
+	RA_VEC_FREE = 0,
+	RA_VEC_FPR  = 1,
+	RA_VEC_VR   = 2,
+};
+
+static int           ra_fp_ppc_to_host[32];              /* PPC FPR -> ARM64 V16..V31, -1 = not cached */
+static int           ra_vr_ppc_to_host[32];              /* PPC VR  -> ARM64 V16..V31, -1 = not cached */
+static ra_vec_kind_t ra_vec_kind[RA_VEC_NUM_REGS];
+static int           ra_vec_host_to_ppc[RA_VEC_NUM_REGS];
+static bool          ra_vec_dirty[RA_VEC_NUM_REGS];
+static int           ra_vec_lru[RA_VEC_NUM_REGS];
+static int           ra_vec_clock;
+
+static int s_jit_fp_vr_unified = -1;
+static inline bool jit_fp_vr_unified_enabled(void) {
+	if (__builtin_expect(s_jit_fp_vr_unified < 0, 0)) {
+		const char *e = getenv("NS_JIT_FP_VR_UNIFIED");
+		const bool from_env = (e && *e);
+		s_jit_fp_vr_unified = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-FP-VR-RA] unified=%d pool=%s (NS_JIT_FP_VR_UNIFIED; %s)\n",
+		        s_jit_fp_vr_unified,
+		        s_jit_fp_vr_unified ? "v16..v31(16)" : "fp:v16..v23(8),vr:v24..v31(8)",
+		        from_env ? "env" : "default");
+	}
+	return s_jit_fp_vr_unified != 0;
+}
+
+static int s_jit_vr_ra = -1;
 static inline bool jit_vr_ra_enabled(void) {
 	if (__builtin_expect(s_jit_vr_ra < 0, 0)) {
 		const char *e = getenv("NS_JIT_VR_RA");
 		const bool from_env = (e && *e);
 		s_jit_vr_ra = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
-		fprintf(stderr, "[JIT-VR-RA] enabled=%d regs=v24..v31 (NS_JIT_VR_RA; %s)\n",
-		        s_jit_vr_ra, from_env ? "env" : "default");
+		const bool unified = jit_fp_vr_unified_enabled();
+		fprintf(stderr, "[JIT-VR-RA] enabled=%d regs=%s unified=%d (NS_JIT_VR_RA; %s)\n",
+		        s_jit_vr_ra, unified ? "v16..v31" : "v24..v31", unified ? 1 : 0,
+		        from_env ? "env" : "default");
 	}
 	return s_jit_vr_ra != 0;
 }
-static void ra_vr_reset(void);
-static void ra_vr_flush_all(void);
-static void ra_vr_flush_and_clean(void);
+
+static void emit_load_vr_raw(int qd, int vr_num);
+static void emit_store_vr_raw(int qs, int vr_num);
 static void ra_vr_flush_reg(int vr_num);
 static void ra_vr_flush_and_invalidate(int vr_num);
+
+static inline uint16_t ra_vec_pin_bit(int host) {
+	return (host >= RA_VEC_FIRST_REG && host < RA_VEC_FIRST_REG + RA_VEC_NUM_REGS)
+		? (uint16_t)(1u << (host - RA_VEC_FIRST_REG)) : 0u;
+}
+
+static inline void ra_vec_mark_dirty_host(int host) {
+	if (host >= RA_VEC_FIRST_REG && host < RA_VEC_FIRST_REG + RA_VEC_NUM_REGS) {
+		int slot = host - RA_VEC_FIRST_REG;
+		ra_vec_dirty[slot] = true;
+		ra_vec_lru[slot] = ++ra_vec_clock;
+	}
+}
 
 /* ---- PPC instruction field extraction ---- */
 static inline uint32_t PPC_OPC(uint32_t op)  { return op >> 26; }
@@ -4516,78 +4545,114 @@ static void emit_store_gpr(int rs, int n) {
 	}
 }
 
-/* ---- FP register allocator functions (P5b; state + RA-aware bridge declared above
- * with the FP helpers). Structural copy of the integer RA, but: (a) evicts via raw
- * STR Dn — no GP temp / RTMP / NZCV touched, so the integer RTMP-across-ra_store
- * landmine cannot recur here; (b) no lazy-CR0 hook (FP has no deferred state — fcmp
- * flushes CR immediately). V16–V23, disjoint from V0–V3 scratch and the int RA's
- * x21–x28. ---- */
+/* ---- Unified FP/VR register allocator functions (V16-V31) ----
+ * Structural copy of the integer RA, but: (a) evicts via raw STR Dn (FPR) or
+ * STR Qn (VR) -- no GP temp / RTMP / NZCV touched, so the integer
+ * RTMP-across-ra_store landmine cannot recur here; (b) no lazy-CR0 hook.
+ * Disjoint from V0-V7 scratch and the int RA's x21-x28. */
 static void ra_fp_reset(void) {
-	for (int i = 0; i < 32; i++) ra_fp_ppc_to_host[i] = -1;
-	for (int i = 0; i < RA_FP_NUM_REGS; i++) {
-		ra_fp_host_to_ppc[i] = -1;
-		ra_fp_dirty[i] = false;
-		ra_fp_lru[i] = 0;
+	for (int i = 0; i < 32; i++) {
+		ra_fp_ppc_to_host[i] = -1;
+		ra_vr_ppc_to_host[i] = -1;
 	}
-	ra_fp_clock = 0;
-	ra_vr_reset();
+	for (int i = 0; i < RA_VEC_NUM_REGS; i++) {
+		ra_vec_kind[i] = RA_VEC_FREE;
+		ra_vec_host_to_ppc[i] = -1;
+		ra_vec_dirty[i] = false;
+		ra_vec_lru[i] = 0;
+	}
+	ra_vec_clock = 0;
 }
-static void ra_fp_evict(int slot) {
-	int ppc = ra_fp_host_to_ppc[slot];
+
+static void ra_vec_evict(int slot) {
+	int ppc = ra_vec_host_to_ppc[slot];
 	if (ppc >= 0) {
-		if (ra_fp_dirty[slot]) emit_store_fpr_raw(RA_FP_FIRST_REG + slot, ppc);
-		ra_fp_ppc_to_host[ppc] = -1;
+		int host = RA_VEC_FIRST_REG + slot;
+		if (ra_vec_kind[slot] == RA_VEC_FPR) {
+			if (ra_vec_dirty[slot])
+				emit_store_fpr_raw(host, ppc);
+			ra_fp_ppc_to_host[ppc] = -1;
+		} else if (ra_vec_kind[slot] == RA_VEC_VR) {
+			if (ra_vec_dirty[slot])
+				emit_store_vr_raw(host, ppc);
+			ra_vr_ppc_to_host[ppc] = -1;
+		}
 	}
-	ra_fp_host_to_ppc[slot] = -1;
-	ra_fp_dirty[slot] = false;
+	ra_vec_kind[slot] = RA_VEC_FREE;
+	ra_vec_host_to_ppc[slot] = -1;
+	ra_vec_dirty[slot] = false;
 }
-static int ra_fp_find_lru(void) {
-	int best = 0;
-	for (int i = 1; i < RA_FP_NUM_REGS; i++)
-		if (ra_fp_lru[i] < ra_fp_lru[best]) best = i;
+
+/* Allocate a free slot in [lo, hi), or evict the LRU non-pinned slot in [lo, hi).
+ * Callers with multiple live operands pass pin_mask so later operand allocations
+ * can never evict an operand already allocated for the same instruction. */
+static int ra_vec_alloc_slot(int lo, int hi, uint16_t pin_mask) {
+	for (int i = lo; i < hi; i++)
+		if (ra_vec_kind[i] == RA_VEC_FREE)
+			return i;
+	int best = -1;
+	for (int i = lo; i < hi; i++) {
+		if (pin_mask & (1u << i))
+			continue;
+		if (best < 0 || ra_vec_lru[i] < ra_vec_lru[best])
+			best = i;
+	}
+	ra_vec_evict(best);
 	return best;
 }
+
 /* Get the V-reg holding FPR n for READING (loads from struct if not cached). */
-static int ra_fp_load(int n) {
-	int host = ra_fp_ppc_to_host[n];
-	if (host >= 0) { ra_fp_lru[host - RA_FP_FIRST_REG] = ++ra_fp_clock; return host; }
-	int slot = -1;
-	for (int i = 0; i < RA_FP_NUM_REGS; i++) if (ra_fp_host_to_ppc[i] < 0) { slot = i; break; }
-	if (slot < 0) { slot = ra_fp_find_lru(); ra_fp_evict(slot); }
-	host = RA_FP_FIRST_REG + slot;
-	emit_load_fpr_raw(host, n);
-	ra_fp_ppc_to_host[n] = host;
-	ra_fp_host_to_ppc[slot] = n;
-	ra_fp_dirty[slot] = false;
-	ra_fp_lru[slot] = ++ra_fp_clock;
-	return host;
-}
-/* Get the V-reg for WRITING FPR n (marks dirty, allocates if needed). */
-static int ra_fp_store(int n) {
+static int ra_fp_load(int n, uint16_t pin_mask = 0) {
 	int host = ra_fp_ppc_to_host[n];
 	if (host >= 0) {
-		int slot = host - RA_FP_FIRST_REG;
-		ra_fp_dirty[slot] = true;
-		ra_fp_lru[slot] = ++ra_fp_clock;
+		ra_vec_lru[host - RA_VEC_FIRST_REG] = ++ra_vec_clock;
 		return host;
 	}
-	int slot = -1;
-	for (int i = 0; i < RA_FP_NUM_REGS; i++) if (ra_fp_host_to_ppc[i] < 0) { slot = i; break; }
-	if (slot < 0) { slot = ra_fp_find_lru(); ra_fp_evict(slot); }
-	host = RA_FP_FIRST_REG + slot;
+	const int hi = jit_fp_vr_unified_enabled() ? RA_VEC_NUM_REGS : RA_FP_NUM_REGS;
+	int slot = ra_vec_alloc_slot(0, hi, pin_mask);
+	host = RA_VEC_FIRST_REG + slot;
+	emit_load_fpr_raw(host, n);
 	ra_fp_ppc_to_host[n] = host;
-	ra_fp_host_to_ppc[slot] = n;
-	ra_fp_dirty[slot] = true;
-	ra_fp_lru[slot] = ++ra_fp_clock;
+	ra_vec_kind[slot] = RA_VEC_FPR;
+	ra_vec_host_to_ppc[slot] = n;
+	ra_vec_dirty[slot] = false;
+	ra_vec_lru[slot] = ++ra_vec_clock;
 	return host;
 }
-/* Flush all dirty cached FPRs back to the struct (call at every block-terminating
- * site, paired 1:1 with ra_flush_all). */
+
+/* Get the V-reg for WRITING FPR n (marks dirty, allocates if needed). */
+static int ra_fp_store(int n, uint16_t pin_mask = 0) {
+	int host = ra_fp_ppc_to_host[n];
+	if (host >= 0) {
+		int slot = host - RA_VEC_FIRST_REG;
+		ra_vec_dirty[slot] = true;
+		ra_vec_lru[slot] = ++ra_vec_clock;
+		return host;
+	}
+	const int hi = jit_fp_vr_unified_enabled() ? RA_VEC_NUM_REGS : RA_FP_NUM_REGS;
+	int slot = ra_vec_alloc_slot(0, hi, pin_mask);
+	host = RA_VEC_FIRST_REG + slot;
+	ra_fp_ppc_to_host[n] = host;
+	ra_vec_kind[slot] = RA_VEC_FPR;
+	ra_vec_host_to_ppc[slot] = n;
+	ra_vec_dirty[slot] = true;
+	ra_vec_lru[slot] = ++ra_vec_clock;
+	return host;
+}
+
+/* Flush all dirty cached FPRs and VRs back to RSTATE (call at every
+ * block-terminating site, paired 1:1 with ra_flush_all). Retains mappings
+ * and dirty bits for conditional-branch / passive-observer continuations. */
 static void ra_fp_flush_all(void) {
-	for (int i = 0; i < RA_FP_NUM_REGS; i++)
-		if (ra_fp_host_to_ppc[i] >= 0 && ra_fp_dirty[i])
-			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
-	ra_vr_flush_all();
+	for (int i = 0; i < RA_VEC_NUM_REGS; i++) {
+		if (ra_vec_host_to_ppc[i] < 0 || !ra_vec_dirty[i])
+			continue;
+		int host = RA_VEC_FIRST_REG + i;
+		if (ra_vec_kind[i] == RA_VEC_FPR)
+			emit_store_fpr_raw(host, ra_vec_host_to_ppc[i]);
+		else if (ra_vec_kind[i] == RA_VEC_VR)
+			emit_store_vr_raw(host, ra_vec_host_to_ppc[i]);
+	}
 }
 
 /* B-prime XLATE overlay: ra_flush_all() plus marking every cached register clean, so the
@@ -4604,12 +4669,16 @@ static void ns_xl_flush_and_clean(void) {
 			a64_str_w_imm(RA_FIRST_REG + i, RSTATE, PPCR_GPR(ra_host_to_ppc[i]));
 			ra_dirty[i] = false;
 		}
-	for (int i = 0; i < RA_FP_NUM_REGS; i++)
-		if (ra_fp_host_to_ppc[i] >= 0 && ra_fp_dirty[i]) {
-			emit_store_fpr_raw(RA_FP_FIRST_REG + i, ra_fp_host_to_ppc[i]);
-			ra_fp_dirty[i] = false;
-		}
-	ra_vr_flush_and_clean();
+	for (int i = 0; i < RA_VEC_NUM_REGS; i++) {
+		if (ra_vec_host_to_ppc[i] < 0 || !ra_vec_dirty[i])
+			continue;
+		int host = RA_VEC_FIRST_REG + i;
+		if (ra_vec_kind[i] == RA_VEC_FPR)
+			emit_store_fpr_raw(host, ra_vec_host_to_ppc[i]);
+		else if (ra_vec_kind[i] == RA_VEC_VR)
+			emit_store_vr_raw(host, ra_vec_host_to_ppc[i]);
+		ra_vec_dirty[i] = false;
+	}
 }
 
 /* 64-bit GPR access for G5/PPC64 instructions.
@@ -8079,41 +8148,13 @@ static inline void emit_mov_q(int qd, int qs) {
 		emit32(0x4EA01C00u | ((uint32_t)qs << 16) | ((uint32_t)qs << 5) | (uint32_t)qd);
 }
 
-static void ra_vr_reset(void) {
-	for (int i = 0; i < 32; i++) ra_vr_ppc_to_host[i] = -1;
-	for (int i = 0; i < RA_VR_NUM_REGS; i++) {
-		ra_vr_host_to_ppc[i] = -1;
-		ra_vr_dirty[i] = false;
-		ra_vr_lru[i] = 0;
-	}
-	ra_vr_clock = 0;
-}
-
-static void ra_vr_evict(int slot) {
-	int ppc = ra_vr_host_to_ppc[slot];
-	if (ppc >= 0) {
-		if (ra_vr_dirty[slot])
-			emit_store_vr_raw(RA_VR_FIRST_REG + slot, ppc);
-		ra_vr_ppc_to_host[ppc] = -1;
-	}
-	ra_vr_host_to_ppc[slot] = -1;
-	ra_vr_dirty[slot] = false;
-}
-
-static int ra_vr_find_lru(void) {
-	int best = 0;
-	for (int i = 1; i < RA_VR_NUM_REGS; i++)
-		if (ra_vr_lru[i] < ra_vr_lru[best]) best = i;
-	return best;
-}
-
 static void ra_vr_flush_reg(int vr_num) {
 	int host = ra_vr_ppc_to_host[vr_num];
 	if (host >= 0) {
-		int slot = host - RA_VR_FIRST_REG;
-		if (ra_vr_dirty[slot]) {
+		int slot = host - RA_VEC_FIRST_REG;
+		if (ra_vec_dirty[slot]) {
 			emit_store_vr_raw(host, vr_num);
-			ra_vr_dirty[slot] = false;
+			ra_vec_dirty[slot] = false;
 		}
 	}
 }
@@ -8121,21 +8162,67 @@ static void ra_vr_flush_reg(int vr_num) {
 static void ra_vr_flush_and_invalidate(int vr_num) {
 	int host = ra_vr_ppc_to_host[vr_num];
 	if (host >= 0)
-		ra_vr_evict(host - RA_VR_FIRST_REG);
+		ra_vec_evict(host - RA_VEC_FIRST_REG);
 }
 
-static void ra_vr_flush_all(void) {
-	for (int i = 0; i < RA_VR_NUM_REGS; i++)
-		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i])
-			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
+static int ra_vr_load(int vr_num, uint16_t pin_mask = 0) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0) {
+		ra_vec_lru[host - RA_VEC_FIRST_REG] = ++ra_vec_clock;
+		return host;
+	}
+	const int lo = jit_fp_vr_unified_enabled() ? 0 : (RA_VR_FIRST_REG - RA_VEC_FIRST_REG);
+	int slot = ra_vec_alloc_slot(lo, RA_VEC_NUM_REGS, pin_mask);
+	host = RA_VEC_FIRST_REG + slot;
+	emit_load_vr_raw(host, vr_num);
+	ra_vr_ppc_to_host[vr_num] = host;
+	ra_vec_kind[slot] = RA_VEC_VR;
+	ra_vec_host_to_ppc[slot] = vr_num;
+	ra_vec_dirty[slot] = false;
+	ra_vec_lru[slot] = ++ra_vec_clock;
+	return host;
 }
 
-static void ra_vr_flush_and_clean(void) {
-	for (int i = 0; i < RA_VR_NUM_REGS; i++)
-		if (ra_vr_host_to_ppc[i] >= 0 && ra_vr_dirty[i]) {
-			emit_store_vr_raw(RA_VR_FIRST_REG + i, ra_vr_host_to_ppc[i]);
-			ra_vr_dirty[i] = false;
-		}
+static int ra_vr_store(int vr_num, uint16_t pin_mask = 0) {
+	int host = ra_vr_ppc_to_host[vr_num];
+	if (host >= 0) {
+		int slot = host - RA_VEC_FIRST_REG;
+		ra_vec_dirty[slot] = true;
+		ra_vec_lru[slot] = ++ra_vec_clock;
+		return host;
+	}
+	const int lo = jit_fp_vr_unified_enabled() ? 0 : (RA_VR_FIRST_REG - RA_VEC_FIRST_REG);
+	int slot = ra_vec_alloc_slot(lo, RA_VEC_NUM_REGS, pin_mask);
+	host = RA_VEC_FIRST_REG + slot;
+	ra_vr_ppc_to_host[vr_num] = host;
+	ra_vec_kind[slot] = RA_VEC_VR;
+	ra_vec_host_to_ppc[slot] = vr_num;
+	ra_vec_dirty[slot] = true;
+	ra_vec_lru[slot] = ++ra_vec_clock;
+	return host;
+}
+
+/* Direct-operand VR RA helpers: return an allocated V16..V31 slot when VR RA is
+ * enabled, or fall back to raw RSTATE LDR/STR Q via fallback_vreg when
+ * NS_JIT_VR_RA=0. Callers using ra_vr_store_or() must call ra_vr_commit_or()
+ * after writing the result into hD. */
+static int ra_vr_load_or(int vr_num, int fallback_vreg, uint16_t pin_mask = 0) {
+	if (!jit_vr_ra_enabled()) {
+		emit_load_vr_raw(fallback_vreg, vr_num);
+		return fallback_vreg;
+	}
+	return ra_vr_load(vr_num, pin_mask);
+}
+
+static int ra_vr_store_or(int vr_num, int fallback_vreg, uint16_t pin_mask = 0) {
+	if (!jit_vr_ra_enabled())
+		return fallback_vreg;
+	return ra_vr_store(vr_num, pin_mask);
+}
+
+static inline void ra_vr_commit_or(int hD, int vr_num) {
+	if (!jit_vr_ra_enabled())
+		emit_store_vr_raw(hD, vr_num);
 }
 
 static void emit_load_vr(int qd, int vr_num) {
@@ -8143,74 +8230,68 @@ static void emit_load_vr(int qd, int vr_num) {
 		emit_load_vr_raw(qd, vr_num);
 		return;
 	}
-	int host = ra_vr_ppc_to_host[vr_num];
-	if (host < 0) {
-		int slot = -1;
-		for (int i = 0; i < RA_VR_NUM_REGS; i++)
-			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
-		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
-		host = RA_VR_FIRST_REG + slot;
-		emit_load_vr_raw(host, vr_num);
-		ra_vr_ppc_to_host[vr_num] = host;
-		ra_vr_host_to_ppc[slot] = vr_num;
-		ra_vr_dirty[slot] = false;
-	}
-	ra_vr_lru[host - RA_VR_FIRST_REG] = ++ra_vr_clock;
+	int host = ra_vr_load(vr_num);
 	emit_mov_q(qd, host);
 }
 
 /* Store ARM64 Q register into VR[n]. See the ev_mixed byte-order note on
- * emit_load_vr — a systematic fix would REV32.16B here before the STR Q. */
+ * emit_load_vr -- a systematic fix would REV32.16B here before the STR Q. */
 static void emit_store_vr(int qs, int vr_num) {
 	if (!jit_vr_ra_enabled()) {
 		emit_store_vr_raw(qs, vr_num);
 		return;
 	}
-	int host = ra_vr_ppc_to_host[vr_num];
-	if (host < 0) {
-		int slot = -1;
-		for (int i = 0; i < RA_VR_NUM_REGS; i++)
-			if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
-		if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
-		host = RA_VR_FIRST_REG + slot;
-		ra_vr_ppc_to_host[vr_num] = host;
-		ra_vr_host_to_ppc[slot] = vr_num;
-	}
-	int slot = host - RA_VR_FIRST_REG;
-	ra_vr_dirty[slot] = true;
-	ra_vr_lru[slot] = ++ra_vr_clock;
+	int host = ra_vr_store(vr_num);
 	emit_mov_q(host, qs);
+}
+
+/* Emit MOVI/MVNI with an 8-bit immediate split across a:b:c (bits 18:16) and
+ * d:e:f:g:h (bits 9:5) into Vd. */
+static inline void emit_neon_movi8(uint32_t base_op, uint8_t imm8, int vd) {
+	emit32(base_op | (((uint32_t)(imm8 >> 5) & 7u) << 16)
+	               | (((uint32_t)imm8 & 31u) << 5)
+	               | (uint32_t)vd);
+}
+
+/* Emit a non-destructive 3-register NEON binary op directly on allocated VR
+ * registers hA, hB -> hD (zero ORR.16B scratch copies when VR RA is enabled). */
+static void emit_vr_binop(int va, int vb, int vd, uint32_t base_op) {
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(base_op | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+	ra_vr_commit_or(hD, vd);
 }
 
 static void lazy_flush_cr0(void);
 
 /* Record an AltiVec comparison result using the interpreter's exact CR6 rule:
- * all one bits -> 8, all zero bits -> 2, mixed -> 0.  The result is already in
- * its architectural VR slot after emit_store_vr(); reduce those four words and
- * preserve every CR field other than CR6. */
-static void emit_record_cr6_from_vr(uint32_t vr_num)
+ * all one bits -> 8 (LT), all zero bits -> 2 (EQ), mixed -> 0 (bits 2/0 = 0).
+ * Uses NEON UMAXV/UMINV directly on the live vector register (ev_mixed-invariant
+ * on .4S lanes), avoiding any RSTATE.vr flush/reload store-forwarding stall.
+ * Preserves vreg and every CR field other than CR6.
+ * Note: vcmpbfp. has C1=0 (never sets LT) and must not reuse this helper. */
+static void emit_record_cr6_from_vreg(int vreg)
 {
-	ra_vr_flush_reg((int)vr_num);
 	lazy_flush_cr0();
-	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VR(vr_num));
-	a64_mov_reg(RTMP2, RTMP0); /* RTMP0 = OR; RTMP2 = AND */
-	for (uint32_t lane = 1; lane < 4; lane++) {
-		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(vr_num) + lane * 4);
-		emit32(0x2A000000 | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR */
-		emit32(0x0A000000 | (RTMP1 << 16) | (RTMP2 << 5) | RTMP2); /* AND */
-	}
+	const int smax = (vreg == 2) ? 4 : 2;
+	const int smin = (vreg == 3) ? 5 : 3;
+	emit32(0x6EB0A800u | ((uint32_t)vreg << 5) | (uint32_t)smax); /* UMAXV s_max, vreg.4S */
+	emit32(0x6EB1A800u | ((uint32_t)vreg << 5) | (uint32_t)smin); /* UMINV s_min, vreg.4S */
+	emit32(0x1E260000u | ((uint32_t)smax << 5) | (uint32_t)RTMP0); /* FMOV w0, s_max */
+	emit32(0x1E260000u | ((uint32_t)smin << 5) | (uint32_t)RTMP1); /* FMOV w1, s_min */
 
-	/* cr6 = (OR == 0 ? 2 : 0) | (AND == 0xffffffff ? 8 : 0). */
-	emit32(0x7100001F | (RTMP0 << 5)); /* CMP OR, #0 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP0); /* CSET RTMP0, EQ */
-	emit32(0x0B000000 | (RTMP0 << 16) | (RTMP0 << 5) | RTMP0); /* LSL #1 */
-	emit32(0x3100041F | (RTMP2 << 5)); /* CMN AND, #1 */
-	emit32(0x1A9F07E0 | (0x1 << 12) | RTMP1); /* CSET RTMP1, EQ */
-	emit32(0x0B000000 | (RTMP1 << 16) | (3 << 10) | (RTMP0 << 5) | RTMP2);
+	/* cr6 = (max == 0 ? 2 : 0) | (min == 0xffffffff ? 8 : 0). */
+	emit32(0x7100001Fu | ((uint32_t)RTMP0 << 5)); /* CMP max, #0 */
+	emit32(0x1A9F07E0u | (0x1u << 12) | (uint32_t)RTMP0); /* CSET RTMP0, EQ */
+	emit32(0x0B000000u | ((uint32_t)RTMP0 << 16) | ((uint32_t)RTMP0 << 5) | (uint32_t)RTMP0); /* LSL #1 */
+	emit32(0x3100041Fu | ((uint32_t)RTMP1 << 5)); /* CMN min, #1 */
+	emit32(0x1A9F07E0u | (0x1u << 12) | (uint32_t)RTMP1); /* CSET RTMP1, EQ */
+	emit32(0x0B000000u | ((uint32_t)RTMP1 << 16) | (3u << 10) | ((uint32_t)RTMP0 << 5) | (uint32_t)RTMP2);
 
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
 	/* BFI Wcr, Wcr6, #4, #4: CR6 occupies bits 7:4. */
-	emit32(0x33000000 | (28 << 16) | (3 << 10) | (RTMP2 << 5) | RTMP0);
+	emit32(0x33000000u | (28u << 16) | (3u << 10) | ((uint32_t)RTMP2 << 5) | (uint32_t)RTMP0);
 	a64_str_w_imm(RTMP0, RSTATE, PPCR_CR);
 }
 
@@ -8257,14 +8338,13 @@ static void emit_lvx_words(int vd)
 			if (jit_vr_ra_enabled()) {
 				hD = ra_vr_ppc_to_host[vd];
 				if (hD < 0) {
-					int slot = -1;
-					for (int i = 0; i < RA_VR_NUM_REGS; i++)
-						if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
-					if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
-					hD = RA_VR_FIRST_REG + slot;
+					const int lo = jit_fp_vr_unified_enabled() ? 0 : (RA_VR_FIRST_REG - RA_VEC_FIRST_REG);
+					int slot = ra_vec_alloc_slot(lo, RA_VEC_NUM_REGS, 0u);
+					hD = RA_VEC_FIRST_REG + slot;
 					ra_vr_ppc_to_host[vd] = hD;
-					ra_vr_host_to_ppc[slot] = vd;
-					ra_vr_dirty[slot] = false;
+					ra_vec_kind[slot] = RA_VEC_VR;
+					ra_vec_host_to_ppc[slot] = vd;
+					ra_vec_dirty[slot] = false;
 				}
 			}
 			const int qdst = (hD >= 0) ? hD : 0;
@@ -8354,11 +8434,8 @@ static void emit_lvx_words(int vd)
 				uint32_t *done = jit_code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 			}
-			if (hD >= 0) {
-				int slot = hD - RA_VR_FIRST_REG;
-				ra_vr_dirty[slot] = true;
-				ra_vr_lru[slot] = ++ra_vr_clock;
-			}
+			if (hD >= 0)
+				ra_vec_mark_dirty_host(hD);
 			++s_xl_vec_lvx_sites;
 			s_xl_vec_probes_saved += 3u;
 			return;
@@ -8728,7 +8805,7 @@ static void emit_stvx_words(int vs)
 			 * avoid evicting hot VRs in streaming store loops. Neither arm mutates RA. */
 			const int hS = jit_vr_ra_enabled() ? ra_vr_ppc_to_host[vs] : -1;
 			if (hS >= 0)
-				ra_vr_lru[hS - RA_VR_FIRST_REG] = ++ra_vr_clock;
+				ra_vec_lru[hS - RA_VEC_FIRST_REG] = ++ra_vec_clock;
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
 			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true);
@@ -8927,12 +9004,13 @@ static void emit_lvshift(int vd, bool left)
 		emit_load_imm32(RTMP1, 16);
 		emit32(0x4B000000 | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* SUB W0,W1,W0 */
 	}
+	int hD = ra_vr_store_or(vd, 0);
 	emit32(0x4E010C00 | (RTMP0 << 5)); /* DUP v0.16B,W0 */
 	emit_load_imm64(RTMP1, (uint64_t)(uintptr_t)lvshift_lane_numbers);
 	emit32(0x3DC00000 | (RTMP1 << 5) | 1); /* LDR Q1,[X1] */
 	emit32(0x4E208400 | (1 << 16));         /* ADD v0.16B,v0.16B,v1.16B */
-	emit32(0x6E200800);                     /* REV32.16B v0,v0 -> ev_mixed */
-	emit_store_vr(0, vd);
+	emit32(0x6E200800u | (0u << 5) | (uint32_t)hD); /* REV32.16B hD,v0 -> ev_mixed */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* AltiVec byte/halfword permute (vmrgh/l {b,h}, vpkuhum) -- ev_mixed-aware codegen.
@@ -8952,13 +9030,14 @@ static void emit_lvshift(int vd, bool left)
  * the interpreter by the differential harness with DISTINCT operands (jit-test). */
 static void emit_vmrg(int va, int vb, int vd, uint32_t zip)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x6E200800 | (0 << 5) | 0);        /* REV32.16B v0, v0 */
-	emit32(0x6E200800 | (1 << 5) | 1);        /* REV32.16B v1, v1 */
-	emit32(zip | (1 << 16) | (0 << 5) | 0);   /* ZIP1/2.{16B,8H} v0, v0, v1 */
-	emit32(0x6E200800 | (0 << 5) | 0);        /* REV32.16B v0, v0 (back to ev_mixed) */
-	emit_store_vr(0, vd);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u);     /* REV32.16B v0, hA */
+	emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u);     /* REV32.16B v1, hB */
+	emit32(zip | (1u << 16) | (0u << 5) | 0u);          /* ZIP1/2/UZP2 v0, v0, v1 */
+	emit32(0x6E200800u | (0u << 5) | (uint32_t)hD);     /* REV32.16B hD, v0 (back to ev_mixed) */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* AltiVec saturating HALFWORD->BYTE pack (vpkshss/vpkshus/vpkuhus) -- ev_mixed-aware.
@@ -8979,13 +9058,15 @@ static void emit_vmrg(int va, int vb, int vd, uint32_t zip)
  * actually SQXTUN, so unsigned packs clamped negatives-as-signed to 0. Fixed.) */
 static void emit_vpk_h2b(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn2_hi)
 {
-	emit_load_vr(0, va); emit_load_vr(1, vb);
-	emit32(0x6E200800 | (0 << 5) | 0); emit32(0x6E200800 | (1 << 5) | 1); /* REV32.16B v0,v1 */
-	emit32(0x4E201800 | (0 << 5) | 0); emit32(0x4E201800 | (1 << 5) | 1); /* REV16.16B v0,v1 */
-	emit32(qxtn_lo  | (0 << 5) | 2); /* [SU]QXTN  v2.8B,  v0.8H (vA -> low 8 bytes) */
-	emit32(qxtn2_hi | (1 << 5) | 2); /* [SU]QXTN2 v2.16B, v1.8H (vB -> high 8 bytes) */
-	emit32(0x6E200800 | (2 << 5) | 2); /* REV32.16B v2 -> ev_mixed */
-	emit_store_vr(2, vd);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u); emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u); /* REV32.16B */
+	emit32(0x4E201800u | (0u << 5) | 0u); emit32(0x4E201800u | (1u << 5) | 1u); /* REV16.16B v0,v1 */
+	emit32(qxtn_lo  | (0u << 5) | 2u); /* [SU]QXTN  v2.8B,  v0.8H (vA -> low 8 bytes) */
+	emit32(qxtn2_hi | (1u << 5) | 2u); /* [SU]QXTN2 v2.16B, v1.8H (vB -> high 8 bytes) */
+	emit32(0x6E200800u | (2u << 5) | (uint32_t)hD); /* REV32.16B hD, v2 -> ev_mixed */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* AltiVec saturating WORD->HALFWORD pack (vpkswss/vpkswus/vpkuwus) -- ev_mixed-aware.
@@ -9001,17 +9082,19 @@ static void emit_vpk_h2b(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn
  * SQXTUN .4H=0x2E612800/.8H=0x6E612800; UQXTN .4H=0x2E614800/.8H=0x6E614800. */
 static void emit_vpk_w2h(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn2_hi)
 {
-	emit_load_vr(0, va); emit_load_vr(1, vb);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
 	/* NO input normalize: raw .4S lanes already hold the correct PPC word VALUES in order
 	 * (word_element is identity, and NEON's little-endian .4S read cancels the ev_mixed
-	 * in-word byte reverse). A REV32 here would byte-swap the words — the bug just fixed. */
-	emit32(qxtn_lo  | (0 << 5) | 2); /* [SU]QXTN  v2.4H, v0.4S (vA -> low 4 halfwords) */
-	emit32(qxtn2_hi | (1 << 5) | 2); /* [SU]QXTN2 v2.8H, v1.4S (vB -> high 4 halfwords) */
+	 * in-word byte reverse). A REV32 here would byte-swap the words -- the bug just fixed. */
+	emit32(qxtn_lo  | ((uint32_t)hA << 5) | 2u); /* [SU]QXTN  v2.4H, hA.4S (vA -> low 4 halfwords) */
+	emit32(qxtn2_hi | ((uint32_t)hB << 5) | 2u); /* [SU]QXTN2 v2.8H, hB.4S (vB -> high 4 halfwords) */
 	/* halfword-output ev_mixed store = swap adjacent halfwords within each word, values
 	 * intact = REV32.16B (swap halfwords + byteswap each) then REV16.16B (undo byteswap). */
-	emit32(0x6E200800 | (2 << 5) | 2); /* REV32.16B v2 */
-	emit32(0x4E201800 | (2 << 5) | 2); /* REV16.16B v2 */
-	emit_store_vr(2, vd);
+	emit32(0x6E200800u | (2u << 5) | 2u);            /* REV32.16B v2, v2 */
+	emit32(0x4E201800u | (2u << 5) | (uint32_t)hD);  /* REV16.16B hD, v2 */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* AltiVec vpkpx — pack 4+4 words into 8 1-5-5-5 pixel halfwords (vA high half, vB low half).
@@ -9087,16 +9170,17 @@ static void emit_vupkpx(int vb, int vd, bool low)
  *      which is the file's signed widening encoding + the U bit. */
 static void emit_vmul_byte(int va, int vb, int vd, bool odd, uint32_t mull)
 {
-	uint32_t uzp = odd ? 0x4E005800 : 0x4E001800;   /* UZP2.16B : UZP1.16B */
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x6E200800 | (0 << 5) | 0);          /* REV32.16B v0, v0 */
-	emit32(0x6E200800 | (1 << 5) | 1);          /* REV32.16B v1, v1 */
-	emit32(uzp | (0 << 16) | (0 << 5) | 0);     /* UZP1/2.16B v0, v0, v0 -> A even/odd in low 8 */
-	emit32(uzp | (1 << 16) | (1 << 5) | 1);     /* UZP1/2.16B v1, v1, v1 -> B even/odd in low 8 */
-	emit32(mull | (1 << 16) | (0 << 5) | 0);    /* [SU]MULL.8H v0, v0.8B, v1.8B */
-	emit32(0x6E600800 | (0 << 5) | 0);          /* REV32.8H v0, v0 (ev_mixed halfword order) */
-	emit_store_vr(0, vd);
+	uint32_t uzp = odd ? 0x4E005800u : 0x4E001800u;   /* UZP2.16B : UZP1.16B */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u);  /* REV32.16B v0, hA */
+	emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u);  /* REV32.16B v1, hB */
+	emit32(uzp | (0u << 16) | (0u << 5) | 0u);       /* UZP1/2.16B v0, v0, v0 -> A even/odd in low 8 */
+	emit32(uzp | (1u << 16) | (1u << 5) | 1u);       /* UZP1/2.16B v1, v1, v1 -> B even/odd in low 8 */
+	emit32(mull | (1u << 16) | (0u << 5) | 0u);      /* [SU]MULL.8H v0, v0.8B, v1.8B */
+	emit32(0x6E600800u | (0u << 5) | (uint32_t)hD);  /* REV32.8H hD, v0 (ev_mixed halfword order) */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* AltiVec even/odd HALFWORD multiply (vmul{o,e}{u,s}h) -- ev_mixed-aware widening, the
@@ -9111,15 +9195,16 @@ static void emit_vmul_byte(int va, int vb, int vd, bool odd, uint32_t mull)
  * UZP1.8H=0x4E401800 UZP2.8H=0x4E405800; SMULL.4S=0x0E60C000 UMULL.4S=0x2E60C000. */
 static void emit_vmul_hword(int va, int vb, int vd, bool odd, uint32_t mull)
 {
-	uint32_t uzp = odd ? 0x4E405800 : 0x4E401800;   /* UZP2.8H : UZP1.8H */
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x6E600800 | (0 << 5) | 0);          /* REV32.8H v0, v0 -> natural halfword values */
-	emit32(0x6E600800 | (1 << 5) | 1);          /* REV32.8H v1, v1 */
-	emit32(uzp | (0 << 16) | (0 << 5) | 0);     /* UZP1/2.8H v0,v0,v0 -> A even/odd in low 4 */
-	emit32(uzp | (1 << 16) | (1 << 5) | 1);     /* UZP1/2.8H v1,v1,v1 -> B even/odd in low 4 */
-	emit32(mull | (1 << 16) | (0 << 5) | 0);    /* [SU]MULL.4S v0, v0.4H, v1.4H -> 4 words */
-	emit_store_vr(0, vd);                        /* word output: raw store = arch */
+	uint32_t uzp = odd ? 0x4E405800u : 0x4E401800u;   /* UZP2.8H : UZP1.8H */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x6E600800u | ((uint32_t)hA << 5) | 0u);      /* REV32.8H v0, hA -> natural halfword values */
+	emit32(0x6E600800u | ((uint32_t)hB << 5) | 1u);      /* REV32.8H v1, hB */
+	emit32(uzp | (0u << 16) | (0u << 5) | 0u);           /* UZP1/2.8H v0,v0,v0 -> A even/odd in low 4 */
+	emit32(uzp | (1u << 16) | (1u << 5) | 1u);           /* UZP1/2.8H v1,v1,v1 -> B even/odd in low 4 */
+	emit32(mull | (1u << 16) | (0u << 5) | (uint32_t)hD);/* [SU]MULL.4S hD, v0.4H, v1.4H -> 4 words */
+	ra_vr_commit_or(hD, vd);                             /* word output: raw store = arch */
 }
 
 /* AltiVec vmsumuhm — pairwise unsigned halfword multiply-sum plus word addend,
@@ -9392,14 +9477,15 @@ static void emit_vsumsws(int va, int vb, int vd)
  * Encodings verified with Apple clang/objdump. Scratch v0. */
 static void emit_vcvt_fixed_to_fp(uint32_t uimm, int vb, int vd, bool is_signed)
 {
-	emit_load_vr(0, vb);
+	int hB = ra_vr_load_or(vb, 0);
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
 	if (uimm == 0u) {
-		emit32(is_signed ? 0x4E21D800u : 0x6E21D800u); /* [SU]CVTF v0.4S, v0.4S */
+		emit32((is_signed ? 0x4E21D800u : 0x6E21D800u) | ((uint32_t)hB << 5) | (uint32_t)hD); /* [SU]CVTF hD.4S, hB.4S */
 	} else {
 		const uint32_t imm = (64u - uimm) << 16;
-		emit32((is_signed ? 0x4F00E400u : 0x6F00E400u) | imm); /* [SU]CVTF v0.4S, v0.4S, #uimm */
+		emit32((is_signed ? 0x4F00E400u : 0x6F00E400u) | imm | ((uint32_t)hB << 5) | (uint32_t)hD); /* [SU]CVTF hD.4S, hB.4S, #uimm */
 	}
-	emit_store_vr(0, vd);
+	ra_vr_commit_or(hD, vd);
 }
 
 /* #3239 Phase 2C: vctsxs/vctuxs vD, vB, UIMM (VX 4/970 and 4/906, ALTIVECPEM
@@ -17824,19 +17910,27 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		if (skip_vxo[vxo]) return false;
 		switch (vxo) {
-		case 0: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 64: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 128: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+		case 0: emit_vr_binop(va, vb, vd, 0x4E208400u); return true; /* vaddubm ADD.16B */
+		case 64: emit_vr_binop(va, vb, vd, 0x4E608400u); return true; /* vadduhm ADD.8H */
+		case 128: emit_vr_binop(va, vb, vd, 0x4EA08400u); return true; /* vadduwm ADD.4S */
 		case 10: emit_vfp_binary(va, vb, vd, 0x4E21D402u, true, true); return true; /* vaddfp FADD.4S + NJ + NaN A->B */
-		case 1024: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1088: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1152: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
+		case 1024: emit_vr_binop(va, vb, vd, 0x6E208400u); return true; /* vsububm SUB.16B */
+		case 1088: emit_vr_binop(va, vb, vd, 0x6E608400u); return true; /* vsubuhm SUB.8H */
+		case 1152: emit_vr_binop(va, vb, vd, 0x6EA08400u); return true; /* vsubuwm SUB.4S */
 		case 74: emit_vfp_binary(va, vb, vd, 0x4EA1D402u, true, true); return true; /* vsubfp FSUB.4S + NJ + NaN A->B */
-		case 1028: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1092: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1156: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1220: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1284: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01C00|(1<<16)|(0<<5)|0); emit32(0x6E205800|(0<<5)|0); emit_store_vr(0,vd); return true;
+		case 1028: emit_vr_binop(va, vb, vd, 0x4E201C00u); return true; /* vand AND.16B */
+		case 1092: emit_vr_binop(va, vb, vd, 0x4E601C00u); return true; /* vandc BIC.16B */
+		case 1156: emit_vr_binop(va, vb, vd, 0x4EA01C00u); return true; /* vor ORR.16B */
+		case 1220: emit_vr_binop(va, vb, vd, 0x6E201C00u); return true; /* vxor EOR.16B */
+		case 1284: { /* vnor: ORR hD, hA, hB; NOT hD, hD (alias-safe for hD==hA|hB) */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit32(0x4EA01C00u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			emit32(0x6E205800u | ((uint32_t)hD << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd);
+			return true;
+		}
 		case 1034: emit_vfp_binary(va, vb, vd, 0x4E21F402u, false, true); return true; /* vmaxfp FMAX.4S + NJ-in + NaN A->B */
 		case 1098: emit_vfp_binary(va, vb, vd, 0x4EA1F402u, false, true); return true; /* vminfp FMIN.4S + NJ-in + NaN A->B */
 		case 266: return false; /* vrefp: host estimate is not interpreter-equivalent */
@@ -17847,78 +17941,242 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * computes exp2f/log2f) until a polynomial approximation lands. */
 		case 394: return false; /* vexptefp -- interp fallback (was FRINTN, a round, not 2^x) */
 		case 458: return false; /* vlogefp  -- interp fallback (was FRINTZ, a round, not log2) */
-		case 6: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E208C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 70: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E608C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 134: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA08C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true;
-		case 1158: /* vcmpequw. -- record form observed in Photoshop/AppleWorks */
-			emit_load_vr(0,va); emit_load_vr(1,vb);
-			emit32(0x6EA08C00|(1<<16)|(0<<5)|0); /* CMEQ.4S */
-			emit_store_vr(0,vd);
-			emit_record_cr6_from_vr(vd);
+		case 6: emit_vr_binop(va, vb, vd, 0x6E208C00u); return true; /* vcmpequb CMEQ.16B */
+		case 70: emit_vr_binop(va, vb, vd, 0x6E608C00u); return true; /* vcmpequh CMEQ.8H */
+		case 134: emit_vr_binop(va, vb, vd, 0x6EA08C00u); return true; /* vcmpequw CMEQ.4S */
+		case 1158: { /* vcmpequw. -- record form observed in Photoshop/AppleWorks */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit32(0x6EA08C00u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* CMEQ.4S */
+			ra_vr_commit_or(hD, vd);
+			emit_record_cr6_from_vreg(hD);
 			return true;
+		}
 		case 198: return false; /* vcmpeqfp -- interpreter owns VSCR[NJ] */
-		case 908: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s); emit32(0x4E040C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
-		case 844: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFFFF); emit32(0x4E020C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
-		case 780: { int32_t s=((va&0x1F)|(va&0x10?0xFFFFFFE0:0)); emit_load_imm32(RTMP0,s&0xFF); emit32(0x4E010C00|(RTMP0<<5)|0); emit_store_vr(0,vd); return true; }
+		case 908: { /* vspltisw: 1-insn MOVI/MVNI.4S directly into hD */
+			int32_t s = (va & 0x10) ? (int32_t)(va | ~0x1Fu) : (int32_t)(va & 0x1Fu);
+			int hD = ra_vr_store_or(vd, 0);
+			if (s >= 0) emit_neon_movi8(0x4F000400u, (uint8_t)s, hD);
+			else        emit_neon_movi8(0x6F000400u, (uint8_t)(~s & 0xFF), hD);
+			ra_vr_commit_or(hD, vd);
+			return true;
+		}
+		case 844: { /* vspltish: 1-insn MOVI/MVNI.8H directly into hD */
+			int32_t s = (va & 0x10) ? (int32_t)(va | ~0x1Fu) : (int32_t)(va & 0x1Fu);
+			int hD = ra_vr_store_or(vd, 0);
+			if (s >= 0) emit_neon_movi8(0x4F008400u, (uint8_t)s, hD);
+			else        emit_neon_movi8(0x6F008400u, (uint8_t)(~s & 0xFF), hD);
+			ra_vr_commit_or(hD, vd);
+			return true;
+		}
+		case 780: { /* vspltisb: 1-insn MOVI.16B directly into hD */
+			int32_t s = (va & 0x10) ? (int32_t)(va | ~0x1Fu) : (int32_t)(va & 0x1Fu);
+			int hD = ra_vr_store_or(vd, 0);
+			emit_neon_movi8(0x4F00E400u, (uint8_t)(s & 0xFF), hD);
+			ra_vr_commit_or(hD, vd);
+			return true;
+		}
 
-		case 258: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E206400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsb SMAX.16B */
-		case 322: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E606400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsh SMAX.8H */
-		case 386: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA06400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxsw SMAX.4S */
-		case 2: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E206400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxub UMAX.16B */
-		case 66: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E606400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxuh UMAX.8H */
-		case 130: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA06400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmaxuw UMAX.4S */
-		case 770: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E206C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsb SMIN.16B */
-		case 834: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E606C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsh SMIN.8H */
-		case 898: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA06C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminsw SMIN.4S */
-		case 514: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E206C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminub UMIN.16B */
-		case 578: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E606C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuh UMIN.8H */
-		case 642: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA06C00|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vminuw UMIN.4S */
-		case 260: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,7); emit32(0x4E010C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E204400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vslb: amt&=7 (DUP #7->v2, AND v1), then USHL.16B (truncating). AltiVec masks the shift amount mod element width; NEON USHL does not. */
-		case 324: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x0F); emit32(0x4E020C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E604400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vslh: amt&=15 (DUP.8H #0x0F->v2, AND), USHL.8H (truncating) */
-		case 388: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x1F); emit32(0x4E040C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6EA04400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vslw: amt&=31 (DUP.4S #0x1F->v2, AND), USHL.4S */
-		case 772: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,7); emit32(0x4E010C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E20B800|(1<<5)|1); emit32(0x4E204400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsrab (ARITH right): amt&=7, NEG.16B, SSHL.16B (signed/sign-fill, truncating — was SRSHL rounding). */
-		case 836: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x0F); emit32(0x4E020C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E60B800|(1<<5)|1); emit32(0x4E604400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsrah (ARITH right halfword): amt&=15, NEG.8H, SSHL.8H (sign-fill, truncating) */
-		case 900: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x1F); emit32(0x4E040C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6EA0B800|(1<<5)|1); emit32(0x4EA04400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsraw (ARITH right word): amt&=31, NEG.4S, SSHL.4S */
-		case 516: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,7); emit32(0x4E010C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E20B800|(1<<5)|1); emit32(0x6E204400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsrb (LOGICAL right): amt&=7, NEG.16B, USHL.16B (unsigned/zero-fill). Was emitting a signed LEFT shift. */
-		case 580: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x0F); emit32(0x4E020C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6E60B800|(1<<5)|1); emit32(0x6E604400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsrh (LOGICAL right halfword): amt&=15, NEG.8H, USHL.8H (zero-fill) */
-		case 644: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x1F); emit32(0x4E040C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x6EA0B800|(1<<5)|1); emit32(0x6EA04400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vsrw (LOGICAL right word): amt&=31, NEG.4S, USHL.4S (zero-fill) */
+		case 258: emit_vr_binop(va, vb, vd, 0x4E206400u); return true; /* vmaxsb SMAX.16B */
+		case 322: emit_vr_binop(va, vb, vd, 0x4E606400u); return true; /* vmaxsh SMAX.8H */
+		case 386: emit_vr_binop(va, vb, vd, 0x4EA06400u); return true; /* vmaxsw SMAX.4S */
+		case 2: emit_vr_binop(va, vb, vd, 0x6E206400u); return true; /* vmaxub UMAX.16B */
+		case 66: emit_vr_binop(va, vb, vd, 0x6E606400u); return true; /* vmaxuh UMAX.8H */
+		case 130: emit_vr_binop(va, vb, vd, 0x6EA06400u); return true; /* vmaxuw UMAX.4S */
+		case 770: emit_vr_binop(va, vb, vd, 0x4E206C00u); return true; /* vminsb SMIN.16B */
+		case 834: emit_vr_binop(va, vb, vd, 0x4E606C00u); return true; /* vminsh SMIN.8H */
+		case 898: emit_vr_binop(va, vb, vd, 0x4EA06C00u); return true; /* vminsw SMIN.4S */
+		case 514: emit_vr_binop(va, vb, vd, 0x6E206C00u); return true; /* vminub UMIN.16B */
+		case 578: emit_vr_binop(va, vb, vd, 0x6E606C00u); return true; /* vminuh UMIN.8H */
+		case 642: emit_vr_binop(va, vb, vd, 0x6EA06C00u); return true; /* vminuw UMIN.4S */
+		case 260: { /* vslb: amt&=7, USHL.16B directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F00E400u, 7u, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E204400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 324: { /* vslh: amt&=15, USHL.8H directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F008400u, 0x0Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E604400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 388: { /* vslw: amt&=31, USHL.4S directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F000400u, 0x1Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6EA04400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 772: { /* vsrab: amt&=7, NEG.16B, SSHL.16B directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F00E400u, 7u, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E20B800u | (1u << 5) | 1u);
+			emit32(0x4E204400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 836: { /* vsrah: amt&=15, NEG.8H, SSHL.8H directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F008400u, 0x0Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E60B800u | (1u << 5) | 1u);
+			emit32(0x4E604400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 900: { /* vsraw: amt&=31, NEG.4S, SSHL.4S directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F000400u, 0x1Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6EA0B800u | (1u << 5) | 1u);
+			emit32(0x4EA04400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 516: { /* vsrb: amt&=7, NEG.16B, USHL.16B directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F00E400u, 7u, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E20B800u | (1u << 5) | 1u);
+			emit32(0x6E204400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 580: { /* vsrh: amt&=15, NEG.8H, USHL.8H directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F008400u, 0x0Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E60B800u | (1u << 5) | 1u);
+			emit32(0x6E604400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 644: { /* vsrw: amt&=31, NEG.4S, USHL.4S directly on hA/hB->hD */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F000400u, 0x1Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6EA0B800u | (1u << 5) | 1u);
+			emit32(0x6EA04400u | (1u << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
 		/* Rotates: NEON has no vector rotate. rol(x,k) = (x<<k)|(x>>>(w-k)) with k=amt&(w-1):
-		   mask k -> v1; copy data -> v3; v0 = x USHL k; v1 = k-w (negative); v3 = x USHL (k-w)
-		   (=logical right by w-k); v0 |= v3. */
-		case 4:  emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,7);  emit32(0x4E010C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x4EA01C00|(0<<5)|3); emit32(0x6E204400|(1<<16)|(0<<5)|0); emit_load_imm32(RTMP0,8);  emit32(0x4E010C00|(RTMP0<<5)|2); emit32(0x6E208400|(2<<16)|(1<<5)|1); emit32(0x6E204400|(1<<16)|(3<<5)|3); emit32(0x4EA01C00|(3<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrlb (rotate-left byte, mod 8) */
-		case 68: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x0F); emit32(0x4E020C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x4EA01C00|(0<<5)|3); emit32(0x6E604400|(1<<16)|(0<<5)|0); emit_load_imm32(RTMP0,16); emit32(0x4E020C00|(RTMP0<<5)|2); emit32(0x6E608400|(2<<16)|(1<<5)|1); emit32(0x6E604400|(1<<16)|(3<<5)|3); emit32(0x4EA01C00|(3<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrlh (rotate-left halfword, mod 16) */
-		case 132:emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_imm32(RTMP0,0x1F); emit32(0x4E040C00|(RTMP0<<5)|2); emit32(0x4E201C00|(2<<16)|(1<<5)|1); emit32(0x4EA01C00|(0<<5)|3); emit32(0x6EA04400|(1<<16)|(0<<5)|0); emit_load_imm32(RTMP0,32); emit32(0x4E040C00|(RTMP0<<5)|2); emit32(0x6EA08400|(2<<16)|(1<<5)|1); emit32(0x6EA04400|(1<<16)|(3<<5)|3); emit32(0x4EA01C00|(3<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrlw (rotate-left word, mod 32) */
+		   v1 = hB & mask; v3 = hA USHL v1; v1 = k - w; v0 = hA USHL v1; hD = v3 | v0. */
+		case 4: { /* vrlb (rotate-left byte, mod 8) */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F00E400u, 7u, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E204400u | (1u << 16) | ((uint32_t)hA << 5) | 3u);
+			emit_neon_movi8(0x4F00E400u, 8u, 2);
+			emit32(0x6E208400u | (2u << 16) | (1u << 5) | 1u);
+			emit32(0x6E204400u | (1u << 16) | ((uint32_t)hA << 5) | 0u);
+			emit32(0x4EA01C00u | (0u << 16) | (3u << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 68: { /* vrlh (rotate-left halfword, mod 16) */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F008400u, 0x0Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6E604400u | (1u << 16) | ((uint32_t)hA << 5) | 3u);
+			emit_neon_movi8(0x4F008400u, 16u, 2);
+			emit32(0x6E608400u | (2u << 16) | (1u << 5) | 1u);
+			emit32(0x6E604400u | (1u << 16) | ((uint32_t)hA << 5) | 0u);
+			emit32(0x4EA01C00u | (0u << 16) | (3u << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 132: { /* vrlw (rotate-left word, mod 32) */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit_neon_movi8(0x4F000400u, 0x1Fu, 2);
+			emit32(0x4E201C00u | (2u << 16) | ((uint32_t)hB << 5) | 1u);
+			emit32(0x6EA04400u | (1u << 16) | ((uint32_t)hA << 5) | 3u);
+			emit_neon_movi8(0x4F000400u, 32u, 2);
+			emit32(0x6EA08400u | (2u << 16) | (1u << 5) | 1u);
+			emit32(0x6EA04400u | (1u << 16) | ((uint32_t)hA << 5) | 0u);
+			emit32(0x4EA01C00u | (0u << 16) | (3u << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
 		/* The VR is stored with the interpreter's ev_mixed byte order (LDR Q here
 		 * loads it raw): bytes are reversed WITHIN each 32-bit word, words kept in
 		 * order (see ppc-operands.hpp byte_element/half_element). So the NEON lane
 		 * holding PPC element `va` is byte_element(va)/half_element(va), not `va`.
-		 * Word splat is unaffected (word order preserved) — only vspltb/vsplth need
+		 * Word splat is unaffected (word order preserved) -- only vspltb/vsplth need
 		 * the remap. Was: used `va` directly -> selected the wrong sub-word element. */
-		case 524: { uint32_t idx=(va&~3u)+(3-(va&3u)); emit_load_vr(0,vb); emit32(0x4E010400|((idx*2+1)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; } /* vspltb DUP.16B (ev_mixed byte_element) */
-		case 588: { uint32_t idx=(va&~1u)+(1-(va&1u)); emit_load_vr(0,vb); emit32(0x4E020400|((idx*4+2)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; } /* vsplth DUP.8H (ev_mixed half_element) */
-		case 652: { uint32_t idx=va; emit_load_vr(0,vb); emit32(0x4E040400|((idx*8+4)<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; } /* vspltw DUP.4S */
+		case 524: { /* vspltb DUP.16B (ev_mixed byte_element) */
+			uint32_t idx = (va & ~3u) + (3u - (va & 3u));
+			int hB = ra_vr_load_or(vb, 0);
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+			emit32(0x4E010400u | ((idx * 2u + 1u) << 16) | ((uint32_t)hB << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 588: { /* vsplth DUP.8H (ev_mixed half_element) */
+			uint32_t idx = (va & ~1u) + (1u - (va & 1u));
+			int hB = ra_vr_load_or(vb, 0);
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+			emit32(0x4E020400u | ((idx * 4u + 2u) << 16) | ((uint32_t)hB << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 652: { /* vspltw DUP.4S */
+			uint32_t idx = va;
+			int hB = ra_vr_load_or(vb, 0);
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+			emit32(0x4E040400u | ((idx * 8u + 4u) << 16) | ((uint32_t)hB << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
 		/* FP round-to-integer + FP compares: XOs were SCRAMBLED (label != XO). Authoritative
 		 * (ppc-decode.cpp): vrfin=522 vrfiz=586 vrfip=650 vrfim=714; vcmpgefp=454 vcmpgtfp=710.
 		 * Was: 522 ran FRINTP (vrfip's mode) but 522 is vrfin; 586 ran FRINTM but is vrfiz;
 		 * 454 ran FCMGT but is vcmpgefp; vcmpgefp's FCMGE sat at the dead XO 966. Fixed 2026-06-07.
 		 * The non-record vcmpgefp and vcmpgtfp apply VSCR[NJ] to both inputs.
 		 * The record forms still delegate CR6 to the interpreter. */
-		case 522: emit_load_vr(0,vb); emit32(0x4E218800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfin FRINTN: ISA ties-to-even, independent of VSCR[NJ] */
-		case 586: emit_load_vr(0,vb); emit32(0x4EA19800|(0<<5)|0); emit_store_vr(0,vd); return true; /* vrfiz FRINTZ (toward zero) */
+		case 522: { /* vrfin FRINTN: ISA ties-to-even, independent of VSCR[NJ] */
+			int hB = ra_vr_load_or(vb, 0);
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+			emit32(0x4E218800u | ((uint32_t)hB << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 586: { /* vrfiz FRINTZ (toward zero) */
+			int hB = ra_vr_load_or(vb, 0);
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+			emit32(0x4EA19800u | ((uint32_t)hB << 5) | (uint32_t)hD);
+			ra_vr_commit_or(hD, vd); return true;
+		}
 		case 650: return false; /* vrfip -- interpreter owns VSCR[NJ] */
 		case 714: return false; /* vrfim -- interpreter owns VSCR[NJ] */
 		case 454: emit_vfp_binary(va, vb, vd, 0x6E21E402u, false, false); return true; /* vcmpgefp FCMGE.4S + NJ-in */
 		case 710: emit_vfp_binary(va, vb, vd, 0x6EA1E402u, false, false); return true; /* vcmpgtfp FCMGT.4S + NJ-in */
-		case 774: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsb CMGT.16B (signed) */
-		case 838: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsh */
-		case 902: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtsw */
-		case 518: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E203400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtub CMHI.16B (unsigned) */
-		case 582: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E603400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuh */
-		case 646: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6EA03400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vcmpgtuw */
-		case 1026: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x6E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgub URHADD.16B */
-		case 1282: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E201400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsb SRHADD.16B (signed rounding average; was SMAXP pairwise-max) */
-		case 1346: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E601400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsh SRHADD.8H */
-		case 1410: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4EA01400|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vavgsw SRHADD.4S */
+		case 774: emit_vr_binop(va, vb, vd, 0x4E203400u); return true; /* vcmpgtsb CMGT.16B (signed) */
+		case 838: emit_vr_binop(va, vb, vd, 0x4E603400u); return true; /* vcmpgtsh */
+		case 902: emit_vr_binop(va, vb, vd, 0x4EA03400u); return true; /* vcmpgtsw */
+		case 518: emit_vr_binop(va, vb, vd, 0x6E203400u); return true; /* vcmpgtub CMHI.16B (unsigned) */
+		case 582: emit_vr_binop(va, vb, vd, 0x6E603400u); return true; /* vcmpgtuh */
+		case 646: emit_vr_binop(va, vb, vd, 0x6EA03400u); return true; /* vcmpgtuw */
+		case 1026: emit_vr_binop(va, vb, vd, 0x6E201400u); return true; /* vavgub URHADD.16B */
+		case 1282: emit_vr_binop(va, vb, vd, 0x4E201400u); return true; /* vavgsb SRHADD.16B */
+		case 1346: emit_vr_binop(va, vb, vd, 0x4E601400u); return true; /* vavgsh SRHADD.8H */
+		case 1410: emit_vr_binop(va, vb, vd, 0x4EA01400u); return true; /* vavgsw SRHADD.4S */
 		/* (removed dead cases 1794/1858/1922: duplicate vavg handlers at non-existent
 		   XOs — the real vavgs* are 1282/1346/1410 above; no PPC op decodes to these.) */
 		/* Preserve sticky VSCR[SAT] on the signed halfword forms.
@@ -17957,10 +18215,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 *   coverage lives in gen-altivec-vectors.py. */
 		case 12:  emit_vmrg(va, vb, vd, 0x4E003800); return true; /* vmrghb ZIP1.16B (ev_mixed-normalized) */
 		case 76:  emit_vmrg(va, vb, vd, 0x4E403800); return true; /* vmrghh ZIP1.8H  (ev_mixed-normalized) */
-		case 140: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E803800|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmrghw ZIP1.4S (word_element identity: no rev) */
+		case 140: emit_vr_binop(va, vb, vd, 0x4E803800u); return true; /* vmrghw ZIP1.4S (word_element identity: no rev) */
 		case 268: emit_vmrg(va, vb, vd, 0x4E007800); return true; /* vmrglb ZIP2.16B (ev_mixed-normalized) */
 		case 332: emit_vmrg(va, vb, vd, 0x4E407800); return true; /* vmrglh ZIP2.8H  (ev_mixed-normalized) */
-		case 396: emit_load_vr(0,va); emit_load_vr(1,vb); emit32(0x4E807800|(1<<16)|(0<<5)|0); emit_store_vr(0,vd); return true; /* vmrglw ZIP2.4S (word_element identity: no rev) */
+		case 396: emit_vr_binop(va, vb, vd, 0x4E807800u); return true; /* vmrglw ZIP2.4S (word_element identity: no rev) */
 
 		/* #3239 Phase 2C: fixed<->float scaled converts (UIMM = va in 0..31). */
 		case 842: emit_vcvt_fixed_to_fp(va, vb, vd, true);  return true; /* vcfsx */
@@ -18087,48 +18345,88 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		switch (vao) {
 		case 46: emit_vfp_fused(va, vb, vc, vd, false); return true; /* vmaddfp */
 		case 47: emit_vfp_fused(va, vb, vc, vd, true); return true; /* vnmsubfp */
-		case 43: /* vperm vd,va,vb,vc -- ev_mixed-aware permute (approach-B, matches emit_vmrg).
+		case 43: { /* vperm vd,va,vb,vc -- ev_mixed-aware permute (approach-B, matches emit_vmrg).
 		          * result_byte[i] = (vA||vB)[vC[i]&0x1F] (vA||vB = 32-byte BIG-ENDIAN concat).
 		          * VRs load ev_mixed (bytes reversed within each word == REV32.16B vs PPC order),
 		          * so REV32.16B all three inputs -> NEON lane k = PPC byte k: the table {v0,v1}
 		          * then indexes exactly as vA||vB and v2 lane m = PPC vC[m]. AND the index with
 		          * 0x1F (PPC masks; NEON 2-reg TBL returns 0 for index>=32 -- without the mask a
 		          * vC byte with bit5/6/7 set wrongly yields 0). TBL, then REV32.16B back. */
-			emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc);
-			emit32(0x6E200800|(0<<5)|0);          /* REV32.16B v0, v0 (vA -> PPC byte order) */
-			emit32(0x6E200800|(1<<5)|1);          /* REV32.16B v1, v1 (vB -> PPC byte order) */
-			emit32(0x6E200800|(2<<5)|2);          /* REV32.16B v2, v2 (vC -> PPC byte order) */
-			emit32(0x4F00E400|(0x1f<<5)|3);       /* MOVI v3.16B, #0x1F (index mask) */
-			emit32(0x4E201C00|(3<<16)|(2<<5)|2);  /* AND v2.16B, v2.16B, v3.16B (index &= 0x1F) */
-			emit32(0x4E002000|(2<<16)|(0<<5)|0);  /* TBL v0.16B, {v0.16B,v1.16B}, v2.16B */
-			emit32(0x6E200800|(0<<5)|0);          /* REV32.16B v0, v0 (result back to ev_mixed) */
-			emit_store_vr(0,vd); return true;
-		case 42: emit_load_vr(0,va); emit_load_vr(1,vb); emit_load_vr(2,vc); emit32(0x6E601C00|(0<<16)|(1<<5)|2); emit_store_vr(2,vd); return true; /* vsel: BSL Vd=vC,Vn=vB,Vm=vA -> (vC&vB)|(vA&~vC). Vn/Vm were swapped (gave vA where vC=1); caught by vsel_mask vector */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+			emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u);  /* REV32.16B v0, hA (vA -> PPC byte order) */
+			emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u);  /* REV32.16B v1, hB (vB -> PPC byte order) */
+			emit32(0x6E200800u | ((uint32_t)hC << 5) | 2u);  /* REV32.16B v2, hC (vC -> PPC byte order) */
+			emit32(0x4F00E400u | (0x1fu << 5) | 3u);         /* MOVI v3.16B, #0x1F (index mask) */
+			emit32(0x4E201C00u | (3u << 16) | (2u << 5) | 2u);  /* AND v2.16B, v2.16B, v3.16B */
+			emit32(0x4E002000u | (2u << 16) | (0u << 5) | 0u);  /* TBL v0.16B, {v0.16B,v1.16B}, v2.16B */
+			emit32(0x6E200800u | (0u << 5) | (uint32_t)hD);  /* REV32.16B hD, v0 (result back to ev_mixed) */
+			ra_vr_commit_or(hD, vd); return true;
+		}
+		case 42: { /* vsel: vD = (vC & vB) | (vA & ~vC).
+		            * Select BSL/BIT/BIF directly on allocated hA/hB/hC/hD to avoid
+		            * clobbering any live source slot when vd aliases va, vb, or vc. */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+			if (hD == hC) {
+				emit32(0x6E601C00u | ((uint32_t)hA << 16) | ((uint32_t)hB << 5) | (uint32_t)hD); /* BSL hD, hB, hA */
+			} else if (hD == hA) {
+				emit32(0x6EA01C00u | ((uint32_t)hC << 16) | ((uint32_t)hB << 5) | (uint32_t)hD); /* BIT hD, hB, hC */
+			} else if (hD == hB) {
+				emit32(0x6EE01C00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* BIF hD, hA, hC */
+			} else {
+				emit_mov_q(hD, hC);
+				emit32(0x6E601C00u | ((uint32_t)hA << 16) | ((uint32_t)hB << 5) | (uint32_t)hD); /* BSL hD, hB, hA */
+			}
+			ra_vr_commit_or(hD, vd); return true;
+		}
 		case 38: emit_vmsumuhm(va, vb, vc, vd); return true; /* vmsumuhm: unsigned hword pair products + word addend, modulo */
 		case 44: { /* vsldoi: byte extract from the concatenation vA || vB. */
 			const uint32_t sh = (op >> 6) & 0xFu;
-			emit_load_vr(0, va);
-			emit_load_vr(1, vb);
-			/* Raw VR storage is ev_mixed: bytes are reversed within each word.
-			 * Normalize both sources to architectural byte order before EXT, then
-			 * restore the result. A raw EXT is only correct for word shifts. */
-			emit32(0x6E200800 | (0 << 5) | 0); /* REV32.16B v0, v0 */
-			emit32(0x6E200800 | (1 << 5) | 1); /* REV32.16B v1, v1 */
-			emit32(0x6E010000 | (sh << 11));   /* EXT v0.16B, v0.16B, v1.16B, #sh */
-			emit32(0x6E200800 | (0 << 5) | 0); /* REV32.16B v0, v0 */
-			emit_store_vr(0, vd);
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			if ((sh & 3u) == 0u) {
+				/* Raw VR storage preserves word order (ev_mixed reverses bytes only
+				 * within each 32-bit word), so word-aligned shifts need no REV32. */
+				if (sh == 0u)
+					emit_mov_q(hD, hA);
+				else
+					emit32(0x6E000000u | ((uint32_t)hB << 16) | (sh << 11) | ((uint32_t)hA << 5) | (uint32_t)hD); /* EXT hD, hA, hB, #sh */
+			} else {
+				emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u);  /* REV32.16B v0, hA */
+				emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u);  /* REV32.16B v1, hB */
+				emit32(0x6E010000u | (sh << 11));                /* EXT v0.16B, v0.16B, v1.16B, #sh */
+				emit32(0x6E200800u | (0u << 5) | (uint32_t)hD);  /* REV32.16B hD, v0 */
+			}
+			ra_vr_commit_or(hD, vd);
 			return true;
 		}
 
 		case 32: emit_vmhaddshs(va, vb, vc, vd, false); return true; /* vmhaddshs */
 		case 33: emit_vmhaddshs(va, vb, vc, vd, true);  return true; /* vmhraddshs */
-		case 34: /* vmladduhm: (vA * vB + vC) mod 2^16 per halfword lane (no SAT) */
-			emit_load_vr(0, va);
-			emit_load_vr(1, vb);
-			emit_load_vr(2, vc);
-			emit32(0x4E619402); /* MLA v2.8H, v0.8H, v1.8H */
-			emit_store_vr(2, vd);
+		case 34: { /* vmladduhm: (vA * vB + vC) mod 2^16 per halfword lane (no SAT) */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+			if (hD == hC) {
+				emit32(0x4E609400u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* MLA hD.8H, hA.8H, hB.8H */
+			} else if (hD != hA && hD != hB) {
+				emit_mov_q(hD, hC);
+				emit32(0x4E609400u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			} else {
+				emit_mov_q(3, hC);
+				emit32(0x4E609400u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | 3u);
+				emit_mov_q(hD, 3);
+			}
+			ra_vr_commit_or(hD, vd);
 			return true;
+		}
 		case 41: emit_vmsumshs(va, vb, vc, vd); return true; /* vmsumshs */
 		case 36: case 37: case 40:
 			return false; /* interp fallback (remaining vmsum variants) */
