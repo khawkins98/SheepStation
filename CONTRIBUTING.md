@@ -391,7 +391,7 @@ Configure and build using [`README.md`](README.md). Run SheepShaver gates from `
 | Machine layer | fresh build; `make -C SheepShaver/src/machine test`; `make -C SheepShaver/src/machine check-portable` (the CI suite) |
 | Diagnostic observers, log-owning helpers, or their extracted-function fixtures | `tools/gates.sh task-observer` (or `full-observer`) in ONE checkout transaction when the change touches a path in [`tools/observer-tier-surfaces.txt`](tools/observer-tier-surfaces.txt); `task-observer` runs the fast observer route, while `full-observer` includes the full tool aggregate. A separate earlier receipt cannot substitute. For an observer-tier change outside that registry, `tools/gates.sh observer-fast` plus the ordinary code gates for the changed subsystem |
 | SheepStation app (`SheepStation/**`) | `tools/gates.sh product-smoke` (`make e2e-smoke`: typecheck, units, Rust suite, packaged surface tour; no emulator build or guest, needs `pnpm install` and a GUI session). CI cannot run the tour: the automatic runner is Linux |
-| SheepStation boot, install, restart, or close journey | `tools/gates.sh golden` (`sheep doctor --require golden`, then the real `make e2e-golden-path`; missing ROM/ISO/build/frontend/GUI readiness is UNMEASURED). It holds the host gate lock exclusively and takes the boot pool through `ns-host-lease exclusive --wait 0`: an exclusive hold that already exists makes it UNMEASURED at once (it never queues), and running shared boots drain first, with no new one admitted meanwhile. `golden-path.yml` is dispatch-only; scheduled execution is deferred by [#2092's maintainer policy](https://github.com/khawkins98/NewSheep/issues/2092#issuecomment-5941429591), not an active runner-provisioning task. Manual asset-backed runs supply local evidence, not a PR-blocking CI gate |
+| SheepStation boot, install, restart, or close journey | `tools/gates.sh golden` (`sheep doctor --require golden`, then the real `make e2e-golden-path`; missing ROM/ISO/build/frontend/GUI readiness is UNMEASURED). It runs lock-free on `/tmp/ns-gates-lock`, takes a **shared** boot slot in `/tmp/ns-boot-flock` via `ns-host-lease shared`, and acquires `/tmp/ns-gui-lock` only around each WebView stage inside `run_golden_path.py` so concurrent headless boots and builds are never blocked. `golden-path.yml` is dispatch-only; scheduled execution is deferred by [#2092's maintainer policy](https://github.com/khawkins98/NewSheep/issues/2092#issuecomment-5941429591), not an active runner-provisioning task. Manual asset-backed runs supply local evidence, not a PR-blocking CI gate |
 | E2E tooling | `tools/gates.sh e2e-offline` for eligible harness/docs changes, or `task-observer` when the diff touches a registered observer path. The comprehensive macOS gate must record both the fast target and the host-integration stage on the same head. Also run the affected focused stage when assets are available. |
 | Host C++ tools, SheepSSL policy, VDE reconnect/peer, Guest Tools launcher/disc | `tools/gates.sh host-cpp` (doc gates including `check_test_references.py`, `gate-poke-lint`, `test_env_catalogue_parity`, `sheepssl-unit-test`, `vde-reconnect-policy-test`; no emulator build or boot). Admits only the scoped host-cpp files (`SheepShaver/src/sheepssl/*`, `SheepShaver/src/Unix/vde_reconnect_test.cpp`, `shared/Unix/vde_reconnect.h`, `SheepShaver/tools/vde-guest-peer.cpp`, `SheepShaver/tools/test-vde-*.sh`, `SheepShaver/tools/guest-tools-launcher/*`, `SheepShaver/tools/make-guest-tools-disc.py`, `SheepShaver/mk/host-tools.mk`) and non-gate docs; refuses `docs/newworld-boot/addresses.tsv`, `SheepShaver/Makefile`, emulator/CPU/machine/ROM/SheepStation files, and registered observer surfaces |
 | Native NVRAM product regression | `NVRAM_SYSTEM=<installed universal 9.2.2 disk> tools/gates.sh nvram` (`make e2e-nvram`); offline reader/transport tests stay in ordinary e2e and Rust CI. Missing proprietary inputs are UNMEASURED. |
@@ -399,16 +399,17 @@ Configure and build using [`README.md`](README.md). Run SheepShaver gates from `
 | Performance | correctness gates plus an A/B benchmark whose workload exercises the changed path |
 | General emulator change not covered above | `tools/gates.sh task` (fresh build, plain `make test-jit`, the machine suite, poke lint, rom-harness link and offline harness tests, including host integration on macOS). The machine `check-portable` suite and ROM-plan tests are left to CI under the merge rule below when the changed paths trigger `machine-tests.yml`. Otherwise they run locally, and `NS_GATES_RUN_CI_STEPS=1` always runs them locally. `full` adds the live lanes. A stage missing required inputs reports UNMEASURED. [Test tiers](docs/TESTING.md) |
 
-Tiers in brief: `docs` (doc checks, no build, no lock); `tools`, `host-cpp`, and `e2e-offline`
-(narrow non-building rows above); `inner` (build-ss, batch `test-jit`, legacy machine `test`,
-which does not cover the portable set; run on any code change); `task` and above run plain
-`test-jit` instead of batch; `task-observer`/`full-observer` (observer route then task/full, in
-one checkout); `full` adds the live lanes. Non-policy host-tool and standalone/live e2e Make
-targets live in [`SheepShaver/mk/host-tools.mk`](SheepShaver/mk/host-tools.mk) and
+Tiers in brief: `docs`, `observer-fast`, `host-cpp`, `tools`, and `golden` run **lock-free**
+on `/tmp/ns-gates-lock` (`golden` uses `/tmp/ns-boot-flock` shared + `/tmp/ns-gui-lock` per
+WebView stage); `e2e-offline`, `observer`, `observer-full`, `inner` (build-ss, batch `test-jit`,
+legacy machine `test`), `task` / `task-observer` (plain parallelized `test-jit`), `nvram`,
+`full`, `full-observer`, and `product-smoke`'s offline phase take `/tmp/ns-gates-lock`
+**shared** (up to `NS_GATES_SHARED_MAX`, default 3), while GUI WebView tours (`product-smoke`
+and `full*`) serialize narrowly on `/tmp/ns-gui-lock`. Non-policy host-tool and standalone/live
+e2e Make targets live in [`SheepShaver/mk/host-tools.mk`](SheepShaver/mk/host-tools.mk) and
 [`SheepShaver/mk/e2e.mk`](SheepShaver/mk/e2e.mk), included by `SheepShaver/Makefile`. Portable
 build/freshness failures or incomplete run receipts are `UNMEASURED` with a nonzero exit; an
-observed assertion failure is `FAIL`. Every tier except `docs` queues on one host-wide lock; its
-rules are under [Host gate lock](#host-gate-lock).
+observed assertion failure is `FAIL`. See [Host gate lock](#host-gate-lock).
 
 Before queueing, the build tiers (`inner`, `task`, `task-observer`, `full`, `full-observer`) check
 that `SheepShaver/src/Unix` is configured and its configure is not stale (the [#1197](https://github.com/khawkins98/NewSheep/issues/1197) rule, compared
@@ -630,44 +631,35 @@ not part of this repository.
 
 ### Host gate lock
 
-Universal. Every `tools/gates.sh` tier except `docs` takes `/tmp/ns-gates-lock` (`NS_GATES_LOCK_ROOT`) before
-its first gate and holds it to the end. Build, unit-test and lint tiers (`tools`, `host-cpp`,
-`e2e-offline`, `observer*`, `inner`, `task`, `task-observer`) take it **shared**, up to
-`NS_GATES_SHARED_MAX` (default 2) at once. Tiers that boot the emulator or drive the app's GUI (`golden`, `product-smoke`, `nvram`,
-`full`, `full-observer`), and any unclassified tier, take it **exclusive**.
-`NS_GATES_LOCK_MODE=exclusive` asks for the host on a shared tier (for example to time a step);
-nothing makes an exclusive tier shared. Basis and limits:
+Universal. Heavy `tools/gates.sh` tiers (`e2e-offline`, `observer`, `observer-full`, `inner`,
+`task`, `task-observer`, `nvram`, `full`, `full-observer`, and `product-smoke`'s offline phase)
+take `/tmp/ns-gates-lock` (`NS_GATES_LOCK_ROOT`) **shared**, up to `NS_GATES_SHARED_MAX`
+(default **3**) at once, with per-gate `BUILD_JOBS=6` and `NS_E2E_PYTEST_JOBS=4` bounds to
+avoid oversubscribing CPU/RAM. Fast/isolated tiers (`docs`, `observer-fast`, `host-cpp`,
+`tools`, and `golden`) run **lock-free** on `/tmp/ns-gates-lock`. Interactive GUI WebView tours
+(`product-smoke`, `full*`, and `run_golden_path.py` stages) serialize narrowly on
+`/tmp/ns-gui-lock` (`NS_GUI_LOCK_ROOT`) so desktop focus never blocks headless builds or boots.
+`NS_GATES_LOCK_MODE=exclusive` asks for the host alone on any gate tier (for example to time a
+step). Basis and limits:
 [README-slots](SheepShaver/tools/README-slots.md#host-gate-lock-classes-2026-11-07).
 
 - Waiters print `QUEUED for the host gate lock ... held by: pid=... tier=... reason=...`, are
   admitted in arrival order ([#2179](https://github.com/khawkins98/NewSheep/issues/2179)), and wait up to `NS_GATES_LOCK_WAIT` (default 7200 s); still
   queued then is `GATE host gate lock: UNMEASURED` and nothing runs.
-- The lock is a kernel `flock` held by a helper that exits with its runner, so a crashed run
-  releases it and there is no stale lock to clear. The holder is in `/tmp/ns-gates-lock/owner`;
-  acquires, releases, abandons and each gate's duration and verdict (`event=gate`) go to
+- All three host locks (`/tmp/ns-boot-flock`, `/tmp/ns-gates-lock`, `/tmp/ns-gui-lock`) share
+  one `#3021`-hardened kernel `flock` primitive (`SheepShaver/tools/ns_flock.py`), so a crashed
+  or SIGKILLed run releases its lock immediately with no stale lock directories to reclaim.
+  Holders publish advisory metadata under `holders/<pid>` and `owner`; acquires, releases,
+  abandons and each gate's duration and verdict (`event=gate`) go to
   `/tmp/ns-gates-lock/history.log` ([#2133](https://github.com/khawkins98/NewSheep/issues/2133)).
-- It is cooperative: older `gates.sh` copies and hand-typed builds do not queue, and a `gates.sh`
-  from before the shared class takes it exclusive.
 - **Never set `NS_GATES_SKIP_HOST_LOCK=1` to jump the queue.** It is only for a holder known to be
   wedged; it contaminates the timing of both runs (including any cost budget either scores), prints
   a banner, and must be stated in the PR body.
-- Why: overlapping whole runs stretched a ~15 min run to 1-2 h (2026-09-26), and serialising every
-  run made unit-test runs queue behind each other (38 h held, 37 h waiting in 55 h, 2026-11-05..07),
-  hence the shared class.
-- The queue is for complete gate invocations, not a ban on parallel work: source review, doc edits
-  and focused offline tests proceed while another agent holds it (record overlap when a score is
-  load-sensitive). A clean timing boot holds builds and gates through its separate measurement
-  lease; an outcome-only `clean=0` boot keeps exclusive guest/media ownership but needs no idle host.
-
-**A matrix with a clean cell holds builds.** While a live `measurement=1` lease is published, `make`
-in `SheepShaver/src/Unix` (and anything recursing into it), `autogen.sh`, `make build-ss`,
-`make test-jit` and `tools/gates.sh` wait for it, bounded by `NS_MEASUREMENT_WAIT`. Compiles that
-bypass those entry points call `SheepShaver/tools/ns-measurement-lease.sh wait` first;
-`NS_GATES_IGNORE_MEASUREMENT=1` overrides and leaves a receipt for the lease owner. Declare each
-pre-registered cell `clean=1` (timing-scored) or `clean=0` (outcome-only). An all-`clean=0` matrix
-publishes no lease (builds may run and the compiler census records them; only guest outcomes at
-admitted points can be scored); any `clean=1` cell holds the lease through every arm and gap
-([README-slots](SheepShaver/tools/README-slots.md#measurement-leases-hold-builds-and-gates-1938-host-hygiene), [#2064](https://github.com/khawkins98/NewSheep/issues/2064)).
+- The separate build/gate measurement hold (`ns-measurement-lease.sh` / `gate-hold`) was retired
+  in [#39](https://github.com/khawkins98/SheepStation/issues/39): exclusive timing benchmarks
+  still serialize emulators via `ns-host-lease exclusive` (`/tmp/ns-boot-flock`) and record
+  foreign builds via `ns-load-ab`'s compiler census (`VOID-CONTAMINATED` on overlap). See
+  [README-slots](SheepShaver/tools/README-slots.md#measurement-leases-hold-builds-and-gates-1938-host-hygiene).
 
 ### Shared-machine boot safety
 

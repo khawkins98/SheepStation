@@ -32,7 +32,6 @@ const phaseSpecs: Record<string, string> = {
   "install-completion": "./specs/smoke.spec.ts",
   "launch-recovery": "./specs/smoke.spec.ts",
   "media-lifecycle": "./specs/media-lifecycle.spec.ts",
-  "admission-wait": "./specs/smoke.spec.ts",
   "shutdown-stall": "./specs/smoke.spec.ts",
   "return": "./specs/smoke.spec.ts",
   "software-cancellation": "./specs/software-cancellation.spec.ts",
@@ -130,13 +129,11 @@ export const config: Options.Testrunner = {
       // after both guests have qualified. Every wait inside stays
       // independently bounded; only the envelope grows.
       ? 900_000
-      // admission-wait (#2979) starts the Mac four times, one of them a deliberate 60 s
-      // admission timeout; each wait inside it stays independently bounded. shutdown-stall
-      // (#3013) boots once and waits past the 60 s stall bound before Force Stop.
+      // shutdown-stall (#3013) boots once and waits past the 60 s stall bound before Force Stop.
       // console-settings also waits up to 420 s for a fresh Finder boot before checking RX.
       : phase === "media-lifecycle"
         ? 900_000
-      : ["console-settings", "console-performance", "console-lifecycle", "console-optical", "console-exchange", "admission-wait", "install-completion", "shutdown-stall"].includes(phase)
+      : ["console-settings", "console-performance", "console-lifecycle", "console-optical", "console-exchange", "install-completion", "shutdown-stall"].includes(phase)
         ? 540_000
         // The tour opens every Mac Settings section plus the wizard and Help in
         // one pass. It boots no guest, so it stays well inside the interaction

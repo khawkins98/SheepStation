@@ -10,19 +10,6 @@ if test ! -f configure.ac; then
     exit 1
 fi
 
-# #2064: configure's compiler probes are the same load a scored measurement's
-# compiler census voids an arm for, so wait on the measurement lease exactly as a
-# plain `make` does (src/Unix/ns-measurement-lease.mk).  Silent on a clear host;
-# bounded by NS_MEASUREMENT_WAIT; NS_GATES_IGNORE_MEASUREMENT=1 overrides with a
-# receipt.  A running ./configure typed by hand is NOT held -- it is generated.
-if test -z "$NS_MEASUREMENT_LEASE_WAITED" && test -f ../../tools/ns-measurement-lease.sh; then
-    bash ../../tools/ns-measurement-lease.sh wait --quiet --who "autogen.sh in `pwd`" >&2 || {
-        echo "autogen.sh: a scored measurement still holds the host; not configuring." >&2
-        echo "autogen.sh: retry later, or set NS_GATES_IGNORE_MEASUREMENT=1 and tell the lease owner." >&2
-        exit 3
-    }
-fi
-
 DIE=0
 
 PROG="SheepShaver"

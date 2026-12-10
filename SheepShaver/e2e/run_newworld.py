@@ -34,7 +34,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from sheeplib import baseline as baseline_mod  # noqa: E402
 from sheeplib import lifecycle as lifecycle_mod  # noqa: E402
 from sheeplib import profiles as profiles_mod  # noqa: E402
-import ns_lease_reclaim  # noqa: E402  (tools/: the shared host-lease reclaim, #3022)
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (fast_path, finder_presentation, guest_clock, hle_span, native_nvram, newworld,
@@ -608,18 +607,41 @@ def baseline_environment(environ: dict[str, str] | None = None) -> dict[str, str
     if all(measured.get(name) for name in HOST_EXCLUSIVE_PLUMBING_ENV):
         try:
             root = Path(measured["NS_HOST_EXCLUSIVE_ROOT"]).expanduser().resolve()
-            lock = root / "lock"
-            expected_evidence = (lock / "evidence.json").resolve()
             evidence = Path(measured["NS_HOST_EXCLUSIVE_EVIDENCE"]).expanduser().resolve()
             token = measured["NS_HOST_EXCLUSIVE_TOKEN"]
-            owner = int((lock / "owner_pid").read_text().strip())
-            recorded_token = (lock / "token").read_text().strip()
-            valid_binding = (
-                lock.is_dir() and owner > 0 and token == recorded_token and
-                token.startswith(f"{owner}-") and
-                evidence == expected_evidence and
-                HostExclusiveLease._pid_alive(owner)
-            )
+            lock = root / "lock"
+            valid_binding = False
+            owner = 0
+            if lock.is_dir():
+                # Legacy mkdir layout (unit fixtures and mixed checkouts).
+                expected_evidence = (lock / "evidence.json").resolve()
+                owner = int((lock / "owner_pid").read_text().strip())
+                recorded_token = (lock / "token").read_text().strip()
+                valid_binding = (
+                    owner > 0 and token == recorded_token and
+                    token.startswith(f"{owner}-") and
+                    evidence == expected_evidence and
+                    HostExclusiveLease._pid_alive(owner)
+                )
+            elif "-" in token and token.split("-", 1)[0].isdigit():
+                # Unified flock layout (#39): #3021-hardened read of holders/<owner>.token.
+                owner = int(token.split("-", 1)[0])
+                holders_dir = root / "holders"
+                expected_evidence = (holders_dir / f"{owner}.evidence.json").resolve()
+                rfd = session.ns_flock.open_trusted_root(root, create=False, shared_sticky=True)
+                try:
+                    hfd = session.ns_flock.open_sub_dir(rfd, "holders", create=False, shared_sticky=True)
+                    try:
+                        recorded_token = session.ns_flock.read_safe_entry(hfd, f"{owner}.token").strip()
+                    finally:
+                        os.close(hfd)
+                finally:
+                    os.close(rfd)
+                valid_binding = (
+                    owner > 0 and token == recorded_token and
+                    evidence == expected_evidence and
+                    HostExclusiveLease._pid_alive(owner)
+                )
             if valid_binding:
                 current = os.getpid()
                 valid_lease = current == owner or _is_descendant(
@@ -629,6 +651,8 @@ def baseline_environment(environ: dict[str, str] | None = None) -> dict[str, str
     if valid_lease:
         for name in HOST_EXCLUSIVE_PLUMBING_ENV:
             measured.pop(name, None)
+        if measured.get("NS_BOOT_ADMITTED") == "exclusive":
+            measured.pop("NS_BOOT_ADMITTED", None)
     return measured
 
 
@@ -3603,7 +3627,6 @@ __all__ = [
     "lifecycle_lease_identity",
     "main",
     "ns_boot_lock_blocks_exclusive",
-    "ns_lease_reclaim",
     "observer_claim_qualified",
     "queue",
     "revalidate_lifecycle_lease",

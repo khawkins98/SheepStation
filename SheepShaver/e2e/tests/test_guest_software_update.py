@@ -440,10 +440,10 @@ def test_off_on_an_unreadable_image_is_unmeasured_not_a_silent_skip(tmp_path):
     assert clone.read_bytes() == b"not an HFS+ image"
 
 
-def test_admission_wait_phase_boots_a_guest_so_it_gets_the_schedule_off_copy():
+def test_webview_guest_phases_get_the_schedule_off_copy():
     import run_webview_variation as wv
-    # Every guest phase, including #2996's admission-wait, imports via su_import_source.
-    assert wv.VARIATIONS["admission-wait"].needs_guest
+    # Every non-fixture phase boots a guest and imports via su_import_source.
+    assert wv.VARIATIONS["launch-recovery"].needs_guest
     assert all(v.needs_guest for k, v in wv.VARIATIONS.items() if k != "ati-settings")
 
 

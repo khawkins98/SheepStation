@@ -23,9 +23,6 @@ def function(source, signature):
 class UsbAbsoluteObservationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Direct compiler entry respects scored host leases just like the build.
-        subprocess.run([str(ROOT / 'SheepShaver/tools/ns-measurement-lease.sh'),
-                        'wait'], check=True)
         cls.main = (ROOT / MAIN_PATH).read_text()
         adb = (ROOT / 'shared/adb.cpp').read_text()
         signature = 'static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)'

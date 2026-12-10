@@ -522,8 +522,6 @@ fn build_newworld_boot_command_with_transport(
         // empty packet drive at device 1 so a later RPC can insert media without rebooting.
         .args(["--env", "NS_M18_ATAPI_DEVICE=1"])
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -537,6 +535,8 @@ fn build_newworld_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -612,8 +612,6 @@ fn build_native_newworld_command_with_transport(
         let vm_dir = vm_dir.ok_or("Native boot requires a Mac's folder")?;
         command
             .args(["--timeout", "0"])
-            // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-            .args(boot_admission::sheep_boot_admission_args())
             .args(["--", "--setenv"])
             .arg(format!("HOME={}", vm_dir.to_string_lossy()))
             .arg("--setenv")
@@ -627,6 +625,8 @@ fn build_native_newworld_command_with_transport(
             .arg(vm_dir.join("prefs"))
             .args(["--label", "siliconsheep"])
             .current_dir(vm_dir)
+            // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+            .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
             .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
             .env("NS_SLOT_STREAM_BOOTLOG", "1");
         if let Some(vars) = env_vars {
@@ -912,8 +912,6 @@ fn build_newworld_persistent_boot_command_with_transport(
     }
     command
         .args(["--timeout", "0"])
-        // #2979: a short, visible admission wait instead of the launcher's 7200 s default.
-        .args(boot_admission::sheep_boot_admission_args())
         .args(["--", "--setenv"])
         .arg(format!("HOME={}", vm_dir.to_string_lossy()))
         .arg("--setenv")
@@ -927,6 +925,8 @@ fn build_newworld_persistent_boot_command_with_transport(
         .arg(vm_dir.join("prefs"))
         .args(["--label", "siliconsheep"])
         .current_dir(vm_dir)
+        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
+        .env(boot_admission::UNLOCKED_BOOT_ENV.0, boot_admission::UNLOCKED_BOOT_ENV.1)
         .env("NS_SLOT_BINARY", emulator)
         .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
         .env("NS_SLOT_STREAM_BOOTLOG", "1");
@@ -11168,8 +11168,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_DEVICE=1",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11194,6 +11192,7 @@ sys.exit(cli.main(sys.argv[1:]))
             Some(Path::new("/tmp/Test Mac.sheepvm"))
         );
         for (key, expected) in [
+            ("NS_SHEEP_BOOT_NO_TOKEN", "1"),
             ("NS_SLOT_BINARY", "/bin/SheepShaver"),
             ("NS_SLOT_STREAM_BOOTLOG", "1"),
         ] {
@@ -11243,8 +11242,6 @@ sys.exit(cli.main(sys.argv[1:]))
                 "NS_M18_ATAPI_IMAGE=/tmp/runtime.iso",
                 "--timeout",
                 "0",
-                "--admission-wait",
-                "60",
                 "--",
                 "--setenv",
                 "HOME=/tmp/Test Mac.sheepvm",
@@ -11852,16 +11849,18 @@ sys.exit(cli.main(sys.argv[1:]))
         }
     }
 
-    /// #2979: every app boot asks sheep for the bounded, reported admission wait, as a sheep
-    /// option (before `--`, never forwarded to the slot wrapper); preflights take no token.
+    /// #39: every app boot runs uncapped via NS_SHEEP_BOOT_NO_TOKEN=1 (no dev-host boot token
+    /// cap or --admission-wait flag); preflights set neither.
     #[test]
-    fn every_app_boot_carries_the_bounded_admission_wait_and_preflights_do_not() {
+    fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() {
         fn argv(command: &std::process::Command) -> Vec<String> {
             command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         }
-        fn bounded_before_separator(args: &[String]) -> bool {
-            let separator = args.iter().position(|a| a == "--").unwrap_or(args.len());
-            args[..separator].windows(2).any(|pair| pair == ["--admission-wait", "60"])
+        fn has_no_token_env(command: &std::process::Command) -> bool {
+            command.get_envs().any(|(k, v)| {
+                k == crate::boot_admission::UNLOCKED_BOOT_ENV.0
+                    && v == Some(std::ffi::OsStr::new(crate::boot_admission::UNLOCKED_BOOT_ENV.1))
+            })
         }
         let dir = Path::new("/tmp/Test Native Mac.sheepvm");
         let boots = [
@@ -11874,10 +11873,12 @@ sys.exit(cli.main(sys.argv[1:]))
             crate::system_architecture::build_newclassic_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/s.dsk", dir, None),
         ];
         for boot in &boots {
-            assert!(bounded_before_separator(&argv(boot)), "unbounded app boot: {:?}", argv(boot));
+            assert!(has_no_token_env(boot), "app boot missing NS_SHEEP_BOOT_NO_TOKEN=1: {:?}", argv(boot));
+            assert!(!argv(boot).iter().any(|a| a == "--admission-wait"), "unexpected --admission-wait: {:?}", argv(boot));
         }
         let preflight = build_native_newworld_command("preflight", "/bundle/sheep", "/bin/SheepShaver",
             Some("/tmp/i.iso"), None, None, None, None, None).unwrap();
+        assert!(!has_no_token_env(&preflight));
         assert!(!argv(&preflight).iter().any(|a| a == "--admission-wait"));
     }
 

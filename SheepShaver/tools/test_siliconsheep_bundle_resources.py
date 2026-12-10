@@ -95,8 +95,9 @@ ALLOWLIST = {
     # Golden-path receipt reporting (`sheep doctor` / `sheep golden`), repo-root dev tooling.
     "tools/golden_path_receipt.py": "golden receipt report; dev-only command",
     "SheepStation/src-tauri/src/vm.rs": "readiness source scan; dev-only command",
-    # ns-host-lease `status` subcommand only; the launcher uses `shared`.
-    "SheepShaver/tools/ns-measurement-lease.sh": "ns-host-lease status only; launcher uses shared",
+    # Dev CLI boot admission (`sheep boot`); the packaged app sets NS_SHEEP_BOOT_NO_TOKEN=1
+    # so end-user Macs run uncapped without dev-host boot tokens (#39).
+    "SheepShaver/tools/ns-host-lease": "dev CLI boot admission; packaged app sets NS_SHEEP_BOOT_NO_TOKEN=1",
     # ata_driver.py rebuilds its committed payload from source only in its own tests (needs
     # GNU binutils); the launcher uses the embedded bytes.
     "SheepShaver/tools/ata-driver/atadisk.s": "driver source; rebuilt only by its tests",
@@ -696,8 +697,8 @@ class BundleCoversLauncher(unittest.TestCase):
         # The scan must actually have walked the launcher, or a parser regression passes silently.
         for must in ("SheepShaver/tools/sheep", "SheepShaver/tools/native-hfsplus.py",
                      "SheepShaver/tools/apm-tool", "SheepShaver/e2e/sse2e/guest_software_update.py",
-                     "SheepShaver/tools/ss-slot-boot.sh", "SheepShaver/tools/ns-host-lease",
-                     "SheepShaver/tools/ns-boot-lock.sh", "SheepShaver/tools/sheeplib/media.py",
+                     "SheepShaver/tools/ss-slot-boot.sh", "SheepShaver/tools/ns_flock.py",
+                     "SheepShaver/tools/sheeplib/media.py",
                      "SheepShaver/tools/apm.py", "SheepShaver/tools/ata_driver.py"):
             self.assertIn(must, scanned)
 
@@ -739,9 +740,9 @@ class Mutants(unittest.TestCase):
     """The audit must fail on each way the bundle list can drift from the launcher."""
 
     def test_removed_resource_fails(self):
-        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ns-host-lease")]
+        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ss-slot-boot.sh")]
         problems, _ = audit(resources)
-        self.assertTrue(any(p.startswith("SheepShaver/tools/ns-host-lease:") for p in problems), problems)
+        self.assertTrue(any(p.startswith("SheepShaver/tools/ss-slot-boot.sh:") for p in problems), problems)
 
     def test_removed_rust_invoked_script_fails(self):
         for rel in ("SheepShaver/tools/native-hfsplus.py", "SheepShaver/tools/apm-tool"):
@@ -762,9 +763,9 @@ class Mutants(unittest.TestCase):
         self.assertTrue(any("software_stage.py" in p for p in problems), problems)
 
     def test_removed_transitive_resource_fails(self):
-        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ns-boot-lock.sh")]
+        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ns_flock.py")]
         problems, _ = audit(resources)
-        self.assertTrue(any(p.startswith("SheepShaver/tools/ns-boot-lock.sh:") for p in problems), problems)
+        self.assertTrue(any(p.startswith("SheepShaver/tools/ns_flock.py:") for p in problems), problems)
 
     def test_broken_glob_fails(self):
         resources = [(p.replace("sheeplib/*.py", "sheeplib/*.pyc"), d) for p, d in load_resources()]

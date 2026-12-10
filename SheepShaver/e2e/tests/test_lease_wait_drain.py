@@ -16,9 +16,11 @@ class _Proc:
 
 
 def _host_lease(tmp_path, monkeypatch, owner: int):
-    lock = tmp_path / "hostx" / "lock"
-    lock.mkdir(parents=True)
-    (lock / "owner_pid").write_text(f"{owner}\n")
+    holders = tmp_path / "hostx" / "holders"
+    holders.mkdir(parents=True)
+    (holders / str(owner)).write_text(f"pid={owner}\nmode=exclusive\n")
+    monkeypatch.delenv("NS_BOOT_FLOCK_ROOT", raising=False)
+    monkeypatch.delenv("NS_BOOT_SHARED_ROOT", raising=False)
     monkeypatch.setenv("NS_HOST_EXCLUSIVE_ROOT", str(tmp_path / "hostx"))
 
 

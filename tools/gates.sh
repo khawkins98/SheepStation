@@ -53,8 +53,8 @@
 #            + product-smoke
 #   product-smoke  SheepStation product smoke (NO emulator build, NO guest):
 #            splits offline checks/UI-test build (`make e2e-smoke-offline` under
-#            a SHARED lock) and the packaged surface tour (`make e2e-smoke-tour`
-#            under an EXCLUSIVE lock). Needs `pnpm install` and a GUI session;
+#            a SHARED gate lock) and the packaged surface tour (`make e2e-smoke-tour`
+#            under dedicated `/tmp/ns-gui-lock`). Needs `pnpm install` and a GUI session;
 #            missing node_modules is UNMEASURED. Run it on any SheepStation/** change (#2087).
 #   golden `make e2e-golden-path` after `sheep doctor --require golden`:
 #            proprietary assets or GUI/build readiness missing = UNMEASURED;
@@ -72,24 +72,21 @@
 # Exit status: 0 iff every gate in the tier passed. Per-gate logs are kept in
 # $GATES_TMPDIR (default: a fresh mktemp dir, path printed at the end) for audit.
 #
-# Scored-measurement hold (#1938 host hygiene; marker format in
-# SheepShaver/tools/README-slots.md): before every non-docs gate, a live
-# `measurement=1` marker in /tmp/ns-boot-lock/owner or /tmp/ns-measurement-lease
-# makes the gate WAIT (bounded by NS_MEASUREMENT_WAIT, default 7200s, the one host wait bound); still held
-# at the bound = that gate UNMEASURED, not run. Ordinary boot holds do not block.
-# Override: NS_GATES_IGNORE_MEASUREMENT=1 (printed loudly; may contaminate it).
-#
-# Host gate lock (2026-09-26; classes 2026-11-07): every tier except `docs` first
-# takes ONE host-wide lock ($NS_GATES_LOCK_ROOT, default /tmp/ns-gates-lock).
-# SHARED tiers (tools, host-cpp, e2e-offline, observer*, inner, task, task-observer: build, unit tests,
-# lint) overlap up to NS_GATES_SHARED_MAX (default 2); EXCLUSIVE tiers (golden,
-# nvram, full, full-observer: boot or GUI) and unclassified tiers run alone, while
-# `product-smoke` takes SHARED for its offline check/build and EXCLUSIVE only for the
-# surface tour. NS_GATES_LOCK_MODE=exclusive takes a shared tier alone. Others print who
-# holds it and QUEUE in arrival order (bounded by NS_GATES_LOCK_WAIT, default
-# 7200s; still queued = UNMEASURED). An older gates.sh takes it exclusive and stays
-# compatible. history.log gets acquire/release/abandon and one `event=gate` line
-# per gate (duration, verdict).
+# Host gate lock (#39: #3021-hardened kernel flock via ns_flock.py):
+#   - Lock-free offline tiers (`docs`, `observer-fast`, `host-cpp`, `tools`) and
+#     `golden` (which takes shared boot admission + per-stage `/tmp/ns-gui-lock`)
+#     do not acquire `/tmp/ns-gates-lock`.
+#   - Shared gate tiers (`e2e-offline`, `observer`, `observer-full`, `inner`,
+#     `task`, `task-observer`, `full`, `full-observer`, `nvram`, and the offline
+#     phase of `product-smoke`) overlap up to `NS_GATES_SHARED_MAX` (default 3)
+#     with `BUILD_JOBS=6` and `NS_E2E_PYTEST_JOBS=4` (scoped to `e2e-test` only).
+#   - macOS desktop-focus tours (`e2e-smoke-tour`, `golden` WebView stages) take
+#     dedicated `/tmp/ns-gui-lock` (`NS_GUI_LOCK_ROOT`), never blocking headless gates.
+#   - Unclassified tiers default to exclusive, and `NS_GATES_LOCK_MODE=exclusive`
+#     opts any tier into exclusive mode. Waiters queue in FIFO order bounded by
+#     `NS_GATES_LOCK_WAIT` (default 7200s; still queued = UNMEASURED).
+#   - The separate build/gate measurement hold (`ns-measurement-lease.sh`) was
+#     retired in #39; timing benchmarks serialize via `ns-host-lease exclusive`.
 # Before queueing, the build tiers (inner, task*, full*) check that the emulator tree
 # is configured and its configure is not stale (#1197); either is a pre-lock
 # UNMEASURED gate that took no lock and ran nothing. NS_GATES_PRELOCK_PREFLIGHT=0
@@ -478,12 +475,15 @@ gates_observer_preflight() {
 #   - an owner_pid that is absent (the publication gap) does not count either --
 #     it can stall a waiter for at most 5s, far short of any gate timeout.
 gates_host_lease_owner() {
-    local lock="${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ss-host-exclusive}/lock" owner
-    [[ -d "$lock" ]] || return 1
-    owner="$(cat "$lock/owner_pid" 2>/dev/null || true)"
-    [[ "$owner" =~ ^[0-9]+$ ]] || return 1
-    kill -0 "$owner" 2>/dev/null || return 1
-    printf '%s' "$owner"
+    local root="${NS_BOOT_FLOCK_ROOT:-${NS_BOOT_SHARED_ROOT:-${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ns-boot-flock}}}" desc pid
+    desc="$(python3 "$NS_DIR/tools/ns_flock.py" describe --root "$root" 2>/dev/null || true)"
+    if [[ "$desc" =~ pid=([0-9]+) ]]; then
+        pid="${BASH_REMATCH[1]}"
+        kill -0 "$pid" 2>/dev/null || return 1
+        printf '%s' "$pid"
+        return 0
+    fi
+    return 1
 }
 
 gates_observer_tools() {
@@ -652,12 +652,18 @@ gates_run_observer_route() {
     fi
 }
 
-# The one module a test-only edit to the gate's tests needs, with the same lease
-# isolation as test-tools-ci (SheepShaver/Makefile recipe comment, #1675).
+# The one module a test-only edit to the gate's tests needs, with per-run lease
+# isolation so concurrent lock-free observer-fast runs never collide (#39, #1675).
 gates_gate_selector_tests() {
-    ( cd "$NS_DIR/tools" && NS_HOST_EXCLUSIVE_ROOT=/tmp/ns-tool-units-no-host-lease NS_HOST_EXCLUSIVE_TOKEN= \
-        NS_BOOT_LOCK_ROOT=/tmp/ns-tool-units-no-boot-lock NS_BOOT_SHARED_ROOT=/tmp/ns-tool-units-boot-shared \
-        NS_BOOT_SHARED_MAX=64 python3 -m unittest -v test_gates_task_portable )
+    local iso rc=0
+    iso="$(mktemp -d "${TMPDIR_GATES:-/tmp}/gate-selector-XXXXXX")" || return 2
+    ( cd "$NS_DIR/tools" \
+        && NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
+           NS_BOOT_FLOCK_ROOT="$iso/boot-flock" NS_GUI_LOCK_ROOT="$iso/gui-lock" \
+           NS_BOOT_LOCK_ROOT="$iso/no-boot-lock" NS_BOOT_SHARED_ROOT="$iso/boot-shared" \
+           NS_BOOT_SHARED_MAX=64 python3 -m unittest -v test_gates_task_portable ) || rc=$?
+    rm -rf "$iso"
+    return "$rc"
 }
 
 # The registry is data used to choose a validation route. Its absence, truncation
@@ -786,425 +792,48 @@ gates_task_requires_observer() {
     return 2
 }
 
-# gates_measurement_lease_wait <gate-name> -- hold a gate while a SCORED
-# measurement publishes a live `measurement=1` marker (#1938 host hygiene).
-# Returns 0 to proceed; nonzero means the gate must not run (3 = still held at
-# the wait bound, anything else = the check itself failed) and the caller
-# records it UNMEASURED. It is silent when clear, so the one-line-per-gate
-# output contract holds on an ordinary host. The helper owns the marker rules;
-# this function adds no policy of its own. Absent helper (a synthetic fixture
-# checkout, or a tree predating it): noted once and treated as clear -- the
-# measurement's own compiler census remains the witness in that case.
-gates_measurement_lease_wait() {
-    local helper="${GATES_MEASUREMENT_HELPER:-$NS_DIR/tools/ns-measurement-lease.sh}" out rc
-    local mroot="${GATES_LOCK_ROOT:-${NS_GATES_LOCK_ROOT:-/tmp/ns-gates-lock}}"
-    # Decision 3's cap: once a measurement's gate-hold has EXPIRED (45 min), gates resume
-    # even though its measurement=1 marker is still published. The holder has already
-    # written the EXCEEDED receipt the measurement's owner reads.
-    if [[ "$(sed -n 's/^state=//p' "$mroot/measurement" 2>/dev/null | head -1)" == expired ]] &&
-       ps -p "$(sed -n 's/^pid=//p' "$mroot/measurement" | head -1)" >/dev/null 2>&1; then
-        if [[ -z "${_gates_measure_expired_noted:-}" ]]; then
-            echo "gates.sh: measurement gate-hold EXPIRED at its cap ($(sed -n 's/^purpose=//p' "$mroot/measurement" | head -1)); gates resume and do not wait for its measurement=1 marker"
-            _gates_measure_expired_noted=1
-        fi
-        export NS_MEASUREMENT_LEASE_WAITED=1   # the make-level hook would otherwise wait too
-        return 0
-    fi
-    if [[ ! -f "$helper" ]]; then
-        if [[ -z "${_gates_lease_helper_noted:-}" ]]; then
-            echo "gates.sh: measurement-lease helper absent ($helper); gates are NOT held for scored measurements"
-            _gates_lease_helper_noted=1
-        fi
-        return 0
-    fi
-    out="$(bash "$helper" check 2>&1)"; rc=$?
-    # Clear and not overriding: say nothing. An override is announced once per
-    # invocation even when clear, then again (with its banner) at any gate that
-    # actually runs over a held lease.
-    if [[ $rc -eq 0 ]]; then
-        if [[ "${NS_GATES_IGNORE_MEASUREMENT:-0}" == "1" && -z "${_gates_lease_override_noted:-}" ]]; then
-            bash "$helper" wait --who "gates.sh ${TIER:-?} (override noted once; no lease held now)" >/dev/null
-            _gates_lease_override_noted=1
-        fi
-        return 0
-    fi
-    [[ $rc -eq 3 ]] || { printf '%s\n' "$out"; return "$rc"; }
-    bash "$helper" wait --who "gates.sh ${TIER:-?}: GATE $1"
+# gates_measurement_lease_wait was retired in #39 (external benchmarks no longer
+# stall developer builds/gates; ns-load-ab retains its compiler census).
+gates_measurement_lease_wait() { return 0; }
+
+# ---- host gate lock (#39: #3021-hardened kernel flock via ns_flock.py) --------
+# Default cap for SHARED gate runs (NS_GATES_SHARED_MAX overrides).
+# Measured-safe at cap 3 in README-slots (2.2x throughput; keeps headroom for
+# boots and macOS syspolicyd). Fast offline tiers (docs, observer-fast, host-cpp,
+# tools) run lock-free; macOS GUI focus journeys (e2e-smoke-tour, golden WebView
+# stages) take dedicated /tmp/ns-gui-lock instead of stalling headless gates.
+GATES_SHARED_MAX_DEFAULT=3
+GATES_TOOL_JOBS_DEFAULT=4
+GATES_TOOL_SERIAL_MODULES=test_boot_signature_provenance
+GATES_TOOL_SHARD_SPEC="test_ns_boot_lock:4,test_qemu_rig_probe_policy:4,test_gates_task_portable:4,test_slot_boot_dry_run:2,test_slot_crash_report_retention:2"
+
+# gates_tier_needs_host_lock <tier> -- returns 0 when <tier> acquires /tmp/ns-gates-lock.
+# Fast collision-free offline tiers run lock-free; golden uses shared boot admission
+# plus per-stage /tmp/ns-gui-lock; product-smoke manages its own shared+GUI lock split.
+gates_tier_needs_host_lock() {
+    case "${1:-}" in
+        docs|observer-fast|host-cpp|tools|product-smoke|golden) return 1 ;;
+        *) return 0 ;;
+    esac
 }
 
-# ---- host gate lock (2026-09-26; shared/exclusive classes 2026-11-07) ----------
-# Default cap for SHARED gate runs (NS_GATES_SHARED_MAX overrides). Measured basis
-# is in README-slots ("Host gate lock classes").
-GATES_SHARED_MAX_DEFAULT=2
-# Default parallelism for the test-tools-ci module fan-out (NS_GATES_TOOL_JOBS).
-GATES_TOOL_JOBS_DEFAULT=4
-# Modules the fan-out runs alone after the pool, because they read live-checkout
-# state that a concurrent sibling can change (tools/unittest_fanout.py SERIAL
-# MODULES): test_boot_signature_provenance hashed SheepShaver/src twice and got two
-# hashes at j8 on 2026-11-07. Add a module here rather than lowering the jobs.
-GATES_TOOL_SERIAL_MODULES=test_boot_signature_provenance
-# Slowest stateless I/O-bound modules sharded across workers, matching .github/workflows/tool-tests.yml.
-GATES_TOOL_SHARD_SPEC="test_ns_boot_lock:4,test_qemu_rig_probe_policy:4,test_gates_task_portable:4,test_slot_boot_dry_run:2,test_slot_crash_report_retention:2"
-# WHY: on 2026-09-26 three to five gates.sh runs overlapped on one host and each
-# took 1-2 h instead of ~15 min. Measured: the machine suite took 40-145 s on a
-# quiet host and 1100-2850 s contended; a fresh build-ss 50-200 s against ~1050 s.
-# Overlapping runs do not share the machine, they thrash it, so running them one
-# at a time finishes every run sooner. This lock makes that the default.
-#
-# HOW: a small python holder process takes flock(2) on $root/lock and stays alive
-# while this runner does. The kernel releases a flock when the process holding it
-# exits, so a holder that crashes or is SIGKILLed can never leave a stale lock
-# (unlike a mkdir lock, which needs pid-liveness recovery). The holder watches
-# its parent: when this runner exits by any route, including SIGKILL, the holder
-# notices within a second and exits, releasing the lock. The runner itself never
-# holds the descriptor, so a build or boot child that outlives it cannot keep the
-# queue blocked either.
-#
-# WHAT IT DOES NOT ESTABLISH: it is cooperative. A gates.sh from an older checkout,
-# a hand-typed make, or an agent's boot does not take it; the measurement lease
-# (above) and the boot lock remain the protection for scored runs. Children that
-# outlive a killed runner keep loading the host without holding the lock.
-GATES_HOST_LOCK_PY='
-import fcntl, os, signal, sys, time
-root, gpid, tier, reason, cwd, status = sys.argv[1:7]
-# Lock class (2026-11-07). WHY (technical): the 2026-09-26 serialisation fixed an
-# overload of 3-5 concurrent runs plus boot matrices, not a need for every step to
-# own the host. flock(2) has a shared mode, so a SHARED holder takes LOCK_SH on the
-# same lock file plus one of `cap` slot flocks, and an EXCLUSIVE holder takes
-# LOCK_EX exactly as before. Plain terms: up to `cap` build/unit-test gate runs
-# overlap; a boot/GUI tier still gets the host gate lock to itself.
-# COMPATIBILITY: a gates.sh from an older checkout takes LOCK_EX on the same file,
-# so it waits for every shared holder and they wait for it; it writes and honours
-# the same FIFO tickets, so arrival order still holds across versions.
-# WHAT IT DOES NOT ESTABLISH: a quiet host for a shared holder (up to cap-1 other
-# gate runs may overlap it), or any limit on boots and builds that do not use
-# gates.sh. Cap agreement between versions: each runner applies its own cap to the
-# slot files, so a runner with a smaller cap is stricter only for itself.
-mode = sys.argv[7] if len(sys.argv) > 7 else "exclusive"
-cap = int(sys.argv[8]) if len(sys.argv) > 8 else 1
-if mode != "shared" or cap < 1:
-    mode, cap = "exclusive", 1
-gpid = int(gpid)
-os.makedirs(root, exist_ok=True)
-lock_path, owner_path = os.path.join(root, "lock"), os.path.join(root, "owner")
-fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
-try:
-    os.chmod(lock_path, 0o666)   # another login must be able to queue on it
-except OSError:
-    pass
-held = False
-# FIFO admission (#2133). WHY (technical): every waiter used to poll the main
-# flock independently, so whoever polled first after a release won; measured on
-# 2026-09-27, a task-observer started at the release instant beat a tools run
-# queued for 939 s, twice. Plain terms: the longest waiter now goes next.
-# HOW: each waiter creates a ticket named by its arrival time and holds flock on
-# it for its whole life. A ticket whose flock can be taken has a dead owner (the
-# kernel dropped it), so liveness never depends on a PID that may be reused, and
-# a dead ticket from another login is skipped even when the sticky directory
-# refuses to unlink it. Only the oldest live ticket may try the main lock.
-# WHAT IT DOES NOT ESTABLISH: order among waiters that arrive in the same clock
-# tick beyond the pid tie-break; order across a backwards wall-clock step; or any
-# order for an older gates.sh that takes the main lock without a ticket.
-queue_dir = os.path.join(root, "queue")
-os.makedirs(queue_dir, exist_ok=True)
-try:
-    os.chmod(queue_dir, 0o1777)
-except OSError:
-    pass
-ticket_name = "%020d.%d" % (time.time_ns(), os.getpid())
-arrived = time.time()
-acquired = None
-# Queue history (#2133 wait distribution). WHY: queue waits were printed to the
-# runner'"'"'s stdout and lost, so the fairness/throughput question had no data.
-# One appended line per acquire, release or abandon (a waiter that gave up or
-# whose runner died), written in a single O_APPEND write so concurrent lines do
-# not interleave. What it does NOT establish: CPU contention or gate duration
-# per gate; it is never rotated or read by the lock itself, and a write failure
-# is ignored rather than allowed to block admission.
-history_path = os.path.join(root, "history.log")
-def history(event):
-    t = time.time()
-    line = "event=%s at=%d tier=%s pid=%d arrived=%d waited_s=%s held_s=%s cwd=%s mode=%s\n" % (
-        event, int(t), tier, gpid, int(arrived),
-        "%d" % ((acquired if acquired is not None else t) - arrived),
-        "%d" % (t - acquired) if (event == "release" and acquired is not None) else "-",
-        cwd.replace(" ", "%20"), mode)
-    try:
-        hfd = os.open(history_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-        try:
-            os.write(hfd, line.encode())
-        finally:
-            os.close(hfd)
-        os.chmod(history_path, 0o666)
-    except OSError:
-        pass
-ticket_path = os.path.join(queue_dir, ticket_name)
-tfd = os.open(ticket_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
-try:
-    os.chmod(ticket_path, 0o666)   # a later waiter of another login must probe it
-except OSError:
-    pass
-fcntl.flock(tfd, fcntl.LOCK_EX)
-def drop_ticket():
-    try:
-        os.unlink(ticket_path)
-    except OSError:
-        pass
-def ticket_live(name):
-    path = os.path.join(queue_dir, name)
-    try:
-        pfd = os.open(path, os.O_RDWR)
-    except OSError:
-        return False   # gone, or unprobeable: never let it block the queue
-    try:
-        fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(pfd)
-        return True
-    try:
-        os.unlink(path)   # its owner died; tidy up when permitted
-    except OSError:
-        pass
-    os.close(pfd)
-    return False
-def first_in_line():
-    try:
-        names = sorted(n for n in os.listdir(queue_dir) if not n.startswith("."))
-    except OSError:
-        return True
-    for name in names:
-        if name >= ticket_name:
-            return True
-        if ticket_live(name):
-            return False
-    return True
-holders_dir = os.path.join(root, "holders")
-holder_path = os.path.join(holders_dir, "%d" % gpid)
-def newest_other_holder():
-    best = None
-    try:
-        names = os.listdir(holders_dir)
-    except OSError:
-        return None
-    for name in names:
-        if name == "%d" % gpid or not name.isdigit():
-            continue
-        try:
-            with open(os.path.join(holders_dir, name)) as f:
-                text = f.read()
-            os.kill(int(name), 0)
-        except ProcessLookupError:
-            continue
-        except (OSError, ValueError):
-            pass   # EPERM: another login'"'"'s live runner; keep its record
-        stamp = [l for l in text.splitlines() if l.startswith("started_epoch=")]
-        key = int(stamp[0].split("=", 1)[1]) if stamp and stamp[0].split("=", 1)[1].isdigit() else 0
-        if best is None or key > best[0]:
-            best = (key, text)
-    return best[1] if best else None
-def finish(*_):
-    drop_ticket()
-    history("release" if held else "abandon")
-    # Remove the owner record only while still holding the lock, so a new
-    # holder'"'"'s record can never be the one deleted. A shared holder that
-    # leaves while others still hold hands `owner` to the newest of them, so
-    # an older gates.sh queued behind them still names a live holder.
-    if held:
-        try:
-            os.unlink(holder_path)
-        except OSError:
-            pass
-        try:
-            with open(owner_path) as f:
-                mine = ("pid=%d\n" % gpid) in f.read()
-        except OSError:
-            mine = False
-        if mine:
-            other = newest_other_holder() if mode == "shared" else None
-            try:
-                if other:
-                    tmp = "%s.%d" % (owner_path, os.getpid())
-                    with open(tmp, "w") as f:
-                        f.write(other)
-                    os.chmod(tmp, 0o644)
-                    os.replace(tmp, owner_path)
-                else:
-                    os.unlink(owner_path)
-            except OSError:
-                pass
-    os._exit(0)
-signal.signal(signal.SIGTERM, finish)
-signal.signal(signal.SIGINT, finish)
-signal.signal(signal.SIGHUP, finish)
-slot_fd = None
-slot_dir = os.path.join(root, "shared")
-def try_shared():
-    # One slot flock bounds concurrency to `cap`; LOCK_SH on the main lock keeps
-    # every exclusive holder (old or new gates.sh) out while any shared one runs.
-    global slot_fd
-    os.makedirs(slot_dir, exist_ok=True)
-    try:
-        os.chmod(slot_dir, 0o1777)
-    except OSError:
-        pass
-    for k in range(cap):
-        path = os.path.join(slot_dir, "slot.%d" % k)
-        try:
-            sfd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-        except OSError:
-            continue
-        try:
-            os.chmod(path, 0o666)
-        except OSError:
-            pass
-        try:
-            fcntl.flock(sfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(sfd)
-            continue
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(sfd)   # an exclusive holder is in; give the slot back
-            return False
-        slot_fd = sfd
-        return True
-    return False
-# Measurement gate-hold (Ken decision 3, 2026-11-08; SheepShaver/tools/ns-host-lease
-# gate-hold). While a live holder publishes state=draining or state=held in
-# $root/measurement, no gate run of ANY class is admitted: running ones finish, the
-# holder then owns LOCK_EX. state=expired (its 45-min cap passed) admits again. A dead
-# holder never blocks: the marker is advisory, the flock is what the kernel enforces.
-measurement_path = os.path.join(root, "measurement")
-def measurement_blocks():
-    try:
-        with open(measurement_path) as f:
-            rec = dict(l.split("=", 1) for l in f.read().splitlines() if "=" in l)
-        pid = int(rec.get("pid", "0"))
-    except (OSError, ValueError):
-        return False
-    if rec.get("state") not in ("draining", "held") or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-while True:
-    if first_in_line() and not measurement_blocks():
-        if mode == "shared":
-            if try_shared():
-                break
-        else:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                pass
-    if os.getppid() != gpid:
-        finish()
-    time.sleep(1)
-held = True
-acquired = time.time()
-drop_ticket()
-os.close(tfd)
-history("acquire")
-now = time.time()
-tmp = "%s.%d" % (owner_path, os.getpid())
-record = "pid=%d\nholder_pid=%d\ntier=%s\nreason=%s\ncwd=%s\nstarted=%s\nstarted_epoch=%d\nuser=%s\nmode=%s\ncap=%d\n" % (
-    gpid, os.getpid(), tier, reason.replace("\n", " "), cwd,
-    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), int(now),
-    os.environ.get("USER", "?"), mode, cap)
-# Every holder publishes holders/<pid>; `owner` (read by older gates.sh queues)
-# names the most recent holder.
-try:
-    os.makedirs(holders_dir, exist_ok=True)
-    os.chmod(holders_dir, 0o1777)
-except OSError:
-    pass
-for path in (holder_path, owner_path):
-    try:
-        with open(tmp, "w") as f:
-            f.write(record)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-with open(status, "w") as f:
-    f.write("acquired\n")
-while os.getppid() == gpid:
-    time.sleep(1)
-finish()
-'
-
 # gates_host_lock_mode <tier> -- prints `shared` or `exclusive`.
-# SHARED tiers build, run offline unit/harness tests and lint; none boots a guest,
-# drives a GUI or scores wall-clock time as its verdict (the machine suite's cost
-# budgets report ADVISORY UNMEASURED on a loaded host instead of failing, #2025).
-# EXCLUSIVE tiers boot the emulator or drive the packaged app's GUI (golden,
-# product-smoke, nvram, full, full-observer). Anything unlisted, including a tier
-# a future edit adds without classifying it, is EXCLUSIVE: the safe default.
-# NS_GATES_LOCK_MODE=exclusive asks for the host to yourself on a shared tier (for
-# example to time a step); it can never make an exclusive tier shared.
+# Under #39 all /tmp/ns-gates-lock tiers run SHARED (up to NS_GATES_SHARED_MAX=3);
+# macOS desktop-focus steps use dedicated /tmp/ns-gui-lock instead. Unclassified
+# tiers default to exclusive, and NS_GATES_LOCK_MODE=exclusive opts in explicitly.
 gates_host_lock_mode() {
     if [[ "${NS_GATES_LOCK_MODE:-}" == "exclusive" ]]; then echo exclusive; return 0; fi
     case "$1" in
-        tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer) echo shared ;;
+        tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|nvram|full|full-observer) echo shared ;;
         *) echo exclusive ;;
     esac
 }
 
-# gates_host_lock_describe -- one line naming the current holder(s): every live
-# holders/<pid> record, else the owner record an older gates.sh publishes.
 gates_host_lock_describe() {
-    local root="${GATES_LOCK_ROOT:-/tmp/ns-gates-lock}" rec holders="" n=0 mstate prefix=""
-    mstate="$(sed -n 's/^state=//p' "$root/measurement" 2>/dev/null | head -1)"
-    if [[ "$mstate" == draining || "$mstate" == held ]] &&
-       ps -p "$(sed -n 's/^pid=//p' "$root/measurement" | head -1)" >/dev/null 2>&1; then
-        prefix="MEASUREMENT gate-hold state=$mstate purpose=$(sed -n 's/^purpose=//p' "$root/measurement" | head -1)"
-        prefix+=" (cap $(sed -n 's/^cap_s=//p' "$root/measurement" | head -1)s); "
-    fi
-    for rec in "$root"/holders/*; do
-        [[ -r "$rec" ]] || continue
-        # A record whose runner is gone is stale (its holder was SIGKILLed); skip it.
-        ps -p "${rec##*/}" >/dev/null 2>&1 || continue
-        holders+="${holders:+; }$(gates_host_lock_describe_record "$rec")"
-        n=$((n + 1))
-    done
-    if [[ $n -gt 0 ]]; then
-        [[ $n -gt 1 ]] && holders="$n shared holders: $holders"
-        printf '%s%s' "$prefix" "$holders"
-        return 0
-    fi
-    printf '%s' "$prefix"
-    gates_host_lock_describe_record "$root/owner"
+    local root="${GATES_LOCK_ROOT:-${NS_GATES_LOCK_ROOT:-/tmp/ns-gates-lock}}"
+    python3 -I -S "$NS_DIR/tools/ns_flock.py" describe --root "$root" 2>/dev/null || echo "no holder"
 }
 
-gates_host_lock_describe_record() {
-    local f="$1" pid now started mode
-    if [[ ! -r "$f" ]]; then
-        printf 'holder has not published %s yet' "$f"
-        return 0
-    fi
-    pid="$(sed -n 's/^pid=//p' "$f" | head -1)"
-    started="$(sed -n 's/^started_epoch=//p' "$f" | head -1)"
-    now=$(date +%s)
-    mode="$(sed -n 's/^mode=//p' "$f" | head -1)"
-    printf 'pid=%s tier=%s reason=%s cwd=%s started=%s' \
-        "${pid:-?}" "$(sed -n 's/^tier=//p' "$f" | head -1)" \
-        "$(sed -n 's/^reason=//p' "$f" | head -1)" "$(sed -n 's/^cwd=//p' "$f" | head -1)" \
-        "$(sed -n 's/^started=//p' "$f" | head -1)"
-    [[ "$started" =~ ^[0-9]+$ ]] && printf ' (running %ss)' "$((now - started))"
-    printf ' mode=%s' "${mode:-exclusive}"
-    return 0
-}
-
-# gates_host_lock_acquire [mode] -- returns 0 when held (or skipped by override), 3 when
-# still queued at NS_GATES_LOCK_WAIT, 2 when the lock cannot be taken at all.
-# Optional `mode` overrides `gates_host_lock_mode` unless NS_GATES_LOCK_MODE=exclusive.
-# Sets GATES_LOCK_HOLDER to the holder pid; gates_host_lock_release frees it.
 gates_host_lock_acquire() {
     local requested_mode="${1:-}"
     local max="${NS_GATES_LOCK_WAIT:-7200}" notice="${NS_GATES_LOCK_NOTICE:-300}"
@@ -1224,8 +853,7 @@ gates_host_lock_acquire() {
             echo " gates.sh: NS_GATES_SKIP_HOST_LOCK=1 -- NOT taking the host gate lock."
             echo " This run executes CONCURRENTLY with whoever holds $GATES_LOCK_ROOT/lock:"
             echo "   $(gates_host_lock_describe)"
-            echo " Both runs' timings, and any cost budget either one scores, are contaminated."
-            echo " Say so in the PR body. Use it only when the holder is known to be wedged."
+            echo " Results from this run may be contaminated."
             echo "================================================================================"
         } >&2
         return 0
@@ -1239,14 +867,19 @@ gates_host_lock_acquire() {
         return 2
     }
     command -v python3 >/dev/null 2>&1 || { echo "gates.sh: python3 is required for the host gate lock"; return 2; }
-    mkdir -p "$GATES_LOCK_ROOT" 2>/dev/null && chmod 1777 "$GATES_LOCK_ROOT" 2>/dev/null
-    [[ -d "$GATES_LOCK_ROOT" && -w "$GATES_LOCK_ROOT" ]] || {
-        echo "gates.sh: host gate lock root is not a writable directory: $GATES_LOCK_ROOT"
-        return 2
-    }
     status="$(mktemp "${TMPDIR:-/tmp}/gates-lock-status.XXXXXX")" || return 2
-    python3 -c "$GATES_HOST_LOCK_PY" "$GATES_LOCK_ROOT" "$$" "${TIER:-?}" "${REASON:-}" "$PWD" "$status" \
-        "$GATES_LOCK_MODE" "$cap" &
+    python3 -I -S "$NS_DIR/tools/ns_flock.py" hold-for-parent \
+        --root "$GATES_LOCK_ROOT" \
+        --mode "$GATES_LOCK_MODE" \
+        --cap "$cap" \
+        --parent-pid "$$" \
+        --status-file "$status" \
+        --tier "${TIER:-?}" \
+        --purpose "${REASON:-}" \
+        --cwd "$PWD" \
+        --wait "$max" \
+        --poll 0.5 \
+        --history &
     GATES_LOCK_HOLDER=$!
     start=$(date +%s)
     while :; do
@@ -1255,33 +888,42 @@ gates_host_lock_acquire() {
             waited=$(( $(date +%s) - start ))
             [[ $queued -eq 1 ]] && echo "gates.sh: host gate lock acquired after ${waited}s in the queue"
             if [[ "$GATES_LOCK_MODE" == shared ]]; then
-                echo "gates.sh: host gate lock held SHARED (tier $TIER; up to $cap shared gate runs overlap; boot/GUI tiers wait for all of them)"
+                echo "gates.sh: host gate lock held SHARED (tier $TIER; up to $cap shared gate runs overlap)"
+                # Bound per-gate build and pytest workers under shared gates so
+                # 3 concurrent runs do not spawn 30+ compiler/test workers (#39).
+                # Keep GATES_E2E_PYTEST_JOBS non-exported so make e2e's release
+                # baseline validator (baseline.py) never sees an ambient NS_* var.
+                : "${BUILD_JOBS:=6}"
+                export BUILD_JOBS
+                GATES_E2E_PYTEST_JOBS="${NS_E2E_PYTEST_JOBS:-4}"
             fi
             return 0
         fi
         if ! kill -0 "$GATES_LOCK_HOLDER" 2>/dev/null; then
+            local hrc=0
+            wait "$GATES_LOCK_HOLDER" 2>/dev/null || hrc=$?
             rm -f "$status"
             GATES_LOCK_HOLDER=""
-            echo "gates.sh: the host gate lock holder exited before acquiring $GATES_LOCK_ROOT/lock"
+            if [[ $hrc -eq 3 ]]; then
+                echo "gates.sh: gave up after $(( $(date +%s) - start ))s queued for the host gate lock; still held by: $(gates_host_lock_describe)"
+                return 3
+            fi
+            echo "gates.sh: the host gate lock holder exited before acquiring $GATES_LOCK_ROOT/lock (rc=$hrc)"
             return 2
         fi
         now=$(date +%s)
         waited=$((now - start))
-        if (( waited >= max )); then
+        if (( waited >= max + 5 )); then
             gates_host_lock_release
             rm -f "$status"
             echo "gates.sh: gave up after ${waited}s queued for the host gate lock; still held by: $(gates_host_lock_describe)"
             return 3
         fi
-        # Only report a queue once the holder has had a moment to answer, and
-        # then again when the holder changes or every $notice seconds.
         if (( waited >= 2 )); then
-            # Holder identity only (not its running time), so a queue prints once
-            # per holder plus a reminder every $notice seconds, not every poll.
-            key="$(cat "$GATES_LOCK_ROOT/owner" "$GATES_LOCK_ROOT"/holders/* 2>/dev/null | sed -n -e 's/^pid=//p' -e 's/^started_epoch=//p' | tr '\n' ' ')"
+            key="$(gates_host_lock_describe)"
             if [[ $queued -eq 0 || "$key" != "$last_key" ]] || (( now - last_print >= notice )); then
-                echo "gates.sh: QUEUED for the host gate lock ($GATES_LOCK_ROOT/lock; ${waited}s of max ${max}s) held by: $(gates_host_lock_describe)"
-                [[ $queued -eq 0 ]] && echo "gates.sh: this run needs the lock $GATES_LOCK_MODE (shared tiers overlap up to $cap; boot/GUI tiers run alone); override (contaminates both runs): NS_GATES_SKIP_HOST_LOCK=1"
+                echo "gates.sh: QUEUED for the host gate lock ($GATES_LOCK_ROOT/lock; ${waited}s of max ${max}s) held by: $key"
+                [[ $queued -eq 0 ]] && echo "gates.sh: this run needs the lock $GATES_LOCK_MODE (shared tiers overlap up to $cap); override: NS_GATES_SKIP_HOST_LOCK=1"
                 queued=1; last_key="$key"; last_print=$now
             fi
         fi
@@ -1290,10 +932,68 @@ gates_host_lock_acquire() {
 }
 
 gates_host_lock_release() {
-    [[ -n "${GATES_LOCK_HOLDER:-}" ]] || return 0
-    kill -TERM "$GATES_LOCK_HOLDER" 2>/dev/null
-    wait "$GATES_LOCK_HOLDER" 2>/dev/null
-    GATES_LOCK_HOLDER=""
+    if [[ -n "${GATES_LOCK_HOLDER:-}" ]]; then
+        kill -TERM "$GATES_LOCK_HOLDER" 2>/dev/null || true
+        wait "$GATES_LOCK_HOLDER" 2>/dev/null || true
+        GATES_LOCK_HOLDER=""
+    fi
+    return 0
+}
+
+# Dedicated macOS desktop-focus lock (/tmp/ns-gui-lock) for WebView/GUI tours (#39).
+# Serializes GUI tests against other GUI tests only — never against headless builds/gates.
+gates_gui_lock_acquire() {
+    local max="${NS_GATES_LOCK_WAIT:-${NS_HOST_WAIT:-7200}}" status start now waited queued=0
+    GATES_GUI_LOCK_ROOT="${NS_GUI_LOCK_ROOT:-/tmp/ns-gui-lock}"
+    GATES_GUI_LOCK_HOLDER=""
+    if [[ "${NS_GATES_SKIP_HOST_LOCK:-0}" == "1" ]]; then
+        return 0
+    fi
+    status="$(mktemp "${TMPDIR:-/tmp}/gates-gui-status.XXXXXX")" || return 2
+    python3 -I -S "$NS_DIR/tools/ns_flock.py" hold-for-parent \
+        --root "$GATES_GUI_LOCK_ROOT" \
+        --mode exclusive \
+        --cap 1 \
+        --parent-pid "$$" \
+        --status-file "$status" \
+        --tier "${TIER:-?}" \
+        --purpose "${REASON:-gui tour}" \
+        --cwd "$PWD" \
+        --wait "$max" \
+        --poll 0.5 &
+    GATES_GUI_LOCK_HOLDER=$!
+    start=$(date +%s)
+    while :; do
+        if [[ "$(cat "$status" 2>/dev/null)" == "acquired" ]]; then
+            rm -f "$status"
+            waited=$(( $(date +%s) - start ))
+            [[ $queued -eq 1 ]] && echo "gates.sh: GUI focus lock acquired after ${waited}s"
+            return 0
+        fi
+        if ! kill -0 "$GATES_GUI_LOCK_HOLDER" 2>/dev/null; then
+            local hrc=0
+            wait "$GATES_GUI_LOCK_HOLDER" 2>/dev/null || hrc=$?
+            rm -f "$status"
+            GATES_GUI_LOCK_HOLDER=""
+            [[ $hrc -eq 3 ]] && return 3
+            return 2
+        fi
+        now=$(date +%s)
+        waited=$((now - start))
+        if (( waited >= 2 && queued == 0 )); then
+            echo "gates.sh: QUEUED for GUI focus lock ($GATES_GUI_LOCK_ROOT/lock) held by: $(python3 -I -S "$NS_DIR/tools/ns_flock.py" describe --root "$GATES_GUI_LOCK_ROOT" 2>/dev/null || echo busy)"
+            queued=1
+        fi
+        sleep 1
+    done
+}
+
+gates_gui_lock_release() {
+    if [[ -n "${GATES_GUI_LOCK_HOLDER:-}" ]]; then
+        kill -TERM "$GATES_GUI_LOCK_HOLDER" 2>/dev/null || true
+        wait "$GATES_GUI_LOCK_HOLDER" 2>/dev/null || true
+        GATES_GUI_LOCK_HOLDER=""
+    fi
     return 0
 }
 
@@ -1312,7 +1012,7 @@ gates_host_lock_release() {
 # keeps its task-observer requirement. It does NOT establish that a tool change
 # is harmless to a boot: a boot-path tool (ss-slot-boot.sh, sheep) is covered by
 # its offline unit tests here, not by a boot.
-GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py SheepShaver/tools/ns-measurement-lease.sh
+GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py
     SheepShaver/tools/ns-ccache
     SheepShaver/tools/jit_dispatch_profile_gate.py SheepShaver/tools/jit_indirect_profile_gate.py
     SheepShaver/tools/jit_gap_target_live_gate.py
@@ -1641,21 +1341,12 @@ gates_build_config_preflight() {
 run_gate() {
     local name="$1" extractor="$2"; shift 2
     local logf="$TMPDIR_GATES/$(echo "$name" | tr ' /' '__').log"
-    local t0 t1 t0_epoch t1_epoch rc detail unmeasured=0 lease_rc=0
+    local t0 t1 t0_epoch t1_epoch rc detail unmeasured=0
     TOTAL=$((TOTAL + 1))
     t0=$(date -u +%Y-%m-%dT%H:%M:%SZ); t0_epoch=$(date +%s)
     case "$name" in "test-jit"*) binary_receipt "before:$name" ;; esac
     gate_started "$name" "$extractor" "$t0" "$logf" "$@"
-    # The docs tier builds and runs nothing heavy; every other gate may compile.
-    if [[ "${TIER:-}" != "docs" ]]; then
-        gates_measurement_lease_wait "$name"
-        lease_rc=$?
-    fi
-    if [[ $lease_rc -ne 0 ]]; then
-        echo "scored measurement lease still held (or its check failed, rc=$lease_rc); gate NOT RUN" > "$logf"
-        rc=2
-        unmeasured=1
-    elif [[ "$extractor" == "build" && ! -f "$NS_DIR/src/Unix/Makefile" ]]; then
+    if [[ "$extractor" == "build" && ! -f "$NS_DIR/src/Unix/Makefile" ]]; then
         echo "tree not configured; run the configure block in README.md" > "$logf"
         rc=2
         unmeasured=1
@@ -1780,13 +1471,6 @@ run_gate() {
             ;;
         none) ;;
     esac
-    # The extractors above would score an empty log as FAIL/unmeasured in their
-    # own words; a gate that never ran is only ever UNMEASURED.
-    if [[ $lease_rc -ne 0 ]]; then
-        detail="scored measurement lease held past the wait bound (rc=$lease_rc); gate NOT RUN; NOT MEASURED"
-        rc=2
-        unmeasured=1
-    fi
 
     if [[ $rc -eq 0 ]]; then
         gates_history_gate "$name" PASS "$((t1_epoch - t0_epoch))"
@@ -1872,7 +1556,7 @@ trap 'interrupted_receipt 143; exit 143' TERM
 trap 'interrupted_receipt 129; exit 129' HUP
 # The lock holder is a child that also watches this pid; releasing it here just
 # frees the queue a second sooner on every exit route this shell can observe.
-trap 'gates_host_lock_release' EXIT
+trap 'gates_host_lock_release; gates_gui_lock_release' EXIT
 
 # ---- tools tier scope: refuse BEFORE queueing, so a refusal costs no wait -----
 # No override on purpose: a change this refuses has a tier that covers it, and
@@ -2042,7 +1726,7 @@ gates_require_host_lock() {
         exit 2
     fi
 }
-if [[ "$TIER" != "docs" && "$TIER" != "product-smoke" ]]; then
+if gates_tier_needs_host_lock "$TIER"; then
     gates_require_host_lock
 fi
 
@@ -2097,15 +1781,16 @@ gates_e2e_offline_prereqs() {
 gates_run_e2e_tests() {
     # Pin a full lane selection and keep separate test-ID manifests. An ambient
     # PYTEST_ADDOPTS selector could otherwise turn a focused check into a gate pass.
+    local pytest_jobs_arg=()
+    [[ -n "${GATES_E2E_PYTEST_JOBS:-}" ]] && pytest_jobs_arg=("NS_E2E_PYTEST_JOBS=$GATES_E2E_PYTEST_JOBS")
     run_gate "e2e-test (offline)" pytest \
-        env "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-offline.xml\"" \
+        env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-offline.xml\"" \
         make -C "$NS_DIR" e2e-test || return $?
     if [[ "$(uname -s)" == "Darwin" ]]; then
         # run_gate handles measurement admission before the command. The target
         # takes only the DiskImages lane lock, even under full's exclusive gate lock.
         run_gate "e2e-test (host integration)" pytest-host \
-            env NS_MEASUREMENT_LEASE_WAITED=1 \
-            "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-host.xml\"" \
+            env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-host.xml\"" \
             make -C "$NS_DIR" e2e-test-host-integration || return $?
     fi
 }
@@ -2175,10 +1860,16 @@ if [[ "$TIER" == "product-smoke" ]]; then
         verdict FAIL
         exit 1
     fi
-    gates_require_host_lock exclusive
+    gates_gui_lock_acquire || {
+        echo "GATE gui focus lock: UNMEASURED (not acquired)"
+        FAILED_GATE="gui focus lock"; FAILED_STATUS="UNMEASURED"
+        verdict FAIL
+        exit 2
+    }
     run_gate "e2e-smoke-tour (SheepStation surface tour)" none \
         make -C "$NS_DIR" e2e-smoke-tour \
-     || { verdict FAIL; exit 1; }
+     || { gates_gui_lock_release; verdict FAIL; exit 1; }
+    gates_gui_lock_release
     verdict PASS || exit $?
     exit 0
 fi
@@ -2521,9 +2212,20 @@ EOF
      && { [[ -z "${OPTIONAL_UNMEASURED:-}" ]] || gates_record_oldworld_unmeasured "$_oldworld_missing"; } \
      && "${_oldworld_gate[@]}" \
      && run_gate "product smoke prerequisites" availability gates_product_smoke_prereqs \
-     && run_gate "e2e-smoke (SheepStation product smoke)" none \
-        make -C "$NS_DIR" e2e-smoke \
+     && run_gate "e2e-smoke-offline (SheepStation check + build)" none \
+        make -C "$NS_DIR" e2e-smoke-offline \
      || { verdict FAIL; exit 1; }
+    gates_host_lock_release
+    gates_gui_lock_acquire || {
+        echo "GATE gui focus lock: UNMEASURED (not acquired)"
+        FAILED_GATE="gui focus lock"; FAILED_STATUS="UNMEASURED"
+        verdict FAIL
+        exit 2
+    }
+    run_gate "e2e-smoke-tour (SheepStation surface tour)" none \
+        make -C "$NS_DIR" e2e-smoke-tour \
+     || { gates_gui_lock_release; verdict FAIL; exit 1; }
+    gates_gui_lock_release
 fi
 
 verdict PASS || exit $?

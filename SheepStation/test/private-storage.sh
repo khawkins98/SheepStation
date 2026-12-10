@@ -19,4 +19,4 @@ for required in "$iso" "$app_root/../SheepShaver/tools/sheep" "$app_root/../Shee
 done
 
 cd "$app_root/src-tauri"
-exec "$app_root/tools/measurement-command.sh" cargo test private_media_ -- --ignored --test-threads=1
+exec cargo test private_media_ -- --ignored --test-threads=1

@@ -47,6 +47,9 @@ def _init_fixture_repo(tmp_path: Path, *, with_venv: bool = True) -> tuple[Path,
         "check_recipes.py",
     ):
         (root / "tools" / doc_check).write_text("pass\n")
+    (root / "SheepShaver" / "tools").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / "SheepShaver" / "tools" / "ns_flock.py",
+                 root / "SheepShaver" / "tools" / "ns_flock.py")
 
     if with_venv:
         venv_bin = root / "SheepShaver" / "e2e" / ".venv" / "bin"
@@ -66,7 +69,6 @@ def _init_fixture_repo(tmp_path: Path, *, with_venv: bool = True) -> tuple[Path,
         'case " $* " in\n'
         '  *" e2e-test "*) printf "5 passed in 0.05s\\n"; exit 0 ;;\n'
         '  *" e2e-test-host-integration "*)\n'
-        '    test "$NS_MEASUREMENT_LEASE_WAITED" = 1 || exit 98\n'
         '    echo "3 passed in 0.03s"; exit 0 ;;\n'
         '  *) echo "unexpected make target: $*" >&2; exit 99 ;;\n'
         "esac\n"

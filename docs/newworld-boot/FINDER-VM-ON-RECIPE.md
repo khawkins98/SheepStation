@@ -119,32 +119,27 @@ sh SheepShaver/tools/ns-loadgate.sh wait --log $D/S-loadgate.log   # exit 3 = RE
 - **Do NOT set `NS_LOADGATE_ACCEPT_HIGH`.** A refusal is the outcome; run later.
 - Run `ns-loadgate.sh monitor` for the whole boot and `report --phase pre|during` afterwards, so
   a mid-run invasion is visible in the evidence.
-- Hold **both** locks: `/tmp/ns-boot-lock` (atomic `mkdir`, owner file written inside it, owner
-  **re-checked** before booting — the lock has no queue — and an `EXIT` trap that removes it) and
-  `--boot-arg=--exclusive` to the wrapper. The wrapper does not read the mkdir lock. The owner
-  file's mandatory keys, the LIVE/DEAD/UNATTRIBUTED classification and the reclaim procedure are
-  owned by [`README-slots.md`](../../SheepShaver/tools/README-slots.md#the-tmpns-boot-lock-owner-file-and-when-a-lock-is-dead-1608-follow-up)
-  ([#1768](https://github.com/khawkins98/NewSheep/issues/1768)) — do not restate them here.
+- Use `SheepShaver/tools/ns-host-lease exclusive --purpose "..." --` (or `--boot-arg=--exclusive`
+  to `ss-slot-boot.sh`), which acquires the unified FIFO-fair kernel `flock(2)` at
+  `/tmp/ns-boot-flock` ([`README-slots.md`](../../SheepShaver/tools/README-slots.md#the-tmpns-boot-lock-owner-file-and-when-a-lock-is-dead-1608-follow-up)).
+  Do not hand-roll `mkdir /tmp/ns-boot-lock` anymore.
 - Never kill a process you did not start, and never by name. Kill your own monitor by its PID.
 
-⛔ **Do NOT hold `/tmp/ns-boot-lock` across the load-gate wait.** `ns-loadgate.sh wait` caps each
-attempt at 300 s and is *expected* to refuse repeatedly — one recorded success needed **seven**
-attempts, and on 2026-09-19 an agent following this section held the lock through roughly an hour
-of refusals, silently blocking every other agent on the host. The lock has no queue and [#1768](https://github.com/khawkins98/NewSheep/issues/1768)'s
-classification calls that hold **LIVE**, so nobody could reclaim it and nobody could tell it was
-waiting rather than booting. The order that avoids it:
+⛔ **Do NOT hold exclusive boot admission across the load-gate wait.** `ns-loadgate.sh wait` caps each
+attempt at 300 s and is *expected* to refuse repeatedly — holding an exclusive boot lock through an
+hour of load-gate refusals silently blocks every other agent on the host. The order that avoids it:
 
-1. **Run the gate without the lock**, looping `ns-loadgate.sh wait` until it exits 0.
-2. **Then** take `/tmp/ns-boot-lock` and write the owner file.
+1. **Run the gate without the boot lock**, looping `ns-loadgate.sh wait` until it exits 0.
+2. **Then** enter `ns-host-lease exclusive` (which queues in FIFO order on `/tmp/ns-boot-flock`).
 3. **Re-sample once while holding it** (`ns-loadgate.sh sample --phase pre --log $D/S-loadgate.log`)
-   and only boot if that sample is still under threshold — otherwise release and go back to 1.
+   and only boot if that sample is still under threshold — otherwise exit the lock and go back to 1.
    This is what makes the pass you act on a pass you hold the lock for.
-4. Boot, then release from the `EXIT` trap.
+4. Boot; the kernel `flock` releases automatically when the wrapped command exits.
 
 ⚠ **This ordering is a stated convention, not a measured result.** It trades a small window
-(between the gate pass and the `mkdir`) for not blocking the host during the wait; nothing here
+(between the gate pass and acquiring the lock) for not blocking the host during the wait; nothing here
 measures how often another agent wins that window. If you deliberately hold across the wait
-anyway, say so in `purpose=` and write an `expires=`, so a waiter can read your hold as legitimate.
+anyway, say so in `--purpose` so queued waiters can read your hold as legitimate.
 
 ### 1.3 The boot
 
