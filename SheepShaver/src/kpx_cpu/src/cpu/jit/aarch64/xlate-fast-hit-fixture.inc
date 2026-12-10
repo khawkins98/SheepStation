@@ -248,14 +248,16 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool msr_hoist_switch = ns_xl_msr_hoist_enabled();
 	const bool multi_fast_switch = ns_jit_multi_xlate_fast_enabled();
 	const bool vec_fast_switch = ns_jit_vec_xlate_fast_enabled();
+	const bool cold_flush_switch = ns_xl_cold_flush_enabled();
 	const bool seq_coalesce_switch = jit_seq_span_coalesce_enabled();
 	const bool ool_legacy_switch = ns_xl_ool_legacy_enabled();
 	const bool hot_cold_switch = ns_xl_hot_cold_enabled();
 	const bool fast_tight_switch = ns_xl_fast_tight_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d cold_flush=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
-	        multi_fast_switch ? 1 : 0, vec_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0,
-	        ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0, fast_tight_switch ? 1 : 0);
+	        multi_fast_switch ? 1 : 0, vec_fast_switch ? 1 : 0, cold_flush_switch ? 1 : 0,
+	        seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0,
+	        fast_tight_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -280,6 +282,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	int mh_mutant = 0;
 	int seq_mutant = SEQ_COAL_MUT_NONE;
 	int ft_mutant = 0;
+	int cf_mutant = XL_COLD_FLUSH_MUT_NONE;
 	if (const char *m = getenv("NS_TEST_JIT_XLATE_FAST_HIT_MUTANT")) {
 		static const char *const names[XLFH_DROP_COUNT] = { "dr", "straddle", "pr", "tag", "aperture", "table",
 		                                                    "flags", "abs" };
@@ -304,6 +307,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		} else if (!strcmp(m, "tlb_hoist_clobber")) {
 			ft_mutant = 2;
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] fast_tight_mutant=%s (%d)\n", m, ft_mutant);
+		} else if (!strcmp(m, "cold_flush_drop_slow")) {
+			cf_mutant = XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] cold_flush_mutant=%s (%d)\n", m, cf_mutant);
+		} else if (!strcmp(m, "cold_flush_update_clobber")) {
+			cf_mutant = XL_COLD_FLUSH_MUT_UPDATE_CLOBBER;
+			fprintf(stderr, "[JIT-XLFH-SELFTEST] cold_flush_mutant=%s (%d)\n", m, cf_mutant);
 		} else {
 			for (int i = 0; i < XLFH_DROP_COUNT; ++i) if (!strcmp(m, names[i])) mutant = i;
 			fprintf(stderr, "[JIT-XLFH-SELFTEST] mutant=%s (%d)\n", m, mutant);
@@ -2550,6 +2559,215 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		s_xl_vec_fast = saved_vec;
 		s_jit_vr_ra = saved_vr_ra;
 	}
+	/* #36 Item #5: cold XLATE dirty-register flush + deferred update-form rA writeback tests
+	 * + 2 required-RED mutants (cold_flush_drop_slow, cold_flush_update_clobber). */
+	if (mutant < 0 && mh_mutant == 0 && seq_mutant == SEQ_COAL_MUT_NONE && ft_mutant == 0 && !wp3_fixture) {
+		const int old_cf_mut = s_xl_cold_flush_mutant;
+		const int saved_cf = s_xl_cold_flush;
+		s_xl_cold_flush_mutant = cf_mutant;
+		auto VX = [](uint32_t vxo, uint32_t vd, uint32_t va, uint32_t vb) {
+			return (4u << 26) | (vd << 21) | (va << 16) | (vb << 11) | (vxo & 0x7ffu);
+		};
+		auto run_cf_prog = [&](const uint32_t *insns, size_t n_insns, uint32_t ea_base,
+		                       uint32_t msr_run, bool fill_tlb, bool aperture_tlb, bool readonly_v,
+		                       int cf_arm, uint32_t out_regs[PPCR_MSR / 4 + 1], uint8_t out_f[4096],
+		                       uint8_t out_p[4096], uint64_t &out_slow, uint64_t &out_saved_stores) -> bool {
+			seed_mem();
+			tlb_clear();
+			s_xlfh_fx_page[0] = P; s_xlfh_fx_page[1] = P2;
+			s_xlfh_fx_frame[0] = host_of + F; s_xlfh_fx_frame[1] = host_of + F2;
+			s_xlfh_fx_readonly = readonly_v;
+			if (aperture_tlb) {
+				ns_xlate_jit_tlb_put(0u, P, MSR_BASE, 0);
+				ns_xlate_jit_tlb_put(1u, P, MSR_BASE, 0);
+			} else if (fill_tlb) {
+				fill_entry(P, MSR_BASE, F, !readonly_v);
+				fill_entry(P2, MSR_BASE, F2, !readonly_v);
+			}
+			for (size_t i = 0; i < n_insns; ++i) put(CODE + (uint32_t)i * 4u, insns[i]);
+			put(CODE + (uint32_t)n_insns * 4u, 0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			memset(raw, 0, PPCR_MSR);
+			raw[PPCR_GPR(3) / 4] = 0x12345678u;
+			raw[PPCR_GPR(4) / 4] = ea_base;
+			raw[PPCR_GPR(5) / 4] = 0u;
+			raw[PPCR_GPR(10) / 4] = 0x00100000u;
+			raw[PPCR_FPR(1) / 4] = 0x3ff80000u; raw[PPCR_FPR(1) / 4 + 1] = 0x00000000u; /* 1.5 */
+			raw[PPCR_FPR(5) / 4] = 0x40240000u; raw[PPCR_FPR(5) / 4 + 1] = 0x11223344u; /* sentinel */
+			raw[PPCR_FPR(6) / 4] = 0x40340000u; raw[PPCR_FPR(6) / 4 + 1] = 0x55667788u; /* sentinel */
+			for (int w = 0; w < 4; ++w)
+				raw[PPCR_VR(1) / 4 + w] = 0x01020304u * (uint32_t)(w + 1);
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = msr_run;
+			ns_xlate_armed = 1;
+			s_xl_fast_hit = 1;
+			s_xlfh_test_drop = -1;
+			s_xl_cold_flush = cf_arm;
+			const uint64_t saved0 = s_xl_cold_flush_hot_stores_saved;
+			ppc_jit_block b = {};
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			const bool ok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			if (!ok) return false;
+			out_saved_stores = s_xl_cold_flush_hot_stores_saved - saved0;
+			uint64_t m0, fi0, sl0, m1, fi1, sl1;
+			counts(m0, fi0, sl0);
+			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			counts(m1, fi1, sl1);
+			out_slow = sl1 - sl0;
+			memcpy(out_regs, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
+			memcpy(out_f, host_of + F, 4096);
+			memcpy(out_p, host_of + P, 4096);
+			return true;
+		};
+		/* Case 1: dirty GPR + FPR + VR + dirty rA before faulting stwu/lwzu/stvx (RO store & straddle slow exit). */
+		{
+			const uint32_t fadd_2_1_1 = (63u << 26) | (2u << 21) | (1u << 16) | (1u << 11) | (21u << 1);
+			const uint32_t prog_stwu_ro[] = {
+				D(14, 10, 10, 0x123), /* addi r10, r10, 0x123 (dirties GPR r10) */
+				D(14, 4, 4, 16),      /* addi r4, r4, 16      (dirties update base r4) */
+				fadd_2_1_1,           /* fadd f2, f1, f1      (dirties FPR f2) */
+				VX(128, 2, 1, 1),     /* vadduwm v2, v1, v1   (dirties VR v2) */
+				D(37, 3, 4, 4),       /* stwu r3, 4(r4)       (RO -> slow exit, or hit!) */
+			};
+			const uint32_t prog_lwzu_straddle[] = {
+				D(14, 10, 10, 0x456), /* addi r10, r10, 0x456 */
+				D(14, 4, 4, 0),       /* addi r4, r4, 0       (dirties r4) */
+				fadd_2_1_1,           /* fadd f2, f1, f1 */
+				VX(128, 2, 1, 1),     /* vadduwm v2, v1, v1 */
+				D(33, 3, 4, 4),       /* lwzu r3, 4(r4)       (straddle -> slow exit!) */
+			};
+			const uint32_t prog_stwu_rs_eq_ra[] = {
+				D(14, 4, 4, 16),      /* addi r4, r4, 16 */
+				D(37, 4, 4, 8),       /* stwu r4, 8(r4)       (rS == rA, hit & RO fault) */
+			};
+			static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+			uint64_t sl_on = 0, sl_off = 0, sv_on = 0, sv_off = 0;
+			bool cf_ok = true;
+			/* 1a: stwu on RO page (slow exit) + writable RAM (hit) */
+			for (int ro = 0; ro <= 1; ++ro) {
+				bool ok = run_cf_prog(prog_stwu_ro, 5, P + 0x100u, MSR_BASE, true, false, ro != 0, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_stwu_ro, 5, P + 0x100u, MSR_BASE, true, false, ro != 0, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				if (!ok || sv_on < 4 || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0 ||
+				    sl_on != (uint64_t)ro)
+					cf_ok = false;
+			}
+			/* 1b: lwzu straddling page boundary (slow exit) */
+			{
+				bool ok = run_cf_prog(prog_lwzu_straddle, 5, P + 0xffau, MSR_BASE, true, false, false, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_lwzu_straddle, 5, P + 0xffau, MSR_BASE, true, false, false, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				if (!ok || sv_on < 4 || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    sl_on != 1 || sl_off != 1)
+					cf_ok = false;
+			}
+			/* 1c: stwu rS == rA on hit and RO fault */
+			for (int ro = 0; ro <= 1; ++ro) {
+				bool ok = run_cf_prog(prog_stwu_rs_eq_ra, 2, P + 0x100u, MSR_BASE, true, false, ro != 0, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_stwu_rs_eq_ra, 2, P + 0x100u, MSR_BASE, true, false, ro != 0, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				if (!ok || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    memcmp(f_on, f_off, 4096) != 0 || sl_on != (uint64_t)ro)
+					cf_ok = false;
+			}
+			if (!cf_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=cold-flush/dirty-gpr-fpr-vr-slow-exit\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=cold-flush/dirty-gpr-fpr-vr-slow-exit PASS\n");
+			}
+		}
+		/* Case 2: dirty VR before stvx across hit, DR=0 keep:, aperture keep:, and RO slow exit. */
+		{
+			const uint32_t prog_stvx_dirty[] = {
+				VX(128, 2, 1, 1), /* vadduwm v2, v1, v1 (v2 dirty in VR RA, RSTATE.vr[2] stale!) */
+				X(231, 2, 4, 5),  /* stvx v2, r4, r5 */
+			};
+			static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+			uint64_t sl_on = 0, sl_off = 0, sv_on = 0, sv_off = 0;
+			bool dv_ok = true;
+			for (int mode = 0; mode < 4; ++mode) {
+				const uint32_t msr_v = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
+				const bool fill_v = (mode != 2);
+				const bool ap_v = (mode == 2);
+				const bool ro_v = (mode == 3);
+				bool ok = run_cf_prog(prog_stvx_dirty, 2, P + 0x100u, msr_v, fill_v, ap_v, ro_v, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_stvx_dirty, 2, P + 0x100u, msr_v, fill_v, ap_v, ro_v, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				if (!ok || sv_on < 1 || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0 ||
+				    sl_on != (uint64_t)(ro_v ? 1 : 0))
+					dv_ok = false;
+			}
+			if (!dv_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=cold-flush/stvx-dirty-vr-keep\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=cold-flush/stvx-dirty-vr-keep PASS\n");
+			}
+		}
+		/* Case 3: coalesced FP loads (lfd f5, 0(r4); lfd f6, 8(r4)) with dirty f2
+		 * in FP RA and uncached f5/f6 sentinels in RSTATE. Verifies pre-allocated
+		 * clean FP slots never flush stale host registers over RSTATE->fpr[] on
+		 * whole-span slow exit or partial keep: slow exit on op 2. */
+		{
+			const uint32_t fadd_2_1_1 = (63u << 26) | (2u << 21) | (1u << 16) | (1u << 11) | (21u << 1);
+			const uint32_t prog_seq_fp[] = {
+				fadd_2_1_1,       /* fadd f2, f1, f1  (dirties f2 in FP RA) */
+				D(50, 5, 4, 0),   /* lfd f5, 0(r4)    (uncached; pre-allocated clean) */
+				D(50, 6, 4, 8),   /* lfd f6, 8(r4)    (uncached; pre-allocated clean) */
+			};
+			static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+			uint64_t sl_on = 0, sl_off = 0, sv_on = 0, sv_off = 0;
+			bool seq_cf_ok = true;
+			/* 3a: RAM hit, 3b: straddle at P+0xff8 (span straddles -> slow exit on op 1:
+			 * f2 must flush, f6 must keep its sentinel and never get stale prealloc host reg),
+			 * 3c: straddle at P+0xffc (op 1 itself straddles -> slow exit on op 1). */
+			const uint32_t eas[3] = { P + 0x100u, P + 0xff8u, P + 0xffcu };
+			for (int ci = 0; ci < 3; ++ci) {
+				bool ok = run_cf_prog(prog_seq_fp, 3, eas[ci], MSR_BASE, true, false, false, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_seq_fp, 3, eas[ci], MSR_BASE, true, false, false, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				if (!ok || sv_on < 1 || memcmp(r_on, r_off, sizeof r_on) != 0 || sl_on != sl_off) {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   seq-fp subcase %d mismatch ok=%d sv=%llu sl=%llu/%llu\n",
+					        ci, (int)ok, (unsigned long long)sv_on, (unsigned long long)sl_on, (unsigned long long)sl_off);
+					seq_cf_ok = false;
+				}
+				const bool expect_op1_straddle = (ci == 2) || (ci == 1 && jit_seq_span_coalesce_enabled());
+				if (expect_op1_straddle && (sl_on != 1 || r_on[PPCR_FPR(6) / 4] != 0x40340000u)) {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   seq-fp subcase %d f6=%08x sl=%llu\n",
+					        ci, r_on[PPCR_FPR(6) / 4], (unsigned long long)sl_on);
+					seq_cf_ok = false;
+				}
+			}
+			/* 3d: partial keep: (span at P+0xff8 returns APERTURE -> keep:, op 1 lfd f5 hits P,
+			 * op 2 lfd f6 at P2 faults -> slow exit on op 2 with f2+f5 intact). */
+			{
+				s_xlfh_fx_span_aperture_ea = P + 0xff8u;
+				s_xlfh_fx_span_min_width = 8u;
+				s_xlfh_fx_fault_ea = P2;
+				bool ok = run_cf_prog(prog_seq_fp, 3, P + 0xff8u, MSR_BASE, false, false, false, 0, r_off, f_off, p_off, sl_off, sv_off) &&
+				          run_cf_prog(prog_seq_fp, 3, P + 0xff8u, MSR_BASE, false, false, false, 1, r_on,  f_on,  p_on,  sl_on,  sv_on);
+				s_xlfh_fx_span_aperture_ea = 0;
+				s_xlfh_fx_span_min_width = 4u;
+				s_xlfh_fx_fault_ea = 0;
+				if (!ok || sv_on < 1 || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    sl_on != 1 || sl_off != 1) {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   seq-fp subcase 3d mismatch ok=%d sv=%llu sl=%llu/%llu\n",
+					        (int)ok, (unsigned long long)sv_on, (unsigned long long)sl_on, (unsigned long long)sl_off);
+					seq_cf_ok = false;
+				}
+			}
+			if (!seq_cf_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=cold-flush/seq-fp-prealloc-slow-exit\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=cold-flush/seq-fp-prealloc-slow-exit PASS\n");
+			}
+		}
+		s_xl_cold_flush_mutant = old_cf_mut;
+		s_xl_cold_flush = saved_cf;
+	}
 	bool canonical_ok = true;
 	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
 	ppc_jit_aarch64_flush();
@@ -2580,6 +2798,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	        s_xl_vec_fast, (unsigned long long)s_xl_vec_lvx_sites, (unsigned long long)s_xl_vec_stvx_sites,
 	        (unsigned long long)s_xl_vec_probes_saved, (unsigned long long)s_xl_vec_cold_split,
 	        (unsigned long long)s_xl_vec_refused);
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] cold_flush armed=%d sites=%llu hot_stores_saved=%llu cold_stores=%llu fallback=%llu\n",
+	        s_xl_cold_flush, (unsigned long long)s_xl_cold_flush_sites,
+	        (unsigned long long)s_xl_cold_flush_hot_stores_saved,
+	        (unsigned long long)s_xl_cold_flush_cold_stores,
+	        (unsigned long long)s_xl_cold_flush_fallback);
 	fprintf(stderr, "[JIT-XLFH-SELFTEST] seq_coalesce armed=%d runs=%llu ops_saved=%llu update_pairs=%llu alu_bridged=%llu refused=%llu\n",
 	        s_xl_seq_coalesce, (unsigned long long)s_xl_seq_runs, (unsigned long long)s_xl_seq_ops_saved,
 	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_alu_bridged,

@@ -5765,8 +5765,108 @@ static void emit_fmc_jit_lane(int ea_reg, uint32_t width, bool store)
 static uint32_t *s_xl_keep_branch = NULL;   /* B.EQ legacy placeholder of the last overlay */
 static uint32_t *s_xl_aperture_branch = NULL; /* CBZ X10,legacy placeholder (aperture hit) */
 static bool s_xl_jit_emit = false;      /* latched per block from ns_xlate_armed */
-static bool s_xl_cur_flushed = false;   /* the compile loop wrote back before this insn */
+static bool s_xl_cur_flushed = false;   /* pre-state guaranteed on XLATE slow exit */
+static bool s_xl_cur_cold_flush = false;/* dirty GPR/FPR/VR flushed in cold slow exit */
 static uint32_t s_xl_cur_op = 0, s_xl_cur_pc = 0;
+
+/* #36 Item #5: move ns_xl_flush_and_clean() out of the hot path into the cold XLATE
+ * slow-exit arm (NS_JIT_XLATE_COLD_FLUSH, default ON, =0 restores hot pre-mem flush).
+ * Every 32-bit update-form load/store defers rA writeback until after emit_guest_*
+ * succeeds, and each cold slow-exit arm flushes the exact pre-instruction dirty
+ * GPR/FPR/VR snapshot before calling ppc_jit_interp_one. */
+#ifndef NS_JIT_XLATE_COLD_FLUSH_DEFAULT
+#define NS_JIT_XLATE_COLD_FLUSH_DEFAULT 1
+#endif
+static int s_xl_cold_flush = -1;
+enum {
+	XL_COLD_FLUSH_MUT_NONE = 0,
+	XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH = 1,
+	XL_COLD_FLUSH_MUT_UPDATE_CLOBBER = 2,
+};
+static int s_xl_cold_flush_mutant = XL_COLD_FLUSH_MUT_NONE;
+static uint64_t s_xl_cold_flush_sites = 0, s_xl_cold_flush_hot_stores_saved = 0,
+                s_xl_cold_flush_cold_stores = 0, s_xl_cold_flush_fallback = 0;
+static inline bool ns_xl_cold_flush_enabled(void)
+{
+	if (__builtin_expect(s_xl_cold_flush < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_COLD_FLUSH");
+		s_xl_cold_flush = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_COLD_FLUSH_DEFAULT;
+		fprintf(stderr, "[XL-COLD-FLUSH] armed=%d (NS_JIT_XLATE_COLD_FLUSH, #36; %s)\n",
+		        s_xl_cold_flush, (e && *e) ? "env" : "default");
+	}
+	return s_xl_cold_flush == 1;
+}
+static inline bool ns_xl_op_supports_cold_flush(uint32_t op)
+{
+	const uint32_t opc = op >> 26;
+	switch (opc) {
+	case 32: case 33: case 34: case 35:
+	case 36: case 37: case 38: case 39:
+	case 40: case 41: case 42: case 43:
+	case 44: case 45:
+	case 48: case 49: case 50: case 51:
+	case 52: case 53: case 54: case 55:
+		return true;
+	case 31: {
+		const uint32_t xo = (op >> 1) & 0x3ffu;
+		switch (xo) {
+		case 7:   case 20:  case 23:  case 39:  case 55:  case 71:  case 87:
+		case 103: case 119: case 135: case 150: case 151: case 167: case 183:
+		case 199: case 215: case 231: case 247: case 279: case 311: case 343:
+		case 359: case 375: case 407: case 439: case 487: case 534: case 535:
+		case 567: case 599: case 631: case 662: case 663: case 695: case 727:
+		case 759: case 790: case 918: case 1014:
+			return true;
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
+struct XlDirtyRegSnap {
+	int8_t gpr_ppc[RA_NUM_REGS];
+	int8_t vec_ppc[RA_VEC_NUM_REGS];
+	uint8_t vec_kind[RA_VEC_NUM_REGS];
+	uint8_t n_stores;
+	void clear(void) {
+		for (int i = 0; i < RA_NUM_REGS; ++i) gpr_ppc[i] = -1;
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			vec_ppc[i] = -1;
+			vec_kind[i] = RA_VEC_FREE;
+		}
+		n_stores = 0;
+	}
+	void capture(bool skip_arena_pins) {
+		clear();
+		const int first = skip_arena_pins ? ARENA_PIN_COUNT : 0;
+		for (int i = first; i < RA_NUM_REGS; ++i) {
+			if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) {
+				gpr_ppc[i] = (int8_t)ra_host_to_ppc[i];
+				++n_stores;
+			}
+		}
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) {
+				vec_ppc[i] = (int8_t)ra_vec_host_to_ppc[i];
+				vec_kind[i] = (uint8_t)ra_vec_kind[i];
+				++n_stores;
+			}
+		}
+	}
+};
+static inline uint32_t xl_count_dirty_nonpinned_regs(bool skip_arena_pins)
+{
+	uint32_t n = 0;
+	const int first = skip_arena_pins ? ARENA_PIN_COUNT : 0;
+	for (int i = first; i < RA_NUM_REGS; ++i)
+		if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) ++n;
+	for (int i = 0; i < RA_VEC_NUM_REGS; ++i)
+		if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) ++n;
+	return n;
+}
+static void emit_xl_dirty_snap_flush(const XlDirtyRegSnap &snap);
 static uint64_t s_xl_jit_sites = 0, s_xl_jit_sites_forced_slow = 0, s_xl_jit_sites_unflushed = 0,
                 s_xl_chain_suppressed = 0, s_xl_chain_intrapage = 0,
                 s_xl_chain_deferred = 0;   /* P1: same-page sites recorded for a later back-patch */
@@ -6115,6 +6215,11 @@ static uint32_t *emit_xlate_overlay(int ea_reg, uint32_t width, bool store, uint
 		emit_arena_pin_flush(true);
 	else
 		gs_r24_set(GS_R24_MEM_X20);
+	if (s_xl_cur_cold_flush && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1)) {
+		XlDirtyRegSnap snap;
+		snap.capture(s_arena_pin_active);
+		emit_xl_dirty_snap_flush(snap);
+	}
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	if (s_xl_cur_flushed) {
 		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc);
@@ -6559,6 +6664,7 @@ struct XlColdEntry {
 	bool mmio_source_active;
 	uint8_t vec_vr;
 	int8_t vec_host_q;
+	XlDirtyRegSnap dirty_snap;
 };
 struct XlEaWrapInfo {
 	int rt;
@@ -6571,10 +6677,10 @@ static int s_xl_cold_count = 0;
 static size_t s_xl_cold_est_bytes = 0;
 static bool s_xl_cold_active = false;
 struct XlColdScope {
-	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; }
-	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; }
+	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false; }
+	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false; }
 };
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false);
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false, uint32_t dirty_stores = 0);
 static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
@@ -6731,6 +6837,11 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 		emit_arena_pin_flush(true);
 	else
 		gs_r24_set(GS_R24_MEM_X20);
+	if (s_xl_cur_cold_flush && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1)) {
+		XlDirtyRegSnap snap;
+		snap.capture(s_arena_pin_active);
+		emit_xl_dirty_snap_flush(snap);
+	}
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	emit_xl_slow_exit_body(s_xl_cur_op, s_xl_cur_pc, s_xl_cur_flushed, -1);
 	uint32_t *served = jit_code_ptr;
@@ -6852,7 +6963,8 @@ static inline bool xl_can_absorb_ea_wrap(int ea_reg, uint32_t width)
 	    ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled() ||
 	    ns_fl_jit_armed != 0 || !s_xl_cold_active || !ns_xl_hot_cold_enabled())
 		return false;
-	const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed);
+	const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
+	const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, false, dirty_n);
 	const size_t hot_span = (s_xl_cold_count > 0)
 	    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
 	    : 0u;
@@ -6886,7 +6998,8 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false
 		                          !shadow_census && !shadow_jit_probe &&
 		                          ns_fl_jit_armed == 0;
 		bool defer_cold = false;
-		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed);
+		const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
+		const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, false, dirty_n);
 		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 			const size_t hot_span = (s_xl_cold_count > 0)
 			    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -6912,6 +7025,10 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false
 			ce.icount_pos = xl_get_icount_pos();
 			ce.r24_state = gs_r24_save();
 			ce.arena_pin_active = s_arena_pin_active;
+			if (s_xl_cur_cold_flush)
+				ce.dirty_snap.capture(s_arena_pin_active);
+			else
+				ce.dirty_snap.clear();
 			if (wrap_io) {
 				ce.wrap_active = true;
 				ce.wrap_rt = wrap_io->rt;
@@ -7716,8 +7833,11 @@ static inline void emit_guest_strh(int rt, int ea) {
 static inline bool jit_defer_pinned_update(uint32_t ra)
 {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	return s_arena_pin_active && s_xl_jit_emit && ra_ppc_is_pinned((int)ra) &&
-	       __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_UPDATE_FORM_SLOW_CLOBBER, 1);
+	if (__builtin_expect(s_arena_pin_mutant == ARENA_PIN_MUT_UPDATE_FORM_SLOW_CLOBBER, 0))
+		return false;
+	if (__builtin_expect(s_xl_cold_flush_mutant == XL_COLD_FLUSH_MUT_UPDATE_CLOBBER, 0))
+		return false;
+	return s_xl_jit_emit && (s_xl_cur_cold_flush || (s_arena_pin_active && ra_ppc_is_pinned((int)ra)));
 #else
 	(void)ra;
 	return false;
@@ -8953,6 +9073,29 @@ static inline void ra_vr_commit_or(int hD, int vr_num) {
 		emit_store_vr_raw(hD, vr_num);
 }
 
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+static void emit_xl_dirty_snap_flush(const XlDirtyRegSnap &snap)
+{
+	if (snap.n_stores == 0)
+		return;
+	for (int i = 0; i < RA_NUM_REGS; ++i) {
+		if (snap.gpr_ppc[i] >= 0) {
+			a64_str_w_imm(RA_FIRST_REG + i, RSTATE, PPCR_GPR(snap.gpr_ppc[i]));
+			++s_xl_cold_flush_cold_stores;
+		}
+	}
+	for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+		if (snap.vec_ppc[i] >= 0) {
+			if (snap.vec_kind[i] == RA_VEC_FPR)
+				emit_store_fpr_raw(RA_VEC_FIRST_REG + i, snap.vec_ppc[i]);
+			else if (snap.vec_kind[i] == RA_VEC_VR)
+				emit_store_vr_raw(RA_VEC_FIRST_REG + i, snap.vec_ppc[i]);
+			++s_xl_cold_flush_cold_stores;
+		}
+	}
+}
+#endif
+
 static void emit_load_vr(int qd, int vr_num) {
 	if (!jit_vr_ra_enabled()) {
 		emit_load_vr_raw(qd, vr_num);
@@ -9059,9 +9202,10 @@ static void emit_lvx_words(int vd)
 		if (!ns_xl_overlay_forced_slow(RTMP0, 16u) && !lanes) {
 			/* Allocate destination VR RA slot before branching so hot fast_path
 			 * and cold keep: converge with identical compile-time VR RA state.
-			 * Because s_xl_cur_flushed holds, every existing VR slot is clean,
-			 * so an LRU eviction emits zero stores and preserves exact pre-state
-			 * if the XLATE probe takes the slow exit. */
+			 * When cold flush is off, every existing slot is clean; when cold
+			 * flush is on, ra_vec_alloc_slot flushes any evicted dirty slot
+			 * before the probe, and dirty_snap flushes any pre-existing dirty
+			 * hD on slow exit so exact pre-state is always preserved. */
 			int hD = -1;
 			if (jit_vr_ra_enabled()) {
 				hD = ra_vr_ppc_to_host[vd];
@@ -9078,7 +9222,8 @@ static void emit_lvx_words(int vd)
 			const int qdst = (hD >= 0) ? hD : 0;
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true);
+			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -9110,6 +9255,10 @@ static void emit_lvx_words(int vd)
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vd;
 				ce.vec_host_q = (int8_t)hD;
+				if (s_xl_cur_cold_flush)
+					ce.dirty_snap.capture(s_arena_pin_active);
+				else
+					ce.dirty_snap.clear();
 				emit_xlate_fast_hit(RTMP0, 16u, false, fh, &ce);
 				const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
 				const uint32_t lane = s_edp_redirect_emit_lane & 3u;
@@ -9527,16 +9676,19 @@ static void emit_stvx_words(int vs)
 	if (s_xl_jit_emit && ns_xl_fast_hit_enabled() && ns_jit_vec_xlate_fast_enabled()) {
 		const bool lanes = jit_xlate_multi_lanes_refused(true) || !s_xl_cur_flushed;
 		if (!ns_xl_overlay_forced_slow(RTMP0, 16u) && !lanes) {
-			/* Because s_xl_cur_flushed holds, RSTATE->vr[vs] is already up to date.
-			 * Read cached hS directly via non-destructive REV32 V0.16B, V(hS).16B
+			/* Read cached hS directly via non-destructive REV32 V0.16B, V(hS).16B
 			 * (never mutating hS in place); when uncached, load into scratch V0 to
-			 * avoid evicting hot VRs in streaming store loops. Neither arm mutates RA. */
+			 * avoid evicting hot VRs in streaming store loops. Under cold flush,
+			 * vs may still be dirty in hS, so the cold 4-word keep: arm flushes hS
+			 * to RSTATE when vs_dirty holds (zero hot-path flush on RAM hit). */
 			const int hS = jit_vr_ra_enabled() ? ra_vr_ppc_to_host[vs] : -1;
+			const bool vs_dirty = (hS >= 0 && ra_vec_dirty[hS - RA_VEC_FIRST_REG]);
 			if (hS >= 0)
 				ra_vec_lru[hS - RA_VEC_FIRST_REG] = ++ra_vec_clock;
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true);
+			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -9567,7 +9719,11 @@ static void emit_stvx_words(int vs)
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vs;
-				ce.vec_host_q = -1;
+				ce.vec_host_q = vs_dirty ? (int8_t)hS : -1;
+				if (s_xl_cur_cold_flush)
+					ce.dirty_snap.capture(s_arena_pin_active);
+				else
+					ce.dirty_snap.clear();
 				emit_xlate_fast_hit(RTMP0, 16u, true, fh, &ce);
 				const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
 				const uint32_t lane = s_edp_redirect_emit_lane & 3u;
@@ -9620,6 +9776,8 @@ static void emit_stvx_words(int vs)
 				for (int kb = 0; kb < 2; ++kb)
 					if (fh.keep_beq[kb])
 						*fh.keep_beq[kb] |= (((uint32_t)(keep_from_miss - fh.keep_beq[kb])) & 0x7ffffu) << 5;
+				if (vs_dirty)
+					emit_store_vr_raw(hS, vs);
 				emit_stvx_words_4word(vs);
 				uint32_t *done = jit_code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
@@ -14814,9 +14972,9 @@ static int xl_get_icount_pos(void)
 /* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
  * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
  * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast)
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores)
 {
-	const size_t vec_extra = vec_fast ? 80u : 0u;
+	const size_t extra = (vec_fast ? 80u : 0u) + (size_t)dirty_stores * 4u;
 	auto in_bl_margin = [](const uint32_t *stub) -> bool {
 		if (!stub) return false;
 		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
@@ -14829,8 +14987,8 @@ static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec
 	    in_bl_margin(s_xl_slow_exit_stub) &&
 	    in_bl_margin(s_xl_legacy_stub) &&
 	    in_bl_margin(s_xl_ea_wrap_tramp))
-		return (arena_pin ? 200u : 184u) + vec_extra;
-	return 432u + vec_extra;
+		return (arena_pin ? 200u : 184u) + extra;
+	return 432u + extra;
 }
 static void emit_xl_ea_wrap_tramp(void)
 {
@@ -14985,6 +15143,8 @@ static void emit_xl_cold_tails(void)
 			emit_arena_pin_flush(true);
 		else
 			gs_r24_set(GS_R24_MEM_X20);
+		if (e.dirty_snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
+			emit_xl_dirty_snap_flush(e.dirty_snap);
 		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 		emit_xl_slow_exit_body(e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
 
@@ -15035,6 +15195,8 @@ static void emit_xl_cold_tails(void)
 				if (e.vec_host_q >= 0)
 					emit_load_vr_raw(e.vec_host_q, e.vec_vr);
 			} else {
+				if (e.vec_host_q >= 0)
+					emit_store_vr_raw(e.vec_host_q, e.vec_vr);
 				for (unsigned lane = 0; lane < 4; lane++) {
 					a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(e.vec_vr) + lane * 4u);
 					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1); /* REV W1,W1 */
@@ -25041,7 +25203,7 @@ struct JitContentReuseContext {
     uint32_t insn_limit; size_t reserve;
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
-    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, dr0_compact;
+    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount;
 };
 struct JitContentReuseRecord {
@@ -25162,6 +25324,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
         c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
         c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
         c.xl_vec_fast = ns_jit_vec_xlate_fast_enabled();
+        c.xl_cold_flush = ns_xl_cold_flush_enabled();
         c.dr0_compact = ns_dr0_keep_compact_enabled();
     }
 #endif
@@ -25179,7 +25342,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_hot_cold == b.xl_hot_cold && a.xl_ool_legacy == b.xl_ool_legacy &&
         a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
-        a.xl_vec_fast == b.xl_vec_fast &&
+        a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
         a.icount == b.icount;
 }
@@ -25902,6 +26065,11 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	        s_xl_vec_fast, (unsigned long long)s_xl_vec_lvx_sites, (unsigned long long)s_xl_vec_stvx_sites,
 	        (unsigned long long)s_xl_vec_probes_saved, (unsigned long long)s_xl_vec_cold_split,
 	        (unsigned long long)s_xl_vec_refused);
+	fprintf(stderr, "[XL-COLD-FLUSH] REPORT armed=%d sites=%llu hot_stores_saved=%llu cold_stores=%llu fallback=%llu\n",
+	        s_xl_cold_flush, (unsigned long long)s_xl_cold_flush_sites,
+	        (unsigned long long)s_xl_cold_flush_hot_stores_saved,
+	        (unsigned long long)s_xl_cold_flush_cold_stores,
+	        (unsigned long long)s_xl_cold_flush_fallback);
 	fprintf(stderr, "[XL-OOL-LEGACY] REPORT armed=%d sites=%llu bl=%llu blr=%llu refused=%llu stub_words=%llu\n",
 	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
 	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
@@ -27286,7 +27454,6 @@ static int try_emit_seq_span_coalesce(
 		}
 	}
 	int hA = ra_load(ra);
-	bool preallocated_fp = false;
 	if (!is_store) {
 		uint32_t fp_load_mask = 0;
 		int fp_load_distinct = 0;
@@ -27300,14 +27467,33 @@ static int try_emit_seq_span_coalesce(
 			}
 		}
 		/* Pre-allocate FP RA slots when all distinct loaded FPRs fit cleanly
-		 * without self-eviction (ns_xl_flush_and_clean already flushed all
-		 * existing slots, so any eviction emits zero stores). */
+		 * without self-eviction. Leave newly allocated slots clean (dirty=false)
+		 * and preserve existing dirty bits until after done: so an XLATE slow
+		 * exit under cold flush never flushes uninitialized host slots over
+		 * RSTATE->fpr[]. */
 		if (fp_load_distinct > 0 && fp_load_distinct <= 6) {
+			uint16_t pin_mask = 0;
+			const int hi = jit_fp_vr_unified_enabled() ? RA_VEC_NUM_REGS : RA_FP_NUM_REGS;
 			for (int k = 0; k < run_len; ++k) {
-				if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp)
-					(void)ra_fp_store((int)out_run[k].rd);
+				if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
+					const int fn = (int)out_run[k].rd;
+					int host = ra_fp_ppc_to_host[fn];
+					if (host >= 0) {
+						int slot = host - RA_VEC_FIRST_REG;
+						ra_vec_lru[slot] = ++ra_vec_clock;
+						pin_mask |= (uint16_t)(1u << slot);
+					} else {
+						int slot = ra_vec_alloc_slot(0, hi, pin_mask);
+						host = RA_VEC_FIRST_REG + slot;
+						ra_fp_ppc_to_host[fn] = host;
+						ra_vec_kind[slot] = RA_VEC_FPR;
+						ra_vec_host_to_ppc[slot] = fn;
+						ra_vec_dirty[slot] = false;
+						ra_vec_lru[slot] = ++ra_vec_clock;
+						pin_mask |= (uint16_t)(1u << slot);
+					}
+				}
 			}
-			preallocated_fp = true;
 		}
 	}
 	emit_add_imm32(RTMP0, hA, d_min);
@@ -27532,7 +27718,7 @@ static int try_emit_seq_span_coalesce(
 	*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	for (int k = 0; k < run_len; ++k) {
 		if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
-			if (!preallocated_fp && ra_fp_ppc_to_host[out_run[k].rd] >= 0)
+			if (ra_fp_ppc_to_host[out_run[k].rd] >= 0)
 				(void)ra_fp_store((int)out_run[k].rd);
 			if (out_run[k].width == 4) jit_fpr_f32_mark(out_run[k].rd);
 			else jit_fpr_f32_clear(out_run[k].rd);
@@ -28905,13 +29091,23 @@ bool ppc_jit_aarch64_compile_body(
 		s_xl_cur_op = op;
 		s_xl_cur_pc = cur_pc;
 		s_xl_cur_flushed = false;
+		s_xl_cur_cold_flush = false;
 		if (__builtin_expect(s_xl_jit_emit, false) && !vm_data_deopt &&
 		    NsPpcOpcodeHasArchitecturalDataAccess(op)) {
-			uint32_t *fc0 = jit_code_ptr;
-			ns_xl_flush_and_clean();
-			s_xl_b_flushclean += (uint64_t)(jit_code_ptr - fc0) * 4u;   /* E1d */
-			++s_xl_b_flushclean_sites;
-			s_xl_cur_flushed = true;
+			if (ns_xl_cold_flush_enabled() && ns_xl_op_supports_cold_flush(op)) {
+				s_xl_cur_cold_flush = true;
+				s_xl_cur_flushed = true;
+				++s_xl_cold_flush_sites;
+				s_xl_cold_flush_hot_stores_saved += xl_count_dirty_nonpinned_regs(s_arena_pin_active);
+			} else {
+				uint32_t *fc0 = jit_code_ptr;
+				ns_xl_flush_and_clean();
+				s_xl_b_flushclean += (uint64_t)(jit_code_ptr - fc0) * 4u;   /* E1d */
+				++s_xl_b_flushclean_sites;
+				s_xl_cur_flushed = true;
+				if (ns_xl_cold_flush_enabled())
+					++s_xl_cold_flush_fallback;
+			}
 		}
 		if (!vm_data_deopt && !(jit_chain_break_target(pc) && n_compiled == 0)) {
 			SeqSpanItem seq_run[32];
