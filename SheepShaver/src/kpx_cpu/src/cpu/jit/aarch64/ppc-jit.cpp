@@ -4053,6 +4053,10 @@ static int           ra_vec_clock;
 static uint16_t      ra_vr_nj_clean_mask;
 #define RSHADOW_VSCR 15
 static bool          s_vscr_hoisted = false;
+/* #36: Track whether ARM64 FPSR.QC (bit 27) has been cleared for the current
+ * block so saturating NEON integer ops accumulate sticky saturation in hardware
+ * and fold FPSR.QC -> PPCR_VSCR[SAT] (bit 0) once at block exit / slow exit. */
+static bool          s_vscr_sat_qc_armed = false;
 
 static int s_jit_altivec_fp_fast = -1;
 static inline bool jit_altivec_fp_fast_enabled(void) {
@@ -4064,6 +4068,46 @@ static inline bool jit_altivec_fp_fast_enabled(void) {
 		        s_jit_altivec_fp_fast, from_env ? "env" : "default");
 	}
 	return s_jit_altivec_fp_fast != 0;
+}
+
+static int s_jit_altivec_sat_qc = -1;
+static inline bool jit_altivec_sat_qc_enabled(void) {
+	if (__builtin_expect(s_jit_altivec_sat_qc < 0, 0)) {
+		const char *e = getenv("NS_JIT_ALTIVEC_SAT_QC");
+		const bool from_env = (e && *e);
+		s_jit_altivec_sat_qc = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VSAT-QC] enabled=%d (NS_JIT_ALTIVEC_SAT_QC; %s)\n",
+		        s_jit_altivec_sat_qc, from_env ? "env" : "default");
+	}
+	return s_jit_altivec_sat_qc != 0;
+}
+
+/* Arm hardware FPSR.QC tracking once per block (uses X16 only, preserves NZCV). */
+static inline void emit_vscr_sat_qc_arm(void) {
+	if (s_vscr_sat_qc_armed)
+		return;
+	emit32(0xD53B4430u); /* MRS x16, FPSR */
+	emit32(0x12047A10u); /* AND w16, w16, #0xf7ffffff (clear QC bit 27) */
+	emit32(0xD51B4430u); /* MSR FPSR, x16 */
+	s_vscr_sat_qc_armed = true;
+}
+
+/* Fold sticky hardware FPSR.QC (bit 27) into guest PPCR_VSCR[SAT] (bit 0).
+ * Uses X16/W17 only (never clobbers RTMP0..3, shadow regs, or ARM64 NZCV).
+ * Emits exactly 5 instructions (20 bytes), 2 executed when unsaturated. */
+static inline void emit_vscr_sat_qc_flush_always(void) {
+	emit32(0xD53B4430u); /* MRS x16, FPSR */
+	uint32_t *skip = jit_code_ptr;
+	emit32(0x36D80010u); /* TBZ w16, #27, skip (preserves NZCV) */
+	a64_ldr_w_imm(17, RSTATE, PPCR_VSCR);
+	emit32(0x32000231u); /* ORR w17, w17, #1 (sticky VSCR[SAT] = bit 0) */
+	a64_str_w_imm(17, RSTATE, PPCR_VSCR);
+	*skip = 0x36D80010u | ((uint32_t)(jit_code_ptr - skip) << 5);
+}
+
+static inline void emit_vscr_sat_qc_flush(void) {
+	if (s_vscr_sat_qc_armed)
+		emit_vscr_sat_qc_flush_always();
 }
 
 static int s_jit_fp_vr_unified = -1;
@@ -4670,6 +4714,7 @@ static void ra_fp_reset(void) {
 	}
 	ra_vec_clock = 0;
 	ra_vr_nj_clean_mask = 0;
+	s_vscr_sat_qc_armed = false;
 	if (s_vscr_hoisted)
 		a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 }
@@ -4764,6 +4809,7 @@ static void ra_fp_flush_all(void) {
 		else if (ra_vec_kind[i] == RA_VEC_VR)
 			emit_store_vr_raw(host, ra_vec_host_to_ppc[i]);
 	}
+	emit_vscr_sat_qc_flush();
 }
 
 /* B-prime XLATE overlay: ra_flush_all() plus marking every cached register clean, so the
@@ -5201,39 +5247,43 @@ extern "C" void ns_jit_fp_slow_tramp(void);
 #define NS_JIT_FP_SYM(x) #x
 #endif
 /* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
- * Preserves hoisted RSHADOW_MSR (x12), FP RA (Q16..Q23), and VR RA (Q24..Q31)
- * across the C call so XLATE blocks with >= 2 memory ops continue without
- * corrupting W12 or flushing registers. */
+ * Preserves hoisted RSHADOW_MSR (x12), RSHADOW_VSCR (x15), FPSR (incl. QC),
+ * FP RA (Q16..Q23), and VR RA (Q24..Q31) across the C call so mixed blocks
+ * continue without corrupting W12/W15/FPSR.QC or flushing registers. */
 __asm__(
 	".text\n"
 	".p2align 4\n"
 	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
 	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
-	"	sub sp, sp, #304\n"
+	"	sub sp, sp, #320\n"
 	"	stp x29, x30, [sp, #0]\n"
 	"	stp x12, x13, [sp, #16]\n"
 	"	stp x14, x15, [sp, #32]\n"
-	"	stp q16, q17, [sp, #48]\n"
-	"	stp q18, q19, [sp, #80]\n"
-	"	stp q20, q21, [sp, #112]\n"
-	"	stp q22, q23, [sp, #144]\n"
-	"	stp q24, q25, [sp, #176]\n"
-	"	stp q26, q27, [sp, #208]\n"
-	"	stp q28, q29, [sp, #240]\n"
-	"	stp q30, q31, [sp, #272]\n"
+	"	mrs x9, fpsr\n"
+	"	str x9, [sp, #48]\n"
+	"	stp q16, q17, [sp, #64]\n"
+	"	stp q18, q19, [sp, #96]\n"
+	"	stp q20, q21, [sp, #128]\n"
+	"	stp q22, q23, [sp, #160]\n"
+	"	stp q24, q25, [sp, #192]\n"
+	"	stp q26, q27, [sp, #224]\n"
+	"	stp q28, q29, [sp, #256]\n"
+	"	stp q30, q31, [sp, #288]\n"
 	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
-	"	ldp q16, q17, [sp, #48]\n"
-	"	ldp q18, q19, [sp, #80]\n"
-	"	ldp q20, q21, [sp, #112]\n"
-	"	ldp q22, q23, [sp, #144]\n"
-	"	ldp q24, q25, [sp, #176]\n"
-	"	ldp q26, q27, [sp, #208]\n"
-	"	ldp q28, q29, [sp, #240]\n"
-	"	ldp q30, q31, [sp, #272]\n"
+	"	ldp q16, q17, [sp, #64]\n"
+	"	ldp q18, q19, [sp, #96]\n"
+	"	ldp q20, q21, [sp, #128]\n"
+	"	ldp q22, q23, [sp, #160]\n"
+	"	ldp q24, q25, [sp, #192]\n"
+	"	ldp q26, q27, [sp, #224]\n"
+	"	ldp q28, q29, [sp, #256]\n"
+	"	ldp q30, q31, [sp, #288]\n"
+	"	ldr x9, [sp, #48]\n"
+	"	msr fpsr, x9\n"
 	"	ldp x14, x15, [sp, #32]\n"
 	"	ldp x12, x13, [sp, #16]\n"
 	"	ldp x29, x30, [sp, #0]\n"
-	"	add sp, sp, #304\n"
+	"	add sp, sp, #320\n"
 	"	ret\n");
 #undef NS_JIT_FP_SYM
 
@@ -6247,6 +6297,8 @@ static uint32_t *emit_xlate_overlay(int ea_reg, uint32_t width, bool store, uint
 		emit_xl_dirty_snap_flush(snap);
 	}
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+	if (s_vscr_sat_qc_armed)
+		emit_vscr_sat_qc_flush_always();
 	if (s_xl_cur_flushed) {
 		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc);
 	} else {
@@ -6688,6 +6740,7 @@ struct XlColdEntry {
 	bool arena_pin_active;
 	bool vec_fast;
 	bool mmio_source_active;
+	bool vscr_sat_qc_armed;
 	uint8_t vec_vr;
 	int8_t vec_host_q;
 	XlDirtyRegSnap dirty_snap;
@@ -6869,6 +6922,8 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 		emit_xl_dirty_snap_flush(snap);
 	}
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+	if (s_vscr_sat_qc_armed)
+		emit_vscr_sat_qc_flush_always();
 	emit_xl_slow_exit_body(s_xl_cur_op, s_xl_cur_pc, s_xl_cur_flushed, -1);
 	uint32_t *served = jit_code_ptr;
 	gs_r24_restore(r24_slow_saved);
@@ -7055,6 +7110,7 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false
 				ce.dirty_snap.capture(s_arena_pin_active);
 			else
 				ce.dirty_snap.clear();
+			ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 			if (wrap_io) {
 				ce.wrap_active = true;
 				ce.wrap_rt = wrap_io->rt;
@@ -9277,6 +9333,7 @@ static void emit_lvx_words(int vd)
 				ce.icount_pos = xl_get_icount_pos();
 				ce.r24_state = gs_r24_save();
 				ce.arena_pin_active = s_arena_pin_active;
+				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vd;
@@ -9742,6 +9799,7 @@ static void emit_stvx_words(int vs)
 				ce.icount_pos = xl_get_icount_pos();
 				ce.r24_state = gs_r24_save();
 				ce.arena_pin_active = s_arena_pin_active;
+				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vs;
@@ -9952,35 +10010,6 @@ static void emit_vmrg(int va, int vb, int vd, uint32_t zip)
 	ra_vr_commit_or(hD, vd);
 }
 
-/* AltiVec saturating HALFWORD->BYTE pack (vpkshss/vpkshus/vpkuhus) -- ev_mixed-aware.
- * The pack writes saturate(vA.h[i]) to the HIGH-order byte half and saturate(vB.h[i]) to
- * the LOW-order half (PPC element 0 = most significant). Derived empirically against the
- * interpreter (REGDUMP VR2) with both non-saturating distinct operands AND
- * saturation-crossing operands (negatives + >255) -- the latter is essential: with only
- * non-saturating positives, SQXTUN and UQXTN are indistinguishable (false PASS).
- *   1. REV32.16B -> PPC byte order; REV16.16B -> NEON .8H lanes now hold the correct PPC
- *      halfword VALUES in the correct lane order (REV32 alone leaves them byte-swapped for
- *      the .8H view -- that was the trap that sank the earlier attempt).
- *   2. [SU]QXTN  v2.8B, vA.8H  -> vA's 8 saturated bytes in the LOW 8 lanes.
- *      [SU]QXTN2 v2.16B, vB.8H -> vB's 8 in the HIGH 8 lanes (matches verified vpkuhum).
- *   3. REV32.16B v2 -> back to ev_mixed for the raw store.
- * Signedness encodings: SQXTN .8B=0x0E214800/.16B=0x4E214800 (opcode 10100, U=0);
- * SQXTUN .8B=0x2E212800/.16B=0x6E212800 (10010, U=1); UQXTN .8B=0x2E214800/.16B=0x6E214800
- * (10100, U=1). (The pre-2026-06-07 cases used 0x2E212800 mislabeled "UQXTN" -- it is
- * actually SQXTUN, so unsigned packs clamped negatives-as-signed to 0. Fixed.) */
-static void emit_vpk_h2b(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn2_hi)
-{
-	int hA = ra_vr_load_or(va, 0);
-	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
-	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
-	emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u); emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u); /* REV32.16B */
-	emit32(0x4E201800u | (0u << 5) | 0u); emit32(0x4E201800u | (1u << 5) | 1u); /* REV16.16B v0,v1 */
-	emit32(qxtn_lo  | (0u << 5) | 2u); /* [SU]QXTN  v2.8B,  v0.8H (vA -> low 8 bytes) */
-	emit32(qxtn2_hi | (1u << 5) | 2u); /* [SU]QXTN2 v2.16B, v1.8H (vB -> high 8 bytes) */
-	emit32(0x6E200800u | (2u << 5) | (uint32_t)hD); /* REV32.16B hD, v2 -> ev_mixed */
-	ra_vr_commit_or(hD, vd);
-}
-
 /* AltiVec saturating WORD->HALFWORD pack (vpkswss/vpkswus/vpkuwus) -- ev_mixed-aware.
  * Like emit_vpk_h2b but element sizes shift up: source words, dest halfwords.
  *   1. REV32.16B both -> NEON .4S lanes hold the correct PPC WORD values in order
@@ -10002,10 +10031,8 @@ static void emit_vpk_w2h(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn
 	 * in-word byte reverse). A REV32 here would byte-swap the words -- the bug just fixed. */
 	emit32(qxtn_lo  | ((uint32_t)hA << 5) | 2u); /* [SU]QXTN  v2.4H, hA.4S (vA -> low 4 halfwords) */
 	emit32(qxtn2_hi | ((uint32_t)hB << 5) | 2u); /* [SU]QXTN2 v2.8H, hB.4S (vB -> high 4 halfwords) */
-	/* halfword-output ev_mixed store = swap adjacent halfwords within each word, values
-	 * intact = REV32.16B (swap halfwords + byteswap each) then REV16.16B (undo byteswap). */
-	emit32(0x6E200800u | (2u << 5) | 2u);            /* REV32.16B v2, v2 */
-	emit32(0x4E201800u | (2u << 5) | (uint32_t)hD);  /* REV16.16B hD, v2 */
+	/* halfword-output ev_mixed store = swap adjacent halfwords within each word, values intact. */
+	emit32(0x6E600800u | (2u << 5) | (uint32_t)hD);  /* REV32.8H hD, v2 */
 	ra_vr_commit_or(hD, vd);
 }
 
@@ -10119,36 +10146,30 @@ static void emit_vmul_hword(int va, int vb, int vd, bool odd, uint32_t mull)
 	ra_vr_commit_or(hD, vd);                             /* word output: raw store = arch */
 }
 
-/* AltiVec vmsumuhm — pairwise unsigned halfword multiply-sum plus word addend,
- * modulo 2^32. For each output word i:
- *   vD.w[i] = vC.w[i] + vA.h[2*i] * vB.h[2*i]
- *                       + vA.h[2*i+1] * vB.h[2*i+1]
- *
- * The raw VR load is ev_mixed. REV32.8H is the established halfword-value
- * normalization used by emit_vmul_hword: it places PPC h0..h7 in natural NEON
- * lane order without changing their unsigned values. UMULL/UMULL2 produce the
- * eight 32-bit products; ADDP pairs adjacent products from the low and high
- * halves into four output words. Raw .4S lanes already represent PPC word
- * values, so vC and the final store require no byte-order transform. All three
- * operands are loaded before the store, preserving vD aliases with vA/vB/vC.
- * Encodings were assembled and disassembled with Apple clang/objdump. */
-static void emit_vmsumuhm(int va, int vb, int vc, int vd)
+/* AltiVec vmsumuhm (VA 4/38, unsigned) and vmsumshm (VA 4/40, signed):
+ * pairwise halfword multiply-sum plus word addend, modulo 2^32.
+ * Raw ev_mixed swaps adjacent halfwords identically in vA and vB, and pair
+ * addition commutes within each 32-bit word (matching emit_vmsumshs), so no
+ * REV32.8H is needed. Operates directly on allocated hA/hB/hC/hD; alias-safe
+ * because hA/hB/hC are read into v3/v4 before hD is written. */
+static void emit_vmsumhm(int va, int vb, int vc, int vd, bool is_signed)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit_load_vr(2, vc);
-	emit32(0x6E600800); /* REV32.8H v0, v0 */
-	emit32(0x6E600821); /* REV32.8H v1, v1 */
-	emit32(0x2E61C003); /* UMULL  v3.4S, v0.4H, v1.4H */
-	emit32(0x6E61C004); /* UMULL2 v4.4S, v0.8H, v1.8H */
-	emit32(0x4EA4BC63); /* ADDP v3.4S, v3.4S, v4.4S */
-	emit32(0x4EA28463); /* ADD  v3.4S, v3.4S, v2.4S */
-	emit_store_vr(3, vd);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	int hD = ra_vr_store_or(vd, 3, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+	const uint32_t mull_lo = is_signed ? 0x0E60C000u : 0x2E60C000u; /* [SU]MULL  v3.4S, hA.4H, hB.4H */
+	const uint32_t mull_hi = is_signed ? 0x4E60C000u : 0x6E60C000u; /* [SU]MULL2 v4.4S, hA.8H, hB.8H */
+	emit32(mull_lo | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | 3u);
+	emit32(mull_hi | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | 4u);
+	emit32(0x4EA4BC63u); /* ADDP v3.4S, v3.4S, v4.4S */
+	emit32(0x4EA08400u | ((uint32_t)hC << 16) | (3u << 5) | (uint32_t)hD); /* ADD hD.4S, v3.4S, hC.4S */
+	ra_vr_commit_or(hD, vd);
 }
 
-/* Set sticky guest VSCR[SAT] (bit 0) iff any lane in v3 is non-zero.
- * Preserves VSCR[NJ], reserved VSCR bits, and ARM64 NZCV (lazy CR0).
- * Host FPSR.QC is sticky across guest instructions and is not a guest flag. */
+/* Software fallback for NS_JIT_ALTIVEC_SAT_QC=0 and non-QC ops (vctsxs/vctuxs):
+ * set sticky guest VSCR[SAT] (bit 0) iff any lane in v3 is non-zero.
+ * Preserves VSCR[NJ], reserved VSCR bits, and ARM64 NZCV (lazy CR0). */
 static void emit_vscr_set_sat_if_v3_nonzero(void)
 {
 	emit32(0x6EB0A863); /* UMAXV  s3, v3.4S */
@@ -10161,217 +10182,279 @@ static void emit_vscr_set_sat_if_v3_nonzero(void)
 	*skip_sat = 0x34000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
 }
 
-/* v2 holds the clamped result and v3 the same result with wrapping lanes.
- * A difference sets sticky guest VSCR[SAT], preserving NJ and lazy CR0. */
-static void emit_store_vr_with_sat(int vd)
+/* Saturating vector add/sub across all 12 forms (v{add,sub}{u,s}{b,h,w}s).
+ * Raw VR storage permutes byte/halfword/word lanes identically across all
+ * operands. Under NS_JIT_ALTIVEC_SAT_QC=1, a single [SU]Q{ADD,SUB} directly on
+ * hA/hB->hD records saturation in hardware FPSR.QC; under =0, wrapping op + EOR
+ * checks saturation in software (exact for all 12 signed/unsigned widths). */
+static void emit_vsat_addsub(int va, int vb, int vd, uint32_t qop, uint32_t wop)
 {
-	emit_store_vr(2, vd);
-	emit32(0x6E231C43); /* EOR    v3.16B, v2.16B, v3.16B (non-zero iff lane clamped) */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	if (jit_altivec_sat_qc_enabled()) {
+		emit_vscr_sat_qc_arm();
+		emit32(qop | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+		ra_vr_commit_or(hD, vd);
+		return;
+	}
+	emit32(qop | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | 2u);
+	emit32(wop | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | 3u);
+	if (hD != 2)
+		emit_mov_q(hD, 2);
+	ra_vr_commit_or(hD, vd);
+	emit32(0x6E231C43u); /* EOR v3.16B, v2.16B, v3.16B */
 	emit_vscr_set_sat_if_v3_nonzero();
-}
-
-/* Raw VR storage permutes halfword lanes equally in all operands. A
- * lane-wise operation can use that order directly, including the result. */
-static void emit_vsat_halfword(int va, int vb, int vd, bool subtract)
-{
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(subtract ? 0x4E612C02u : 0x4E610C02u); /* SQSUB/SQADD v2.8H, v0.8H, v1.8H */
-	emit32(subtract ? 0x6E618403u : 0x4E618403u); /* SUB/ADD     v3.8H, v0.8H, v1.8H */
-	emit_store_vr_with_sat(vd);
 }
 
 /* vmhaddshs (round=false, SSHR #15) and vmhraddshs (round=true, SRSHR #15):
  * extract high product bits before adding vC, then saturate only the final
- * result. In particular -32768 * -32768 extracts to +32768, which vC may bring
- * back into range without setting SAT. The raw halfword permutation is identical
- * across all three operands and the result. */
+ * SQXTN/SQXTN2 result (sets FPSR.QC iff any lane clamps). Raw halfword
+ * permutation is identical across all three operands and the result. */
 static void emit_vmhaddshs(int va, int vb, int vc, int vd, bool round)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit_load_vr(2, vc);
-	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
-	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc)
+		emit_vscr_sat_qc_arm();
+	emit32(0x0E60C003u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5)); /* SMULL   v3.4S, hA.4H, hB.4H */
+	emit32(0x4E60C004u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5)); /* SMULL2  v4.4S, hA.8H, hB.8H */
 	emit32(round ? 0x4F312463u : 0x4F310463u); /* SRSHR/SSHR v3.4S, v3.4S, #15 */
 	emit32(round ? 0x4F312484u : 0x4F310484u); /* SRSHR/SSHR v4.4S, v4.4S, #15 */
-	emit32(0x0E621063); /* SADDW   v3.4S, v3.4S, v2.4H */
-	emit32(0x4E621084); /* SADDW2  v4.4S, v4.4S, v2.8H */
-	emit32(0x0E614862); /* SQXTN   v2.4H, v3.4S */
-	emit32(0x4E614882); /* SQXTN2  v2.8H, v4.4S */
-	emit32(0x0E612863); /* XTN     v3.4H, v3.4S */
-	emit32(0x4E612883); /* XTN2    v3.8H, v4.4S */
-	emit_store_vr_with_sat(vd);
+	emit32(0x0E601063u | ((uint32_t)hC << 16)); /* SADDW   v3.4S, v3.4S, hC.4H */
+	emit32(0x4E601084u | ((uint32_t)hC << 16)); /* SADDW2  v4.4S, v4.4S, hC.8H */
+	if (use_qc) {
+		emit32(0x0E614860u | (uint32_t)hD); /* SQXTN   hD.4H, v3.4S */
+		emit32(0x4E614880u | (uint32_t)hD); /* SQXTN2  hD.8H, v4.4S */
+		ra_vr_commit_or(hD, vd);
+		return;
+	}
+	emit32(0x0E614862u); /* SQXTN   v2.4H, v3.4S */
+	emit32(0x4E614882u); /* SQXTN2  v2.8H, v4.4S */
+	emit32(0x0E612863u); /* XTN     v3.4H, v3.4S */
+	emit32(0x4E612883u); /* XTN2    v3.8H, v4.4S */
+	if (hD != 2)
+		emit_mov_q(hD, 2);
+	ra_vr_commit_or(hD, vd);
+	emit32(0x6E231C43u); /* EOR v3.16B, v2.16B, v3.16B */
+	emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* vmsumshs (VA 4/41): each 32-bit lane sums two signed 16x16 products plus vC.w[i]
- * in exact signed 64-bit arithmetic before clamping to int32 and recording sticky
- * VSCR[SAT]. Two products alone can reach +2^31 ((-32768)^2 * 2), so 64-bit
- * accumulation is mandatory; the exact range [-4.29e9, +4.29e9] stays well within
- * 2^32 of int32 bounds, so SQXTN == XTN iff no clamp occurred. Raw ev_mixed swaps
- * halfword pairs identically in vA and vB and pair addition commutes (no REV32). */
+ * in exact signed 64-bit arithmetic before clamping to int32 via SQXTN/SQXTN2
+ * (sets FPSR.QC iff any lane clamps). Raw ev_mixed swaps halfword pairs
+ * identically in vA and vB and pair addition commutes (no REV32). */
 static void emit_vmsumshs(int va, int vb, int vc, int vd)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit_load_vr(2, vc);
-	emit32(0x0E61C003); /* SMULL   v3.4S, v0.4H, v1.4H */
-	emit32(0x4E61C004); /* SMULL2  v4.4S, v0.8H, v1.8H */
-	emit32(0x4EA02863); /* SADDLP  v3.2D, v3.4S */
-	emit32(0x4EA02884); /* SADDLP  v4.2D, v4.4S */
-	emit32(0x0EA21063); /* SADDW   v3.2D, v3.2D, v2.2S */
-	emit32(0x4EA21084); /* SADDW2  v4.2D, v4.2D, v2.4S */
-	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
-	emit32(0x4EA14882); /* SQXTN2  v2.4S, v4.2D */
-	emit32(0x0EA12863); /* XTN     v3.2S, v3.2D */
-	emit32(0x4EA12883); /* XTN2    v3.4S, v4.2D */
-	emit_store_vr_with_sat(vd);
-}
-
-/* vpkshus (VX 4/270): pack signed 16-bit halfwords of vA||vB to unsigned bytes
- * clamped to [0, 255]. An int16 is in [0, 255] iff (x & 0xFF00) == 0, so SAT
- * triggers iff USHR.8H(vA | vB, #8) != 0 (avoids XTN+EOR false negatives on
- * +511 and -256). REV32.8H normalizes ev_mixed halfwords to PPC order before
- * SQXTUN/SQXTUN2, and REV32.16B restores ev_mixed byte layout. */
-static void emit_vpkshus(int va, int vb, int vd)
-{
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x6E600800); /* REV32   v0.8H, v0.8H */
-	emit32(0x6E600821); /* REV32   v1.8H, v1.8H */
-	emit32(0x2E212802); /* SQXTUN  v2.8B, v0.8H */
-	emit32(0x6E212822); /* SQXTUN2 v2.16B, v1.8H */
-	emit32(0x6E200842); /* REV32   v2.16B, v2.16B */
-	emit_store_vr(2, vd);
-	emit32(0x4EA11C03); /* ORR     v3.16B, v0.16B, v1.16B */
-	emit32(0x6F180463); /* USHR    v3.8H, v3.8H, #8 */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hC = ra_vr_load_or(vc, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc)
+		emit_vscr_sat_qc_arm();
+	emit32(0x0E60C003u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5)); /* SMULL   v3.4S, hA.4H, hB.4H */
+	emit32(0x4E60C004u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5)); /* SMULL2  v4.4S, hA.8H, hB.8H */
+	emit32(0x4EA02863u); /* SADDLP  v3.2D, v3.4S */
+	emit32(0x4EA02884u); /* SADDLP  v4.2D, v4.4S */
+	emit32(0x0EA01063u | ((uint32_t)hC << 16)); /* SADDW   v3.2D, v3.2D, hC.2S */
+	emit32(0x4EA01084u | ((uint32_t)hC << 16)); /* SADDW2  v4.2D, v4.2D, hC.4S */
+	if (use_qc) {
+		emit32(0x0EA14860u | (uint32_t)hD); /* SQXTN   hD.2S, v3.2D */
+		emit32(0x4EA14880u | (uint32_t)hD); /* SQXTN2  hD.4S, v4.2D */
+		ra_vr_commit_or(hD, vd);
+		return;
+	}
+	emit32(0x0EA14862u); /* SQXTN   v2.2S, v3.2D */
+	emit32(0x4EA14882u); /* SQXTN2  v2.4S, v4.2D */
+	emit32(0x0EA12863u); /* XTN     v3.2S, v3.2D */
+	emit32(0x4EA12883u); /* XTN2    v3.4S, v4.2D */
+	if (hD != 2)
+		emit_mov_q(hD, 2);
+	ra_vr_commit_or(hD, vd);
+	emit32(0x6E231C43u); /* EOR v3.16B, v2.16B, v3.16B */
 	emit_vscr_set_sat_if_v3_nonzero();
 }
 
-/* vpkswss (VX 4/462): pack signed 32-bit words of vA||vB to signed halfwords
- * clamped to [-32768, 32767]. Word order is already natural in ev_mixed; SAT is
- * exact by sign-extending the clamped halfwords back to int32 (before REV32.8H)
- * and XORing with the original inputs (avoids XTN+EOR false negatives on
- * 0x00017FFF / 0xFFFE8000). */
-static void emit_vpkswss(int va, int vb, int vd)
+/* Saturating halfword->byte packs: vpkshss (398, SQXTN), vpkshus (270, SQXTUN),
+ * vpkuhus (142, UQXTN). All three narrow instructions set ARM64 FPSR.QC on any
+ * clamp. Under NS_JIT_ALTIVEC_SAT_QC=0, exact software SAT detection runs via
+ * SXTL+EOR (dest_signed) or ORR+USHR #8 (unsigned dest in [0, 255]). */
+static void emit_vpk_h2b_sat(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn2_hi, bool dest_signed)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x0E614802); /* SQXTN   v2.4H, v0.4S */
-	emit32(0x4E614822); /* SQXTN2  v2.8H, v1.4S */
-	emit32(0x0F10A443); /* SXTL    v3.4S, v2.4H */
-	emit32(0x4F10A444); /* SXTL2   v4.4S, v2.8H */
-	emit32(0x6E201C63); /* EOR     v3.16B, v3.16B, v0.16B */
-	emit32(0x6E211C84); /* EOR     v4.16B, v4.16B, v1.16B */
-	emit32(0x4EA41C63); /* ORR     v3.16B, v3.16B, v4.16B */
-	emit32(0x6E600842); /* REV32   v2.8H, v2.8H */
-	emit_store_vr(2, vd);
-	emit_vscr_set_sat_if_v3_nonzero();
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc)
+		emit_vscr_sat_qc_arm();
+	emit32(0x6E600800u | ((uint32_t)hA << 5) | 0u); /* REV32   v0.8H, hA.8H */
+	emit32(0x6E600800u | ((uint32_t)hB << 5) | 1u); /* REV32   v1.8H, hB.8H */
+	emit32(qxtn_lo  | (0u << 5) | 2u);              /* [SU]QXT[U]N  v2.8B,  v0.8H */
+	emit32(qxtn2_hi | (1u << 5) | 2u);              /* [SU]QXT[U]N2 v2.16B, v1.8H */
+	if (!use_qc) {
+		if (dest_signed) {
+			emit32(0x0F08A443u); /* SXTL  v3.8H, v2.8B */
+			emit32(0x4F08A444u); /* SXTL2 v4.8H, v2.16B */
+			emit32(0x6E201C63u); /* EOR   v3.16B, v3.16B, v0.16B */
+			emit32(0x6E211C84u); /* EOR   v4.16B, v4.16B, v1.16B */
+			emit32(0x4EA41C63u); /* ORR   v3.16B, v3.16B, v4.16B */
+		} else {
+			emit32(0x4EA11C03u); /* ORR   v3.16B, v0.16B, v1.16B */
+			emit32(0x6F180463u); /* USHR  v3.8H, v3.8H, #8 */
+		}
+	}
+	emit32(0x6E200800u | (2u << 5) | (uint32_t)hD); /* REV32   hD.16B, v2.16B */
+	ra_vr_commit_or(hD, vd);
+	if (!use_qc)
+		emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* Saturating word->halfword packs: vpkswss (462, SQXTN), vpkswus (334, SQXTUN),
+ * vpkuwus (206, UQXTN). Word lanes are already natural in ev_mixed. All three
+ * narrow ops set ARM64 FPSR.QC on any clamp; =0 runs exact software SAT check
+ * before writing hD (preserving hA/hB on aliases). */
+static void emit_vpk_w2h_sat(int va, int vb, int vd, uint32_t qxtn_lo, uint32_t qxtn2_hi, bool dest_signed)
+{
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc)
+		emit_vscr_sat_qc_arm();
+	emit32(qxtn_lo  | ((uint32_t)hA << 5) | 2u); /* [SU]QXT[U]N  v2.4H, hA.4S */
+	emit32(qxtn2_hi | ((uint32_t)hB << 5) | 2u); /* [SU]QXT[U]N2 v2.8H, hB.4S */
+	if (!use_qc) {
+		if (dest_signed) {
+			emit32(0x0F10A443u); /* SXTL  v3.4S, v2.4H */
+			emit32(0x4F10A444u); /* SXTL2 v4.4S, v2.8H */
+			emit32(0x6E201C63u | ((uint32_t)hA << 16)); /* EOR v3.16B, v3.16B, hA.16B */
+			emit32(0x6E201C84u | ((uint32_t)hB << 16)); /* EOR v4.16B, v4.16B, hB.16B */
+			emit32(0x4EA41C63u); /* ORR v3.16B, v3.16B, v4.16B */
+		} else {
+			emit32(0x4EA01C03u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5)); /* ORR v3, hA, hB */
+			emit32(0x6F300463u); /* USHR v3.4S, v3.4S, #16 */
+		}
+	}
+	emit32(0x6E600800u | (2u << 5) | (uint32_t)hD); /* REV32   hD.8H, v2.8H */
+	ra_vr_commit_or(hD, vd);
+	if (!use_qc)
+		emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* vsum4shs (VX 4/1608): each 32-bit lane sums two signed halfwords of vA plus
- * signed word vB.w[i], clamping to int32 with sticky VSCR[SAT]. The halfword
- * pair sum is in [-65536, +65534] (commutative within each word, no REV32), so
- * SQADD.4S != ADD.4S is exact for saturation. */
+ * signed word vB.w[i], clamping to int32 via SQADD.4S (sets FPSR.QC on clamp). */
 static void emit_vsum4shs(int va, int vb, int vd)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x4E602800); /* SADDLP  v0.4S, v0.8H */
-	emit32(0x4EA10C02); /* SQADD   v2.4S, v0.4S, v1.4S */
-	emit32(0x4EA18403); /* ADD     v3.4S, v0.4S, v1.4S */
-	emit_store_vr_with_sat(vd);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc) {
+		emit_vscr_sat_qc_arm();
+		emit32(0x4E602800u | ((uint32_t)hA << 5) | 0u); /* SADDLP v0.4S, hA.8H */
+		emit32(0x4EA00C00u | ((uint32_t)hB << 16) | (0u << 5) | (uint32_t)hD); /* SQADD hD.4S, v0.4S, hB.4S */
+		ra_vr_commit_or(hD, vd);
+		return;
+	}
+	emit32(0x4E602800u | ((uint32_t)hA << 5) | 0u); /* SADDLP v0.4S, hA.8H */
+	emit32(0x4EA00C02u | ((uint32_t)hB << 16) | (0u << 5)); /* SQADD v2.4S, v0.4S, hB.4S */
+	emit32(0x4EA08403u | ((uint32_t)hB << 16) | (0u << 5)); /* ADD   v3.4S, v0.4S, hB.4S */
+	if (hD != 2)
+		emit_mov_q(hD, 2);
+	ra_vr_commit_or(hD, vd);
+	emit32(0x6E231C43u); /* EOR v3.16B, v2.16B, v3.16B */
+	emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* vsum2sws (VX 4/1672): vD = {0, sat32(vA.w[0]+vA.w[1]+vB.w[1]), 0,
  * sat32(vA.w[2]+vA.w[3]+vB.w[3])}. Accumulates in signed 64-bit so intermediate
- * cancellation never falsely saturates; detects SAT via SXTL.2D+EOR because
- * 3 * INT32_MIN wraps XTN to INT32_MIN (false negative with XTN+EOR). */
+ * cancellation never falsely saturates; SQXTN.2S sets FPSR.QC iff either lane
+ * clamps (under =0, detects SAT via SXTL.2D+EOR). */
 static void emit_vsum2sws(int va, int vb, int vd)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x4EA02803); /* SADDLP  v3.2D, v0.4S */
-	emit32(0x4E815821); /* UZP2    v1.4S, v1.4S, v1.4S */
-	emit32(0x0EA11063); /* SADDW   v3.2D, v3.2D, v1.2S */
-	emit32(0x0EA14862); /* SQXTN   v2.2S, v3.2D */
-	emit32(0x0F20A444); /* SXTL    v4.2D, v2.2S */
-	emit32(0x6E231C83); /* EOR     v3.16B, v4.16B, v3.16B */
-	emit32(0x4F000400); /* MOVI    v0.4S, #0 */
-	emit32(0x4E823802); /* ZIP1    v2.4S, v0.4S, v2.4S */
-	emit_store_vr(2, vd);
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc)
+		emit_vscr_sat_qc_arm();
+	emit32(0x4EA02803u | ((uint32_t)hA << 5)); /* SADDLP  v3.2D, hA.4S */
+	emit32(0x4E805801u | ((uint32_t)hB << 16) | ((uint32_t)hB << 5)); /* UZP2 v1.4S, hB.4S, hB.4S */
+	emit32(0x0EA11063u); /* SADDW   v3.2D, v3.2D, v1.2S */
+	emit32(0x0EA14862u); /* SQXTN   v2.2S, v3.2D */
+	if (!use_qc) {
+		emit32(0x0F20A444u); /* SXTL v4.2D, v2.2S */
+		emit32(0x6E231C83u); /* EOR  v3.16B, v4.16B, v3.16B */
+	}
+	emit32(0x4F000400u); /* MOVI    v0.4S, #0 */
+	emit32(0x4E823800u | (uint32_t)hD); /* ZIP1 hD.4S, v0.4S, v2.4S */
+	ra_vr_commit_or(hD, vd);
+	if (!use_qc)
+		emit_vscr_set_sat_if_v3_nonzero();
+}
+
+/* vsum4ubs (VX 4/1544, is_signed=false) and vsum4sbs (VX 4/1800, is_signed=true):
+ * Each 32-bit lane sums the four bytes of vA.w[i] (commutative within each word,
+ * so no REV32 needed under ev_mixed) plus word vB.w[i], saturating via UQADD.4S
+ * or SQADD.4S (both set ARM64 FPSR.QC iff any lane clamps). */
+static void emit_vsum4bs(int va, int vb, int vd, bool is_signed)
+{
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 2, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	const uint32_t addlp_b = is_signed ? 0x4E202800u : 0x6E202800u; /* [SU]ADDLP v0.8H, hA.16B */
+	const uint32_t addlp_h = is_signed ? 0x4E602800u : 0x6E602800u; /* [SU]ADDLP v0.4S, v0.8H */
+	const uint32_t qadd_s  = is_signed ? 0x4EA00C00u : 0x6EA00C00u; /* [SU]QADD  .4S */
+	const bool use_qc = jit_altivec_sat_qc_enabled();
+	if (use_qc) {
+		emit_vscr_sat_qc_arm();
+		emit32(addlp_b | ((uint32_t)hA << 5) | 0u);
+		emit32(addlp_h);
+		emit32(qadd_s | ((uint32_t)hB << 16) | (0u << 5) | (uint32_t)hD);
+		ra_vr_commit_or(hD, vd);
+		return;
+	}
+	emit32(addlp_b | ((uint32_t)hA << 5) | 0u);
+	emit32(addlp_h);
+	emit32(qadd_s | ((uint32_t)hB << 16) | (0u << 5) | 2u);
+	emit32(0x4EA08403u | ((uint32_t)hB << 16) | (0u << 5)); /* ADD v3.4S, v0.4S, hB.4S */
+	if (hD != 2)
+		emit_mov_q(hD, 2);
+	ra_vr_commit_or(hD, vd);
+	emit32(0x6E231C43u); /* EOR v3.16B, v2.16B, v3.16B */
 	emit_vscr_set_sat_if_v3_nonzero();
 }
 
-/* #3239 Phase 2A: vsum4ubs vD, vA, vB (VX 4/1544, ALTIVECPEM Rev. 3 p. 6-170).
- *
- * WHY (technical): Each 32-bit lane i sums the four unsigned bytes of vA.w[i]
- * plus unsigned word vB.w[i], saturating to 0xFFFFFFFF and setting sticky
- * VSCR[SAT] (bit 0) iff any lane overflows.  Raw ev_mixed VR storage reverses
- * bytes within each 32-bit word while preserving word order; because addition
- * of the 4 bytes within a word is commutative, UADDLP.8H -> UADDLP.4S computes
- * the exact byte sums [0..1020] without REV32.  Because each byte sum is at
- * most 1020 < 2^32 - 1, lane i saturates iff UQADD.4S(sum, vB) != ADD.4S(sum, vB).
- * Testing via EOR + UMAXV + FMOV + CBZ avoids touching ARM64 NZCV (preserving
- * lazy CR0) and avoids reading/relying on FPSR.QC (UQADD itself sets sticky
- * host FPSR.QC on saturation, which is unused), and only writes PPCR_VSCR when
- * a clamp actually occurs (preserving VSCR[NJ] and all reserved bits).  All inputs load before vD is
- * stored, so every register-aliasing partition (vD==vA, vD==vB, vA==vB) is safe.
- * WHY (plain): vsum4ubs was the #1 AltiVec interpreter fallback on Photoshop
- * 7.0.1 (~8.35M hits, 20.45% of all AltiVec bridge calls); lowering it in NEON
- * with exact sticky VSCR[SAT] avoids millions of bridge crossings.
- *
- * Encodings verified with Apple clang/objdump. Scratch v0-v3, RTMP0/RTMP1. */
-static void emit_vsum4ubs(int va, int vb, int vd)
-{
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x6E202800); /* UADDLP v0.8H, v0.16B */
-	emit32(0x6E602800); /* UADDLP v0.4S, v0.8H  (4-byte unsigned sums in [0..1020]) */
-	emit32(0x6EA10C02); /* UQADD  v2.4S, v0.4S, v1.4S (clamped result) */
-	emit32(0x4EA18403); /* ADD    v3.4S, v0.4S, v1.4S (wrapping comparison) */
-	emit_store_vr_with_sat(vd);
-}
-
 /* #3239 Phase 2A: vsumsws vD, vA, vB (VX 4/1928, ALTIVECPEM Rev. 3 p. 6-166).
- *
- * WHY (technical): Computes S = (int64)vA.w[0] + vA.w[1] + vA.w[2] + vA.w[3]
- * + vB.w[3] in exact signed integer arithmetic, clamps S to [INT32_MIN,
- * INT32_MAX] (setting sticky VSCR[SAT] iff S != clamped), and writes
- * vD = {0, 0, 0, clamped}.  Accumulating all five signed 32-bit terms in 64-bit
- * signed lanes (SADDLP.2D + ADDP.2D + SMOV + ADD) has range [-5*2^31, +5*(2^31-1)],
- * so prefix overflows that cancel back into int32 range never falsely saturate
- * or set VSCR[SAT] (#3088 cancel corpus).  Checking overflow via SXTW + EOR +
- * CBZ avoids touching ARM64 NZCV (preserving lazy CR0) and FPSR.QC; clamping via
- * ASR #63 + EOR #0x7fffffff selects INT32_MAX (S > 0) or INT32_MIN (S < 0)
- * branchlessly.  All inputs load before vD is stored (alias-safe).
- * WHY (plain): vsumsws accounted for ~956k Photoshop 7.0.1 AltiVec fallbacks
- * (#10 hottest form); lowering it natively with exact 64-bit cancellation and
- * sticky VSCR[SAT] removes those bridge calls without weakening semantics.
- *
- * Encodings verified with Apple clang/objdump. Scratch v0-v1, RTMP0/RTMP1. */
+ * Uses exact 64-bit GPR accumulation (not NEON saturating ops, so updates
+ * PPCR_VSCR[SAT] directly on the cold overflow branch; alias-safe via RA). */
 static void emit_vsumsws(int va, int vb, int vd)
 {
-	emit_load_vr(0, va);
-	emit_load_vr(1, vb);
-	emit32(0x4EA02800); /* SADDLP v0.2D, v0.4S (w0+w1, w2+w3 in signed 64-bit) */
-	emit32(0x5EF1B800); /* ADDP   d0, v0.2D    (w0+w1+w2+w3 in signed 64-bit) */
-	emit32(0x9E660000); /* FMOV   x0, d0       (RTMP0) */
-	emit32(0x4E1C2C21); /* SMOV   x1, v1.S[3]  (RTMP1 = (int64_t)vB.w[3]) */
-	emit32(0x8B010000); /* ADD    x0, x0, x1   (RTMP0 = exact 64-bit sum S) */
-	emit32(0x93407C01); /* SXTW   x1, w0       (sign-extend low 32 bits of S) */
-	emit32(0xCA010001); /* EOR    x1, x0, x1   (0 iff S fits in int32_t) */
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x4EA02800u | ((uint32_t)hA << 5) | 0u); /* SADDLP v0.2D, hA.4S */
+	emit32(0x5EF1B800u);                            /* ADDP   d0, v0.2D */
+	emit32(0x9E660000u);                            /* FMOV   x0, d0 (RTMP0) */
+	emit32(0x4E1C2C01u | ((uint32_t)hB << 5));      /* SMOV   x1, hB.S[3] */
+	emit32(0x8B010000u);                            /* ADD    x0, x0, x1 */
+	emit32(0x93407C01u);                            /* SXTW   x1, w0 */
+	emit32(0xCA010001u);                            /* EOR    x1, x0, x1 */
 	uint32_t *skip_sat = jit_code_ptr;
-	emit32(0xB4000000 | RTMP1); /* CBZ x1, store (patched below; preserves NZCV) */
-	emit32(0x937FFC01); /* ASR    x1, x0, #63  (0 if S >= 0, -1 if S < 0) */
-	emit32(0x52007820); /* EOR    w0, w1, #0x7fffffff (INT32_MAX / INT32_MIN) */
+	emit32(0xB4000000u | RTMP1); /* CBZ x1, store (patched below; preserves NZCV) */
+	emit32(0x937FFC01u); /* ASR    x1, x0, #63 */
+	emit32(0x52007820u); /* EOR    w0, w1, #0x7fffffff (INT32_MAX / INT32_MIN) */
 	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	emit32(0x32000021); /* ORR    w1, w1, #1   (sticky VSCR[SAT] = bit 0) */
+	emit32(0x32000021u); /* ORR    w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
 	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	*skip_sat = 0xB4000000 | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP1;
-	emit32(0x4F000400); /* MOVI   v0.4S, #0    (words 0..2 = 0) */
-	emit32(0x4E1C1C00); /* INS    v0.S[3], w0  (word 3 = clamped sum) */
-	emit_store_vr(0, vd);
+	*skip_sat = 0xB4000000u | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP1;
+	emit32(0x4F000400u | (uint32_t)hD); /* MOVI   hD.4S, #0 (words 0..2 = 0) */
+	emit32(0x4E1C1C00u | (uint32_t)hD); /* INS    hD.S[3], w0 (word 3 = clamped sum) */
+	ra_vr_commit_or(hD, vd);
 }
 
 /* #3239 Phase 2C: vcfsx/vcfux vD, vB, UIMM (VX 4/842 and 4/778, ALTIVECPEM
@@ -10428,40 +10511,40 @@ static void emit_vcvt_fixed_to_fp(uint32_t uimm, int vb, int vd, bool is_signed)
  * Encodings verified with Apple clang/objdump. Scratch v0-v3, RTMP0/RTMP1. */
 static void emit_vcvt_fp_to_fixed(uint32_t uimm, int vb, int vd, bool is_signed)
 {
-	emit_load_vr(0, vb);
+	/* FCVTZS/FCVTZU do not set FPSR.QC (they set FPSR.IOC, which also fires on
+	 * NaN, whereas AltiVec vctsxs/vctuxs must not set SAT for NaN). Keep the
+	 * exact float threshold check while operating directly on allocated VRs. */
+	int hB = ra_vr_load_or(vb, 0);
+	int hD = ra_vr_store_or(vd, 1, ra_vec_pin_bit(hB));
+	const int dst = (hD == hB) ? 1 : hD;
 	if (uimm == 0u) {
-		emit32(is_signed ? 0x4EA1B801u : 0x6EA1B801u); /* FCVTZ[SU] v1.4S, v0.4S */
+		emit32((is_signed ? 0x4EA1B800u : 0x6EA1B800u) | ((uint32_t)hB << 5) | (uint32_t)dst); /* FCVTZ[SU] dst.4S, hB.4S */
 	} else {
 		const uint32_t imm = (64u - uimm) << 16;
-		emit32((is_signed ? 0x4F00FC01u : 0x6F00FC01u) | imm); /* FCVTZ[SU] v1.4S, v0.4S, #uimm */
+		emit32((is_signed ? 0x4F00FC00u : 0x6F00FC00u) | imm | ((uint32_t)hB << 5) | (uint32_t)dst); /* FCVTZ[SU] dst.4S, hB.4S, #uimm */
 	}
-	emit_store_vr(1, vd);
 	if (is_signed) {
 		const uint32_t hi_bits = (158u - uimm) << 23; /* +2^(31 - uimm) */
 		emit_load_imm32(RTMP0, (int32_t)hi_bits);
 		emit32(0x4E040C02u); /* DUP   v2.4S, w0 (+2^(31 - uimm)) */
-		emit32(0x6E22E403u); /* FCMGE v3.4S, v0.4S, v2.4S (x >= hi) */
+		emit32(0x6E22E403u | ((uint32_t)hB << 5)); /* FCMGE v3.4S, hB.4S, v2.4S (x >= hi) */
 		emit32(0x6EA0F842u); /* FNEG  v2.4S, v2.4S (-2^(31 - uimm)) */
-		emit32(0x6EA0E442u); /* FCMGT v2.4S, v2.4S, v0.4S (lo > x) */
+		emit32(0x6EA0E442u | ((uint32_t)hB << 16)); /* FCMGT v2.4S, v2.4S, hB.4S (lo > x) */
 	} else {
 		const uint32_t hi_bits = (159u - uimm) << 23; /* +2^(32 - uimm) */
 		const uint32_t lo_bits = 0x80000000u | ((127u - uimm) << 23); /* -2^(-uimm) */
 		emit_load_imm32(RTMP0, (int32_t)hi_bits);
 		emit32(0x4E040C02u); /* DUP   v2.4S, w0 (+2^(32 - uimm)) */
-		emit32(0x6E22E403u); /* FCMGE v3.4S, v0.4S, v2.4S (x >= hi) */
+		emit32(0x6E22E403u | ((uint32_t)hB << 5)); /* FCMGE v3.4S, hB.4S, v2.4S (x >= hi) */
 		emit_load_imm32(RTMP0, (int32_t)lo_bits);
 		emit32(0x4E040C02u); /* DUP   v2.4S, w0 (-2^(-uimm)) */
-		emit32(0x6E20E442u); /* FCMGE v2.4S, v2.4S, v0.4S (lo >= x) */
+		emit32(0x6E20E442u | ((uint32_t)hB << 16)); /* FCMGE v2.4S, v2.4S, hB.4S (lo >= x) */
 	}
+	if (dst != hD)
+		emit_mov_q(hD, dst);
+	ra_vr_commit_or(hD, vd);
 	emit32(0x4EA21C63u); /* ORR   v3.16B, v3.16B, v2.16B */
-	emit32(0x6EB0A863u); /* UMAXV s3, v3.4S */
-	emit32(0x1E260060u); /* FMOV  w0, s3 (RTMP0) */
-	uint32_t *skip_sat = jit_code_ptr;
-	emit32(0x34000000u | RTMP0); /* CBZ w0, done (patched below; preserves NZCV) */
-	a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	emit32(0x32000021u); /* ORR   w1, w1, #1 (sticky VSCR[SAT] = bit 0) */
-	a64_str_w_imm(RTMP1, RSTATE, PPCR_VSCR);
-	*skip_sat = 0x34000000u | ((uint32_t)(jit_code_ptr - skip_sat) << 5) | RTMP0;
+	emit_vscr_set_sat_if_v3_nonzero();
 }
 
 /* #3239 Phase 2D: branchless binary32 denormal flush for VSCR[NJ]=1
@@ -10522,6 +10605,7 @@ enum VfpColdKind : uint8_t {
 	VFP_COLD_FUSED  = 0,
 	VFP_COLD_BINARY = 1,
 	VFP_COLD_RSQRTE = 2,
+	VFP_COLD_REFP   = 3,
 };
 
 struct VfpColdEntry {
@@ -10587,11 +10671,28 @@ static inline bool ppc_op_uses_vscr_nj(uint32_t op) {
 	if ((op >> 26) != 4u)
 		return false;
 	const uint32_t sub_xo = op & 0x7FFu;
-	if (sub_xo == 10u || sub_xo == 74u || sub_xo == 330u ||
-	    sub_xo == 454u || sub_xo == 710u || sub_xo == 1034u || sub_xo == 1098u)
+	if (sub_xo == 10u || sub_xo == 74u || sub_xo == 198u || sub_xo == 266u ||
+	    sub_xo == 330u || sub_xo == 394u || sub_xo == 454u || sub_xo == 458u ||
+	    sub_xo == 710u || sub_xo == 1034u || sub_xo == 1098u)
 		return true;
 	const uint32_t sub_ao = op & 0x3Fu;
 	return sub_ao == 46u || sub_ao == 47u; /* vmaddfp / vnmsubfp */
+}
+
+static inline bool ppc_op_uses_vscr_sat_qc(uint32_t op) {
+	if ((op >> 26) != 4u)
+		return false;
+	const uint32_t sub_xo = op & 0x7FFu;
+	if (sub_xo == 512u || sub_xo == 576u || sub_xo == 640u ||
+	    sub_xo == 768u || sub_xo == 832u || sub_xo == 896u ||
+	    sub_xo == 1536u || sub_xo == 1600u || sub_xo == 1664u ||
+	    sub_xo == 1792u || sub_xo == 1856u || sub_xo == 1920u ||
+	    sub_xo == 142u || sub_xo == 206u || sub_xo == 270u ||
+	    sub_xo == 334u || sub_xo == 398u || sub_xo == 462u ||
+	    sub_xo == 1544u || sub_xo == 1608u || sub_xo == 1672u || sub_xo == 1800u)
+		return true;
+	const uint32_t sub_ao = op & 0x3Fu;
+	return sub_ao == 32u || sub_ao == 33u || sub_ao == 41u; /* vmhaddshs / vmhraddshs / vmsumshs */
 }
 
 static void emit_vfp_cold_tails(void)
@@ -10694,6 +10795,17 @@ static void emit_vfp_cold_tails(void)
 					if (e.aliased)
 						emit_mov_q(e.hD, e.res_reg);
 				}
+				emit_b_back(e.resume_pc);
+			} else if (e.kind == VFP_COLD_REFP) {
+				int fB = e.hB;
+				if (!(e.clean_mask & 1u)) {
+					emit_mov_q(0, e.hB);
+					emit_vfp_nj_flush(0, 5, 4);
+					fB = 0;
+				}
+				emit32(0x4F03F602u); /* FMOV v2.4S, #1.0 */
+				emit32(0x6E20FC00u | ((uint32_t)fB << 16) | (2u << 5) | (uint32_t)e.hD); /* FDIV hD, v2, fB */
+				emit_vfp_nj_flush(e.hD, 5, 4); /* 1.0f/x can produce subnormals for |x|>2^126 */
 				emit_b_back(e.resume_pc);
 			} else { /* VFP_COLD_RSQRTE */
 				emit_mov_q(0, e.hB);
@@ -10840,41 +10952,52 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 	}
 }
 
-static void emit_vrsqrtefp(int vb, int vd)
+/* vrefp (VX 4/266, is_rsqrte=false: 1.0f / x, input+result NJ flush) and
+ * vrsqrtefp (VX 4/330, is_rsqrte=true: 1.0f / sqrtf(x), input NJ flush only).
+ * Matches op_vrefp and op_vrsqrtefp bit-for-bit across all rounding modes,
+ * subnormals, signed zeros, infinities, and SNaN/QNaN payloads. */
+static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 {
-	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(48u)) {
+	const size_t cold_est = is_rsqrte ? 48u : 64u;
+	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(cold_est)) {
 		int hB = ra_vr_load(vb);
 		uint8_t clean_mask = (ra_vr_nj_clean_mask & ra_vec_pin_bit(hB)) ? 1u : 0u;
 		int hD = ra_vr_store(vd, ra_vec_pin_bit(hB));
 		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
 		uint32_t *nj_br = NULL;
-		if (!clean_mask) {
+		const bool need_nj = !is_rsqrte || !clean_mask;
+		if (need_nj) {
 			nj_br = jit_code_ptr;
 			if (!s_vfp_cold_first_tbz)
 				s_vfp_cold_first_tbz = nj_br;
 			emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
 		}
-		emit32(0x6EA1F800u | ((uint32_t)hB << 5) | 1u); /* FSQRT v1.4S, hB.4S */
-		emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
-		emit32(0x6E20FC00u | (1u << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, v1.4S */
+		if (is_rsqrte) {
+			emit32(0x6EA1F800u | ((uint32_t)hB << 5) | 1u); /* FSQRT v1.4S, hB.4S */
+			emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
+			emit32(0x6E20FC00u | (1u << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, v1.4S */
+		} else {
+			emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
+			emit32(0x6E20FC00u | ((uint32_t)hB << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, hB.4S */
+		}
 		if (nj_br) {
 			VfpColdEntry &ce = s_vfp_cold[s_vfp_cold_count++];
-			ce.kind = VFP_COLD_RSQRTE;
+			ce.kind = is_rsqrte ? VFP_COLD_RSQRTE : VFP_COLD_REFP;
 			ce.hA = 0;
 			ce.hB = (uint8_t)hB;
 			ce.hC = 0;
 			ce.hD = (uint8_t)hD;
 			ce.res_reg = (uint8_t)hD;
-			ce.clean_mask = 0;
+			ce.clean_mask = clean_mask;
 			ce.neg_sub = false;
-			ce.flush_result = false;
+			ce.flush_result = !is_rsqrte;
 			ce.nan_fixup = false;
 			ce.aliased = false;
 			ce.op_base = 0;
 			ce.nj_branch = nj_br;
 			ce.nan_branch = NULL;
 			ce.resume_pc = jit_code_ptr;
-			s_vfp_cold_est_bytes += 48u;
+			s_vfp_cold_est_bytes += cold_est;
 		}
 		return;
 	}
@@ -10887,13 +11010,114 @@ static void emit_vrsqrtefp(int vb, int vd)
 	emit_vfp_nj_flush(0, 5, 4);
 	*skip_nj = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj) << 5) | RTMP0;
 
-	// Match op_vrsqrtefp's float sqrt intermediate and float division.
-	// Even the largest finite positive input yields a normal reciprocal
-	// (at least 2^-64), so NJ cannot change the result of these two steps.
-	emit32(0x6EA1F801u); /* FSQRT v1.4S, v0.4S */
-	emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
-	emit32(0x6E21FC41u); /* FDIV  v1.4S, v2.4S, v1.4S */
+	if (is_rsqrte) {
+		emit32(0x6EA1F801u); /* FSQRT v1.4S, v0.4S */
+		emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
+		emit32(0x6E21FC41u); /* FDIV  v1.4S, v2.4S, v1.4S */
+	} else {
+		emit32(0x4F03F602u); /* FMOV  v2.4S, #1.0 */
+		emit32(0x6E20FC41u); /* FDIV  v1.4S, v2.4S, v0.4S */
+		uint32_t *skip_nj_out = jit_code_ptr;
+		emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_out */
+		emit_vfp_nj_flush(1, 5, 4);
+		*skip_nj_out = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_out) << 5) | RTMP0;
+	}
 	emit_store_vr(1, vd);
+}
+
+/* Inline trampoline for vexptefp (VX 4/394) and vlogefp (VX 4/458): avoids
+ * breaking the JIT block and flushing GPR/FPR/VR RA while calling exact host
+ * exp2f()/log2f() with VSCR[NJ] input/result denormal flush and SNaN quieting. */
+extern "C" void ns_jit_vfp_explog_c(uint32_t *lanes, uint32_t vscr, uint32_t is_log)
+{
+	const bool nj = (vscr & 0x00010000u) != 0u;
+	for (int i = 0; i < 4; ++i) {
+		uint32_t bits = lanes[i];
+		if ((bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0u) {
+			lanes[i] = bits | 0x00400000u;
+			continue;
+		}
+		if (nj && (bits & 0x7F800000u) == 0u)
+			bits &= 0x80000000u;
+		float b;
+		memcpy(&b, &bits, sizeof(b));
+		float d = is_log ? log2f(b) : exp2f(b);
+		uint32_t out_bits;
+		memcpy(&out_bits, &d, sizeof(out_bits));
+		if (nj && (out_bits & 0x7F800000u) == 0u)
+			out_bits &= 0x80000000u;
+		lanes[i] = out_bits;
+	}
+}
+
+extern "C" void ns_jit_vfp_explog_tramp(void);
+#if defined(__APPLE__)
+#define NS_JIT_VFP_SYM(x) "_" #x
+#else
+#define NS_JIT_VFP_SYM(x) #x
+#endif
+__asm__(
+	".text\n"
+	".p2align 4\n"
+	".globl " NS_JIT_VFP_SYM(ns_jit_vfp_explog_tramp) "\n"
+	NS_JIT_VFP_SYM(ns_jit_vfp_explog_tramp) ":\n"
+	"	sub sp, sp, #336\n"
+	"	stp x29, x30, [sp, #0]\n"
+	"	stp x12, x13, [sp, #16]\n"
+	"	stp x14, x15, [sp, #32]\n"
+	"	mrs x9, nzcv\n"
+	"	mrs x10, fpsr\n"
+	"	stp x9, x10, [sp, #48]\n"
+	"	str q0, [sp, #64]\n"
+	"	stp q16, q17, [sp, #80]\n"
+	"	stp q18, q19, [sp, #112]\n"
+	"	stp q20, q21, [sp, #144]\n"
+	"	stp q22, q23, [sp, #176]\n"
+	"	stp q24, q25, [sp, #208]\n"
+	"	stp q26, q27, [sp, #240]\n"
+	"	stp q28, q29, [sp, #272]\n"
+	"	stp q30, q31, [sp, #304]\n"
+	"	mov w2, w1\n"
+	"	mov w1, w0\n"
+	"	add x0, sp, #64\n"
+	"	bl " NS_JIT_VFP_SYM(ns_jit_vfp_explog_c) "\n"
+	"	ldr q0, [sp, #64]\n"
+	"	ldp q16, q17, [sp, #80]\n"
+	"	ldp q18, q19, [sp, #112]\n"
+	"	ldp q20, q21, [sp, #144]\n"
+	"	ldp q22, q23, [sp, #176]\n"
+	"	ldp q24, q25, [sp, #208]\n"
+	"	ldp q26, q27, [sp, #240]\n"
+	"	ldp q28, q29, [sp, #272]\n"
+	"	ldp q30, q31, [sp, #304]\n"
+	"	ldp x9, x10, [sp, #48]\n"
+	"	msr nzcv, x9\n"
+	"	msr fpsr, x10\n"
+	"	ldp x14, x15, [sp, #32]\n"
+	"	ldp x12, x13, [sp, #16]\n"
+	"	ldp x29, x30, [sp, #0]\n"
+	"	add sp, sp, #336\n"
+	"	ret\n");
+#undef NS_JIT_VFP_SYM
+
+static void emit_vfp_explog(int vb, int vd, bool is_log)
+{
+	int hB = ra_vr_load_or(vb, 0);
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+	if (hB != 0)
+		emit_mov_q(0, hB);
+	if (s_vscr_hoisted)
+		a64_mov_reg(RTMP0, RSHADOW_VSCR);
+	else
+		a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
+	emit_load_imm32(RTMP1, is_log ? 1 : 0);
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_vfp_explog_tramp);
+	a64_blr(16);
+	if (hD != 0)
+		emit_mov_q(hD, 0);
+	if (jit_vr_ra_enabled())
+		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
+	ra_vr_commit_or(hD, vd);
 }
 
 /* #3239 Phase 2D: vmaddfp vD, vA, vB, vC (VA 4/46, ALTIVECPEM Rev. 3 p. 6-71).
@@ -11203,14 +11427,15 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
     for (unsigned r=0;r<18;r+=2) a64_stp_pre(r,r+1,A64_SP,-16);
     a64_stp_pre(18,A64_LR,A64_SP,-16);
     emit32(0xD53B4200u | 9u); // MRS x9,NZCV after preserving original x9.
-    a64_stp_pre(9,31,A64_SP,-16);
+    emit32(0xD53B4420u | 10u); // MRS x10,FPSR after preserving original x10 (keeps FPSR.QC).
+    a64_stp_pre(9,10,A64_SP,-16);
     for (unsigned q=16;q<32;q+=2)
         emit32(0xAD800000u | (0x7eu<<15) | ((q+1)<<10) | (31u<<5) | q); // STP Qq,Qq+1,[SP,#-32]!
     if (!begin) {
         if (pc_published) a64_ldr_w_imm(2,RSTATE,PPCR_PC);
         else emit_load_imm32(2,(int32_t)(unpublished_target?unpublished_target:site+4));
         // -1 consumes the native BCLR selector saved above in original x0
-        // (10 GPR/NZCV pairs = 160 B + 8 Q pairs = 256 B -> offset 416);
+        // (10 GPR/NZCV+FPSR pairs = 160 B + 8 Q pairs = 256 B -> offset 416);
         // constants name the actual direct taken/not-taken code arm.
         if (taken<0) a64_ldr_w_imm(3,A64_SP,416);
         else emit_load_imm32(3,taken);
@@ -11223,8 +11448,9 @@ static void emit_passive_native_call(uint32_t site,uint32_t opcode,bool begin,
     a64_blr(16);
     for (int q=30;q>=16;q-=2)
         emit32(0xACC00000u | (2u<<15) | ((q+1)<<10) | (31u<<5) | q); // LDP Qq,Qq+1,[SP],#32
-    a64_ldp_post(9,31,A64_SP,16);
+    a64_ldp_post(9,10,A64_SP,16);
     emit32(0xD51B4200u | 9u); // MSR NZCV,x9 before restoring original x9.
+    emit32(0xD51B4420u | 10u); // MSR FPSR,x10 before restoring original x10.
     a64_ldp_post(18,A64_LR,A64_SP,16);
     for (int r=16;r>=0;r-=2) a64_ldp_post(r,r+1,A64_SP,16);
 }
@@ -15009,7 +15235,8 @@ static int xl_get_icount_pos(void)
  * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
 static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores)
 {
-	const size_t extra = (vec_fast ? 80u : 0u) + (size_t)dirty_stores * 4u;
+	const size_t extra = (vec_fast ? 80u : 0u) + (size_t)dirty_stores * 4u +
+	                     (s_vscr_sat_qc_armed ? 20u : 0u);
 	auto in_bl_margin = [](const uint32_t *stub) -> bool {
 		if (!stub) return false;
 		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
@@ -15216,6 +15443,8 @@ static void emit_xl_cold_tails(void)
 		if (e.dirty_snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
 			emit_xl_dirty_snap_flush(e.dirty_snap);
 		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+		if (e.vscr_sat_qc_armed)
+			emit_vscr_sat_qc_flush_always();
 		emit_xl_slow_exit_body(e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
 
 		/* served: */
@@ -16418,6 +16647,7 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 		const uint8_t r24_slow_saved = gs_r24_save();
 		if (s_arena_pin_active)
 			gs_r24_set(GS_R24_MEM_X20);
+		emit_vscr_sat_qc_flush();
 		emit_inline_interp_call(op, pc);
 		gs_r24_restore(r24_slow_saved);
 	}
@@ -18296,11 +18526,16 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * those, and resetting the FP/VR caches would drop the value on the skip
 			 * arms. Preserve Q16-Q31 across the call instead, as the passive caller
 			 * wrapper does. 256 bytes keeps SP 16-byte aligned. */
+			/* Preserve Q16-Q31 and FPSR (incl. QC) across the call. 272 B keeps SP 16B-aligned. */
+			emit32(0xD53B4420u | 9u); /* MRS x9, FPSR */
+			a64_stp_pre(9, 31, A64_SP, -16);
 			for (unsigned q = 16; q < 32; q += 2)
 				emit32(0xAD800000u | (0x7eu << 15) | ((q + 1) << 10) | (31u << 5) | q); /* STP Qq,Qq+1,[SP,#-32]! */
 			a64_blr(16);
 			for (int q = 30; q >= 16; q -= 2)
 				emit32(0xACC00000u | (2u << 15) | ((q + 1) << 10) | (31u << 5) | q); /* LDP Qq,Qq+1,[SP],#32 */
+			a64_ldp_post(9, 31, A64_SP, 16);
+			emit32(0xD51B4420u | 9u); /* MSR FPSR, x9 */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			emit_xl_msr_hoist_reload_if_active();
 #endif
@@ -19427,17 +19662,22 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		}
 		case 1034: emit_vfp_binary(va, vb, vd, 0x4E21F402u, false, true); return true; /* vmaxfp FMAX.4S + NJ-in + NaN A->B */
 		case 1098: emit_vfp_binary(va, vb, vd, 0x4EA1F402u, false, true); return true; /* vminfp FMIN.4S + NJ-in + NaN A->B */
-		case 266: return false; /* vrefp: host estimate is not interpreter-equivalent */
-		case 330: emit_vrsqrtefp(vb, vd); return true;
-		/* vexptefp (XO 394 = 2^x) and vlogefp (XO 458 = log2 x) were emitting FRINTN/FRINTZ
-		 * -- a plain round-to-integer, the WRONG function (proven RED by av_vexptefp/av_vlogefp
-		 * on the REAL XOs, 2026-07-07). NEON has no exp2/log2; route to the interpreter (which
-		 * computes exp2f/log2f) until a polynomial approximation lands. */
-		case 394: return false; /* vexptefp -- interp fallback (was FRINTN, a round, not 2^x) */
-		case 458: return false; /* vlogefp  -- interp fallback (was FRINTZ, a round, not log2) */
+		case 266: emit_vfp_unary_est(vb, vd, false); return true; /* vrefp: 1.0f/x + NJ-in/out */
+		case 330: emit_vfp_unary_est(vb, vd, true); return true;  /* vrsqrtefp: 1.0f/sqrtf(x) + NJ-in */
+		case 394: emit_vfp_explog(vb, vd, false); return true;    /* vexptefp: inline exp2f + NJ + SNaN */
+		case 458: emit_vfp_explog(vb, vd, true); return true;     /* vlogefp: inline log2f + NJ + SNaN */
 		case 6: emit_vr_binop(va, vb, vd, 0x6E208C00u); return true; /* vcmpequb CMEQ.16B */
 		case 70: emit_vr_binop(va, vb, vd, 0x6E608C00u); return true; /* vcmpequh CMEQ.8H */
 		case 134: emit_vr_binop(va, vb, vd, 0x6EA08C00u); return true; /* vcmpequw CMEQ.4S */
+		case 1094: { /* vcmpequh. -- record form observed in Photoshop */
+			int hA = ra_vr_load_or(va, 0);
+			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit32(0x6E608C00u | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* CMEQ.8H */
+			ra_vr_commit_or(hD, vd);
+			emit_record_cr6_from_vreg(hD);
+			return true;
+		}
 		case 1158: { /* vcmpequw. -- record form observed in Photoshop/AppleWorks */
 			int hA = ra_vr_load_or(va, 0);
 			int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
@@ -19447,7 +19687,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit_record_cr6_from_vreg(hD);
 			return true;
 		}
-		case 198: return false; /* vcmpeqfp -- interpreter owns VSCR[NJ] */
+		case 198: emit_vfp_binary(va, vb, vd, 0x4E21E402u, false, false); return true; /* vcmpeqfp FCMEQ.4S + NJ-in */
 		case 908: { /* vspltisw: 1-insn MOVI/MVNI.4S directly into hD */
 			int32_t s = (va & 0x10) ? (int32_t)(va | ~0x1Fu) : (int32_t)(va & 0x1Fu);
 			int hD = ra_vr_store_or(vd, 0);
@@ -19673,20 +19913,20 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 1410: emit_vr_binop(va, vb, vd, 0x4EA01400u); return true; /* vavgsw SRHADD.4S */
 		/* (removed dead cases 1794/1858/1922: duplicate vavg handlers at non-existent
 		   XOs — the real vavgs* are 1282/1346/1410 above; no PPC op decodes to these.) */
-		/* Preserve sticky VSCR[SAT] on the signed halfword forms.
-		 * The other widths and unsigned forms use the interpreter (#1260). */
-		case 832: emit_vsat_halfword(va, vb, vd, false); return true; /* vaddshs */
-		case 1856: emit_vsat_halfword(va, vb, vd, true); return true; /* vsubshs */
-		case 768: return false; /* vaddsbs */
-		case 896: return false; /* vaddsws */
-		case 1792: return false; /* vsubsbs */
-		case 1920: return false; /* vsubsws */
-		case 512: return false; /* vaddubs -- interpreter owns sticky VSCR[SAT] */
-		case 576: return false; /* vadduhs -- interpreter owns sticky VSCR[SAT] */
-		case 640: return false; /* vadduws -- interpreter owns sticky VSCR[SAT] */
-		case 1536: return false; /* vsububs -- interpreter owns sticky VSCR[SAT] */
-		case 1600: return false; /* vsubuhs -- interpreter owns sticky VSCR[SAT] */
-		case 1664: return false; /* vsubuws -- interpreter owns sticky VSCR[SAT] */
+		/* All 12 saturating vector add/sub forms with hardware FPSR.QC sticky VSCR[SAT]
+		 * (and exact wrapping-op comparison rollback under NS_JIT_ALTIVEC_SAT_QC=0). */
+		case 512:  emit_vsat_addsub(va, vb, vd, 0x6E200C00u, 0x4E208400u); return true; /* vaddubs UQADD.16B */
+		case 576:  emit_vsat_addsub(va, vb, vd, 0x6E600C00u, 0x4E608400u); return true; /* vadduhs UQADD.8H */
+		case 640:  emit_vsat_addsub(va, vb, vd, 0x6EA00C00u, 0x4EA08400u); return true; /* vadduws UQADD.4S */
+		case 768:  emit_vsat_addsub(va, vb, vd, 0x4E200C00u, 0x4E208400u); return true; /* vaddsbs SQADD.16B */
+		case 832:  emit_vsat_addsub(va, vb, vd, 0x4E600C00u, 0x4E608400u); return true; /* vaddshs SQADD.8H */
+		case 896:  emit_vsat_addsub(va, vb, vd, 0x4EA00C00u, 0x4EA08400u); return true; /* vaddsws SQADD.4S */
+		case 1536: emit_vsat_addsub(va, vb, vd, 0x6E202C00u, 0x6E208400u); return true; /* vsububs UQSUB.16B */
+		case 1600: emit_vsat_addsub(va, vb, vd, 0x6E602C00u, 0x6E608400u); return true; /* vsubuhs UQSUB.8H */
+		case 1664: emit_vsat_addsub(va, vb, vd, 0x6EA02C00u, 0x6EA08400u); return true; /* vsubuws UQSUB.4S */
+		case 1792: emit_vsat_addsub(va, vb, vd, 0x4E202C00u, 0x6E208400u); return true; /* vsubsbs SQSUB.16B */
+		case 1856: emit_vsat_addsub(va, vb, vd, 0x4E602C00u, 0x6E608400u); return true; /* vsubshs SQSUB.8H */
+		case 1920: emit_vsat_addsub(va, vb, vd, 0x4EA02C00u, 0x6EA08400u); return true; /* vsubsws SQSUB.4S */
 		/* AltiVec merges (vmrgh / vmrgl, byte/halfword/word) -- two bugs, both FIXED
 		 * 2026-06-04:
 		 *
@@ -19761,15 +20001,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * emit_vmrg. (vpkuwum/case 78 uses the dedicated two-source pack helper.) */
 		case 14: emit_vmrg(va, vb, vd, 0x4E005800); return true; /* vpkuhum UZP2.16B (ev_mixed-normalized) */
 		case 78: emit_vpk_w2h(va, vb, vd, 0x0E612800, 0x4E612800); return true; /* vpkuwum word->halfword modulo: XTN.4H/XTN2.8H (non-saturating narrow) */
-		/* vpkshus (270) and vpkswss (462) lower natively with exact sticky
-		 * VSCR[SAT]. The remaining four saturating-pack forms stay on the
-		 * interpreter (#1260). */
-		case 398: return false; /* vpkshss -- interpreter owns sticky VSCR[SAT] */
-		case 270: emit_vpkshus(va, vb, vd); return true; /* vpkshus */
-		case 142: return false; /* vpkuhus -- interpreter owns sticky VSCR[SAT] */
-		case 462: emit_vpkswss(va, vb, vd); return true; /* vpkswss */
-		case 334: return false; /* vpkswus -- interpreter owns sticky VSCR[SAT] */
-		case 206: return false; /* vpkuwus -- interpreter owns sticky VSCR[SAT] */
+		/* All 6 saturating pack forms with hardware FPSR.QC sticky VSCR[SAT]
+		 * (and exact software SAT rollback under NS_JIT_ALTIVEC_SAT_QC=0). */
+		case 398: emit_vpk_h2b_sat(va, vb, vd, 0x0E214800u, 0x4E214800u, true);  return true; /* vpkshss SQXTN */
+		case 270: emit_vpk_h2b_sat(va, vb, vd, 0x2E212800u, 0x6E212800u, false); return true; /* vpkshus SQXTUN */
+		case 142: emit_vpk_h2b_sat(va, vb, vd, 0x2E214800u, 0x6E214800u, false); return true; /* vpkuhus UQXTN */
+		case 462: emit_vpk_w2h_sat(va, vb, vd, 0x0E614800u, 0x4E614800u, true);  return true; /* vpkswss SQXTN */
+		case 334: emit_vpk_w2h_sat(va, vb, vd, 0x2E612800u, 0x6E612800u, false); return true; /* vpkswus SQXTUN */
+		case 206: emit_vpk_w2h_sat(va, vb, vd, 0x2E614800u, 0x6E614800u, false); return true; /* vpkuwus UQXTN */
 		/* DEAD CODE (2026-07-07 audit): these XOs are NOT the real vupk*s* opcodes.
 		 * REMOVED (#202, 2026-07-10): dead cases XO 814/878/942/1006. The REAL vupk{h,l}s{b,h}
 		 * architectural XOs are 526/590/654/718 (ppc-decode.cpp) -- a real vupkhsb decodes to
@@ -19824,11 +20063,11 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 974: /* vupklpx — unpack low 4 pixels (1-5-5-5 expand, 2026-06-07) */
 			emit_vupkpx(vb, vd, true); return true;
 		/* (the bogus case 1038 — not a real pixel XO — was removed; falls to interp.) */
-		/* Horizontal sums: vsum4ubs, vsum4shs, vsum2sws, and vsumsws lower
-		 * natively via NEON with exact sticky VSCR[SAT] (and 64-bit cancellation
-		 * for vsum2sws/vsumsws). vsum4sbs stays on the interpreter. */
-		case 1544: emit_vsum4ubs(va, vb, vd); return true;
-		case 1800: return false; /* vsum4sbs -- interpreter owns sticky VSCR[SAT] */
+		/* Horizontal sums: all 5 forms lower natively via NEON with exact sticky
+		 * VSCR[SAT] (hardware FPSR.QC on vsum4{u,s}bs/vsum4shs/vsum2sws; 64-bit
+		 * GPR accumulation on vsumsws). */
+		case 1544: emit_vsum4bs(va, vb, vd, false); return true; /* vsum4ubs */
+		case 1800: emit_vsum4bs(va, vb, vd, true);  return true; /* vsum4sbs */
 		case 1608: emit_vsum4shs(va, vb, vd); return true;
 		case 1672: emit_vsum2sws(va, vb, vd); return true;
 		case 1928: emit_vsumsws(va, vb, vd); return true;
@@ -19878,7 +20117,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			}
 			ra_vr_commit_or(hD, vd); return true;
 		}
-		case 38: emit_vmsumuhm(va, vb, vc, vd); return true; /* vmsumuhm: unsigned hword pair products + word addend, modulo */
+		case 38: emit_vmsumhm(va, vb, vc, vd, false); return true; /* vmsumuhm: unsigned hword pair products + word addend, modulo */
 		case 44: { /* vsldoi: byte extract from the concatenation vA || vB. */
 			const uint32_t sh = (op >> 6) & 0xFu;
 			int hA = ra_vr_load_or(va, 0);
@@ -19921,9 +20160,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			ra_vr_commit_or(hD, vd);
 			return true;
 		}
+		case 40: emit_vmsumhm(va, vb, vc, vd, true); return true; /* vmsumshm: signed hword pair products + word addend, modulo */
 		case 41: emit_vmsumshs(va, vb, vc, vd); return true; /* vmsumshs */
-		case 36: case 37: case 40:
-			return false; /* interp fallback (remaining vmsum variants) */
+		case 36: case 37:
+			return false; /* interp fallback (remaining byte vmsum variants) */
 		default: return false;
 		}
 	}
@@ -21761,15 +22001,19 @@ static uint32_t mmio_add_sp_imm(int imm) {                     /* ADD sp,sp,#imm
 	return 0x91000000u | ((uint32_t)imm << 10) | (31u << 5) | 31u;
 }
 
-/* NZCV preservation encodings — clang-verified 2026-06-10:
- *   `mrs x9, nzcv`  -> 0xD53B4209 ;  `msr nzcv, x9` -> 0xD51B4209  */
+/* NZCV & FPSR preservation encodings (clang/objdump verified):
+ *   `mrs x9, nzcv` -> 0xD53B4209 ; `msr nzcv, x9` -> 0xD51B4209
+ *   `mrs x9, fpsr` -> 0xD53B4429 ; `msr fpsr, x9` -> 0xD51B4429 */
 #define MMIO_MRS_X9_NZCV  0xD53B4209u
 #define MMIO_MSR_NZCV_X9  0xD51B4209u
+#define MMIO_MRS_X9_FPSR  0xD53B4429u
+#define MMIO_MSR_FPSR_X9  0xD51B4429u
 
-#define MMIO_FRAME_SUB_LEGACY  624 /* 16-multiple; 240 GPR+NZCV + 24*16 Q = 624 (+16 fp/lr = 640) */
-#define MMIO_FRAME_SUB_SLIM    496 /* 16-multiple; 240 GPR+NZCV + 16*16 Q = 496 (+16 fp/lr = 512) */
-#define MMIO_QBASE             240 /* Q region; 8-byte pad at 232 doubles as the NZCV slot */
+#define MMIO_FRAME_SUB_LEGACY  640 /* 16-multiple; 256 GPR+NZCV+FPSR + 24*16 Q = 640 (+16 fp/lr = 656) */
+#define MMIO_FRAME_SUB_SLIM    512 /* 16-multiple; 256 GPR+NZCV+FPSR + 16*16 Q = 512 (+16 fp/lr = 528) */
+#define MMIO_QBASE             256 /* Q region; slots 232 (NZCV) and 240 (FPSR) sit before Q */
 #define MMIO_NZCV_SLOT         232
+#define MMIO_FPSR_SLOT         240
 
 /* #3493 Wave 10 Track 2 (widened for VR RA V24..V31): slim MMIO thunk saving/
  * restoring live FP+VR RA registers q16..q31 (8 STP + 8 LDP, 496 B frame)
@@ -21830,7 +22074,11 @@ static uint32_t *lay_mmio_thunk(void)
 	 * above the dispatcher's frame, so it survives the call. */
 	emit32(MMIO_MRS_X9_NZCV);             /* mrs x9, nzcv */
 	emit32(mmio_str_x_imm(9, MMIO_NZCV_SLOT));
+	emit32(MMIO_MRS_X9_FPSR);             /* mrs x9, fpsr (preserve FPSR.QC) */
+	emit32(mmio_str_x_imm(9, MMIO_FPSR_SLOT));
 	a64_blr(16);                          /* blr x16  = 0xD63F0200 */
+	emit32(mmio_ldr_x_imm(9, MMIO_FPSR_SLOT));
+	emit32(MMIO_MSR_FPSR_X9);             /* msr fpsr, x9 */
 	emit32(mmio_ldr_x_imm(9, MMIO_NZCV_SLOT));
 	emit32(MMIO_MSR_NZCV_X9);             /* msr nzcv, x9 */
 	/* restore — exact mirror of the save (offsets identical) */
@@ -28254,7 +28502,7 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 			def_vr(vd);
 			return true;
 		/* Unary (vB -> vD) */
-		case 330: case 522: case 524: case 586: case 588: case 652:
+		case 266: case 330: case 522: case 524: case 586: case 588: case 652:
 		case 778: case 842: case 846: case 906: case 970: case 974:
 			use_vr(vb);
 			def_vr(vd);
@@ -28262,23 +28510,25 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 		/* Native binary (vA, vB -> vD) */
 		case 0: case 2: case 4: case 6: case 8: case 10: case 12: case 14:
 		case 64: case 66: case 68: case 70: case 72: case 74: case 76: case 78:
-		case 128: case 130: case 132: case 134: case 140:
+		case 128: case 130: case 132: case 134: case 140: case 142:
+		case 198: case 206:
 		case 258: case 260: case 264: case 268: case 270:
-		case 322: case 324: case 328: case 332:
-		case 386: case 388: case 396:
+		case 322: case 324: case 328: case 332: case 334:
+		case 386: case 388: case 396: case 398:
 		case 454: case 462:
-		case 514: case 516: case 518: case 520:
-		case 578: case 580: case 582: case 584:
-		case 642: case 644: case 646:
+		case 512: case 514: case 516: case 518: case 520:
+		case 576: case 578: case 580: case 582: case 584:
+		case 640: case 642: case 644: case 646:
 		case 710:
-		case 770: case 772: case 774: case 776:
+		case 768: case 770: case 772: case 774: case 776:
 		case 832: case 834: case 836: case 838: case 840:
-		case 898: case 900: case 902:
+		case 896: case 898: case 900: case 902:
 		case 1024: case 1026: case 1028: case 1034:
-		case 1088: case 1092: case 1098:
+		case 1088: case 1092: case 1094: case 1098:
 		case 1152: case 1156: case 1158:
 		case 1220: case 1282: case 1284: case 1346: case 1410:
-		case 1544: case 1608: case 1672: case 1856: case 1928:
+		case 1536: case 1544: case 1600: case 1608: case 1664: case 1672:
+		case 1792: case 1800: case 1856: case 1920: case 1928:
 			use_vr(va);
 			use_vr(vb);
 			def_vr(vd);
@@ -28293,7 +28543,7 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 			use_vr(vb);
 			def_vr(vd);
 			return true;
-		case 32: case 33: case 34: case 38: case 41:
+		case 32: case 33: case 34: case 38: case 40: case 41:
 		case 42: case 43: case 46: case 47:
 			use_vr(va);
 			use_vr(vb);
@@ -29603,12 +29853,15 @@ bool ppc_jit_aarch64_compile_body(
 	}
 #endif
 
-	/* #36: Hoist PPCR_VSCR once per block into W15 (RSHADOW_VSCR) when the block
-	 * contains any AltiVec FP op that observes VSCR[NJ]. Runs after chain_entry_start,
-	 * entry poll, pre-body observers, and ra_fp_reset() (and before sl_loop_top) so
-	 * ABI, chained, and self-loop iterations all see fresh VSCR. */
-	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled()) {
+	/* #36: Pre-scan block once to hoist PPCR_VSCR into W15 (RSHADOW_VSCR) for
+	 * AltiVec FP NJ checks and arm hardware FPSR.QC tracking once at block entry
+	 * (pre-header before sl_loop_top so ABI, chained, and self-loop iterations
+	 * all observe fresh VSCR and accumulate FPSR.QC across loop iterations). */
+	const bool want_vscr_hoist = jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled();
+	const bool want_sat_qc = jit_altivec_sat_qc_enabled();
+	if (want_vscr_hoist || want_sat_qc) {
 		bool has_vfp_nj = false;
+		bool has_sat_qc = false;
 		uint32_t scan_pc = pc;
 		for (int s = 0; s < compile_insn_limit; ++s, scan_pc += 4u) {
 			if (s > 0 && jit_chain_break_target(scan_pc)) break;
@@ -29622,10 +29875,12 @@ bool ppc_jit_aarch64_compile_body(
 			const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
 			                     ((uint32_t)sp[2] << 8) | sp[3];
 			if (sop == 0) break;
-			if (ppc_op_uses_vscr_nj(sop)) {
+			if (want_vscr_hoist && !has_vfp_nj && ppc_op_uses_vscr_nj(sop))
 				has_vfp_nj = true;
+			if (want_sat_qc && !has_sat_qc && ppc_op_uses_vscr_sat_qc(sop))
+				has_sat_qc = true;
+			if ((!want_vscr_hoist || has_vfp_nj) && (!want_sat_qc || has_sat_qc))
 				break;
-			}
 			const uint32_t sopc = sop >> 26;
 			if (sopc == 16 || sopc == 17 || sopc == 18 || sopc == 19 || sopc == 3) break;
 			if (sopc == 31) {
@@ -29637,6 +29892,8 @@ bool ppc_jit_aarch64_compile_body(
 			a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 			s_vscr_hoisted = true;
 		}
+		if (has_sat_qc)
+			emit_vscr_sat_qc_arm();
 	}
 
 	uint32_t *sl_loop_top = NULL;
