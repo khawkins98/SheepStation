@@ -3269,8 +3269,13 @@ extern "C" void ns_guest_clock_cpu_checkpoint(void)
 	gclk_checkpoint(gclk_wall_ns());
 }
 
+static std::atomic<bool> g_battery_idle_throttle{false};
+
 extern "C" void ns_guest_clock_nap_sleep(long slice_ns)
 {
+	if (g_battery_idle_throttle.load(std::memory_order_relaxed) &&
+	    slice_ns < 2000000L)
+		slice_ns = 2000000L;
 	const uint64_t a = gclk_wall_ns();
 	struct timespec ts = { 0, slice_ns };
 	nanosleep(&ts, NULL);
@@ -16556,6 +16561,18 @@ static void ns_newworld_restart_pic_reset(void *)
 	nw_pic_vwin_epoch.fetch_add(1, std::memory_order_release);
 }
 
+static std::atomic<uint8_t> g_pmu_backlight_level{100};
+static std::atomic<bool> g_pmu_backlight_on{true};
+static std::atomic<uint64_t> g_pmu_backlight_updates{0};
+
+/* Called under via.base lock on CPU/fault or timer thread: atomic stores only (§2g). */
+static void pmu_backlight_cb(void *, uint8_t level, bool on)
+{
+	g_pmu_backlight_level.store(level, std::memory_order_relaxed);
+	g_pmu_backlight_on.store(on, std::memory_order_relaxed);
+	g_pmu_backlight_updates.fetch_add(1, std::memory_order_relaxed);
+}
+
 static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 {
 	NewWorldCoreConfig bindings = {};
@@ -16582,6 +16599,8 @@ static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 	if (bindings.use_pmu) {
 		HostBatteryRefresh(HostBatteryGlobalStore());
 		bindings.pmu_battery_store = HostBatteryGlobalStore();
+		bindings.pmu_backlight = pmu_backlight_cb;
+		bindings.pmu_backlight_opaque = NULL;
 		bindings.gpio_irq_output = nw_gpio_irq_edge;
 	}
 	if (!newworld_machine.ConfigureCore(bindings)) {
@@ -17777,6 +17796,10 @@ static void mmio_dump_stats_atexit(void)
 		char pmu_stats[512];
 		if (PmuFormatStats(&pmu, pmu_stats, sizeof(pmu_stats)))
 			fprintf(stderr, "[PMU] %s\n", pmu_stats);
+		fprintf(stderr, "[PMU-BACKLIGHT] level=%u on=%u updates=%llu\n",
+		        (unsigned)g_pmu_backlight_level.load(std::memory_order_relaxed),
+		        g_pmu_backlight_on.load(std::memory_order_relaxed) ? 1u : 0u,
+		        (unsigned long long)g_pmu_backlight_updates.load(std::memory_order_relaxed));
 		PmuDumpPacketTrace(stderr);
 	}
 	// Wave-2 W2-3: OpenPIC counters + warning latch + the Q8 first-IACK record
@@ -22511,10 +22534,28 @@ static long tick60_irq_div(void)
 	return s_irq_div;
 }
 
+struct Pmu1HzArgs {
+	const HostBatterySnapshot *snap;
+	bool has_snap;
+	bool resync_rtc;
+};
+
+static bool battery_throttle_env_allow(void)
+{
+	static const bool s_allow = []{
+		const char *e = getenv("NS_BATTERY_THROTTLE");
+		return !(e && strcmp(e, "0") == 0);
+	}();
+	return s_allow;
+}
+
 static void pmu_1hz_via_locked(void *opaque)
 {
-	const HostBatterySnapshot *snap = static_cast<const HostBatterySnapshot *>(opaque);
-	PmuNotifyBatteryChange(&pmu, *snap);
+	const Pmu1HzArgs *args = static_cast<const Pmu1HzArgs *>(opaque);
+	if (args->resync_rtc)
+		PmuResyncRTC(&pmu);
+	if (args->has_snap)
+		PmuNotifyBatteryChange(&pmu, *args->snap);
 	PmuOneSecTick(&pmu);
 }
 
@@ -22526,10 +22567,29 @@ static bool tick60_time_1hz(int *tick_counter_p, bool on_cpu)
 	if (++tick_counter > 60) {
 		tick_counter = 0;
 		if (newworld_machine.use_pmu()) {
+			struct timespec ws = { 0, 0 }, us = { 0, 0 };
+			clock_gettime(CLOCK_REALTIME, &ws);
+#if defined(__APPLE__)
+			clock_gettime(CLOCK_UPTIME_RAW, &us);
+#else
+			clock_gettime(CLOCK_MONOTONIC, &us);
+#endif
+			static int64_t s_prev_wall_s = 0, s_prev_uptime_s = 0;
+			const bool resync_rtc = HostBatteryDetectSleepWakeJump(
+			    s_prev_wall_s, (int64_t)ws.tv_sec,
+			    s_prev_uptime_s, (int64_t)us.tv_sec);
+			s_prev_wall_s = (int64_t)ws.tv_sec;
+			s_prev_uptime_s = (int64_t)us.tv_sec;
+
 			HostBatteryRefresh(HostBatteryGlobalStore());
 			HostBatterySnapshot snap;
-			if (HostBatteryGlobalStore()->Read(&snap))
-				MMIOBusWithRegion(via.base, pmu_1hz_via_locked, &snap);
+			const bool has_snap = HostBatteryGlobalStore()->Read(&snap);
+			g_battery_idle_throttle.store(
+			    has_snap && HostBatteryShouldThrottleIdle(
+			        true, snap, g_time_scale, battery_throttle_env_allow()),
+			    std::memory_order_relaxed);
+			Pmu1HzArgs args = { &snap, has_snap, resync_rtc };
+			MMIOBusWithRegion(via.base, pmu_1hz_via_locked, &args);
 		}
 		const uint32 mac_time = MachineProfileIsNewWorld()
 		                      ? (newworld_machine.use_pmu()

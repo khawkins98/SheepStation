@@ -109,6 +109,29 @@ int main()
 	CHECK(store.Read(&r2) && r2.telemetry_available && r2.charge_percent == 33);
 	unsetenv("NS_BATTERY_TEST_STATE");
 
+	/* Idle-throttle gating policy */
+	HostBatterySnapshot unplug_snap;
+	CHECK(HostBatteryParseKeyValueText("available=1,present=1,ac=0,percent=50", &unplug_snap));
+	CHECK(HostBatteryShouldThrottleIdle(true, unplug_snap, 1u, true) == true);
+	CHECK(HostBatteryShouldThrottleIdle(false, unplug_snap, 1u, true) == false);  /* desktop */
+	CHECK(HostBatteryShouldThrottleIdle(true, unplug_snap, 2u, true) == false);   /* timescale>1 */
+	CHECK(HostBatteryShouldThrottleIdle(true, unplug_snap, 1u, false) == false);  /* env=0 */
+
+	HostBatterySnapshot ac_snap;
+	CHECK(HostBatteryParseKeyValueText("available=1,present=1,ac=1,percent=50", &ac_snap));
+	CHECK(HostBatteryShouldThrottleIdle(true, ac_snap, 1u, true) == false);       /* on AC */
+
+	HostBatterySnapshot unavail_snap;
+	HostBatteryInitUnavailable(&unavail_snap);
+	CHECK(HostBatteryShouldThrottleIdle(true, unavail_snap, 1u, true) == false);  /* unavailable */
+
+	/* Sleep/wake jump detection */
+	CHECK(HostBatteryDetectSleepWakeJump(0, 1000, 0, 10) == false);                /* initial baseline */
+	CHECK(HostBatteryDetectSleepWakeJump(1000, 1001, 50, 51) == false);            /* normal 1s tick */
+	CHECK(HostBatteryDetectSleepWakeJump(1000, 1003, 50, 53) == false);            /* <=5s jitter */
+	CHECK(HostBatteryDetectSleepWakeJump(1000, 1030, 50, 51) == true);             /* 29s host sleep */
+	CHECK(HostBatteryDetectSleepWakeJump(1000, 990, 50, 51) == true);              /* backward clock step */
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

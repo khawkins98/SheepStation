@@ -347,6 +347,9 @@ int main()
 	rlen = 0;
 	pmu_xfer(&p, PMU_BACKLIGHT_BRIGHT, &br, 1, false, rsp, &rlen, false);
 	CHECK(bl.calls == 1 && bl.level == 64u && bl.on == true);
+	rlen = 1;
+	pmu_xfer(&p, PMU_GET_BACKLIGHT, NULL, 0, false, rsp, &rlen, false);
+	CHECK(rsp[0] == 64u);
 	uint8_t pwr_off = PMU_POW_BACKLIGHT;
 	rlen = 0;
 	pmu_xfer(&p, PMU_POWER_CTRL, &pwr_off, 1, false, rsp, &rlen, false);

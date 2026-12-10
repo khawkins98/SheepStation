@@ -78,6 +78,19 @@ extern void HostBatteryQueryHost(HostBatterySnapshot *out);
 /* Refresh `store` from HostBatteryQueryHost(). Returns true iff state changed. */
 extern bool HostBatteryRefresh(HostBatteryStore *store);
 
+/* True iff unplugged idle CPU nap throttling should apply (laptop form factor,
+ * env allowed, time_scale <= 1, valid present battery, and AC unplugged). */
+extern bool HostBatteryShouldThrottleIdle(bool is_laptop,
+                                          const HostBatterySnapshot &snap,
+                                          uint32_t time_scale,
+                                          bool env_allow);
+
+/* True iff wall clock or sleep gap jumped > 5s relative to monotonic uptime. */
+extern bool HostBatteryDetectSleepWakeJump(int64_t prev_wall_s,
+                                           int64_t now_wall_s,
+                                           int64_t prev_uptime_s,
+                                           int64_t now_uptime_s);
+
 /* Global runtime store shared with NewWorldMachine / dev_pmu. */
 extern HostBatteryStore *HostBatteryGlobalStore(void);
 

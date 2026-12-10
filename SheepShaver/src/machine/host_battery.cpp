@@ -509,6 +509,30 @@ bool HostBatteryRefresh(HostBatteryStore *store)
 	return store->Publish(next);
 }
 
+bool HostBatteryShouldThrottleIdle(bool is_laptop,
+                                   const HostBatterySnapshot &snap,
+                                   uint32_t time_scale,
+                                   bool env_allow)
+{
+	return is_laptop && env_allow && time_scale <= 1u &&
+	       snap.telemetry_available && snap.battery_present && !snap.ac_connected;
+}
+
+bool HostBatteryDetectSleepWakeJump(int64_t prev_wall_s,
+                                    int64_t now_wall_s,
+                                    int64_t prev_uptime_s,
+                                    int64_t now_uptime_s)
+{
+	if (prev_wall_s <= 0)
+		return false;
+	const int64_t wall_delta = now_wall_s - prev_wall_s;
+	const int64_t up_delta = now_uptime_s - prev_uptime_s;
+	if (wall_delta > 5)
+		return true;
+	const int64_t diff = wall_delta - up_delta;
+	return diff > 5 || diff < -5;
+}
+
 HostBatteryStore *HostBatteryGlobalStore(void)
 {
 	static HostBatteryStore g_store;
