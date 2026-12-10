@@ -30,6 +30,22 @@ from a third party was built or run.
   zenwheel fork (§9).
 - **Smaller wording fixes** throughout.
 
+**Corrections after a second, deeper audit (2026-12-10):**
+
+- **§1.2 demoted to P2.** The default clamp clock already runs the bounded 10 ms re-check, so a lost
+  wake-up costs at most about 10 ms. The port is kept for the `TimerExit` join and a suspected
+  semaphore-abort hazard.
+- **§1.1 worst cases and rate.** It can stall HLE audio permanently, and a lost timer bit is the
+  likelier cause of overdue Time Manager tasks. The rate is now estimated. `NS_VIRT_EVENTS` is a
+  weak A/B arm only; a compare-and-swap retry counter is both the fix and the measurement.
+- **§1.3 rescoped.** `HParamBlockRec` is 122 bytes, so the get-side overrun is narrow. New: a
+  set-side write of caller bytes 84–99 into host Finder info. The NavChooseFolder crash is tied to
+  the name write-back.
+- **§6.1 corrected.** Falling back does not fix fog, because the CPU renderer is fogless too. The
+  first step is now a pixel test against a reference.
+- **§5.3 commit fixed.** The rcarmo commit is `14f0965710`, not `ba4a541f7a`. PocketShaver has no
+  open PRs.
+
 **Claim labels.** **VERIFIED** means the commit or code was read. **SUSPECTED** means inferred and
 not measured. A guest-visible effect on Mac OS 9.2.2 is SUSPECTED unless stated otherwise. These are
 ideas and leads, not ports. Each one goes through the
@@ -46,12 +62,12 @@ Credit goes in the code comment where a technique is used, not only in the PR (s
 
 | # | Idea | Pri | Source / credit | SheepStation today |
 |---|---|---|---|---|
-| [1.1](#11-arm64-spin_lock-is-a-no-op-so-interruptflags-updates-are-not-atomic) | `spin_lock` is a no-op on arm64, so `InterruptFlags` updates are not atomic | **P1** | e-z-g | **Bug present** (VERIFIED, preprocessor-probed) |
-| [1.2](#12-mach-timer-thread-loses-wake-ups) | Mach timer thread loses wake-ups, so Time Manager tasks go overdue | **P1** | invariablyafk; asvitkine | **Bug present** (VERIFIED) |
-| [1.3](#13-extfs-writes-past-the-80-byte-hfileparam-and-lacks-os-9-fsm-selectors) | ExtFS writes past the 80-byte `HFileParam` and lacks two Mac OS 9 FSM selectors | **P1** | asvitkine | **Bug present** (VERIFIED) |
+| [1.1](#11-arm64-spin_lock-is-a-no-op-so-interruptflags-updates-are-not-atomic) | `spin_lock` is a no-op on arm64, so `InterruptFlags` updates are not atomic (lost audio/timer interrupts) | **P1** | e-z-g | **Bug present** (VERIFIED, preprocessor-probed); rate unmeasured |
+| [1.2](#12-mach-timer-thread-loses-wake-ups) | Mach timer thread loses wake-ups | P2 (corrected) | invariablyafk; asvitkine | Present, but the default clamp clock bounds it to about 10 ms (VERIFIED) |
+| [1.3](#13-extfs-writes-past-the-80-byte-hfileparam-and-lacks-os-9-fsm-selectors) | ExtFS: `PBHSetFInfo` writes caller bytes into host Finder info, input names are overwritten, a narrow 80-byte overrun, two missing FSM selectors | **P1** | asvitkine | **Bug present** (VERIFIED) |
 | [1.4](#14-p3-styled-clipboard-already-guarded) | Malformed `styl` data: keep the valid runs' styling | P3 (corrected) | Pit Förster (LoetLuemmel) | Already guarded; we drop all styling instead of crashing |
 | [1.5](#15-openpic-loses-edge-irqs-masked-by-ctpr) | OpenPIC loses edge IRQs masked by CTPR (QEMU fix) | P1, measure first | Kirill A. Korinsky (QEMU) | Old oracle behaviour, copied on purpose |
-| [6.1](#61-fog-and-the-pm4-envelope-scenario-inventory) | Fogged draws may be drawn by Metal *without* fog; scenario inventory | P1, measure first | Sierra Burkhart, Cronocide, RandoOnSteam, asvitkine | Fog never read (VERIFIED); pixels unmeasured |
+| [6.1](#61-fog-and-the-pm4-envelope-scenario-inventory) | Fogged draws render without fog on both Metal and CPU paths; per-vertex fog is dropped; scenario inventory | P1, measure first | Sierra Burkhart, Cronocide, RandoOnSteam, asvitkine | `TEX_CNTL` bit 7 never read (VERIFIED); frequency unmeasured |
 | [2.1](#21-slirp-sends-protocol-0-segments-while-a-connect-is-pending) | slirp sends protocol-0, zero-address segments while a connect is pending | P2 | invariablyafk | Present (VERIFIED) |
 | [2.2](#22-re-read-host-dns-after-network-changes) | Re-read the host DNS server after network changes | P2 | Benjamin Herrenschmidt (Snow) | Missing |
 | [2.3](#23-nat-policy-lan-https-and-host-loopback) | NAT policy: keep LAN HTTPS out of SheepSSL; make host-loopback access deliberate | P2 | Benjamin Herrenschmidt (Snow) | Always on (VERIFIED) |
@@ -96,13 +112,29 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
     are plain read-modify-writes.
   - Apart from a boot-generation reset (`__atomic_store_n` at `main_unix.cpp:16837`), they are the
     only writers of `InterruptFlags`. Host threads set bits (the 60 Hz VIA tick, the Time Manager,
-    audio, ether, serial). The CPU thread clears them (`ClearInterruptFlag`, called from
-    `emul_op.cpp`).
+    audio, ether, serial and ADB in `shared/adb.cpp`). The CPU thread clears them
+    (`ClearInterruptFlag`, called from OP_IRQ in `emul_op.cpp`).
   - Two kinds of race result. A set racing a clear can drop a pending bit or revive one that was just
     cleared. Two host threads setting bits at the same time can also lose one of them.
-  - **There is a ready A/B lever:** the opt-in `NS_VIRT_EVENTS=cpu` mode (`main_unix.cpp` around
-    23956) queues off-thread `SetInterruptFlag` calls and applies them on the CPU thread, which removes
-    the race without the fix.
+  - **Worst consequences (SUSPECTED, from the code paths):**
+    - **Audio:** `shared/SDL/audio_sdl3.cpp:942-945` sets `INTFLAG_AUDIO` and then blocks in an
+      *untimed* `SDL_WaitSemaphore(audio_irq_done_sem)`. A lost set stalls the HLE audio stream for
+      good, whenever that stream has sources.
+    - **Time Manager:** under `PRECISE_TIMING`, `TimerInterrupt` runs only from OP_IRQ's TIMER bit
+      (`emul_op.cpp:3509-3510`), and `timer_func` has already reset `wakeup_time` to the maximum. A
+      lost `INTFLAG_TIMER` therefore leaves tasks overdue until the next PrimeTime/InsTime. On the
+      product path this is a more likely cause of overdue Time Manager tasks than §1.2, which the
+      default clock bounds to about 10 ms.
+    - A lost VIA bit only drops one tick, and a lost bit that is already pending changes nothing.
+  - **How often (ESTIMATE, unmeasured):** each update is load, OR, then store. The cache line moves
+    between cores, so the window is roughly 10–100 ns, and P ≈ 2·window·sets/s·clears/s.
+    - At an idle Finder (about 100/s each way), that is one overlap every ~10 minutes.
+    - Under audio or network load (about 2,000/s each way), it is up to about one a second.
+    - Most overlaps are harmless.
+  - **Weak A/B arm only:** the opt-in `NS_VIRT_EVENTS=cpu` mode (off by default, part of the
+    `NS_TIME_MODE=deterministic` preset; `main_unix.cpp:24403-24416`) queues off-thread
+    `SetInterruptFlag` calls and applies them on the CPU thread. That removes the race, but it also
+    changes when events are delivered, so an A/B confounds timing with atomicity.
   - `spcflags` itself is `std::atomic` and not affected. But #717's argument that its relaxed readers
     are correct relied on interrupt payloads being locked. Re-check that argument once `InterruptFlags`
     is really atomic (SUSPECTED still fine).
@@ -114,11 +146,14 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
 - **Class:** technique (simpler to write locally). **Tier:** 2. Credit e-z-g for finding it.
 - **First step:** a red-first host test. Four threads each run 10⁷ `atomic_or(bit_i)`/`atomic_and(~bit_i)`
   pairs on disjoint bits of one word, and each checks that its own bit is still set after each `or`.
-  The fix: reimplement the three functions with `__atomic_fetch_{or,and,add}`, and add an aarch64
-  `testandset` plus a release-store unlock so any future `spin_lock` user is real. Consider a
-  `static_assert` or configure check so the no-op cannot silently come back. Gates: `make test-jit`
-  and a 9.2.2 e2e run. To test whether 9.2.2 actually hits the race, compare a soak with
-  `NS_VIRT_EVENTS=cpu` against one without it.
+  The fix, which also measures: reimplement `atomic_or`/`atomic_and` as `__atomic_compare_exchange`
+  loops that count retries in a relaxed counter printed at exit. Each retry is a race the old code
+  would have lost, so one 9.2.2 soak with audio playing and a slirp download gives the real rate.
+  Use `__atomic_fetch_add` for `atomic_add`. Add an aarch64 `testandset` plus a release-store unlock
+  so any future `spin_lock` user is real, and consider a `static_assert` or configure check so the
+  no-op cannot silently come back.
+- **Effort:** S. **Risk:** low; ordering only gets stronger. **Gates:** `make test-jit` and a 9.2.2
+  e2e run. **Tracker:** no existing issue in either repo.
 
 ### 1.2 Mach timer thread loses wake-ups
 
@@ -145,14 +180,33 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
   - `PRECISE_TIMING_MACH` is on for macOS (`Unix/sysdeps.h:435`).
   - On NewWorld, `NS_NW_TM_TRAPS` routes Mac OS 9.2.2 Time Manager calls here by default.
   - `TimerExit` never joins the thread.
-  - Our #1981 paced-clock branch narrows the window only while `NS_GUEST_CLOCK=cpu` is active.
+  - **The race is bounded on the default clock (corrected, VERIFIED).**
+    - An unset `NS_GUEST_CLOCK` resolves to clamp (`main_unix.cpp:3461-3466`; the #1938 default
+      flip).
+    - Clamp arms `TimerConfigurePacedClock` (`main_unix.cpp:3529`), so `TimerPacedClockActive()` is
+      true and `timer_func` takes the #1981 bounded relative re-check sleep of at most 10 ms
+      (`timer.cpp:649-669`), not the absolute `clock_sleep`.
+    - `NS_TIME_MODE=deterministic` also installs a paced clock, through `NS_VIRT_CLOCK=icount`.
+    - Only `NS_GUEST_CLOCK=host`, or a determinism switch without `NS_VIRT_CLOCK`, runs the
+      absolute sleep.
+    - So on the product path, a lost wake-up costs at most about 10 ms of lateness. The upstream
+      freeze does not transfer. Overdue Time Manager tasks on the product path are more likely a
+      lost `INTFLAG_TIMER` from §1.1.
+  - **Still worth porting:** the missing `TimerExit` join, and a SUSPECTED hazard (from Mach
+    semantics): a `thread_abort` landing while the timer thread waits in `semaphore_wait`
+    (`timer.cpp:665`, return value ignored) would enter the critical section without the semaphore,
+    and the following `semaphore_signal` would inflate its count. The condition-variable port
+    removes both problems.
+- **Priority:** P2 (corrected from P1). **Effort:** S–M. **Risk:** low to medium; the timer thread
+  carries every host Time Manager task. **Related:** #1938 and #1981 (closed; they own the paced
+  clock).
 - **Class:** already upstream, direct. **Tier:** 3, a small port that cites both SHAs. It must keep the
   #1981 bounded relative sleep and move it onto the same `cond_timedwait`; keeping `thread_abort` for
   that branch keeps the race.
-- **First step:** a host fixture that links `timer.cpp` with stubbed interrupt hooks. It calls
-  `PrimeTime` every 2 ms while the thread sleeps on a far deadline, and asserts that no task fires
-  more than 50 ms late. Then run a 9.2.2 Open Transport download over slirp and watch for overdue
-  `tmTask` entries before and after the change. Also add a teardown/join gate for `TimerExit`.
+- **First step:** a host fixture that links `timer.cpp` with stubbed interrupt hooks and with the
+  paced-clock hook installed, as on the product path. It calls `PrimeTime` every 2 ms while the thread
+  sleeps on a far deadline and records the lateness histogram: expect at most 10 ms today and about
+  0 after the port. Also add a teardown/join gate for `TimerExit`.
 
 ### 1.3 ExtFS writes past the 80-byte `HFileParam` and lacks OS 9 FSM selectors
 
@@ -163,18 +217,38 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
   [`32b0e8757a`](https://github.com/cebix/macemu/commit/32b0e8757a) (PR
   [#298](https://github.com/cebix/macemu/pull/298)), dated 2026-11-14.
 - **What we have:** VERIFIED in `shared/extfs.cpp`.
-  - **The overrun:** when `hfs` is set, `fs_get_file_info` writes `ioFlXFndrInfo`,
-    `ioFlBkDat`/`ioFlParID` and `ioFlClpSiz`, which together cover offsets 80–107, into what may be
-    an 80-byte `HFileParam`. Upstream fixed this by deleting the `hfs` branch. Our own #1958
-    page-safety table, `extfs_hfs_pb_extent`, explicitly admits `ioFlClpSiz+4`, so the overrun is
-    mapped rather than prevented.
+  - **Scope of the get-side overrun (corrected):** when `hfs` is set, `fs_get_file_info` writes
+    `ioFlXFndrInfo`, `ioFlBkDat`/`ioFlParID` and `ioFlClpSiz` (offsets 80–107). `HFileParam` ends at
+    80.
+    - The common `HParamBlockRec` is 122 bytes (`HVolumeParam` ends at `ioVFndrInfo` 90 + 32) and
+      `CInfoPBRec` is 108, so those callers are not overrun.
+    - Only callers that pass a bare 80-byte `HFileParam` or `ParamBlockRec` with the HFS bit set are
+      overrun. No such 9.2.2 caller has been identified.
+    - Upstream fixed this by deleting the `hfs` branch.
+    - Our own #1958 page-safety table, `extfs_hfs_pb_extent`, explicitly admits `ioFlClpSiz+4`, so
+      the overrun is mapped rather than prevented.
+  - **Set side: caller bytes reach host Finder info (new, SUSPECTED effect).**
+    - With `hfs` set, `fs_set_file_info` passes `pb+ioFlXFndrInfo` (offset 84) to `set_finfo`
+      (`extfs.cpp:1895-1897`).
+    - `set_finfo` then writes those 16 bytes to the host FinderInfo xattr and the native extended
+      flags (`extfs_macosx.cpp:514-538`).
+    - `HFileParam` has no extended Finder info, so every `PBHSetFInfo`/`FSpSetFInfo` on `/Unix`
+      persists whatever sits at bytes 84–99 of the caller's block (union tail or stack residue).
+      This happens even with a correctly sized 122-byte block.
+    - That routing assumes the File Manager hands FSp calls to the external FS with the HFS bit
+      set, which is standard but unmeasured here.
   - **A second overrun in the same commit:** non-HFS `PBGetVol` passes a 50-byte `IOParam` straight
     to `UTGetDefaultVol`, which writes `ioWDDirID` past its end (`fs_get_vol`, `extfs.cpp:1709-1720`).
   - **`GetVolParms`** writes a whole field when `actual > offset`, so `ioReqCount = 1` writes 2 bytes,
     and a NULL `ioBuffer` is not rejected (`extfs.cpp:1699-1704`).
   - **Already fixed here:** the 16-bit `vRefNum` read in `fs_volume_mount` (`extfs.cpp:1578`). Do not
     re-port it.
-  - **Name write-back:** `ioNamePtr` is written back unconditionally, not only when indexing.
+  - **Name write-back:** `ioNamePtr` is written back unconditionally, not only when indexing, in both
+    `fs_get_file_info` and `fs_get_cat_info` (`extfs.cpp:1968`). With `ioFDirIndex ≤ 0` the name is
+    the caller's *input*, so a partial pathname or a constant name buffer is overwritten with the
+    leaf name. Upstream's message ties this to the crash: "avoid clobbering input ioNamePtr when
+    ioFDirIndex <= 0 (fixes NavigationLib / NavChooseFolder crashes)". For GetCatInfo, check
+    *Inside Macintosh: Files* for which indexes return a name before changing it.
   - **Error mapping:** `errno2oserr` still has `case 0: return noErr`.
   - **Missing dispatch:** there is none for `kFSMOpenDF`/`kFSMMakeFSSpec`, although the enum values
     exist.
@@ -182,13 +256,22 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
     deleted paths keep stale CNIDs.
   - **macOS resource-fork open:** `shared/MacOSX/extfs_macosx.cpp` calls `open(..., O_CREAT)` with
     no mode argument and compares `flag == O_RDWR` instead of masking with `O_ACCMODE`.
-- **Why it matters:** NavigationLib (`NavChooseFolder`) crashed upstream. Our own guest-tools launcher
-  uses `FSMakeFSSpec`/`FSpOpenDF` and links NavigationLib.
+- **Why it matters:** NavigationLib (`NavChooseFolder`) crashed upstream, most likely from the name
+  write-back. The set-side write persists bad metadata on host files. Our own guest-tools launcher
+  uses `FSMakeFSSpec`/`FSpOpenDF` and links NavigationLib, and `guest-file-mapping-probe` run from a
+  `/Unix` folder is a ready guest journey for the two missing selectors.
+- **Priority:** P1 for the set side and the name write-back; P2 for the get-side overrun and the
+  selectors. **Effort:** S for the bounded fixes, M with the selectors and guest journeys.
+  **Risk:** medium; the Finder relies on GetCatInfo names, so gate with the extfs fixture and
+  `tools/test_hle_guest_span.py`. **Related:** #1958 (closed, page-safety table) and #3735 (open,
+  live mounts and native metadata).
 - **Class:** direct. Adapt it to the #1958/#2871 page-safe accessors. **Tier:** 3 for the bounded fixes,
   with *Inside Macintosh* parameter-block sizes as the Tier 2 contract.
-- **First step:** in `SheepShaver/tools/extfs-metadata-fixture`, call PBHGetFInfo with an 80-byte
-  block followed by canaries, and assert that bytes 80–107 are unchanged. Add a second case where
-  `ioFDirIndex=0` must not write `ioNamePtr`. Fix `extfs_hfs_pb_extent` and its span gate in the same
+- **First step:** add three cases in `SheepShaver/tools/extfs-metadata-fixture`:
+  1. PBHSetFInfo with canary `0xA5` at bytes 84–99. Assert that the host FinderInfo bytes 16–31 are
+     unchanged.
+  2. PBHGetFInfo with `ioFDirIndex=0`. Assert that it does not write `ioNamePtr`.
+  3. PBHGetFInfo with an 80-byte block followed by canaries. Assert that bytes 80–107 are unchanged. Fix `extfs_hfs_pb_extent` and its span gate in the same
   change. Then add guest journeys for `FSpOpenDF`/`FSMakeFSSpec` on `/Unix`.
 
 ### 1.4 (P3) Styled clipboard: already guarded
@@ -271,6 +354,7 @@ the commit message and expect styled output for the valid runs.
 - **First step:** decide the intended outcome and add a `sheepssl_test.cpp` route-decision case for
   `192.168.1.1:443`. For (b), first document the exposure in the user networking docs, then consider a
   pref. Changing it could break Guest Tools flows that rely on `10.0.2.2`.
+- **Effort:** S for the docs and route test, M for a pref. **Related:** #3757 (SheepSSL on by default, closed).
 
 ### 2.4 (P3) etherhelper deadlock
 
@@ -314,6 +398,7 @@ is SUSPECTED not to.
 Play the alert sound and one streaming app, and compare `[AUDIO-AWACS-REFILL] completion_calls`
 against a normal run. A zero there is the red witness for a timer-paced null sink. Build #3630's
 Stage 2 `dev_awacs` + DBDMA around that drain clock. **Tier:** 1–2.
+**Effort:** S to measure, M for a null sink. **Risk:** medium (audio pacing). **Related:** #3630 (open), #888, and #2328 (closed; a sound-on hang with a different cause).
 
 ### 3.2 Working `.AppleSoundInput`
 
@@ -333,6 +418,7 @@ Stage 2 `dev_awacs` + DBDMA around that drain clock. **Tier:** 1–2.
 - **First step:** decide macOS microphone permission (TCC) and the Tauri entitlement first. Then a
   red-first 9.2.2 e2e: record 2 s in SimpleSound from a fake capture source and check that the length
   is above zero.
+- **Effort:** L (TCC permission, entitlement, driver). **Risk:** medium. **Related:** #3630 (open). P3 in practice until there is demand.
 
 ### 3.3 (P3) SDL disk-audio timing
 
@@ -356,6 +442,7 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 - **Tier:** 3 for the single helper, or reimplement.
 - **First step:** sparse 2.5 GiB and 4.5 GiB fixtures. Assert that `ioFlLgLen`/`ioFlPyLen` stay at or
   below `0x7fffffff` and that open and GetEOF agree.
+- **Effort:** S (four sites: `extfs.cpp` 1860, 2021, 2146, 2285). **Risk:** low. **Related:** #3735.
 
 ### 4.2 Unique Mac names and folder-scale lookups
 
@@ -376,6 +463,7 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 - **First step:** an offline red test next to `extfs_unit62_state_test.cpp`: two 40-character names
   with a common 31-byte prefix, plus `café` and its decomposed form. Then time a 10,000-file
   enumeration as the baseline before #3735 adds more roots.
+- **Effort:** M. **Risk:** medium (CNID stability for names the Finder already holds). **Related:** fold into #3735.
 
 ### 4.3 (P3) ExtFS items
 
@@ -431,11 +519,13 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 
 ### 5.3 (P3) CPU items
 
-- **`addeo`/`subfeo` and other OE carry forms inline:** rcarmo (Rui Carmo) compiles 648 and 650
-  natively at
-  [`ba4a541f7a`](https://github.com/rcarmo/macemu-jit/commit/ba4a541f7afb554069e7401841a48bbbf71004b2);
-  we leave 648/650/746/744/714/712 and `divwo` to the interpreter. Do this only if
-  `NS_JIT_COMPILE_CENSUS` shows them in hot blocks.
+- **`addeo`/`subfeo` and other OE carry forms inline:** rcarmo (Rui Carmo) compiles 648 `subfeo`,
+  650 `addeo` and 1003 `divwo` inline (ADCS plus the V flag for OV) in
+  [`14f0965710`](https://github.com/rcarmo/macemu-jit/commit/14f0965710bc) "SheepShaver: compile
+  remaining OE trap blockers" (2026-06-17). An earlier draft cited `ba4a541f7a`, which is an
+  unrelated BasiliskII commit. Our JIT compiles only 520/522/552/616/778 and 747. We leave
+  648/650/746/744/714/712 and `divwo` to the interpreter (VERIFIED). Do this only if
+  `NS_JIT_COMPILE_CENSUS` shows them in hot blocks. **Effort:** S each. **Risk:** low (XER.OV/SO).
 - **Unicorn as an in-process oracle:** Andy Vandijck, rcarmo PR
   [#2](https://github.com/rcarmo/macemu-jit/pull/2) (also in the `vampirecat35/macemu-jit` fork). It
   is a backend swap, not a lockstep comparator, and QEMU already covers the oracle role. Revisit only
@@ -455,11 +545,28 @@ supported ones, on blend state outside the supported set, on draws with both Z t
 and on `PRIM_TEX_CNTL` bit 14. A *batch* whose members differ in any context word, `FOG_COLOR`
 included, also falls back. That is the only fog-related test (`test_ati_pm4_metal.mm:341`).
 
-**Fog is never read on a single draw (VERIFIED: `ati_pm4_metal.mm` has no fog references, and the
-unsupported-state mask checks only depth, texture, blend and perspective bits).** So a fog-enabled
-draw is probably *handled* by Metal and drawn without fog. That would be wrong pixels, not a
-fallback (SUSPECTED), which makes this a correctness question for the shipped route, not only a
-coverage gap.
+**Fog is never read (VERIFIED).**
+
+- **The enable bit.** It is `TEX_CNTL_C` bit 7, `R128_FOG_ENABLE` in the Linux/XFree86 `r128`
+  headers. Our code follows the same layout for bits 0/1 (Z), 4 (TEX_EN), 9 (alpha blend) and 10
+  (alpha test). The bit is unconfirmed against ATI's own documentation.
+- **What reads it.** No code reads `0x80`. `FOG_COLOR` (context slot 11) is copied only for batch
+  homogeneity. The fog table registers (`FOG_3D_TABLE_*`, `FOG_TABLE_INDEX/DATA` in `r128`) are not
+  modelled.
+- **What a fogged draw does today.**
+  - A table-fog draw that uses an admitted vertex format (0x85 or 0x87) is rendered **without fog**.
+    `AtiPM4HostUnsupportedStateMask` (`ati_pm4_host_renderer.cpp`) and the Metal preflight check
+    only the depth, texture, blend and perspective bits.
+  - A per-vertex-fog draw, whose format carries the `r128` fog factor (VC bit 0x20), fails the
+    vertex-format check and is **dropped**. It is counted in the reject ledger as `VC_FORMAT`.
+- **Falling back does not help.** Metal falls back to the CPU emulated-engine renderer
+  (`ati_pm4_prim32_cpu` in `main_unix.cpp`), which also ignores fog.
+- **The comparison is blind.** For the same reason, the Metal-vs-CPU comparison
+  (`ati_pm4_host_compare_*`) counts a fogless draw as a match.
+- **Other ignored bits.** The same silent pass applies to every other unmodelled `TEX_CNTL` bit:
+  stencil (3), specular (11) and chroma key (12). An ignored chroma key would be more visible than
+  missing fog.
+- **Measured lane.** Every measured Deus Ex `TEX_CNTL` word in our tests has bit 7 clear.
 
 The HLE forks are the best available inventory of which games exercise which states. Our route runs
 ATI's own guest RAVE/GL driver, so in every gate the **expected pixels come from the guest's own
@@ -484,13 +591,21 @@ software rendering** of the same draw, never from an HLE's interpretation (Tier 
 
 **First step:**
 
-1. Find which Rage128 context bit enables fog. Linux `r128_reg.h` has `R128_FOG_ENABLE (1<<7)` in
-   `TEX_CNTL`, but confirm it against our register layout.
-2. Count fog-enabled draws in a Bugdom, Myth II and Deus Ex PM4 trace.
-3. Add a red `test_ati_pm4_metal.mm` case using fog words captured from the trace. A fogged draw must
-   either fall back or match the guest's software-rendered pixels.
+1. Build a pixel test against a reference. Take a fogged draw captured from a Bugdom or Myth II PM4
+   trace, render it, and compare the output with the guest's own software rendering of the scene
+   (software RAVE) or with a reference image. **Metal-vs-CPU agreement is not a reference**, because
+   both renderers are fogless.
+2. Add a default-off census counter for each unmodelled `TEX_CNTL` bit (7, 3, 11 and 12) at the
+   top of `ati_pm4_prim32`, and print the first `VC_FORMAT` reject exemplar. Run it once in Bugdom,
+   Myth II and Deus Ex. No existing counter sees fog: `FALLBACK_STATE` reads zero because fog never
+   causes a fallback.
+3. Do not add bit 7 to the fallback mask until fog is implemented. Rejecting drops the draw, which
+   usually looks worse than drawing it unfogged.
 
-Counting `FALLBACK_STATE` would find zero, because fog never causes a fallback today. Open question: how ATI's driver programs Rage128 fog for mode 4 with
+**Effort:** S for the counter; M–L for fog itself, because the table registers are unmodelled.
+**Related:** #888 (closed, host 3D path) and #2852 (the `TEX_CACHE_SPLIT` admission).
+
+Open question: how ATI's driver programs Rage128 fog for mode 4 with
 density = yon. Cronocide's ramp is a fitted guess, so this needs a real-hardware or QEMU-plus-ATI
 trace.
 
@@ -505,6 +620,7 @@ trace.
 - **First step:** record the `NS_IDLE_STAT=1` histogram and the fps during Deus Ex gameplay. Build a
   capped arm only if 3D spends more than 10 % of wall time in idle sleeps of 8 ms or more. The
   ownership signal would be "Rage128 3D submissions in the last N ms", not an HLE context.
+- **Effort:** S to measure, M for the capped arm. **Risk:** medium (host CPU while idle). **Related:** #888.
 
 ### 6.3 (P3) Graphics-adjacent
 

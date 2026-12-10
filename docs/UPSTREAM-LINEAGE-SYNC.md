@@ -244,7 +244,7 @@ primary licence texts, not legal advice.
 | `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Four pickup candidates; see the register. Minor items (`ZapPRAM` `vmdir`, slirp `-std=gnu99`) are classified there. |
 | `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
 
-The ranked candidates (P1: three confirmed bugs plus two measure-first leads; P2: seventeen) are
+The ranked candidates (P1: two confirmed bugs, the arm64 lock and the ExtFS overruns, plus measure-first leads; the Mach timer bug is P2 because the default clamp clock bounds its sleep to 10 ms) are
 in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). No issues have been opened for
 them yet. Per step 13 of the procedure, open one per accepted candidate.
 
