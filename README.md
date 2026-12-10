@@ -49,26 +49,28 @@ under UTM):
 
 | Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
 |---|---:|---:|---:|
-| **AltiVec Fractal Carbon 1.3** (G4 vector) | **2.2 s** (`6,090 MFlops`) | 34.8 s (`388 MFlops`) | **~15.8× faster** |
-| **CINEBENCH 2003 3D render** (1 CPU) | **148.0 s** (`184 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~3.2× faster** |
-| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **3.7–4.4 s** | 11.3–11.7 s | **~2.7× faster** |
+| **AltiVec Fractal Carbon 1.3** (G4 vector) | **1.0 s** (`13,064 MFlops`) | 34.8 s (`388 MFlops`) | **~34× faster** |
+| **CINEBENCH 2003 3D render** (1 CPU) | **88.1 s** (`316 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~5.4× faster** (`5.6×` score) |
+| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **2.13 s CPU** (`4.1–4.3 s` wall) | 11.3–11.7 s | **~2.7× faster** |
+| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.15 s** (`1.72 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.34× faster** (`2.94×` less CPU) |
 | **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
-| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **14.2–14.5 s** | 30.2–31.0 s | **~2.15× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.52 s** | 5.03 s | **2.00× faster** |
+| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
 
-For period context, single-CPU CINEBENCH 2003 (`184 CB-CPU`) and AltiVec Fractal Carbon
-(`6,090 MFlops`) outpace every real single-CPU Power Mac G4 ever shipped (`120 CB-CPU` 1-CPU /
-`220–224 CB-CPU` dual-CPU on a Dual 1.25 GHz Power Mac G4 MDD; `1,500 MFlops` on a G4/450), and
-cold startup (`14.3 s` on the 2 GB clean disk, `12.7 s` on the Photoshop disk) is ~3× faster than a
-real Dual 1.0 GHz MDD G4 (`43–47 s`). On classic Mac suites, SheepStation leads all four 800×600
-MacBench 5.0 tests: Processor (`8,345–8,371` vs. `5,364`, `1.56×`), Graphics (`23,846–24,114` vs.
-`15,582`, `1.54×`), Disk (`20,893–21,343` vs. `8,909`, `2.37×`), and CD-ROM (`56,664–60,730` vs.
-`20,005`, `2.93×`), finishing the full 4-test suite ~2.0× faster (`103.1 s` vs. `203.6 s`) at 2.7×
-less host CPU (`66.1 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads FPU (~5.5×), Math
-(~4.0×), and Benchmark Mix (~2.0×), reaches near-parity on 16-bit QuickDraw color blits (`175.6`
-vs. `176.3`, within `0.4%`), while QEMU 11.0.2 still leads the short CPU micro-loop (`199.6` vs.
-`170.8`, ~1.17×) and 8-bit QuickDraw color blits (`95.0` vs. `81.7`, ~1.16×).
+For period context, single-CPU CINEBENCH 2003 (`315.5 CB-CPU`, `312-319`) and AltiVec Fractal Carbon
+(`13,063.5 MFlops`) outpace every real Power Mac G4 ever shipped (including Dual 1.25 GHz G4 MDD
+at `220-224 CB-CPU` using both CPUs and Dual 1.42 GHz G4 FW800 at `10,800 MFlops` using both CPUs)
+and beat a single-CPU 2.0 GHz Power Mac G5 on CINEBENCH (`219 CB-CPU`, `+44%`) and Dual 2.0 GHz G5
+on Fractal Carbon (`11,260 MFlops`, `+16%`). Cold startup (`14.0 s` on the 2 GB clean disk, `12.5 s`
+on the Photoshop disk) is ~3× faster than a real Dual 1.0 GHz MDD G4 (`43-47 s`). On classic Mac
+suites, SheepStation leads all four 800×600 MacBench 5.0 tests: Processor (`9,294` vs. `5,364`,
+`1.73×`), Graphics (`24,479` vs. `15,582`, `1.57×`), Disk (`22,797` vs. `8,909`, `2.56×`), and
+CD-ROM (`54,216` vs. `20,005`, `2.71×`), finishing the full 4-test suite ~2.0× faster (`102.9 s` vs.
+`203.6 s`) at 2.77× less host CPU (`64.4 s` vs. `178.0 s`). On Speedometer 4.02, SheepStation leads
+FPU (`363.5` vs. `62.4`, `5.83×`), Math (`22,778` vs. `5,339`, `4.27×`), Benchmark Mix (`640.2` vs.
+`300.2`, `2.13×`), and 16-bit QuickDraw color blits (`185.2` vs. `176.3`, `+5.1%`), while QEMU
+11.0.2 leads the short CPU micro-loop (`199.6` vs. `174.3`, `1.15×`) and 8-bit QuickDraw color blits
+(`95.0` vs. `88.8`, `1.07×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
