@@ -16,7 +16,7 @@ import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
-import type { DiskBackup, GuestVmRuntimeStatus, VmProfile } from "../shared/ipc-types.ts";
+import type { DiskBackup, GuestVmRuntimeStatus, MachineTypeStatus, VmProfile } from "../shared/ipc-types.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import {
   followWindowSizeOn,
@@ -82,6 +82,8 @@ export interface SettingsRenderContext {
   sheepsslAutomaticOn?: boolean;
   /** `guest_tools_status` for this Mac (#3757); `undefined`/`null` means not checked yet. */
   guestTools?: GuestToolsStatus | null;
+  /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
+  machineType?: MachineTypeStatus | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.

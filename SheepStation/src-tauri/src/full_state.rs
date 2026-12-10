@@ -2454,6 +2454,7 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "auto_confirm_repair",
     "guest_virtual_memory",
     "system_architecture",
+    "machine_type",
     "installer_partition",
     "installed_partition",
     "active_boot_partition",

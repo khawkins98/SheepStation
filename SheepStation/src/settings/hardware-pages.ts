@@ -8,6 +8,7 @@ import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-st
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
+import { renderMachineTypeControl } from "./machine-type.ts";
 import { getPref } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
 
@@ -25,7 +26,8 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <input class="input" id="setting-name" value="${escapeAttr(vm.name)}" /></div>
       <div class="form-group"><label for="setting-description">Notes</label>
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
-      <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World Power Mac G4 · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
+      ${renderMachineTypeControl(vm, running, context.machineType)}
+      <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
     case "memory": return `${shutdown}
       <p>Memory is reserved for this Mac when it starts.</p>
       <div class="form-group"><label for="setting-ram">Mac Memory</label>
