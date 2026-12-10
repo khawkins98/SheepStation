@@ -245,6 +245,9 @@ extern void PmuBindSystemControl(PmuDevice *p,
                                  PmuSystemControlHandler fn, void *opaque);
 extern void PmuBindExtIrq(PmuDevice *p, PmuExtIrqFn fn, void *opaque);
 extern void PmuBindBacklight(PmuDevice *p, PmuBacklightFn fn, void *opaque);
+extern uint8_t PmuBacklightColorMod(uint8_t level, bool on, uint64_t updates);
+extern void PmuBacklightPublishHostMod(uint8_t mod);
+extern uint8_t PmuBacklightHostColorMod(void);
 extern void PmuBindTimerDelivery(PmuDevice *p,
                                  PmuScheduleFn schedule, void *sched_opaque,
                                  PmuLatchFn latch, void *via_opaque);

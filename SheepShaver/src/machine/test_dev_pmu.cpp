@@ -449,6 +449,21 @@ int main()
 	if (tm.cb) tm.cb(tm.cb_opaque);
 	CHECK(tm.latched_bits == 0x04u);
 
+	/* 11. Backlight dimming color-mod mapping and host atomic reset */
+	CHECK(PmuBacklightColorMod(127u, false, 0u) == 255u); /* before first guest write */
+	CHECK(PmuBacklightColorMod(12u, false, 1u) == 0u);    /* backlight off */
+	CHECK(PmuBacklightColorMod(0u, true, 1u) == 255u);
+	CHECK(PmuBacklightColorMod(12u, true, 1u) == 255u);   /* AC max brightness (0x0c) */
+	CHECK(PmuBacklightColorMod(25u, true, 2u) == 230u);   /* unplugged dim (0x19) */
+	CHECK(PmuBacklightColorMod(70u, true, 3u) == 143u);   /* midpoint */
+	CHECK(PmuBacklightColorMod(127u, true, 4u) == 32u);   /* minimum visible floor */
+	CHECK(PmuBacklightColorMod(200u, true, 5u) == 32u);   /* clamped > 127 */
+	CHECK(PmuBacklightColorMod(25u, true, 2u) > PmuBacklightColorMod(70u, true, 3u));
+	PmuBacklightPublishHostMod(PmuBacklightColorMod(25u, true, 2u));
+	CHECK(PmuBacklightHostColorMod() == 230u);
+	PmuReset(&p, fake_now_mac, NULL);
+	CHECK(PmuBacklightHostColorMod() == 255u);
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

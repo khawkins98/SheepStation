@@ -66,6 +66,7 @@ static unsigned g_pmu_trace_n = 0;
 static PmuDevice *g_pmu_diag_instance = NULL;
 
 static std::atomic<int> g_pmu_trace_cached{-1};
+static std::atomic<uint8_t> g_pmu_host_color_mod{255u};
 
 static bool pmu_trace_enabled(void)
 {
@@ -662,6 +663,7 @@ void PmuReset(PmuDevice *p, uint32_t (*now_mac)(void *opaque), void *now_opaque)
 		return;
 	(void)pmu_trace_enabled();
 	g_pmu_trace_n = 0;
+	g_pmu_host_color_mod.store(255u, std::memory_order_relaxed);
 	memset(p, 0, sizeof(*p));
 	p->last_b = PMU_TACK | PMU_TREQ;
 	p->tack_low = 0;
@@ -1021,4 +1023,34 @@ void PmuDumpPacketTrace(FILE *f)
 			fprintf(f, " %02x", e.out_bytes[j]);
 		fprintf(f, "\n");
 	}
+}
+
+/*
+ * Map Core99 PMU backlight writes (PMU_BACKLIGHT_BRIGHT 0x41 + PMU_POW_BACKLIGHT)
+ * to an SDL texture color multiplier in [0..255].
+ * Measured on PowerBook3,2 / Mac OS 9.2.2 BacklightDriver: scale is inverted
+ * (0x0c = AC full brightness, 0x19 = unplugged battery dim, 0x7f = minimum).
+ * Keep a visible 32/255 floor while enabled so accidental slider extremes stay legible.
+ */
+uint8_t PmuBacklightColorMod(uint8_t level, bool on, uint64_t updates)
+{
+	if (updates == 0u)
+		return 255u;
+	if (!on)
+		return 0u;
+	const uint8_t clamped = (level > 127u) ? 127u : level;
+	if (clamped <= 12u)
+		return 255u;
+	const uint32_t num = (uint32_t)(clamped - 12u) * (255u - 32u) + 57u;
+	return (uint8_t)(255u - (num / (127u - 12u)));
+}
+
+void PmuBacklightPublishHostMod(uint8_t mod)
+{
+	g_pmu_host_color_mod.store(mod, std::memory_order_relaxed);
+}
+
+uint8_t PmuBacklightHostColorMod(void)
+{
+	return g_pmu_host_color_mod.load(std::memory_order_relaxed);
 }

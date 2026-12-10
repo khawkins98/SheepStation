@@ -16570,7 +16570,9 @@ static void pmu_backlight_cb(void *, uint8_t level, bool on)
 {
 	g_pmu_backlight_level.store(level, std::memory_order_relaxed);
 	g_pmu_backlight_on.store(on, std::memory_order_relaxed);
-	g_pmu_backlight_updates.fetch_add(1, std::memory_order_relaxed);
+	const uint64_t updates =
+	    g_pmu_backlight_updates.fetch_add(1, std::memory_order_relaxed) + 1u;
+	PmuBacklightPublishHostMod(PmuBacklightColorMod(level, on, updates));
 }
 
 static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
@@ -16602,6 +16604,8 @@ static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 		bindings.pmu_backlight = pmu_backlight_cb;
 		bindings.pmu_backlight_opaque = NULL;
 		bindings.gpio_irq_output = nw_gpio_irq_edge;
+	} else {
+		PmuBacklightPublishHostMod(255u);
 	}
 	if (!newworld_machine.ConfigureCore(bindings)) {
 		fprintf(stderr, "[MMIO] FATAL: NewWorld core configured more than once\n");
@@ -17796,10 +17800,11 @@ static void mmio_dump_stats_atexit(void)
 		char pmu_stats[512];
 		if (PmuFormatStats(&pmu, pmu_stats, sizeof(pmu_stats)))
 			fprintf(stderr, "[PMU] %s\n", pmu_stats);
-		fprintf(stderr, "[PMU-BACKLIGHT] level=%u on=%u updates=%llu\n",
+		fprintf(stderr, "[PMU-BACKLIGHT] level=%u on=%u updates=%llu mod=%u\n",
 		        (unsigned)g_pmu_backlight_level.load(std::memory_order_relaxed),
 		        g_pmu_backlight_on.load(std::memory_order_relaxed) ? 1u : 0u,
-		        (unsigned long long)g_pmu_backlight_updates.load(std::memory_order_relaxed));
+		        (unsigned long long)g_pmu_backlight_updates.load(std::memory_order_relaxed),
+		        (unsigned)PmuBacklightHostColorMod());
 		PmuDumpPacketTrace(stderr);
 	}
 	// Wave-2 W2-3: OpenPIC counters + warning latch + the Q8 first-IACK record
