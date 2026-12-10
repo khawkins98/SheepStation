@@ -143,8 +143,12 @@ extern ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
  * full clear or after an exhaustive scan of segment s confirms none remain). */
 extern uint16_t ns_xlate_jit_tlb_seg_mask;
 
-/* #3174 WP6 (NS_JIT_XLATE_FAST_HIT): the second tag the shortened hit path compares.
- *   ftag = EA page | 0xffe | MSR[PR]
+/* #3174 WP6 (NS_JIT_XLATE_FAST_HIT) + #15 (NS_JIT_XLATE_FAST_TIGHT): the second tag the
+ * shortened hit path compares.
+ *   ftag = EA page | (base ? 0xffe : 0xdfe) | MSR[PR]
+ * Bit 9 is 1 for RAM (base != 0) and 0 for aperture/MMIO (base == 0), so a valid aperture
+ * lookup misses the hot CBNZ with (comparator ^ ftag) == 0x200 and routes straight to
+ * keep_route in miss:/cold_miss: without a hot CBZ X10 or ns_xlate_jit_fill call.
  * WHY (technical): the fast hit path builds its comparator as
  *   ((EA + width - 1) | 0xfff) with bit 0 replaced by MSR[PR]  (ADD, ORR, BFXIL)
  * and compares it with EOR+CBNZ, so the page-straddle check, the privilege check and the

@@ -478,6 +478,7 @@ static inline void chain_site_page_unlink(int idx) {
 }
 static int chain_site_pool_next = 0;
 static int chain_site_free_head = -1;
+static int chain_site_free_count = 0;
 /* Active cap, <= JIT_CHAIN_SITE_POOL. Parsed once from NS_JIT_CHAIN_POOL;
  * default JIT_CHAIN_SITE_POOL_DEFAULT uses the full physical pool capacity. */
 static int chain_site_pool_limit = 0;
@@ -1414,6 +1415,7 @@ static void jit_bc_flush(void) {
 	for (int i = 0; i < JIT_BC_PAGE_BUCKETS; i++) chain_site_page_heads[i] = -1;
 	chain_site_pool_next = 0;
 	chain_site_free_head = -1;
+	chain_site_free_count = 0;
 	chain_site_saturation_logged = false;
 	memset(g_direct_rom, 0, sizeof(g_direct_rom));
 	memset(g_direct_arena, 0, sizeof(g_direct_arena));
@@ -1754,6 +1756,7 @@ static struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patc
 	if (chain_site_free_head >= 0) {
 		idx = chain_site_free_head;
 		chain_site_free_head = chain_site_pool[idx].next;
+		--chain_site_free_count;
 		chain_owner_sites_reused++;
 	} else {
 		idx = chain_site_pool_next++;
@@ -1980,6 +1983,7 @@ static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 					site->owner_code = NULL;
 					site->next = chain_site_free_head;
 					chain_site_free_head = idx;
+					++chain_site_free_count;
 					chain_owner_sites_stale_recycled++;
 				} else {
 					prev = idx;
@@ -9738,7 +9742,7 @@ static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
 		++s_xl_chain_deferred;
 #else
 	const bool xl_chain_forbidden = false;
-	const bool xl_chain_intrapage = false, xl_chain_deferred = false;
+	const bool xl_chain_deferred = false;
 	const bool xl_cross_direct_ok = false;
 #endif
 	const bool arena_chain_forbidden = jit_chain_arena_mismatch(chain_site_compile_owner_pc, next_pc);
@@ -9828,7 +9832,7 @@ static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
 		 * record the epilogue location so that when
 		 * next_pc is compiled later, the first LDP can be patched to B chain_code.
 		 * patch_loc = address of the first LDP instruction we are about to emit. */
-		if (!emit_direct_chain && !registration_attempted && !xl_chain_intrapage) {
+		if (!emit_direct_chain && !registration_attempted) {
 			struct jit_chain_site *deferred = record_chain_site(next_pc, patch_loc);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			if (deferred)
@@ -23122,8 +23126,8 @@ struct JitContentReuseContext {
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
-    uint8_t state, reason;
-    bool complete, stub_near;
+    uint8_t state, reason, stub_reach;
+    bool complete;
     uint16_t ctx, nsites, n_words;
     uint32_t words_off, sites_off, mmio_n;
     uint64_t generation;
@@ -23167,20 +23171,47 @@ static inline bool jit_cr_xl_fetch_active(uint32_t pc) {
     return false;
 #endif
 }
-static inline bool jit_cr_stubs_near(const uint32_t *at) {
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-    if (!s_xl_jit_emit || !at) return true;
-    auto near = [&](const uint32_t *stub) -> bool {
-        if (!stub) return false;
-        const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)at);
-        return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
+enum : uint8_t {
+    JIT_CR_STUB_NEAR = 0,
+    JIT_CR_STUB_TRANSITION = 1,
+    JIT_CR_STUB_FAR = 2,
+};
+static inline uint8_t jit_cr_stub_reach(const uint32_t *code, const uint32_t *end) {
+    if (!code || !end) return JIT_CR_STUB_NEAR;
+    bool any_near = false, any_far = false, any_trans = false;
+    auto check = [&](const uint32_t *stub, bool null_is_far) {
+        if (!stub) {
+            if (null_is_far) any_far = true;
+            return;
+        }
+        /* NEAR requires both code and end inside the 0x07fe0000 margin used by
+         * xl_cold_entry_max_bytes() (strictly inside +/-128 MiB B/BL reach).
+         * FAR requires both code and end outside +/-0x08000000 so no emitted
+         * instruction in [code, end) can take the short B/BL path. Anything in
+         * the 128 KiB deadband or straddling +/-128 MiB is TRANSITION. */
+        const int64_t o0 = (int64_t)((const uint8_t *)stub - (const uint8_t *)code);
+        const int64_t o1 = (int64_t)((const uint8_t *)stub - (const uint8_t *)end);
+        const bool is_near =
+            o0 >= -(int64_t)0x07fe0000 && o0 < (int64_t)0x07fe0000 &&
+            o1 >= -(int64_t)0x07fe0000 && o1 < (int64_t)0x07fe0000;
+        const bool is_far =
+            (o0 < -(int64_t)0x08000000 || o0 >= (int64_t)0x08000000) &&
+            (o1 < -(int64_t)0x08000000 || o1 >= (int64_t)0x08000000);
+        if (is_near) any_near = true;
+        else if (is_far) any_far = true;
+        else any_trans = true;
     };
-    return near(s_xl_miss_tramp) && near(s_xl_slow_exit_stub) &&
-           near(s_xl_legacy_stub) && near(s_xl_ea_wrap_tramp);
-#else
-    (void)at;
-    return true;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+    check(s_ilk_ram_stub, false);
+    if (s_xl_jit_emit) {
+        check(s_xl_miss_tramp, true);
+        check(s_xl_slow_exit_stub, true);
+        check(s_xl_legacy_stub, true);
+        check(s_xl_ea_wrap_tramp, true);
+    }
 #endif
+    if (any_trans || (any_near && any_far)) return JIT_CR_STUB_TRANSITION;
+    return any_far ? JIT_CR_STUB_FAR : JIT_CR_STUB_NEAR;
 }
 static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc, uint32_t xl_key = 0xffffffffu) {
     uint32_t h = (pc >> 2);
@@ -23314,6 +23345,7 @@ static bool jit_content_reuse_release_site(int idx)
     chain_site_page_unlink(idx);
     s->active = false; s->patch_loc = NULL; s->owner_code = NULL;
     s->next = chain_site_free_head; chain_site_free_head = idx;
+    ++chain_site_free_count;
     jit_cr.sites_released++;
     return true;
 }
@@ -23539,7 +23571,9 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
             fprintf(stderr, "[JIT-CONTENT-REUSE-SHADOW] MISMATCH kind=%s pc=%08x index=%ld dormant=%08x fresh=%08x dormant_len=%ld fresh_len=%ld\n",
                     kind, pc, index, a, b, (long)(r->end - r->code), (long)(end - code));
     };
-    if (r->generation != jit_cache_generation_load() || r->stub_near != jit_cr_stubs_near(code)) {
+    const uint8_t fresh_reach = jit_cr_stub_reach(code, end);
+    if (r->generation != jit_cache_generation_load() ||
+        r->stub_reach != fresh_reach || fresh_reach == JIT_CR_STUB_TRANSITION) {
         jit_cr.shadow_skipped++;
         return;
     }
@@ -23661,7 +23695,7 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
     if (need > JIT_CR_ARENA_WORDS - jit_cr_arena_next) return refuse(JIT_CR_REFUSE_ARENA_FULL);
     if ((r->pc != pc || r->xl_key != xl_key) && r->state != JIT_CR_EMPTY) jit_cr.collisions++;
     r->pc = pc; r->xl_key = xl_key; r->state = JIT_CR_LIVE; r->reason = 0;
-    r->complete = complete; r->stub_near = jit_cr_stubs_near(code);
+    r->complete = complete; r->stub_reach = jit_cr_stub_reach(code, end);
     r->ctx = (uint16_t)ctx; r->n_words = (uint16_t)n;
     r->nsites = (uint16_t)jit_content_reuse_site_n;
     r->generation = jit_cache_generation_load();
@@ -26039,17 +26073,17 @@ bool ppc_jit_aarch64_compile_body(
 	 * saturate before jit_bc_pool forces blocks to compile fail-closed unchained
 	 * until the metadata pool eventually fills. */
 	const int cs_limit = jit_chain_site_pool_limit_get();
+	const int cs_in_use = chain_site_pool_next - chain_site_free_count;
 	const bool chain_pool_near_full =
-		chain_site_free_head < 0 &&
 		chain_site_pool_next > 0 &&
 		cs_limit > 2 * JIT_CHAIN_SITE_PREFLIGHT_HEADROOM &&
-		chain_site_pool_next + JIT_CHAIN_SITE_PREFLIGHT_HEADROOM >= cs_limit;
+		cs_in_use + JIT_CHAIN_SITE_PREFLIGHT_HEADROOM >= cs_limit;
 	if ((jit_bc_pool_next >= jit_bc_pool_limit && !jit_bc_find_entry(pc)) ||
 	    chain_pool_near_full) {
 		if (chain_pool_near_full) {
 			fprintf(stderr,
 			        "PPC-JIT-A64: chain site pool nearing capacity (%d/%d), flushing before compile\n",
-			        chain_site_pool_next, cs_limit);
+			        cs_in_use, cs_limit);
 		} else {
 			fprintf(stderr, "PPC-JIT-A64: block metadata pool full, flushing before compile\n");
 		}
