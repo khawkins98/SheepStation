@@ -408,4 +408,28 @@ for mname, want_fail in (('ea_wrap_cold_drop', 'fast-tight/ea-wrap-cold'), ('tlb
     print(f'xlate-fast-hit fast-tight mutant {mname}: RED as required ({how_m})')
 print(f'xlate-fast-hit fast-tight: PASS (default armed=1 sites={ft_on.group(2)} tlb_hoisted={ft_on.group(3)} '
       f'wrap_absorbed={ft_on.group(4)}, =0 armed=0, {m_ft_off.group(1)} cases)')
+
+# 12. #36: single-probe 128-bit lvx/lvxl/stvx/stvxl XLATE fast path (NS_JIT_VEC_XLATE_FAST)
+for env, want in (({}, '1'), ({'NS_JIT_VEC_XLATE_FAST': '0'}, '0'), ({'NS_JIT_VEC_XLATE_FAST': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-VEC-FAST] armed={want} (NS_JIT_VEC_XLATE_FAST, #36; {src_word})' in t, (env, t[-2000:])
+    assert f'vec_fast={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+vf_on = re.search(r'\[JIT-XLFH-SELFTEST\] vec_fast armed=(\d+) lvx=(\d+) stvx=(\d+) probes_saved=(\d+) cold_split=(\d+) refused=(\d+)', fx_text)
+assert vf_on and vf_on.group(1) == '1' and int(vf_on.group(2)) > 0 and int(vf_on.group(3)) > 0 and \
+    int(vf_on.group(4)) == 3 * (int(vf_on.group(2)) + int(vf_on.group(3))) and int(vf_on.group(5)) > 0, (vf_on and vf_on.groups())
+for c in ('vec-fast/lvx-stvx-ra-and-align', 'vec-fast/lve-untouched', 'vec-fast/hot-code-and-mmio-site-pc'):
+    assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
+rc_vf_off, text_vf_off = run({'NS_JIT_VEC_XLATE_FAST': '0'})
+(out / 'vec-fast-off.log').write_text(text_vf_off)
+m_vf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_vf_off)
+vf_off = re.search(r'\[JIT-XLFH-SELFTEST\] vec_fast armed=(\d+) lvx=(\d+) stvx=(\d+) probes_saved=(\d+) cold_split=(\d+) refused=(\d+)', text_vf_off)
+assert rc_vf_off == 0 and m_vf_off and m_vf_off.group(1) == m_vf_off.group(2) and m_vf_off.group(3) == '0', (rc_vf_off, text_vf_off[-2000:])
+assert vf_off and vf_off.group(1) == '0', (vf_off and vf_off.groups())
+print(f'xlate-fast-hit vec-fast: PASS (default armed=1 lvx={vf_on.group(2)} stvx={vf_on.group(3)} '
+      f'probes_saved={vf_on.group(4)} cold_split={vf_on.group(5)}, =0 armed=0, {m_vf_off.group(1)} cases)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

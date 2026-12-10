@@ -246,14 +246,15 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool dr0_switch = ns_dr0_keep_compact_enabled();
 	const bool msr_hoist_switch = ns_xl_msr_hoist_enabled();
 	const bool multi_fast_switch = ns_jit_multi_xlate_fast_enabled();
+	const bool vec_fast_switch = ns_jit_vec_xlate_fast_enabled();
 	const bool seq_coalesce_switch = jit_seq_span_coalesce_enabled();
 	const bool ool_legacy_switch = ns_xl_ool_legacy_enabled();
 	const bool hot_cold_switch = ns_xl_hot_cold_enabled();
 	const bool fast_tight_switch = ns_xl_fast_tight_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
-	        multi_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0,
-	        hot_cold_switch ? 1 : 0, fast_tight_switch ? 1 : 0);
+	        multi_fast_switch ? 1 : 0, vec_fast_switch ? 1 : 0, seq_coalesce_switch ? 1 : 0,
+	        ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0, fast_tight_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -512,7 +513,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			good &= check(memcmp(keep_off, mem_on, sizeof keep_off) == 0, f, c, "memory-differs-on-vs-off");
 			const bool multi_fast_on = (f.shape == S_MULTI) && ns_jit_multi_xlate_fast_enabled() &&
 			                           !wp3_fixture && mutant < 0;
-			const bool sites_ok = multi_fast_on
+			const bool vec_fast_on = (f.op == X(103, 1, 4, 5) || f.op == X(231, 1, 4, 5)) &&
+			                         ns_jit_vec_xlate_fast_enabled() && !wp3_fixture && mutant < 0;
+			const bool sites_ok = (multi_fast_on || vec_fast_on)
 			    ? (on.sites >= 1 && off.sites >= 1)
 			    : (on.sites == off.sites && (f.shape == S_MULTI || f.op == X(103, 1, 4, 5) || f.op == X(231, 1, 4, 5) ? on.sites >= 1 : on.sites == 1));
 			if (!check(sites_ok, f, c, "translated-site-count")) {
@@ -2210,6 +2213,188 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		}
 		s_xl_fast_tight_mutant = old_ft_mut;
 	}
+	/* #36: single-probe 128-bit lvx/lvxl/stvx/stvxl XLATE fast path differential tests:
+	 * (1) lvx + vadduwm + lvxl + stvxl + stvx with unaligned low EA bits, VR RA coherence
+	 *     across hit/fill/DR=0/aperture/PR-flip/RO-fault and both VR RA on & off;
+	 * (2) lvebx/lvehx/lvewx/stvebx/stvehx/stvewx untouched (zero vec_fast sites);
+	 * (3) hot-path 128-bit LDR/STR Q + REV32.16B emission and cold 4-word MMIO site-PC map. */
+	if (mutant < 0 && mh_mutant == 0 && seq_mutant == SEQ_COAL_MUT_NONE && ft_mutant == 0 && !wp3_fixture) {
+		const int saved_vec = s_xl_vec_fast;
+		const int saved_vr_ra = s_jit_vr_ra;
+		auto VX = [](uint32_t vxo, uint32_t vd, uint32_t va, uint32_t vb) {
+			return (4u << 26) | (vd << 21) | (va << 16) | (vb << 11) | (vxo & 0x7ffu);
+		};
+		auto run_vec_prog = [&](const uint32_t *insns, size_t n_insns, uint32_t ea_base,
+		                        uint32_t msr_fill, uint32_t msr_run, bool fill_tlb, bool aperture_tlb,
+		                        bool readonly_v, int vec_arm, int vr_ra_arm,
+		                        uint32_t out_regs[PPCR_MSR / 4 + 1], uint8_t out_f[4096],
+		                        uint8_t out_p[4096], uint64_t &out_miss, uint64_t &out_slow,
+		                        ppc_jit_block *blk_out = NULL) -> bool {
+			seed_mem();
+			tlb_clear();
+			s_xlfh_fx_page[0] = P; s_xlfh_fx_page[1] = P2;
+			s_xlfh_fx_frame[0] = host_of + F; s_xlfh_fx_frame[1] = host_of + F2;
+			s_xlfh_fx_readonly = readonly_v;
+			if (aperture_tlb) {
+				ns_xlate_jit_tlb_put(0u, P, msr_fill, 0);
+				ns_xlate_jit_tlb_put(1u, P, msr_fill, 0);
+			} else if (fill_tlb) {
+				fill_entry(P, msr_fill, F, !readonly_v);
+				fill_entry(P2, msr_fill, F2, !readonly_v);
+			}
+			for (size_t i = 0; i < n_insns; ++i) put(CODE + (uint32_t)i * 4u, insns[i]);
+			put(CODE + (uint32_t)n_insns * 4u, 0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			memset(raw, 0, PPCR_MSR);
+			raw[PPCR_GPR(4) / 4] = ea_base;
+			raw[PPCR_GPR(5) / 4] = 0x07u;  /* unaligned: masks to +0x00 */
+			raw[PPCR_GPR(6) / 4] = 0x1du;  /* unaligned: masks to +0x10 */
+			raw[PPCR_GPR(7) / 4] = 0x43u;  /* unaligned: masks to +0x40 */
+			raw[PPCR_GPR(8) / 4] = 0x5fu;  /* unaligned: masks to +0x50 */
+			for (int v = 0; v < 4; ++v)
+				for (int w = 0; w < 4; ++w)
+					raw[PPCR_VR(v) / 4 + w] = 0x55000000u | ((uint32_t)v << 16) | (uint32_t)(w + 1);
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = msr_run;
+			ns_xlate_armed = 1;
+			s_xl_fast_hit = 1;
+			s_xlfh_test_drop = -1;
+			s_xl_vec_fast = vec_arm;
+			s_jit_vr_ra = vr_ra_arm;
+			ppc_jit_block b = {};
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			const bool ok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			if (!ok) return false;
+			if (blk_out) *blk_out = b;
+			uint64_t m0, fi0, sl0, m1, fi1, sl1;
+			counts(m0, fi0, sl0);
+			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			counts(m1, fi1, sl1);
+			out_miss = m1 - m0; out_slow = sl1 - sl0;
+			memcpy(out_regs, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
+			memcpy(out_f, host_of + F, 4096);
+			memcpy(out_p, host_of + P, 4096);
+			return true;
+		};
+		/* Case 1: lvx/lvxl + vadduwm + stvxl/stvx across hit/fill/dr0/aperture/pr-flip/ro + VR RA on/off. */
+		{
+			const uint32_t prog_vec[] = {
+				X(103, 1, 4, 5),  /* lvx v1, r4, r5   (EA & ~15 = P+0x100) */
+				VX(128, 2, 1, 1), /* vadduwm v2, v1, v1 (reads v1 directly from VR RA) */
+				X(359, 3, 4, 6),  /* lvxl v3, r4, r6  (EA & ~15 = P+0x110) */
+				X(487, 2, 4, 7),  /* stvxl v2, r4, r7 (EA & ~15 = P+0x140, reads cached v2) */
+				X(231, 3, 4, 8),  /* stvx v3, r4, r8  (EA & ~15 = P+0x150, reads cached v3) */
+				X(231, 0, 4, 6),  /* stvx v0, r4, r6  (uncached v0 store -> P+0x110) */
+			};
+			static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+			uint64_t m_on = 0, sl_on = 0, m_off = 0, sl_off = 0;
+			bool vec_ok = true;
+			for (int vr_ra = 1; vr_ra >= 0; --vr_ra) {
+				for (int mode = 0; mode < 6; ++mode) {
+					const uint32_t msr_fill = (mode == 4) ? (MSR_BASE & ~PR) : MSR_BASE;
+					const uint32_t msr_run = (mode == 2) ? (MSR_BASE & ~DR) :
+					                         (mode == 4) ? (MSR_BASE | PR) : MSR_BASE;
+					const bool fill_v = (mode == 0 || mode == 2 || mode == 4 || mode == 5);
+					const bool ap_v = (mode == 3);
+					const bool ro_v = (mode == 5);
+					bool ok = run_vec_prog(prog_vec, 6, P + 0x100u, msr_fill, msr_run, fill_v, ap_v, ro_v, 0, vr_ra, r_off, f_off, p_off, m_off, sl_off) &&
+					          run_vec_prog(prog_vec, 6, P + 0x100u, msr_fill, msr_run, fill_v, ap_v, ro_v, 1, vr_ra, r_on,  f_on,  p_on,  m_on,  sl_on);
+					if (!ok) { vec_ok = false; continue; }
+					if (memcmp(r_on, r_off, sizeof r_on) != 0 ||
+					    memcmp(f_on, f_off, 4096) != 0 ||
+					    memcmp(p_on, p_off, 4096) != 0)
+						vec_ok = false;
+					if (mode == 0 && (m_on != 0 || sl_on != 0)) vec_ok = false;
+					if (mode == 1 && (m_on == 0 || sl_on != 0)) vec_ok = false;
+					if (mode == 4 && (m_on == 0 || sl_on != 0)) vec_ok = false;
+					if (mode == 5 && (sl_on != 1 || sl_off != 1)) vec_ok = false;
+				}
+			}
+			if (!vec_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=vec-fast/lvx-stvx-ra-and-align\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=vec-fast/lvx-stvx-ra-and-align PASS\n");
+			}
+		}
+		/* Case 2: lvebx/lvehx/lvewx/stvebx/stvehx/stvewx stay on scalar element path (zero vec_fast sites). */
+		{
+			const uint32_t prog_lve[] = {
+				X(7,   1, 4, 5), /* lvebx v1, r4, r5 */
+				X(39,  1, 4, 6), /* lvehx v1, r4, r6 */
+				X(71,  1, 4, 7), /* lvewx v1, r4, r7 */
+				X(135, 1, 4, 5), /* stvebx v1, r4, r5 */
+				X(167, 1, 4, 6), /* stvehx v1, r4, r6 */
+				X(199, 1, 4, 7), /* stvewx v1, r4, r7 */
+			};
+			static uint8_t f_on[4096], f_off[4096], p_on[4096], p_off[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1], r_off[PPCR_MSR / 4 + 1];
+			uint64_t m_on = 0, sl_on = 0, m_off = 0, sl_off = 0;
+			const uint64_t lvx0 = s_xl_vec_lvx_sites, stvx0 = s_xl_vec_stvx_sites;
+			bool lve_ok = true;
+			for (int mode = 0; mode < 3; ++mode) {
+				const uint32_t msr_run = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
+				const bool fill_v = (mode != 2);
+				const bool ap_v = (mode == 2);
+				bool ok = run_vec_prog(prog_lve, 6, P + 0x100u, MSR_BASE, msr_run, fill_v, ap_v, false, 0, 1, r_off, f_off, p_off, m_off, sl_off) &&
+				          run_vec_prog(prog_lve, 6, P + 0x100u, MSR_BASE, msr_run, fill_v, ap_v, false, 1, 1, r_on,  f_on,  p_on,  m_on,  sl_on);
+				if (!ok || memcmp(r_on, r_off, sizeof r_on) != 0 ||
+				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0)
+					lve_ok = false;
+			}
+			if (s_xl_vec_lvx_sites != lvx0 || s_xl_vec_stvx_sites != stvx0)
+				lve_ok = false;
+			if (!lve_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=vec-fast/lve-untouched\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=vec-fast/lve-untouched PASS\n");
+			}
+		}
+		/* Case 3: verify hot 128-bit LDR/STR Q + REV32.16B and cold 4-word MMIO site-PC map. */
+		{
+			const uint32_t prog_code[] = {
+				X(103, 1, 4, 5), /* CODE+0: lvx v1, r4, r5 */
+				X(231, 1, 4, 6), /* CODE+4: stvx v1, r4, r6 */
+			};
+			static uint8_t f_on[4096], p_on[4096];
+			uint32_t r_on[PPCR_MSR / 4 + 1];
+			uint64_t m_on = 0, sl_on = 0;
+			ppc_jit_block blk = {};
+			bool code_ok = run_vec_prog(prog_code, 2, P + 0x100u, MSR_BASE, MSR_BASE, true, false, false, 1, 1,
+			                            r_on, f_on, p_on, m_on, sl_on, &blk);
+			unsigned ldr_q = 0, str_q = 0, rev32 = 0, mmio_ld = 0, mmio_st = 0;
+			if (code_ok && blk.code && blk.code_size >= 16) {
+				const uint32_t n_words = blk.code_size / 4u;
+				for (uint32_t i = 0; i < n_words; ++i) {
+					const uint32_t w = blk.code[i];
+					if ((w & 0xFFFFFFE0u) == 0x3CE04940u) ++ldr_q;       /* LDR Q*, [X10, W0, UXTW] */
+					if ((w & 0xFFFFFFE0u) == 0x3CA04940u) ++str_q;       /* STR Q*, [X10, W0, UXTW] */
+					if ((w & 0xFFFFFC00u) == 0x6E200800u) ++rev32;       /* REV32 Vd.16B, Vn.16B */
+					A64MemAccess acc = {};
+					if (A64DecodeMMIOAccess(w, &acc)) {
+						uint32_t gpc = 0;
+						if (ppc_jit_mmio_site_guest_pc(&blk.code[i], &gpc) == MMIO_SITE_PC_EXACT) {
+							if (acc.is_load && gpc == CODE) ++mmio_ld;
+							if (!acc.is_load && gpc == CODE + 4u) ++mmio_st;
+						}
+					}
+				}
+			}
+			code_ok &= (ldr_q == 1 && str_q == 1 && rev32 == 2 && mmio_ld == 4 && mmio_st == 4 && m_on == 0 && sl_on == 0);
+			if (!code_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=vec-fast/hot-code-and-mmio-site-pc ldrq=%u strq=%u rev32=%u mmio=%u,%u\n",
+				        ldr_q, str_q, rev32, mmio_ld, mmio_st);
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=vec-fast/hot-code-and-mmio-site-pc PASS\n");
+			}
+		}
+		s_xl_vec_fast = saved_vec;
+		s_jit_vr_ra = saved_vr_ra;
+	}
 	bool canonical_ok = true;
 	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
 	ppc_jit_aarch64_flush();
@@ -2236,6 +2421,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	fprintf(stderr, "[JIT-XLFH-SELFTEST] multi_fast armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] vec_fast armed=%d lvx=%llu stvx=%llu probes_saved=%llu cold_split=%llu refused=%llu\n",
+	        s_xl_vec_fast, (unsigned long long)s_xl_vec_lvx_sites, (unsigned long long)s_xl_vec_stvx_sites,
+	        (unsigned long long)s_xl_vec_probes_saved, (unsigned long long)s_xl_vec_cold_split,
+	        (unsigned long long)s_xl_vec_refused);
 	fprintf(stderr, "[JIT-XLFH-SELFTEST] seq_coalesce armed=%d runs=%llu ops_saved=%llu update_pairs=%llu alu_bridged=%llu refused=%llu\n",
 	        s_xl_seq_coalesce, (unsigned long long)s_xl_seq_runs, (unsigned long long)s_xl_seq_ops_saved,
 	        (unsigned long long)s_xl_seq_update_pairs, (unsigned long long)s_xl_seq_alu_bridged,

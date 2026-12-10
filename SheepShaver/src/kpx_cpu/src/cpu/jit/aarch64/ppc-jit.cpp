@@ -5976,6 +5976,35 @@ static inline bool ns_jit_multi_xlate_fast_enabled(void)
 	return s_xl_multi_fast == 1;
 }
 
+/* #36: single-probe 128-bit XLATE fast path for AltiVec lvx/lvxl/stvx/stvxl.
+ * WHY (technical): each lvx/stvx previously flushed/invalidated VR RA and ran four
+ * separate 32-bit word XLATE probes + 4x REV W + 4x STR/LDR W (~43-45 hot insns plus
+ * a 4x32 <-> 128 store-to-load forwarding stall). Because lvx/stvx masks EA & ~15,
+ * all 16 bytes lie strictly inside one 4 KiB page and can never straddle or wrap 2^32.
+ * Running emit_xlate_fast_hit(RTMP0, 16, store, fh) once verifies DR=1, PR, TLB tag,
+ * and non-aperture RAM; on hit/fill, LDR/STR Q [X10, W0, UXTW] + REV32.16B transfers
+ * all 16 bytes in ev_mixed order directly into/from the VR RA slot (~9 hot insns, 0
+ * stalls). On DR=0/aperture/non-RAM keep, execution routes to the 4-word MMIO-decodable
+ * fallback (preserving A64DecodeMMIOAccess, hot MMIO backpatching, partial-update order,
+ * and exact VR RA convergence). Gated off when any opt-in observer/policy lane is armed. */
+#ifndef NS_JIT_VEC_XLATE_FAST_DEFAULT
+#define NS_JIT_VEC_XLATE_FAST_DEFAULT 1
+#endif
+static int s_xl_vec_fast = -1;
+static uint64_t s_xl_vec_lvx_sites = 0, s_xl_vec_stvx_sites = 0,
+                s_xl_vec_probes_saved = 0, s_xl_vec_cold_split = 0, s_xl_vec_refused = 0;
+static inline bool ns_jit_vec_xlate_fast_enabled(void)
+{
+	if (__builtin_expect(s_xl_vec_fast < 0, 0)) {
+		const char *e = getenv("NS_JIT_VEC_XLATE_FAST");
+		s_xl_vec_fast = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_VEC_XLATE_FAST_DEFAULT;
+		fprintf(stderr, "[XL-VEC-FAST] armed=%d (NS_JIT_VEC_XLATE_FAST, #36; %s)\n",
+		        s_xl_vec_fast, (e && *e) ? "env" : "default");
+	}
+	return s_xl_vec_fast == 1;
+}
+static bool jit_xlate_multi_lanes_refused(bool is_store);
+
 /* #3493 Track 1 Step 3B: compile-time contiguous sequential-base XLATE coalescing
  * (NS_JIT_SEQ_SPAN_COALESCE, default ON, =0 opts out). Scans consecutive straight-line
  * D-form loads or stores sharing (rA != 0, is_store) within a <=128 B span (Pattern 1)
@@ -6060,11 +6089,11 @@ static inline void ppc_op_xlate_mem_rw_weight(uint32_t op, int &loads, int &stor
 		const uint32_t xo = (op >> 1) & 0x3ffu;
 		switch (xo) {
 		case 7: case 20: case 23: case 39: case 55: case 71: case 87: case 103:
-		case 119: case 279: case 311: case 343: case 375: case 534: case 535:
+		case 119: case 279: case 311: case 343: case 359: case 375: case 534: case 535:
 		case 567: case 599: case 631: case 790:
 			loads += 1; return;
 		case 135: case 150: case 151: case 167: case 183: case 199: case 215:
-		case 231: case 247: case 407: case 439: case 662: case 663: case 695:
+		case 231: case 247: case 407: case 439: case 487: case 662: case 663: case 695:
 		case 727: case 759: case 918: case 1014:
 			stores += 1; return;
 		default: break;
@@ -6176,6 +6205,10 @@ struct XlColdEntry {
 	bool wrap_bswap;
 	bool cur_flushed;
 	bool arena_pin_active;
+	bool vec_fast;
+	bool mmio_source_active;
+	uint8_t vec_vr;
+	int8_t vec_host_q;
 };
 struct XlEaWrapInfo {
 	int rt;
@@ -6191,7 +6224,7 @@ struct XlColdScope {
 	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; }
 	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; }
 };
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed);
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false);
 static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
@@ -8191,9 +8224,8 @@ static void emit_record_cr6_from_vr(uint32_t vr_num)
  * caller-saved v0 across a hot MMIO thunk BL would be unsafe. This also retains
  * the interpreter's word-by-word partial-update order. RTMP0 holds the already-
  * aligned guest EA and is advanced by four after each word. */
-static void emit_lvx_words(int vd)
+static void emit_lvx_words_4word(int vd)
 {
-	ra_vr_flush_and_invalidate(vd);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		/* LVX masks EA with ~15u before lane iteration, so every 4-byte lane
 		 * is 4-byte aligned and cannot straddle 2^32. Emit unguarded here
@@ -8208,6 +8240,134 @@ static void emit_lvx_words(int vd)
 		if (lane != 3)
 			emit32(0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,#4 */
 	}
+}
+
+static void emit_lvx_words(int vd)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (s_xl_jit_emit && ns_xl_fast_hit_enabled() && ns_jit_vec_xlate_fast_enabled()) {
+		const bool lanes = jit_xlate_multi_lanes_refused(false) || !s_xl_cur_flushed;
+		if (!ns_xl_overlay_forced_slow(RTMP0, 16u) && !lanes) {
+			/* Allocate destination VR RA slot before branching so hot fast_path
+			 * and cold keep: converge with identical compile-time VR RA state.
+			 * Because s_xl_cur_flushed holds, every existing VR slot is clean,
+			 * so an LRU eviction emits zero stores and preserves exact pre-state
+			 * if the XLATE probe takes the slow exit. */
+			int hD = -1;
+			if (jit_vr_ra_enabled()) {
+				hD = ra_vr_ppc_to_host[vd];
+				if (hD < 0) {
+					int slot = -1;
+					for (int i = 0; i < RA_VR_NUM_REGS; i++)
+						if (ra_vr_host_to_ppc[i] < 0) { slot = i; break; }
+					if (slot < 0) { slot = ra_vr_find_lru(); ra_vr_evict(slot); }
+					hD = RA_VR_FIRST_REG + slot;
+					ra_vr_ppc_to_host[vd] = hD;
+					ra_vr_host_to_ppc[slot] = vd;
+					ra_vr_dirty[slot] = false;
+				}
+			}
+			const int qdst = (hD >= 0) ? hD : 0;
+			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
+			bool defer_cold = false;
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true);
+			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
+				const size_t hot_span = (s_xl_cold_count > 0)
+				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
+				    : 0u;
+				if (s_xl_cold_count < XL_COLD_MAX &&
+				    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+					defer_cold = true;
+				} else {
+					++s_xl_hot_cold_refused;
+				}
+			}
+			XlFastHitSite fh = {};
+			if (defer_cold) {
+				uint32_t *fh_start = jit_code_ptr;
+				XlColdEntry &ce = s_xl_cold[s_xl_cold_count++];
+				s_xl_cold_est_bytes += next_cold_est;
+				ce = {};
+				ce.hot_start = fh_start;
+				ce.ea_reg = RTMP0;
+				ce.width = 16u;
+				ce.store = false;
+				ce.cur_op = s_xl_cur_op;
+				ce.cur_pc = s_xl_cur_pc;
+				ce.cur_flushed = s_xl_cur_flushed;
+				ce.icount_pos = xl_get_icount_pos();
+				ce.r24_state = gs_r24_save();
+				ce.arena_pin_active = s_arena_pin_active;
+				ce.vec_fast = true;
+				ce.mmio_source_active = jit_mmio_source_active;
+				ce.vec_vr = (uint8_t)vd;
+				ce.vec_host_q = (int8_t)hD;
+				emit_xlate_fast_hit(RTMP0, 16u, false, fh, &ce);
+				const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+				const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+				const uint32_t stage6 = (edp_on && ns_edp_stage6_armed) ? 1u : 0u;
+				const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+				ce.legacy_desc = (16u & 0xffu) | (lane << 8) | (edp_on << 10) |
+				                 (stage6 << 11) | (s1_on << 12);
+				if (s1_on)
+					ns_s1_jit_sites++;
+				if (edp_on)
+					ns_edp_redirect_jit_emitted++;
+				const uint64_t hot_bytes = (uint64_t)(jit_code_ptr - fh_start) * 4u;
+				++s_xl_b_sites;
+				s_xl_b_overlay += hot_bytes;
+				s_xlfh_bytes += hot_bytes;
+				++s_xl_ool_legacy_sites;
+				++s_xl_hot_cold_sites;
+				s_xl_hot_cold_hot_bytes += hot_bytes;
+				/* Hot hit / served target (ce.done_ptr): 128-bit load + ev_mixed REV32.16B. */
+				emit32(0x3CE04800u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | (uint32_t)qdst);
+				emit32(0x6E200800u | ((uint32_t)qdst << 5) | (uint32_t)qdst);
+				if (hD < 0)
+					emit_store_vr_raw(0, vd);
+				ce.after_access = jit_code_ptr;
+				++s_xl_vec_cold_split;
+			} else {
+				emit_xlate_fast_hit(RTMP0, 16u, false, fh);
+				uint32_t *fast_path = jit_code_ptr;
+				for (int i = 0; i < 2; ++i)
+					if (fh.to_done[i])
+						*fh.to_done[i] = 0x14000000u | ((uint32_t)(fast_path - fh.to_done[i]) & 0x03ffffffu);
+				emit32(0x3CE04800u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | (uint32_t)qdst);
+				emit32(0x6E200800u | ((uint32_t)qdst << 5) | (uint32_t)qdst);
+				if (hD < 0)
+					emit_store_vr_raw(0, vd);
+				uint32_t *fast_done = jit_code_ptr; emit32(0x14000000u); /* B done */
+				uint32_t *keep_from_miss = jit_code_ptr;
+				emit32(0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+				uint32_t *keep = jit_code_ptr;
+				if (fh.to_keep[0])
+					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
+				if (fh.to_keep[1])
+					*fh.to_keep[1] |= (((uint32_t)(keep - fh.to_keep[1])) & 0x7ffffu) << 5;
+				for (int kb = 0; kb < 2; ++kb)
+					if (fh.keep_beq[kb])
+						*fh.keep_beq[kb] |= (((uint32_t)(keep_from_miss - fh.keep_beq[kb])) & 0x7ffffu) << 5;
+				emit_lvx_words_4word(vd);
+				if (hD >= 0)
+					emit_load_vr_raw(hD, vd);
+				uint32_t *done = jit_code_ptr;
+				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+			}
+			if (hD >= 0) {
+				int slot = hD - RA_VR_FIRST_REG;
+				ra_vr_dirty[slot] = true;
+				ra_vr_lru[slot] = ++ra_vr_clock;
+			}
+			++s_xl_vec_lvx_sites;
+			s_xl_vec_probes_saved += 3u;
+			return;
+		}
+		++s_xl_vec_refused;
+	}
+#endif
+	ra_vr_flush_and_invalidate(vd);
+	emit_lvx_words_4word(vd);
 }
 
 // Native full-switch operands are opt-in, with no emitted bytes when unset.
@@ -8544,9 +8704,8 @@ static bool jit_compile_cache_available(size_t *available)
     return true;
 }
 
-static void emit_stvx_words(int vs)
+static void emit_stvx_words_4word(int vs)
 {
-	ra_vr_flush_reg(vs);
 	for (unsigned lane = 0; lane < 4; lane++) {
 		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(vs) + lane * 4);
 		emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV W1,W1: PPC word -> raw LE */
@@ -8555,6 +8714,120 @@ static void emit_stvx_words(int vs)
 		if (lane != 3)
 			emit32(0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,#4 */
 	}
+}
+
+static void emit_stvx_words(int vs)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (s_xl_jit_emit && ns_xl_fast_hit_enabled() && ns_jit_vec_xlate_fast_enabled()) {
+		const bool lanes = jit_xlate_multi_lanes_refused(true) || !s_xl_cur_flushed;
+		if (!ns_xl_overlay_forced_slow(RTMP0, 16u) && !lanes) {
+			/* Because s_xl_cur_flushed holds, RSTATE->vr[vs] is already up to date.
+			 * Read cached hS directly via non-destructive REV32 V0.16B, V(hS).16B
+			 * (never mutating hS in place); when uncached, load into scratch V0 to
+			 * avoid evicting hot VRs in streaming store loops. Neither arm mutates RA. */
+			const int hS = jit_vr_ra_enabled() ? ra_vr_ppc_to_host[vs] : -1;
+			if (hS >= 0)
+				ra_vr_lru[hS - RA_VR_FIRST_REG] = ++ra_vr_clock;
+			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
+			bool defer_cold = false;
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true);
+			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
+				const size_t hot_span = (s_xl_cold_count > 0)
+				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
+				    : 0u;
+				if (s_xl_cold_count < XL_COLD_MAX &&
+				    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+					defer_cold = true;
+				} else {
+					++s_xl_hot_cold_refused;
+				}
+			}
+			XlFastHitSite fh = {};
+			if (defer_cold) {
+				uint32_t *fh_start = jit_code_ptr;
+				XlColdEntry &ce = s_xl_cold[s_xl_cold_count++];
+				s_xl_cold_est_bytes += next_cold_est;
+				ce = {};
+				ce.hot_start = fh_start;
+				ce.ea_reg = RTMP0;
+				ce.width = 16u;
+				ce.store = true;
+				ce.cur_op = s_xl_cur_op;
+				ce.cur_pc = s_xl_cur_pc;
+				ce.cur_flushed = s_xl_cur_flushed;
+				ce.icount_pos = xl_get_icount_pos();
+				ce.r24_state = gs_r24_save();
+				ce.arena_pin_active = s_arena_pin_active;
+				ce.vec_fast = true;
+				ce.mmio_source_active = jit_mmio_source_active;
+				ce.vec_vr = (uint8_t)vs;
+				ce.vec_host_q = -1;
+				emit_xlate_fast_hit(RTMP0, 16u, true, fh, &ce);
+				const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
+				const uint32_t lane = s_edp_redirect_emit_lane & 3u;
+				const uint32_t stage6 = (edp_on && ns_edp_stage6_armed) ? 1u : 0u;
+				const uint32_t s1_on = (ns_s1_jit_mode != 0) ? 1u : 0u;
+				ce.legacy_desc = (16u & 0xffu) | (lane << 8) | (edp_on << 10) |
+				                 (stage6 << 11) | (s1_on << 12);
+				if (s1_on)
+					ns_s1_jit_sites++;
+				if (edp_on)
+					ns_edp_redirect_jit_emitted++;
+				const uint64_t hot_bytes = (uint64_t)(jit_code_ptr - fh_start) * 4u;
+				++s_xl_b_sites;
+				s_xl_b_overlay += hot_bytes;
+				s_xlfh_bytes += hot_bytes;
+				++s_xl_ool_legacy_sites;
+				++s_xl_hot_cold_sites;
+				s_xl_hot_cold_hot_bytes += hot_bytes;
+				/* Hot hit / served target (ce.done_ptr): ev_mixed -> BE into V0, then STR Q0. */
+				if (hS >= 0) {
+					emit32(0x6E200800u | ((uint32_t)hS << 5) | 0u);
+				} else {
+					emit_load_vr_raw(0, vs);
+					emit32(0x6E200800u);
+				}
+				emit32(0x3CA04800u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | 0u);
+				ce.after_access = jit_code_ptr;
+				++s_xl_vec_cold_split;
+			} else {
+				emit_xlate_fast_hit(RTMP0, 16u, true, fh);
+				uint32_t *fast_path = jit_code_ptr;
+				for (int i = 0; i < 2; ++i)
+					if (fh.to_done[i])
+						*fh.to_done[i] = 0x14000000u | ((uint32_t)(fast_path - fh.to_done[i]) & 0x03ffffffu);
+				if (hS >= 0) {
+					emit32(0x6E200800u | ((uint32_t)hS << 5) | 0u);
+				} else {
+					emit_load_vr_raw(0, vs);
+					emit32(0x6E200800u);
+				}
+				emit32(0x3CA04800u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | 0u);
+				uint32_t *fast_done = jit_code_ptr; emit32(0x14000000u); /* B done */
+				uint32_t *keep_from_miss = jit_code_ptr;
+				emit32(0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+				uint32_t *keep = jit_code_ptr;
+				if (fh.to_keep[0])
+					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
+				if (fh.to_keep[1])
+					*fh.to_keep[1] |= (((uint32_t)(keep - fh.to_keep[1])) & 0x7ffffu) << 5;
+				for (int kb = 0; kb < 2; ++kb)
+					if (fh.keep_beq[kb])
+						*fh.keep_beq[kb] |= (((uint32_t)(keep_from_miss - fh.keep_beq[kb])) & 0x7ffffu) << 5;
+				emit_stvx_words_4word(vs);
+				uint32_t *done = jit_code_ptr;
+				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+			}
+			++s_xl_vec_stvx_sites;
+			s_xl_vec_probes_saved += 3u;
+			return;
+		}
+		++s_xl_vec_refused;
+	}
+#endif
+	ra_vr_flush_reg(vs);
+	emit_stvx_words_4word(vs);
 }
 
 /* #3239 Phase 2B: AltiVec element loads/stores (lvebx/lvehx/lvewx,
@@ -13184,8 +13457,9 @@ static int xl_get_icount_pos(void)
 /* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
  * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
  * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed)
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast)
 {
+	const size_t vec_extra = vec_fast ? 80u : 0u;
 	auto in_bl_margin = [](const uint32_t *stub) -> bool {
 		if (!stub) return false;
 		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
@@ -13198,8 +13472,8 @@ static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed)
 	    in_bl_margin(s_xl_slow_exit_stub) &&
 	    in_bl_margin(s_xl_legacy_stub) &&
 	    in_bl_margin(s_xl_ea_wrap_tramp))
-		return arena_pin ? 200u : 184u;
-	return 432u;
+		return (arena_pin ? 200u : 184u) + vec_extra;
+	return 432u + vec_extra;
 }
 static void emit_xl_ea_wrap_tramp(void)
 {
@@ -13384,7 +13658,41 @@ static void emit_xl_cold_tails(void)
 		emit32(0x2A0003E0u | ((uint32_t)e.ea_reg << 16) | 16u);                     /* MOV W16,Wea */
 		emit32(0x52800000u | (e.legacy_desc << 5) | 17u);                           /* MOVZ W17,#desc */
 		emit_xl_legacy_stub_call();
-		emit_b_to(e.done_ptr);
+		if (e.vec_fast) {
+			/* Cold 4-word MMIO-decodable vector fallback (DR=0 / aperture / non-RAM keep).
+			 * s_xl_legacy_stub selected X10 and restored NZCV; lay_mmio_thunk preserves
+			 * X0..X28, NZCV, and Q16..Q31 across hot-patched scalar lanes. */
+			const uint32_t saved_mmio_pc = jit_mmio_source_pc;
+			const bool saved_mmio_act = jit_mmio_source_active;
+			jit_mmio_source_pc = e.cur_pc;
+			jit_mmio_source_active = e.mmio_source_active;
+			if (!e.store) {
+				for (unsigned lane = 0; lane < 4; lane++) {
+					jit_mmio_site_pc_note(jit_code_ptr);
+					a64_ldr_w_reg(RTMP1, RSHADOW_BASE, RTMP0);
+					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1); /* REV W1,W1 */
+					a64_str_w_imm(RTMP1, RSTATE, PPCR_VR(e.vec_vr) + lane * 4u);
+					if (lane != 3)
+						emit32(0x11001000u | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,#4 */
+				}
+				if (e.vec_host_q >= 0)
+					emit_load_vr_raw(e.vec_host_q, e.vec_vr);
+			} else {
+				for (unsigned lane = 0; lane < 4; lane++) {
+					a64_ldr_w_imm(RTMP1, RSTATE, PPCR_VR(e.vec_vr) + lane * 4u);
+					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1); /* REV W1,W1 */
+					jit_mmio_site_pc_note(jit_code_ptr);
+					a64_str_w_reg(RTMP1, RSHADOW_BASE, RTMP0);
+					if (lane != 3)
+						emit32(0x11001000u | (RTMP0 << 5) | RTMP0); /* ADD W0,W0,#4 */
+				}
+			}
+			jit_mmio_source_pc = saved_mmio_pc;
+			jit_mmio_source_active = saved_mmio_act;
+			emit_b_to(e.after_access);
+		} else {
+			emit_b_to(e.done_ptr);
+		}
 
 		if (e.wrap_active && wrap_br) {
 			uint32_t *cold_wrap = jit_code_ptr;
@@ -14220,7 +14528,7 @@ static bool jit_sysreg_sprg_native(void)
  * and #3539 try_emit_seq_span_coalesce). Any armed observer or non-default lane must
  * fall back to the per-word path so zero opt-in diagnostics are bypassed, while
  * default execution pays zero hot-path overhead. */
-static inline bool jit_xlate_multi_lanes_refused(bool is_store)
+static bool jit_xlate_multi_lanes_refused(bool is_store)
 {
 	return wp3_arena_census_armed() || ns_fl_jit_armed != 0 ||
 	       ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled() ||
@@ -23121,7 +23429,7 @@ struct JitContentReuseContext {
     uint32_t insn_limit; size_t reserve;
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
-    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, dr0_compact;
+    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, dr0_compact;
     bool complete_split, icount;
 };
 struct JitContentReuseRecord {
@@ -23241,6 +23549,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
         c.xl_cross_chain = ns_xl_cross_chain_enabled();
         c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
         c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
+        c.xl_vec_fast = ns_jit_vec_xlate_fast_enabled();
         c.dr0_compact = ns_dr0_keep_compact_enabled();
     }
 #endif
@@ -23258,6 +23567,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_hot_cold == b.xl_hot_cold && a.xl_ool_legacy == b.xl_ool_legacy &&
         a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
+        a.xl_vec_fast == b.xl_vec_fast &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
         a.icount == b.icount;
 }
@@ -23975,6 +24285,10 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	fprintf(stderr, "[XL-MULTI-FAST] REPORT armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
+	fprintf(stderr, "[XL-VEC-FAST] REPORT armed=%d lvx=%llu stvx=%llu probes_saved=%llu cold_split=%llu refused=%llu\n",
+	        s_xl_vec_fast, (unsigned long long)s_xl_vec_lvx_sites, (unsigned long long)s_xl_vec_stvx_sites,
+	        (unsigned long long)s_xl_vec_probes_saved, (unsigned long long)s_xl_vec_cold_split,
+	        (unsigned long long)s_xl_vec_refused);
 	fprintf(stderr, "[XL-OOL-LEGACY] REPORT armed=%d sites=%llu bl=%llu blr=%llu refused=%llu stub_words=%llu\n",
 	        s_xl_ool_legacy, (unsigned long long)s_xl_ool_legacy_sites,
 	        (unsigned long long)s_xl_ool_legacy_bl, (unsigned long long)s_xl_ool_legacy_blr,
