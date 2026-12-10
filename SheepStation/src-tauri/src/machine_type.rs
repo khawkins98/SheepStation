@@ -46,10 +46,17 @@ pub fn parse_setting(value: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// True iff this Mac profile supports selectable PowerBook / via-pmu hardware
+/// (New World Macs using Coherent Memory — not Old World or New Classic).
+pub fn supports_powerbook_profile(profile: &VmProfile) -> bool {
+    profile.machine_target == "newworld"
+        && profile.system_architecture.as_deref() != Some("newclassic")
+}
+
 /// Stored configuration label (`"auto"`, `"laptop"`, `"desktop"`).
-/// Legacy absent (`None`) reports `"desktop"` cleanly.
+/// Legacy absent (`None`), Old World, and New Classic report `"desktop"` cleanly.
 pub fn configured(profile: &VmProfile) -> &'static str {
-    if profile.machine_target != "newworld" {
+    if !supports_powerbook_profile(profile) {
         return DESKTOP;
     }
     match profile.machine_type.as_deref() {
@@ -62,7 +69,7 @@ pub fn configured(profile: &VmProfile) -> &'static str {
 
 /// Resolves the concrete form factor (`"desktop"` or `"laptop"`) used for startup.
 pub fn resolve_for_startup(profile: &VmProfile, has_internal_battery: bool) -> &'static str {
-    if profile.machine_target != "newworld" {
+    if !supports_powerbook_profile(profile) {
         return DESKTOP;
     }
     match profile.machine_type.as_deref() {
@@ -156,6 +163,19 @@ mod tests {
         assert_eq!(configured(&ow), DESKTOP);
         assert_eq!(resolve_for_startup(&ow, true), DESKTOP);
         assert_eq!(resolve_for_startup(&ow, false), DESKTOP);
+    }
+
+    #[test]
+    fn newclassic_always_resolves_to_desktop() {
+        for mt in ["auto", "laptop", "desktop"] {
+            let nc = profile(serde_json::json!({
+                "system_architecture": "newclassic",
+                "machine_type": mt,
+            }));
+            assert_eq!(configured(&nc), DESKTOP);
+            assert_eq!(resolve_for_startup(&nc, true), DESKTOP);
+            assert_eq!(resolve_for_startup(&nc, false), DESKTOP);
+        }
     }
 
     #[test]

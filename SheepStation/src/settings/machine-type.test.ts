@@ -45,6 +45,21 @@ describe("settings/machine-type", () => {
     expect(currentMachineType(makeMac({ machine_type: "auto" }))).toBe("auto");
     expect(currentMachineType(makeMac({ machine_type: "laptop" }))).toBe("laptop");
     expect(currentMachineType(makeMac({ machine_target: "oldworld", machine_type: "laptop" }))).toBe("desktop");
+    expect(currentMachineType(makeMac({ system_architecture: "newclassic", machine_type: "laptop" }))).toBe("desktop");
+    expect(currentMachineType(makeMac({ system_architecture: "newclassic", machine_type: "auto" }))).toBe("desktop");
+  });
+
+  it("forces Desktop and omits PowerBook selector for New Classic", () => {
+    const nc = makeMac({ system_architecture: "newclassic", machine_type: "auto" });
+    const status: MachineTypeStatus = {
+      configured: "desktop",
+      effectiveNextStart: "desktop",
+      runningAs: "desktop",
+      hostHasInternalBattery: true,
+    };
+    const html = renderMachineTypeControl(nc, true, status);
+    expect(html).not.toContain('id="setting-machine-type"');
+    expect(html).toContain("New Classic Macs always emulate a Desktop Power Macintosh.");
   });
 
   it("renders Automatic effective choice and next-start note when running", () => {

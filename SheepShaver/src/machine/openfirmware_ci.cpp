@@ -1426,7 +1426,7 @@ static int extract_rom_prop_parcel(const char *key_a, const char *key_b,
 	                       ((uint32_t)(base)[(o)+2]<<8)|((uint32_t)(base)[(o)+3]))
 	int result = 0;
 	uint32_t p = 0x14;
-	while (p + 0x58 <= csiz) {
+	while ((uint64_t)p + 0x58u <= csiz) {
 		uint32_t nxt   = BE32(C, p + 0x00);
 		uint32_t flags = BE32(C, p + 0x0c);
 		uint32_t n_ent = BE32(C, p + 0x10);

@@ -15,14 +15,20 @@ export const MACHINE_TYPE_CHOICES: readonly MachineTypeChoice[] = [
   { value: "desktop", label: "Desktop (Power Mac)" },
 ];
 
+export function supportsPowerBookProfile(
+  vm: Pick<VmProfile, "machine_target" | "system_architecture">,
+): boolean {
+  return vm.machine_target === "newworld" && vm.system_architecture !== "newclassic";
+}
+
 /**
  * Legacy saved Macs without `machine_type` stay Desktop unless the user
- * switches them explicitly; only New World Macs support Laptop mode.
+ * switches them explicitly; only New World Coherent Macs support Laptop mode.
  */
 export function currentMachineType(
-  vm: Pick<VmProfile, "machine_target" | "machine_type">,
+  vm: Pick<VmProfile, "machine_target" | "system_architecture" | "machine_type">,
 ): MachineTypeSetting {
-  if (vm.machine_target !== "newworld") return "desktop";
+  if (!supportsPowerBookProfile(vm)) return "desktop";
   if (vm.machine_type === "auto") return "auto";
   if (vm.machine_type === "laptop") return "laptop";
   return "desktop";
@@ -33,12 +39,15 @@ export function resolveMachineTypeLabel(value: ResolvedMachineType): string {
 }
 
 export function machineTypeHelpText(
-  vm: Pick<VmProfile, "machine_target" | "machine_type">,
+  vm: Pick<VmProfile, "machine_target" | "system_architecture" | "machine_type">,
   running: boolean,
   status?: MachineTypeStatus | null,
 ): string {
   if (vm.machine_target !== "newworld") {
     return "Old World Macs always emulate a Desktop Power Macintosh.";
+  }
+  if (vm.system_architecture === "newclassic") {
+    return "New Classic Macs always emulate a Desktop Power Macintosh.";
   }
   const configured = currentMachineType(vm);
   const nextStart: ResolvedMachineType = status?.effectiveNextStart
@@ -76,7 +85,7 @@ export function renderMachineTypeControl(
   running: boolean,
   status?: MachineTypeStatus | null,
 ): string {
-  if (vm.machine_target !== "newworld") {
+  if (!supportsPowerBookProfile(vm)) {
     return `<p class="ss-text-muted">${escapeHtml(machineTypeHelpText(vm, running, status))}</p>`;
   }
   const selected = currentMachineType(vm);
