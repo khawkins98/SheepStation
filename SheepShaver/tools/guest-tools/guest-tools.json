@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 4,
+  "disc_version": 5,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -132,6 +132,42 @@
         {
           "name": "Read Me",
           "source": "set-time-zone/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "sheepstation-printer",
+      "name": "SheepStation Printer",
+      "version": 1,
+      "description": "Installs the SheepStation PDF printer description (PPD) and creates the SheepStation PDF desktop printer.",
+      "folder": "SheepStation Printer",
+      "wizard_order": 25,
+      "wizard_default": true,
+      "wizard_entry": "Setup Printer",
+      "wizard_mode": "run",
+      "instructions": "Open the SheepStation Printer folder and double-click \"Setup Printer\" to install the SheepStation PDF desktop printer and optionally print a test page.",
+      "applies_when": "printer-on",
+      "not_applicable_note": "PDF Printer is off or Networking is not Internet (NAT) for this Mac. Turn on PDF Printer with Internet (NAT) in Networking settings to use it.",
+      "files": [
+        {
+          "name": "Setup Printer",
+          "artifact": "setup-printer",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation PDF",
+          "source": "sheepstation-printer/SheepStation PDF",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "????"
+        },
+        {
+          "name": "Read Me",
+          "source": "sheepstation-printer/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"
