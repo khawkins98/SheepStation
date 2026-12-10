@@ -286,7 +286,14 @@ static int open_rsrc(const char *path, int flag)
 	make_rsrc_path(path, rsrc_path);
 
 	int fd = open(rsrc_path, flag);
-	if (fd < 0 && (flag == O_WRONLY || flag == O_RDWR)) fd = open(rsrc_path, flag | O_CREAT); // for APFS
+	// APFS creates a missing resource fork only on an O_CREAT open. open(2)
+	// reads its third (mode) argument whenever O_CREAT is set, so leaving it
+	// out passed stack garbage; 0666 lets the umask decide, as for any new
+	// file. Test the access mode through O_ACCMODE so a caller that adds
+	// another flag (O_APPEND, O_NONBLOCK, ...) still gets the APFS retry.
+	// Credit: asvitkine, cebix/macemu 32b0e8757a (same fix); reimplemented here.
+	const int accmode = flag & O_ACCMODE;
+	if (fd < 0 && (accmode == O_WRONLY || accmode == O_RDWR)) fd = open(rsrc_path, flag | O_CREAT, 0666);
 	return fd;
 }
 
