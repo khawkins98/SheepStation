@@ -50,6 +50,7 @@ const WIZARD_INDEX: &str = "Guest Tools Index";
 pub const HOST_GENERATORS: [&str; 3] =
     ["sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone"];
 pub const CHECK_SHEEPSSL_ON: &str = "sheepssl-on";
+pub const CHECK_PRINTER_ON: &str = "printer-on";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct WizardEntry {
@@ -1036,6 +1037,7 @@ pub struct GuestToolsStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MacFacts {
     pub sheepssl_on: bool,
+    pub printer_on: bool,
 }
 
 pub fn status(
@@ -1089,6 +1091,7 @@ pub fn status(
                     .map(|c| {
                         let applies = match c.applies_when.as_deref() {
                             Some(CHECK_SHEEPSSL_ON) => Some(facts.sheepssl_on),
+                            Some(CHECK_PRINTER_ON) => Some(facts.printer_on),
                             _ => None,
                         };
                         ComponentStatus {
@@ -1190,7 +1193,12 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 4);
+        assert_eq!(manifest.disc_version, 5);
+        let printer_comp = manifest.components.iter().find(|c| c.id == "sheepstation-printer").unwrap();
+        assert_eq!(printer_comp.folder, "SheepStation Printer");
+        assert_eq!(printer_comp.applies_when.as_deref(), Some(CHECK_PRINTER_ON));
+        assert_eq!(printer_comp.wizard_order, Some(25));
+        assert_eq!(printer_comp.wizard_entry.as_deref(), Some("Setup Printer"));
         assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
         assert_eq!(
             manifest.wizard,
@@ -1306,7 +1314,7 @@ mod tests {
         m["components"][1]["applies_when"] = "future-check".into();
         let manifest = parse(&m).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false }, None, false);
+        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, false);
         assert_eq!(st.components[1].applies, None);
     }
 
@@ -1676,7 +1684,7 @@ mod tests {
     fn applicability_and_effective_sheepssl() {
         let manifest = parse(&manifest_json()).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false }, None, false);
+        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, false);
         assert!(off.available);
         assert!(!off.update_available);
         assert_eq!(off.seen_disc_version, None);
@@ -1685,7 +1693,7 @@ mod tests {
         assert_eq!(off.components[0].applies, None);
         assert_eq!(off.components[1].applies, Some(false));
         assert_eq!(off.components[1].note.as_deref(), Some("Off."));
-        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true }, None, false);
+        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true, printer_on: true }, None, false);
         assert_eq!(on.components[1].applies, Some(true));
         assert_eq!(on.components[1].note, None);
         let missing = status(Err("no bundle".into()), MacFacts::default(), None, false);

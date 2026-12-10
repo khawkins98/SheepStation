@@ -226,6 +226,8 @@ pub struct VmProfile {
     // pushed into the launch env, so every existing VM config keeps working with no migration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_confirm_repair: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer_open_preview: Option<bool>,
     // #2503/#3451: the per-Mac Virtual Memory setting, NewWorld only, with three meanings
     // (applied at launch by apply_guest_vm_env in main.rs):
     // - None (absent) is Follow Mac OS, the default: no variable is written, so the emulator's
@@ -2951,6 +2953,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
+        printer_open_preview: None,
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type,
@@ -3187,6 +3190,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
+        printer_open_preview: None,
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type: None,
@@ -4071,6 +4075,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
+        printer_open_preview: source.printer_open_preview,
         // Hardware intent, like the adapter above: a copy of a Mac runs the same way.
         guest_virtual_memory: source.guest_virtual_memory,
         // Same rule: a copy runs on the same system architecture.
@@ -6076,6 +6081,7 @@ mod tests {
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,
+        printer_open_preview: None,
             guest_virtual_memory: None,
             system_architecture: None,
             machine_type: None,
@@ -9967,7 +9973,8 @@ mod tests {
             launch_queue:std::sync::Arc::new(Mutex::new(crate::LaunchQueueState::default())),
             shutdown_watch:std::sync::Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
             thumbnail_stop: crate::ThumbnailStopSignal::new(),
-            reader_thread:None, event_thread:None, thumbnail_thread:None }
+            reader_thread:None, event_thread:None, thumbnail_thread:None,
+            _printer_watcher:None }
     }
     #[test]
     fn failed_child_inspection_retains_running_entry_and_exclusive_lease() {

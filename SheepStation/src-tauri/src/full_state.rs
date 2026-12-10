@@ -2452,6 +2452,7 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "host_3d_backend",
     "disk_transfer_mode",
     "auto_confirm_repair",
+    "printer_open_preview",
     "guest_virtual_memory",
     "system_architecture",
     "machine_type",

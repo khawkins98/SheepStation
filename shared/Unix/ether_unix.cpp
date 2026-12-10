@@ -102,6 +102,10 @@ extern "C" {
 #if defined(SHEEPSHAVER) && defined(ENABLE_SHEEPSSL)
 #include "sheepssl.h"
 #include "sheepssl_runtime.h"
+#endif
+#ifdef SHEEPSHAVER
+#include "printer.h"
+#include "printer_runtime.h"
 #include <pwd.h>
 #endif
 #include "macos_util.h"
@@ -767,6 +771,9 @@ void ether_exit(void)
 	// teardown; closes every bridged connection (#3725).
 	sheepssl::runtime_stop();
 #endif
+#ifdef SHEEPSHAVER
+	printer::runtime_stop();
+#endif
 
 	// Shut down TUN/TAP interface
 	if (net_if_type == NET_IF_TUNTAP)
@@ -1237,6 +1244,18 @@ static void sheepssl_ether_start(void)
 #endif
 }
 
+static void printer_ether_start(void)
+{
+#ifdef SHEEPSHAVER
+	const char *backend = net_open ? EtherBackendName() : "off";
+	const struct passwd *pw = getpwuid(getuid());
+	printer::runtime_start_from_prefs(
+		PrefsFindString("printer"), getenv("NS_PRINTER"),
+		PrefsFindString("printer_dir"), getenv("NS_PRINTER_DIR"),
+		pw ? pw->pw_dir : NULL, net_open, backend);
+#endif
+}
+
 // Initialize ethernet
 void EtherInit(void)
 {
@@ -1245,11 +1264,13 @@ void EtherInit(void)
 	// Do nothing if the user disabled the network
 	if (PrefsFindBool("nonet")) {
 		sheepssl_ether_start();
+		printer_ether_start();
 		return;
 	}
 
 	net_open = ether_init();
 	sheepssl_ether_start();
+	printer_ether_start();
 }
 
 // Exit ethernet
@@ -1266,6 +1287,10 @@ void EtherResetHostTransport(void)
 	// session may cross into the next Mac generation (#3725).
 	if (net_if_type == NET_IF_SLIRP)
 		sheepssl::runtime_restart();
+#endif
+#ifdef SHEEPSHAVER
+	if (net_if_type == NET_IF_SLIRP)
+		printer::runtime_restart();
 #endif
 #ifdef HAVE_LIBVDEPLUG
 	if (net_if_type == NET_IF_VDE && thread_active) {

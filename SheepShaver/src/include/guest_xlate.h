@@ -143,8 +143,12 @@ extern ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
  * full clear or after an exhaustive scan of segment s confirms none remain). */
 extern uint16_t ns_xlate_jit_tlb_seg_mask;
 
-/* #3174 WP6 (NS_JIT_XLATE_FAST_HIT): the second tag the shortened hit path compares.
- *   ftag = EA page | 0xffe | MSR[PR]
+/* #3174 WP6 (NS_JIT_XLATE_FAST_HIT) + #15 (NS_JIT_XLATE_FAST_TIGHT): the second tag the
+ * shortened hit path compares.
+ *   ftag = EA page | (base ? 0xffe : 0xdfe) | MSR[PR]
+ * Bit 9 is 1 for RAM (base != 0) and 0 for aperture/MMIO (base == 0), so a valid aperture
+ * lookup misses the hot CBNZ with (comparator ^ ftag) == 0x200 and routes straight to
+ * keep_route in miss:/cold_miss: without a hot CBZ X10 or ns_xlate_jit_fill call.
  * WHY (technical): the fast hit path builds its comparator as
  *   ((EA + width - 1) | 0xfff) with bit 0 replaced by MSR[PR]  (ADD, ORR, BFXIL)
  * and compares it with EOR+CBNZ, so the page-straddle check, the privilege check and the
@@ -161,16 +165,16 @@ extern uint16_t ns_xlate_jit_tlb_seg_mask;
  * and ftag from the same (ea, msr), so the two tags always agree.  The only other writer is the
  * whole-table memset clear (both tags 0).  NOT established here: anything about the guest's page
  * table; an entry is only as current as the last flush. */
-static inline uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr)
+static inline uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr, uint64_t base)
 {
-	return (ea & 0xfffff000u) | 0xffeu | ((msr >> 14) & 1u);
+	return (ea & 0xfffff000u) | (base ? 0xffeu : 0xdfeu) | ((msr >> 14) & 1u);
 }
 static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t msr, uint64_t base)
 {
 	ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[table][(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)];
 	e->base = base;
 	e->tag = (ea & 0xfffff000u) | ((msr & 0x4000u) ? 0x2u : 0x0u) | 0x1u;
-	e->ftag = ns_xlate_jit_ftag(ea, msr);
+	e->ftag = ns_xlate_jit_ftag(ea, msr, base);
 	ns_xlate_jit_tlb_seg_mask |= (uint16_t)(1u << (ea >> 28));
 }
 /* Selective mirror clear helpers (always zero tag, ftag and base together so emit_xlate_fast_hit

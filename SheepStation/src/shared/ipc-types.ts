@@ -45,6 +45,8 @@ export interface VmProfile {
   // Unset/null means "inherit the emulator's own default" (on). Only an explicit false
   // opt-out is pushed into the launch env.
   auto_confirm_repair?: boolean | null;
+  /** Issue #13: open finished guest PDFs in Preview automatically after printing. */
+  printer_open_preview?: boolean | null;
   /**
    * #2503/#3451: absent is Follow Mac OS (the default), true is On, false is Off. See
    * settings/guest-vm-choice.ts for what each one writes at launch.
@@ -259,6 +261,22 @@ export interface EmulatorStatus {
   sheepssl?: boolean;
   /** Whether that engine turns SheepSSL on for a Mac left on Automatic (#3757). */
   sheepsslAutomaticOn?: boolean;
+  /** Whether the engine includes the in-process PDF printer (Issue #13). */
+  printer?: boolean;
+  /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
+  ghostscriptAvailable?: boolean;
+  /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
+  ghostscriptSource?: "system" | "managed" | "none" | string;
+  /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
+  ghostscriptManagedInstalled?: boolean;
+  /** Whether the bundled converter manifest has a pinned download for this host. */
+  ghostscriptInstallerAvailable?: boolean;
+  /** Version of the installed or available standalone Ghostscript converter. */
+  ghostscriptVersion?: string;
+  /** Expected download size in bytes for the standalone Ghostscript converter archive. */
+  ghostscriptInstallerBytes?: number;
+  /** Default host directory where finished PDFs/PS files are saved. */
+  defaultPrinterDir?: string;
 }
 
 export interface RomInfo {

@@ -8746,6 +8746,20 @@ records:
     added: "2026-12-09"
     superseded_by: null
     receipt: "[XL-HOT-COLD] armed=N (NS_JIT_XLATE_HOT_COLD, #15; default|env); jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_XLATE_FAST_TIGHT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "Tightened XLATE fast-hit hot path (#15), DEFAULT ON (NS_JIT_XLATE_FAST_TIGHT_DEFAULT=1). Packs MSR[DR]/MSR[PR]/0xfee into W12 to fold the DR/PR/valid check into one BFXIL (eliminating hot TBZ), hoists ns_xlate_jit_tlb load/store base pointers into X13/X14 per block, and absorbs scalar 2/4/8-byte EA-wrap guards into the deferred cold tail (cutting total hot overhead from 15 insns / ~84 B / 5 branches down to 7 insns / 28 B / 1 branch). Literal 0 opts out to unpacked W12, per-site ADRP, and inline EA-wrap guards."
+    default: "on (unset); 0 = off (unpacked W12, per-site ADRP, inline EA-wrap); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-FAST-TIGHT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT blocks under XLATE fast-hit"
+    blind_to: "non-XLATE runs, interpreter lanes, and runs with NS_JIT_XLATE_FAST_TIGHT=0"
+    issue: "15"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: "[XL-FAST-TIGHT] armed=N (NS_JIT_XLATE_FAST_TIGHT, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_COMPILE_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "[#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf2 JIT compile-mix diagnostic, OBSERVER, DEFAULT OFF, on either memory architecture (Coherent or Routed). Arms the E1d compile-reason census without XLATE: every legacy AArch64 JIT compile is classified (first compile, refill after a code-cache flush, same-generation re-compile after a range invalidation, other key, other), every range invalidation is tagged with its caller (key mismatch at dispatch, guest icbi/isync, icbi cross-alias eviction, host range, other), and block shape is counted (insns per block, blocks starting or ending on a page boundary, page-spanning blocks). Prints at [READY] (with NS_READY_CPU=1, beside [READY-WORK]) and at exit. One hash-map update per compile, so a census boot's timing is not scored. No routing or codegen change."
@@ -13223,6 +13237,78 @@ records:
     lane_visibility: "PowerBook via-pmu boots when unplugged on battery with timescale <= 1"
     blind_to: "AC-powered, desktop, and scaled-clock runs"
     issue: "https://github.com/khawkins98/SheepStation/issues/10"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null
+  - name: "NS_PRINTER"
+    source_anchor: "shared/Unix/ether_unix.cpp:printer_ether_start"
+    purpose: "SheepStation PDF printer in-process LPD receiver on 10.0.2.2:515 (Issue #13): 1/on/true/yes, 0/off/false/no or auto overrides the `printer` pref. Takes effect only with the slirp backend; when off, no [PRINTER] line is logged and port 515 falls through to normal loopback connect."
+    default: "unset (the printer pref decides; unset pref = auto = on with slirp)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "slirp backend only; guest TCP 10.0.2.2:515"
+    blind_to: "VDE and disabled networking; non-alias hosts on port 515"
+    issue: "13"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: "[PRINTER] job=1 bytes=N title=<sanitized> out=<path> format=pdf|ps status=ok|<reason>"
+  - name: "NS_PRINTER_DIR"
+    source_anchor: "shared/Unix/ether_unix.cpp:printer_ether_start"
+    purpose: "Overrides the host output directory where SheepStation PDF printer saves finished PDF/PS jobs (Issue #13)."
+    default: "unset (`printer_dir` pref, else ~/Documents/SheepStation Prints)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "13"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null
+  - name: "NS_PRINTER_MAX_JOB_BYTES"
+    source_anchor: "SheepShaver/src/printer/printer_lpd.cpp:runtime_start"
+    purpose: "Overrides the per-job LPD byte cap in bytes for SheepStation PDF printer (Issue #13), clamped to [1024, 1073741824]."
+    default: "unset (104857600 = 100 MiB)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "13"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null
+  - name: "NS_PRINTER_IDLE_TIMEOUT_MS"
+    source_anchor: "SheepShaver/src/printer/printer_lpd.cpp:runtime_start"
+    purpose: "Overrides the per-read LPD idle timeout in milliseconds for SheepStation PDF printer (Issue #13), clamped to [500, 300000]."
+    default: "unset (30000 = 30 s)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "13"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null
+  - name: "NS_PRINTER_GS_TIMEOUT_MS"
+    source_anchor: "SheepShaver/src/printer/printer_lpd.cpp:runtime_start"
+    purpose: "Overrides the Ghostscript -dSAFER conversion child-process timeout in milliseconds for SheepStation PDF printer (Issue #13), clamped to [500, 300000]."
+    default: "unset (30000 = 30 s)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "13"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null
+  - name: "NS_PRINTER_GS_DIR"
+    source_anchor: "SheepShaver/src/printer/printer_lpd.cpp:default_managed_gs_path"
+    purpose: "Overrides the SheepStation-managed Ghostscript install root whose `bin/gs` is used as a fallback when `gs` is not on PATH (Issue #34). Set to `off`/`0`/`none` to disable the managed fallback."
+    default: "unset (~/Library/Application Support/SheepStation/tools/ghostscript on macOS)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "34"
     added: "2026-12-10"
     superseded_by: null
     receipt: null

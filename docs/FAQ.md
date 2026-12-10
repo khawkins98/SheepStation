@@ -454,6 +454,31 @@ Shut the Mac down, open **Mac Settings → Networking**, and set **SheepSSL secu
 Navigator and IE5 can no longer open modern `https://` sites. Direct command-line launches can use
 `sheepssl off` (or `sheepssl false`) in prefs, or `NS_SHEEPSSL=0`.
 
+### Can I print from Mac OS 9 to PDF?
+
+Yes. When Networking is set to **Internet (NAT)** and **SheepStation PDF printer** is **On**
+(the default in **Mac Settings → Networking**), SheepStation intercepts LPR print jobs sent to
+`10.0.2.2:515` in-process (without binding a host port), converts the guest's PostScript using
+Ghostscript (`gs -dSAFER`), and saves the PDF into your chosen prints folder (default:
+`~/Documents/SheepStation Prints/`).
+
+- **One-step guest setup:** start Mac OS 9.2.2, choose **Insert Guest Tools**, and run
+  **Setup Guest Tools** (or open **SheepStation Printer** and double-click **Setup Printer**).
+  That installs the **SheepStation PDF** PPD, creates the **SheepStation PDF** desktop printer,
+  makes it the default printer, and offers **Print Test Page** — no Chooser or Desktop Printer
+  Utility required.
+- **Ghostscript (`gs`) PDF conversion:** SheepStation uses a system `gs` if one is already on
+  your Mac (for example via `brew install ghostscript`), or you can click **Install PDF Converter**
+  in **Mac Settings → Networking** (or from a PostScript print notification) to download a
+  standalone ~12 MB Ghostscript converter on demand into
+  `~/Library/Application Support/SheepStation/tools/ghostscript/` (SHA-256 verified, AGPL-3.0,
+  removable in one click). Neither is bundled inside `SheepStation.app`, and if neither is
+  installed SheepStation still saves the raw PostScript job as a `.ps` file.
+- **Optional auto-open:** turn on **Open in Preview after printing** in **Mac Settings →
+  Networking** to open finished PDFs automatically.
+- **Scope:** requires **Internet (NAT)** (slirp). VDE Bridge and **None** networking do not
+  expose the in-process printer.
+
 ## Where to get more help
 
 Choose **Create Bug Report…** from Help or the selected Mac's actions to save a ZIP in the Mac's VM
