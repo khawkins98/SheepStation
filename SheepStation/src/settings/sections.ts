@@ -84,6 +84,18 @@ export interface SettingsRenderContext {
   printerEngine?: boolean | null;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
   ghostscriptAvailable?: boolean | null;
+  /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
+  ghostscriptSource?: string | null;
+  /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
+  ghostscriptManagedInstalled?: boolean;
+  /** Whether the bundled converter manifest has a pinned download for this host. */
+  ghostscriptInstallerAvailable?: boolean;
+  /** Version of the installed or available standalone Ghostscript converter. */
+  ghostscriptVersion?: string;
+  /** Expected download size in bytes for the standalone Ghostscript converter archive. */
+  ghostscriptInstallerBytes?: number;
+  /** Whether a PDF converter install or removal is currently in progress. */
+  pdfConverterBusy?: "install" | "remove" | null;
   /** Default host directory where finished PDFs/PS files are saved. */
   defaultPrinterDir?: string;
   /** `guest_tools_status` for this Mac (#3757); `undefined`/`null` means not checked yet. */
@@ -179,15 +191,23 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
  */
 function renderPrinterSetting(
   vm: VmProfile,
-  printerEngine: boolean | null | undefined,
-  ghostscriptAvailable: boolean | null | undefined,
-  defaultPrinterDir: string | undefined,
+  context: SettingsRenderContext,
 ): string {
   const on = printerEnabled(getPref("printer"));
   const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
   const savedDir = (getPref("printer_dir") || "").trim();
-  const displayDir = savedDir || defaultPrinterDir || "~/Documents/SheepStation Prints";
+  const displayDir = savedDir || context.defaultPrinterDir || "~/Documents/SheepStation Prints";
   const openPreview = vm.printer_open_preview === true;
+  const printerEngine = context.printerEngine;
+  const ghostscriptAvailable = context.ghostscriptAvailable;
+  const ghostscriptSource = context.ghostscriptSource ?? (ghostscriptAvailable === true ? "system" : ghostscriptAvailable === false ? "none" : null);
+  const managedInstalled = context.ghostscriptManagedInstalled === true || ghostscriptSource === "managed";
+  const installerAvailable = context.ghostscriptInstallerAvailable === true;
+  const version = (context.ghostscriptVersion || "").trim();
+  const sizeMb = context.ghostscriptInstallerBytes && context.ghostscriptInstallerBytes > 0
+    ? Math.max(1, Math.round(context.ghostscriptInstallerBytes / (1024 * 1024)))
+    : 12;
+  const busy = context.pdfConverterBusy ?? null;
 
   const reason = printerEngine === false
     ? "Unavailable: the SheepShaver engine in use was built without the PDF printer."
@@ -197,11 +217,28 @@ function renderPrinterSetting(
         ? "Available only with Internet (NAT) networking. Switch Networking to Internet (NAT) to print from Mac OS 9."
         : "";
 
-  const gsStatus = ghostscriptAvailable === true
-    ? "PDF (Ghostscript found)"
-    : ghostscriptAvailable === false
-      ? "Install Ghostscript for PDF; saving PostScript (for example: brew install ghostscript)."
-      : "Checking Ghostscript availability…";
+  const gsStatus = ghostscriptSource === "managed"
+    ? `PDF (SheepStation PDF converter${version ? ` ${version}` : ""} installed)`
+    : ghostscriptAvailable === true
+      ? "PDF (Ghostscript found on this Mac)"
+      : ghostscriptAvailable === false
+        ? installerAvailable
+          ? `PostScript only — install the optional PDF converter (~${sizeMb} MB, Ghostscript${version ? ` ${version}` : ""}, AGPL-3.0) to save PDFs.`
+          : "PostScript only — install Ghostscript for PDF (for example: brew install ghostscript)."
+        : "Checking Ghostscript availability…";
+
+  const converterAction = !on
+    ? ""
+    : ghostscriptAvailable === false && installerAvailable
+      ? `<div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-install-pdf-converter" data-action="install-pdf-converter" ${busy ? "disabled" : ""}>${busy === "install" ? "Installing PDF Converter…" : "Install PDF Converter"}</button>
+          <span class="ss-text-muted">Downloaded on demand and verified with SHA-256. Takes effect on the next print job.</span>
+        </div>`
+      : managedInstalled
+        ? `<div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-remove-pdf-converter" data-action="remove-pdf-converter" ${busy ? "disabled" : ""}>${busy === "remove" ? "Removing…" : "Remove PDF Converter"}</button>
+          </div>`
+        : "";
 
   const subDisabled = Boolean(reason) || !on;
 
@@ -212,7 +249,7 @@ function renderPrinterSetting(
           <option value="off" ${!on ? "selected" : ""}>Off</option>
         </select>
         ${reason ? `<p class="ss-text-muted" id="printer-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
-        ${on ? `<p class="ss-text-muted" id="printer-gs-status"><strong>Output format:</strong> ${escapeHtml(gsStatus)}</p>` : ""}
+        ${on ? `<p class="ss-text-muted" id="printer-gs-status"><strong>Output format:</strong> ${escapeHtml(gsStatus)}</p>${converterAction}` : ""}
         <p class="ss-text-muted" id="printer-help">Receives Mac OS 9 LaserWriter 8 LPR print jobs on <code>10.0.2.2:515</code> without binding a host port. Start this Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Printer" to install the SheepStation PDF desktop printer.</p>
       </div>
       <div class="form-group">
@@ -888,7 +925,7 @@ export function renderSettingsSectionContent(
           : ""}
       </div>
       ${renderSheepSslSetting(context.sheepsslEngine, context.sheepsslAutomaticOn === true)}
-      ${renderPrinterSetting(vm, context.printerEngine, context.ghostscriptAvailable, context.defaultPrinterDir)}
+      ${renderPrinterSetting(vm, context)}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-fastappletalk">AppleTalk startup</label>
         <select class="input" id="setting-fastappletalk">

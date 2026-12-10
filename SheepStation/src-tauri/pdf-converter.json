@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "version": "10.08.0",
+  "license": "AGPL-3.0-only",
+  "licenseUrl": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "sourceUrl": "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostscript-10.08.0.tar.xz",
+  "sourceSha512": "8006e2a32d03759a905b9548bdd83d4563173041006750e17e428b9eea24ad519aa4452ceecd7c073d3c420a68bf1b07ccc9e0533b1a05935f6b39ea8d9ce875",
+  "targets": {
+    "aarch64-macos": {
+      "url": "https://github.com/khawkins98/SheepStation/releases/download/pdf-converter-gs-10.08.0/sheepstation-gs-10.08.0-macos-arm64.tar.gz",
+      "sha256": "",
+      "bytes": 12355736
+    }
+  }
+}

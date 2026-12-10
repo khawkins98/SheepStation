@@ -1100,6 +1100,7 @@
 | NS_PRINTER_MAX_JOB_BYTES | SheepShaver/src/printer/printer_lpd.cpp:runtime_start | Overrides the per-job LPD byte cap in bytes for SheepStation PDF printer (Issue #13), clamped to [1024, 1073741824]. | unset (104857600 = 100 MiB) | null | null | [PRINTER] job= | SheepShaver/src/printer/printer_lpd.cpp | only when printer is on | null | 13 | 2026-12-10 | null | null |
 | NS_PRINTER_IDLE_TIMEOUT_MS | SheepShaver/src/printer/printer_lpd.cpp:runtime_start | Overrides the per-read LPD idle timeout in milliseconds for SheepStation PDF printer (Issue #13), clamped to [500, 300000]. | unset (30000 = 30 s) | null | null | [PRINTER] job= | SheepShaver/src/printer/printer_lpd.cpp | only when printer is on | null | 13 | 2026-12-10 | null | null |
 | NS_PRINTER_GS_TIMEOUT_MS | SheepShaver/src/printer/printer_lpd.cpp:runtime_start | Overrides the Ghostscript -dSAFER conversion child-process timeout in milliseconds for SheepStation PDF printer (Issue #13), clamped to [500, 300000]. | unset (30000 = 30 s) | null | null | [PRINTER] job= | SheepShaver/src/printer/printer_lpd.cpp | only when printer is on | null | 13 | 2026-12-10 | null | null |
+| NS_PRINTER_GS_DIR | SheepShaver/src/printer/printer_lpd.cpp:default_managed_gs_path | Overrides the SheepStation-managed Ghostscript install root whose `bin/gs` is used as a fallback when `gs` is not on PATH (Issue #34). Set to `off`/`0`/`none` to disable the managed fallback. | unset (~/Library/Application Support/SheepStation/tools/ghostscript on macOS) | null | null | [PRINTER] job= | SheepShaver/src/printer/printer_lpd.cpp | only when printer is on | null | 34 | 2026-12-10 | null | null |
 
 ## W3 ownership markers (generated)
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfSUlfQk9PVF9ESVNLX0hMRQ -->
@@ -2175,3 +2176,4 @@
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfUFJJTlRFUl9NQVhfSk9CX0JZVEVT -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfUFJJTlRFUl9JRExFX1RJTUVPVVRfTVM -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfUFJJTlRFUl9HU19USU1FT1VUX01T -->
+<!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfUFJJTlRFUl9HU19ESVI -->

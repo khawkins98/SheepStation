@@ -201,8 +201,10 @@ folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set
   `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
   printer pointing at `10.0.2.2` (in-process slirp route on port 515, no host port bound), sets it
   as the default printer, and offers **Print Test Page**. Jobs are converted with Ghostscript
-  (`gs -dSAFER`, falling back to `.ps` if `gs` is absent) and saved into your chosen prints folder
-  (default `~/Documents/SheepStation Prints/`).
+  (`gs -dSAFER`, using system `gs` or SheepStation's optional one-click PDF converter installed into
+  `~/Library/Application Support/SheepStation/tools/ghostscript/`, and falling back to `.ps` if
+  neither is installed) and saved into your chosen prints folder (default
+  `~/Documents/SheepStation Prints/`).
 
 - **Desktop Setup** optionally adds a `Classic Mac Links` folder on the Desktop (Macintosh Garden,
   Mac OS 9 Lives, FrogFind, 68k.news, and SheepStation), reversibly moves stock Mac OS 9 Desktop

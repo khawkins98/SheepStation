@@ -197,6 +197,7 @@ def run(args) -> int:
         # Scrub inherited printer env vars so --printer and --printer_dir prefs are exercised directly.
         os.environ.pop("NS_PRINTER", None)
         os.environ.pop("NS_PRINTER_DIR", None)
+        os.environ.pop("NS_PRINTER_GS_DIR", None)
 
         env = {
             "NS_UI_AUTH": "1",
@@ -206,8 +207,13 @@ def run(args) -> int:
             "NS_UI_FOREGROUND_SNAPSHOT": "1",
         }
         if args.mode == "no-gs":
-            # Hide gs while keeping PATH distinct from Finder's exact launchd default.
+            # Hide system gs AND disable any host-installed managed converter.
             env["PATH"] = "/usr/bin:/bin"
+            env["NS_PRINTER_GS_DIR"] = "off"
+        elif args.managed_gs_dir is not None:
+            # Hide system gs so the engine must convert via the managed converter fallback.
+            env["PATH"] = "/usr/bin:/bin"
+            env["NS_PRINTER_GS_DIR"] = str(args.managed_gs_dir.resolve())
 
         printer_flag = "off" if args.mode == "off" else "on"
         emulator_args = (
@@ -262,8 +268,20 @@ def run(args) -> int:
         )
         nf.capture_evidence(vnc, artifacts, "01-ready.png")
 
+        # Ensure Finder is frontmost (Folder Actions can briefly steal focus right after boot).
+        with suppress(Exception):
+            snap0 = driver.snapshot(timeout=5.0)
+            if snap0.front_app != "Finder":
+                vnc.click(450, 350)
+                time.sleep(1.0)
+
         # Open SheepStation Guest Tools -> SheepStation Printer -> Setup Printer
-        finder_mod.open_path(driver, ("SheepStation Guest Tools", "SheepStation Printer"))
+        finder_mod.close_to_desktop(driver, step_timeout=25.0, timeout=60.0)
+        finder_mod.open_path(
+            driver,
+            ("SheepStation Guest Tools", "SheepStation Printer"),
+            close_to_desktop_first=False,
+        )
         nf.capture_evidence(vnc, artifacts, "02-folder.png")
         vnc.type_text("Setup")
         time.sleep(0.5)
@@ -427,6 +445,12 @@ def main() -> int:
     ap.add_argument("--slot", type=int, default=2)
     ap.add_argument("--artifact-dir", type=Path, required=True)
     ap.add_argument("--guest-tools-img", type=Path, default=DEFAULT_GT_IMG)
+    ap.add_argument(
+        "--managed-gs-dir",
+        type=Path,
+        default=None,
+        help="Hide system PATH gs and point NS_PRINTER_GS_DIR at this managed Ghostscript root",
+    )
     args = ap.parse_args()
     rc = run(args)
     sys.stdout.flush()

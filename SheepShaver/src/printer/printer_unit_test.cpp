@@ -653,6 +653,63 @@ void test_lpd_protocols_and_security()
 		CHECK(host_service_attach(alias, p515, special, 2) == -1);
 	}
 
+	/* 16. Issue #34: managed Ghostscript fallback (PATH wins, managed fallback works, symlink refused) */
+	{
+		const std::string mgd_root = tmp_dir + "/managed-gs";
+		const std::string mgd_bin_dir = mgd_root + "/bin";
+		const std::string mgd_gs = mgd_bin_dir + "/gs";
+		const std::string sys_dir = tmp_dir + "/sys-gs";
+		const std::string sys_gs = sys_dir + "/gs";
+		mkdir(mgd_root.c_str(), 0755);
+		mkdir(mgd_bin_dir.c_str(), 0755);
+		mkdir(sys_dir.c_str(), 0755);
+		{
+			std::ofstream f(mgd_gs);
+			f << "#!/bin/sh\nprintf '%%PDF-1.4\\n1 0 obj<<>>endobj\\n' > out.pdf\nexit 0\n";
+		}
+		chmod(mgd_gs.c_str(), 0755);
+		{
+			std::ofstream f(sys_gs);
+			f << "#!/bin/sh\nexit 0\n";
+		}
+		chmod(sys_gs.c_str(), 0755);
+
+		/* PATH takes precedence over managed_gs_path */
+		CHECK(find_gs_in_path(sys_dir.c_str(), mgd_gs.c_str()) == sys_gs);
+		/* When PATH lacks gs, managed_gs_path is used */
+		CHECK(find_gs_in_path("/nonexistent-path-dir", mgd_gs.c_str()) == mgd_gs);
+		/* default_managed_gs_path honors NS_PRINTER_GS_DIR and "off" */
+		CHECK(default_managed_gs_path("/Users/alice", nullptr).find("tools/ghostscript/bin/gs") != std::string::npos);
+		CHECK(default_managed_gs_path("/Users/alice", mgd_root.c_str()) == mgd_gs);
+		CHECK(default_managed_gs_path("/Users/alice", "off").empty());
+
+		/* End-to-end LPD conversion via managed_gs_path when PATH hides gs */
+		LpdConfig mgd_cfg = cfg;
+		mgd_cfg.path_env_override = "/nonexistent-path-dir";
+		mgd_cfg.managed_gs_path = mgd_gs;
+		JobResult r = run_lpd_dialog(mgd_cfg, 20, [&](int fd) {
+			CHECK(send_str(fd, "\x02sheepstation\n"));
+			CHECK(recv_ack(fd) == 0);
+			const std::string cf = "JManagedGs\n";
+			CHECK(send_str(fd, "\x02" + std::to_string(cf.size()) + " cfA020\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, cf));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, "\x03" + std::to_string(kMinimalPs.size()) + " dfA020\n"));
+			CHECK(recv_ack(fd) == 0);
+			CHECK(send_str(fd, kMinimalPs));
+			CHECK(send_all(fd, "\x00", 1));
+			CHECK(recv_ack(fd) == 0);
+		});
+		CHECK(r.is_job && r.format == "pdf" && r.status == "ok");
+
+		/* Symlink at managed_gs_path must be refused */
+		const std::string sym_gs = mgd_bin_dir + "/gs-link";
+		CHECK(symlink(mgd_gs.c_str(), sym_gs.c_str()) == 0);
+		CHECK(find_gs_in_path("/nonexistent-path-dir", sym_gs.c_str()).empty());
+	}
+
 	/* Cleanup temp test dir */
 	std::string rm_cmd = "rm -rf " + tmp_dir;
 	(void)system(rm_cmd.c_str());

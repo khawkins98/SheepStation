@@ -3915,6 +3915,12 @@ function renderSettings(): string {
         sheepsslAutomaticOn: Boolean(engineStatus?.found && engineStatus.sheepsslAutomaticOn),
         printerEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.printer) : null,
         ghostscriptAvailable: engineStatus ? Boolean(engineStatus.ghostscriptAvailable) : null,
+        ghostscriptSource: engineStatus?.ghostscriptSource ?? null,
+        ghostscriptManagedInstalled: Boolean(engineStatus?.ghostscriptManagedInstalled),
+        ghostscriptInstallerAvailable: Boolean(engineStatus?.ghostscriptInstallerAvailable),
+        ghostscriptVersion: engineStatus?.ghostscriptVersion,
+        ghostscriptInstallerBytes: engineStatus?.ghostscriptInstallerBytes,
+        pdfConverterBusy,
         defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
       }),
@@ -6291,6 +6297,28 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "install-pdf-converter": {
+      await runInstallPdfConverter();
+      break;
+    }
+
+    case "remove-pdf-converter": {
+      if (pdfConverterBusy) break;
+      pdfConverterBusy = "remove";
+      render();
+      try {
+        engineStatus = await invoke<EmulatorStatus>("remove_pdf_converter");
+        await emit("pdf-converter-changed", {});
+        showToast("Removed SheepStation PDF converter", "success");
+      } catch (err) {
+        showToast(`Could not remove PDF converter: ${err}`, "error", 8000);
+      } finally {
+        pdfConverterBusy = null;
+        render();
+      }
+      break;
+    }
+
     case "disconnect-setting-extfs": {
       if (!selectedVmId) break;
       try {
@@ -7029,6 +7057,24 @@ let emulatorUnavailable = false;
  * persists until the user changes engines, not in a toast that is gone in seconds.
  */
 let engineStatus: EmulatorStatus | null = null;
+let pdfConverterBusy: "install" | "remove" | null = null;
+
+async function runInstallPdfConverter(): Promise<void> {
+  if (pdfConverterBusy) return;
+  pdfConverterBusy = "install";
+  render();
+  showToast("Downloading and verifying PDF converter…", "info", 8000);
+  try {
+    engineStatus = await invoke<EmulatorStatus>("install_pdf_converter");
+    await emit("pdf-converter-changed", {});
+    showToast("PDF converter installed — future print jobs will save as PDF", "success", 6000);
+  } catch (err) {
+    showToast(`Could not install PDF converter: ${err}`, "error", 10000);
+  } finally {
+    pdfConverterBusy = null;
+    render();
+  }
+}
 /**
  * Whether developer-facing surfaces are shown: Diagnostics, the JIT controls, and the Inspector.
  *
@@ -7945,12 +7991,32 @@ async function init() {
               );
             },
           },
+          ...(payload.format === "ps" &&
+          engineStatus?.ghostscriptInstallerAvailable &&
+          !engineStatus?.ghostscriptAvailable
+            ? [
+                {
+                  label: "Install PDF Converter",
+                  onClick: () => {
+                    void runInstallPdfConverter();
+                  },
+                },
+              ]
+            : []),
         ]
       : undefined;
     showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
       actions,
       dismissible: Boolean(actions),
     });
+  });
+  listen("pdf-converter-changed", () => {
+    void invoke<EmulatorStatus>("check_emulator_status")
+      .then((status) => {
+        engineStatus = status;
+        render();
+      })
+      .catch(() => {});
   });
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;

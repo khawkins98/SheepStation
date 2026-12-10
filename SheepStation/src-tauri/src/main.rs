@@ -8040,6 +8040,7 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
     let (identity, sheepssl_support, printer_contract) = engine_identity::scan_with_printer(&located.path);
     let identified = matches!(identity, engine_identity::EngineIdentity::NewSheep { .. });
     let offer_back = bundled_available && located.source == EngineSource::Chosen;
+    let gs = printer::ghostscript_status();
     EmulatorStatus {
         found: true,
         path: located.path.to_string_lossy().to_string(),
@@ -8051,7 +8052,12 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
         sheepssl: sheepssl_support.contract.is_some(),
         sheepssl_automatic_on: sheepssl_support.automatic_on,
         printer: printer_contract.is_some(),
-        ghostscript_available: printer::detect_ghostscript().is_some(),
+        ghostscript_available: gs.available,
+        ghostscript_source: gs.source.to_string(),
+        ghostscript_managed_installed: gs.managed_installed,
+        ghostscript_installer_available: gs.installer_available,
+        ghostscript_version: gs.version,
+        ghostscript_installer_bytes: gs.installer_bytes,
         default_printer_dir: printer::default_printer_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -8062,22 +8068,30 @@ fn current_emulator_status() -> EmulatorStatus {
     let bundled_available = emulator_locator::bundled().is_some();
     match emulator_locator::locate_detailed() {
         Ok(located) => emulator_status_for(located, bundled_available),
-        Err(detail) => EmulatorStatus {
-            found: false,
-            path: String::new(),
-            detail,
-            source: String::new(),
-            bundled_available,
-            identified: false,
-            warning: None,
-            sheepssl: false,
-            sheepssl_automatic_on: false,
-            printer: false,
-            ghostscript_available: printer::detect_ghostscript().is_some(),
-            default_printer_dir: printer::default_printer_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        },
+        Err(detail) => {
+            let gs = printer::ghostscript_status();
+            EmulatorStatus {
+                found: false,
+                path: String::new(),
+                detail,
+                source: String::new(),
+                bundled_available,
+                identified: false,
+                warning: None,
+                sheepssl: false,
+                sheepssl_automatic_on: false,
+                printer: false,
+                ghostscript_available: gs.available,
+                ghostscript_source: gs.source.to_string(),
+                ghostscript_managed_installed: gs.managed_installed,
+                ghostscript_installer_available: gs.installer_available,
+                ghostscript_version: gs.version,
+                ghostscript_installer_bytes: gs.installer_bytes,
+                default_printer_dir: printer::default_printer_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            }
+        }
     }
 }
 
@@ -8131,6 +8145,16 @@ struct EmulatorStatus {
     printer: bool,
     /// Whether Ghostscript (`gs`) is available to convert guest PostScript to PDF.
     ghostscript_available: bool,
+    /// Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`.
+    ghostscript_source: String,
+    /// Whether SheepStation's managed Ghostscript converter is installed on disk.
+    ghostscript_managed_installed: bool,
+    /// Whether the bundled PDF converter manifest has a pinned download for this host.
+    ghostscript_installer_available: bool,
+    /// Version of the installed or available standalone Ghostscript PDF converter.
+    ghostscript_version: String,
+    /// Expected download size in bytes for the standalone Ghostscript converter archive.
+    ghostscript_installer_bytes: u64,
     /// Default host directory where finished PDFs/PS files are saved.
     default_printer_dir: String,
 }
@@ -8429,6 +8453,26 @@ fn open_printed_file(path: String) -> Result<(), String> {
 #[tauri::command]
 fn reveal_printed_file(path: String) -> Result<(), String> {
     printer::reveal_recent_print_in_finder(&path)
+}
+
+#[tauri::command]
+async fn install_pdf_converter() -> Result<EmulatorStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        printer::install_pdf_converter()?;
+        Ok(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter install task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn remove_pdf_converter() -> Result<EmulatorStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        printer::remove_pdf_converter()?;
+        Ok(current_emulator_status())
+    })
+    .await
+    .map_err(|e| format!("PDF converter removal task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -14478,6 +14522,8 @@ macro_rules! silicon_sheep_invoke_handler {
             library_load_error,
             open_printed_file,
             reveal_printed_file,
+            install_pdf_converter,
+            remove_pdf_converter,
             reveal_vm_library,
             library_location,
             native_system_disk_bytes,

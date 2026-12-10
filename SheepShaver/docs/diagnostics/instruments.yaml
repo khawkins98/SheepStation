@@ -13216,3 +13216,15 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: null
+  - name: "NS_PRINTER_GS_DIR"
+    source_anchor: "SheepShaver/src/printer/printer_lpd.cpp:default_managed_gs_path"
+    purpose: "Overrides the SheepStation-managed Ghostscript install root whose `bin/gs` is used as a fallback when `gs` is not on PATH (Issue #34). Set to `off`/`0`/`none` to disable the managed fallback."
+    default: "unset (~/Library/Application Support/SheepStation/tools/ghostscript on macOS)"
+    output_marker: "[PRINTER] job="
+    output_marker_source_file: "SheepShaver/src/printer/printer_lpd.cpp"
+    lane_visibility: "only when printer is on"
+    blind_to: null
+    issue: "34"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: null

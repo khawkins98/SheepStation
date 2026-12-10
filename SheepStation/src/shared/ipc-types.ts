@@ -263,6 +263,16 @@ export interface EmulatorStatus {
   printer?: boolean;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
   ghostscriptAvailable?: boolean;
+  /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
+  ghostscriptSource?: "system" | "managed" | "none" | string;
+  /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
+  ghostscriptManagedInstalled?: boolean;
+  /** Whether the bundled converter manifest has a pinned download for this host. */
+  ghostscriptInstallerAvailable?: boolean;
+  /** Version of the installed or available standalone Ghostscript converter. */
+  ghostscriptVersion?: string;
+  /** Expected download size in bytes for the standalone Ghostscript converter archive. */
+  ghostscriptInstallerBytes?: number;
   /** Default host directory where finished PDFs/PS files are saved. */
   defaultPrinterDir?: string;
 }

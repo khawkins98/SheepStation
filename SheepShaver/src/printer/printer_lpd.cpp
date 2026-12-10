@@ -956,7 +956,10 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 	const char *path_env = cfg.path_env_override.empty()
 		? getenv("PATH")
 		: cfg.path_env_override.c_str();
-	const std::string gs_path = find_gs_in_path(path_env);
+	const char *managed_gs = cfg.managed_gs_path.empty()
+		? nullptr
+		: cfg.managed_gs_path.c_str();
+	const std::string gs_path = find_gs_in_path(path_env, managed_gs);
 
 	const GsOutcome gs_out = run_ghostscript(gs_path, staging_dir,
 	                                         cfg.gs_timeout_ms, cfg.max_pdf_bytes, stop_flag);
@@ -1006,9 +1009,30 @@ JobResult handle_lpd_connection_impl(int raw_fd, const LpdConfig &cfg, uint64_t 
 
 } // namespace
 
-std::string find_gs_in_path(const char *path_env)
+std::string default_managed_gs_path(const char *home_dir, const char *env_gs_dir)
 {
-	if (!path_env || !*path_env) return {};
+	if (env_gs_dir && *env_gs_dir) {
+		if (std::strcmp(env_gs_dir, "off") == 0 || std::strcmp(env_gs_dir, "0") == 0 ||
+		    std::strcmp(env_gs_dir, "none") == 0) {
+			return {};
+		}
+		if (env_gs_dir[0] != '/') return {};
+		std::string dir(env_gs_dir);
+		while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+		return dir + "/bin/gs";
+	}
+	if (!home_dir || !*home_dir || home_dir[0] != '/') return {};
+	std::string h(home_dir);
+	while (h.size() > 1 && h.back() == '/') h.pop_back();
+#ifdef __APPLE__
+	return h + "/Library/Application Support/SheepStation/tools/ghostscript/bin/gs";
+#else
+	return h + "/.local/share/SheepStation/tools/ghostscript/bin/gs";
+#endif
+}
+
+std::string find_gs_in_path(const char *path_env, const char *managed_gs_path)
+{
 	auto check_dir = [](std::string dir) -> std::string {
 		/* Reject relative PATH entries (e.g. "." or "") to prevent CWD hijacking. */
 		if (dir.empty() || dir[0] != '/') return {};
@@ -1022,23 +1046,34 @@ std::string find_gs_in_path(const char *path_env)
 		return {};
 	};
 
-	std::string p(path_env);
-	size_t pos = 0;
-	while (pos <= p.size()) {
-		size_t colon = p.find(':', pos);
-		std::string dir = (colon == std::string::npos) ? p.substr(pos) : p.substr(pos, colon - pos);
-		std::string found = check_dir(dir);
-		if (!found.empty()) return found;
-		if (colon == std::string::npos) break;
-		pos = colon + 1;
-	}
-	/* macOS Finder launches inherit launchd's minimal default PATH, which omits
-	 * Homebrew. Only fall back to standard Homebrew locations for that exact PATH;
-	 * any custom PATH hiding gs (including tests) is honored strictly. */
-	if (p == "/usr/bin:/bin:/usr/sbin:/sbin") {
-		for (const char *extra : {"/opt/homebrew/bin", "/usr/local/bin"}) {
-			std::string found = check_dir(extra);
+	if (path_env && *path_env) {
+		std::string p(path_env);
+		size_t pos = 0;
+		while (pos <= p.size()) {
+			size_t colon = p.find(':', pos);
+			std::string dir = (colon == std::string::npos) ? p.substr(pos) : p.substr(pos, colon - pos);
+			std::string found = check_dir(dir);
 			if (!found.empty()) return found;
+			if (colon == std::string::npos) break;
+			pos = colon + 1;
+		}
+		/* macOS Finder launches inherit launchd's minimal default PATH, which omits
+		 * Homebrew. Only fall back to standard Homebrew locations for that exact PATH;
+		 * any custom PATH hiding gs (including tests) is honored strictly. */
+		if (p == "/usr/bin:/bin:/usr/sbin:/sbin") {
+			for (const char *extra : {"/opt/homebrew/bin", "/usr/local/bin"}) {
+				std::string found = check_dir(extra);
+				if (!found.empty()) return found;
+			}
+		}
+	}
+
+	/* On-demand SheepStation-managed PDF converter fallback (Issue #34): refuse symlinks. */
+	if (managed_gs_path && managed_gs_path[0] == '/') {
+		struct stat st;
+		if (lstat(managed_gs_path, &st) == 0 && S_ISREG(st.st_mode) &&
+		    access(managed_gs_path, X_OK) == 0) {
+			return std::string(managed_gs_path);
 		}
 	}
 	return {};
@@ -1080,6 +1115,11 @@ void runtime_start_from_prefs(const char *pref_printer, const char *env_printer,
 		pref_printer, env_printer, PRINTER_PRODUCT_DEFAULT_ON != 0, network_on, backend);
 	const std::string dir = d.on ? output_dir_for(pref_dir, env_dir, home_dir) : std::string();
 	runtime_start(d, dir);
+	if (d.on) {
+		RuntimeHolder &rt = runtime_state();
+		std::lock_guard<std::mutex> lk(rt.mu);
+		rt.cfg.managed_gs_path = default_managed_gs_path(home_dir, getenv("NS_PRINTER_GS_DIR"));
+	}
 }
 
 void runtime_restart()

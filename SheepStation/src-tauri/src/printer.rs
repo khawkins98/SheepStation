@@ -14,8 +14,11 @@ pub const PRINTER_PREF: &str = "printer";
 pub const PRINTER_DIR_PREF: &str = "printer_dir";
 pub const PRINTER_ENV: &str = "NS_PRINTER";
 pub const PRINTER_DIR_ENV: &str = "NS_PRINTER_DIR";
+pub const PRINTER_GS_DIR_ENV: &str = "NS_PRINTER_GS_DIR";
 
 const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+const MAX_CONVERTER_ARCHIVE_BYTES: &str = "83886080"; // 80 MiB
+const BUNDLED_CONVERTER_MANIFEST_JSON: &str = include_str!("../pdf-converter.json");
 
 /// Parse the per-Mac `printer` pref value written by Mac Settings.
 pub fn parse_printer_choice(value: &str) -> Result<bool, String> {
@@ -116,8 +119,545 @@ pub fn detect_ghostscript_in_path(path_env: Option<&OsStr>) -> Option<PathBuf> {
         .find(|p| crate::python_runtime::is_executable_file(p))
 }
 
-pub fn detect_ghostscript() -> Option<PathBuf> {
-    detect_ghostscript_in_path(std::env::var_os("PATH").as_deref())
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfConverterTarget {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfConverterManifest {
+    pub schema_version: u32,
+    pub version: String,
+    pub license: String,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub source_sha512: String,
+    pub targets: HashMap<String, PdfConverterTarget>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConverterStamp {
+    version: String,
+    license: String,
+    license_url: String,
+    source_url: String,
+    source_sha512: String,
+    archive_sha256: String,
+    binary_sha256: String,
+    url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GhostscriptStatus {
+    pub available: bool,
+    /// `"system"` (found on PATH/Homebrew), `"managed"` (installed by SheepStation), or `"none"`.
+    pub source: &'static str,
+    pub managed_installed: bool,
+    pub installer_available: bool,
+    pub version: String,
+    pub installer_bytes: u64,
+}
+
+fn current_converter_target_key() -> Option<&'static str> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some("aarch64-macos")
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        None
+    }
+}
+
+pub fn load_bundled_converter_manifest() -> Result<PdfConverterManifest, String> {
+    serde_json::from_str(BUNDLED_CONVERTER_MANIFEST_JSON)
+        .map_err(|e| format!("Invalid bundled PDF converter manifest: {e}"))
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn target_is_pinned(target: &PdfConverterTarget, allow_loopback_http: bool) -> bool {
+    let url = target.url.trim();
+    if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let scheme_ok = url.starts_with("https://")
+        || (allow_loopback_http && url.starts_with("http://127.0.0.1:"));
+    scheme_ok && is_valid_sha256_hex(target.sha256.trim())
+}
+
+/// Resolve the SheepStation-managed Ghostscript install root.
+/// Matches the C++ engine's `default_managed_gs_path()` (`NS_PRINTER_GS_DIR` or
+/// `~/Library/Application Support/SheepStation/tools/ghostscript`).
+pub fn managed_ghostscript_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os(PRINTER_GS_DIR_ENV) {
+        if let Some(s) = raw.to_str() {
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("off")
+                || trimmed == "0"
+                || trimmed.eq_ignore_ascii_case("false")
+                || trimmed.eq_ignore_ascii_case("none")
+            {
+                return None;
+            }
+            if !trimmed.is_empty()
+                && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+                && Path::new(trimmed).is_absolute()
+            {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs::data_dir().map(|d| d.join("SheepStation").join("tools").join("ghostscript"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Verify `<root>/bin/gs` exists as a non-symlink regular executable inside non-symlink directories.
+pub fn managed_ghostscript_bin_in(root: &Path) -> Option<PathBuf> {
+    let root_meta = std::fs::symlink_metadata(root).ok()?;
+    if !root_meta.file_type().is_dir() {
+        return None;
+    }
+    let bin_dir = root.join("bin");
+    let bin_meta = std::fs::symlink_metadata(&bin_dir).ok()?;
+    if !bin_meta.file_type().is_dir() {
+        return None;
+    }
+    let gs_path = bin_dir.join("gs");
+    let gs_meta = std::fs::symlink_metadata(&gs_path).ok()?;
+    if !gs_meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (gs_meta.permissions().mode() & 0o111) == 0 {
+            return None;
+        }
+    }
+    Some(gs_path)
+}
+
+fn read_managed_stamp_version(root: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(root.join("stamp.json")).ok()?;
+    let stamp: ConverterStamp = serde_json::from_str(&raw).ok()?;
+    if stamp.version.trim().is_empty() {
+        None
+    } else {
+        Some(stamp.version)
+    }
+}
+
+pub fn ghostscript_status_with(
+    path_env: Option<&OsStr>,
+    managed_root: Option<&Path>,
+    manifest: Option<&PdfConverterManifest>,
+) -> GhostscriptStatus {
+    let system_gs = detect_ghostscript_in_path(path_env);
+    let managed_gs = managed_root.and_then(managed_ghostscript_bin_in);
+    let managed_installed = managed_gs.is_some();
+
+    let target = manifest
+        .and_then(|m| current_converter_target_key().and_then(|k| m.targets.get(k)));
+    let installer_available = managed_root.is_some()
+        && target.is_some_and(|t| target_is_pinned(t, false));
+    let installer_bytes = target.map(|t| t.bytes).unwrap_or(0);
+
+    let version = managed_root
+        .filter(|_| managed_installed)
+        .and_then(read_managed_stamp_version)
+        .or_else(|| manifest.map(|m| m.version.clone()))
+        .unwrap_or_default();
+
+    let (available, source) = if system_gs.is_some() {
+        (true, "system")
+    } else if managed_installed {
+        (true, "managed")
+    } else {
+        (false, "none")
+    };
+
+    GhostscriptStatus {
+        available,
+        source,
+        managed_installed,
+        installer_available,
+        version,
+        installer_bytes,
+    }
+}
+
+pub fn ghostscript_status() -> GhostscriptStatus {
+    let manifest = load_bundled_converter_manifest().ok();
+    let managed_root = managed_ghostscript_dir();
+    ghostscript_status_with(
+        std::env::var_os("PATH").as_deref(),
+        managed_root.as_deref(),
+        manifest.as_ref(),
+    )
+}
+
+fn converter_install_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Could not read downloaded file for checksum verification: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading file during SHA-256 verification: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn validate_converter_tar_listing(listing: &str) -> Result<(), String> {
+    let mut saw_gs = false;
+    for raw_line in listing.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line.bytes().any(|b| b < 0x20 || b == 0x7f) || line.contains('\\') {
+            return Err("PDF converter archive contains invalid path characters.".into());
+        }
+        if line.starts_with('/') {
+            return Err("PDF converter archive contains an absolute path entry.".into());
+        }
+        let normalized = line.strip_prefix("./").unwrap_or(line);
+        let trimmed = normalized.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        if trimmed.split('/').any(|part| part == ".." || part.is_empty()) {
+            return Err(format!(
+                "PDF converter archive contains unsafe path entry: {line}"
+            ));
+        }
+        match trimmed {
+            "bin" | "LICENSE" | "MANIFEST.json" => {}
+            "bin/gs" => saw_gs = true,
+            other => {
+                return Err(format!(
+                    "PDF converter archive contains unexpected entry: {other}"
+                ));
+            }
+        }
+    }
+    if !saw_gs {
+        return Err("PDF converter archive is missing bin/gs.".into());
+    }
+    Ok(())
+}
+
+fn run_gs_smoke_test(gs_bin: &Path, scratch_dir: &Path) -> Result<(), String> {
+    let mut child = std::process::Command::new(gs_bin)
+        .args(["-P-", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dQUIET", "-c", "quit"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", scratch_dir)
+        .env("TMPDIR", scratch_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Downloaded PDF converter could not be executed: {e}"))?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "Downloaded PDF converter failed self-test (exit status {status})."
+                ));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Downloaded PDF converter timed out during self-test.".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for PDF converter self-test: {e}"));
+            }
+        }
+    }
+}
+
+/// Download, SHA-256 verify, inspect, extract, smoke-test, and atomically install
+/// the standalone Ghostscript PDF converter into `install_root`.
+pub fn install_pdf_converter_with(
+    manifest: &PdfConverterManifest,
+    install_root: &Path,
+    allow_loopback_http: bool,
+) -> Result<(), String> {
+    let _guard = converter_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let target_key = current_converter_target_key()
+        .ok_or_else(|| "Automatic PDF converter install is only supported on Apple Silicon macOS.".to_string())?;
+    let target = manifest
+        .targets
+        .get(target_key)
+        .ok_or_else(|| format!("No PDF converter download is configured for {target_key}."))?;
+    if !target_is_pinned(target, allow_loopback_http) {
+        return Err(
+            "One-click PDF converter download is not pinned for this build yet. Install Ghostscript with `brew install ghostscript` instead."
+                .into(),
+        );
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(install_root) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to install PDF converter into a symbolic link.".into());
+        }
+    }
+
+    let parent = install_root
+        .parent()
+        .ok_or_else(|| "Invalid PDF converter install directory.".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create SheepStation tools folder: {e}"))?;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = parent.join(format!(".ghostscript-staging-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Could not create PDF converter staging folder: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let _staging_cleanup = StagingDirGuard(staging_dir.clone());
+
+    let archive_path = staging_dir.join("archive.tar.gz");
+    let mut curl = std::process::Command::new("/usr/bin/curl");
+    curl.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--max-filesize",
+            MAX_CONVERTER_ARCHIVE_BYTES,
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "120",
+        ]);
+    if !allow_loopback_http {
+        curl.args(["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"]);
+    }
+    let curl_out = curl
+        .arg("--output")
+        .arg(&archive_path)
+        .arg("--")
+        .arg(target.url.trim())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not launch curl to download PDF converter: {e}"))?;
+    if !curl_out.status.success() {
+        let stderr = String::from_utf8_lossy(&curl_out.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            "Could not download the PDF converter. Check your Internet connection and try again."
+                .into()
+        } else {
+            format!("Could not download the PDF converter: {detail}")
+        });
+    }
+
+    let actual_sha = sha256_file_hex(&archive_path)?;
+    if !actual_sha.eq_ignore_ascii_case(target.sha256.trim()) {
+        return Err(format!(
+            "Downloaded PDF converter failed SHA-256 verification (expected {}, got {actual_sha}).",
+            target.sha256.trim()
+        ));
+    }
+
+    let list_out = std::process::Command::new("/usr/bin/tar")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-tzf")
+        .arg(&archive_path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not inspect PDF converter archive: {e}"))?;
+    if !list_out.status.success() {
+        return Err("Downloaded PDF converter archive is corrupted.".into());
+    }
+    validate_converter_tar_listing(&String::from_utf8_lossy(&list_out.stdout))?;
+
+    let extracted_dir = staging_dir.join("extracted");
+    std::fs::create_dir_all(&extracted_dir)
+        .map_err(|e| format!("Could not create PDF converter extract folder: {e}"))?;
+    let extract_out = std::process::Command::new("/usr/bin/tar")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["-xzf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&extracted_dir)
+        .args(["--no-same-owner", "--no-same-permissions"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not extract PDF converter archive: {e}"))?;
+    if !extract_out.status.success() {
+        return Err("Failed to extract the downloaded PDF converter archive.".into());
+    }
+
+    let bin_dir = extracted_dir.join("bin");
+    let gs_bin = bin_dir.join("gs");
+    let bin_meta = std::fs::symlink_metadata(&bin_dir)
+        .map_err(|_| "Extracted PDF converter is missing bin/ directory.".to_string())?;
+    if !bin_meta.file_type().is_dir() {
+        return Err("Extracted PDF converter bin/ entry is not a directory.".into());
+    }
+    let gs_meta = std::fs::symlink_metadata(&gs_bin)
+        .map_err(|_| "Extracted PDF converter is missing bin/gs.".to_string())?;
+    if !gs_meta.file_type().is_file() || gs_meta.len() == 0 {
+        return Err("Extracted PDF converter bin/gs must be a non-empty regular file.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gs_bin, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Could not mark PDF converter executable: {e}"))?;
+    }
+
+    let binary_sha256 = sha256_file_hex(&gs_bin)?;
+    let smoke_scratch = staging_dir.join("smoke");
+    let _ = std::fs::create_dir_all(&smoke_scratch);
+    run_gs_smoke_test(&gs_bin, &smoke_scratch)?;
+
+    let stamp = ConverterStamp {
+        version: manifest.version.clone(),
+        license: manifest.license.clone(),
+        license_url: manifest.license_url.clone(),
+        source_url: manifest.source_url.clone(),
+        source_sha512: manifest.source_sha512.clone(),
+        archive_sha256: actual_sha,
+        binary_sha256,
+        url: target.url.trim().to_string(),
+    };
+    let stamp_json = serde_json::to_string_pretty(&stamp)
+        .map_err(|e| format!("Could not serialize PDF converter metadata: {e}"))?;
+    std::fs::write(extracted_dir.join("stamp.json"), stamp_json)
+        .map_err(|e| format!("Could not write PDF converter metadata: {e}"))?;
+
+    let backup_dir = staging_dir.join("backup");
+    let had_existing = match std::fs::symlink_metadata(install_root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to replace a symbolic link at the PDF converter install path.".into());
+            }
+            std::fs::rename(install_root, &backup_dir)
+                .map_err(|e| format!("Could not replace existing PDF converter installation: {e}"))?;
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("Could not inspect existing PDF converter installation: {e}")),
+    };
+
+    if let Err(e) = std::fs::rename(&extracted_dir, install_root) {
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, install_root);
+        }
+        return Err(format!("Could not finalize PDF converter installation: {e}"));
+    }
+
+    Ok(())
+}
+
+pub fn install_pdf_converter() -> Result<(), String> {
+    let manifest = load_bundled_converter_manifest()?;
+    let install_root = managed_ghostscript_dir()
+        .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
+    install_pdf_converter_with(&manifest, &install_root, false)
+}
+
+pub fn remove_pdf_converter_in(install_root: &Path) -> Result<(), String> {
+    let _guard = converter_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    match std::fs::symlink_metadata(install_root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to remove a symbolic link at the PDF converter path.".into());
+            }
+            std::fs::remove_dir_all(install_root)
+                .map_err(|e| format!("Could not remove the installed PDF converter: {e}"))?;
+            if let Some(parent) = install_root.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not inspect installed PDF converter: {e}")),
+    }
+}
+
+pub fn remove_pdf_converter() -> Result<(), String> {
+    let install_root = managed_ghostscript_dir()
+        .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
+    remove_pdf_converter_in(&install_root)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -736,5 +1276,224 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn spawn_single_shot_http_server(body: Vec<u8>) -> (String, JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://127.0.0.1:{}/converter.tar.gz", addr.port());
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (url, handle)
+    }
+
+    fn build_test_tar_gz(staging_root: &Path, archive_out: &Path, entries: &[&str]) -> Vec<u8> {
+        let mut cmd = std::process::Command::new("/usr/bin/tar");
+        cmd.arg("-czf").arg(archive_out).arg("-C").arg(staging_root);
+        for entry in entries {
+            cmd.arg(entry);
+        }
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "tar -czf failed");
+        std::fs::read(archive_out).unwrap()
+    }
+
+    fn make_test_manifest(url: String, sha256: String, bytes: u64) -> PdfConverterManifest {
+        let mut targets = HashMap::new();
+        targets.insert(
+            "aarch64-macos".to_string(),
+            PdfConverterTarget { url, sha256, bytes },
+        );
+        PdfConverterManifest {
+            schema_version: 1,
+            version: "10.08.0-test".to_string(),
+            license: "AGPL-3.0-only".to_string(),
+            license_url: "https://www.gnu.org/licenses/agpl-3.0.html".to_string(),
+            source_url: String::new(),
+            source_sha512: String::new(),
+            targets,
+        }
+    }
+
+    #[test]
+    fn bundled_manifest_parses_cleanly() {
+        let m = load_bundled_converter_manifest().unwrap();
+        assert_eq!(m.schema_version, 1);
+        assert_eq!(m.license, "AGPL-3.0-only");
+        assert!(m.targets.contains_key("aarch64-macos"));
+    }
+
+    #[test]
+    fn managed_ghostscript_status_precedence_and_symlink_rejection() {
+        let base = std::env::temp_dir().join(format!("ss-gs-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sys_dir = base.join("sys");
+        let managed_root = base.join("managed");
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::fs::create_dir_all(managed_root.join("bin")).unwrap();
+
+        let managed_gs = managed_root.join("bin").join("gs");
+        std::fs::write(&managed_gs, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&managed_gs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Hidden system PATH -> falls back to managed.
+        let st = ghostscript_status_with(
+            Some(OsStr::new("/nonexistent-path")),
+            Some(&managed_root),
+            None,
+        );
+        assert!(st.available);
+        assert_eq!(st.source, "managed");
+        assert!(st.managed_installed);
+
+        // System PATH has gs -> system takes precedence over managed.
+        let sys_gs = sys_dir.join("gs");
+        std::fs::write(&sys_gs, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&sys_gs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let st_sys = ghostscript_status_with(
+            Some(sys_dir.as_os_str()),
+            Some(&managed_root),
+            None,
+        );
+        assert!(st_sys.available);
+        assert_eq!(st_sys.source, "system");
+        assert!(st_sys.managed_installed);
+
+        // Symlink at managed bin/gs must be refused.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&managed_gs).unwrap();
+            std::os::unix::fs::symlink(&sys_gs, &managed_gs).unwrap();
+            assert_eq!(managed_ghostscript_bin_in(&managed_root), None);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tar_listing_validator_rejects_traversal_and_unexpected_files() {
+        assert!(validate_converter_tar_listing("bin/\nbin/gs\nLICENSE\nMANIFEST.json\n").is_ok());
+        assert!(validate_converter_tar_listing("./bin/gs\n./LICENSE\n").is_ok());
+        assert!(validate_converter_tar_listing("LICENSE\n").is_err());
+        assert!(validate_converter_tar_listing("../evil\nbin/gs\n").is_err());
+        assert!(validate_converter_tar_listing("/etc/passwd\nbin/gs\n").is_err());
+        assert!(validate_converter_tar_listing("bin/gs\nbin/extra.sh\n").is_err());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn converter_install_verify_smoke_and_remove_round_trip() {
+        let base = std::env::temp_dir().join(format!("ss-gs-install-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let install_root = base.join("install").join("ghostscript");
+        std::fs::create_dir_all(src_dir.join("bin")).unwrap();
+        std::fs::write(src_dir.join("bin").join("gs"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(src_dir.join("LICENSE"), "AGPL-3.0-only\n").unwrap();
+        std::fs::write(src_dir.join("MANIFEST.json"), "{}\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                src_dir.join("bin").join("gs"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let archive_path = base.join("pkg.tar.gz");
+        let body = build_test_tar_gz(&src_dir, &archive_path, &["bin/gs", "LICENSE", "MANIFEST.json"]);
+        let sha = sha256_file_hex(&archive_path).unwrap();
+
+        let (url, server) = spawn_single_shot_http_server(body.clone());
+        let manifest = make_test_manifest(url, sha.clone(), body.len() as u64);
+
+        // Non-HTTPS URL must fail when allow_loopback_http is false.
+        assert!(install_pdf_converter_with(&manifest, &install_root, false).is_err());
+        assert!(!install_root.exists());
+
+        // Succeeds with loopback HTTP test override.
+        install_pdf_converter_with(&manifest, &install_root, true).unwrap();
+        let _ = server.join();
+        assert!(managed_ghostscript_bin_in(&install_root).is_some());
+        assert_eq!(
+            read_managed_stamp_version(&install_root).as_deref(),
+            Some("10.08.0-test")
+        );
+
+        // Unpinned manifest must fail closed.
+        let unpinned = make_test_manifest("https://example.com/gs.tar.gz".into(), String::new(), 0);
+        assert!(install_pdf_converter_with(&unpinned, &install_root, false).is_err());
+
+        // Remove cleans up install_root.
+        remove_pdf_converter_in(&install_root).unwrap();
+        assert!(!install_root.exists());
+
+        // Remove refuses symlinks.
+        let outside = base.join("outside-keep");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(install_root.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &install_root).unwrap();
+        assert!(remove_pdf_converter_in(&install_root).is_err());
+        assert!(outside.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn converter_install_fails_closed_on_sha_mismatch_and_symlink_member() {
+        let base = std::env::temp_dir().join(format!("ss-gs-install-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let install_root = base.join("install").join("ghostscript");
+        std::fs::create_dir_all(src_dir.join("bin")).unwrap();
+        std::fs::write(src_dir.join("bin").join("gs"), "#!/bin/sh\nexit 0\n").unwrap();
+        let archive_path = base.join("good.tar.gz");
+        let body = build_test_tar_gz(&src_dir, &archive_path, &["bin/gs"]);
+
+        // 1) SHA-256 mismatch must leave install_root untouched.
+        let (url, server) = spawn_single_shot_http_server(body.clone());
+        let bad_manifest = make_test_manifest(url, "0".repeat(64), body.len() as u64);
+        let err = install_pdf_converter_with(&bad_manifest, &install_root, true).unwrap_err();
+        let _ = server.join();
+        assert!(err.contains("SHA-256"), "unexpected error: {err}");
+        assert!(!install_root.exists());
+
+        // 2) Archive containing symlink at bin/gs must be refused even with matching SHA-256.
+        let sym_src = base.join("sym_src");
+        std::fs::create_dir_all(sym_src.join("bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", sym_src.join("bin").join("gs")).unwrap();
+        let sym_archive = base.join("sym.tar.gz");
+        let sym_body = build_test_tar_gz(&sym_src, &sym_archive, &["bin/gs"]);
+        let sym_sha = sha256_file_hex(&sym_archive).unwrap();
+        let (url2, server2) = spawn_single_shot_http_server(sym_body.clone());
+        let sym_manifest = make_test_manifest(url2, sym_sha, sym_body.len() as u64);
+        let err2 = install_pdf_converter_with(&sym_manifest, &install_root, true).unwrap_err();
+        let _ = server2.join();
+        assert!(err2.contains("regular file"), "unexpected error: {err2}");
+        assert!(!install_root.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

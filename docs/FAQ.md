@@ -467,9 +467,13 @@ Ghostscript (`gs -dSAFER`), and saves the PDF into your chosen prints folder (de
   That installs the **SheepStation PDF** PPD, creates the **SheepStation PDF** desktop printer,
   makes it the default printer, and offers **Print Test Page** — no Chooser or Desktop Printer
   Utility required.
-- **Ghostscript (`gs`):** install Ghostscript on your host Mac (for example `brew install
-  ghostscript`) for PDF output. If `gs` is not installed, SheepStation saves the raw PostScript
-  job as a `.ps` file instead and shows an install hint in **Mac Settings → Networking**.
+- **Ghostscript (`gs`) PDF conversion:** SheepStation uses a system `gs` if one is already on
+  your Mac (for example via `brew install ghostscript`), or you can click **Install PDF Converter**
+  in **Mac Settings → Networking** (or from a PostScript print notification) to download a
+  standalone ~12 MB Ghostscript converter on demand into
+  `~/Library/Application Support/SheepStation/tools/ghostscript/` (SHA-256 verified, AGPL-3.0,
+  removable in one click). Neither is bundled inside `SheepStation.app`, and if neither is
+  installed SheepStation still saves the raw PostScript job as a `.ps` file.
 - **Optional auto-open:** turn on **Open in Preview after printing** in **Mac Settings →
   Networking** to open finished PDFs automatically.
 - **Scope:** requires **Internet (NAT)** (slirp). VDE Bridge and **None** networking do not

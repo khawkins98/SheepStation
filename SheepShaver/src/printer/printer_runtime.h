@@ -21,6 +21,7 @@ struct LpdConfig {
 	int idle_timeout_ms = 30000;                         /* 30 s per read */
 	int gs_timeout_ms = 30000;                           /* 30 s Ghostscript cap */
 	std::string path_env_override;                       /* empty -> use process PATH */
+	std::string managed_gs_path;                         /* optional app-installed gs fallback */
 };
 
 struct JobResult {
@@ -40,8 +41,14 @@ struct JobResult {
 JobResult handle_lpd_connection(int fd, const LpdConfig &cfg, uint64_t job_id,
                                 const std::function<void(const std::string &)> &log_fn = nullptr);
 
-/* Locate `gs` in a colon-separated PATH string (empty if not found/executable). */
-std::string find_gs_in_path(const char *path_env);
+/* Locate `gs` in a colon-separated PATH string, falling back to an optional
+ * app-managed executable path (verified regular non-symlink file) when absent
+ * from PATH. Returns empty string if no converter is available. */
+std::string find_gs_in_path(const char *path_env, const char *managed_gs_path = nullptr);
+
+/* Resolve the default app-managed Ghostscript binary path under Application Support
+ * (or NS_PRINTER_GS_DIR override; returns empty when disabled with "off"). */
+std::string default_managed_gs_path(const char *home_dir, const char *env_gs_dir);
 
 /* Emulator lifecycle hooks called from shared/Unix/ether_unix.cpp. */
 void runtime_start(const SwitchDecision &decision, const std::string &output_dir);

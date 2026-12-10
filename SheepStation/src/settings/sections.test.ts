@@ -812,23 +812,54 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
 
     it("enables the PDF printer under Internet (NAT) and reports Ghostscript status", () => {
       withPrefs({ ether: "slirp" }, () => {
-        const withGs = renderSettingsSectionContent(profile(), false, "network", {
+        const withSystemGs = renderSettingsSectionContent(profile(), false, "network", {
           ...context,
           printerEngine: true,
           ghostscriptAvailable: true,
+          ghostscriptSource: "system",
           defaultPrinterDir: "/Users/test/Documents/SheepStation Prints",
         });
-        expect(printerSelect(withGs)).not.toContain("disabled");
-        expect(withGs).toContain("PDF (Ghostscript found)");
-        expect(withGs).toContain("/Users/test/Documents/SheepStation Prints");
-        expect(withGs).not.toContain('id="printer-reason"');
+        expect(printerSelect(withSystemGs)).not.toContain("disabled");
+        expect(withSystemGs).toContain("PDF (Ghostscript found on this Mac)");
+        expect(withSystemGs).not.toContain("data-action=\"install-pdf-converter\"");
+        expect(withSystemGs).not.toContain("data-action=\"remove-pdf-converter\"");
+        expect(withSystemGs).toContain("/Users/test/Documents/SheepStation Prints");
+        expect(withSystemGs).not.toContain('id="printer-reason"');
 
-        const noGs = renderSettingsSectionContent(profile(), false, "network", {
+        const withManagedGs = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: true,
+          ghostscriptSource: "managed",
+          ghostscriptManagedInstalled: true,
+          ghostscriptVersion: "10.08.0",
+        });
+        expect(withManagedGs).toContain("PDF (SheepStation PDF converter 10.08.0 installed)");
+        expect(withManagedGs).toContain("data-action=\"remove-pdf-converter\"");
+
+        const noGsWithInstaller = renderSettingsSectionContent(profile(), false, "network", {
           ...context,
           printerEngine: true,
           ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: true,
+          ghostscriptVersion: "10.08.0",
+          ghostscriptInstallerBytes: 12355736,
         });
-        expect(noGs).toContain("Install Ghostscript for PDF; saving PostScript");
+        expect(noGsWithInstaller).toContain("PostScript only");
+        expect(noGsWithInstaller).toContain("data-action=\"install-pdf-converter\"");
+        expect(noGsWithInstaller).toContain("Install PDF Converter");
+
+        const noGsUnpinned = renderSettingsSectionContent(profile(), false, "network", {
+          ...context,
+          printerEngine: true,
+          ghostscriptAvailable: false,
+          ghostscriptSource: "none",
+          ghostscriptInstallerAvailable: false,
+        });
+        expect(noGsUnpinned).toContain("PostScript only");
+        expect(noGsUnpinned).toContain("brew install ghostscript");
+        expect(noGsUnpinned).not.toContain("data-action=\"install-pdf-converter\"");
       });
     });
 

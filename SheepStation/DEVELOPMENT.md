@@ -284,6 +284,13 @@ texts and package metadata, not legal advice.**
 - **Pinned Python adds ~39 MB** (`31 MB` to `70 MB` on the build host); updates require changing
   release, version, and both sha256 constants together in `package-release.py`.
 - **VDE client library only** (see [Networking](README.md#networking-and-appletalk) in the user guide).
+- **Optional on-demand PDF converter (AGPL-3.0, not bundled):** Ghostscript is intentionally
+  excluded from `SheepStation.app` to keep the app bundle small and free of AGPL-3.0 code. Build
+  the standalone minimal `pdfwrite`-only arm64 tarball with
+  `SheepShaver/src/printer/build-ghostscript.sh`, publish it (with the companion upstream source
+  tarball) to a GitHub Release, and pin its SHA-256 in `SheepStation/src-tauri/pdf-converter.json`
+  to enable one-click on-demand installation into
+  `~/Library/Application Support/SheepStation/tools/ghostscript/`.
 - **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md) ([#2597](https://github.com/khawkins98/NewSheep/issues/2597)).
 - **Engine `binary_build_id` differs** from the checkout binary because rewritten dylib references are
   part of what dyld loads ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)).
