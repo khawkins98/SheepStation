@@ -277,9 +277,12 @@ function renderPdfConverterSection(context: SettingsRenderContext): string {
         </div>`
       : "";
 
-  return `<div class="form-group" id="printer-converter-group">
-        <p class="ss-text-muted" id="printer-gs-status"><strong>PDF output format:</strong> ${escapeHtml(gsStatus)}</p>
-        ${converterAction}
+  return `<div class="form-group" id="printer-converter-group" style="margin-top: 16px; align-items: start;">
+        <div class="settings-field-heading"><label>PDF converter</label></div>
+        <div>
+          <p class="ss-text-muted" id="printer-gs-status" style="margin-top: 0;">${escapeHtml(gsStatus)}</p>
+          ${converterAction}
+        </div>
       </div>`;
 }
 
@@ -939,7 +942,6 @@ export function renderSettingsSectionContent(
           : ""}
       </div>
       ${renderSheepSslSetting(context.sheepsslEngine, context.sheepsslAutomaticOn === true)}
-      ${renderPrinterSetting(vm, context)}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-fastappletalk">AppleTalk startup</label>
         <select class="input" id="setting-fastappletalk">
@@ -959,6 +961,7 @@ export function renderSettingsSectionContent(
         <label for="setting-vncport">VNC Port</label>
         <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
       </div>
+      ${renderPrinterSetting(vm, context)}
       </fieldset>
       ${renderPdfConverterSection(context)}
     `;
