@@ -73,8 +73,17 @@ The low reserved flag bits are not treated as an ownership contract.
 
 ## App launch policy
 
+**Default off since rc.1 testing (#33).** On an installed 9.2.2 Mac launched by the app, the
+ATAPI CD device is attached and Mac OS loads `.AppleCD`, which can occupy unit 62. The
+single-owner install then refuses (`[EXTFS-SINGLE-OWNER] refused before install: ...
+unit62-driver='.AppleCD'`) and the Unix volume never mounts, while the classic free-slot path
+works. `SINGLE_DISK_OWNER_APP_DEFAULT` in `SheepStation/src-tauri/src/main.rs` is therefore
+`false`: the eligibility rules below still decide when the app *would* opt in, and an explicit
+or inherited `NS_EXTFS_SINGLE_DISK_OWNER=1` still opts in. Re-enable the default only once
+single-owner copes with an occupied unit 62.
+
 The SheepStation app launch path derives a boot-only value after resolving the
-actual ROM and enforcing this Mac's prefs. It generates
+actual ROM and enforcing this Mac's prefs. When the default is enabled, it generates
 `NS_EXTFS_SINGLE_DISK_OWNER=1` only for a Coherent, installed native-separate
 Mac using the 9.2.2 target contract (including historical Macs with a missing or
 empty optional target), with a resolved v02.28 ROM matching the final ROM
