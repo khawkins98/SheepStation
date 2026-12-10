@@ -37,6 +37,7 @@ static uint8_t *s_xlfh_fx_frame[2];     /* their host frames */
 static bool s_xlfh_fx_readonly;         /* refuse stores (protection fault) */
 static bool s_xlfh_fx_aperture;         /* return GUEST_XLATE_APERTURE (-> keep_beq) */
 static uint32_t s_xlfh_fx_span_aperture_ea; /* return GUEST_XLATE_APERTURE only on wide span probe */
+static uint32_t s_xlfh_fx_span_min_width = 4u; /* width threshold distinguishing span probe vs single op */
 static uint32_t s_xlfh_fx_fault_ea;     /* refuse specific EA (-> slow exit on k >= 1 in keep:) */
 static uint32_t *s_xlfh_fx_msr;         /* the fixture CPU's MSR word */
 /* A refusal sends the access to the slow exit, whose interpreter re-run would ask the real
@@ -52,11 +53,11 @@ static guest_xlate_status_t xlfh_fx_data(uint32_t ea, uint32_t width, bool store
                                          uint8_t **host)
 {
 	(void)msr;
-	if (s_xlfh_fx_span_aperture_ea && ea == s_xlfh_fx_span_aperture_ea && width > 4u)
+	if (s_xlfh_fx_span_aperture_ea && ea == s_xlfh_fx_span_aperture_ea && width > s_xlfh_fx_span_min_width)
 		return GUEST_XLATE_APERTURE;
 	if ((ea & 0xfffu) + width > 0x1000u)
 		return xlfh_fx_refuse(GUEST_XLATE_STRADDLE);
-	if (s_xlfh_fx_fault_ea && ea == s_xlfh_fx_fault_ea && width <= 4u)
+	if (s_xlfh_fx_fault_ea && ea == s_xlfh_fx_fault_ea && width <= s_xlfh_fx_span_min_width)
 		return xlfh_fx_refuse(GUEST_XLATE_FAULT);
 	if (store && s_xlfh_fx_readonly)
 		return xlfh_fx_refuse(GUEST_XLATE_FAULT);
@@ -1394,6 +1395,160 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			} else {
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/widened-updates-and-alu-gaps PASS alu=%llu\n",
 				        (unsigned long long)(s_xl_seq_alu_bridged - alu_before));
+			}
+
+			/* #36 item 4: scalar FP lfd/lfdu/stfd/stfdu/lfs/lfsu/stfs/stfsu seq-coalesce.
+			 * Covers fast-hit, DR=0, aperture, update pairs, frD==rA (FPR5 off GPR5),
+			 * SNaN payload preservation on lfs, PEM D.7 double->single store conversion,
+			 * RO-page DSI with zero partial stores, and keep: fault on k=1 flushing k=0 FPR. */
+			bool fp_seq_ok = true;
+			const uint64_t fp_runs_before = s_xl_seq_runs;
+			const uint64_t fp_saved_before = s_xl_seq_ops_saved;
+			auto seed_fp_regs = [&](uint32_t *r) {
+				const uint64_t vals[4] = {
+					0x400921fb54442d18ull, /* pi (normal double) */
+					0x36a0000000000000ull, /* 2^-149 (binary32 min subnormal, PEM D.7 denorm path) */
+					0x7ff0008000000005ull, /* SNaN with low payload bits */
+					0x8000000000000000ull, /* -0.0 */
+				};
+				for (int fi = 0; fi < 4; ++fi)
+					memcpy(r + PPCR_FPR(5 + fi) / 4, &vals[fi], 8);
+			};
+			/* Place big-endian binary32 SNaN (0x7f800001) and normal float (0x3fc00000) in
+			 * P+0x100..P+0x11f via a custom wrapper around run_seq_prog's seed_mem. */
+			const uint32_t prog_fp_ld[] = {
+				D(50, 5, 5, 0),   /* lfd  f5, 0(r5)  -- frD==rA must NOT reject FP load! */
+				D(48, 6, 5, 8),   /* lfs  f6, 8(r5) */
+				D(51, 7, 5, 16),  /* lfdu f7, 16(r5) */
+			};
+			const uint32_t prog_fp_st[] = {
+				D(54, 5, 5, 0),   /* stfd  f5, 0(r5) */
+				D(52, 6, 5, 8),   /* stfs  f6, 8(r5) */
+				D(55, 7, 5, 16),  /* stfdu f7, 16(r5) */
+			};
+			const uint32_t prog_fp_s_ld_st[] = {
+				D(48, 5, 5, 0),   /* lfs  f5, 0(r5) */
+				D(49, 6, 5, 4),   /* lfsu f6, 4(r5) */
+			};
+			const uint32_t prog_fp_s_st[] = {
+				D(52, 5, 5, 0),   /* stfs  f5, 0(r5) */
+				D(53, 6, 5, 4),   /* stfsu f6, 4(r5) */
+			};
+			auto run_fp_seq = [&](const uint32_t *insns, unsigned n_insns, uint32_t base_val,
+			                      uint32_t msr_v, bool fill_tlb, bool readonly_v, bool ap_v,
+			                      int arm_seq, uint32_t *regs_out, uint8_t *f_out, uint8_t *p_out,
+			                      uint64_t &miss_out, uint64_t &slow_out, bool &nzcv_ok_out) -> bool {
+				seed_mem();
+				/* Write BE SNaN (0x7f800001) at F+0x108 and P+0x108 so lfs tests SNaN payload preservation. */
+				const uint8_t snan_be[4] = { 0x7f, 0x80, 0x00, 0x01 };
+				memcpy(host_of + F + 0x108u, snan_be, 4);
+				memcpy(host_of + P + 0x108u, snan_be, 4);
+				s_xl_seq_coalesce = arm_seq;
+				s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+				s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+				s_xlfh_fx_readonly = readonly_v;
+				s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+				tlb_clear();
+				if (fill_tlb) {
+					fill_entry(P, msr_v, F, false);
+					if (!readonly_v) fill_entry(P, msr_v, F, true);
+				}
+				for (unsigned k = 0; k < n_insns; ++k) put(CODE + k * 4u, insns[k]);
+				put(CODE + n_insns * 4u, 0x4E800020u); /* blr */
+				ppc_jit_aarch64_flush();
+				memset(raw, 0, PPCR_MSR + 4);
+				raw[PPCR_GPR(5) / 4] = base_val;
+				seed_fp_regs(raw);
+				raw[PPCR_PC / 4] = CODE;
+				raw[PPCR_MSR / 4] = msr_v;
+				ppc_jit_block b = {};
+				ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+				bool cok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+				if (!cok) return false;
+				s_xlfh_fx_aperture = ap_v;
+				uint64_t m0, fi0, sl0, m1, fi1, sl1;
+				counts(m0, fi0, sl0);
+				uint64_t nzcv_before = 0xA0000000ull, nzcv_after = 0;
+				{
+					register void *x0_r __asm__("x0") = regs;
+					register void *x16_f __asm__("x16") = (void *)b.code;
+					__asm__ volatile(
+						"msr nzcv, %2\n blr x16\n mrs %1, nzcv\n"
+						: "+r"(x0_r), "=r"(nzcv_after)
+						: "r"(nzcv_before), "r"(x16_f)
+						: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
+						  "x13","x14","x15","x17","x30","memory","cc");
+				}
+				s_xlfh_fx_aperture = false;
+				counts(m1, fi1, sl1);
+				miss_out = m1 - m0;
+				slow_out = sl1 - sl0;
+				nzcv_ok_out = ((nzcv_after & 0xF0000000ull) == nzcv_before);
+				memcpy(regs_out, raw, PPCR_MSR + 4);
+				memcpy(f_out, host_of + F, 4096);
+				memcpy(p_out, host_of + P, 4096);
+				return true;
+			};
+			for (int mode = 0; mode < 3; ++mode) {
+				const uint32_t msr_v = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
+				const bool ap_v = (mode == 2);
+				const bool fill_v = (mode == 0);
+				fp_seq_ok &= run_fp_seq(prog_fp_ld, 3, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				             run_fp_seq(prog_fp_ld, 3, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				             memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on;
+				fp_seq_ok &= run_fp_seq(prog_fp_st, 3, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				             run_fp_seq(prog_fp_st, 3, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				             memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 &&
+				             memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+				fp_seq_ok &= run_fp_seq(prog_fp_s_ld_st, 2, P + 0x108u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				             run_fp_seq(prog_fp_s_ld_st, 2, P + 0x108u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				             memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on;
+				fp_seq_ok &= run_fp_seq(prog_fp_s_st, 2, P + 0x100u, msr_v, fill_v, false, ap_v, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+				             run_fp_seq(prog_fp_s_st, 2, P + 0x100u, msr_v, fill_v, false, ap_v, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+				             memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 &&
+				             memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+			}
+			/* RO-page store DSI: zero partial stores and r5 unmodified! */
+			fp_seq_ok &= run_fp_seq(prog_fp_st, 3, P + 0x100u, MSR_BASE, true, true, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off) &&
+			             run_fp_seq(prog_fp_st, 3, P + 0x100u, MSR_BASE, true, true, false, 1, sr_on,  sf_on,  sp_on,  sm_on,  ssl_on,  snz_on) &&
+			             ssl_on == 1 && sr_on[PPCR_GPR(5) / 4] == P + 0x100u &&
+			             memcmp(sf_on, sf_off, 4096) == 0 && memcmp(sp_on, sp_off, 4096) == 0;
+			/* keep: fault on k=1 (lfd f6 at P2) after k=0 (lfd f5 at P+0xff8) MUST flush f5 to RSTATE and leave r5 unmodified! */
+			const uint32_t prog_fp_k1_fault[] = {
+				D(50, 5, 5, 0),   /* lfd  f5, 0(r5)  -> P+0xff8 (succeeds on keep:) */
+				D(51, 6, 5, 8),   /* lfdu f6, 8(r5)  -> P2 (faults -> slow exit at CODE+4) */
+			};
+			s_xlfh_fx_span_aperture_ea = P + 0xff8u;
+			s_xlfh_fx_span_min_width = 8u;
+			s_xlfh_fx_fault_ea = P2;
+			fp_seq_ok &= run_fp_seq(prog_fp_k1_fault, 2, P + 0xff8u, MSR_BASE, false, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+			s_xlfh_fx_span_aperture_ea = 0;
+			s_xlfh_fx_span_min_width = 4u;
+			s_xlfh_fx_fault_ea = 0;
+			uint64_t want_f5 = 0, got_f5 = 0;
+			for (int bi = 0; bi < 8; ++bi)
+				want_f5 = (want_f5 << 8) | (uint64_t)host_of[F + 0xff8u + bi];
+			memcpy(&got_f5, sr_on + PPCR_FPR(5) / 4, 8);
+			/* Slow exit at k=1 (CODE+4) hands lfdu f6,8(r5) to the interpreter with
+			 * DR=0, which advances PC -> CODE+8 and r5 -> P+0x1000 while preserving
+			 * the k=0 translated load of f5 (from F+0xff8) flushed to RSTATE. */
+			fp_seq_ok &= (ssl_on == 1 && got_f5 == want_f5 &&
+			              sr_on[PPCR_GPR(5) / 4] == P + 0x1000u &&
+			              sr_on[PPCR_PC / 4] == CODE + 8u);
+			if (jit_scalar_fp_fast_enabled())
+				fp_seq_ok &= (s_xl_seq_runs > fp_runs_before && s_xl_seq_ops_saved > fp_saved_before);
+			if (!fp_seq_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=seq-coalesce/fp-loads-stores runs=%llu saved=%llu ssl=%llu pc=%08x f5=%016llx want=%016llx\n",
+				        (unsigned long long)(s_xl_seq_runs - fp_runs_before),
+				        (unsigned long long)(s_xl_seq_ops_saved - fp_saved_before),
+				        (unsigned long long)ssl_on, sr_on[PPCR_PC / 4],
+				        (unsigned long long)got_f5, (unsigned long long)want_f5);
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/fp-loads-stores PASS runs=%llu saved=%llu\n",
+				        (unsigned long long)(s_xl_seq_runs - fp_runs_before),
+				        (unsigned long long)(s_xl_seq_ops_saved - fp_saved_before));
 			}
 		}
 

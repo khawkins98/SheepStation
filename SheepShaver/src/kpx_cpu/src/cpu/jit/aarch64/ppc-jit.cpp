@@ -4826,6 +4826,35 @@ static void emit_fp_store_single_convert(int fs)
 	*denorm_done = 0x14000000 | (jit_code_ptr - denorm_done);
 }
 
+/* Fast scalar FP codegen optimizations: intra-block dead-FPRF elision,
+ * per-block out-of-line FP slow stubs, intra-block exact-binary32 tracking for
+ * single-precision fused ops, and FP load/store sequential-base XLATE
+ * coalescing.  Latched rollback switch: NS_JIT_SCALAR_FP_FAST=0 restores
+ * unconditional FPRF updates, inline FP slow stubs, full binary32 round-trip
+ * checks, and integer-only seq-span coalescing without disabling native scalar
+ * FP lowering itself. */
+static bool jit_scalar_fp_fast_enabled(void)
+{
+	static int latched = -1;
+	if (__builtin_expect(latched < 0, 0)) {
+		const char *env = getenv("NS_JIT_SCALAR_FP_FAST");
+		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	}
+	return latched != 0;
+}
+
+static uint32_t s_fpr_is_exact_f32_mask = 0;
+
+static inline void jit_fpr_f32_mark(uint32_t frd)
+{
+	s_fpr_is_exact_f32_mask |= (1u << (frd & 31u));
+}
+
+static inline void jit_fpr_f32_clear(uint32_t frd)
+{
+	s_fpr_is_exact_f32_mask &= ~(1u << (frd & 31u));
+}
+
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 /* Native AArch64 scalar FP lowering (opcodes 59 and 63, Rc == 0) for builds
  * without PPC_ENABLE_FPU_EXCEPTIONS.  Latched rollback switch: NS_JIT_SCALAR_FP=0
@@ -5096,6 +5125,45 @@ __asm__(
 	"	ret\n");
 #undef NS_JIT_FP_SYM
 
+static bool s_dead_fprf = false;
+
+struct FpColdEntry {
+	uint32_t *special_br;   /* B.HI cold_special */
+	uint32_t *pre_slow_br;  /* optional B.NE slow_c (non-exact binary32 fused inputs) */
+	uint32_t *done_ptr;     /* hot continuation point */
+	uint32_t kind;          /* JitFpSlowKind */
+	int hD;                 /* destination host FP reg */
+	int hA;                 /* source A host FP reg */
+	int hB;                 /* source B host FP reg (-1 if unused) */
+	int hC;                 /* source C host FP reg (-1 if unused) */
+	bool is_single;         /* single-precision finish (S0 -> D(hD)) */
+	bool dead_fprf;         /* skip FPRF update on +/-0.0 inline path */
+	bool write_hd_in_cold;  /* slow_c emits FMOV D(hD), D0 before B done */
+};
+static const int FP_COLD_MAX = 256;
+static const size_t FP_COLD_ENTRY_MAX_BYTES = 96u;
+static FpColdEntry s_fp_cold[FP_COLD_MAX];
+static int s_fp_cold_count = 0;
+static bool s_fp_cold_active = false;
+struct FpColdScope {
+	FpColdScope() {
+		s_fp_cold_count = 0;
+		s_fp_cold_active = true;
+		s_dead_fprf = false;
+		s_fpr_is_exact_f32_mask = 0;
+	}
+	~FpColdScope() {
+		s_fp_cold_count = 0;
+		s_fp_cold_active = false;
+		s_dead_fprf = false;
+		s_fpr_is_exact_f32_mask = 0;
+	}
+};
+static inline size_t fp_cold_pending_bytes(void)
+{
+	return (size_t)s_fp_cold_count * FP_COLD_ENTRY_MAX_BYTES;
+}
+
 static void emit_scalar_fp_update_fprf_from_w1(void)
 {
 	a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
@@ -5114,60 +5182,185 @@ static void emit_scalar_fp_call_slow(uint32_t kind, int hA, int hB, int hC)
 	a64_blr(16);
 }
 
-/* Classify double result in D0, update FPSCR[FPRF], handle +/-0.0 inline,
- * delegate subnormal/Inf/NaN to ns_jit_fp_slow_tramp, then move D0 -> D(hD).
- * Input regs hA/hB/hC MUST remain unmodified until done:. */
-static void emit_scalar_fp_finish_double(int hD, uint32_t kind, int hA, int hB, int hC)
+/* Emit deferred per-block cold tails for scalar FP special cases (+/-0.0,
+ * subnormal, Inf, NaN, and non-binary32 single FMA inputs).  Runs AFTER
+ * emit_xl_cold_tails() so FP cold tails never stretch XLATE TBZ imm14 reach. */
+static void emit_fp_cold_tails(void)
 {
-	emit32(0x9E660000u | (0u << 5) | RTMP0);           /* FMOV X0, D0 */
-	emit32(0xD374F800u | (RTMP0 << 5) | RTMP1);        /* UBFX X1, X0, #52, #11 */
-	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
-	emit32(0x711FF41Fu | (RTMP1 << 5));                /* CMP W1, #0x7FD */
-	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
+	if (s_fp_cold_count <= 0)
+		return;
+	auto emit_b_to = [](uint32_t *target) {
+		const int64_t off = (int64_t)((uint8_t *)target - (uint8_t *)jit_code_ptr);
+		if (off < -(int64_t)0x08000000 || off >= (int64_t)0x08000000)
+			abort();
+		emit32(0x14000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu));
+	};
+	for (int idx = 0; idx < s_fp_cold_count; ++idx) {
+		const FpColdEntry &e = s_fp_cold[idx];
+		uint32_t *cold_special = jit_code_ptr;
+		const int64_t ds = cold_special - e.special_br;
+		if (ds < -262144 || ds >= 262144)
+			abort();
+		*e.special_br = 0x54000008u | (((uint32_t)ds & 0x7FFFFu) << 5); /* B.HI cold_special */
 
-	/* Normal finite double: FPRF = 0x04 (+normal) or 0x08 (-normal). */
-	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
-	a64_movz(RTMP2, 4, 0);
-	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
-	emit_scalar_fp_update_fprf_from_w1();
+		if (!e.is_single) {
+			emit32(0x9240F800u | (RTMP0 << 5) | RTMP1);        /* AND X1, X0, #0x7FFFFFFFFFFFFFFF */
+			uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ X1, slow_c */
+			if (!e.dead_fprf) {
+				emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);    /* LSR X1, X0, #63 */
+				a64_movz(RTMP2, 2, 0);
+				emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+				emit_scalar_fp_update_fprf_from_w1();
+			}
+			emit_b_to(e.done_ptr);
+
+			*slow_c = 0xB5000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+			emit_scalar_fp_call_slow(e.kind, e.hA, e.hB, e.hC);
+			if (e.write_hd_in_cold)
+				emit_fmov_d(e.hD, 0);
+			emit_b_to(e.done_ptr);
+		} else {
+			emit32(0x12007800u | (RTMP0 << 5) | RTMP1);        /* AND W1, W0, #0x7FFFFFFF */
+			uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ W1, slow_c */
+			emit32(0x1E22C000u | (0u << 5) | (uint32_t)e.hD);  /* FCVT D(hD), S0 */
+			if (!e.dead_fprf) {
+				emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);    /* LSR W1, W0, #31 */
+				a64_movz(RTMP2, 2, 0);
+				emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+				emit_scalar_fp_update_fprf_from_w1();
+			}
+			emit_b_to(e.done_ptr);
+
+			if (e.pre_slow_br) {
+				const int64_t dp = jit_code_ptr - e.pre_slow_br;
+				if (dp < -262144 || dp >= 262144)
+					abort();
+				*e.pre_slow_br = 0x54000001u | (((uint32_t)dp & 0x7FFFFu) << 5); /* B.NE slow_c */
+			}
+			*slow_c = 0x35000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
+			emit_scalar_fp_call_slow(e.kind, e.hA, e.hB, e.hC);
+			emit_fmov_d(e.hD, 0);
+			emit_b_to(e.done_ptr);
+		}
+	}
+	s_fp_cold_count = 0;
+}
+
+/* Classify double result in D(res), update FPSCR[FPRF] unless dead, handle
+ * +/-0.0 without calling C, delegate subnormal/Inf/NaN to ns_jit_fp_slow_tramp,
+ * then move D0 -> D(hD) if res != hD.
+ * Input regs hA/hB/hC MUST remain unmodified until done:. */
+static void emit_scalar_fp_finish_double(int hD, int res, uint32_t kind, int hA, int hB, int hC)
+{
+	const bool fast = jit_scalar_fp_fast_enabled();
+	const bool dead_fprf = fast && s_dead_fprf;
+	const bool use_ool = fast && s_fp_cold_active && s_fp_cold_count < FP_COLD_MAX;
+
+	emit32(0x9E660000u | ((uint32_t)res << 5) | RTMP0); /* FMOV X0, D(res) */
+	emit32(0xD374F800u | (RTMP0 << 5) | RTMP1);         /* UBFX X1, X0, #52, #11 */
+	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);         /* SUB W1, W1, #1 */
+	emit32(0x711FF41Fu | (RTMP1 << 5));                 /* CMP W1, #0x7FD */
+	uint32_t *special = jit_code_ptr; emit32(0);        /* B.HI special */
+
+	if (!dead_fprf) {
+		/* Normal finite double: FPRF = 0x04 (+normal) or 0x08 (-normal). */
+		emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);     /* LSR X1, X0, #63 */
+		a64_movz(RTMP2, 4, 0);
+		emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+		emit_scalar_fp_update_fprf_from_w1();
+	}
+	if (use_ool) {
+		uint32_t *done_ptr = jit_code_ptr;
+		if (res != hD)
+			emit_fmov_d(hD, 0);
+		FpColdEntry &ce = s_fp_cold[s_fp_cold_count++];
+		ce.special_br = special;
+		ce.pre_slow_br = NULL;
+		ce.done_ptr = done_ptr;
+		ce.kind = kind;
+		ce.hD = hD;
+		ce.hA = hA;
+		ce.hB = hB;
+		ce.hC = hC;
+		ce.is_single = false;
+		ce.dead_fprf = dead_fprf;
+		ce.write_hd_in_cold = (res == hD);
+		return;
+	}
 	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
 
-	/* Special: handle exact +/-0.0 inline; subnormal/Inf/NaN take slow_c. */
+	/* Inline fallback (NS_JIT_SCALAR_FP_FAST=0, canonical compiler, or >FP_COLD_MAX). */
 	*special = 0x54000008u | (((uint32_t)(jit_code_ptr - special) & 0x7FFFFu) << 5);
 	emit32(0x9240F800u | (RTMP0 << 5) | RTMP1);        /* AND X1, X0, #0x7FFFFFFFFFFFFFFF */
 	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ X1, slow_c */
-	emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);        /* LSR X1, X0, #63 */
-	a64_movz(RTMP2, 2, 0);
-	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
-	emit_scalar_fp_update_fprf_from_w1();
+	if (!dead_fprf) {
+		emit32(0xD37FFC00u | (RTMP0 << 5) | RTMP1);    /* LSR X1, X0, #63 */
+		a64_movz(RTMP2, 2, 0);
+		emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+		emit_scalar_fp_update_fprf_from_w1();
+	}
 	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
 
 	*slow_c = 0xB5000000u | (((uint32_t)(jit_code_ptr - slow_c) & 0x7FFFFu) << 5) | RTMP1;
 	emit_scalar_fp_call_slow(kind, hA, hB, hC);
+	if (res == hD)
+		emit_fmov_d(hD, 0);
 
 	*done_norm = 0x14000000u | ((uint32_t)(jit_code_ptr - done_norm) & 0x03FFFFFFu);
 	*done_zero = 0x14000000u | ((uint32_t)(jit_code_ptr - done_zero) & 0x03FFFFFFu);
-	emit_fmov_d(hD, 0);
+	if (res != hD)
+		emit_fmov_d(hD, 0);
 }
 
-/* Classify binary32 result in S0, widen normal or +/-0.0 to D0 and update
- * FPSCR[FPRF] inline; delegate binary32 subnormal/Inf/NaN (and optional
+/* Classify binary32 result in S0, widen normal or +/-0.0 to D(hD) and update
+ * FPSCR[FPRF] unless dead; delegate binary32 subnormal/Inf/NaN (and optional
  * pre_slow_branch non-exact fused inputs) to ns_jit_fp_slow_tramp. */
 static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, int hC,
                                          uint32_t *pre_slow_branch)
 {
+	const bool fast = jit_scalar_fp_fast_enabled();
+	const bool dead_fprf = fast && s_dead_fprf;
+	const bool use_ool = fast && s_fp_cold_active && s_fp_cold_count < FP_COLD_MAX;
+
 	emit32(0x1E260000u | (0u << 5) | RTMP0);           /* FMOV W0, S0 */
 	emit32(0x53177800u | (RTMP0 << 5) | RTMP1);        /* UBFX W1, W0, #23, #8 */
 	emit32(0x51000400u | (RTMP1 << 5) | RTMP1);        /* SUB W1, W1, #1 */
 	emit32(0x7103F41Fu | (RTMP1 << 5));                /* CMP W1, #0xFD */
 	uint32_t *special = jit_code_ptr; emit32(0);       /* B.HI special */
 
+	if (use_ool) {
+		/* Normal finite single: widen directly S0 -> D(hD), optional FPRF. */
+		emit32(0x1E22C000u | (0u << 5) | (uint32_t)hD); /* FCVT D(hD), S0 */
+		if (!dead_fprf) {
+			emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1); /* LSR W1, W0, #31 */
+			a64_movz(RTMP2, 4, 0);
+			emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+			emit_scalar_fp_update_fprf_from_w1();
+		}
+		uint32_t *done_ptr = jit_code_ptr;
+		FpColdEntry &ce = s_fp_cold[s_fp_cold_count++];
+		ce.special_br = special;
+		ce.pre_slow_br = pre_slow_branch;
+		ce.done_ptr = done_ptr;
+		ce.kind = kind;
+		ce.hD = hD;
+		ce.hA = hA;
+		ce.hB = hB;
+		ce.hC = hC;
+		ce.is_single = true;
+		ce.dead_fprf = dead_fprf;
+		ce.write_hd_in_cold = true;
+		return;
+	}
+
 	/* Normal finite single: widen S0 -> D0, FPRF = 0x04 or 0x08. */
 	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
-	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
-	a64_movz(RTMP2, 4, 0);
-	emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
-	emit_scalar_fp_update_fprf_from_w1();
+	if (!dead_fprf) {
+		emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);    /* LSR W1, W0, #31 */
+		a64_movz(RTMP2, 4, 0);
+		emit32(0x0B000800u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #2 */
+		emit_scalar_fp_update_fprf_from_w1();
+	}
 	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
 
 	/* Special: handle exact +/-0.0f inline; subnormal/Inf/NaN take slow_c. */
@@ -5175,10 +5368,12 @@ static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, 
 	emit32(0x12007800u | (RTMP0 << 5) | RTMP1);        /* AND W1, W0, #0x7FFFFFFF */
 	uint32_t *slow_c = jit_code_ptr; emit32(0);        /* CBNZ W1, slow_c */
 	emit32(0x1E22C000u | (0u << 5) | 0u);              /* FCVT D0, S0 */
-	emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);        /* LSR W1, W0, #31 */
-	a64_movz(RTMP2, 2, 0);
-	emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
-	emit_scalar_fp_update_fprf_from_w1();
+	if (!dead_fprf) {
+		emit32(0x531F7C00u | (RTMP0 << 5) | RTMP1);    /* LSR W1, W0, #31 */
+		a64_movz(RTMP2, 2, 0);
+		emit32(0x0B001000u | (RTMP1 << 16) | (RTMP2 << 5) | RTMP1); /* ADD W1, W2, W1, LSL #4 */
+		emit_scalar_fp_update_fprf_from_w1();
+	}
 	uint32_t *done_zero = jit_code_ptr; emit32(0);     /* B done */
 
 	if (pre_slow_branch)
@@ -7723,6 +7918,70 @@ static inline bool ppc_op_cr_scan(uint32_t sop, uint8_t *killed_cr_mask) {
 		return false;
 	}
 }
+
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+/* Classify whether a PPC instruction is a guaranteed-native, non-faulting,
+ * non-exiting, non-FPRF-reading op for intra-block dead-FPRF lookahead.
+ * Bit 0 of *killed_mask = FPSCR[FPCC] (bits 15..12);
+ * Bit 1 of *killed_mask = FPSCR[FPRF.C] (bit 16).
+ * Deliberate bound: fcmpu/fcmpo overwrite ONLY bits 15..12 (0x1) and preserve
+ * bit 16, so they never kill a preceding arithmetic op's full 5-bit FPRF (0x3).
+ * Memory ops, branches, traps, AltiVec ops, Rc=1 forms, and FPSCR readers/writers
+ * (mffs/mcrfs/mtfs*) all return false so FPRF stays live across them. */
+static inline bool ppc_op_fprf_scan(uint32_t sop, uint8_t *killed_mask) {
+	*killed_mask = 0;
+	uint8_t cr_dummy = 0;
+	if (ppc_op_cr_scan(sop, &cr_dummy))
+		return true;
+	if (!jit_scalar_fp_enabled() || (sop & 1u) != 0)
+		return false;
+	const uint32_t opc = sop >> 26;
+	if (opc == 59) {
+		const uint32_t xo5 = (sop >> 1) & 0x1Fu;
+		switch (xo5) {
+		case 18: case 20: case 21: case 25:
+		case 28: case 29: case 30: case 31:
+			*killed_mask = 0x3u;
+			return true;
+		default:
+			return false;
+		}
+	}
+	if (opc == 63) {
+		const uint32_t xo10 = (sop >> 1) & 0x3FFu;
+		switch (xo10) {
+		case 0:   /* fcmpu: writes FPCC (bits 15..12) only */
+		case 32:  /* fcmpo: writes FPCC (bits 15..12) only */
+			*killed_mask = 0x1u;
+			return true;
+		case 12:  /* frsp: overwrites all 5 bits of FPRF */
+			*killed_mask = 0x3u;
+			return true;
+		case 14:  /* fctiw */
+		case 15:  /* fctiwz */
+		case 40:  /* fneg */
+		case 72:  /* fmr */
+		case 136: /* fnabs */
+		case 264: /* fabs */
+			return true;
+		case 22: case 38: case 64: case 70: case 134: case 583: case 711:
+			return false; /* fsqrt / mtfs* / mcrfs / mffs */
+		default:
+			break;
+		}
+		const uint32_t xo5 = (sop >> 1) & 0x1Fu;
+		switch (xo5) {
+		case 18: case 20: case 21: case 25:
+		case 28: case 29: case 30: case 31:
+			*killed_mask = 0x3u;
+			return true;
+		default:
+			return false;
+		}
+	}
+	return false;
+}
+#endif
 
 /* Core 9-instruction CR-field write from live NZCV (replaces 10-instruction
  * 3xCSET + 3xADD chain). Maps mutually exclusive (LT, GT, EQ) -> shift (2, 1, 0)
@@ -16174,6 +16433,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit_guest_ldr_w_rev(RTMP1, RTMP0);
 			int hD = ra_fp_store(rd);
 			emit_fp_load_single_convert(hD);
+			jit_fpr_f32_mark(rd);
 			return true;
 		}
 		case 567: /* lfsux frD,rA,rB — FP RA zero-copy */
@@ -16185,6 +16445,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 			int hD = ra_fp_store(rd);
 			emit_fp_load_single_convert(hD);
+			jit_fpr_f32_mark(rd);
 			return true;
 		}
 		case 599: /* lfdx frD,rA,rB — FP RA zero-copy */
@@ -16194,6 +16455,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit_guest_ldr_x_rev(RTMP1, RTMP0);
 			int hD = ra_fp_store(rd);
 			emit32(0x9E670000 | (RTMP1 << 5) | hD); /* FMOV D(hD), X1 */
+			jit_fpr_f32_clear(rd);
 			emit_fptb_native_note(op, pc, true, sfc_rb);
 			return true;
 		}
@@ -16206,6 +16468,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 			int hD = ra_fp_store(rd);
 			emit32(0x9E670000 | (RTMP1 << 5) | hD); /* FMOV D(hD), X1 */
+			jit_fpr_f32_clear(rd);
 			emit_fptb_native_note(op, pc, true, hB);   /* #1937 NS_FP_TBSTORE_WATCH */
 			return true;
 		}
@@ -18531,6 +18794,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 		int hD = ra_fp_store(rd);
 		emit_fp_load_single_convert(hD);
+		jit_fpr_f32_mark(rd);
 		return true;
 	}
 
@@ -18544,6 +18808,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 		int hD = ra_fp_store(rd);
 		emit32(0x9E670000 | (RTMP1 << 5) | hD); /* FMOV D(hD), X1 */
+		jit_fpr_f32_clear(rd);
 		emit_fptb_native_note(op, pc, true, -1);   /* #1937 NS_FP_TBSTORE_WATCH */
 		return true;
 	}
@@ -18757,6 +19022,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		emit_guest_ldr_w_rev(RTMP1, RTMP0); /* LDR Wt, [Xn] + REV Wd */
 		int hD = ra_fp_store(rd);
 		emit_fp_load_single_convert(hD);
+		jit_fpr_f32_mark(rd);
 		return true; }
 
 	case 50: /* lfd frD,d(rA) — load float double */
@@ -18770,6 +19036,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		emit_guest_ldr_x_rev(RTMP1, RTMP0); /* LDR Xt, [Xn] + REV Xd */
 		int hD = ra_fp_store(rd);
 		emit32(0x9E670000 | (RTMP1 << 5) | hD); /* FMOV D(hD), Xn */
+		jit_fpr_f32_clear(rd);
 		emit_fptb_native_note(op, pc, true, -1);   /* #1937 NS_FP_TBSTORE_WATCH */
 		return true; }
 
@@ -18859,22 +19126,30 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 72: /* fmr frD,frB — FP move register (zero-copy via FP RA) */
 		{	int hB = ra_fp_load(frb); int hD = ra_fp_store(frd);
 			if (hD != hB) emit_fmov_d(hD, hB);
+			if ((s_fpr_is_exact_f32_mask >> frb) & 1u) jit_fpr_f32_mark(frd);
+			else jit_fpr_f32_clear(frd);
 			return true; }
 
 		case 40: /* fneg frD,frB — FP negate */
 		{	int hB = ra_fp_load(frb); int hD = ra_fp_store(frd);
 			emit32(0x1E614000 | (hB << 5) | hD); /* FNEG D(hD),D(hB) */
+			if ((s_fpr_is_exact_f32_mask >> frb) & 1u) jit_fpr_f32_mark(frd);
+			else jit_fpr_f32_clear(frd);
 			return true; }
 
 		case 264: /* fabs frD,frB — FP absolute value */
 		{	int hB = ra_fp_load(frb); int hD = ra_fp_store(frd);
 			emit32(0x1E60C000 | (hB << 5) | hD); /* FABS D(hD),D(hB) */
+			if ((s_fpr_is_exact_f32_mask >> frb) & 1u) jit_fpr_f32_mark(frd);
+			else jit_fpr_f32_clear(frd);
 			return true; }
 
 		case 136: /* fnabs frD,frB — FP negative absolute */
 		{	int hB = ra_fp_load(frb); int hD = ra_fp_store(frd);
 			emit32(0x1E60C000 | (hB << 5) | hD); /* FABS D(hD),D(hB) */
 			emit32(0x1E614000 | (hD << 5) | hD); /* FNEG D(hD),D(hD) */
+			if ((s_fpr_is_exact_f32_mask >> frb) & 1u) jit_fpr_f32_mark(frd);
+			else jit_fpr_f32_clear(frd);
 			return true; }
 
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -18894,10 +19169,12 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1A800000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, EQ */
 			a64_movz(RTMP1, 1, 0);
 			emit32(0x1A806000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL W0, W1, W0, VS */
-			/* Update FPSCR[FPCC] (bits 15..12, preserving bit 16 = FPRF[C]). */
-			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
-			emit32(0x33140C00u | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #12, #4 */
-			a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			if (!(jit_scalar_fp_fast_enabled() && s_dead_fprf)) {
+				/* Update FPSCR[FPCC] (bits 15..12, preserving bit 16 = FPRF[C]). */
+				a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+				emit32(0x33140C00u | (RTMP0 << 5) | RTMP3); /* BFI W3, W0, #12, #4 */
+				a64_str_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			}
 			/* Update CR[crfD] (4 bits at lsb = (7 - crfd) * 4). */
 			uint32_t lsb = (7u - crfd) * 4u;
 			uint32_t immr = (32u - lsb) & 31u;
@@ -18913,6 +19190,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			int hD = ra_fp_store(frd);
 			emit32(0x1E624000u | (hB << 5) | 0u); /* FCVT S0, D(hB) */
 			emit_scalar_fp_finish_single(hD, JIT_FP_SLOW_FRSP, hB, -1, -1, NULL);
+			jit_fpr_f32_mark(frd);
 			return true; }
 
 		case 14: /* fctiw frD,frB */
@@ -18936,6 +19214,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x9A80C000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0); /* CSEL X0, X1, X0, GT */
 			*done = 0x54000000u | (((uint32_t)(jit_code_ptr - done) & 0x7FFFFu) << 5);
 			emit32(0x9E670000u | (RTMP0 << 5) | hD);         /* FMOV D(hD), X0 */
+			jit_fpr_f32_clear(frd);
 			return true; }
 #endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
@@ -18945,6 +19224,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(0x1E602010 | (hA << 5)); /* FCMP D(hA), #0.0 */
 			/* FCSEL D(hD), D(hC), D(hB), GE — frA>=0 ? frC : frB */
 			emit32(0x1E600C00 | (hB << 16) | (0xA << 12) | (hC << 5) | hD);
+			if (((s_fpr_is_exact_f32_mask >> frb) & 1u) && ((s_fpr_is_exact_f32_mask >> frc) & 1u))
+				jit_fpr_f32_mark(frd);
+			else
+				jit_fpr_f32_clear(frd);
 			return true; }
 		
 		default: break; /* check A-form double arithmetic below */
@@ -18968,8 +19251,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				uint32_t kind = (xo5 == 21) ? JIT_FP_SLOW_FADD :
 				                (xo5 == 20) ? JIT_FP_SLOW_FSUB :
 				                (xo5 == 25) ? JIT_FP_SLOW_FMUL : JIT_FP_SLOW_FDIV;
-				emit32(base_op | (hR << 16) | (hA << 5) | 0u); /* FADD/FSUB/FMUL/FDIV D0, D(hA), D(hR) */
-				emit_scalar_fp_finish_double(hD, kind, hA, hR, -1);
+				const int res = (jit_scalar_fp_fast_enabled() && hD != hA && hD != hR) ? hD : 0;
+				emit32(base_op | ((uint32_t)hR << 16) | ((uint32_t)hA << 5) | (uint32_t)res); /* FADD/FSUB/FMUL/FDIV D(res), D(hA), D(hR) */
+				emit_scalar_fp_finish_double(hD, res, kind, hA, hR, -1);
+				jit_fpr_f32_clear(frd);
 				return true; }
 
 			case 29: /* fmadd  frD,frA,frC,frB */
@@ -18979,22 +19264,29 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			{	lazy_flush_cr0();
 				const bool subtract = (xo5 == 28 || xo5 == 30);
 				const bool negate = (xo5 == 31 || xo5 == 30);
+				const bool fast = jit_scalar_fp_fast_enabled();
 				int hA = ra_fp_load(fra);
 				int hB = ra_fp_load(frb);
 				int hC = ra_fp_load(frc);
 				int hD = ra_fp_store(frd);
-				if (subtract)
-					emit32(0x1E614000u | (hB << 5) | 1u); /* FNEG D1, D(hB) */
-				else
+				const int res = (fast && hD != hA && hD != hB && hD != hC) ? hD : 0;
+				uint32_t addend_reg = 1u;
+				if (subtract) {
+					emit32(0x1E614000u | ((uint32_t)hB << 5) | 1u); /* FNEG D1, D(hB) */
+				} else if (fast) {
+					addend_reg = (uint32_t)hB;
+				} else {
 					emit_fmov_d(1, hB);
-				/* FMADD D0, D(hA), D(hC), D1 = (frA * frC) +/- frB */
-				emit32(0x1F400000u | (hC << 16) | (1u << 10) | (hA << 5) | 0u);
+				}
+				/* FMADD D(res), D(hA), D(hC), D(addend) = (frA * frC) +/- frB */
+				emit32(0x1F400000u | ((uint32_t)hC << 16) | (addend_reg << 10) | ((uint32_t)hA << 5) | (uint32_t)res);
 				if (negate)
-					emit32(0x1E614000u | (0u << 5) | 0u); /* FNEG D0, D0 (post-round) */
+					emit32(0x1E614000u | ((uint32_t)res << 5) | (uint32_t)res); /* FNEG D(res), D(res) (post-round) */
 				uint32_t kind = (xo5 == 29) ? JIT_FP_SLOW_FMADD :
 				                (xo5 == 28) ? JIT_FP_SLOW_FMSUB :
 				                (xo5 == 31) ? JIT_FP_SLOW_FNMADD : JIT_FP_SLOW_FNMSUB;
-				emit_scalar_fp_finish_double(hD, kind, hA, hB, hC);
+				emit_scalar_fp_finish_double(hD, res, kind, hA, hB, hC);
+				jit_fpr_f32_clear(frd);
 				return true; }
 
 			default: break;
@@ -19233,6 +19525,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit32(base_op | (hR << 16) | (hA << 5) | 0u);
 			emit32(0x1E624000u | (0u << 5) | 0u); /* FCVT S0, D0 */
 			emit_scalar_fp_finish_single(hD, kind, hA, hR, -1, NULL);
+			jit_fpr_f32_mark(frd);
 			return true; }
 
 		case 29: /* fmadds  frD,frA,frC,frB */
@@ -19242,23 +19535,41 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	lazy_flush_cr0();
 			const bool subtract = (xo5 == 28 || xo5 == 30);
 			const bool negate = (xo5 == 31 || xo5 == 30);
+			const bool fast = jit_scalar_fp_fast_enabled();
 			int hA = ra_fp_load(fra);
 			int hB = ra_fp_load(frb);
 			int hC = ra_fp_load(frc);
 			int hD = ra_fp_store(frd);
-			/* Verify all three inputs round-trip through binary32 (also rejects NaN).
-			 * Any Inf input passes round-trip here and then hits the exponent==0xFF
-			 * special branch in emit_scalar_fp_finish_single -> slow_c. */
-			emit32(0x1E624000u | (hA << 5) | 1u); /* FCVT S1, D(hA) */
-			emit32(0x1E624000u | (hB << 5) | 2u); /* FCVT S2, D(hB) */
-			emit32(0x1E624000u | (hC << 5) | 3u); /* FCVT S3, D(hC) */
-			emit32(0x1E22C000u | (1u << 5) | 4u); /* FCVT D4, S1 */
-			emit32(0x1E22C000u | (2u << 5) | 5u); /* FCVT D5, S2 */
-			emit32(0x1E22C000u | (3u << 5) | 6u); /* FCVT D6, S3 */
-			emit32(0x1E602000u | (hA << 16) | (4u << 5)); /* FCMP D4, D(hA) */
-			emit32(0x1E600400u | (hB << 16) | (5u << 5)); /* FCCMP D5, D(hB), #0, EQ */
-			emit32(0x1E600400u | (hC << 16) | (6u << 5)); /* FCCMP D6, D(hC), #0, EQ */
-			uint32_t *non_exact = jit_code_ptr; emit32(0); /* B.NE slow_c */
+			/* Verify inputs not already proven exact-binary32 in this block round-trip
+			 * through binary32 (rejects non-binary32 doubles and NaN).  Operands known
+			 * from lfs/single-arith/frsp still propagate NaN/Inf to exp==0xFF -> slow_c
+			 * where untouched 64-bit hA/hB/hC preserve exact PPC NaN payload/precedence. */
+			emit32(0x1E624000u | ((uint32_t)hA << 5) | 1u); /* FCVT S1, D(hA) */
+			emit32(0x1E624000u | ((uint32_t)hB << 5) | 2u); /* FCVT S2, D(hB) */
+			emit32(0x1E624000u | ((uint32_t)hC << 5) | 3u); /* FCVT S3, D(hC) */
+			const uint32_t f32_mask = fast ? s_fpr_is_exact_f32_mask : 0u;
+			const bool check_a = !fast || (((f32_mask >> fra) & 1u) == 0);
+			const bool check_b = !fast || ((((f32_mask >> frb) & 1u) == 0) && (!check_a || frb != fra));
+			const bool check_c = !fast || ((((f32_mask >> frc) & 1u) == 0) && (!check_a || frc != fra) && (!check_b || frc != frb));
+			uint32_t *non_exact = NULL;
+			if (check_a || check_b || check_c) {
+				if (check_a) emit32(0x1E22C000u | (1u << 5) | 4u); /* FCVT D4, S1 */
+				if (check_b) emit32(0x1E22C000u | (2u << 5) | 5u); /* FCVT D5, S2 */
+				if (check_c) emit32(0x1E22C000u | (3u << 5) | 6u); /* FCVT D6, S3 */
+				bool first_cmp = true;
+				auto emit_f32_cmp = [&](int hSrc, uint32_t dTmp) {
+					if (first_cmp) {
+						emit32(0x1E602000u | ((uint32_t)hSrc << 16) | (dTmp << 5)); /* FCMP Dtmp, D(hSrc) */
+						first_cmp = false;
+					} else {
+						emit32(0x1E600400u | ((uint32_t)hSrc << 16) | (dTmp << 5)); /* FCCMP Dtmp, D(hSrc), #0, EQ */
+					}
+				};
+				if (check_a) emit_f32_cmp(hA, 4u);
+				if (check_b) emit_f32_cmp(hB, 5u);
+				if (check_c) emit_f32_cmp(hC, 6u);
+				non_exact = jit_code_ptr; emit32(0); /* B.NE slow_c */
+			}
 			if (subtract)
 				emit32(0x1E214000u | (2u << 5) | 2u); /* FNEG S2, S2 */
 			/* FMADD S0, S1, S3, S2 = single-rounded (frA * frC) +/- frB */
@@ -19269,6 +19580,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			                (xo5 == 28) ? JIT_FP_SLOW_FMSUBS :
 			                (xo5 == 31) ? JIT_FP_SLOW_FNMADDS : JIT_FP_SLOW_FNMSUBS;
 			emit_scalar_fp_finish_single(hD, kind, hA, hB, hC, non_exact);
+			jit_fpr_f32_mark(frd);
 			return true; }
 
 		default: break;
@@ -25629,7 +25941,7 @@ struct SeqSpanItem {
 	int32_t simm;
 	uint32_t width;
 	SeqAluKind alu_kind;
-	bool is_store, is_update, sign_ext;
+	bool is_store, is_update, sign_ext, is_fp;
 };
 
 static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
@@ -25659,6 +25971,22 @@ static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 	case 39: it.width = 1; it.is_store = true;  it.is_update = true;  return true; /* stbu */
 	case 44: it.width = 2; it.is_store = true;  it.is_update = false; return true; /* sth */
 	case 45: it.width = 2; it.is_store = true;  it.is_update = true;  return true; /* sthu */
+	case 48: case 49: case 50: case 51:
+	case 52: case 53: case 54: case 55:
+		/* Scalar FP loads/stores: refuse when NS_JIT_SCALAR_FP_FAST=0, or when
+		 * NS_FP_GATE / NS_VEC_GATE is armed (coalesce runs before compile_one's
+		 * unavailable-gate check), or when NS_FP_TBSTORE_WATCH is armed so
+		 * emit_fptb_native_note / decline hooks are never bypassed. */
+		if (!jit_scalar_fp_fast_enabled()) return false;
+		if (__builtin_expect(ns_vec_gate::any_enabled(), false)) return false;
+		if (__builtin_expect(ns_fptb_force_interp != 0 || ns_fptb_hook_jit != 0 ||
+		                     ns_fptb_tag_bridge != 0, false))
+			return false;
+		it.is_fp = true;
+		it.is_store = (opc >= 52);
+		it.is_update = ((opc & 1u) != 0);
+		it.width = ((opc & 2u) != 0) ? 8u : 4u; /* lfd/lfdu/stfd/stfdu=8B, lfs/lfsu/stfs/stfsu=4B */
+		return true;
 	default: return false;
 	}
 }
@@ -25855,7 +26183,7 @@ static int try_emit_seq_span_coalesce(
 	SeqSpanItem it0 = {};
 	if (!seq_span_decode(op0, cur_pc, it0) || it0.is_update)
 		return 0;
-	if (!it0.is_store && it0.rd == it0.ra)
+	if (!it0.is_store && !it0.is_fp && it0.rd == it0.ra)
 		return 0;
 	const bool lanes = jit_xlate_multi_lanes_refused(it0.is_store) ||
 	                   seq_span_skip_env_armed() ||
@@ -25897,7 +26225,7 @@ static int try_emit_seq_span_coalesce(
 			                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
 			                       !is_store && itk.is_store && !itk.is_update);
 			if (!store_ok) break;
-			if (!itk.is_store && itk.rd == ra) break;
+			if (!itk.is_store && !itk.is_fp && itk.rd == ra) break;
 			const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
 			const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
 			                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
@@ -25932,7 +26260,7 @@ static int try_emit_seq_span_coalesce(
 	}
 	if (lazy_cr0_valid) {
 		for (int k = 0; k < run_len; ++k) {
-			if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
+			if (out_run[k].alu_kind != SEQ_ALU_NONE || (!out_run[k].is_store && !out_run[k].is_fp)) {
 				int hR = ra_ppc_to_host[out_run[k].rd];
 				if (hR >= 0 && hR == lazy_cr0_reg) { emit_materialize_cr0(); break; }
 			}
@@ -25943,6 +26271,30 @@ static int try_emit_seq_span_coalesce(
 		}
 	}
 	int hA = ra_load(ra);
+	bool preallocated_fp = false;
+	if (!is_store) {
+		uint32_t fp_load_mask = 0;
+		int fp_load_distinct = 0;
+		for (int k = 0; k < run_len; ++k) {
+			if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
+				const uint32_t bit = 1u << (out_run[k].rd & 31u);
+				if ((fp_load_mask & bit) == 0) {
+					fp_load_mask |= bit;
+					++fp_load_distinct;
+				}
+			}
+		}
+		/* Pre-allocate FP RA slots when all distinct loaded FPRs fit cleanly
+		 * without self-eviction (ns_xl_flush_and_clean already flushed all
+		 * existing slots, so any eviction emits zero stores). */
+		if (fp_load_distinct > 0 && fp_load_distinct <= 6) {
+			for (int k = 0; k < run_len; ++k) {
+				if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp)
+					(void)ra_fp_store((int)out_run[k].rd);
+			}
+			preallocated_fp = true;
+		}
+	}
 	emit_add_imm32(RTMP0, hA, d_min);
 	uint32_t *stage6_straddle_br = NULL;
 	if (ns_edp_stage6_armed != 0 && span > 1u &&
@@ -25976,6 +26328,48 @@ static int try_emit_seq_span_coalesce(
 		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
 		const uint32_t off = (uint32_t)(it.simm - d_min); /* 0..127 -> fits 9-bit LDUR/STUR */
+		if (it.is_fp) {
+			if (!it.is_store) {
+				jit_mmio_site_pc_note(jit_code_ptr);
+				if (it.width == 8) {
+					emit32(0xF8400000u | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1); /* LDUR X1,[X10,#off] */
+					emit32(0xDAC00C00u | (RTMP1 << 5) | RTMP1);                                 /* REV X1, X1 */
+					int hF = ra_fp_ppc_to_host[it.rd];
+					if (hF >= 0) emit32(0x9E670000u | (RTMP1 << 5) | (uint32_t)hF);             /* FMOV D(hF), X1 */
+					else emit32(0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+				} else {
+					emit32(0xB8400000u | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1); /* LDUR W1,[X10,#off] */
+					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1);                                 /* REV W1, W1 */
+					int hF = ra_fp_ppc_to_host[it.rd];
+					if (hF >= 0) {
+						emit_fp_load_single_convert(hF);
+					} else {
+						emit_fp_load_single_convert(0);
+						emit_store_fpr_raw(0, (int)it.rd);
+					}
+				}
+			} else {
+				int hS = ra_fp_ppc_to_host[it.rd];
+				if (it.width == 8) {
+					if (hS >= 0) emit32(0x9E660000u | ((uint32_t)hS << 5) | RTMP1);             /* FMOV X1, D(hS) */
+					else emit32(0xF9400000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					emit32(0xDAC00C00u | (RTMP1 << 5) | RTMP1);                                 /* REV X1, X1 */
+					jit_mmio_site_pc_note(jit_code_ptr);
+					emit32(0xF8000000u | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1); /* STUR X1,[X10,#off] */
+				} else {
+					if (hS >= 0) {
+						emit_fp_store_single_convert(hS);
+					} else {
+						emit_load_fpr_raw(0, (int)it.rd);
+						emit_fp_store_single_convert(0);
+					}
+					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1);                                 /* REV W1, W1 */
+					jit_mmio_site_pc_note(jit_code_ptr);
+					emit32(0xB8000000u | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1); /* STUR W1,[X10,#off] */
+				}
+			}
+			continue;
+		}
 		if (!it.is_store) {
 			jit_mmio_site_pc_note(jit_code_ptr);
 			const uint32_t ldur_base = (it.width == 4) ? 0xB8400000u :
@@ -26039,6 +26433,49 @@ static int try_emit_seq_span_coalesce(
 		s_xl_cur_pc = it.pc;
 		jit_icount_pos = saved_icount + (uint32_t)k;
 		emit_add_imm32(RTMP0, hA, it.simm);
+		if (it.is_fp) {
+			if (!it.is_store) {
+				int hF = ra_fp_ppc_to_host[it.rd];
+				if (it.width == 8) {
+					emit_guest_ldr_x_rev(RTMP1, RTMP0);
+					if (hF >= 0) {
+						emit32(0x9E670000u | (RTMP1 << 5) | (uint32_t)hF);
+						if (k + 1 < run_len)
+							emit32(0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					} else {
+						emit32(0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					}
+				} else {
+					emit_guest_ldr_w_rev(RTMP1, RTMP0);
+					if (hF >= 0) {
+						emit_fp_load_single_convert(hF);
+						if (k + 1 < run_len)
+							emit_store_fpr_raw(hF, (int)it.rd);
+					} else {
+						emit_fp_load_single_convert(0);
+						emit_store_fpr_raw(0, (int)it.rd);
+					}
+				}
+			} else {
+				int hS = ra_fp_ppc_to_host[it.rd];
+				if (it.width == 8) {
+					if (hS >= 0) emit32(0x9E660000u | ((uint32_t)hS << 5) | RTMP1);
+					else emit32(0xF9400000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					emit32(0xDAC00C00u | (RTMP1 << 5) | RTMP1);
+					emit_guest_str_x(RTMP1, RTMP0);
+				} else {
+					if (hS >= 0) {
+						emit_fp_store_single_convert(hS);
+					} else {
+						emit_load_fpr_raw(0, (int)it.rd);
+						emit_fp_store_single_convert(0);
+					}
+					emit32(0x5AC00800u | (RTMP1 << 5) | RTMP1);
+					emit_guest_str_w(RTMP1, RTMP0);
+				}
+			}
+			continue;
+		}
 		if (!it.is_store) {
 			if (it.width == 4) {
 				emit_guest_ldr_w_rev(RTMP1, RTMP0);
@@ -26079,7 +26516,12 @@ static int try_emit_seq_span_coalesce(
 	uint32_t *done = jit_code_ptr;
 	*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	for (int k = 0; k < run_len; ++k) {
-		if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
+		if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
+			if (!preallocated_fp && ra_fp_ppc_to_host[out_run[k].rd] >= 0)
+				(void)ra_fp_store((int)out_run[k].rd);
+			if (out_run[k].width == 4) jit_fpr_f32_mark(out_run[k].rd);
+			else jit_fpr_f32_clear(out_run[k].rd);
+		} else if (out_run[k].alu_kind != SEQ_ALU_NONE || !out_run[k].is_store) {
 			int hR = ra_ppc_to_host[out_run[k].rd];
 			if (hR >= 0) {
 				ra_dirty[hR - RA_FIRST_REG] = true;
@@ -26778,6 +27220,9 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	XlColdScope xl_cold_scope;
 #endif
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	FpColdScope fp_cold_scope;
+#endif
 
 	gs_r24_block_begin(code_start, in_arena_emulator);
 	/* Prologue: save callee-saved regs, set x20 = regs ptr from x0 */
@@ -27142,6 +27587,9 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()
 #endif
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		    + fp_cold_pending_bytes()
+#endif
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
@@ -27449,16 +27897,22 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 #endif
-		/* Intra-block dead-CR lookahead: if the current op is a pure CR-writing
-		 * integer op and a subsequent pure non-faulting op in the same block/page
-		 * unconditionally overwrites the same CR field before any read/exit/fault,
-		 * set s_dead_cr_mask so the CR write is skipped safely. */
+		/* Intra-block dead-CR and dead-FPRF lookahead: if the current op is a pure
+		 * CR-writing integer op (or FPRF-writing scalar FP op) and a subsequent pure
+		 * non-faulting op in the same block/page unconditionally overwrites the same
+		 * field before any read/exit/fault, mark it dead so the store is skipped. */
 		s_dead_cr_mask = 0;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		s_dead_fprf = false;
+#endif
 		{
 			uint8_t cur_cr_write = 0;
 			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    + xl_cold_pending_bytes()
+#endif
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			    + fp_cold_pending_bytes()
 #endif
 			    ;
 			const bool xl_cold_near_tbz_split =
@@ -27498,9 +27952,54 @@ bool ppc_jit_aarch64_compile_body(
 					}
 				}
 			}
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			uint8_t cur_fprf_write = 0;
+			if (jit_scalar_fp_fast_enabled() && jit_scalar_fp_enabled() &&
+			    !vm_data_deopt && !s_jit_skip_any_armed &&
+			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    !xl_cold_near_tbz_split &&
+			    !jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
+			    !jit_pointer_chase_armed &&
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			    !ns_dr_stack_transition_observe_enabled() &&
+#endif
+			    emitted_bytes + 8192u < byte_lim &&
+			    ppc_op_fprf_scan(op, &cur_fprf_write) && cur_fprf_write != 0) {
+				uint8_t accum_killed = 0;
+				uint32_t scan_pc = cur_pc + 4u;
+				for (int step = 1; step <= 16 && (i + step) < compile_insn_limit; ++step, scan_pc += 4u) {
+					if (s_max_insns > 0 && (n_compiled + step) >= s_max_insns) break;
+					if (jit_chain_break_target(scan_pc)) break;
+					if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) &&
+					    (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+						break;
+#endif
+					const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+					if (!sp) break;
+					const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+					                     ((uint32_t)sp[2] << 8) | sp[3];
+					if (sop == 0) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (seq_span_pc_has_observer(scan_pc, sop)) break;
+#endif
+					uint8_t killed = 0;
+					if (!ppc_op_fprf_scan(sop, &killed)) break;
+					accum_killed |= killed;
+					if ((cur_fprf_write & (uint8_t)~accum_killed) == 0) {
+						s_dead_fprf = true;
+						break;
+					}
+				}
+			}
+#endif
 		}
 		if (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits)) {
 			s_dead_cr_mask = 0;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			s_dead_fprf = false;
+#endif
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;
 			if (dbg) fprintf(stderr, "JIT-DBG %08x: compile_one FALLBACK->inline-interp at +%#x op=%08x (opc=%u xo=%u)\n",
@@ -27538,6 +28037,9 @@ bool ppc_jit_aarch64_compile_body(
 			break;
 		}
 		s_dead_cr_mask = 0;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		s_dead_fprf = false;
+#endif
 		if (!compile_one_exits) emit_2043_pio_instruction(cur_pc,op,1);
 		if (jit_code_ptr != s_live_nzcv_code_ptr) {
 			s_live_nzcv_kind = JIT_NZCV_NONE;
@@ -27623,6 +28125,9 @@ bool ppc_jit_aarch64_compile_body(
 		}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
+#endif
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		emit_fp_cold_tails();
 #endif
 	}
 
@@ -29081,6 +29586,10 @@ ppc_jit_aarch64_compile_canonical(
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
 	s_dead_cr_mask = 0;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	s_dead_fprf = false;
+#endif
+	s_fpr_is_exact_f32_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
 	ra_reset();
@@ -29145,6 +29654,9 @@ ppc_jit_aarch64_compile_canonical(
 		const bool vm_data_deopt = vm_data_access && !scalar_terminated &&
 			(subpage_shadow || !session->data_real_mode());
 		s_dead_cr_mask = 0;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		s_dead_fprf = false;
+#endif
 		const bool native = scalar_terminated ||
 			(!vm_data_deopt && compile_one(op, cur_pc, &all_paths_exit));
 		if (native && !scalar_terminated && !all_paths_exit)

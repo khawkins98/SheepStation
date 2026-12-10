@@ -13198,3 +13198,17 @@ records:
     added: "2026-12-08"
     superseded_by: null
     receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-scalar-fp-{availability,fused,conversions,compare,arithmetic-classes,ni}.py"
+  - name: "NS_JIT_SCALAR_FP_FAST"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_scalar_fp_fast_enabled"
+    purpose: "Fast scalar FP JIT optimizations (#36 item 4): intra-block dead-FPRF/FPCC lookahead, per-block out-of-line FP slow stubs (emit_fp_cold_tails), direct-destination double arithmetic and fmadd addend forwarding, intra-block exact-binary32 operand tracking for single-precision fused ops, and lfd/lfdu/stfd/stfdu/lfs/lfsu/stfs/stfsu sequential-base XLATE coalescing. Literal 0 rolls back to unconditional inline FPRF writes, inline slow stubs, full binary32 round-trip checks, and integer-only seq-span coalescing without disabling NS_JIT_SCALAR_FP. Latched at first compile."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT (!PPC_ENABLE_FPU_EXCEPTIONS builds; FP seq-coalesce under XLATE fast-hit)"
+    blind_to: "NS_JIT_SCALAR_FP=0, PPC_ENABLE_FPU_EXCEPTIONS=1 builds, canonical blocks (inline fallback), and FP seq-coalesce when NS_FP_GATE/NS_VEC_GATE or NS_FP_TBSTORE_WATCH is armed"
+    issue: "#36"
+    added: "2026-12-10"
+    superseded_by: null
+    receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-xlate-fast-hit.py"
