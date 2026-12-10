@@ -285,12 +285,13 @@ texts and package metadata, not legal advice.**
   release, version, and both sha256 constants together in `package-release.py`.
 - **VDE client library only** (see [Networking](README.md#networking-and-appletalk) in the user guide).
 - **Optional on-demand PDF converter (AGPL-3.0, not bundled):** Ghostscript is intentionally
-  excluded from `SheepStation.app` to keep the app bundle small and free of AGPL-3.0 code. Build
-  the standalone minimal `pdfwrite`-only arm64 tarball with
-  `SheepShaver/src/printer/build-ghostscript.sh`, publish it (with the companion upstream source
-  tarball) to a GitHub Release, and pin its SHA-256 in `SheepStation/src-tauri/pdf-converter.json`
-  to enable one-click on-demand installation into
-  `~/Library/Application Support/SheepStation/tools/ghostscript/`.
+  excluded from `SheepStation.app` to keep the app bundle small and free of AGPL-3.0 code.
+  One-click on-demand installation into
+  `~/Library/Application Support/SheepStation/tools/ghostscript/` is pinned in
+  `SheepStation/src-tauri/pdf-converter.json` (currently `pdf-converter-gs-10.08.0`). To update it,
+  rebuild the standalone minimal `pdfwrite`-only arm64 tarball with
+  `SheepShaver/src/printer/build-ghostscript.sh`, publish it with the companion upstream source
+  tarball to a pre-release GitHub Release, and update its URL/SHA-256 in `pdf-converter.json`.
 - **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md) ([#2597](https://github.com/khawkins98/NewSheep/issues/2597)).
 - **Engine `binary_build_id` differs** from the checkout binary because rewritten dylib references are
   part of what dyld loads ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)).
