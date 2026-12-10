@@ -922,11 +922,14 @@ impl VmWatcherGuard {
         }]));
         let subs_clone = Arc::clone(&subscribers);
         let dir_clone = dir;
+        // Take the baseline snapshot synchronously before returning so files created
+        // immediately after `start()` are never swallowed by a delayed thread startup.
+        let initial_seen = snapshot_dir_entries(&dir_clone);
 
         let handle = thread::Builder::new()
             .name(format!("printer-watch-{}", token))
             .spawn(move || {
-                watch_loop(&dir_clone, &stop_clone, &subs_clone);
+                watch_loop(&dir_clone, initial_seen, &stop_clone, &subs_clone);
             })
             .ok();
 
@@ -976,14 +979,19 @@ fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
     }
 }
 
-fn snapshot_dir_entries(dir: &Path) -> HashMap<OsString, (u64, u64)> {
+fn watcher_entry_key(meta: &std::fs::Metadata) -> (u64, u64, u64) {
+    let (dev, ino) = file_identity(meta);
+    (dev, ino, meta.len())
+}
+
+fn snapshot_dir_entries(dir: &Path) -> HashMap<OsString, (u64, u64, u64)> {
     let mut map = HashMap::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let name = entry.file_name();
             if let Ok(meta) = std::fs::symlink_metadata(dir.join(&name)) {
                 if meta.file_type().is_file() && meta.len() > 0 {
-                    map.insert(name, file_identity(&meta));
+                    map.insert(name, watcher_entry_key(&meta));
                 }
             }
         }
@@ -1144,14 +1152,14 @@ fn open_file_in_preview(_path: &Path) -> bool {
 
 fn scan_for_new_files(
     dir: &Path,
-    seen: &mut HashMap<OsString, (u64, u64)>,
+    seen: &mut HashMap<OsString, (u64, u64, u64)>,
     subscribers: &Mutex<Vec<Subscriber>>,
 ) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         seen.clear();
         return;
     };
-    let mut current: Vec<(OsString, u64, u64)> = Vec::new();
+    let mut current: Vec<(OsString, u64, u64, u64)> = Vec::new();
     let mut present_names = HashMap::new();
     for entry in rd.flatten() {
         let name = entry.file_name();
@@ -1164,20 +1172,20 @@ fn scan_for_new_files(
         if !meta.file_type().is_file() || meta.len() == 0 {
             continue;
         }
-        let identity = file_identity(&meta);
-        present_names.insert(name.clone(), identity);
-        current.push((name, identity.0, identity.1));
+        let key = watcher_entry_key(&meta);
+        present_names.insert(name.clone(), key);
+        current.push((name, key.0, key.1, key.2));
     }
     // Prune deleted files so reprinting the same name triggers cleanly.
     seen.retain(|k, _| present_names.contains_key(k));
     current.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (name, dev, ino) in current {
-        let id = (dev, ino);
-        if seen.get(&name) == Some(&id) {
+    for (name, dev, ino, len) in current {
+        let key = (dev, ino, len);
+        if seen.get(&name) == Some(&key) {
             continue;
         }
-        seen.insert(name.clone(), id);
+        seen.insert(name.clone(), key);
         let Some(fmt) = classify_print_output(&name) else {
             continue;
         };
@@ -1195,7 +1203,7 @@ fn scan_for_new_files(
             (any_p, first)
         };
 
-        record_recent_print(&full_path, id);
+        record_recent_print(&full_path, (dev, ino));
         let opened = any_preview && fmt == "pdf" && open_file_in_preview(&full_path);
         (primary_sub.1)(PrintJobSavedEvent {
             vm_id: primary_sub.0,
@@ -1208,11 +1216,14 @@ fn scan_for_new_files(
 }
 
 #[cfg(target_os = "macos")]
-fn watch_loop(dir: &Path, stop: &AtomicBool, subscribers: &Mutex<Vec<Subscriber>>) {
+fn watch_loop(
+    dir: &Path,
+    mut seen: HashMap<OsString, (u64, u64, u64)>,
+    stop: &AtomicBool,
+    subscribers: &Mutex<Vec<Subscriber>>,
+) {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-
-    let mut seen = snapshot_dir_entries(dir);
 
     while !stop.load(Ordering::Acquire) {
         if !dir.is_dir() {
@@ -1315,15 +1326,19 @@ fn watch_loop(dir: &Path, stop: &AtomicBool, subscribers: &Mutex<Vec<Subscriber>
 }
 
 #[cfg(not(target_os = "macos"))]
-fn watch_loop(dir: &Path, stop: &AtomicBool, subscribers: &Mutex<Vec<Subscriber>>) {
-    let mut seen = snapshot_dir_entries(dir);
+fn watch_loop(
+    dir: &Path,
+    mut seen: HashMap<OsString, (u64, u64, u64)>,
+    stop: &AtomicBool,
+    subscribers: &Mutex<Vec<Subscriber>>,
+) {
     while !stop.load(Ordering::Acquire) {
         if dir.is_dir() {
             scan_for_new_files(dir, &mut seen, subscribers);
         } else {
             seen.clear();
         }
-        thread::sleep(Duration::from_millis(400));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1423,7 +1438,7 @@ mod tests {
 
         // Delete and recreate Notes.pdf to verify reprint detection (inode tracking + pruning).
         std::fs::remove_file(dir.join("Notes.pdf")).unwrap();
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(350));
         std::fs::write(dir.join("Notes.pdf"), b"%PDF-1.4 reprinted\n").unwrap();
 
         let deadline2 = std::time::Instant::now() + Duration::from_secs(3);
