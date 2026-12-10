@@ -72,6 +72,11 @@ on:
       - "shared/disk.cpp"
       - "shared/CrossPlatform/**"
       - "shared/SDL/video_sdl3.cpp"
+      # check-host-hardening extracts and tests these shared sources directly
+      # (SDL3 video and shared/Unix/** are already listed above).
+      - "shared/prefs.cpp"
+      - "shared/extfs.cpp"
+      - "shared/MacOSX/extfs_macosx.cpp"
       - "docs/newworld-boot/fixtures/nvram-recovery-*.bin"
       - ".github/workflows/machine-tests.yml"
       - "!**/*.md"
@@ -118,6 +123,11 @@ on:
       - "shared/disk.cpp"
       - "shared/CrossPlatform/**"
       - "shared/SDL/video_sdl3.cpp"
+      # check-host-hardening extracts and tests these shared sources directly
+      # (SDL3 video and shared/Unix/** are already listed above).
+      - "shared/prefs.cpp"
+      - "shared/extfs.cpp"
+      - "shared/MacOSX/extfs_macosx.cpp"
       - "docs/newworld-boot/fixtures/nvram-recovery-*.bin"
       - ".github/workflows/machine-tests.yml"
       - "!**/*.md"

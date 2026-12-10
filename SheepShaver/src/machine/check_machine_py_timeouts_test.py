@@ -4,7 +4,7 @@
 Why this exists (#3541):
 An untimed subprocess.run() on a freshly compiled unsigned test binary hung at
 _dyld_start for ~13 minutes during macOS launch evaluation, holding a shared
-/tmp/ns-gates-lock slot indefinitely. All 10 Python scripts executed by
+/tmp/ns-gates-lock slot indefinitely. All 11 Python scripts executed by
 SheepShaver/src/machine/Makefile (`test` and `check-portable`) must bound
 every subprocess.run() (and sibling call/check_call/check_output/Popen) with
 an explicit non-None timeout=.
@@ -27,6 +27,7 @@ MACHINE_DIR = Path(__file__).resolve().parent
 MACHINE_SCRIPTS = (
     "check_serial_open_alloc_test.py",
     "check_serial_unix_open_test.py",
+    "check_host_hardening_test.py",
     "check_display_bridge_geometry_test.py",
     "check_named_resource_match_test.py",
     "check_rsrc_patch_bounds_test.py",
@@ -210,7 +211,7 @@ class MachinePyTimeoutsTest(unittest.TestCase):
             bounded_popens[0].startswith(f"{BOUNDED_POPEN_SCRIPT}:"),
             f"unexpected Popen location: {bounded_popens}",
         )
-        self.assertEqual(len(run_counts), 10)
+        self.assertEqual(len(run_counts), 11)
 
     def test_ast_guard_catches_untimed_and_broad_exemptions(self):
         """Negative controls proving the AST check rejects untimed, evasion, and over-exempted calls."""
