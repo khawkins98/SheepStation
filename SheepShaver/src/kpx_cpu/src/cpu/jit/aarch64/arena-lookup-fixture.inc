@@ -105,6 +105,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	const int saved_mutant = s_arena_flat_mutant;
 	const int saved_pin = s_arena_pin_gprs_enabled;
 	const int saved_pin_mutant = s_arena_pin_mutant;
+	const int saved_lr_fwd = s_lr_forward_enabled;
+	const int saved_arena_xl = s_arena_xl_hoist_enabled;
 	const uint32_t saved_shadow = ns_m18_vm_shadow_active_flag;
 	s_arena_flat_mutant = ARENA_FLAT_MUT_NONE;
 	s_arena_pin_mutant = ARENA_PIN_MUT_NONE;
@@ -120,6 +122,9 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		else if (!strcmp(m, "pin_update_form_slow_clobber")) s_arena_pin_mutant = ARENA_PIN_MUT_UPDATE_FORM_SLOW_CLOBBER;
 		else if (!strcmp(m, "pin_drop_blr_flush_or_materialize")) s_arena_pin_mutant = ARENA_PIN_MUT_DROP_BLR_FLUSH;
 		else if (!strcmp(m, "pin_allow_cross_arena_chain")) s_arena_pin_mutant = ARENA_PIN_MUT_ALLOW_CROSS_ARENA_CHAIN;
+		else if (!strcmp(m, "lr_fwd_stale")) s_arena_pin_mutant = ARENA_PIN_MUT_LR_FWD_STALE;
+		else if (!strcmp(m, "pin_drop_xl_preload")) s_arena_pin_mutant = ARENA_PIN_MUT_DROP_XL_PRELOAD;
+		else if (!strcmp(m, "pin_drop_emulop_xl_reload")) s_arena_pin_mutant = ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD;
 		else {
 			fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] FAIL reason=unknown-mutant-%s\n", m);
 			munmap(map, ASZ);
@@ -129,6 +134,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	}
 	(void)jit_indirect_lookup_arena_flat_enabled();
 	(void)jit_arena_pin_gprs_enabled();
+	(void)jit_lr_forward_enabled();
+	(void)jit_arena_xl_hoist_enabled();
 	uint32_t saved_fires = 0, saved_g60 = 0;
 	int saved_unseen = 0;
 	ns_test_guest_ticks_state(&saved_fires, &saved_g60, &saved_unseen);
@@ -274,7 +281,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_LR / 4] = f.ctr ? LR0 : target;
 			raw[PPCR_CTR / 4] = f.ctr ? target : f.dnz ? (taken ? 5u : 1u) : 0x9abcdef0u;
 			raw[PPCR_SPCFLAGS / 4] = flags;
-			((ppc_jit_entry_fn)(void *)b.code)(regs);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			const uint32_t r4 = raw[PPCR_GPR(4) / 4], pc = raw[PPCR_PC / 4], r24 = raw[PPCR_GPR(24) / 4];
 			if (r24 != R24 + 2u) return OTHER;   /* the source's r24 update must be in the file */
@@ -319,7 +326,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			ok = ok && check(compile(T, tgt) && compile(S, plain), "dispatch-eq-compile");
 			s_ilk_arena_enabled = 1;
 			ok = ok && check(run(plain, T, 0) == MISS, "dispatch-eq-miss");
-			((ppc_jit_entry_fn)(void *)tgt.code)(regs);   /* the dispatcher's call of T */
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)tgt.code, regs);   /* the dispatcher's call of T */
 			bool same = memcmp(hit_regs, raw, sizeof hit_regs) == 0;
 			if (!same)
 				for (unsigned w = 0; w < PPCR_SPCFLAGS / 4; ++w)
@@ -370,7 +377,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_GPR(24) / 4] = R24;
 					raw[PPCR_CR / 4] = f.cond ? f.cr_t : 0; raw[PPCR_LR / 4] = LR0; raw[PPCR_CTR / 4] = T | 2u;
 					raw[PPCR_SPCFLAGS / 4] = 0;
-					((ppc_jit_entry_fn)(void *)src.code)(regs);
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					ok = ok && check(moved(c, -1) && raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == T,
 					                 "bcctr-hit-publishes-masked-pc");
@@ -513,7 +520,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		require(compile(T, tgt) && compile(S_RAM, src) && s_ilk_arena_sites_bclr == sites0, "ram-source-no-arena-site");
 		const Counts c = snap();
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S_RAM; raw[PPCR_LR / 4] = T; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)src.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		require(raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == T && unchanged(c), "ram-source-takes-todays-exit");
 		if (ok) fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] ram source PASS\n");
@@ -529,7 +536,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	auto entry = [&](const ppc_jit_block &b, uint32_t r24, bool dispatch) {
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S; raw[PPCR_CR / 4] = 0;
 		raw[PPCR_GPR(24) / 4] = r24; raw[PPCR_LR / 4] = T; raw[PPCR_CTR / 4] = T; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)b.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 		if (r4 == 1 && npc == W) return HIT;
@@ -717,7 +724,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		ppc_jit_block chain = {}, tgt = {};
 		require(compile(T, tgt) && compile(SC, chain), "clock-chain-compile");
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = SC; raw[PPCR_GPR(24) / 4] = P; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)chain.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)chain.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		require(raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W, "clock-chain-ran-target");
 		require(fires() == 0 && bit(), "clock-chain-no-fire-bit-kept");
@@ -775,43 +782,51 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	}
 
 	if (ok) {
-		/* #3493 Step 2: arena GPR pinning (r24->x21, r27->x22, r29->x23, r3->x24) tests + 8 mutants. */
+		/* #3493 Step 2 + #36: arena GPR pinning (r24->x21, r27->x22, r29->x23, r3->x24, r4->x25),
+		 * cross-block XLATE MSR/TLB hoist, and mtlr->bclr/blr forwarding tests + mutants. */
 		auto call_poison_pins = [](void *fn, void *r) {
 			register void *x0_r __asm__("x0") = r;
 			register void *x16_f __asm__("x16") = fn;
 			__asm__ volatile(
 				"stp x21, x22, [sp, #-16]!\n"
 				"stp x23, x24, [sp, #-16]!\n"
+				"stp x25, x26, [sp, #-16]!\n"
 				"mov x21, #0xdead\n mov x22, #0xbeef\n mov x23, #0xcafe\n mov x24, #0xbabe\n"
+				"mov x25, #0xfeed\n mov w12, #-2\n"
 				"blr x16\n"
+				"ldp x25, x26, [sp], #16\n"
 				"ldp x23, x24, [sp], #16\n"
 				"ldp x21, x22, [sp], #16\n"
-				: "+r"(x0_r)
-				: "r"(x16_f)
+				: "+r"(x0_r), "+r"(x16_f)
+				:
 				: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
 				  "x12","x13","x14","x15","x17","x30","memory","cc");
 		};
-		/* 1. code_start preload (kills pin_drop_codestart_preload) */
+		/* 1. code_start preload for all 5 pinned GPRs (kills pin_drop_codestart_preload) */
 		{
 			ppc_jit_aarch64_flush();
-			put(T, 0x38980001u);      /* addi r4, r24, 1 */
-			put(T + 4, 0x38bb0002u);  /* addi r5, r27, 2 */
-			put(T + 8, 0x38dd0003u);  /* addi r6, r29, 3 */
-			put(T + 12, 0x38e30004u); /* addi r7, r3, 4 */
-			put(T + 16, branch(T + 16, W));
+			put(T, 0x38b80001u);      /* addi r5, r24, 1 */
+			put(T + 4, 0x38db0002u);  /* addi r6, r27, 2 */
+			put(T + 8, 0x38fd0003u);  /* addi r7, r29, 3 */
+			put(T + 12, 0x39030004u); /* addi r8, r3, 4 */
+			put(T + 16, 0x39240005u); /* addi r9, r4, 5 */
+			put(T + 20, branch(T + 20, W));
 			ppc_jit_block bt = {};
 			require(compile(T, bt), "pin-preload-compile");
 			raw[PPCR_GPR(24) / 4] = 0x1000u; raw[PPCR_GPR(27) / 4] = 0x2000u;
 			raw[PPCR_GPR(29) / 4] = 0x3000u; raw[PPCR_GPR(3) / 4] = 0x4000u;
-			raw[PPCR_GPR(4) / 4] = raw[PPCR_GPR(5) / 4] = raw[PPCR_GPR(6) / 4] = raw[PPCR_GPR(7) / 4] = 0;
+			raw[PPCR_GPR(4) / 4] = 0x5000u;
+			raw[PPCR_GPR(5) / 4] = raw[PPCR_GPR(6) / 4] = raw[PPCR_GPR(7) / 4] = 0;
+			raw[PPCR_GPR(8) / 4] = raw[PPCR_GPR(9) / 4] = 0;
 			raw[PPCR_SPCFLAGS / 4] = 0;
 			call_poison_pins((void *)bt.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
-			require(raw[PPCR_GPR(4) / 4] == 0x1001u && raw[PPCR_GPR(5) / 4] == 0x2002u &&
-			        raw[PPCR_GPR(6) / 4] == 0x3003u && raw[PPCR_GPR(7) / 4] == 0x4004u,
+			require(raw[PPCR_GPR(5) / 4] == 0x1001u && raw[PPCR_GPR(6) / 4] == 0x2002u &&
+			        raw[PPCR_GPR(7) / 4] == 0x3003u && raw[PPCR_GPR(8) / 4] == 0x4004u &&
+			        raw[PPCR_GPR(9) / 4] == 0x5005u,
 			        "pin-codestart-preload");
 		}
-		/* 2. dirty Block A -> direct chain -> clean Block B -> exit (kills pin_drop_post_ldp_store) */
+		/* 2. dirty Block A (all 5 pinned GPRs) -> direct chain -> clean Block B -> exit (kills pin_drop_post_ldp_store) */
 		if (ok) {
 			ppc_jit_aarch64_flush();
 			const uint32_t SA = AB + 0x00061000u, SB = AB + 0x00062000u;
@@ -819,19 +834,21 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			put(SA + 4, 0x3b7b0003u);  /* addi r27, r27, 3 */
 			put(SA + 8, 0x3bbd0004u);  /* addi r29, r29, 4 */
 			put(SA + 12, 0x38630005u); /* addi r3, r3, 5 */
-			put(SA + 16, branch(SA + 16, SB));
-			put(SB, 0x38840001u);      /* addi r4, r4, 1 (clean on W21..W24) */
+			put(SA + 16, 0x38840006u); /* addi r4, r4, 6 */
+			put(SA + 20, branch(SA + 20, SB));
+			put(SB, 0x38a50001u);      /* addi r5, r5, 1 (clean on W21..W25) */
 			put(SB + 4, branch(SB + 4, W));
 			ppc_jit_block ba = {}, bb = {};
 			require(compile(SB, bb) && compile(SA, ba), "pin-post-ldp-compile");
 			raw[PPCR_GPR(24) / 4] = 0x1000u; raw[PPCR_GPR(27) / 4] = 0x2000u;
 			raw[PPCR_GPR(29) / 4] = 0x3000u; raw[PPCR_GPR(3) / 4] = 0x4000u;
-			raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
-			((ppc_jit_entry_fn)(void *)ba.code)(regs);
+			raw[PPCR_GPR(4) / 4] = 0x5000u; raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ba.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
-			require(raw[PPCR_GPR(4) / 4] == 1u && raw[PPCR_PC / 4] == W &&
+			require(raw[PPCR_GPR(5) / 4] == 1u && raw[PPCR_PC / 4] == W &&
 			        raw[PPCR_GPR(24) / 4] == 0x1002u && raw[PPCR_GPR(27) / 4] == 0x2003u &&
-			        raw[PPCR_GPR(29) / 4] == 0x3004u && raw[PPCR_GPR(3) / 4] == 0x4005u,
+			        raw[PPCR_GPR(29) / 4] == 0x3004u && raw[PPCR_GPR(3) / 4] == 0x4005u &&
+			        raw[PPCR_GPR(4) / 4] == 0x5006u,
 			        "pin-post-ldp-store");
 		}
 		/* 3. cross-arena chain isolation (kills pin_allow_cross_arena_chain) */
@@ -915,40 +932,149 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			ns_xlate_armed = 1;
 			s_xl_fast_hit = 1;
 			memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
-			/* 4a: dirty r24/r27/r29/r3 in SA -> chain -> SB straddling lwz r6,0(r24) -> slow exit */
+			/* 4a: dirty r24/r27/r29/r3/r4 in SA -> chain -> SB straddling lwz r6,0(r24) -> slow exit */
 			const uint32_t SA = AB + 0x00063000u, SB = AB + 0x00064000u;
 			ppc_jit_aarch64_flush();
 			put(SA, 0x3b180002u);      /* addi r24, r24, 2 -> XP + 0xffe */
 			put(SA + 4, 0x3b7b0003u);  /* addi r27, r27, 3 */
 			put(SA + 8, 0x3bbd0004u);  /* addi r29, r29, 4 */
 			put(SA + 12, 0x38630005u); /* addi r3, r3, 5 */
-			put(SA + 16, branch(SA + 16, SB));
+			put(SA + 16, 0x38840006u); /* addi r4, r4, 6 */
+			put(SA + 20, branch(SA + 20, SB));
 			put(SB, 0x80d80000u);      /* lwz r6, 0(r24) -- 4-byte straddle at XP+0xffe -> slow exit */
 			put(SB + 4, branch(SB + 4, W));
 			ppc_jit_block ba = {}, bb = {};
 			require(compile(SB, bb) && compile(SA, ba), "pin-xlate-slow-compile");
 			raw[PPCR_GPR(24) / 4] = XP + 0xffcu; raw[PPCR_GPR(27) / 4] = 0x2000u;
 			raw[PPCR_GPR(29) / 4] = 0x3000u; raw[PPCR_GPR(3) / 4] = 0x4000u;
+			raw[PPCR_GPR(4) / 4] = 0x5000u;
 			raw[PPCR_GPR(6) / 4] = 0; raw[PPCR_MSR / 4] = 0x30u; raw[PPCR_SPCFLAGS / 4] = 0;
-			((ppc_jit_entry_fn)(void *)ba.code)(regs);
+			call_poison_pins((void *)ba.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			require(raw[PPCR_GPR(24) / 4] == XP + 0xffeu && raw[PPCR_GPR(27) / 4] == 0x2003u &&
 			        raw[PPCR_GPR(29) / 4] == 0x3004u && raw[PPCR_GPR(3) / 4] == 0x4005u &&
-			        raw[PPCR_GPR(6) / 4] == 0x12345678u,
+			        raw[PPCR_GPR(4) / 4] == 0x5006u && raw[PPCR_GPR(6) / 4] == 0x12345678u,
 			        "pin-xlate-slow-store");
-			/* 4b: pinned update-form lhau r27, 2(r24) hitting straddle slow exit -> single increment */
+			/* 4b: pinned update-form lhau r27, 2(r24) hitting straddle slow exit -> single increment + mtlr LR preserved */
 			if (ok) {
 				ppc_jit_aarch64_flush();
-				put(SB, 0xaf780002u); /* lhau r27, 2(r24) */
-				put(SB + 4, branch(SB + 4, W));
+				put(SB, 0x7fa803a6u);      /* mtlr r29 */
+				put(SB + 4, 0xaf780002u);  /* lhau r27, 2(r24) */
+				put(SB + 8, 0x4c880020u);  /* bgelr cr2 */
 				bb = {};
 				require(compile(SB, bb), "pin-uform-slow-compile");
 				raw[PPCR_GPR(24) / 4] = XP + 0xffdu; /* +2 = XP+0xfff -> 2-byte straddle -> slow */
-				raw[PPCR_GPR(27) / 4] = 0; raw[PPCR_MSR / 4] = 0x30u; raw[PPCR_SPCFLAGS / 4] = 0;
-				((ppc_jit_entry_fn)(void *)bb.code)(regs);
+				raw[PPCR_GPR(27) / 4] = 0; raw[PPCR_GPR(29) / 4] = T; raw[PPCR_LR / 4] = 0;
+				raw[PPCR_MSR / 4] = 0x30u; raw[PPCR_SPCFLAGS / 4] = 0;
+				call_poison_pins((void *)bb.code, regs);
 				raw[PPCR_SPCFLAGS / 4] = saved_flags;
-				require(raw[PPCR_GPR(24) / 4] == XP + 0xfffu && raw[PPCR_GPR(27) / 4] == 0x3456u,
+				require(raw[PPCR_GPR(24) / 4] == XP + 0xfffu && raw[PPCR_GPR(27) / 4] == 0x3456u &&
+				        raw[PPCR_LR / 4] == T,
 				        "pin-update-form-slow-no-clobber");
+			}
+			/* 4c: cross-block arena XLATE MSR/TLB hoist on 1-load -> chained 1-store blocks (kills pin_drop_xl_preload) */
+			if (ok && jit_arena_pin_gprs_enabled() && jit_arena_xl_hoist_enabled()) {
+				const uint32_t SL = AB + 0x00065000u, SS = AB + 0x00066000u;
+				/* Map virtual XP -> shifted host page XP2 so DR=0 (flat XP) reads 0, DR=1 reads 0xCAFEBABE. */
+				memset(host_of + XP, 0, 16);
+				host_of[XP2 + 0x000] = 0xca; host_of[XP2 + 0x001] = 0xfe;
+				host_of[XP2 + 0x002] = 0xba; host_of[XP2 + 0x003] = 0xbe;
+				memset(host_of + XP2 + 4, 0, 4);
+				s_xlfh_fx_page[0] = XP; s_xlfh_fx_frame[0] = host_of + XP2;
+				memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+				put(SL, 0x80c40000u);      /* lwz r6, 0(r4) -- single 1-load arena block */
+				put(SL + 4, branch(SL + 4, SS));
+				put(SS, 0x90c40004u);      /* stw r6, 4(r4) -- single 1-store arena block */
+				put(SS + 4, branch(SS + 4, W));
+				/* Measure code_size vs NS_JIT_ARENA_XLATE_HOIST=0 rollback (hoisted body is smaller). */
+				ppc_jit_aarch64_flush();
+				s_arena_xl_hoist_enabled = 0;
+				ppc_jit_block bl_off = {}, bs_off = {};
+				require(compile(SS, bs_off) && compile(SL, bl_off), "pin-xl-hoist-off-compile");
+				ppc_jit_aarch64_flush();
+				s_arena_xl_hoist_enabled = 1;
+				ppc_jit_block bl = {}, bs = {};
+				require(compile(SS, bs) && compile(SL, bl), "pin-xl-hoist-on-compile");
+				const size_t body_off_l = bl_off.code_size - (size_t)((uint8_t *)bl_off.chain_code - (uint8_t *)bl_off.code);
+				const size_t body_on_l  = bl.code_size - (size_t)((uint8_t *)bl.chain_code - (uint8_t *)bl.code);
+				const size_t body_off_s = bs_off.code_size - (size_t)((uint8_t *)bs_off.chain_code - (uint8_t *)bs_off.code);
+				const size_t body_on_s  = bs.code_size - (size_t)((uint8_t *)bs.chain_code - (uint8_t *)bs.code);
+				require(body_on_l < body_off_l && body_on_s < body_off_s, "pin-xl-hoist-smaller-body");
+				/* First run primes load+store TLB entries at PR=1 (MSR=0x4030); second run with
+				 * W12 poisoned to PR=0 (0xfffffffe) must reload W12 at code_start and hit both
+				 * TLB entries with ZERO slow misses (kills pin_drop_xl_preload). */
+				static uint32_t s_xl_4c_misses = 0;
+				ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
+					++s_xl_4c_misses;
+					return xlfh_fx_data(ea, width, store, msr, host);
+				};
+				s_xl_4c_misses = 0;
+				raw[PPCR_GPR(4) / 4] = XP; raw[PPCR_GPR(6) / 4] = 0;
+				raw[PPCR_MSR / 4] = 0x4030u; raw[PPCR_SPCFLAGS / 4] = 0;
+				call_poison_pins((void *)bl.code, regs);
+				const uint32_t prime_misses = s_xl_4c_misses;
+				s_xl_4c_misses = 0;
+				raw[PPCR_GPR(6) / 4] = 0;
+				memset(host_of + XP2 + 4, 0, 4);
+				call_poison_pins((void *)bl.code, regs);
+				const uint32_t hit_misses = s_xl_4c_misses;
+				ns_xlate_jit_test_data = xlfh_fx_data;
+				raw[PPCR_SPCFLAGS / 4] = saved_flags;
+				const uint32_t st_be = ((uint32_t)host_of[XP2 + 4] << 24) | ((uint32_t)host_of[XP2 + 5] << 16) |
+				                       ((uint32_t)host_of[XP2 + 6] << 8) | host_of[XP2 + 7];
+				require(raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be == 0xcafebabeu &&
+				        raw[PPCR_PC / 4] == W && prime_misses == 2u && hit_misses == 0u,
+				        "pin-xlate-1load-1store-hoist");
+				/* 4d: emit_emulop_fline_bridge handled arm chaining directly to SL after C call
+				 * poisons W12/X13/X14 must reload all 3 before cbz_loc (kills pin_drop_emulop_xl_reload). */
+				if (ok) {
+					static ns_xlate_jit_tlb_entry s_dummy_xl_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+					memset(s_dummy_xl_tlb, 0, sizeof s_dummy_xl_tlb);
+					const int old_eb_state = s_emulop_bridge_state;
+					const uint32_t old_raise = s_emulop_raise_pc;
+					const uint32_t old_ltop = s_emulop_loop_top_pc;
+					auto *const old_fn = s_emulop_fline_test_fn;
+					const uint32_t SE = AB + 0x0006d740u;
+					put(SE, 0x60000000u);      /* nop (unhandled fallthrough unused here) */
+					put(SE + 4, branch(SE + 4, W));
+					s_emulop_bridge_state = 1;
+					s_emulop_raise_pc = SE;
+					s_emulop_loop_top_pc = SL;
+					s_emulop_fline_test_fn = []() -> int {
+						const void *d0 = &s_dummy_xl_tlb[0][0];
+						const void *d1 = &s_dummy_xl_tlb[1][0];
+						__asm__ volatile(
+							"mov w12, #-2\n"
+							"mov x13, %0\n"
+							"mov x14, %1\n"
+							:: "r"(d0), "r"(d1) : "x12", "x13", "x14");
+						return 1;
+					};
+					ppc_jit_block be = {};
+					require(compile(SE, be), "pin-emulop-xl-reload-compile");
+					ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
+						++s_xl_4c_misses;
+						return xlfh_fx_data(ea, width, store, msr, host);
+					};
+					s_xl_4c_misses = 0;
+					raw[PPCR_GPR(4) / 4] = XP; raw[PPCR_GPR(6) / 4] = 0;
+					raw[PPCR_MSR / 4] = 0x4030u; raw[PPCR_SPCFLAGS / 4] = 0;
+					memset(host_of + XP2 + 4, 0, 4);
+					call_poison_pins((void *)be.code, regs);
+					const uint32_t emulop_misses = s_xl_4c_misses;
+					ns_xlate_jit_test_data = xlfh_fx_data;
+					raw[PPCR_SPCFLAGS / 4] = saved_flags;
+					const uint32_t st_be2 = ((uint32_t)host_of[XP2 + 4] << 24) | ((uint32_t)host_of[XP2 + 5] << 16) |
+					                        ((uint32_t)host_of[XP2 + 6] << 8) | host_of[XP2 + 7];
+					require(raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be2 == 0xcafebabeu &&
+					        raw[PPCR_PC / 4] == W && emulop_misses == 0u,
+					        "pin-emulop-handled-xl-reload");
+					s_emulop_fline_test_fn = old_fn;
+					s_emulop_loop_top_pc = old_ltop;
+					s_emulop_raise_pc = old_raise;
+					s_emulop_bridge_state = old_eb_state;
+				}
+				s_xlfh_fx_frame[0] = host_of + XP;
 			}
 			memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
 			ns_m18_natmem_emu_base = old_emu_t4;
@@ -972,6 +1098,84 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			        "pin-gs-r24-spans-bgectr");
 			gs_r24_test_capture = saved_cap;
 		}
+		/* 6. mtlr -> bclr/blr register forwarding + stale-reg invalidation (kills lr_fwd_stale) */
+		if (ok) {
+			auto has_word = [](const ppc_jit_block &b, uint32_t want) -> bool {
+				const uint32_t *p = (const uint32_t *)b.chain_code;
+				const uint32_t *e = (const uint32_t *)((const uint8_t *)b.code + b.code_size);
+				for (; p < e; ++p) if (*p == want) return true;
+				return false;
+			};
+			/* 6a: arena mtlr r29; addi r24,r24,2; bgelr cr2 emits MOV X2,X23 (not LDR W2,[X20,#PPCR_LR]) */
+			ppc_jit_aarch64_flush();
+			const uint32_t SF = AB + 0x00067000u, SG = AB + 0x00068000u;
+			put(T, 0x38a50007u);      /* addi r5, r5, 7 */
+			put(T + 4, branch(T + 4, W));
+			put(SF, 0x7fa803a6u);     /* mtlr r29 */
+			put(SF + 4, 0x3b180002u); /* addi r24, r24, 2 */
+			put(SF + 8, 0x4c880020u); /* bgelr cr2 */
+			ppc_jit_block bt = {}, bf = {};
+			require(compile(T, bt) && compile(SF, bf), "lr-fwd-bclr-compile");
+			if (jit_arena_pin_gprs_enabled()) {
+				const uint32_t mov_x2_x23 = 0xAA1703E2u;      /* MOV X2, X23 */
+				const uint32_t ldr_w2_lr  = 0xB9441682u;      /* LDR W2, [X20, #1044] */
+				if (jit_lr_forward_enabled())
+					require(has_word(bf, mov_x2_x23) && !has_word(bf, ldr_w2_lr), "lr-fwd-bclr-encoding");
+				else
+					require(has_word(bf, ldr_w2_lr), "lr-fwd-bclr-off-encoding");
+			}
+			raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(24) / 4] = 0x100u;
+			raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_CR / 4] = 0; raw[PPCR_LR / 4] = 0;
+			raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)bf.code, regs);
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 7u &&
+			        raw[PPCR_GPR(24) / 4] == 0x102u && raw[PPCR_LR / 4] == T,
+			        "lr-fwd-bclr-exec");
+			/* 6b: mtlr r29; addi r29,r29,4; bgelr cr2 must NOT forward clobbered r29 (kills lr_fwd_stale) */
+			if (ok) {
+				ppc_jit_aarch64_flush();
+				put(T, 0x38a50007u); put(T + 4, branch(T + 4, W));
+				put(SF, 0x7fa803a6u);     /* mtlr r29 */
+				put(SF + 4, 0x3bbd0004u); /* addi r29, r29, 4 -- clobbers r29! */
+				put(SF + 8, 0x4c880020u); /* bgelr cr2 -- must still branch to old r29 == T */
+				bt = {}; bf = {};
+				require(compile(T, bt) && compile(SF, bf), "lr-fwd-stale-bclr-compile");
+				raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(5) / 4] = 0;
+				raw[PPCR_CR / 4] = 0; raw[PPCR_LR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bf.code, regs);
+				raw[PPCR_SPCFLAGS / 4] = saved_flags;
+				require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 7u &&
+				        raw[PPCR_GPR(29) / 4] == T + 4u && raw[PPCR_LR / 4] == T,
+				        "lr-fwd-stale-bclr");
+			}
+			/* 6c: exact blr forwarding + stale-reg invalidation */
+			if (ok) {
+				ppc_jit_aarch64_flush();
+				put(T, 0x38a50009u); put(T + 4, branch(T + 4, W));
+				put(SG, 0x7fa803a6u);     /* mtlr r29 */
+				put(SG + 4, 0x3b180002u); /* addi r24, r24, 2 */
+				put(SG + 8, 0x4e800020u); /* blr */
+				ppc_jit_block bg = {}; bt = {};
+				require(compile(T, bt) && compile(SG, bg), "lr-fwd-blr-compile");
+				if (jit_arena_pin_gprs_enabled()) {
+					const uint32_t mov_x0_x23 = 0xAA1703E0u;  /* MOV X0, X23 */
+					const uint32_t ldr_w0_lr  = 0xB9441680u;  /* LDR W0, [X20, #1044] */
+					if (jit_lr_forward_enabled())
+						require(has_word(bg, mov_x0_x23) && !has_word(bg, ldr_w0_lr), "lr-fwd-blr-encoding");
+					else
+						require(has_word(bg, ldr_w0_lr), "lr-fwd-blr-off-encoding");
+				}
+				raw[PPCR_GPR(29) / 4] = T; raw[PPCR_GPR(24) / 4] = 0x200u;
+				raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_LR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)bg.code, regs);
+				raw[PPCR_SPCFLAGS / 4] = saved_flags;
+				require(raw[PPCR_PC / 4] == W && raw[PPCR_GPR(5) / 4] == 9u &&
+				        raw[PPCR_GPR(24) / 4] == 0x202u && raw[PPCR_LR / 4] == T,
+				        "lr-fwd-blr-exec");
+			}
+			ppc_jit_aarch64_flush();
+		}
 		if (ok) fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] arena pin gprs PASS\n");
 	}
 
@@ -980,6 +1184,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	s_ilk_arena_flat_enabled = saved_arena_flat;
 	s_arena_pin_mutant = saved_pin_mutant;
 	s_arena_pin_gprs_enabled = saved_pin;
+	s_lr_forward_enabled = saved_lr_fwd;
+	s_arena_xl_hoist_enabled = saved_arena_xl;
 	ppc_jit_aarch64_flush();
 	ns_test_guest_ticks_restore(saved_target, saved_unseen, saved_g60, saved_fires);
 	raw[PPCR_SPCFLAGS / 4] = saved_flags;

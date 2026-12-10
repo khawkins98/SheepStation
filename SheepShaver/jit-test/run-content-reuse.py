@@ -4,7 +4,7 @@
 Runs the private NS_TEST_JIT_CONTENT_REUSE fixture under NS_JIT_CONTENT_REUSE=0
 (control/rollback), =1 (treatment) and =shadow (comparator), in both invalidation
 walks, and checks the default (unset -> on since 2026-10-25), the observer refusal
-and malformed-value rules, and the coupled block-pool default (262144 when reuse is
+and malformed-value rules, and the coupled block-pool default (524288 when reuse is
 effectively on, 131072 when off, explicit NS_JIT_BLOCK_POOL always wins). No guest,
 ROM or media; no speed claim.
 """
@@ -47,7 +47,7 @@ def run(name, extra, effective, pool=None, pool_source=None):
     pr = re.search(r'/ \d+ pool \(effective (\d+) source=(\S+) content_reuse=(\S+)\)', text)
     assert pr, (name, 'pool receipt')
     assert pr[3] == effective, (name, 'pool receipt reuse', pr[3])
-    want_pool = pool if pool is not None else (131072 if effective == '0' else 262144)
+    want_pool = pool if pool is not None else (131072 if effective == '0' else 524288)
     want_src = pool_source or ('default' if effective == '0' else 'default-reuse')
     assert (int(pr[1]), pr[2]) == (want_pool, want_src), (name, 'pool', pr[1], pr[2], want_pool, want_src)
     m = re.search(r'case=positive cycles=(\d+) hits=(\d+) shadow_match=(\d+) PASS', text)

@@ -160,6 +160,7 @@ for f in ram_forms:
 ram_bcctr_forms = ('ram-bctr', 'ram-bctrl', 'ram-beqctr', 'rom-bctr')
 for f in ram_bcctr_forms:
     assert f'[JIT-ILOOKUP-SELFTEST] ram-target bcctr form={f} PASS' in text, f
+assert '[JIT-ILOOKUP-SELFTEST] arena-cross PASS' in text
 assert '[JIT-ILOOKUP-SELFTEST] ram-target PASS' in text
 # finding 1: the real C writer's entries were served (not only ns_xl_fc_record-packed ones)
 for f in ram_forms:
@@ -365,3 +366,15 @@ for env_extra, want_bcctr, want_refused in (({}, '1', ''), ({'NS_JIT_JUMP_CACHE_
     assert exit_line.group(1) == want_bcctr, (label, exit_line.group(0))
     print(f'indirect-lookup ram-target bcctr {label} -> ram_bcctr={policy.group(1)}{policy.group(2)} '
           f'bcctr_armed={exit_line.group(1)} PASS')
+
+# 8. #36 Item 10.1: NS_JIT_JUMP_CACHE_RAM_FLAT=0 rollback passes the full fixture and produces
+#    a strictly longer straight-line IR=1 hit path than the default flat stub.
+rc_leg, text_leg = run({**FIXTURE, 'NS_JIT_JUMP_CACHE_RAM_FLAT': '0'})
+(out / 'fixture.ram-flat-0.log').write_text(text_leg)
+assert rc_leg == 0 and '[JIT-ILOOKUP-SELFTEST] PASS\n' in text_leg, (rc_leg, text_leg[-2000:])
+assert '[JIT-ILOOKUP-RAM] ram_flat=0 (NS_JIT_JUMP_CACHE_RAM_FLAT, #36; env)' in text_leg, text_leg[-2000:]
+leg_words = re.findall(r'ram-target ir0 (ir0-\S+) stub_words on=(\d+) off=(\d+) hit_words ir1=(\d+) ir0=(\d+)', text_leg)
+assert len(leg_words) == 2 * len(ram_forms), leg_words
+flat_h1, leg_h1 = int(ir0_words[0][3]), int(leg_words[0][3])
+assert flat_h1 < leg_h1 - 15, (flat_h1, leg_h1)
+print(f'indirect-lookup ram-target flat=0 rollback: PASS (IR=1 straight-line hit words flat={flat_h1} vs legacy={leg_h1})')

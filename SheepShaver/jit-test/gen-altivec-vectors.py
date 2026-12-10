@@ -1327,7 +1327,7 @@ def saturated_add_cases():
                                      for value in clamped)
                 yield from sat_binary_state_cases(
                     'add', op, xo, partition, profile, images, after, sums != clamped,
-                    default_bridge=op != 'vaddshs')
+                    default_bridge=False)
 
 
 SAT_ADD_CASES = list(saturated_add_cases())
@@ -1384,7 +1384,7 @@ def saturated_subtract_cases():
                                      for value in clamped)
                 yield from sat_binary_state_cases(
                     'sub', op, xo, partition, profile, images, after, differences != clamped,
-                    default_bridge=op != 'vsubshs')
+                    default_bridge=False)
 
 
 SAT_SUB_CASES = list(saturated_subtract_cases())
@@ -1483,7 +1483,7 @@ def saturated_sum_cases():
                 after[vd] = sat_lane_bytes(clamped, 4, signed)
                 yield from sat_binary_state_cases(
                     'sum', op, xo, partition, profile, images, after, sums != clamped,
-                    default_bridge=op not in ('vsum4ubs', 'vsum4shs', 'vsum2sws', 'vsumsws'))
+                    default_bridge=False)
 
 
 SAT_SUM_CASES = list(saturated_sum_cases())
@@ -1654,7 +1654,7 @@ def integer_compare_cases():
                             yield dict(
                                 name=f'av_int_cmp_{op}_{record}_{alias}_{profile}_{state}',
                                 op=op + ('.' if record else ''),
-                                default_bridge=bool(record and xo != 1158),
+                                default_bridge=bool(record and xo not in (1094, 1158)),
                                 skip_env='NS_JIT_SKIP_VXO', skip_value=xo,
                                 **vector_state_case(target, images, after, vscr, cr,
                                                     vscr, expected_cr))
@@ -1907,7 +1907,7 @@ def integer_product_case(op, partition, profile, images, result, xo):
     after[vd] = result
     alias = ''.join(map(str, partition))
     return dict(name=f'av_int_multiply_{op}_{alias}_{profile}', op=op,
-                default_bridge=is_va and op not in ('vmsumuhm', 'vmladduhm'),
+                default_bridge=is_va and op not in ('vmsumuhm', 'vmsumshm', 'vmladduhm'),
                 skip_env='NS_JIT_SKIP_VAO' if is_va else 'NS_JIT_SKIP_VXO', skip_value=xo,
                 **vector_state_case(target, images, after, vscr, cr, vscr, cr))
 
@@ -2027,7 +2027,7 @@ def fp_compare_cases():
                         target = vx(vd, a, b, xo + 1024 * record)
                         final_cr = (cr & ~0xf0) | (field << 4) if record else cr
                         suffix = '_record' if record else ''
-                        native = op in ('vcmpgefp', 'vcmpgtfp') and not record
+                        native = op in ('vcmpeqfp', 'vcmpgefp', 'vcmpgtfp') and not record
                         yield dict(name=f'av_fp_compare_{op}{suffix}_{alias}_{profile}_{vscr:x}',
                                    op=op + ('.' if record else ''), default_bridge=not native,
                                    skip_env='NS_JIT_SKIP_VXO' if native else None,
@@ -2501,7 +2501,7 @@ def vector_estimate_cases():
                             else:
                                 del case['expected'][gpr]
                                 bounds[gpr] = value
-                        native = op == 'vrsqrtefp'
+                        native = op in ('vrefp', 'vrsqrtefp', 'vexptefp', 'vlogefp')
                         yield dict(name=f'av_fp_estimate_{op}_{profile}_{vb}_{vscr:x}',
                                    op=op, default_bridge=not native, bounds=bounds,
                                    skip_env='NS_JIT_SKIP_VXO' if native else None,
@@ -2538,7 +2538,7 @@ def saturated_pack_state_cases():
                 after[vd] = b''.join(word.to_bytes(4, 'big') for word in packed)
                 yield from sat_binary_state_cases(
                     'pack', op, xo, partition, profile, images, after, saturated,
-                    default_bridge=op not in ('vpkshus', 'vpkswss'))
+                    default_bridge=False)
 
 
 SAT_PACK_CASES = list(saturated_pack_state_cases())

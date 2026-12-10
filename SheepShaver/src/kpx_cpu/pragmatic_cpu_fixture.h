@@ -94,7 +94,7 @@ static bool ns_pragmatic_cpu_fixture(sheepshaver_cpu *cpu, uint8 *ram,
             if (b.n_insns <= 0 || (uint64_t)b.n_insns > budget-steps ||
                 b.ppc_end_pc > entry + 4*(count+1)) refuse("block budget or extent");
             const uint64_t before = ns_icount_state()->total, bridge_before = bridges;
-            ((ppc_jit_entry_fn)(void *)b.code)(cpu->regs_for_jit());
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, cpu->regs_for_jit());
             uint64_t executed = ns_icount_state()->total-before;
             if (!executed || executed > (uint64_t)b.n_insns) refuse("native count");
             steps += executed; ++calls;

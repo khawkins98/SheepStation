@@ -218,6 +218,267 @@ def check_chained_ra_and_cold_trampoline(binary, prefs, home):
     return count
 
 
+def dump_arm64_words(log):
+    """Extract emitted AArch64 instruction words from [JIT-DUMP-ARM64] block."""
+    words = []
+    in_dump = False
+    for line in log.splitlines():
+        if "[JIT-DUMP-ARM64]" in line:
+            in_dump = True
+            continue
+        if in_dump:
+            m = re.match(r"^\s+\+[0-9a-fA-F]{4}:(.*)$", line)
+            if not m:
+                in_dump = False
+                continue
+            words.extend(int(tok, 16) for tok in m.group(1).split())
+    return words
+
+
+def count_fpscr_bfi(words):
+    """Count BFI W3, W*, #12, #5 (FPRF) and #12, #4 (FPCC) stores into FPSCR."""
+    fprf = sum(1 for w in words if (w & 0xFFFFFC1F) == 0x33141003)
+    fpcc = sum(1 for w in words if (w & 0xFFFFFC1F) == 0x33140C03)
+    return fprf, fpcc
+
+
+def check_dead_fprf_ool_and_barriers(binary, prefs, home):
+    """Verify dead-FPRF elision, OOL cold stubs, FPRF[C] preservation across fcmpu/fcmpo,
+    live FPRF across memory ops/branches/mffs/mcrfs/block-exit, direct-dest aliasing,
+    and exact-binary32 fmadds tracking vs interpreter and NS_JIT_SCALAR_FP_FAST=0."""
+    checks = 0
+
+    def verify_prog(label, setup, body, readback, *, check_fast_shrink=False,
+                    expect_fprf_bfi=None, expect_fpcc_bfi=None,
+                    extra_regs=(4, 5, 6, 7)):
+        nonlocal checks
+        site = START + 4 * len(setup)
+        prog = [*setup, *body, *readback]
+        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
+        fast, flog = run_prog(binary, prefs, home, prog, site, route="jit")
+        slow, slog = run_prog(binary, prefs, home, prog, site, route="jit",
+                              extra_env={"NS_JIT_SCALAR_FP_FAST": "0"})
+        for r in extra_regs:
+            if not (interp[r] == fast[r] == slow[r]):
+                raise AssertionError(
+                    f"{label}: GPR{r} mismatch interp={interp[r]:08x} "
+                    f"fast={fast[r]:08x} fast0={slow[r]:08x}"
+                )
+        fwords = dump_arm64_words(flog)
+        swords = dump_arm64_words(slog)
+        if check_fast_shrink and not (0 < len(fwords) < len(swords)):
+            raise AssertionError(
+                f"{label}: expected fast codegen < NS_JIT_SCALAR_FP_FAST=0 "
+                f"(fast={len(fwords)} words, fast0={len(swords)} words)"
+            )
+        fprf_n, fpcc_n = count_fpscr_bfi(fwords)
+        if expect_fprf_bfi is not None and fprf_n != expect_fprf_bfi:
+            raise AssertionError(
+                f"{label}: expected {expect_fprf_bfi} FPRF BFI insns, got {fprf_n}\n{flog}"
+            )
+        if expect_fpcc_bfi is not None and fpcc_n != expect_fpcc_bfi:
+            raise AssertionError(
+                f"{label}: expected {expect_fpcc_bfi} FPCC BFI insns, got {fpcc_n}\n{flog}"
+            )
+        checks += 1
+        return fwords, swords
+
+    # 1. Dead-FPRF interior chain (4 double ops: first 3 dead, last 1 live before block exit).
+    # Each live op has 2 FPRF BFI insns (normal + +/-0.0 cold), dead op has 0 -> total 2!
+    setup = [
+        mtfsfi(0, 0), mtfsfi(7, 0),
+        *MOVES["load_fpr"](1, d2u(1.5), LOAD32),
+        *MOVES["load_fpr"](2, d2u(-2.25), LOAD32),
+        *MOVES["load_fpr"](3, d2u(3.125), LOAD32),
+        *MOVES["load_fpr"](4, d2u(0.75), LOAD32),
+        0x48000008, 0x60000000,
+    ]
+    body_chain = [
+        enc_a(63, 5, 1, 2, 0, 21),   # fadd   f5, f1, f2 (dead FPRF, distinct dest)
+        enc_a(63, 6, 5, 3, 4, 29),   # fmadd  f6, f5, f4, f3 (dead FPRF, direct addend)
+        enc_a(63, 6, 6, 2, 3, 28),   # fmsub  f6, f6, f3, f2 (dead FPRF, dest==srcA alias)
+        enc_a(63, 7, 6, 1, 4, 31),   # fnmadd f7, f6, f4, f1 (LIVE FPRF at block exit)
+        0x48000008, 0x60000000,
+    ]
+    rb_f7 = [
+        *MOVES["save_fpr"](7, 4, 0x180),
+        0xFFE0048E, 0xDBE10188, 0x80C1018C,  # mffs -> r6
+        0x7CE00026,                          # mfcr r7
+    ]
+    verify_prog("dead-fprf-double-chain", setup, body_chain, rb_f7,
+                check_fast_shrink=True, expect_fprf_bfi=2)
+
+    # 2. FPRF MUST stay LIVE across a memory op (lwz between two fadd ops -> both emit FPRF = 4 BFIs).
+    body_mem_barrier = [
+        enc_a(63, 5, 1, 2, 0, 21),   # fadd f5, f1, f2 (LIVE across lwz!)
+        0x81210180,                  # lwz  r9, 0x180(r1) (potential DSI barrier)
+        enc_a(63, 7, 5, 3, 0, 21),   # fadd f7, f5, f3 (LIVE at block exit)
+        0x48000008, 0x60000000,
+    ]
+    verify_prog("fprf-live-across-mem", setup, body_mem_barrier, rb_f7,
+                expect_fprf_bfi=4)
+
+    # 3. FPRF MUST stay LIVE across a conditional branch.
+    body_br_barrier = [
+        0x2C000000,                  # cmpwi cr0, r0, 0
+        enc_a(63, 5, 1, 2, 0, 21),   # fadd f5, f1, f2 (LIVE across bc!)
+        0x40820008,                  # bne  +8
+        enc_a(63, 7, 5, 3, 0, 21),   # fadd f7, f5, f3
+        0x48000008, 0x60000000,
+    ]
+    verify_prog("fprf-live-across-branch", setup, body_br_barrier, rb_f7,
+                expect_fprf_bfi=2)
+
+    # 4. fcmpu/fcmpo preserves bit 16 (FPRF[C]):
+    #    -0.0 + -0.0 -> FPRF=0x12 (C=1) -> fcmpu -> mffs MUST see C=1!
+    #    +1.5 + +1.5 -> FPRF=0x04 (C=0) -> fcmpu -> mffs MUST see C=0!
+    for tag, seed_bits in (("negzero-C1", SIGN), ("posnorm-C0", d2u(1.5))):
+        s_fcmp = [
+            mtfsfi(0, 0), mtfsfi(7, 0),
+            *MOVES["load_fpr"](1, seed_bits, LOAD32),
+            *MOVES["load_fpr"](2, d2u(2.0), LOAD32),
+            *MOVES["load_fpr"](3, d2u(-3.0), LOAD32),
+            0x48000008, 0x60000000,
+        ]
+        # fadd -> fcmpu -> fcmpo -> mffs: fadd MUST keep FPRF (C bit survives!),
+        # first fcmpu's FPCC is killed by second fcmpo (1 FPCC BFI total),
+        # fadd has 2 FPRF BFIs (normal + zero).
+        b_fcmp = [
+            enc_a(63, 7, 1, 1, 0, 21),          # fadd  f7, f1, f1
+            enc_x(63, 2 << 2, 2, 3, 0),         # fcmpu cr2, f2, f3 (FPCC dead -> killed by fcmpo!)
+            enc_x(63, 3 << 2, 3, 2, 32),        # fcmpo cr3, f3, f2 (FPCC live, preserves C!)
+            0xFFE0048E,                         # mffs  f31 (blocks kill)
+            0xDBE10188, 0x80C1018C,             # stfd/lwz r6 = FPSCR
+            0x7CE00026,                         # mfcr r7
+            *MOVES["save_fpr"](7, 4, 0x180),
+        ]
+        verify_prog(f"fcmp-preserve-C-{tag}", s_fcmp, b_fcmp, [],
+                    expect_fprf_bfi=2, expect_fpcc_bfi=1)
+
+        # fcmpu followed by fadd: fadd overwrites all 5 bits -> fcmpu skips FPCC (0 FPCC BFIs)!
+        b_fcmp_kill = [
+            enc_x(63, 2 << 2, 2, 3, 0),         # fcmpu cr2, f2, f3 (FPCC dead -> killed by fadd!)
+            enc_a(63, 7, 1, 1, 0, 21),          # fadd  f7, f1, f1 (live at exit)
+            0x48000008, 0x60000000,
+        ]
+        verify_prog(f"fcmp-killed-by-fadd-{tag}", s_fcmp, b_fcmp_kill, rb_f7,
+                    expect_fprf_bfi=2, expect_fpcc_bfi=0)
+
+    # 5. Live FPRF at block exit across all 9 FP classes + mcrfs observation.
+    fp_class_cases = [
+        ("pos-norm",  d2u(2.0),  d2u(1.5)),
+        ("neg-norm",  d2u(-2.0), d2u(-1.5)),
+        ("pos-zero",  d2u(1.0),  d2u(-1.0)),
+        ("neg-zero",  SIGN,      SIGN),
+        ("pos-inf",   INF,       d2u(1.0)),
+        ("neg-inf",   INF | SIGN, d2u(-1.0)),
+        ("pos-subn",  SUBN_F64,  SUBN_F64),
+        ("neg-subn",  SUBN_F64 | SIGN, SUBN_F64 | SIGN),
+        ("nan",       QNAN_A,    SNAN_B),
+    ]
+    for cname, a_bits, b_bits in fp_class_cases:
+        s_cls = [
+            mtfsfi(0, 0), mtfsfi(7, 0),
+            *MOVES["load_fpr"](1, a_bits, LOAD32),
+            *MOVES["load_fpr"](2, b_bits, LOAD32),
+            0x48000008, 0x60000000,
+        ]
+        # fadd -> mcrfs cr5, 4 (reads FPSCR bits 16..19 = FPRF[FL..FU]) -> mffs
+        b_cls = [
+            enc_a(63, 7, 1, 2, 0, 21),          # fadd f7, f1, f2 (LIVE before mcrfs!)
+            enc_x(63, 5 << 2, 4 << 2, 0, 64),   # mcrfs cr5, 4
+            0xFFE0048E, 0xDBE10188, 0x80C1018C, # mffs -> r6
+            0x7CE00026,                         # mfcr r7
+            *MOVES["save_fpr"](7, 4, 0x180),
+        ]
+        verify_prog(f"fprf-class-{cname}", s_cls, b_cls, [], expect_fprf_bfi=2)
+
+    # 6. Direct-destination aliasing (distinct, dest==A, dest==B, dest==C) on special inputs
+    #    and all 4 rounding modes + NI=1.
+    for fpscr_lo in (0, 1, 2, 3, 4, 7):
+        s_alias = [
+            mtfsfi(0, 0), mtfsfi(7, fpscr_lo),
+            *MOVES["load_fpr"](1, QNAN_A, LOAD32),
+            *MOVES["load_fpr"](2, SNAN_B, LOAD32),
+            *MOVES["load_fpr"](3, INF, LOAD32),
+            *MOVES["load_fpr"](4, SIGN, LOAD32),
+            *MOVES["load_fpr"](5, SUBN_F64, LOAD32),
+            *MOVES["load_fpr"](6, d2u(1.75), LOAD32),
+            0x48000008, 0x60000000,
+        ]
+        b_alias = [
+            enc_a(63, 10, 6, 4, 5, 29),   # fmadd  f10, f6, f5, f4 (distinct dest -> subnormal/NI!)
+            enc_a(63, 11, 1, 2, 3, 31),   # fnmadd f11, f1, f3, f2 (distinct dest -> NaN precedence!)
+            enc_a(63, 6,  6, 5, 4, 28),   # fmsub  f6,  f6, f4, f5 (dest==A alias -> subnormal!)
+            enc_a(63, 2,  3, 2, 4, 30),   # fnmsub f2,  f3, f4, f2 (dest==B alias -> Inf*0 + SNaN!)
+            enc_a(63, 1,  5, 1, 1, 29),   # fmadd  f1,  f5, f1, f1 (dest==B==C alias -> QNaN!)
+            0x48000008, 0x60000000,
+        ]
+        rb_alias = [
+            *MOVES["save_fpr"](10, 4, 0x180),
+            *MOVES["save_fpr"](11, 8, 0x188),
+            *MOVES["save_fpr"](6, 10, 0x190),
+            *MOVES["save_fpr"](2, 12, 0x198),
+            *MOVES["save_fpr"](1, 14, 0x1a0),
+            0xFFE0048E, 0xDBE101a8, 0x80C101ac, # r6 = FPSCR
+            0x7CE00026,                         # r7 = CR
+        ]
+        verify_prog(f"alias-special-rn{fpscr_lo}", s_alias, b_alias, rb_alias,
+                    extra_regs=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
+
+    # 7. Exact-binary32 tracking for fmadds/fmsubs/fnmadds/fnmsubs:
+    #    (a) Inputs proven binary32 from lfs/fadds/frsp/fmr/fabs/fneg/fsel drop FCMPs
+    #        yet still preserve SNaN/Inf/subnormal/RN/NI parity!
+    #    (b) Input overwritten by lfd (1.0 + 2^-52) clears exact-f32 bit so slow_c still runs!
+    f32_vals = [
+        struct.unpack(">I", struct.pack(">f", 1.5))[0],
+        struct.unpack(">I", struct.pack(">f", -2.25))[0],
+        struct.unpack(">I", struct.pack(">f", 3.5))[0],
+        0x7F800001,  # binary32 SNaN
+        0x7F800000,  # binary32 +Inf
+        0x00000001,  # binary32 min subnormal
+        0x80000000,  # -0.0f
+    ]
+    s_f32 = [mtfsfi(0, 0), mtfsfi(7, 0)]
+    for idx, w in enumerate(f32_vals):
+        s_f32 += [*LOAD32(w), 0x90610200 + idx * 4]  # stw r3, 0x200+idx*4(r1)
+    # Also store a non-binary32 double (1.0 + 2^-52) at 0x240(r1) for lfd clear test.
+    non_f32 = d2u(1.0) + 1
+    s_f32 += [*LOAD32((non_f32 >> 32) & 0xFFFFFFFF), 0x90610240,
+              *LOAD32(non_f32 & 0xFFFFFFFF), 0x90610244,
+              0x48000008, 0x60000000]
+    b_f32 = [
+        0xC0210200,                       # lfs f1, 0x200(r1) (1.5f)
+        0xC0410204,                       # lfs f2, 0x204(r1) (-2.25f)
+        0xC0610208,                       # lfs f3, 0x208(r1) (3.5f)
+        0xC081020C,                       # lfs f4, 0x20c(r1) (SNaN)
+        0xC0A10210,                       # lfs f5, 0x210(r1) (+Inf)
+        0xC0C10214,                       # lfs f6, 0x214(r1) (subnormal)
+        0xC0E10218,                       # lfs f7, 0x218(r1) (-0.0f)
+        enc_x(63, 8, 0, 1, 72),           # fmr  f8, f1  (propagates exact-f32)
+        enc_x(63, 9, 0, 2, 264),          # fabs f9, f2  (propagates exact-f32)
+        enc_a(59, 10, 8, 9, 3, 29),       # fmadds  f10, f8, f3, f9  (all 3 proven f32!)
+        enc_a(59, 11, 4, 1, 2, 30),       # fnmsubs f11, f4, f2, f1  (proven f32 SNaN -> slow_c!)
+        enc_a(59, 12, 5, 7, 6, 28),       # fmsubs  f12, f5, f6, f7  (proven f32 Inf/subn/-0 -> slow_c!)
+        0xC9010240,                       # lfd f8, 0x240(r1) (1.0 + 2^-52: CLEARS exact-f32!)
+        enc_a(59, 13, 8, 2, 3, 29),       # fmadds  f13, f8, f3, f2  (non-f32 -> MUST take slow_c!)
+        0x48000008, 0x60000000,
+    ]
+    rb_f32 = [
+        *MOVES["save_fpr"](10, 4, 0x280),
+        *MOVES["save_fpr"](11, 8, 0x288),
+        *MOVES["save_fpr"](12, 10, 0x290),
+        *MOVES["save_fpr"](13, 12, 0x298),
+        0xFFE0048E, 0xDBE102a0, 0x80C102a4, # r6 = FPSCR
+        0x7CE00026,                         # r7 = CR
+    ]
+    verify_prog("fmadds-exact-f32-tracking", s_f32, b_f32, rb_f32,
+                check_fast_shrink=True,
+                extra_regs=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BIN)
@@ -230,7 +491,8 @@ def main():
         home.mkdir()
         n_forms = check_all_21_forms_and_rollback(binary, prefs, home)
         n_chains = check_chained_ra_and_cold_trampoline(binary, prefs, home)
-    print(f"SCALAR-FP-NATIVE forms={n_forms} chains={n_chains} failures=0")
+        n_fast = check_dead_fprf_ool_and_barriers(binary, prefs, home)
+    print(f"SCALAR-FP-NATIVE forms={n_forms} chains={n_chains} fast={n_fast} failures=0")
     return 0
 
 

@@ -538,7 +538,9 @@ def test_compiled_sdl3_redraw_pause_fences_subframe_input(tmp_path):
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     if cxx is None:
         pytest.skip("no host C++ compiler available")
-    redraw = _extract_fn(VIDEO_SDL3.read_text(), "static int redraw_func(void *arg)\n{")
+    sdl3_src = VIDEO_SDL3.read_text()
+    subframe_gate = _extract_fn(sdl3_src, "static bool redraw_subframe_poll_active(void)\n{")
+    redraw = _extract_fn(sdl3_src, "static int redraw_func(void *arg)\n{")
     harness = f"""
 #include <atomic>
 #include <cassert>
@@ -557,6 +559,10 @@ template <typename... Args> void bug(const char *, Args...) {{}}
 static constexpr int VIDEO_REFRESH_DELAY = 10000;
 static constexpr int VIDEO_REFRESH_HZ = 100;
 static std::atomic<bool> thread_stop_req{{false}}, thread_stop_ack{{false}};
+static std::atomic<bool> s_native_window_visible{{true}};
+static std::atomic<bool> s_sdl_video_driver_headless{{false}};
+static bool g_input_lockout = false;
+static bool ns_input_lockout_enabled() {{ return g_input_lockout; }}
 static bool redraw_thread_cancel = false;
 static uint64 fake_now = 0;
 static unsigned polls_before = 0, polls_after = 0, sleeps_after_ack = 0;
@@ -589,6 +595,8 @@ static void do_video_refresh() {{
     redraw_thread_cancel = true;
 }}
 
+{subframe_gate}
+
 {redraw}
 
 int main() {{
@@ -600,6 +608,90 @@ int main() {{
 """
     src = tmp_path / "test_sdl3_redraw_pause.cpp"
     exe = tmp_path / "test_sdl3_redraw_pause"
+    src.write_text(harness)
+    subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+         str(src), "-o", str(exe)],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)
+
+
+@pytest.mark.host_integration
+def test_compiled_sdl3_redraw_idle_sleeps_per_frame_when_hidden_or_headless(tmp_path):
+    """Hidden/headless/locked-out redraw loop sleeps once per 60 Hz frame instead of 1000 Hz."""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        pytest.skip("no host C++ compiler available")
+    sdl3_src = VIDEO_SDL3.read_text()
+    subframe_gate = _extract_fn(sdl3_src, "static bool redraw_subframe_poll_active(void)\n{")
+    redraw = _extract_fn(sdl3_src, "static int redraw_func(void *arg)\n{")
+    harness = f"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+using int32 = int32_t;
+using int64 = int64_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+#define DEBUG 1
+#define D(x) x
+template <typename... Args> void bug(const char *, Args...) {{}}
+
+static constexpr int VIDEO_REFRESH_DELAY = 16667;
+static constexpr int VIDEO_REFRESH_HZ = 60;
+static std::atomic<bool> thread_stop_req{{false}}, thread_stop_ack{{false}};
+static std::atomic<bool> s_native_window_visible{{false}};
+static std::atomic<bool> s_sdl_video_driver_headless{{false}};
+static bool g_input_lockout = false;
+static bool ns_input_lockout_enabled() {{ return g_input_lockout; }}
+static bool redraw_thread_cancel = false;
+static uint64 fake_now = 0;
+static unsigned delay_calls = 0, subframe_polls = 0, refreshes = 0;
+
+static uint64 GetTicks_usec() {{ return fake_now; }}
+static void Delay_usec(uint32 us) {{ fake_now += us; ++delay_calls; }}
+static void handle_events() {{ ++subframe_polls; }}
+static void vrstat_note_poll() {{}}
+static void do_video_refresh() {{
+    ++refreshes;
+    if (refreshes == 5) {{
+        // Hidden: exactly 1 sleep per frame, zero sub-frame polls.
+        assert(delay_calls == 5 && subframe_polls == 0);
+        s_native_window_visible.store(true, std::memory_order_release);
+        s_sdl_video_driver_headless.store(true, std::memory_order_release);
+    }} else if (refreshes == 10) {{
+        // Headless driver: still 1 sleep per frame, zero sub-frame polls.
+        assert(delay_calls == 10 && subframe_polls == 0);
+        s_sdl_video_driver_headless.store(false, std::memory_order_release);
+        g_input_lockout = true;
+    }} else if (refreshes == 15) {{
+        // Input lockout: still 1 sleep per frame, zero sub-frame polls.
+        assert(delay_calls == 15 && subframe_polls == 0);
+        g_input_lockout = false;
+    }} else if (refreshes == 17) {{
+        // Visible + interactive: sub-frame polling resumed automatically.
+        assert(subframe_polls >= 16);
+        redraw_thread_cancel = true;
+    }}
+}}
+
+{subframe_gate}
+
+{redraw}
+
+int main() {{
+    assert(setenv("NS_INPUT_POLL_HZ", "1000", 1) == 0);
+    assert(redraw_func(nullptr) == 0);
+    assert(refreshes == 17);
+}}
+"""
+    src = tmp_path / "test_sdl3_redraw_idle.cpp"
+    exe = tmp_path / "test_sdl3_redraw_idle"
     src.write_text(harness)
     subprocess.run(
         [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",

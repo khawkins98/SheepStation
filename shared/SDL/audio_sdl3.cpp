@@ -37,6 +37,7 @@
 #include <climits>
 #include <cstdlib>
 #include <atomic>
+#include <condition_variable>
 #include <queue>
 #include <vector>
 #include <mutex>
@@ -92,6 +93,15 @@ static void stop_threads();
 static SDL_Thread * interrupt_thread = NULL;
 static int interrupt_thread_func(void *data);
 static std::atomic<bool> interrupt_thread_quit{false};
+static std::mutex interrupt_wake_mutex;
+static std::condition_variable interrupt_wake_cv;
+static void wake_interrupt_thread()
+{
+	{
+		std::lock_guard<std::mutex> lock(interrupt_wake_mutex);
+	}
+	interrupt_wake_cv.notify_all();
+}
 static SDL_AudioStream * interrupt_stream = NULL;
 /* Native AWACS one-shots get their own stream. Sharing interrupt_stream means
  * the HLE pump's per-block SDL_SetAudioStreamFormat can reinterpret native PCM
@@ -620,6 +630,7 @@ static void stop_threads() {
 	startup_thread = NULL;
 	//
 	interrupt_thread_quit.store(true, std::memory_order_release);
+	wake_interrupt_thread();
 	/* The producer can be asleep waiting for a guest ACK when teardown starts.
 	 * Wake it before join so a stopped CPU cannot strand host shutdown. */
 	if (interrupt_thread != NULL && audio_irq_done_sem != NULL)
@@ -751,6 +762,7 @@ void AudioExit(void)
 
 void audio_enter_stream()
 {
+	wake_interrupt_thread();
 }
 
 
@@ -934,7 +946,7 @@ static int interrupt_thread_func(void *data)
 				target_queue_size, SDL_GetAudioStreamQueued(interrupt_stream));
 #endif
 
-	if (AudioStatus.num_sources) {
+	if (__atomic_load_n(&AudioStatus.num_sources, __ATOMIC_ACQUIRE) > 0) {
 		while (!interrupt_thread_quit.load(std::memory_order_acquire) &&
 		       SDL_GetAudioStreamQueued(interrupt_stream) < target_queue_size) {
 			// Trigger audio interrupt to get new buffer
@@ -958,12 +970,21 @@ static int interrupt_thread_func(void *data)
 			SDL_SetAudioStreamFormat(interrupt_stream, &block.spec, NULL);
 			SDL_PutAudioStreamData(interrupt_stream, block.bytes.data(), (int)block.bytes.size());
 		}
-	} else
-		audio_census_no_source_loops.fetch_add(1, std::memory_order_relaxed);
 
-	// Audio isn't active or the mac doesn't have any right now.
-	// Wait a little while.
-	SDL_Delay(INTERRUPT_RETRY_MS);
+		// Audio source is active: poll queue headroom at INTERRUPT_RETRY_MS.
+		SDL_Delay(INTERRUPT_RETRY_MS);
+	} else {
+		audio_census_no_source_loops.fetch_add(1, std::memory_order_relaxed);
+		// No HLE Sound Manager sources are open (the steady state on NewWorld
+		// 9.2.2 where native AWACS handles playback). Sleep until a source opens
+		// (audio_enter_stream) or teardown signals (stop_threads) instead of
+		// waking at 200 Hz forever.
+		std::unique_lock<std::mutex> lock(interrupt_wake_mutex);
+		interrupt_wake_cv.wait(lock, []() {
+			return interrupt_thread_quit.load(std::memory_order_acquire) ||
+			       __atomic_load_n(&AudioStatus.num_sources, __ATOMIC_ACQUIRE) > 0;
+		});
+	}
 
 	} // while
 	return 0;
@@ -986,8 +1007,11 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 		audio_elapsed_ms_last = SDL_GetTicks() - first_callback_ticks;
 	}
 	{
-		const char *census = getenv("NS_M18_AUDIO_CENSUS");
-		if (census && *census && *census != '0' && (audio_callback_count % 50) == 0) {
+		static const bool census_enabled = []() {
+			const char *census = getenv("NS_M18_AUDIO_CENSUS");
+			return census && *census && *census != '0';
+		}();
+		if (census_enabled && (audio_callback_count % 50) == 0) {
 			audio_census_dump();
 			/* #1938: here rather than inside audio_census_dump, which also runs at exit
 			 * and would print a second, mislabelled receipt after the when=exit one. */

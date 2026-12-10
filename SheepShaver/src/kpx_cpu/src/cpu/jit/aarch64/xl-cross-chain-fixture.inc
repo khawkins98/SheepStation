@@ -44,14 +44,13 @@ bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size, powerpc_regi
         return ok;
     };
     auto set_memo = [&](uint32_t page_tag, uint32_t key, uint64_t epoch) {
-        memo[0] = page_tag; memo[1] = key;
-        memo[2] = (uint32_t)epoch; memo[3] = ((uint32_t)(epoch >> 32) & 0xffffu) << 16 | (2u << 8) | 2u;
+        ns_xl_fc_record(*(ns_xl_fc_entry *)(void *)memo, page_tag, key, epoch, 2u, 2u);
     };
     /* Returns true when the edge chained (Y's addi ran and the exit PC is W). */
     auto run_x = [&](const ppc_jit_block &x, uint32_t msr, bool *exited_at_y) {
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = X;
         raw[PPCR_MSR / 4] = msr;
-        ((ppc_jit_entry_fn)(void *)x.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)x.code, regs);
         const bool chained = raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W;
         *exited_at_y = raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == Y &&
                        raw[PPCR_GPR(3) / 4] == 1;

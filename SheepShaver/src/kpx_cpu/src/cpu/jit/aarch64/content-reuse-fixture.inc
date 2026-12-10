@@ -34,7 +34,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
     uint32_t *raw = (uint32_t *)(void *)regs;
     auto execute = [&](const ppc_jit_block &b, uint32_t pc) {
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = pc;
-        ((ppc_jit_entry_fn)(void *)b.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
         return std::make_pair(raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
     };
     auto seed = [&]() {
@@ -222,9 +222,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         const uint32_t IR = 0x20u;
         uint32_t *memo = (uint32_t *)ns_xlate_jit_fetch_memo_entry(EA_Y);
         auto set_memo = [&](uint32_t tag, uint32_t key) {
-            memo[0] = tag; memo[1] = key;
-            memo[2] = (uint32_t)g_guest_tlb_fetch_epoch;
-            memo[3] = ((uint32_t)(g_guest_tlb_fetch_epoch >> 32) & 0xffffu) << 16 | (2u << 8) | 2u;
+            ns_xl_fc_record(*(ns_xl_fc_entry *)(void *)memo, tag, key, g_guest_tlb_fetch_epoch, 2u, 2u);
         };
         auto compile_xl = [&](uint32_t ea, uint32_t pa_page, uint32_t key, ppc_jit_block &blk) {
             blk = {};
@@ -236,7 +234,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         auto run_xl = [&](const ppc_jit_block &blk) {
             raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
             raw[PPCR_PC / 4] = EA_X; raw[PPCR_MSR / 4] = IR;
-            ((ppc_jit_entry_fn)(void *)blk.code)(regs);
+            ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
             return std::make_pair(raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
         };
         put(PA_X1 + 0xff8u, 0x38630003u); /* addi r3,r3,3 */
@@ -334,7 +332,7 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         }
         raw[PPCR_GPR(3) / 4] = 0; raw[PPCR_GPR(4) / 4] = 0;
         raw[PPCR_PC / 4] = EA_A; raw[PPCR_MSR / 4] = IR;
-        ((ppc_jit_entry_fn)(void *)a1b.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)a1b.code, regs);
         if (!require(raw[PPCR_GPR(3) / 4] == 2 && raw[PPCR_GPR(4) / 4] == 0 && raw[PPCR_PC / 4] == EA_B,
                      "xlate-intrapage-cross-key-refused")) {
             restore_xl(); return false;

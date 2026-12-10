@@ -31,7 +31,7 @@ class ProgramWitness(unittest.TestCase):
         cls.cached=function(cpu,'for (int k = 0; k < bi->size; ++k, ipc += 4)')
         token='const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);'
         post='wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);'
-        fn='fn((void*)regs_ptr());'
+        fn='ppc_jit_invoke(fn, (void*)regs_ptr());'
         for section in cpu.split(token)[1:]:
             end=section.index(post)
             assert fn in section[:end] and section.index(fn)<end
@@ -119,9 +119,10 @@ void run_native();void run_cached(Block *bi);
 bool wp4_program_exception(uint32,int);void apply_exception_entry(const ExcEntryPlan &,const char * =nullptr,const char * =nullptr);
 };
 namespace wp4_program_witness { /* OBSERVATION_IDENTITY */ }
-void powerpc_cpu::run_native() {
+ void powerpc_cpu::run_native() {
  uint32 jit_block_start_pc=pc();
  auto fn=[](void *p){static_cast<powerpc_registers *>(p)->pc+=4;};
+ auto ppc_jit_invoke=[](auto f,void *p){f(p);};
  /* NATIVE */
 }
 void powerpc_cpu::run_cached(Block *bi) {

@@ -197,8 +197,8 @@ class SourceContract(unittest.TestCase):
         self.assertIn("return s_ilk_ram_miss[JIT_ILK_RAM_MISS_MASK];", self.jit)
         hb = self.jit.split('extern "C" int ppc_jit_aarch64_indirect_lookup_hb', 1)[1].split("\n}\n", 1)[0]
         self.assertIn('" ilk_ram_hits=%llu"', hb)
-        # #3218: the IR=0 arm's hits are in the verdict, the HB suffix and the report line
-        self.assertIn("return s_ilk_ram_hits + s_ilk_ram_hits_ir0;", self.jit)
+        # #3218 + #36 Item 10.3/10.7: IR=0 and arena-cross arm hits are in the verdict, HB suffix, and report line
+        self.assertIn("return s_ilk_ram_hits + s_ilk_ram_hits_ir0 + s_ilk_ram_hits_arena;", self.jit)
         self.assertIn('" ilk_ram_hits=%llu ilk_ram_ir0_hits=%llu"', hb)
         self.assertIn('" stub_words=%llu hits_ir0=%llu"', self.jit)
         # the report line ss-fastpath.py parses: hits first, then miss_not_ram, then miss_mask

@@ -126,7 +126,7 @@ bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size, powerpc_r
 		raw[PPCR_LR / 4] = s.ctr ? 0x12345678u : T;
 		raw[PPCR_CTR / 4] = s.ctr ? T : 0x9abcdef0u;
 		raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)src.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)src.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 		if (r4 == 1 && npc == W) return HIT;
@@ -219,7 +219,7 @@ bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size, powerpc_r
 		/* direct chain */
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S_CHAIN; raw[PPCR_GPR(24) / 4] = P;
 		raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)chain.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)chain.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		const bool chained = raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W2;
 		require(chained, "direct-chain-ran-target");
@@ -227,7 +227,7 @@ bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size, powerpc_r
 		/* stage-1 not-taken fall-through */
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = S_FT; raw[PPCR_CR / 4] = 0;
 		raw[PPCR_LR / 4] = T; raw[PPCR_GPR(24) / 4] = P; raw[PPCR_SPCFLAGS / 4] = 0;
-		((ppc_jit_entry_fn)(void *)ft.code)(regs);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ft.code, regs);
 		raw[PPCR_SPCFLAGS / 4] = saved_flags;
 		const bool fell = raw[PPCR_GPR(4) / 4] == 1 && raw[PPCR_PC / 4] == W2;
 		require(fell, "fallthrough-ran-successor");

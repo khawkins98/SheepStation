@@ -155,7 +155,7 @@ bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram,size_t size,powerpc_re
             put(ea,value); // Equal bytes cannot reveal whether the word faulted.
             if (ns_wp4_native_test_guard(ea,true,path_run)==UINT64_MAX) return false;
         }
-        ((ppc_jit_entry_fn)(void *)block.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)block.code, regs);
         if (guarded) real_traps=ns_wp4_native_test_guard(ea,false);
         bool result=raw[PPCR_PC/4]==0x00f24b00u && (load?raw[PPCR_GPR(rd)/4]:get(ea))==value;
         if (path_run && !wp4_path_requested()) {

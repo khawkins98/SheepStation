@@ -82,7 +82,7 @@ bool ppc_jit_aarch64_test_flush_wake(uint8_t *ram, size_t size, powerpc_register
 		ppc_jit_block b = {};
 		if (!ppc_jit_aarch64_compile(pc, ram, size, &b) || !b.code) return OTHER;
 		raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = pc; raw[PPCR_CR / 4] = 0;
-		((ppc_jit_entry_fn)(void *)b.code)(regs);   /* live spcflags word, untouched */
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);   /* live spcflags word, untouched */
 		const uint32_t r4 = raw[PPCR_GPR(4) / 4], npc = raw[PPCR_PC / 4];
 		if (r4 == 1 && npc == W) return CHAINED;
 		if (r4 == 0 && npc == S) return RETURNED;

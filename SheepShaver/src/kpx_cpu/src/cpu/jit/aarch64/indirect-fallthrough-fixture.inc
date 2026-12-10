@@ -59,7 +59,7 @@ bool ppc_jit_aarch64_test_indirect_fallthrough(uint8_t *ram, size_t size, powerp
         raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_PC / 4] = A;
         raw[PPCR_CR / 4] = cr; raw[PPCR_LR / 4] = T; raw[PPCR_CTR / 4] = ctr;
         if (flags != ~0u) raw[PPCR_SPCFLAGS / 4] = flags;   /* ~0u: keep the live word */
-        ((ppc_jit_entry_fn)(void *)b.code)(regs);
+        ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
         raw[PPCR_SPCFLAGS / 4] = saved_flags;
         const uint32_t r4 = raw[PPCR_GPR(4) / 4], pc = raw[PPCR_PC / 4];
         if (r4 == 1 && pc == W) return CHAINED;

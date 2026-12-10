@@ -73,7 +73,7 @@ EXEMPT = {
     "emit_routing_call:fn": "saves and restores x0-x30, NZCV, FPCR/FPSR and q0-q31",
     "emit_input_edge_trace:jit_input_edge_capture": "chain exit, after the flush",
     "emit_a0_watch:jit_a0_watch_report": PROLOGUE,
-    "emit_passive_native_call:callback": "saves and restores Q16-Q31 around the call",
+    "emit_passive_native_call:callback": "saves and restores Q8-Q31 around the call",
     "emit_ilk_ram_site:s_ilk_ram_stub": "JIT stub that returns by RET without calling C",
     "emit_pc_sample:ns_m18_pc_sample": PROLOGUE,
     "emit_ext_eoi_dr_stage:ns_ext_eoi_frame_stage": PROLOGUE,
@@ -83,12 +83,13 @@ EXEMPT = {
     "emit_virt_tick_body_entry:ppc_jit_aarch64_virt_tick_crossed": PROLOGUE,
     "emit_chrp_relocated_entry_observer:callback": PROLOGUE,
     "emit_fptb_native_note:ns_fptb_jit_tramp": "trampoline saves and restores q0-q31",
-    "emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp": "trampoline saves and restores q16-q31",
+    "emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp": "trampoline saves and restores q8-q31 and fpsr",
+    "emit_vfp_explog:ns_jit_vfp_explog_tramp": "trampoline saves and restores q8-q31, nzcv, and fpsr",
     "emit_inline_interp_call:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_indirect_observe:ns_jit_indirect_observe": "block exit after the flush; epilogue flushes nothing dirty",
     "emit_gap_target_observe:ns_jit_gap_target_observe_native": "block exit after the flush; epilogue flushes nothing dirty",
-    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q16-Q31 around the call",
-    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q16-q31 (slim) or q0-q7 and q16-q31 (legacy)",
+    "compile_one:ppc_jit_aarch64_pointer_chase_hit": "saves and restores Q8-Q31 around the call",
+    "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q8-q31 (slim) or q0-q31 (legacy)",
     # These four are in the block compiler; ns_xl_prof_maybe_start is just the
     # last column-0 definition above them.
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,
@@ -197,18 +198,63 @@ class JitBlrFpCacheTest(unittest.TestCase):
     def test_bank_preserving_wrappers_still_save_q_registers(self):
         bodies = {key: body for key, body, _ in self.sites}
         passive = bodies["emit_passive_native_call:callback"]
+        self.assertIn("for (unsigned q=8;q<32;q+=2)", passive)
         self.assertIn(Q_STP, passive)
         self.assertIn(Q_LDP, passive)
-        self.assertIn("for (int q = 16; q < 32; q += 2", bodies["lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch"])
+        self.assertIn("for (int q = 8; q < 32; q += 2", bodies["lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch"])
         self.assertIn("for (unsigned q=0;q<32;++q)", bodies["emit_routing_call:fn"])
         self.assertIn("saves x0-x30, NZCV, FPSR and q0-q31", self.text)
+        self.assertIn("stp q8, q9", self.text)
         self.assertIn("stp q16, q17", self.text)
         self.assertIn("ns_ea_wrap_stub", self.text)
         wrap_body = bodies["emit_ea_wrap_cold_call:ns_ea_wrap_stub"]
         self.assertIn("ns_ea_wrap_stub", wrap_body)
         fp_slow_body = bodies["emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp"]
         self.assertIn("ns_jit_fp_slow_tramp", fp_slow_body)
-        self.assertIn("stp q30, q31", self.text)
+        explog_body = bodies["emit_vfp_explog:ns_jit_vfp_explog_tramp"]
+        self.assertIn("ns_jit_vfp_explog_tramp", explog_body)
+        explog_asm = self.text.split('NS_JIT_VFP_SYM(ns_jit_vfp_explog_tramp) ":\\n"', 1)[1].split("ret\\n", 1)[0]
+        self.assertIn("stp q8, q9", explog_asm)
+        self.assertIn("ldp q8, q9", explog_asm)
+        self.assertIn("stp q30, q31", explog_asm)
+        self.assertIn("ldp q30, q31", explog_asm)
+        fp_slow_asm = self.text.split('NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\\n"', 1)[1].split("ret\\n", 1)[0]
+        self.assertIn("stp q8, q9", fp_slow_asm)
+        self.assertIn("ldp q8, q9", fp_slow_asm)
+        self.assertIn("stp q30, q31", fp_slow_asm)
+        self.assertIn("ldp q30, q31", fp_slow_asm)
+        p_chase = bodies["compile_one:ppc_jit_aarch64_pointer_chase_hit"]
+        self.assertIn("for (unsigned q = 8; q < 32; q += 2)", p_chase)
+
+    def test_c_to_jit_boundary_preserves_d8_d15_with_zero_block_bloat(self):
+        ss_root = JIT.parents[6]
+        jit_h = (JIT.parent / "ppc-jit.h").read_text()
+        invoke_body = jit_h.split("ppc_jit_invoke(", 1)[1].split("\n}", 1)[0]
+        for reg in ("v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"):
+            self.assertIn(f'"{reg}"', invoke_body)
+        live_cpp = (ss_root / "src/kpx_cpu/guest_instruction_jit_live.cpp").read_text()
+        live_fn = live_cpp.split("void guest_instruction_jit_live_execute_block(", 1)[1].split("\n}", 1)[0]
+        for reg in ("v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"):
+            self.assertIn(f'"{reg}"', live_fn)
+        bench_h = (ss_root / "rom-harness/bench-guard.h").read_text()
+        for reg in ("v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"):
+            self.assertIn(f'"{reg}"', bench_h)
+        raw_cast_call = re.compile(r"\(\(ppc_jit_entry_fn\)\(void\s*\*\)[^)]+\)\s*\(")
+        scan_dirs = [
+            ss_root / "src/kpx_cpu",
+            ss_root / "rom-harness",
+            ss_root / "tools/passive-caller-native-fixture",
+            ss_root / "tools/passive-caller-chain-fixture",
+        ]
+        offenders = []
+        for d in scan_dirs:
+            for ext in ("*.cpp", "*.h", "*.inc"):
+                for p in d.rglob(ext):
+                    if raw_cast_call.search(p.read_text()):
+                        offenders.append(str(p.relative_to(ss_root)))
+        self.assertEqual(offenders, [], f"use ppc_jit_invoke() instead of direct calls: {offenders}")
+        self.assertNotIn("emit_prologue_save_d8_d15", self.text)
+        self.assertNotIn("emit_epilogue_restore_d8_d15", self.text)
 
     def test_block_start_reset_follows_the_prologue_hooks(self):
         prologue = self.text.index("&ppc_sacrifice_vm_decision_hit")

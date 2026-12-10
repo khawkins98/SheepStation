@@ -111,7 +111,7 @@ DEFAULT_ON_CALLS = ["ns_m18_instruction_arena_pc", "ns_mrt_arena_resume", "ns_mr
                     "ns_dr_r24_live", "ns_dr68k_first_check", "ns_nk_copy_entry_audit"]
 # calls in the cold lambdas that are neither observers nor default-on items
 HELPERS = {"ns_dispatch_observe_settle", "ns_dispatch_observe_settle_cold", "ns_dispatch_observe_cold", "dobs_site1", "dobs_site2", "regs_ptr", "gpr", "lr", "ctr", "cr", "get", "pc",
-           "fn", "memcpy", "ppc_jit_aarch64_lookup_n_insns", "fprintf", "fflush", "getenv",
+           "fn", "ppc_jit_invoke", "memcpy", "ppc_jit_aarch64_lookup_n_insns", "fprintf", "fflush", "getenv",
            "atoi", "sscanf", "vm_read_memory_4", "decode", "execute", "memcmp", "xer",
            "get_ca", "get_ov", "get_so", "fpr", "vr", "guest_range_ok", "__attribute__",
            "__builtin_expect", "regs", "force_exact", "ns_m18_zone_rdword"}
@@ -209,7 +209,7 @@ FAST_EDGE_INLINE_CALLS = [
     "ns_progress_hwm_record",                      # PROGRESS-HWM (default on)
     "ns_dr_r24_live", "ns_dr68k_first_check",      # #2848 first DR 68k marker
     "ns_nk_copy_entry_audit",                      # PC-keyed (two compares inline)
-    "fn",                                          # the block
+    "ppc_jit_invoke",                              # the block (D8..D15 ABI wrapper, #36 Item #9)
 ]
 
 
@@ -353,7 +353,7 @@ SITE1_INLINE_CALLS = [
     "__attribute__", "ns_dispatch_observe_load", "ns_dispatch_observe_cold", "dobs_site1", "ns_m18_instruction_arena_pc",
     "ns_mrt_arena_resume", "ns_mrt_vec_dispatch", "ns_vm_selector_census_observe",
     "ns_progress_hwm_record", "ns_dr_r24_live", "ns_dr68k_first_check",
-    "ns_nk_copy_entry_audit", "fn",
+    "ns_nk_copy_entry_audit", "ppc_jit_invoke",
 ]
 
 
@@ -668,9 +668,11 @@ class DispatchObserveMaskSource(unittest.TestCase):
         self.assertEqual(missing, [], "the RAM stub's skip list does not account for %s" % missing)
         stub = jit[jit.index("static void emit_ilk_ram_stub(void)\n{"):]
         stub = stub[:stub.index("\n}\n")]
-        self.assertIn("ns_dispatch_observe_mask_addr()", stub)
-        self.assertIn("emit32(0xF9400000u | (RTMP0 << 5) | RTMP0);                       /* LDR x0, [x0] */",
-                      stub, "the mask load must stay 64-bit")
+        self.assertIn("emit_load_global64(RTMP0, (const void *)ns_dispatch_observe_mask_addr());", stub)
+        self.assertIn("emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | ((uint32_t)rd << 5) | (uint32_t)rd);",
+                      stub, "the ADRP+LDR mask load must stay 64-bit")
+        self.assertIn("emit32(0xF9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);",
+                      stub, "the imm64 fallback mask load must stay 64-bit")
         self.assertIn("emit_and_imm32(RTMP0, RTMP0, ~JIT_SPCFLAG_JIT_EXEC_RETURN, RTMP3);", stub)
 
     # #3218 (RAM jump cache stage 2): the stub's IR=0 arm is a third inline path past the fast edge,
