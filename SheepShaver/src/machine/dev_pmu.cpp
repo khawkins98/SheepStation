@@ -159,6 +159,14 @@ static void read_battery_snapshot(const PmuDevice *p, HostBatterySnapshot *out)
 	HostBatteryInitUnavailable(out);
 }
 
+static uint8_t pmu_env_byte(const PmuDevice *p)
+{
+	HostBatterySnapshot snap;
+	read_battery_snapshot(p, &snap);
+	return (uint8_t)((snap.lid_closed ? PMU_ENV_LID_CLOSED : 0u) |
+	                 (snap.ac_connected ? PMU_ENV_AC_POWER : 0u));
+}
+
 static void write_be16(uint8_t *dst, uint16_t v)
 {
 	dst[0] = (uint8_t)(v >> 8);
@@ -464,8 +472,33 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 			p->cmd_rsp_sz = (uint8_t)(1u + rsz);
 			p->intbits &= (uint8_t)~(PMU_INT_ADB | PMU_INT_ADB_AUTO);
 			p->adb_reply_size = 0;
+		} else if (p->intbits & PMU_INT_ENVIRONMENT) {
+			/* PMU-99's P99InterruptHandler dispatches a single interrupt source per
+			 * PMU_INT_ACK using a 256-byte lookup table; bit combinations like 0xC0
+			 * are dropped (>6). Deliver strictly one bit at a time so remaining
+			 * sources stay asserted on extirq for the next PMU_INT_ACK. */
+			p->cmd_rsp[0] = PMU_INT_ENVIRONMENT;
+			p->cmd_rsp[1] = pmu_env_byte(p);
+			p->cmd_rsp_sz = 2;
+			p->intbits &= (uint8_t)~PMU_INT_ENVIRONMENT;
+		} else if (p->intbits & PMU_INT_BATTERY) {
+			p->cmd_rsp[0] = PMU_INT_BATTERY;
+			p->cmd_rsp_sz = 1;
+			p->intbits &= (uint8_t)~PMU_INT_BATTERY;
+		} else if (p->intbits & PMU_INT_SNDBRT) {
+			p->cmd_rsp[0] = PMU_INT_SNDBRT;
+			p->cmd_rsp_sz = 1;
+			p->intbits &= (uint8_t)~PMU_INT_SNDBRT;
+		} else if (p->intbits & PMU_INT_PCEJECT) {
+			p->cmd_rsp[0] = PMU_INT_PCEJECT;
+			p->cmd_rsp_sz = 1;
+			p->intbits &= (uint8_t)~PMU_INT_PCEJECT;
+		} else if (p->intbits & PMU_INT_TICK) {
+			p->cmd_rsp[0] = PMU_INT_TICK;
+			p->cmd_rsp_sz = 1;
+			p->intbits &= (uint8_t)~PMU_INT_TICK;
 		} else {
-			p->cmd_rsp[0] = p->intbits;
+			p->cmd_rsp[0] = 0x00u;
 			p->cmd_rsp_sz = 1;
 			p->intbits = 0;
 		}
@@ -493,6 +526,40 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 	case PMU_SLEEP:
 		p->cmd_rsp[0] = 0;
 		p->cmd_rsp_sz = 1;
+		break;
+
+	case PMU_SET_WAKEUP_TIME:
+		if (in_len >= 4) {
+			p->wakeup_time =
+			    ((uint32_t)p->cmd_buf[0] << 24) |
+			    ((uint32_t)p->cmd_buf[1] << 16) |
+			    ((uint32_t)p->cmd_buf[2] << 8)  |
+			    (uint32_t)p->cmd_buf[3];
+			p->wakeup_enabled = 1u;
+		}
+		break;
+
+	case PMU_CLR_WAKEUP_TIME:
+		p->wakeup_enabled = 0u;
+		break;
+
+	case PMU_GET_WAKEUP_TIME:
+		p->cmd_rsp[0] = p->wakeup_enabled ? 0x01u : 0x00u;
+		write_be32(&p->cmd_rsp[1], p->wakeup_time);
+		p->cmd_rsp_sz = 5;
+		break;
+
+	case PMU_WAKEUP_TIMER_CTRL:
+		if (in_len >= 5) {
+			p->wakeup_enabled = p->cmd_buf[0] ? 1u : 0u;
+			p->wakeup_time =
+			    ((uint32_t)p->cmd_buf[1] << 24) |
+			    ((uint32_t)p->cmd_buf[2] << 16) |
+			    ((uint32_t)p->cmd_buf[3] << 8)  |
+			    (uint32_t)p->cmd_buf[4];
+		} else if (in_len >= 1) {
+			p->wakeup_enabled = (p->cmd_buf[0] != 0u) ? 1u : 0u;
+		}
 		break;
 
 	case PMU_POWER_EVENTS:
@@ -536,13 +603,10 @@ static void pmu_dispatch_cmd(PmuDevice *p)
 		p->cmd_rsp_sz = 1;
 		break;
 
-	case PMU_GET_COVER: {
-		HostBatterySnapshot snap;
-		read_battery_snapshot(p, &snap);
-		p->cmd_rsp[0] = snap.lid_closed ? PMU_ENV_LID_CLOSED : 0x00u;
+	case PMU_GET_COVER:
+		p->cmd_rsp[0] = pmu_env_byte(p);
 		p->cmd_rsp_sz = 1;
 		break;
-	}
 
 	case PMU_SYSTEM_READY:
 		break;
@@ -587,7 +651,7 @@ void PmuReset(PmuDevice *p, uint32_t (*now_mac)(void *opaque), void *now_opaque)
 	p->last_b = PMU_TACK | PMU_TREQ;
 	p->tack_low = 0;
 	p->cmd_state = PMU_STATE_IDLE;
-	p->intmask = PMU_INT_ADB | PMU_INT_TICK;
+	p->intmask = PMU_INT_ADB | PMU_INT_BATTERY | PMU_INT_ENVIRONMENT | PMU_INT_TICK;
 	p->backlight_level = 100;
 	p->backlight_on = 1;
 	p->power_ctrl = PMU_POW_BACKLIGHT;
@@ -857,12 +921,14 @@ void PmuNotifyBatteryChange(PmuDevice *p, const HostBatterySnapshot &snap)
 		return;
 	p->last_battery_seq = snap.sequence;
 	p->battery_events++;
-	p->intbits |= PMU_INT_BATTERY;
+	/* PMU-99's P99InterruptHandler routes PMU_INT_ENVIRONMENT (0x40) with
+	 * env_byte to UpdatePowerSources(), which re-reads CheckACplug (0xDC)
+	 * and smart-battery status (0x6F). */
+	p->intbits |= PMU_INT_ENVIRONMENT;
 	const uint8_t lid = snap.lid_closed ? 1u : 0u;
 	if (lid != p->last_lid_closed) {
 		p->last_lid_closed = lid;
 		p->env_events++;
-		p->intbits |= PMU_INT_ENVIRONMENT;
 	}
 	p->last_ac_connected = snap.ac_connected ? 1u : 0u;
 	pmu_update_extirq(p);

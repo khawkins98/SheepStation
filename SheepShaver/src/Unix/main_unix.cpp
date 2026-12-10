@@ -17019,6 +17019,8 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_ctpr_raw;
 	static uint32_t last_ivpr_raw[sizeof wired / sizeof wired[0]];
 	static uint32_t last_idr_raw[sizeof wired / sizeof wired[0]];
+	static uint32_t last_extint_ivpr_raw;
+	static uint32_t last_extint_idr_raw;
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
 	if (full_replay) {
@@ -17027,6 +17029,8 @@ static void pic_vwin_sync_locked(void *opaque)
 			last_ivpr_raw[i] = ~0u;
 			last_idr_raw[i] = ~0u;
 		}
+		last_extint_ivpr_raw = ~0u;
+		last_extint_idr_raw = ~0u;
 		seen_epoch = epoch;
 	}
 
@@ -17053,6 +17057,23 @@ static void pic_vwin_sync_locked(void *opaque)
 		}
 		if (!full_replay && idr_raw != last_idr_raw[i]) {
 			last_idr_raw[i] = idr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+	}
+	if (MachineIsLaptop()) {
+		const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+		const uint32_t ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+		const uint32_t idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		if (full_replay && idr_raw != last_extint_idr_raw) {
+			last_extint_idr_raw = idr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+		if (ivpr_raw != last_extint_ivpr_raw) {
+			last_extint_ivpr_raw = ivpr_raw;
+			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff, 4, ivpr_raw);
+		}
+		if (!full_replay && idr_raw != last_extint_idr_raw) {
+			last_extint_idr_raw = idr_raw;
 			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
 		}
 	}

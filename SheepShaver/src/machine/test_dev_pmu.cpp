@@ -244,11 +244,35 @@ int main()
 	pmu_xfer(&p, PMU_BATTERY_STATE, NULL, 0, false, rsp, &rlen, false);
 	CHECK((rsp[0] & 0x05u) == 0x04u);
 
-	/* 3. Battery change notification + lid cover + extint-gpio1 + INT_ACK */
+	/* 3. Battery change notification + lid cover + AC bit + sequential INT_ACK */
 	uint8_t mask = PMU_INT_ADB | PMU_INT_BATTERY | PMU_INT_ENVIRONMENT | PMU_INT_TICK;
 	rlen = 0;
 	pmu_xfer(&p, PMU_SET_INTR_MASK, &mask, 1, false, rsp, &rlen, false);
 
+	/* AC connected updates PMU_GET_COVER (0xDC) with PMU_ENV_AC_POWER */
+	CHECK(HostBatteryParseKeyValueText(
+	    "available=1,present=1,ac=1,charging=1,percent=80,lid_closed=0", &s));
+	CHECK(batt.Publish(s));
+	batt.Read(&s);
+	rlen = 1;
+	pmu_xfer(&p, PMU_GET_COVER, NULL, 0, false, rsp, &rlen, false);
+	CHECK(rsp[0] == PMU_ENV_AC_POWER);
+	PmuNotifyBatteryChange(&p, s);
+	PmuOneSecTick(&p); /* Queue a concurrent tick to verify single-bit ACK ordering */
+	CHECK(pic.level == true);
+	CHECK((KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 9u, 1) & KEYLARGO_GPIO_IN_DATA) == 0);
+
+	rlen = 0;
+	pmu_xfer(&p, PMU_INT_ACK, NULL, 0, false, rsp, &rlen, true);
+	CHECK(rlen == 2 && rsp[0] == PMU_INT_ENVIRONMENT && rsp[1] == PMU_ENV_AC_POWER);
+	/* PMU_INT_TICK must still keep extirq asserted until a second PMU_INT_ACK */
+	CHECK(pic.level == true);
+	rlen = 0;
+	pmu_xfer(&p, PMU_INT_ACK, NULL, 0, false, rsp, &rlen, true);
+	CHECK(rlen == 1 && rsp[0] == PMU_INT_TICK);
+	CHECK(pic.level == false);
+
+	/* Lid closed off AC */
 	CHECK(HostBatteryParseKeyValueText(
 	    "available=1,present=1,ac=0,charging=0,percent=10,lid_closed=1", &s));
 	CHECK(batt.Publish(s));
@@ -259,8 +283,7 @@ int main()
 
 	rlen = 0;
 	pmu_xfer(&p, PMU_INT_ACK, NULL, 0, false, rsp, &rlen, true);
-	CHECK(rlen == 1 && (rsp[0] & (PMU_INT_BATTERY | PMU_INT_ENVIRONMENT)) ==
-	      (PMU_INT_BATTERY | PMU_INT_ENVIRONMENT));
+	CHECK(rlen == 2 && rsp[0] == PMU_INT_ENVIRONMENT && rsp[1] == PMU_ENV_LID_CLOSED);
 	CHECK(pic.level == false);
 	CHECK((KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 9u, 1) & KEYLARGO_GPIO_IN_DATA) != 0);
 
@@ -343,17 +366,34 @@ int main()
 	pmu_xfer(&p, PMU_RESET, NULL, 0, false, rsp, &rlen, false);
 	CHECK(sys.count == 2 && sys.last_cmd == PMU_RESET);
 
-	/* 9. Timer delivery seam + IER.SR reschedule */
+	/* 9. Wakeup timer commands (0x80 / 0x82 / 0x88 / 0x8E) */
+	uint8_t wt[4] = { 0xE7u, 0x40u, 0x05u, 0x79u };
+	rlen = 0;
+	pmu_xfer(&p, PMU_SET_WAKEUP_TIME, wt, 4, false, rsp, &rlen, false);
+	rlen = 5;
+	pmu_xfer(&p, PMU_GET_WAKEUP_TIME, NULL, 0, false, rsp, &rlen, false);
+	CHECK(rsp[0] == 1u && rsp[1] == 0xE7u && rsp[2] == 0x40u && rsp[3] == 0x05u && rsp[4] == 0x79u);
+	rlen = 0;
+	pmu_xfer(&p, PMU_CLR_WAKEUP_TIME, NULL, 0, false, rsp, &rlen, false);
+	rlen = 5;
+	pmu_xfer(&p, PMU_GET_WAKEUP_TIME, NULL, 0, false, rsp, &rlen, false);
+	CHECK(rsp[0] == 0u);
+	uint8_t wctrl[5] = { 0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+	rlen = 0;
+	pmu_xfer(&p, PMU_WAKEUP_TIMER_CTRL, wctrl, 5, true, rsp, &rlen, true);
+	CHECK(rlen == 0 && p.cmd_unknown == 0u);
+
+	/* 10. Timer delivery seam + IER.SR reschedule */
 	FakeTimer tm = { 0, NULL, NULL, 0, 0 };
 	PmuBindTimerDelivery(&p, fake_schedule, &tm, fake_latch, &tm);
 	PmuBindIERReady(&p, fake_ier_ready);
 	PmuSRWritten(&p, PMU_GET_VERSION);
 	PmuORBWritten(&p, 0x00u, 0x10u);
 	CHECK(tm.armed == 1 && tm.cb != NULL);
-	tm.cb(tm.cb_opaque);
+	if (tm.cb) tm.cb(tm.cb_opaque);
 	CHECK(tm.latched_bits == 0u && tm.armed == 2); /* rescheduled while IER.SR == 0 */
 	tm.ier_ready = 1;
-	tm.cb(tm.cb_opaque);
+	if (tm.cb) tm.cb(tm.cb_opaque);
 	CHECK(tm.latched_bits == 0x04u);
 
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);

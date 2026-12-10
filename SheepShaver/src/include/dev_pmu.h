@@ -63,6 +63,10 @@
 #define PMU_CPU_SPEED           0x7Du
 #define PMU_SHUTDOWN            0x7Eu
 #define PMU_SLEEP               0x7Fu
+#define PMU_SET_WAKEUP_TIME     0x80u
+#define PMU_CLR_WAKEUP_TIME     0x82u
+#define PMU_GET_WAKEUP_TIME     0x88u
+#define PMU_WAKEUP_TIMER_CTRL   0x8Eu
 #define PMU_POWER_EVENTS        0x8Fu
 #define PMU_I2C_CMD             0x9Au
 #define PMU_RESET               0xD0u
@@ -91,6 +95,7 @@
 
 // Environment byte bits (PMU_GET_COVER / PMU_INT_ENVIRONMENT)
 #define PMU_ENV_LID_CLOSED      0x01u
+#define PMU_ENV_AC_POWER        0x04u
 
 // PMU_POWER_EVENTS subcommands
 #define PMU_PWR_GET_POWERUP_EVENTS 0x00u
@@ -226,6 +231,8 @@ struct PmuDevice {
 	uint64_t sr_timer_arms;
 	uint64_t sr_timer_fires;
 	uint64_t sr_timer_reschedules;
+	uint32_t wakeup_time;
+	uint8_t  wakeup_enabled;
 };
 
 extern void PmuReset(PmuDevice *p,
