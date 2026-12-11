@@ -594,7 +594,8 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(refused.exception.role, "system")
         message = str(refused.exception)
         self.assertIn("boot the copy with --system", message)
-        self.assertIn("untested", message, "a system-disk failure is not measured; say so")
+        self.assertIn("blinking ?", message, "state the measured system-disk failure")
+        self.assertIn("were not measured", message, "scope it to the measured identity")
         self.assertIn(sheep_cli.stale_driver_recovery_command(system.resolve()), message)
         with known, self.assertRaises(sheep_cli.StaleDriverRefusal) as imported:
             sheep_cli.system_path(str(system), import_source=True)

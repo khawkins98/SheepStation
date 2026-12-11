@@ -1849,7 +1849,8 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
 /// no in-app driver refresh (legacy combined Macs do: `refresh_legacy_generated_driver` runs
 /// before their launch preflight, so they never reach this). Until one exists, the Terminal
 /// command sheep printed is a stopgap recovery, then reconnecting or importing the copy.
-/// Claims stay within what #58 measured: an exchange disk with this driver did not mount.
+/// Claims stay within what was measured (driver identity bdc8c141..., native product profile):
+/// an exchange disk did not mount (#58) and a system disk stopped at the blinking ? (2026-12-11).
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
     let name = Path::new(&refusal.path)
         .file_name()
@@ -1866,8 +1867,8 @@ fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
         ),
         "system" => format!(
             "This Mac\u{2019}s system disk \u{201c}{name}\u{201d} has an out-of-date built-in disk \
-             driver from an earlier SheepStation build. SheepStation did not start this Mac and \
-             left the disk unchanged.\n\nTo keep using it, make a refreshed copy by running this \
+             driver from an earlier SheepStation build, and Mac OS may not start from it. \
+             SheepStation did not start this Mac and left the disk unchanged.\n\nTo keep using it, make a refreshed copy by running this \
              in Terminal (the copy keeps every file; the original is not changed):\n{recovery}\n\
              Then import the copy as a new Mac with \u{201c}Use an existing Mac OS system disk\u{201d}."
         ),

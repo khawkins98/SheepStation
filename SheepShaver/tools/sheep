@@ -1458,8 +1458,11 @@ def system_path(value: str | None, *, import_source: bool = False,
     if import_source and info.partition_locked is not False:
         raise ValueError(f"import source must have an unlocked ATA/APM system partition: {path}")
     # #58 follow-through (maintainer decision): a system disk with the same known-stale
-    # generated driver is refused too. Booting such a system disk is UNMEASURED; the refusal
-    # rests on the exchange-disk failure in #58, so the message says exactly that. An import
+    # generated driver is refused too. Measured 2026-12-11 (build b01f7f4c,
+    # newworld-native-product-v0228, --system, rom=v02.28, 360 s): a disk with driver identity
+    # bdc8c141... stopped at the blinking-? disk icon (OS never loaded); the same disk after
+    # `refresh-driver` booted 9.2.2 to Finder. The other refreshable identities are refused by
+    # the same rule but are unmeasured. An import
     # source is refused as well, because the app's import copies it byte-for-byte and the
     # copy would then be refused at launch. Legacy combined app VMs are unaffected in
     # practice: SheepStation's launch-time migration refreshes them before any preflight.
@@ -1574,19 +1577,23 @@ def stale_driver_recovery_command(path: Path) -> str:
 
 
 def stale_driver_message(role: str, path: Path) -> str:
-    # Claims stay within what #58 measured: one exchange disk with this driver attached,
-    # the guest booted, and the volume never mounted. Other roles are UNMEASURED.
+    # Claims stay within what was measured, all with driver identity bdc8c141... on
+    # newworld-native-product-v0228: an exchange disk never mounted (#58), and a system disk
+    # stopped at the blinking ? (2026-12-11; see the system_path comment). The other
+    # refreshable identities are refused by the same rule but are unmeasured; say so.
+    measured = ("one such driver kept an exchange disk from mounting (#58) and a system disk "
+                "from booting (blinking ?, measured 2026-12-11 on "
+                "newworld-native-product-v0228); other old driver versions are refused by "
+                "the same rule but were not measured")
     if role == "exchange":
-        why = "an exchange disk with this driver did not mount in the guest (#58)"
+        why = measured
         then = "then pass the copy as --exchange"
     elif role == "system":
-        why = ("booting a system disk with it is untested; the same driver kept an "
-               "exchange disk from mounting (#58)")
+        why = measured
         then = ("then boot the copy with --system and keep using it instead of the "
                 "original (the copy keeps every file; later guest changes land only in it)")
     else:
-        why = ("an imported copy would carry it and be refused at launch; the same driver "
-               "kept an exchange disk from mounting (#58)")
+        why = f"an imported copy would carry it and be refused at launch; {measured}"
         then = "then import the copy"
     return (f"{_ROLE_NOUN[role]} carries a stale SheepStation-generated ATA driver: {path}\n"
             f"  {why}.\n"
