@@ -18954,6 +18954,141 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
 	return true;
 }
 
+/* NS_TEST_JIT_GUEST_CODEGEN (jit-test/run-jit-guest-codegen.py; design in the
+ * bizarro-guests idea-4 "JIT sandwich" audit): a guest program that
+ * generates code at runtime, run through powerpc_cpu::execute() with the AArch64
+ * JIT active.
+ *
+ * WHY execute() and not the NS_TEST_JIT loop below: that loop hands any block
+ * the JIT cannot complete to the interpreter, and icbi/isync are interpreter-
+ * bridge instructions, so a generator driven that way would never put the
+ * production dispatcher, the bridge or execute_icbi's cache_range coalescing
+ * under test.  Here the runner's NS_TEST_HEX program (already written at
+ * test_addr by the caller) is the code under test; this fixture adds only:
+ *   - an in-band survivor witness: a far-away block S is compiled, rewritten by
+ *     the host WITHOUT any invalidation, and re-run after the program with the
+ *     interpreter's decode cache cleared, so its old value can come only from
+ *     the AArch64 JIT's cache.  A lane that is not really running cached native
+ *     code would report survivor=fresh and the runner treats that as a harness
+ *     failure, not a pass;
+ *   - counters (native blocks, compile attempts, forced and total flushes and,
+ *     when NS_JIT_PHASE_LEDGER is set, the phase ledger's invalidation work);
+ *   - a dump of the program's output array, judged by the runner.
+ * Not covered: XLATE.  Merely setting ns_xlate_armed here FAIL-STOPs the
+ * first guest store (served-without-grant), because this harness has no page
+ * table or grant; the >1 MiB icbi full-flush fail-safe in
+ * ns_xlate_icbi_cross_alias therefore stays UNMEASURED by this fixture.
+ * Bounds: test RAM only (mapped at guest 0), single-vector mode only, and the
+ * survivor/output addresses are fixed so the runner's programs can name them. */
+static const uint32 NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF = 0x00a00000u;
+static const uint32 NS_TEST_GUEST_CODEGEN_OUT_OFF = 0x00100000u;
+static const uint32 NS_TEST_GUEST_CODEGEN_MAX_WORDS = 0x10000u;
+
+static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
+	size_t test_ram_size, uint32 test_addr, unsigned out_words)
+{
+	const uint32 sentinel = RAMBase + 0x8000u;
+	const uint32 surv_pc = RAMBase + NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF;
+	if (test_ram_size < NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF + 0x1000u ||
+	    out_words == 0 || out_words > NS_TEST_GUEST_CODEGEN_MAX_WORDS)
+		return false;
+	auto put = [test_ram](uint32 off, uint32 w) {
+		uint8 *p = test_ram + off;
+		p[0] = (uint8)(w >> 24); p[1] = (uint8)(w >> 16);
+		p[2] = (uint8)(w >> 8);  p[3] = (uint8)w;
+	};
+	auto get = [test_ram](uint32 off) {
+		const uint8 *p = test_ram + off;
+		return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) |
+		       ((uint32)p[2] << 8) | (uint32)p[3];
+	};
+	auto run = [cpu, sentinel](uint32 pc) {
+		cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)0));
+		cpu->set_register(powerpc_registers::LR, any_register(sentinel));
+		cpu->execute(pc);
+		return (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+	};
+
+	/* Survivor, first run: compiles S natively and lazily initialises the JIT
+	 * exactly as a boot does (execute() reads NS_JIT_CACHE_KB there). */
+	put(NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF + 0, 0x3860005au); /* li r3,0x5a */
+	put(NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF + 4, 0x4e800020u); /* blr */
+	const uint32 surv_first = run(surv_pc);
+	const bool surv_native = ppc_jit_aarch64_has_block(surv_pc);
+	/* Host write with no icbi/isync/FlushCodeCache: nothing tells the JIT. */
+	put(NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF + 0, 0x386000a5u); /* li r3,0xa5 */
+
+	int blocks_before = 0, pool = 0;
+	size_t used = 0, total = 0;
+	ppc_jit_aarch64_get_stats(&blocks_before, &pool, &used, &total);
+	unsigned long long forced_before = 0, forced_after = 0, gen_before = 0, gen_after = 0;
+	ppc_jit_aarch64_code_cache_occupancy(NULL, NULL, NULL, &forced_before, NULL);
+	ppc_jit_aarch64_saturation(NULL, NULL, NULL, NULL, NULL, &gen_before);
+	const uint32 compiles_before = ppc_jit_aarch64_blocks_compiled();
+
+	/* Phase ledger brackets only the generator program, so its invalidation
+	 * counters exclude the survivor runs.  This thread is the emulation thread,
+	 * so it applies its own request at once. */
+	const bool ledger = ppc_jit_aarch64_profile_phase_request(PPC_JIT_PROFILE_PHASE_START, NULL);
+	if (ledger)
+		ppc_jit_aarch64_profile_phase_apply_pending();
+
+	cpu->set_register(powerpc_registers::LR, any_register(sentinel));
+	cpu->execute(test_addr);
+	const uint32 end_pc = (uint32)cpu->get_register(powerpc_registers::PC).i;
+
+	char json[2048] = "";
+	if (ledger && ppc_jit_aarch64_profile_phase_request(PPC_JIT_PROFILE_PHASE_STOP, NULL)) {
+		ppc_jit_aarch64_profile_phase_apply_pending();
+		ppc_jit_aarch64_profile_phase_get_json(json, sizeof(json), 0);
+	}
+	auto json_u64 = [&json](const char *key) -> long long {
+		const char *p = strstr(json, key);
+		return p ? strtoll(p + strlen(key), NULL, 10) : -1;
+	};
+
+	int blocks_after = 0;
+	ppc_jit_aarch64_get_stats(&blocks_after, &pool, &used, &total);
+	ppc_jit_aarch64_code_cache_occupancy(NULL, NULL, NULL, &forced_after, NULL);
+	ppc_jit_aarch64_saturation(NULL, NULL, NULL, NULL, NULL, &gen_after);
+	const uint32 compiles_after = ppc_jit_aarch64_blocks_compiled();
+
+	/* Survivor, second run.  Clearing the interpreter's decode cache first
+	 * means an old (0x5a) result can come only from the AArch64 JIT's cache;
+	 * the decode cache would otherwise also hold the stale word. */
+	cpu->invalidate_cache();
+	const bool surv_cached = ppc_jit_aarch64_has_block(surv_pc);
+	const uint32 surv_second = run(surv_pc);
+
+	fprintf(stderr,
+	        "[JIT-GUEST-CODEGEN] end_pc=%08x sentinel=%08x ledger=%d "
+	        "blocks_before=%d blocks_after=%d compiles=%u forced_flushes=%llu "
+	        "cache_flushes=%llu cache_kb=%zu\n",
+	        end_pc, sentinel, ledger ? 1 : 0, blocks_before, blocks_after,
+	        compiles_after - compiles_before, forced_after - forced_before,
+	        gen_after - gen_before, total / 1024);
+	fprintf(stderr,
+	        "[JIT-GUEST-CODEGEN] survivor first=%08x native=%d cached_after=%d second=%08x verdict=%s\n",
+	        surv_first, surv_native ? 1 : 0, surv_cached ? 1 : 0, surv_second,
+	        surv_second == 0x5au ? "stale" : surv_second == 0xa5u ? "fresh" : "other");
+	if (ledger)
+		fprintf(stderr,
+		        "[JIT-GUEST-CODEGEN] ledger invalidation_calls=%lld blocks_invalidated=%lld "
+		        "chains_reverted=%lld compile_attempts=%lld compile_complete=%lld\n",
+		        json_u64("\"invalidationCalls\":"), json_u64("\"blocksInvalidated\":"),
+		        json_u64("\"chainsReverted\":"), json_u64("\"compileAttempts\":"),
+		        json_u64("\"compileComplete\":"));
+	/* Output words, 8 per line, judged by the runner against its own
+	 * pre-registered expectations. */
+	for (unsigned i = 0; i < out_words; i += 8) {
+		fprintf(stderr, "[JIT-GUEST-CODEGEN-OUT] %u", i);
+		for (unsigned j = i; j < i + 8 && j < out_words; ++j)
+			fprintf(stderr, " %08x", get(NS_TEST_GUEST_CODEGEN_OUT_OFF + 4u * j));
+		fprintf(stderr, "\n");
+	}
+	return end_pc == sentinel && surv_first == 0x5au && surv_native;
+}
+
 /* Behavioral regression for the AArch64 JIT's reversible chain sites and
  * translated-span invalidation.  This deliberately places a target block at
  * page_end-4 so its second instruction lies on the next page, then invalidates
@@ -20366,9 +20501,14 @@ static bool ns_run_one_vector(const char *hex)
         fprintf(stderr,"[JIT-WP4-CONTEXT-SELFTEST] REJECT conflicting fixture\n");
         return true;
     }
-    // Only this explicit asset-free fixture maps its pinned 00f2xxxx code;
-    // normal opcode tests retain their historical nonzero synthetic RAM base.
-    const uint32 test_base = (retry_tail_test || retry_sc_test || wp4_context_fixture) ? 0u : 0x10000000UL;
+    // Only these explicit asset-free fixtures map guest address zero (pinned
+    // 00f2xxxx code; the guest-codegen fixture because its phase-ledger START
+    // hook reads low-memory Ticks); normal opcode tests retain their historical
+    // nonzero synthetic RAM base.
+    const char *guest_codegen_env=getenv("NS_TEST_JIT_GUEST_CODEGEN");
+    const bool guest_codegen_fixture=guest_codegen_env && *guest_codegen_env;
+    const uint32 test_base = (retry_tail_test || retry_sc_test || wp4_context_fixture ||
+                              guest_codegen_fixture) ? 0u : 0x10000000UL;
 	uint8 *test_ram = NULL;
 
 	/* Batch: reuse the session RAM mapping (zeroed below) instead of remapping. */
@@ -20962,6 +21102,29 @@ have_ram:
 		goto regdump;
 	}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	{
+		/* Guest-generated-code fixture (see ns_test_jit_guest_codegen).  It
+		 * must run before the NS_TEST_JIT block below, which initialises the
+		 * JIT itself with a fixed 1 MiB cache and bypasses execute(); here
+		 * execute() owns JIT initialisation, so NS_JIT_CACHE_KB applies. */
+		const char *gc = getenv("NS_TEST_JIT_GUEST_CODEGEN");
+		const char *gc_jit = getenv("NS_TEST_JIT");
+		if (gc && *gc) {
+			const unsigned long gc_words = strtoul(gc, NULL, 0);
+			if (s_in_batch || !gc_jit || strcmp(gc_jit, "1") != 0 ||
+			    gc_words == 0 || gc_words > NS_TEST_GUEST_CODEGEN_MAX_WORDS) {
+				fprintf(stderr, "[JIT-GUEST-CODEGEN-SELFTEST] REJECT needs single mode, "
+				        "NS_TEST_JIT=1 and 1..%u output words\n",
+				        NS_TEST_GUEST_CODEGEN_MAX_WORDS);
+				return true;
+			}
+			const bool ok = ns_test_jit_guest_codegen(cpu, test_ram, test_ram_size,
+			                                          test_addr, (unsigned)gc_words);
+			fprintf(stderr, "[JIT-GUEST-CODEGEN-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			ppc_jit_aarch64_exit();
+			goto regdump;
+		}
+	}
 	{
 		const char *use_jit = getenv("NS_TEST_JIT");
 		if (use_jit && *use_jit && strcmp(use_jit, "0") != 0) {

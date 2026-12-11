@@ -31,7 +31,7 @@ HEARTBEAT_TEST := tools/hb-test
 HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
 
 .PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
-        test test-opcodes test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
+        test test-opcodes test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
 		e2e e2e-oldworld e2e-smoke e2e-golden-path e2e-test e2e-setup e2e-clean ui-dump \
 		test-phase-attempt-e2e \
         of-audit bootstate-diff disk-substrate-test disk-substrate-audit disk-substrate-mountseq \
@@ -71,6 +71,7 @@ help:
 	@echo "  Test — the gates (run after every ppc-jit.cpp change):"
 	@echo "    make test-jit       JIT codegen gate — interp vs JIT diff (USE THIS)"
 	@echo "    make test-jit-chain-invalidation  Native arm64 chaining/SMC lifecycle"
+	@echo "    make test-jit-guest-codegen  Guest-generated code via icbi/isync through the JIT"
 	@echo "    make test-jit-invalidation-profile  Native invalidation observer semantics"
 	@echo "    make test-phase-ledger-state  Native platform phase-delta/report semantics"
 	@echo "    make test-post-makeready-join-state  Post-VM scheduler transaction join semantics"
@@ -1519,7 +1520,7 @@ endif
 test-vector-to-fixed: build-ss
 	@python3 jit-test/run-merge-unpack-alias.py --family to-fixed
 
-test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
+test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-guest-codegen test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
 	@echo ""
 	@echo "=== JIT<->Interpreter Equivalence Harness (codegen correctness gate) ==="
 	@cd jit-test && log="$$(mktemp -t ss-jit-harness.XXXXXX)"; status=0; \
@@ -2328,6 +2329,16 @@ clean:
 test-restart-contract:
 	@test -n "$(RESTART_LOG)" || (echo "RESTART_LOG is required" >&2; exit 2)
 	@python3 e2e/restart_contract.py "$(RESTART_LOG)" --enabled --cycles=2
+
+# Guest-generated code (bizarro-guests idea-4 "JIT sandwich" audit): a PPC loop
+# writes `li r3,k; blr`, flushes, calls it, through execute() with the JIT active, so guest
+# icbi/isync reach the JIT through the interpreter bridge (test-jit-chain-invalidation calls
+# the invalidation API directly). Variants b, c and d's second buffer pin CURRENT stale
+# behaviour, not real-hardware behaviour; XLATE (the >1 MiB full-flush fail-safe) is not
+# covered. Asset-free, about a second.
+.PHONY: test-jit-guest-codegen
+test-jit-guest-codegen: build-ss
+	@python3 jit-test/run-jit-guest-codegen.py --binary src/Unix/SheepShaver
 
 .PHONY: test-jit-content-reuse
 test-jit-content-reuse: build-ss
