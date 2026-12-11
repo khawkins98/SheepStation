@@ -936,7 +936,8 @@ describe("SheepStation packaged WebView", () => {
     // PowerBook on a battery-powered host, and the PowerBook's Control Strip briefly takes the
     // front while the shared-folder stage selects Finder Special -> Restart, which that stage's
     // foreground check refuses. Pinning keeps golden on one machine on every host; it does NOT
-    // cover the laptop default, which needs its own golden variant (tracked separately).
+    // cover the laptop default, which needs its own golden variant (#54); until then the [PMU]
+    // matches below (POWERDOWN_ACK, resetMarker) are unit-tested only, never booted end to end.
     const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
