@@ -264,6 +264,13 @@ html-media-last-source|s/if (name == "source" \&\& media_src_.empty()) media_src
 html-media-fallback-kept|s/ || media_ > 0; }/; }/
 html-latin1-wrong-name|s/out_ += kLatin1Names\[cp - 0xA0\];/out_ += kLatin1Names[0];/
 html-latin-ext-a-unknown|s/if (cp >= 0x0100 \&\& cp <= 0x017F \&\& kLatinExtA/if (cp == 0x0100 \&\& kLatinExtA/
+html-macroman-fallback-ignored|s/if (const char \*f = latin1_fallback(cp)) {/if (const char *f = cp > 0x10FFFF ? latin1_fallback(cp) : nullptr) {/
+html-macroman-half-wrong|s/case 0xBD: return "1\/2";/case 0xBD: return "?";/
+html-macroman-currency-missing|s/    case 0xA4: return "(currency)";//
+html-macroman-thorn-missing|s/    case 0xFE: return "th";//
+html-fraction-no-space|s/if (cp >= 0xBC \&\& cp <= 0xBE \&\& !out_.empty() \&\& is_digit(out_.back())) out_ += ' ';//
+html-fraction-space-always|s/ \&\& !out_.empty() \&\& is_digit(out_.back())) out_ += ' ';/) out_ += ' ';/
+html-macroman-named-ref-kept|s/if (latin1_fallback(0xA0 + i) \&\& name == kLatin1Names\[i\]) {/if (false) {/
 html-soft-hyphen-kept|s/if (cp == 0xAD) return; \/\/ soft hyphen: invisible//
 html-smart-quote-unmapped|s/case 0x02BC: return "'";/case 0x02BC: return nullptr;/
 html-unknown-not-collapsed|s/if (!unknown_run_) out_ += "\[?\]";/out_ += "[?]";/
@@ -344,9 +351,16 @@ while IFS='|' read -r name expr; do
         killed=$((killed + 1))
     fi
 done <<'EOF'
-simplify-default-on|s/return parse_choice(env) == Choice::on;/return parse_choice(env) != Choice::off;/
-simplify-auto-on|s/return parse_choice(env) == Choice::on;/return parse_choice(env) == Choice::on || parse_choice(env) == Choice::auto_;/
-simplify-witness-invalid-unmarked|s/: c == Choice::invalid ? "env-invalid" : "env";/: "env";/
+simplify-env-not-first|s/    if (e == Choice::on || e == Choice::off) {/    if (false) {/
+simplify-env-auto-reads-pref|s/    } else if (e == Choice::auto_) {/    } else if (false) {/
+simplify-pref-ignored|s/    } else if (p == Choice::on || p == Choice::off) {/    } else if (false) {/
+simplify-pref-before-env|s/    if (e == Choice::on || e == Choice::off) {/    if ((e == Choice::on || e == Choice::off) \&\& p != Choice::on \&\& p != Choice::off) {/
+simplify-default-forced-on|s/^        d.on = product_default;$/        d.on = product_default || true;/
+simplify-default-forced-off|s/^        d.on = product_default;$/        d.on = product_default \&\& false;/
+simplify-env-refusal-unmarked|s/d.env_refused = e == Choice::invalid;/d.env_refused = false;/
+simplify-pref-refusal-unmarked|s/d.pref_refused = p == Choice::invalid;/d.pref_refused = false;/
+simplify-witness-source-dropped|s/+ " source=" + d.source;/+ " source=default";/
+simplify-witness-refusal-dropped|s/if (d.pref_refused) s += " pref=refused";//
 marker-always-question|s/(url.find('?') == std::string::npos ? "?" : "\&")/("?")/
 marker-link-on-empty-url|s/if (url.empty()) return {};//
 marker-not-stripped|s/if (strip_original_marker(target)) {/if (false) {/
@@ -368,8 +382,10 @@ html-content-type-not-set|s/rw.set_headers.push_back({"Content-Type", ct});//
 html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", simplified_cache_control(received_head)});/(void)received_head; (void)rw;/
 cache-no-store-dropped|s/        out.push_back(d);/        if (directive_name(d) != "no-store") out.push_back(d);/
 cache-private-dropped|s/        out.push_back(d);/        if (directive_name(d) != "private") out.push_back(d);/
-cache-no-cache-not-added|s/if (!has("no-cache")) out.insert(out.begin(), "no-cache");//
-cache-pragma-ignored|s/if (pragma_no_store \&\& !has("no-store"))/if (pragma_no_store \&\& false)/
+cache-no-cache-not-added|s/if (!plain_no_cache) out.insert/if (!plain_no_cache \&\& false) out.insert/
+cache-qualified-no-cache-counts|s/plain_no_cache |= lower_c(d) == "no-cache";/plain_no_cache |= directive_name(d) == "no-cache";/
+cache-plain-no-cache-from-sent|s/for (auto \&d : out) plain_no_cache/for (auto \&d : cc) plain_no_cache/
+cache-pragma-ignored|s/if (pragma_no_store \&\& !has("no-store"))/if (false \&\& pragma_no_store \&\& !has("no-store"))/
 cache-duplicates-kept|s/        if (seen) continue;/        if (seen \&\& false) continue;/
 html-validators-kept|s/for (const char \*h : kHtmlDropHeaders) rw.drop_headers.push_back(h);/(void)kHtmlDropHeaders;/
 html-etag-kept|s/= {"ETag", /= {"X-ETag", /
@@ -421,7 +437,22 @@ if grep -q 'PrefsAdd[A-Za-z]*("sheepssl"' "$HERE/../prefs_items.cpp"; then
     echo "WIRING: sheepssl has a registered default (it would be saved as an explicit value)" >&2; fails=$((fails + 1))
 fi
 need "$HERE/sheepssl.h" '#define SHEEPSSL_PRODUCT_DEFAULT_ON 1' "SheepSSL product default on (#3757)"
-for spec in "$HERE/sheepssl.h:SHEEPSSL_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_switch("; do
+# The simplifier's pref (#47 slice 4): the same shape, default on (maintainer
+# decision), decided once in ether_unix.cpp from the pref, the env override
+# and that default, and handed to runtime_start.
+need "$HERE/../prefs_items.cpp" '{"sheepssl_simplify", TYPE_STRING,' "sheepssl_simplify as a string pref"
+if grep -q 'PrefsAdd[A-Za-z]*("sheepssl_simplify"' "$HERE/../prefs_items.cpp"; then
+    echo "WIRING: sheepssl_simplify has a registered default (it would be saved as an explicit value)" >&2; fails=$((fails + 1))
+fi
+need "$HERE/sheepssl.h" '#define SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1' "simplifier product default on (#47)"
+need "$HERE/../../../shared/Unix/ether_unix.cpp" 'PrefsFindString("sheepssl_simplify"), getenv("NS_SHEEPSSL_SIMPLIFY"),' "simplifier pref and env read once"
+need "$HERE/../../../shared/Unix/ether_unix.cpp" 'SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON != 0);' "simplifier product default passed"
+need "$HERE/../../../shared/Unix/ether_unix.cpp" 'sheepssl::runtime_start(d, simplify, backend, dir);' "simplifier decision handed to the runtime"
+need "$HERE/../Unix/user_strings_unix.cpp" '"NewSheep-Engine-Capability/sheepssl-simplify/1";' "simplifier capability marker"
+need "$HERE/../Unix/user_strings_unix.cpp" '#if SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON' "simplifier Auto marker from the product default"
+for spec in "$HERE/sheepssl.h:SHEEPSSL_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_switch(" \
+    "$HERE/sheepssl.h:SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_html_simplify(" \
+    "$HERE/../Unix/user_strings_unix.cpp:sheepssl-simplify/1"; do
     f=${spec%%:*}; pat=${spec#*:}
     grep -q -- "$pat" "$f" || { echo "WIRING: $pat missing from $f" >&2; fails=$((fails + 1)); continue; }
     awk -v pat="$pat" '/^#ifdef ENABLE_SHEEPSSL/ {g++; next} /^#if/ {if (g) g++} /^#endif/ {if (g) g--} index($0, pat) && !g {bad=1} END {exit bad}' "$f" ||
@@ -511,8 +542,17 @@ for spec in 'ResponseStream :1' 'stream\.request(:1' 'stream\.feed(:1' 'stream\.
     fi
 done
 need "$HERE/sheepssl_bridge.cpp" 'css_escape_enabled(getenv("NS_SHEEPSSL_CSS_ESCAPE"))' "NS_SHEEPSSL_CSS_ESCAPE off switch"
-need "$HERE/sheepssl_bridge.cpp" 'html_simplify_enabled(getenv("NS_SHEEPSSL_SIMPLIFY"))' "NS_SHEEPSSL_SIMPLIFY switch"
-need "$HERE/sheepssl_bridge.cpp" 'format_html_simplify_witness(getenv("NS_SHEEPSSL_SIMPLIFY"))' "html_simplify witness at runtime_start"
+# The switch the connections read is the decision the witness prints: one
+# store at runtime_start, from the decision ether_unix.cpp made, and no other
+# reader of NS_SHEEPSSL_SIMPLIFY in the bridge.
+need "$HERE/sheepssl_bridge.cpp" 'g_html_simplify.store(simplify.on);' "simplifier switch from the runtime_start decision"
+need "$HERE/sheepssl_bridge.cpp" 'format_html_simplify_witness(simplify)' "html_simplify witness at runtime_start"
+if grep -q 'NS_SHEEPSSL_SIMPLIFY")' "$HERE/sheepssl_bridge.cpp"; then
+    echo "WIRING: the bridge reads NS_SHEEPSSL_SIMPLIFY itself (the pref would be bypassed)" >&2; fails=$((fails + 1))
+fi
+if [ "$(grep -c 'g_html_simplify.store(' "$HERE/sheepssl_bridge.cpp")" -ne 1 ]; then
+    echo "WIRING: expected exactly one g_html_simplify.store in sheepssl_bridge.cpp" >&2; fails=$((fails + 1))
+fi
 need "$HERE/sheepssl_simplify.cpp" 'std::string out = html_request_head(head, original, ae);' "HTML request hook via html_request_head"
 # The simplifier and its transform are built into --with-sheepssl emulators.
 need "$HERE/../Unix/configure.ac" '../sheepssl/sheepssl_html.cpp ../sheepssl/sheepssl_simplify.cpp' "simplifier sources in SHEEPSSL_SRCS"

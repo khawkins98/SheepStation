@@ -721,19 +721,29 @@ SIMPLE_TITLE = "Netscape: " + fx.simple_title(NAMES)
 
 
 def test_simplify_state_witness_matches_the_pin():
-    on = log("[SHEEPSSL] html_simplify=on source=env")
-    off = log("[SHEEPSSL] html_simplify=off source=default")
-    assert sx.score_simplify_state(sx.parse(on), expect_on=True).status == sx.VERIFIED
-    assert sx.score_simplify_state(sx.parse(off), expect_on=False).status == sx.VERIFIED
-    assert sx.score_simplify_state(sx.parse(off), expect_on=True).status == sx.FAIL
-    assert sx.score_simplify_state(sx.parse(on), expect_on=False).status == sx.FAIL
-    # An inherited NS_SHEEPSSL_SIMPLIFY=0 is not the default the off arm claims.
-    env_off = log("[SHEEPSSL] html_simplify=off source=env")
-    assert sx.score_simplify_state(sx.parse(env_off), expect_on=False).status == sx.FAIL
-    assert sx.score_simplify_state(sx.parse(log()), expect_on=False).status == sx.UNMEASURED
+    witnesses = {
+        "default": log("[SHEEPSSL] html_simplify=on source=default"),
+        "on": log("[SHEEPSSL] html_simplify=on source=env"),
+        "off": log("[SHEEPSSL] html_simplify=off source=pref"),
+    }
+    # Each arm accepts exactly its own witness (#47 slice 4: default on, Off via the pref).
+    for expect in witnesses:
+        for given, text in witnesses.items():
+            want = sx.VERIFIED if given == expect else sx.FAIL
+            assert sx.score_simplify_state(sx.parse(text), expect=expect).status == want, (expect, given)
+    # The pre-slice-4 default (off) and an inherited NS_SHEEPSSL_SIMPLIFY are not the arm claimed.
+    for text in ("[SHEEPSSL] html_simplify=off source=default", "[SHEEPSSL] html_simplify=off source=env"):
+        assert sx.score_simplify_state(sx.parse(log(text)), expect="off").status == sx.FAIL
+        assert sx.score_simplify_state(sx.parse(log(text)), expect="default").status == sx.FAIL
+    # A refused input fails even when on/source match.
+    refused = log("[SHEEPSSL] html_simplify=on source=default env=refused")
+    assert sx.score_simplify_state(sx.parse(refused), expect="default").status == sx.FAIL
+    refused = log("[SHEEPSSL] html_simplify=off source=pref pref=refused")
+    assert sx.score_simplify_state(sx.parse(refused), expect="off").status == sx.FAIL
+    assert sx.score_simplify_state(sx.parse(log()), expect="default").status == sx.UNMEASURED
     # A per-connection event is not a lifecycle witness.
     conn_only = log(*positive_lines(), "[SHEEPSSL] conn=4 html_simplify=original")
-    assert sx.score_simplify_state(sx.parse(conn_only), expect_on=True).status == sx.UNMEASURED
+    assert sx.score_simplify_state(sx.parse(conn_only), expect="on").status == sx.UNMEASURED
 
 
 def _simplified_log(cid=4, event="html_simplify=rewritten framing=length bytes_in=900 bytes_out=700 scripts=1 "
@@ -782,12 +792,35 @@ def test_view_original_arm_needs_the_opt_out_and_no_marker_at_the_site():
 
 
 def test_plan_and_args_for_simplify():
-    plan = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", "on")}
-    assert plan["simplified"] == ("local", True) and plan["view-original"] == ("local", True)
-    assert "simplified" not in {n for n, _s, _r in lane.plan_arms("on", "off")}
-    with pytest.raises(SystemExit):
-        lane.main(["--bridge", "off", "--simplify", "on", "--plan"])
-    assert lane.build_parser().parse_args([]).simplify == "off"
+    for simplify in ("default", "on"):
+        plan = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", simplify)}
+        assert plan["simplified"] == ("local", True) and plan["view-original"] == ("local", True)
+        assert "unsimplified" not in plan
+    # The product default is on (#47 slice 4), so a plain bridge-on run checks the simplifier.
+    assert "simplified" in {n for n, _s, _r in lane.plan_arms("on", "off")}
+    off = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", "off")}
+    assert off["unsimplified"] == ("local", True)
+    assert "simplified" not in off and "view-original" not in off
+    assert set(n for n, _s, _r in lane.plan_arms("off", "off", "default")) == {"plain-http", "https-not-bridged"}
+    for simplify in ("on", "off"):
+        with pytest.raises(SystemExit):
+            lane.main(["--bridge", "off", "--simplify", simplify, "--plan"])
+    assert lane.main(["--bridge", "off", "--plan"]) == 0
+    assert lane.build_parser().parse_args([]).simplify == "default"
+
+
+def test_unsimplified_arm_needs_a_new_conn_with_no_simplifier_event():
+    def score(text, before=(), title=SIMPLE_TITLE, rows=FIXTURE_SIMPLE):
+        return sx.score_unsimplified(sx.parse(text), host=OK, path=SIMPLE, title=title,
+                                     expected_title=fx.simple_title(NAMES), fixture_rows=rows, conns_before=before)
+    plain = log(*positive_lines())
+    assert score(plain).status == sx.VERIFIED
+    assert score(plain, before=[[1, 4]]).status == sx.UNMEASURED            # no new connection
+    for event in ("html_simplify=rewritten framing=length link=1", "html_simplify=original",
+                  "html_simplify=skipped reason=charset framing=length bytes=9"):
+        assert score(log(*_simplified_log(event=event))).status == sx.FAIL, event
+    assert score(plain, rows=[]).status == sx.FAIL
+    assert score(plain, title="Netscape: something else").status == sx.UNMEASURED
 
 
 def test_simplify_fixture_page_is_served_as_utf8(pki):

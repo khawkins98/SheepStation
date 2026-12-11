@@ -63,13 +63,32 @@ bool ends_with(const std::string &s, const std::string &suffix)
 
 } // namespace
 
-bool html_simplify_enabled(const char *env) { return parse_choice(env) == Choice::on; }
-
-std::string format_html_simplify_witness(const char *env)
+SimplifyDecision decide_html_simplify(const char *pref, const char *env, bool product_default)
 {
-    const Choice c = parse_choice(env);
-    const char *source = c == Choice::unset ? "default" : c == Choice::invalid ? "env-invalid" : "env";
-    return std::string("html_simplify=") + (html_simplify_enabled(env) ? "on" : "off") + " source=" + source;
+    SimplifyDecision d;
+    const Choice e = parse_choice(env), p = parse_choice(pref);
+    d.env_refused = e == Choice::invalid;
+    d.pref_refused = p == Choice::invalid;
+    if (e == Choice::on || e == Choice::off) {
+        d.on = e == Choice::on;
+        d.source = "env";
+    } else if (e == Choice::auto_) {
+        d.on = product_default;
+    } else if (p == Choice::on || p == Choice::off) {
+        d.on = p == Choice::on;
+        d.source = "pref";
+    } else {
+        d.on = product_default;
+    }
+    return d;
+}
+
+std::string format_html_simplify_witness(const SimplifyDecision &d)
+{
+    std::string s = std::string("html_simplify=") + (d.on ? "on" : "off") + " source=" + d.source;
+    if (d.env_refused) s += " env=refused";
+    if (d.pref_refused) s += " pref=refused";
+    return s;
 }
 
 std::string original_view_url(const std::string &url)
@@ -120,7 +139,15 @@ std::string simplified_cache_control(const std::string &received_head)
     bool pragma_no_store = false;
     for (auto &d : pragma) pragma_no_store |= directive_name(d) == "no-store";
     if (pragma_no_store && !has("no-store")) out.insert(out.begin(), "no-store");
-    if (!has("no-cache")) out.insert(out.begin(), "no-cache");
+    // Only an UNQUALIFIED no-cache makes the whole copy revalidate. The
+    // field-qualified form (no-cache="Set-Cookie") restricts just the named
+    // fields (RFC 9111 5.2.2.4), so it does not count: plain no-cache is added
+    // in front of it. The check reads the KEPT directives: when the site sent
+    // the qualified form first, a later plain one was dropped as a duplicate
+    // name above and must be added back.
+    bool plain_no_cache = false;
+    for (auto &d : out) plain_no_cache |= lower_c(d) == "no-cache";
+    if (!plain_no_cache) out.insert(out.begin(), "no-cache");
     std::string joined;
     for (auto &d : out) joined += (joined.empty() ? "" : ", ") + d;
     return joined;

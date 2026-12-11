@@ -504,16 +504,27 @@ def score_https_not_bridged(ev: Evidence, *, host: str, attempted: bool) -> Arm:
 SIMPLIFY_ORIGINAL_MARKER = "sheepstation-original=1"  # sheepssl_simplify.h kOriginalMarker
 
 
-def score_simplify_state(ev: Evidence, *, expect_on: bool) -> Arm:
-    """The one `html_simplify=` lifecycle witness matches the lane's NS_SHEEPSSL_SIMPLIFY pin."""
+# The lane's `--simplify` arm -> the witness it must produce (#47 slice 4). `default` sets
+# neither the pref nor the env, so it measures the product default through the pref path;
+# `off` pins the per-Mac pref (`--sheepssl_simplify off`); `on` sets NS_SHEEPSSL_SIMPLIFY=1.
+SIMPLIFY_EXPECTED = {"default": ("on", "default"), "on": ("on", "env"), "off": ("off", "pref")}
+
+
+def score_simplify_state(ev: Evidence, *, expect: str) -> Arm:
+    """The one `html_simplify=` lifecycle witness matches the lane's `--simplify` arm.
+
+    A refused input (`env=refused` / `pref=refused`) is a FAIL: the lane never sends one, so it
+    means an inherited or mistyped value reached the engine.
+    """
     name = "simplify-state"
-    rec = {"witnesses": ev.simplify_witnesses}
+    rec = {"witnesses": ev.simplify_witnesses, "expect": expect}
     if len(ev.simplify_witnesses) != 1:
         return Arm(name, UNMEASURED, f"{len(ev.simplify_witnesses)} html_simplify= witnesses; expected one "
                    "(pre-#47-slice-3 binary?)", "engine", evidence=rec)
     w = ev.simplify_witnesses[0]
-    want = "on" if expect_on else "off"
-    want_source = "env" if expect_on else "default"
+    want, want_source = SIMPLIFY_EXPECTED[expect]
+    if "env" in w or "pref" in w:
+        return Arm(name, FAIL, f"refused input on the witness: {w}", "engine", evidence=rec)
     if w.get("html_simplify") == want and w.get("source") == want_source:
         return Arm(name, VERIFIED, f"html_simplify={want} source={want_source}", "engine", evidence=rec)
     return Arm(name, FAIL, f"html_simplify={w.get('html_simplify')} source={w.get('source')}, "
@@ -569,6 +580,37 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
     # connection that carried the rewrite, not the last one.
     owner = [c for c in conns if rewritten[-1] in c.lines][-1]
     return Arm(name, VERIFIED, f"conn {owner.id}: {rewritten[-1]}", "local", True, rec)
+
+
+def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
+                       fixture_rows: Optional[list], conns_before: Iterable) -> Arm:
+    """With the simplifier Off (the per-Mac pref), the same page is relayed untouched (#47 slice 4).
+
+    Witnesses: a NEW bridge connection for this host and token with NO `html_simplify=` event at
+    all (Off registers no transform, so not even `original` or `skipped` may appear); the
+    fixture's sent 200 for the path; the browser title. Byte identity of what Off relays is the
+    unit control in sheepssl_simplify_test.cpp; this arm shows the pref path reaches it live.
+    """
+    name = "unsimplified"
+    segment = first_segment(path)
+    conns = _new_conns_for(ev, host, segment, conns_before)
+    events = _simplify_events(conns)
+    rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events}
+    if ev.budget_exhausted:
+        return Arm(name, UNMEASURED, "bridge per-connection log budget exhausted", "local", True, rec)
+    if not conns:
+        return Arm(name, UNMEASURED, "no new bridge connection for the host: stimulus never reached the bridge",
+                   "local", True, rec)
+    if events:
+        return Arm(name, FAIL, f"the simplifier ran although it is Off: {events}", "local", True, rec)
+    if fixture_rows is not None:
+        rows = [r for r in fixture_requests(fixture_rows, host, path) if r.get("response_sent") and r.get("status") == 200]
+        rec["fixture_rows"] = len(rows)
+        if not rows:
+            return Arm(name, FAIL, "no fixture response for the path", "local", True, rec)
+    if not title_matches(title, expected_title):
+        return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
+    return Arm(name, VERIFIED, f"conn {conns[-1].id}: relayed with no html_simplify event", "local", True, rec)
 
 
 def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,

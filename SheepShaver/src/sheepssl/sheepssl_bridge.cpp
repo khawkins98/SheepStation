@@ -136,15 +136,15 @@ bool css_escape_on()
     return on;
 }
 
-// NS_SHEEPSSL_SIMPLIFY=1 turns on the #47 HTML simplifier (off by default
-// until the per-Mac setting lands): text/html responses are rewritten into
-// markup Navigator 4.77 and IE 5 render, with a "View original" banner.
-// Independent of the CSS escape: either, both or neither may run.
-bool html_simplify_on()
-{
-    static const bool on = html_simplify_enabled(getenv("NS_SHEEPSSL_SIMPLIFY"));
-    return on;
-}
+// The #47 HTML simplifier: text/html responses are rewritten into markup
+// Navigator 4.77 and IE 5 render, with a "View original" banner. Decided once
+// per runtime_start from the `sheepssl_simplify` pref, NS_SHEEPSSL_SIMPLIFY
+// and the product default (decide_html_simplify, read in ether_unix.cpp), so
+// the switch and its witness always agree. Same-PID Restart keeps it, like
+// the bridge switch. Independent of the CSS escape: either, both or neither
+// may run.
+std::atomic<bool> g_html_simplify{false};
+bool html_simplify_on() { return g_html_simplify.load(); }
 
 void vlog(bool budgeted, const char *fmt, va_list ap)
 {
@@ -1025,9 +1025,11 @@ std::atomic<bool> g_test_anchors_loaded{false};
 
 } // namespace
 
-void runtime_start(const SwitchDecision &d, const char *backend, const std::string &state_dir)
+void runtime_start(const SwitchDecision &d, const SimplifyDecision &simplify, const char *backend,
+                   const std::string &state_dir)
 {
     g_test_anchors_loaded.store(false);
+    g_html_simplify.store(simplify.on);
     if (!d.on) {
         LOG_ALWAYS("%s", format_witness(d, backend).c_str());
         return;
@@ -1097,7 +1099,7 @@ void runtime_start(const SwitchDecision &d, const char *backend, const std::stri
     g_log_capped = false;
     g_enabled = true;
     LOG_ALWAYS("%s", format_css_escape_witness(getenv("NS_SHEEPSSL_CSS_ESCAPE")).c_str());
-    LOG_ALWAYS("%s", format_html_simplify_witness(getenv("NS_SHEEPSSL_SIMPLIFY")).c_str());
+    LOG_ALWAYS("%s", format_html_simplify_witness(simplify).c_str());
     LOG_ALWAYS("%s ca_url=http://10.0.2.2:%d%s max_conns=%zu handshake_idle_s=%d stall_s=%d",
                format_witness(d, backend).c_str(), SHEEPSSL_CA_PORT, SHEEPSSL_CA_PATH, kMaxConns,
                kHandshakeIdleMs / 1000, kStallMs / 1000);

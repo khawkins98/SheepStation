@@ -26,7 +26,7 @@ four-worker fanout with stateless sharding of the slowest I/O-bound modules from
 `tools/unittest_fanout.py`, while the nightly `schedule` (`17 3 * * *`) and manual
 `tool-workers=1` preserve full shared-interpreter serial coverage (`2` and `4` are also
 selectable on dispatch). Fast source-contract, catalogue, and VDE checks run on
-`contabo-short` in `source-contracts.yml`, the 85-mutant SheepSSL C++ suite runs on
+`contabo-short` in `source-contracts.yml`, the 252-mutant SheepSSL C++ suite runs on
 `contabo` in `sheepssl-units.yml`, and `tool-tests.yml` excludes those standalone
 host-C++ leaves on `pull_request` while retaining them on `push` to `main`. The inventory and
 test assertions are unchanged; Linux skips remain unmeasured, and fanout does not establish
@@ -1046,7 +1046,7 @@ unset on determinism arms.
 
 Three self-hosted runners serve pull requests: two labelled `contabo` and one labelled
 `contabo-short`. The tool tests (`tool-tests.yml`, 4-worker sharded fanout on PRs and
-`main` pushes, plus a nightly serial `schedule`) and the 85-mutant SheepSSL C++ suite
+`main` pushes, plus a nightly serial `schedule`) and the 252-mutant SheepSSL C++ suite
 (`sheepssl-units.yml`) run on `contabo`. The fast source-contract and VDE checks
 (`source-contracts.yml`), generated-configure addressing probes (`configure-addressing.yml`),
 machine unit tests, offline e2e harness units, docs audit, PR lints and queue helpers below run

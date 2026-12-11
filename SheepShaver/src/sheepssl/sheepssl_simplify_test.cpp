@@ -71,20 +71,37 @@ static const std::string kHtmlHeaders = "Content-Type: text/html; charset=utf-8\
 
 static void test_switch()
 {
-    CHECK(!html_simplify_enabled(nullptr));
-    CHECK(!html_simplify_enabled(""));
-    CHECK(!html_simplify_enabled("0"));
-    CHECK(!html_simplify_enabled("off"));
-    CHECK(!html_simplify_enabled("auto")); // the slice-3 default is off
-    CHECK(!html_simplify_enabled("bogus"));
-    CHECK(html_simplify_enabled("1"));
-    CHECK(html_simplify_enabled("on"));
-    CHECK(html_simplify_enabled("YES"));
-    CHECK(html_simplify_enabled("true"));
-    CHECK(format_html_simplify_witness(nullptr) == "html_simplify=off source=default");
-    CHECK(format_html_simplify_witness("1") == "html_simplify=on source=env");
-    CHECK(format_html_simplify_witness("0") == "html_simplify=off source=env");
-    CHECK(format_html_simplify_witness("bogus") == "html_simplify=off source=env-invalid");
+    // decide_html_simplify(pref, env, product_default); w() is its witness.
+    auto w = [](const char *pref, const char *env, bool def) {
+        return format_html_simplify_witness(decide_html_simplify(pref, env, def));
+    };
+    // Nothing chosen: the product default, both ways.
+    CHECK(w(nullptr, nullptr, true) == "html_simplify=on source=default");
+    CHECK(w(nullptr, nullptr, false) == "html_simplify=off source=default");
+    CHECK(w("", "", true) == "html_simplify=on source=default");
+    CHECK(w("auto", nullptr, true) == "html_simplify=on source=default");
+    CHECK(w("AUTO", nullptr, false) == "html_simplify=off source=default");
+    // The per-Mac pref, every accepted spelling.
+    for (const char *on : {"on", "1", "true", "YES"}) {
+        CHECK(w(on, nullptr, false) == "html_simplify=on source=pref");
+        CHECK(w(on, "auto", false) == "html_simplify=off source=default"); // env auto ignores the pref
+    }
+    for (const char *off : {"off", "0", "false", "No"}) {
+        CHECK(w(off, nullptr, true) == "html_simplify=off source=pref");
+        CHECK(w(off, "", true) == "html_simplify=off source=pref"); // empty env is unset
+    }
+    // The env outranks the pref in both directions.
+    CHECK(w("off", "1", false) == "html_simplify=on source=env");
+    CHECK(w("on", "0", true) == "html_simplify=off source=env");
+    CHECK(w(nullptr, "off", true) == "html_simplify=off source=env");
+    CHECK(w(nullptr, "auto", true) == "html_simplify=on source=default");
+    // Unrecognised values are ignored as unset and flagged, never guessed.
+    CHECK(w("bogus", nullptr, true) == "html_simplify=on source=default pref=refused");
+    CHECK(w("bogus", nullptr, false) == "html_simplify=off source=default pref=refused");
+    CHECK(w("off", "bogus", true) == "html_simplify=off source=pref env=refused");
+    CHECK(w("x", "y", true) == "html_simplify=on source=default env=refused pref=refused");
+    const SimplifyDecision d = decide_html_simplify("on", nullptr, false);
+    CHECK(d.on && d.source == "pref" && !d.env_refused && !d.pref_refused);
 }
 
 // ---------------------------------------------------------- marker
@@ -138,7 +155,13 @@ static void test_cache_control()
     CHECK(cc_of("Cache-Control: no-store, private\r\n") == "no-cache, no-store, private");
     CHECK(cc_of("Cache-Control: private\r\ncache-control: no-store ,private,,\r\n") == "no-cache, private, no-store");
     CHECK(cc_of("Cache-Control: No-Cache, private\r\n") == "No-Cache, private");
-    CHECK(cc_of("Cache-Control: no-cache=\"Set-Cookie\"\r\n") == "no-cache=\"Set-Cookie\"");
+    // #47 slice 3 review: a field-qualified no-cache restricts only the named
+    // fields, so plain no-cache is still added in front of it, also when the
+    // site's own later plain no-cache was dropped as a duplicate name.
+    CHECK(cc_of("Cache-Control: no-cache=\"Set-Cookie\"\r\n") == "no-cache, no-cache=\"Set-Cookie\"");
+    CHECK(cc_of("Cache-Control: no-cache=\"Set-Cookie\", no-cache\r\n") == "no-cache, no-cache=\"Set-Cookie\"");
+    CHECK(cc_of("Cache-Control: no-cache, no-cache=\"Set-Cookie\"\r\n") == "no-cache");
+    CHECK(cc_of("Cache-Control:  no-cache , max-age=0\r\n") == "no-cache, max-age=0");
     // A Pragma no-store (nonstandard, but sites send it) becomes a real one.
     CHECK(cc_of("Pragma: no-store\r\n") == "no-cache, no-store");
     CHECK(cc_of("Pragma: no-cache\r\n") == "no-cache");

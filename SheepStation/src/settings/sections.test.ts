@@ -794,6 +794,80 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
         expect(select(oldWorld)).not.toContain("disabled");
       });
     });
+
+    describe("Simplify modern web pages (#47)", () => {
+      const simplifySelect = (html: string) =>
+        html.match(/<select class="input" id="setting-sheepssl-simplify"[^>]*>/)?.[0] ?? "";
+      const group = (html: string) => {
+        const start = html.indexOf('<label for="setting-sheepssl-simplify">');
+        return start < 0 ? "" : html.slice(start, html.indexOf("</div>", start));
+      };
+      const ready = { ...context, sheepsslEngine: true, sheepsslAutomaticOn: true,
+        sheepsslSimplifyEngine: true, sheepsslSimplifyAutomaticOn: true };
+
+      it("sits under SheepSSL, defaults to Automatic, and says Automatic is on now", () => {
+        withPrefs({ ether: "slirp" }, () => {
+          const html = renderSettingsSectionContent(vm(), false, "network", ready);
+          expect(html.indexOf('id="setting-sheepssl"')).toBeLessThan(html.indexOf('id="setting-sheepssl-simplify"'));
+          const g = group(html);
+          expect(g).toContain("Simplify modern web pages");
+          expect(simplifySelect(html)).not.toContain("disabled");
+          expect(g).toContain('<option value="auto" selected>Automatic (default)</option>');
+          expect(g).toContain('<option value="on" >On</option>');
+          expect(g).toContain('<option value="off" >Off</option>');
+          expect(g).not.toContain('id="sheepssl-simplify-reason"');
+          expect(g).toContain("Automatic: currently on.");
+          expect(g).toContain("“Simplified by SheepStation · View original”");
+          expect(g).toContain("not a safety filter");
+          expect(g).toContain("next time this Mac starts");
+          const autoOff = renderSettingsSectionContent(vm(), false, "network", { ...ready, sheepsslSimplifyAutomaticOn: false });
+          expect(group(autoOff)).toContain("Automatic: currently off.");
+        });
+      });
+
+      it("shows an explicit choice without the Automatic line, and locks it while running", () => {
+        for (const choice of ["on", "off"]) {
+          withPrefs({ ether: "slirp", sheepssl_simplify: choice }, () => {
+            const g = group(renderSettingsSectionContent(vm(), false, "network", ready));
+            expect(g).toMatch(new RegExp(`<option value="${choice}" selected>`));
+            expect(g).not.toContain("Automatic: currently");
+            const running = renderSettingsSectionContent(vm(), true, "network", ready);
+            expect(running).toMatch(/<fieldset[^>]*disabled[^>]*>[\s\S]*id="setting-sheepssl-simplify"/);
+          });
+        }
+      });
+
+      it("is greyed with a reason when SheepSSL would not run, keeping the saved choice", () => {
+        const cases: [Record<string, string>, Partial<SettingsRenderContext>, string][] = [
+          [{ ether: "slirp", sheepssl: "off", sheepssl_simplify: "off" }, {}, "Applies only while SheepSSL secure web is on. The saved choice (Off) is kept."],
+          [{ ether: "slirp", sheepssl_simplify: "on" }, { sheepsslAutomaticOn: false }, "Applies only while SheepSSL secure web is on. The saved choice (On) is kept."],
+          [{ ether: "vde", sheepssl: "on", sheepssl_simplify: "off" }, {}, "Available only with Internet (NAT) networking. The saved choice (Off) is kept."],
+          [{ ether: "slirp", nonet: "true" }, {}, "Available only with Internet (NAT) networking."],
+          [{ ether: "slirp" }, { sheepsslEngine: false }, "built without SheepSSL"],
+          [{ ether: "slirp" }, { sheepsslSimplifyEngine: false }, "cannot simplify web pages"],
+          [{ ether: "slirp" }, { sheepsslSimplifyEngine: null }, "Checking whether this SheepShaver engine can simplify web pages"],
+          [{ ether: "slirp" }, { sheepsslSimplifyEngine: undefined }, "Checking whether this SheepShaver engine can simplify web pages"],
+        ];
+        for (const [prefs, over, reason] of cases) {
+          withPrefs(prefs, () => {
+            const html = renderSettingsSectionContent(vm(), false, "network", { ...ready, ...over });
+            expect(simplifySelect(html), JSON.stringify([prefs, over])).toContain("disabled");
+            expect(group(html)).toContain(reason);
+            if (prefs.sheepssl_simplify) {
+              expect(group(html)).toContain(`<option value="${prefs.sheepssl_simplify}" selected>`);
+            } else if (over.sheepsslSimplifyEngine === false || over.sheepsslEngine === false || prefs.nonet) {
+              expect(group(html)).toContain("Automatic: currently off.");
+            }
+          });
+        }
+        // An explicit SheepSSL On with Automatic off still enables it.
+        withPrefs({ ether: "slirp", sheepssl: "on" }, () => {
+          const html = renderSettingsSectionContent(vm(), false, "network", { ...ready, sheepsslAutomaticOn: false });
+          expect(simplifySelect(html)).not.toContain("disabled");
+          expect(group(html)).toContain("Automatic: currently on.");
+        });
+      });
+    });
   });
 
   describe("SheepStation PDF printer setting", () => {

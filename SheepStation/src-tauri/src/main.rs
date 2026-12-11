@@ -158,6 +158,15 @@ const SHEEPSSL_ENV: &str = "NS_SHEEPSSL";
 const SHEEPSSL_NEEDS_NAT: &str = "SheepSSL works only with Internet (NAT) networking.";
 const SHEEPSSL_NOT_BUILT: &str =
     "This SheepShaver engine was built without SheepSSL, so the setting would do nothing.";
+/// "Simplify modern web pages" (#47): the per-Mac `sheepssl_simplify` pref, stored like
+/// `sheepssl` (`vm::apply_sheepssl_simplify_choice`: Automatic = no key). The engine reads it at
+/// start-up only while SheepSSL runs.
+const SHEEPSSL_SIMPLIFY_PREF: &str = vm::SHEEPSSL_SIMPLIFY_PREF;
+/// Its environment override, scrubbed from every app launch for the reason `SHEEPSSL_ENV` is:
+/// the Mac's own setting must be the only switch an app-launched Mac obeys.
+const SHEEPSSL_SIMPLIFY_ENV: &str = "NS_SHEEPSSL_SIMPLIFY";
+const SHEEPSSL_SIMPLIFY_NOT_BUILT: &str =
+    "This SheepShaver engine cannot simplify web pages, so the setting would do nothing.";
 
 /// Whether these prefs give the emulator the slirp backend SheepSSL lives in. Mirrors the
 /// engine's own decision (`sheepssl::decide_switch`: `nonet` or a non-slirp backend => off), so
@@ -207,6 +216,33 @@ fn check_sheepssl_enable(
         return Err(SHEEPSSL_NOT_BUILT.into());
     }
     Ok(())
+}
+
+/// The simplifier's counterpart of `check_sheepssl_enable` (#47). An explicit On is refused
+/// where it would do nothing: without Internet (NAT), SheepSSL cannot run, and an engine without
+/// the `sheepssl-simplify` capability ignores the pref. It does NOT look at the `sheepssl` choice:
+/// a Mac with SheepSSL Off keeps its saved simplifier choice for when SheepSSL is turned back on,
+/// exactly as a saved SheepSSL choice survives leaving NAT. Automatic and Off are always accepted.
+fn check_sheepssl_simplify_enable(
+    value: &str,
+    prefs: &prefs::PrefsFile,
+    engine_has_simplifier: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if value != "on" {
+        return Ok(());
+    }
+    if !sheepssl_network_allowed(prefs) {
+        return Err(SHEEPSSL_NEEDS_NAT.into());
+    }
+    if !engine_has_simplifier() {
+        return Err(SHEEPSSL_SIMPLIFY_NOT_BUILT.into());
+    }
+    Ok(())
+}
+
+/// Whether the engine this app would launch reads the `sheepssl_simplify` pref.
+fn sheepssl_simplify_engine_built() -> bool {
+    sheepssl_engine_support().simplify
 }
 const ETHERNET_PCI_SHA256: &str =
     "a51e61133ccd21340e2c5bdfe4e487d3b9a4ed31599f790bbda374979be9788d";
@@ -4889,6 +4925,9 @@ fn update_vm_setting_for_state(
         if key == SHEEPSSL_PREF {
             check_sheepssl_enable(value, &pf, sheepssl_engine_built)?;
         }
+        if key == SHEEPSSL_SIMPLIFY_PREF {
+            check_sheepssl_simplify_enable(value, &pf, sheepssl_simplify_engine_built)?;
+        }
         if key == "ramsize" && profile.machine_target == "newworld" {
             let mut proposed = prefs::PrefsFile::parse("");
             proposed.set("ramsize", value);
@@ -4946,6 +4985,21 @@ fn set_sheepssl_stopped(id: &str, choice: &str) -> Result<VmProfile, String> {
     vm::get_profile(id)
 }
 
+/// Store a "Simplify modern web pages" choice for a shut-down Mac: the acceptance seam's writer
+/// (#47), with the same validation, enable check and prefs policy as Mac Settings.
+fn set_sheepssl_simplify_stopped(id: &str, choice: &str) -> Result<VmProfile, String> {
+    validate_vm_setting_value(SHEEPSSL_SIMPLIFY_PREF, choice)?;
+    let _storage = vm::lock_storage(id)?;
+    let profile = vm::get_profile(id)?;
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    check_sheepssl_simplify_enable(choice, &pf, sheepssl_simplify_engine_built)?;
+    apply_vm_setting_policy(&mut pf, &profile.machine_target, SHEEPSSL_SIMPLIFY_PREF, choice);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    vm::get_profile(id)
+}
+
 fn apply_vm_setting_policy(
     pf: &mut prefs::PrefsFile,
     machine_target: &str,
@@ -4954,6 +5008,10 @@ fn apply_vm_setting_policy(
 ) {
     if key == SHEEPSSL_PREF {
         vm::apply_sheepssl_choice(pf, value);
+        return;
+    }
+    if key == SHEEPSSL_SIMPLIFY_PREF {
+        vm::apply_sheepssl_simplify_choice(pf, value);
         return;
     }
     if key == printer::PRINTER_PREF {
@@ -5126,6 +5184,7 @@ fn set_shared_folder(
 fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
     match key {
         SHEEPSSL_PREF => vm::parse_sheepssl_choice(value).map(|_| ()),
+        SHEEPSSL_SIMPLIFY_PREF => vm::parse_sheepssl_simplify_choice(value).map(|_| ()),
         printer::PRINTER_PREF => printer::parse_printer_choice(value).map(|_| ()),
         printer::PRINTER_DIR_PREF => printer::validate_printer_dir(value).map(|_| ()),
         "ethernet_adapter" => match value {
@@ -5534,6 +5593,7 @@ fn spawn_vm(
     let mut resolved_env_vars = env_vars.unwrap_or_default();
     // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
     resolved_env_vars.remove(SHEEPSSL_ENV);
+    resolved_env_vars.remove(SHEEPSSL_SIMPLIFY_ENV);
     resolved_env_vars.remove(printer::PRINTER_ENV);
     resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
     resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
@@ -5854,6 +5914,7 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
     cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     cmd.env_remove(printer::PRINTER_ENV);
     cmd.env_remove(printer::PRINTER_DIR_ENV);
@@ -8147,7 +8208,7 @@ fn acceptance_emit(payload: serde_json::Value) {
 /// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
-        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
+        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
     )?;
     let library =
         vm::set_acceptance_vm_library(Path::new(&acceptance_arg(args, "--library")?).into())?;
@@ -8250,6 +8311,21 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                 "event": "sheepsslSet",
                 "choice": choice,
                 "pref": prefs.get(SHEEPSSL_PREF),
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        // #47: the same seam for "Simplify modern web pages" (NS_SHEEPSSL_SIMPLIFY is scrubbed
+        // from app launches too).
+        "set-sheepssl-simplify" => {
+            let id = acceptance_arg(args, "--id")?;
+            let choice = acceptance_arg(args, "--choice")?;
+            let profile = set_sheepssl_simplify_stopped(&id, &choice)?;
+            let prefs = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+            acceptance_emit(serde_json::json!({
+                "event": "sheepsslSimplifySet",
+                "choice": choice,
+                "pref": prefs.get(SHEEPSSL_SIMPLIFY_PREF),
                 "profile": profile,
             }));
             Ok(0)
@@ -8669,6 +8745,8 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
         warning: engine_identity::warning_for(&identity, offer_back),
         sheepssl: sheepssl_support.contract.is_some(),
         sheepssl_automatic_on: sheepssl_support.automatic_on,
+        sheepssl_simplify: sheepssl_support.simplify,
+        sheepssl_simplify_automatic_on: sheepssl_support.simplify_automatic_on,
         printer: printer_contract.is_some(),
         ghostscript_available: gs.available,
         ghostscript_source: gs.source.to_string(),
@@ -8698,6 +8776,8 @@ fn current_emulator_status() -> EmulatorStatus {
                 warning: None,
                 sheepssl: false,
                 sheepssl_automatic_on: false,
+                sheepssl_simplify: false,
+                sheepssl_simplify_automatic_on: false,
                 printer: false,
                 ghostscript_available: gs.available,
                 ghostscript_source: gs.source.to_string(),
@@ -8759,6 +8839,13 @@ struct EmulatorStatus {
     /// `NewSheep-Engine-SheepSSL-Auto/on` marker, #3757). Mac Settings says "Automatic:
     /// currently on/off" from it.
     sheepssl_automatic_on: bool,
+    /// Whether the engine reads the per-Mac `sheepssl_simplify` pref (#47, the
+    /// `NewSheep-Engine-Capability/sheepssl-simplify/1` marker). Mac Settings greys "Simplify
+    /// modern web pages" when false.
+    sheepssl_simplify: bool,
+    /// Whether that engine simplifies pages for a Mac left on Automatic
+    /// (`NewSheep-Engine-SheepSSL-Simplify-Auto/on`).
+    sheepssl_simplify_automatic_on: bool,
     /// Whether the engine carries the in-process PDF printer capability marker (Issue #13).
     printer: bool,
     /// Whether Ghostscript (`gs`) is available to convert guest PostScript to PDF.
@@ -12048,6 +12135,37 @@ sys.exit(cli.main(sys.argv[1:]))
             assert_eq!(saved.get("ether"), Some("slirp"));
             assert_eq!(saved.get("ethernet_adapter"), Some("host-call"));
         }
+    }
+
+    #[test]
+    fn sheepssl_simplify_setting_is_its_own_tri_state_and_needs_nat_and_a_simplifier_engine() {
+        // #47: stored like `sheepssl` (Automatic = no key) and independent of it.
+        for value in ["auto", "on", "off"] {
+            assert!(super::validate_vm_setting_value("sheepssl_simplify", value).is_ok(), "{value}");
+        }
+        for value in ["", "true", "false", "ON", "on\nnonet true", "simplified"] {
+            assert!(super::validate_vm_setting_value("sheepssl_simplify", value).is_err(), "{value:?}");
+        }
+        let mut prefs = crate::prefs::PrefsFile::parse("ether slirp\nsheepssl off\nsheepssl_simplify on\n");
+        for (value, stored) in [("off", Some("off")), ("auto", None), ("on", Some("on"))] {
+            apply_vm_setting_policy(&mut prefs, "newworld", "sheepssl_simplify", value);
+            let saved = crate::prefs::PrefsFile::parse(&prefs.serialize());
+            assert_eq!(saved.get_all("sheepssl_simplify"), stored.into_iter().collect::<Vec<_>>(), "{value}");
+            assert_eq!(saved.get_all("sheepssl"), vec!["off"], "the SheepSSL choice is untouched");
+        }
+        let check = |text: &str, value: &str, built: bool| {
+            super::check_sheepssl_simplify_enable(value, &crate::prefs::PrefsFile::parse(text), || built)
+        };
+        assert!(check("ether slirp\n", "on", true).is_ok());
+        // A saved SheepSSL Off does not block it: the choice waits for SheepSSL to return.
+        assert!(check("ether slirp\nsheepssl off\n", "on", true).is_ok());
+        for text in ["ether vde\n", "", "ether slirp\nnonet true\n"] {
+            assert_eq!(check(text, "on", true), Err(super::SHEEPSSL_NEEDS_NAT.into()), "{text:?}");
+            assert!(check(text, "off", false).is_ok(), "{text:?}");
+            assert!(check(text, "auto", false).is_ok(), "{text:?}");
+        }
+        assert_eq!(check("ether slirp\n", "on", false), Err(super::SHEEPSSL_SIMPLIFY_NOT_BUILT.into()));
+        assert_eq!(super::SHEEPSSL_SIMPLIFY_ENV, "NS_SHEEPSSL_SIMPLIFY");
     }
 
     #[test]

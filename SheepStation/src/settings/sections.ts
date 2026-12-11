@@ -80,6 +80,14 @@ export interface SettingsRenderContext {
    * `sheepsslAutomaticOn` (the engine's `SheepSSL-Auto/on` marker). Absent reads as off.
    */
   sheepsslAutomaticOn?: boolean;
+  /**
+   * Whether that engine reads the per-Mac `sheepssl_simplify` pref (#47), from
+   * `sheepsslSimplify` (the engine's `sheepssl-simplify` capability marker). `undefined`/`null`
+   * means not checked yet; "Simplify modern web pages" stays disabled until it is `true`.
+   */
+  sheepsslSimplifyEngine?: boolean | null;
+  /** Whether that engine simplifies pages for a Mac left on Automatic (#47). Absent reads as off. */
+  sheepsslSimplifyAutomaticOn?: boolean;
   /** Whether the engine carries the in-process PDF printer capability marker (Issue #13). */
   printerEngine?: boolean | null;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
@@ -183,6 +191,53 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
         </select>
         ${reason ? `<p class="ss-text-muted" id="sheepssl-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
         <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Guest Tools" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
+      </div>`;
+}
+
+/**
+ * "Simplify modern web pages" (#47), directly under the SheepSSL setting: Automatic (default),
+ * On or Off, stored as the per-Mac `sheepssl_simplify` pref (no key = Automatic, like
+ * `sheepssl`). The simplifier is part of the SheepSSL bridge, so it applies only while SheepSSL
+ * would run. The control is enabled only when that is visible here: the engine reads the pref,
+ * the Mac uses Internet (NAT), and SheepSSL resolves to on (an explicit On, or Automatic on an
+ * engine whose Automatic is on). Otherwise it is disabled with the reason, and a saved choice is
+ * shown and kept for when SheepSSL is back.
+ */
+export function renderSheepSslSimplifySetting(
+  sheepsslEngine: boolean | null | undefined,
+  sheepsslAutomaticOn: boolean,
+  simplifyEngine: boolean | null | undefined,
+  simplifyAutomaticOn: boolean,
+): string {
+  const choice = sheepSslChoice(getPref("sheepssl_simplify"));
+  const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
+  const sslChoice = sheepSslChoice(getPref("sheepssl"));
+  const sslOn = sheepsslEngine === true && natOn && (sslChoice === "on" || (sslChoice === "auto" && sheepsslAutomaticOn));
+  const label = { auto: "Automatic", on: "On", off: "Off" }[choice];
+  const kept = choice !== "auto" ? ` The saved choice (${label}) is kept.` : "";
+  const reason = sheepsslEngine === false
+    ? "Unavailable: the SheepShaver engine in use was built without SheepSSL."
+    : simplifyEngine === false
+      ? "Unavailable: the SheepShaver engine in use cannot simplify web pages."
+      : sheepsslEngine !== true || simplifyEngine !== true
+        ? "Checking whether this SheepShaver engine can simplify web pages…"
+        : !natOn
+          ? `Available only with Internet (NAT) networking.${kept}`
+          : !sslOn
+            ? `Applies only while SheepSSL secure web is on.${kept}`
+            : "";
+  const automaticNow = choice === "auto" && simplifyEngine != null && sheepsslEngine != null
+    ? `Automatic: currently ${simplifyEngine && sslOn && simplifyAutomaticOn ? "on" : "off"}.`
+    : "";
+  return `<div class="form-group">
+        <label for="setting-sheepssl-simplify">Simplify modern web pages</label>
+        <select class="input" id="setting-sheepssl-simplify" aria-describedby="sheepssl-simplify-help" ${reason ? "disabled" : ""}>
+          <option value="auto" ${choice === "auto" ? "selected" : ""}>Automatic (default)</option>
+          <option value="on" ${choice === "on" ? "selected" : ""}>On</option>
+          <option value="off" ${choice === "off" ? "selected" : ""}>Off</option>
+        </select>
+        ${reason ? `<p class="ss-text-muted" id="sheepssl-simplify-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
+        <p class="ss-text-muted" id="sheepssl-simplify-help">${automaticNow ? `<strong id="sheepssl-simplify-automatic-now">${automaticNow}</strong> ` : ""}Rewrites secure (https://) pages into plain HTML that classic browsers can show: scripts are removed, newer layout tags and images are replaced with ones the browser knows, and characters the Mac cannot display are spelled out. Each simplified page starts with a “Simplified by SheepStation · View original” line; View original shows that page as the site sent it. Best effort: some pages still look wrong, and it is not a safety filter. Automatic follows SheepStation’s default (on). Takes effect the next time this Mac starts.</p>
       </div>`;
 }
 
@@ -958,6 +1013,8 @@ export function renderSettingsSectionContent(
           : ""}
       </div>
       ${renderSheepSslSetting(context.sheepsslEngine, context.sheepsslAutomaticOn === true)}
+      ${renderSheepSslSimplifySetting(context.sheepsslEngine, context.sheepsslAutomaticOn === true,
+        context.sheepsslSimplifyEngine, context.sheepsslSimplifyAutomaticOn === true)}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-fastappletalk">AppleTalk startup</label>
         <select class="input" id="setting-fastappletalk">

@@ -21,7 +21,8 @@ controls and log lines are in
 | `sheepssl_pki.*` | Local CA and leaf issuance (SHA-1/RSA-2048, PrintableString/T61String names, a CN shell expression, one shared leaf key). |
 | `sheepssl_http.*` | HTTP/1.x response framing for bridged connections ([#47](https://github.com/khawkins98/SheepStation/issues/47)): follows each response (status, 1xx, HEAD/204/304, Content-Length, chunked, close-delimited), offers whole bodies to an ordered list of body transforms, and re-frames a rewritten body; also the shared header helpers (pure, unit-tested with `sheepssl_http_test.cpp` and through the CSS transform). |
 | `sheepssl_css.*` | The [#3756](https://github.com/khawkins98/NewSheep/issues/3756) workaround: escapes non-ASCII in bridged `text/css` responses as CSS escapes. It is the first body transform of `sheepssl_http.*`'s response stream (pure, unit-tested with `sheepssl_css_test.cpp`). |
-| `sheepssl_html.*` | The [#47](https://github.com/khawkins98/SheepStation/issues/47) HTML simplifier, **not yet wired into the bridge**: a pure function that rewrites one HTML document for Navigator 4.77 and IE 5 (unit-tested with `sheepssl_html_test.cpp` and `fixtures/html/`). |
+| `sheepssl_html.*` | The [#47](https://github.com/khawkins98/SheepStation/issues/47) HTML simplifier: a pure function that rewrites one HTML document for Navigator 4.77 and IE 5 (unit-tested with `sheepssl_html_test.cpp` and `fixtures/html/`). |
+| `sheepssl_simplify.*` | The simplifier as the bridge's second body transform: its switch (`sheepssl_simplify` pref, `NS_SHEEPSSL_SIMPLIFY`, product default) and witness, the View original marker, the request-side `Accept-Encoding` policy and the cache headers of a simplified page (pure, unit-tested with `sheepssl_simplify_test.cpp`). |
 | `sheepssl_dnsmap.*` | A bounded map from destination address to the names recently resolved to it, fed from slirp's DNS replies. |
 | `sheepssl_gnutls.h` | The only way the bridge includes GnuTLS, with a `static_assert` that the headers are the pinned release. |
 | `sheepssl_upstream.*` | Network.framework client with a system-trust verify block, backpressure and abort. |
@@ -108,20 +109,23 @@ same to a CSS parser, and drops `Accept-Encoding` from `.css` requests so the sh
 uncompressed. Other content types and plain HTTP are untouched. `NS_SHEEPSSL_CSS_ESCAPE=0` turns
 it off; bounds and log lines are in DIAGNOSTICS.md.
 
-**HTML simplifier (off by default for now).** `sheepssl_html.cpp` holds the first piece of
-[#47](https://github.com/khawkins98/SheepStation/issues/47): `simplify_html()` turns a modern page into
+**HTML simplifier (on by default).** `sheepssl_html.cpp` holds
+[#47](https://github.com/khawkins98/SheepStation/issues/47)'s rewrite: `simplify_html()` turns a modern page into
 markup a 2001 browser can render. It removes scripts and templates, keeps `<noscript>` content,
 turns HTML5 sectioning tags into `div`/`span`, picks one JPEG/PNG/GIF from `<picture>`/`srcset`
 and lazy-load attributes, and replaces inline SVG and `<video>` with text or a link. The output is
-pure ASCII: Latin-1 becomes named entities and typographic punctuation becomes ASCII. It also adds
-a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in an unsupported charset or
-nested beyond the tokenizer's counters is left for the caller to relay unchanged.
-`sheepssl_simplify.cpp` registers it as the bridge's second body transform, after the CSS escape
-and independent of it, when `NS_SHEEPSSL_SIMPLIFY=1` (the per-Mac Off/Simplified setting and the
-default flip are the next slice). While on, every HTTPS request loses `Accept-Encoding` so pages
-arrive uncompressed. A simplified page drops the original's validators (`ETag`,
-`Last-Modified`, ...), gets a past `Expires`, and keeps every `Cache-Control` directive the site
-sent (`no-store`, `private`, ...) with `no-cache` added. The banner's **View original** link is
+pure ASCII: Latin-1 becomes named entities, except the fifteen Latin-1 characters Mac OS Roman has
+no glyph for (the browsers would draw them as `?`), which become ASCII (`½` -> `1/2`, `²` -> `^2`,
+`×` -> `x`, `þ` -> `th`, ...; the table is `latin1_fallback()`), and typographic punctuation
+becomes ASCII. It also adds a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in
+an unsupported charset or nested beyond the tokenizer's counters is left for the caller to relay
+unchanged. `sheepssl_simplify.cpp` registers it as the bridge's second body transform, after the
+CSS escape and independent of it. It runs unless the per-Mac `sheepssl_simplify` pref (Mac
+Settings, **Simplify modern web pages**) or `NS_SHEEPSSL_SIMPLIFY` says off; see **Prefs** below.
+While on, every HTTPS request loses `Accept-Encoding` so pages arrive uncompressed. A simplified
+page drops the original's validators (`ETag`, `Last-Modified`, ...), gets a past `Expires`, and
+keeps every `Cache-Control` directive the site sent (`no-store`, `private`, ...) with an
+unqualified `no-cache` added (a field-qualified `no-cache="..."` does not count). The banner's **View original** link is
 the same URL with `sheepstation-original=1` appended as the last query component; the bridge
 strips exactly that suffix before forwarding (the site never sees it) and relays that one page
 unsimplified. **The simplifier is not a safety filter.** Any site can link to its own pages with
@@ -137,6 +141,16 @@ the build's product default, `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`, whic
 default in `--with-sheepssl` builds since `#3757`). The pref has no registered default, so saved
 prefs files keep it only when someone set it. Builds without SheepSSL ignore it and print no
 `[SHEEPSSL]` line.
+
+`sheepssl_simplify` (#47) has the same shape: `on`, `off` or `auto`, unset meaning `auto`, no
+registered default. `auto` is `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON` in `sheepssl.h`, `1`. A valid
+`NS_SHEEPSSL_SIMPLIFY` outranks the pref (`NS_SHEEPSSL_SIMPLIFY=auto` forces the product default);
+an unrecognised value in either is ignored and flagged. It matters only while the bridge runs.
+`ether_unix.cpp` decides once per start (`decide_html_simplify()`) and hands the decision to
+`runtime_start`, which prints `[SHEEPSSL] html_simplify=on|off source=default|pref|env`. The
+engine advertises the pref with `NewSheep-Engine-Capability/sheepssl-simplify/1` and its default
+with `NewSheep-Engine-SheepSSL-Simplify-Auto/on|off` (`user_strings_unix.cpp`), which SheepStation
+reads to grey or describe the setting.
 
 **What the padlock means.** The guest's padlock describes the connection to SheepStation, not to
 the site. macOS checks the site, and when that check fails the guest gets an error page, with no
