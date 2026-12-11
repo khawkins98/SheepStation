@@ -366,20 +366,38 @@ def generated_driver_refresh_status(
     return source_hash, target_hash, True
 
 
-def generated_driver_state(source: str | os.PathLike[str]) -> str:
-    """Classify the ATA driver as ``current``, ``stale`` or ``unmanaged``. Read-only.
+def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str | None]:
+    """Return (state, driver sha256 or None). Read-only.
 
-    ``stale`` means exactly what ``refresh-driver --if-needed`` would rewrite: a known
-    historical NewSheep clean-room payload (#58 measured one such disk: it attached as an
-    exchange disk and the guest never mounted it). ``unmanaged`` covers proprietary, locally modified,
-    unknown-identity and missing drivers; those are not ours to judge, so callers must
-    treat them exactly as they did before this check existed.
+    States:
+    - ``current``: this build's payload.
+    - ``stale``: exactly what ``refresh-driver --if-needed`` would rewrite, a known
+      historical NewSheep clean-room payload (#58; measured failures in docs/#70).
+    - ``unknown-generated``: the layout, checksum and clean-room provenance marker prove
+      SheepStation generated it, but the hash is neither current nor known-stale (a newer,
+      unreleased or forgotten build). Callers warn loudly but still attach it (#70 stage 2):
+      without a measured failure there is no basis to refuse.
+    - ``unmanaged``: proprietary, locally modified, checksum-invalid, non-generated layout or
+      missing drivers. Not ours to judge; callers treat them as before this check existed.
     """
+    source_path = Path(source).expanduser().resolve()
+    if not source_path.is_file():
+        raise MediaError(f"cannot read media '{source_path}'")
     try:
-        _source_hash, _target_hash, changed = generated_driver_refresh_status(source)
-    except DriverNotManaged:
-        return "unmanaged"
-    return "stale" if changed else "current"
+        _idx, _offset, _size, loaded = _generated_driver_location(source_path)
+    except MediaError:
+        return "unmanaged", None
+    source_hash = hashlib.sha256(loaded).hexdigest()
+    if source_hash == hashlib.sha256(ata_driver.padded_driver_image()).hexdigest():
+        return "current", source_hash
+    if source_hash in REFRESHABLE_DRIVER_SHA256:
+        return "stale", source_hash
+    return "unknown-generated", source_hash
+
+
+def generated_driver_state(source: str | os.PathLike[str]) -> str:
+    """The state half of :func:`generated_driver_identity`."""
+    return generated_driver_identity(source)[0]
 
 
 def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:

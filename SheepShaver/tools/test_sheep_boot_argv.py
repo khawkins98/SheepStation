@@ -33,7 +33,7 @@ import ata_driver
 from sheeplib import preflight
 from sheeplib.profiles import ResolvedProfile
 from test_sheep_media import (atapi_image, bare_hfs, bare_hfs_data, data_volume_image,
-                              stale_driver_disk)
+                              foreign_driver_disk, stale_driver_disk)
 from test_sheep_runs import hermetic_path
 
 TOOLS = Path(__file__).resolve().parent
@@ -730,14 +730,74 @@ class BootArgvCase(unittest.TestCase):
         self.assertIn('"role": "exchange"', err.getvalue())
         self.assertNotIn("running:", out.getvalue())
 
-    def test_exchange_disk_with_unmanaged_driver_still_attaches(self):
-        # Unknown identities are not ours to judge: the #58 check must not widen to them.
-        payload, _old_hash = stale_driver_disk()
+    def warnings(self, text):
+        return [json.loads(line[len(sheep_cli.DRIVER_WARNING_MARKER):])
+                for line in text.splitlines()
+                if line.startswith(sheep_cli.DRIVER_WARNING_MARKER)]
+
+    def test_unknown_generated_driver_attaches_with_one_tagged_warning(self):
+        # #70 stage 2: SheepStation provenance but an unrecognised identity is loud, not
+        # refused; the check must not widen the refusal to it.
+        payload, old_hash = stale_driver_disk()
         exchange = self.root / "unknown-driver-exchange.dsk"
         exchange.write_bytes(payload)
-        resolved, info = sheep_cli.exchange_path(str(exchange))
+        err = StringIO()
+        with redirect_stderr(err):
+            resolved, info = sheep_cli.exchange_path(str(exchange))
+            sheep_cli.exchange_path(str(exchange))  # validators run twice per launch
         self.assertEqual(resolved, exchange.resolve())
         self.assertTrue(info.exchange_ready)
+        self.assertEqual(self.warnings(err.getvalue()), [{
+            "code": "unknown-generated-ata-driver", "role": "exchange",
+            "path": str(exchange.resolve()), "sha256": old_hash}])
+        self.assertNotIn(sheep_cli.STALE_DRIVER_MARKER, err.getvalue())
+
+    def test_apple_or_third_party_driver_attaches_silently(self):
+        exchange = self.root / "foreign-exchange.dsk"
+        exchange.write_bytes(foreign_driver_disk(name="NewSheep Exchange"))
+        current = self.root / "current-exchange.dsk"
+        current.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="NewSheep Exchange"), ata_driver.driver_image(), writable=True))
+        err = StringIO()
+        with redirect_stderr(err):
+            for disk in (exchange, current):
+                sheep_cli.exchange_path(str(disk))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_manual_ata_image_warns_but_never_refuses(self):
+        # The e2e graft path (--env NS_M18_ATA_IMAGE) bypasses system_path(); it is judged
+        # here warn-only until #70 migrates the stale test assets.
+        from sheeplib import profiles as sheep_profiles
+        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        disk = self.root / "graft.dsk"
+        disk.write_bytes(payload)
+        foreign = self.root / "foreign.dsk"
+        foreign.write_bytes(foreign_driver_disk())
+        native = sheep_profiles.resolve_profile("newworld-native-product-v0228")
+        classic = sheep_profiles.resolve_profile("newclassic-product-v0228")
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({old_hash}))
+        cases = (
+            ("stale", disk, native, True, "stale-ata-driver"),
+            ("unknown", disk, native, False, "unknown-generated-ata-driver"),
+            ("hle-skips", disk, classic, True, None),
+            ("foreign", foreign, native, True, None),
+        )
+        for label, path, prof, patched, code in cases:
+            with self.subTest(label):
+                sheep_cli._WARNED.clear()
+                err = StringIO()
+                with redirect_stderr(err), (known if patched else mock.patch.dict({})):
+                    info = sheep_cli.validate_manual_ata_override(
+                        [f"NS_M18_ATA_IMAGE={path}"], prof)
+                self.assertTrue(info.ata_ready)
+                found = self.warnings(err.getvalue())
+                self.assertEqual([w["code"] for w in found], [code] if code else [])
+                if code == "stale-ata-driver":
+                    self.assertEqual(found[0]["role"], "manual-ata")
+                    self.assertIn("refresh-driver", found[0]["recovery"])
+                    self.assertIn("#70", err.getvalue())
+        self.assertEqual(disk.read_bytes(), payload)
 
     def test_stale_exchange_disk_fails_preflight_before_launch(self):
         payload, old_hash = stale_driver_disk()
@@ -782,7 +842,14 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(facts["driver_state"], "stale")
         self.assertIn("STALE", text)
         self.assertIn(sheep_cli.stale_driver_recovery_command(stale.resolve()), text)
-        self.assertEqual(json.loads(inspect(stale, True))["driver_state"], "unmanaged")
+        unknown = json.loads(inspect(stale, True))
+        self.assertEqual((unknown["driver_state"], unknown["driver_sha256"]),
+                         ("unknown-generated", old_hash))
+        self.assertIn(old_hash, inspect(stale, False))
+        foreign = self.root / "foreign.dsk"
+        foreign.write_bytes(foreign_driver_disk())
+        facts = json.loads(inspect(foreign, True))
+        self.assertEqual((facts["driver_state"], facts["driver_sha256"]), ("unmanaged", None))
         self.assertIsNone(json.loads(inspect(bare, True))["driver_state"])
         self.assertEqual(stale.read_bytes(), payload)
 

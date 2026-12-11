@@ -1549,18 +1549,54 @@ def refuse_stale_generated_driver(role: str, path: Path) -> None:
     Never refreshes here: this tool holds no ownership lock on launch disks, so an in-place
     rewrite could replace an image another guest has open, and SheepStation's launch-time
     migration deliberately leaves native-separate media alone. Only that exact "changed"
-    set is refused; unmanaged and unknown-identity drivers keep attaching as before.
+    set is refused. An unknown SheepStation-generated identity attaches with a loud tagged
+    warning (#70 stage 2); unmanaged (Apple, third-party, non-generated) drivers stay silent.
     """
     try:
-        driver_state = media_mod.generated_driver_state(path)
+        driver_state, driver_sha256 = media_mod.generated_driver_identity(path)
     except media_mod.MediaError as exc:
         raise ValueError(f"cannot check the {_ROLE_NOUN[role]}'s ATA driver: {exc}") from exc
     if driver_state == "stale":
         raise StaleDriverRefusal(role, path)
+    if driver_state == "unknown-generated":
+        warn_unknown_generated_driver(role, path, driver_sha256)
 
 
 _ROLE_NOUN = {"exchange": "exchange disk", "system": "system disk",
-              "import-source": "import source"}
+              "import-source": "import source", "manual-ata": "NS_M18_ATA_IMAGE disk"}
+
+# Stable stderr tag for non-blocking findings, the counterpart of STALE_DRIVER_MARKER:
+# programs match the prefix and parse the JSON, never the prose line before it.
+DRIVER_WARNING_MARKER = "sheep-warning: "
+
+# One warning per (code, role, path) per process: validators run more than once per
+# launch (preflight, then the command builder), and a repeated line reads as two disks.
+_WARNED: set[tuple[str, str, str]] = set()
+
+
+def _emit_driver_warning(code: str, role: str, path: Path, prose: str,
+                         **facts: str) -> None:
+    key = (code, role, str(path))
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    print(f"sheep: warning: {prose}", file=sys.stderr)
+    print(DRIVER_WARNING_MARKER + json.dumps(
+        {"code": code, "role": role, "path": str(path), **facts}, sort_keys=True),
+        file=sys.stderr)
+
+
+def warn_unknown_generated_driver(role: str, path: Path, driver_sha256: str | None) -> None:
+    # No recovery command: refresh-driver deliberately refuses unknown identities, and
+    # without a measured failure there is nothing to claim beyond "not recognised".
+    _emit_driver_warning(
+        "unknown-generated-ata-driver", role, path,
+        f"{_ROLE_NOUN[role]} carries a SheepStation-generated ATA driver this build does not "
+        f"recognise (sha256 {driver_sha256}): {path}\n"
+        "  It is neither the current driver nor a known older one, so it attaches unchanged.\n"
+        "  If the guest does not see this disk, suspect this driver first and report its "
+        "sha256 (#70).",
+        sha256=driver_sha256 or "")
 
 
 def _sheep_invocation() -> str:
@@ -1576,15 +1612,18 @@ def stale_driver_recovery_command(path: Path) -> str:
             f"-o {shlex.quote(str(output))}")
 
 
+# Claims stay within what was measured, all with driver identity bdc8c141... on
+# newworld-native-product-v0228: an exchange disk never mounted (#58), and a system disk
+# stopped at the blinking ? (2026-12-11; see the system_path comment). The other refreshable
+# identities are treated the same but are unmeasured; every message says so.
+_STALE_MEASURED = ("one such driver kept an exchange disk from mounting (#58) and a system "
+                   "disk from booting (blinking ?, measured 2026-12-11 on "
+                   "newworld-native-product-v0228); other old driver versions are treated "
+                   "the same way but were not measured")
+
+
 def stale_driver_message(role: str, path: Path) -> str:
-    # Claims stay within what was measured, all with driver identity bdc8c141... on
-    # newworld-native-product-v0228: an exchange disk never mounted (#58), and a system disk
-    # stopped at the blinking ? (2026-12-11; see the system_path comment). The other
-    # refreshable identities are refused by the same rule but are unmeasured; say so.
-    measured = ("one such driver kept an exchange disk from mounting (#58) and a system disk "
-                "from booting (blinking ?, measured 2026-12-11 on "
-                "newworld-native-product-v0228); other old driver versions are refused by "
-                "the same rule but were not measured")
+    measured = _STALE_MEASURED
     if role == "exchange":
         why = measured
         then = "then pass the copy as --exchange"
@@ -1680,7 +1719,7 @@ def effective_env_value(profile: profiles_mod.ResolvedProfile,
 
 
 def validate_manual_ata_override(
-        env_tokens: list[str] | None) -> media_mod.MediaInfo | None:
+        env_tokens: list[str] | None, prof=None) -> media_mod.MediaInfo | None:
     """Reject media whose on-disk driver class cannot run on the ATA transport.
 
     ``--media`` is the normal compatibility adapter and deliberately accepts bare HFS
@@ -1710,6 +1749,29 @@ def validate_manual_ata_override(
             "Apple_Driver_ATA partition. Use --media IMAGE for a transient one-volume "
             "ATA wrapper, or rebuild an installer+target disk with `sheep media graft`; "
             "use ss-slot-boot.sh directly only to reproduce the unsupported raw layout")
+    # #58/#70: this explicit-profile path (e2e sessions graft their own media and pass it
+    # here, sse2e/session.py) bypasses system_path(), so judge the driver here too, but
+    # WARN-ONLY, stale included. Refusing would break the workload lanes that graft the stale
+    # bench-ata asset until #70 stage 3 migrates the test assets; tighten it to a refusal
+    # then. ss-slot-boot.sh --setenv stays a deliberate unchecked research path, covered by
+    # #70's device-seam overlay. Skipped where the profile never loads the on-disk driver.
+    if prof is None or profile_loads_disk_ata_driver(prof, env_tokens):
+        try:
+            driver_state, driver_sha256 = media_mod.generated_driver_identity(info.path)
+        except media_mod.MediaError:
+            driver_state, driver_sha256 = "unmanaged", None
+        if driver_state == "stale":
+            _emit_driver_warning(
+                "stale-ata-driver", "manual-ata", info.path,
+                f"{_ROLE_NOUN['manual-ata']} carries a stale SheepStation-generated ATA "
+                f"driver: {info.path}\n  {_STALE_MEASURED}.\n"
+                "  This low-level path warns instead of refusing until #70 migrates the "
+                "stale test assets. Refresh a copy (the original is left untouched):\n"
+                f"    {stale_driver_recovery_command(info.path)}",
+                sha256=driver_sha256 or "",
+                recovery=stale_driver_recovery_command(info.path))
+        elif driver_state == "unknown-generated":
+            warn_unknown_generated_driver("manual-ata", info.path, driver_sha256)
     return info
 
 
@@ -1892,7 +1954,7 @@ def cmd_boot(args: argparse.Namespace) -> int:
         print("sheep: --media and --system are mutually exclusive", file=sys.stderr)
         return 2
     try:
-        validate_manual_ata_override(args.env)
+        validate_manual_ata_override(args.env, prof)
     except ValueError as exc:
         print(f"sheep: unsafe ATA override: {exc}", file=sys.stderr)
         return 2
@@ -2506,7 +2568,8 @@ def cmd_runs(args: argparse.Namespace) -> int:
 
 # ───────────────────────────────────────────────────────────────────────── media
 
-def _print_media(info: media_mod.MediaInfo, driver_state: str | None = None) -> None:
+def _print_media(info: media_mod.MediaInfo, driver_state: str | None = None,
+                 driver_sha256: str | None = None) -> None:
     print(f"kind             {info.kind}")
     print(f"source           {info.path}")
     print(f"size             {info.size} bytes")
@@ -2520,6 +2583,8 @@ def _print_media(info: media_mod.MediaInfo, driver_state: str | None = None) -> 
     print(f"ATA driver       {'yes' if info.ata_ready else 'no'}")
     if driver_state is not None:
         print(f"driver identity  {_DRIVER_STATE_TEXT[driver_state]}")
+    if driver_sha256 is not None:
+        print(f"driver sha256    {driver_sha256}")
     print(f"profile-ready    {'yes' if info.profile_ready else 'no — sheep will normalize it'}")
     if driver_state == "stale":
         print(f"recovery         {stale_driver_recovery_command(info.path)}")
@@ -2529,26 +2594,26 @@ _DRIVER_STATE_TEXT = {
     "current": "current SheepStation-generated driver",
     "stale": ("STALE SheepStation-generated driver -- refused by --exchange and --system "
               "(#58: an exchange disk with it did not mount)"),
-    # Also covers a NewSheep-provenance driver whose identity is not in the known set:
-    # "not SheepStation-generated" would be false for those.
-    "unmanaged": "not a known SheepStation-generated driver (left as is)",
+    "unknown-generated": ("UNKNOWN SheepStation-generated driver -- neither current nor a "
+                          "known older version; attaches with a warning (#70)"),
+    "unmanaged": "not SheepStation-generated (left as is)",
 }
 
 
-def media_driver_state(info: media_mod.MediaInfo) -> str | None:
-    """Read-only driver identity for `media inspect`; None when there is no ATA driver.
+def media_driver_identity(info: media_mod.MediaInfo) -> tuple[str | None, str | None]:
+    """Read-only (driver state, sha256) for `media inspect`; (None, None) without a driver.
 
     #58: `inspect` used to say only "ATA driver yes", so a disk that `--exchange` attached
     but the guest never mounted looked healthy. Media without Apple_Driver_ATA has nothing
-    to classify. Unknown driver layouts are already DriverNotManaged ("unmanaged"); the
-    MediaError fallback only covers the file vanishing or changing between the two reads.
+    to classify. Non-generated layouts are already "unmanaged"; the MediaError fallback
+    only covers the file vanishing or changing between the two reads.
     """
     if not info.has_ata_driver:
-        return None
+        return None, None
     try:
-        return media_mod.generated_driver_state(info.path)
+        return media_mod.generated_driver_identity(info.path)
     except media_mod.MediaError:
-        return "unmanaged"
+        return "unmanaged", None
 
 
 def cmd_media_inspect(args: argparse.Namespace) -> int:
@@ -2560,7 +2625,7 @@ def cmd_media_inspect(args: argparse.Namespace) -> int:
         else:
             print(f"sheep media inspect: {exc}", file=sys.stderr)
         return 2
-    driver_state = media_driver_state(info)
+    driver_state, driver_sha256 = media_driver_identity(info)
     if args.json:
         print(json.dumps({
             "path": str(info.path),
@@ -2576,9 +2641,12 @@ def cmd_media_inspect(args: argparse.Namespace) -> int:
             "ata_ready": info.ata_ready,
             # null without an ATA driver; else "current", "stale" or "unmanaged" (#58).
             "driver_state": driver_state,
+            # sha256 of a SheepStation-generated driver's loaded extent (the identity #70's
+            # ledger records); null for unmanaged drivers and media without one.
+            "driver_sha256": driver_sha256,
         }))
     else:
-        _print_media(info, driver_state)
+        _print_media(info, driver_state, driver_sha256)
     return 0
 
 
