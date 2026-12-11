@@ -18,6 +18,9 @@ What each case pins:
 - wait failures: input_func and output_func treat failed/aborted sem_wait as
   no command (retrying only transient interrupts and exiting on other errors).
 - close fd 0: XSERDPort::close() closes descriptor 0 once and resets fd to -1.
+- parity: XSERDPort::configure() puts PARENB/PARODD in c_cflag (where termios
+  reads them), not c_oflag, for odd, even and no parity (nerdistmonk
+  basilisk68k f33c6a9b99).
 - pty / pty reap: open_pty releases the parent's slave fd (and clears pid on
   fork failure), and a failed open after open_pty reaps a forked child without
   hanging even when it ignores SIGHUP/SIGTERM.
@@ -274,6 +277,38 @@ int main(){
 '''
 
 
+CONFIGURE = 'bool XSERDPort::configure(uint16 config)'
+
+# configure() runs against the real <termios.h> so PARENB/PARODD/INPCK carry
+# their host bit values; only tcsetattr is swapped (the fd is fake).
+PARITY_PREFIX = r'''
+#include <termios.h>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#define D(x)
+using uint16=uint16_t;using uint32=uint32_t;
+static int set_calls;
+static int fake_tcsetattr(int,int,const termios*){set_calls++;return 0;}
+struct XSERDPort{enum {serial,parallel,pty,midi} protocol=serial;int fd=3;termios mode{};bool configure(uint16);};
+'''
+PARITY_MAIN = r'''
+int main(){
+ const uint16 base=stop10|data8|baud9600;
+ XSERDPort p;
+ assert(p.configure(base|oddParity));
+ assert((p.mode.c_cflag&(PARENB|PARODD))==(PARENB|PARODD));assert(p.mode.c_iflag&INPCK);
+ assert((p.mode.c_oflag&(PARENB|PARODD))==0);  // nothing leaks into output flags
+ assert(p.configure(base|evenParity));
+ assert((p.mode.c_cflag&PARENB)&&!(p.mode.c_cflag&PARODD));assert(p.mode.c_oflag==0);
+ assert(p.configure(base|noParity));
+ assert(!(p.mode.c_cflag&(PARENB|PARODD)));assert(!(p.mode.c_iflag&INPCK));assert(p.mode.c_oflag==0);
+ assert(set_calls==3);
+ puts("configure parity: PARENB/PARODD land in c_cflag for odd, even and none");
+}
+'''
+
+
 class SerialUnixOpenTest(unittest.TestCase):
     def build(self, td, name, text, extra=()):
         src, exe = Path(td) / (name + '.cpp'), Path(td) / name
@@ -282,6 +317,25 @@ class SerialUnixOpenTest(unittest.TestCase):
                                capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stderr)
         return exe
+
+    def test_configure_sets_parity_in_control_flags(self):
+        code = function(SOURCE.read_text(), CONFIGURE).replace(
+            'tcsetattr(fd, TCSANOW, &mode)', 'fake_tcsetattr(fd, TCSANOW, &mode)')
+        defs = (SRC_DIR.parents[1] / 'shared' / 'include' / 'serial_defs.h').read_text()
+        prefix = PARITY_PREFIX + defs + '\n'
+        with tempfile.TemporaryDirectory() as td:
+            run = subprocess.run([str(self.build(td, 'parity', prefix + code + PARITY_MAIN))],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, 'actual XSERDPort::configure failed:\n' + run.stderr)
+            mutants = {
+                'odd parity in c_oflag': code.replace('mode.c_cflag |= PARODD;', 'mode.c_oflag |= PARODD;'),
+                'parity enable dropped': code.replace('mode.c_cflag |= PARENB;', '(void)0;'),
+                'no-parity leaves PARENB': code.replace('mode.c_cflag &= ~PARENB;', '(void)0;'),
+            }
+            for name, body in mutants.items():
+                self.assertNotEqual(body, code, name)
+                exe = self.build(td, 'mutant', prefix + body + PARITY_MAIN)
+                self.assertNotEqual(subprocess.run([str(exe)], capture_output=True, timeout=30).returncode, 0, name)
 
     def test_model_open_failures(self):
         code = replace_all(function(SOURCE.read_text(), OPEN),
