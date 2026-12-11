@@ -95,6 +95,8 @@ pub struct SnapshotManifest {
     pub rom_digest_sha256: String,
     pub rom_version: String,
     pub machine_form_factor: String,
+    #[serde(default)]
+    pub pvr: u32,
     pub ram_size_bytes: u64,
     pub ram_page_size: u64,
     pub ram_offset: u64,
@@ -279,9 +281,39 @@ pub fn parse_manifest_json(raw: &str) -> Result<SnapshotManifest, String> {
 }
 
 pub fn load_manifest(bundle_dir: &Path) -> Result<SnapshotManifest, String> {
+    use std::io::Read;
+    const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
     let manifest_path = bundle_dir.join(MANIFEST_FILENAME);
-    let raw = fs::read_to_string(&manifest_path)
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&manifest_path)
         .map_err(|e| format!("Could not read {}: {}", manifest_path.display(), e))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Could not stat {}: {}", manifest_path.display(), e))?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "Snapshot manifest '{}' is invalid or exceeds {} bytes.",
+            manifest_path.display(),
+            MAX_MANIFEST_BYTES
+        ));
+    }
+    let mut raw = String::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Could not read {}: {}", manifest_path.display(), e))?;
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "Snapshot manifest '{}' exceeds maximum size.",
+            manifest_path.display()
+        ));
+    }
     parse_manifest_json(&raw)
 }
 
@@ -487,7 +519,14 @@ fn is_cow_fallback_errno(err: &io::Error) -> bool {
 }
 
 fn copy_file_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
-    let mut reader = fs::File::open(src)?;
+    let mut src_opts = OpenOptions::new();
+    src_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        src_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut reader = src_opts.open(src)?;
     let mut writer = OpenOptions::new().write(true).create_new(true).open(dst)?;
     if let Err(err) = io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all()) {
         drop(writer);
@@ -522,9 +561,9 @@ fn clone_file_cow_with(
             dst.display()
         ));
     };
-    if !parent.is_dir() {
+    if !fs::symlink_metadata(parent).map(|m| m.is_dir()).unwrap_or(false) {
         return Err(format!(
-            "Destination parent '{}' does not exist.",
+            "Destination parent '{}' is missing or is not a real directory.",
             parent.display()
         ));
     }
@@ -690,23 +729,35 @@ pub fn delete_snapshot(snapshots_root: &Path, snapshot_id: &str) -> Result<(), S
 }
 
 /// Resolves which bundle-local active disk path a cloned snapshot disk role maps to.
-/// Returns `None` if no matching target exists inside `mac_dir`.
+/// Returns `None` if no explicit matching target exists inside `mac_dir`.
 pub fn resolve_active_disk_target(
     mac_dir: &Path,
     primary_disk: Option<&str>,
     secondary_disk: Option<&str>,
+    disk_paths: &[String],
     role: &str,
-    total_writable_overlays: usize,
 ) -> Option<PathBuf> {
-    let candidate = match role.to_ascii_lowercase().as_str() {
+    let lower = role.to_ascii_lowercase();
+    let candidate = match lower.as_str() {
         "hd0" | "ata0" | "ata_primary" | "ata_master" | "system" | "disk0" | "primary" => {
             primary_disk
         }
         "hd1" | "ata1" | "ata_slave" | "ata_secondary" | "exchange" | "disk1" | "secondary" => {
             secondary_disk
         }
-        _ if total_writable_overlays == 1 => primary_disk,
-        _ => None,
+        _ => {
+            if let Some(idx_str) = lower
+                .strip_prefix("hle_disk_")
+                .or_else(|| lower.strip_prefix("disk"))
+            {
+                idx_str
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| disk_paths.get(idx).map(String::as_str))
+            } else {
+                None
+            }
+        }
     }?;
     let target = PathBuf::from(candidate);
     if !path_stays_inside_dir(&target, mac_dir) {
@@ -751,8 +802,8 @@ impl RestoredDiskSwapGuard {
         overlays: Vec<(String, PathBuf)>,
         primary_disk: Option<&str>,
         secondary_disk: Option<&str>,
+        disk_paths: &[String],
     ) -> Result<Self, String> {
-        let total = overlays.len();
         let mut guard = Self {
             overlays_dir,
             swapped: Vec::new(),
@@ -765,11 +816,14 @@ impl RestoredDiskSwapGuard {
                 mac_dir,
                 primary_disk,
                 secondary_disk,
+                disk_paths,
                 &role,
-                total,
             ) else {
                 guard.unswapped_overlays.push(overlay_path);
-                continue;
+                return Err(format!(
+                    "Snapshot disk role '{}' does not map to any managed disk in this Mac.",
+                    role
+                ));
             };
             if used_targets.contains(&target) {
                 guard.unswapped_overlays.push(overlay_path);
@@ -884,6 +938,7 @@ mod tests {
             rom_digest_sha256: hex64('a'),
             rom_version: "v02.28".to_string(),
             machine_form_factor: "desktop".to_string(),
+            pvr: 0x000c_0000,
             ram_size_bytes: 256 * 1024 * 1024,
             ram_page_size: 16384,
             ram_offset: 0,
@@ -1157,10 +1212,27 @@ mod tests {
                 vec![("hd0".to_string(), overlay)],
                 Some(active.to_str().unwrap()),
                 None,
+                &[],
             )
             .unwrap();
             assert_eq!(fs::read(&active).unwrap(), b"restored-from-snap");
         }
+        assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+
+        // Unknown/unmapped writable roles must fail closed and leave active disk untouched.
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let unknown_overlay = overlays_dir.join("inst-bad-usb.img");
+        fs::write(&unknown_overlay, b"wrong-disk").unwrap();
+        assert!(RestoredDiskSwapGuard::apply(
+            mac_dir,
+            overlays_dir.clone(),
+            "inst-bad",
+            vec![("usb_msd0".to_string(), unknown_overlay)],
+            Some(active.to_str().unwrap()),
+            None,
+            &[],
+        )
+        .is_err());
         assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
 
         // Committing keeps the restored disk and cleans up rollback backups.
@@ -1174,6 +1246,7 @@ mod tests {
             vec![("hd0".to_string(), overlay2)],
             Some(active.to_str().unwrap()),
             None,
+            &[],
         )
         .unwrap();
         guard.commit();

@@ -138,6 +138,7 @@ struct SnapshotManifest {
 	std::string rom_digest_sha256;
 	std::string rom_version;
 	std::string machine_form_factor; // "laptop" or "desktop"
+	uint32_t pvr;
 	uint64_t ram_size_bytes;
 	uint64_t ram_page_size;
 	uint64_t ram_offset;
@@ -155,6 +156,7 @@ struct SnapshotManifest {
 	SnapshotManifest()
 		: format_version(kFormatVersion),
 		  created_unix_ms(0),
+		  pvr(0),
 		  ram_size_bytes(0),
 		  ram_page_size(0),
 		  ram_offset(0) {}
@@ -169,11 +171,20 @@ struct RuntimeCompatExpectation {
 	std::string rom_digest_sha256;
 	std::string rom_version;
 	std::string machine_form_factor;
+	uint32_t pvr; // Optional; if non-zero, requires exact PVR match (e.g. G3 vs G4).
 	uint64_t ram_size_bytes;
+	uint64_t ram_offset;
+	bool check_ram_offset;
 	uint64_t host_page_size; // Optional; if non-zero, requires alignment.
+	std::string network_mode; // Optional; if non-empty, requires exact network.mode match.
 	std::vector<DiskDescriptor> disks;
 
-	RuntimeCompatExpectation() : ram_size_bytes(0), host_page_size(0) {}
+	RuntimeCompatExpectation()
+		: pvr(0),
+		  ram_size_bytes(0),
+		  ram_offset(0),
+		  check_ram_offset(false),
+		  host_page_size(0) {}
 };
 
 // ---------------------------------------------------------------------------

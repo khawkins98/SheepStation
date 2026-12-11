@@ -11,6 +11,7 @@ of_ci_context *native_wire_create(bool exact_v0228, const TrampOfciFlatRam &);
 bool native_wire_bind(of_ci_context *);
 bool native_wire_failed();
 bool native_wire_context_active();
+bool native_wire_restore_active_bank();
 // Same-PID Restart reset (#3360): CPU unwound/stopped, before device rebind.
 // Drains and unbinds BankCheckpoint while it is still last on MMIOBus, tears
 // down the per-generation OF context/bridge, and reopens DurableFlash to

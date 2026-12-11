@@ -174,6 +174,29 @@ bool native_wire_bind(of_ci_context *ctx) {
     if(!enabled) {ns_ofci_shim_bind(ctx,of_ci_callback);return true;}
     return (ctx==context && ns_ofci_shim_bind_legacy_nvram(ctx,&ram,callback)) || refuse("shim bind");
 }
+bool native_wire_restore_active_bank() try {
+    if(!enabled) return true;
+    if(bad || tramp_ofci_legacy_nvram_failed()) {
+        return refuse("snapshot restore on failed native wire");
+    }
+    if(!owner_admitted) {
+        if(owner.open(options)!=Error::ok) return refuse("launch owner admission on restore");
+        owner_admitted=true;
+    }
+    if(owner.borrow()->phase()==DurableFlash::Phase::firmware) {
+        if(owner.borrow()->seal_firmware()!=Error::ok) return refuse("firmware seal on restore");
+    }
+    if(!checkpoint && backing && backing_size && page_size) {
+        checkpoint.reset(new BankCheckpoint(*owner.borrow()));
+        if(!checkpoint->start()) return refuse("checkpoint start on restore");
+        if(!checkpoint->bind_wave1(backing,backing_size,page_size)) {
+            return refuse("checkpoint backing bind on restore");
+        }
+        published.store(checkpoint.get(),std::memory_order_release);
+        handed=true;
+    }
+    return true;
+} catch(...) {return refuse("native wire restore exception");}
 bool native_wire_reset_for_restart() try {
     if(!enabled) return true;
     if(bad || !owner_admitted || tramp_ofci_legacy_nvram_failed()) {

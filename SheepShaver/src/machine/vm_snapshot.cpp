@@ -320,7 +320,7 @@ bool FsyncDirectoryContentsAndDir(const std::string &dir_path,
 	}
 	::closedir(d);
 
-	int dfd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int dfd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (dfd < 0) {
 		SetError(error_out, "open dir(" + dir_path + ") failed: " + ErrnoString(errno));
 		return false;
@@ -1654,6 +1654,8 @@ std::string ComputeCanonicalSnapshotDigest(const SnapshotManifest &m)
 	h.UpdateLengthPrefixedString(ToLowerAscii(m.rom_digest_sha256));
 	h.UpdateLengthPrefixedString(m.rom_version);
 	h.UpdateLengthPrefixedString(m.machine_form_factor);
+	if (m.pvr != 0u)
+		h.UpdateU32LE(m.pvr);
 	h.UpdateU64LE(m.ram_size_bytes);
 	h.UpdateU64LE(m.ram_page_size);
 	h.UpdateU64LE(m.ram_offset);
@@ -1763,6 +1765,8 @@ bool SerializeManifestJson(const SnapshotManifest &m,
 	os << "  \"rom_digest_sha256\": " << JsonEscapeString(ToLowerAscii(m.rom_digest_sha256)) << ",\n";
 	os << "  \"rom_version\": " << JsonEscapeString(m.rom_version) << ",\n";
 	os << "  \"machine_form_factor\": " << JsonEscapeString(m.machine_form_factor) << ",\n";
+	if (m.pvr != 0u)
+		os << "  \"pvr\": " << m.pvr << ",\n";
 	os << "  \"ram_size_bytes\": " << m.ram_size_bytes << ",\n";
 	os << "  \"ram_page_size\": " << m.ram_page_size << ",\n";
 	os << "  \"ram_offset\": " << m.ram_offset << ",\n";
@@ -1852,6 +1856,8 @@ bool ParseManifestJson(const std::string &json,
 	    !RequireUint64(root, "ram_page_size", &m.ram_page_size, error_out) ||
 	    !RequireUint64(root, "ram_offset", &m.ram_offset, error_out) ||
 	    !RequireString(root, "snapshot_digest", &m.snapshot_digest, error_out))
+		return false;
+	if (GetField(root, "pvr") != nullptr && !RequireUint32(root, "pvr", &m.pvr, error_out))
 		return false;
 
 	m.rom_digest_sha256 = ToLowerAscii(m.rom_digest_sha256);
@@ -2015,10 +2021,32 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 		                    expected.machine_form_factor + "'");
 		return false;
 	}
+	if (expected.pvr != 0u && manifest.pvr != 0u && manifest.pvr != expected.pvr) {
+		SetError(error_out, "CPU PVR mismatch: snapshot=" +
+		                    std::to_string(manifest.pvr) + " runtime=" +
+		                    std::to_string(expected.pvr));
+		return false;
+	}
+	if (expected.pvr != 0u && manifest.pvr == 0u) {
+		SetError(error_out, "snapshot manifest missing required CPU pvr");
+		return false;
+	}
 	if (manifest.ram_size_bytes != expected.ram_size_bytes) {
 		SetError(error_out, "ram_size_bytes mismatch: snapshot=" +
 		                    std::to_string(manifest.ram_size_bytes) + " runtime=" +
 		                    std::to_string(expected.ram_size_bytes));
+		return false;
+	}
+	if (expected.check_ram_offset && manifest.ram_offset != expected.ram_offset) {
+		SetError(error_out, "ram_offset mismatch: snapshot=" +
+		                    std::to_string(manifest.ram_offset) + " runtime=" +
+		                    std::to_string(expected.ram_offset));
+		return false;
+	}
+	if (!expected.network_mode.empty() && manifest.network.mode != expected.network_mode) {
+		SetError(error_out, "network.mode mismatch: snapshot='" +
+		                    manifest.network.mode + "' runtime='" +
+		                    expected.network_mode + "'");
 		return false;
 	}
 	if (!IsPowerOfTwo(manifest.ram_page_size) ||
@@ -2166,18 +2194,19 @@ bool VmSnapshotPublishAtomic(const std::string &staging_dir,
 	}
 
 	const std::string parent = ParentDir(final_dir);
-	int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (pfd < 0) {
-		SetError(error_out, "open parent dir(" + parent + ") failed: " + ErrnoString(errno));
-		return false;
-	}
-	if (FsyncRetry(pfd) != 0) {
-		int e = errno;
+		std::fprintf(stderr,
+		             "[SNAPSHOT-PUBLISH] WARNING: open parent dir(%s) after rename failed: %s\n",
+		             parent.c_str(), ErrnoString(errno).c_str());
+	} else {
+		if (FsyncRetry(pfd) != 0) {
+			std::fprintf(stderr,
+			             "[SNAPSHOT-PUBLISH] WARNING: fsync parent dir(%s) after rename failed: %s\n",
+			             parent.c_str(), ErrnoString(errno).c_str());
+		}
 		::close(pfd);
-		SetError(error_out, "fsync parent dir(" + parent + ") failed: " + ErrnoString(e));
-		return false;
 	}
-	::close(pfd);
 	return true;
 }
 
@@ -2446,6 +2475,9 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 					abort_staging();
 					return false;
 				}
+				// Golden bundled disk artifacts must remain immutable on disk; clone
+				// overlays make their own writable copies before booting.
+				(void)::chmod(dst_path.c_str(), 0444);
 				if (!Sha256File(dst_path, &d.sha256, &d.size_bytes, error_out)) {
 					abort_staging();
 					return false;
@@ -2523,6 +2555,22 @@ bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
 	}
 	if (m.ram_layout.nvram.size_bytes != kNvramBytes) {
 		SetError(error_out, "manifest nvram.size_bytes must be 8192");
+		return false;
+	}
+
+	if (m.ram_layout.ram.filename != kRamFilename ||
+	    m.ram_layout.emu_lowmem.filename != kEmuLowmemFilename ||
+	    m.ram_layout.nvram.filename != kNvramFilename ||
+	    m.ram_layout.state.filename != kStateFilename) {
+		SetError(error_out, "manifest ram_layout contains non-canonical region filename");
+		return false;
+	}
+	if (m.ram_layout.vram.size_bytes > 0 && m.ram_layout.vram.filename != kVramFilename) {
+		SetError(error_out, "manifest vram.filename must be vram.bin when vram.size_bytes > 0");
+		return false;
+	}
+	if (m.ram_layout.vram.size_bytes == 0 && !m.ram_layout.vram.filename.empty()) {
+		SetError(error_out, "manifest vram.filename must be empty when vram.size_bytes == 0");
 		return false;
 	}
 

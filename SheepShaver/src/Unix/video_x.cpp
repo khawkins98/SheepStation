@@ -2245,6 +2245,11 @@ int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)
 	return paramErr;
 }
 
+bool VideoSwitchToCurrentModeForSnapshot(void)
+{
+	return false;
+}
+
 
 /*
  *  Set color palette

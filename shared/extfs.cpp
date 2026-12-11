@@ -866,6 +866,173 @@ bool ss_extfs_has_open_handles(void)
 	return g_ss_extfs_open_handles.load(std::memory_order_acquire) > 0;
 }
 
+static inline void extfs_put_u32(uint8 *p, size_t *pos, uint32 v)
+{
+	p[(*pos)++] = (uint8)(v & 0xffu);
+	p[(*pos)++] = (uint8)((v >> 8) & 0xffu);
+	p[(*pos)++] = (uint8)((v >> 16) & 0xffu);
+	p[(*pos)++] = (uint8)((v >> 24) & 0xffu);
+}
+
+static inline void extfs_put_u64(uint8 *p, size_t *pos, uint64 v)
+{
+	extfs_put_u32(p, pos, (uint32)(v & 0xffffffffu));
+	extfs_put_u32(p, pos, (uint32)(v >> 32));
+}
+
+static inline bool extfs_get_u32(const uint8 *p, size_t len, size_t *pos, uint32 *out)
+{
+	if (*pos + 4u > len)
+		return false;
+	*out = (uint32)p[*pos] | ((uint32)p[*pos + 1u] << 8) |
+	       ((uint32)p[*pos + 2u] << 16) | ((uint32)p[*pos + 3u] << 24);
+	*pos += 4u;
+	return true;
+}
+
+static inline bool extfs_get_u64(const uint8 *p, size_t len, size_t *pos, uint64 *out)
+{
+	uint32 lo = 0, hi = 0;
+	if (!extfs_get_u32(p, len, pos, &lo) || !extfs_get_u32(p, len, pos, &hi))
+		return false;
+	*out = (uint64)lo | ((uint64)hi << 32);
+	return true;
+}
+
+bool ss_extfs_save_cnids(uint8 *buf, size_t cap, size_t *out_len)
+{
+	uint32 count = 0;
+	FSItem *start = (first_fs_item && first_fs_item->next) ? first_fs_item->next->next : NULL;
+	for (FSItem *p = start; p != NULL; p = p->next)
+		++count;
+
+	size_t need = 20u; // version(4) + fs_data(4) + drive_number(4) + next_cnid(4) + count(4)
+	for (FSItem *p = start; p != NULL; p = p->next) {
+		const uint32 name_len = p->name ? (uint32)strlen(p->name) : 0u;
+		need += 4u + 4u + 8u + 4u + 4u + name_len + 32u;
+	}
+	if (out_len)
+		*out_len = need;
+	if (!buf || need > cap)
+		return false;
+
+	size_t pos = 0;
+	extfs_put_u32(buf, &pos, 1u);
+	extfs_put_u32(buf, &pos, fs_data);
+	extfs_put_u32(buf, &pos, (uint32)drive_number);
+	extfs_put_u32(buf, &pos, next_cnid);
+	extfs_put_u32(buf, &pos, count);
+	for (FSItem *p = start; p != NULL; p = p->next) {
+		const uint32 name_len = p->name ? (uint32)strlen(p->name) : 0u;
+		extfs_put_u32(buf, &pos, p->id);
+		extfs_put_u32(buf, &pos, p->parent_id);
+		extfs_put_u64(buf, &pos, (uint64)(int64)p->mtime);
+		extfs_put_u32(buf, &pos, (uint32)p->cache_dircount);
+		extfs_put_u32(buf, &pos, name_len);
+		if (name_len > 0) {
+			memcpy(buf + pos, p->name, name_len);
+			pos += name_len;
+		}
+		memcpy(buf + pos, p->guest_name, 32u);
+		pos += 32u;
+	}
+	return pos == need;
+}
+
+bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
+{
+	if (!buf || len < 20u)
+		return false;
+	size_t pos = 0;
+	uint32 ver = 0, fs_data_v = 0, drv_v = 0, next_v = 0, count = 0;
+	if (!extfs_get_u32(buf, len, &pos, &ver) || ver != 1u ||
+	    !extfs_get_u32(buf, len, &pos, &fs_data_v) ||
+	    !extfs_get_u32(buf, len, &pos, &drv_v) ||
+	    !extfs_get_u32(buf, len, &pos, &next_v) ||
+	    !extfs_get_u32(buf, len, &pos, &count) ||
+	    count > 65536u) {
+		return false;
+	}
+
+	if (!first_fs_item || !first_fs_item->next) {
+		// ExtFS disabled at runtime; only validate stream EOF cleanly.
+		for (uint32 i = 0; i < count; ++i) {
+			uint32 id_v = 0, pid_v = 0, dc_v = 0, nlen = 0;
+			uint64 mt_v = 0;
+			if (!extfs_get_u32(buf, len, &pos, &id_v) ||
+			    !extfs_get_u32(buf, len, &pos, &pid_v) ||
+			    !extfs_get_u64(buf, len, &pos, &mt_v) ||
+			    !extfs_get_u32(buf, len, &pos, &dc_v) ||
+			    !extfs_get_u32(buf, len, &pos, &nlen) ||
+			    nlen > 4096u ||
+			    pos + nlen + 32u > len) {
+				return false;
+			}
+			pos += nlen + 32u;
+		}
+		return pos == len && count == 0u;
+	}
+
+	// Clear any existing dynamic nodes beyond ROOT_ID before rebuilding.
+	FSItem *root_item = first_fs_item->next;
+	FSItem *old = root_item->next;
+	while (old != NULL) {
+		FSItem *next = old->next;
+		delete[] old->name;
+		delete old;
+		old = next;
+	}
+	root_item->next = NULL;
+	last_fs_item = root_item;
+
+	for (uint32 i = 0; i < count; ++i) {
+		uint32 id_v = 0, pid_v = 0, dc_v = 0, nlen = 0;
+		uint64 mt_v = 0;
+		if (!extfs_get_u32(buf, len, &pos, &id_v) ||
+		    !extfs_get_u32(buf, len, &pos, &pid_v) ||
+		    !extfs_get_u64(buf, len, &pos, &mt_v) ||
+		    !extfs_get_u32(buf, len, &pos, &dc_v) ||
+		    !extfs_get_u32(buf, len, &pos, &nlen) ||
+		    nlen > 4096u ||
+		    pos + nlen + 32u > len) {
+			return false;
+		}
+		const char *name_ptr = reinterpret_cast<const char *>(buf + pos);
+		pos += nlen;
+		// Reject path traversal components inside ExtFS CNID entries.
+		if (memchr(name_ptr, '/', nlen) != NULL ||
+		    (nlen == 2u && name_ptr[0] == '.' && name_ptr[1] == '.') ||
+		    (nlen == 1u && name_ptr[0] == '.'))
+			return false;
+
+		FSItem *parent = find_fsitem_by_id(pid_v);
+		if (!parent)
+			return false;
+		FSItem *node = new FSItem;
+		node->next = NULL;
+		node->id = id_v;
+		node->parent_id = pid_v;
+		node->parent = parent;
+		node->name = new char[nlen + 1u];
+		memcpy(node->name, name_ptr, nlen);
+		node->name[nlen] = 0;
+		memcpy(node->guest_name, buf + pos, 32u);
+		node->guest_name[31] = 0;
+		pos += 32u;
+		node->mtime = (time_t)(int64)mt_v;
+		node->cache_dircount = (int)dc_v;
+		last_fs_item->next = node;
+		last_fs_item = node;
+	}
+	if (pos != len)
+		return false;
+
+	fs_data = fs_data_v;
+	drive_number = (int)drv_v;
+	next_cnid = next_v;
+	return true;
+}
+
 void ExtFSResetForRestart(void)
 {
 	ss_extfs_reset_open_handles();

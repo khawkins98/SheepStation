@@ -266,6 +266,7 @@ public:
 	void ResetRuntimeForRestart();
 	void BindRuntime();
 	bool StartRuntime();
+	bool ResumeRestoredRuntime();
 	void StopRuntime();
 
 	bool OpenAtaBackend(const char *path);

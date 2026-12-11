@@ -22008,6 +22008,12 @@ void init_emul_ppc(void)
 			const uint32 kmem_base = (sub_kdp_base - pgdesc_size) & ~0xFFFF;
 			static NewWorldPersistentMapping restore_pgdesc = {};
 			ensure_newworld_mapping(&restore_pgdesc, kmem_base, sub_kdp_base - kmem_base, "page-descriptor");
+			extern uint32 g_ss_restore_kmem_base;
+			extern uint32 g_ss_restore_shmem_base;
+			extern uint32 g_ss_restore_htab_base;
+			g_ss_restore_kmem_base = kmem_base;
+			g_ss_restore_shmem_base = shmem_base;
+			g_ss_restore_htab_base = htab_base;
 
 			if (MachineFrontierGate("NS_NW_SC_SURFACE"))
 				g_exc_entry_table.syscall_entry = NW_SYSCALL_ENTRY_DEFAULT;
@@ -24712,4 +24718,166 @@ extern "C" bool ss_vm_shadow_load(const uint8_t *buf, size_t len)
 	if (!ss_snapshot_vm_shadow_decode(buf, len, &snap))
 		return false;
 	return ss_vm_shadow_restore_struct(&snap);
+}
+
+uint32 g_ss_restore_kmem_base = 0;
+uint32 g_ss_restore_shmem_base = 0;
+uint32 g_ss_restore_htab_base = 0;
+
+extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	// Version 1 layout:
+	//   u32 version(1)
+	//   u32 flags (bits for per-boot latches & coherent state)
+	//   u32 nw_live_kdp
+	//   u32 nk_ext_vector_live
+	//   u32 kdp_inforec_live_kdp
+	//   u32 irp_redirect_live_irp
+	//   u32 edp_redirect_live_edp
+	//   u32 processor_info_addr
+	static const size_t kBytes = 32u;
+	if (out_len)
+		*out_len = kBytes;
+	if (!buf || cap < kBytes)
+		return false;
+
+	uint32 flags = 0u;
+	if (ns_coherent_vmon_active) flags |= (1u << 0);
+	if (g_nw_ecb_republish_done) flags |= (1u << 1);
+	if (g_nw_hwinfo_publish_done) flags |= (1u << 2);
+	if (g_nw_dtbase_done) flags |= (1u << 3);
+	if (g_nw_uit_done) flags |= (1u << 4);
+	if (g_nw_native_driver_bridge_published) flags |= (1u << 5);
+	if (g_ns_lowmem_alias_done) flags |= (1u << 6);
+	if (g_ns_irp_alias_done) flags |= (1u << 7);
+	if (g_ns_legacy_inforecord_not_applicable) flags |= (1u << 8);
+	if (g_ns_processor_info_not_applicable) flags |= (1u << 9);
+	if (g_ns_lowmem_zero_latched) flags |= (1u << 10);
+	if (ns_m18_legacy_inforecord_aliased) flags |= (1u << 11);
+	if (g_ns_processor_info_published) flags |= (1u << 12);
+	if (ns_m18_sysinfo_published) flags |= (1u << 13);
+
+	size_t pos = 0;
+	ss_snap_put_u32(buf, &pos, 1u);
+	ss_snap_put_u32(buf, &pos, flags);
+	ss_snap_put_u32(buf, &pos, g_nw_live_kdp);
+	ss_snap_put_u32(buf, &pos, g_nk_ext_vector_live);
+	ss_snap_put_u32(buf, &pos, ns_kdp_inforec_alias_live_kdp);
+	ss_snap_put_u32(buf, &pos, ns_irp_redirect_live_irp);
+	ss_snap_put_u32(buf, &pos, ns_edp_redirect_live_edp);
+	ss_snap_put_u32(buf, &pos, g_ns_trampoline_processor_info);
+	return pos == kBytes;
+}
+
+extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
+
+extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
+{
+	if (!buf || len != 32u)
+		return false;
+	size_t pos = 0;
+	uint32 ver = 0, flags = 0, live_kdp = 0, ext_vec = 0;
+	uint32 kdp_inforec_kdp = 0, irp_live = 0, edp_live = 0, proc_info = 0;
+	if (!ss_snap_get_u32(buf, len, &pos, &ver) || ver != 1u ||
+	    !ss_snap_get_u32(buf, len, &pos, &flags) ||
+	    !ss_snap_get_u32(buf, len, &pos, &live_kdp) ||
+	    !ss_snap_get_u32(buf, len, &pos, &ext_vec) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kdp_inforec_kdp) ||
+	    !ss_snap_get_u32(buf, len, &pos, &irp_live) ||
+	    !ss_snap_get_u32(buf, len, &pos, &edp_live) ||
+	    !ss_snap_get_u32(buf, len, &pos, &proc_info)) {
+		return false;
+	}
+
+	g_nw_live_kdp = live_kdp;
+	g_nk_ext_vector_live = ext_vec;
+	ns_coherent_vmon_active = (flags & (1u << 0)) != 0;
+	g_nw_ecb_republish_done = (flags & (1u << 1)) != 0;
+	g_nw_hwinfo_publish_done = (flags & (1u << 2)) != 0;
+	g_nw_dtbase_done = (flags & (1u << 3)) != 0;
+	g_nw_uit_done = (flags & (1u << 4)) != 0;
+	g_nw_native_driver_bridge_published = (flags & (1u << 5)) != 0;
+	g_ns_lowmem_alias_done = (flags & (1u << 6)) != 0;
+	g_ns_irp_alias_done = (flags & (1u << 7)) != 0;
+	g_ns_legacy_inforecord_not_applicable = (flags & (1u << 8)) != 0;
+	g_ns_processor_info_not_applicable = (flags & (1u << 9)) != 0;
+	g_ns_lowmem_zero_latched = (flags & (1u << 10)) != 0;
+	ns_m18_legacy_inforecord_aliased = (flags & (1u << 11)) != 0;
+	g_ns_processor_info_published = (flags & (1u << 12)) != 0;
+	ns_m18_sysinfo_published = (flags & (1u << 13)) != 0;
+	g_ns_trampoline_processor_info = proc_info;
+
+	if (MachineProfileIsNewWorld() && ppc_cpu) {
+		// 1. Re-notify non-identity DBAT host VM aliases (DBAT0L..DBAT3U -> SPR 536..543;
+		//    send lower before upper per pair so s_bat[batl] is ready when upper fires)
+		for (int p = 0; p < 4; ++p) {
+			ns_m18_bat_arena_notify_bat(537u + (uint32)(2 * p), ppc_cpu->bat_reg(8 + 2 * p + 1));
+			ns_m18_bat_arena_notify_bat(536u + (uint32)(2 * p), ppc_cpu->bat_reg(8 + 2 * p));
+		}
+
+		// 2. Propagate restore-phase kernel regions (sub-KDP, HTAB, pgdesc) into NATMEM_EMU
+		if (ns_m18_natmem_emu_base) {
+			if (g_ss_restore_kmem_base && g_ss_restore_shmem_base > g_ss_restore_kmem_base)
+				ns_m18_natmem_emu_topup(g_ss_restore_kmem_base, g_ss_restore_shmem_base);
+			if (g_ss_restore_htab_base)
+				ns_m18_natmem_emu_topup(g_ss_restore_htab_base, g_ss_restore_htab_base + 0x10000u);
+		}
+
+		// 3. Re-establish DTBASE-APERTURE (0x64000000 <- 0x01000000 in NATMEM & NATMEM_EMU)
+		if (MachineFrontierGate("NS_M18_DTBASE_PROPAGATE")) {
+			const uint32 tree_logical = 0x01000000u;
+			const uint32 dtb_phys = 0x64000000u;
+			const uint32 dtb_size = MachineEnvFlag("NS_M18_DT_MIRROR_FULL") ? 0x00080000u : 0x00040000u;
+#if defined(__APPLE__)
+			mach_vm_address_t src = (mach_vm_address_t)(uintptr_t)Mac2HostAddr(tree_logical);
+			{
+				mach_vm_address_t dst = (mach_vm_address_t)(uintptr_t)Mac2HostAddr(dtb_phys);
+				vm_prot_t cur = 0, mx = 0;
+				(void)mach_vm_remap(mach_task_self(), &dst, dtb_size, 0,
+				                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+				                    src, FALSE, &cur, &mx, VM_INHERIT_NONE);
+			}
+			if (ns_m18_natmem_emu_base) {
+				mach_vm_address_t dst = (mach_vm_address_t)(ns_m18_natmem_emu_base + dtb_phys);
+				vm_prot_t cur = 0, mx = 0;
+				(void)mach_vm_remap(mach_task_self(), &dst, dtb_size, 0,
+				                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+				                    src, FALSE, &cur, &mx, VM_INHERIT_NONE);
+			}
+#endif
+		}
+
+		// 4. Re-arm lowmem alias, IRP redirect/alias, KDP InfoRecord alias, and EDP one-page redirect
+		if ((flags & (1u << 6)) != 0) {
+			g_ns_lowmem_alias_done = false;
+			ns_m18_lowmem_alias(true);
+		}
+		if (((flags & (1u << 7)) != 0 || irp_live != 0) && ns_m18_irp_alias_enabled()) {
+			g_ns_irp_alias_done = false;
+			ns_irp_redirect_live_irp = 0;
+			ns_irp_redirect_note_reset();
+			ns_m18_irp_alias(ppc_cpu->sdr1_reg());
+		}
+		ns_kdp_inforec_alias_live_kdp = kdp_inforec_kdp;
+		if (edp_live != 0) {
+			if (ns_wp3_edp_one_page())
+				ns_edp_redirect_arm_stage6();
+			uint8 *live_host = (uint8 *)(VMBaseDiff + (uintptr)edp_live);
+			uint8 *forge_host = Mac2HostAddr(0x68fff000u);
+			uint8 *forge_emu_host = ns_m18_natmem_emu_base
+			    ? (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + 0x68fff000u)
+			    : NULL;
+			ns_edp_redirect_activate(edp_live, (uint64_t)VMBaseDiff, live_host, forge_host,
+			                         forge_emu_host, ns_m18_vm_shadow_active_flag != 0);
+		}
+
+		ns_xlate_edp_route_changed();
+		if (ns_xlate_armed)
+			ns_xlate_flush("snapshot-restore");
+		ppc_cpu->invalidate_cache();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ppc_jit_aarch64_flush();
+#endif
+	}
+	return true;
 }

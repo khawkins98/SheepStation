@@ -426,10 +426,9 @@ impl RpcClient {
         output_dir: &str,
         clock_policy_mode: i32,
     ) -> Result<SaveSnapshotReply, String> {
-        // Snapshot save writes RAM, device state, CoW disk copies, and SHA-256 digests,
-        // so extend the read timeout well beyond the 2 s default to avoid abandoning a
-        // reply mid-frame on the supervisor's persistent socket.
-        self.with_read_timeout(Duration::from_secs(60), |client| {
+        // Snapshot save writes RAM, device state, CoW disk copies (or multi-GB byte-copy
+        // fallback), and SHA-256 digests, so extend the read timeout well beyond 2 s.
+        self.with_read_timeout(Duration::from_secs(300), |client| {
             client.write_i32(RPC_MESSAGE_START)?;
             client.write_i32(METHOD_SAVE_SNAPSHOT)?;
             client.write_i32(RPC_TYPE_STRING)?;

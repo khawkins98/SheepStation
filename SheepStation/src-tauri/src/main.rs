@@ -1152,6 +1152,7 @@ struct RunningVm {
     event_thread: Option<std::thread::JoinHandle<()>>,
     thumbnail_thread: Option<std::thread::JoinHandle<()>>,
     printer_watcher: Option<printer::VmWatcherGuard>,
+    pending_restore_swap_guard: Option<snapshots::RestoredDiskSwapGuard>,
 }
 
 impl Drop for RunningVm {
@@ -1420,6 +1421,7 @@ struct AppState {
     host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
     /// Per-VM foreground focus gate and live flags for in-guest SheepStation Settings (Issue #35).
     guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
+    snapshot_ops_in_flight: Mutex<HashSet<String>>,
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -5669,7 +5671,12 @@ fn spawn_vm(
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
         let emulator = find_emulator_binary()?;
-        refresh_legacy_generated_driver(&profile, &sheep)?;
+        let restoring_snapshot = env_vars
+            .as_ref()
+            .is_some_and(|m| m.contains_key("NS_RESTORE_SNAPSHOT"));
+        if !restoring_snapshot {
+            refresh_legacy_generated_driver(&profile, &sheep)?;
+        }
         vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
         if let Some((binding, _)) = &rom_selection {
             let path = vm_dir.join("prefs");
@@ -6245,6 +6252,7 @@ fn spawn_vm(
         event_thread,
         thumbnail_thread,
         printer_watcher,
+        pending_restore_swap_guard: None,
     })
 }
 
@@ -7316,6 +7324,9 @@ fn ensure_rpc(running: &mut HashMap<String, RunningVm>, id: &str) -> Result<(), 
     let vm_dir = vm::vm_dir_for(id);
     match rpc_client::RpcClient::connect_from_vm(&vm_dir) {
         Ok(client) => {
+            if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                guard.commit();
+            }
             vm.rpc = Some(client);
             Ok(())
         }
@@ -9294,10 +9305,44 @@ fn build_restore_snapshot_env(
     Ok(env)
 }
 
-fn save_vm_snapshot_impl(
+struct SnapshotOpGuard<'a> {
+    state: &'a AppState,
+    id: String,
+}
+
+impl<'a> SnapshotOpGuard<'a> {
+    fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
+        let mut ops = state
+            .snapshot_ops_in_flight
+            .lock()
+            .map_err(|_| "Snapshot operation lock unavailable".to_string())?;
+        if !ops.insert(id.to_string()) {
+            return Err("Another snapshot operation is already in progress for this Mac".to_string());
+        }
+        Ok(Self {
+            state,
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for SnapshotOpGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut ops) = self.state.snapshot_ops_in_flight.lock() {
+            ops.remove(&self.id);
+        }
+    }
+}
+
+fn sanitize_snapshot_error(err: String) -> String {
+    err.replace("VM ", "Mac ").replace(" VM", " Mac")
+}
+
+fn save_vm_snapshot_impl_with_flags(
     id: &str,
     name: Option<String>,
     resync_rtc: Option<bool>,
+    keep_quiesced: bool,
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
@@ -9315,11 +9360,16 @@ fn save_vm_snapshot_impl(
     let snapshot_id = snapshots::allocate_snapshot_id(&root, trimmed_name.as_deref())?;
     let output_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
     let output_dir_str = output_dir.to_string_lossy().to_string();
-    let clock_policy_mode = if resync_rtc.unwrap_or(false) { 1 } else { 0 };
+    let mut clock_policy_mode = if resync_rtc.unwrap_or(false) { 1i32 } else { 0i32 };
+    if keep_quiesced {
+        clock_policy_mode |= 2i32;
+    }
 
     let reply = match with_borrowed_rpc(state, id, |client| {
         client.save_snapshot(&output_dir_str, clock_policy_mode)
-    })? {
+    })
+    .map_err(sanitize_snapshot_error)?
+    {
         Some(reply) => reply,
         None => return Err("That Mac is not running".to_string()),
     };
@@ -9349,7 +9399,8 @@ fn save_vm_snapshot(
     state: State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
-    save_vm_snapshot_impl(&id, name, resync_rtc, &state, &app)
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    save_vm_snapshot_impl_with_flags(&id, name, resync_rtc, false, &state, &app)
 }
 
 #[tauri::command]
@@ -9358,10 +9409,16 @@ fn suspend_vm_to_disk(
     state: State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
-    let summary = save_vm_snapshot_impl(&id, Some("Suspended".to_string()), Some(false), &state, &app)?;
-    // Stop the running emulator only after the snapshot is atomically published on disk.
-    // Terminate immediately (SIGTERM via wrapper) rather than requesting a guest Shut Down
-    // so Mac OS does not continue mutating the active disk after the snapshot point.
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
+    let summary = save_vm_snapshot_impl_with_flags(
+        &id,
+        Some("Suspended".to_string()),
+        Some(false),
+        true,
+        &state,
+        &app,
+    )?;
     if let Err(stop_err) = force_stop_vm_for_state(&id, &state) {
         let still_running = state
             .running
@@ -9369,11 +9426,30 @@ fn suspend_vm_to_disk(
             .map(|r| r.contains_key(&id))
             .unwrap_or(false);
         if still_running {
-            return Err(format!(
+            return Err(sanitize_snapshot_error(format!(
                 "Snapshot '{}' was saved, but stopping this Mac failed: {}",
                 summary.id, stop_err
+            )));
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (still_present, reaped_threads) = {
+            let mut running = state.running.lock().map_err(|e| e.to_string())?;
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            (running.contains_key(&id), threads)
+        };
+        join_reaped_threads(reaped_threads);
+        if !still_present {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Snapshot '{}' was saved, but this Mac did not stop within 10 seconds",
+                summary.id
             ));
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(summary)
 }
@@ -9395,6 +9471,7 @@ fn restore_vm_snapshot(
     state: State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
         return Err(rejection);
@@ -9433,6 +9510,7 @@ fn restore_vm_snapshot(
                 overlays,
                 primary_disk,
                 secondary_disk,
+                &profile.disk_paths,
             )?)
         }
     } else {
@@ -9443,7 +9521,7 @@ fn restore_vm_snapshot(
         vm::retry_native_target_boot(&id)?;
     }
 
-    let rv = match spawn_vm(
+    let mut rv = match spawn_vm(
         &id,
         Some(restore_env),
         &state.inspector,
@@ -9454,19 +9532,49 @@ fn restore_vm_snapshot(
         Ok(rv) => rv,
         Err(detail) => {
             drop(swap_guard);
-            return Err(detail);
+            return Err(sanitize_snapshot_error(detail));
         }
     };
 
-    if let Some(guard) = swap_guard {
-        guard.commit();
-    }
+    let has_swap_guard = swap_guard.is_some();
+    rv.pending_restore_swap_guard = swap_guard;
     if rv.console_transport == vm::ConsoleTransport::Sdl3 {
         if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
             *focused = Some(id.clone());
         }
     }
-    running.insert(id, rv);
+    running.insert(id.clone(), rv);
+    drop(running);
+
+    if has_swap_guard {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            let (outcome, reaped_threads) = {
+                let mut running = state.running.lock().map_err(|e| e.to_string())?;
+                let (_, threads) =
+                    refresh_running_vms_collecting(&mut running, &state.inspector);
+                if !running.contains_key(&id) {
+                    (Some(Err("Snapshot restore failed during Mac startup".to_string())), threads)
+                } else if ensure_rpc(&mut running, &id).is_ok() {
+                    (Some(Ok(())), threads)
+                } else if std::time::Instant::now() >= deadline {
+                    if let Some(vm) = running.get_mut(&id) {
+                        if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                            guard.commit();
+                        }
+                    }
+                    (Some(Ok(())), threads)
+                } else {
+                    (None, threads)
+                }
+            };
+            join_reaped_threads(reaped_threads);
+            if let Some(res) = outcome {
+                return res;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     Ok(())
 }
 
@@ -9474,8 +9582,10 @@ fn restore_vm_snapshot(
 fn delete_vm_snapshot(
     id: String,
     snapshot_id: String,
+    state: State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
     let _profile = vm::get_profile(&id)?;
     let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
     snapshots::delete_snapshot(&root, &snapshot_id)?;
@@ -11744,6 +11854,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -11794,6 +11905,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             },
         );
         assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
@@ -13596,6 +13708,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -13637,6 +13750,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             }
         };
 
@@ -14193,6 +14307,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         for id in [nw_id, nc_id] {
@@ -14255,6 +14370,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             },
         );
         let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -14696,6 +14812,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         let stop_child = |id: &str| {
@@ -15754,6 +15871,7 @@ fn main() {
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -16495,6 +16613,7 @@ mod tests {
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             });
 
             assert_eq!(
@@ -16530,6 +16649,7 @@ mod tests {
                     event_thread: None,
                     thumbnail_thread: None,
                     printer_watcher: None,
+                    pending_restore_swap_guard: None,
                 },
             );
 

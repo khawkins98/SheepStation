@@ -34,6 +34,9 @@
 #include "cpu_mmu_snapshot.h"
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
+#include "nvram_native_wire.h"
+
+extern uint32 PVR;
 
 #include <errno.h>
 #include <fcntl.h>
@@ -190,7 +193,7 @@ static bool ReadWholeFile(const std::string &path, std::vector<uint8_t> *out, st
 	if (!out)
 		return false;
 	out->clear();
-	int fd = open(path.c_str(), O_RDONLY);
+	int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0) {
 		if (err)
 			*err = "cannot open " + path + ": " + strerror(errno);
@@ -620,7 +623,7 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *err)
 {
 	ByteWriter bw;
-	bw.WriteU32LE(1u); // version
+	bw.WriteU32LE(2u); // version 2: adds Video NDRV, Ether DLPI, ExtFS CNIDs, and S1a 16K tail
 
 	// Video state
 	bw.WriteU32LE((uint32_t)(int32_t)cur_mode);
@@ -683,25 +686,76 @@ static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *e
 
 	// Lowmem mode (legacy split vs coherent/unified) + S1a low-memory alias state
 	const bool emu_coherent = g_host.emu_lowmem_is_coherent ? g_host.emu_lowmem_is_coherent() : true;
-	const bool emu_split = !emu_coherent && (g_host.emu_lowmem_base && g_host.emu_lowmem_base() != 0);
+	const uint64_t emu_base_u = g_host.emu_lowmem_base ? g_host.emu_lowmem_base() : 0;
+	const bool emu_split = !emu_coherent && (emu_base_u != 0);
 	const bool s1_armed = g_host.s1_low_armed ? g_host.s1_low_armed() : false;
 	bw.WriteU8(emu_split ? 1u : 0u);
 	bw.WriteU8(s1_armed ? 1u : 0u);
 
+	// Video NDRV TVector/import state
+	uint8_t vid_ndrv[256];
+	size_t vid_ndrv_len = 0;
+	if (!VideoSaveNdrvSnapshotState(vid_ndrv, sizeof(vid_ndrv), &vid_ndrv_len)) {
+		if (err) *err = "VideoSaveNdrvSnapshotState failed";
+		return false;
+	}
+	bw.WriteU32LE((uint32_t)vid_ndrv_len);
+	if (vid_ndrv_len > 0)
+		bw.WriteBytes(vid_ndrv, vid_ndrv_len);
+
+	// Ether DLPI TVector/stream state
+	uint8_t eth_dlpi[512];
+	size_t eth_dlpi_len = 0;
+	if (!EtherSaveSnapshotState(eth_dlpi, sizeof(eth_dlpi), &eth_dlpi_len)) {
+		if (err) *err = "EtherSaveSnapshotState failed";
+		return false;
+	}
+	bw.WriteU32LE((uint32_t)eth_dlpi_len);
+	if (eth_dlpi_len > 0)
+		bw.WriteBytes(eth_dlpi, eth_dlpi_len);
+
+	// ExtFS dynamic CNID tree
+	std::vector<uint8_t> extfs_buf(64u * 1024u);
+	size_t extfs_len = 0;
+	if (!ss_extfs_save_cnids(extfs_buf.data(), extfs_buf.size(), &extfs_len)) {
+		if (extfs_len > extfs_buf.size() && extfs_len <= 16u * 1024u * 1024u) {
+			extfs_buf.resize(extfs_len);
+			if (!ss_extfs_save_cnids(extfs_buf.data(), extfs_buf.size(), &extfs_len)) {
+				if (err) *err = "ss_extfs_save_cnids failed";
+				return false;
+			}
+		} else {
+			if (err) *err = "ss_extfs_save_cnids failed";
+			return false;
+		}
+	}
+	bw.WriteU32LE((uint32_t)extfs_len);
+	if (extfs_len > 0)
+		bw.WriteBytes(extfs_buf.data(), extfs_len);
+
+	// S1a 16 KiB displaced private tail [0x00bfc000..0x00c00000) in NATMEM_EMU
+	const uint32_t s1a_tail_bytes = (s1_armed && emu_base_u != 0) ? 0x4000u : 0u;
+	bw.WriteU32LE(s1a_tail_bytes);
+	if (s1a_tail_bytes > 0) {
+		const uint8_t *tail_src =
+		    reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(emu_base_u + 0x00bfc000ull));
+		bw.WriteBytes(tail_src, s1a_tail_bytes);
+	}
+
 	*out = bw.TakeBytes();
-	(void)err;
 	return true;
 }
 
 static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
                                      bool *s1_armed_out,
+                                     std::vector<uint8_t> *s1a_tail_out,
                                      const uint8_t *mac_override, std::string *err)
 {
 	ByteReader br(sec.payload);
 	uint32_t ver = 0;
 	uint32_t mode_u = 0, sbase = 0, dtype_u = 0;
 	uint8_t vact = 0, has_priv = 0;
-	if (!br.ReadU32LE(&ver) || ver != 1u ||
+	if (!br.ReadU32LE(&ver) || (ver != 1u && ver != 2u) ||
 	    !br.ReadU32LE(&mode_u) ||
 	    !br.ReadU32LE(&sbase) ||
 	    !br.ReadU8(&vact) ||
@@ -784,16 +838,70 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	    !br.ReadString(&ether_mode, 64) ||
 	    !br.ReadU8(&ether_opened) ||
 	    !br.ReadU8(&emu_split) ||
-	    !br.ReadU8(&s1_armed) ||
-	    !br.AtEnd()) {
+	    !br.ReadU8(&s1_armed)) {
 		if (err) *err = "malformed ether/lowmem tail in kHleDrivers";
 		return false;
 	}
 
-	// Commit video state
+	std::vector<uint8_t> vid_ndrv, eth_dlpi, extfs_blob, s1a_tail;
+	if (ver >= 2u) {
+		uint32_t vid_len = 0, eth_len = 0, ext_len = 0, s1a_len = 0;
+		if (!br.ReadU32LE(&vid_len) || vid_len > 65536u) {
+			if (err) *err = "malformed video NDRV length in kHleDrivers";
+			return false;
+		}
+		vid_ndrv.resize(vid_len);
+		if (vid_len > 0 && !br.ReadBytes(vid_ndrv.data(), vid_len)) {
+			if (err) *err = "truncated video NDRV payload in kHleDrivers";
+			return false;
+		}
+		if (!br.ReadU32LE(&eth_len) || eth_len > 65536u) {
+			if (err) *err = "malformed ether DLPI length in kHleDrivers";
+			return false;
+		}
+		eth_dlpi.resize(eth_len);
+		if (eth_len > 0 && !br.ReadBytes(eth_dlpi.data(), eth_len)) {
+			if (err) *err = "truncated ether DLPI payload in kHleDrivers";
+			return false;
+		}
+		if (!br.ReadU32LE(&ext_len) || ext_len > 16u * 1024u * 1024u) {
+			if (err) *err = "malformed extfs length in kHleDrivers";
+			return false;
+		}
+		extfs_blob.resize(ext_len);
+		if (ext_len > 0 && !br.ReadBytes(extfs_blob.data(), ext_len)) {
+			if (err) *err = "truncated extfs payload in kHleDrivers";
+			return false;
+		}
+		if (!br.ReadU32LE(&s1a_len) || (s1a_len != 0u && s1a_len != 0x4000u)) {
+			if (err) *err = "malformed S1a tail length in kHleDrivers";
+			return false;
+		}
+		s1a_tail.resize(s1a_len);
+		if (s1a_len > 0 && !br.ReadBytes(s1a_tail.data(), s1a_len)) {
+			if (err) *err = "truncated S1a tail payload in kHleDrivers";
+			return false;
+		}
+	}
+	if (!br.AtEnd()) {
+		if (err) *err = "trailing bytes in kHleDrivers";
+		return false;
+	}
+
+	if (ether_mode != NormalizedNetworkMode()) {
+		if (err) *err = "network mode mismatch in kHleDrivers";
+		return false;
+	}
+
+	// Commit video state and switch host display mode BEFORE caller writes vram.bin.
+	const int32_t old_mode = cur_mode;
 	const int32_t mode_i = (int32_t)mode_u;
-	if (mode_i >= 0 && mode_i < NS_VMODES_CAPACITY && VModes[mode_i].viType != DIS_INVALID)
+	if (mode_i >= 0 && mode_i < NS_VMODES_CAPACITY && VModes[mode_i].viType != DIS_INVALID) {
 		cur_mode = mode_i;
+		if (cur_mode != old_mode) {
+			(void)VideoSwitchToCurrentModeForSnapshot();
+		}
+	}
 	screen_base = sbase;
 	video_activated = (vact != 0);
 	display_type = (int32_t)dtype_u;
@@ -808,37 +916,48 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 		delete private_data;
 		private_data = nullptr;
 	}
+	if (!vid_ndrv.empty() && !VideoLoadNdrvSnapshotState(vid_ndrv.data(), vid_ndrv.size())) {
+		if (err) *err = "VideoLoadNdrvSnapshotState failed";
+		return false;
+	}
 	video_set_palette();
 	video_set_gamma(256);
-	if (cur_mode >= 0 && cur_mode < NS_VMODES_CAPACITY && VModes[cur_mode].viType != DIS_INVALID) {
-		video_set_dirty_area(0, 0, VModes[cur_mode].viXsize, VModes[cur_mode].viYsize);
-	}
 
-	// Commit audio state
-	AudioStatus.sample_rate = sr;
-	AudioStatus.sample_size = ss;
-	AudioStatus.channels = ch;
+	// Commit audio state (honoring nosound and avoiding redundant SDL reopens).
+	const bool nosound = PrefsFindBool("nosound");
 	AudioStatus.mixer = mixer;
 	AudioStatus.num_sources = (int32_t)nsrc_u;
 	audio_data = adata;
-	audio_open = (aopen != 0);
-	for (size_t i = 0; i < audio_sample_rates.size(); ++i) {
-		if (audio_sample_rates[i] == sr) {
-			audio_set_sample_rate((int)i);
-			break;
+	if (!nosound && aopen != 0) {
+		if (AudioStatus.sample_rate != sr) {
+			for (size_t i = 0; i < audio_sample_rates.size(); ++i) {
+				if (audio_sample_rates[i] == sr) {
+					audio_set_sample_rate((int)i);
+					break;
+				}
+			}
 		}
-	}
-	for (size_t i = 0; i < audio_sample_sizes.size(); ++i) {
-		if (audio_sample_sizes[i] == ss) {
-			audio_set_sample_size((int)i);
-			break;
+		if (AudioStatus.sample_size != ss) {
+			for (size_t i = 0; i < audio_sample_sizes.size(); ++i) {
+				if (audio_sample_sizes[i] == ss) {
+					audio_set_sample_size((int)i);
+					break;
+				}
+			}
 		}
-	}
-	for (size_t i = 0; i < audio_channel_counts.size(); ++i) {
-		if (audio_channel_counts[i] == ch) {
-			audio_set_channels((int)i);
-			break;
+		if (AudioStatus.channels != ch) {
+			for (size_t i = 0; i < audio_channel_counts.size(); ++i) {
+				if (audio_channel_counts[i] == ch) {
+					audio_set_channels((int)i);
+					break;
+				}
+			}
 		}
+	} else {
+		AudioStatus.sample_rate = sr;
+		AudioStatus.sample_size = ss;
+		AudioStatus.channels = ch;
+		audio_open = false;
 	}
 	audio_set_main_mute(mmute != 0);
 	audio_set_main_volume(mvol);
@@ -846,16 +965,30 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	audio_set_speaker_volume(svol);
 
 	// Commit ether state
+	if (!eth_dlpi.empty()) {
+		if (!EtherLoadSnapshotState(eth_dlpi.data(), eth_dlpi.size(), mac_override)) {
+			if (err) *err = "EtherLoadSnapshotState failed";
+			return false;
+		}
+	}
 	if (mac_override)
 		EtherSetMacAddress(mac_override);
 	else
 		EtherSetMacAddress(ether_mac);
 	ether_driver_opened = (ether_opened != 0);
 
+	// Commit ExtFS CNID table
+	if (!extfs_blob.empty() && !ss_extfs_load_cnids(extfs_blob.data(), extfs_blob.size())) {
+		if (err) *err = "ss_extfs_load_cnids failed";
+		return false;
+	}
+
 	if (emu_split_out)
 		*emu_split_out = (emu_split != 0);
 	if (s1_armed_out)
 		*s1_armed_out = (s1_armed != 0);
+	if (s1a_tail_out)
+		*s1a_tail_out = std::move(s1a_tail);
 	return true;
 }
 
@@ -925,12 +1058,14 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 
 	if (!output_dir || !output_dir[0])
 		return fail("empty output_dir");
-	if (clock_policy_mode != 0 && clock_policy_mode != 1)
-		return fail("invalid clock_policy_mode (expected 0=frozen or 1=resync_rtc)");
+	if ((clock_policy_mode & ~3) != 0)
+		return fail("invalid clock_policy_mode flags (bit0=resync_rtc, bit1=keep_quiesced)");
+	const bool resync_rtc = (clock_policy_mode & 1) != 0;
+	const bool keep_quiesced = (clock_policy_mode & 2) != 0;
 	if (!MachineProfileIsNewWorld())
-		return fail("VM snapshot requires NewWorld machine profile");
+		return fail("Mac snapshot requires a NewWorld machine profile");
 	if (!g_host_registered || !g_host.newworld_machine)
-		return fail("NewWorld machine runtime is not registered");
+		return fail("NewWorld Mac runtime is not registered");
 	if (!RAMBaseHost || RAMSize == 0)
 		return fail("guest RAM is not mapped");
 
@@ -1015,7 +1150,7 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("ss_snapshot_cpu_encode failed");
 	cpu_payload.resize(cpu_len);
 
-	// 3. Capture MMU + vm_shadow_map (length-prefixed pair)
+	// 3. Capture MMU + vm_shadow_map + Coherent/HEAVY glue apertures
 	size_t mmu_len = 0;
 	if (!ss_mmu_save(nullptr, 0, &mmu_len) || mmu_len == 0)
 		return fail("ss_mmu_save size query failed");
@@ -1030,11 +1165,18 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("ss_vm_shadow_save failed");
 	vmsh_raw.resize(vmsh_len);
 
+	uint8_t glue_ap_raw[64];
+	size_t glue_ap_len = 0;
+	if (!ss_snapshot_glue_apertures_save(glue_ap_raw, sizeof(glue_ap_raw), &glue_ap_len))
+		return fail("ss_snapshot_glue_apertures_save failed");
+
 	ByteWriter mmu_bw;
 	mmu_bw.WriteU32LE((uint32_t)mmu_raw.size());
 	mmu_bw.WriteBytes(mmu_raw.data(), mmu_raw.size());
 	mmu_bw.WriteU32LE((uint32_t)vmsh_raw.size());
 	mmu_bw.WriteBytes(vmsh_raw.data(), vmsh_raw.size());
+	mmu_bw.WriteU32LE((uint32_t)glue_ap_len);
+	mmu_bw.WriteBytes(glue_ap_raw, glue_ap_len);
 	std::vector<uint8_t> mmu_payload = mmu_bw.TakeBytes();
 
 	// 4. Capture PseudoKernel state (variable size: query length first)
@@ -1071,11 +1213,12 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	    : Sha256Hex(ROMBaseHost, ROM_SIZE);
 	m.rom_version = ActiveRomVersionString();
 	m.machine_form_factor = ActiveMachineFormFactor();
+	m.pvr = PVR;
 	m.ram_size_bytes = RAMSize;
 	m.ram_page_size = (uint64_t)getpagesize();
 	m.ram_offset = RAMBase;
 
-	m.clock_policy.mode = (clock_policy_mode == 1)
+	m.clock_policy.mode = resync_rtc
 	    ? ClockPolicyMode::kResyncRtc
 	    : ClockPolicyMode::kFrozen;
 	m.clock_policy.ticks_16a = ticks_16a;
@@ -1142,15 +1285,22 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	if (!VmSnapshotWriteBundle(output_dir, input, &written, &write_err))
 		return fail(write_err);
 
+	if (keep_quiesced && !preexec_mode) {
+		// Leave CPU parked via vm_sleep_set so the guest executes zero more
+		// instructions before suspend-to-disk terminates the emulator process.
+		sleep_acquired = false;
+	}
+
 	const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 	    std::chrono::steady_clock::now() - t0).count();
 	fprintf(stderr,
-	        "[SNAPSHOT-SAVE] status=ok path=%s digest=%s ram_mb=%u disks=%zu clock_policy=%s ms=%lld\n",
+	        "[SNAPSHOT-SAVE] status=ok path=%s digest=%s ram_mb=%u disks=%zu clock_policy=%s keep_quiesced=%d ms=%lld\n",
 	        output_dir,
 	        written.snapshot_digest.c_str(),
 	        (unsigned)(RAMSize / (1024u * 1024u)),
 	        written.disks.size(),
 	        ClockPolicyModeName(written.clock_policy.mode),
+	        keep_quiesced ? 1 : 0,
 	        (long long)elapsed_ms);
 	fflush(stderr);
 	WriteSaveOkJson(json_out, json_cap, output_dir, written.snapshot_uuid, written.snapshot_digest);
@@ -1312,7 +1462,7 @@ extern "C" bool ss_snapshot_map_ram(void *ram_base_host, size_t ram_size)
 	}
 
 	const std::string ram_path = JoinPath(g_cfg.restore_dir, kRamFilename);
-	int fd = open(ram_path.c_str(), O_RDONLY);
+	int fd = open(ram_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=cannot open %s: %s\n",
 		        ram_path.c_str(), strerror(errno));
@@ -1326,8 +1476,17 @@ extern "C" bool ss_snapshot_map_ram(void *ram_base_host, size_t ram_size)
 	                     ((ram_size % page_size) == 0);
 
 	if (g_cfg.ram_mmap_requested && aligned) {
+#if !EMULATED_PPC
+		void *mapped = mmap(ram_base_host, ram_size, PROT_READ | PROT_WRITE | PROT_EXEC,
+		                    MAP_PRIVATE | MAP_FIXED, fd, 0);
+		if (mapped == MAP_FAILED) {
+			mapped = mmap(ram_base_host, ram_size, PROT_READ | PROT_WRITE,
+			              MAP_PRIVATE | MAP_FIXED, fd, 0);
+		}
+#else
 		void *mapped = mmap(ram_base_host, ram_size, PROT_READ | PROT_WRITE,
 		                    MAP_PRIVATE | MAP_FIXED, fd, 0);
+#endif
 		close(fd);
 		if (mapped != ram_base_host) {
 			fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=mmap(MAP_PRIVATE|MAP_FIXED) of ram.bin failed: %s\n",
@@ -1362,7 +1521,7 @@ extern "C" bool ss_snapshot_repair_arena_after_map(void *ram_base_host, size_t r
 		return true;
 	}
 	const std::string ram_path = JoinPath(g_cfg.restore_dir, kRamFilename);
-	int fd = open(ram_path.c_str(), O_RDONLY);
+	int fd = open(ram_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=cannot reopen ram.bin for arena repair: %s\n",
 		        strerror(errno));
@@ -1400,8 +1559,12 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	    : Sha256Hex(ROMBaseHost, ROM_SIZE);
 	expected.rom_version = ActiveRomVersionString();
 	expected.machine_form_factor = ActiveMachineFormFactor();
+	expected.pvr = PVR;
 	expected.ram_size_bytes = RAMSize;
+	expected.ram_offset = RAMBase;
+	expected.check_ram_offset = true;
 	expected.host_page_size = (uint64_t)getpagesize();
+	expected.network_mode = NormalizedNetworkMode();
 
 	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks();
 	for (const auto &d : runtime_disks) {
@@ -1452,7 +1615,7 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 
 	std::string err;
 
-	// 1. Restore NVRAM (8192 bytes)
+	// 1. Restore NVRAM (8192 bytes) and native NVRAM wire ownership if armed
 	{
 		std::vector<uint8_t> nvram_bytes;
 		if (!ReadWholeFile(JoinPath(g_cfg.restore_dir, kNvramFilename), &nvram_bytes, &err) ||
@@ -1462,23 +1625,11 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		memcpy(XPRAM, nvram_bytes.data(), XPRAM_SIZE);
 		if (g_host.last_xpram && g_host.last_xpram_size == (size_t)XPRAM_SIZE)
 			memcpy(g_host.last_xpram, XPRAM, XPRAM_SIZE);
+		if (!ns_nvram::native_wire_restore_active_bank())
+			return fail_restore("native NVRAM wire restore failed");
 	}
 
-	// 2. Restore VRAM
-	{
-		std::vector<uint8_t> vram_bytes;
-		if (!ReadWholeFile(JoinPath(g_cfg.restore_dir, kVramFilename), &vram_bytes, &err))
-			return fail_restore("failed to load vram.bin: " + err);
-		uint8_t *vram_ptr = nullptr;
-		size_t vram_size = 0;
-		if (!ResolveActiveVramBuffer(&vram_ptr, &vram_size, nullptr))
-			return fail_restore("VRAM framebuffer not mapped for restore");
-		if (vram_bytes.size() > vram_size)
-			return fail_restore("vram.bin exceeds host framebuffer size");
-		memcpy(vram_ptr, vram_bytes.data(), vram_bytes.size());
-	}
-
-	// 3. Locate required TLV sections
+	// 2. Locate all required TLV sections & decode kClocks header
 	const TlvSection *cpu_sec = RequireSection(g_restore.sections, SectionId::kCpuPpc, &err);
 	const TlvSection *mmu_sec = RequireSection(g_restore.sections, SectionId::kMmuState, &err);
 	const TlvSection *pk_sec = RequireSection(g_restore.sections, SectionId::kNkPk, &err);
@@ -1488,14 +1639,18 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 	if (!cpu_sec || !mmu_sec || !pk_sec || !clocks_sec || !devices_sec || !hle_sec)
 		return fail_restore(err);
 
-	// 4. Peek kClocks header to obtain saved_guest_now_ns for device timers
 	DecodedClocksHeader clocks_hdr;
 	if (!PeekClocksHeader(*clocks_sec, &clocks_hdr, &err))
 		return fail_restore(err);
 
+	// 3. Phase-1 clock restore BEFORE devices so VirtClock/GuestClock counters match
+	//    saved_guest_now_ns when VIA/Cuda/PMU/EventScheduler compute deadlines.
+	if (!RestoreClocksFromSection(*clocks_sec, clocks_hdr, &err))
+		return fail_restore(err);
+
 	const uint8_t *mac_override_ptr = g_cfg.has_mac_override ? g_cfg.mac_override.data() : nullptr;
 
-	// 5. Restore NewWorld devices (+ GMAC/PCI/ATI)
+	// 4. Restore NewWorld devices (+ GMAC/PCI/ATI)
 	if (!RestoreDevicesSection(*devices_sec, clocks_hdr.saved_guest_now_ns, mac_override_ptr, &err))
 		return fail_restore(err);
 
@@ -1511,19 +1666,41 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		fflush(stderr);
 	}
 
-	// 6. Restore HLE drivers (video mode/CLUT/gamma, audio, ether)
+	// 5. Restore HLE drivers (switches SDL display mode BEFORE copying vram.bin)
 	bool emu_split = false;
 	bool s1_armed = false;
-	if (!RestoreHleDriversSection(*hle_sec, &emu_split, &s1_armed, mac_override_ptr, &err))
+	std::vector<uint8_t> s1a_tail;
+	if (!RestoreHleDriversSection(*hle_sec, &emu_split, &s1_armed, &s1a_tail, mac_override_ptr, &err))
 		return fail_restore(err);
 
-	// 7. Restore S1a low-memory alias (if snapshot was captured after S1a activation)
+	// 6. Restore VRAM into active mode-matched framebuffer when vram_size > 0
+	if (g_restore.manifest.ram_layout.vram.size_bytes > 0) {
+		std::vector<uint8_t> vram_bytes;
+		if (!ReadWholeFile(JoinPath(g_cfg.restore_dir, kVramFilename), &vram_bytes, &err))
+			return fail_restore("failed to load vram.bin: " + err);
+		uint8_t *vram_ptr = nullptr;
+		size_t vram_size = 0;
+		if (!ResolveActiveVramBuffer(&vram_ptr, &vram_size, nullptr))
+			return fail_restore("VRAM framebuffer not mapped for restore");
+		if (vram_bytes.size() > vram_size)
+			return fail_restore("vram.bin exceeds host framebuffer size");
+		memcpy(vram_ptr, vram_bytes.data(), vram_bytes.size());
+	}
+	if (cur_mode >= 0 && cur_mode < NS_VMODES_CAPACITY && VModes[cur_mode].viType != DIS_INVALID) {
+		video_set_dirty_area(0, 0, VModes[cur_mode].viXsize, VModes[cur_mode].viYsize);
+	}
+
+	// 7. Restore S1a low-memory alias (+ saved 16 KiB [0x00bfc000..0x00c00000) tail)
 	//    or legacy split emu_lowmem.bin ONLY when NATMEM_EMU is not unified/coherent.
 	const bool emu_coherent = g_host.emu_lowmem_is_coherent ? g_host.emu_lowmem_is_coherent() : true;
 	const uint64_t emu_base_u = g_host.emu_lowmem_base ? g_host.emu_lowmem_base() : 0;
 	if (s1_armed && g_host.s1_restore_alias) {
 		if (!g_host.s1_restore_alias())
 			return fail_restore("failed to restore S1a low-memory alias");
+		if (!s1a_tail.empty() && emu_base_u != 0) {
+			memcpy(reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(emu_base_u + 0x00bfc000ull)),
+			       s1a_tail.data(), s1a_tail.size());
+		}
 	} else if ((emu_split || !emu_coherent) && emu_base_u != 0) {
 		std::vector<uint8_t> emu_bytes;
 		if (!ReadWholeFile(JoinPath(g_cfg.restore_dir, kEmuLowmemFilename), &emu_bytes, &err) ||
@@ -1534,38 +1711,49 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		       emu_bytes.data(), kEmuLowmemPayloadBytes);
 	}
 
-	// 8. Canonical CPU / MMU / Shadow / PK restore order:
-	//    1) ss_mmu_load
-	//    2) ss_vm_shadow_load
-	//    3) ss_pk_load
-	//    4) ss_ppc_cpu_load
+	// 8. Canonical CPU / MMU / Shadow / PK / Coherent aperture restore order:
+	//    1) ss_ppc_cpu_load (establishes SDR1/BATs/SRs/MSR first)
+	//    2) ss_mmu_load + ss_vm_shadow_load + ss_pk_load
+	//    3) ss_snapshot_glue_apertures_load (DBAT aliases, DTBASE-APERTURE, lowmem/IRP/KDP/EDP redirects, flushes)
+	if (!ss_ppc_cpu_load(cpu_sec->payload.data(), cpu_sec->payload.size()))
+		return fail_restore("ss_ppc_cpu_load failed");
 	{
 		ByteReader br(mmu_sec->payload);
-		uint32_t mmu_len = 0, vmsh_len = 0;
+		uint32_t mmu_len = 0, vmsh_len = 0, glue_len = 0;
 		if (!br.ReadU32LE(&mmu_len) || br.Remaining() < mmu_len)
 			return fail_restore("malformed kMmuState (mmu length)");
 		std::vector<uint8_t> mmu_bytes(mmu_len);
 		if (!br.ReadBytes(mmu_bytes.data(), mmu_len))
 			return fail_restore("malformed kMmuState (mmu bytes)");
-		if (!br.ReadU32LE(&vmsh_len) || br.Remaining() != vmsh_len)
+		if (!br.ReadU32LE(&vmsh_len) || br.Remaining() < vmsh_len)
 			return fail_restore("malformed kMmuState (vm_shadow length)");
 		std::vector<uint8_t> vmsh_bytes(vmsh_len);
-		if (!br.ReadBytes(vmsh_bytes.data(), vmsh_len) || !br.AtEnd())
+		if (!br.ReadBytes(vmsh_bytes.data(), vmsh_len))
 			return fail_restore("malformed kMmuState (vm_shadow bytes)");
+		std::vector<uint8_t> glue_bytes;
+		if (!br.AtEnd()) {
+			if (!br.ReadU32LE(&glue_len) || br.Remaining() != glue_len)
+				return fail_restore("malformed kMmuState (glue aperture length)");
+			glue_bytes.resize(glue_len);
+			if (glue_len > 0 && !br.ReadBytes(glue_bytes.data(), glue_len))
+				return fail_restore("malformed kMmuState (glue aperture bytes)");
+		}
+		if (!br.AtEnd())
+			return fail_restore("trailing bytes in kMmuState");
 
 		if (!ss_mmu_load(mmu_bytes.data(), mmu_bytes.size()))
 			return fail_restore("ss_mmu_load failed");
 		if (!ss_vm_shadow_load(vmsh_bytes.data(), vmsh_bytes.size()))
 			return fail_restore("ss_vm_shadow_load failed");
+		if (!ss_pk_load(pk_sec->payload.data(), pk_sec->payload.size()))
+			return fail_restore("ss_pk_load failed");
+		if (!glue_bytes.empty() && !ss_snapshot_glue_apertures_load(glue_bytes.data(), glue_bytes.size()))
+			return fail_restore("ss_snapshot_glue_apertures_load failed");
 	}
-	if (!ss_pk_load(pk_sec->payload.data(), pk_sec->payload.size()))
-		return fail_restore("ss_pk_load failed");
-	if (!ss_ppc_cpu_load(cpu_sec->payload.data(), cpu_sec->payload.size()))
-		return fail_restore("ss_ppc_cpu_load failed");
 
-	// 9. Restore GuestClock & VirtClock AFTER NewWorldMachine::LoadState (which cleared
-	//    the scheduler) and AFTER ss_ppc_cpu_load (which mutated TB/DEC write counters)
-	//    so the exact DEC one-shot and VirtClock counters survive intact.
+	// 9. Phase-2 clock restore AFTER ss_ppc_cpu_load so mtspr_dec_writes,
+	//    dec_arm_word, dec_pending, and DEC one-shot survive without clearing
+	//    device timers scheduled in step 4.
 	if (!RestoreClocksFromSection(*clocks_sec, clocks_hdr, &err))
 		return fail_restore(err);
 
@@ -1624,8 +1812,12 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 	}
 
 	// 12. Live resume: clear restoring mode so future guest Restart behaves normally,
+	//     re-anchor frozen RTC right before unfreeze (prevents NS_RTC_CLOCK=host drift),
 	//     unfreeze clock, start producers + tick/NVRAM threads, and hand back restored PC.
 	g_cfg.restoring = false;
+	if (effective_clock_mode == ClockPolicyMode::kFrozen) {
+		TimerReseedRtc(clocks_hdr.rtc_mac_now);
+	}
 	if (g_host.guest_clock_unsuspend_after_restore)
 		g_host.guest_clock_unsuspend_after_restore();
 	if (g_host.clock_freeze_set)

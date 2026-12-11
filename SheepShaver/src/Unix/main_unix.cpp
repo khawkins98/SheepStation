@@ -18960,7 +18960,7 @@ static bool snapshot_start_post_restore_runtime(void)
 			    }, true);
 			atexit(ati_vblank_stop);
 		}
-		if (!newworld_machine.StartRuntime())
+		if (!newworld_machine.ResumeRestoredRuntime())
 			return false;
 	}
 	if (!tick_thread_active) {

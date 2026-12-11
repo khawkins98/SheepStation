@@ -83,6 +83,8 @@ bool ss_snapshot_verify_runtime_compat(void);
 bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_out);
 bool ss_snapshot_save_to_bundle(const char *output_dir, int clock_policy_mode,
                                 char *json_out, size_t json_cap);
+bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t *out_len);
+bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len);
 
 #ifdef __cplusplus
 }

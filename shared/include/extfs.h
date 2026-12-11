@@ -29,6 +29,8 @@ extern void ss_extfs_note_handle_open(void);
 extern void ss_extfs_note_handle_close(void);
 extern void ss_extfs_reset_open_handles(void);
 extern bool ss_extfs_has_open_handles(void);
+extern bool ss_extfs_save_cnids(uint8 *buf, size_t cap, size_t *out_len);
+extern bool ss_extfs_load_cnids(const uint8 *buf, size_t len);
 
 extern bool InstallExtFS(void);
 // #38: refnum InstallExtFS() stamps on the Unix drive-queue element. DiskRefNum (-63)

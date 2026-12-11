@@ -42,6 +42,8 @@ extern void EtherExit(void);
 extern const char *EtherBackendName(void);
 extern void EtherGetMacAddress(uint8 out[6]);
 extern void EtherSetMacAddress(const uint8 mac[6]);
+extern bool EtherSaveSnapshotState(uint8 *buf, size_t cap, size_t *out_len);
+extern bool EtherLoadSnapshotState(const uint8 *buf, size_t len, const uint8 *mac_override);
 // Explicit host-transport generation boundary; unlike ether_reset(), this retires VDE ownership.
 extern void EtherResetHostTransport(void);
 // Pre-guest, harness-only VDE lifecycle probe; false on non-VDE builds/backends.

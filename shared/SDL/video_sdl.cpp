@@ -1581,6 +1581,14 @@ void SDL_monitor_desc::switch_to_current_mode(void)
 	}
 }
 
+bool VideoSwitchToCurrentModeForSnapshot(void)
+{
+	if (VideoMonitors.empty())
+		return false;
+	VideoMonitors[0]->switch_to_current_mode();
+	return drv != NULL;
+}
+
 
 /*
  *  Can we set the MacOS cursor image into the window?

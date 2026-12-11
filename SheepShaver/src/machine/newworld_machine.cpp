@@ -342,6 +342,15 @@ bool NewWorldMachine::StartRuntime()
 	return runtime_configured_ && StartProducers();
 }
 
+bool NewWorldMachine::ResumeRestoredRuntime()
+{
+	if (!runtime_configured_)
+		return false;
+	if (producers_running_)
+		return true;
+	return StartProducers();
+}
+
 void NewWorldMachine::StopRuntime()
 {
 	StopProducers();
