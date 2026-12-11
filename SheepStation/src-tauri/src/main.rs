@@ -1845,10 +1845,11 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
         })
 }
 
-/// GUI wording for #58's stale-driver refusal. The app has no in-app driver refresh, so the
-/// only recovery is sheep's copy-only `refresh-driver -o` (the exact command sheep printed),
-/// then reconnecting or importing the copy. Claims stay within what #58 measured: an
-/// exchange disk with this driver did not mount; a system disk with it is untested.
+/// GUI wording for #58's stale-driver refusal. Native-separate Macs and Removable Disks have
+/// no in-app driver refresh (legacy combined Macs do: `refresh_legacy_generated_driver` runs
+/// before their launch preflight, so they never reach this). Until one exists, the Terminal
+/// command sheep printed is a stopgap recovery, then reconnecting or importing the copy.
+/// Claims stay within what #58 measured: an exchange disk with this driver did not mount.
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
     let name = Path::new(&refusal.path)
         .file_name()
@@ -1897,14 +1898,39 @@ fn native_preflight_error(context: &str, detail: String) -> String {
 mod stale_driver_refusal_tests {
     use super::*;
 
-    fn sheep_output(role: &str) -> String {
-        // Shape of real `sheep preflight` output: prose first, then the tagged JSON line.
+    fn sheep_output_at(role: &str, path: &str, recovery: &str) -> String {
+        // Shape of real `sheep preflight` output: prose first, then the tagged JSON line
+        // (sheep writes it with json.dumps(sort_keys=True)).
+        let facts = serde_json::json!({
+            "code": "stale-ata-driver", "path": path, "recovery": recovery, "role": role,
+        });
         format!(
             "sheep: unusable launch storage: exchange disk carries a stale ...\n  Refresh a copy\n\
-             sheep-refusal: {{\"code\": \"stale-ata-driver\", \"path\": \"/Macs/A.sheepvm/exchange.dsk\", \
-             \"recovery\": \"/x/sheep media refresh-driver /Macs/A.sheepvm/exchange.dsk -o /Macs/A.sheepvm/exchange-refreshed.dsk\", \
-             \"role\": \"{role}\"}}"
+             sheep-refusal: {facts}"
         )
+    }
+
+    fn sheep_output(role: &str) -> String {
+        sheep_output_at(
+            role,
+            "/Macs/A.sheepvm/exchange.dsk",
+            "/x/sheep media refresh-driver /Macs/A.sheepvm/exchange.dsk -o /Macs/A.sheepvm/exchange-refreshed.dsk",
+        )
+    }
+
+    #[test]
+    fn shell_quoted_recovery_and_spaced_names_pass_through_verbatim() {
+        // P4: sheep shlex-quotes paths with spaces; the app must show that command unaltered.
+        let path = "/Users/me/My Macs/Old Mac.sheepvm/exchange disk.dsk";
+        let recovery = "'/Applications/Sheep Station.app/sheep' media refresh-driver \
+                        '/Users/me/My Macs/Old Mac.sheepvm/exchange disk.dsk' -o \
+                        '/Users/me/My Macs/Old Mac.sheepvm/exchange disk-refreshed.dsk'";
+        let refusal = parse_stale_driver_refusal(&sheep_output_at("exchange", path, recovery)).unwrap();
+        assert_eq!(refusal.path, path);
+        assert_eq!(refusal.recovery, recovery);
+        let message = stale_driver_gui_message(&refusal);
+        assert!(message.contains("\u{201c}exchange disk.dsk\u{201d}"), "{message}");
+        assert!(message.ends_with(recovery), "{message}");
     }
 
     #[test]
