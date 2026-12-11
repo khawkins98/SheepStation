@@ -5793,6 +5793,100 @@ static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, 
 }
 #endif /* !PPC_ENABLE_FPU_EXCEPTIONS */
 
+/* #36 PROMOTE 8A: native AArch64 lowering for non-record (Rc=0) FPSCR control
+ * ops (mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1) without terminating the block.
+ * Identified by the #36 Wave 2 exit census (adapted from Ptolemy's PT_STATS
+ * exit-census methodology, dadanobel): mtfsf (228.4M) + mffs (78.9M) accounted
+ * for 307.3M interpreter bridge calls (89.5% of all bridges in CINEBENCH 2003).
+ *
+ * Correctness bounds:
+ *  - Rc=1 forms and mcrfs stay on the terminating interpreter bridge.
+ *  - Protected derived bits FPSCR[FEX] (bit 30) and FPSCR[VX] (bit 29) are
+ *    never written explicitly and are recomputed branchlessly via exact
+ *    record_fpscr(0) rules.
+ *  - Host AArch64 FPCR[23:22] (RMode) is updated inline whenever FPSCR[RN]
+ *    changes, skipping serializing MRS/MSR FPCR when RN is unchanged.
+ *  - FPSCR[NI]=1 invariant (required for mid-block scalar FP NI==0 hoisting):
+ *    compile-time NI=1 writes (mtfsfi 7, imm with imm&4; mtfsb1 29) stay
+ *    bridged; runtime mtfsf with (FM & 1) != 0 branches to a deferred cold
+ *    exit at pc+4 after committing FPSCR/FPCR if bit 2 (NI) becomes 1.
+ *  - NS_JIT_NATIVE_FPSCR_OPS=0 restores the #889 interpreter bridge for all 5
+ *    ops without disabling NS_JIT_SCALAR_FP. Latched at first compile. */
+static int s_jit_native_fpscr_ops = -1;
+static inline bool jit_native_fpscr_ops_enabled(void)
+{
+	if (__builtin_expect(s_jit_native_fpscr_ops < 0, 0)) {
+		const char *e = getenv("NS_JIT_NATIVE_FPSCR_OPS");
+		const bool from_env = (e && *e);
+		s_jit_native_fpscr_ops = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-FPSCR-OPS] enabled=%d (NS_JIT_NATIVE_FPSCR_OPS; %s)\n",
+		        s_jit_native_fpscr_ops, from_env ? "env" : "default");
+	}
+	return s_jit_native_fpscr_ops != 0;
+}
+
+struct FpscrNiDirtySnap {
+	int8_t gpr_ppc[RA_NUM_REGS];
+	int8_t vec_ppc[RA_VEC_NUM_REGS];
+	uint8_t vec_kind[RA_VEC_NUM_REGS];
+	uint8_t n_stores;
+	void clear(void) {
+		for (int i = 0; i < RA_NUM_REGS; ++i) gpr_ppc[i] = -1;
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			vec_ppc[i] = -1;
+			vec_kind[i] = RA_VEC_FREE;
+		}
+		n_stores = 0;
+	}
+	void capture(bool skip_arena_pins) {
+		clear();
+		const int first = skip_arena_pins ? ARENA_PIN_COUNT : 0;
+		for (int i = first; i < RA_NUM_REGS; ++i) {
+			if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) {
+				gpr_ppc[i] = (int8_t)ra_host_to_ppc[i];
+				++n_stores;
+			}
+		}
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) {
+				vec_ppc[i] = (int8_t)ra_vec_host_to_ppc[i];
+				vec_kind[i] = (uint8_t)ra_vec_kind[i];
+				++n_stores;
+			}
+		}
+	}
+};
+
+struct FpscrNiColdEntry {
+	uint32_t *br_ptr;       /* B.NE imm19 placeholder to patch to cold NI=1 exit */
+	uint32_t next_pc;       /* cur_pc + 4 (mtfsf already committed FPSCR/FPCR) */
+	int icount_pos;         /* jit_icount_pos including this mtfsf */
+	bool arena_pin_active;
+	bool vscr_sat_qc_armed;
+	FpscrNiDirtySnap dirty_snap;
+};
+static const int FPSCR_NI_COLD_MAX = 64;
+static FpscrNiColdEntry s_fpscr_ni_cold[FPSCR_NI_COLD_MAX];
+static int s_fpscr_ni_cold_count = 0;
+static size_t s_fpscr_ni_cold_est_bytes = 0;
+static bool s_fpscr_ni_cold_active = false;
+struct FpscrNiColdScope {
+	FpscrNiColdScope() {
+		s_fpscr_ni_cold_count = 0;
+		s_fpscr_ni_cold_est_bytes = 0;
+		s_fpscr_ni_cold_active = true;
+	}
+	~FpscrNiColdScope() {
+		s_fpscr_ni_cold_count = 0;
+		s_fpscr_ni_cold_est_bytes = 0;
+		s_fpscr_ni_cold_active = false;
+	}
+};
+static inline size_t fpscr_ni_cold_pending_bytes(void)
+{
+	return s_fpscr_ni_cold_est_bytes;
+}
+
 /* B2 step 4 (W2): the arena 68LC040 emulator's data base. Published by
  * ns_m18_build_natmem_emu() in main_unix.cpp (0 unless the centralized NewWorld
  * selector chose HEAVY and built it).
@@ -8730,8 +8824,62 @@ static inline bool ppc_op_fprf_scan(uint32_t sop, uint8_t *killed_mask) {
 		case 136: /* fnabs */
 		case 264: /* fabs */
 			return true;
-		case 22: case 38: case 64: case 70: case 134: case 583: case 711:
-			return false; /* fsqrt / mtfs* / mcrfs / mffs */
+		case 22:
+		case 64:
+		case 583:
+			return false; /* fsqrt / mcrfs / mffs (reads FPSCR) */
+		case 70: { /* mtfsb0 crbD: non-exiting when native; bit 15 is FPRF.C */
+			if (!jit_native_fpscr_ops_enabled())
+				return false;
+			const uint32_t crbd = (sop >> 21) & 0x1Fu;
+			if (crbd == 15u)
+				*killed_mask = 0x2u;
+			return true;
+		}
+		case 38: { /* mtfsb1 crbD: bit 29 (NI=1) bridges; bit 15 is FPRF.C */
+			if (!jit_native_fpscr_ops_enabled())
+				return false;
+			const uint32_t crbd = (sop >> 21) & 0x1Fu;
+			if (crbd == 29u)
+				return false;
+			if (crbd == 15u)
+				*killed_mask = 0x2u;
+			return true;
+		}
+		case 134: { /* mtfsfi crfD, IMM: field 7 with NI=1 bridges */
+			if (!jit_native_fpscr_ops_enabled())
+				return false;
+			const uint32_t crfd = (sop >> 23) & 7u;
+			const uint32_t imm = (sop >> 12) & 0xFu;
+			if (crfd == 7u && (imm & 4u) != 0u)
+				return false;
+			if (crfd == 4u)
+				*killed_mask = 0x1u;
+			else if (crfd == 3u)
+				*killed_mask = 0x2u;
+			return true;
+		}
+		case 711: { /* mtfsf FM, frB: FM bit 0x10 writes FPRF.C, 0x08 writes FPCC */
+			if (!jit_native_fpscr_ops_enabled())
+				return false;
+			const uint32_t fm = (sop >> 17) & 0xFFu;
+			if ((fm & 1u) != 0u) {
+				if (!s_fpscr_ni_cold_active || s_fpscr_ni_cold_count >= FPSCR_NI_COLD_MAX)
+					return false;
+				/* Field 7 can take the cold NI=1 exit after committing PPCR_FPSCR:
+				 * only kill preceding FPRF if mtfsf overwrites all 5 FPRF bits first. */
+				if ((fm & 0x18u) == 0x18u) {
+					*killed_mask = 0x3u;
+					return true;
+				}
+				return false;
+			}
+			if (fm & 0x08u)
+				*killed_mask |= 0x1u;
+			if (fm & 0x10u)
+				*killed_mask |= 0x2u;
+			return true;
+		}
 		default:
 			break;
 		}
@@ -11781,6 +11929,93 @@ static void emit_bare_epilogue_tail(void) {
 		}
 	}
 	emit_bare_epilogue();
+}
+
+/* Recompute derived FPSCR[VX] (bit 29) and FPSCR[FEX] (bit 30) in W0 matching
+ * powerpc_cpu::record_fpscr(0) (ppc-execute.cpp). Caller must have already run
+ * lazy_flush_cr0(). Clobbers W1, W2, NZCV; preserves W3 (old_fpscr). */
+static void emit_fpscr_recompute_vx_fex(void)
+{
+	/* Clear protected derived bits FEX (bit 30) and VX (bit 29). */
+	emit32(0x12017400u | (RTMP0 << 5) | RTMP0);                    /* AND W0, W0, #0x9FFFFFFF */
+	/* VX = any invalid cause bit (VXSNAN..VXVC = 0x01F80000 | VXSOFT..VXCVI = 0x00000700). */
+	emit_load_imm32(RTMP1, 0x01F80700);
+	emit32(0x6A00001Fu | (RTMP1 << 16) | (RTMP0 << 5));            /* TST W0, W1 */
+	emit32(0x32030000u | (RTMP0 << 5) | RTMP2);                    /* ORR W2, W0, #0x20000000 */
+	emit32(0x1A801000u | (RTMP0 << 16) | (RTMP2 << 5) | RTMP0);    /* CSEL W0, W2, W0, NE */
+	/* FEX = any enabled exception: [VX,OX,UX,ZX,XX] (bits 29..25) & [VE,OE,UE,ZE,XE] (bits 7..3). */
+	emit32(0x0A405800u | (RTMP0 << 16) | (RTMP0 << 5) | RTMP1);    /* AND W1, W0, W0, LSR #22 */
+	emit32(0x721D101Fu | (RTMP1 << 5));                            /* TST W1, #0xF8 */
+	emit32(0x32020000u | (RTMP0 << 5) | RTMP2);                    /* ORR W2, W0, #0x40000000 */
+	emit32(0x1A801000u | (RTMP0 << 16) | (RTMP2 << 5) | RTMP0);    /* CSEL W0, W2, W0, NE */
+}
+
+/* Sync host AArch64 FPCR[23:22] (RMode) when PPC FPSCR[RN] (bits 1..0) changed
+ * between W3 (old_fpscr) and W0 (new_fpscr). Skips serializing MRS/MSR FPCR on
+ * the common path where RN is unchanged. Preserves W0; clobbers W1, W2, NZCV. */
+static void emit_fpscr_sync_rn_to_fpcr(void)
+{
+	emit32(0x4A000000u | (RTMP3 << 16) | (RTMP0 << 5) | RTMP1);    /* EOR W1, W0, W3 */
+	emit32(0x7200041Fu | (RTMP1 << 5));                            /* TST W1, #3 */
+	uint32_t *skip = jit_code_ptr;
+	emit32(0);                                                     /* B.EQ skip (patched) */
+	/* PPC RN -> AArch64 RMode LUT packed in 0x9C (0b10_01_11_00):
+	 *   PPC 0 (nearest) -> A64 0 (RN), PPC 1 (zero) -> A64 3 (RZ),
+	 *   PPC 2 (+Inf)    -> A64 1 (RP), PPC 3 (-Inf) -> A64 2 (RM). */
+	emit32(0x12000400u | (RTMP0 << 5) | RTMP2);                    /* AND W2, W0, #3 */
+	emit32(0x0B000000u | (RTMP2 << 16) | (RTMP2 << 5) | RTMP2);    /* ADD W2, W2, W2 */
+	a64_movz(RTMP1, 0x009Cu, 0);                                   /* MOVZ W1, #0x9C */
+	emit32(0x1AC02400u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP2);    /* LSRV W2, W1, W2 */
+	emit32(0xD53B4400u | RTMP1);                                   /* MRS X1, FPCR */
+	emit32(0xB36A0400u | (RTMP2 << 5) | RTMP1);                    /* BFI X1, X2, #22, #2 */
+	emit32(0xD51B4400u | RTMP1);                                   /* MSR FPCR, X1 */
+	*skip = 0x54000000u | (((uint32_t)(jit_code_ptr - skip) & 0x7FFFFu) << 5); /* B.EQ skip */
+}
+
+/* Emit deferred per-block cold exits for mid-block mtfsf writes that set
+ * FPSCR[NI]=1. Runs after XLATE/VFP/FP cold tails (B.NE has +/-1 MiB reach),
+ * flushes all dirty live registers/pins/VSCR.SAT, commits PC = cur_pc + 4, and
+ * exits to the dispatcher so any block-entry NI==0 assumption stays sound. */
+static void emit_fpscr_ni_cold_tails(void)
+{
+	if (s_fpscr_ni_cold_count <= 0)
+		return;
+	const int saved_icount = jit_icount_pos;
+	const JitLiveCaState saved_live_ca = s_live_ca;
+	s_live_ca = JIT_CA_MEM; /* lazy_flush_cr0() already materialized live CA before B.NE */
+	for (int idx = 0; idx < s_fpscr_ni_cold_count; ++idx) {
+		const FpscrNiColdEntry &e = s_fpscr_ni_cold[idx];
+		const int64_t d = jit_code_ptr - e.br_ptr;
+		if (d < -262144 || d >= 262144)
+			abort();
+		*e.br_ptr = 0x54000001u | (((uint32_t)d & 0x7FFFFu) << 5); /* B.NE cold_ni_exit */
+		const uint8_t r24_saved = gs_r24_save();
+		for (int i = 0; i < RA_NUM_REGS; ++i) {
+			if (e.dirty_snap.gpr_ppc[i] >= 0)
+				a64_str_w_imm(RA_FIRST_REG + i, RSTATE, PPCR_GPR(e.dirty_snap.gpr_ppc[i]));
+		}
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			if (e.dirty_snap.vec_ppc[i] >= 0) {
+				if (e.dirty_snap.vec_kind[i] == RA_VEC_FPR)
+					emit_store_fpr_raw(RA_VEC_FIRST_REG + i, e.dirty_snap.vec_ppc[i]);
+				else if (e.dirty_snap.vec_kind[i] == RA_VEC_VR)
+					emit_store_vr_raw(RA_VEC_FIRST_REG + i, e.dirty_snap.vec_ppc[i]);
+			}
+		}
+		if (e.arena_pin_active)
+			emit_arena_pin_flush(true);
+		if (e.vscr_sat_qc_armed)
+			emit_vscr_sat_qc_flush_always();
+		emit_load_imm32(RTMP0, (int32_t)e.next_pc);
+		a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+		jit_icount_pos = e.icount_pos;
+		emit_bare_epilogue_tail();
+		gs_r24_restore(r24_saved);
+	}
+	jit_icount_pos = saved_icount;
+	s_live_ca = saved_live_ca;
+	s_fpscr_ni_cold_count = 0;
+	s_fpscr_ni_cold_est_bytes = 0;
 }
 
 /* Passive native branch receipts do not choose an execution route. The
@@ -22046,13 +22281,16 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 15:  /* fctiwz: updates conversion exception summaries */
 #endif
 		case 22:  /* fsqrt: absent from the emulated 750 decoder; preserve invalid-op behavior */
-		case 583: /* mffs: Rc semantics share this bounded family */
-		case 134: /* mtfsfi: derived summaries, CR1, and RN */
-		case 70:  /* mtfsb0: protected bits, derived summaries, CR1, and RN */
-		case 38:  /* mtfsb1: protected bits, derived summaries, CR1, and RN */
-		case 711: /* mtfsf: field mask, derived summaries, CR1, and RN */
 		case 64:  /* mcrfs: pre-clear copy plus post-clear derived summaries */
 			return false;
+		case 583: /* mffs */
+		case 134: /* mtfsfi */
+		case 70:  /* mtfsb0 */
+		case 38:  /* mtfsb1 */
+		case 711: /* mtfsf */
+			if (!jit_native_fpscr_ops_enabled())
+				return false;
+			break;
 		default:
 			break;
 		}
@@ -22071,6 +22309,122 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 
 		/* X-form FP ops (10-bit XO) */
 		switch (xo10) {
+		case 583: /* mffs frD (Rc=0): move 32-bit FPSCR zero-extended to 64-bit frD */
+		{	int hD = ra_fp_store(frd);
+			a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+			emit32(0x9E670000u | (RTMP0 << 5) | (uint32_t)hD); /* FMOV D(hD), X0 */
+			jit_fpr_f32_clear(frd);
+			return true; }
+
+		case 711: /* mtfsf FM, frB (Rc=0): masked FPSCR write + derived VX/FEX + RN->FPCR */
+		{	const uint32_t fm = (op >> 17) & 0xFFu;
+			if ((fm & 1u) != 0u &&
+			    (!s_fpscr_ni_cold_active || s_fpscr_ni_cold_count >= FPSCR_NI_COLD_MAX))
+				return false;
+			uint32_t mask = 0;
+			for (int bit = 0; bit < 8; ++bit) {
+				if (fm & (0x80u >> bit))
+					mask |= (0xFu << (28 - 4 * bit));
+			}
+			lazy_flush_cr0();
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR); /* W3 = old_fpscr */
+			if (mask == 0u) {
+				a64_mov_reg(RTMP0, RTMP3);
+			} else if (mask == 0xFFFFFFFFu) {
+				int hB = ra_fp_load(frb);
+				emit32(0x9E660000u | ((uint32_t)hB << 5) | RTMP0); /* FMOV X0, D(hB) */
+			} else if (mask == 0x0000000Fu) {
+				int hB = ra_fp_load(frb);
+				emit32(0x9E660000u | ((uint32_t)hB << 5) | RTMP1); /* FMOV X1, D(hB) */
+				a64_mov_reg(RTMP0, RTMP3);
+				emit32(0x33000C00u | (RTMP1 << 5) | RTMP0);        /* BFXIL W0, W1, #0, #4 */
+			} else {
+				int hB = ra_fp_load(frb);
+				emit32(0x9E660000u | ((uint32_t)hB << 5) | RTMP1); /* FMOV X1, D(hB) */
+				emit_load_imm32(RTMP2, (int32_t)mask);
+				emit32(0x0A200000u | (RTMP2 << 16) | (RTMP3 << 5) | RTMP0); /* BIC W0, W3, W2 */
+				emit32(0x0A000000u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP1); /* AND W1, W1, W2 */
+				emit32(0x2A000000u | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0); /* ORR W0, W0, W1 */
+			}
+			emit_fpscr_recompute_vx_fex();
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+			if ((fm & 1u) != 0u) {
+				emit_fpscr_sync_rn_to_fpcr();
+				/* Exit cleanly at pc+4 if NI (bit 2) became 1 so any block-entry
+				 * NI==0 hoisting remains sound for subsequent FP ops. */
+				emit32(0x721E001Fu | (RTMP0 << 5)); /* TST W0, #4 */
+				FpscrNiColdEntry &ce = s_fpscr_ni_cold[s_fpscr_ni_cold_count++];
+				ce.br_ptr = jit_code_ptr;
+				emit32(0); /* B.NE cold_ni_exit (patched in emit_fpscr_ni_cold_tails) */
+				ce.next_pc = pc + 4u;
+				ce.icount_pos = jit_icount_pos;
+				ce.arena_pin_active = s_arena_pin_active;
+				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+				ce.dirty_snap.capture(s_arena_pin_active);
+				s_fpscr_ni_cold_est_bytes += (size_t)ce.dirty_snap.n_stores * 4u + 144u;
+			}
+			return true; }
+
+		case 134: /* mtfsfi crfD, IMM (Rc=0): immediate nibble FPSCR write */
+		{	const uint32_t crfd = (op >> 23) & 7u;
+			const uint32_t imm = (op >> 12) & 0xFu;
+			if (crfd == 7u && (imm & 4u) != 0u)
+				return false; /* compile-time NI=1: stay on terminating bridge */
+			const uint32_t shift = 4u * (7u - crfd);
+			const uint32_t mask = 0xFu << shift;
+			const uint32_t val = (imm << shift) & ~0x60000000u;
+			lazy_flush_cr0();
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			emit_and_imm32(RTMP0, RTMP3, ~mask, RTMP2);
+			if (val != 0u)
+				emit_orr_imm32(RTMP0, RTMP0, val, RTMP1);
+			emit_fpscr_recompute_vx_fex();
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+			if (crfd == 7u)
+				emit_fpscr_sync_rn_to_fpcr();
+			return true; }
+
+		case 70: /* mtfsb0 crbD (Rc=0): clear one non-derived FPSCR bit */
+		{	const uint32_t crbd = (op >> 21) & 0x1Fu;
+			const uint32_t bit = (1u << (31u - crbd)) & ~0x60000000u;
+			lazy_flush_cr0();
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			if (bit != 0u)
+				emit_and_imm32(RTMP0, RTMP3, ~bit, RTMP2);
+			else
+				a64_mov_reg(RTMP0, RTMP3);
+			emit_fpscr_recompute_vx_fex();
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+			if (crbd >= 30u)
+				emit_fpscr_sync_rn_to_fpcr();
+			return true; }
+
+		case 38: /* mtfsb1 crbD (Rc=0): set one non-derived FPSCR bit (+ sticky FX) */
+		{	const uint32_t crbd = (op >> 21) & 0x1Fu;
+			if (crbd == 29u)
+				return false; /* compile-time NI=1: stay on terminating bridge */
+			const uint32_t bit = (1u << (31u - crbd)) & ~0x60000000u;
+			const bool is_sticky_cause = (bit & 0x1FF80700u) != 0u;
+			lazy_flush_cr0();
+			a64_ldr_w_imm(RTMP3, RSTATE, PPCR_FPSCR);
+			if (bit == 0u) {
+				a64_mov_reg(RTMP0, RTMP3);
+			} else if (is_sticky_cause) {
+				/* Set FX (bit 31) iff this sticky cause bit was previously 0. */
+				emit_load_imm32(RTMP2, (int32_t)bit);
+				emit32(0x6A00001Fu | (RTMP2 << 16) | (RTMP3 << 5));            /* TST W3, W2 */
+				emit32(0x2A000000u | (RTMP2 << 16) | (RTMP3 << 5) | RTMP0);    /* ORR W0, W3, W2 */
+				emit32(0x32010000u | (RTMP0 << 5) | RTMP1);                    /* ORR W1, W0, #0x80000000 */
+				emit32(0x1A800000u | (RTMP0 << 16) | (RTMP1 << 5) | RTMP0);    /* CSEL W0, W1, W0, EQ */
+			} else {
+				emit_orr_imm32(RTMP0, RTMP3, bit, RTMP2);
+			}
+			emit_fpscr_recompute_vx_fex();
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+			if (crbd >= 30u)
+				emit_fpscr_sync_rn_to_fpcr();
+			return true; }
+
 		case 72: /* fmr frD,frB — FP move register (zero-copy via FP RA) */
 		{	int hB = ra_fp_load(frb); int hD = ra_fp_store(frd);
 			if (hD != hB) emit_fmov_d(hD, hB);
@@ -29972,6 +30326,36 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 			use_fpr(frb); def_fpr(frd); return true;
 		case 23: /* fsel */
 			use_fpr(fra); use_fpr(frb); use_fpr(frc); def_fpr(frd); return true;
+		case 583: /* mffs */
+			if (!jit_native_fpscr_ops_enabled()) return false;
+			def_fpr(frd); return true;
+		case 711: { /* mtfsf: exclude FM&1 which can early-exit on NI=1 */
+			if (!jit_native_fpscr_ops_enabled()) return false;
+			const uint32_t fm = (op >> 17) & 0xFFu;
+			if (fm & 1u) return false;
+			if (fm != 0u) use_fpr(frb);
+			else p.has_fp = true;
+			return true;
+		}
+		case 134: { /* mtfsfi */
+			if (!jit_native_fpscr_ops_enabled()) return false;
+			const uint32_t crfd = (op >> 23) & 7u;
+			const uint32_t imm = (op >> 12) & 0xFu;
+			if (crfd == 7u && (imm & 4u) != 0u) return false;
+			p.has_fp = true;
+			return true;
+		}
+		case 70: /* mtfsb0 */
+			if (!jit_native_fpscr_ops_enabled()) return false;
+			p.has_fp = true;
+			return true;
+		case 38: { /* mtfsb1 */
+			if (!jit_native_fpscr_ops_enabled()) return false;
+			const uint32_t crbd = (op >> 21) & 0x1Fu;
+			if (crbd == 29u) return false;
+			p.has_fp = true;
+			return true;
+		}
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		case 0: case 32: /* fcmpu, fcmpo */
 			if (!jit_scalar_fp_enabled()) return false;
@@ -31023,6 +31407,7 @@ bool ppc_jit_aarch64_compile_body(
 	FpColdScope fp_cold_scope;
 #endif
 	VfpColdScope vfp_cold_scope;
+	FpscrNiColdScope fpscr_ni_cold_scope;
 	EntryPollColdScope entry_poll_cold_scope;
 
 	gs_r24_block_begin(code_start, in_arena_emulator);
@@ -31392,7 +31777,10 @@ bool ppc_jit_aarch64_compile_body(
 							has_dead_fprf_arith = true;
 							break;
 						}
-						last_arith_idx = s;
+						const uint32_t sopc = sop >> 26;
+						const bool is_mtfs = (sopc == 63u && (((sop >> 1) & 0x3FFu) == 711u));
+						if (!is_mtfs)
+							last_arith_idx = s;
 					}
 				} else {
 					last_arith_idx = -1;
@@ -31408,8 +31796,11 @@ bool ppc_jit_aarch64_compile_body(
 					}
 					if (sopc == 63) {
 						const uint32_t sxo = (sop >> 1) & 0x3ffu;
-						if ((sop & 1u) || sxo == 38 || sxo == 64 || sxo == 70 ||
-						    sxo == 134 || sxo == 583 || sxo == 711)
+						if ((sop & 1u) || sxo == 64 ||
+						    (!jit_native_fpscr_ops_enabled() &&
+						     (sxo == 38 || sxo == 70 || sxo == 134 || sxo == 583 || sxo == 711)) ||
+						    (sxo == 38 && ((sop >> 21) & 0x1fu) == 29u) ||
+						    (sxo == 134 && ((sop >> 23) & 7u) == 7u && (((sop >> 12) & 0xfu) & 4u) != 0u))
 							break;
 					}
 				}
@@ -31696,6 +32087,7 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		    + divw_cold_pending_bytes()
 		    + vfp_cold_pending_bytes()
+		    + fpscr_ni_cold_pending_bytes()
 		    + entry_poll_cold_pending_bytes()
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
@@ -32073,6 +32465,7 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 			    + divw_cold_pending_bytes()
 			    + vfp_cold_pending_bytes()
+			    + fpscr_ni_cold_pending_bytes()
 			    + entry_poll_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -32343,6 +32736,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		emit_fp_cold_tails();
 #endif
+		emit_fpscr_ni_cold_tails();
 		emit_divw_cold_tails();
 		emit_entry_poll_cold_tail();
 	}

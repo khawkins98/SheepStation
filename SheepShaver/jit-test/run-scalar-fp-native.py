@@ -727,6 +727,325 @@ def check_dead_fprf_nan_only(binary, prefs, home):
     return checks
 
 
+def check_native_fpscr_ops(binary, prefs, home):
+    """Verify native Rc=0 FPSCR control ops (mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1):
+    non-block-breaking emission, NS_JIT_NATIVE_FPSCR_OPS=0 rollback, all 4 RN
+    transitions synced to host FPCR (verified via rounding-sensitive fadd/fctiw),
+    FM mask + derived VX/FEX + sticky FX rules, mid-block NI=1 cold exit with
+    dirty GPR/FPR/XER.CA flush and icount parity, and dead_fprf interactions."""
+    checks = 0
+
+    def mtfsf(fm, fb, rc=0):
+        return 0xFC00058E | ((fm & 0xFF) << 17) | ((fb & 31) << 11) | rc
+
+    def mffs(fd, rc=0):
+        return 0xFC00048E | ((fd & 31) << 21) | rc
+
+    def mtfsb0(bit, rc=0):
+        return 0xFC00008C | ((bit & 31) << 21) | rc
+
+    def mtfsb1(bit, rc=0):
+        return 0xFC00004C | ((bit & 31) << 21) | rc
+
+    # 1. Per-op rollback check: each of the 5 Rc=0 ops compiles natively by default
+    #    (no fallback, non-block-breaking) and bridges on NS_JIT_NATIVE_FPSCR_OPS=0.
+    ops = [
+        ("mffs",   mffs(10)),
+        ("mtfsf",  mtfsf(0xFF, 2)),
+        ("mtfsfi", mtfsfi(7, 2)),
+        ("mtfsb0", mtfsb0(31)),
+        ("mtfsb1", mtfsb1(3)),
+    ]
+    for name, word in ops:
+        setup = [
+            mtfsfi(0, 0), mtfsfi(7, 1),
+            *MOVES["load_fpr"](2, 0x0000000084000082, LOAD32),  # OX + VE + RN=2
+            *MOVES["load_fpr"](10, d2u(9.0), LOAD32),
+            0x48000008, 0x60000000,
+        ]
+        site = START + 4 * len(setup)
+        body = [
+            word,
+            0x3900002A,  # li r8, 42 (stays in same block when native!)
+        ]
+        readback = [
+            *MOVES["save_fpr"](10, 4, 0x200),
+            mffs(31), 0xDBE10208, 0x80C1020C,  # r6 = FPSCR
+            0x7CE00026,                        # r7 = CR
+        ]
+        prog = [*setup, *body, *readback]
+        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
+        native, nlog = run_prog(binary, prefs, home, prog, site, route="jit")
+        rollback, rlog = run_prog(binary, prefs, home, prog, site, route="jit",
+                                  extra_env={"NS_JIT_NATIVE_FPSCR_OPS": "0"})
+        if f"FALLBACK->inline-interp at +0 op={word:08x}" in nlog:
+            raise AssertionError(f"{name}: expected native emission, saw fallback\n{nlog}")
+        if "[JIT-FPSCR-OPS] enabled=1" not in nlog:
+            raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=1 receipt\n{nlog}")
+        if f"FALLBACK->inline-interp at +0 op={word:08x}" not in rlog:
+            raise AssertionError(f"{name}: NS_JIT_NATIVE_FPSCR_OPS=0 did not force fallback\n{rlog}")
+        if "[JIT-FPSCR-OPS] enabled=0" not in rlog:
+            raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=0 receipt\n{rlog}")
+        for r in (4, 5, 6, 7, 8):
+            if not (interp[r] == native[r] == rollback[r]):
+                raise AssertionError(
+                    f"{name}: GPR{r} mismatch interp={interp[r]:08x} "
+                    f"native={native[r]:08x} rollback={rollback[r]:08x}"
+                )
+        checks += 1
+
+    # 2. Single-block RN-switching torture: CINEBENCH mffs/mtfsf save-restore plus
+    #    mtfsf 1, mtfsfi 7, and mtfsb0/mtfsb1 switching across all 4 rounding modes
+    #    (and unchanged-RN fast-path) with rounding-sensitive fadd and fctiw in ONE block.
+    one_plus_half_ulp = d2u(1.0) + 1   # 1.0 + 2^-52
+    tiny_pos = 0x3C90000000000000      # 2^-54 (< 0.5 ULP of 1.0; rounds up only in +Inf)
+    tiny_neg = tiny_pos | SIGN         # -2^-54 (rounds down only in -Inf)
+    s_rn = [
+        mtfsfi(0, 0), mtfsfi(7, 0),
+        *MOVES["load_fpr"](1, d2u(1.0), LOAD32),
+        *MOVES["load_fpr"](2, tiny_pos, LOAD32),
+        *MOVES["load_fpr"](3, tiny_neg, LOAD32),
+        *MOVES["load_fpr"](4, d2u(1.5), LOAD32),
+        *MOVES["load_fpr"](5, d2u(-1.5), LOAD32),
+        *MOVES["load_fpr"](6, 0x0000000000000001, LOAD32),  # RN=1 (RZ)
+        *MOVES["load_fpr"](7, 0x0000000000000002, LOAD32),  # RN=2 (+Inf)
+        *MOVES["load_fpr"](8, 0x0000000000000003, LOAD32),  # RN=3 (-Inf)
+        *MOVES["load_fpr"](9, one_plus_half_ulp, LOAD32),
+        0x48000008, 0x60000000,
+    ]
+    site_rn = START + 4 * len(s_rn)
+    b_rn = [
+        mffs(10),                             # save initial FPSCR (RN=0)
+        mtfsf(0x01, 6),                       # RN=0 -> RN=1 (RZ)
+        enc_x(63, 11, 0, 4, 14),              # fctiw f11, +1.5 under RZ -> 1
+        enc_x(63, 12, 0, 5, 14),              # fctiw f12, -1.5 under RZ -> -1
+        mtfsf(0x01, 6),                       # RN=1 -> RN=1 (unchanged RN fast-path!)
+        mtfsf(0x01, 7),                       # RN=1 -> RN=2 (+Inf)
+        enc_a(63, 13, 1, 2, 0, 21),           # fadd f13, 1.0, +2^-54 under +Inf -> 1+2^-52
+        mtfsf(0x01, 8),                       # RN=2 -> RN=3 (-Inf)
+        enc_a(63, 14, 1, 3, 0, 21),           # fadd f14, 1.0, -2^-54 under -Inf -> 1-2^-53
+        mtfsf(0xFF, 10),                      # restore saved FPSCR (RN=3 -> RN=0)
+        enc_x(63, 15, 0, 4, 14),              # fctiw f15, +1.5 under RN=0 -> 2 (ties-to-even)
+        mtfsfi(7, 2),                         # RN=0 -> RN=2 (+Inf) via mtfsfi
+        enc_a(63, 16, 9, 2, 0, 21),           # fadd f16, 1+2^-52, +2^-54 under +Inf
+        mtfsb1(31),                           # RN=2 -> RN=3 (-Inf) via mtfsb1
+        enc_a(63, 17, 1, 3, 0, 21),           # fadd f17, 1.0, -2^-54 under -Inf
+        mtfsb0(30),                           # RN=3 -> RN=1 (RZ) via mtfsb0
+        enc_x(63, 18, 0, 4, 14),              # fctiw f18, +1.5 under RZ -> 1
+        mtfsb0(31),                           # RN=1 -> RN=0 (RN) via mtfsb0
+        0x48000008, 0x60000000,
+    ]
+    rb_rn = [
+        *MOVES["save_fpr"](11, 4, 0x200),
+        *MOVES["save_fpr"](12, 6, 0x208),
+        *MOVES["save_fpr"](13, 8, 0x210),
+        *MOVES["save_fpr"](14, 10, 0x218),
+        *MOVES["save_fpr"](15, 12, 0x220),
+        *MOVES["save_fpr"](16, 14, 0x228),
+        *MOVES["save_fpr"](17, 16, 0x230),
+        *MOVES["save_fpr"](18, 18, 0x238),
+        mffs(31), 0xDBE10240, 0x82810244,     # r20 = FPSCR
+    ]
+    prog_rn = [*s_rn, *b_rn, *rb_rn]
+    interp, _ = run_prog(binary, prefs, home, prog_rn, site_rn, route="interp")
+    native, nlog = run_prog(binary, prefs, home, prog_rn, site_rn, route="jit")
+    if "FALLBACK->inline-interp" in nlog:
+        raise AssertionError(f"rn-switch-block: unexpected fallback in native FPSCR block\n{nlog}")
+    for r in range(4, 21):
+        if interp[r] != native[r]:
+            raise AssertionError(
+                f"rn-switch-block: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+            )
+    checks += 1
+
+    # 3. Mid-block mtfsf NI=1 transition: verifies FpscrNiColdEntry cold exit flushes
+    #    dirty GPRs, dirty FPRs, live XER.CA, updates FPSCR+FPCR, exits at pc+4, and
+    #    runs the following subnormal op under NI=1 (plus NS_ICOUNT_EXACT=1 parity).
+    for fm_val, tag in ((0x01, "fm01-ni1"), (0xFF, "fmff-ni1")):
+        s_ni = [
+            mtfsfi(0, 0), mtfsfi(7, 0),
+            *MOVES["load_fpr"](1, SUBN_F64, LOAD32),
+            *MOVES["load_fpr"](2, 0x0000000000000007, LOAD32),  # NI=1, RN=3 (-Inf)
+            *MOVES["load_fpr"](3, d2u(3.25), LOAD32),
+            *LOAD32(0xFFFFFFFF), 0x7C6A1B78,                    # mr r10, r3 (-1)
+            0x39600005,                                         # li r11, 5
+            0x48000008, 0x60000000,
+        ]
+        site_ni = START + 4 * len(s_ni)
+        b_ni = [
+            0x318A0001,                       # addic r12, r10, 1 (r12=0, live XER.CA=1!)
+            0x396B0007,                       # addi  r11, r11, 7 (dirty GPR r11=12)
+            enc_a(63, 4, 3, 3, 0, 21),        # fadd  f4, f3, f3  (dirty FPR f4=6.5)
+            mtfsf(fm_val, 2),                 # sets NI=1, RN=3 -> MUST take cold exit at pc+4!
+            enc_a(63, 5, 1, 1, 0, 21),        # fadd  f5, SUBN_F64, SUBN_F64 (under NI=1 -> +0.0!)
+            0x7D8C5914,                       # adde  r12, r12, r11 (must see live CA=1 -> 13!)
+            0x48000008, 0x60000000,
+        ]
+        rb_ni = [
+            *MOVES["save_fpr"](4, 4, 0x200),
+            *MOVES["save_fpr"](5, 6, 0x208),
+            mffs(31), 0xDBE10210, 0x81010214, # r8 = FPSCR
+            0x7D200026,                       # r9 = CR
+        ]
+        prog_ni = [*s_ni, *b_ni, *rb_ni]
+        interp, _ = run_prog(binary, prefs, home, prog_ni, site_ni, route="interp")
+        native, nlog = run_prog(binary, prefs, home, prog_ni, site_ni, route="jit")
+        ic_jit, _ = run_prog(binary, prefs, home, prog_ni, site_ni, route="jit",
+                             extra_env={"NS_ICOUNT_EXACT": "1"})
+        if "FALLBACK->inline-interp" in nlog:
+            raise AssertionError(f"{tag}: unexpected fallback before NI=1 cold exit\n{nlog}")
+        for r in (4, 5, 6, 7, 8, 9, 11, 12):
+            if not (interp[r] == native[r] == ic_jit[r]):
+                raise AssertionError(
+                    f"{tag}: GPR{r} mismatch interp={interp[r]:08x} "
+                    f"native={native[r]:08x} icount={ic_jit[r]:08x}"
+                )
+        checks += 1
+
+    # 4. dead_fprf interactions with mffs and mtfsf:
+    #    (a) fadd; mffs; fadd -> first fadd MUST keep FPRF (4 BFIs total).
+    #    (b) fadd; mtfsf 0x18, f3; fadd -> mtfsf 0x18 kills all 5 FPRF bits -> first fadd elides FPRF (2 BFIs).
+    #    (c) fadd; mtfsf 0x01, f3 (NI=1); fadd -> conservative NI=1 barrier keeps first fadd FPRF (4 BFIs).
+    #    (d) fadd; mtfsf 0x08, f3; mffs -> mtfsf 0x08 only overwrites FPCC, leaving FPRF.C live to mffs (2 BFIs on 1 fadd).
+    s_df = [
+        mtfsfi(0, 0), mtfsfi(7, 0),
+        *MOVES["load_fpr"](1, SIGN, LOAD32),                # -0.0 -> fadd(-0,-0) gives FPRF=0x12 (C=1)
+        *MOVES["load_fpr"](2, d2u(2.5), LOAD32),
+        *MOVES["load_fpr"](3, 0x0000000000004007, LOAD32),  # FPCC=4, NI=1, RN=3
+        0x48000008, 0x60000000,
+    ]
+    df_cases = [
+        ("dead-fprf-mffs-reads", [
+            enc_a(63, 5, 1, 1, 0, 21),        # fadd f5, -0, -0 (LIVE before mffs!)
+            mffs(10),                         # reads FPRF=0x12
+            enc_a(63, 7, 2, 2, 0, 21),        # fadd f7, 2.5, 2.5 (LIVE at exit)
+            0x48000008, 0x60000000,
+        ], 4),
+        ("dead-fprf-mtfsf-0x18-kills", [
+            enc_a(63, 5, 1, 1, 0, 21),        # fadd f5, -0, -0 (DEAD: killed by mtfsf 0x18!)
+            mtfsf(0x18, 3),                   # overwrites all 5 FPRF bits
+            enc_a(63, 7, 2, 2, 0, 21),        # fadd f7, 2.5, 2.5 (LIVE at exit)
+            0x48000008, 0x60000000,
+        ], 2),
+        ("dead-fprf-mtfsf-0x01-ni-barrier", [
+            enc_a(63, 5, 1, 1, 0, 21),        # fadd f5, -0, -0 (LIVE across mtfsf 0x01 NI exit!)
+            mtfsf(0x01, 3),                   # takes NI=1 cold exit; FPRF=0x12 MUST survive!
+            mffs(10),                         # reads FPSCR right after NI=1 exit
+            enc_a(63, 7, 2, 2, 0, 21),        # fadd f7, 2.5, 2.5
+            0x48000008, 0x60000000,
+        ], 4),
+        ("dead-fprf-mtfsf-0x08-preserves-C", [
+            enc_a(63, 5, 1, 1, 0, 21),        # fadd f5, -0, -0 (FPRF.C=1 MUST survive mtfsf 0x08!)
+            mtfsf(0x08, 3),                   # writes FPCC=4 only, preserves C=1
+            mffs(10),                         # observes C=1 | FPCC=4 -> FPRF=0x14
+            0x48000008, 0x60000000,
+        ], 2),
+    ]
+    rb_df = [
+        *MOVES["save_fpr"](10, 4, 0x200),
+        mffs(31), 0xDBE10208, 0x80C1020C,     # r6 = FPSCR
+    ]
+    for label, body, expect_bfi in df_cases:
+        site_df = START + 4 * len(s_df)
+        prog_df = [*s_df, *body, *rb_df]
+        interp, _ = run_prog(binary, prefs, home, prog_df, site_df, route="interp")
+        native, nlog = run_prog(binary, prefs, home, prog_df, site_df, route="jit")
+        for r in (4, 5, 6):
+            if interp[r] != native[r]:
+                raise AssertionError(
+                    f"{label}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+                )
+        fprf_n, _ = count_fpscr_bfi(dump_arm64_words(nlog))
+        if fprf_n != expect_bfi:
+            raise AssertionError(
+                f"{label}: expected {expect_bfi} FPRF BFI insns, got {fprf_n}\n{nlog}"
+            )
+        checks += 1
+
+    # 5. Combined GO #1 (NS_JIT_SCALAR_FP_NAN_ONLY) + Promote 8A interop:
+    #    (a) Block with dead-FPRF arithmetic (hoists NI==0 + FCMP; B.VS), then mid-block
+    #        mtfsf 0x01 setting NI=1, followed by dead-FPRF + live subnormal fadd:
+    #        cold_ni_exit MUST fire before the subnormal ops so they flush to +/-0.0!
+    #    (b) CINEBENCH pattern: leading mffs + mtfsf 1 (NI=0, RN=1) followed by dead-FPRF
+    #        arithmetic gets BOTH native FPSCR ops AND GO #1 NI==0 NaN-only hoisting.
+    s_combo = [
+        mtfsfi(0, 0), mtfsfi(7, 0),
+        *MOVES["load_fpr"](1, SUBN_F64, LOAD32),
+        *MOVES["load_fpr"](2, SUBN_F64 | SIGN, LOAD32),
+        *MOVES["load_fpr"](3, d2u(1.75), LOAD32),
+        *MOVES["load_fpr"](4, 0x0000000000000007, LOAD32),  # NI=1, RN=3
+        *MOVES["load_fpr"](6, 0x0000000000000001, LOAD32),  # NI=0, RN=1 (RZ)
+        0x48000008, 0x60000000,
+    ]
+    site_c1 = START + 4 * len(s_combo)
+    b_c1 = [
+        enc_a(63, 7, 3, 3, 0, 21),            # fadd f7, 1.75, 1.75 (dead FPRF -> GO #1 B.VS!)
+        enc_a(63, 8, 7, 3, 0, 21),            # fadd f8, f7, 1.75 (live before mtfsf)
+        mtfsf(0x01, 4),                       # sets NI=1, RN=3 -> MUST take cold_ni_exit at pc+4!
+        enc_a(63, 9, 1, 1, 0, 21),            # fadd f9, +subn, +subn (NI=1 -> +0.0, even though dead FPRF!)
+        enc_a(63, 10, 2, 2, 0, 21),           # fadd f10, -subn, -subn (NI=1 -> -0.0!)
+        0x48000008, 0x60000000,
+    ]
+    rb_c1 = [
+        *MOVES["save_fpr"](8, 4, 0x200),
+        *MOVES["save_fpr"](9, 6, 0x208),
+        *MOVES["save_fpr"](10, 8, 0x210),
+        mffs(31), 0xDBE10218, 0x8141021C,     # r10 = FPSCR
+    ]
+    prog_c1 = [*s_combo, *b_c1, *rb_c1]
+    interp_c1, _ = run_prog(binary, prefs, home, prog_c1, site_c1, route="interp")
+    jit_c1, log_c1 = run_prog(binary, prefs, home, prog_c1, site_c1, route="jit")
+    if "FALLBACK->inline-interp" in log_c1:
+        raise AssertionError(f"go1-8a-ni-exit: unexpected fallback\n{log_c1}")
+    w_c1 = dump_arm64_words(log_c1)
+    h_c1 = hot_prefix_len(w_c1)
+    ni_tbnz_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFFF8001F) == 0x37100010)
+    bvs_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFF00001F) == 0x54000006)
+    if ni_tbnz_c1 != 1 or bvs_c1 < 1:
+        raise AssertionError(f"go1-8a-ni-exit: expected GO #1 hoist (ni_tbnz={ni_tbnz_c1}, bvs={bvs_c1})\n{log_c1}")
+    if jit_c1[6] != 0 or jit_c1[7] != 0 or jit_c1[8] != 0x80000000 or jit_c1[9] != 0:
+        raise AssertionError(f"go1-8a-ni-exit: subnormals did not flush to +/-0.0: {jit_c1}")
+    for r in (4, 5, 6, 7, 8, 9, 10):
+        if interp_c1[r] != jit_c1[r]:
+            raise AssertionError(f"go1-8a-ni-exit: GPR{r} mismatch interp={interp_c1[r]:08x} jit={jit_c1[r]:08x}")
+    checks += 1
+
+    site_c2 = START + 4 * len(s_combo)
+    b_c2 = [
+        mffs(11),                             # save FPSCR (NI=0, RN=0)
+        mtfsf(0x01, 6),                       # RN=1 (RZ), NI=0 (stays in block!)
+        enc_a(63, 7, 3, 3, 0, 21),            # dead FPRF -> GO #1 B.VS!
+        enc_a(63, 8, 7, 3, 0, 21),            # dead FPRF -> GO #1 B.VS!
+        enc_a(63, 9, 8, 3, 0, 21),            # live at exit
+        mtfsf(0xFF, 11),                      # restore FPSCR (RN=0)
+        0x48000008, 0x60000000,
+    ]
+    rb_c2 = [
+        *MOVES["save_fpr"](9, 4, 0x200),
+        mffs(31), 0xDBE10208, 0x80C1020C,     # r6 = FPSCR
+    ]
+    prog_c2 = [*s_combo, *b_c2, *rb_c2]
+    interp_c2, _ = run_prog(binary, prefs, home, prog_c2, site_c2, route="interp")
+    jit_c2, log_c2 = run_prog(binary, prefs, home, prog_c2, site_c2, route="jit")
+    if "FALLBACK->inline-interp" in log_c2:
+        raise AssertionError(f"go1-8a-cinebench-block: unexpected fallback\n{log_c2}")
+    w_c2 = dump_arm64_words(log_c2)
+    h_c2 = hot_prefix_len(w_c2)
+    ni_tbnz_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFFF8001F) == 0x37100010)
+    bvs_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFF00001F) == 0x54000006)
+    if ni_tbnz_c2 != 1 or bvs_c2 != 3:
+        raise AssertionError(
+            f"go1-8a-cinebench-block: expected GO #1 hoist across mffs/mtfsf "
+            f"(ni_tbnz={ni_tbnz_c2}, bvs={bvs_c2})\n{log_c2}"
+        )
+    for r in (4, 5, 6):
+        if interp_c2[r] != jit_c2[r]:
+            raise AssertionError(f"go1-8a-cinebench-block: GPR{r} mismatch interp={interp_c2[r]:08x} jit={jit_c2[r]:08x}")
+    checks += 1
+
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BIN)
@@ -741,7 +1060,8 @@ def main():
         n_chains = check_chained_ra_and_cold_trampoline(binary, prefs, home)
         n_fast = check_dead_fprf_ool_and_barriers(binary, prefs, home)
         n_nan_only = check_dead_fprf_nan_only(binary, prefs, home)
-    print(f"SCALAR-FP-NATIVE forms={n_forms} chains={n_chains} fast={n_fast} nan_only={n_nan_only} failures=0")
+        n_fpscr = check_native_fpscr_ops(binary, prefs, home)
+    print(f"SCALAR-FP-NATIVE forms={n_forms} chains={n_chains} fast={n_fast} nan_only={n_nan_only} fpscr={n_fpscr} failures=0")
     return 0
 
 
