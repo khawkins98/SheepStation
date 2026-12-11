@@ -71,7 +71,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing playbook with phase separation, isolation, preflight and participant prompt. |
 | [`dev/POINTER-INPUT-TRACE.md`](dev/POINTER-INPUT-TRACE.md) | Default-off `NS_NATIVE_POINTER_TRACE` observer linking SDL absolute input, USB DMA and cursor samples. |
-| [`dev/SHARED-FOLDER-SINGLE-OWNER.md`](dev/SHARED-FOLDER-SINGLE-OWNER.md) | Off-by-default `NS_EXTFS_SINGLE_DISK_OWNER` unit-62 single-driver Shared Folder experiment and receipts. |
+| [`dev/SHARED-FOLDER-SINGLE-OWNER.md`](dev/SHARED-FOLDER-SINGLE-OWNER.md) | `NS_EXTFS_SINGLE_DISK_OWNER` single-driver Shared Folder mode (free-unit owner since #38, app default on, classic fallback) and receipts. |
 | [`dev/EXTFS-DELETE-OPEN-GUARD.md`](dev/EXTFS-DELETE-OPEN-GUARD.md) | ExtFS `fBsyErr` (-47) open-file deletion guard using `UTLocateFCB` before host removal. |
 | [`dev/EXTFS-SAVE-TRACE.md`](dev/EXTFS-SAVE-TRACE.md) | Default-off `NS_EXTFS_SAVE_TRACE` bounded RPC observer for ExtFS save arrival and host operations. |
 | [`dev/GUESTPROBE-FORK-DELETE.md`](dev/GUESTPROBE-FORK-DELETE.md) | `NS_M18_DISK_VOLUME_PROBE_DIR` fork-hold and `PBHDelete` oracle verbs and contracts. |
