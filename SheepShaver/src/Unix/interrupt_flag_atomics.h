@@ -22,30 +22,38 @@
  * around these, so interrupt_flag_atomics_test.cpp can drive the shipped
  * implementation from several host threads without linking the emulator.
  *
- * Extracted unchanged: on macOS arm64 the old spin_lock/spin_unlock compiled
- * to nothing (sysdeps.h had no __aarch64__ testandset), so the body that ran
- * was this plain read-modify-write.
+ * Why the builtins: these used to be a plain read-modify-write inside
+ * spin_lock/spin_unlock, and on macOS arm64 that lock compiled to nothing
+ * (sysdeps.h had no __aarch64__ testandset). Host threads OR bits into
+ * InterruptFlags while the CPU thread ANDs them out, so a stale store could
+ * drop a fresh interrupt or revive a cleared one. A single atomic RMW needs no
+ * lock and does not depend on any architecture's testandset.
+ *
+ * Why SEQ_CST, not ACQ_REL: SetInterruptFlag ORs a bit and then reads the
+ * host-IRQ latch (SheepExcHostIrqAssert); ClearInterruptFlag ANDs a bit and
+ * then reads InterruptFlags to decide whether to deassert. That is a
+ * store-then-load-of-another-location pattern on two threads, which only a
+ * single total order rules out reordering for. On arm64 the cost is the same
+ * LSE instruction either way (LDSETAL / LDCLRAL / LDADDAL).
+ *
+ * Bound: this makes each individual RMW atomic. It does not make a caller's
+ * multi-step sequence (RMW, then latch, then PIC edge, then kick) atomic;
+ * ClearInterruptFlag's re-check after deassert still owns that window.
  */
 
 static inline int ns_atomic_fetch_add_int(int *var, int v)
 {
-	int ret = *var;
-	*var += v;
-	return ret;
+	return __atomic_fetch_add(var, v, __ATOMIC_SEQ_CST);
 }
 
 static inline int ns_atomic_fetch_and_int(int *var, int v)
 {
-	int ret = *var;
-	*var &= v;
-	return ret;
+	return __atomic_fetch_and(var, v, __ATOMIC_SEQ_CST);
 }
 
 static inline int ns_atomic_fetch_or_int(int *var, int v)
 {
-	int ret = *var;
-	*var |= v;
-	return ret;
+	return __atomic_fetch_or(var, v, __ATOMIC_SEQ_CST);
 }
 
 #endif /* NEWSHEEP_INTERRUPT_FLAG_ATOMICS_H */
