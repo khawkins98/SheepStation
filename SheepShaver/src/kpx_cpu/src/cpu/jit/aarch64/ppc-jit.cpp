@@ -5486,16 +5486,17 @@ extern "C" void ns_jit_fp_slow_tramp(void);
 #define NS_JIT_FP_SYM(x) #x
 #endif
 /* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
- * Preserves hoisted RSHADOW_MSR (x12), RSHADOW_VSCR (x15), FPSR (incl. QC),
- * and full 128-bit FP/VR RA (Q8..Q31; AAPCS64 only preserves low 64-bit
- * D8..D15!) across the C call so mixed blocks continue without corrupting
- * W12/W15/FPSR.QC or flushing registers. */
+ * Preserves hoisted RSHADOW_MSR (x12), RSHADOW_VSCR (x15), hoisted arena
+ * dispatch bases (x6..x8), FPSR (incl. QC), and full 128-bit FP/VR RA
+ * (Q8..Q31; AAPCS64 only preserves low 64-bit D8..D15!) across the C call so
+ * mixed and arena blocks continue without corrupting W12/W15/X6..X8/FPSR.QC
+ * or flushing registers. */
 __asm__(
 	".text\n"
 	".p2align 4\n"
 	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
 	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
-	"	sub sp, sp, #448\n"
+	"	sub sp, sp, #480\n"
 	"	stp x29, x30, [sp, #0]\n"
 	"	stp x12, x13, [sp, #16]\n"
 	"	stp x14, x15, [sp, #32]\n"
@@ -5513,7 +5514,11 @@ __asm__(
 	"	stp q26, q27, [sp, #352]\n"
 	"	stp q28, q29, [sp, #384]\n"
 	"	stp q30, q31, [sp, #416]\n"
+	"	stp x6, x7, [sp, #448]\n"
+	"	str x8, [sp, #464]\n"
 	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
+	"	ldr x8, [sp, #464]\n"
+	"	ldp x6, x7, [sp, #448]\n"
 	"	ldp q8, q9, [sp, #64]\n"
 	"	ldp q10, q11, [sp, #96]\n"
 	"	ldp q12, q13, [sp, #128]\n"
@@ -5531,7 +5536,7 @@ __asm__(
 	"	ldp x14, x15, [sp, #32]\n"
 	"	ldp x12, x13, [sp, #16]\n"
 	"	ldp x29, x30, [sp, #0]\n"
-	"	add sp, sp, #448\n"
+	"	add sp, sp, #480\n"
 	"	ret\n");
 #undef NS_JIT_FP_SYM
 
@@ -30556,7 +30561,7 @@ static int try_emit_seq_span_coalesce(
 	bool has_update = false;
 	/* Bound run length when deferred hot/cold sites are already pending so the keep:
 	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
-	const int max_run = (s_xl_cold_count > 0) ? 16 : 32;
+	const int max_run = (s_xl_cold_count > 0 || s_arena_bcctr_cold_n > 0) ? 16 : 32;
 	for (int k = 1; k < max_run; ++k) {
 		if (cur_i + k >= max_insns) break;
 		if (insn_count + k > PPC_JIT_AARCH64_MAX_BLOCK_INSNS) break;
@@ -33169,7 +33174,7 @@ bool ppc_jit_aarch64_compile_body(
 		         vfp_spec_replay_pending_bytes() +
 		         fpscr_ni_cold_pending_bytes() +
 		         divw_cold_pending_bytes() +
-		         arena_bcctr_cold_pending_bytes() + 2048u >= 28672u);
+		         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
 		if (n_compiled > 0 && (fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
 		    arena_bcctr_tbz_near_limit ||
 		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
@@ -33598,7 +33603,22 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			         xl_cold_pending_bytes() +
 #endif
-			         vfp_cold_pending_bytes() + 4096u >= 28672u);
+			         vfp_cold_pending_bytes() + 4096u >= 28672u) ||
+			    (s_arena_bcctr_cold_n > 0 &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			         fp_ni_cold_pending_bytes() +
+			         fp_cold_pending_bytes() +
+#endif
+			         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			         xl_cold_pending_bytes() +
+#endif
+			         vfp_cold_pending_bytes() +
+			         vfp_spec_replay_pending_bytes() +
+			         fpscr_ni_cold_pending_bytes() +
+			         divw_cold_pending_bytes() +
+			         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
 			uint8_t cur_cr_write = 0;
 			const bool want_cr_scan = !cr0w_enabled() &&

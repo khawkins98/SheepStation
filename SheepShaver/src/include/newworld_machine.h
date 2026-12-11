@@ -342,7 +342,7 @@ private:
 	static void USBHotplugProducerLocked(void *opaque);
 	static void USBFrameProducerLocked(void *opaque);
 	static void USBWakeOutputLocked(void *opaque);
-	static void USBProducerBarrierLocked(void *opaque);
+	static void USBProducerStopLocked(void *opaque);
 	static void USBPointerResetLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
 	bool AllConfiguredUSBPortsAttached() const;

@@ -199,7 +199,19 @@ void NewWorldMachine::USBWakeOutputLocked(void *opaque)
 	static_cast<NewWorldMachine *>(opaque)->WakeUSBFrameTimerLocked();
 }
 
-void NewWorldMachine::USBProducerBarrierLocked(void *) {}
+void NewWorldMachine::USBProducerStopLocked(void *opaque)
+{
+	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
+	EventScheduler *scheduler = machine->producer_config_.scheduler;
+	if (machine->usb_hid_timer_) {
+		scheduler->cancel_event(machine->usb_hid_timer_);
+		machine->usb_hid_timer_ = 0;
+	}
+	if (machine->usb_frame_timer_) {
+		scheduler->cancel_event(machine->usb_frame_timer_);
+		machine->usb_frame_timer_ = 0;
+	}
+}
 
 bool NewWorldMachine::ConfigureProducers(
 	const NewWorldProducerConfig &config)
@@ -268,23 +280,27 @@ void NewWorldMachine::StopProducers()
 	 * owns the device lock, so it cannot mutate state after the barriers below. */
 	producer_generation_.fetch_add(1, std::memory_order_acq_rel);
 	EventScheduler *scheduler = producer_config_.scheduler;
-	if (display_vbl_timer_)
+	if (display_vbl_timer_) {
 		scheduler->cancel_event(display_vbl_timer_);
-	if (usb_hid_timer_)
-		scheduler->cancel_event(usb_hid_timer_);
-	if (usb_frame_timer_)
-		scheduler->cancel_event(usb_frame_timer_);
-	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = 0;
-	producers_running_ = false;
+		display_vbl_timer_ = 0;
+	}
 	/* After generation retirement, each region lock is a barrier for callbacks
 	 * that passed the scheduler but not the device. Preserve display->OpenPIC
-	 * lock order and prevent any old tick from following quiesce. */
+	 * lock order and prevent any old tick from following quiesce. Cancel and
+	 * clear USB timer IDs under the OHCI region lock so concurrent hotplug,
+	 * cadence, and host-input wake paths cannot race on usb_*_timer_. */
 	if (display_configured_)
 		producer_config_.locked_call(NS_DISPLAY_BAR1_BASE,
 			DisplayQuiesceLocked, this);
-	if (usb_config_.enabled)
-		producer_config_.locked_call(USB_OHCI_CORE99_BASE,
-			USBProducerBarrierLocked, this);
+	if (usb_config_.enabled) {
+		if (!producer_config_.locked_call(USB_OHCI_CORE99_BASE,
+			USBProducerStopLocked, this))
+			USBProducerStopLocked(this);
+	} else {
+		usb_hid_timer_ = 0;
+		usb_frame_timer_ = 0;
+	}
+	producers_running_ = false;
 }
 
 bool NewWorldMachine::ConfigureRuntime(const NewWorldRuntimeConfig &config)
@@ -502,7 +518,7 @@ void NewWorldMachine::WakeUSBFrameTimerLocked()
 	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.quiet_enabled)
 		return;
 	usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
-	if (!producers_running_ || usb_frame_timer_ == 0 ||
+	if (usb_frame_timer_ == 0 ||
 	    producer_config_.scheduler == NULL || producer_config_.now_ns == NULL)
 		return;
 	if (usb_frame_period_ns_ != kUsbActiveFrameNs) {
@@ -517,7 +533,7 @@ void NewWorldMachine::WakeUSBFrameTimerLocked()
 void NewWorldMachine::UpdateUSBFrameCadenceLocked(bool activity)
 {
 	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.quiet_enabled ||
-	    !producers_running_ || usb_frame_timer_ == 0 ||
+	    usb_frame_timer_ == 0 ||
 	    producer_config_.scheduler == NULL || producer_config_.now_ns == NULL)
 		return;
 	const bool quiet_now = !activity && UsbOhciIsQuiet(&usb_ohci_);

@@ -23770,7 +23770,15 @@ static void ns_virt_tb_init_from_env(void)
  * the guest's clocks no longer see. */
 static inline uint64 tick_clock_us(bool paced)
 {
-	return paced ? GuestClockReadPublished(&g_gclk) / 1000ull : GetTicks_usec();
+	if (!paced)
+		return GetTicks_usec();
+	/* Under mode=clamp + NS_GCLK_IDLE_RELAX, read the idle-projected guest clock
+	 * so tick_sleep_paced_until and 60 Hz pacing do not observe a stale published_ns
+	 * while the heartbeat thread is parked and OHCI is quiet-batched. */
+	const uint64_t ns = (g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP)
+		? GuestClockReadPublishedAt(&g_gclk, gclk_wall_ns())
+		: GuestClockReadPublished(&g_gclk);
+	return ns / 1000ull;
 }
 
 /* #1981: sleep until the paced guest clock reaches `target_us`.  Sleeps the wall remainder
