@@ -136,6 +136,7 @@
 #include "ns_tick_health.h"    /* #1151: is the HOST 60Hz tick actually on time? */
 #include "ns_arena_work.h"     /* #1166: guest-work counter live in the ARENA lane */
 #include "phase_ledger_state.h"
+#include "interrupt_flag_atomics.h"   /* atomic_add/and/or bodies (InterruptFlags) */
 #include "cpu_emulation.h"
 #include "emul_op.h"
 #include "xlowmem.h"
@@ -699,41 +700,23 @@ uintptr SignalStackBase(void)
 
 
 /*
- *  Atomic operations
+ *  Atomic operations (bodies in interrupt_flag_atomics.h, host-tested by
+ *  src/interrupt_flag_atomics_test.cpp)
  */
-
-#if HAVE_SPINLOCKS
-static spinlock_t atomic_ops_lock = SPIN_LOCK_UNLOCKED;
-#else
-#define spin_lock(LOCK)
-#define spin_unlock(LOCK)
-#endif
 
 int atomic_add(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var += v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_add_int(var, v);
 }
 
 int atomic_and(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var &= v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_and_int(var, v);
 }
 
 int atomic_or(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var |= v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_or_int(var, v);
 }
 #endif
 
@@ -24333,10 +24316,17 @@ void ClearInterruptFlag(uint32 flag)
 {
 	atomic_and((int *)&InterruptFlags, ~flag);
 	// M7 Task A: deassert edge — the Q-I4(a) level predicate (InterruptFlags
-	// != 0) went false; retire an un-delivered latch with it. Racy-benign vs a
-	// concurrent SetInterruptFlag: its atomic_or precedes its Assert, so a
-	// stale-zero read here is always followed by the asserting thread
-	// re-arming the latch. (Pre-warm-start this path never runs — OP_IRQ's
+	// != 0) went false; retire an un-delivered latch with it. The AND above
+	// and SetInterruptFlag's OR are single seq_cst RMWs
+	// (interrupt_flag_atomics.h), so neither can erase or revive the other's
+	// bit. Until that header, macOS arm64 ran them as plain read-modify-writes
+	// (sysdeps.h had no aarch64 testandset, so spin_lock was empty) and this
+	// "benign" argument did not hold: a concurrent set could be wiped out
+	// before its Assert. What remains racy is only the plain read of the
+	// level below: a concurrent setter's OR precedes its Assert, so a
+	// stale-zero read here is followed by that thread re-arming the latch,
+	// and the re-check after Deassert covers the reverse order.
+	// (Pre-warm-start this path never runs — OP_IRQ's
 	// flag-consuming block is HasMacStarted()-gated, Task 0 Q-I4(a).)
 	// Task B-2 note: NO PIC Lower here — the host input is EDGE-sensitive
 	// (Lower is an oracle no-op, openpic_set_irq :388); a latched-but-retired
