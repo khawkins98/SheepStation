@@ -387,13 +387,28 @@ static inline int testandset(volatile int *p)
 }
 #endif
 
+/*
+ * Any other GCC/Clang target (riscv64, loongarch64, mips64, ...) gets the same
+ * builtin rather than the #error below: those threaded builds compiled before
+ * the guard existed, and the builtin is a correct lock on every target the
+ * compiler supports. The guard therefore only fires for a non-GNU compiler.
+ */
+#if !defined(HAVE_TEST_AND_SET)
+#define HAVE_TEST_AND_SET 1
+static inline int testandset(volatile int *p)
+{
+	return __atomic_exchange_n(p, 1, __ATOMIC_ACQUIRE);
+}
+#endif
+
 #endif /* __GNUC__ */
 
 /*
  * Never let a threaded build fall back to the empty spin_lock below again:
- * that is how arm64 silently lost locking. Bound: this fires only for an
- * architecture with pthreads and no testandset; add a case above (or use a
- * pthread mutex at the call site) rather than relaxing it.
+ * that is how arm64 silently lost locking. Bound: with the generic builtin
+ * above this fires only for a non-GNU compiler with pthreads and no
+ * testandset; add a case (or use a pthread mutex at the call site) rather
+ * than relaxing it.
  */
 #if defined(HAVE_PTHREADS) && !defined(HAVE_TEST_AND_SET)
 #error "sysdeps.h: no testandset for this architecture; spin_lock would be a no-op"

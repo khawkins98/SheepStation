@@ -18,7 +18,7 @@
 #define NEWSHEEP_INTERRUPT_FLAG_ATOMICS_H
 
 /*
- * main_unix.cpp's extern "C" atomic_add/atomic_and/atomic_or are thin wrappers
+ * main_unix.cpp's atomic_add/atomic_and/atomic_or (EMULATED_PPC build) are thin wrappers
  * around these, so interrupt_flag_atomics_test.cpp can drive the shipped
  * implementation from several host threads without linking the emulator.
  *
@@ -32,9 +32,12 @@
  * Why SEQ_CST, not ACQ_REL: SetInterruptFlag ORs a bit and then reads the
  * host-IRQ latch (SheepExcHostIrqAssert); ClearInterruptFlag ANDs a bit and
  * then reads InterruptFlags to decide whether to deassert. That is a
- * store-then-load-of-another-location pattern on two threads, which only a
- * single total order rules out reordering for. On arm64 the cost is the same
- * LSE instruction either way (LDSETAL / LDCLRAL / LDADDAL).
+ * store-then-load-of-another-location pattern on two threads, which acq_rel
+ * does not forbid. Formally the later loads are plain/volatile, not seq_cst,
+ * so the C++ model does not fully order them either; in practice the arm64
+ * LDSETAL/LDCLRAL/LDADDAL (the same instruction acq_rel would emit, so no
+ * extra cost) keeps later loads after the RMW, and the callers' re-checks are
+ * what close the remaining window.
  *
  * Bound: this makes each individual RMW atomic. It does not make a caller's
  * multi-step sequence (RMW, then latch, then PIC edge, then kick) atomic;
