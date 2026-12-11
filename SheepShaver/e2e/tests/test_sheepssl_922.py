@@ -798,22 +798,25 @@ def test_simplify_fixture_page_is_served_as_utf8(pki):
     assert "<a " not in text.lower()  # find_link relies on the banner being the only link
 
 
-def test_find_link_reads_blue_text_on_the_yellow_page_only():
+def test_find_link_reads_blue_text_on_the_banner_only():
     from PIL import Image as PILImage
     img = PILImage.new("RGB", (200, 150), (221, 221, 221))
-    for x in range(10, 30):                       # a blue toolbar icon, outside the page
+    for x in range(10, 30):                       # a blue toolbar icon on Platinum grey
         for y in range(5, 15):
             img.putpixel((x, y), (0, 0, 255))
     for x in range(5, 195):                       # the yellow page
         for y in range(40, 145):
             img.putpixel((x, y), (255, 255, 0))
-    for x in range(20, 190):                      # the grey banner row
+    for x in range(150, 190):                     # a floating palette over the page, blue icon
+        for y in range(40, 100):
+            img.putpixel((x, y), (221, 221, 221) if not (160 <= x < 170 and y < 60) else (0, 0, 255))
+    for x in range(20, 150):                      # the banner row (#e8e8e8)
         for y in range(45, 60):
             img.putpixel((x, y), (232, 232, 232))
-    for x in range(120, 160):                     # "View original"
+    for x in range(100, 140):                     # "View original"
         for y in range(48, 56):
             img.putpixel((x, y), (0, 0, 238))
-    assert lane.find_link(img, (0, 0, 200, 150)) == (139, 51)
-    assert lane.find_link(img, (0, 0, 200, 30)) is None       # no yellow in the box
+    assert lane.find_link(img, (0, 0, 200, 150)) == (119, 51)
+    assert lane.find_link(img, (0, 0, 200, 30)) is None       # no banner row in the box
     plain = PILImage.new("RGB", (50, 50), (255, 255, 0))
     assert lane.find_link(plain, (0, 0, 50, 50)) is None

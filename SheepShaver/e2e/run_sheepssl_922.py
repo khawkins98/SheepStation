@@ -691,8 +691,10 @@ def crop_window(artifacts: Path, frame_name: str, snap: Optional[uidump.Snapshot
     return out_name
 
 
-def _is_yellow(p) -> bool:
-    return p[0] > 200 and p[1] > 200 and p[2] < 90
+def _is_banner_grey(p) -> bool:
+    # The banner's bgcolor #e8e8e8 lands as (232,232,232) in both browsers' frames (measured
+    # live 2026-12-11, Navigator). Platinum window chrome is 221 or 238, outside this band.
+    return p[0] == p[1] == p[2] and 228 <= p[0] <= 236
 
 
 def _is_link_blue(p) -> bool:
@@ -700,26 +702,27 @@ def _is_link_blue(p) -> bool:
 
 
 def find_link(frame: Image.Image, box: tuple[int, int, int, int]) -> Optional[tuple[int, int]]:
-    """Centre (frame pixels) of the first line of blue text inside the yellow page area of `box`.
+    """Centre (frame pixels) of the blue link text on the simplifier banner inside `box`.
 
-    The simplify fixture page is yellow with black text and no link of its own, so the only blue
-    in its yellow content area is the banner's "View original" link (unvisited links are blue by
-    default in both browsers). The search is limited to the bounding box of the yellow pixels, so
-    blue toolbar icons never count. None when there is no yellow area or no blue text in it.
+    The banner is a full-width #e8e8e8 bar, so only rows where that grey covers at least 30% of
+    the box count, and only blue pixels with banner grey within 4 px beside them. That excludes
+    the browsers' toolbars and Navigator's floating Component Bar, whose blue icons sit on
+    Platinum grey (the first live run, which searched the yellow page's bounding box, clicked
+    Navigator's Home button). The fixture page has no link of its own. None when no banner row
+    or no blue text on it is found.
     """
-    rgb = frame.convert("RGB")
-    px = rgb.load()
+    px = frame.convert("RGB").load()
     left, top, right, bottom = box
-    xs, ys = [], []
+    need = max(1, int(0.3 * (right - left)))
+    blue = []
     for y in range(top, bottom):
-        for x in range(left, right, 2):
-            if _is_yellow(px[x, y]):
-                xs.append(x)
-                ys.append(y)
-    if not ys:
-        return None
-    blue = [(x, y) for y in range(min(ys), max(ys) + 1) for x in range(min(xs), max(xs) + 1)
-            if _is_link_blue(px[x, y])]
+        grey = [x for x in range(left, right) if _is_banner_grey(px[x, y])]
+        if len(grey) < need:
+            continue
+        for x in range(left, right):
+            if _is_link_blue(px[x, y]) and any(
+                    left <= x + d < right and _is_banner_grey(px[x + d, y]) for d in (-4, -3, -2, -1, 1, 2, 3, 4)):
+                blue.append((x, y))
     if not blue:
         return None
     first = min(y for _x, y in blue)
@@ -741,7 +744,7 @@ def click_view_original(runner, vnc, artifacts: Path) -> dict:
         k = _guest_scale(snap, frame)
         at = find_link(frame, _window_box(snap, win, frame))
     if at is None:
-        rec["stopped_at"] = "no blue link on the yellow page"
+        rec["stopped_at"] = "no blue link on a banner row"
         return rec
     gx, gy = int(at[0] / k), int(at[1] / k)
     rec.update(frame_point=list(at), guest_point=[gx, gy], method="click")

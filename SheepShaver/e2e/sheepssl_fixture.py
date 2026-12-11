@@ -119,8 +119,8 @@ def page(names: RunNames, arm: str) -> bytes:
 # (written for this lane). It carries what the simplifier must change and a browser can show:
 # a document.write script (its "SCRIPT RAN" line appears only in the original), HTML5 sectioning
 # tags, Latin-1 both as named references and as raw UTF-8, &middot;, typographic punctuation and
-# a euro sign. The yellow body and the absence of any other link let the lane find the banner's
-# "View original" link as the only blue text on yellow (find_link in run_sheepssl_922.py).
+# a euro sign. It has no link of its own, so the lane can find the banner's "View original" link
+# as the blue text on the grey banner bar (find_link in run_sheepssl_922.py); yellow marks the page.
 SIMPLE_CONTENT_TYPE = "text/html; charset=utf-8"
 
 

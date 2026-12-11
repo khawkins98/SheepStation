@@ -766,7 +766,7 @@ control runs in every mode. With the bridge on, a `simplify-state` arm requires 
 `--simplify on`). `--simplify on` ([#47](https://github.com/khawkins98/SheepStation/issues/47), bridge on only) sets `NS_SHEEPSSL_SIMPLIFY=1` and adds two local
 arms on a synthetic UTF-8 page (`/tok-<n>/simple`): `simplified` (a new connection logs
 `html_simplify=rewritten ... link=1` and the title matches) and `view-original` (the lane
-clicks the banner's link, found as the only blue text on the page's yellow background, or types
+clicks the banner's link, found as the blue text on the banner's grey bar, or types
 its URL when it cannot find it, recorded as `method`; the bridge must log
 `html_simplify=original`, must not rewrite that page, and the fixture must never see the
 `sheepstation-original=1` marker). Each also saves a `<arm>-window.png` crop of the page
