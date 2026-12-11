@@ -429,29 +429,48 @@ def test_vm_on_disk_open_timeout_keeps_last_guest_and_screen_receipts(
 
 
 def test_shared_vm_on_admission_requires_ancestor_owned_token(tmp_path, monkeypatch):
+    import os
     import run_photoshop_smoke as smoke
+    from sse2e.session import ns_flock
 
+    # #62: real ns_flock holders (the layout the boot wrappers write), held by this
+    # process on behalf of pretend pids; only 202 is an ancestor.
     monkeypatch.setenv("NS_BOOT_ADMITTED", "shared")
-    monkeypatch.setenv("NS_BOOT_SHARED_ROOT", str(tmp_path))
-    monkeypatch.setattr(smoke, "_ancestor_pids", lambda: {101, 202})
-    token = tmp_path / "token0"
-    token.mkdir()
-    (token / "owner").write_text("pid=303\nmode=shared\npurpose=W11\n")
-    with pytest.raises(RuntimeError, match="ancestor-owned"):
-        smoke._shared_boot_admission()
-    (token / "owner").write_text("pid=202\nmode=shared\npurpose=W11\n")
-    assert smoke._shared_boot_admission() == {
-        "mode": "shared", "token": str(token), "owner_pid": 202, "purpose": "W11"}
-    # A legacy bare "1" is read as shared, as ns-boot-lock.sh itself does.
-    monkeypatch.setenv("NS_BOOT_ADMITTED", "1")
-    assert smoke._shared_boot_admission()["owner_pid"] == 202
-    # Exclusive admission is not a shared token; this arm still refuses it.
-    monkeypatch.setenv("NS_BOOT_ADMITTED", "exclusive")
-    with pytest.raises(RuntimeError, match="outer ns-boot-lock"):
-        smoke._shared_boot_admission()
-    monkeypatch.delenv("NS_BOOT_ADMITTED")
-    with pytest.raises(RuntimeError, match="outer ns-boot-lock"):
-        smoke._shared_boot_admission()
+    monkeypatch.setenv("NS_BOOT_FLOCK_ROOT", str(tmp_path))
+    monkeypatch.setattr(smoke, "_ancestor_pids", lambda: {os.getpid(), 101, 202})
+
+    def hold(pid):
+        pool = ns_flock.FlockPool(tmp_path, mode="shared", cap=8, owner_pid=pid, purpose="W11")
+        assert pool.acquire(wait_s=5)
+        return pool
+
+    foreign = hold(303)
+    try:
+        with pytest.raises(RuntimeError, match="ancestor-owned"):
+            smoke._shared_boot_admission()
+        ours = hold(202)
+        try:
+            assert smoke._shared_boot_admission() == {
+                "mode": "shared", "token": str(tmp_path / "holders" / "202"),
+                "owner_pid": 202, "purpose": "W11"}
+            # A legacy bare "1" is read as shared, as ns-boot-lock.sh itself does.
+            monkeypatch.setenv("NS_BOOT_ADMITTED", "1")
+            assert smoke._shared_boot_admission()["owner_pid"] == 202
+            # Exclusive admission is not a shared holder; this arm still refuses it.
+            monkeypatch.setenv("NS_BOOT_ADMITTED", "exclusive")
+            with pytest.raises(RuntimeError, match="outer ns-boot-lock"):
+                smoke._shared_boot_admission()
+        finally:
+            ours.release()
+        # Released: the ancestor's holder is gone, so the marker alone is refused.
+        monkeypatch.setenv("NS_BOOT_ADMITTED", "shared")
+        with pytest.raises(RuntimeError, match="ancestor-owned"):
+            smoke._shared_boot_admission()
+        monkeypatch.delenv("NS_BOOT_ADMITTED")
+        with pytest.raises(RuntimeError, match="outer ns-boot-lock"):
+            smoke._shared_boot_admission()
+    finally:
+        foreign.release()
 
 
 def test_slot_runner_keeps_default_exclusive_and_allows_opt_in_shared(tmp_path, monkeypatch):

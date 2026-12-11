@@ -436,12 +436,7 @@ class HostExclusiveLease:
     ):
         self.root = (
             root
-            or Path(
-                os.environ.get("NS_BOOT_FLOCK_ROOT")
-                or os.environ.get("NS_BOOT_SHARED_ROOT")
-                or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
-                or str(HOST_EXCLUSIVE_ROOT)
-            )
+            or ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
         ).absolute()
         self.lock = self.root / "lock"
         self.idle_seconds = idle_seconds
@@ -1077,12 +1072,7 @@ def _own_wrapper_holds_host_lease(
     relay_pid: int, processes: dict[int, dict[str, object]],
 ) -> bool:
     """True when a descendant of our relay holds an exclusive boot flock (#2326, #39)."""
-    root = Path(
-        os.environ.get("NS_BOOT_FLOCK_ROOT")
-        or os.environ.get("NS_BOOT_SHARED_ROOT")
-        or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
-        or str(HOST_EXCLUSIVE_ROOT)
-    )
+    root = ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
     holders = root / "holders"
     try:
         entries = list(holders.iterdir())
@@ -1337,46 +1327,46 @@ def _ancestor_pids() -> set[int]:
 
 
 def _shared_boot_admission(*, allow_exclusive: bool = False) -> dict[str, object]:
-    """Bind outcome-only use to an ancestor's live boot admission."""
+    """Bind outcome-only use to an ancestor's live boot admission.
+
+    Admitted means BOTH: NS_BOOT_ADMITTED names the mode (set by ns_flock.py `run`
+    --admit-env, which ns-boot-lock.sh and ns-host-lease use), AND a strict
+    ancestor holds that mode right now in the boot flock pool, read through
+    ns_flock's own primitives (#62).  Before #62 this read a pre-#42
+    `/tmp/ns-boot-shared/token*/owner` layout that no wrapper writes any more,
+    so every wrapper was refused.  The env marker alone is forgeable, so it
+    never suffices.  When the marker is absent (an `ns_flock.py run` without
+    --admit-env, or a stripped environment) the live ancestor holder's own
+    mode is used, the same rule ns_flock's `run` pass-through applies (#3696).
+    Exclusive admission does not satisfy a shared-only (VM-on) lane: that arm's
+    refusal is unchanged.
+    """
+    root = ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
+    holders = ns_flock.live_ancestor_holders(
+        root, lambda: _ancestor_pids() - {os.getpid()})
     admitted = os.environ.get("NS_BOOT_ADMITTED", "")
+    if not admitted:
+        held = {record.get("mode") for _pid, record in holders}
+        admitted = "shared" if "shared" in held else "exclusive" if "exclusive" in held else ""
     if admitted in ("shared", "1"):
         mode = "shared"
-        root = Path(os.environ.get("NS_BOOT_SHARED_ROOT", "/tmp/ns-boot-shared"))
-        claims = sorted(root.glob("token*"))
     elif allow_exclusive and admitted == "exclusive":
         mode = "exclusive"
-        claims = [Path(os.environ.get("NS_BOOT_LOCK_ROOT", "/tmp/ns-boot-lock"))]
     else:
         lane = "app" if allow_exclusive else "VM-on shared"
         raise BootAdmissionError(f"{lane} boot requires outer ns-boot-lock.sh admission")
 
-    ancestors = _ancestor_pids() - {os.getpid()}
-    for claim in claims:
-        owner_path = claim / "owner"
-        if (
-            claim.is_symlink()
-            or not claim.is_dir()
-            or not owner_path.is_file()
-            or owner_path.is_symlink()
-        ):
-            continue
-        try:
-            owner = dict(
-                line.split("=", 1)
-                for line in owner_path.read_text().splitlines()
-                if "=" in line
-            )
-            pid = int(owner.get("pid", "0"))
-        except (OSError, ValueError):
-            continue
-        if owner.get("mode") == mode and pid in ancestors:
+    for pid, record in holders:
+        if record.get("mode") == mode:
             return {
                 "mode": mode,
-                "token": str(claim),
+                "token": str(root / "holders" / str(pid)),
                 "owner_pid": pid,
-                "purpose": owner.get("purpose", ""),
+                "purpose": record.get("purpose", ""),
             }
-    raise BootAdmissionError(f"boot lacks a live ancestor-owned {mode} admission")
+    raise BootAdmissionError(
+        f"boot lacks a live ancestor-owned {mode} admission "
+        f"(no kernel-flocked {mode} holder of an ancestor in {root}/holders)")
 
 
 shared_boot_admission = _shared_boot_admission

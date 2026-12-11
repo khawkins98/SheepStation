@@ -157,6 +157,10 @@ def _private_host_paths(_private_test_paths, monkeypatch):
     # Neither a live host's admission token nor its native NVRAM handoff
     # may leak into test subprocesses that shed Python monkeypatches.
     monkeypatch.delenv("NS_BOOT_ADMITTED", raising=False)
+    # NS_BOOT_FLOCK_ROOT outranks the private NS_BOOT_SHARED_ROOT above in
+    # ns-boot-lock.sh and ns_flock.boot_flock_root() (#62); an ambient value
+    # would point tests at a real host pool.
+    monkeypatch.delenv("NS_BOOT_FLOCK_ROOT", raising=False)
     monkeypatch.delenv("SHEEP_NVRAM_HANDOFF", raising=False)
 
 

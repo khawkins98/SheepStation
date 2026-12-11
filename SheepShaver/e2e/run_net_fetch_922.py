@@ -33,7 +33,7 @@ run-private `NS_SHEEPSSL_DIR`.
 from __future__ import annotations
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -223,10 +223,16 @@ def chord(vnc, key):
 
 
 def _shared_boot_admission() -> dict[str, object]:
-    """Verify outer shared boot admission via ``sse2e.session``."""
-    if os.environ.get("NS_BOOT_ADMITTED") == "exclusive":
-        return session._shared_boot_admission(allow_exclusive=True)
-    return session._shared_boot_admission()
+    """Verify outer boot admission via ``sse2e.session``.
+
+    These outcome-only lanes (net-fetch, printer, SheepSSL) run under shared or
+    exclusive admission, so exclusive is always allowed here.  #62 review: keying
+    allow_exclusive on the NS_BOOT_ADMITTED marker refused a live exclusive
+    holder whose marker was absent (`ns_flock.py run` without --admit-env, or a
+    stripped environment).  Shared-only lanes (VM-on Photoshop) call
+    ``session._shared_boot_admission()`` directly and keep refusing exclusive.
+    """
+    return session._shared_boot_admission(allow_exclusive=True)
 
 
 def _clone_disk(source: Path, output: Path) -> Path:
@@ -262,33 +268,102 @@ def _await_finder_answers(runner: SlotRunner, timeout: float = 90.0) -> float:
         ) from exc
 
 
-def open_browser_folders(runner, vnc, artifacts, components):
-    # Saved windows and background extensions can interleave with Finder idle.
-    # Converge to Desktop and open each folder component structurally via sse2e.finder.
-    driver = UiDriver(
+def finder_snapshot_transport(runner) -> session.FilePollSnapshotTransport:
+    """Snapshot source for Finder navigation: foreground-qualified when the boot armed it.
+
+    An ordinary Backend A snapshot is served from the guest idle hook and describes
+    whichever process is *current* there, not the front one. Control Strip Extension
+    (and Folder Actions) routinely hold that point while Finder is front, and their
+    replies show an untitled window and an empty menu bar. #64 measured runs of these
+    lasting 6 s and over 20 s after `Applications (Mac OS 9)` had opened, so an
+    ordinary-snapshot wait timed out on a correctly opened folder. A `foreground-v1`
+    request is deferred in the guest until current and front agree, so each reply
+    describes Finder's own windows (UI-INTROSPECTION.md, "Qualified foreground
+    snapshots").
+
+    Bound: qualified only when the boot's launch env set the guest gate
+    `NS_UI_FOREGROUND_SNAPSHOT=1` (see `_foreground_gate_armed`); without the gate the
+    guest refuses a qualified request, so other callers keep the ordinary request. This
+    chooses which process the reply describes; it does not loosen any predicate or
+    timeout, and an unqualified or refused reply still cannot satisfy a Finder wait.
+    """
+    return session.FilePollSnapshotTransport(runner.dump_dir, qualified=_foreground_gate_armed(runner))
+
+
+FOREGROUND_GATE = "NS_UI_FOREGROUND_SNAPSHOT=1"
+
+
+def _foreground_gate_armed(runner) -> bool:
+    """True when the guest was launched with the foreground-snapshot gate.
+
+    Prefers the slot's recorded launch env (what the emulator actually received; one
+    space-separated `env=` line) over the env the harness asked for. Falls back to
+    `runner.extra_env` only when no launch record exists (offline fakes; an unreadable
+    or malformed `launch` file). A lost or unbound lease (`LifecycleLeaseError`) is not
+    caught: it is a harness fault the lane scores FATAL-HARNESS, not a reason to guess.
+    """
+    metadata = getattr(runner, "launch_metadata", None)
+    if callable(metadata):
+        try:
+            recorded = metadata().get("env")
+        except (OSError, ValueError):
+            recorded = None
+        if recorded is not None:
+            return FOREGROUND_GATE in recorded.split()
+    env = getattr(runner, "extra_env", None) or {}
+    return env.get("NS_UI_FOREGROUND_SNAPSHOT") == "1"
+
+
+@contextmanager
+def finder_navigation_unmeasured():
+    """Qualified Finder navigation that cannot authenticate its owner is UNMEASURED.
+
+    A qualified reply whose Process Manager identity is missing, partial or changed
+    raises `CensusUnmeasured`. That says the instrument could not establish who owns
+    the screen, not that Finder failed, so it becomes `ObservationUnavailable`, which
+    both lanes' catch-alls score UNMEASURED (as `launch_ie5` already does). Waits that
+    time out on an authenticated Finder still raise their own errors and score FAIL.
+    """
+    try:
+        yield
+    except CensusUnmeasured as exc:
+        raise ObservationUnavailable(f"Finder navigation owner unmeasured: {exc}") from exc
+
+
+def finder_navigation_driver(runner, vnc, artifacts, *, guards_pipeline=None) -> UiDriver:
+    """UiDriver for Finder folder navigation over `finder_snapshot_transport`."""
+    return UiDriver(
         session=runner,
         vnc=vnc,
-        snapshot_transport=session.FilePollSnapshotTransport(runner.dump_dir),
+        snapshot_transport=finder_snapshot_transport(runner),
         dump_dir=runner.dump_dir,
         artifacts_dir=artifacts,
+        guard_pipeline=guards_pipeline,
         clock=time.monotonic,
         sleep=time.sleep,
     )
-    finder_mod.close_to_desktop(driver, timeout=60.0)
-    for index, component in enumerate(components):
-        parent = "Desktop" if index == 0 else components[index - 1]
-        selection = component.split(" (", 1)[0]
-        if index == 0:
-            selection = selection.split(" ", 1)[0]
-        finder_mod.open_item(
-            driver,
-            component,
-            selection_name=selection,
-            parent_title=parent,
-            key_delay=0.1,
-            timeout=20.0,
-        )
-        capture_evidence(vnc, artifacts, f"folder-{index}.png")
+
+
+def open_browser_folders(runner, vnc, artifacts, components):
+    # Saved windows and background extensions can interleave with Finder idle.
+    # Converge to Desktop and open each folder component structurally via sse2e.finder.
+    driver = finder_navigation_driver(runner, vnc, artifacts)
+    with finder_navigation_unmeasured():
+        finder_mod.close_to_desktop(driver, timeout=60.0)
+        for index, component in enumerate(components):
+            parent = "Desktop" if index == 0 else components[index - 1]
+            selection = component.split(" (", 1)[0]
+            if index == 0:
+                selection = selection.split(" ", 1)[0]
+            finder_mod.open_item(
+                driver,
+                component,
+                selection_name=selection,
+                parent_title=parent,
+                key_delay=0.1,
+                timeout=20.0,
+            )
+            capture_evidence(vnc, artifacts, f"folder-{index}.png")
 
 
 def score_fetch(rows: list[dict], token: str, body_sha256: str, body_bytes: int) -> bool:

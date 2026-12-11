@@ -42,6 +42,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 sys.dont_write_bytecode = True
 
@@ -1127,40 +1128,101 @@ def cmd_run(args: argparse.Namespace) -> int:
     return _run_wrapped(pool, command, env_updates=env_updates)
 
 
-def _ancestor_holder_mode(root: Path) -> str | None:
-    """Return 'exclusive' or 'shared' if a live ancestor holds a lock in `root`/holders."""
+BOOT_FLOCK_ROOT_DEFAULT = "/tmp/ns-boot-flock"
+
+
+def boot_flock_root(
+    env: "os._Environ[str] | dict[str, str] | None" = None,
+    default: "str | Path" = BOOT_FLOCK_ROOT_DEFAULT,
+) -> Path:
+    """The boot-pool root every boot-lock writer and reader resolves.
+
+    One chain: NS_BOOT_FLOCK_ROOT, then the NS_BOOT_SHARED_ROOT alias isolated
+    suites set, then NS_HOST_EXCLUSIVE_ROOT (the pre-#39 machine-wide lease root,
+    which isolated tool suites still set on its own), then `default`.  The same
+    chain is spelled out in ns-boot-lock.sh (FLOCK_ROOT), ss-slot-boot.sh
+    (BOOT_FLOCK_ROOT) and tools/gates.sh, which cannot import this; Python
+    readers call this instead of restating it.  #62: the e2e admission check
+    read a pre-#42 `token*/owner` layout under its own default and so refused
+    every wrapper.  test_ns_boot_admission.py pins the shell/Python parity.
+    """
+    env = os.environ if env is None else env
+    return Path(env.get("NS_BOOT_FLOCK_ROOT") or env.get("NS_BOOT_SHARED_ROOT")
+                or env.get("NS_HOST_EXCLUSIVE_ROOT") or str(default))
+
+
+def _parse_record(text: str) -> dict[str, str]:
+    record: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            record.setdefault(key.strip(), value.strip())
+    return record
+
+
+def live_ancestor_holders(
+    root: Path,
+    ancestors: "set[int] | frozenset[int] | Callable[[], set[int]] | None" = None,
+) -> list[tuple[int, dict[str, str]]]:
+    """Live holders in `root`/holders whose pid is an ancestor, as (pid, record).
+
+    The one admission primitive for "this process runs under a held lock": the
+    pass-through in `run` and the e2e boot-admission check both use it (#62).
+    A holder counts only if its holders/<pid> file is kernel-flocked right now
+    (holder_entry_live), so dead-holder residue and PID reuse are refused.
+    `ancestors` restricts the match to that pid set (callers that want an OUTER
+    admission pass their ancestors without their own pid), or a callable that
+    returns that set, called at most once and only when a live holder exists (it
+    walks `ps`); None walks ppid from this process (inclusive).  Read-only:
+    never unlinks or rewrites another holder's files.  Sorted by pid.
+    """
+    found: list[tuple[int, dict[str, str]]] = []
     try:
         root_fd = open_trusted_root(root, create=False, shared_sticky=True)
     except OSError:
-        return None
+        return found
     try:
         try:
             hfd = open_sub_dir(root_fd, "holders", create=False, shared_sticky=True)
         except OSError:
-            return None
+            return found
         try:
-            for name in os.listdir(hfd):
+            for name in sorted(os.listdir(hfd), key=lambda n: (len(n), n)):
                 if not name.isdigit():
                     continue
                 pid = int(name)
-                if not pid_is_ancestor(pid):
+                # pid 0/1 is never a real holder, and launchd (1) is every
+                # process's ancestor: a planted, flocked holders/1 would
+                # otherwise admit everything on the host.
+                if pid <= 1:
                     continue
                 # Kernel-flocked holder check eliminates PID-reuse false positives
                 # if an earlier holder died via SIGKILL before unlinking holders/<pid>.
+                # It runs first because it is a local syscall and ancestry is a ps walk.
                 text = holder_entry_live(hfd, name)
                 if text is None:
                     continue
-                mode = ""
-                for line in text.splitlines():
-                    if line.startswith("mode="):
-                        mode = line.split("=", 1)[1].strip()
-                        break
-                if mode in ("exclusive", "shared"):
-                    return mode
+                if callable(ancestors):
+                    ancestors = set(ancestors())
+                if ancestors is not None:
+                    if pid not in ancestors:
+                        continue
+                elif not pid_is_ancestor(pid):
+                    continue
+                found.append((pid, _parse_record(text)))
         finally:
             os.close(hfd)
     finally:
         os.close(root_fd)
+    return found
+
+
+def _ancestor_holder_mode(root: Path) -> str | None:
+    """Return 'exclusive' or 'shared' if a live ancestor holds a lock in `root`/holders."""
+    for _pid, record in live_ancestor_holders(root):
+        mode = record.get("mode", "")
+        if mode in ("exclusive", "shared"):
+            return mode
     return None
 
 

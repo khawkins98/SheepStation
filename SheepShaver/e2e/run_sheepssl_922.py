@@ -614,11 +614,14 @@ def _launch_browser(runner, vnc, driver, artifacts: Path, browser: str, pipeline
         nf.open_browser_folders(runner, vnc, artifacts, list(components))
         nf.launch_ie5(driver, runner, vnc, artifacts, folder_title=components[-1], guards_pipeline=pipeline)
         return
-    finder_mod.close_to_desktop(driver, timeout=60.0)
-    for index, (component, selection) in enumerate(zip(components, selections)):
-        finder_mod.open_item(driver, component, selection_name=selection,
-                             parent_title="Desktop" if index == 0 else components[index - 1],
-                             key_delay=0.1, timeout=20.0)
+    # Foreground-qualified Finder waits (#64); see nf.finder_snapshot_transport.
+    finder = nf.finder_navigation_driver(runner, vnc, artifacts, guards_pipeline=pipeline)
+    with nf.finder_navigation_unmeasured():
+        finder_mod.close_to_desktop(finder, timeout=60.0)
+        for index, (component, selection) in enumerate(zip(components, selections)):
+            finder_mod.open_item(finder, component, selection_name=selection,
+                                 parent_title="Desktop" if index == 0 else components[index - 1],
+                                 key_delay=0.1, timeout=20.0)
     since = len(runner.log_text().splitlines())
     vnc.type_text("Netscape Communicator", delay=0.08)
     time.sleep(uidump.FINDER_SELECT_SETTLE)
