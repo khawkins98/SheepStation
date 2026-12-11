@@ -1,10 +1,12 @@
 // Offline unit test for the SheepSSL CSS escape workaround (#3756):
 // sheepssl_css.cpp's escape transform, charset choice, request-side
-// Accept-Encoding rule and response re-framing. No TLS library, no network.
+// Accept-Encoding rule, and the response re-framing it gets as the CSS body
+// transform of sheepssl_http.cpp's ResponseStream. No TLS library, no network.
 //
 // Built and run by sheepssl-unit-test.sh (make -C SheepShaver
 // sheepssl-unit-test), which also builds it against deliberately broken
-// copies of sheepssl_css.cpp and requires each of those to FAIL.
+// copies of sheepssl_css.cpp and sheepssl_http.cpp and requires each of those
+// to FAIL.
 #include "sheepssl_css.h"
 
 #include <cstdio>
@@ -298,7 +300,7 @@ struct Run {
 static Run respond(const std::vector<std::string> &requests, const std::string &bytes, size_t step = 0,
                    bool eof = true)
 {
-    CssResponseStream rs;
+    ResponseStream rs({&css_escape_transform()});
     for (auto &r : requests) rs.on_request(r);
     Run run;
     if (!step) step = bytes.size() ? bytes.size() : 1;
@@ -441,7 +443,7 @@ static void test_passthrough()
     Run r = respond({}, css);
     CHECK(r.out == css);
     // So is everything once too many requests are pending.
-    std::vector<std::string> many(CssResponseStream::kPendingMax + 1, kGet);
+    std::vector<std::string> many(ResponseStream::kPendingMax + 1, kGet);
     r = respond(many, css);
     CHECK(r.out == css);
 }

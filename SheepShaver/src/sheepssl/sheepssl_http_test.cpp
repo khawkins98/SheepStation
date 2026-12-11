@@ -1,0 +1,229 @@
+// Offline unit test for SheepSSL's HTTP response framing (#47):
+// sheepssl_http.cpp's header helpers and the BodyTransform contract of
+// ResponseStream (first owner wins, each owner's own cap, header replacement,
+// the request-head hook). The framing itself is exercised through the CSS
+// transform in sheepssl_css_test.cpp. No TLS library, no network.
+//
+// Built and run by sheepssl-unit-test.sh (make -C SheepShaver
+// sheepssl-unit-test), also against its mutants of sheepssl_http.cpp.
+#include "sheepssl_css.h"
+#include "sheepssl_http.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace sheepssl;
+
+static int g_fail = 0;
+#define CHECK(cond)                                                             \
+    do {                                                                        \
+        if (!(cond)) {                                                          \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+            ++g_fail;                                                           \
+        }                                                                       \
+    } while (0)
+
+// A second transform for a different content type: upper-cases text/plain
+// 200 bodies of at most 64 bytes and relabels them, so the tests can tell
+// which transform (if any) handled each response.
+class UpperTransform : public BodyTransform {
+public:
+    explicit UpperTransform(bool greedy = false) : greedy_(greedy) {}
+    const char *name() const override { return "upper"; }
+    std::string request_head(const std::string &head) const override
+    {
+        // Marks the head so the test can see the chain order.
+        const size_t eol = head.find("\r\n");
+        return eol == std::string::npos ? head : head.substr(0, eol + 2) + "X-Upper: 1\r\n" + head.substr(eol + 2);
+    }
+    bool wants(int status, const std::string &head) const override
+    {
+        if (greedy_) return true;
+        const std::vector<std::string> ct = values_of(head, "content-type");
+        return status == 200 && ct.size() == 1 && media_type(ct.front()) == "text/plain";
+    }
+    size_t body_max() const override { return 64; }
+    bool apply(const std::string &body, const std::string &content_type, BodyRewrite &rw,
+               std::string &why) const override
+    {
+        if (body == "decline") { why = "declined"; return false; }
+        rw.body = body;
+        for (auto &c : rw.body) c = char(std::toupper(static_cast<unsigned char>(c)));
+        rw.set_headers.push_back({"Content-Type", "text/plain; charset=x-upper; was=" + media_type(content_type)});
+        rw.set_headers.push_back({"X-Upper", "done"});
+        rw.set_headers.push_back({"Content-Length", "1"});     // ignored: the stream owns framing
+        rw.set_headers.push_back({"Transfer-Encoding", "x"}); // ignored too
+        rw.detail = "upper=1";
+        return true;
+    }
+
+private:
+    bool greedy_;
+};
+
+struct Run {
+    std::string out;
+    std::vector<std::string> events;
+};
+
+static Run respond(ResponseStream &rs, const std::string &bytes, size_t step = 0, bool eof = false)
+{
+    Run run;
+    if (!step) step = bytes.size() ? bytes.size() : 1;
+    for (size_t i = 0; i < bytes.size(); i += step)
+        rs.feed(bytes.data() + i, std::min(step, bytes.size() - i), run.out, run.events);
+    if (eof) rs.finish(run.out, run.events);
+    return run;
+}
+
+static bool has_event(const Run &r, const std::string &e)
+{
+    for (auto &x : r.events)
+        if (x == e) return true;
+    return false;
+}
+
+static const std::string kGet = "GET /x HTTP/1.1\r\nHost: a.localhost\r\n\r\n";
+static const std::string kJp = "#a{font-family:\"\xE3\x83\x92\"}";
+static const std::string kJpOut = "#a{font-family:\"\\0030D2\"}";
+static const std::string kCss = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 21\r\n\r\n" + kJp;
+static const std::string kCssOut = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 25\r\n\r\n" + kJpOut;
+static const std::string kPlain = "HTTP/1.1 200 OK\r\nX-A: 1\r\ncontent-type: Text/Plain\r\nX-B: 2\r\n"
+                                  "Transfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n3\r\nabc\r\n0\r\nX-T: 1\r\n\r\n";
+static const std::string kPlainOut = "HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Type: text/plain; charset=x-upper; was=text/plain\r\n"
+                                     "X-B: 2\r\nX-Upper: done\r\nContent-Length: 3\r\n\r\nABC";
+static const std::string kHtml = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3\r\n\r\nabc";
+
+static void test_header_helpers()
+{
+    const std::string h = "HTTP/1.1 200 OK\r\nA: 1\r\nContent-Type : text/CSS ; Charset=\"UTF-8\"\nb:  x y \r\na:2\r\n\r\n";
+    const std::vector<std::string> lines = header_lines(h);
+    CHECK(lines.size() == 4 && lines[0] == "A: 1" && lines[2] == "b:  x y " && lines[3] == "a:2");
+    CHECK(field_name("Content-Type : x") == "content-type");
+    CHECK(field_name("no colon").empty());
+    const std::vector<std::string> a = values_of(h, "a");
+    CHECK(a.size() == 2 && a[0] == "1" && a[1] == "2");
+    CHECK(values_of(h, "b").front() == "x y");
+    const std::string ct = values_of(h, "content-type").front();
+    CHECK(media_type(ct) == "text/css");
+    CHECK(charset_param(ct) == "UTF-8");
+    CHECK(charset_param("text/css; foo=bar; charset=latin1") == "latin1");
+    CHECK(charset_param("text/css").empty());
+    CHECK(media_type("TEXT/HTML") == "text/html");
+}
+
+// The #47 extension point: a second transform claims its own type while the
+// CSS escape's output and events are exactly what it is alone.
+static void test_second_transform()
+{
+    const UpperTransform upper;
+    const std::string all = kCss + kPlain + kHtml + kCss;
+    for (size_t step : {size_t(0), size_t(1), size_t(4)}) {
+        ResponseStream rs({&css_escape_transform(), &upper});
+        for (int k = 0; k < 4; ++k) rs.on_request(kGet);
+        Run r = respond(rs, all, step);
+        CHECK(r.out == kCssOut + kPlainOut + kHtml + kCssOut);
+        CHECK(r.events.size() == 3);
+        CHECK(has_event(r, "css_escape=rewritten framing=length bytes_in=21 bytes_out=25 escaped=1 replaced=0"));
+        CHECK(has_event(r, "upper=rewritten framing=chunked bytes_in=3 bytes_out=3 upper=1"));
+        // The same bytes through the CSS escape alone: text/plain untouched,
+        // CSS byte-identical to the two-transform run.
+        ResponseStream css_only({&css_escape_transform()});
+        for (int k = 0; k < 4; ++k) css_only.on_request(kGet);
+        Run c = respond(css_only, all, step);
+        CHECK(c.out == kCssOut + kPlain + kHtml + kCssOut);
+        CHECK(c.events.size() == 2);
+    }
+    // First owner wins: a transform that wants everything, listed first,
+    // takes the sheet too (and the CSS escape is never asked).
+    const UpperTransform greedy(true);
+    ResponseStream g({&greedy, &css_escape_transform()});
+    g.on_request(kGet);
+    Run r = respond(g, kCss);
+    CHECK(r.out.find("Content-Type: text/plain; charset=x-upper; was=text/css\r\n") != std::string::npos);
+    CHECK(r.events.size() == 1 && r.events[0].compare(0, 16, "upper=rewritten ") == 0);
+    // Listed after the CSS escape, it gets everything else but not the sheet.
+    ResponseStream g2({&css_escape_transform(), &greedy});
+    g2.on_request(kGet);
+    g2.on_request(kGet);
+    r = respond(g2, kCss + kHtml);
+    CHECK(r.out.compare(0, kCssOut.size(), kCssOut) == 0);
+    CHECK(r.out.find("was=text/html") != std::string::npos);
+}
+
+static void test_owner_cap_and_decline()
+{
+    const UpperTransform upper;
+    // Over the owner's own cap (64), whatever the CSS cap: streamed, one event.
+    const std::string body(65, 'a');
+    const std::string big = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 65\r\n\r\n" + body;
+    ResponseStream rs({&css_escape_transform(), &upper});
+    rs.on_request(kGet);
+    Run r = respond(rs, big);
+    CHECK(r.out == big);
+    CHECK(has_event(r, "upper=skipped reason=too-large framing=length"));
+    // Close-delimited past the cap: released as it stands.
+    const std::string cd = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n" + body;
+    ResponseStream rc({&upper});
+    rc.on_request(kGet);
+    r = respond(rc, cd, 0, true);
+    CHECK(r.out == cd);
+    CHECK(has_event(r, "upper=skipped reason=too-large framing=close"));
+    // A declined body goes out exactly as received, with the owner's reason.
+    const std::string dec = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\ndecline";
+    ResponseStream rd({&upper});
+    rd.on_request(kGet);
+    r = respond(rd, dec);
+    CHECK(r.out == dec);
+    CHECK(has_event(r, "upper=skipped reason=declined framing=length bytes=7"));
+    // Generic holding rules apply to every owner, named by it.
+    const std::string gz = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc";
+    ResponseStream rg({&upper});
+    rg.on_request(kGet);
+    r = respond(rg, gz);
+    CHECK(r.out == gz);
+    CHECK(has_event(r, "upper=skipped reason=compressed framing=length"));
+}
+
+static void test_request_hook()
+{
+    const UpperTransform upper;
+    // The chain runs in order; the CSS escape strips Accept-Encoding on .css.
+    const std::string req = "GET /s.css HTTP/1.1\r\nHost: a\r\nAccept-Encoding: gzip\r\n\r\n";
+    ResponseStream rs({&css_escape_transform(), &upper});
+    CHECK(rs.request(req) == "GET /s.css HTTP/1.1\r\nX-Upper: 1\r\nHost: a\r\n\r\n");
+    ResponseStream css_only({&css_escape_transform()});
+    bool stripped = false;
+    CHECK(css_only.request(req) == css_request_head(req, stripped) && stripped);
+    const std::string html = "GET /i.html HTTP/1.1\r\nAccept-Encoding: gzip\r\n\r\n";
+    CHECK(css_only.request(html) == html);
+    // request() records the head: a HEAD response has no body to wait for.
+    ResponseStream rh({&css_escape_transform()});
+    rh.request("HEAD /s.css HTTP/1.1\r\n\r\n");
+    rh.request(kGet);
+    const std::string head_resp = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 99\r\n\r\n";
+    Run r = respond(rh, head_resp + kCss);
+    CHECK(r.out == head_resp + kCssOut);
+    // No transforms: a plain framing follower, byte-for-byte.
+    ResponseStream none({});
+    none.request(kGet);
+    r = respond(none, kCss);
+    CHECK(r.out == kCss && r.events.empty());
+}
+
+int main()
+{
+    test_header_helpers();
+    test_second_transform();
+    test_owner_cap_and_decline();
+    test_request_hook();
+    if (g_fail) {
+        fprintf(stderr, "sheepssl_http_test: %d check(s) FAILED\n", g_fail);
+        return 1;
+    }
+    printf("sheepssl_http_test: all checks passed\n");
+    return 0;
+}

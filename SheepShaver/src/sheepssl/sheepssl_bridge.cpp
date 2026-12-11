@@ -813,17 +813,18 @@ void serve_tls(Core &core, Conn &c)
     std::string end_reason;
     // #3756: Navigator 4.77 quits on stylesheets holding bytes 0x80-0x9F, so
     // text/css bodies are rewritten as pure-ASCII CSS escapes. The stream
-    // follows every response's framing on this connection; anything it cannot
-    // follow exactly is relayed raw from then on (sheepssl_css.h has the bounds).
+    // follows every response's framing on this connection and offers each
+    // body to its transforms (#47; the CSS escape is the only one); anything
+    // it cannot follow exactly is relayed raw from then on (sheepssl_http.h
+    // and sheepssl_css.h have the bounds).
     const bool css_on = css_escape_on();
-    CssResponseStream css;
-    // Each head goes upstream through here: a .css request loses its
-    // Accept-Encoding (so the sheet arrives rewritable), and the response
-    // stream learns the request order and which ones were HEAD.
+    ResponseStream stream({&css_escape_transform()});
+    // Each head goes upstream through here: the transforms may rewrite it (a
+    // .css request loses its Accept-Encoding, so the sheet arrives
+    // rewritable), and the response stream learns the request order and
+    // which ones were HEAD.
     auto send_head = [&](const std::string &head) {
-        bool stripped = false;
-        const std::string sent = css_on ? css_request_head(head, stripped) : head;
-        if (css_on) css.on_request(sent);
+        const std::string sent = css_on ? stream.request(head) : head;
         up.send(sent);
         to_up += sent.size();
     };
@@ -886,8 +887,8 @@ void serve_tls(Core &core, Conn &c)
             if (css_on) {
                 std::string out;
                 std::vector<std::string> events;
-                css.feed(data.data(), data.size(), out, events);
-                if (!more) css.finish(out, events); // completes a close-delimited sheet
+                stream.feed(data.data(), data.size(), out, events);
+                if (!more) stream.finish(out, events); // completes a close-delimited sheet
                 for (auto &e : events) LOG("conn=%u %s", c.id, e.c_str());
                 data.swap(out);
             }
