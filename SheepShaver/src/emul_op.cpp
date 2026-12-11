@@ -2697,11 +2697,15 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
 	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);
+	// Unix waits while the owner is WAIT/INSTALLING (continue below to the Work installer).
+	// #38: FAILED no longer withholds Unix.  The owner sits at a free unit, never 62, and
+	// only a VERIFIED owner moves the Unix label (ExtFSUnixDriveRefNum), so a failed owner
+	// leaves Unix on the classic path with the classic -63 label, which cannot route to the
+	// failed owner's DCE.  FAILED still stops the owner: no retry, no second driver, no
+	// runtime volume requests.  A pre-mutation refusal (FALLBACK) already reads as OFF.
 	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
-                                owner_status == NS_SHARED_OWNER_VERIFIED;
-	// Continue below to the Work installer even while Unix waits for its owner.
-	if (owner_status == NS_SHARED_OWNER_FAILED &&
-		g_newworld_extfs_state != EXTFS_IDLE_MOUNTED) g_newworld_extfs_state = EXTFS_IDLE_FAILED;
+                                owner_status == NS_SHARED_OWNER_VERIFIED ||
+                                owner_status == NS_SHARED_OWNER_FAILED;
 	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
@@ -2737,6 +2741,10 @@ static void ns_idle_time_service(uint32 caller_a5)
 			g_newworld_extfs_state = EXTFS_IDLE_INSTALLING;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install begin seam=next-independent-idle sysv=0x%04x\n",
 			        (unsigned)g_detected_sysv);
+			if (owner_status == NS_SHARED_OWNER_FAILED)
+				fprintf(stderr, "[EXTFS-SINGLE-OWNER] FALLBACK classic reason=owner-failed-after-install "
+				        "generation=%u (Unix keeps the classic label %d; the owner stays failed)\n",
+				        (unsigned)ns_shared_disk_owner_generation(), (int)DiskRefNum);
 			const uint32 owner_generation = ns_shared_disk_owner_generation();
 			bool mounted = InstallExtFS();
 			if (owner_status != NS_SHARED_OWNER_OFF &&
@@ -2744,9 +2752,13 @@ static void ns_idle_time_service(uint32 caller_a5)
 			if (mounted && owner_status == NS_SHARED_OWNER_VERIFIED) {
 				int16 drive = 0;
 				char name[32];
-				mounted = DiskFindExtfsVolume(&drive, name, sizeof(name));
-				fprintf(stderr, "[EXTFS-SINGLE-OWNER] Unix %s drive=%d generation-owner=verified\n",
-				mounted ? "PUBLISHED" : "UNVERIFIED", (int)drive);
+				// Re-verified label: still the owner's unit, or -63 if the owner changed
+				// since, in which case the Unix element (labelled with the owner's unit)
+				// cannot match and publication is reported UNVERIFIED.
+				const int16 unix_refnum = ExtFSUnixDriveRefNum();
+				mounted = DiskFindExtfsVolume(unix_refnum, &drive, name, sizeof(name));
+				fprintf(stderr, "[EXTFS-SINGLE-OWNER] Unix %s drive=%d refnum=%d generation-owner=verified\n",
+				mounted ? "PUBLISHED" : "UNVERIFIED", (int)drive, (int)unix_refnum);
 			}
 			g_newworld_extfs_state = mounted ? EXTFS_IDLE_MOUNTED : EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] install %s\n",

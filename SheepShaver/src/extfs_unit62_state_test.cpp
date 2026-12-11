@@ -177,31 +177,47 @@ int main()
 	assert(ns_shared_owner_scope(true, true, true, true, true, true, 0) == NS_SHARED_OWNER_WAIT);
 	assert(ns_shared_owner_scope(true, true, true, true, true, true, 0x0921) == NS_SHARED_OWNER_OFF);
 	assert(ns_shared_owner_scope(true, true, true, true, true, true, 0x0922) == NS_SHARED_OWNER_VERIFIED);
-	NsSharedOwnerRecord owner = {NS_SHARED_OWNER_WAIT, 7, 0x1000, 0x2000, 0x3000};
+	NsSharedOwnerRecord owner = {NS_SHARED_OWNER_WAIT, 7, 0x1000, 0x2000, 0x3000, -128};
 	assert(ns_shared_owner_begin(owner, 7));
 	assert(!ns_shared_owner_begin(owner, 7)); // nested idle cannot install again
 	assert(!ns_shared_owner_finish(owner, 6, true)); // stale generation cannot publish
 	assert(ns_shared_owner_finish(owner, 7, false)); // partial failure is terminal
 	assert(!ns_shared_owner_begin(owner, 7));
 	assert(!ns_shared_owner_finish(owner, 7, true));
-	owner = {NS_SHARED_OWNER_WAIT, 8, 0x1000, 0x2000, 0x3000};
+	// FALLBACK (refused before guest mutation) is terminal for this generation too.
+	owner = {NS_SHARED_OWNER_FALLBACK, 7, 0, 0, 0, 0};
+	assert(!ns_shared_owner_begin(owner, 7));
+	assert(!ns_shared_owner_finish(owner, 7, true));
+	owner = {NS_SHARED_OWNER_WAIT, 8, 0x1000, 0x2000, 0x3000, -128};
 	assert(ns_shared_owner_begin(owner, 8));
 	assert(ns_shared_owner_finish(owner, 8, true));
-	assert(ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -63, true));
-	assert(!ns_shared_owner_matches(owner, 7, 0x1000, 0x2000, 0x3000, -63, true));
-	assert(!ns_shared_owner_matches(owner, 8, 0x1004, 0x2000, 0x3000, -63, true));
-	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2004, 0x3000, -63, true));
-	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3004, -63, true));
+	// #38: the owner matches at its recorded free unit, never at -63.
+	assert(ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -128, true));
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -63, true));
+	assert(!ns_shared_owner_matches(owner, 7, 0x1000, 0x2000, 0x3000, -128, true));
+	assert(!ns_shared_owner_matches(owner, 8, 0x1004, 0x2000, 0x3000, -128, true));
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2004, 0x3000, -128, true));
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3004, -128, true));
 	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -95, true));
-	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -63, false));
-	assert(ns_shared_owner_open_admit(true, 0, 0, -63, true, true, true));
-	assert(!ns_shared_owner_open_admit(false, 0, 0, -63, true, true, true));
-	assert(!ns_shared_owner_open_admit(true, -1, 0, -63, true, true, true));
-	assert(!ns_shared_owner_open_admit(true, 0, -1, -63, true, true, true));
-	assert(!ns_shared_owner_open_admit(true, 0, 0, -95, true, true, true));
-	assert(!ns_shared_owner_open_admit(true, 0, 0, -63, false, true, true));
-	assert(!ns_shared_owner_open_admit(true, 0, 0, -63, true, false, true));
-	assert(!ns_shared_owner_open_admit(true, 0, 0, -63, true, true, false));
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -128, false));
+	// A record naming unit 62 (or no unit) never matches, even against itself.
+	owner.refnum = -63;
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, -63, true));
+	owner.refnum = 0;
+	assert(!ns_shared_owner_matches(owner, 8, 0x1000, 0x2000, 0x3000, 0, true));
+	assert(ns_shared_owner_refnum_ok(-1) && ns_shared_owner_refnum_ok(-128));
+	assert(!ns_shared_owner_refnum_ok(-63) && !ns_shared_owner_refnum_ok(0) &&
+	       !ns_shared_owner_refnum_ok(5));
+	assert(ns_shared_owner_open_admit(true, 0, 0, -128, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -63, -63, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -63, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(false, 0, 0, -128, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, -1, 0, -128, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, -1, -128, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -95, -128, true, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -128, -128, false, true, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -128, -128, true, false, true));
+	assert(!ns_shared_owner_open_admit(true, 0, 0, -128, -128, true, true, false));
 
 	printf("extfs_unit62_state_test: PASS\n");
 	return 0;
