@@ -1323,8 +1323,7 @@ check-serial-unix-open:
 
 # 2026-12 fork-audit hardening: actual-source regressions for SDL3 wheel
 # accumulation and SDL_Init polarity, rotl/rotr at shift 0 under UBSan,
-# PrefsRemoveItem head unlink, .mp3 type, open_rsrc O_CREAT mode, and ExtFS
-# >2 GiB size clamping on sparse host files.
+# PrefsRemoveItem head unlink, .mp3 type, and open_rsrc O_CREAT mode.
 .PHONY: check-host-hardening
 check-host-hardening:
 	python3 check_host_hardening_test.py

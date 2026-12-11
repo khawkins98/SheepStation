@@ -1710,21 +1710,21 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			// "auto" is the documented spelling for "no preference" (prefs_unix.cpp's
 			// sdlrender help text), but SDL3 has no render driver of that name, so
 			// passing it through verbatim made SDL_CreateRenderer fail outright.
-			const bool custom_render_driver =
-				!render_driver_str.empty() && render_driver_str != "auto";
-			auto set_default_render_driver = [&]() {
 #ifdef WIN32
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+			const char *const default_render_driver = "software";
 #elif defined(SDL_PLATFORM_MACOS)
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
+			const char *const default_render_driver = effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl";
 #else
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+			const char *const default_render_driver = "opengl";
 #endif
-			};
-			if (custom_render_driver)
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver_str.c_str());
-			else
-				set_default_render_driver();
+			// "auto" (any case) is the documented spelling for "no preference"
+			// (prefs_unix.cpp's sdlrender help text), but SDL3 has no render driver
+			// of that name, so passing it through verbatim made SDL_CreateRenderer
+			// fail outright.
+			const bool custom_render_driver = !render_driver_str.empty() &&
+				SDL_strcasecmp(render_driver_str.c_str(), "auto") != 0;
+			SDL_SetHint(SDL_HINT_RENDER_DRIVER,
+			            custom_render_driver ? render_driver_str.c_str() : default_render_driver);
 
 			if (sdl_vsync) {
 				SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
@@ -1733,13 +1733,15 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
 			// A misspelt or unavailable sdlrender pref used to leave the guest with
 			// no renderer and no message. Retry exactly once with the platform
-			// default; a failure of the default itself is reported and returned as
-			// before. Credit: asvitkine, kanjitalk755/macemu 052ed9c02f (renderer
-			// fallback); reimplemented here.
-			if (!sdl_renderer && custom_render_driver) {
-				fprintf(stderr, "[VIDEO] sdlrender \"%s\" failed (%s); retrying with the default renderer\n",
-				        render_driver_str.c_str(), SDL_GetError());
-				set_default_render_driver();
+			// default (unless that is what just failed); a failure of the default
+			// itself is reported and returned as before. Same design as asvitkine's
+			// fallback in BasiliskII/src/SDL/video_sdl3.cpp, kanjitalk755/macemu
+			// 052ed9c02f; own code (upstream resets the hint instead).
+			if (!sdl_renderer && custom_render_driver &&
+			    SDL_strcasecmp(render_driver_str.c_str(), default_render_driver) != 0) {
+				fprintf(stderr, "[VIDEO] sdlrender \"%s\" failed (%s); retrying with \"%s\"\n",
+				        render_driver_str.c_str(), SDL_GetError(), default_render_driver);
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, default_render_driver);
 				sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
 			}
 			if (!sdl_renderer) {
@@ -5648,13 +5650,16 @@ static void deliver_mouse_wheel(bool down)
 // change of direction drops the leftover so the first step the other way is
 // not delayed. The 1e-3 epsilon absorbs float rounding, so a run of deltas that
 // should total a whole step (three of 1/3, ten of 0.1) is not left a hair short.
-// Steps per event are capped at NS_WHEEL_MAX_STEPS_PER_EVENT (excess dropped)
-// so one large flick cannot queue an unbounded burst of ADB key presses (each
-// step already sends mouse_wheel_lines key pairs). SDL3's own integer_y
-// accumulator needs 3.2.12, newer than configure's `sdl3 >= 3.0` floor, so
-// this is a local accumulator. Credit: carbjo, PocketShaver 761d66fcb1
-// (accumulate fractional wheel deltas); reimplemented here.
-enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 8 };
+// Steps per event are capped at NS_WHEEL_MAX_STEPS_PER_EVENT = 1 (excess
+// dropped), so no event scrolls further than the old one-step-per-event code
+// did: an accelerated wheel or a trackpad flick reports deltas of 3-10 per
+// event, and each step already sends mouse_wheel_lines key pairs (or one
+// Page Up/Down). Raising the cap would be a behaviour change, not a fix.
+// SDL3's own integer_y accumulator needs 3.2.12, newer than configure's
+// `sdl3 >= 3.0` floor, so this is a local accumulator. Credit: carbjo,
+// PocketShaver 761d66fcb1 (accumulate fractional wheel deltas); reimplemented
+// here (upstream's is Swift, for Mac Catalyst).
+enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 1 };
 static int ns_wheel_accumulate_steps(double &accum, float delta)
 {
 	// A NaN or infinite delta would poison the accumulator for the rest of the
