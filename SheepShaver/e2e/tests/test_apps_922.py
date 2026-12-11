@@ -246,21 +246,31 @@ def isolated_media(monkeypatch, tmp_path):
 
 @pytest.fixture
 def admitted_parent(monkeypatch, tmp_path):
+    # #62: a real ns_flock holder, as the boot wrappers publish it, held by this
+    # process on behalf of a pretend ancestor pid. The retired token*/owner
+    # layout this used to fabricate is written by no wrapper.
+    from sse2e.session import ns_flock
+    pools = []
+
+    def release():
+        while pools:
+            pools.pop().release()
+
     def claim(mode="shared", pid=202):
+        release()
         monkeypatch.setattr(photoshop, "_ancestor_pids", lambda: {os.getpid(), 202})
         monkeypatch.setenv("NS_BOOT_ADMITTED", mode)
-        if mode == "shared":
-            root = tmp_path / "shared"
-            monkeypatch.setenv("NS_BOOT_SHARED_ROOT", str(root))
-            token = root / "token0"
-        else:
-            token = tmp_path / "exclusive"
-            monkeypatch.setenv("NS_BOOT_LOCK_ROOT", str(token))
-        token.mkdir(parents=True, exist_ok=True)
-        (token / "owner").write_text(f"pid={pid}\nmode={mode}\npurpose=app smoke test\n")
-        return token
+        root = tmp_path / "boot-flock"
+        monkeypatch.setenv("NS_BOOT_FLOCK_ROOT", str(root))
+        pool = ns_flock.FlockPool(root, mode=mode, cap=8, owner_pid=pid,
+                                  purpose="app smoke test")
+        assert pool.acquire(wait_s=5)
+        pools.append(pool)
+        return root / "holders" / str(pid)
+    claim.release = release
     claim()
-    return claim
+    yield claim
+    release()
 
 
 @pytest.mark.parametrize("mode", ["shared", "exclusive"])
@@ -312,7 +322,7 @@ def test_app_admission_refuses_foreign_or_missing_ownership(
 
     with pytest.raises(benchmark.LifecycleLeaseNotPublished, match=f"ancestor-owned {mode}"):
         runner()
-    (claim / "owner").unlink()
+    admitted_parent.release()
     with pytest.raises(benchmark.LifecycleLeaseNotPublished, match=f"ancestor-owned {mode}"):
         runner()
     monkeypatch.delenv("NS_BOOT_ADMITTED")
