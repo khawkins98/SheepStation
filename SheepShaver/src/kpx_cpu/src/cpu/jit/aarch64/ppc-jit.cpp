@@ -5072,20 +5072,16 @@ static void emit_lsr64_imm(int rd, int rn, int imm) {
 	emit32(0xD3400000 | (imm << 16) | (63 << 10) | (rn << 5) | rd);
 }
 
-static bool jit_codegen_only_mode(void) {
-	static int cached = -1;
-	if (cached < 0) {
-		const char *v = getenv("NS_TEST_JIT_CODEGEN_ONLY");
-		cached = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
-	}
-	return cached != 0;
-}
-
 /* Load a 64-bit immediate into a 64-bit register (MOVZ + up to 3 MOVK) */
 static void emit_load_imm64(int rd, uint64_t imm) {
+	static int codegen_only = -1;
+	if (codegen_only < 0) {
+		const char *v = getenv("NS_TEST_JIT_CODEGEN_ONLY");
+		codegen_only = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
+	}
 	uint16_t p[4];
 	for (int i = 0; i < 4; i++) p[i] = (imm >> (i * 16)) & 0xFFFF;
-	if (jit_codegen_only_mode() &&
+	if (codegen_only &&
 	    (imm >> 32) != 0 && (imm >> 48) == 0 &&
 	    (imm & 0xFFFFFFFFULL) != 0) {
 		/* Under NS_TEST_JIT_CODEGEN_ONLY (offline golden codegen gate), emit a

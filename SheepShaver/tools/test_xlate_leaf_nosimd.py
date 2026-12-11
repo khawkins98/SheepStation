@@ -50,12 +50,12 @@ def disassemble_symbol(path: Path, symbol: str | None, with_relocs: bool = False
     if with_relocs:
         base.append("-r")
     if symbol is None:
-        proc = subprocess.run(base + [str(path)], capture_output=True, text=True, check=False)
+        proc = subprocess.run(base + [str(path)], capture_output=True, text=True, check=False, timeout=30)
         if proc.returncode != 0:
             raise RuntimeError(f"objdump failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.splitlines()
     for flag in (f"--disassemble-symbols={symbol}", f"--disassemble={symbol}"):
-        proc = subprocess.run(base + [flag, str(path)], capture_output=True, text=True, check=False)
+        proc = subprocess.run(base + [flag, str(path)], capture_output=True, text=True, check=False, timeout=30)
         if proc.returncode == 0:
             return proc.stdout.splitlines()
     raise RuntimeError(f"objdump failed ({proc.returncode}): {proc.stderr.strip()}")
@@ -98,7 +98,7 @@ def scan_disassembly(lines: list[str], allowed_symbol_prefixes: tuple[str, ...])
 
 
 def find_symbol_name(binary: Path) -> str:
-    proc = subprocess.run(["nm", "-g", str(binary)], capture_output=True, text=True, check=False)
+    proc = subprocess.run(["nm", "-g", str(binary)], capture_output=True, text=True, check=False, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"nm failed ({proc.returncode}): {proc.stderr.strip()}")
     for line in proc.stdout.splitlines():
@@ -118,7 +118,7 @@ def run_negative_selftest() -> None:
             "extern void ext_fn(void);\n"
             "void bad_call(void) { ext_fn(); }\n"
         )
-        subprocess.run(["cc", "-O2", "-c", str(src), "-o", str(obj)], check=True)
+        subprocess.run(["cc", "-O2", "-c", str(src), "-o", str(obj)], check=True, timeout=30)
         lines = disassemble_symbol(obj, None, with_relocs=True)
         n, viols = scan_disassembly(lines, ("_bad_", "bad_"))
         assert n > 0, "negative self-test disassembled 0 instructions"
