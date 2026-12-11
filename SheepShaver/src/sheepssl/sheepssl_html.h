@@ -5,8 +5,8 @@
 // <picture>/srcset-only images, lazy-load placeholders, inline SVG and UTF-8
 // text (mojibake). simplify_html() rewrites one HTML document into markup
 // those browsers render: it keeps the real content and fixes the markup. It
-// is NOT wired into the bridge yet (that is slice 3); nothing calls it at
-// runtime.
+// runs in the bridge as the html_simplify body transform (sheepssl_simplify.h,
+// slice 3) when NS_SHEEPSSL_SIMPLIFY is on.
 //
 // The parser is a small hand-written tolerant tokenizer following the WHATWG
 // HTML tokenizer (HTML Living Standard section 13.2.5) for the states it
@@ -156,12 +156,12 @@ constexpr unsigned kHtmlImageWidthMax = 800;
 constexpr size_t kHtmlAttrMax = 256;
 
 struct SimplifyOptions {
-    // The URL the banner's "View original" link points at. The mechanism that
-    // serves the original is designed in a later slice; empty omits the link.
+    // The URL the banner's "View original" link points at (the bridge passes
+    // original_view_url(), sheepssl_simplify.h); empty omits the link.
     std::string original_url;
     unsigned max_image_width = kHtmlImageWidthMax;
     // Insert the banner. Whether a page was already simplified is known only
-    // to the caller (slice 3: the bridge never re-simplifies its own output);
+    // to the caller (the bridge never re-simplifies its own output);
     // nothing in the page can suppress the banner.
     bool banner = true;
 };

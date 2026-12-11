@@ -108,16 +108,23 @@ same to a CSS parser, and drops `Accept-Encoding` from `.css` requests so the sh
 uncompressed. Other content types and plain HTTP are untouched. `NS_SHEEPSSL_CSS_ESCAPE=0` turns
 it off; bounds and log lines are in DIAGNOSTICS.md.
 
-**HTML simplifier (not yet wired).** `sheepssl_html.cpp` holds the first piece of
+**HTML simplifier (off by default for now).** `sheepssl_html.cpp` holds the first piece of
 [#47](https://github.com/khawkins98/SheepStation/issues/47): `simplify_html()` turns a modern page into
 markup a 2001 browser can render. It removes scripts and templates, keeps `<noscript>` content,
 turns HTML5 sectioning tags into `div`/`span`, picks one JPEG/PNG/GIF from `<picture>`/`srcset`
 and lazy-load attributes, and replaces inline SVG and `<video>` with text or a link. The output is
 pure ASCII: Latin-1 becomes named entities and typographic punctuation becomes ASCII. It also adds
 a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in an unsupported charset or
-nested beyond the tokenizer's counters is left for the caller to relay unchanged. Nothing calls it
-yet: bridge wiring, the Off/Simplified setting and the "View original" mechanism are later slices.
-The rules and their deliberate bounds are listed in `sheepssl_html.h`. The fixtures under
+nested beyond the tokenizer's counters is left for the caller to relay unchanged.
+`sheepssl_simplify.cpp` registers it as the bridge's second body transform, after the CSS escape
+and independent of it, when `NS_SHEEPSSL_SIMPLIFY=1` (the per-Mac Off/Simplified setting and the
+default flip are the next slice). While on, every HTTPS request loses `Accept-Encoding` so pages
+arrive uncompressed, and a simplified page drops the original's validators (`ETag`,
+`Last-Modified`, ...) and says `Cache-Control: no-cache`. The banner's **View original** link is
+the same URL with `sheepstation-original=1` appended as the last query component; the bridge
+strips exactly that suffix before forwarding (the site never sees it) and relays that one page
+unsimplified. The rules and their deliberate bounds are listed in `sheepssl_html.h` and
+`sheepssl_simplify.h`; log lines are in DIAGNOSTICS.md. The fixtures under
 `fixtures/html/` are synthetic: their text was written for this repository, and the
 Wikipedia-shaped one copies only the markup structure.
 

@@ -859,7 +859,7 @@ if test "x$WANT_SHEEPSSL" != "xno"; then
   done
   AC_MSG_RESULT([yes])
   AC_DEFINE(ENABLE_SHEEPSSL, 1, [Define to build the SheepSSL legacy-TLS bridge into slirp (#3725).])
-  SHEEPSSL_SRCS="../sheepssl/sheepssl_bridge.cpp ../sheepssl/sheepssl_pki.cpp ../sheepssl/sheepssl_upstream.cpp ../sheepssl/sheepssl_dnsmap.cpp ../sheepssl/sheepssl_css.cpp ../sheepssl/sheepssl_http.cpp"
+  SHEEPSSL_SRCS="../sheepssl/sheepssl_bridge.cpp ../sheepssl/sheepssl_pki.cpp ../sheepssl/sheepssl_upstream.cpp ../sheepssl/sheepssl_dnsmap.cpp ../sheepssl/sheepssl_css.cpp ../sheepssl/sheepssl_http.cpp ../sheepssl/sheepssl_html.cpp ../sheepssl/sheepssl_simplify.cpp"
   SHEEPSSL_CPPFLAGS="-I$SHEEPSSL_PREFIX/include"
   dnl Archives by path, never -l: a Homebrew GnuTLS dylib (no SSL 3.0) must not win.
   SHEEPSSL_LIBS="$SHEEPSSL_PREFIX/lib/libgnutls.a $SHEEPSSL_PREFIX/lib/libhogweed.a $SHEEPSSL_PREFIX/lib/libnettle.a $SHEEPSSL_PREFIX/lib/libtasn1.a $SHEEPSSL_PREFIX/lib/libgmp.a -liconv -framework Network -framework Security -framework CoreFoundation"

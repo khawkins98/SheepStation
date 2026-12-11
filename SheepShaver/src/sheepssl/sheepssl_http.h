@@ -137,8 +137,10 @@ public:
                             unsigned upstream_port = 443);
     // One request head on its way upstream: passed through every transform's
     // request_head() in order, recorded (responses arrive in request order),
-    // and returned as the bytes to send.
-    std::string request(const std::string &head);
+    // and returned as the bytes to send. With events, each flag a transform's
+    // hook adds is reported as "<name>=<flag>" (e.g. "html_simplify=original"),
+    // so the log shows a per-request opt-out even when no response is held.
+    std::string request(const std::string &head, std::vector<std::string> *events = nullptr);
     // Records one forwarded request head as is (no transform rewrite).
     // Returns false, recording nothing, once the stream has stopped
     // interpreting (passthrough, or more than kPendingMax unanswered), so a

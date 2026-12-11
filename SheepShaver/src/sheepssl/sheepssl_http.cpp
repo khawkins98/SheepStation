@@ -160,7 +160,7 @@ Request ResponseStream::parse_request(const std::string &head) const
     return r;
 }
 
-std::string ResponseStream::request(const std::string &head)
+std::string ResponseStream::request(const std::string &head, std::vector<std::string> *events)
 {
     std::string sent = head;
     std::vector<std::string> flags;
@@ -168,6 +168,9 @@ std::string ResponseStream::request(const std::string &head)
         Request r = parse_request(sent);
         r.flags = flags;
         sent = t->request_head(sent, r);
+        if (events)
+            for (size_t k = flags.size(); k < r.flags.size(); ++k)
+                events->push_back(fmt("%s=%s", t->name(), r.flags[k].c_str()));
         flags = r.flags;
     }
     if (on_request(sent)) pending_.back().flags = flags;

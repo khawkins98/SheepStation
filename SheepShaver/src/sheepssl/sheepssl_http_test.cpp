@@ -301,8 +301,14 @@ static void test_request_context()
     // A flag set by request_head() reaches wants(): the opt-out request's
     // response is untouched, the next one is rewritten.
     ResponseStream rs({&css_escape_transform(), &upper}, "a");
-    rs.request("GET /p?original HTTP/1.1\r\nHost: a\r\n\r\n");
-    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n");
+    // With an events vector, each flag a hook adds is reported once, named
+    // by the transform that added it; an unflagged request reports nothing.
+    std::vector<std::string> fe;
+    rs.request("GET /p?original HTTP/1.1\r\nHost: a\r\n\r\n", &fe);
+    CHECK(fe.size() == 1 && fe[0] == "upper=original");
+    fe.clear();
+    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n", &fe);
+    CHECK(fe.empty());
     Run r = respond(rs, plain + plain);
     CHECK(r.out.compare(0, plain.size(), plain) == 0);
     CHECK(r.out.find("X-Original-URL: https://a/p\r\n", plain.size()) != std::string::npos);

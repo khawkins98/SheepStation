@@ -13,9 +13,13 @@
 #    each under ENABLE_SHEEPSSL so default builds compile none of them, and
 #    that the bridge calls the unit-tested request, Host, ClientHello-scope and
 #    receive-buffer decisions rather than copies of them.
-# 4. Builds sheepssl_html_test.cpp (the #47 HTML simplifier, not yet wired)
-#    against fixtures/html/ and requires PASS, then against copies of
+# 4. Builds sheepssl_html_test.cpp (the #47 HTML simplifier) against
+#    fixtures/html/ and requires PASS, then against copies of
 #    sheepssl_html.cpp with one defect each, and requires every one to FAIL.
+# 5. Builds sheepssl_simplify_test.cpp (#47 slice 3: the simplifier as the
+#    bridge's second body transform, its switch, the "View original" marker,
+#    the Accept-Encoding policy and the Off-mode byte-identity control) and
+#    requires PASS, then against mutants of sheepssl_simplify.cpp.
 # No TLS library, network or assets are needed.
 set -eu
 export LC_ALL=C # slirp sources hold Latin-1 bytes
@@ -169,6 +173,7 @@ http-pending-after-passthrough|sheepssl_http.cpp|s/    if (lost_ || state_ == St
 http-drop-headers-ignored|sheepssl_http.cpp|s/dropped |= norm_name(d) == n;/(void)d;/
 http-bad-header-accepted|sheepssl_http.cpp|s/if (ok \&\& !set_headers_safe(rw)) {/if (false \&\& !set_headers_safe(rw)) {/
 http-bad-header-nul-allowed|sheepssl_http.cpp|s/std::string("\\r\\n\\0", 3)/std::string("\\r\\n", 2)/
+http-request-events-lost|sheepssl_http.cpp|s/for (size_t k = flags.size(); k < r.flags.size(); ++k)/for (size_t k = r.flags.size(); k < r.flags.size(); ++k)/
 http-out-max-ignored|sheepssl_http.cpp|s/if (ok \&\& rw.body.size() > held_->out_max()) {/if (false) {/
 css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compare(path.size() - 4, 4, ".css") != 0) return head;//
 css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
@@ -296,26 +301,93 @@ html-rule-ref-digits-lax|s/^                            else c = -1;$/          
 html-noscript-not-reset-at-body|s/if (name == "body") noscript_ = 0;//
 EOF
 
-# No mutable static state in the simplifier (#60 review): the bridge will call
-# it from one thread per connection, so every static must be const data. Three
-# patterns: a static that is not const; a static const pointer that is itself
-# mutable (`static const char *p`); and a namespace-scope (column 0) variable
-# definition that is not const/constexpr. A source-text check, so it covers
-# the layout this file uses, not every C++ spelling.
-mutable_state=$(
-    {
-        grep -nE '\bstatic\b' "$HERE/sheepssl_html.cpp" | grep -vE '\bstatic const(expr)?\b'
-        grep -nE '\bstatic const[^=;(]*\*[[:space:]]*[A-Za-z_]' "$HERE/sheepssl_html.cpp" |
-            grep -vE '\*[[:space:]]*const\b'
-        grep -nE '^[A-Za-z_][A-Za-z_0-9:<>, ]*[[:space:]][*&]?[A-Za-z_][A-Za-z_0-9]*[[:space:]]*(=|;|\[)' \
-            "$HERE/sheepssl_html.cpp" | grep -vE '^[0-9]+:(const|constexpr|struct|class|enum|namespace|using|typedef|return)\b'
-    } || true
-)
-if [ -n "$mutable_state" ]; then
-    echo "$mutable_state" >&2
-    echo "WIRING: sheepssl_html.cpp holds mutable static or global state (shared between connection threads)" >&2
-    fails=$((fails + 1))
-fi
+# The simplifier as a bridge transform (#47 slice 3). Its own test binary and
+# mutant list; each mutant recompiles only sheepssl_simplify.cpp.
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/simp_test.o" "$HERE/sheepssl_simplify_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/simp_html.o" "$HERE/sheepssl_html.cpp"
+build_simp() { # sheepssl_simplify.cpp out
+    "$CXX" $FLAGS -I"$HERE" -o "$2" "$1" "$WORK/simp_test.o" "$WORK/simp_html.o" "$WORK/html_css.o" \
+        "$WORK/html_policy.o" "$WORK/html_http.o"
+}
+build_simp "$HERE/sheepssl_simplify.cpp" "$WORK/s"
+"$WORK/s"
+
+while IFS='|' read -r name expr; do
+    [ -n "$name" ] || continue
+    m="$WORK/$name"
+    mkdir -p "$m"
+    cp "$HERE/sheepssl_simplify.cpp" "$m/"
+    sed -i.orig "$expr" "$m/sheepssl_simplify.cpp"
+    if cmp -s "$m/sheepssl_simplify.cpp" "$m/sheepssl_simplify.cpp.orig"; then
+        echo "MUTANT $name: sed did not change sheepssl_simplify.cpp (stale mutation)" >&2
+        fails=$((fails + 1))
+        continue
+    fi
+    if ! build_simp "$m/sheepssl_simplify.cpp" "$m/s" 2>"$m/build.err"; then
+        echo "MUTANT $name: does not compile (invalid control)" >&2
+        fails=$((fails + 1))
+    elif "$m/s" >"$m/out" 2>&1; then
+        echo "MUTANT $name: SURVIVED (test passed against a broken sheepssl_simplify.cpp)" >&2
+        fails=$((fails + 1))
+    else
+        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
+        killed=$((killed + 1))
+    fi
+done <<'EOF'
+simplify-default-on|s/return parse_choice(env) == Choice::on;/return parse_choice(env) != Choice::off;/
+simplify-auto-on|s/return parse_choice(env) == Choice::on;/return parse_choice(env) == Choice::on || parse_choice(env) == Choice::auto_;/
+simplify-witness-invalid-unmarked|s/: c == Choice::invalid ? "env-invalid" : "env";/: "env";/
+marker-always-question|s/(url.find('?') == std::string::npos ? "?" : "\&")/("?")/
+marker-link-on-empty-url|s/if (url.empty()) return {};//
+marker-not-stripped|s/if (strip_original_marker(target)) {/if (false) {/
+marker-strip-suffix-lax|s/if (ends_with(target, "\&" + m)) {/if (ends_with(target, m)) {/
+marker-strip-whole-query-lax|s/if (target.size() == q + 1 + m.size() \&\& ends_with(target, m)) {/if (ends_with(target, m)) {/
+marker-flag-not-set|s/if (original) req.flags.push_back(kOriginalFlag);/(void)original; (void)req;/
+marker-flag-ignored|s/if (req.head() || req.has_flag(kOriginalFlag)) return false;/if (req.head()) return false;/
+accept-encoding-kept|s/if (field_name(l) == "accept-encoding") {/if (false) {/
+html-head-request-simplified|s/if (req.head() || req.has_flag(kOriginalFlag)) return false;/if (req.has_flag(kOriginalFlag)) return false;/
+html-any-status|s/return status == 200 \&\& ct.size() == 1/return status > 0 \&\& ct.size() == 1/
+html-any-type|s/media_type(ct.front()) == "text\/html"/media_type(ct.front()) != "x"/
+html-two-types-owned|s/status == 200 \&\& ct.size() == 1 \&\&/status == 200 \&\& !ct.empty() \&\&/
+html-body-max-unbounded|s/size_t body_max() const override { return kHtmlBodyMax; }/size_t body_max() const override { return 100 * kHtmlBodyMax; }/
+html-banner-off|s/opts.banner = true;/opts.banner = false;/
+html-link-without-marker|s/opts.original_url = original_view_url(req.url);/opts.original_url = req.url;/
+html-charset-label-ignored|s/simplify_html(body, charset_param(content_type), /simplify_html(body, std::string(content_type, 0, 0), /
+html-content-type-not-set|s/rw.set_headers.push_back({"Content-Type", ct});//
+html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", kHtmlCacheControl});//
+html-validators-kept|s/for (const char \*h : kHtmlDropHeaders) rw.drop_headers.push_back(h);/(void)kHtmlDropHeaders;/
+html-etag-kept|s/= {"ETag", /= {"X-ETag", /
+html-expires-kept|s/"Expires"};/"X-Expires"};/
+html-detail-dropped|s/rw.detail = fmt(/rw.detail = std::string(); (void)fmt(/
+transforms-css-always|s/if (css_on) ts.push_back/if (css_on || true) ts.push_back/
+transforms-html-always|s/if (html_on) ts.push_back/if (html_on || true) ts.push_back/
+transforms-html-needs-css|s/if (html_on) ts.push_back/if (html_on \&\& css_on) ts.push_back/
+transforms-html-first|s/if (html_on) ts.push_back(\&html_simplify_transform());/if (html_on) ts.insert(ts.begin(), \&html_simplify_transform());/
+EOF
+
+# No mutable static state in the simplifier or its transform (#60 review):
+# the bridge calls them from one thread per connection, so every static must
+# be const data. Three patterns: a static that is not const; a static const
+# pointer that is itself mutable (`static const char *p`); and a
+# namespace-scope (column 0) variable definition that is not const/constexpr.
+# A source-text check, so it covers the layout these files use, not every C++
+# spelling.
+for src in sheepssl_html.cpp sheepssl_simplify.cpp; do
+    mutable_state=$(
+        {
+            grep -nE '\bstatic\b' "$HERE/$src" | grep -vE '\bstatic const(expr)?\b'
+            grep -nE '\bstatic const[^=;(]*\*[[:space:]]*[A-Za-z_]' "$HERE/$src" |
+                grep -vE '\*[[:space:]]*const\b'
+            grep -nE '^[A-Za-z_][A-Za-z_0-9:<>, ]*[[:space:]][*&]?[A-Za-z_][A-Za-z_0-9]*[[:space:]]*(=|;|\[)' \
+                "$HERE/$src" | grep -vE '^[0-9]+:(const|constexpr|struct|class|enum|namespace|using|typedef|return)\b'
+        } || true
+    )
+    if [ -n "$mutable_state" ]; then
+        echo "$mutable_state" >&2
+        echo "WIRING: $src holds mutable static or global state (shared between connection threads)" >&2
+        fails=$((fails + 1))
+    fi
+done
 
 # Wiring of the slirp hooks (source contract).
 need() { # file pattern what
@@ -383,13 +455,24 @@ need "$HERE/sheepssl_upstream.cpp" 'st_->buf.drain(out, live, resume)' "upstream
 # and the response stream; every upstream byte through the tested framing.
 # Since #47 both are the ResponseStream (sheepssl_http.cpp) with the CSS
 # escape registered as its body transform; the request rule is reached
-# through the transform's request_head hook (css_request_head).
-need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream({&css_escape_transform()}, host, ntohs(c.fport));' "CSS escape registered; url origin from the verified upstream host"
+# through the transform's request_head hook (css_request_head). Slice 3 adds
+# the HTML simplifier as the second transform: the bridge takes its list from
+# the unit-tested bridge_transforms() (CSS first, each switch independent).
+need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport));' "transforms via bridge_transforms; url origin from the verified upstream host"
 # That `host` is the upstream name the bridge chose and verified, not a
 # second variable a later edit could fill from the guest's Host field.
 need "$HERE/sheepssl_bridge.cpp" 'const std::string host = choose_upstream_host(first_head, c.names);' "url host = the verified upstream choice"
 need "$HERE/sheepssl_bridge.cpp" 'upp->connect(host, std::to_string(ntohs(c.fport))' "upstream connects to that host and port"
-need "$HERE/sheepssl_bridge.cpp" 'css_on ? stream.request(head) : head' "request heads via the transforms' request hook"
+need "$HERE/sheepssl_bridge.cpp" 'stream_on ? stream.request(head, &events) : head' "request heads via the transforms' request hook"
+# The stream runs when EITHER switch is on (before slice 3 it ran only with
+# the CSS escape, so CSS off would have silently disabled the simplifier), and
+# is bypassed, byte for byte, only when both are off.
+need "$HERE/sheepssl_bridge.cpp" 'const bool stream_on = css_on || html_on;' "stream gated on either switch"
+need "$HERE/sheepssl_bridge.cpp" 'const bool css_on = css_escape_on(), html_on = html_simplify_on();' "both switches read once per connection"
+if [ "$(grep -c 'if (stream_on) {' "$HERE/sheepssl_bridge.cpp")" -ne 1 ] || grep -q 'if (css_on)' "$HERE/sheepssl_bridge.cpp"; then
+    echo "WIRING: upstream bytes must go through the stream whenever stream_on (and never gated on css_on alone)" >&2
+    fails=$((fails + 1))
+fi
 need "$HERE/sheepssl_css.cpp" 'return css_request_head(head, stripped);' "CSS request hook via css_request_head"
 need "$HERE/sheepssl_bridge.cpp" 'stream.feed(data.data(), data.size(), out, events)' "response bytes via ResponseStream"
 need "$HERE/sheepssl_bridge.cpp" 'if (!more) stream.finish(out, events)' "close-delimited sheets finished at EOF"
@@ -397,7 +480,8 @@ if grep -q 'class [A-Za-z]*ResponseStream' "$HERE/sheepssl_bridge.cpp"; then ech
 # Exactly one stream per connection, built with the CSS escape, and every
 # head and upstream byte through that one stream: no second instance or
 # call site that a later edit could feed instead.
-for spec in 'ResponseStream :1' 'stream\.request(:1' 'stream\.feed(:1' 'stream\.finish(:1' 'css_escape_transform():1'; do
+for spec in 'ResponseStream :1' 'stream\.request(:1' 'stream\.feed(:1' 'stream\.finish(:1' 'bridge_transforms(:1' \
+    'css_escape_transform():0' 'html_simplify_transform():0'; do
     pat=${spec%:*}; want=${spec##*:}
     got=$(grep -c -- "$pat" "$HERE/sheepssl_bridge.cpp" || true)
     if [ "$got" -ne "$want" ]; then
@@ -405,6 +489,11 @@ for spec in 'ResponseStream :1' 'stream\.request(:1' 'stream\.feed(:1' 'stream\.
     fi
 done
 need "$HERE/sheepssl_bridge.cpp" 'css_escape_enabled(getenv("NS_SHEEPSSL_CSS_ESCAPE"))' "NS_SHEEPSSL_CSS_ESCAPE off switch"
+need "$HERE/sheepssl_bridge.cpp" 'html_simplify_enabled(getenv("NS_SHEEPSSL_SIMPLIFY"))' "NS_SHEEPSSL_SIMPLIFY switch"
+need "$HERE/sheepssl_bridge.cpp" 'format_html_simplify_witness(getenv("NS_SHEEPSSL_SIMPLIFY"))' "html_simplify witness at runtime_start"
+need "$HERE/sheepssl_simplify.cpp" 'std::string out = html_request_head(head, original, ae);' "HTML request hook via html_request_head"
+# The simplifier and its transform are built into --with-sheepssl emulators.
+need "$HERE/../Unix/configure.ac" '../sheepssl/sheepssl_html.cpp ../sheepssl/sheepssl_simplify.cpp' "simplifier sources in SHEEPSSL_SRCS"
 if [ "$(grep -c 'up.send(' "$HERE/sheepssl_bridge.cpp")" -ne 2 ]; then
     echo "WIRING: a request head reaches upstream without send_head (expected 2 up.send: bodies and send_head)" >&2
     fails=$((fails + 1))
