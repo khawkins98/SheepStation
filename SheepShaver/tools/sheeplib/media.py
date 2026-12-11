@@ -348,80 +348,69 @@ def _generated_driver_location(source: Path) -> tuple[int, int, int, bytes]:
 
 def generated_driver_refresh_status(
         source: str | os.PathLike[str]) -> tuple[str, str, bool]:
-    """Return (source hash, target hash, needs refresh) for managed generated media."""
+    """Return (source hash, target hash, needs refresh) for managed generated media.
+
+    Derived from :func:`_driver_identity`, the one predicate shared with
+    :func:`generated_driver_identity`, so `refresh-driver --if-needed`, `media inspect`,
+    the launch refusals and `sheep doctor` cannot disagree about which disks are stale.
+    """
+    state, source_hash, reason = _driver_identity(source)
+    target_hash = hashlib.sha256(ata_driver.padded_driver_image()).hexdigest()
+    if state == "unmanaged":
+        raise DriverNotManaged(reason)
+    if state == "unknown-generated":
+        raise DriverNotManaged(
+            f"driver refresh refuses unknown clean-room identity {source_hash}")
+    return source_hash, target_hash, state == "stale"
+
+
+def _driver_identity(source: str | os.PathLike[str]) -> tuple[str, str | None, str]:
+    """(state, driver sha256 or None, why an unmanaged driver is not ours). Read-only."""
     source_path = Path(source).expanduser().resolve()
     if not source_path.is_file():
         raise MediaError(f"cannot read media '{source_path}'")
     try:
         _idx, _offset, _size, loaded = _generated_driver_location(source_path)
     except MediaError as exc:
-        raise DriverNotManaged(str(exc)) from exc
+        return "unmanaged", None, str(exc)
     source_hash = hashlib.sha256(loaded).hexdigest()
-    target_hash = hashlib.sha256(ata_driver.padded_driver_image()).hexdigest()
-    if source_hash == target_hash:
-        return source_hash, target_hash, False
-    if source_hash not in REFRESHABLE_DRIVER_SHA256:
-        raise DriverNotManaged(
-            f"driver refresh refuses unknown clean-room identity {source_hash}")
-    return source_hash, target_hash, True
+    if source_hash == hashlib.sha256(ata_driver.padded_driver_image()).hexdigest():
+        return "current", source_hash, ""
+    if source_hash in REFRESHABLE_DRIVER_SHA256:
+        return "stale", source_hash, ""
+    return "unknown-generated", source_hash, ""
 
 
-# Driver-currency states reported by generated_driver_state() (#70 stage 3).
-DRIVER_CURRENT = "current"
-DRIVER_STALE = "known-stale"
-DRIVER_UNKNOWN_GENERATED = "unknown-generated"
-DRIVER_UNMANAGED = "unmanaged"
-DRIVER_ABSENT = "absent"
-_PROVENANCE_MARKER = b"NewSheep clean-room ATA driver"
+def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str | None]:
+    """Return (state, driver sha256 or None). Read-only.
 
-
-@dataclass(frozen=True)
-class DriverState:
-    state: str
-    driver_sha256: str = ""
-    detail: str = ""
-
-
-def generated_driver_state(source: str | os.PathLike[str]) -> DriverState:
-    """Classify a disk's generated ATA driver without modifying the file.
-
-    Reads only the generated-layout prefix (blocks below apm.SYNTH_HFS_START), read-only.
-    WHY a separate classifier rather than reusing refresh_status's exceptions: doctor and the
-    e2e preflight must tell three refusals apart. A known pre-#526 identity cannot boot or mount
-    on the v02.28 product path (#70 measurement), so it is refused with the refresh command;
-    a driver with SheepStation provenance but an unlisted identity or layout is surfaced loudly
-    because nothing has measured it; an Apple or donor driver (or no APM at all) is not ours to
-    judge and stays silent. This does not establish that a CURRENT driver boots any particular
-    medium -- only that its bytes are the driver this checkout would write.
+    States:
+    - ``current``: this build's payload.
+    - ``stale``: exactly what ``refresh-driver --if-needed`` would rewrite, a known
+      historical NewSheep clean-room payload (#58; measured failures in docs/#70).
+    - ``unknown-generated``: the layout, checksum and clean-room provenance marker prove
+      SheepStation generated it, but the hash is neither current nor known-stale (a newer,
+      unreleased or forgotten build). Callers warn loudly but still attach it (#70 stage 2):
+      without a measured failure there is no basis to refuse.
+    - ``unmanaged``: proprietary or third-party drivers, a non-generated layout, missing or
+      multiple drivers, and checksum-invalid or truncated payloads (a damaged generated driver
+      lands here because its bytes can no longer be identified). Not ours to judge; callers
+      treat them as before this check existed. A generated driver edited locally but still
+      checksum-valid keeps its provenance marker and is ``unknown-generated``.
     """
-    path = Path(source).expanduser()
-    if not path.is_file():
-        return DriverState(DRIVER_ABSENT, detail=f"cannot read media '{path}'")
-    try:
-        driver_hash, _target, needs_refresh = generated_driver_refresh_status(path)
-    except DriverNotManaged as exc:
-        message = str(exc)
-        if "unknown clean-room identity" in message:
-            return DriverState(DRIVER_UNKNOWN_GENERATED, message.rsplit(" ", 1)[-1], message)
-        try:
-            with path.open("rb") as fp:
-                prefix = fp.read(apm.SYNTH_HFS_START * BS)
-        except OSError as read_exc:
-            return DriverState(DRIVER_ABSENT, detail=str(read_exc))
-        if _PROVENANCE_MARKER in prefix:
-            return DriverState(DRIVER_UNKNOWN_GENERATED, detail=message)
-        return DriverState(DRIVER_UNMANAGED, detail=message)
-    except (MediaError, OSError) as exc:
-        return DriverState(DRIVER_ABSENT, detail=str(exc))
-    return DriverState(DRIVER_STALE if needs_refresh else DRIVER_CURRENT, driver_hash)
+    state, source_hash, _reason = _driver_identity(source)
+    return state, source_hash
 
 
-def stale_driver_remedy(source: str | os.PathLike[str]) -> str:
-    """The copy-only recovery command for a known-stale generated driver."""
-    path = Path(source)
-    refreshed = path.with_name(f"{path.stem}-drv526{path.suffix}")
-    return (f"sheep media refresh-driver '{path}' -o '{refreshed}' (copy-only: the original "
-            f"is never opened writable), then point the asset or env override at the new file")
+def generated_driver_state(source: str | os.PathLike[str]) -> str:
+    """The state half of :func:`generated_driver_identity`."""
+    return generated_driver_identity(source)[0]
+
+
+def refreshed_copy_path(path: str | os.PathLike[str]) -> Path:
+    """Where a stale-driver recovery command writes its copy: beside the original, never it."""
+    path = Path(path)
+    return path.with_name(f"{path.stem}-refreshed{path.suffix or '.dsk'}")
 
 
 def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from sse2e import journey, media_preflight, session
+from sse2e import journey, media_preflight
 
 import apm  # noqa: E402  (tools dir is on sys.path via sse2e.session)
 import ata_driver  # noqa: E402
@@ -53,14 +53,13 @@ def test_stale_driver_is_refused_with_copy_only_remedy(stale_disk):
     with pytest.raises(media_preflight.StaleDriverMedia) as caught:
         media_preflight.check_ata_driver(stale_disk)
     assert "pre-#526" in str(caught.value)
-    assert f"-o '{stale_disk.with_name('bench-drv526.dsk')}'" in str(caught.value)
+    assert f"-o '{stale_disk.with_name('bench-refreshed.dsk')}'" in str(caught.value)
     assert stale_disk.read_bytes() == before
 
 
 def test_allow_env_downgrades_refusal_to_a_named_line(stale_disk, monkeypatch, capsys):
     monkeypatch.setenv(media_preflight.ALLOW_ENV, "1")
-    state = media_preflight.check_ata_driver(stale_disk)
-    assert state.state == media.DRIVER_STALE
+    assert media_preflight.check_ata_driver(stale_disk) == "stale"
     assert "STALE-ALLOWED" in capsys.readouterr().err
 
 
@@ -68,15 +67,15 @@ def test_current_unknown_unmanaged_and_absent_pass(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(media, "REFRESHABLE_DRIVER_SHA256", frozenset())
     current = tmp_path / "current.dsk"
     current.write_bytes(apm.wrap_hfs_with_driver(_bare_hfs(), ata_driver.driver_image()))
-    assert media_preflight.check_ata_driver(current).state == media.DRIVER_CURRENT
+    assert media_preflight.check_ata_driver(current) == "current"
     unknown = tmp_path / "unknown.dsk"
     _historical_disk(unknown)
-    assert media_preflight.check_ata_driver(unknown).state == media.DRIVER_UNKNOWN_GENERATED
-    assert "unlisted" in capsys.readouterr().err
+    assert media_preflight.check_ata_driver(unknown) == "unknown-generated"
+    assert "unrecognised" in capsys.readouterr().err
     bare = tmp_path / "bare.hfs"
     bare.write_bytes(_bare_hfs())
-    assert media_preflight.check_ata_driver(bare).state == media.DRIVER_UNMANAGED
-    assert media_preflight.check_ata_driver(tmp_path / "nope.dsk").state == media.DRIVER_ABSENT
+    assert media_preflight.check_ata_driver(bare) == "unmanaged"
+    assert media_preflight.check_ata_driver(tmp_path / "nope.dsk") is None
 
 
 def test_workload_media_build_refuses_before_grafting(stale_disk, tmp_path, monkeypatch):
@@ -86,16 +85,6 @@ def test_workload_media_build_refuses_before_grafting(stale_disk, tmp_path, monk
         journey.build_workload_media(tmp_path / "out.dsk", tmp_path / "apps.dsk",
                                      boot_disk=stale_disk, apm_tool=Path("/bin/false"))
     assert calls == []
-
-
-def test_slot_runner_refuses_stale_media_before_launch(stale_disk, tmp_path, monkeypatch):
-    launched = []
-    monkeypatch.setattr(session.subprocess, "Popen", lambda *a, **k: launched.append(a))
-    runner = session.SlotRunner.__new__(session.SlotRunner)
-    runner.media = stale_disk
-    with pytest.raises(media_preflight.StaleDriverMedia):
-        runner.start()
-    assert launched == []
 
 
 def test_default_workload_boot_disk_is_the_refreshed_copy():

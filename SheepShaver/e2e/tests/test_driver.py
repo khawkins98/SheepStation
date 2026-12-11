@@ -209,7 +209,6 @@ EXCEPTIONS = {
     ("app_runner", "journey"),  # Runs the typed journey and consumes its result.
     ("__init__", "offline_guard"),  # Installs offline guard at package initialization.
     ("session", "harness_boot"),  # SlotRunner passes TEST_BOOT_ARG (#3741 clipboard default).
-    ("session", "media_preflight"),  # SlotRunner refuses a stale generated ATA driver (#70).
     ("classic_ui_visual", "finder_visual"),  # Uses _find_windows.
     ("classic_ui_visual", "qemu_ui"),  # Uses QmpError, decode_frame, read_frame_blob.
     ("driver", "ocr"),  # Uses read.

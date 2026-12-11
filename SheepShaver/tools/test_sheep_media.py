@@ -69,6 +69,50 @@ def data_volume_image(blocks=8, name="Software"):
     return bytes(out)
 
 
+def stale_driver_disk(name="NewSheep Exchange", writable=True):
+    """A writable generated ATA disk whose driver models a historical NewSheep payload.
+
+    Returns (bytes, sha256 of the loaded driver extent). Callers patch that hash into
+    media.REFRESHABLE_DRIVER_SHA256: the real historical payloads are not fixtures here,
+    so a distinct checksum-valid payload stands in for one (as the refresh test does).
+    """
+    disk = bytearray(apm.wrap_hfs_with_driver(
+        bare_hfs(name=name), ata_driver.driver_image(), writable=writable))
+    _count, parts = apm.parse(bytes(disk))
+    idx = next(p.idx for p in parts if p.type == "Apple_Driver_ATA")
+    driver = apm.parse_drivers(disk)[0]
+    at = driver.block * apm.BS
+    disk[at + driver.size_bytes - 1] = 0x5a
+    loaded = bytes(disk[at:at + driver.size_bytes])
+    apm.set_driver_boot_fields(
+        disk, idx, boot_size=driver.size_bytes, cksum=apm.boot_cksum(loaded),
+        processor="68000")
+    return bytes(disk), hashlib.sha256(loaded).hexdigest()
+
+
+def foreign_driver_disk(name="Third Party", writable=True):
+    """A writable ATA disk whose checksum-valid driver lacks SheepStation provenance.
+
+    Models an Apple or third-party driver: the generated payload with its clean-room marker
+    blanked and the boot checksum recomputed, so only the provenance test can reject it.
+    """
+    disk = bytearray(apm.wrap_hfs_with_driver(
+        bare_hfs(name=name), ata_driver.driver_image(), writable=writable))
+    _count, parts = apm.parse(bytes(disk))
+    idx = next(p.idx for p in parts if p.type == "Apple_Driver_ATA")
+    driver = apm.parse_drivers(disk)[0]
+    at = driver.block * apm.BS
+    marker = b"NewSheep clean-room ATA driver"
+    extent = bytes(disk[at:at + driver.size_bytes])
+    assert marker in extent
+    extent = extent.replace(marker, b"X" * len(marker))
+    disk[at:at + driver.size_bytes] = extent
+    apm.set_driver_boot_fields(
+        disk, idx, boot_size=driver.size_bytes, cksum=apm.boot_cksum(extent),
+        processor="68000")
+    return bytes(disk)
+
+
 class MediaCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -235,6 +279,27 @@ class MediaCase(unittest.TestCase):
             media.generated_driver_refresh_status(output),
             (result.target_sha256, result.target_sha256, False))
 
+    def test_generated_driver_state_is_read_only_and_matches_if_needed(self):
+        # #58: the same predicate as `refresh-driver --if-needed` "changed", never a guess.
+        current = self.put(
+            "current.dsk",
+            apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image(), writable=True))
+        payload, old_hash = stale_driver_disk()
+        stale = self.put("stale.dsk", payload)
+        with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", frozenset({old_hash})):
+            self.assertEqual(media.generated_driver_state(current), "current")
+            self.assertEqual(media.generated_driver_state(stale), "stale")
+        # Provenance proven but identity not in either known set: unknown-generated (#70),
+        # reported with its hash so the caller can warn; never "stale", never refused.
+        self.assertEqual(media.generated_driver_identity(stale), ("unknown-generated", old_hash))
+        self.assertEqual(stale.read_bytes(), payload, "the check must never write")
+        bare = self.put("bare.hfs", bare_hfs())
+        self.assertEqual(media.generated_driver_identity(bare), ("unmanaged", None))
+        # A checksum-valid driver without the clean-room marker (Apple/third-party shape)
+        # stays unmanaged and silent.
+        foreign = self.put("foreign.dsk", foreign_driver_disk())
+        self.assertEqual(media.generated_driver_identity(foreign), ("unmanaged", None))
+
     def test_driver_refresh_refuses_unknown_or_in_place_media(self):
         source = self.put(
             "current.dsk",
@@ -256,63 +321,32 @@ class MediaCase(unittest.TestCase):
         with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
             media.generated_driver_refresh_status(unknown)
 
-    def _historical_generated_disk(self, name):
-        """A checksum-valid generated disk whose driver differs from the current one.
-
-        Returns (path, driver sha256). Same modelling as the refresh test above: one byte of
-        the loaded driver changes and its APM checksum is recomputed, so it is a distinct
-        SheepStation-provenance identity without embedding a historical binary fixture.
-        """
-        disk = bytearray(apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image()))
-        driver = apm.parse_drivers(disk)[0]
-        at = driver.block * apm.BS
-        disk[at + driver.size_bytes - 1] = 0x5a
-        _count, parts = apm.parse(bytes(disk))
-        idx = next(p.idx for p in parts if p.type == "Apple_Driver_ATA")
-        apm.set_driver_boot_fields(
-            disk, idx, boot_size=driver.size_bytes,
-            cksum=apm.boot_cksum(disk[at:at + driver.size_bytes]), processor="68000")
-        path = self.put(name, disk)
-        old = bytes(disk[at:at + driver.size_blocks * apm.BS])
-        return path, hashlib.sha256(old).hexdigest()
-
-    def test_driver_state_classifies_without_writing(self):
-        # #70 stage 3: doctor and the e2e preflight depend on these four outcomes.
+    def test_refresh_status_and_identity_share_one_predicate(self):
+        # #70 review P1: refresh-driver, media inspect, launch refusals and doctor all read
+        # _driver_identity, so they agree on every state, including the damaged case.
         current = self.put(
             "current.dsk", apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image()))
-        historical, old_hash = self._historical_generated_disk("old.dsk")
-        bare = self.put("bare.hfs", bare_hfs())
-        before = {p: p.read_bytes() for p in (current, historical, bare)}
-
-        state = media.generated_driver_state(current)
-        self.assertEqual(state.state, media.DRIVER_CURRENT)
-        self.assertEqual(state.driver_sha256,
-                         hashlib.sha256(ata_driver.padded_driver_image()).hexdigest())
+        payload, old_hash = stale_driver_disk()
+        stale = self.put("stale.dsk", payload)
+        damaged = bytearray(current.read_bytes())
+        driver = apm.parse_drivers(damaged)[0]
+        damaged[driver.block * apm.BS + 0x120] ^= 1
+        damaged = self.put("damaged.dsk", damaged)
         with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", frozenset({old_hash})):
-            state = media.generated_driver_state(historical)
-        self.assertEqual((state.state, state.driver_sha256), (media.DRIVER_STALE, old_hash))
-        # Same bytes, not on the allowlist: SheepStation provenance but unmeasured.
-        with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", frozenset()):
-            state = media.generated_driver_state(historical)
-        self.assertEqual((state.state, state.driver_sha256),
-                         (media.DRIVER_UNKNOWN_GENERATED, old_hash))
-        self.assertEqual(media.generated_driver_state(bare).state, media.DRIVER_UNMANAGED)
-        self.assertEqual(media.generated_driver_state(self.root / "missing.dsk").state,
-                         media.DRIVER_ABSENT)
-        for path, data in before.items():
-            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(media.generated_driver_identity(stale), ("stale", old_hash))
+            self.assertTrue(media.generated_driver_refresh_status(stale)[2])
+        self.assertFalse(media.generated_driver_refresh_status(current)[2])
+        with self.assertRaisesRegex(media.DriverNotManaged, "unknown clean-room identity"):
+            media.generated_driver_refresh_status(stale)
+        self.assertEqual(media.generated_driver_identity(damaged), ("unmanaged", None))
+        with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
+            media.generated_driver_refresh_status(damaged)
+        with self.assertRaises(media.MediaError):
+            media.generated_driver_identity(self.root / "missing.dsk")
 
-    def test_driver_state_flags_damaged_generated_driver_as_unknown(self):
-        disk = bytearray(apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image()))
-        driver = apm.parse_drivers(disk)[0]
-        disk[driver.block * apm.BS + 0x120] ^= 1  # checksum now invalid
-        state = media.generated_driver_state(self.put("damaged.dsk", disk))
-        self.assertEqual(state.state, media.DRIVER_UNKNOWN_GENERATED)
-        self.assertIn("checksum-invalid", state.detail)
-
-    def test_stale_driver_remedy_names_a_new_copy(self):
-        remedy = media.stale_driver_remedy(Path("/m/bench.dsk"))
-        self.assertIn("sheep media refresh-driver '/m/bench.dsk' -o '/m/bench-drv526.dsk'", remedy)
+    def test_refreshed_copy_path_sits_beside_the_original(self):
+        self.assertEqual(media.refreshed_copy_path("/m/bench.dsk"), Path("/m/bench-refreshed.dsk"))
+        self.assertEqual(media.refreshed_copy_path("/m/disk"), Path("/m/disk-refreshed.dsk"))
 
     def test_blank_volume_is_sparse_sized_and_not_silently_overwritten(self):
         output = self.root / "scratch.hfv"

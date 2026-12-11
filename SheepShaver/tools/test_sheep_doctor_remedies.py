@@ -381,40 +381,45 @@ class AssetDriverChecks(unittest.TestCase):
 
     def run_checks(self, states, tier=None):
         A = sheep_cli.assets_mod
-        M = sheep_cli.media_mod
         results = {}
         for name in states:
             spec = A.AssetSpec(name=name, tier=tier or A.TIER_ADVANCED)
             results[name] = A.Resolution(spec=spec, path=Path(f"/m/{name}.dsk"), source="legacy")
         results["missing"] = A.Resolution(spec=A.AssetSpec(name="missing"))
         by_path = {f"/m/{name}.dsk": state for name, state in states.items()}
-        with mock.patch.object(M, "generated_driver_state",
-                               side_effect=lambda p: by_path[str(p)]) as probe:
+
+        def identity(path):
+            found = by_path[str(path)]
+            if found is None:
+                raise sheep_cli.media_mod.MediaError("vanished")
+            return found
+
+        with mock.patch.object(sheep_cli.media_mod, "generated_driver_identity",
+                               side_effect=identity) as probe:
             checks = sheep_cli.asset_driver_checks(results)
-        self.assertNotIn(mock.call(None), probe.call_args_list)
+        self.assertEqual(probe.call_count, len(states))  # unresolved assets are not read
         return {c.name: c for c in checks}
 
-    def test_stale_current_unknown_and_unmanaged(self):
-        M = sheep_cli.media_mod
+    def test_stale_current_unknown_unmanaged_and_vanished(self):
         checks = self.run_checks({
-            "stale": M.DriverState(M.DRIVER_STALE, "bdc8c141" + "0" * 56),
-            "fresh": M.DriverState(M.DRIVER_CURRENT, "51051b20" + "0" * 56),
-            "odd": M.DriverState(M.DRIVER_UNKNOWN_GENERATED, "abcdef12" + "0" * 56),
-            "apple": M.DriverState(M.DRIVER_UNMANAGED),
+            "stale": ("stale", "bdc8c141" + "0" * 56),
+            "fresh": ("current", "51051b20" + "0" * 56),
+            "odd": ("unknown-generated", "abcdef12" + "0" * 56),
+            "apple": ("unmanaged", None),
+            "gone": None,
         })
         self.assertEqual(sorted(checks), ["ata-driver:fresh", "ata-driver:odd", "ata-driver:stale"])
         stale = checks["ata-driver:stale"]
         self.assertEqual(stale.status, sheep_cli.preflight_mod.FAIL)
         self.assertEqual(stale.scope, sheep_cli.SCOPE_ADVANCED)
         self.assertIn("bdc8c141", stale.detail)
-        self.assertIn("sheep media refresh-driver '/m/stale.dsk' -o '/m/stale-drv526.dsk'",
-                      stale.remedy)
+        self.assertIn("blinking ?", stale.detail)
+        self.assertIn("media refresh-driver /m/stale.dsk -o /m/stale-refreshed.dsk", stale.remedy)
         self.assertEqual(checks["ata-driver:fresh"].status, sheep_cli.preflight_mod.OK)
         self.assertEqual(checks["ata-driver:odd"].status, sheep_cli.preflight_mod.WARN)
 
     def test_stale_supported_asset_gates_boot(self):
-        M = sheep_cli.media_mod
-        checks = self.run_checks({"stale": M.DriverState(M.DRIVER_STALE, "b" * 64)},
+        checks = self.run_checks({"stale": ("stale", "b" * 64)},
                                  tier=sheep_cli.assets_mod.TIER_SUPPORTED)
         self.assertEqual(checks["ata-driver:stale"].scope, sheep_cli.preflight_mod.SCOPE_BOOT)
 

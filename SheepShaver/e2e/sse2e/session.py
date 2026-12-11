@@ -44,7 +44,6 @@ from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (  # noqa: E402
     config,
     guest_software_update,
-    media_preflight,
     native_nvram,
     newworld,
     ports,
@@ -1848,9 +1847,6 @@ class SlotRunner:
         self._unbound_cleanup_error: str | None = None
 
     def start(self) -> None:
-        # Backstop for every SlotRunner lane (#70): refuse a known-stale generated ATA driver
-        # before the boot burns its timeout. Absent or non-generated media pass untouched.
-        media_preflight.check_ata_driver(self.media, role="ATA image")
         command = [
             str(SHEEP),
             "boot",

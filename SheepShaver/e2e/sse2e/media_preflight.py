@@ -1,18 +1,20 @@
-"""Refuse e2e boot media whose SheepStation-generated ATA driver is known stale (#70 stage 3).
+"""Fail fast on an e2e graft SOURCE disk whose generated ATA driver is known stale (#70 stage 3).
 
-WHY: a disk carrying a pre-#526 generated driver (identities in
-``sheeplib.media.REFRESHABLE_DRIVER_SHA256``) boots the v02.28 product path to a blinking `?`
-and never mounts as a second or exchange disk (#58, #70 measurement 2026-12-11). A lane that
-boots one burns its whole timeout and then reports a guest failure that is really an asset
-failure. Refusing before launch costs nothing a stale disk could have measured.
+WHY: a disk carrying a pre-#526 generated driver (``sheeplib.media.REFRESHABLE_DRIVER_SHA256``)
+boots the v02.28 product path to a blinking `?` and never mounts as a second or exchange disk
+(#58, #70 measurement 2026-12-11). The launch refusal itself is owned by `sheep`
+(``validate_manual_ata_override``), the one seam every ``NS_M18_ATA_IMAGE`` caller shares. This
+module only checks the workload lanes' graft source before the graft, so the failure names the
+asset to migrate instead of a disposable derived copy, and costs no graft work.
 
 Bounds, deliberately narrow:
-  - Only the exact known-stale identities refuse. A SheepStation-provenance driver outside the
-    list is reported as a warning (unmeasured, not known bad). Apple/donor drivers, non-APM
-    media and absent files pass silently: this check judges only drivers this project wrote.
+  - Uses sheep's classifier (``media.generated_driver_identity``); only ``stale`` refuses. An
+    ``unknown-generated`` driver is a warning (unmeasured, not known bad). Unmanaged drivers,
+    non-APM media and absent files pass silently: this check judges only drivers we wrote.
   - Read-only: only the generated-layout prefix of the file is read; nothing is written.
   - ``NS_E2E_ALLOW_STALE_ATA_DRIVER=1`` skips the refusal for a lane that deliberately measures
-    stale-driver behaviour (for example the #70 identity x role matrix); it prints that it did.
+    stale-driver behaviour (for example the #70 identity x role matrix). The launched `sheep`
+    inherits it and downgrades its own refusal the same way.
 """
 from __future__ import annotations
 
@@ -30,23 +32,29 @@ ALLOW_ENV = "NS_E2E_ALLOW_STALE_ATA_DRIVER"
 
 
 class StaleDriverMedia(RuntimeError):
-    """The e2e boot medium carries a known pre-#526 generated ATA driver."""
+    """The e2e graft source carries a known pre-#526 generated ATA driver."""
 
 
-def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> _media.DriverState:
-    """Raise StaleDriverMedia for a known-stale generated driver; warn on an unlisted one."""
-    state = _media.generated_driver_state(path)
-    if state.state == _media.DRIVER_STALE:
+def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> str | None:
+    """Return the driver state; raise StaleDriverMedia for ``stale`` unless ALLOW_ENV=1."""
+    try:
+        state, sha256 = _media.generated_driver_identity(path)
+    except _media.MediaError:
+        return None  # absent/unreadable: the caller's own existence check reports it
+    if state == "stale":
+        copy = _media.refreshed_copy_path(path)
         message = (f"e2e {role} {path} carries the stale pre-#526 generated ATA driver "
-                   f"{state.driver_sha256[:12]}, which does not boot or mount on the v02.28 "
-                   f"product path (#70). Fix: {_media.stale_driver_remedy(path)}")
+                   f"{(sha256 or '')[:12]}, which does not boot or mount on the v02.28 "
+                   f"product path (#70). Refresh a copy (the original is never opened "
+                   f"writable) and point the asset or env override at it: "
+                   f"sheep media refresh-driver '{path}' -o '{copy}'")
         if os.environ.get(ALLOW_ENV) == "1":
             print(f"[E2E-MEDIA-DRIVER] STALE-ALLOWED by {ALLOW_ENV}=1: {message}",
                   file=sys.stderr)
             return state
         raise StaleDriverMedia(message)
-    if state.state == _media.DRIVER_UNKNOWN_GENERATED:
-        print(f"[E2E-MEDIA-DRIVER] WARNING: e2e {role} {path} carries an unlisted "
-              f"SheepStation-generated ATA driver ({state.driver_sha256[:12] or state.detail}); "
-              f"its behaviour is unmeasured (#70)", file=sys.stderr)
+    if state == "unknown-generated":
+        print(f"[E2E-MEDIA-DRIVER] WARNING: e2e {role} {path} carries an unrecognised "
+              f"SheepStation-generated ATA driver {(sha256 or '')[:12]}; its behaviour is "
+              f"unmeasured (#70)", file=sys.stderr)
     return state

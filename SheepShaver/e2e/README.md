@@ -1557,10 +1557,11 @@ local feasibility/performance gate, not a redistributable CI test. It expects th
 the apps HFS onto a disposable copy, seeds the stripped boot volume's missing `Desktop Folder`, and
 leaves the source images outside the emulator's write path. The boot disk is the copy-only
 `sheep media refresh-driver` output of the older `macos922-bench-ata.dsk`, whose pre-#526 generated
-ATA driver does not boot on the v02.28 path ([#70](https://github.com/khawkins98/NewSheep/issues/70)). Every `SlotRunner` launch and the workload media
-build refuse a disk carrying a known pre-#526 generated driver before booting and print the
-refresh command (`sse2e/media_preflight.py`); `NS_E2E_ALLOW_STALE_ATA_DRIVER=1` admits one for a
-run that measures stale-driver behaviour on purpose.
+ATA driver does not boot on the v02.28 path ([#70](https://github.com/khawkins98/NewSheep/issues/70)). `sheep` refuses any `NS_M18_ATA_IMAGE` disk carrying
+a known pre-#526 generated driver at launch; the workload media build also checks its graft
+source first (`sse2e/media_preflight.py`), so the error names the asset to refresh.
+`NS_E2E_ALLOW_STALE_ATA_DRIVER=1` admits one in both places for a run that measures stale-driver
+behaviour on purpose.
 
 The Pinball launch-dialog window remains bounded to30seconds. A missing five-second UIDUMP
 observation is retried only within that original window; each request and pacing sleep is capped
