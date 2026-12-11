@@ -818,7 +818,9 @@ void serve_tls(Core &core, Conn &c)
     // it cannot follow exactly is relayed raw from then on (sheepssl_http.h
     // and sheepssl_css.h have the bounds).
     const bool css_on = css_escape_on();
-    ResponseStream stream({&css_escape_transform()});
+    // host/port are what the upstream connected to and verified (step 4);
+    // they, not the guest's Host field, make each request's url.
+    ResponseStream stream({&css_escape_transform()}, host, ntohs(c.fport));
     // Each head goes upstream through here: the transforms may rewrite it (a
     // .css request loses its Accept-Encoding, so the sheet arrives
     // rewritable), and the response stream learns the request order and

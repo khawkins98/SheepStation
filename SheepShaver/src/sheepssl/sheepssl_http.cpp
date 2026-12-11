@@ -56,24 +56,21 @@ bool set_headers_safe(const BodyRewrite &rw)
     return true;
 }
 
-// The request record for one head: method, request-target and absolute URL.
-Request parse_request(const std::string &head, const char *scheme)
+// The path-and-query of a request-target, or "" when it has none we can
+// name: origin-form "/..." as is; absolute-form only when the target BEGINS
+// with "scheme://" (letters only before it), so "/r?u=https://evil/" is
+// origin-form, as in log_path_prefix(). An absolute-form authority is
+// discarded, never used.
+std::string target_path(const std::string &t)
 {
-    Request r;
-    const std::string line = head.substr(0, head.find_first_of("\r\n"));
-    const size_t sp1 = line.find(' ');
-    r.method = line.substr(0, sp1);
-    if (sp1 == std::string::npos) return r;
-    const size_t sp2 = line.find(' ', sp1 + 1);
-    r.target = line.substr(sp1 + 1, sp2 == std::string::npos ? std::string::npos : sp2 - sp1 - 1);
-    if (r.target.find("://") != std::string::npos) {
-        r.url = r.target;
-    } else if (!r.target.empty() && r.target[0] == '/') {
-        const std::vector<std::string> host = values_of(head, "host");
-        if (host.size() == 1 && !host[0].empty() && !forges_line(host[0]))
-            r.url = std::string(scheme) + "://" + host[0] + r.target;
-    }
-    return r;
+    if (!t.empty() && t[0] == '/') return t;
+    const size_t s = t.find("://");
+    if (s == std::string::npos || s == 0) return {};
+    for (size_t k = 0; k < s; ++k)
+        if (!std::isalpha(static_cast<unsigned char>(t[k]))) return {};
+    const size_t slash = t.find_first_of("/?#", s + 3);
+    if (slash == std::string::npos) return "/";
+    return t[slash] == '/' ? t.substr(slash) : "/" + t.substr(slash);
 }
 
 } // namespace
@@ -138,29 +135,58 @@ std::string media_type(const std::string &ct) { return lower_c(trim(ct.substr(0,
 
 // ------------------------------------------------------------ response stream
 
-ResponseStream::ResponseStream(std::vector<const BodyTransform *> transforms) : transforms_(std::move(transforms)) {}
+ResponseStream::ResponseStream(std::vector<const BodyTransform *> transforms, const std::string &upstream_host,
+                               unsigned upstream_port)
+    : transforms_(std::move(transforms))
+{
+    // The bridge only ever fetches over https, from the name it verified;
+    // host_name_ok() (LDH or a bracketed IP literal) also keeps quotes,
+    // spaces and angle brackets out of every url.
+    if (host_name_ok(upstream_host) && upstream_port > 0 && upstream_port < 65536)
+        origin_ = "https://" + upstream_host + (upstream_port == 443 ? "" : ":" + std::to_string(upstream_port));
+}
 
-std::string ResponseStream::request(const std::string &head, const char *scheme)
+Request ResponseStream::parse_request(const std::string &head) const
+{
+    Request r;
+    const std::string line = head.substr(0, head.find_first_of("\r\n"));
+    const size_t sp1 = line.find(' ');
+    r.method = line.substr(0, sp1);
+    if (sp1 == std::string::npos) return r;
+    const size_t sp2 = line.find(' ', sp1 + 1);
+    r.target = line.substr(sp1 + 1, sp2 == std::string::npos ? std::string::npos : sp2 - sp1 - 1);
+    const std::string path = target_path(r.target);
+    if (!origin_.empty() && !path.empty()) r.url = origin_ + path;
+    return r;
+}
+
+std::string ResponseStream::request(const std::string &head)
 {
     std::string sent = head;
     std::vector<std::string> flags;
     for (const BodyTransform *t : transforms_) {
-        Request r = parse_request(sent, scheme);
+        Request r = parse_request(sent);
         r.flags = flags;
         sent = t->request_head(sent, r);
         flags = r.flags;
     }
-    on_request(sent, scheme);
-    pending_.back().flags = flags;
+    if (on_request(sent)) pending_.back().flags = flags;
     return sent;
 }
 
-void ResponseStream::on_request(const std::string &head, const char *scheme)
+bool ResponseStream::on_request(const std::string &head)
 {
-    pending_.push_back(parse_request(head, scheme));
+    // Not interpreting any more: nothing will ever pop the queue, so stop
+    // filling it (and free it) instead of growing it for the connection's life.
+    if (lost_ || state_ == State::passthrough) {
+        pending_.clear();
+        return false;
+    }
+    pending_.push_back(parse_request(head));
     // More unanswered requests than any 2001 browser pipelines: the matching of
     // responses to requests can no longer be trusted, so stop interpreting.
     if (pending_.size() > kPendingMax) lost_ = true;
+    return true;
 }
 
 void ResponseStream::give_up(std::string &out)
