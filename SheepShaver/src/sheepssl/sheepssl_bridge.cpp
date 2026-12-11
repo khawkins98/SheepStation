@@ -124,8 +124,8 @@ bool log_full_urls()
 }
 std::atomic<bool> g_log_capped{false};
 
-// #47 review: one cap on the bytes every connection's ResponseStream holds at
-// once (kHoldBudgetMax in sheepssl_http.h says why 64 MiB).
+// #47 review: one cap on the response bytes all connections hold for
+// rewriting at once (kHoldBudgetMax in sheepssl_http.h says why 64 MiB).
 HoldBudget g_hold_budget(kHoldBudgetMax);
 
 // NS_SHEEPSSL_CSS_ESCAPE=0 turns off the #3756 CSS escape workaround (on by

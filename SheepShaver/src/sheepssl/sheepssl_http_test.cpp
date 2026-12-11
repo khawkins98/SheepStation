@@ -413,6 +413,20 @@ static void test_hold_budget()
         rs.feed(resp20.data() + head + 5, body20.size() - 5, r.out, r.events);
         CHECK(r.out.find("ABCDEFGHIJKLMNOPQRST") != std::string::npos && b.used() == 0);
     }
+    // Chunked: both the raw bytes (31 here) and the de-chunked copy (20) are
+    // charged, so 40 is too little although either alone would fit.
+    {
+        const std::string chunked = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                    "14\r\n" + body20 + "\r\n0\r\n\r\n";
+        HoldBudget tight(40), roomy(51);
+        ResponseStream a({&upper}, "a", 443, &tight), b({&upper}, "a", 443, &roomy);
+        a.request(req);
+        b.request(req);
+        Run ra = respond(a, chunked), rb = respond(b, chunked);
+        CHECK(ra.out == chunked && ra.events.size() == 1 && ra.events[0].find("reason=budget") != std::string::npos);
+        CHECK(rb.events.size() == 1 && rb.events[0].compare(0, 15, "upper=rewritten") == 0);
+        CHECK(tight.used() == 0 && roomy.used() == 0);
+    }
     // Shared by two streams: the second cannot hold while the first does.
     {
         HoldBudget b(25);

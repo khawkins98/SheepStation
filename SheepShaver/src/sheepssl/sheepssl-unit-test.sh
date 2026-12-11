@@ -370,7 +370,7 @@ cache-no-store-dropped|s/        out.push_back(d);/        if (directive_name(d)
 cache-private-dropped|s/        out.push_back(d);/        if (directive_name(d) != "private") out.push_back(d);/
 cache-no-cache-not-added|s/if (!has("no-cache")) out.insert(out.begin(), "no-cache");//
 cache-pragma-ignored|s/if (pragma_no_store \&\& !has("no-store"))/if (pragma_no_store \&\& false)/
-cache-duplicates-kept|s/        if (seen) continue;//
+cache-duplicates-kept|s/        if (seen) continue;/        if (seen \&\& false) continue;/
 html-validators-kept|s/for (const char \*h : kHtmlDropHeaders) rw.drop_headers.push_back(h);/(void)kHtmlDropHeaders;/
 html-etag-kept|s/= {"ETag", /= {"X-ETag", /
 html-expires-kept|s/rw.set_headers.push_back({"Expires", kHtmlExpires});//
