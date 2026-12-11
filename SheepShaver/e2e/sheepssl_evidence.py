@@ -565,7 +565,10 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
             return Arm(name, FAIL, "rewritten, but the fixture has no sent response for the path", "local", True, rec)
     if not title_matches(title, expected_title):
         return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
-    return Arm(name, VERIFIED, f"conn {conns[-1].id}: {rewritten[-1]}", "local", True, rec)
+    # Later arms' connections are also "new" here (the window has no end), so name the
+    # connection that carried the rewrite, not the last one.
+    owner = [c for c in conns if rewritten[-1] in c.lines][-1]
+    return Arm(name, VERIFIED, f"conn {owner.id}: {rewritten[-1]}", "local", True, rec)
 
 
 def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
@@ -603,7 +606,8 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
             return Arm(name, FAIL, "no fixture response for the plain path", "local", True, rec)
     if not title_matches(title, expected_title):
         return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
-    return Arm(name, VERIFIED, f"conn {conns[-1].id}: html_simplify=original, relayed unsimplified ({method})",
+    owner = [c for c in conns if "html_simplify=original" in c.lines][-1]
+    return Arm(name, VERIFIED, f"conn {owner.id}: html_simplify=original, relayed unsimplified ({method})",
                "local", True, rec)
 
 
