@@ -400,8 +400,17 @@ def test_net_fetch_922_has_zero_cross_runner_imports_and_retains_admission_shim(
             imported.append(node.module.split(".")[0])
     assert not [m for m in imported if m.startswith("run_")]
     assert net.BootAdmissionError is session.BootAdmissionError
-    monkeypatch.setattr(session, "_shared_boot_admission", lambda: {"mode": "shared"})
-    assert net._shared_boot_admission() == {"mode": "shared"}
+    calls = []
+    monkeypatch.setattr(session, "_shared_boot_admission",
+                        lambda **kwargs: calls.append(kwargs) or {"mode": "shared"})
+    # #62 review: the outcome lanes always allow exclusive, marker or not.
+    for marker in ("shared", "exclusive", None):
+        if marker is None:
+            monkeypatch.delenv("NS_BOOT_ADMITTED", raising=False)
+        else:
+            monkeypatch.setenv("NS_BOOT_ADMITTED", marker)
+        assert net._shared_boot_admission() == {"mode": "shared"}
+    assert calls == [{"allow_exclusive": True}] * 3
 
 
 def test_open_browser_folders_uses_finder_primitives_and_captures_evidence(monkeypatch, tmp_path):

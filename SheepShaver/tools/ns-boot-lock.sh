@@ -22,8 +22,11 @@ NS_FLOCK="$SCRIPT_DIR/ns_flock.py"
 die() { printf 'ns-boot-lock: ERROR: %s\n' "$*" >&2; exit 2; }
 
 # Root selection: explicit NS_BOOT_FLOCK_ROOT wins; NS_BOOT_SHARED_ROOT (used by
-# isolated test suites) is honored when set; otherwise the unified /tmp/ns-boot-flock.
-FLOCK_ROOT="${NS_BOOT_FLOCK_ROOT:-${NS_BOOT_SHARED_ROOT:-/tmp/ns-boot-flock}}"
+# isolated test suites) is honored when set, then NS_HOST_EXCLUSIVE_ROOT; otherwise
+# the unified /tmp/ns-boot-flock.  #62: the same chain as ss-slot-boot.sh,
+# tools/gates.sh and ns_flock.boot_flock_root(), which the e2e admission check uses;
+# a holder published elsewhere would be refused there.
+FLOCK_ROOT="${NS_BOOT_FLOCK_ROOT:-${NS_BOOT_SHARED_ROOT:-${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ns-boot-flock}}}"
 # Only check the host legacy /tmp/ns-boot-lock when operating on the real host
 # pool (or when NS_BOOT_LOCK_ROOT is explicitly set), so isolated unit tests
 # with private flock roots never stall on another worktree's real host lock.

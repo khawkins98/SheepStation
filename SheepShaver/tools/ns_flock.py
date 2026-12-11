@@ -1131,18 +1131,24 @@ def cmd_run(args: argparse.Namespace) -> int:
 BOOT_FLOCK_ROOT_DEFAULT = "/tmp/ns-boot-flock"
 
 
-def boot_flock_root(env: "os._Environ[str] | dict[str, str] | None" = None) -> Path:
-    """The boot-pool root ns-boot-lock.sh (and so ns-host-lease) writes holders under.
+def boot_flock_root(
+    env: "os._Environ[str] | dict[str, str] | None" = None,
+    default: "str | Path" = BOOT_FLOCK_ROOT_DEFAULT,
+) -> Path:
+    """The boot-pool root every boot-lock writer and reader resolves.
 
-    Mirrors ns-boot-lock.sh's FLOCK_ROOT line exactly (NS_BOOT_FLOCK_ROOT, then the
-    NS_BOOT_SHARED_ROOT alias isolated suites set, then /tmp/ns-boot-flock).  #62: the
-    e2e admission check read a pre-#42 `token*/owner` layout under its own default and
-    so refused every wrapper; readers resolve the root here instead of restating it.
-    test_ns_boot_admission.py pins the parity with the shell line.
+    One chain: NS_BOOT_FLOCK_ROOT, then the NS_BOOT_SHARED_ROOT alias isolated
+    suites set, then NS_HOST_EXCLUSIVE_ROOT (the pre-#39 machine-wide lease root,
+    which isolated tool suites still set on its own), then `default`.  The same
+    chain is spelled out in ns-boot-lock.sh (FLOCK_ROOT), ss-slot-boot.sh
+    (BOOT_FLOCK_ROOT) and tools/gates.sh, which cannot import this; Python
+    readers call this instead of restating it.  #62: the e2e admission check
+    read a pre-#42 `token*/owner` layout under its own default and so refused
+    every wrapper.  test_ns_boot_admission.py pins the shell/Python parity.
     """
     env = os.environ if env is None else env
     return Path(env.get("NS_BOOT_FLOCK_ROOT") or env.get("NS_BOOT_SHARED_ROOT")
-                or BOOT_FLOCK_ROOT_DEFAULT)
+                or env.get("NS_HOST_EXCLUSIVE_ROOT") or str(default))
 
 
 def _parse_record(text: str) -> dict[str, str]:
@@ -1185,6 +1191,11 @@ def live_ancestor_holders(
                 if not name.isdigit():
                     continue
                 pid = int(name)
+                # pid 0/1 is never a real holder, and launchd (1) is every
+                # process's ancestor: a planted, flocked holders/1 would
+                # otherwise admit everything on the host.
+                if pid <= 1:
+                    continue
                 # Kernel-flocked holder check eliminates PID-reuse false positives
                 # if an earlier holder died via SIGKILL before unlinking holders/<pid>.
                 # It runs first because it is a local syscall and ancestry is a ps walk.
