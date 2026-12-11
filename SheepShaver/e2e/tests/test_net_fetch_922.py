@@ -400,8 +400,17 @@ def test_net_fetch_922_has_zero_cross_runner_imports_and_retains_admission_shim(
             imported.append(node.module.split(".")[0])
     assert not [m for m in imported if m.startswith("run_")]
     assert net.BootAdmissionError is session.BootAdmissionError
-    monkeypatch.setattr(session, "_shared_boot_admission", lambda: {"mode": "shared"})
-    assert net._shared_boot_admission() == {"mode": "shared"}
+    calls = []
+    monkeypatch.setattr(session, "_shared_boot_admission",
+                        lambda **kwargs: calls.append(kwargs) or {"mode": "shared"})
+    # #62 review: the outcome lanes always allow exclusive, marker or not.
+    for marker in ("shared", "exclusive", None):
+        if marker is None:
+            monkeypatch.delenv("NS_BOOT_ADMITTED", raising=False)
+        else:
+            monkeypatch.setenv("NS_BOOT_ADMITTED", marker)
+        assert net._shared_boot_admission() == {"mode": "shared"}
+    assert calls == [{"allow_exclusive": True}] * 3
 
 
 def test_open_browser_folders_uses_finder_primitives_and_captures_evidence(monkeypatch, tmp_path):
@@ -430,6 +439,114 @@ def test_open_browser_folders_uses_finder_primitives_and_captures_evidence(monke
     assert (tmp_path / "folder-0.png").is_file()
     assert (tmp_path / "folder-1.png").is_file()
     assert (tmp_path / "folder-2.png").is_file()
+
+
+def _request_kind(transport, monkeypatch) -> str | None:
+    """What one snapshot() through ``transport`` would ask the guest for."""
+    seen = []
+
+    def fake_snapshot(dump_dir, timeout=5.0):
+        seen.append("foreground-v1" if net.uidump._foreground_requests.get() else None)
+        return net.uidump.Snapshot({"nonce": "n", "windows": []})
+
+    monkeypatch.setattr(net.uidump, "snapshot", fake_snapshot)
+    transport.snapshot(timeout=1.0)
+    return seen[0]
+
+
+def test_finder_navigation_is_foreground_qualified_when_the_boot_armed_it(monkeypatch, tmp_path):
+    # #64: ordinary replies describe the *current* process (Control Strip Extension
+    # for >20 s while Finder was front); armed boots must ask for foreground-v1.
+    runner = SimpleNamespace(dump_dir=tmp_path, extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
+    transport = net.finder_snapshot_transport(runner)
+    assert transport.qualified is True
+    assert _request_kind(transport, monkeypatch) == "foreground-v1"
+    driver = net.finder_navigation_driver(runner, SimpleNamespace(), tmp_path)
+    assert driver._explicit_transport.qualified is True
+
+
+@pytest.mark.parametrize("env", [None, {}, {"NS_UI_FOREGROUND_SNAPSHOT": "0"}])
+def test_finder_navigation_stays_ordinary_without_the_guest_gate(monkeypatch, tmp_path, env):
+    # Negative control: an unarmed guest refuses foreground-v1, so never request it.
+    runner = SimpleNamespace(dump_dir=tmp_path)
+    if env is not None:
+        runner.extra_env = env
+    transport = net.finder_snapshot_transport(runner)
+    assert transport.qualified is False
+    assert _request_kind(transport, monkeypatch) is None
+
+
+def _capture_folder_driver(monkeypatch, runner, tmp_path):
+    drivers = []
+    monkeypatch.setattr(net.finder_mod, "close_to_desktop", lambda d, **_kw: drivers.append(d))
+    monkeypatch.setattr(net.finder_mod, "open_item", lambda *_a, **_kw: None)
+    monkeypatch.setattr(net, "capture_evidence", lambda *_a, **_kw: True)
+    net.open_browser_folders(runner, SimpleNamespace(), tmp_path, ["untitled"])
+    return drivers[0]
+
+
+def test_open_browser_folders_drives_finder_over_the_qualified_transport(monkeypatch, tmp_path):
+    # Reverting open_browser_folders to the ordinary UiDriver must fail here (#64 review).
+    armed = SimpleNamespace(dump_dir=tmp_path, extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
+    driver = _capture_folder_driver(monkeypatch, armed, tmp_path)
+    assert isinstance(driver._explicit_transport, net.session.FilePollSnapshotTransport)
+    assert driver._explicit_transport.qualified is True
+    unarmed = SimpleNamespace(dump_dir=tmp_path, extra_env={})
+    assert _capture_folder_driver(monkeypatch, unarmed, tmp_path)._explicit_transport.qualified is False
+
+
+def test_gate_detection_prefers_the_recorded_launch_env(tmp_path):
+    def runner(recorded, extra):
+        def metadata():
+            if isinstance(recorded, Exception):
+                raise recorded
+            return {} if recorded is None else {"env": recorded}
+        return SimpleNamespace(dump_dir=tmp_path, launch_metadata=metadata, extra_env=extra)
+
+    armed_env = {"NS_UI_FOREGROUND_SNAPSHOT": "1"}
+    launched = "HOME=/x NS_UI_AUTH=1 NS_UI_FOREGROUND_SNAPSHOT=1 NS_WINDOW_TITLE=slot 5 · x"
+    assert net._foreground_gate_armed(runner(launched, {})) is True
+    # The emulator never received the gate: the request env cannot override the record.
+    assert net._foreground_gate_armed(runner("HOME=/x NS_UI_AUTH=1", armed_env)) is False
+    assert net._foreground_gate_armed(runner("NS_UI_FOREGROUND_SNAPSHOT=10", armed_env)) is False
+    # No readable record: fall back to the requested env.
+    assert net._foreground_gate_armed(runner(None, armed_env)) is True
+    assert net._foreground_gate_armed(runner(OSError("no run dir"), armed_env)) is True
+    assert net._foreground_gate_armed(runner(OSError("no run dir"), {})) is False
+    # A lost lease is a harness fault, never a silent fallback to the requested env.
+    with pytest.raises(net.LifecycleLeaseError):
+        net._foreground_gate_armed(runner(net.LifecycleLeaseError("slot run has no bound lease"), armed_env))
+
+
+def test_unauthenticated_finder_owner_is_unmeasured_but_a_finder_timeout_is_not(monkeypatch, tmp_path):
+    runner = SimpleNamespace(dump_dir=tmp_path, extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
+    monkeypatch.setattr(net.finder_mod, "close_to_desktop", lambda *_a, **_kw: None)
+    monkeypatch.setattr(net, "capture_evidence", lambda *_a, **_kw: True)
+
+    def refused(*_a, **_kw):
+        raise net.CensusUnmeasured("foreground identity changed around UI read")
+
+    monkeypatch.setattr(net.finder_mod, "open_item", refused)
+    with pytest.raises(net.ObservationUnavailable, match="owner unmeasured") as info:
+        net.open_browser_folders(runner, SimpleNamespace(), tmp_path, ["untitled"])
+    assert isinstance(info.value.__cause__, net.CensusUnmeasured)
+
+    # Negative control: an authenticated Finder that never opened the folder stays a failure.
+    def timed_out(*_a, **_kw):
+        raise net.finder_mod.FinderOpenError("Finder did not open 'untitled' within 20.00s",
+                                             step="finder_open_untitled", timeout=20.0, attempts=2)
+
+    monkeypatch.setattr(net.finder_mod, "open_item", timed_out)
+    with pytest.raises(net.finder_mod.FinderOpenError):
+        net.open_browser_folders(runner, SimpleNamespace(), tmp_path, ["untitled"])
+
+
+def test_both_lanes_arm_the_gate_their_finder_navigation_relies_on():
+    # Qualification follows the launch env, so dropping the gate from either lane would
+    # silently return its Finder waits to ordinary replies.
+    here = Path(net.__file__).parent
+    assert 'env["NS_UI_FOREGROUND_SNAPSHOT"] = "1"' in (here / "run_net_fetch_922.py").read_text()
+    assert '"NS_UI_FOREGROUND_SNAPSHOT": "1"' in (here / "run_sheepssl_922.py").read_text()
 
 
 def _make_snap(

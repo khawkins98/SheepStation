@@ -131,6 +131,12 @@ static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());Disk
                      rom.index("uint32 ns_shared_disk_owner_generation")])
     for signature in ("bool ns_shared_disk_owner_requested(", "static bool ns_shared_owner_ram(",
                       "static bool ns_shared_owner_slot(", "int ns_shared_disk_owner_status(",
+                      # #56/#63: the install tick's pre-mutation refusals. Compiled
+                      # real (not stubbed) so an owner decision that reaches guest
+                      # memory still trips the assert(false) accessors above.
+                      "static int16 ns_disk_classic_pick_refnum(void)\n{",
+                      "static int16 ns_shared_owner_preflight(",
+                      "static void ns_shared_owner_fall_back(",
                       "static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)\n{"):
         parts.append(extract(rom, signature))
     parts.append(extract(rom, "static int ns_disk_classic_env_int(") + "\n")
