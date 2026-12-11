@@ -577,8 +577,10 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
 
     Witnesses: a NEW bridge connection for this host and token logging `html_simplify=original`
     and no `html_simplify=rewritten`; no fixture request path holds the marker (the bridge
-    stripped it); a fixture 200 for the plain path; the browser title. `method` (click or typed)
-    is recorded: only `click` shows that the banner's link itself works.
+    stripped it); a fixture 200 for the plain path; the browser title. VERIFIED needs
+    `method == "click"`: the arm claims the banner's link works. When the lane could not find the
+    link and typed the marker URL instead, every other witness is still checked (a FAIL stays a
+    FAIL) but the arm is UNMEASURED: typing proves the marker, not the link.
     """
     name = "view-original"
     segment = first_segment(path)
@@ -607,6 +609,9 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
     if not title_matches(title, expected_title):
         return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
     owner = [c for c in conns if "html_simplify=original" in c.lines][-1]
+    if method != "click":
+        return Arm(name, UNMEASURED, f"conn {owner.id}: the marker URL works, but it was {method}, not reached "
+                   "through the banner link", "local", True, rec)
     return Arm(name, VERIFIED, f"conn {owner.id}: html_simplify=original, relayed unsimplified ({method})",
                "local", True, rec)
 

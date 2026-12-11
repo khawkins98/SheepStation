@@ -213,18 +213,28 @@ identity encoding, at most 4 MiB in and out, UTF-8 or windows-1252) with `simpli
 (`sheepssl_html.h` lists the rules): scripts gone, HTML5 tags as HTML 4, one classic image per
 `<picture>`/`srcset`, pure-ASCII text, and a one-line "Simplified by SheepStation · View original"
 banner. The rewritten head says `Content-Type: text/html; charset=iso-8859-1` and
-`Cache-Control: no-cache`, and loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`,
-`Content-Location` and `Expires`, so a cached simplified copy cannot revalidate as `304` once the
-simplifier is off. While on, every request loses `Accept-Encoding` (not only `.css`), so pages
+`Expires: Thu, 01 Jan 1970 00:00:00 GMT`, loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`
+and `Content-Location`, so a cached simplified copy cannot revalidate as `304` once the
+simplifier is off, and keeps every `Cache-Control` directive the site sent with `no-cache`
+added (plus `no-store` when only a `Pragma` line asked for it): a `no-store, private` bank page
+stays `no-cache, no-store, private`. Whether adding only `no-cache` (not `no-store`) keeps Back
+and POST result pages working in these browsers is UNMEASURED; IE over HTTPS historically treats
+`no-cache` like `no-store`. The reverse case is not covered: a page cached while the simplifier
+was off keeps its validators, so after switching it on the browser may revalidate it, get `304`,
+and show the original until it refetches (relevant to the slice-4 setting's docs). While on, every request loses `Accept-Encoding` (not only `.css`), so pages
 arrive uncompressed; a server that compresses anyway is relayed unchanged
 (`html_simplify=skipped reason=compressed`). **View original** links to the same URL with
 `sheepstation-original=1` appended as the last query component; the bridge removes exactly that
 trailing component before the request goes upstream (the site never sees it) and relays that
 response unsimplified, logging `conn=N html_simplify=original`. Only the page itself is
-unsimplified: links followed from it are simplified again. One line per rewritten page, counts
+unsimplified: links followed from it are simplified again. The marker is site-controllable (a
+site can link to its own pages with it), so the simplifier is never a safety filter. All bridged
+connections share one 64 MiB budget (`kHoldBudgetMax`) for bodies held for rewriting, CSS and
+HTML alike; a response that would pass it is relayed unchanged as it stands and logs
+`<name>=skipped reason=budget`. One line per rewritten page, counts
 only: `conn=N html_simplify=rewritten framing= bytes_in= bytes_out= scripts= renamed= images=
 images_to_alt= entities= fallbacks= unknown= link=0|1`; a page left alone logs
-`html_simplify=skipped reason=compressed|too-large|output-too-large|charset|meta-charset|utf-16-bom|nesting|range|transfer-coding|header-form|incomplete|style:<why>`.
+`html_simplify=skipped reason=compressed|too-large|budget|output-too-large|charset|meta-charset|utf-16-bom|nesting|range|transfer-coding|header-form|incomplete|style:<why>`.
 One lifecycle line at start: `[SHEEPSSL] html_simplify=off source=default` (`source=env`, or
 `source=env-invalid` for an unrecognised value). The CSS escape and the simplifier are independent:
 either may run alone. With both off the bridge relays HTTPS bytes exactly as before #3756; with

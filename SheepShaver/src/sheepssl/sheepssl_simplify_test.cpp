@@ -123,6 +123,37 @@ static void test_marker()
     }
 }
 
+// ---------------------------------------------------------- cache policy
+
+static std::string cc_of(const std::string &lines)
+{
+    return simplified_cache_control("HTTP/1.1 200 OK\r\n" + lines + "\r\n");
+}
+
+static void test_cache_control()
+{
+    CHECK(cc_of("") == "no-cache");
+    CHECK(cc_of("Cache-Control: max-age=600\r\n") == "no-cache, max-age=600");
+    // Privacy: no-store and private survive (bank / webmail pages).
+    CHECK(cc_of("Cache-Control: no-store, private\r\n") == "no-cache, no-store, private");
+    CHECK(cc_of("Cache-Control: private\r\ncache-control: no-store ,private,,\r\n") == "no-cache, private, no-store");
+    CHECK(cc_of("Cache-Control: No-Cache, private\r\n") == "No-Cache, private");
+    CHECK(cc_of("Cache-Control: no-cache=\"Set-Cookie\"\r\n") == "no-cache=\"Set-Cookie\"");
+    // A Pragma no-store (nonstandard, but sites send it) becomes a real one.
+    CHECK(cc_of("Pragma: no-store\r\n") == "no-cache, no-store");
+    CHECK(cc_of("Pragma: no-cache\r\n") == "no-cache");
+    CHECK(cc_of("Pragma: no-store\r\nCache-Control: no-store\r\n") == "no-cache, no-store");
+    // Through the stream: one Cache-Control line, Pragma kept as sent.
+    ResponseStream rs(bridge_transforms(false, true), "ok.localhost", 443);
+    rs.request("GET /bank HTTP/1.0\r\n\r\n");
+    const Run r = respond(rs, response("Content-Type: text/html\r\nCache-Control: no-store\r\nPragma: no-cache\r\n"
+                                       "Cache-Control: private\r\n", "<body>x</body>"));
+    const std::string h = head_of(r.out);
+    CHECK(has(h, "\r\nCache-Control: no-cache, no-store, private\r\n"));
+    CHECK(h.find("Cache-Control:") == h.rfind("Cache-Control:"));
+    CHECK(has(h, "\r\nPragma: no-cache\r\n"));
+}
+
 // ---------------------------------------------------------- request side
 
 static void test_request_head()
@@ -142,6 +173,10 @@ static void test_request_head()
                             orig, ae) == "GET https://a.localhost/p HTTP/1.1\r\n\r\n" && orig && ae);
     const std::string mid = "GET /p?sheepstation-original=1&a=1 HTTP/1.0\r\n\r\n";
     CHECK(html_request_head(mid, orig, ae) == mid && !orig);
+    // An obs-fold continuation goes with its dropped Accept-Encoding line,
+    // and only with it.
+    CHECK(html_request_head("GET / HTTP/1.0\r\nAccept-Encoding: gzip,\r\n deflate\r\nX-A: 1\r\n \tfold\r\n\r\n", orig,
+                            ae) == "GET / HTTP/1.0\r\nX-A: 1\r\n \tfold\r\n\r\n" && ae);
     // No line ending: forwarded as is.
     CHECK(html_request_head("GET /p?sheepstation-original=1", orig, ae) == "GET /p?sheepstation-original=1" && !orig);
 }
@@ -161,9 +196,9 @@ static void test_transform()
         const Run r = respond(rs, response(kHtmlHeaders, kPage));
         const std::string h = head_of(r.out);
         CHECK(has(h, "\r\nContent-Type: text/html; charset=iso-8859-1\r\n"));
-        CHECK(has(h, "\r\nCache-Control: no-cache\r\n"));
-        CHECK(!has(h, "max-age"));
-        for (const char *d : {"ETag", "Last-Modified", "Content-MD5", "Digest", "Content-Location", "Expires"})
+        CHECK(has(h, "\r\nCache-Control: no-cache, max-age=600\r\n"));
+        CHECK(has(h, "\r\nExpires: Thu, 01 Jan 1970 00:00:00 GMT\r\n") && !has(h, "2037"));
+        for (const char *d : {"ETag", "Last-Modified", "Content-MD5", "Digest", "Content-Location"})
             CHECK(!has(h, std::string("\r\n") + d + ":"));
         CHECK(has(h, "\r\nX-Keep: 1\r\n"));
         const std::string body = r.out.substr(h.size());
@@ -382,6 +417,7 @@ int main()
     test_switch();
     test_marker();
     test_request_head();
+    test_cache_control();
     test_transform();
     test_independence();
     test_off_control();

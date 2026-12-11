@@ -767,7 +767,8 @@ control runs in every mode. With the bridge on, a `simplify-state` arm requires 
 arms on a synthetic UTF-8 page (`/tok-<n>/simple`): `simplified` (a new connection logs
 `html_simplify=rewritten ... link=1` and the title matches) and `view-original` (the lane
 clicks the banner's link, found as the blue text on the banner's grey bar, or types
-its URL when it cannot find it, recorded as `method`; the bridge must log
+its URL when it cannot find it, recorded as `method`, which scores the arm UNMEASURED because it
+proves the marker but not the link; the bridge must log
 `html_simplify=original`, must not rewrite that page, and the fixture must never see the
 `sheepstation-original=1` marker). Each also saves a `<arm>-window.png` crop of the page
 window. The lane prints `SHEEPSSL-922-VERDICT:` and writes `result.json`.

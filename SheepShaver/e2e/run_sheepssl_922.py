@@ -1058,7 +1058,7 @@ def run(args) -> int:
     nf.save_json(artifacts / "result.json", result)
     print(sx.verdict_line(verdict, browser=args.browser, bridge=args.bridge, trust=trust, arms=arms,
                           artifacts=str(artifacts),
-                          extra=f"vm={(result.get('vm') or {}).get('label', 'vm-unmeasured')}"), flush=True)
+                          extra=f"simplify={args.simplify} vm={(result.get('vm') or {}).get('label', 'vm-unmeasured')}"), flush=True)
     return 0 if verdict == "PASS" else 1 if verdict == "FAIL" else 4
 
 

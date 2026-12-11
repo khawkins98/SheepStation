@@ -174,6 +174,16 @@ http-drop-headers-ignored|sheepssl_http.cpp|s/dropped |= norm_name(d) == n;/(voi
 http-bad-header-accepted|sheepssl_http.cpp|s/if (ok \&\& !set_headers_safe(rw)) {/if (false \&\& !set_headers_safe(rw)) {/
 http-bad-header-nul-allowed|sheepssl_http.cpp|s/std::string("\\r\\n\\0", 3)/std::string("\\r\\n", 2)/
 http-request-events-lost|sheepssl_http.cpp|s/for (size_t k = flags.size(); k < r.flags.size(); ++k)/for (size_t k = r.flags.size(); k < r.flags.size(); ++k)/
+http-finish-head-skipped|sheepssl_http.cpp|s/if (ok) held_->finish_head(held_head_, rw);//
+http-finish-head-after-checks|sheepssl_http.cpp|s/if (ok) held_->finish_head(held_head_, rw);//; s/        if (ok) {$/        if (ok) { held_->finish_head(held_head_, rw);/
+http-budget-not-checked|sheepssl_http.cpp|s/if (held_ \&\& over_budget_) abandon_held(out, events, "budget");/if (false) abandon_held(out, events, "budget");/
+http-budget-take-unbounded|sheepssl_http.cpp|s/if (n > max_ || cur > max_ - n) return false;/if (false) return false;/
+http-budget-never-given-back|sheepssl_http.cpp|s/if (budget_ \&\& charged_) budget_->give(charged_);/if (false) budget_->give(charged_);/
+http-budget-kept-on-passthrough|sheepssl_http.cpp|s/release(); \/\/ passthrough: nothing is held from now on//
+http-budget-kept-on-abandon|sheepssl_http.cpp|s/release(); \/\/ abandoned: relayed as it stood//
+http-budget-kept-on-end|sheepssl_http.cpp|s/release(); \/\/ ended: rewritten or relayed//
+http-budget-kept-on-destroy|sheepssl_http.cpp|s/ResponseStream::~ResponseStream() { release(); }/ResponseStream::~ResponseStream() {}/
+http-budget-chunk-body-free|sheepssl_http.cpp|s/if (!charge(take)) over_budget_ = true;/(void)take;/
 http-out-max-ignored|sheepssl_http.cpp|s/if (ok \&\& rw.body.size() > held_->out_max()) {/if (false) {/
 css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compare(path.size() - 4, 4, ".css") != 0) return head;//
 css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
@@ -344,7 +354,8 @@ marker-strip-suffix-lax|s/if (ends_with(target, "\&" + m)) {/if (ends_with(targe
 marker-strip-whole-query-lax|s/if (target.size() == q + 1 + m.size() \&\& ends_with(target, m)) {/if (ends_with(target, m)) {/
 marker-flag-not-set|s/if (original) req.flags.push_back(kOriginalFlag);/(void)original; (void)req;/
 marker-flag-ignored|s/if (req.head() || req.has_flag(kOriginalFlag)) return false;/if (req.head()) return false;/
-accept-encoding-kept|s/if (field_name(l) == "accept-encoding") {/if (false) {/
+accept-encoding-kept|s/if (!folded \&\& field_name(l) == "accept-encoding") {/if (false) {/
+accept-encoding-fold-kept|s/if (folded \&\& dropping) continue;//
 html-head-request-simplified|s/if (req.head() || req.has_flag(kOriginalFlag)) return false;/if (req.has_flag(kOriginalFlag)) return false;/
 html-any-status|s/return status == 200 \&\& ct.size() == 1/return status > 0 \&\& ct.size() == 1/
 html-any-type|s/media_type(ct.front()) == "text\/html"/media_type(ct.front()) != "x"/
@@ -354,10 +365,15 @@ html-banner-off|s/opts.banner = true;/opts.banner = false;/
 html-link-without-marker|s/opts.original_url = original_view_url(req.url);/opts.original_url = req.url;/
 html-charset-label-ignored|s/simplify_html(body, charset_param(content_type), /simplify_html(body, std::string(content_type, 0, 0), /
 html-content-type-not-set|s/rw.set_headers.push_back({"Content-Type", ct});//
-html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", kHtmlCacheControl});//
+html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", simplified_cache_control(received_head)});/(void)received_head; (void)rw;/
+cache-no-store-dropped|s/        out.push_back(d);/        if (directive_name(d) != "no-store") out.push_back(d);/
+cache-private-dropped|s/        out.push_back(d);/        if (directive_name(d) != "private") out.push_back(d);/
+cache-no-cache-not-added|s/if (!has("no-cache")) out.insert(out.begin(), "no-cache");//
+cache-pragma-ignored|s/if (pragma_no_store \&\& !has("no-store"))/if (pragma_no_store \&\& false)/
+cache-duplicates-kept|s/        if (seen) continue;//
 html-validators-kept|s/for (const char \*h : kHtmlDropHeaders) rw.drop_headers.push_back(h);/(void)kHtmlDropHeaders;/
 html-etag-kept|s/= {"ETag", /= {"X-ETag", /
-html-expires-kept|s/"Expires"};/"X-Expires"};/
+html-expires-kept|s/rw.set_headers.push_back({"Expires", kHtmlExpires});//
 html-detail-dropped|s/rw.detail = fmt(/rw.detail = std::string(); (void)fmt(/
 transforms-css-always|s/if (css_on) ts.push_back/if (css_on || true) ts.push_back/
 transforms-html-always|s/if (html_on) ts.push_back/if (html_on || true) ts.push_back/
@@ -458,7 +474,13 @@ need "$HERE/sheepssl_upstream.cpp" 'st_->buf.drain(out, live, resume)' "upstream
 # through the transform's request_head hook (css_request_head). Slice 3 adds
 # the HTML simplifier as the second transform: the bridge takes its list from
 # the unit-tested bridge_transforms() (CSS first, each switch independent).
-need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport));' "transforms via bridge_transforms; url origin from the verified upstream host"
+need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport), &g_hold_budget);' "transforms via bridge_transforms; url origin from the verified upstream host; shared hold budget"
+# One process-wide hold budget, at the documented max, shared by every stream.
+need "$HERE/sheepssl_bridge.cpp" 'HoldBudget g_hold_budget(kHoldBudgetMax);' "one process-wide HoldBudget"
+need "$HERE/sheepssl_http.h" 'constexpr size_t kHoldBudgetMax = 64u << 20;' "64 MiB hold budget"
+if [ "$(grep -c 'HoldBudget ' "$HERE/sheepssl_bridge.cpp")" -ne 1 ]; then
+    echo "WIRING: expected exactly one HoldBudget in sheepssl_bridge.cpp" >&2; fails=$((fails + 1))
+fi
 # That `host` is the upstream name the bridge chose and verified, not a
 # second variable a later edit could fill from the guest's Host field.
 need "$HERE/sheepssl_bridge.cpp" 'const std::string host = choose_upstream_host(first_head, c.names);' "url host = the verified upstream choice"

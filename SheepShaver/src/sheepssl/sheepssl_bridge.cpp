@@ -124,6 +124,10 @@ bool log_full_urls()
 }
 std::atomic<bool> g_log_capped{false};
 
+// #47 review: one cap on the bytes every connection's ResponseStream holds at
+// once (kHoldBudgetMax in sheepssl_http.h says why 64 MiB).
+HoldBudget g_hold_budget(kHoldBudgetMax);
+
 // NS_SHEEPSSL_CSS_ESCAPE=0 turns off the #3756 CSS escape workaround (on by
 // default): text/css responses are then relayed exactly as the site sent them.
 bool css_escape_on()
@@ -834,7 +838,7 @@ void serve_tls(Core &core, Conn &c)
     // host/port are what the upstream connected to and verified (step 4);
     // they, not the guest's Host field, make each request's url (and so the
     // simplified page's "View original" link).
-    ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport));
+    ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport), &g_hold_budget);
     const bool stream_on = css_on || html_on;
     // Each head goes upstream through here: the transforms may rewrite it (a
     // .css request, or every request while the simplifier is on, loses its

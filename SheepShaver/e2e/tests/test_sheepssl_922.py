@@ -767,7 +767,10 @@ def test_view_original_arm_needs_the_opt_out_and_no_marker_at_the_site():
     text = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"))
     arm = score(text)
     assert arm.status == sx.VERIFIED and arm.evidence["method"] == "click"
-    assert score(text, method="typed").status == sx.VERIFIED  # recorded, reported by the lead
+    # No forging: a typed marker URL proves the marker, not the banner link.
+    assert score(text, method="typed").status == sx.UNMEASURED
+    assert score(text, method="none").status == sx.UNMEASURED
+    assert score(log(*_simplified_log(), *_simplified_log(cid=5)), method="typed").status == sx.FAIL
     leaked = FIXTURE_SIMPLE + [{"event": "request", "host": OK, "path": SIMPLE + "?sheepstation-original=1",
                                 "status": 404, "response_sent": True}]
     assert score(text, rows=leaked).status == sx.FAIL

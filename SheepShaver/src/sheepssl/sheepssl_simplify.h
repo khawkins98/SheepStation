@@ -16,9 +16,15 @@
 //     (sheepssl_html.h); simplify_html declining (charset, nesting, caps)
 //     relays the response exactly as received, with one "skipped" event;
 //   - a rewritten response says "Content-Type: text/html; charset=iso-8859-1"
-//     and loses ETag, Last-Modified, Content-MD5, Digest, Content-Location
-//     and Expires, and its Cache-Control becomes "no-cache" (see
-//     kHtmlDropHeaders for why);
+//     and "Expires: <1970>", loses ETag, Last-Modified, Content-MD5, Digest
+//     and Content-Location, and keeps every Cache-Control directive the site
+//     sent with no-cache added (see kHtmlDropHeaders and
+//     simplified_cache_control for why);
+//   - the simplifier is NOT a safety filter. Any site can link to its own
+//     pages with the View original marker (below) and so be relayed
+//     unsimplified, scripts included; and simplify_html strips best effort
+//     (sheepssl_html.h). Nothing may rely on it to remove scripts or other
+//     content for protection;
 //   - Off (the default in this slice) registers nothing: the bridge's bytes
 //     are exactly what they were before the simplifier existed, including
 //     the opt-out marker, which is then forwarded to the site unstripped.
@@ -53,6 +59,11 @@ std::string format_html_simplify_witness(const char *env);
 // marker text elsewhere). It cannot redirect anywhere: the link is built
 // from the bridge-verified upstream origin (Request::url) and the mark only
 // selects "do not rewrite" for that same URL.
+//
+// The marker is SITE-CONTROLLABLE: a page can link to itself (or the site can
+// redirect) with "?sheepstation-original=1" and get its original bytes to the
+// guest. That is acceptable only because the simplifier exists so pages
+// render, never as protection: see the bounds at the top of this file.
 constexpr const char kOriginalMarker[] = "sheepstation-original=1";
 // The flag the request hook sets on a marked request (Request::flags).
 constexpr const char kOriginalFlag[] = "original";
@@ -82,15 +93,24 @@ std::string html_request_head(const std::string &head, bool &original, bool &ae_
 //   Content-MD5, Digest: checksums of the original bytes; wrong now.
 //   Content-Location: names the representation (the original); a cache may
 //     key the rewritten body under it.
-//   Expires: an explicit freshness date for the original; with Cache-Control
-//     no-cache below (an HTTP/1.1 field Navigator 4 / IE 5 may ignore), an
-//     HTTP/1.0-minded cache could still serve the simplified copy until then.
-// Cache-Control is replaced by "no-cache" (not "no-store"): the copy must be
-// revalidated, i.e. refetched since it has no validators, before reuse, but
-// it may still be kept for Back/Forward and for a POST result page, which
-// "no-store" would turn into "Data Missing" in these browsers.
-extern const char *const kHtmlDropHeaders[6];
-constexpr const char kHtmlCacheControl[] = "no-cache";
+extern const char *const kHtmlDropHeaders[5];
+// Expires is SET to this past date (replacing the original's): an explicit
+// freshness date of the original would let an HTTP/1.0-minded cache, which
+// Navigator 4 is, serve the simplified copy until then, and a past date makes
+// it stale at once even where Cache-Control (HTTP/1.1) is ignored.
+constexpr const char kHtmlExpires[] = "Thu, 01 Jan 1970 00:00:00 GMT";
+
+// The Cache-Control of a simplified page, from the response head as
+// received: every directive the site sent is kept (the first of each name;
+// so no-store and private on a bank or webmail page still reach the browser
+// and keep decrypted pages out of its disk cache), no-cache is added when
+// absent (the copy must be refetched before reuse: it has no validators), and
+// no-store is added when a Pragma line asked for it. "no-cache" alone, not
+// "no-store", is added on purpose: the hope is that Back/Forward and POST
+// result pages keep working, which "no-store" may turn into "Data Missing".
+// That benefit is UNMEASURED: IE over HTTPS historically treats no-cache
+// like no-store anyway.
+std::string simplified_cache_control(const std::string &received_head);
 
 // The simplifier as a ResponseStream body transform, named "html_simplify".
 // Event detail: "scripts= renamed= images= images_to_alt= entities=

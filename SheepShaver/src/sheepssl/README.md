@@ -119,11 +119,15 @@ nested beyond the tokenizer's counters is left for the caller to relay unchanged
 `sheepssl_simplify.cpp` registers it as the bridge's second body transform, after the CSS escape
 and independent of it, when `NS_SHEEPSSL_SIMPLIFY=1` (the per-Mac Off/Simplified setting and the
 default flip are the next slice). While on, every HTTPS request loses `Accept-Encoding` so pages
-arrive uncompressed, and a simplified page drops the original's validators (`ETag`,
-`Last-Modified`, ...) and says `Cache-Control: no-cache`. The banner's **View original** link is
+arrive uncompressed. A simplified page drops the original's validators (`ETag`,
+`Last-Modified`, ...), gets a past `Expires`, and keeps every `Cache-Control` directive the site
+sent (`no-store`, `private`, ...) with `no-cache` added. The banner's **View original** link is
 the same URL with `sheepstation-original=1` appended as the last query component; the bridge
 strips exactly that suffix before forwarding (the site never sees it) and relays that one page
-unsimplified. The rules and their deliberate bounds are listed in `sheepssl_html.h` and
+unsimplified. **The simplifier is not a safety filter.** Any site can link to its own pages with
+that marker and so reach the browser unsimplified, scripts included, and script stripping is best
+effort anyway: nothing may rely on it for protection. All bridged connections share one 64 MiB
+budget for bodies held for rewriting; past it a response is relayed unchanged and logged. The rules and their deliberate bounds are listed in `sheepssl_html.h` and
 `sheepssl_simplify.h`; log lines are in DIAGNOSTICS.md. The fixtures under
 `fixtures/html/` are synthetic: their text was written for this repository, and the
 Wikipedia-shaped one copies only the markup structure.
