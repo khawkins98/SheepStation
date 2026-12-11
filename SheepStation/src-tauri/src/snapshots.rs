@@ -690,6 +690,35 @@ pub fn prepare_restore_disk_overlays(
             cleanup_created_overlays(&created);
             return Err(err);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dst_meta = fs::symlink_metadata(&dst).map_err(|e| {
+                let _ = fs::remove_file(&dst);
+                cleanup_created_overlays(&created);
+                format!(
+                    "Could not stat restored disk overlay '{}': {}",
+                    dst.display(),
+                    e
+                )
+            })?;
+            let mode = dst_meta.permissions().mode();
+            if (mode & 0o200) == 0 {
+                // Bundled golden disks are chmod 0444; make the per-instance overlay owner-writable
+                // while leaving the golden bundle disk untouched and read-only.
+                let mut perms = dst_meta.permissions();
+                perms.set_mode((mode & 0o777) | 0o600);
+                if let Err(err) = fs::set_permissions(&dst, perms) {
+                    let _ = fs::remove_file(&dst);
+                    cleanup_created_overlays(&created);
+                    return Err(format!(
+                        "Could not make restored disk overlay writable '{}': {}",
+                        dst.display(),
+                        err
+                    ));
+                }
+            }
+        }
         created.push((disk.role.clone(), dst));
     }
 
@@ -1320,6 +1349,12 @@ mod tests {
         );
         let bundle = write_bundle(&root, "snap-1", &manifest);
         fs::write(bundle.join("disks/hd0.img"), b"golden-hd0-bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(bundle.join("disks/hd0.img"), fs::Permissions::from_mode(0o444))
+                .unwrap();
+        }
         fs::write(bundle.join("disks/cd0.iso"), b"readonly-cd-iso!").unwrap();
 
         let overlays_dir = restore_overlays_dir(tmp.path());
@@ -1330,6 +1365,26 @@ mod tests {
         assert_eq!(overlays_a[0].0, "hd0");
         assert_eq!(overlays_b.len(), 1);
         assert_ne!(overlays_a[0].1, overlays_b[0].1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::symlink_metadata(bundle.join("disks/hd0.img"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o444
+            );
+            assert_ne!(
+                fs::symlink_metadata(&overlays_a[0].1)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o200,
+                0
+            );
+        }
 
         // Mutating instance A never affects instance B or the golden snapshot bundle.
         fs::write(&overlays_a[0].1, b"mutated-inst-a!!").unwrap();

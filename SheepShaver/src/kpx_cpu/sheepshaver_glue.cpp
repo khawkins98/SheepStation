@@ -24640,10 +24640,21 @@ extern "C" bool ss_mmu_restore_struct(const SsMmuSnapshot *in)
 	if (!m || !ss_snapshot_pml_restore(m, in))
 		return false;
 	g_paged_mmu_active = (in->paged_mmu_active != 0u);
-	if (in->xlate_armed != 0u && ns_xlate_requested != 0)
-		__atomic_store_n(&ns_xlate_armed, 1u, __ATOMIC_RELEASE);
-	else if (in->xlate_armed == 0u)
+	if (in->xlate_armed != 0u && ns_xlate_requested != 0) {
+		if (ns_nk_usable_top == 0u && MachineProfileIsNewWorld()) {
+			const bool nk_mem_carve = MachineFrontierGate("NS_M18_NK_MEM_CARVE");
+			const NewWorldMemoryBounds memory_bounds =
+			    NewWorldMemoryBoundsFor(RAMBase, RAMSize, nk_mem_carve);
+			ns_nk_usable_top = (uint32)RAMBase + memory_bounds.usable_size;
+		}
+		NsCpuRef cpu;
+		const uint32_t arm_msr = cpu ? cpu->test_msr() : 0u;
+		const uint32_t arm_pc = cpu ? (uint32_t)cpu->get_register(powerpc_registers::PC).i : 0u;
+		if (!ns_xlate_try_arm(arm_msr, arm_pc, "snapshot-restore"))
+			return false;
+	} else if (in->xlate_armed == 0u) {
 		__atomic_store_n(&ns_xlate_armed, 0u, __ATOMIC_RELEASE);
+	}
 	/* Flush all cached TLB/JIT-TLB/PA-index entries so post-restore accesses
 	 * cold-rebuild directly from the restored HTAB/BAT/SR/MSR state. */
 	if (ns_xlate_armed)
@@ -24864,6 +24875,9 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 			g_ns_irp_alias_done = false;
 			ns_irp_redirect_live_irp = 0;
 			ns_irp_redirect_note_reset();
+			if (ReadMacInt32(0x68ffefd0u) == 0u) {
+				WriteMacInt32(0x68ffefd0u, NS_IRP_REDIRECT_FORGE_BASE + 0xf00u);
+			}
 			ns_m18_irp_alias(cpu->sdr1_reg());
 		}
 		ns_kdp_inforec_alias_live_kdp = kdp_inforec_kdp;

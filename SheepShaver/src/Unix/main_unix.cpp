@@ -3502,6 +3502,7 @@ static const NsVmSleepOps k_vm_sleep_ops = {
  * USER_INTERACTIVE on macOS so the scheduler does not deschedule it ALONE (which would read as
  * a freeze; the owner bounds that by its own gap, see WHAT mode=clamp DOES NOT ESTABLISH).  Cost:
  * ~2 kHz wakeups of a nanosleep loop, only under mode=clamp.  Runs until process exit. */
+static bool g_gclk_hb_started = false;
 static void *gclk_heartbeat_main(void *)
 {
 #if defined(__APPLE__)
@@ -3722,15 +3723,20 @@ static bool ns_guest_clock_init_from_env(void)
 		GuestClockConfigureClamp(&g_gclk, step_ns, 0, 0);
 		/* The freeze detector (guest_clock.h, THE RULE).  Started before the armed word is
 		 * set and before any guest code, so no owner gap can predate the heartbeat.  A thread
-		 * that cannot start is refused: every long busy gap would then read as frozen. */
-		pthread_t hb_thread;
-		if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0) {
-			fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=clamp cannot start its heartbeat "
-			        "thread: %s\n", strerror(errno));
-			fflush(stderr);
-			exit(2);
+		 * that cannot start is refused: every long busy gap would then read as frozen.
+		 * On snapshot restore, defer starting hb_thread until snapshot_start_post_restore_runtime()
+		 * so hb_beats cannot increment during pre-resume restore/park-and-resave. */
+		if (!ss_snapshot_is_restoring()) {
+			pthread_t hb_thread;
+			if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0) {
+				fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=clamp cannot start its heartbeat "
+				        "thread: %s\n", strerror(errno));
+				fflush(stderr);
+				exit(2);
+			}
+			pthread_detach(hb_thread);
+			g_gclk_hb_started = true;
 		}
-		pthread_detach(hb_thread);
 		*ns_guest_clock_armed_word() = 1;
 		MMIOBusSetIdleSleep(gclk_mmio_idle_sleep);
 		TimerConfigurePacedClock(gclk_timer_now_ns);
@@ -18947,6 +18953,20 @@ static bool snapshot_s1_restore_alias(void)
 
 static bool snapshot_start_post_restore_runtime(void)
 {
+	if (g_gclk.mode == GUEST_CLOCK_MODE_CLAMP && !g_gclk_hb_started) {
+		pthread_t hb_thread;
+		if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0)
+			return false;
+		pthread_detach(hb_thread);
+		g_gclk_hb_started = true;
+	}
+	if (g_event_sched && !sched_pump_started) {
+		if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0)
+			return false;
+		sched_pump_started = true;
+		atexit(vclk_dump_stats_atexit);
+		atexit(sched_pump_stop);
+	}
 	if (MachineUsesMMIOBus()) {
 		if (ns_ati_rage128_mmio_on &&
 		    (ns_ati_vblank_status_on || ns_ati_vblank_irq_on) &&
@@ -19936,14 +19956,16 @@ int main(int argc, char **argv)
 			g_event_sched->set_queue_changed_hook(sched_pump_kick);
 		g_virt_clock.on_dec_write = vclk_dec_arm;
 		g_virt_clock.cb_opaque = NULL;
-		if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0) {
-			fprintf(stderr, "[ESCHED] FATAL: cannot start scheduler pump thread\n");
-			QuitEmulator();
+		if (!ss_snapshot_is_restoring()) {
+			if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0) {
+				fprintf(stderr, "[ESCHED] FATAL: cannot start scheduler pump thread\n");
+				QuitEmulator();
+			}
+			sched_pump_started = true;
+			atexit(vclk_dump_stats_atexit);   // registered BEFORE stop => runs AFTER it (LIFO)
+			atexit(sched_pump_stop);
+			fprintf(stderr, "[ESCHED] event scheduler pump running (cap 10ms)\n");
 		}
-		sched_pump_started = true;
-		atexit(vclk_dump_stats_atexit);   // registered BEFORE stop => runs AFTER it (LIFO)
-		atexit(sched_pump_stop);
-		fprintf(stderr, "[ESCHED] event scheduler pump running (cap 10ms)\n");
 	}
 
 	// #2847 PK-1: newclassic registers no device model, only the receipted

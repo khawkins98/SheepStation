@@ -447,7 +447,7 @@ static bool RestoreClocksFromSection(const TlvSection &sec, const DecodedClocksH
 	size_t vclk_end = vclk_start;
 	if (hdr.vclk_ready) {
 		DeviceStateReader skip;
-		if (!r.ReadBlock(0x56434C4Bu /* "VCLK" */, 1u, &skip)) {
+		if (!r.ReadBlock(0x4B4C4356u /* "VCLK" */, 1u, &skip)) {
 			if (err) *err = "malformed VirtClock block in kClocks";
 			return false;
 		}
