@@ -43,6 +43,9 @@ extern void TimerConfigureRtcClock(int mode, const char *why);
 // #2016 exit receipt: mode, TimerDateTime(), and the host-time reference (seed + host elapsed
 // seconds) it is measured against.  Returns false before TimerConfigureGuestClock.
 extern bool TimerRtcSnapshot(int *mode, uint32 *mac_now, uint32 *host_ref);
+// Snapshot restore: re-anchor guest_rtc to an explicit Mac-epoch second at the current guest/host time.
+extern void TimerReseedRtc(uint32 mac_seconds);
+extern int TimerGetRtcMode(void);
 // #1981 NS_GUEST_CLOCK=cpu (Unix only): when configured, timer_current_time() -- the HLE Time
 // Manager's clock -- reads this paced guest clock (unscaled nanoseconds, the same domain the
 // host SYSTEM_CLOCK it replaces had) instead of host time, and the timer thread re-checks in

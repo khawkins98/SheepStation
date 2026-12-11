@@ -279,7 +279,8 @@ public:
 	 * afterward, so neither host I/O nor close occurs while the lock is held. */
 	bool ExchangeSharedAtapiMedia(AtapiBackend *incoming, bool insert,
 	                              bool require_empty, AtapiBackend *retired,
-	                              bool *occupied, uint64_t *generation);
+	                              bool *occupied, uint64_t *generation,
+	                              const char *incoming_path = NULL);
 	void StopStorage();
 
 	/* These mutable device references are temporary adapter seams for frontend
@@ -306,6 +307,13 @@ public:
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
 	NewWorldBackendInfo StandaloneAtapiBackendInfo() const;
+	NewWorldBackendInfo UsbMassStorageBackendInfo() const;
+	const char *AtaBackendPath() const { return ata_backend_path_; }
+	const char *AtaSlaveBackendPath() const { return ata_slave_backend_path_; }
+	const char *SharedAtapiBackendPath() const { return shared_atapi_backend_path_; }
+	const char *StandaloneAtapiBackendPath() const { return standalone_atapi_backend_path_; }
+	const char *UsbMassStorageBackendPath() const { return usb_mass_storage_backend_path_; }
+	bool FlushWritableStorage() const;
 	/* Snapshot only backend-owned diagnostic counters. File handles stay private,
 	 * and an unarmed/non-file source remains explicitly unqualified. */
 	void CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const;
@@ -403,6 +411,12 @@ private:
 	uint64_t display_vbl_deadline_ns_;
 	uint64_t usb_hid_deadline_ns_;
 	uint64_t usb_frame_deadline_ns_;
+	/* Host paths for open storage backends (appended last; used by VM snapshot save/restore). */
+	char ata_backend_path_[1024];
+	char ata_slave_backend_path_[1024];
+	char shared_atapi_backend_path_[1024];
+	char standalone_atapi_backend_path_[1024];
+	char usb_mass_storage_backend_path_[1024];
 };
 
 #endif

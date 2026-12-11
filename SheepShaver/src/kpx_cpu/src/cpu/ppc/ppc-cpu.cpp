@@ -44489,6 +44489,13 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end,
 }
 
 #ifdef SHEEPSHAVER
+static bool s_ss_snapshot_preexec_resave = false;
+
+void powerpc_cpu::ss_snapshot_set_preexec_resave(bool active)
+{
+	s_ss_snapshot_preexec_resave = active;
+}
+
 bool powerpc_cpu::ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const
 {
 	if (!out)
@@ -44496,8 +44503,9 @@ bool powerpc_cpu::ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const
 	memset(out, 0, sizeof(*out));
 	/* Refuse capture outside the depth-1 park safe point: nested execute()
 	 * frames (Execute68k/CallMacOS) carry live host C++ stack state that a
-	 * fresh process cannot resume. */
-	if (execute_depth != 1)
+	 * fresh process cannot resume. During pre-exec park-and-resave, execute()
+	 * has not yet been entered (depth == 0) and encodes canonical depth 1. */
+	if (execute_depth != 1 && !(s_ss_snapshot_preexec_resave && execute_depth == 0))
 		return false;
 	const uint32 raw_spc = regs().spcflags.get();
 	if ((raw_spc & (SPCFLAG_CPU_EXEC_RETURN | SPCFLAG_CPU_TERMINAL_UNWIND)) != 0)
@@ -44540,7 +44548,9 @@ bool powerpc_cpu::ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const
 	out->hid0 = r.hid0;
 	out->reserve_valid = r.reserve_valid ? 1u : 0u;
 	out->reserve_addr = r.reserve_addr;
-	out->execute_depth = (uint32_t)execute_depth;
+	out->execute_depth = (s_ss_snapshot_preexec_resave && execute_depth == 0)
+	    ? 1u
+	    : (uint32_t)execute_depth;
 	out->spcflags = raw_spc & SS_PPC_SPCFLAGS_RESUMABLE_MASK;
 	out->exc.wp3_exact_msr_poll_pending = wp3_exact_msr_poll_pending ? 1u : 0u;
 	return true;

@@ -40,6 +40,8 @@ extern void EtherInit(void);
 extern void EtherExit(void);
 // Resolved backend class after EtherInit(); destinations are intentionally absent.
 extern const char *EtherBackendName(void);
+extern void EtherGetMacAddress(uint8 out[6]);
+extern void EtherSetMacAddress(const uint8 mac[6]);
 // Explicit host-transport generation boundary; unlike ether_reset(), this retires VDE ownership.
 extern void EtherResetHostTransport(void);
 // Pre-guest, harness-only VDE lifecycle probe; false on non-VDE builds/backends.

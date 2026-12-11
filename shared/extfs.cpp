@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <atomic>
 
 #ifndef WIN32
 #include <unistd.h>
@@ -841,8 +842,33 @@ void ExtFSExit(void)
  *  does not close those FDs until process exit.
  */
 
+static std::atomic<int64_t> g_ss_extfs_open_handles{0};
+
+void ss_extfs_note_handle_open(void)
+{
+	g_ss_extfs_open_handles.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void ss_extfs_note_handle_close(void)
+{
+	int64_t prev = g_ss_extfs_open_handles.fetch_sub(1, std::memory_order_acq_rel);
+	if (prev <= 0)
+		g_ss_extfs_open_handles.store(0, std::memory_order_release);
+}
+
+void ss_extfs_reset_open_handles(void)
+{
+	g_ss_extfs_open_handles.store(0, std::memory_order_release);
+}
+
+bool ss_extfs_has_open_handles(void)
+{
+	return g_ss_extfs_open_handles.load(std::memory_order_acquire) > 0;
+}
+
 void ExtFSResetForRestart(void)
 {
+	ss_extfs_reset_open_handles();
 	extfs_delete_mount_clear();
 	if (save_trace_enabled()) save_trace.stop("restart");
 	fs_data = 0;
@@ -2301,6 +2327,8 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	cstr2pstr(fcb_pbuf, fs_item->guest_name);
 	for (uint32 i = 0; i < 1 + (uint32)fcb_name_slen; ++i)
 		WriteMacInt8(fcb + fcbCName + i, (uint8)fcb_pbuf[i]);
+	if (fd >= 0)
+		ss_extfs_note_handle_open();
 	return noErr;
 }
 
@@ -2327,6 +2355,8 @@ static int16 fs_close(uint32 pb)
 		}
 	} else
 		close(fd);
+	if (fd >= 0)
+		ss_extfs_note_handle_close();
 	WriteMacInt32(fcb + fcbCatPos, (uint32)-1);
 
 	// Release FCB

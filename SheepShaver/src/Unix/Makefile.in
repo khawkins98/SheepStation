@@ -134,6 +134,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../gfxaccel.cpp ../video.cpp ../audio.cpp ../ether.cpp ../thunks.cpp \
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
+    vm_snapshot_runtime.cpp \
     sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) $(XLATE_LEAF_SRCS) \
     $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS) $(PRINTER_SRCS)
 APP = SheepShaver
@@ -561,7 +562,8 @@ $(OBJ_DIR)/nvram_durable_flash.o: ../include/nvram_durable_flash.h ../include/nv
 $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h ../include/rom_identity_digest.hpp
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
-$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h rpc_server.h
+$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h ../include/vm_snapshot_runtime.h rpc_server.h
+$(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot_runtime.h ../include/vm_snapshot.h ../include/device_state_codec.h ../include/cpu_mmu_snapshot.h ../include/vm_sleep.h
 $(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp

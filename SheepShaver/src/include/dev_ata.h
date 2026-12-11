@@ -523,6 +523,7 @@ extern void AtaErrReceiptResetForTest(void);
 // buffer — so the transport is proven with no file I/O.
 extern int AtaBackendOpenFile(const char *path, AtaBackend *out);
 extern void AtaBackendCloseFile(AtaBackend *b);
+extern bool AtaBackendFlushFile(const AtaBackend *b);
 
 struct AtaBackendProfileSnapshot {
 	bool clock_valid;

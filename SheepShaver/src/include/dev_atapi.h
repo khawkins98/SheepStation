@@ -303,6 +303,7 @@ extern size_t AtapiFormatStats(const AtapiDevice *d, char *buf, size_t buflen);
 extern int AtapiBackendOpenFile(const char *path, AtapiBackend *out);
 extern int AtapiBackendOpenZipFile(const char *path, bool writable, AtapiBackend *out);
 extern void AtapiBackendCloseFile(AtapiBackend *b);
+extern bool AtapiBackendFlushFile(const AtapiBackend *b);
 
 struct AtapiBackendProfileSnapshot {
 	bool clock_valid;

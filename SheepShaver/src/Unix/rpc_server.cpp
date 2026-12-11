@@ -807,6 +807,35 @@ static int ns_rpc_handle_yield_activation(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+static int ns_rpc_handle_save_snapshot(rpc_connection_t *conn) {
+	char *output_dir = nullptr;
+	int32_t clock_policy_mode = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &output_dir,
+	                        RPC_TYPE_INT32, &clock_policy_mode,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(output_dir);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	char reply[4096];
+	reply[0] = '\0';
+	if (!output_dir || !output_dir[0]) {
+		snprintf(reply, sizeof(reply),
+		         "{\"ok\":false,\"error\":\"output_dir must be non-empty\"}");
+	} else if (clock_policy_mode != 0 && clock_policy_mode != 1) {
+		snprintf(reply, sizeof(reply),
+		         "{\"ok\":false,\"error\":\"invalid clock_policy_mode (expected 0=frozen or 1=resync_rtc)\"}");
+	} else {
+		(void)ss_vm_snapshot_save(output_dir, (int)clock_policy_mode,
+		                          reply, sizeof(reply));
+		if (!reply[0]) {
+			snprintf(reply, sizeof(reply),
+			         "{\"ok\":false,\"error\":\"snapshot save failed\"}");
+		}
+	}
+	free(output_dir);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
 static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	rpc_method_get_args(conn, RPC_TYPE_INVALID);
 	const int cpu_pct = ns_sample_process_cpu_percent();
@@ -1893,6 +1922,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
+	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },
 	{ RPC_METHOD_SUBSCRIBE_EVENTS, ns_rpc_handle_subscribe_events },
 	{ RPC_METHOD_SYNC_GUEST_STATUS, ns_rpc_handle_sync_guest_status },
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },

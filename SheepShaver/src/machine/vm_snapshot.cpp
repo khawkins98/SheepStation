@@ -809,6 +809,57 @@ bool ValidateFormFactor(const std::string &ff)
 	return ff == "laptop" || ff == "desktop";
 }
 
+bool IsSafeBundleRelPath(const std::string &rel)
+{
+	if (rel.empty() || rel[0] == '/' || rel[rel.size() - 1u] == '/')
+		return false;
+	size_t start = 0;
+	while (start < rel.size()) {
+		size_t slash = rel.find('/', start);
+		const size_t end = (slash == std::string::npos) ? rel.size() : slash;
+		const size_t len = end - start;
+		if (len == 0)
+			return false;
+		const std::string seg = rel.substr(start, len);
+		if (seg == "." || seg == "..")
+			return false;
+		if (slash == std::string::npos)
+			break;
+		start = slash + 1u;
+	}
+	return true;
+}
+
+bool EnsureParentDirs(const std::string &root_dir,
+                      const std::string &rel_path,
+                      std::string *error_out)
+{
+	std::string cur = root_dir;
+	size_t start = 0;
+	for (;;) {
+		size_t slash = rel_path.find('/', start);
+		if (slash == std::string::npos)
+			return true;
+		cur = JoinPath(cur, rel_path.substr(start, slash - start));
+		struct stat st;
+		if (::lstat(cur.c_str(), &st) == 0) {
+			if (!S_ISDIR(st.st_mode)) {
+				SetError(error_out, "path component is not a directory: " + cur);
+				return false;
+			}
+		} else if (errno == ENOENT) {
+			if (::mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST) {
+				SetError(error_out, "mkdir(" + cur + ") failed: " + ErrnoString(errno));
+				return false;
+			}
+		} else {
+			SetError(error_out, "lstat(" + cur + ") failed: " + ErrnoString(errno));
+			return false;
+		}
+		start = slash + 1u;
+	}
+}
+
 bool VerifyFileMatchesRegion(const std::string &bundle_dir,
                              const RegionDescriptor &r,
                              const char *label,
@@ -2347,6 +2398,70 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 	m.ram_layout.state.payload_bytes = state_bytes.size();
 	m.ram_layout.state.sha256 = Sha256Hex(state_bytes.data(), state_bytes.size());
 
+	// Clone optional writable mounted disks into staging_dir/disks/ before
+	// computing the canonical digest and writing manifest.json.
+	if (!input.disk_clones.empty()) {
+		bool created_disks_dir = false;
+		for (size_t i = 0; i < input.disk_clones.size(); ++i) {
+			const DiskCloneSpec &spec = input.disk_clones[i];
+			if (spec.role.empty() || spec.src_host_path.empty()) {
+				SetError(error_out, "disk_clone entry missing role or src_host_path");
+				abort_staging();
+				return false;
+			}
+			for (size_t j = 0; j < m.disks.size(); ++j) {
+				if (m.disks[j].role == spec.role) {
+					SetError(error_out, "duplicate disk role in snapshot: " + spec.role);
+					abort_staging();
+					return false;
+				}
+			}
+
+			DiskDescriptor d;
+			d.role = spec.role;
+			d.read_only = spec.read_only;
+			d.mounted = spec.mounted;
+
+			if (!spec.read_only && spec.mounted) {
+				if (!IsSafeBundleRelPath(spec.bundle_rel_path)) {
+					SetError(error_out, "unsafe disk_clone bundle_rel_path: " + spec.bundle_rel_path);
+					abort_staging();
+					return false;
+				}
+				if (!created_disks_dir) {
+					const std::string disks_dir = JoinPath(staging_dir, "disks");
+					if (::mkdir(disks_dir.c_str(), 0755) != 0 && errno != EEXIST) {
+						SetError(error_out, "mkdir(" + disks_dir + ") failed: " + ErrnoString(errno));
+						abort_staging();
+						return false;
+					}
+					created_disks_dir = true;
+				}
+				if (!EnsureParentDirs(staging_dir, spec.bundle_rel_path, error_out)) {
+					abort_staging();
+					return false;
+				}
+				const std::string dst_path = JoinPath(staging_dir, spec.bundle_rel_path);
+				if (!VmSnapshotCloneDiskOrCopy(spec.src_host_path, dst_path, nullptr, error_out)) {
+					abort_staging();
+					return false;
+				}
+				if (!Sha256File(dst_path, &d.sha256, &d.size_bytes, error_out)) {
+					abort_staging();
+					return false;
+				}
+				d.path = spec.bundle_rel_path;
+			} else {
+				if (!Sha256File(spec.src_host_path, &d.sha256, &d.size_bytes, error_out)) {
+					abort_staging();
+					return false;
+				}
+				d.path = spec.src_host_path;
+			}
+			m.disks.push_back(std::move(d));
+		}
+	}
+
 	// Compute canonical snapshot digest and serialize manifest.json.
 	m.snapshot_digest = ComputeCanonicalSnapshotDigest(m);
 	std::string manifest_json;
@@ -2425,6 +2540,30 @@ bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
 		vreg.sha256 = m.ram_layout.vram.sha256;
 		if (!VerifyFileMatchesRegion(bundle_dir, vreg, "vram.bin", error_out))
 			return false;
+	}
+
+	// Verify any bundled disk images stored under disks/ inside the bundle.
+	for (size_t i = 0; i < m.disks.size(); ++i) {
+		const DiskDescriptor &d = m.disks[i];
+		if (d.path.compare(0, 6, "disks/") == 0) {
+			if (!IsSafeBundleRelPath(d.path)) {
+				SetError(error_out, "unsafe bundled disk path: " + d.path);
+				return false;
+			}
+			const std::string disk_full = JoinPath(bundle_dir, d.path);
+			std::string actual_sha;
+			uint64_t actual_size = 0;
+			if (!Sha256File(disk_full, &actual_sha, &actual_size, error_out))
+				return false;
+			if (actual_size != d.size_bytes) {
+				SetError(error_out, "bundled disk '" + d.role + "' size mismatch");
+				return false;
+			}
+			if (actual_sha != ToLowerAscii(d.sha256)) {
+				SetError(error_out, "bundled disk '" + d.role + "' sha256 mismatch");
+				return false;
+			}
+		}
 	}
 
 	std::vector<uint8_t> state_bytes;

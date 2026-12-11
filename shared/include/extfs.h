@@ -25,6 +25,11 @@ extern void ExtFSInit(void);
 extern void ExtFSExit(void);
 extern void ExtFSResetForRestart(void);
 
+extern void ss_extfs_note_handle_open(void);
+extern void ss_extfs_note_handle_close(void);
+extern void ss_extfs_reset_open_handles(void);
+extern bool ss_extfs_has_open_handles(void);
+
 extern bool InstallExtFS(void);
 // #38: refnum InstallExtFS() stamps on the Unix drive-queue element. DiskRefNum (-63)
 // unless a verified single-owner .Disk is installed elsewhere (rom_patches.cpp).

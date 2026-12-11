@@ -753,6 +753,20 @@ open_error:
  *  Deinitialization
  */
 
+void EtherGetMacAddress(uint8 out[6])
+{
+	if (!out)
+		return;
+	memcpy(out, ether_addr, 6);
+}
+
+void EtherSetMacAddress(const uint8 mac[6])
+{
+	if (!mac)
+		return;
+	memcpy(ether_addr, mac, 6);
+}
+
 void ether_exit(void)
 {
 	#ifdef HAVE_LIBVDEPLUG

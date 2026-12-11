@@ -78,5 +78,6 @@ UsbMassStoragePacketResult UsbMassStorageBulkIn(UsbMassStorage *,
 int UsbMassStorageBackendOpenFile(const char *path, bool writable,
 	UsbMassStorageBackend *backend);
 void UsbMassStorageBackendCloseFile(UsbMassStorageBackend *backend);
+bool UsbMassStorageBackendFlushFile(const UsbMassStorageBackend *backend);
 
 #endif

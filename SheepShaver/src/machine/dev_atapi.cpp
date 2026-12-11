@@ -1318,6 +1318,16 @@ void AtapiBackendCloseFile(AtapiBackend *b)
 	b->opaque = NULL;
 }
 
+bool AtapiBackendFlushFile(const AtapiBackend *b)
+{
+	if (!b || !b->opaque || b->read_block != file_read_block)
+		return true;
+	const AtapiFileBackend *f = (const AtapiFileBackend *)b->opaque;
+	if (!f->writable || f->fd < 0)
+		return true;
+	return fsync(f->fd) == 0;
+}
+
 bool AtapiBackendCaptureProfile(const AtapiBackend *b, AtapiBackendProfileSnapshot *out)
 {
 	if (!out) return false;

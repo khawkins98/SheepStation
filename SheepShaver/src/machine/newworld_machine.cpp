@@ -80,6 +80,11 @@ NewWorldMachine::NewWorldMachine()
 	memset(&atapi_mmio_, 0, sizeof(atapi_mmio_));
 	memset(&usb_mmio_, 0, sizeof(usb_mmio_));
 	memset(&display_mmio_, 0, sizeof(display_mmio_));
+	ata_backend_path_[0] = '\0';
+	ata_slave_backend_path_[0] = '\0';
+	shared_atapi_backend_path_[0] = '\0';
+	standalone_atapi_backend_path_[0] = '\0';
+	usb_mass_storage_backend_path_[0] = '\0';
 }
 
 bool NewWorldMachine::ConfigureDisplay(const NewWorldDisplayConfig &config)
@@ -529,6 +534,7 @@ bool NewWorldMachine::OpenAtaBackend(const char *path)
 	if (ata_backend_open_ || AtaBackendOpenFile(path, &ata_backend_) != 0)
 		return false;
 	ata_backend_open_ = true;
+	snprintf(ata_backend_path_, sizeof(ata_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[0]++;
 	return true;
 }
@@ -541,6 +547,8 @@ bool NewWorldMachine::OpenUSBMassStorageBackend(const char *path)
 	                                  &usb_mass_storage_backend_) != 0)
 		return false;
 	usb_mass_storage_backend_open_ = true;
+	snprintf(usb_mass_storage_backend_path_, sizeof(usb_mass_storage_backend_path_),
+	         "%s", path ? path : "");
 	UsbMassStorageReset(&usb_mass_storage_, &usb_mass_storage_backend_);
 	UsbOhciBindMassStorage(&usb_ohci_, &usb_mass_storage_, 1);
 	return true;
@@ -552,6 +560,7 @@ bool NewWorldMachine::OpenAtaSlaveBackend(const char *path)
 	    AtaBackendOpenFile(path, &ata_slave_backend_) != 0)
 		return false;
 	ata_slave_backend_open_ = true;
+	snprintf(ata_slave_backend_path_, sizeof(ata_slave_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[1]++;
 	return true;
 }
@@ -562,6 +571,7 @@ bool NewWorldMachine::OpenSharedAtapiBackend(const char *path)
 	    AtapiBackendOpenFile(path, &shared_atapi_backend_) != 0)
 		return false;
 	shared_atapi_backend_open_ = true;
+	snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[2]++;
 	return true;
 }
@@ -572,6 +582,7 @@ bool NewWorldMachine::OpenSharedAtapiZipBackend(const char *path, bool writable)
 	    AtapiBackendOpenZipFile(path, writable, &shared_atapi_backend_) != 0)
 		return false;
 	shared_atapi_backend_open_ = true;
+	snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[2]++;
 	return true;
 }
@@ -582,6 +593,8 @@ bool NewWorldMachine::OpenStandaloneAtapiBackend(const char *path)
 	    AtapiBackendOpenFile(path, &standalone_atapi_backend_) != 0)
 		return false;
 	standalone_atapi_backend_open_ = true;
+	snprintf(standalone_atapi_backend_path_, sizeof(standalone_atapi_backend_path_),
+	         "%s", path ? path : "");
 	storage_backend_generations_[3]++;
 	return true;
 }
@@ -628,6 +641,33 @@ NewWorldBackendInfo NewWorldMachine::StandaloneAtapiBackendInfo() const
 		standalone_atapi_backend_open_ ? ATAPI_BLOCK_SIZE : 0
 	};
 	return info;
+}
+
+NewWorldBackendInfo NewWorldMachine::UsbMassStorageBackendInfo() const
+{
+	NewWorldBackendInfo info = {
+		usb_mass_storage_backend_open_,
+		usb_mass_storage_backend_open_ && !usb_mass_storage_backend_.writable,
+		usb_mass_storage_backend_open_ ? usb_mass_storage_backend_.total_blocks : 0,
+		usb_mass_storage_backend_open_ ? USB_MSD_BLOCK_SIZE : 0
+	};
+	return info;
+}
+
+bool NewWorldMachine::FlushWritableStorage() const
+{
+	bool ok = true;
+	if (ata_backend_open_ && !AtaBackendFlushFile(&ata_backend_))
+		ok = false;
+	if (ata_slave_backend_open_ && !AtaBackendFlushFile(&ata_slave_backend_))
+		ok = false;
+	if (shared_atapi_backend_open_ && !AtapiBackendFlushFile(&shared_atapi_backend_))
+		ok = false;
+	if (standalone_atapi_backend_open_ && !AtapiBackendFlushFile(&standalone_atapi_backend_))
+		ok = false;
+	if (usb_mass_storage_backend_open_ && !UsbMassStorageBackendFlushFile(&usb_mass_storage_backend_))
+		ok = false;
+	return ok;
 }
 
 void NewWorldMachine::CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const
@@ -796,7 +836,8 @@ bool NewWorldMachine::RegisterStorageMMIO(
 
 bool NewWorldMachine::ExchangeSharedAtapiMedia(
 	AtapiBackend *incoming, bool insert, bool require_empty,
-	AtapiBackend *retired, bool *occupied, uint64_t *generation)
+	AtapiBackend *retired, bool *occupied, uint64_t *generation,
+	const char *incoming_path)
 {
 	if (occupied)
 		*occupied = false;
@@ -831,10 +872,13 @@ bool NewWorldMachine::ExchangeSharedAtapiMedia(
 		shared_atapi_backend_ = *incoming;
 		memset(incoming, 0, sizeof(*incoming));
 		shared_atapi_backend_open_ = true;
+		snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_),
+		         "%s", incoming_path ? incoming_path : "");
 		AtaSetAtapiMedia(&ata_, &shared_atapi_backend_);
 	} else {
 		memset(&shared_atapi_backend_, 0, sizeof(shared_atapi_backend_));
 		shared_atapi_backend_open_ = false;
+		shared_atapi_backend_path_[0] = '\0';
 		AtaSetAtapiMedia(&ata_, NULL);
 	}
 	storage_backend_generations_[2]++;
@@ -866,6 +910,11 @@ void NewWorldMachine::StopStorage()
 	shared_atapi_backend_open_ = false;
 	standalone_atapi_backend_open_ = false;
 	usb_mass_storage_backend_open_ = false;
+	ata_backend_path_[0] = '\0';
+	ata_slave_backend_path_[0] = '\0';
+	shared_atapi_backend_path_[0] = '\0';
+	standalone_atapi_backend_path_[0] = '\0';
+	usb_mass_storage_backend_path_[0] = '\0';
 	memset(&ata_backend_, 0, sizeof(ata_backend_));
 	memset(&ata_slave_backend_, 0, sizeof(ata_slave_backend_));
 	memset(&shared_atapi_backend_, 0, sizeof(shared_atapi_backend_));

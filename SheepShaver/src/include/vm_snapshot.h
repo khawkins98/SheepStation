@@ -361,9 +361,20 @@ bool VmSnapshotCloneDiskOrCopy(const std::string &src_path,
                                std::string *error_out = nullptr);
 
 // High-level bundle writing, loading, verification, and canonical comparison.
+struct DiskCloneSpec {
+	std::string src_host_path;
+	std::string bundle_rel_path; // e.g. "disks/ata0.img"
+	std::string role;
+	bool read_only;
+	bool mounted;
+
+	DiskCloneSpec() : read_only(false), mounted(true) {}
+};
+
 struct BundleWriteInput {
 	SnapshotManifest manifest_template;
 	std::vector<TlvSection> state_sections;
+	std::vector<DiskCloneSpec> disk_clones;
 
 	const uint8_t *ram_data;
 	size_t ram_size;

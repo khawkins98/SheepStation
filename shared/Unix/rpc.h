@@ -205,6 +205,7 @@ enum {
   RPC_METHOD_SYNC_GUEST_STATUS = 62, // (int32 word0_flags, int32 word1_details, int32 word2_extra) -> ACK
   RPC_METHOD_YIELD_ACTIVATION  = 63, // (int32 target_pid) -> ACK
   RPC_METHOD_SYNC_GUEST_NAME   = 64, // (string vm_name_utf8) -> ACK
+  RPC_METHOD_SAVE_SNAPSHOT     = 65, // (string output_dir, int32 clock_policy_mode) -> JSON {"ok":bool,...}
 };
 
 // C2.0: server-side connection for receiving launcher commands

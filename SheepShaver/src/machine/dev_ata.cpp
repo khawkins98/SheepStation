@@ -2918,6 +2918,16 @@ void AtaBackendCloseFile(AtaBackend *b)
 	b->opaque = NULL;
 }
 
+bool AtaBackendFlushFile(const AtaBackend *b)
+{
+	if (!b || !b->opaque || b->read_sector != file_read_sector)
+		return true;
+	const AtaFileBackend *f = (const AtaFileBackend *)b->opaque;
+	if (f->read_only || f->fd < 0)
+		return true;
+	return fsync(f->fd) == 0;
+}
+
 bool AtaBackendCaptureProfile(const AtaBackend *b, AtaBackendProfileSnapshot *out)
 {
 	if (!out) return false;

@@ -270,6 +270,7 @@ public:
 	// architectural MSR/MMU shadows and flushes decode/JIT caches.
 	bool ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const;
 	bool ss_snapshot_restore_cpu(const SsPpcCpuSnapshot *in);
+	static void ss_snapshot_set_preexec_resave(bool active);
 #endif
 	// #2967 fixture hook (NS_TEST_JIT_FLUSH_WAKE only): run the real check_spcflags() as if at
 	// execute depth `depth`, so the offline fixture can drive the wake-bit clear rule.  No

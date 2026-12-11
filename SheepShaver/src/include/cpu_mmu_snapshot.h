@@ -771,6 +771,7 @@ bool ss_ppc_cpu_save(uint8_t *buf, size_t cap, size_t *out_len);
 bool ss_ppc_cpu_load(const uint8_t *buf, size_t len);
 uint32_t ss_ppc_cpu_current_pc(void);
 int ss_ppc_cpu_execute_depth(void);
+void ss_ppc_cpu_set_preexec_resave(bool active);
 
 bool ss_exc_save(uint8_t *buf, size_t cap, size_t *out_len);
 bool ss_exc_load(const uint8_t *buf, size_t len);

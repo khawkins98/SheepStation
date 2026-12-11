@@ -555,6 +555,107 @@ void TestCloneDiskOrCopy()
 	            (method == CloneMethod::kByteCopy ? "byte-copy" : "none"));
 }
 
+void TestBundledDiskClonesAndCompat()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string src_ata0 = tmp.path + "/live-ata0.dsk";
+	const std::string src_cd = tmp.path + "/installer.iso";
+	std::vector<uint8_t> ata_bytes(65536u, 0xa5u);
+	ata_bytes[4096] = 0x42u;
+	WriteBytesFile(src_ata0, ata_bytes);
+
+	std::vector<uint8_t> cd_bytes(32768u, 0x7eu);
+	cd_bytes[2048] = 0x19u;
+	WriteBytesFile(src_cd, cd_bytes);
+
+	std::string cd_sha, ata_sha, err;
+	uint64_t cd_size = 0, ata_size = 0;
+	CHECK(Sha256File(src_cd, &cd_sha, &cd_size, &err));
+	CHECK(Sha256File(src_ata0, &ata_sha, &ata_size, &err));
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(src_cd, cd_sha, cd_size,
+	                                            ram, emu, nvram, vram);
+	// Replace manifest_template.disks with only the read-only CD; supply writable
+	// ata0 via disk_clones so VmSnapshotWriteBundle clones it into disks/ata0.img.
+	in.manifest_template.disks.clear();
+	DiskDescriptor cd_desc;
+	cd_desc.role = "atapi0";
+	cd_desc.path = src_cd;
+	cd_desc.size_bytes = cd_size;
+	cd_desc.sha256 = cd_sha;
+	cd_desc.read_only = true;
+	cd_desc.mounted = true;
+	in.manifest_template.disks.push_back(cd_desc);
+
+	DiskCloneSpec clone_spec;
+	clone_spec.src_host_path = src_ata0;
+	clone_spec.bundle_rel_path = "disks/ata0.img";
+	clone_spec.role = "ata0";
+	clone_spec.read_only = false;
+	clone_spec.mounted = true;
+	in.disk_clones.push_back(clone_spec);
+
+	const std::string bundle_dir = tmp.path + "/bundled-snap";
+	SnapshotManifest written;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+	CHECK(written.disks.size() == 2u);
+
+	// Verify bundled disks/ata0.img exists, matches hash, and is independent of live src.
+	const std::string bundled_ata = bundle_dir + "/disks/ata0.img";
+	struct stat st;
+	CHECK(::lstat(bundled_ata.c_str(), &st) == 0 && S_ISREG(st.st_mode));
+	std::string bundled_sha;
+	uint64_t bundled_size = 0;
+	CHECK(Sha256File(bundled_ata, &bundled_sha, &bundled_size, &err));
+	CHECK(bundled_size == ata_size && bundled_sha == ata_sha);
+
+	// Mutating the original live disk must NOT affect the bundled snapshot disk!
+	FlipSingleByteInFile(src_ata0, 12345u);
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+
+	// Compat check against a cloned working disk passes.
+	const std::string working_ata = tmp.path + "/working-clone-ata0.img";
+	CHECK(VmSnapshotCloneDiskOrCopy(bundled_ata, working_ata, nullptr, &err));
+
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.host_page_size = 16384u;
+
+	DiskDescriptor rt_cd = cd_desc;
+	rt_cd.sha256.clear();
+	rt.disks.push_back(rt_cd);
+
+	DiskDescriptor rt_ata;
+	rt_ata.role = "ata0";
+	rt_ata.path = working_ata;
+	rt_ata.read_only = false;
+	rt_ata.mounted = true;
+	rt.disks.push_back(rt_ata);
+
+	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+
+	// Mutating working_ata (same size!) must be refused by VmSnapshotVerifyCompat.
+	FlipSingleByteInFile(working_ata, 8192u);
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	// Tampering with bundled disks/ata0.img must be refused by VmSnapshotVerifyBundleIntegrity.
+	FlipSingleByteInFile(bundled_ata, 16u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	++g_passed;
+	std::printf("  PASS test_bundled_disk_clones_and_compat\n");
+}
+
 } // namespace
 
 int main()
@@ -566,6 +667,7 @@ int main()
 	TestCanonicalSaveRestoreSaveEquality();
 	TestAtomicPublishAndCleanup();
 	TestCloneDiskOrCopy();
+	TestBundledDiskClonesAndCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

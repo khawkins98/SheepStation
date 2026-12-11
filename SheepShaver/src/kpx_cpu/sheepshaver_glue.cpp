@@ -48,6 +48,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "machine_profile.h"
 #include "vm_sleep.h"
 #include "cpu_mmu_snapshot.h"
+#include "vm_snapshot_runtime.h"
 #include "ns_sysinfo_prefix.h"
 #include "newworld_ram_capacity.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 */
@@ -21984,6 +21985,56 @@ void init_emul_ppc(void)
 
 	// Initialize main CPU emulator
 	ns_cpu_create_and_install();
+	if (ss_snapshot_is_restoring()) {
+		/* Cold-Init Skip for VM snapshot restore: perform ONLY host-side
+		 * backing reservations and host exception/supervisor table setup.
+		 * Never write guest RAM/lowmem/KDP/ECB/IRP/trampoline/OF-CI/XLM or
+		 * cold CPU registers; canonical state is restored in emul_ppc(). */
+		if (MachineProfileIsNewWorld()) {
+			const uint32 kdp = KernelDataAddr;
+			const uint32 sub_kdp_size = 0x8000;
+			const uint32 shmem_base = kdp & ~0x3FFF;
+			const uint32 sub_kdp_base = shmem_base - sub_kdp_size;
+			static NewWorldPersistentMapping restore_sub_kdp = {};
+			ensure_newworld_mapping(&restore_sub_kdp, sub_kdp_base, sub_kdp_size, "sub-KDP");
+
+			const uint32 htab_size = 0x10000;
+			const uint32 htab_base = kdp + 0x2000;
+			static NewWorldPersistentMapping restore_htab = {};
+			ensure_newworld_mapping(&restore_htab, htab_base, htab_size, "HTAB");
+
+			const uint32 page_count = RAMSize / 4096;
+			const uint32 pgdesc_size = (page_count * 4 + 0xFFF) & ~0xFFF;
+			const uint32 kmem_base = (sub_kdp_base - pgdesc_size) & ~0xFFFF;
+			static NewWorldPersistentMapping restore_pgdesc = {};
+			ensure_newworld_mapping(&restore_pgdesc, kmem_base, sub_kdp_base - kmem_base, "page-descriptor");
+
+			if (MachineFrontierGate("NS_NW_SC_SURFACE"))
+				g_exc_entry_table.syscall_entry = NW_SYSCALL_ENTRY_DEFAULT;
+			if (exc_dec_published_enabled())
+				g_exc_entry_table.interrupt_entry = NW_INTERRUPT_PUBLISHED_DEFAULT;
+			exc_entry_table_apply_env_override();
+			if (MachineFrontierGate("NS_NW_FE1F_SURFACE"))
+				g_exc_entry_table.program_entry = NW_PROGRAM_ENTRY_DEFAULT;
+			if (NkSupervisorEnabled()) {
+				g_exc_entry_table.interrupt_entry = 0;
+				g_exc_entry_table.external_entry  = 0;
+				g_exc_entry_table.syscall_entry   = 0;
+				g_exc_entry_table.program_entry   = 0;
+				const bool dec_deliver = !MachineEnvFlag("NS_M18_DEC_DELIVER_OFF");
+				VirtClockSuppressHostDEC(!dec_deliver);
+				EventSchedulerYield(true);
+			}
+		}
+#if ENABLE_MON
+		mon_add_command("regs", dump_registers, "regs                     Dump PowerPC registers\n");
+		mon_add_command("log", dump_log, "log                      Dump PowerPC emulation log\n");
+#endif
+#if EMUL_TIME_STATS
+		emul_start_time = clock();
+#endif
+		return;
+	}
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	// NS_NW_TRAMPOLINE (New World parcels probe, default off): the parcels nanokernel expects the
@@ -23543,29 +23594,36 @@ void emul_ppc(uint32 entry)
 #if 0
 	ppc_cpu->start_log();
 #endif
-	/* NS_M18 S2b T3: when the CHRP launch seam is armed (the T1 loader placed the
-	 * real MacOS.elf under the gate), enter at the Trampoline ELF entry (0x20f078)
-	 * instead of the forge's NanoKernelEntry. Default-OFF: not armed, byte-identical. */
-	if (g_s2b_launch_armed) {
-		fprintf(stderr, "[S2B-LAUNCH] entering Trampoline at 0x%08x (forge entry 0x%08x bypassed)\n",
-		        g_s2b_launch_entry, entry);
-		entry = g_s2b_launch_entry;
-	}
-	/* #2847 PK-0: newclassic never enters the NanoKernel (ROMBase+0x310000).
-	 * The host has already built the kernel pages (InitAll); here it places the
-	 * emulator image in the arena and enters it the way InitEmulator's rfi does,
-	 * at LA_EmulatorCode+EmulatorEntryOffset with r3=EDP and r4=DispatchTable. */
-	if (MachineProfileIsNewClassic()) {
-		const uint32 pk_entry = PkPrepareArena();
-		if (pk_entry == 0) {
-			fprintf(stderr, "[PK] FATAL: arena preparation failed; not entering guest\n");
+	if (ss_snapshot_is_restoring()) {
+		uint32_t restored_entry = entry;
+		if (!ss_snapshot_complete_restore_on_cpu_thread(&restored_entry))
 			return;
+		entry = restored_entry;
+	} else {
+		/* NS_M18 S2b T3: when the CHRP launch seam is armed (the T1 loader placed the
+		 * real MacOS.elf under the gate), enter at the Trampoline ELF entry (0x20f078)
+		 * instead of the forge's NanoKernelEntry. Default-OFF: not armed, byte-identical. */
+		if (g_s2b_launch_armed) {
+			fprintf(stderr, "[S2B-LAUNCH] entering Trampoline at 0x%08x (forge entry 0x%08x bypassed)\n",
+			        g_s2b_launch_entry, entry);
+			entry = g_s2b_launch_entry;
 		}
-		uint32 pk_gpr[32];
-		PkColdEntryGprs(pk_gpr);
-		for (int i = 0; i < 32; i++)
-			ppc_cpu->gpr(i) = pk_gpr[i];
-		entry = pk_entry;
+		/* #2847 PK-0: newclassic never enters the NanoKernel (ROMBase+0x310000).
+		 * The host has already built the kernel pages (InitAll); here it places the
+		 * emulator image in the arena and enters it the way InitEmulator's rfi does,
+		 * at LA_EmulatorCode+EmulatorEntryOffset with r3=EDP and r4=DispatchTable. */
+		if (MachineProfileIsNewClassic()) {
+			const uint32 pk_entry = PkPrepareArena();
+			if (pk_entry == 0) {
+				fprintf(stderr, "[PK] FATAL: arena preparation failed; not entering guest\n");
+				return;
+			}
+			uint32 pk_gpr[32];
+			PkColdEntryGprs(pk_gpr);
+			for (int i = 0; i < 32; i++)
+				ppc_cpu->gpr(i) = pk_gpr[i];
+			entry = pk_entry;
+		}
 	}
 	// start emulation loop and enable code translation or caching
 	ppc_cpu->execute(entry);
@@ -24430,6 +24488,11 @@ extern "C" int ss_ppc_cpu_execute_depth(void)
 	return ppc_cpu ? ppc_cpu->current_execute_depth() : 0;
 }
 
+extern "C" void ss_ppc_cpu_set_preexec_resave(bool active)
+{
+	powerpc_cpu::ss_snapshot_set_preexec_resave(active);
+}
+
 extern "C" uint32_t ss_ppc_cpu_current_pc(void)
 {
 	return ppc_cpu ? ppc_cpu->get_register(powerpc_registers::PC).i : 0u;
@@ -24567,6 +24630,10 @@ extern "C" bool ss_mmu_restore_struct(const SsMmuSnapshot *in)
 	if (!m || !ss_snapshot_pml_restore(m, in))
 		return false;
 	g_paged_mmu_active = (in->paged_mmu_active != 0u);
+	if (in->xlate_armed != 0u && ns_xlate_requested != 0)
+		__atomic_store_n(&ns_xlate_armed, 1u, __ATOMIC_RELEASE);
+	else if (in->xlate_armed == 0u)
+		__atomic_store_n(&ns_xlate_armed, 0u, __ATOMIC_RELEASE);
 	/* Flush all cached TLB/JIT-TLB/PA-index entries so post-restore accesses
 	 * cold-rebuild directly from the restored HTAB/BAT/SR/MSR state. */
 	if (ns_xlate_armed)

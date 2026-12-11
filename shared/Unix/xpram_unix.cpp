@@ -134,6 +134,7 @@ void SaveXPRAM(void)
 	if ((fd = open(xpram_path, O_WRONLY | O_CREAT, 0666)) >= 0) {
 		if (write(fd, XPRAM, XPRAM_SIZE) != XPRAM_SIZE)
 			fprintf(stderr, "WARNING: Short write to %s\n", xpram_path);
+		fsync(fd);
 		close(fd);
 	}
 }
