@@ -837,6 +837,19 @@ static void draw_window(SettingsUI *ui)
 
         SetRect(&g2, 28, 198, 536, 336);
         draw_group_box(&g2, "Quick Toggles (Take Effect Immediately)", ui->active);
+        {
+            Boolean can_audio = ui->active && connected && ((d0 & kFlagCanToggleAudioMute) != 0);
+            Boolean can_res   = ui->active && connected && ((d0 & kFlagCanToggleResLock) != 0);
+            Boolean can_prev  = ui->active && connected && ((d0 & kFlagCanTogglePreview) != 0);
+            UseThemeFont(kThemeSystemFont, smSystemScript);
+            TextFace(normal);
+            RGBForeColor(can_audio ? &black : &dim);
+            draw_cstr_clipped(64, 239, 520, "Mute host sound for this Mac");
+            RGBForeColor(can_res ? &black : &dim);
+            draw_cstr_clipped(64, 273, 520, "Lock display resolution (pause auto-resize)");
+            RGBForeColor(can_prev ? &black : &dim);
+            draw_cstr_clipped(64, 307, 520, "Open printed PDFs in Preview");
+        }
     } else if (ui->current_tab == kTabHardware) {
         Rect g1, g2;
         const char *vm_s = (vm_mode == 1u) ? "Off" : (vm_mode == 2u) ? "On" : "Follow Mac OS";
@@ -1196,6 +1209,34 @@ static void handle_mouse_down(SettingsUI *ui, const EventRecord *ev)
             return;
         }
 
+        /* Full-row label hit-testing on General tab so clicking the text label next to
+         * each compact checkbox toggles it just like a standard Mac OS 9 checkbox. */
+        if (ui->current_tab == kTabGeneral) {
+            Rect row_audio, row_res, row_prev;
+            Boolean connected = ui->status.supported && ((ui->status.d0 & kFlagHostConnected) != 0);
+            SetRect(&row_audio, 60, 224, 510, 246);
+            SetRect(&row_res,   60, 258, 510, 280);
+            SetRect(&row_prev,  60, 292, 510, 314);
+            if (PtInRect(local, &row_audio) && connected && (ui->status.d0 & kFlagCanToggleAudioMute)) {
+                set_name_focus(ui, false);
+                trigger_toggle(ui, ui->cb_audio, "audio_mute", "Host sound mute");
+                InvalRect(&ui->window->portRect);
+                return;
+            }
+            if (PtInRect(local, &row_res) && connected && (ui->status.d0 & kFlagCanToggleResLock)) {
+                set_name_focus(ui, false);
+                trigger_toggle(ui, ui->cb_reslock, "resolution_lock", "Lock display resolution");
+                InvalRect(&ui->window->portRect);
+                return;
+            }
+            if (PtInRect(local, &row_prev) && connected && (ui->status.d0 & kFlagCanTogglePreview)) {
+                set_name_focus(ui, false);
+                trigger_toggle(ui, ui->cb_preview, "printer_open_preview", "Open printed PDFs in Preview");
+                InvalRect(&ui->window->portRect);
+                return;
+            }
+        }
+
         ctl_part = FindControl(local, ui->window, &ctl);
         if (ctl == NULL || ctl_part == 0) {
             set_name_focus(ui, false);
@@ -1465,9 +1506,11 @@ int main(void)
         }
     }
     ui.btn_apply_name = add_button(ui.window, 444, 112, 522, 132, "\pApply");
-    ui.cb_audio = add_checkbox(ui.window, 42, 224, 510, 244, "\pMute host sound for this Mac");
-    ui.cb_reslock = add_checkbox(ui.window, 42, 258, 510, 278, "\pLock display resolution (pause auto-resize)");
-    ui.cb_preview = add_checkbox(ui.window, 42, 292, 510, 312, "\pOpen printed PDFs in Preview");
+    /* Compact 16x16 checkboxes with empty titles so Appearance Manager does not paint
+     * the #DDDDDD dialog background behind the text labels on the #EEEEEE tab pane. */
+    ui.cb_audio = add_checkbox(ui.window, 42, 226, 58, 242, "\p");
+    ui.cb_reslock = add_checkbox(ui.window, 42, 260, 58, 276, "\p");
+    ui.cb_preview = add_checkbox(ui.window, 42, 294, 58, 310, "\p");
 
     /* Tab 1: Hardware — 4-step Mac Memory slider + Display/Input/Sound jumps */
     {
