@@ -2747,11 +2747,9 @@ function renderDetailPane(): string {
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
-  const sleeping = sleepingVmIds.has(vm.id);
   return `
     <div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
-      <button class="btn btn-secondary" data-action="${sleeping ? "wake" : "sleep"}" data-id="${id}">${sleeping ? "Wake" : "Sleep"}</button>
       <button class="btn btn-secondary" data-action="console-power" data-id="${id}">Power…</button>
       <button class="btn btn-primary" data-action="show-vm" data-id="${id}">Bring Display to Front</button>
     </div></div>
@@ -5618,6 +5616,10 @@ async function handleAction(e: Event) {
       if (!powerVm) break;
       const decision = await showConsolePowerDecision(powerVm, target);
       if (decision === "cancel") break;
+      if (decision === "sleep" || decision === "wake") {
+        await setMacSleep(powerVm.id, decision === "sleep");
+        break;
+      }
       try {
         if (decision === "restart") {
           await requestGuestRestart(powerVm.id);
@@ -5803,23 +5805,7 @@ async function handleAction(e: Event) {
     case "sleep":
     case "wake": {
       if (!id) break;
-      const wantSleep = action === "sleep";
-      try {
-        const sleeping = await invoke<boolean>("set_vm_sleep", { id, sleeping: wantSleep });
-        if (sleeping) {
-          sleepingVmIds.add(id);
-        } else {
-          sleepingVmIds.delete(id);
-        }
-        render();
-      } catch (err) {
-        console.error(`Failed to ${wantSleep ? "sleep" : "wake"} Mac:`, err);
-        showToast(
-          `Couldn't ${wantSleep ? "put this Mac to sleep" : "wake this Mac"}: ${err}`,
-          "error",
-          6000,
-        );
-      }
+      await setMacSleep(id, action === "sleep");
       break;
     }
 
@@ -7622,12 +7608,32 @@ async function requestGuestRestart(id: string): Promise<void> {
   showToast("Restart requested…", "info", 5000);
 }
 
+/** Sleep or wake a running Mac (#46), from the Power panel or the Actions menu. */
+async function setMacSleep(id: string, wantSleep: boolean): Promise<void> {
+  try {
+    const sleeping = await invoke<boolean>("set_vm_sleep", { id, sleeping: wantSleep });
+    if (sleeping) {
+      sleepingVmIds.add(id);
+    } else {
+      sleepingVmIds.delete(id);
+    }
+    render();
+  } catch (err) {
+    console.error(`Failed to ${wantSleep ? "sleep" : "wake"} Mac:`, err);
+    showToast(
+      `Couldn't ${wantSleep ? "put this Mac to sleep" : "wake this Mac"}: ${err}`,
+      "error",
+      6000,
+    );
+  }
+}
+
 function showConsolePowerDecision(vm: VmProfile, opener?: HTMLElement | null): Promise<ConsolePowerDecision> {
   return showConsoleDecision<ConsolePowerDecision>({
     id: "console-power-modal",
     titleId: "console-power-title",
     descriptionId: "console-power-description",
-    html: renderConsolePowerDecision(vm.name, canRestartMac(vm)),
+    html: renderConsolePowerDecision(vm.name, canRestartMac(vm), sleepingVmIds.has(vm.id)),
     attr: "powerDecision",
     // Power choices all mutate guest lifecycle; Cancel is the safe initial focus.
     initialFocus: "cancel",

@@ -1,6 +1,6 @@
 /**
  * The Console's two lifecycle choices: what to do when its window closes on a running Mac, and
- * the Power button's Restart / Shut Down / Force Stop.
+ * the Power button's Sleep or Wake / Restart / Shut Down / Force Stop.
  *
  * Pure rendering and key routing, extracted from main.ts so the copy and the keyboard contract run
  * under vitest. main.ts still owns the overlay, the listeners and what each decision does; nothing
@@ -12,7 +12,7 @@
 import { escapeHtml } from "./escape.ts";
 
 export type ConsoleCloseDecision = "keep-running" | "restart" | "shutdown" | "force-stop" | "cancel";
-export type ConsolePowerDecision = "restart" | "shutdown" | "force-stop" | "cancel";
+export type ConsolePowerDecision = "sleep" | "wake" | "restart" | "shutdown" | "force-stop" | "cancel";
 
 /**
  * Inner HTML of the close-decision panel.
@@ -56,8 +56,16 @@ export function renderConsoleCloseDecision(
       </div>`;
 }
 
-/** Inner HTML of the Power panel. Labels match `powerActions()` (Restart, Shut Down, Force Stop). */
-export function renderConsolePowerDecision(vmName: string, canRestart = true): string {
+/**
+ * Inner HTML of the Power panel. Labels match `powerActions()` (Sleep or Wake, Restart, Shut Down,
+ * Force Stop).
+ *
+ * Sleep/Wake (#46) lives here rather than as its own header button: every full-width button in a
+ * running Mac's header adds a row, and a separate Sleep row made the detail pane scroll at the
+ * Library's 1000x720 default (golden `return`). It is listed first because it is the one choice
+ * that neither stops Mac OS nor risks unsaved work.
+ */
+export function renderConsolePowerDecision(vmName: string, canRestart = true, sleeping = false): string {
   return `
       <div class="modal-panel console-close-panel">
         <div class="console-close-panel__body">
@@ -69,6 +77,13 @@ export function renderConsolePowerDecision(vmName: string, canRestart = true): s
               : "Shut down through Mac OS, so it can close its files and disks first. Use Force Stop only when the Mac does not respond."}</p>
           </div>
           <div class="console-close-panel__choices">
+            ${sleeping
+              ? `<button class="console-close-choice" data-power-decision="wake">
+              <strong>Wake</strong><span>Carry on from where this Mac was paused.</span>
+            </button>`
+              : `<button class="console-close-choice" data-power-decision="sleep">
+              <strong>Sleep</strong><span>Pause this Mac where it is. Its display goes dark and it stops using your Mac's processor until you wake it.</span>
+            </button>`}
             ${canRestart ? `<button class="console-close-choice" data-power-decision="restart">
               <strong>Restart</strong><span>Ask Mac OS to close its files and restart in place inside this window.</span>
             </button>` : ""}
