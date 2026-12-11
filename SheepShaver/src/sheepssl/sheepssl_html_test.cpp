@@ -1,0 +1,698 @@
+// Offline unit test for the SheepSSL HTML simplifier (#47, M1 slice 2):
+// sheepssl_html.cpp's rules, charset choice, caps, banner, the fixture corpus
+// under fixtures/html/, idempotence and a mutation/truncation fuzz loop. No
+// TLS library, no network.
+//
+// Built and run by sheepssl-unit-test.sh (make -C SheepShaver
+// sheepssl-unit-test) with the fixture directory as argv[1]; the script also
+// builds it against deliberately broken copies of sheepssl_html.cpp and
+// requires each of those to FAIL.
+#include "sheepssl_html.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace sheepssl;
+
+static int g_fail = 0;
+static const char *g_ctx = "";
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, g_ctx, #cond);   \
+            ++g_fail;                                                                     \
+        }                                                                                 \
+    } while (0)
+
+static const char kBannerStart[] = "<!-- sheepstation-simplified -->";
+static const char kBannerEnd[] = "</table>\n";
+
+static bool has(const std::string &s, const std::string &needle) { return s.find(needle) != std::string::npos; }
+
+static size_t count(const std::string &s, const std::string &needle)
+{
+    size_t n = 0;
+    for (size_t p = s.find(needle); p != std::string::npos; p = s.find(needle, p + 1)) ++n;
+    return n;
+}
+
+static std::string lower(std::string s)
+{
+    for (auto &c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    return s;
+}
+
+static std::string simp(const std::string &body, const std::string &label = "", bool *ok = nullptr,
+                        std::string *why = nullptr, const std::string &url = "", SimplifyStats *stats = nullptr,
+                        std::string *ct = nullptr)
+{
+    SimplifyOptions o;
+    o.original_url = url;
+    std::string out, type, w;
+    SimplifyStats st;
+    const bool r = simplify_html(body, label, o, out, type, w, st);
+    if (ok) *ok = r;
+    if (why) *why = w;
+    if (stats) *stats = st;
+    if (ct) *ct = type;
+    return r ? out : std::string("<<NOT SIMPLIFIED: ") + w + ">>";
+}
+
+// The output without the banner (exactly one expected), for exact comparisons.
+static std::string nb(const std::string &body, const std::string &label = "")
+{
+    std::string o = simp(body, label);
+    const size_t a = o.find(kBannerStart);
+    if (a == std::string::npos) return o + "<<NO BANNER>>";
+    const size_t b = o.find(kBannerEnd, a);
+    if (b == std::string::npos) return o + "<<BROKEN BANNER>>";
+    o.erase(a, b + sizeof kBannerEnd - 1 - a);
+    return o;
+}
+
+static bool pure_ascii(const std::string &s)
+{
+    for (unsigned char c : s)
+        if (c >= 0x80 || c == 0) return false;
+    return true;
+}
+
+// ---- an independent reader of the output's tags (test side)
+
+struct OutTag {
+    std::string name; // lowercase, "/x" for end tags
+    std::string text; // the whole tag
+};
+
+static std::vector<OutTag> tags_of(const std::string &s)
+{
+    std::vector<OutTag> v;
+    for (size_t p = s.find('<'); p != std::string::npos; p = s.find('<', p + 1)) {
+        size_t q = p + 1;
+        bool end = false;
+        if (q < s.size() && s[q] == '/') { end = true; ++q; }
+        const size_t ns = q;
+        while (q < s.size() && (isalnum(static_cast<unsigned char>(s[q])) || s[q] == '-' || s[q] == ':')) ++q;
+        if (q == ns) continue;
+        const size_t e = s.find('>', q);
+        OutTag t;
+        t.name = (end ? "/" : "") + lower(s.substr(ns, q - ns));
+        t.text = s.substr(p, (e == std::string::npos ? s.size() : e + 1) - p);
+        v.push_back(t);
+    }
+    return v;
+}
+
+static std::string attr_of(const std::string &tag, const char *name)
+{
+    const std::string key = std::string(" ") + name + "=\"";
+    const size_t p = tag.find(key);
+    if (p == std::string::npos) return "<none>";
+    const size_t e = tag.find('"', p + key.size());
+    return tag.substr(p + key.size(), e - p - key.size());
+}
+
+static bool classic_or_unknown(const std::string &url)
+{
+    std::string u = lower(url.substr(0, url.find_first_of("?#")));
+    if (u.empty() || u.compare(0, 5, "data:") == 0) return false;
+    for (const char *bad : {".webp", ".avif", ".svg", ".heic"})
+        if (u.size() >= strlen(bad) && u.compare(u.size() - strlen(bad), strlen(bad), bad) == 0) return false;
+    return !has(lower(url), "fm=webp");
+}
+
+// The invariants every simplified page must satisfy.
+static void check_invariants(const std::string &out)
+{
+    CHECK(pure_ascii(out));
+    CHECK(count(out, "Simplified by SheepStation") == 1);
+    CHECK(count(out, kBannerStart) == 1);
+    CHECK(count(out, "<!--") == 1); // only the marker: comments are dropped
+    CHECK(!has(out, "/>"));
+    static const char *const kGone[] = {"script", "template", "noscript", "header", "nav", "main", "article",
+                                        "section", "aside", "footer", "figure", "figcaption", "hgroup",
+                                        "details", "summary", "mark", "time", "picture", "source", "svg",
+                                        "math", "video", "audio", nullptr};
+    for (const OutTag &t : tags_of(out)) {
+        const std::string n = t.name[0] == '/' ? t.name.substr(1) : t.name;
+        for (const char *const *g = kGone; *g; ++g)
+            if (n == *g) { fprintf(stderr, "  tag left: %s\n", t.text.c_str()); CHECK(n != *g); }
+        CHECK(n.find('-') == std::string::npos); // custom elements unwrapped
+        const std::string lt = lower(t.text);
+        for (const char *a : {" integrity", " crossorigin", " nonce", " loading=", " decoding=", " fetchpriority",
+                              " srcset", " data-src", " onload", " onclick", " onsubmit", " onmouseover"})
+            if (has(lt, a)) { fprintf(stderr, "  attr left: %s\n", t.text.c_str()); CHECK(!has(lt, a)); }
+        if (n == "img" && t.name[0] != '/') {
+            const std::string src = attr_of(t.text, "src");
+            if (!classic_or_unknown(src)) fprintf(stderr, "  bad img: %s\n", t.text.c_str());
+            CHECK(classic_or_unknown(src));
+        }
+        if (n == "link") {
+            for (const char *r : {"preload", "prefetch", "preconnect", "manifest"}) CHECK(!has(lt, r));
+        }
+        if (n == "meta") CHECK(!has(lt, "content-security-policy"));
+    }
+}
+
+static std::string read_file(const std::string &p)
+{
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+// ---------------------------------------------------------------- tests
+
+static void test_charset()
+{
+    g_ctx = "charset";
+    CHECK(html_charset_from_label("UTF-8") == HtmlCharset::utf8);
+    CHECK(html_charset_from_label(" utf8 ") == HtmlCharset::utf8);
+    CHECK(html_charset_from_label("ISO-8859-1") == HtmlCharset::windows1252);
+    CHECK(html_charset_from_label("us-ascii") == HtmlCharset::windows1252);
+    CHECK(html_charset_from_label("latin1") == HtmlCharset::windows1252);
+    CHECK(html_charset_from_label("shift_jis") == HtmlCharset::unsupported);
+    CHECK(html_charset_from_label("utf-16") == HtmlCharset::unsupported);
+
+    bool bom;
+    std::string why;
+    CHECK(html_decode_choice("\xEF\xBB\xBFx", "", bom, why) == HtmlCharset::utf8 && bom);
+    why.clear();
+    CHECK(html_decode_choice("\xFF\xFEx\0", "utf-8", bom, why) == HtmlCharset::unsupported && why == "utf-16-bom");
+    why.clear();
+    CHECK(html_decode_choice("<meta charset=utf-8>\xE9", "windows-1252", bom, why) == HtmlCharset::windows1252);
+    CHECK(html_decode_choice("<meta charset=\"windows-1252\">ok", "", bom, why) == HtmlCharset::windows1252);
+    CHECK(html_decode_choice("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=ISO-8859-1\">", "", bom,
+                             why) == HtmlCharset::windows1252);
+    CHECK(html_decode_choice("<meta charset=utf-16>x", "", bom, why) == HtmlCharset::utf8);
+    CHECK(html_decode_choice("<!-- <meta charset=shift_jis> --><p>x", "", bom, why) == HtmlCharset::utf8);
+    why.clear();
+    CHECK(html_decode_choice("<meta charset=shift_jis>x", "", bom, why) == HtmlCharset::unsupported &&
+          why == "meta-charset");
+    CHECK(html_decode_choice("caf\xC3\xA9", "", bom, why) == HtmlCharset::utf8);       // valid UTF-8: sniffed
+    CHECK(html_decode_choice("caf\xE9", "", bom, why) == HtmlCharset::windows1252);     // invalid: legacy
+    CHECK(html_decode_choice("caf\xEF\xBF\xBD", "", bom, why) == HtmlCharset::utf8);   // a literal U+FFFD is valid
+
+    bool ok;
+    simp("<p>x", "shift_jis", &ok, &why);
+    CHECK(!ok && why == "charset");
+    simp("\xFE\xFF\0<\0p", "", &ok, &why);
+    CHECK(!ok && why == "utf-16-bom");
+    std::string ct;
+    simp("<p>x", "", &ok, &why, "", nullptr, &ct);
+    CHECK(ok && ct == "text/html; charset=iso-8859-1");
+
+    CHECK(nb("<p>caf\xE9", "windows-1252") == "<p>caf&eacute;");
+    CHECK(nb("<p>caf\xE9", "utf-8") == "<p>caf[?]");               // declared UTF-8: invalid -> U+FFFD
+    CHECK(nb("<p>\x93q\x94 \x80 \x96 \x85", "windows-1252") == "<p>\"q\" EUR - ...");
+    CHECK(nb("<p>caf\xC3\xA9 \xC2\xA0", "") == "<p>caf&eacute; &nbsp;");
+    CHECK(nb("\xEF\xBB\xBF<p>hi") == "<p>hi"); // BOM dropped
+    CHECK(nb("\xEF\xBB\xBF<p>caf\xC3\xA9", "windows-1252") == "<p>caf&eacute;"); // the BOM beats the label
+    CHECK(nb("<p>a\xC2\xAD" "b\xC2\x85") == "<p>ab"); // soft hyphen and C1 control dropped
+}
+
+static void test_chars()
+{
+    g_ctx = "chars";
+    CHECK(nb("<p>\xE2\x80\x9Cq\xE2\x80\x9D \xE2\x80\x98s\xE2\x80\x99") == "<p>\"q\" 's'");
+    CHECK(nb("<p>a\xE2\x80\x94" "b\xE2\x80\x93" "c\xE2\x80\xA6") == "<p>a--b-c...");
+    CHECK(nb("<p>\xE2\x80\xA2 x\xE2\x80\x89y\xE2\x80\x8Bz") == "<p>* x yz");
+    CHECK(nb("<p>Dvo\xC5\x99\xC3\xA1k \xC5\x81\xC5\x93") == "<p>Dvor&aacute;k Loe");
+    CHECK(nb("<p>\xE2\x86\x90 \xE2\x86\x92") == "<p>&lt;- -&gt;");
+    // a run of unmappable code points is one [?]; zero-width joiners and
+    // emoji modifiers do not split a run
+    CHECK(nb("<p>\xE7\x95\x91\xE3\x81\xAE \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x8C\xBE \xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD!") ==
+          "<p>[?] [?] [?]!");
+    // references already in the page
+    CHECK(nb("<p>it&rsquo;s &ldquo;x&rdquo; &mdash; &hellip;") == "<p>it's \"x\" -- ...");
+    CHECK(nb("<p>&#8220;y&#8221; &#x2019; &#151; &#128512; &#0;") == "<p>\"y\" ' -- [?] [?]");
+    CHECK(nb("<p>&apos;a&apos;") == "<p>&#39;a&#39;");
+    CHECK(nb("<p>&copy; &eacute; &#233; &#xE9; &#60; &foo;") == "<p>&copy; &eacute; &eacute; &eacute; &#60; &foo;");
+    CHECK(nb("<p>AT&T &amp; a&b=1 &#82 &") == "<p>AT&amp;T &amp; a&amp;b=1 &amp;#82 &amp;");
+    CHECK(nb("<p>cafe&#769;") == "<p>cafe");
+    // attribute values: same encoding, quotes and angle brackets escaped
+    CHECK(nb("<p title='\"\xC3\xA9<\xE2\x80\x99'>x") == "<p title=\"&quot;&eacute;&lt;'\">x");
+    CHECK(nb("<a href=\"/a?b=1&c=2&amp;d=3\">x</a>") == "<a href=\"/a?b=1&amp;c=2&amp;d=3\">x</a>");
+    CHECK(nb(std::string("<p>a\0b", 6)) == "<p>ab"); // NUL dropped in text
+    static const char kNulCsp[] = "<meta http-equiv=\"Content-Se\0curity-Policy\" content=x>";
+    CHECK(nb(std::string(kNulCsp, sizeof kNulCsp - 1)) ==
+          "<meta http-equiv=\"Content-Se[?]curity-Policy\" content=\"x\">"); // U+FFFD in a value
+}
+
+static void test_strip()
+{
+    g_ctx = "strip";
+    CHECK(nb("<p>a<script>x()</script>b") == "<p>ab");
+    CHECK(nb("<p>a<SCRIPT type=module>if (a<b) x()</SCRIPT >b") == "<p>ab");
+    CHECK(nb("<p>a<script>var s='</scripty>'; t='</script-x>';</script>b") == "<p>ab");
+    // escaped and double-escaped script data (WHATWG 13.2.5.20-13.2.5.31)
+    CHECK(nb("<p>a<script><!-- <script> x </script> y --></script>b") == "<p>ab");
+    CHECK(nb("<p>a<script><!-- x </script>b") == "<p>ab"); // escaped: an end tag still ends it
+    CHECK(nb("<p>a<script><!--></script>b") == "<p>ab");
+    CHECK(nb("<p>a<script>never closed") == "<p>a");
+    CHECK(nb("<p>a<template><p>T</p><template>u</template><script>v</script></template>b") == "<p>ab");
+    CHECK(nb("<p>a<noscript><b>n</b></noscript>b") == "<p>a<b>n</b>b");
+    CHECK(nb("<head><link rel=preload href=a><link rel=\"stylesheet\" href=b>"
+             "<link rel=\"Prefetch\" href=c><link rel=\"icon preconnect\" href=d><link rel=modulepreload href=e>"
+             "<link rel=manifest href=f><link rel=dns-prefetch href=g><link rel=preloaded href=h></head>") ==
+          "<head><link rel=\"stylesheet\" href=\"b\"><link rel=\"preloaded\" href=\"h\"></head>");
+    CHECK(nb("<head><meta http-equiv=\"Content-Security-Policy\" content=\"x\">"
+             "<meta http-equiv=content-security-policy-report-only content=y>"
+             "<meta http-equiv=\"refresh\" content=\"5; url=/next\"><meta name=x content=y></head>") ==
+          "<head><meta http-equiv=\"refresh\" content=\"5; url=/next\"><meta name=\"x\" content=\"y\"></head>");
+    CHECK(nb("<p onclick=\"x()\" ONLOAD=y integrity=a crossorigin nonce=n loading=lazy decoding=async "
+             "fetchpriority=high open id=k>x") == "<p open id=\"k\">x");
+    CHECK(nb("<p>a<my-widget x=1>in<b>b</b></my-widget>c") == "<p>ain<b>b</b>c");
+    CHECK(nb("<p>a<!-- c -->b<!---->c<!-->d<!--->e<!-- x --!>f") == "<p>abcdef");
+    CHECK(nb("<p>a<!-- unterminated") == "<p>a");
+    // CDATA outside foreign content is a bogus comment ending at the first '>'
+    CHECK(nb("<p>a<?php x ?>b<![CDATA[c]]>d</ 3>e</>f") == "<p>abdef");
+}
+
+static void test_html5()
+{
+    g_ctx = "html5";
+    CHECK(nb("<header class=h><nav>n</nav></header><main><article><section>s</section><aside>a</aside>"
+             "</article></main><footer>f</footer>") ==
+          "<div class=\"h\"><div>n</div></div><div><div><div>s</div><div>a</div></div></div><div>f</div>");
+    CHECK(nb("<figure><figcaption>c</figcaption></figure><hgroup>h</hgroup><dialog>d</dialog><search>q</search>") ==
+          "<div><div>c</div></div><div>h</div><div>d</div><div>q</div>");
+    CHECK(nb("<details open><summary>S</summary>body</details>") == "<div open><div><b>S</b></div>body</div>");
+    CHECK(nb("<p><mark>m</mark> <time datetime=x>t</time> <data value=1>d</data>") ==
+          "<p><b>m</b> <span datetime=\"x\">t</span> <span value=\"1\">d</span>");
+    CHECK(nb("<p>a<br/>b<br />c<hr/><img src=a.png/>") == "<p>a<br>b<br>c<hr><img src=\"a.png/\">");
+    CHECK(nb("<!DOCTYPE html><p>x") ==
+          "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\"><p>x");
+}
+
+static void test_images()
+{
+    g_ctx = "images";
+    CHECK(html_image_rank("/a/b.JPG") == 2);
+    CHECK(html_image_rank("/a/b.png?x=1") == 2);
+    CHECK(html_image_rank("/a/b.gif#f") == 2);
+    CHECK(html_image_rank("/a/b.webp") == 0);
+    CHECK(html_image_rank("/a/b.svg") == 0);
+    CHECK(html_image_rank("/a/b.avif") == 0);
+    CHECK(html_image_rank("data:image/png;base64,AAAA") == 0);
+    CHECK(html_image_rank("/img?id=1&fm=webp") == 0);
+    CHECK(html_image_rank("/img?id=1&format=jpg") == 2);
+    CHECK(html_image_rank("/img/1234") == 1);
+    CHECK(html_image_rank("/v1.2/photo") == 1);
+    CHECK(html_image_rank("") == 0);
+
+    int r = -1;
+    CHECK(html_pick_srcset("a-320.jpg 320w, a-640.jpg 640w, a-1280.jpg 1280w", 800, &r) == "a-640.jpg" && r == 2);
+    CHECK(html_pick_srcset("a-1200.jpg 1200w, a-2400.jpg 2400w", 800) == "a-1200.jpg");
+    CHECK(html_pick_srcset("a.jpg 1x, a2.jpg 2x", 800) == "a.jpg");
+    CHECK(html_pick_srcset("a2.jpg 2x, a15.jpg 1.5x", 800) == "a15.jpg");
+    CHECK(html_pick_srcset("a.webp 400w, b.avif 800w", 800, &r).empty() && r == 0);
+    CHECK(html_pick_srcset("a.webp 400w, b 500w, c.png 900w", 800) == "c.png"); // classic beats unknown
+    CHECK(html_pick_srcset("x.jpg", 800) == "x.jpg");
+    CHECK(html_pick_srcset("x.jpg, y.png 2x", 800) == "x.jpg");
+    CHECK(html_pick_srcset("x.jpg,y.png 2x", 800) == "x.jpg,y.png"); // WHATWG: one URL (no comma at its end)
+    CHECK(html_image_rank("https://w.example/api/rest_v1/media/math/render/svg/3f1e") == 0);
+    CHECK(html_pick_srcset("", 800).empty());
+
+    CHECK(nb("<img src=a.jpg alt=A width=10>") == "<img src=\"a.jpg\" alt=\"A\" width=\"10\">");
+    CHECK(nb("<img src=a-200.jpg srcset=\"a-400.jpg 400w, a-800.jpg 800w, a-2000.jpg 2000w\" sizes=100vw alt=A>") ==
+          "<img src=\"a-800.jpg\" alt=\"A\">");
+    CHECK(nb("<img src=\"data:image/gif;base64,R0\" data-src=\"/lazy.jpg\" alt=L>") ==
+          "<img src=\"/lazy.jpg\" alt=\"L\">");
+    CHECK(nb("<img src=\"\" data-lazy-src=\"/l2.png\">") == "<img src=\"/l2.png\">");
+    CHECK(nb("<img data-original=\"/l3.gif\">") == "<img src=\"/l3.gif\">");
+    CHECK(nb("<img src=\"/real.jpg\" data-src=\"/lazy.jpg\">") == "<img src=\"/real.jpg\">");
+    CHECK(nb("<img src=\"data:x\" data-srcset=\"/g-300.png 300w, /g-900.png 900w\" alt=G>") ==
+          "<img src=\"/g-300.png\" alt=\"G\">");
+    CHECK(nb("<p><img src=logo.svg alt=\"Our <logo>\">!") == "<p>Our &lt;logo&gt;!");
+    CHECK(nb("<p><img src=x.webp alt=\"\">!") == "<p>!");
+    CHECK(nb("<p><img src=x.webp>!") == "<p>!");
+    CHECK(nb("<img src=x.JPG srcset=\"x2.webp 2x\">") == "<img src=\"x.JPG\">");
+    // picture: the first source offering a classic format wins
+    CHECK(nb("<picture><source type=image/avif srcset=a.avif><source type=image/webp srcset=a.webp>"
+             "<source srcset=\"a-480.jpg 480w, a-760.jpg 760w, a-1600.jpg 1600w\"><img src=a-320.jpg alt=P></picture>") ==
+          "<img src=\"a-760.jpg\" alt=\"P\">");
+    CHECK(nb("<picture><source type=image/webp srcset=\"b.webp\"><source type=\"image/jpeg\" srcset=\"/cdn/b?id=1\">"
+             "<img src=b.webp alt=B></picture>") == "<img src=\"/cdn/b?id=1\" alt=\"B\">");
+    CHECK(nb("<picture><source srcset=c.webp><img src=c.jpg alt=C></picture>") == "<img src=\"c.jpg\" alt=\"C\">");
+    // a source of unknown URL format counts only when its type says classic
+    CHECK(nb("<picture><source type=image/webp srcset=\"/cdn/w?id=1\"><img src=c.jpg></picture>") ==
+          "<img src=\"c.jpg\">");
+    CHECK(nb("<picture><source srcset=\"/cdn/u?id=2\"><img src=d.jpg></picture>") == "<img src=\"d.jpg\">");
+    CHECK(nb("<picture><source srcset=d.webp><img src=d.webp alt=D></picture>") == "D");
+    CHECK(nb("<p><source srcset=e.jpg><img src=f.jpg>") == "<p><img src=\"f.jpg\">"); // stray source dropped
+    // video/audio -> a link to the first source; fallback content dropped
+    CHECK(nb("<video poster=p.jpg><source src=\"/v.mp4\"><source src=v.webm>no video</video>") ==
+          "<a href=\"/v.mp4\">[Video]</a>");
+    CHECK(nb("<audio src=\"/a.mp3\" controls>fallback</audio>") == "<a href=\"/a.mp3\">[Audio]</a>");
+    CHECK(nb("<video>nothing</video>x") == "x");
+    CHECK(nb("<p>a<video src=v.mp4>never closed") == "<p>a<a href=\"v.mp4\">[Video]</a>");
+}
+
+static void test_svg()
+{
+    g_ctx = "svg";
+    CHECK(nb("<a><svg><title>Home</title><path d=x /></svg></a>") == "<a>Home</a>");
+    CHECK(nb("<a><svg aria-label=\"Search\"><path/></svg></a>") == "<a>Search</a>");
+    CHECK(nb("<a><svg aria-label=\"L\"><title>T</title></svg></a>") == "<a>T</a>");
+    CHECK(nb("<a><svg aria-hidden=true><rect/></svg>Menu</a>") == "<a>Menu</a>");
+    CHECK(nb("<p><svg><style>p{}</style><script>a</script><text>T</text><![CDATA[ </svg> ]]></svg>x") == "<p>x");
+    CHECK(nb("<p><svg><foreignObject><div>D</div></foreignObject></svg>x") == "<p>x");
+    CHECK(nb("<p><svg><title>O</title><svg><title>I</title></svg></svg>x") == "<p>Ox");
+    CHECK(nb("<p><svg/>x") == "<p>x");
+    CHECK(nb("<p>u<svg><path/><p>breakout") == "<p>u<p>breakout");
+    CHECK(nb("<p>u<svg><font color=red>f</font>") == "<p>u<font color=\"red\">f</font>");
+    CHECK(nb("<p>u<svg><font>f</font></svg>x") == "<p>ux");
+    CHECK(nb("<p><math><mi>x</mi></math>y") == "<p>y");
+    CHECK(nb("<p><svg><title>A &amp; B &lt;</title></svg>") == "<p>A &amp; B &lt;");
+}
+
+static void test_raw_text()
+{
+    g_ctx = "rawtext";
+    // RCDATA: content kept, '<' and '>' written as references (decoded there)
+    CHECK(nb("<title>a <b> \xC3\xA9</title>") == "<title>a &lt;b&gt; &eacute;</title>");
+    CHECK(nb("<textarea>x</div><script>y</script>\n  z</textarea>") ==
+          "<textarea>x&lt;/div&gt;&lt;script&gt;y&lt;/script&gt;\n  z</textarea>");
+    CHECK(nb("<pre>  a\n\tb &lt; \xE2\x80\x94</pre>") == "<pre>  a\n\tb &lt; --</pre>");
+    CHECK(nb("<xmp><b>&amp;</b></xmp>") == "<xmp><b>&amp;</b></xmp>");
+    // <style> keeps its CSS but escapes non-ASCII as CSS escapes, not entities
+    CHECK(nb("<style>.a::after{content:\"\xE2\x86\x92\"}</style>") == "<style>.a::after{content:\"\\002192\"}</style>");
+    CHECK(nb("<style>.a::after{content:\"\x93\"}</style>", "windows-1252") ==
+          "<style>.a::after{content:\"\\00201C\"}</style>");
+    CHECK(nb("<style>p{color:red}</style>") == "<style>p{color:red}</style>");
+    CHECK(nb("<style>p{}</styles></style>x") == "<style>p{}</styles></style>x");
+    CHECK(nb("<p>a<plaintext><b>\xC3\xA9") == "<p>a<plaintext><b>&eacute;");
+    // unterminated at EOF: closed, so the banner written after it stays outside
+    const std::string open_title = simp("<title>abc");
+    CHECK(open_title.compare(0, 18, "<title>abc</title>") == 0 && has(open_title, kBannerStart));
+    CHECK(nb("<p>x<textarea>t") == "<p>x<textarea>t</textarea>");
+    CHECK(nb("<p>x<style>p{}") == "<p>x<style>p{}</style>");
+}
+
+static void test_banner()
+{
+    g_ctx = "banner";
+    const std::string b = simp("<html><body class=x><p>hi</p></body></html>", "", nullptr, nullptr,
+                               "http://example.org/a?b=1&c=\"2\" \xC3\xA9");
+    CHECK(b.find("<body class=\"x\">" + std::string(kBannerStart)) != std::string::npos);
+    CHECK(has(b, "Simplified by SheepStation &middot; <a href=\"http://example.org/a?b=1&amp;c=&quot;2&quot;%20%C3%A9\">"
+                 "View original</a>"));
+    CHECK(has(b, "<table width=\"100%\""));
+    CHECK(count(b, "Simplified by SheepStation") == 1);
+    const std::string nolink = simp("<body><p>hi");
+    CHECK(has(nolink, "Simplified by SheepStation</font>"));
+    CHECK(!has(nolink, "View original"));
+    // no <body>: before the first body content, after head-only content
+    const std::string nobody = simp("<html><head><title>t</title><meta name=a content=b></head><p>x");
+    CHECK(nobody.find(kBannerStart) == nobody.find("<p>x") - (nobody.find("<p>x") - nobody.find(kBannerStart)));
+    CHECK(nobody.find(kBannerStart) > nobody.find("</head>"));
+    CHECK(nobody.find(kBannerStart) < nobody.find("<p>x"));
+    const std::string textfirst = simp("<title>t</title>hello");
+    CHECK(textfirst.find(kBannerStart) > textfirst.find("</title>"));
+    CHECK(textfirst.find(kBannerStart) < textfirst.find("hello"));
+    const std::string empty = simp("");
+    CHECK(empty.find(kBannerStart) == 0);
+    // a frameset page has nowhere to show it
+    CHECK(!has(simp("<html><frameset cols=\"50%,50%\"><frame src=a></frameset></html>"), "Simplified by"));
+    // a page that already has the marker: no second banner
+    const std::string once = simp("<body><p>x", "", nullptr, nullptr, "http://o/");
+    CHECK(count(simp(once, "iso-8859-1", nullptr, nullptr, "http://o/"), "Simplified by") == 1);
+    // only the first <body> gets it
+    CHECK(count(simp("<body><body><p>x"), "Simplified by") == 1);
+}
+
+static void test_caps()
+{
+    g_ctx = "caps";
+    bool ok;
+    std::string why;
+    simp(std::string(kHtmlBodyMax + 1, 'a'), "", &ok, &why);
+    CHECK(!ok && why == "too-large");
+    simp(std::string(kHtmlBodyMax - 4096, 'a'), "", &ok, &why); // room left for the banner
+    CHECK(ok);
+    // 8x growth: 0xE9 -> "&eacute;"
+    simp(std::string(kHtmlOutMax / 8 + 1024, '\xE9'), "windows-1252", &ok, &why);
+    CHECK(!ok && why == "output-too-large");
+    simp(std::string(kHtmlOutMax / 8 - 1024, '\xE9'), "windows-1252", &ok, &why);
+    CHECK(ok);
+    // counted nesting
+    std::string t;
+    for (int k = 0; k < kHtmlNestMax; ++k) t += "<template>";
+    simp(t, "", &ok, &why);
+    CHECK(ok);
+    simp(t + "<template>", "", &ok, &why);
+    CHECK(!ok && why == "nesting");
+    std::string v;
+    for (int k = 0; k <= kHtmlNestMax; ++k) v += "<svg>";
+    simp(v, "", &ok, &why);
+    CHECK(!ok && why == "nesting");
+    std::string m;
+    for (int k = 0; k <= kHtmlNestMax; ++k) m += "<video>";
+    simp(m, "", &ok, &why);
+    CHECK(!ok && why == "nesting");
+    // ordinary nesting is not tracked at all
+    std::string d;
+    for (int k = 0; k < 100000; ++k) d += "<div>";
+    const std::string od = simp(d, "", &ok, &why);
+    CHECK(ok && count(od, "<div>") == 100000);
+}
+
+static void test_malformed()
+{
+    g_ctx = "malformed";
+    CHECK(nb("<p>1 < 2 and a > b <") == "<p>1 &lt; 2 and a > b &lt;");
+    CHECK(nb("<p>x</") == "<p>x&lt;/");
+    CHECK(nb("<p>x<a href=\"never") == "<p>x");             // EOF in a tag: discarded
+    CHECK(nb("<p>x<a href=y") == "<p>x");
+    CHECK(nb("<a href=a href=b HREF=c>x</a>") == "<a href=\"a\">x</a>"); // duplicates: first wins
+    CHECK(nb("<p =odd x\"y=1 a<b=2 c=d<e>x") == "<p c=\"d&lt;e\">x");    // unusable attribute names dropped
+    // '<' before a non-ASCII letter is text; "</" before one opens a bogus comment
+    CHECK(nb("<p>a<\xC3\x9C>b</\xC3\x9C>c") == "<p>a&lt;&Uuml;>bc");
+    CHECK(nb("<p>a<x\xC3\xA9-y>b</x\xC3\xA9-y>c<x\xC3\xA9>d") == "<p>abcd"); // unusable tag names unwrap
+    CHECK(nb("<P CLASS=Up>x</P>") == "<p class=\"Up\">x</p>");
+    CHECK(nb("<p/x=1>y") == "<p x=\"1\">y");
+    CHECK(nb("<p a = \"1\" b= '2' c =3>y") == "<p a=\"1\" b=\"2\" c=\"3\">y");
+    std::string huge = "<p title=\"" + std::string(1u << 20, 'h') + "\">big</p>";
+    CHECK(nb(huge) == huge);
+    std::string withnul("<p>a\0<b>\0b</b>\0", 15);
+    CHECK(nb(withnul) == "<p>a<b>b</b>");
+}
+
+// ---- fixtures
+
+struct Fixture {
+    const char *file;
+    const char *label;                     // Content-Type charset ("" = none)
+    std::vector<const char *> present;     // text that must survive (ASCII)
+    std::vector<const char *> absent;      // text that must be gone
+};
+
+static void test_fixtures(const std::string &dir)
+{
+    const std::vector<Fixture> fx = {
+        {"js-app-shell.html", "",
+         {"<title>Lantern Tasks</title>", "This app needs JavaScript", "<a href=\"/lists/groceries\">Groceries (12 open)</a>",
+          "Loading your lists", "<link rel=\"stylesheet\" href=\"/assets/app-91c2.css\">", "<link rel=\"icon\"",
+          "Footer: version 4.2", "<body><!-- sheepstation-simplified -->", "<html lang=\"en\" class=\"no-js\">"},
+         {"TEMPLATE-ROW", "nested", "bad()", "__BOOT__", "start()", "schema.org", "app-root", "lt-spinner",
+          "modulepreload", "r4nd0m"}},
+        {"news-article.html", "utf-8",
+         {"<meta http-equiv=\"refresh\" content=\"900\">", "<img src=\"/img/ferry-760.jpg\" alt=\"The morning ferry",
+          "width=\"760\" height=\"428\">", "<div>The 07:15 sailing", "five to two on Tuesday evening",
+          "<img src=\"/img/icons/clock.png\" class=\"inline-icon\" alt=\"clock\">", "<img src=\"/img/pier-map.gif\"",
+          "<img src=\"/img/committee.jpeg\"", "<img src=\"/img/chart-800.png\" alt=\"Bar chart of responses\">",
+          "<a href=\"/media/vote-highlights.mp4\">[Video]</a>", "<a href=\"/media/interview.mp3\">[Audio]</a>",
+          "<span datetime=\"2026-11-03T09:00:00Z\">3 November 2026</span>", "&copy; 2026", "Ada Pennick &middot;",
+          "<div class=\"site-header\">", "<div aria-label=\"Sections\">"},
+         {"avif", "webp", "Content-Security-Policy", "does not support the video", "interview with the harbour",
+          "dataLayer", "track.example", "ads.example", "data:image"}},
+        {"blog-utf8.html", "",
+         {"<title>Notes from the allotment -- week 41</title>", "\"We'll get the beans in before the frost,\" said Maren...",
+          "caf&eacute;: soup EUR3.50, bread &pound;1.20, a cr&ecirc;pe &yen;400 (don't ask)",
+          "Dvor&aacute;k, Jan&aacute;cek and Lukasz's favourite, G&oacute;recki", "Decomposed accent test: cafe and",
+          "Emoji corner: [?] sprouted, [?] approved, [?] the gardener, [?] weather.",
+          "A phrase in Japanese: [?] (vegetables", "it's \"fine\" -- really... \"yes\" ' -- &#39;quoted&#39; &copy; &eacute; "
+                                                   "&unknownentity; [?] AT&amp;T &amp; co.",
+          "a&nbsp;b, thin space here,  narrow no-break here, zerowidthjoins.",
+          "* one * two &middot; three - range 3-5 -- aside &frac12; &frac14; &frac34; (TM) &lt;- -&gt; &lt;= &gt;=",
+          "<b>runner beans</b>", "<div open><div><b>Watering schedule</b></div>",
+          "<pre class=\"code\">if (x &lt; 10) {\n    plant(\"leek\");   // spacing kept\n}\n</pre>",
+          "Plant garlic -- before December\nsecond line</textarea>",
+          "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">"},
+         {"charset=\"utf-8\"", "&rsquo;", "&mdash;", "&#8220;", "&apos;"}},
+        {"landing-flexgrid.html", "",
+         {".hero { display: flex; gap: 2rem;", "content: \"\\002192\";", "\"\\0030D2\\0030E9", "Notes that sync everywhere",
+          "style=\"background: linear-gradient(90deg, #fff, #eef)\"", "Screenshot of the Quillwork editor",
+          "<h3>Offline first</h3>", "Lock icon<h3>Encrypted</h3>", "New<h3>Shared folders</h3>",
+          "<div class=\"pricing\" hidden>", "<a class=\"cta\" href=\"/signup\">Start free</a>"},
+         {"hero.webp", "qw-badge", "import(", "prefetch", "M12 2L2"}},
+        {"wiki-article.html", "",
+         {"<b>Brindlemoor Lighthouse</b> is a disused lighthouse",
+          "src=\"//upload.example.org/thumb/a/ab/Brindlemoor_light.jpg/250px-Brindlemoor_light.jpg\"",
+          "src=\"//upload.example.org/thumb/f/f0/Flag_of_Westhaven.svg/23px-Flag_of_Westhaven.svg.png\"",
+          "18 nmi (range diagram)", "51&deg;12'N 4&deg;08'W", "24&nbsp;m (79&nbsp;ft)",
+          "<a href=\"#cite_note-survey-1\"><span class=\"cite-bracket\">&#91;</span>1",
+          "<ol class=\"references\">", "<cite class=\"citation book cs1\">", "&quot;Causeways and keepers&quot;",
+          "<b>12</b> (3): 7-19.", "<h2 id=\"mw-toc-heading\">Contents</h2>", "<span class=\"toctext\">Optics</span>",
+          "Lighthouses of Westhaven", "<a href=\"/wiki/Saltmarsh_Light\">Saltmarsh</a>",
+          "{\\displaystyle f=700\\,{\\text{mm}}}</span>, with a flash",
+          "href=\"/w/index.php?title=Brindlemoor_Lighthouse&amp;action=edit&amp;section=1\"",
+          "<div class=\"vector-header mw-header\">", "<div id=\"content\" class=\"mw-body\" role=\"main\">",
+          "<div id=\"footer\" class=\"mw-footer\" role=\"contentinfo\">", "<meta property=\"mw:PageProp/toc\">"},
+         {"RLQ", "RLCONF", "Range_diagram.svg", "<mi>", "application/x-tex", "375px-", "mw:File/Frameless\" decoding"}},
+        {"gallery-webp.html", "",
+         {"<img src=\"/g/anemone.jpg\" alt=\"Green anemone\">", "<img src=\"/g/crab-700.jpg\" alt=\"Shore crab\">",
+          "Kelp forest<div>Kelp (only WebP", "<div>Ochre starfish</div>", "<div>Tidepool Society logo</div>",
+          "<div></div>", "<img src=\"/g/urchin-640.jpg\" alt=\"Purple urchin\">",
+          "<img src=\"/g/wide-1200.jpg\" alt=\"Panorama of the bay\">",
+          "<img src=\"/g/goby-300.png\" alt=\"Rock goby\" class=\"lazyload\">", "<div>Blenny (CDN WebP)</div>",
+          "<img src=\"/cdn/image?id=89&amp;w=600\" alt=\"Prawn (CDN, unknown format)\">",
+          "<img src=\"/g/shrimp.JPG\" alt=\"Cleaner shrimp\">", "All photographs taken"},
+         {".webp", ".avif", ".svg", "data:"}},
+        {"inline-svg.html", "",
+         {"<a href=\"/home\">Home</a>", "<a href=\"/search\">Search</a>", "<a href=\"/menu\">Menu</a>",
+          "<li>After CDATA icon</li>", "<li>After foreignObject</li>", "<li>Outer nested</li>",
+          "<li>Self-closing svg</li>", "<p>Unclosed icon: <p>Breakout paragraph survives.</p>",
+          "<p>Math:  end of math.</p>"},
+         {"SVG-TEXT-HIDDEN", "FOREIGN-DIV-HIDDEN", "in svg", "fake", "Inner", "A description", "fill: red", "M0 8"}},
+        {"forms-cp1252.html", "",
+         {"<title>Parish newsletter sign-up</title>", "<p>\"Join the list\" - it is free -- and we post twice a month...</p>",
+          "<form action=\"/subscribe\" method=\"post\" novalidate>", "<legend>Your details</legend>",
+          "<input type=\"text\" id=\"n\" name=\"name\" value=\"Ren&eacute; Dupont\" required autocomplete=\"name\" "
+          "placeholder=\"Full name\"><br>",
+          "<input type=\"email\" id=\"e\" name=\"email\" placeholder=\"you@example.org\" required><br>",
+          "<input type=\"search\" name=\"q\" value=\"caf&eacute; &quot;opening&quot;\">",
+          "<option value=\"b\" selected>B&ocirc;rdeaux-on-Sea</option>",
+          "<textarea name=\"msg\" rows=\"4\" cols=\"40\">Notes - keep this &lt;b&gt;literal&lt;/b&gt;\nsecond line</textarea>",
+          "<input type=\"checkbox\" name=\"ok\" checked> I agree", "<button type=\"submit\">Subscribe</button>",
+          "<input type=\"submit\" value=\"Send &reg;\">", "Price: &pound;5 per year.",
+          "<body bgcolor=\"#FFFFFF\"><!-- sheepstation-simplified -->",
+          "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">"},
+         {"windows-1252", "check(this)", "track()", "init()"}},
+        {"hostile.html", "",
+         {"<title>Hostile &lt;b&gt;title&lt;/b&gt; text</title>", "<p>AFTER-SCRIPTS", "unclosed spans <b>bold <i>italic",
+          "<p>Lone &lt; less-than and 1 &lt; 2 and a > b.", "Empty end tag  and bogus  and  and  processing.",
+          "<a href=\"unquoted&quot;quote\" title=\"single &quot;dq&quot;\">link</a>",
+          "<div title=\"a&lt;b\">attrs</div>", "Comments:      after comments.", "CDATA in HTML:  after cdata.",
+          "Template with script:  after template.", "<textarea>&lt;/div&gt;&lt;script&gt;not-a-script&lt;/script&gt;</textarea>",
+          "Non-ASCII tag name: &lt;&Uuml;>umlaut and custom.", "<xmp><b>xmp keeps tags</b></xmp>",
+          "<p>Unterminated attribute at the end: "},
+         {"inner()", "still script", "also script", "SCRIPT-not-end", "evil()", "TPL-HIDDEN", "never-closed", "x()",
+          "<?php"}},
+    };
+    for (const Fixture &f : fx) {
+        g_ctx = f.file;
+        const std::string body = read_file(dir + "/" + f.file);
+        CHECK(!body.empty());
+        CHECK(body.size() <= 50 * 1024);
+        bool ok = false;
+        std::string why;
+        SimplifyStats st;
+        const std::string out = simp(body, f.label, &ok, &why, "http://10.0.2.2/orig?u=1", &st);
+        CHECK(ok);
+        if (!ok) { fprintf(stderr, "  why=%s\n", why.c_str()); continue; }
+        check_invariants(out);
+        for (const char *p : f.present)
+            if (!has(out, p)) { fprintf(stderr, "  missing: %s\n", p); CHECK(has(out, p)); }
+        for (const char *a : f.absent)
+            if (has(out, a)) { fprintf(stderr, "  present: %s\n", a); CHECK(!has(out, a)); }
+        // idempotence: the output (ASCII, labelled iso-8859-1) simplifies to itself
+        std::string why2;
+        bool ok2 = false;
+        const std::string again = simp(out, "iso-8859-1", &ok2, &why2, "http://10.0.2.2/orig?u=1");
+        CHECK(ok2 && again == out);
+        if (getenv("SHEEPSSL_HTML_DUMP")) fprintf(stderr, "==== %s\n%s\n", f.file, out.c_str());
+    }
+}
+
+// Truncations and byte mutations of every fixture: never a crash, never past
+// the output cap, always ASCII, and stable under a second pass.
+static void test_fuzz(const std::string &dir)
+{
+    g_ctx = "fuzz";
+    static const char *const kFiles[] = {"js-app-shell.html", "news-article.html", "blog-utf8.html",
+                                         "landing-flexgrid.html", "wiki-article.html", "gallery-webp.html",
+                                         "inline-svg.html", "forms-cp1252.html", "hostile.html", nullptr};
+    static const char kBytes[] = "<>/!-\"'=&;#x \n\0\x80\xC3\xE2\xF0\xFF[]?a";
+    uint32_t seed = 0x5EED47u;
+    auto rnd = [&seed]() { seed = seed * 1103515245u + 12345u; return (seed >> 8) & 0xFFFFFF; };
+    size_t runs = 0, simplified = 0, unstable = 0;
+    for (const char *const *f = kFiles; *f; ++f) {
+        const std::string body = read_file(dir + "/" + *f);
+        std::vector<std::string> inputs;
+        const size_t step = body.size() / 150 + 1;
+        for (size_t cut = 0; cut <= body.size(); cut += step) inputs.push_back(body.substr(0, cut));
+        for (int k = 0; k < 200; ++k) {
+            std::string m = body;
+            const int edits = 1 + int(rnd() % 6);
+            for (int e = 0; e < edits && !m.empty(); ++e) {
+                const size_t at = rnd() % m.size();
+                switch (rnd() % 4) {
+                case 0: m[at] = kBytes[rnd() % (sizeof kBytes - 1)]; break;
+                case 1: m.insert(at, 1, kBytes[rnd() % (sizeof kBytes - 1)]); break;
+                case 2: m.erase(at, 1 + rnd() % 16); break;
+                default: m.insert(at, m.substr(rnd() % m.size(), rnd() % 64)); break;
+                }
+            }
+            inputs.push_back(m);
+        }
+        for (const std::string &in : inputs) {
+            ++runs;
+            SimplifyOptions o;
+            o.original_url = "http://o/";
+            std::string out, ct, why;
+            if (!simplify_html(in, "", o, out, ct, why)) continue;
+            ++simplified;
+            CHECK(out.size() <= kHtmlOutMax);
+            CHECK(pure_ascii(out));
+            CHECK(count(out, "Simplified by SheepStation") <= 1);
+            std::string out2, why2;
+            const bool stable = simplify_html(out, "iso-8859-1", o, out2, ct, why2) && out2 == out;
+            if (!stable) ++unstable;
+            if (!stable || !pure_ascii(out)) {
+                fprintf(stderr, "  fuzz failure on a mutant of %s\n", *f);
+                // SHEEPSSL_HTML_FUZZ_DUMP=path keeps the last failing input for debugging.
+                if (const char *dump = getenv("SHEEPSSL_HTML_FUZZ_DUMP")) {
+                    if (FILE *df = fopen(dump, "wb")) {
+                        fwrite(in.data(), 1, in.size(), df);
+                        fclose(df);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(unstable == 0);
+    CHECK(simplified > runs / 2); // the loop really exercised the simplifier
+    printf("sheepssl_html_test: fuzz %zu inputs, %zu simplified, %zu unstable\n", runs, simplified, unstable);
+}
+
+int main(int argc, char **argv)
+{
+    const std::string dir = argc > 1 ? argv[1] : "fixtures/html";
+    test_charset();
+    test_chars();
+    test_strip();
+    test_html5();
+    test_images();
+    test_svg();
+    test_raw_text();
+    test_banner();
+    test_caps();
+    test_malformed();
+    test_fixtures(dir);
+    test_fuzz(dir);
+    if (g_fail) {
+        fprintf(stderr, "sheepssl_html_test: %d check(s) failed\n", g_fail);
+        return 1;
+    }
+    printf("sheepssl_html_test: PASS\n");
+    return 0;
+}

@@ -20,6 +20,7 @@ controls and log lines are in
 | `sheepssl_runtime.h` | Lifecycle calls made by `ether_unix.cpp`. |
 | `sheepssl_pki.*` | Local CA and leaf issuance (SHA-1/RSA-2048, PrintableString/T61String names, a CN shell expression, one shared leaf key). |
 | `sheepssl_css.*` | The [#3756](https://github.com/khawkins98/NewSheep/issues/3756) workaround: escapes non-ASCII in bridged `text/css` responses as CSS escapes, following each response's framing (pure, unit-tested with `sheepssl_css_test.cpp`). |
+| `sheepssl_html.*` | The [#47](https://github.com/khawkins98/SheepStation/issues/47) HTML simplifier, **not yet wired into the bridge**: a pure function that rewrites one HTML document for Navigator 4.77 and IE 5 (unit-tested with `sheepssl_html_test.cpp` and `fixtures/html/`). |
 | `sheepssl_dnsmap.*` | A bounded map from destination address to the names recently resolved to it, fed from slirp's DNS replies. |
 | `sheepssl_gnutls.h` | The only way the bridge includes GnuTLS, with a `static_assert` that the headers are the pinned release. |
 | `sheepssl_upstream.*` | Network.framework client with a system-trust verify block, backpressure and abort. |
@@ -105,6 +106,19 @@ non-ASCII character of an HTTPS `text/css` response as a CSS escape (`\0030D2`),
 same to a CSS parser, and drops `Accept-Encoding` from `.css` requests so the sheet arrives
 uncompressed. Other content types and plain HTTP are untouched. `NS_SHEEPSSL_CSS_ESCAPE=0` turns
 it off; bounds and log lines are in DIAGNOSTICS.md.
+
+**HTML simplifier (not yet wired).** `sheepssl_html.cpp` holds the first piece of
+[#47](https://github.com/khawkins98/SheepStation/issues/47): `simplify_html()` turns a modern page into
+markup a 2001 browser can render. It removes scripts and templates, keeps `<noscript>` content,
+turns HTML5 sectioning tags into `div`/`span`, picks one JPEG/PNG/GIF from `<picture>`/`srcset`
+and lazy-load attributes, and replaces inline SVG and `<video>` with text or a link. The output is
+pure ASCII: Latin-1 becomes named entities and typographic punctuation becomes ASCII. It also adds
+a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in an unsupported charset or
+nested beyond the tokenizer's counters is left for the caller to relay unchanged. Nothing calls it
+yet: bridge wiring, the Off/Simplified setting and the "View original" mechanism are later slices.
+The rules and their deliberate bounds are listed in `sheepssl_html.h`. The fixtures under
+`fixtures/html/` are synthetic: their text was written for this repository, and the
+Wikipedia-shaped one copies only the markup structure.
 
 **Prefs.** `sheepssl` is `on`, `off` or `auto` (`true`/`false` also work). Unset means `auto`:
 the build's product default, `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`, which is `1` (on by
