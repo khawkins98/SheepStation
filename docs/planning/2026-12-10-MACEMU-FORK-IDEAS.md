@@ -73,15 +73,15 @@ Credit goes in the code comment where a technique is used, not only in the PR (s
 | [2.3](#23-nat-policy-lan-https-and-host-loopback) | NAT policy: keep LAN HTTPS out of SheepSSL; make host-loopback access deliberate | P2 | Benjamin Herrenschmidt (Snow) | Always on (VERIFIED) |
 | [3.1](#31-keep-the-guest-audio-clock-running-without-a-host-device) | Keep the guest audio clock running with no host device ("silent sink") | P2 | carbjo; DingusPPC; Snow | Returns early (VERIFIED); stall SUSPECTED |
 | [3.2](#32-working-applesoundinput) | Working `.AppleSoundInput` (microphone) | P2 | cat7 | Stub |
-| [4.1](#41-clamp-2-gib-host-files) | Clamp host files larger than 2 GiB | P2 | Photosounder; asvitkine | Missing |
+| [4.1](#41-clamp-2-gib-host-files) | Clamp host files larger than 2 GiB | P2 | Photosounder; asvitkine | Missing. A size-only clamp was dropped from [PR #48](https://github.com/khawkins98/SheepStation/pull/48); a safe version is still to do |
 | [4.2](#42-unique-mac-names-and-folder-scale-lookups) | Unique Mac names and folder-scale lookups | P2 | Benjamin Herrenschmidt (Snow) | Missing |
 | [5.1](#51-interpreter-blocks-should-end-at-isync) | Interpreter decode blocks should end at `isync` | P2 | Mihai Parparita | JIT fine; interpreter open |
-| [5.2](#52-rotlrotr-shift-by-32-ub) | `rotl`/`rotr` shift-by-32 undefined behaviour | P2 | Photosounder | Present (VERIFIED) |
+| [5.2](#52-rotlrotr-shift-by-32-ub) | `rotl`/`rotr` shift-by-32 undefined behaviour | done | Photosounder | **Fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)** (ported) |
 | [6.2](#62-cap-idle-sleep-while-a-3d-client-owns-the-screen) | Cap idle sleep while a 3D client owns the screen | P2 | Sierra Burkhart | Missing |
-| [7.1](#71-trackpad-scroll-accumulation) | Accumulate trackpad scroll deltas | P2 | carbjo | Gap (VERIFIED) |
-| [7.2](#72-sdl3-init-failure-is-undetectable) | SDL3 init failure cannot be detected; no renderer fallback | P2 | asvitkine | Bug present (VERIFIED) |
+| [7.1](#71-trackpad-scroll-accumulation) | Accumulate trackpad scroll deltas | P2 | carbjo | **Fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)** |
+| [7.2](#72-sdl3-init-failure-is-undetectable) | SDL3 init failure cannot be detected; no renderer fallback | P2 | asvitkine | **Fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)** |
 | [7.3](#73-app-nap) | App Nap opt-out | P2, measure first | Bill Cavalieri | No reference |
-| [7.4](#74-serial-parity-set-in-the-wrong-flag-field) | Serial parity set in `c_oflag` | P2 | nerdistmonk | Bug present (VERIFIED) |
+| [7.4](#74-serial-parity-set-in-the-wrong-flag-field) | Serial parity set in `c_oflag` | P2 | nerdistmonk | **Fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)** |
 | [8.1](#81-fuzz-harnesses) | Fuzz harnesses (slirp, ROM decode, prefs, printer) | P2 | SavantEnvs | Missing |
 | [8.2](#82-resource-load-trace) | Resource-load trace | P2 | MetalSnake; Mihai Parparita | Missing |
 | [8.3](#83-mcp-adapter-and-guest-readiness-agent) | MCP adapter and guest readiness agent | P2 | Bill Cavalieri | RPC present, no MCP |
@@ -96,6 +96,8 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
 ## 1. Correctness bugs SheepStation still has
 
 ### 1.1 arm64 `spin_lock` is a no-op, so `InterruptFlags` updates are not atomic
+
+> **Status 2026-12-11: fixed in [PR #51](https://github.com/khawkins98/SheepStation/pull/51) (`1472cbe6`).**
 
 - **Credit:** e-z-g. Commit
   [`2abc99f02e`](https://github.com/e-z-g/macemu/commit/2abc99f02eec6d90390c99ed62f15cb03f8b8876)
@@ -139,8 +141,8 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
     are correct relied on interrupt payloads being locked. Re-check that argument once `InterruptFlags`
     is really atomic (SUSPECTED still fine).
 - **Docs now wrong:**
-  - `SheepShaver/docs/CONCURRENCY-MODEL.md` cites `atomic_or`/`atomic_and` as the synchronisation.
-    This PR adds a caveat there.
+  - `SheepShaver/docs/CONCURRENCY-MODEL.md` cited `atomic_or`/`atomic_and` as the synchronisation.
+    [#51](https://github.com/khawkins98/SheepStation/pull/51) corrected it together with the fix.
   - The #717 note in `docs/FORK-ECOSYSTEM.md` assumes the lock is real.
   - `ClearInterruptFlag`'s "racy-benign" comment also assumes it.
 - **Class:** technique (simpler to write locally). **Tier:** 2. Credit e-z-g for finding it.
@@ -210,6 +212,8 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
 
 ### 1.3 ExtFS writes past the 80-byte `HFileParam` and lacks OS 9 FSM selectors
 
+> **Status 2026-12-11: the block-safety items are fixed in [PR #52](https://github.com/khawkins98/SheepStation/pull/52) (`84a80c09`); the selectors and catalog items are still deferred.**
+
 - **Credit:** Alexei Svitkine (asvitkine), "ExtFS: minimal Mac OS 9 crash and File Manager
   compatibility fixes". This is kanjitalk
   [`9107beb254`](https://github.com/kanjitalk755/macemu/commit/9107beb254) (PR
@@ -254,7 +258,7 @@ expect to merge PR #332 (see [§6.5](#65-decision-note-kanjitalk755-pr-332)).
     exist.
   - **Missing volume and catalog fields:** there is no `ioVSigWord`, and no `retire_fsitem`, so
     deleted paths keep stale CNIDs.
-  - **macOS resource-fork open:** `shared/MacOSX/extfs_macosx.cpp` calls `open(..., O_CREAT)` with
+  - **macOS resource-fork open** (fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48))**:** `shared/MacOSX/extfs_macosx.cpp` called `open(..., O_CREAT)` with
     no mode argument and compares `flag == O_RDWR` instead of masking with `O_ACCMODE`.
 - **Why it matters:** NavigationLib (`NavChooseFolder`) crashed upstream, most likely from the name
   write-back. The set-side write persists bad metadata on host files. Our own guest-tools launcher
@@ -433,6 +437,20 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 
 ### 4.1 Clamp >2 GiB host files
 
+> **Status 2026-12-11: safe handling (clamp, locked, read-only, bounded EOF) is fixed in [PR #52](https://github.com/khawkins98/SheepStation/pull/52) (`84a80c09`).**
+
+> **Status 2026-12-11:** a size-only clamp was tried and **dropped** from [PR #48](https://github.com/khawkins98/SheepStation/pull/48). It capped the
+> reported size, but `fsFromLEOF` seeks, reads, writes and `SetEOF` still used the real host size,
+> so a guest `SetEOF` could truncate a large host file. The wrapped `(uint32)` size on `main` has
+> the same hazard.
+>
+> The safe follow-up, for any host file over the limit:
+> - report the clamped size;
+> - force read-only opens (`fsCurPerm` → read, a write request → `permErr`);
+> - make `fs_set_eof` refuse with `wrPermErr`;
+> - make `fsFromLEOF` seeks and reads relative to the clamped EOF, with `eofErr` past it;
+> - consider setting the locked bit so the Finder shows the file as read-only.
+
 - **Credit:** Photosounder,
   [`6ee810156b`](https://github.com/kanjitalk755/macemu/commit/6ee810156b); asvitkine follow-up
   [`e6d6dd5187`](https://github.com/kanjitalk755/macemu/commit/e6d6dd5187) (`int64` argument, `size <= 0`
@@ -472,7 +490,7 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
   CatMove, `kFSMXGetVolInfo`, `wrPermErr` on read-only FCBs, `O_CREAT|O_EXCL`, `fBsyErr` on deleting
   a non-empty folder, and `<sys/xattr.h>` on macOS. Use it as a Tier 2 checklist of File Manager edge
   cases: turn each bullet into a guest-journey case and measure which ones fail today.
-- **`.mp3` as type `MPEG`:** Mihai Parparita,
+- **`.mp3` as type `MPEG` (fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)):** Mihai Parparita,
   [`8a0941a1c7`](https://github.com/mihaip/macemu/commit/8a0941a1c7) /
   [`a4e5c43093`](https://github.com/kanjitalk755/macemu/commit/a4e5c43093). QuickTime and Audion both
   claim `MPEG` in their `BNDL`. Change **both** `shared/Unix/extfs_unix.cpp:180` and the macOS table
@@ -486,6 +504,11 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
 ---
 
 ## 5. CPU and JIT
+
+**Tracking note (2026-12-10).** The JIT, CPU, and performance leads from this register are tracked
+for offline analysis and follow-on evaluation in
+[khawkins98/SheepStation#36](https://github.com/khawkins98/SheepStation/issues/36), preserving all
+upstream attribution requirements in the [Credits](#credits) table.
 
 ### 5.1 Interpreter blocks should end at `isync`
 
@@ -507,6 +530,8 @@ clip, compare the sample count with wall time, and note the result in `SheepShav
   reader at `ppc-cpu.cpp:43008` that its own comment says selects the wrong blocks.
 
 ### 5.2 `rotl`/`rotr` shift-by-32 UB
+
+> **Status 2026-12-11: fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48) (`27e047f8`).** Credits and port/reimplementation provenance are in the PR body and the code comments.
 
 - **Credit:** Photosounder,
   [`3d20150d57`](https://github.com/Photosounder/macemu/commit/3d20150d579e71c33680a9c9074974747ebe459b).
@@ -682,6 +707,8 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 
 ### 7.1 Trackpad scroll accumulation
 
+> **Status 2026-12-11: fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48) (`27e047f8`).** Credits and port/reimplementation provenance are in the PR body and the code comments.
+
 - **Credit:** carbjo,
   [`761d66fcb1`](https://github.com/carbjo/PocketShaver/commit/761d66fcb19920e84c6ae604c8b1ed866337adc8).
 - **What we have:** VERIFIED. `shared/SDL/video_sdl3.cpp` calls `deliver_mouse_wheel(event.wheel.y < 0)`
@@ -692,6 +719,8 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 - **First step:** a unit test that feeds 20 events of `y = 0.1` and expects 2 steps, not 20.
 
 ### 7.2 SDL3 init failure is undetectable
+
+> **Status 2026-12-11: fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48) (`27e047f8`).** Credits and port/reimplementation provenance are in the PR body and the code comments.
 
 - **Credit:** asvitkine,
   [`052ed9c02f`](https://github.com/kanjitalk755/macemu/commit/052ed9c02f684ba0086a411d56b443abc9f5cea1).
@@ -714,6 +743,8 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 
 ### 7.4 Serial parity set in the wrong flag field
 
+> **Status 2026-12-11: fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48) (`27e047f8`).** Credits and port/reimplementation provenance are in the PR body and the code comments.
+
 - **Credit:** nerdistmonk,
   [`f33c6a9b99`](https://github.com/nerdistmonk/basilisk68k/commit/f33c6a9b99bb6456a695e1527d66e21806be657b).
 - **What we have:** VERIFIED. `shared/Unix/serial_unix.cpp` ORs `PARENB`/`PARODD` into `c_oflag`, so parity
@@ -728,7 +759,7 @@ shows them in use. ATI's 2D path does most 9.2.2 drawing.
 - **SDL3 recentre on guest resolution switch:** asvitkine
   [`4ca9d4bf35`](https://github.com/asvitkine/macemu/commit/4ca9d4bf35) (unmerged). Our code recentres
   only on non-macOS hosts.
-- **`PrefsRemoveItem` head unlink:** `shared/prefs.cpp:500` drops the whole list when it removes the
+- **`PrefsRemoveItem` head unlink (fixed in [PR #48](https://github.com/khawkins98/SheepStation/pull/48)):** `shared/prefs.cpp:500` drops the whole list when it removes the
   first node (asvitkine `052ed9c02f`). The fix is trivial and the impact low.
 - **Printing alternatives:**
   - cat7's raster "Host Printer" DRVR (PDF or CUPS with no PostScript,
@@ -841,7 +872,7 @@ These are dropped from active watching: robxnano (four refs dormant since late 2
 The branch tips, new watchlist rows and refresh-procedure changes from this sweep live in
 [`UPSTREAM-LINEAGE-SYNC.md`](../UPSTREAM-LINEAGE-SYNC.md), the one canonical home for tips. The
 ledger also records #681's closure (2026-08-25) and the closed PocketShaver PR 30. The #717 note in
-`FORK-ECOSYSTEM.md` and `SheepShaver/docs/CONCURRENCY-MODEL.md` carry a §1.1 caveat.
+`FORK-ECOSYSTEM.md` records the §1.1 falsification and its fix in [#51](https://github.com/khawkins98/SheepStation/pull/51).
 
 The fork-network sweep covered about 340 forks across the kanjitalk755, cebix, rcarmo, PocketShaver
 and SheepStation networks, plus 112 search hits.

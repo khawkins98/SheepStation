@@ -245,8 +245,18 @@ primary licence texts, not legal advice.
 | `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
 
 The ranked candidates (P1: two confirmed bugs, the arm64 lock and the ExtFS overruns, plus measure-first leads; the Mach timer bug is P2 because the default clamp clock bounds its sleep to 10 ms) are
-in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). No issues have been opened for
-them yet. Per step 13 of the procedure, open one per accepted candidate.
+in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). Per step 13 of the procedure,
+open one issue per accepted candidate.
+
+**Landed since this sweep (2026-12-11):**
+
+- [#48](https://github.com/khawkins98/SheepStation/pull/48): a hardening roundup of seven small items (SDL3 init check, trackpad scroll, serial
+  parity, `rotl`/`rotr` undefined behaviour, `.mp3` type, prefs head unlink, resource-fork `open`
+  mode).
+- [#51](https://github.com/khawkins98/SheepStation/pull/51): the arm64 `InterruptFlags` atomics.
+- [#52](https://github.com/khawkins98/SheepStation/pull/52): ExtFS parameter-block safety and safe handling of host files over 2 GiB.
+
+Credits and port/reimplementation provenance are in each PR.
 
 ## August 2026 delta (historical)
 

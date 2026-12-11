@@ -28,7 +28,7 @@ tips are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md).
 | Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: the HLE line continues as kanjitalk755 PR #332, which its maintainer does not expect to merge; SheepStation does not adopt it. |
 | Small red-first pickups, beginning with input edges | Snow and other audited sources | ✅ [#890](https://github.com/khawkins98/NewSheep/issues/890) closed (all six checklist items). |
 | VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ✅ [#891](https://github.com/khawkins98/NewSheep/issues/891) closed after [#898](https://github.com/khawkins98/NewSheep/issues/898) proved host transport; whether guest-authored traffic recovery was separately measured is unverified (see the ledger). |
-| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. ⚠ Its premise that `InterruptFlags` is locked is false on arm64 (2026-12-10; see the #717 entry below). |
+| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. Its premise that `InterruptFlags` was locked was false on arm64 until [#51](https://github.com/khawkins98/SheepStation/pull/51) made the atomics real (2026-12-11; see the #717 entry below). |
 | Contiguous-allocation and bulk-memory content comparison | eyeonpower / AndrewNile | Watch; reopen only if a current local seam or failing gate appears. |
 
 > **Already integrated:** baseline VDE and the SDL3 `UnlockTexture` blit removal; see
@@ -218,8 +218,9 @@ portable work. The table is the quick answer; later sections give commit-level d
   epoch mailbox; interrupt payloads use atomic/locked source contracts. Relaxed readers are
   therefore correct here. Falsifier: any future flag that solely publishes associated payload
   must acquire at its consumer or give that payload an independent mailbox.
-  **⚠ Premise falsified 2026-12-10 (the `spcflags` atomics themselves are unaffected, but whether
-  relaxed readers remain correct must be re-derived once `InterruptFlags` is really atomic):**
+  **⚠ Premise falsified 2026-12-10, fixed 2026-12-11 by [#51](https://github.com/khawkins98/SheepStation/pull/51)** (the `spcflags` atomics
+  themselves were unaffected; #51's PR body re-derives the relaxed-reader argument now that
+  `InterruptFlags` is really atomic):
   "interrupt payloads use
   atomic/locked source contracts" is not true on arm64. `Unix/sysdeps.h` has no `__aarch64__`
   `testandset`, so `spin_lock` compiles to nothing, and `atomic_or`/`atomic_and` on `InterruptFlags`
