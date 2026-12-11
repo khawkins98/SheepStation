@@ -4114,6 +4114,30 @@ static inline bool jit_altivec_fp_fast_enabled(void) {
 	return s_jit_altivec_fp_fast != 0;
 }
 
+/* #36 Wave 2 GO #4 (inspired by #286 retrospective, Ptolemy vmx-chain-jit.c,
+ * and xenia-canary 3906ff11ef/84b05bd20a): specialize VFP self-loops and
+ * multi-VFP blocks (>=2 VFP ops) for VSCR[NJ]==0 via a single pre-header/entry
+ * TBNZ W15, #16, emitting lean FMLA/FADD/FSUB and sink-only deferred NaN checks
+ * with clean native replay.  NS_JIT_ALTIVEC_FP_SPEC=0 rolls back exactly. */
+static int s_jit_altivec_fp_spec = -1;
+static inline bool jit_altivec_fp_spec_enabled(void) {
+	if (__builtin_expect(s_jit_altivec_fp_spec < 0, 0)) {
+		const char *e = getenv("NS_JIT_ALTIVEC_FP_SPEC");
+		const bool from_env = (e && *e);
+		s_jit_altivec_fp_spec = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VFP-SPEC] enabled=%d (NS_JIT_ALTIVEC_FP_SPEC; %s)\n",
+		        s_jit_altivec_fp_spec, from_env ? "env" : "default");
+	}
+	return s_jit_altivec_fp_spec != 0;
+}
+
+/* Forward declarations for GO #4 deferred-NaN segment flush. */
+static bool     s_vfp_nj0_spec = false;
+static uint32_t s_vfp_spec_unfixed_mask = 0;
+static uint32_t s_vfp_spec_live_in_mask = 0;
+static uint32_t s_vfp_spec_snap_pool_mask = 0;
+static void emit_vfp_spec_flush_nan(void);
+
 static int s_jit_altivec_sat_qc = -1;
 static inline bool jit_altivec_sat_qc_enabled(void) {
 	if (__builtin_expect(s_jit_altivec_sat_qc < 0, 0)) {
@@ -4837,6 +4861,11 @@ static void ra_fp_reset(void) {
 }
 
 static void ra_vec_evict(int slot) {
+	if (s_vfp_spec_unfixed_mask != 0) {
+		const uint32_t hbit = 1u << (uint32_t)(RA_VEC_FIRST_REG + slot);
+		if ((s_vfp_spec_unfixed_mask | s_vfp_spec_live_in_mask | s_vfp_spec_snap_pool_mask) & hbit)
+			emit_vfp_spec_flush_nan();
+	}
 	int ppc = ra_vec_host_to_ppc[slot];
 	if (ppc >= 0) {
 		int host = RA_VEC_FIRST_REG + slot;
@@ -4861,8 +4890,14 @@ static void ra_vec_evict(int slot) {
  * can never evict an operand already allocated for the same instruction. */
 static int ra_vec_alloc_slot(int lo, int hi, uint32_t pin_mask) {
 	for (int i = lo; i < hi; i++)
-		if (ra_vec_kind[i] == RA_VEC_FREE)
+		if (ra_vec_kind[i] == RA_VEC_FREE &&
+		    !(s_vfp_spec_snap_pool_mask & (1u << (uint32_t)(RA_VEC_FIRST_REG + i))))
 			return i;
+	for (int i = lo; i < hi; i++)
+		if (ra_vec_kind[i] == RA_VEC_FREE) {
+			emit_vfp_spec_flush_nan();
+			return i;
+		}
 	int best = -1;
 	for (int i = lo; i < hi; i++) {
 		if (pin_mask & (1u << i))
@@ -4919,6 +4954,7 @@ static int ra_fp_store(int n, uint32_t pin_mask = 0) {
  * block-terminating site, paired 1:1 with ra_flush_all). Retains mappings
  * and dirty bits for conditional-branch / passive-observer continuations. */
 static void ra_fp_flush_all(void) {
+	emit_vfp_spec_flush_nan();
 	for (int i = 0; i < RA_VEC_NUM_REGS; i++) {
 		if (ra_vec_host_to_ppc[i] < 0 || !ra_vec_dirty[i])
 			continue;
@@ -4936,6 +4972,7 @@ static void ra_fp_flush_all(void) {
 static const struct jit_bc_entry *jit_bc_lookup(uint32_t pc);
 static inline const struct jit_bc_entry *ns_xl_chain_key_probe(uint32_t pc) { return jit_bc_lookup(pc); }
 static void ns_xl_flush_and_clean(void) {
+	emit_vfp_spec_flush_nan();
 	emit_flush_live_ca();
 	/* #3493 Step 2: pinned arena GPRs (W21..W24) are flushed only on the cold XLATE slow
 	 * exit arm (not before every hot hit/served access), with pinned update-form writebacks
@@ -9583,6 +9620,7 @@ static inline void emit_mov_q(int qd, int qs) {
 }
 
 static void ra_vr_flush_reg(int vr_num) {
+	emit_vfp_spec_flush_nan();
 	int host = ra_vr_ppc_to_host[vr_num];
 	if (host >= 0) {
 		int slot = host - RA_VEC_FIRST_REG;
@@ -9594,6 +9632,7 @@ static void ra_vr_flush_reg(int vr_num) {
 }
 
 static void ra_vr_flush_and_invalidate(int vr_num) {
+	emit_vfp_spec_flush_nan();
 	int host = ra_vr_ppc_to_host[vr_num];
 	if (host >= 0)
 		ra_vec_evict(host - RA_VEC_FIRST_REG);
@@ -11227,6 +11266,179 @@ static size_t       s_vfp_cold_est_bytes = 0;
 static bool         s_vfp_cold_active = false;
 static uint32_t    *s_vfp_cold_first_tbz = NULL;
 
+/* GO #4: VSCR.NJ==0 block specialization + sink-only deferred NaN replay state.
+ * Compile-time VSCR[NJ] gate + 1-shot runtime deopt prevent pathological
+ * cold_nj1 interpreter fallback storms on NJ==1 AltiVec workloads (such as
+ * Apple's Velocity Engine MP3 encoder in iTunes 2.0.4, #36): blocks compiled
+ * while VSCR[NJ]==1 emit Wave 1's native NS_JIT_ALTIVEC_FP_FAST=1 path
+ * directly, and any block first compiled under NJ==0 that is later entered
+ * under NJ==1 deopts once, invalidates itself, and recompiles natively. */
+static constexpr uint32_t VFP_SPEC_DEOPT_CAP = 1024u;
+static constexpr uint32_t VFP_SPEC_DEOPT_MASK = VFP_SPEC_DEOPT_CAP - 1u;
+static uint32_t s_vfp_spec_deopt_pcs[VFP_SPEC_DEOPT_CAP];
+static uint32_t s_vfp_spec_deopt_entries = 0;
+static bool     s_vfp_spec_deopt_overflow = false;
+static uint64_t s_vfp_spec_deopt_count = 0;
+
+static void vfp_spec_deopt_reset(void)
+{
+	memset(s_vfp_spec_deopt_pcs, 0, sizeof(s_vfp_spec_deopt_pcs));
+	s_vfp_spec_deopt_entries = 0;
+	s_vfp_spec_deopt_overflow = false;
+}
+
+static inline bool vfp_spec_compile_vscr_nj1(void)
+{
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (void *cur_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE)) {
+		const uint32_t vscr = *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_VSCR);
+		return (vscr & 0x10000u) != 0u;
+	}
+#endif
+	return false;
+}
+
+static bool vfp_spec_pc_is_deopted(uint32_t pc)
+{
+	if (s_vfp_spec_deopt_overflow)
+		return true;
+	if (s_vfp_spec_deopt_entries == 0u)
+		return false;
+	const uint32_t key = pc | 1u;
+	uint32_t slot = ((pc >> 2) * 2654435761u) & VFP_SPEC_DEOPT_MASK;
+	for (uint32_t i = 0; i < VFP_SPEC_DEOPT_CAP; ++i) {
+		const uint32_t cur = s_vfp_spec_deopt_pcs[slot];
+		if (cur == 0u)
+			return false;
+		if (cur == key)
+			return true;
+		slot = (slot + 1u) & VFP_SPEC_DEOPT_MASK;
+	}
+	return false;
+}
+
+static void vfp_spec_mark_deopted(uint32_t pc)
+{
+	if (s_vfp_spec_deopt_overflow)
+		return;
+	const uint32_t key = pc | 1u;
+	uint32_t slot = ((pc >> 2) * 2654435761u) & VFP_SPEC_DEOPT_MASK;
+	for (uint32_t i = 0; i < VFP_SPEC_DEOPT_CAP; ++i) {
+		const uint32_t cur = s_vfp_spec_deopt_pcs[slot];
+		if (cur == key)
+			return;
+		if (cur == 0u) {
+			if (s_vfp_spec_deopt_entries >= (VFP_SPEC_DEOPT_CAP * 3u) / 4u) {
+				s_vfp_spec_deopt_overflow = true;
+				return;
+			}
+			s_vfp_spec_deopt_pcs[slot] = key;
+			++s_vfp_spec_deopt_entries;
+			return;
+		}
+		slot = (slot + 1u) & VFP_SPEC_DEOPT_MASK;
+	}
+	s_vfp_spec_deopt_overflow = true;
+}
+
+/* 1-shot runtime deopt called from cold_nj1 before emit_inline_interp_call():
+ * records pc in s_vfp_spec_deopt_pcs and invalidates [pc, pc+4) so the next
+ * execution recompiles without NJ==0 specialization (using Wave 1's fast
+ * native NS_JIT_ALTIVEC_FP_FAST=1 path).  Safe while executing inside cold_nj1
+ * because ppc_jit_aarch64_invalidate_range only unlinks jit_bc_table and
+ * reverts chain sites (never overwrites cold_nj1) and restores W->X before
+ * returning. */
+extern "C" void ns_jit_vfp_spec_deopt_pc(uint32_t pc)
+{
+	vfp_spec_mark_deopted(pc);
+	const uint64_t total = ++s_vfp_spec_deopt_count;
+	if (total <= 16u) {
+		fprintf(stderr, "[JIT-VFP-SPEC] nj1_deopt pc=%08x total=%llu\n",
+		        pc, (unsigned long long)total);
+	}
+	ppc_jit_aarch64_invalidate_range(pc, pc + 4u);
+}
+
+struct VfpNj1ColdState {
+	bool active;
+	uint32_t block_start_pc;
+	uint32_t word0;
+	uint8_t r24_state;
+	uint32_t *nj_tbnz;
+};
+static VfpNj1ColdState s_vfp_nj1_cold = {};
+static inline size_t vfp_nj1_cold_pending_bytes(void) {
+	return s_vfp_nj1_cold.active ? 224u : 0u;
+}
+
+enum VfpSpecOpKind : uint8_t {
+	VFP_SPEC_VMADDFP  = 0,
+	VFP_SPEC_VNMSUBFP = 1,
+	VFP_SPEC_BINARY   = 2,
+};
+struct VfpSpecOp {
+	VfpSpecOpKind kind;
+	uint8_t hA, hB, hC, hD;
+	uint32_t op_base;
+};
+struct VfpSpecSnap {
+	uint8_t host_reg;
+	uint8_t ppc_vr;
+	int8_t  snap_reg; /* >=0: spare host VR; -1: clean reload from [RSTATE, PPCR_VR(ppc_vr)] */
+};
+struct VfpSpecReplayEntry {
+	uint32_t *nan_cbz;
+	uint32_t *resume_pc;
+	int snap_start;
+	int snap_count;
+	int op_start;
+	int op_count;
+};
+static constexpr int    VFP_SPEC_OP_MAX = 256;
+static constexpr int    VFP_SPEC_SNAP_MAX = 128;
+static constexpr int    VFP_SPEC_REPLAY_MAX = 64;
+static constexpr int    VFP_SPEC_SEG_MAX_OPS = 24;
+static constexpr size_t VFP_SPEC_OP_COLD_BYTES = 96u;
+static constexpr size_t VFP_SPEC_REPLAY_OVERHEAD_BYTES = 32u;
+
+static VfpSpecOp          s_vfp_spec_ops[VFP_SPEC_OP_MAX];
+static int                s_vfp_spec_op_count = 0;
+static VfpSpecSnap        s_vfp_spec_snaps[VFP_SPEC_SNAP_MAX];
+static int                s_vfp_spec_snap_count = 0;
+static VfpSpecReplayEntry s_vfp_spec_replays[VFP_SPEC_REPLAY_MAX];
+static int                s_vfp_spec_replay_count = 0;
+static size_t             s_vfp_spec_replay_est_bytes = 0;
+static uint32_t           s_vfp_spec_nan_roots_mask = 0;
+static uint32_t           s_vfp_spec_written_mask = 0;
+static uint32_t           s_vfp_spec_snap_mask = 0;
+static uint32_t           s_vfp_spec_pre_dirty_mask = 0;
+static uint32_t           s_vfp_spec_sl_written_host_mask = 0;
+static int                s_vfp_spec_cur_op_start = 0;
+static int                s_vfp_spec_cur_snap_start = 0;
+
+static inline size_t vfp_spec_replay_pending_bytes(void) {
+	return s_vfp_spec_replay_est_bytes + (s_vfp_spec_unfixed_mask ? VFP_SPEC_REPLAY_OVERHEAD_BYTES : 0u);
+}
+
+static inline void vfp_spec_reset_state(void) {
+	s_vfp_nj0_spec = false;
+	s_vfp_nj1_cold = {};
+	s_vfp_spec_op_count = 0;
+	s_vfp_spec_snap_count = 0;
+	s_vfp_spec_replay_count = 0;
+	s_vfp_spec_replay_est_bytes = 0;
+	s_vfp_spec_unfixed_mask = 0;
+	s_vfp_spec_nan_roots_mask = 0;
+	s_vfp_spec_live_in_mask = 0;
+	s_vfp_spec_written_mask = 0;
+	s_vfp_spec_snap_mask = 0;
+	s_vfp_spec_snap_pool_mask = 0;
+	s_vfp_spec_pre_dirty_mask = 0;
+	s_vfp_spec_sl_written_host_mask = 0;
+	s_vfp_spec_cur_op_start = 0;
+	s_vfp_spec_cur_snap_start = 0;
+}
+
 struct VfpColdScope {
 	VfpColdScope() {
 		s_vfp_cold_count = 0;
@@ -11235,6 +11447,7 @@ struct VfpColdScope {
 		s_vfp_cold_first_tbz = NULL;
 		s_vscr_hoisted = false;
 		ra_vr_nj_clean_mask = 0;
+		vfp_spec_reset_state();
 	}
 	~VfpColdScope() {
 		s_vfp_cold_count = 0;
@@ -11243,6 +11456,7 @@ struct VfpColdScope {
 		s_vfp_cold_first_tbz = NULL;
 		s_vscr_hoisted = false;
 		ra_vr_nj_clean_mask = 0;
+		vfp_spec_reset_state();
 	}
 };
 
@@ -11267,7 +11481,183 @@ static inline bool vfp_cold_can_emit(size_t est_bytes) {
 #endif
 	const size_t hot_span = s_vfp_cold_first_tbz
 		? (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) : 0u;
-	return (hot_span + fp_ni_pending + xl_pending + s_vfp_cold_est_bytes + est_bytes + 512u) < 30720u;
+	return (hot_span + fp_ni_pending + vfp_nj1_cold_pending_bytes() + xl_pending + s_vfp_cold_est_bytes + est_bytes + 512u) < 30720u;
+}
+
+/* Returns true iff op can execute inside an open GO #4 deferred-NaN VFP segment
+ * without triggering a sink check: the 6 NaN-propagating VFP ops plus pure
+ * GPR-only non-memory non-branch ALU ops (ppc_op_cr_scan).  Every memory load/
+ * store (including stvx), branch, non-propagating sink (vcmp*fp, vsel, vct*s),
+ * vperm/vor/int-vec, scalar FP, and mtvscr/mfvscr flushes NaN checks first. */
+static inline bool ppc_op_vfp_spec_allows_defer(uint32_t op) {
+	const uint32_t opc = op >> 26;
+	if (opc == 4u) {
+		const uint32_t sub_xo = op & 0x7FFu;
+		if (sub_xo == 10u || sub_xo == 74u || sub_xo == 1034u || sub_xo == 1098u)
+			return true; /* vaddfp, vsubfp, vmaxfp, vminfp */
+		const uint32_t sub_ao = op & 0x3Fu;
+		return sub_ao == 46u || sub_ao == 47u; /* vmaddfp, vnmsubfp */
+	}
+	uint8_t cr_dummy = 0;
+	return ppc_op_cr_scan(op, &cr_dummy);
+}
+
+static void emit_vfp_spec_flush_nan(void)
+{
+	if (s_vfp_spec_unfixed_mask == 0)
+		return;
+	const int op_count = s_vfp_spec_op_count - s_vfp_spec_cur_op_start;
+	const int snap_count = s_vfp_spec_snap_count - s_vfp_spec_cur_snap_start;
+	assert(op_count > 0);
+	assert(s_vfp_spec_nan_roots_mask != 0);
+	assert(s_vfp_spec_replay_count < VFP_SPEC_REPLAY_MAX);
+
+	/* Accumulate FCMEQ across all unpropagated NaN root VRs via AND.16B into v4,
+	 * then UMINV + FMOV W16 + CBZ W16, cold_replay (preserves NZCV and RTMP0..3). */
+	uint32_t roots = s_vfp_spec_nan_roots_mask;
+	bool first = true;
+	while (roots) {
+		const int h = __builtin_ctz(roots);
+		roots &= roots - 1u;
+		if (first) {
+			emit32(0x4E20E400u | ((uint32_t)h << 16) | ((uint32_t)h << 5) | 4u); /* FCMEQ v4.4S, h, h */
+			first = false;
+		} else {
+			emit32(0x4E20E400u | ((uint32_t)h << 16) | ((uint32_t)h << 5) | 0u); /* FCMEQ v0.4S, h, h */
+			emit32(0x4E201C00u | (0u << 16) | (4u << 5) | 4u);                   /* AND v4.16B, v4, v0 */
+		}
+	}
+	emit32(0x6EB1A884u); /* UMINV s4, v4.4S */
+	emit32(0x1E260090u); /* FMOV  w16, s4 */
+	uint32_t *nan_cbz = jit_code_ptr;
+	emit32(0x34000010u); /* CBZ w16, cold_replay */
+
+	VfpSpecReplayEntry &re = s_vfp_spec_replays[s_vfp_spec_replay_count++];
+	re.nan_cbz = nan_cbz;
+	re.resume_pc = jit_code_ptr;
+	re.snap_start = s_vfp_spec_cur_snap_start;
+	re.snap_count = snap_count;
+	re.op_start = s_vfp_spec_cur_op_start;
+	re.op_count = op_count;
+	s_vfp_spec_replay_est_bytes += VFP_SPEC_REPLAY_OVERHEAD_BYTES + (size_t)snap_count * 4u;
+
+	s_vfp_spec_unfixed_mask = 0;
+	s_vfp_spec_nan_roots_mask = 0;
+	s_vfp_spec_live_in_mask = 0;
+	s_vfp_spec_written_mask = 0;
+	s_vfp_spec_snap_mask = 0;
+	s_vfp_spec_snap_pool_mask = 0;
+	s_vfp_spec_pre_dirty_mask = 0;
+	s_vfp_spec_cur_op_start = s_vfp_spec_op_count;
+	s_vfp_spec_cur_snap_start = s_vfp_spec_snap_count;
+}
+
+static bool vfp_spec_ensure_live_in_snapshot(int hD, int vd, uint32_t operand_host_mask)
+{
+	const uint32_t hbit = 1u << (uint32_t)hD;
+	if (!(s_vfp_spec_live_in_mask & hbit) || (s_vfp_spec_snap_mask & hbit))
+		return true;
+	if (s_vfp_spec_snap_count >= VFP_SPEC_SNAP_MAX)
+		return false;
+	if (!(s_vfp_spec_pre_dirty_mask & hbit)) {
+		/* Clean in RSTATE before segment began: cold_replay reloads [RSTATE, PPCR_VR(vd)]. */
+		VfpSpecSnap &sn = s_vfp_spec_snaps[s_vfp_spec_snap_count++];
+		sn.host_reg = (uint8_t)hD;
+		sn.ppc_vr = (uint8_t)vd;
+		sn.snap_reg = -1;
+		s_vfp_spec_snap_mask |= hbit;
+		return true;
+	}
+	int lo, hi;
+	ra_vr_pool_range(lo, hi);
+	for (int s = lo; s < hi; ++s) {
+		const int sh = RA_VEC_FIRST_REG + s;
+		const uint32_t sbit = 1u << (uint32_t)sh;
+		if (ra_vec_kind[s] == RA_VEC_FREE &&
+		    !(s_vfp_spec_snap_pool_mask & sbit) &&
+		    !(operand_host_mask & sbit)) {
+			emit_mov_q(sh, hD);
+			VfpSpecSnap &sn = s_vfp_spec_snaps[s_vfp_spec_snap_count++];
+			sn.host_reg = (uint8_t)hD;
+			sn.ppc_vr = (uint8_t)vd;
+			sn.snap_reg = (int8_t)sh;
+			s_vfp_spec_snap_mask |= hbit;
+			s_vfp_spec_snap_pool_mask |= sbit;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void emit_vfp_spec_replay_tails(void)
+{
+	if (s_vfp_spec_replay_count <= 0)
+		return;
+	auto emit_b_back = [](uint32_t *target) {
+		int32_t diff = (int32_t)(target - jit_code_ptr);
+		emit32(0x14000000u | ((uint32_t)diff & 0x03ffffffu));
+	};
+	for (int r = 0; r < s_vfp_spec_replay_count; ++r) {
+		const VfpSpecReplayEntry &re = s_vfp_spec_replays[r];
+		const intptr_t diff = jit_code_ptr - re.nan_cbz;
+		assert(diff >= -262144 && diff < 262144);
+		*re.nan_cbz = 0x34000000u | (((uint32_t)diff & 0x7ffffu) << 5) | 16u; /* CBZ W16, cold_replay */
+
+		/* Restore any live-in VRs that were overwritten in this segment. */
+		for (int s = 0; s < re.snap_count; ++s) {
+			const VfpSpecSnap &sn = s_vfp_spec_snaps[re.snap_start + s];
+			if (sn.snap_reg >= 0)
+				emit_mov_q(sn.host_reg, sn.snap_reg);
+			else
+				emit_load_vr_raw(sn.host_reg, sn.ppc_vr);
+		}
+
+		/* Replay every VFP op in program order with exact ALTIVECPEM NaN A->B->C precedence. */
+		for (int k = 0; k < re.op_count; ++k) {
+			const VfpSpecOp &op = s_vfp_spec_ops[re.op_start + k];
+			if (op.kind == VFP_SPEC_VMADDFP || op.kind == VFP_SPEC_VNMSUBFP) {
+				const bool neg_sub = (op.kind == VFP_SPEC_VNMSUBFP);
+				if (neg_sub)
+					emit32(0x6EA0F800u | ((uint32_t)op.hB << 5) | 3u); /* FNEG v3.4S, hB.4S */
+				else
+					emit_mov_q(3, op.hB);
+				emit32(0x4E20CC00u | ((uint32_t)op.hC << 16) | ((uint32_t)op.hA << 5) | 3u); /* FMLA v3, hA, hC */
+				if (neg_sub) {
+					emit32(0x6EA0F863u); /* FNEG v3.4S, v3.4S */
+					emit32(0x4E23E464u); /* FCMEQ v4.4S, v3.4S, v3.4S */
+					emit32(0x4F0367E6u); /* MOVI  v6.4S, #0x7f, LSL #24 */
+					emit32(0x4F065406u); /* ORR   v6.4S, #0xc0, LSL #16 (0x7fc00000) */
+					emit32(0x6EE41CC3u); /* BIF   v3.16B, v6.16B, v4.16B */
+				}
+				emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 */
+				emit32(0x4E20E400u | ((uint32_t)op.hC << 16) | ((uint32_t)op.hC << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)op.hC << 5) | 6u);
+				emit32(0x6E661C64u); /* BSL v4, v3, v6 */
+				emit32(0x4E20E400u | ((uint32_t)op.hB << 16) | ((uint32_t)op.hB << 5) | 7u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)op.hB << 5) | 6u);
+				emit32(0x6E661C87u); /* BSL v7, v4, v6 */
+				emit32(0x4E20E400u | ((uint32_t)op.hA << 16) | ((uint32_t)op.hA << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)op.hA << 5) | 6u);
+				emit32(0x6E661CE4u); /* BSL v4, v7, v6 */
+				emit_mov_q(op.hD, 4);
+			} else { /* VFP_SPEC_BINARY */
+				emit32(op.op_base | ((uint32_t)op.hB << 16) | ((uint32_t)op.hA << 5) | 2u); /* res in v2 */
+				emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 */
+				emit32(0x4E20E400u | ((uint32_t)op.hB << 16) | ((uint32_t)op.hB << 5) | 4u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)op.hB << 5) | 6u);
+				emit32(0x6E661C44u); /* BSL v4, v2, v6 */
+				emit32(0x4E20E400u | ((uint32_t)op.hA << 16) | ((uint32_t)op.hA << 5) | 3u);
+				emit32(0x4EA01C00u | (5u << 16) | ((uint32_t)op.hA << 5) | 6u);
+				emit32(0x6E661C83u); /* BSL v3, v4, v6 */
+				emit_mov_q(op.hD, 3);
+			}
+		}
+		emit_b_back(re.resume_pc);
+	}
+	s_vfp_spec_op_count = 0;
+	s_vfp_spec_snap_count = 0;
+	s_vfp_spec_replay_count = 0;
+	s_vfp_spec_replay_est_bytes = 0;
 }
 
 static inline bool ppc_op_uses_vscr_nj(uint32_t op) {
@@ -11468,6 +11858,69 @@ static void emit_vfp_cold_tails(void)
 static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
                             bool flush_result, bool apply_nan_fixup)
 {
+	if (s_vfp_nj0_spec && jit_vr_ra_enabled()) {
+		const uint32_t op_base = op_v2_v0_v1 & 0xFFE0FC00u;
+		if (!apply_nan_fixup) {
+			/* Non-propagating NaN sink (vcmpgtfp/vcmpgefp/vcmpeqfp): flush deferred
+			 * NaN checks BEFORE emitting the lean 1-insn NJ==0 comparison. */
+			emit_vfp_spec_flush_nan();
+			int hA = ra_vr_load(va);
+			int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
+			int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+			emit32(op_base | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+			return;
+		}
+		int hA = ra_vr_load(va);
+		int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
+		const bool hd_clean_before =
+			(ra_vr_ppc_to_host[vd] >= 0 && !ra_vec_dirty[ra_vr_ppc_to_host[vd] - RA_VEC_FIRST_REG]);
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+		const uint32_t hA_bit = 1u << (uint32_t)hA;
+		const uint32_t hB_bit = 1u << (uint32_t)hB;
+		const uint32_t hD_bit = 1u << (uint32_t)hD;
+		const uint32_t in_mask = hA_bit | hB_bit;
+		/* If hD is an unpropagated NaN root NOT read by this op, or segment is full, flush first. */
+		if ((s_vfp_spec_nan_roots_mask & hD_bit) && !(in_mask & hD_bit))
+			emit_vfp_spec_flush_nan();
+		if (s_vfp_spec_unfixed_mask != 0 &&
+		    (s_vfp_spec_op_count - s_vfp_spec_cur_op_start) >= VFP_SPEC_SEG_MAX_OPS)
+			emit_vfp_spec_flush_nan();
+		if (s_vfp_spec_op_count < VFP_SPEC_OP_MAX && s_vfp_spec_replay_count < VFP_SPEC_REPLAY_MAX) {
+			if (s_vfp_spec_unfixed_mask == 0) {
+				uint32_t pre_dirty = s_vfp_spec_sl_written_host_mask;
+				for (int s = 0; s < RA_VEC_NUM_REGS; ++s) {
+					if (ra_vec_kind[s] == RA_VEC_VR && ra_vec_dirty[s])
+						pre_dirty |= (1u << (uint32_t)(RA_VEC_FIRST_REG + s));
+				}
+				if (hd_clean_before && !(s_vfp_spec_sl_written_host_mask & hD_bit))
+					pre_dirty &= ~hD_bit;
+				s_vfp_spec_pre_dirty_mask = pre_dirty;
+			}
+			const uint32_t prev_live_in = s_vfp_spec_live_in_mask;
+			if (!(s_vfp_spec_written_mask & hA_bit)) s_vfp_spec_live_in_mask |= hA_bit;
+			if (!(s_vfp_spec_written_mask & hB_bit)) s_vfp_spec_live_in_mask |= hB_bit;
+			if (vfp_spec_ensure_live_in_snapshot(hD, vd, in_mask | hD_bit)) {
+				/* 1-insn FADD/FSUB/FMAX/FMIN directly into hD; NaN checked at sink! */
+				emit32(op_base | ((uint32_t)hB << 16) | ((uint32_t)hA << 5) | (uint32_t)hD);
+				s_vfp_spec_written_mask |= hD_bit;
+				s_vfp_spec_unfixed_mask |= hD_bit;
+				s_vfp_spec_nan_roots_mask = (s_vfp_spec_nan_roots_mask & ~in_mask) | hD_bit;
+				VfpSpecOp &so = s_vfp_spec_ops[s_vfp_spec_op_count++];
+				so.kind = VFP_SPEC_BINARY;
+				so.hA = (uint8_t)hA;
+				so.hB = (uint8_t)hB;
+				so.hC = 0;
+				so.hD = (uint8_t)hD;
+				so.op_base = op_base;
+				s_vfp_spec_replay_est_bytes += VFP_SPEC_OP_COLD_BYTES;
+				return;
+			}
+			s_vfp_spec_live_in_mask = prev_live_in;
+		}
+		/* Rare fallback (tables full or all 24 VRs live & dirty): flush segment and
+		 * run per-op NJ==0 NaN-safe path (zero TBNZ). */
+		emit_vfp_spec_flush_nan();
+	}
 	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(144u)) {
 		const uint32_t op_base = op_v2_v0_v1 & 0xFFE0FC00u;
 		int hA = ra_vr_load(va);
@@ -11478,7 +11931,7 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 		int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
 		if (flush_result || apply_nan_fixup)
 			ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
-		const bool need_nj = flush_result || (clean_mask != 3u);
+		const bool need_nj = !s_vfp_nj0_spec && (flush_result || (clean_mask != 3u));
 		const bool aliased = apply_nan_fixup && (hD == hA || hD == hB);
 		const int res_reg = aliased ? 3 : hD;
 
@@ -11561,6 +12014,20 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
  * subnormals, signed zeros, infinities, and SNaN/QNaN payloads. */
 static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 {
+	if (s_vfp_nj0_spec && jit_vr_ra_enabled()) {
+		emit_vfp_spec_flush_nan();
+		int hB = ra_vr_load(vb);
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hB));
+		if (is_rsqrte) {
+			emit32(0x6EA1F800u | ((uint32_t)hB << 5) | 1u); /* FSQRT v1.4S, hB.4S */
+			emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
+			emit32(0x6E20FC00u | (1u << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, v1.4S */
+		} else {
+			emit32(0x4F03F602u);                            /* FMOV  v2.4S, #1.0 */
+			emit32(0x6E20FC00u | ((uint32_t)hB << 16) | (2u << 5) | (uint32_t)hD); /* FDIV hD.4S, v2.4S, hB.4S */
+		}
+		return;
+	}
 	const size_t cold_est = is_rsqrte ? 48u : 64u;
 	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(cold_est)) {
 		int hB = ra_vr_load(vb);
@@ -11744,6 +12211,74 @@ static void emit_vfp_explog(int vb, int vd, bool is_log)
  * handling. Its arithmetic rounds (A*C)-B once, then flips the sign. */
 static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtract)
 {
+	if (s_vfp_nj0_spec && jit_vr_ra_enabled()) {
+		int hA = ra_vr_load(va);
+		int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
+		int hC = ra_vr_load(vc, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+		const bool hd_clean_before =
+			(ra_vr_ppc_to_host[vd] >= 0 && !ra_vec_dirty[ra_vr_ppc_to_host[vd] - RA_VEC_FIRST_REG]);
+		int hD = ra_vr_store(vd, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB) | ra_vec_pin_bit(hC));
+		const uint32_t hA_bit = 1u << (uint32_t)hA;
+		const uint32_t hB_bit = 1u << (uint32_t)hB;
+		const uint32_t hC_bit = 1u << (uint32_t)hC;
+		const uint32_t hD_bit = 1u << (uint32_t)hD;
+		const uint32_t in_mask = hA_bit | hB_bit | hC_bit;
+		if ((s_vfp_spec_nan_roots_mask & hD_bit) && !(in_mask & hD_bit))
+			emit_vfp_spec_flush_nan();
+		if (s_vfp_spec_unfixed_mask != 0 &&
+		    (s_vfp_spec_op_count - s_vfp_spec_cur_op_start) >= VFP_SPEC_SEG_MAX_OPS)
+			emit_vfp_spec_flush_nan();
+		if (s_vfp_spec_op_count < VFP_SPEC_OP_MAX && s_vfp_spec_replay_count < VFP_SPEC_REPLAY_MAX) {
+			if (s_vfp_spec_unfixed_mask == 0) {
+				uint32_t pre_dirty = s_vfp_spec_sl_written_host_mask;
+				for (int s = 0; s < RA_VEC_NUM_REGS; ++s) {
+					if (ra_vec_kind[s] == RA_VEC_VR && ra_vec_dirty[s])
+						pre_dirty |= (1u << (uint32_t)(RA_VEC_FIRST_REG + s));
+				}
+				if (hd_clean_before && !(s_vfp_spec_sl_written_host_mask & hD_bit))
+					pre_dirty &= ~hD_bit;
+				s_vfp_spec_pre_dirty_mask = pre_dirty;
+			}
+			const uint32_t prev_live_in = s_vfp_spec_live_in_mask;
+			if (!(s_vfp_spec_written_mask & hA_bit)) s_vfp_spec_live_in_mask |= hA_bit;
+			if (!(s_vfp_spec_written_mask & hB_bit)) s_vfp_spec_live_in_mask |= hB_bit;
+			if (!(s_vfp_spec_written_mask & hC_bit)) s_vfp_spec_live_in_mask |= hC_bit;
+			if (vfp_spec_ensure_live_in_snapshot(hD, vd, in_mask | hD_bit)) {
+				/* Lean NJ==0 vmaddfp (1-2 insns when non-clobbering) / vnmsubfp (3 insns). */
+				if (!negative_subtract) {
+					if (hD == hB) {
+						emit32(0x4E20CC00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* FMLA hD, hA, hC */
+					} else if (hD != hA && hD != hC) {
+						emit_mov_q(hD, hB);
+						emit32(0x4E20CC00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | (uint32_t)hD); /* FMLA hD, hA, hC */
+					} else {
+						emit_mov_q(3, hB);
+						emit32(0x4E20CC00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | 3u);           /* FMLA v3, hA, hC */
+						emit_mov_q(hD, 3);
+					}
+				} else {
+					const int acc = (hD != hA && hD != hC) ? hD : 3;
+					emit32(0x6EA0F800u | ((uint32_t)hB << 5) | (uint32_t)acc);                          /* FNEG acc, hB */
+					emit32(0x4E20CC00u | ((uint32_t)hC << 16) | ((uint32_t)hA << 5) | (uint32_t)acc);   /* FMLA acc, hA, hC */
+					emit32(0x6EA0F800u | ((uint32_t)acc << 5) | (uint32_t)hD);                          /* FNEG hD, acc */
+				}
+				s_vfp_spec_written_mask |= hD_bit;
+				s_vfp_spec_unfixed_mask |= hD_bit;
+				s_vfp_spec_nan_roots_mask = (s_vfp_spec_nan_roots_mask & ~in_mask) | hD_bit;
+				VfpSpecOp &so = s_vfp_spec_ops[s_vfp_spec_op_count++];
+				so.kind = negative_subtract ? VFP_SPEC_VNMSUBFP : VFP_SPEC_VMADDFP;
+				so.hA = (uint8_t)hA;
+				so.hB = (uint8_t)hB;
+				so.hC = (uint8_t)hC;
+				so.hD = (uint8_t)hD;
+				so.op_base = 0;
+				s_vfp_spec_replay_est_bytes += VFP_SPEC_OP_COLD_BYTES;
+				return;
+			}
+			s_vfp_spec_live_in_mask = prev_live_in;
+		}
+		emit_vfp_spec_flush_nan();
+	}
 	if (jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled() && vfp_cold_can_emit(192u)) {
 		int hA = ra_vr_load(va);
 		int hB = ra_vr_load(vb, ra_vec_pin_bit(hA));
@@ -11757,10 +12292,13 @@ static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtrac
 		const bool aliased = (hD == hA || hD == hB || hD == hC);
 		const int res_reg = aliased ? 3 : hD;
 
-		uint32_t *nj_br = jit_code_ptr;
-		if (!s_vfp_cold_first_tbz)
-			s_vfp_cold_first_tbz = nj_br;
-		emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
+		uint32_t *nj_br = NULL;
+		if (!s_vfp_nj0_spec) {
+			nj_br = jit_code_ptr;
+			if (!s_vfp_cold_first_tbz)
+				s_vfp_cold_first_tbz = nj_br;
+			emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ w15, #16, cold_nj */
+		}
 
 		if (negative_subtract)
 			emit32(0x6EA0F800u | ((uint32_t)hB << 5) | (uint32_t)res_reg); /* FNEG res_reg.4S, hB.4S */
@@ -16931,6 +17469,36 @@ static void emit_fp_ni_cold_tail(void)
 	s_fp_ni_cold = {};
 }
 #endif
+
+/* GO #4: Cold bailout tail for blocks specialized on VSCR[NJ]==0.  When
+ * VSCR[NJ]==1 at runtime, deopt and invalidate this block once via
+ * ns_jit_vfp_spec_deopt_pc() so future executions recompile natively with
+ * Wave 1's NS_JIT_ALTIVEC_FP_FAST=1 path, then execute word0 via the
+ * interpreter bridge before any body state mutates. */
+static void emit_vfp_nj1_cold_tail(void)
+{
+	if (!s_vfp_nj1_cold.active || !s_vfp_nj1_cold.nj_tbnz)
+		return;
+	uint32_t *const cold_nj1 = jit_code_ptr;
+	const intptr_t diff = cold_nj1 - s_vfp_nj1_cold.nj_tbnz;
+	if (diff < -8192 || diff >= 8192)
+		abort();
+	*s_vfp_nj1_cold.nj_tbnz = 0x37800000u | (((uint32_t)diff & 0x3fffu) << 5) | RSHADOW_VSCR; /* TBNZ W15, #16, cold_nj1 */
+	const uint8_t saved_r24 = gs_r24_save();
+	const int saved_icount = jit_icount_pos;
+	const JitLiveCaState saved_live_ca = s_live_ca;
+	gs_r24_set(s_vfp_nj1_cold.r24_state);
+	jit_icount_pos = 1;     /* ppc_jit_interp_one executes word0 */
+	s_live_ca = JIT_CA_MEM; /* pre-body: no live host carry */
+	emit_load_imm32(RTMP0, (int32_t)s_vfp_nj1_cold.block_start_pc);
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_vfp_spec_deopt_pc);
+	a64_blr(16);
+	emit_inline_interp_call(s_vfp_nj1_cold.word0, s_vfp_nj1_cold.block_start_pc);
+	s_live_ca = saved_live_ca;
+	jit_icount_pos = saved_icount;
+	gs_r24_restore(saved_r24);
+	s_vfp_nj1_cold = {};
+}
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 static int xl_get_icount_pos(void)
@@ -25061,6 +25629,7 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
+	vfp_spec_reset_state();
 	ra_reset();
 	ra_fp_reset();
 	bool all_exit = false;
@@ -25204,6 +25773,7 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
+	vfp_spec_reset_state();
 	ra_reset();
 	ra_fp_reset();
 	if (!compile_one(op_nop, block_pc2 + 0u, &all_exit) ||
@@ -26643,6 +27213,12 @@ extern "C" void ns_stub_trace_dump(void);   /* NS_STUB_TRACE probe dump (ppc-exe
 void ppc_jit_aarch64_exit(void)
 {
     if (wp4_native_requested() && wp4_native_cache_epoch<UINT32_MAX) ++wp4_native_cache_epoch;
+	if (s_vfp_spec_deopt_count > 0u) {
+		fprintf(stderr, "[JIT-VFP-SPEC] nj1_deopts=%llu\n",
+		        (unsigned long long)s_vfp_spec_deopt_count);
+		s_vfp_spec_deopt_count = 0u;
+	}
+	vfp_spec_deopt_reset();
 	jit_chain_stats_dump();
 	jit_profile_dump();
 	jit_report_misses();
@@ -27118,6 +27694,9 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 		jit_native_map_addresses_unique = false;
 	__atomic_add_fetch(&jit_cache_flushes, 1u, __ATOMIC_ACQ_REL);
 	jit_cache_wp = (uint32_t *)jit_cache_base;
+	vfp_spec_deopt_reset();
+	if (reason == JIT_CACHE_EXPLICIT)
+		s_vfp_spec_deopt_count = 0u;
 	s_ras_census.jit_depth = 0;
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (void *ras_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE))
@@ -27458,7 +28037,7 @@ struct JitContentReuseContext {
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
-    bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg;
+    bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -27569,6 +28148,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.self_loop_persist = jit_self_loop_persist_enabled();
     c.ool_poll_mm = jit_ool_poll_mm_enabled();
     c.fp_vr_24reg = jit_fp_vr_24reg_enabled();
+    c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
     c.xl_emit = s_xl_jit_emit;
@@ -27603,7 +28183,8 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
-        a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg;
+        a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
+        a.vfp_nj1_mode == b.vfp_nj1_mode;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
 static int jit_content_reuse_intern(const JitContentReuseContext &c)
@@ -27756,7 +28337,7 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
     /* (a) Generation first: a flush rewound the code cache and the arena. */
     if (r->generation != jit_cache_generation_load()) // CR-MUTATION:generation
         return jit_content_reuse_miss(JIT_CR_MISS_GENERATION);
-    if (r->state == JIT_CR_DORMANT_INELIGIBLE)
+    if (r->state == JIT_CR_DORMANT_INELIGIBLE || vfp_spec_pc_is_deopted(pc))
         return jit_content_reuse_miss(JIT_CR_MISS_INELIGIBLE);
     jit_bc_entry *e = jit_bc_find_entry(pc);
     if ((e && e->code) || (!e && jit_bc_pool_next >= jit_bc_pool_limit))
@@ -28006,7 +28587,9 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
         return refuse(JIT_CR_REFUSE_SHAPE);
     const uint8_t *p0 = jit_fetch_ptr(pc, ram, size);
     bool scope = false;
-    if (jit_cr_xl_fetch_active(pc)) {
+    if (vfp_spec_pc_is_deopted(pc)) {
+        scope = false;
+    } else if (jit_cr_xl_fetch_active(pc)) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
         scope = !s_jit_compile_policy &&
             jit_retry_tail_slot(pc) < 0 && pc != JIT_RETRY_SC_PC &&
@@ -30682,8 +31265,9 @@ static void emit_self_loop_closing_branch(
 	const bool has_hpoll = (plan.kind == SL_BC) && (plan.aux_host >= 0);
 	const int hAux = plan.aux_host;
 
-	/* Flush any live host carry and pending lazy CR0 BEFORE checking live NZCV
-	 * so neither the back-edge nor the exits observe stale carry or lazy CR0. */
+	/* Flush any deferred GO #4 VFP NaN checks, live host carry, and pending lazy CR0
+	 * BEFORE checking live NZCV or branching back to loop_top / exiting. */
+	emit_vfp_spec_flush_nan();
 	emit_flush_live_ca();
 	lazy_flush_cr0();
 	const int fused_cond = (plan.kind != SL_BDNZ) ? jit_live_nzcv_branch_cond(bi) : -1;
@@ -31786,6 +32370,7 @@ bool ppc_jit_aarch64_compile_body(
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
+	vfp_spec_reset_state();
 	DivwColdScope divw_cold_scope;
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
@@ -31983,14 +32568,30 @@ bool ppc_jit_aarch64_compile_body(
 	}
 #endif
 
-	/* #36: Pre-scan block once to hoist PPCR_VSCR into W15 (RSHADOW_VSCR) for
-	 * AltiVec FP NJ checks and arm hardware FPSR.QC tracking once at block entry
-	 * (pre-header before sl_loop_top so ABI, chained, and self-loop iterations
-	 * all observe fresh VSCR and accumulate FPSR.QC across loop iterations). */
+	/* #36 + Wave 2 GO #4: Pre-scan block once to hoist PPCR_VSCR into W15
+	 * (RSHADOW_VSCR), optionally specialize VFP self-loops and multi-VFP blocks
+	 * (>=2 VFP ops) for VSCR[NJ]==0 via a single pre-header/entry TBNZ W15, #16,
+	 * and arm hardware FPSR.QC tracking once at block entry. */
 	const bool want_vscr_hoist = jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled();
+	const bool want_vfp_spec =
+		want_vscr_hoist && jit_altivec_fp_spec_enabled() &&
+		!vfp_spec_compile_vscr_nj1() && !vfp_spec_pc_is_deopted(pc) &&
+		!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
+		!s_jit_skip_any_armed && s_max_insns <= 0 &&
+		!jit_chain_break_target(pc) &&
+		!jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
+		!jit_pointer_chase_armed &&
+		!(s_jit_compile_policy && s_jit_compile_policy->canonical) &&
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		!ns_dr_stack_transition_observe_enabled() &&
+#endif
+		true;
 	const bool want_sat_qc = jit_altivec_sat_qc_enabled();
 	if (want_vscr_hoist || want_sat_qc) {
-		bool has_vfp_nj = false;
+		int vfp_nj_ops = 0;
+		const int vfp_spec_min_ops = sl_plan.active ? 1 : 2;
+		uint32_t vfp_word0 = 0;
+		bool vfp_word0_has_obs = false;
 		bool has_sat_qc = false;
 		uint32_t scan_pc = pc;
 		for (int s = 0; s < compile_insn_limit; ++s, scan_pc += 4u) {
@@ -32005,22 +32606,47 @@ bool ppc_jit_aarch64_compile_body(
 			const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
 			                     ((uint32_t)sp[2] << 8) | sp[3];
 			if (sop == 0) break;
-			if (want_vscr_hoist && !has_vfp_nj && ppc_op_uses_vscr_nj(sop))
-				has_vfp_nj = true;
+			if (s == 0) {
+				vfp_word0 = sop;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				vfp_word0_has_obs = seq_span_pc_has_observer(scan_pc, sop);
+#endif
+			}
+			const uint32_t sopc = sop >> 26;
+			if (sopc == 4u) {
+				const uint32_t svxo = sop & 0x7FFu;
+				if (svxo == 1604u || svxo == 1540u)
+					break; /* mtvscr/mfvscr terminate block via interpreter bridge */
+			}
+			if (want_vscr_hoist && ppc_op_uses_vscr_nj(sop))
+				++vfp_nj_ops;
 			if (want_sat_qc && !has_sat_qc && ppc_op_uses_vscr_sat_qc(sop))
 				has_sat_qc = true;
-			if ((!want_vscr_hoist || has_vfp_nj) && (!want_sat_qc || has_sat_qc))
+			const bool vfp_done = !want_vscr_hoist ||
+				(want_vfp_spec ? (vfp_nj_ops >= vfp_spec_min_ops) : (vfp_nj_ops >= 1));
+			if (vfp_done && (!want_sat_qc || has_sat_qc))
 				break;
-			const uint32_t sopc = sop >> 26;
 			if (sopc == 16 || sopc == 17 || sopc == 18 || sopc == 19 || sopc == 3) break;
 			if (sopc == 31) {
 				const uint32_t sxo = (sop >> 1) & 0x3ffu;
 				if (sxo == 4 || sxo == 146) break;
 			}
 		}
-		if (has_vfp_nj) {
+		if (vfp_nj_ops >= 1) {
 			a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 			s_vscr_hoisted = true;
+			if (want_vfp_spec && vfp_nj_ops >= vfp_spec_min_ops &&
+			    vfp_word0 != 0 && !vfp_word0_has_obs) {
+				s_vfp_nj1_cold.active = true;
+				s_vfp_nj1_cold.block_start_pc = pc;
+				s_vfp_nj1_cold.word0 = vfp_word0;
+				s_vfp_nj1_cold.r24_state = gs_r24_save();
+				s_vfp_nj1_cold.nj_tbnz = jit_code_ptr;
+				if (!s_vfp_cold_first_tbz)
+					s_vfp_cold_first_tbz = jit_code_ptr;
+				emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ W15, #16, cold_nj1 */
+				s_vfp_nj0_spec = true;
+			}
 		}
 		if (has_sat_qc)
 			emit_vscr_sat_qc_arm();
@@ -32100,6 +32726,18 @@ bool ppc_jit_aarch64_compile_body(
 		}
 
 		ra_vr_nj_clean_mask = 0;
+		/* GO #4: inside a self-loop, any VR written anywhere in the loop holds
+		 * iteration-dependent state on iter >= 1, so cold_replay must never reload
+		 * it from stale iteration-0 RSTATE. */
+		s_vfp_spec_sl_written_host_mask = 0;
+		if (jit_vr_ra_enabled()) {
+			for (int v = 0; v < 32; ++v) {
+				if (sl_plan.written_vr_mask & (1u << v)) {
+					int h = ra_vr_ppc_to_host[v];
+					if (h >= 0) s_vfp_spec_sl_written_host_mask |= (1u << (uint32_t)h);
+				}
+			}
+		}
 		sl_loop_top = jit_code_ptr;
 		memcpy(sl_entry_gpr, ra_ppc_to_host, sizeof(sl_entry_gpr));
 		memcpy(sl_entry_fpr, ra_fp_ppc_to_host, sizeof(sl_entry_fpr));
@@ -32164,6 +32802,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		         fp_ni_cold_pending_bytes() +
 #endif
+		         vfp_nj1_cold_pending_bytes() +
 		         xl_cold_pending_bytes() + 4096u >= 28672u);
 #else
 		    false;
@@ -32174,6 +32813,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		         fp_ni_cold_pending_bytes() +
 #endif
+		         vfp_nj1_cold_pending_bytes() +
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		         xl_cold_pending_bytes() +
 #endif
@@ -32188,8 +32828,10 @@ bool ppc_jit_aarch64_compile_body(
 		    + fp_cold_pending_bytes()
 #endif
 		    + divw_cold_pending_bytes()
+		    + vfp_nj1_cold_pending_bytes()
 		    + vfp_cold_pending_bytes()
 		    + fpscr_ni_cold_pending_bytes()
+		    + vfp_spec_replay_pending_bytes()
 		    + entry_poll_cold_pending_bytes()
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
@@ -32261,6 +32903,7 @@ bool ppc_jit_aarch64_compile_body(
 		 * original emitted sequence and pay no generated-code observer cost. */
 		if (op == 0x4E800020 && !ns_jit_indirect_site_armed(cur_pc) &&
 		    !ns_jit_gap_target_armed()) { /* blr */
+			emit_vfp_spec_flush_nan();
 			uint32_t *const blr_start = jit_code_ptr;
             PassiveNativeBranchScope passive_branch(cur_pc,op);
 			// This shortcut precedes the ordinary pre-instruction observers.
@@ -32470,6 +33113,12 @@ bool ppc_jit_aarch64_compile_body(
 		 * exceptions that republish it unexecuted narrow this with
 		 * jit_icount_unexecuted_scope at the emitting site. */
 		jit_icount_pos = n_compiled + 1;
+		/* GO #4: flush deferred VFP NaN checks BEFORE any store/memory op,
+		 * non-propagating sink (vcmp*fp, vsel, vct*s), branch, vperm/vor/int-vec,
+		 * scalar FP, or vm_data_deopt fallback. */
+		if (s_vfp_spec_unfixed_mask != 0 &&
+		    (vm_data_deopt || !ppc_op_vfp_spec_allows_defer(op)))
+			emit_vfp_spec_flush_nan();
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		/* B-prime XLATE overlay: write the register cache back (and mark it clean) before any
 		 * data instruction, so the overlay's slow exit can re-run this instruction in the
@@ -32566,8 +33215,10 @@ bool ppc_jit_aarch64_compile_body(
 			    + fp_cold_pending_bytes()
 #endif
 			    + divw_cold_pending_bytes()
+			    + vfp_nj1_cold_pending_bytes()
 			    + vfp_cold_pending_bytes()
 			    + fpscr_ni_cold_pending_bytes()
+			    + vfp_spec_replay_pending_bytes()
 			    + entry_poll_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -32580,6 +33231,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			         fp_ni_cold_pending_bytes() +
 #endif
+			         vfp_nj1_cold_pending_bytes() +
 			         xl_cold_pending_bytes() + 8192u >= 28672u) ||
 #endif
 			    (s_vfp_cold_first_tbz != NULL &&
@@ -32587,6 +33239,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			         fp_ni_cold_pending_bytes() +
 #endif
+			         vfp_nj1_cold_pending_bytes() +
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			         xl_cold_pending_bytes() +
 #endif
@@ -32831,10 +33484,12 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		emit_fp_ni_cold_tail();
 #endif
+		emit_vfp_nj1_cold_tail();
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
 #endif
 		emit_vfp_cold_tails();
+		emit_vfp_spec_replay_tails();
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		emit_fp_cold_tails();
 #endif
@@ -34307,6 +34962,7 @@ ppc_jit_aarch64_compile_canonical(
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
+	vfp_spec_reset_state();
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 	s_dead_fprf = false;
 	s_fpscr_ni0_proven = false;

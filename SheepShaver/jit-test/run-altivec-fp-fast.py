@@ -189,11 +189,12 @@ def main():
 
         fast_words = extract_arm64_words(l_fast, f"{loop_site:08x}")
         slow_words = extract_arm64_words(l_slow, f"{loop_site:08x}")
-        # Count instructions BEFORE the block-body epilogue RET (skip the entry
-        # spcflags poll's early side-exit RET by taking the last RET in the block).
+        # Count instructions BEFORE the block-body epilogue RET (with OOL entry
+        # poll enabled, the first RET is the block body's epilogue; any later RET
+        # belongs to OOL cold tails such as cold_vfp_nj1).
         def hot_len(ws):
             ret_idxs = [idx for idx, w in enumerate(ws) if w == 0xD65F03C0]
-            return (ret_idxs[-1] + 1) if ret_idxs else len(ws)
+            return (ret_idxs[0] + 1) if ret_idxs else len(ws)
         hot_fast = hot_len(fast_words)
         hot_slow = hot_len(slow_words)
         # Expect only ONE LDR W15, [X20, #PPCR_VSCR] in the hot body vs 7 LDR W0 in rollback
@@ -237,9 +238,355 @@ def main():
         if r_sf["GPR14"] == r_sf["GPR16"] or r_sf["GPR14"] != r_sf["GPR18"]:
             raise AssertionError(f"reused-pc-mtvscr-flip control weak: r14={r_sf['GPR14']} r16={r_sf['GPR16']} r18={r_sf['GPR18']}")
 
+        # 4. GO #4 hot-insn shrink & exact rollback (NS_JIT_ALTIVEC_FP_SPEC=1 vs 0)
+        #    on the 7-op Fractal-like chain above.
+        l_spec0 = run_prog(binary, prefs, home, loop_prog, route="jit",
+                           extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_ALTIVEC_FP_SPEC": "0",
+                                      "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
+        assert "[JIT-VFP-SPEC] enabled=1" in l_fast, l_fast
+        assert "[JIT-VFP-SPEC] enabled=0" in l_spec0, l_spec0
+        check_parity(r_li, parse_regdump(l_spec0), "fractal-loop-spec0")
+        spec0_words = extract_arm64_words(l_spec0, f"{loop_site:08x}")
+        hot_spec0 = hot_len(spec0_words)
+        # Count TBNZ W15, #16 (0x3780000F) and FMOV W*, S4 (0x1E260080/0x1E260090) in hot body.
+        tbnz_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFF8001F) == 0x3780000F)
+        tbnz_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFF8001F) == 0x3780000F)
+        fmov_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFFFFFE0) == 0x1E260080)
+        fmov_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFFFFFE0) == 0x1E260080)
+        if not (hot_fast < hot_spec0 and tbnz_spec1 == 1 and tbnz_spec0 >= 6 and
+                fmov_spec1 == 1 and fmov_spec0 == 6):
+            raise AssertionError(
+                f"GO #4 spec density regression: hot_spec1={hot_fast} hot_spec0={hot_spec0} "
+                f"tbnz=({tbnz_spec1},{tbnz_spec0}) fmov=({fmov_spec1},{fmov_spec0})"
+            )
+
+        # 5. Straight-line vmaddfp; mtvscr (NJ flip); vmaddfp (both 0->1 and 1->0).
+        for nj_before, nj_after in ((0, 1), (1, 0)):
+            sl_flip = GEN["nj_jit_entry"]((nj_before << 16) | 1) + [
+                *load_words(1, denorm_in),
+                *load_words(2, (0x3f800000,) * 4),
+                *load_words(3, (0x00000000,) * 4),
+                *load_words(4, (0, 0, 0, (nj_after << 16) | 1)),
+                GEN["branch_rel"](4),
+                enc_va(5, 1, 3, 2, 46),            # vmaddfp before NJ flip
+                enc_va(6, 5, 3, 2, 46),            # 2nd vmaddfp (>=2 VFP ops -> specialized)
+                GEN["mtvscr"](4),                  # flip VSCR[NJ] inline!
+                enc_va(7, 1, 3, 2, 46),            # vmaddfp after NJ flip
+                enc_va(8, 7, 3, 2, 46),            # 2nd vmaddfp after NJ flip
+            ]
+            r_fi = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="interp"))
+            r_f1 = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
+            r_f0 = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
+            check_parity(r_fi, r_f1, f"straightline-mtvscr-{nj_before}to{nj_after}-spec1")
+            check_parity(r_fi, r_f0, f"straightline-mtvscr-{nj_before}to{nj_after}-spec0")
+            if r_f1["VR5"] == r_f1["VR7"]:
+                raise AssertionError(f"straightline-mtvscr-{nj_before}to{nj_after}: NJ flip had no effect")
+
+        # 6. vaddubs (SAT); mtvscr/mfvscr mixed with specialized VFP ops (Ptolemy vmx-chain-jit.c).
+        sat_mix = GEN["nj_jit_entry"](0) + [
+            *load_words(1, (0xF0F0F0F0,) * 4),
+            *load_words(2, (0x30303030,) * 4),     # vaddubs saturates -> SAT=1
+            *load_words(3, (0x3f800000,) * 4),
+            *load_words(4, (0x40000000,) * 4),
+            *load_words(5, (0x7f80a111, 0x3f800000, 0x7f800000, 0x3f800000)), # NaN triggers replay!
+            *load_words(6, (0, 0, 0, 0)),          # clears SAT=0
+            GEN["branch_rel"](4),
+            enc_vx(7, 1, 2, 512),                  # vaddubs v7, v1, v2 (sets FPSR.QC / SAT=1)
+            enc_va(8, 3, 4, 3, 46),                # vmaddfp (specialized)
+            enc_va(9, 5, 8, 4, 47),                # vnmsubfp (NaN -> cold_replay MUST preserve FPSR.QC!)
+            GEN["mfvscr"](10),                     # observe SAT=1
+            GEN["mtvscr"](6),                      # clear SAT=0
+            enc_vx(11, 6, 6, 512),                 # non-saturating vaddubs
+            enc_va(12, 3, 4, 3, 46),               # vmaddfp
+            enc_va(13, 12, 4, 3, 46),              # vmaddfp
+            GEN["mfvscr"](14),                     # observe SAT=0
+        ]
+        r_smi = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="interp"))
+        r_sm1 = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="jit",
+                                       extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
+        r_sm0 = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="jit",
+                                       extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
+        check_parity(r_smi, r_sm1, "vaddubs-sat-mtvscr-mfvscr-spec1")
+        check_parity(r_smi, r_sm0, "vaddubs-sat-mtvscr-mfvscr-spec0")
+        if int(r_sm1["VR10"], 16) != 1 or int(r_sm1["VR14"], 16) != 0:
+            raise AssertionError(f"SAT/mfvscr mismatch: VR10={r_sm1['VR10']} VR14={r_sm1['VR14']}")
+
+        # 7. Chained FFT-butterfly loop (lvx lvx vmaddfp vnmsubfp vperm stvx bdnz) across NJ=0/1,
+        #    with finite vectors in iters 0..1 and denormal+NaN in iters 2..3 (cannot replay past stvx!).
+        def enc_mtctr(r):
+            return 0x7C0903A6 | (r << 21)
+        def enc_bdnz(delta_bytes):
+            return 0x42000000 | (delta_bytes & 0xFFFC)
+
+        fft_in_a = [
+            (0x3f800000, 0x40000000, 0x40400000, 0x40800000),  # iter 0: finite
+            (0xbf800000, 0x3f000000, 0x40200000, 0xc0000000),  # iter 1: finite
+            (0x7f80a111, 0x00000001, 0x7f800000, 0x80000001),  # iter 2: SNaN + denorm + Inf!
+            (0x007fffff, 0x7fc0b222, 0x00000000, 0x3e800000),  # iter 3: denorm + QNaN!
+        ]
+        fft_in_b = [
+            (0x3f000000, 0xbf000000, 0x3e800000, 0xbe800000),
+            (0x40000000, 0xc0000000, 0x3f800000, 0xbf800000),
+            (0x7fc0c333, 0x3f800000, 0x00000000, 0x3f800000),  # Inf*0 invalid + QNaN
+            (0x3f800000, 0xff80d444, 0x40000000, 0x00000001),
+        ]
+        # Permute control: interleave word 0,1 of vA and word 2,3 of vB
+        perm_ctrl = (0x00010203, 0x04050607, 0x18191a1b, 0x1c1d1e1f)
+        base_a = GEN["OFF"] + 0x100
+        base_b = GEN["OFF"] + 0x140
+        base_out = GEN["OFF"] + 0x180
+        for nj in (0, 1):
+            fft_prog = GEN["nj_jit_entry"]((nj << 16) | 1) + [
+                *load_words(3, (0x3f400000, 0xbf400000, 0x3f000000, 0x3f800000)),  # twiddle
+                *load_words(8, perm_ctrl),
+            ]
+            for idx in range(4):
+                fft_prog += [*load_words(10, fft_in_a[idx]), GEN["li"](9, base_a + idx * 16), GEN["stvx"](10, 1, 9)]
+                fft_prog += [*load_words(10, fft_in_b[idx]), GEN["li"](9, base_b + idx * 16), GEN["stvx"](10, 1, 9)]
+            fft_prog += [
+                GEN["addi"](14, 1, base_a),
+                GEN["addi"](15, 1, base_b),
+                GEN["addi"](16, 1, base_out),
+                GEN["li"](17, 4),
+                enc_mtctr(17),
+                GEN["branch_rel"](4),              # fresh block at FFT loop header
+            ]
+            fft_loop = [
+                GEN["lvx"](1, 0, 14),              # lvx v1, 0, r14
+                GEN["lvx"](2, 0, 15),              # lvx v2, 0, r15
+                enc_va(5, 1, 2, 3, 46),            # vmaddfp  v5, v1, v3, v2
+                enc_va(6, 1, 2, 3, 47),            # vnmsubfp v6, v1, v3, v2
+                enc_va(7, 5, 6, 8, 43),            # vperm    v7, v5, v6, v8 (sink before stvx!)
+                GEN["stvx"](7, 0, 16),             # stvx v7, 0, r16
+                GEN["addi"](14, 14, 16),
+                GEN["addi"](15, 15, 16),
+                GEN["addi"](16, 16, 16),
+            ]
+            fft_loop.append(enc_bdnz(-4 * len(fft_loop)))
+            fft_prog += fft_loop
+            # Read all 4 stored output vectors into v20..v23 so REGDUMP checks every byte!
+            for idx in range(4):
+                fft_prog += [GEN["li"](9, base_out + idx * 16), GEN["lvx"](20 + idx, 1, 9)]
+            r_fi = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="interp"))
+            r_f1 = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
+            r_f0 = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
+            check_parity(r_fi, r_f1, f"fft-butterfly-nj{nj}-spec1")
+            check_parity(r_fi, r_f0, f"fft-butterfly-nj{nj}-spec0")
+
+        # 8. xenia-canary (3906ff11ef / 84b05bd20a) NaN-payload-order + non-propagating sinks
+        #    (vcmpgtfp, vcmpgefp, vcmpeqfp, vsel, vctsxs, vctuxs) + vector/scalar FPCR isolation.
+        xnan_a = (0x7f811111, 0x3f800000, 0x3f800000, 0x7f800000)  # SNaN_A, 1.0, 1.0, +Inf
+        xnan_b = (0x7fc22222, 0xff822222, 0x3f800000, 0x3f800000)  # QNaN_B, -SNaN_B, 1.0, 1.0
+        xnan_c = (0xff833333, 0x7fc33333, 0x7f833333, 0x00000000)  # -SNaN_C, QNaN_C, SNaN_C, +0 (Inf*0!)
+        def mtfsfi(field, nibble):
+            return 0xFC00010C | (field << 23) | (nibble << 12)
+        for rn in (0, 1, 2, 3):
+            xenia_prog = GEN["nj_jit_entry"](1) + [
+                mtfsfi(7, rn),                     # set scalar FPSCR.RN (0..3)
+                *load_words(1, xnan_a),
+                *load_words(2, xnan_b),
+                *load_words(3, xnan_c),
+                *load_words(4, (0x3f800000, 0x40400000, 0xc0000000, 0x3eaaaaab)),
+                *load_words(5, (0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000000)),  # vsel mask
+                *load_words(6, xnan_a),            # mutable alias copy
+                *load_words(7, xnan_b),            # mutable alias copy
+                GEN["branch_rel"](4),
+                # Chained NaN-order tests with aliased overwrites (vD==vA, vD==vB) before every sink!
+                enc_va(6, 6, 7, 3, 46),            # vmaddfp vD==vA: A->B->C order
+                enc_va(7, 1, 7, 3, 47),            # vnmsubfp vD==vB: A->B->C + Inf*0 -> +0x7fc00000
+                enc_vx(8, 6, 7, 10),               # vaddfp
+                enc_vx(9, 1, 2, 74),               # vsubfp
+                enc_vx(10, 1, 2, 1034),            # vmaxfp
+                enc_vx(11, 2, 3, 1098),            # vminfp
+                # Non-propagating NaN sinks MUST trigger flush BEFORE consuming v6..v11!
+                enc_vx(12, 6, 4, 710),             # vcmpgtfp
+                enc_vx(13, 7, 4, 454),             # vcmpgefp
+                enc_vx(14, 8, 8, 198),             # vcmpeqfp
+                enc_va(15, 6, 7, 5, 42),           # vsel
+                enc_vx(16, 0, 6, 970),             # vctsxs (UIMM=0)
+                enc_vx(17, 0, 7, 906),             # vctuxs (UIMM=0)
+                # Second VFP segment after sinks (tests multi-segment & FPCR isolation)
+                enc_va(18, 4, 4, 4, 46),           # vmaddfp on finite 1/3 lane
+                enc_vx(19, 18, 4, 10),             # vaddfp
+            ]
+            r_xi = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="interp"))
+            r_x1 = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
+            r_x0 = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="jit",
+                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
+            check_parity(r_xi, r_x1, f"xenia-nan-sinks-rn{rn}-spec1")
+            check_parity(r_xi, r_x0, f"xenia-nan-sinks-rn{rn}-spec0")
+
+        # 9. Mandelbrot-style self-loop (bdnz) with in-place aliased accumulators (vD==vB)
+        #    where lane 0 overflows to Inf-Inf=NaN on iter >= 4 (tests self-loop iter>=1
+        #    spare-VR snapshotting without reloading stale iter-0 RSTATE!).
+        mandel_setup = GEN["nj_jit_entry"](1) + [
+            *load_words(1, (0x40400000, 0x3e800000, 0x7f80a111, 0xbf000000)),  # zr: 3.0, 0.25, SNaN, -0.5
+            *load_words(2, (0x40000000, 0x3e000000, 0x3f800000, 0x3e800000)),  # zi: 2.0, 0.125, 1.0, 0.25
+            *load_words(3, (0x3f800000, 0x3e800000, 0x3f000000, 0xbe800000)),  # cr
+            *load_words(4, (0x3f000000, 0x3e000000, 0x3f000000, 0x3e000000)),  # ci
+            *load_words(5, (0x40800000,) * 4),                                 # 4.0 threshold
+            *load_words(6, (0x00000000,) * 4),                                 # iter count
+            GEN["li"](17, 10),
+            enc_mtctr(17),
+            GEN["branch_rel"](4),
+        ]
+        mandel_site = START + 4 * len(mandel_setup)
+        mandel_loop = [
+            enc_va(7, 1, 3, 1, 46),            # v7 = zr*zr + cr
+            enc_va(7, 2, 7, 2, 47),            # v7 = -(zi*zi - v7) = zr*zr - zi*zi + cr (vD==vB!)
+            enc_va(8, 1, 4, 2, 46),            # v8 = zr*zi + ci
+            enc_vx(2, 8, 8, 10),               # zi = v8 + v8 (overwrites live-in v2!)
+            enc_vx(1, 7, 7, 1156),             # vor zr, v7, v7 (flushes segment!)
+            enc_va(9, 1, 4, 1, 46),            # v9 = zr*zr + ci
+            enc_va(9, 2, 9, 2, 46),            # v9 = zi*zi + v9 (vD==vB accumulator!)
+            enc_vx(10, 5, 9, 710),             # vcmpgtfp v10, 4.0, mag2 (sink!)
+            enc_vx(6, 6, 10, 1152),            # vsubuwm iter, iter, mask (iter += escaped?0:1)
+        ]
+        mandel_loop.append(enc_bdnz(-4 * len(mandel_loop)))
+        mandel_prog = mandel_setup + mandel_loop
+        r_mi = parse_regdump(run_prog(binary, prefs, home, mandel_prog, route="interp"))
+        l_m1 = run_prog(binary, prefs, home, mandel_prog, route="jit",
+                        extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
+        l_m0 = run_prog(binary, prefs, home, mandel_prog, route="jit",
+                        extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
+        check_parity(r_mi, parse_regdump(l_m1), "mandel-self-loop-spec1")
+        check_parity(r_mi, parse_regdump(l_m0), "mandel-self-loop-spec0")
+        mw1 = extract_arm64_words(l_m1, f"{mandel_site:08x}")
+        mw0 = extract_arm64_words(l_m0, f"{mandel_site:08x}")
+        mh1, mh0 = hot_len(mw1), hot_len(mw0)
+        mtbnz1 = sum(1 for w in mw1[:mh1] if (w & 0xFFF8001F) == 0x3780000F)
+        mtbnz0 = sum(1 for w in mw0[:mh0] if (w & 0xFFF8001F) == 0x3780000F)
+        if not (mh1 < mh0 and mtbnz1 == 1 and mtbnz0 >= 5):
+            raise AssertionError(f"mandel-self-loop shrink failed: mh1={mh1} mh0={mh0} tbnz=({mtbnz1},{mtbnz0})")
+
+        # 10. Compile-under-NJ==1 regression test (iTunes 2.0.4 Velocity Engine MP3
+        #     encoder runs with VSCR[NJ]=1): verify compile-time VSCR[NJ] gate emits
+        #     Wave 1's native fast path directly (0 cold_nj1 deopts, 0 entry TBNZ
+        #     bailouts, bit-exact NJ==1 denormal flushing over 100 iterations).
+        nj1_setup = GEN["nj_jit_entry"](0x00010000) + [
+            *load_words(1, (0x00400000, 0x80400000, 0x3f800000, 0xbf800000)),
+            *load_words(2, (0x3e800000, 0x3e800000, 0x3f000000, 0x3e800000)),
+            *load_words(3, (0x00000001, 0x80000001, 0x00400000, 0x3e800000)),
+            *load_words(4, (0x00000000, 0x00000000, 0x00000000, 0x00000000)),
+            GEN["li"](17, 100),
+            enc_mtctr(17),
+            GEN["branch_rel"](4),
+        ]
+        nj1_site = START + 4 * len(nj1_setup)
+        nj1_loop = [
+            enc_va(5, 1, 2, 3, 46),            # vmaddfp  v5, v1, v2, v3
+            enc_va(6, 5, 2, 1, 47),            # vnmsubfp v6, v5, v2, v1
+            enc_vx(4, 4, 6, 10),               # vaddfp   v4, v4, v6
+            enc_vx(4, 4, 5, 74),               # vsubfp   v4, v4, v5
+        ]
+        nj1_loop.append(enc_bdnz(-4 * len(nj1_loop)))
+        nj1_prog = nj1_setup + nj1_loop
+        r_nj1_i = parse_regdump(run_prog(binary, prefs, home, nj1_prog, route="interp"))
+        l_nj1_1 = run_prog(binary, prefs, home, nj1_prog, route="jit",
+                           extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
+                                      "NS_JIT_DUMP_ARM64": f"{nj1_site:08x}"})
+        check_parity(r_nj1_i, parse_regdump(l_nj1_1), "compile-under-nj1-loop")
+        if "[JIT-VFP-SPEC] nj1_deopt" in l_nj1_1:
+            raise AssertionError(f"compile-under-nj1-loop unexpectedly deopted:\n{l_nj1_1}")
+        nj1_words = extract_arm64_words(l_nj1_1, f"{nj1_site:08x}")
+        if not nj1_words:
+            raise AssertionError(f"compile-under-nj1-loop missing ARM64 dump at {nj1_site:08x}")
+        # Under compile-time NJ==1 gate, block must NOT emit a single entry TBNZ-to-cold_nj1;
+        # it emits Wave 1's per-op native NJ==1 path (multiple TBNZ/TBZ checks, no deopt).
+        nj1_entry_tbnz = sum(1 for w in nj1_words[:hot_len(nj1_words)] if (w & 0xFFF8001F) == 0x3780000F)
+        if nj1_entry_tbnz < 2:
+            raise AssertionError(f"compile-under-nj1-loop unexpectedly specialized (tbnz={nj1_entry_tbnz})")
+
+        # 11. Compile-under-NJ==0, then call 100x under NJ==1, then 10x under NJ==0:
+        #     verify 1-shot runtime deopt (exactly 1 nj1_deopt at sub_site, native
+        #     recompilation for calls 2..100, and exact bit parity across all phases).
+        def enc_mflr(rt):
+            return 0x7C0802A6 | (rt << 21)
+        def enc_mtlr(rs):
+            return 0x7C0803A6 | (rs << 21)
+        def enc_bl(byte_off):
+            return 0x48000001 | (byte_off & 0x03FFFFFC)
+        BLR = 0x4E800020
+        deopt_prefix = [enc_mflr(29)] + GEN["nj_jit_entry"](0) + [
+            *load_words(1, (0x00400000, 0x80400000, 0x3f800000, 0xbf800000)),
+            *load_words(2, (0x3e800000, 0x3f000000, 0x3f000000, 0x3e800000)),
+            *load_words(3, (0x3f000000, 0xbf000000, 0x00000000, 0x00400000)),
+            *load_words(15, (0x00000000, 0x00000000, 0x00000000, 0x00010000)),
+            *load_words(16, (0x00000000, 0x00000000, 0x00000000, 0x00000000)),
+            *load_words(20, (0x00000000, 0x00000000, 0x00000000, 0x00000000)),
+            *load_words(21, (0x00000000, 0x00000000, 0x00000000, 0x00000000)),
+        ]
+        # Layout of caller phases (exact word counts so bl offsets target sub_site):
+        #   Phase 1 (NJ=0, 2x):   li, mtctr, bl, vaddfp, bdnz        (5 words)
+        #   Flip NJ=1 + Phase 2:  mtvscr, li, mtctr, bl, vaddfp, bdnz (6 words)
+        #   Flip NJ=0 + Phase 3:  mtvscr, li, mtctr, bl, vaddfp, bdnz (6 words)
+        #   Epilogue:             mtlr, blr                           (2 words)
+        # Total caller tail = 19 words; sub_site starts immediately after!
+        sub_idx = len(deopt_prefix) + 19
+        sub_site = START + 4 * sub_idx
+        p1_bl_idx = len(deopt_prefix) + 2
+        p2_bl_idx = len(deopt_prefix) + 8
+        p3_bl_idx = len(deopt_prefix) + 14
+        deopt_prog = deopt_prefix + [
+            # Phase 1: NJ==0 (2 calls) -> compiles sub_site with NJ==0 specialization
+            GEN["li"](18, 2),
+            enc_mtctr(18),
+            enc_bl(4 * (sub_idx - p1_bl_idx)),
+            enc_vx(21, 21, 8, 10),
+            enc_bdnz(-8),
+            # Phase 2: flip to NJ==1 (100 calls) -> 1-shot deopt on call #1, native on #2..#100
+            enc_vx(0, 0, 15, 1604),
+            GEN["li"](18, 100),
+            enc_mtctr(18),
+            enc_bl(4 * (sub_idx - p2_bl_idx)),
+            enc_vx(20, 20, 8, 10),
+            enc_bdnz(-8),
+            # Phase 3: flip back to NJ==0 (10 calls) -> native NJ==0/1 fast path still exact
+            enc_vx(0, 0, 16, 1604),
+            GEN["li"](18, 10),
+            enc_mtctr(18),
+            enc_bl(4 * (sub_idx - p3_bl_idx)),
+            enc_vx(21, 21, 8, 10),
+            enc_bdnz(-8),
+            # Return to test harness sentinel
+            enc_mtlr(29),
+            BLR,
+            # sub_site: 4 chained VFP ops + blr
+            enc_va(8, 1, 2, 3, 46),
+            enc_va(9, 8, 2, 1, 47),
+            enc_vx(8, 8, 9, 10),
+            enc_vx(8, 8, 3, 74),
+            BLR,
+        ]
+        r_dp_i = parse_regdump(run_prog(binary, prefs, home, deopt_prog, route="interp"))
+        l_dp_1 = run_prog(binary, prefs, home, deopt_prog, route="jit",
+                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+        l_dp_0 = run_prog(binary, prefs, home, deopt_prog, route="jit",
+                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+        l_dp_sh = run_prog(binary, prefs, home, deopt_prog, route="jit",
+                           extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
+                                      "NS_JIT_CONTENT_REUSE": "shadow"})
+        check_parity(r_dp_i, parse_regdump(l_dp_1), "nj0-to-nj1-1shot-deopt-spec1")
+        check_parity(r_dp_i, parse_regdump(l_dp_0), "nj0-to-nj1-1shot-deopt-spec0")
+        check_parity(r_dp_i, parse_regdump(l_dp_sh), "nj0-to-nj1-1shot-deopt-cr-shadow")
+        if "[JIT-CONTENT-REUSE-SHADOW] MISMATCH" in l_dp_sh:
+            raise AssertionError(f"content-reuse shadow mismatch on nj1 deopt:\n{l_dp_sh}")
+        deopt_lines = re.findall(r"\[JIT-VFP-SPEC\] nj1_deopt pc=([0-9a-f]+) total=(\d+)", l_dp_1)
+        if deopt_lines != [(f"{sub_site:08x}", "1")]:
+            raise AssertionError(f"expected exactly 1 nj1_deopt at {sub_site:08x}, got {deopt_lines}\n{l_dp_1}")
+        if "[JIT-VFP-SPEC] nj1_deopts=1" not in l_dp_1:
+            raise AssertionError(f"expected nj1_deopts=1 summary on exit:\n{l_dp_1}")
+
         print(
-            f"ALTIVEC-FP-FAST PASS: parity=exact (NJ=0/1, NaN A->B->C, denormals, non-mutation, aliases, mtvscr-flip) "
-            f"hot_insns {hot_slow}->{hot_fast} vscr_ldrs {vscr_ldrs_slow}->{vscr_ldrs_fast}"
+            f"ALTIVEC-FP-FAST PASS: parity=exact (NJ=0/1, NaN A->B->C, denormals, non-mutation, aliases, "
+            f"mtvscr-flip, straightline-mtvscr, sat-mfvscr, fft-butterfly, xenia-nan-sinks-rn, "
+            f"mandel-self-loop, compile-under-nj1, nj0-to-nj1-1shot-deopt) "
+            f"hot_insns {hot_slow}->{hot_spec0}->{hot_fast} mandel_hot {mh0}->{mh1} vscr_ldrs {vscr_ldrs_slow}->{vscr_ldrs_fast}"
         )
     return 0
 
