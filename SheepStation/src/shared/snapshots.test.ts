@@ -1,9 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { SnapshotSummary } from "./ipc-types.ts";
 import {
+  SUSPENDED_SNAPSHOT_NAME,
+  findActiveSuspendedSnapshot,
   formatSnapshotActionError,
   formatSnapshotRam,
   formatSnapshotTimestamp,
+  isSuspendedSnapshot,
+  primaryLaunchButtonLabel,
   renderSnapshotsSection,
   runningSnapshotActions,
   shortSnapshotDigest,
@@ -264,5 +268,21 @@ describe("snapshot formatting and state", () => {
       expect(msg).not.toMatch(/\bVMs?\b/);
       expect(msg.toLowerCase()).not.toContain("virtual machine");
     }
+  });
+
+  it("identifies active suspended snapshots and formats the primary launch button label", () => {
+    const regular = sampleSnapshot({ id: "snap-1", name: "Golden" });
+    const unnamed = sampleSnapshot({ id: "snap-2", name: null });
+    const suspended = sampleSnapshot({ id: "snap-3", name: SUSPENDED_SNAPSHOT_NAME });
+
+    expect(isSuspendedSnapshot(regular)).toBe(false);
+    expect(isSuspendedSnapshot(unnamed)).toBe(false);
+    expect(isSuspendedSnapshot(suspended)).toBe(true);
+
+    expect(findActiveSuspendedSnapshot([regular, unnamed])).toBeNull();
+    expect(findActiveSuspendedSnapshot([regular, suspended, unnamed])).toEqual(suspended);
+
+    expect(primaryLaunchButtonLabel(false)).toBe("Start Up");
+    expect(primaryLaunchButtonLabel(true)).toBe("Resume");
   });
 });

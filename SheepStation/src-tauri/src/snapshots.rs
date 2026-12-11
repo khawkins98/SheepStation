@@ -127,6 +127,8 @@ pub struct SnapshotSummary {
     pub writable_disk_count: usize,
 }
 
+pub const SUSPENDED_SNAPSHOT_NAME: &str = "Suspended";
+
 pub fn snapshots_root(mac_dir: &Path) -> PathBuf {
     mac_dir.join(SNAPSHOTS_DIR_NAME)
 }
@@ -765,6 +767,34 @@ pub fn delete_snapshot(snapshots_root: &Path, snapshot_id: &str) -> Result<(), S
         .map_err(|e| format!("Could not remove snapshot '{}': {}", snapshot_id, e))?;
     remove_snapshot_label(snapshots_root, snapshot_id);
     Ok(())
+}
+
+/// Returns true when `summary` represents an auto-saved "Suspended" state rather
+/// than an explicit user-saved snapshot checkpoint.
+pub fn is_suspended_snapshot(summary: &SnapshotSummary) -> bool {
+    summary.name.as_deref() == Some(SUSPENDED_SNAPSHOT_NAME)
+}
+
+/// Removes any `"Suspended"` snapshots under `snapshots_root` other than `keep_id`
+/// (or removes all of them when `keep_id` is `None`), leaving explicit named/unnamed
+/// snapshots intact. Returns the number deleted.
+pub fn prune_other_suspended_snapshots(snapshots_root: &Path, keep_id: Option<&str>) -> usize {
+    let Ok(all) = list_snapshots(snapshots_root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for snap in all {
+        if !is_suspended_snapshot(&snap) {
+            continue;
+        }
+        if keep_id.is_some_and(|keep| keep == snap.id) {
+            continue;
+        }
+        if delete_snapshot(snapshots_root, &snap.id).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Resolves which bundle-local active disk path a cloned snapshot disk role maps to.
@@ -1591,5 +1621,41 @@ mod tests {
         assert!(normalize_mac_override(Some("52:54:00:12:34")).is_err());
         assert!(normalize_mac_override(Some("ZZ:54:00:12:34:56")).is_err());
         assert!(normalize_mac_override(Some("52-54-00-12-34-56")).is_err());
+    }
+
+    #[test]
+    fn prune_other_suspended_snapshots_keeps_one_or_zero_and_preserves_regular_snapshots() {
+        let tmp = TempDir::new("prune-suspended");
+        let root = snapshots_root(tmp.path());
+        fs::create_dir_all(&root).unwrap();
+
+        let m1 = sample_manifest("u1", 1_750_000_000_001, vec![]);
+        let m2 = sample_manifest("u2", 1_750_000_000_002, vec![]);
+        let m3 = sample_manifest("u3", 1_750_000_000_003, vec![]);
+        let m4 = sample_manifest("u4", 1_750_000_000_004, vec![]);
+
+        write_bundle(&root, "snap-regular", &m1);
+        set_snapshot_label(&root, "snap-regular", "Golden").unwrap();
+
+        write_bundle(&root, "snap-unnamed", &m2);
+
+        write_bundle(&root, "snap-susp-old", &m3);
+        set_snapshot_label(&root, "snap-susp-old", SUSPENDED_SNAPSHOT_NAME).unwrap();
+
+        write_bundle(&root, "snap-susp-new", &m4);
+        set_snapshot_label(&root, "snap-susp-new", SUSPENDED_SNAPSHOT_NAME).unwrap();
+
+        assert_eq!(prune_other_suspended_snapshots(&root, Some("snap-susp-new")), 1);
+        let remaining = list_snapshots(&root).unwrap();
+        let ids: Vec<&str> = remaining.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["snap-susp-new", "snap-unnamed", "snap-regular"]);
+        assert!(is_suspended_snapshot(&remaining[0]));
+        assert!(!is_suspended_snapshot(&remaining[1]));
+        assert!(!is_suspended_snapshot(&remaining[2]));
+
+        assert_eq!(prune_other_suspended_snapshots(&root, None), 1);
+        let after_resume = list_snapshots(&root).unwrap();
+        let ids_after: Vec<&str> = after_resume.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids_after, vec!["snap-unnamed", "snap-regular"]);
     }
 }

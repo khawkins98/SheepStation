@@ -24,6 +24,20 @@ export interface SnapshotRowView {
   canDelete: boolean;
 }
 
+export const SUSPENDED_SNAPSHOT_NAME = "Suspended";
+
+export function isSuspendedSnapshot(snapshot: SnapshotSummary): boolean {
+  return snapshot.name?.trim() === SUSPENDED_SNAPSHOT_NAME;
+}
+
+export function findActiveSuspendedSnapshot(snapshots: SnapshotSummary[]): SnapshotSummary | null {
+  return snapshots.find((snapshot) => isSuspendedSnapshot(snapshot)) ?? null;
+}
+
+export function primaryLaunchButtonLabel(hasSuspendedSnapshot: boolean): string {
+  return hasSuspendedSnapshot ? "Resume" : "Start Up";
+}
+
 export function formatSnapshotTimestamp(createdUnixMs: number): string {
   if (!Number.isFinite(createdUnixMs) || createdUnixMs <= 0) {
     return "Unknown time";

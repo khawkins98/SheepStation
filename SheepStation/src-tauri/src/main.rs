@@ -9429,7 +9429,7 @@ fn suspend_vm_to_disk(
     // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
     let summary = save_vm_snapshot_impl_with_flags(
         &id,
-        Some("Suspended".to_string()),
+        Some(snapshots::SUSPENDED_SNAPSHOT_NAME.to_string()),
         Some(false),
         true,
         &state,
@@ -9467,6 +9467,8 @@ fn suspend_vm_to_disk(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::prune_other_suspended_snapshots(&root, Some(&summary.id));
     Ok(summary)
 }
 
@@ -9497,7 +9499,8 @@ fn restore_vm_snapshot(
     let mac_dir = vm::vm_dir_for(&id);
     let root = snapshots::snapshots_root(&mac_dir);
     let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
-    let _manifest = snapshots::load_manifest(&bundle_dir)?;
+    let summary = snapshots::load_snapshot_summary(&root, &snapshot_id)?;
+    let is_suspended = snapshots::is_suspended_snapshot(&summary);
     let restore_env =
         build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override.as_deref())?;
 
@@ -9651,10 +9654,16 @@ fn restore_vm_snapshot(
                 }
             }
             if let Some(res) = outcome {
+                if res.is_ok() && is_suspended {
+                    snapshots::prune_other_suspended_snapshots(&root, None);
+                }
                 return res;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+    if is_suspended {
+        snapshots::prune_other_suspended_snapshots(&root, None);
     }
     Ok(())
 }
