@@ -158,7 +158,8 @@ export type Sdl3ConsoleEvent =
   | { event: "resize_requested"; seq: number; width: number; height: number }
   | { event: "files_dropped"; seq: number; paths: string[] }
   | { event: "focus_changed"; seq: number; focused: boolean }
-  | { event: "menu_action"; seq: number; action: string };
+  | { event: "menu_action"; seq: number; action: string }
+  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;

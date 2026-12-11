@@ -371,7 +371,48 @@ static inline int testandset(volatile int *p)
 }
 #endif
 
+/*
+ * arm64 (every SheepStation product build) had no case here, so
+ * HAVE_SPINLOCKS stayed unset and spin_lock/spin_unlock compiled to nothing.
+ * Port of e-z-g/macemu SheepShaver/src/Unix/sysdeps.h at 2abc99f02e (same
+ * change as 9d210a1305; GPL-2.0-or-later like this file), with the comment
+ * reworded. Cronocide/macemu ad80ac80 fixed the same gap with LDAXR/STLXR asm;
+ * the builtin lets the compiler pick LSE SWPA when the target has it.
+ */
+#if defined(__aarch64__) || defined(__arm64__)
+#define HAVE_TEST_AND_SET 1
+static inline int testandset(volatile int *p)
+{
+	return __atomic_exchange_n(p, 1, __ATOMIC_ACQUIRE);
+}
+#endif
+
+/*
+ * Any other GCC/Clang target (riscv64, loongarch64, mips64, ...) gets the same
+ * builtin rather than the #error below: those threaded builds compiled before
+ * the guard existed, and the builtin is a correct lock on every target the
+ * compiler supports. The guard therefore only fires for a non-GNU compiler.
+ */
+#if !defined(HAVE_TEST_AND_SET)
+#define HAVE_TEST_AND_SET 1
+static inline int testandset(volatile int *p)
+{
+	return __atomic_exchange_n(p, 1, __ATOMIC_ACQUIRE);
+}
+#endif
+
 #endif /* __GNUC__ */
+
+/*
+ * Never let a threaded build fall back to the empty spin_lock below again:
+ * that is how arm64 silently lost locking. Bound: with the generic builtin
+ * above this fires only for a non-GNU compiler with pthreads and no
+ * testandset; add a case (or use a pthread mutex at the call site) rather
+ * than relaxing it.
+ */
+#if defined(HAVE_PTHREADS) && !defined(HAVE_TEST_AND_SET)
+#error "sysdeps.h: no testandset for this architecture; spin_lock would be a no-op"
+#endif
 
 typedef volatile int spinlock_t;
 
@@ -387,7 +428,14 @@ static inline void spin_lock(spinlock_t *lock)
 
 static inline void spin_unlock(spinlock_t *lock)
 {
+#ifdef __GNUC__
+	/* Release store (from the same e-z-g port): a plain volatile store lets a
+	 * weakly ordered CPU such as arm64 publish the unlock before the writes the
+	 * lock guarded. */
+	__atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+#else
 	*lock = 0;
+#endif
 }
 
 static inline int spin_trylock(spinlock_t *lock)

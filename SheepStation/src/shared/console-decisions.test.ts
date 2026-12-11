@@ -61,6 +61,19 @@ describe("Console decision panels", () => {
     expect(text).not.toContain("reconnects");
   });
 
+  it("offers Sleep first, or Wake while the Mac is asleep (#46)", () => {
+    const awake = renderConsolePowerDecision("Tour Mac");
+    expect(awake).toContain('data-power-decision="sleep"');
+    expect(awake).not.toContain('data-power-decision="wake"');
+    expect(awake.indexOf('data-power-decision="sleep"')).toBeLessThan(awake.indexOf('data-power-decision="restart"'));
+    const asleep = renderConsolePowerDecision("Tour Mac", true, true);
+    expect(asleep).toContain('data-power-decision="wake"');
+    expect(asleep).not.toContain('data-power-decision="sleep"');
+    for (const html of [awake, asleep]) {
+      expect(visibleText(html)).not.toMatch(/\bguest\b|emulation|emulator|Classic Mac OS|Power key|terminate/i);
+    }
+  });
+
   it("omits Restart on configurations that do not support in-place restart", () => {
     const restricted = renderConsolePowerDecision("Classic Mac", false);
     expect(restricted).not.toContain('data-power-decision="restart"');

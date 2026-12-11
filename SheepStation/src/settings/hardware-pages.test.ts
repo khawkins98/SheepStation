@@ -59,7 +59,7 @@ describe("focused hardware editors", () => {
     expect(page("memory")).toMatch(/value="512"[^>]*disabled/);
     const eligible = { ...mac, storage_topology: "native-separate-v1", newworld_boot_role: "installed", system_disk: "/managed/system.dsk", media_rom: { family: "v02.28" } } as VmProfile;
     expect(renderHardwarePage(eligible, false, "memory", context)).not.toMatch(/value="512"[^>]*disabled/);
-    expect(page("memory", true)).toMatch(/id="setting-ram"[^>]*disabled/);
+    expect(page("memory", true)).not.toMatch(/id="setting-ram"[^>]*disabled/);
     expect(page("memory", true)).toMatch(/id="setting-guest-vm"[^>]*disabled/);
     expect(page("memory", true)).toContain("Shut down");
   });

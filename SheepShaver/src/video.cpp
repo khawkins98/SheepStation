@@ -1622,6 +1622,11 @@ static uint64 display_resize_now()
   std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+bool VideoDisplayResizeKeepsHostWindow(void)
+{
+ return display_resize_control.keeps_host_window(display_resize_now());
+}
+
 void VideoDisplayResizeCommand(int action, uint32 sequence, int width, int height,
                               char *reply, size_t capacity)
 {

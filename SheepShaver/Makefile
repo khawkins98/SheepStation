@@ -350,7 +350,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_chrp_transition_custody test_chrp_transition_preexec test_ss_slot_retain \
 	    test_qemu_postret_wiring test_vm_caller_continuation test_vm_execution_map \
 	    test_vm_execution_map_sheep_wiring test_ui_auth test_selection_auth test_bridge_operands test_checkload_emulop_guard test_mem_scan_safe test_process_census \
-	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_extfs_save_trace test_extfs_probe_closes test_disk_probe_forks test_extfs_delete_open test_shared_disk_owner test_native_pointer_trace test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown test_power_request_retry \
+	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_extfs_save_trace test_extfs_probe_closes test_disk_probe_forks test_extfs_delete_open test_extfs_pb_safety test_shared_disk_owner test_native_pointer_trace test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown test_power_request_retry \
 	    test_fmc_lanes_core test_saverec_return \
 	    test_sigsegv_fault_path test_cpu_fault_null_snapshot \
 	    test_ramtop_band_guard \
@@ -686,6 +686,18 @@ test-jit-invalidation-profile:
 	trap 'rm -f "$$profile_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I src/include -o "$$profile_test" \
 		src/jit_invalidation_profile_test.cpp && "$$profile_test"
+
+# InterruptFlags RMW helpers (src/Unix/interrupt_flag_atomics.h): threads own
+# disjoint bits and or/and them; a lost or revived bit is a lost interrupt.
+# Built -O2 with the helpers forced out of line so each RMW stays a real call.
+# A separate prerequisite line keeps the long test-jit list untouched.
+.PHONY: test-interrupt-flag-atomics
+test-jit: test-interrupt-flag-atomics
+test-interrupt-flag-atomics:
+	@ifa_test="$$(mktemp -t ss-interrupt-flag-atomics.XXXXXX)"; \
+	trap 'rm -f "$$ifa_test"' EXIT; \
+	c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I src -o "$$ifa_test" \
+		src/interrupt_flag_atomics_test.cpp && "$$ifa_test"
 
 test-phase-ledger-state:
 	@phase_test="$$(mktemp -t ss-phase-ledger-state.XXXXXX)"; \
@@ -1965,7 +1977,7 @@ gate-model-tests: test-sysinfo-physical-source
 	@./src/machine/test_disk_mount_state
 
 # --- The two parent commands ---
-test-all-offline: test-jit test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test test-phase-attempt-e2e
+test-all-offline: test-jit test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
 	@echo ""
 	@echo "===================================================================="
 	@echo "  test-all-offline: ALL EXECUTED OFFLINE GATES GREEN"

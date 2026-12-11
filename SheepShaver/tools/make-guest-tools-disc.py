@@ -107,6 +107,7 @@ ARTIFACT_FILENAMES = {
     "setup-guest-tools": "SetupGuestTools.bin",
     "open-start-page": "OpenStartPage.bin",
     "setup-printer": "SetupPrinter.bin",
+    "sheepstation-settings": "SheepStationSettings.bin",
 }
 
 

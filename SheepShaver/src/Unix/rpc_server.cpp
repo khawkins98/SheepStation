@@ -32,6 +32,7 @@
 #include "cpu_emulation.h"
 #include "rpc.h"
 #include "rpc_server.h"
+#include "guest_settings_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
 #include "video.h"
@@ -129,6 +130,7 @@ extern "C" uint32_t ns_m18_bootstate_read32(uint32_t ea);
 extern uint32 frame_skip;
 extern bool SDLVideoRequestMouseGrab(bool want);
 extern bool SDLVideoIsMouseGrabbed(void);
+extern bool SDLVideoIsWindowFocused(void);
 extern bool SDLVideoEnsureMouseUngrabbedSync(void);
 extern void SDLVideoConvertHostPointToGuest(int *x, int *y);
 extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
@@ -140,6 +142,7 @@ extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
 extern bool SDLVideoSyncChrome(const char *json);
 extern bool SDLVideoRaiseWindow(const char *activation_token);
+extern bool SDLVideoYieldActivationToPid(int32_t target_pid);
 #endif
 
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
@@ -723,6 +726,7 @@ static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	audio_set_host_rpc_quiet(val != 0);
+	ns_guest_settings_set_live_flag(NS_GS_FLAG_HOST_AUDIO_MUTED, val != 0 ? 1 : 0);
 	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
 	return RPC_ERROR_NO_ERROR;
 }
@@ -751,6 +755,56 @@ static int ns_rpc_handle_get_vm_sleep(rpc_connection_t *conn) {
 	snprintf(reply, sizeof(reply), "{\"sleeping\":%s}",
 	         ns_vm_sleep_is_active() ? "true" : "false");
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_sync_guest_status(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	int32_t word0 = 0;
+	int32_t word1 = 0;
+	int32_t word2 = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &word0, RPC_TYPE_INT32, &word1,
+	                        RPC_TYPE_INT32, &word2, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	ns_guest_settings_set_snapshot(static_cast<uint32_t>(word0),
+	                               static_cast<uint32_t>(word1),
+	                               static_cast<uint32_t>(word2));
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_sync_guest_name(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	char *name = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &name, RPC_TYPE_INVALID) < 0) {
+		free(name);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	ns_guest_settings_set_vm_name(name ? name : "");
+	free(name);
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_yield_activation(rpc_connection_t *conn) {
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	int32_t target_pid = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &target_pid, RPC_TYPE_INVALID) < 0 ||
+	    target_pid <= 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const char *owner_text = getenv("NS_CONSOLE_OWNER_PID");
+	if (owner_text && owner_text[0]) {
+		char *end = nullptr;
+		const long owner = strtol(owner_text, &end, 10);
+		if (owner <= 0 || owner > INT32_MAX || !end || *end || target_pid != owner)
+			return RPC_ERROR_GENERIC;
+	}
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	(void)SDLVideoYieldActivationToPid(target_pid);
+#else
+	(void)target_pid;
+#endif
+	return RPC_ERROR_NO_ERROR;
 }
 
 static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
@@ -1657,6 +1711,12 @@ static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
 	// event frame; failed dispatch/disconnect uses the normal role-based cleanup.
 	ns_rpc_dispatch_peer->role = NsRpcPeerRole::EventSubscriber;
 	ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	// Seed initial focus state for newly connected subscribers (the first
+	// SDL_EVENT_WINDOW_FOCUS_GAINED often fired before subscribe_events()).
+	if (SDLVideoIsWindowFocused())
+		ns_rpc_emit_focus_changed(true);
+#endif
 	return RPC_ERROR_NO_ERROR;
 }
 
@@ -1746,6 +1806,39 @@ void ns_rpc_emit_sleep_state(bool sleeping) {
 	});
 }
 
+bool ns_rpc_has_event_subscriber(void) {
+	return ns_rpc_running.load(std::memory_order_acquire) &&
+	       ns_rpc_subscriber_count.load(std::memory_order_acquire) > 0;
+}
+
+bool ns_rpc_emit_guest_settings_action(const char *kind,
+                                       const char *target,
+                                       int value_tristate,
+                                       const char *value_str) {
+	if (!ns_rpc_has_event_subscriber())
+		return false;
+	const std::string kind_esc = ns_json_escape_str(kind ? kind : "");
+	const std::string target_esc = ns_json_escape_str(target ? target : "");
+	const bool has_str = value_str != nullptr;
+	const std::string str_esc = has_str ? ns_json_escape_str(value_str) : std::string();
+	return ns_rpc_enqueue_event([&kind_esc, &target_esc, value_tristate, has_str, &str_esc](uint64_t seq) {
+		std::string json = "{\"event\":\"guest_settings_action\",\"seq\":" + std::to_string(seq) +
+		                   ",\"kind\":\"" + kind_esc +
+		                   "\",\"target\":\"" + target_esc + "\"";
+		if (value_tristate == 0 || value_tristate == 1) {
+			json.append(",\"value\":");
+			json.append(value_tristate ? "true" : "false");
+		}
+		if (has_str) {
+			json.append(",\"value_str\":\"");
+			json.append(str_esc);
+			json.push_back('"');
+		}
+		json.push_back('}');
+		return json;
+	});
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -1801,6 +1894,9 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SUBSCRIBE_EVENTS, ns_rpc_handle_subscribe_events },
+	{ RPC_METHOD_SYNC_GUEST_STATUS, ns_rpc_handle_sync_guest_status },
+	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
+	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {

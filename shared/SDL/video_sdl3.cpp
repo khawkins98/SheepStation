@@ -73,6 +73,7 @@
 #include "rpc_server.h"
 #include "console_frame.h"
 #include "vm_sleep.h"
+#include "guest_settings_bridge.h"
 #endif
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
@@ -652,6 +653,7 @@ static bool native_sdl3_chrome_enabled()
 }
 
 static std::atomic<bool> s_resolution_locked{false};
+static std::atomic<bool> s_sdl3_window_focused{false};
 static std::mutex s_chrome_json_mutex;
 static std::string s_latest_chrome_json;
 static std::atomic<uint32_t> resize_pending_wh(0);	// (w<<16)|h; 0 = nothing pending
@@ -672,6 +674,7 @@ static void suppress_programmatic_resize_echoes(uint64_t duration_ns = 750ULL * 
 static void sdl3_chrome_set_resolution_locked(bool locked)
 {
 	s_resolution_locked.store(locked, std::memory_order_relaxed);
+	ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 	if (locked)
 		resize_pending_wh.store(0, std::memory_order_relaxed);
 }
@@ -1880,6 +1883,15 @@ static void ati_fit_window_to_staging_on_main(void *)
 	const SDL_WindowFlags wf = SDL_GetWindowFlags(sdl_window);
 	if (wf & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))
 		return;
+#ifdef SHEEPSHAVER
+	/* The managed SDL3 Console is this visible window, not a hidden one. When the user picked a
+	 * size from "Choose another size", the guest mode fits inside the window they already have
+	 * (the documented manual-pick contract); only nearest-fit and guest-initiated changes may
+	 * resize it. Bound: managed Console only, and only for that manual ticket, so standalone
+	 * window following is unchanged. */
+	if (native_sdl3_chrome_enabled() && VideoDisplayResizeKeepsHostWindow())
+		return;
+#endif
 	const float m = get_mag_rate();
 	const int wanted_w=(int)(m*w), wanted_h=(int)(m*h);
 	int current_w=0,current_h=0;
@@ -3094,6 +3106,9 @@ void driver_base::grab_mouse(void)
 	if (!mouse_grabbed) {
 		mouse_grabbed = true;
 		s_sdl3_mouse_grabbed.store(true, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 1);
+#endif
 		seed_edge_release_from_host_pointer(VIDEO_MODE_X, VIDEO_MODE_Y);
 		reset_motion_accumulators();	// no phantom jump from a stale fraction
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab ON\n");
@@ -3111,6 +3126,9 @@ void driver_base::ungrab_mouse(void)
 	if (mouse_grabbed) {
 		mouse_grabbed = false;
 		s_sdl3_mouse_grabbed.store(false, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 0);
+#endif
 		reset_motion_accumulators();
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab OFF\n");
 		update_mouse_grab();
@@ -3288,6 +3306,11 @@ bool SDLVideoIsMouseGrabbed(void)
 	return s_sdl3_mouse_grabbed.load(std::memory_order_acquire);
 }
 
+bool SDLVideoIsWindowFocused(void)
+{
+	return s_sdl3_window_focused.load(std::memory_order_acquire);
+}
+
 void SDLVideoConvertHostPointToGuest(int *x, int *y)
 {
 	if (!x || !y)
@@ -3446,6 +3469,9 @@ bool SDLVideoSetFullscreen(int want)
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(enter);
 #endif
+#ifdef SHEEPSHAVER
+			ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter ? 1 : 0);
+#endif
 			if (!enter && s_pre_fs_w > 0 && s_pre_fs_h > 0) {
 				set_window_content_size_on_main(sdl_window, s_pre_fs_w, s_pre_fs_h);
 				SDL_SyncWindow(sdl_window);
@@ -3469,6 +3495,7 @@ bool SDLVideoSyncChrome(const char *json)
 	bool locked = false;
 	if (ns_parse_chrome_resolution_locked(payload.c_str(), &locked)) {
 		s_resolution_locked.store(locked, std::memory_order_relaxed);
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 		if (locked)
 			resize_pending_wh.store(0, std::memory_order_relaxed);
 	}
@@ -3489,6 +3516,25 @@ bool SDLVideoSyncChrome(const char *json)
 	return true;
 }
 
+bool SDLVideoYieldActivationToPid(int32_t target_pid)
+{
+	if (target_pid <= 0)
+		return false;
+	bool ok = false;
+	if (!run_sdl_main_sync([target_pid, &ok]() {
+		apply_mouse_grab_on_main_thread(false, "guest-settings-handoff");
+#ifdef SDL_PLATFORM_MACOS
+		ok = ns_macosx_yield_activation_to_pid(target_pid);
+#else
+		(void)target_pid;
+		ok = true;
+#endif
+	})) {
+		return false;
+	}
+	return ok;
+}
+
 bool SDLVideoRaiseWindow(const char *activation_token)
 {
 	s_native_window_visible.store(true, std::memory_order_release);
@@ -3503,12 +3549,20 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 		const bool wayland = sdl_video_driver_is_wayland();
 		if (wayland && !token.empty())
 			setenv("XDG_ACTIVATION_TOKEN", token.c_str(), 1);
+		// The app's "Show Emulator Window" un-hides through this raise path rather than the
+		// visibility RPC, so report the same transition here; a raise of an already-visible
+		// window stays silent.
+		const bool was_hidden = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_HIDDEN) != 0;
 		show_and_raise_window_on_main(sdl_window);
+		if (was_hidden)
+			fprintf(stderr, "[VIDEO] native fallback window shown\n");
 		if (wayland && !token.empty())
 			unsetenv("XDG_ACTIVATION_TOKEN");
 #ifdef SDL_PLATFORM_MACOS
 		ns_macosx_raise_window(sdl_window);
 #endif
+		if ((SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0)
+			s_sdl3_window_focused.store(true, std::memory_order_release);
 		ok = true;
 	})) {
 		return false;
@@ -4358,6 +4412,9 @@ static void do_toggle_fullscreen(void)
 #endif
 		}
 		SDL_SyncWindow(sdl_window);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter_fullscreen ? 1 : 0);
+#endif
 	});
 
 	// switch modes
@@ -5276,19 +5333,23 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(true, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(true);
 #endif
+			}
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(false, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(false);
 			s_sleep_swallow_scancode.store(0, std::memory_order_release);
 			s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
 #endif
+			}
 			suppress_capture_click_release.store(false, std::memory_order_release);
 			suppress_hotkey_f5_release.store(false, std::memory_order_release);
 			// A button-up delivered to another window never reaches us, and a
@@ -5991,8 +6052,17 @@ static void handle_events(void)
 			}
 			
 			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 1);
+#endif
+				break;
+
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
 				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_EXPOSED:
@@ -7284,6 +7354,28 @@ static void ns_display_bridge_tick(void)
  * plumbing must follow its mode changes just as physical scanout hardware
  * would.  The path is reachable only under the default-off ATI aperture gate.
  */
+/* Serve a pending Console frame request from the retained ATI staging surface. The tick keeps
+ * the last good staging frame when a PixMap read is transient or torn; without this, such a
+ * bail-out also dropped the requested frame, and while the guest was busy (a held drag measured
+ * 3 s+, golden console stage) every capture returned "still initializing". Called only with no
+ * video lock held. Bound: used only for the two transient read exits (metadata read failed, or the
+ * PixMap changed mid-read); an unsupported format or a PixMap outside the ATI aperture still
+ * yields no frame, so a real scanout failure stays visible to capture clients. */
+static void ati_sample_retained_console_frame()
+{
+	if (!s_ati_native_scanout_active ||
+	    !s_console_frame_requested.load(std::memory_order_relaxed))
+		return;
+	SDL_LockMutex(sdl_update_video_mutex);
+	if (!SDL_MUSTLOCK(drv->s))
+		sample_console_frame_locked();
+	else if (SDL_LockSurface(drv->s)) {
+		sample_console_frame_locked();
+		SDL_UnlockSurface(drv->s);
+	}
+	SDL_UnlockMutex(sdl_update_video_mutex);
+}
+
 static bool ns_ati_native_scanout_tick(void)
 {
 	if (!MachineAtiAperturesEnabled() || !drv || !drv->s || !the_buffer_copy)
@@ -7310,7 +7402,7 @@ static bool ns_ati_native_scanout_tick(void)
 
     NsAtiPixmapMetadata metadata;
     if (!ns_ati_read_pixmap_metadata(&metadata))
-        return s_ati_native_scanout_active;
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
     const uint32 pm = metadata.pm;
     const uint8 *ph = metadata.header;
     const uint32 base = ns_ati_metadata_u32(ph);
@@ -7349,7 +7441,7 @@ static bool ns_ati_native_scanout_tick(void)
 	const bool has_live_indexed_clut = is_indexed8 &&
 	    ns_ati_read_live_clut(pm, indexed_clut, &indexed_clut_seed);
     if (!ns_ati_pixmap_metadata_unchanged(metadata))
-        return s_ati_native_scanout_active;
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
 	(void)has_live_indexed_clut;
 	(void)indexed_clut_seed;
 	/* These are the formats measured at the mechanism site. Bail loudly on
@@ -7475,17 +7567,7 @@ static bool ns_ati_native_scanout_tick(void)
 	}
 	if (unchanged) {
 		// A newly opened Console must be able to pull a static desktop.
-		if (s_ati_native_scanout_active &&
-		    s_console_frame_requested.load(std::memory_order_relaxed)) {
-			SDL_LockMutex(sdl_update_video_mutex);
-			if (!SDL_MUSTLOCK(drv->s))
-				sample_console_frame_locked();
-			else if (SDL_LockSurface(drv->s)) {
-				sample_console_frame_locked();
-				SDL_UnlockSurface(drv->s);
-			}
-			SDL_UnlockMutex(sdl_update_video_mutex);
-		}
+		ati_sample_retained_console_frame();
 		return true;
 	}
 

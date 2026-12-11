@@ -74,7 +74,7 @@ XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../Cross
 
 ## Files
 SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
-    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../ui_introspect.cpp ../disk_repair.cpp ../name_registry.cpp \
+    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../ui_introspect.cpp ../disk_repair.cpp ../name_registry.cpp \
     ../machine/machine_profile.cpp ../machine/pseudo_kernel.cpp ../machine/pk_device_tree.cpp ../machine/pk_diagnostics.cpp \
     ../machine/nk_dr_boundary_state.cpp ../machine/nk_dr_boundary_observer.cpp \
     ../machine/virt_clock.cpp ../machine/event_sched.cpp ../machine/guest_clock.cpp \
@@ -562,7 +562,7 @@ $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
 $(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h rpc_server.h
-$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
+$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h

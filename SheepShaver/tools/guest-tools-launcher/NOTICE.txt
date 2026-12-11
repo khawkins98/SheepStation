@@ -12,6 +12,7 @@ These programs are on the SheepStation Guest Tools disc:
 - System Preset
 - Desktop Setup
 - Setup Printer
+- SheepStation Settings
 
 Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
 same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68

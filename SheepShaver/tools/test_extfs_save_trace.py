@@ -115,6 +115,10 @@ static int close(int) { ++closed;return 0; }
 static int16 errno2oserr() { return -errno; }
 static uint32 find_fcb(uint16) {return 0x800;}
 static int lseek(int,int32,int) {assert(false);return -1;}
+// fs_write's oversized-fork check; the pseudo-fork cases return before it.
+struct stat { long long st_size; };
+static int fstat(int,struct stat*) {assert(false);return -1;}
+static bool extfs_size_oversized(long long) {assert(false);return false;}
 #define SEEK_SET 0
 #define SEEK_END 2
 #define SEEK_CUR 1

@@ -46,6 +46,10 @@ import {
   freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
 
+// The engine tags power receipts with the power controller: Cuda on desktop Macs, PMU on the
+// PowerBook profile (#37), which the app picks by default on a battery-powered host.
+const POWERDOWN_ACK = /\[(?:CUDA|PMU)\] authentic guest POWERDOWN acknowledged/;
+
 // Toasts last 5 s (shared/toast.ts) and a spec may be busy elsewhere for longer than that, so a
 // one-shot read of #toast-container can miss a toast the product really showed (#3686). Latch
 // every toast text the CURRENT window's document renders from now on. Per document: call it in
@@ -923,6 +927,36 @@ describe("SheepStation packaged WebView", () => {
     expect(createdPrefs).toContain("screen win/800/600\n");
     expect(createdPrefs).toContain("dynamic_resize true\n");
     expect(createdPrefs).toContain("video_mode_list full\n");
+  });
+
+  // A separate test from the wizard one above: library-manifest.test.ts executes that test's
+  // manifest assertions synchronously, so UI steps cannot follow them in the same body.
+  (phase === "create" ? it : it.skip)("pins the golden Mac to Desktop through Mac Settings", async () => {
+    // Golden pins Desktop through Mac Settings. Since #37 a new Mac is Automatic, which is a
+    // PowerBook on a battery-powered host, and the PowerBook's Control Strip briefly takes the
+    // front while the shared-folder stage selects Finder Special -> Restart, which that stage's
+    // foreground check refuses. Pinning keeps golden on one machine on every host; it does NOT
+    // cover the laptop default, which needs its own golden variant (#54); until then the [PMU]
+    // matches below (POWERDOWN_ACK, resetMarker) are unit-tested only, never booted end to end.
+    const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
+    const manifest = readManifest(library);
+    expect(manifest).toHaveLength(1);
+    expect(manifest[0].machine_type).toBe("auto");
+    const createdId = manifest[0].id as string;
+    await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
+    await focusMacSettings(createdId);
+    await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
+    await browser.execute(() => {
+      const select = document.querySelector<HTMLSelectElement>("#setting-machine-type");
+      if (!select || select.disabled) throw new Error("Machine type is unavailable");
+      select.value = "desktop";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await browser.waitUntil(() => readManifest(library)[0].machine_type === "desktop", {
+      timeout: 10_000, timeoutMsg: "Machine type Desktop was not saved",
+    });
+    await freshClick('[data-action="back-to-library"]');
+    await browser.tauri.switchWindow("main");
   });
 
   // #2311: these windows re-render by replacing innerHTML, so an element found by one WebDriver
@@ -2333,7 +2367,7 @@ describe("SheepStation packaged WebView", () => {
       await recordNativeService(firstBootLog, "before-restart");
       const consoleHandle = await browser.getWindowHandle();
       const restartMarker = "[BOOT] host restart requested — ADB Power key down";
-      const resetMarker = "[CUDA] authentic guest RESET acknowledged";
+      const resetMarker = /\[(?:CUDA|PMU)\] authentic guest RESET acknowledged/;
       const restartMarkersBefore = (fs.readFileSync(firstBootLog, "utf8").match(
         /\[BOOT\] host restart requested — ADB Power key down/g,
       ) || []).length;
@@ -2375,7 +2409,7 @@ describe("SheepStation packaged WebView", () => {
       const samePidMarker = "[RESTART] machine reset/rebind complete";
       await browser.waitUntil(async () => {
         const text = fs.readFileSync(firstBootLog, "utf8");
-        return text.includes(resetMarker) && text.includes(samePidMarker);
+        return resetMarker.test(text) && text.includes(samePidMarker);
       }, {
         timeout: 90_000,
         interval: 250,
@@ -2409,7 +2443,7 @@ describe("SheepStation packaged WebView", () => {
         consoleHandlePreserved: true,
         firstBootLog,
         restartConsumer: restartMarker,
-        authenticReset: resetMarker,
+        authenticReset: resetMarker.source,
         samePidRestart: true,
         samePidRebind: samePidMarker,
         restartedBootLog: activeLog,
@@ -2449,7 +2483,7 @@ describe("SheepStation packaged WebView", () => {
     });
     const shutdownText = fs.readFileSync(activeLog, "utf8");
     expect(shutdownText).toContain(shutdownMarker);
-    expect(shutdownText).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+    expect(shutdownText).toMatch(POWERDOWN_ACK);
     await browser.waitUntil(async () => managedExitEvidence(activeLog, 0) !== null, {
       timeout: 10_000,
       interval: 100,
@@ -3334,7 +3368,7 @@ describe("SheepStation packaged WebView", () => {
           };
         };
         await tauri.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
-          target: "main",
+          target: { kind: "WebviewWindow", label: "main" },
           event: "sdl3-menu-command",
           payload: { id: targetId, menuId: idMenu },
         });
@@ -3497,9 +3531,13 @@ describe("SheepStation packaged WebView", () => {
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
       ] : [
+        // Follow Window Size picks the LARGEST catalogue mode that fits (NSDisplayNearestMode),
+        // and every step below must change the guest framebuffer. 1250x950 and 1250x1080 both
+        // fit 1152x870 at most (1280-wide modes do not fit 1250), so the third step goes down to
+        // the Console minimum (640x480) instead; it differs from its neighbours on any screen.
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(1250, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
-        { width: bounded(1250, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(1080, workArea.height, CONSOLE_MIN_HEIGHT) },
+        { width: CONSOLE_MIN_WIDTH, height: CONSOLE_MIN_HEIGHT },
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
       ];
       console.log(`[resize] work area ${workArea.width}x${workArea.height}, sweep ` +
@@ -4135,7 +4173,7 @@ describe("SheepStation packaged WebView", () => {
       });
       const completedTrace = activeLogText();
       expect(completedTrace).toContain(shutdownMarker);
-      expect(completedTrace).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+      expect(completedTrace).toMatch(POWERDOWN_ACK);
       await browser.waitUntil(async () => managedExitEvidence(activeLog, 0) !== null, {
         timeout: 10_000,
         interval: 100,
@@ -4276,7 +4314,7 @@ describe("SheepStation packaged WebView", () => {
     await browser.waitUntil(() => managedExitEvidence(run.identity.log, 0) !== null, {
       timeout: 10_000, timeoutMsg: "Automatic startup lacks its exact successful shutdown receipt",
     });
-    expect(fs.readFileSync(run.identity.log, "utf8")).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+    expect(fs.readFileSync(run.identity.log, "utf8")).toMatch(POWERDOWN_ACK);
     expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
     fs.writeFileSync(path.join(artifacts, "install-completion.json"), `${JSON.stringify({
       verdict: "PASS", vmId, dialogCancelPreservedManifest: true, graphicsCancelLeftStartAvailable: true,
@@ -4496,7 +4534,7 @@ describe("SheepStation packaged WebView", () => {
         evidence.shutdown = managedExitEvidence(run.log, 0);
         const log = runLog();
         evidence.engineSeen = log.includes(ENGINE);
-        evidence.powerdownAcknowledged = log.includes("[CUDA] authentic guest POWERDOWN acknowledged");
+        evidence.powerdownAcknowledged = POWERDOWN_ACK.test(log);
         expect(evidence.powerdownAcknowledged).toBe(true);
       }
       evidence.samples = kindsSeen.length;
