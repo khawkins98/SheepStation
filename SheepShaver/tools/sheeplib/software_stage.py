@@ -188,6 +188,29 @@ def _resource_fork_bytes(path: Path) -> int:
         return 0
 
 
+def _copy_file_with_forks(source: Path, destination: Path) -> None:
+    """Copy one regular file with its resource fork and FinderInfo, or refuse.
+
+    `ditto --rsrc --extattr` is the copier native-hfsplus.py already uses. The fork length
+    and FinderInfo are compared afterwards because a copy that silently drops either one
+    produces a file that looks right on the Mac and does nothing: a classic application
+    keeps its code in the resource fork, and type/creator decide what opens it.
+    """
+    source, destination = Path(source), Path(destination)
+    if source.is_symlink() or not source.is_file():
+        raise StageError(f"only a regular file can be staged on its own: {source}")
+    result = subprocess.run(
+        ["/usr/bin/ditto", "--rsrc", "--extattr", str(source), str(destination)],
+        text=True, capture_output=True)
+    if result.returncode:
+        raise StageError(f"could not copy {source.name}: {result.stderr.strip()}")
+    if (_resource_fork_bytes(destination) != _resource_fork_bytes(source)
+            or _finder_info(destination) != _finder_info(source)):
+        raise StageError(
+            f"{source.name}: its resource fork or Finder information did not survive the "
+            "copy, so it was not staged")
+
+
 def plan_volume_bytes(source: Path) -> int:
     """Size the volume from the measured payload. Never guess low; never truncate.
 
@@ -309,9 +332,15 @@ def classify_input(path: Path) -> str:
         return "bare-hfs" if info.kind in _BARE_HFS_KINDS else "media"
     if path.suffix.lower() in ARCHIVE_SUFFIXES:
         return "archive"
-    raise StageError(
-        f"unsupported input: {path.name} is neither mountable media, a supported "
-        f"archive ({', '.join(sorted(ARCHIVE_SUFFIXES))}), a DMG, nor a directory")
+    # Any other regular file is staged as a disc holding that one file, with its resource
+    # fork and Finder information. Before this, a lone classic file (an application, a
+    # SimpleText document) dropped on a running Mac's window was refused whenever that Mac
+    # had no writable volume to copy it onto, although the same file inside a folder staged
+    # fine. Bound: media/archive/DMG classification above is unchanged, and a link is refused
+    # here, before source_key() would read its target (the directory walk's rule).
+    if path.is_symlink():
+        raise StageError(f"a link cannot be staged on its own; choose the file it points to: {path}")
+    return "file"
 
 
 def _unpack(archive: Path, into: Path) -> Path:
@@ -359,7 +388,7 @@ def _effective_volume_name(source: Path, volume_name: str | None, *,
         return volume_name
     if kind == "bare-hfs":
         return volume_name or media.inspect(source).volume
-    return volume_name or _default_volume_name(source)  # directory or archive
+    return volume_name or _default_volume_name(source)  # directory, archive or file
 
 
 def normalize(source: Path, output: Path, *, volume_name: str | None = None,
@@ -386,6 +415,15 @@ def normalize(source: Path, output: Path, *, volume_name: str | None = None,
 
     if kind == "directory":
         return build_image_from_directory(source, output, volume_name=name, renamed=renamed)
+
+    if kind == "file":
+        # One file -> a one-file folder -> the same native HFS+ builder a folder uses, so
+        # the file lands at the volume root under its own name.
+        with tempfile.TemporaryDirectory(prefix="newsheep-file-") as temp:
+            holder = Path(temp) / "payload"
+            holder.mkdir()
+            _copy_file_with_forks(source, holder / source.name)
+            return build_image_from_directory(holder, output, volume_name=name, renamed=renamed)
 
     if kind == "disk-image":
         # UDIF containers may compress or omit disk sectors. Even a readable APM
@@ -568,6 +606,20 @@ def source_key(source: Path, *, volume_name: str | None = None) -> str:
                 digest.update(_finder_info(path))
                 digest.update(b"\0mtime\0")
                 digest.update(struct.pack(">q", int(path.stat().st_mtime)))
+    elif kind == "file":
+        # Everything the one-file volume bakes in, as for a directory member: the name it
+        # lands under, both forks and FinderInfo. Hashing the data fork alone would hand
+        # back a stale disc after a type/creator or resource-only edit.
+        digest.update(b"file\0")
+        digest.update(source.name.encode("utf-8"))
+        digest.update(b"\0")
+        _hash_file(digest, source)
+        digest.update(b"\0rsrc\0")
+        _hash_resource_fork(digest, source)
+        digest.update(b"\0finfo\0")
+        digest.update(_finder_info(source))
+        digest.update(b"\0mtime\0")
+        digest.update(struct.pack(">q", int(source.stat().st_mtime)))
     elif source.is_file():
         _hash_file(digest, source)
     else:

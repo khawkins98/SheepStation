@@ -2987,7 +2987,7 @@ def main(argv: list[str] | None = None) -> int:
     mg.set_defaults(func=cmd_media_graft)
 
     st = sub.add_parser("stage",
-                        help="turn an archive, folder or volume into mountable media")
+                        help="turn an archive, folder, single file or volume into mountable media")
     st.add_argument("source")
     st.add_argument("--volume-name", help="volume name to stamp (default: the source name)")
     st.add_argument("--cache-dir", help=f"cache location (default: {DEFAULT_STAGE_CACHE})")

@@ -1,3 +1,4 @@
+import os
 import shutil
 import struct
 import subprocess
@@ -165,11 +166,104 @@ def test_normalize_rejects_decoded_dmg_without_classic_media(tmp_path, monkeypat
     assert not output.exists()
 
 
-def test_classify_rejects_an_unknown_input(tmp_path):
+def test_classify_stages_an_unrecognised_regular_file_as_a_file(tmp_path):
     path = tmp_path / "mystery.xyz"
     path.write_bytes(b"\x00" * 4096)
-    with pytest.raises(software_stage.StageError):
-        software_stage.classify_input(path)
+    assert software_stage.classify_input(path) == "file"
+
+
+def test_classify_still_rejects_a_missing_input(tmp_path):
+    with pytest.raises(software_stage.StageError, match="no such file"):
+        software_stage.classify_input(tmp_path / "absent")
+
+
+def _set_finder_info(path: Path, type_creator: bytes) -> None:
+    # macOS CPython has no os.setxattr; xattr(1) is how the rest of the tools write it.
+    value = type_creator.ljust(32, b"\0")
+    subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.FinderInfo", value.hex(), str(path)],
+                   check=True)
+
+
+def _forked_file(path: Path, *, rsrc: bytes = b"CODE resources",
+                 type_creator: bytes = b"APPLSStn") -> Path:
+    path.write_bytes(b"data fork")
+    Path(f"{path}/..namedfork/rsrc").write_bytes(rsrc)
+    _set_finder_info(path, type_creator)
+    return path
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="resource forks need macOS")
+def test_cache_key_of_a_lone_file_covers_its_forks_and_name(tmp_path):
+    first = _forked_file(tmp_path / "App")
+    key = software_stage.source_key(first)
+
+    Path(f"{first}/..namedfork/rsrc").write_bytes(b"other resources")
+    assert software_stage.source_key(first) != key, "resource-fork edit must miss the cache"
+
+    second = _forked_file(tmp_path / "App2", type_creator=b"APPLSStn")
+    third = _forked_file(tmp_path / "App3", type_creator=b"TEXTttxt")
+    os.utime(second, (1_700_000_000, 1_700_000_000))
+    os.utime(third, (1_700_000_000, 1_700_000_000))
+    assert software_stage.source_key(second) != software_stage.source_key(third), \
+        "type/creator must be part of the key"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
+@pytest.mark.host_integration
+def test_normalize_stages_a_lone_file_with_its_forks_and_type_creator(tmp_path):
+    """A lone classic file becomes a disc with that file at the root, forks intact.
+
+    Read back from the finished catalog (the builder already mounted its private image to
+    copy the file; this test does not attach it again)."""
+    from contextlib import closing
+    from ns_hfs_disk_receipt import Extent, Fork, Reader, parse_apm, select_volume
+
+    source = _forked_file(tmp_path / "Marathon", rsrc=b"CODE 0 -- the application")
+    output = tmp_path / "out.img"
+
+    software_stage.normalize(source, output)
+
+    info = media.inspect(output)
+    assert info.kind == "apm-hfsplus-data"
+    assert info.volume == "Marathon"
+    with closing(Reader(output)) as reader:
+        _, volume, _ = select_volume(reader, parse_apm(reader))
+        files = [item for item in volume.catalog_inventory()
+                 if item["type"] == "file" and item["parentCNID"] == 2]
+        assert [item["name"] for item in files] == ["Marathon"]
+        item = files[0]
+
+        def read(fact):
+            return volume.read_fork(Fork(fact["size"], fact["totalBlocks"],
+                                         [Extent(*span) for span in fact["extents"]]), "Marathon")
+
+        assert read(item["dataFork"]) == b"data fork"
+        assert read(item["resourceFork"]) == b"CODE 0 -- the application"
+        raw = item["recordSpan"].raw
+        key_len = struct.unpack_from(">H", raw, 0)[0]
+        value_at = 2 + key_len + (key_len & 1)
+        # HFSPlusCatalogFile.userInfo (FInfo) starts 48 bytes into the record value.
+        assert raw[value_at + 48:value_at + 56] == b"APPLSStn"
+
+
+def test_classify_refuses_a_lone_symlink_before_reading_its_target(tmp_path):
+    target = tmp_path / "secret.txt"
+    target.write_bytes(b"outside")
+    link = tmp_path / "Link"
+    link.symlink_to(target)
+    with pytest.raises(software_stage.StageError, match="link"):
+        software_stage.classify_input(link)
+    with pytest.raises(software_stage.StageError, match="link"):
+        software_stage.source_key(link)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="resource forks need macOS")
+def test_copy_with_forks_refuses_a_symlink(tmp_path):
+    target = _forked_file(tmp_path / "Real")
+    link = tmp_path / "Link"
+    link.symlink_to(target)
+    with pytest.raises(software_stage.StageError, match="regular file"):
+        software_stage._copy_file_with_forks(link, tmp_path / "out")
 
 
 @needs_hfsutils

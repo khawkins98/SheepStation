@@ -219,6 +219,21 @@ If a reset is interrupted, the Mac refuses to start until you re-run **Reset PRA
 unrecognized files prevent completion, it refuses rather than deleting anything (keep the folder and
 report the bug).
 
+## Moving files into a running Mac
+
+Every route below keeps a file's resource fork and Finder type/creator, which is where a classic
+application keeps its code and what decides which program opens a document:
+
+- **Drop it on the Mac's window.** Disc images and Mac archives (`.sit`, `.hqx`, `.bin`, …) are
+  inserted as discs. Other files go onto the Work Disk when this Mac has one (drop the files inside
+  a folder, not the folder itself); otherwise each file or folder arrives as a read-only disc
+  holding it. Drag the item to your hard disk to keep it.
+- **Work Disk.** Files dropped on a Work Disk appear on it within a few seconds; Mac OS briefly
+  unmounts and remounts the disk while they are copied.
+- **Shared Folder.** Connect a folder in **Mac Settings → Shared Folders** while the Mac is stopped.
+  It appears as the `Unix` disk, and anything you copy into that folder on your computer shows up
+  there straight away, with no restart.
+
 ## Networking
 
 ### Connect Mac OS 9.2.2 to the internet
