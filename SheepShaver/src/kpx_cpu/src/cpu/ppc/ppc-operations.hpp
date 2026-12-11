@@ -130,8 +130,18 @@ DEFINE_ALIAS_OP(eqv, eqv, uint32);
 DEFINE_OP2(shll, uint32, x << y);
 DEFINE_OP2(shrl, uint32, x >> y);
 DEFINE_OP2(shra, uint32, (int32)x >> y);
-DEFINE_OP2(rotl, uint32, ((x << y) | (x >> (32 - y))));
-DEFINE_OP2(rotr, uint32, ((x >> y) | (x << (32 - y))));
+// Rotates mask both shift counts to 0..31. `x >> (32 - y)` is undefined
+// behaviour in C++ when y == 0 (a shift by the full width), and rlwinm/rlwimi
+// with SH=0 is very common. AArch64 LSR happens to mask the count, so the old
+// form usually gave the right answer, but by luck rather than by contract
+// (UBSan flags it, and a compiler may fold it differently). Callers pass
+// y < 32 (ppc_rlwnm masks with 0x1f); the masking keeps y == 0 defined.
+// Tier 3 port: both masked expressions are Photosounder's, from
+// Photosounder/macemu SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+// at 3d20150d57 (GPL-2.0-or-later). Local adaptation: kept as DEFINE_OP2
+// one-liners instead of upstream's hand-written structs.
+DEFINE_OP2(rotl, uint32, ((x << (y & 31)) | (x >> ((0U - y) & 31))));
+DEFINE_OP2(rotr, uint32, ((x >> (y & 31)) | (x << ((0U - y) & 31))));
 
 DEFINE_OP4(ppc_rlwimi, uint32, (op_rotl::apply(x, y) & z) | (t & ~z));
 DEFINE_OP3(ppc_rlwinm, uint32, (op_rotl::apply(x, y) & z));

@@ -177,7 +177,12 @@ static const ext2type e2t_translation[] = {
 	{".mid", FOURCC('M','I','D','I'), FOURCC('T','V','O','D')},
 	{".midi", FOURCC('M','I','D','I'), FOURCC('T','V','O','D')},
 	{".mp2", FOURCC('M','P','G',' '), FOURCC('T','V','O','D')},
-	{".mp3", FOURCC('M','P','G',' '), FOURCC('T','V','O','D')},
+	// 'MPEG', not 'MPG ': per the upstream change, QuickTime and Audion claim
+	// 'MPEG' in their BNDL, so an .mp3 typed 'MPG ' opened in neither. Tier 3
+	// port of Mihai Parparita's one-line change to BasiliskII/src/Unix/
+	// extfs_unix.cpp, mihaip/macemu 8a0941a1c7 (GPL-2.0-or-later; also
+	// kanjitalk755/macemu a4e5c43093), applied to both type tables here.
+	{".mp3", FOURCC('M','P','E','G'), FOURCC('T','V','O','D')},
 	{".wav", FOURCC('W','A','V','E'), FOURCC('T','V','O','D')},
 	{".bmp", FOURCC('B','M','P','f'), FOURCC('o','g','l','e')},
 	{".gif", FOURCC('G','I','F','f'), FOURCC('o','g','l','e')},

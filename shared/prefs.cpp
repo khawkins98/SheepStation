@@ -497,7 +497,11 @@ void PrefsRemoveItem(const char *name, int index)
 		free(p->data);
 		prefs_node *q = the_prefs;
 		if (q == p) {
-			the_prefs = NULL;
+			// Unlink only the head; setting the_prefs = NULL here discarded
+			// every later prefs item along with it. Tier 3 port of asvitkine's
+			// identical one-line fix to BasiliskII/src/prefs.cpp,
+			// kanjitalk755/macemu 052ed9c02f (GPL-2.0-or-later).
+			the_prefs = p->next;
 			delete p;
 			return;
 		}

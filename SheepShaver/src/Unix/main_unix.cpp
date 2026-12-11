@@ -2866,7 +2866,18 @@ static bool init_sdl()
 #endif
 #endif
 
-	if (SDL_Init(sdl_flags) == -1) {
+	// SDL3 changed SDL_Init's return type from int (0 = success, negative =
+	// error) to bool (true = success). The old `== -1` test never matched a
+	// bool, so an SDL3 init failure fell through silently and the emulator
+	// carried on without video or audio. Test each API's own success value so
+	// the --with-sdl2 build keeps working. Credit: asvitkine, kanjitalk755/macemu
+	// 052ed9c02f (same polarity fix upstream); reimplemented here.
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	const bool sdl_init_ok = SDL_Init(sdl_flags);
+#else
+	const bool sdl_init_ok = SDL_Init(sdl_flags) == 0;
+#endif
+	if (!sdl_init_ok) {
 		char str[256];
 		sprintf(str, "Could not initialize SDL: %s.\n", SDL_GetError());
 		ErrorAlert(str);

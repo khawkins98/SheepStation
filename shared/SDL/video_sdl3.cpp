@@ -1707,25 +1707,47 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		install_sdl_event_filter();
 
 		if (!sdl_renderer) {
-			if (!render_driver_str.empty()) {
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver_str.c_str());
-			} else {
+			// "auto" is the documented spelling for "no preference" (prefs_unix.cpp's
+			// sdlrender help text), but SDL3 has no render driver of that name, so
+			// passing it through verbatim made SDL_CreateRenderer fail outright.
 #ifdef WIN32
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+			const char *const default_render_driver = "software";
 #elif defined(SDL_PLATFORM_MACOS)
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
+			const char *const default_render_driver = effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl";
 #else
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+			const char *const default_render_driver = "opengl";
 #endif
-			}
+			// "auto" (any case) is the documented spelling for "no preference"
+			// (prefs_unix.cpp's sdlrender help text), but SDL3 has no render driver
+			// of that name, so passing it through verbatim made SDL_CreateRenderer
+			// fail outright.
+			const bool custom_render_driver = !render_driver_str.empty() &&
+				SDL_strcasecmp(render_driver_str.c_str(), "auto") != 0;
+			SDL_SetHint(SDL_HINT_RENDER_DRIVER,
+			            custom_render_driver ? render_driver_str.c_str() : default_render_driver);
 
 			if (sdl_vsync) {
 				SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
 			}
 
 			sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
-			if (!sdl_renderer)
+			// A misspelt or unavailable sdlrender pref used to leave the guest with
+			// no renderer and no message. Retry exactly once with the platform
+			// default (unless that is what just failed); a failure of the default
+			// itself is reported and returned as before. Same design as asvitkine's
+			// fallback in BasiliskII/src/SDL/video_sdl3.cpp, kanjitalk755/macemu
+			// 052ed9c02f; own code (upstream resets the hint instead).
+			if (!sdl_renderer && custom_render_driver &&
+			    SDL_strcasecmp(render_driver_str.c_str(), default_render_driver) != 0) {
+				fprintf(stderr, "[VIDEO] sdlrender \"%s\" failed (%s); retrying with \"%s\"\n",
+				        render_driver_str.c_str(), SDL_GetError(), default_render_driver);
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, default_render_driver);
+				sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
+			}
+			if (!sdl_renderer) {
+				fprintf(stderr, "[VIDEO] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 				return;
+			}
 			sdl_renderer_thread_id = SDL_ThreadID();
 
 			printf("Using SDL_Renderer driver: %s\n", SDL_GetRendererName(sdl_renderer));
@@ -5621,6 +5643,44 @@ static void deliver_mouse_wheel(bool down)
 	}
 }
 
+// Turn SDL3's fractional wheel deltas into whole guest scroll steps.
+// A trackpad reports many small deltas (0.1 and less) per gesture; sending one
+// guest step per event regardless of size made a gentle two-finger swipe
+// scroll dozens of lines. The remainder carries over to the next event, and a
+// change of direction drops the leftover so the first step the other way is
+// not delayed. The 1e-3 epsilon absorbs float rounding, so a run of deltas that
+// should total a whole step (three of 1/3, ten of 0.1) is not left a hair short.
+// Steps per event are capped at NS_WHEEL_MAX_STEPS_PER_EVENT = 1 (excess
+// dropped), so no event scrolls further than the old one-step-per-event code
+// did: an accelerated wheel or a trackpad flick reports deltas of 3-10 per
+// event, and each step already sends mouse_wheel_lines key pairs (or one
+// Page Up/Down). Raising the cap would be a behaviour change, not a fix.
+// SDL3's own integer_y accumulator needs 3.2.12, newer than configure's
+// `sdl3 >= 3.0` floor, so this is a local accumulator. Credit: carbjo,
+// PocketShaver 761d66fcb1 (accumulate fractional wheel deltas); reimplemented
+// here (upstream's is Swift, for Mac Catalyst).
+enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 1 };
+static int ns_wheel_accumulate_steps(double &accum, float delta)
+{
+	// A NaN or infinite delta would poison the accumulator for the rest of the
+	// session (every later sum stays non-finite), so it is ignored.
+	if (!std::isfinite(delta))
+		return 0;
+	if ((accum > 0 && delta < 0) || (accum < 0 && delta > 0))
+		accum = 0;
+	accum += delta;
+	// Saturate before the int conversion: converting a double outside int's
+	// range is undefined behaviour, and SDL does not bound event.wheel.y. A
+	// capped event drops its excess, remainder included.
+	if (accum >= NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return NS_WHEEL_MAX_STEPS_PER_EVENT; }
+	if (accum <= -NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return -NS_WHEEL_MAX_STEPS_PER_EVENT; }
+	const double eps = 1e-3;
+	const int steps = (int)(accum + (accum > 0 ? eps : -eps));
+	accum -= steps;
+	return steps;
+}
+static double ns_wheel_accum_y = 0;
+
 static void handle_events(void)
 {
 #if defined(SHEEPSHAVER) && !defined(WIN32)
@@ -5851,10 +5911,13 @@ static void handle_events(void)
 				break;
 			}
 
-			case SDL_EVENT_MOUSE_WHEEL:
-				if (event.wheel.y)
-					deliver_mouse_wheel(event.wheel.y < 0);
-			break;
+			case SDL_EVENT_MOUSE_WHEEL: {
+				// Positive y scrolls up, matching the old `y < 0` == down test.
+				const int steps = ns_wheel_accumulate_steps(ns_wheel_accum_y, event.wheel.y);
+				for (int i = 0; i < (steps < 0 ? -steps : steps); ++i)
+					deliver_mouse_wheel(steps < 0);
+				break;
+			}
 
 			// Keyboard
 			case SDL_EVENT_KEY_DOWN: {
