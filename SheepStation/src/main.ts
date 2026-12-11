@@ -3702,8 +3702,9 @@ async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<vo
       await copyFilesOntoVolume(vmId, workVol, volumeFiles);
     } else {
       // No writable volume: one ordinary file (or folder) arrives as a disc holding it, forks
-      // and type/creator kept. No title is passed so `sheep stage` names the disc from the
-      // full file name (with its MacRoman fallback) and the toast shows what was stamped.
+      // and type/creator kept. No title is passed, so `sheep stage` names the disc and the toast
+      // shows what was stamped: a file from its full name, a folder from its stem, both with
+      // colons turned into hyphens and a MacRoman-safe fallback (software_stage._safe_volume_name).
       const plan = planSdl3NoWorkDiskDrop(stageable, volumeFiles);
       if (plan.insert) await stageAndInsert(vmId, plan.insert, { allowFile: true });
       if (plan.skipped > 0) {

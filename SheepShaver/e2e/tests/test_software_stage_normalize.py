@@ -215,9 +215,25 @@ def test_classify_still_rejects_a_missing_input(tmp_path):
     ("\u65e5\u672c\u8a9e", "Dropped File"),                  # nothing representable left
     ("a:b", "a-b"),
     ("x" * 40, "x" * 27),
+    (".hidden", "hidden"),                                   # no leading dot
+    ("tab\there\x01", "tabhere"),                            # control characters dropped
+    ("☃" * 30 + "abc", "_abc"),                          # a run collapses before truncating
 ])
 def test_lone_file_volume_name(name, expected):
     got = software_stage._lone_file_volume_name(Path(name))
+    assert got == expected
+    software_stage._validate_volume_name(got)
+
+
+@pytest.mark.parametrize("folder, expected", [
+    ("Folder 1:2", "Folder 1-2"),          # what the app's volumeNameFor used to do
+    ("Photoshop 7.0", "Photoshop 7"),      # stem, as titleFromFileName gave on main
+    ("日本", "Software"),
+])
+def test_directory_volume_name_is_sanitised(tmp_path, folder, expected):
+    path = tmp_path / folder
+    path.mkdir()
+    got = software_stage._effective_volume_name(path, None, kind="directory")
     assert got == expected
     software_stage._validate_volume_name(got)
 

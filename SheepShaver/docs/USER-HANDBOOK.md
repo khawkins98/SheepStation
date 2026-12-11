@@ -227,11 +227,12 @@ program that made it.
 
 - **Drop it on the Mac's window.** Disc images SheepStation can read and Mac archives (`.sit`,
   `.sitx`, `.hqx`, `.bin`, …) are inserted as discs; an image it cannot read (for example an old
-  DiskCopy `.img`) is refused with the reason. Other files go onto the Work Disk when this Mac has
-  one (drop the files inside a folder, not the folder itself). Without a Work Disk the Mac takes
-  **one item per drop**: the first file or folder arrives as a read-only disc holding it, and
-  SheepStation tells you how many others were not added. Drag the item to your hard disk to keep
-  it.
+  DiskCopy `.img`) is refused with the reason. Other files go onto the Work Disk, or another
+  writable disk, when this Mac has one (drop the files inside a folder, not the folder itself).
+  Without a writable disk the Mac takes **one item per drop**: the first file or folder arrives as
+  a read-only disc holding it, and SheepStation tells you how many others were not added. A drop
+  that also contains a disc image or archive inserts that disc and no ordinary file, because the
+  Mac has one drive. Drag the item to your hard disk to keep it.
 - **Work Disk.** Files dropped on a Work Disk appear on it within a few seconds; Mac OS briefly
   unmounts and remounts the disk while they are copied.
 - **Shared Folder.** Connect a folder in **Mac Settings → Shared Folders** while the Mac is stopped.

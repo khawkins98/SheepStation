@@ -166,6 +166,22 @@ def test_stage_allow_file_builds_a_disc_from_a_lone_file(tmp_path):
     assert payload["kind"] == "apm-hfsplus-data"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
+@pytest.mark.host_integration
+def test_stage_names_a_colon_folder_with_a_hyphen(tmp_path):
+    # Regression: the no-Work-Disk window drop sends no title, so the CLI must do the app's
+    # old colon-to-hyphen step itself rather than refuse "Folder 1:2".
+    source = tmp_path / "Folder 1:2"
+    source.mkdir()
+    (source / "readme.txt").write_text("hi")
+
+    result = _run("stage", str(source), "--cache-dir", str(tmp_path / "cache"), "--json",
+                  "--allow-file")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["volume"] == "Folder 1-2"
+
+
 def test_stage_rejects_a_lone_file_without_allow_file(tmp_path):
     source = tmp_path / "mystery.xyz"
     source.write_bytes(b"\x00" * 4096)

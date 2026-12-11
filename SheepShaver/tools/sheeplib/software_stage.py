@@ -386,8 +386,10 @@ def build_image_from_directory(source: Path, output: Path, *, volume_name: str,
 ARCHIVE_SUFFIXES = frozenset({".sit", ".sitx", ".hqx", ".zip", ".sea", ".bin", ".cpt"})
 
 # Suffixes that claim to be disc images. One media.inspect() rejects is refused with its reason
-# rather than wrapped as a lone file, even under --allow-file. `.smi` (a self-mounting image is
-# a classic application) is deliberately absent: as a file it runs in Mac OS.
+# rather than wrapped as a lone file, even under --allow-file. `.smi` is absent: a self-mounting
+# image is a classic application, so a direct `sheep stage --allow-file X.smi` wraps it as a
+# file. The app's window drop does NOT reach that: SDL3_STAGEABLE_EXTENSIONS routes `.smi` as a
+# stageable image without --allow-file, so an `.smi` media.inspect() cannot read is refused there.
 DISC_IMAGE_SUFFIXES = frozenset({".img", ".dsk", ".hfv", ".image", ".iso", ".toast", ".cdr",
                                  ".dmg"})
 
@@ -468,29 +470,53 @@ def _default_volume_name(source: Path) -> str:
 LONE_FILE_FALLBACK_VOLUME_NAME = "Dropped File"
 
 
+def _safe_volume_name(name: str, fallback: str) -> str:
+    """Make a host name a valid classic volume name instead of refusing it.
+
+    NFC-composed (macOS hands over decomposed names, and a decomposed "Café" has no MacRoman
+    encoding), control characters (< 0x20) dropped, colons (the classic path separator) turned
+    into hyphens, each RUN of characters MacRoman cannot hold collapsed to one underscore, leading
+    dots removed, and only then cut to the 27-byte HFS limit, so "☃☃☃☃abc" keeps "_abc". A name
+    with nothing representable left becomes `fallback`. MacRoman is one byte per character, so a
+    character slice is a byte slice.
+    """
+    import unicodedata
+    out: list[str] = []
+    for ch in unicodedata.normalize("NFC", name):
+        if ord(ch) < 0x20:
+            continue
+        if ch == ":":
+            ch = "-"
+        try:
+            ch.encode("mac_roman")
+        except UnicodeEncodeError:
+            if not out or out[-1] != "_":
+                out.append("_")
+            continue
+        out.append(ch)
+    cleaned = "".join(out).lstrip(".").strip()[:MAX_VOLUME_NAME_BYTES].strip()
+    if not cleaned.strip("_ ."):
+        return fallback
+    return cleaned
+
+
 def _lone_file_volume_name(source: Path) -> str:
     """Volume name for a one-file disc: the FULL file name, made representable.
 
     Not Path.stem: a classic name's "extension" is often part of the title ("Marathon 2.0"
-    would become "Marathon 2"). The name is NFC-composed (macOS hands over decomposed names,
-    and a decomposed "Café" does not encode as MacRoman), colons become hyphens, characters
-    MacRoman cannot hold become underscores, and the result is cut to the 27-byte HFS limit.
-    A name with nothing representable left falls back to LONE_FILE_FALLBACK_VOLUME_NAME, so the
-    file is still staged; the file inside the disc keeps its own name either way.
+    would become "Marathon 2"). The file inside the disc keeps its own name either way.
     """
-    import unicodedata
-    name = unicodedata.normalize("NFC", Path(source).name).replace(":", "-")
-    chars = []
-    for ch in name:
-        try:
-            ch.encode("mac_roman")
-            chars.append(ch)
-        except UnicodeEncodeError:
-            chars.append("_")
-    name = "".join(chars)[:MAX_VOLUME_NAME_BYTES].strip()
-    if not name.strip("_ ."):
-        return LONE_FILE_FALLBACK_VOLUME_NAME
-    return name
+    return _safe_volume_name(Path(source).name, LONE_FILE_FALLBACK_VOLUME_NAME)
+
+
+def _directory_volume_name(source: Path) -> str:
+    """Volume name for a folder: its stem (what the app's titleFromFileName gives), sanitised.
+
+    The Machine-window no-Work-Disk drop no longer sends a title, so the app's volumeNameFor
+    colon-to-hyphen step no longer runs for a dropped folder; doing it here keeps "Folder 1:2"
+    staging as "Folder 1-2" instead of being refused for its colon.
+    """
+    return _safe_volume_name(Path(source).stem or "Software", "Software")
 
 
 def _effective_volume_name(source: Path, volume_name: str | None, *,
@@ -519,7 +545,9 @@ def _effective_volume_name(source: Path, volume_name: str | None, *,
         return volume_name or media.inspect(source).volume
     if kind == "file":
         return volume_name or _lone_file_volume_name(source)
-    return volume_name or _default_volume_name(source)  # directory or archive
+    if kind == "directory":
+        return volume_name or _directory_volume_name(source)
+    return volume_name or _default_volume_name(source)  # archive
 
 
 def normalize(source: Path, output: Path, *, volume_name: str | None = None,
