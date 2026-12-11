@@ -26,7 +26,7 @@
 <div class="subhero">
 <p class="kicker">Buyer’s guide</p>
 <h1>How it stacks up.</h1>
-<p class="lede">Four ways to run Mac OS 9 software, side by side. SheepStation carries SheepShaver’s lightweight, host-cooperative idea forward, rebuilt for Apple silicon and Mac OS 9.2.2.</p>
+<p class="lede">Five ways to run Mac OS 9 software, side by side. SheepStation carries SheepShaver’s lightweight, host-cooperative idea forward, rebuilt for Apple silicon and Mac OS 9.2.2.</p>
 </div>
 <section class="section compare-section" id="performance">
 <p class="kicker">Performance at a glance</p>
@@ -68,22 +68,22 @@
 <h2>The grid.</h2>
 <div class="compare-scroll" role="region" aria-label="Feature comparison table" tabindex="0">
 <table class="compare-table">
-<caption>SheepStation as of December 2026; other columns as of November 2026. &#10003; marks a SheepStation strength for its focus.</caption>
-<thead><tr><th scope="col">Feature</th><th scope="col" class="compare-ours">SheepStation</th><th scope="col">SheepShaver (classic)</th><th scope="col">QEMU / UTM (mac99 TCG)</th><th scope="col">Apple Classic Environment</th></tr></thead>
+<caption>SheepStation as of December 2026; Ptolemy as of 1.0 beta 6 (December 2026); other columns as of November 2026. &#10003; marks a SheepStation strength for its focus.</caption>
+<thead><tr><th scope="col">Feature</th><th scope="col" class="compare-ours">SheepStation</th><th scope="col">SheepShaver (classic)</th><th scope="col">QEMU / UTM (mac99 TCG)</th><th scope="col">Ptolemy 1.0b6</th><th scope="col">Apple Classic Environment</th></tr></thead>
 <tbody>
-<tr><th scope="row">Host platforms<span class="compare-gloss">Where it runs.</span></th><td class="compare-ours">macOS on Apple silicon (Linux desktop not yet supported)</td><td>macOS, Windows, Linux</td><td>macOS, Windows, Linux</td><td>Mac OS X 10.0–10.4 on PowerPC</td></tr>
-<tr><th scope="row">Emulation weight<span class="compare-gloss">How much hardware is modeled in software.</span></th><td class="compare-ours">&#10003; Light: a G4 plus the hardware Mac OS 9.2.2 needs</td><td>Light: CPU plus host drivers; almost no hardware emulated</td><td>Heavy: a complete Power Mac motherboard</td><td>None: native execution on a PowerPC Mac</td></tr>
-<tr><th scope="row">CPU presented<span class="compare-gloss">The processor the guest sees.</span></th><td class="compare-ours">G4 (PowerPC 7400)</td><td>G4 (PowerPC 7400)</td><td>Choice of G3 or G4</td><td>The Mac’s own PowerPC chip</td></tr>
-<tr><th scope="row">Execution engine<span class="compare-gloss">How PowerPC code runs on the host.</span></th><td class="compare-ours">&#10003; PowerPC-to-ARM64 JIT with interpreter fallback</td><td>Interpreted on Apple silicon; JIT on Intel; native on PowerPC</td><td>QEMU’s general-purpose translator (TCG)</td><td>Direct hardware execution</td></tr>
-<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector unit.</span></th><td class="compare-ours">&#10003; NEON-accelerated vector JIT with interpreter fallback. <a href="#altivec-note">Details ↓</a></td><td>Emulated in software</td><td>Emulated in software</td><td>Real G4 vector unit</td></tr>
-<tr><th scope="row">Sound &amp; classic web<span class="compare-gloss">Audio output and getting online.</span></th><td class="compare-ours">&#10003; Host audio, startup chime, default internet sharing, and SheepSSL HTTPS for Netscape 4.77 / IE 5</td><td>Host audio and basic slirp networking; no built-in HTTPS bridge</td><td>Emulated sound and networking; manual setup for classic HTTPS</td><td>Mac OS X sound and networking</td></tr>
-<tr><th scope="row">Firmware &amp; ROM<span class="compare-gloss">Startup code before Mac OS loads.</span></th><td class="compare-ours">&#10003; Authentic New World 9.2.2 boot (read from the disc) + minimal host hooks</td><td>Older Apple ROM file, patched to run</td><td>OpenBIOS (open-source stand-in)</td><td>Mac OS 9 ran inside Mac OS X</td></tr>
-<tr><th scope="row">Host integration<span class="compare-gloss">How the old Mac works with the new one.</span></th><td class="compare-ours">&#10003; <a href="architecture.html#native-console">Native macOS windows</a>, shared clipboard &amp; files, Work Disk, and <a href="product.html#guest-tools">Guest Tools</a></td><td>Built-in drivers and shared host folder</td><td>Isolated, like a traditional VM</td><td>Seamless Mac OS 9 windows, shared files, and printing</td></tr>
-<tr><th scope="row">Full Mac OS 9 desktop<span class="compare-gloss">Finder desktop plus games and 3D.</span></th><td class="compare-ours">&#10003; Full Mac OS 9 desktop with experimental ATI Rage 128 Pro 3D</td><td>Full desktop; no 3D acceleration</td><td>Full desktop; no 3D acceleration</td><td>No Finder desktop, direct hardware access, or 3D; many games required rebooting into OS 9</td></tr>
-<tr><th scope="row">Memory<span class="compare-gloss">How guest RAM is mapped.</span></th><td class="compare-ours">Coherent with Mac OS’s page map; Virtual Memory works on or off</td><td>Direct mapping; Virtual Memory must stay off</td><td>Full MMU hardware emulation</td><td>Managed by Mac OS X</td></tr>
-<tr><th scope="row">Devices<span class="compare-gloss">Emulated Mac hardware.</span></th><td class="compare-ours">What 9.2.2 needs: ATA/ATAPI disks with Multiword DMA, ADB keyboard, USB mouse, ATI Rage 128 Pro, timers</td><td>Minimal; host drivers replace most hardware</td><td>Full Power Mac motherboard</td><td>Handled by Mac OS X</td></tr>
-<tr><th scope="row">Guest OS support<span class="compare-gloss">What you can boot.</span></th><td class="compare-ours">Mac OS 9.2.2 (older versions under Advanced)</td><td>Mac OS 7.5.2–9.0.4</td><td>Mac OS 9.x through Mac OS X 10.5, Linux, and BSD</td><td>Mac OS 9.1–9.2.2</td></tr>
-<tr><th scope="row">Setup<span class="compare-gloss">Steps before reaching the desktop.</span></th><td class="compare-ours">&#10003; One installer disc; guided assistant handles the rest</td><td>Track down a ROM file and configure preferences by hand</td><td>Command line, or UTM as a Mac front end</td><td>Built into Mac OS X</td></tr>
+<tr><th scope="row">Host platforms<span class="compare-gloss">Where it runs.</span></th><td class="compare-ours">macOS on Apple silicon (Linux desktop not yet supported)</td><td>macOS, Windows, Linux</td><td>macOS, Windows, Linux</td><td>macOS 15 or later on Apple silicon</td><td>Mac OS X 10.0–10.4 on PowerPC</td></tr>
+<tr><th scope="row">Emulation weight<span class="compare-gloss">How much hardware is modeled in software.</span></th><td class="compare-ours">&#10003; Light: a G4 plus the hardware Mac OS 9.2.2 needs</td><td>Light: CPU plus host drivers; almost no hardware emulated</td><td>Heavy: a complete Power Mac motherboard</td><td>Heavy: complete Power Mac G4 and PowerBook G4 boards, plus Radeon and Voodoo 5 models</td><td>None: native execution on a PowerPC Mac</td></tr>
+<tr><th scope="row">CPU presented<span class="compare-gloss">The processor the guest sees.</span></th><td class="compare-ours">G4 (PowerPC 7400)</td><td>G4 (PowerPC 7400)</td><td>Choice of G3 or G4</td><td>G3 750, G4 7400, 7455 or 7447A (Mac OS 9 defaults to a G4 7455)</td><td>The Mac’s own PowerPC chip</td></tr>
+<tr><th scope="row">Execution engine<span class="compare-gloss">How PowerPC code runs on the host.</span></th><td class="compare-ours">&#10003; PowerPC-to-ARM64 JIT with interpreter fallback</td><td>Interpreted on Apple silicon; JIT on Intel; native on PowerPC</td><td>QEMU’s general-purpose translator (TCG)</td><td>PowerPC-to-ARM64 JIT run inside a Hypervisor.framework vCPU; interpreter for rare instructions</td><td>Direct hardware execution</td></tr>
+<tr><th scope="row">AltiVec<span class="compare-gloss">The G4’s vector unit.</span></th><td class="compare-ours">&#10003; NEON-accelerated vector JIT with interpreter fallback. <a href="#altivec-note">Details ↓</a></td><td>Emulated in software</td><td>Emulated in software</td><td>On NEON, with vector registers kept in NEON within a block</td><td>Real G4 vector unit</td></tr>
+<tr><th scope="row">Sound &amp; classic web<span class="compare-gloss">Audio output and getting online.</span></th><td class="compare-ours">&#10003; Host audio, startup chime, default internet sharing, and SheepSSL HTTPS for Netscape 4.77 / IE 5</td><td>Host audio and basic slirp networking; no built-in HTTPS bridge</td><td>Emulated sound and networking; manual setup for classic HTTPS</td><td>Host audio, built-in NAT, and a gateway that fetches HTTPS on the Mac and rewrites pages for old browsers</td><td>Mac OS X sound and networking</td></tr>
+<tr><th scope="row">Firmware &amp; ROM<span class="compare-gloss">Startup code before Mac OS loads.</span></th><td class="compare-ours">&#10003; Authentic New World 9.2.2 boot (read from the disc) + minimal host hooks</td><td>Older Apple ROM file, patched to run</td><td>OpenBIOS (open-source stand-in)</td><td>Its own OpenBIOS fork, loading Mac OS 9’s ROM file</td><td>Mac OS 9 ran inside Mac OS X</td></tr>
+<tr><th scope="row">Host integration<span class="compare-gloss">How the old Mac works with the new one.</span></th><td class="compare-ours">&#10003; <a href="architecture.html#native-console">Native macOS windows</a>, shared clipboard &amp; files, Work Disk, and <a href="product.html#guest-tools">Guest Tools</a></td><td>Built-in drivers and shared host folder</td><td>Isolated, like a traditional VM</td><td>Window or full screen; Ptolemy Tools Classic extension for clipboard, files (with resource forks), shut down and clock</td><td>Seamless Mac OS 9 windows, shared files, and printing</td></tr>
+<tr><th scope="row">Full Mac OS 9 desktop<span class="compare-gloss">Finder desktop plus games and 3D.</span></th><td class="compare-ours">&#10003; Full Mac OS 9 desktop with experimental ATI Rage 128 Pro 3D</td><td>Full desktop; no 3D acceleration</td><td>Full desktop; no 3D acceleration</td><td>Full desktop with hardware 3D: Radeon 9000 (RAVE, OpenGL) and optional Voodoo 5 (Glide)</td><td>No Finder desktop, direct hardware access, or 3D; many games required rebooting into OS 9</td></tr>
+<tr><th scope="row">Memory<span class="compare-gloss">How guest RAM is mapped.</span></th><td class="compare-ours">Coherent with Mac OS’s page map; Virtual Memory works on or off</td><td>Direct mapping; Virtual Memory must stay off</td><td>Full MMU hardware emulation</td><td>Guest MMU mirrored in hypervisor page tables; 512 MB to 2 GB</td><td>Managed by Mac OS X</td></tr>
+<tr><th scope="row">Devices<span class="compare-gloss">Emulated Mac hardware.</span></th><td class="compare-ours">What 9.2.2 needs: ATA/ATAPI disks with Multiword DMA, ADB keyboard, USB mouse, ATI Rage 128 Pro, timers</td><td>Minimal; host drivers replace most hardware</td><td>Full Power Mac motherboard</td><td>Full G4 board: ATA (LBA48), ATAPI, USB, GMAC, Screamer sound, Radeon 9000/9700, Voodoo 5</td><td>Handled by Mac OS X</td></tr>
+<tr><th scope="row">Guest OS support<span class="compare-gloss">What you can boot.</span></th><td class="compare-ours">Mac OS 9.2.2 (older versions under Advanced)</td><td>Mac OS 7.5.2–9.0.4</td><td>Mac OS 9.x through Mac OS X 10.5, Linux, and BSD</td><td>Mac OS 9.2.2 and Mac OS X 10.0–10.5</td><td>Mac OS 9.1–9.2.2</td></tr>
+<tr><th scope="row">Setup<span class="compare-gloss">Steps before reaching the desktop.</span></th><td class="compare-ours">&#10003; One installer disc; guided assistant handles the rest</td><td>Track down a ROM file and configure preferences by hand</td><td>Command line, or UTM as a Mac front end</td><td>Drop your install disc image on the window; the installer runs and Tools install automatically</td><td>Built into Mac OS X</td></tr>
 </tbody>
 </table>
 </div>
@@ -96,7 +96,7 @@
 <div class="bench-header">
 <div class="bench-legend" id="bench-timed-heading">
 <span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (Apple M5, 1 CPU)</span>
-<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>Other emulators: QEMU 11.0.2 (UTM class), Ptolemy 1.0b6 (1 CPU)</span>
 <span class="bench-key"><span class="bench-swatch bench-swatch-vintage" aria-hidden="true"></span>Real PowerPC Mac (published archives)</span>
 </div>
 <span class="bench-direction">Shorter bars are faster</span>
@@ -104,13 +104,18 @@
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">Mac OS 9.2.2 cold startup<span class="bench-group-meta">Power-on / launch → Finder desktop</span></h3>
-<span class="bench-callout">~2.2× QEMU · ~3.3× MDD</span>
+<span class="bench-callout">~2.2× QEMU · ~1.9× Ptolemy · ~3.3× MDD</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:29.9%"></span></div>
 <span class="bench-val bench-val-ours">13.9–14.2 s</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Ptolemy 1.0b6 (to Control Strip drawn)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:64.0%"></span></div>
+<span class="bench-val">28.5–31.5 s</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">QEMU 11.0.2 (UTM class)</span>
@@ -128,7 +133,7 @@
 <span class="bench-val">47.0 s</span>
 </div>
 </div>
-<p class="bench-note">Clean-installed 2 GB disk cold boots (14.04 s mean vs. 30.80 s QEMU; 12.49 s vs. 30.38 s on the Photoshop benchmark disk; 11.7 s vs. 27.1 s host CPU in 3 interleaved pairs). Real MDD cold startup (2 GB RAM) includes Open Firmware POST and hardware RAM checks.</p>
+<p class="bench-note">Clean-installed 2 GB disk cold boots (14.04 s mean vs. 30.80 s QEMU; 12.49 s vs. 30.38 s on the Photoshop benchmark disk; 11.7 s vs. 27.1 s host CPU in 3 interleaved pairs). Real MDD cold startup (2 GB RAM) includes Open Firmware POST and hardware RAM checks. Ptolemy 1.0 beta 6 (G4 7455, 512 MB) booted the same clean-installed disk unmodified; it reached the desktop with the Control Strip drawn in 28.5–31.5 s (30.1 s mean of 7 runs; 21.6–25.9 s host CPU), against 15.2–16.3 s (10.0–11.4 s host CPU) for SheepStation at that milestone in the same session.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -193,7 +198,7 @@
 <div class="bench-header">
 <div class="bench-legend" id="bench-scores-heading">
 <span class="bench-key"><span class="bench-swatch bench-swatch-ours" aria-hidden="true"></span>SheepStation (Apple M5, 1 CPU)</span>
-<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>QEMU 11.0.2 (UTM class, 1 CPU)</span>
+<span class="bench-key"><span class="bench-swatch bench-swatch-ref" aria-hidden="true"></span>Other emulators: QEMU 11.0.2 (UTM class), Ptolemy 1.0b6 (1 CPU)</span>
 <span class="bench-key"><span class="bench-swatch bench-swatch-vintage" aria-hidden="true"></span>Real PowerPC Mac (published archives)</span>
 </div>
 <span class="bench-direction">Higher scores are faster</span>
@@ -250,13 +255,18 @@
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">CINEBENCH 2003<span class="bench-group-meta">CINEMA 4D R8 raytracing score (CB-CPU)</span></h3>
-<span class="bench-callout">5.63× QEMU · 1.44× 1-CPU G5/2.0</span>
+<span class="bench-callout">5.63× QEMU · 1.30× Ptolemy · 1.44× 1-CPU G5/2.0</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
 <span class="bench-label bench-label-ours">SheepStation (Apple M5, 1 CPU)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
 <span class="bench-val bench-val-ours">315.5</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Ptolemy 1.0b6 (Apple M5, 1 CPU)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:76.7%"></span></div>
+<span class="bench-val">242</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (2 CPUs)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
@@ -289,7 +299,7 @@
 <span class="bench-val">56</span>
 </div>
 </div>
-<p class="bench-note">88.1 s mean (87.0–89.2 s, 312–319 CB-CPU) on SheepStation vs. 478.8 s on QEMU (100% bit-for-bit identical across all 91,500 rendered castle pixels). A single emulated core beats both a Dual 1.25 GHz MDD (220–224 CB-CPU using both CPUs) and a 2.0 GHz Power Mac G5 (219 CB-CPU on 1 CPU), and finishes ahead of a Dual 1.42 GHz FW800 (107 s); Dual 2.0 GHz G5 scored 401 CB-CPU (51 s) using both CPUs<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a>.</p>
+<p class="bench-note">88.1 s mean (87.0–89.2 s, 312–319 CB-CPU) on SheepStation vs. 478.8 s on QEMU (100% bit-for-bit identical across all 91,500 rendered castle pixels). A single emulated core beats both a Dual 1.25 GHz MDD (220–224 CB-CPU using both CPUs) and a 2.0 GHz Power Mac G5 (219 CB-CPU on 1 CPU), and finishes ahead of a Dual 1.42 GHz FW800 (107 s); Dual 2.0 GHz G5 scored 401 CB-CPU (51 s) using both CPUs<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a>. Ptolemy 1.0 beta 6 scored 242 CB-CPU in a single run on the same host and benchmark disc.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
