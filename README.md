@@ -50,17 +50,17 @@ under UTM):
 | Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
 |---|---:|---:|---:|
 | **AltiVec Fractal Carbon 1.3** (G4 vector) | **1.0 s** (`13,499 MFlops`) | 34.8 s (`388 MFlops`) | **~35× faster** |
-| **CINEBENCH 2003 3D render** (1 CPU) | **81.0 s** (`340 CB-CPU`*) | 478.8 s (`56 CB-CPU`) | **~5.9× faster** (`6.07×` score) |
-| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **1.33 s CPU** (`3.16–3.17 s` wall) | 11.3–11.7 s | **~3.6× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.14 s** (`1.73 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.35× faster** (`2.93×` less CPU) |
+| **CINEBENCH 2003 3D render** (1 CPU) | **78.8 s** (`350 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~6.1× faster** (`6.25×` score) |
+| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **1.33–1.41 s CPU** (`3.07–3.20 s` wall) | 11.3–11.7 s | **~3.7× faster** |
+| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.12 s** (`1.72 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.38× faster** (`2.94×` less CPU) |
 | **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
 | **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
 
-- **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `-8.9%` retired ARM64 instructions in Wave 2) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
-- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 reaches `340 CB-CPU` (`81.0 s` non-straddle; `307.5` 2-run mean when Mac OS 9's heap-alignment straddle hits, see `docs/BENCHMARKS.md`), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
-- **Faster real apps, bit-exact output:** Photoshop 7.0.1 Unsharp Mask (`2.14 s`, `1.73 s` host CPU) and iTunes 2.0.4 MP3 encoding (`1.33 s` host CPU) match QEMU byte-for-byte.
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.71×` to `3.15×` QEMU, with Graphics at `28,130`, `1.81×` QEMU) plus Speedometer 4.02 FPU (`6.28×`), Math (`4.18×`), Mix (`2.71×`, `814.4`), and 16-bit QuickDraw (`178.2` vs. `176.3`); QEMU still leads Speedometer's short CPU micro-loop and 8-bit QuickDraw (`1.16×`).
+- **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
+- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 averages `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU and `1.45×` Ptolemy 1.0b6), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
+- **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.71×` to `3.44×` QEMU: Disk `24,756` [`2.78×`], Graphics `28,499` [`1.83×`], CD-ROM `68,753` [`3.44×`], Processor `9,162` [`1.71×`]) plus Speedometer 4.02 FPU (`6.28×`), Math (`4.18×`), Mix (`2.71×`, `814.4`), and 16-bit QuickDraw (`178.2` vs. `176.3`); QEMU still leads Speedometer's short CPU micro-loop and 8-bit QuickDraw (`1.16×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
