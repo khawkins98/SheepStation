@@ -26,7 +26,8 @@ What each case pins:
   access mode via O_ACCMODE. Credit asvitkine, cebix 32b0e8757a.
 - extfs size: host files over 2 GiB (real sparse files) clamp to
   0x7fffffff - AL_BLK_SIZE instead of wrapping, and all four former
-  `(uint32) st.st_size` sites use the helper. Credit Photosounder 6ee810156b,
+  `(uint32) st.st_size` sites and both resource-fork size sites use the
+  helper. Credit Photosounder 6ee810156b,
   asvitkine e6d6dd5187.
 """
 from pathlib import Path
@@ -262,6 +263,9 @@ int main(){
         src = read('shared/extfs.cpp')
         self.assertEqual(src.count('(uint32) st.st_size'), 0, 'truncating size cast remains')
         self.assertEqual(src.count('extfs_host_size_to_mac(st.st_size)'), 4)
+        self.assertEqual(src.count('get_rfork_size(full_path)'), 2)
+        self.assertEqual(src.count('extfs_host_size_to_mac(get_rfork_size(full_path))'), 2,
+                         'resource-fork sizes must take the same clamp')
         al = re.search(r'^const int AL_BLK_SIZE = 0x[0-9a-f]+;\n', src, re.M).group(0)
         code = al + function(src, 'static uint32 extfs_host_size_to_mac(int64 size)')
         prefix = r'''

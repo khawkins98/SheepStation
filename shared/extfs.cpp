@@ -310,10 +310,15 @@ const int AL_BLK_SIZE = 0x4000;
 // 0x7fffffff - AL_BLK_SIZE so the physical length rounded up to the next
 // allocation block ((size | (AL_BLK_SIZE - 1)) + 1) is still a positive SInt32.
 // The guest then sees the first ~2 GiB of such a file; this does not make the
-// rest reachable. A negative size is reported as 0. Credit: Photosounder,
-// Photosounder/macemu 6ee810156b, with asvitkine's follow-up
-// kanjitalk755/macemu e6d6dd5187 (64-bit argument, size <= 0 -> 0);
-// reimplemented here.
+// rest reachable, and writing such a file stays unsafe: a guest SetEOF still
+// truncates the host file to the guest's length, as with the old wrapped size.
+// A negative size is reported as 0. Resource-fork sizes take
+// the same clamp (get_rfork_size already narrows to uint32, so a 2-4 GiB fork
+// would otherwise read as a negative SInt32). Tier 3 port of extfs_file_size()
+// from BasiliskII/src/extfs.cpp, Photosounder/macemu 6ee810156b (Photosounder),
+// with asvitkine's follow-up kanjitalk755/macemu e6d6dd5187 (int64 argument,
+// size <= 0 -> 0); both GPL-2.0-or-later. Local adaptation: renamed, signed
+// comparison against an int64 limit.
 static uint32 extfs_host_size_to_mac(int64 size)
 {
 	const int64 max_size = 0x7fffffff - AL_BLK_SIZE;
@@ -1879,7 +1884,7 @@ read_next_de:
 	WriteMacInt32(pb + ioFlLgLen, file_size);
 	WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt16(pb + ioFlRStBlk, 0);
-	uint32 rf_size = get_rfork_size(full_path);
+	uint32 rf_size = extfs_host_size_to_mac(get_rfork_size(full_path));
 	WriteMacInt32(pb + ioFlRLgLen, rf_size);
 	WriteMacInt32(pb + ioFlRPyLen, (rf_size | (AL_BLK_SIZE - 1)) + 1);
 
@@ -2040,7 +2045,7 @@ read_next_de:
 		WriteMacInt32(pb + ioFlLgLen, file_size);
 		WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 		WriteMacInt16(pb + ioFlRStBlk, 0);
-		uint32 rf_size = get_rfork_size(full_path);
+		uint32 rf_size = extfs_host_size_to_mac(get_rfork_size(full_path));
 		WriteMacInt32(pb + ioFlRLgLen, rf_size);
 		WriteMacInt32(pb + ioFlRPyLen, (rf_size | (AL_BLK_SIZE - 1)) + 1);
 		WriteMacInt32(pb + ioFlClpSiz, 0);

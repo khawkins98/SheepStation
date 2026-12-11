@@ -291,7 +291,9 @@ static int open_rsrc(const char *path, int flag)
 	// out passed stack garbage; 0666 lets the umask decide, as for any new
 	// file. Test the access mode through O_ACCMODE so a caller that adds
 	// another flag (O_APPEND, O_NONBLOCK, ...) still gets the APFS retry.
-	// Credit: asvitkine, cebix/macemu 32b0e8757a (same fix); reimplemented here.
+	// Tier 3 port of asvitkine's fix to BasiliskII/src/MacOSX/extfs_macosx.cpp,
+	// cebix/macemu 32b0e8757a (GPL-2.0-or-later); local adaptation: const
+	// accmode and this comment.
 	const int accmode = flag & O_ACCMODE;
 	if (fd < 0 && (accmode == O_WRONLY || accmode == O_RDWR)) fd = open(rsrc_path, flag | O_CREAT, 0666);
 	return fd;
@@ -328,9 +330,10 @@ static const ext2type e2t_translation[] = {
 	{".midi", FOURCC('M','I','D','I'), FOURCC('T','V','O','D')},
 	{".mp2", FOURCC('M','P','G',' '), FOURCC('T','V','O','D')},
 	// 'MPEG', not 'MPG ': per the upstream change, QuickTime and Audion claim
-	// 'MPEG' in their BNDL, so an .mp3 typed 'MPG ' opened in neither. Credit:
-	// Mihai Parparita, mihaip/macemu 8a0941a1c7 (also kanjitalk755/macemu
-	// a4e5c43093).
+	// 'MPEG' in their BNDL, so an .mp3 typed 'MPG ' opened in neither. Tier 3
+	// port of Mihai Parparita's one-line change to BasiliskII/src/Unix/
+	// extfs_unix.cpp, mihaip/macemu 8a0941a1c7 (GPL-2.0-or-later; also
+	// kanjitalk755/macemu a4e5c43093), applied to both type tables here.
 	{".mp3", FOURCC('M','P','E','G'), FOURCC('T','V','O','D')},
 	{".wav", FOURCC('W','A','V','E'), FOURCC('T','V','O','D')},
 	{".bmp", FOURCC('B','M','P','f'), FOURCC('o','g','l','e')},

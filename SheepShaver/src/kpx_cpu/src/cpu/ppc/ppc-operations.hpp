@@ -136,7 +136,10 @@ DEFINE_OP2(shra, uint32, (int32)x >> y);
 // form usually gave the right answer, but by luck rather than by contract
 // (UBSan flags it, and a compiler may fold it differently). Callers pass
 // y < 32 (ppc_rlwnm masks with 0x1f); the masking keeps y == 0 defined.
-// Credit: Photosounder, Photosounder/macemu 3d20150d57; reimplemented here.
+// Tier 3 port: both masked expressions are Photosounder's, from
+// Photosounder/macemu SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+// at 3d20150d57 (GPL-2.0-or-later). Local adaptation: kept as DEFINE_OP2
+// one-liners instead of upstream's hand-written structs.
 DEFINE_OP2(rotl, uint32, ((x << (y & 31)) | (x >> ((0U - y) & 31))));
 DEFINE_OP2(rotr, uint32, ((x >> (y & 31)) | (x << ((0U - y) & 31))));
 
