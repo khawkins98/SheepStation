@@ -38,6 +38,25 @@
 ns_lmwo_hook_fn ns_lmwo_hook_gdm;
 static uint32_t g_lmwo_ea, g_lmwo_pc;
 
+/* #36 Item 10.2b: C-layout RAM geometry mirror published for ns_xlate_jit_leaf.c
+ * (-mgeneral-regs-only Tier-1 fast-fill).  Kept in lockstep with g_geometry in
+ * guest_data_mmu_live_register_geometry() and guest_data_mmu_live_reset_geometry(). */
+#ifndef NS_XLATE_LEAF_GEO_DEFINED
+#define NS_XLATE_LEAF_GEO_DEFINED
+typedef struct ns_xlate_leaf_ram_extent {
+	uint32_t base;
+	uint32_t size;
+	uintptr_t host_base;
+	uint8_t present;
+} ns_xlate_leaf_ram_extent_t;
+typedef struct ns_xlate_leaf_geo {
+	uint32_t valid;
+	uint32_t ram_count;
+	ns_xlate_leaf_ram_extent_t ram[2];
+} ns_xlate_leaf_geo_t;
+#endif
+extern "C" ns_xlate_leaf_geo_t ns_xlate_leaf_geo_state = {};
+
 namespace newsheep {
 namespace nkdr {
 namespace {
@@ -315,6 +334,18 @@ struct LiveGeometryState {
 };
 
 static LiveGeometryState g_geometry;
+
+static void publish_xlate_leaf_geo(void)
+{
+	ns_xlate_leaf_geo_state.valid = (g_geometry.configured && !g_geometry.poisoned) ? 1u : 0u;
+	ns_xlate_leaf_geo_state.ram_count = g_geometry.geometry.ram_count;
+	for (uint32_t i = 0; i < 2u; ++i) {
+		ns_xlate_leaf_geo_state.ram[i].base = g_geometry.geometry.ram[i].base;
+		ns_xlate_leaf_geo_state.ram[i].size = g_geometry.geometry.ram[i].size;
+		ns_xlate_leaf_geo_state.ram[i].host_base = g_geometry.geometry.ram[i].host_base;
+		ns_xlate_leaf_geo_state.ram[i].present = g_geometry.geometry.ram[i].present ? 1u : 0u;
+	}
+}
 
 static bool physical_span_valid(uint32_t pa, uint32_t length)
 {
@@ -1608,11 +1639,13 @@ bool guest_data_mmu_live_register_geometry(
 		g_geometry.configured = false;
 		g_geometry.poisoned = true;
 		++g_geometry.generation;
+		publish_xlate_leaf_geo();
 		return false;
 	}
 	g_geometry.geometry = geometry;
 	g_geometry.configured = true;
 	++g_geometry.generation;
+	publish_xlate_leaf_geo();
 	return true;
 }
 
@@ -1622,6 +1655,7 @@ void guest_data_mmu_live_reset_geometry(void)
 	g_geometry.poisoned = false;
 	g_geometry.geometry = GuestDataMmuPhysicalGeometry();
 	++g_geometry.generation;
+	publish_xlate_leaf_geo();
 }
 
 } // namespace internal
@@ -3019,6 +3053,12 @@ static guest_xlate_status_t xlate_count_data(bool write, guest_xlate_status_t s)
 } // namespace newsheep
 
 using namespace newsheep::nkdr;
+
+extern "C" {
+guest_tlb_t *const ns_xlate_leaf_tlb_ptr = &s_xlate_tlb;
+guest_xlate_counts_t *const ns_xlate_leaf_counts_ptr = &s_xlate_counts;
+const bool *const ns_xlate_leaf_ready_ptr = &s_xlate_ready;
+}
 
 extern "C" bool guest_xlate_arm(void)
 {

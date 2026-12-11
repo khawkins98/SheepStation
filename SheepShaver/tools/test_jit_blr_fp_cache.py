@@ -58,9 +58,9 @@ NO_RETURN = "never returns"
 
 # Each reason is the audited fact that makes the site safe.
 EXEMPT = {
-    "emit_xlate_overlay:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_string_x:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
+    "emit_xlate_overlay:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
+    "emit_string_x:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xl_cold_tails:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,

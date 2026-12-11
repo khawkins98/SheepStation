@@ -6441,40 +6441,91 @@ extern "C" void ns_xlate_jit_unflushed_stop(void)
 #else
 #define NS_XL_SYM(x) #x
 #endif
-/* Saves x0-x17, x29/x30, NZCV/FPSR/FPCR and q0-q31 (the C ABI keeps only x19-x28 and the
- * low halves of v8-v15), calls ns_xlate_jit_miss(w16, w17, x20 = regs), returns in x10. */
+/* #36 Item 10.2b: 2-tier -mgeneral-regs-only leaf fast-fill rollback knob
+ * (NS_JIT_XLATE_LEAF_FASTFILL, default ON, =0 forces Tier-2 full Q+FPCR+FPSR path).
+ * Inspired by #36 Item 10.2 retrospective and Dolphin/Ptolemy two-tier TLB fast-fill. */
+#ifndef NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT
+#define NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT 1
+#endif
+static int s_xl_leaf_fastfill = -1;
+static inline bool ns_xl_leaf_fastfill_enabled(void)
+{
+	if (__builtin_expect(s_xl_leaf_fastfill < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_LEAF_FASTFILL");
+		s_xl_leaf_fastfill = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT;
+		ns_xlate_leaf_fastfill_armed = (s_xl_leaf_fastfill == 1) ? 1u : 0u;
+		fprintf(stderr, "[XL-LEAF-FASTFILL] armed=%d (NS_JIT_XLATE_LEAF_FASTFILL, #36; %s)\n",
+		        s_xl_leaf_fastfill, (e && *e) ? "env" : "default");
+	}
+	return s_xl_leaf_fastfill == 1;
+}
+/* 2-tier XLATE data-TLB miss stub (#36 Item 10.2b):
+ * - Tier-1 (80-90% C-TLB hit fast-fill): saves ONLY caller-saved GPRs (x0-x17), x29/x30,
+ *   and NZCV (176 B) and calls ns_xlate_jit_leaf_fill(w16, w17, x20) in its dedicated
+ *   -mgeneral-regs-only TU (zero extern calls, zero FP/SIMD/FPCR/FPSR; objdump-verified).
+ *   On non-zero return (valid host base > 1), restores GPRs + NZCV and returns in x10
+ *   without touching Q0-Q31 or executing serializing MRS/MSR FPCR/FPSR!
+ * - Tier-2 (fallback on 0: C-TLB miss, MMIO, aperture, straddle, fault, or
+ *   NS_JIT_XLATE_LEAF_FASTFILL=0): allocates 528 B more, saves FPSR/FPCR and Q0-Q31,
+ *   reloads w16/w17 from [x29, #-16], calls full ns_xlate_jit_miss(w0, w1, x20), restores
+ *   Q0-Q31 and FPSR/FPCR, and joins the shared GPR + NZCV epilogue returning in x10. */
 __asm__(
 	".text\n.p2align 2\n.globl " NS_XL_SYM(ns_xlate_jit_miss_stub) "\n"
 	NS_XL_SYM(ns_xlate_jit_miss_stub) ":\n"
-	"sub sp, sp, #704\n"
+	"sub sp, sp, #176\n"
 	"stp x0, x1, [sp, #0]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n"
 	"stp x6, x7, [sp, #48]\n stp x8, x9, [sp, #64]\n stp x10, x11, [sp, #80]\n"
 	"stp x12, x13, [sp, #96]\n stp x14, x15, [sp, #112]\n stp x16, x17, [sp, #128]\n"
 	"stp x29, x30, [sp, #144]\n"
-	"mrs x0, nzcv\n mrs x1, fpsr\n stp x0, x1, [sp, #160]\n mrs x0, fpcr\n str x0, [sp, #176]\n"
-	"stp q0, q1, [sp, #192]\n stp q2, q3, [sp, #224]\n stp q4, q5, [sp, #256]\n"
-	"stp q6, q7, [sp, #288]\n stp q8, q9, [sp, #320]\n stp q10, q11, [sp, #352]\n"
-	"stp q12, q13, [sp, #384]\n stp q14, q15, [sp, #416]\n stp q16, q17, [sp, #448]\n"
-	"stp q18, q19, [sp, #480]\n stp q20, q21, [sp, #512]\n stp q22, q23, [sp, #544]\n"
-	"stp q24, q25, [sp, #576]\n stp q26, q27, [sp, #608]\n stp q28, q29, [sp, #640]\n"
-	"stp q30, q31, [sp, #672]\n"
+	"mrs x0, nzcv\n str x0, [sp, #160]\n"
 	"add x29, sp, #144\n"
 	"mov w0, w16\n mov w1, w17\n mov x2, x20\n"
-	"bl " NS_XL_SYM(ns_xlate_jit_miss) "\n"
+	"bl " NS_XL_SYM(ns_xlate_jit_leaf_fill) "\n"
+	"cbz x0, 1f\n"
 	"mov x10, x0\n"
-	"ldp q0, q1, [sp, #192]\n ldp q2, q3, [sp, #224]\n ldp q4, q5, [sp, #256]\n"
-	"ldp q6, q7, [sp, #288]\n ldp q8, q9, [sp, #320]\n ldp q10, q11, [sp, #352]\n"
-	"ldp q12, q13, [sp, #384]\n ldp q14, q15, [sp, #416]\n ldp q16, q17, [sp, #448]\n"
-	"ldp q18, q19, [sp, #480]\n ldp q20, q21, [sp, #512]\n ldp q22, q23, [sp, #544]\n"
-	"ldp q24, q25, [sp, #576]\n ldp q26, q27, [sp, #608]\n ldp q28, q29, [sp, #640]\n"
-	"ldp q30, q31, [sp, #672]\n"
-	"ldr x0, [sp, #176]\n msr fpcr, x0\n ldp x0, x1, [sp, #160]\n msr nzcv, x0\n msr fpsr, x1\n"
+	"2:\n"
+	"ldr x0, [sp, #160]\n msr nzcv, x0\n"
 	"ldp x0, x1, [sp, #0]\n ldp x2, x3, [sp, #16]\n ldp x4, x5, [sp, #32]\n"
 	"ldp x6, x7, [sp, #48]\n ldp x8, x9, [sp, #64]\n ldr x11, [sp, #88]\n"
 	"ldp x12, x13, [sp, #96]\n ldp x14, x15, [sp, #112]\n ldp x16, x17, [sp, #128]\n"
 	"ldp x29, x30, [sp, #144]\n"
-	"add sp, sp, #704\n"
-	"ret\n");
+	"add sp, sp, #176\n"
+	"ret\n"
+	"1:\n"
+	"sub sp, sp, #528\n"
+	"mrs x0, fpsr\n mrs x1, fpcr\n stp x0, x1, [sp, #0]\n"
+	"stp q0, q1, [sp, #16]\n stp q2, q3, [sp, #48]\n stp q4, q5, [sp, #80]\n"
+	"stp q6, q7, [sp, #112]\n stp q8, q9, [sp, #144]\n stp q10, q11, [sp, #176]\n"
+	"stp q12, q13, [sp, #208]\n stp q14, q15, [sp, #240]\n stp q16, q17, [sp, #272]\n"
+	"stp q18, q19, [sp, #304]\n stp q20, q21, [sp, #336]\n stp q22, q23, [sp, #368]\n"
+	"stp q24, q25, [sp, #400]\n stp q26, q27, [sp, #432]\n stp q28, q29, [sp, #464]\n"
+	"stp q30, q31, [sp, #496]\n"
+	"ldp x0, x1, [x29, #-16]\n mov x2, x20\n"
+	"bl " NS_XL_SYM(ns_xlate_jit_miss) "\n"
+	"mov x10, x0\n"
+	"ldp q0, q1, [sp, #16]\n ldp q2, q3, [sp, #48]\n ldp q4, q5, [sp, #80]\n"
+	"ldp q6, q7, [sp, #112]\n ldp q8, q9, [sp, #144]\n ldp q10, q11, [sp, #176]\n"
+	"ldp q12, q13, [sp, #208]\n ldp q14, q15, [sp, #240]\n ldp q16, q17, [sp, #272]\n"
+	"ldp q18, q19, [sp, #304]\n ldp q20, q21, [sp, #336]\n ldp q22, q23, [sp, #368]\n"
+	"ldp q24, q25, [sp, #400]\n ldp q26, q27, [sp, #432]\n ldp q28, q29, [sp, #464]\n"
+	"ldp q30, q31, [sp, #496]\n"
+	"ldp x0, x1, [sp, #0]\n msr fpsr, x0\n msr fpcr, x1\n"
+	"add sp, sp, #528\n"
+	"b 2b\n");
+static constexpr uint32_t xl_tlb_log2(uint32_t n) { return n <= 1u ? 0u : 1u + xl_tlb_log2(n >> 1); }
+static constexpr uint32_t kXlTlbLdIndexBits = xl_tlb_log2(NS_XLATE_JIT_TLB_LD_ENTRIES);
+static constexpr uint32_t kXlTlbStIndexBits = xl_tlb_log2(NS_XLATE_JIT_TLB_ST_ENTRIES);
+static_assert(NS_XLATE_JIT_TLB_LD_ENTRIES == (1u << kXlTlbLdIndexBits) &&
+              kXlTlbLdIndexBits >= 8u && kXlTlbLdIndexBits <= 16u,
+              "LD TLB entries must be a power of two in [256, 65536]");
+static_assert(NS_XLATE_JIT_TLB_ST_ENTRIES == (1u << kXlTlbStIndexBits) &&
+              kXlTlbStIndexBits >= 8u && kXlTlbStIndexBits <= 16u,
+              "ST TLB entries must be a power of two in [256, 65536]");
+static inline uint32_t xl_tlb_ubfx_insn(bool use_store, uint32_t ea_reg, uint32_t rd)
+{
+	const uint32_t bits = use_store ? kXlTlbStIndexBits : kXlTlbLdIndexBits;
+	return 0x53000000u | (12u << 16) | ((12u + bits - 1u) << 10) | (ea_reg << 5) | rd;
+}
 static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc);
 static void emit_bare_epilogue(void);
 static void emit_load_imm64(int rd, uint64_t imm);
@@ -6494,8 +6545,9 @@ static uint32_t *emit_xlate_overlay(int ea_reg, uint32_t width, bool store, uint
 	                         ea_reg == 30 || width == 0 || width > 0x80u;
 	uint32_t *to_miss1 = NULL, *to_miss2 = NULL, *hit_join = NULL, *hit_aperture = NULL;
 	if (!forced_slow) {
-		emit32(0x53000000u | (12u << 16) | (21u << 10) | (ea_reg << 5) | RSHADOW_BASE); /* UBFX W10,Wea,#12,#10 */
-		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_tlb[store ? 1 : 0][0]);
+		(void)ns_xl_leaf_fastfill_enabled();
+		emit32(xl_tlb_ubfx_insn(store, (uint32_t)ea_reg, RSHADOW_BASE)); /* UBFX W10,Wea,#12,#11(ld)/#9(st) */
+		emit_load_imm64(16, (uint64_t)(uintptr_t)(store ? &ns_xlate_jit_tlb.st[0] : &ns_xlate_jit_tlb.ld[0]));
 		emit32(0x8B000000u | (RSHADOW_BASE << 16) | (4u << 10) | (16u << 5) | 16u); /* ADD X16,X16,X10,LSL #4 */
 		emit32(0xB9400000u | (16u << 5) | 17u);                                      /* LDR W17,[X16] */
 		emit32(0x53000000u | (14u << 16) | (14u << 10) | (RSHADOW_TMP << 5) | RSHADOW_TMP); /* UBFX W11,W11,#14,#1 */
@@ -6682,6 +6734,15 @@ static inline bool ns_dr0_keep_compact_enabled(void)
 #define RSHADOW_MSR    12
 #define RSHADOW_TLB_LD 13
 #define RSHADOW_TLB_ST 14
+static constexpr uint32_t kXlTlbStOffPages = (uint32_t)(sizeof(ns_xlate_jit_tlb.ld) >> 12);
+static_assert((sizeof(ns_xlate_jit_tlb.ld) & 0xfffu) == 0 &&
+              offsetof(ns_xlate_jit_tlb_tables_t, st) == sizeof(ns_xlate_jit_tlb.ld) &&
+              kXlTlbStOffPages >= 1u && kXlTlbStOffPages < 4096u,
+              "st table must follow 4 KiB-aligned ld table within ADD LSL#12 range");
+static constexpr uint32_t kXlTlbStFromLdAddInsn =
+	0x91400000u | (kXlTlbStOffPages << 10) | (RSHADOW_TLB_LD << 5) | RSHADOW_TLB_ST;
+static_assert(NS_XLATE_JIT_TLB_LD_ENTRIES != 2048u || kXlTlbStFromLdAddInsn == 0x914021AEu,
+              "2048-entry load table must emit ADD X14, X13, #0x8000 (0x914021AE)");
 #ifndef NS_JIT_MSR_HOIST_DEFAULT
 #define NS_JIT_MSR_HOIST_DEFAULT 1
 #endif
@@ -6834,15 +6895,15 @@ static inline void emit_xl_hoist_load_regs(bool drop_msr_for_mutant = false)
 			emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_MSR); /* LDR W12,[RSTATE,#MSR] */
 	}
 	if (s_xl_tlb_ld_hoisted) {
-		const uintptr_t t0 = (uintptr_t)&ns_xlate_jit_tlb[0][0];
+		const uintptr_t t0 = (uintptr_t)&ns_xlate_jit_tlb.ld[0];
 		if (!emit_xl_adrp_table(RSHADOW_TLB_LD, t0))
 			emit_load_imm64(RSHADOW_TLB_LD, (uint64_t)t0);
 	}
 	if (s_xl_tlb_st_hoisted) {
 		if (s_xl_tlb_ld_hoisted) {
-			emit32(0x914011AEu); /* ADD X14, X13, #0x4000 */
+			emit32(kXlTlbStFromLdAddInsn); /* ADD X14, X13, #0x8000 */
 		} else {
-			const uintptr_t t1 = (uintptr_t)&ns_xlate_jit_tlb[1][0];
+			const uintptr_t t1 = (uintptr_t)&ns_xlate_jit_tlb.st[0];
 			if (!emit_xl_adrp_table(RSHADOW_TLB_ST, t1))
 				emit_load_imm64(RSHADOW_TLB_ST, (uint64_t)t1);
 		}
@@ -7016,6 +7077,7 @@ static void emit_xl_slow_exit_stub(void);
 static void emit_xl_ea_wrap_tramp(void);
 static void emit_xl_miss_call(void)
 {
+	(void)ns_xl_leaf_fastfill_enabled();
 	if (ns_xl_hot_cold_enabled() && s_xl_miss_tramp) {
 		const int64_t off = (int64_t)((uint8_t *)s_xl_miss_tramp - (uint8_t *)jit_code_ptr);
 		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
@@ -7070,8 +7132,8 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 		emit32(drop == XLFH_DROP_DR ? 0xD503201Fu : 0x36200000u | msr_reg);            /* TBZ W11/W12,#4,keep */
 		if (drop == XLFH_DROP_DR) s.to_keep[0] = NULL;
 	}
-	emit32(0x53000000u | (12u << 16) | (21u << 10) | ((uint32_t)ea_reg << 5) | RSHADOW_BASE); /* UBFX W10,Wea,#12,#10 */
 	const bool use_store_tbl = store && drop != XLFH_DROP_TABLE;
+	emit32(xl_tlb_ubfx_insn(use_store_tbl, (uint32_t)ea_reg, RSHADOW_BASE)); /* UBFX W10,Wea,#12,#11(ld)/#9(st) */
 	const bool tlb_hoisted = tight && (use_store_tbl ? s_xl_tlb_st_hoisted : s_xl_tlb_ld_hoisted);
 	uint32_t tbl_base_reg = 16u;
 	if (tlb_hoisted) {
@@ -7079,7 +7141,7 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 		++s_xlfh_sites_adrp;
 		++s_xl_fast_tight_tlb_hoisted;
 	} else {
-		const uintptr_t table = (uintptr_t)&ns_xlate_jit_tlb[use_store_tbl ? 1 : 0][0];
+		const uintptr_t table = (uintptr_t)(use_store_tbl ? &ns_xlate_jit_tlb.st[0] : &ns_xlate_jit_tlb.ld[0]);
 		const int64_t page_delta = (int64_t)(table >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
 		if (drop != XLFH_FORCE_ABS && (table & 0xfffu) == 0 && page_delta >= -(1ll << 20) &&
 		    page_delta < (1ll << 20)) {
@@ -15836,6 +15898,7 @@ static void emit_xl_ea_wrap_tramp(void)
 }
 static void emit_xl_miss_tramp(void)
 {
+	(void)ns_xl_leaf_fastfill_enabled();
 	s_xl_miss_tramp = NULL;
 	if (!jit_cache_base || !jit_cache_wp ||
 	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 64)
@@ -17080,8 +17143,9 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 
 		/* Direct-mapped ns_xlate_jit_tlb probe using last_ea = ea + nb - 1 so
 		 * valid, page, PR, aperture, and single-page non-straddle are checked in one EOR. */
-		emit32(0x53000000u | (12u << 16) | (21u << 10) | (RTMP0 << 5) | RSHADOW_BASE); /* UBFX W10, W0, #12, #10 */
-		const uintptr_t table = (uintptr_t)&ns_xlate_jit_tlb[is_store ? 1 : 0][0];
+		(void)ns_xl_leaf_fastfill_enabled();
+		emit32(xl_tlb_ubfx_insn(is_store, RTMP0, RSHADOW_BASE)); /* UBFX W10, W0, #12, #11(ld)/#9(st) */
+		const uintptr_t table = (uintptr_t)(is_store ? &ns_xlate_jit_tlb.st[0] : &ns_xlate_jit_tlb.ld[0]);
 		const int64_t page_delta = (int64_t)(table >> 12) - (int64_t)((uintptr_t)jit_code_ptr >> 12);
 		if ((table & 0xfffu) == 0 && page_delta >= -(1ll << 20) && page_delta < (1ll << 20)) {
 			const uint32_t imm = (uint32_t)page_delta & 0x1fffffu;
@@ -30609,16 +30673,16 @@ bool ppc_jit_aarch64_compile_body(
 				if (tight) {
 					const bool clobber_mut = (__builtin_expect(s_xl_fast_tight_mutant == 2, 0));
 					if (load_ops >= hoist_min) {
-						if (clobber_mut || emit_xl_adrp_table(RSHADOW_TLB_LD, (uintptr_t)&ns_xlate_jit_tlb[0][0]))
+						if (clobber_mut || emit_xl_adrp_table(RSHADOW_TLB_LD, (uintptr_t)&ns_xlate_jit_tlb.ld[0]))
 							s_xl_tlb_ld_hoisted = true;
 					}
 					if (store_ops >= hoist_min) {
 						if (clobber_mut) {
 							s_xl_tlb_st_hoisted = true;
 						} else if (s_xl_tlb_ld_hoisted) {
-							emit32(0x914011AEu); /* ADD X14, X13, #0x4000 */
+							emit32(kXlTlbStFromLdAddInsn); /* ADD X14, X13, #0x8000 */
 							s_xl_tlb_st_hoisted = true;
-						} else if (emit_xl_adrp_table(RSHADOW_TLB_ST, (uintptr_t)&ns_xlate_jit_tlb[1][0])) {
+						} else if (emit_xl_adrp_table(RSHADOW_TLB_ST, (uintptr_t)&ns_xlate_jit_tlb.st[0])) {
 							s_xl_tlb_st_hoisted = true;
 						}
 					}

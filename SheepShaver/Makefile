@@ -1507,7 +1507,7 @@ endif
 test-vector-to-fixed: build-ss
 	@python3 jit-test/run-merge-unpack-alias.py --family to-fixed
 
-test-jit: test-jit-codegen test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
+test-jit: test-jit-codegen test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
 	@echo ""
 	@echo "=== JIT<->Interpreter Equivalence Harness (codegen correctness gate) ==="
 	@cd jit-test && log="$$(mktemp -t ss-jit-harness.XXXXXX)"; status=0; \
@@ -2336,6 +2336,12 @@ test-jit-codegen: build-ss
 .PHONY: test-jit-xlate-fast-hit
 test-jit-xlate-fast-hit: build-ss
 	@python3 jit-test/run-xlate-fast-hit.py --binary src/Unix/SheepShaver --wp3-arena-census
+
+# #36 Item 10.2b: objdump verification that Tier-1 -mgeneral-regs-only leaf fast-fill has
+# ZERO FP/SIMD/FPCR/FPSR instructions and ZERO external calls.
+.PHONY: test-jit-xlate-leaf-nosimd
+test-jit-xlate-leaf-nosimd: build-ss
+	@python3 tools/test_xlate_leaf_nosimd.py --obj src/Unix/obj/ns_xlate_jit_leaf.o --binary src/Unix/SheepShaver
 
 # #3730: 32-bit guest EA wrap past 2^32 (loads, stores, XLATE aperture/paged/mixed, lq/lmw/stmw/seq, CR0, interp).
 .PHONY: test-jit-ea-wrap

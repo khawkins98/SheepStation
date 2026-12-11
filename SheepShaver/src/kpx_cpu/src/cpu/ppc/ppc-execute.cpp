@@ -8304,8 +8304,8 @@ extern "C" bool ns_xlate_try_arm(uint32 msr, uint32 pc, const char *lane)
 	DiskSetSpanStagingHook(ns_xlate_prime_needs_staging);   /* review gap 3 */
 	vmgb_hle_span_precheck = ns_xlate_vmgb_precheck;
 	/* B-prime JIT lane: blocks translated before arming carry no TLB overlay. */
-	memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
-	ns_xlate_jit_tlb_seg_mask = 0;
+	memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+	ns_xlate_jit_tlb_clear_meta();
 	/* #2967: arming can run in the interp-data lane inside an inline bridge, i.e. under
 	 * generated code: the shared request also raises the wake bit (ns_jit_flush_latch.h). */
 	ns_xlate_request_jit_flush(1u);
@@ -8952,19 +8952,27 @@ extern "C" void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new
  * are flushed at the first dispatch after it, but the block running at the moment of arming
  * finishes flat (bounded by one block). */
 extern "C" {
-/* #3174 WP6: page-aligned so the fast hit path reaches each table with one ADRP and loads an
- * entry with one LDP at offset 0 (ppc-jit.cpp emit_xlate_fast_hit checks the alignment and the
- * ADRP range at emission and falls back to an absolute address when either fails). */
-__attribute__((aligned(4096))) ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+/* #3174 WP6 + #36 Item 10.2b: 4 KiB-aligned asymmetric JIT data-TLB mirror (2048 ld / 512 st =
+ * 40 KiB total; st starts at +0x8000, also 4 KiB-aligned for ADRP and ADD X14, X13, #0x8000). */
+__attribute__((aligned(4096))) ns_xlate_jit_tlb_tables_t ns_xlate_jit_tlb;
 uint16_t ns_xlate_jit_tlb_seg_mask = 0;
+ns_xlate_jit_tlb_meta_t ns_xlate_jit_tlb_meta = {};
 }
 static_assert(sizeof(ns_xlate_jit_tlb_entry_t) == 16 && offsetof(ns_xlate_jit_tlb_entry_t, tag) == 0 &&
               offsetof(ns_xlate_jit_tlb_entry_t, ftag) == 4 && offsetof(ns_xlate_jit_tlb_entry_t, base) == 8,
               "generated code (ppc-jit.cpp emit_xlate_overlay, emit_xlate_fast_hit) reads these offsets");
-static_assert(NS_XLATE_JIT_TLB_ENTRIES != 0 &&
-              (NS_XLATE_JIT_TLB_ENTRIES & (NS_XLATE_JIT_TLB_ENTRIES - 1u)) == 0 &&
-              NS_XLATE_JIT_TLB_ENTRIES <= 65536u && NS_XLATE_JIT_TLB_ENTRIES <= GUEST_TLB_ENTRIES,
-              "tlbie single-slot mirror invalidation requires power-of-two table <= 65536 and <= GUEST_TLB_ENTRIES");
+static_assert(NS_XLATE_JIT_TLB_LD_ENTRIES >= 256u &&
+              (NS_XLATE_JIT_TLB_LD_ENTRIES & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)) == 0 &&
+              NS_XLATE_JIT_TLB_LD_ENTRIES <= 65536u && NS_XLATE_JIT_TLB_LD_ENTRIES <= GUEST_TLB_ENTRIES,
+              "tlbie single-slot LD mirror invalidation requires power-of-two table in [256, GUEST_TLB_ENTRIES]");
+static_assert(NS_XLATE_JIT_TLB_ST_ENTRIES >= 256u &&
+              (NS_XLATE_JIT_TLB_ST_ENTRIES & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)) == 0 &&
+              NS_XLATE_JIT_TLB_ST_ENTRIES <= 65536u && NS_XLATE_JIT_TLB_ST_ENTRIES <= GUEST_TLB_ENTRIES,
+              "tlbie single-slot ST mirror invalidation requires power-of-two table in [256, GUEST_TLB_ENTRIES]");
+static_assert(sizeof(ns_xlate_jit_tlb.ld) == 0x8000u &&
+              offsetof(ns_xlate_jit_tlb_tables_t, st) == 0x8000u &&
+              sizeof(ns_xlate_jit_tlb.st) == 0x2000u,
+              "asymmetric 2048/512 JIT data-TLB layout (32 KiB ld + 8 KiB st = 40 KiB, st at +0x8000)");
 /* s_xl_fetch_*: counted per ns_xlate_jit_fetch_class call, i.e. per C dispatch only (see the memo
  * comment in that function for what bypasses it). */
 static uint64_t s_xl_jit_miss, s_xl_jit_fill, s_xl_jit_keep_route, s_xl_jit_slow,
@@ -8974,8 +8982,8 @@ static uint64_t s_xl_jit_miss, s_xl_jit_fill, s_xl_jit_keep_route, s_xl_jit_slow
 static void ns_xlate_jit_tlb_clear(void)
 {
 	++s_xl_jit_clears;
-	memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
-	ns_xlate_jit_tlb_seg_mask = 0;
+	memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+	ns_xlate_jit_tlb_clear_meta();
 }
 
 extern "C" void ns_xlate_edp_route_changed(void)
@@ -9009,7 +9017,8 @@ extern "C" void ns_xlate_test_mmio_hook(void)
 static void ns_xlate_jit_tlb_invalidate(uint32_t ea)
 {
 	/* Architectural tlbie matches EA[4:19] across all segments and PR states.  With
-	 * NS_XLATE_JIT_TLB_ENTRIES=1024 (<= 65536), every matching entry lives in one slot. */
+	 * LD=2048 and ST=512 (both powers of two <= 65536), every matching entry lives in
+	 * one O(1) slot per table. */
 	++s_xl_jit_page_invals;
 	ns_xlate_jit_tlb_clear_page(ea);
 }
@@ -9018,6 +9027,17 @@ static void ns_xlate_jit_tlb_invalidate(uint32_t ea)
 extern "C" {
 guest_xlate_status_t (*ns_xlate_jit_test_data)(uint32_t ea, uint32_t width, bool store,
                                                uint32_t msr, uint8_t **host) = NULL;
+/* #36 Item 10.2b: C-linkage pointers published to the -mgeneral-regs-only leaf TU
+ * (ns_xlate_jit_leaf.c) so Tier-1 fast-fill reads/updates live emulator state with
+ * zero extern calls and zero C++ symbol dependencies. */
+uint64_t *const ns_xlate_leaf_jit_miss_ptr = &s_xl_jit_miss;
+uint64_t *const ns_xlate_leaf_jit_fill_ptr = &s_xl_jit_fill;
+const uint64_t *const ns_xlate_leaf_mmio_fast_clear_lo_ptr = &mmio_fast_clear_lo;
+void (**const ns_xlate_leaf_mmio_hook_slot_ptr)(void) = &mmio_registry_change_hook;
+void (*const ns_xlate_leaf_expected_mmio_hook)(void) = ns_xlate_mmio_registry_hook;
+const void *const *const ns_xlate_leaf_test_data_slot_ptr =
+	(const void *const *)(const void *)&ns_xlate_jit_test_data;
+const uint32_t ns_xlate_leaf_msr_offset = (uint32_t)offsetof(powerpc_registers, msr);
 }
 extern "C" void ns_xlate_jit_test_counts(uint64_t out[4])
 {
@@ -9614,6 +9634,12 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_bat_ibat_flushes, (unsigned long long)s_xl_jit_page_invals,
 	        (unsigned long long)s_xl_jit_seg_clears, (unsigned long long)s_xl_jit_bat_clears,
 	        (unsigned long long)t.fetch_evicts);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu}\n",
+	        ns_xlate_leaf_fastfill_armed,
+	        (unsigned long long)ns_xlate_leaf_hits,
+	        (unsigned long long)ns_xlate_leaf_fallbacks);
+#endif
 	fprintf(stderr, "[XLATE] REPORT hle_writes{tlb=%llu map=%llu page_list=%llu page_list_reads=%llu "
 	        "dirty_updates=%llu dirty_retries=%llu dirty_inhtab=%llu}\n",
 	        (unsigned long long)t.hle_tlb_writes, (unsigned long long)t.hle_map_writes,

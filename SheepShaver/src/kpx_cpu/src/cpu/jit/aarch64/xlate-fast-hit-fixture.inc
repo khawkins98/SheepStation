@@ -151,11 +151,12 @@ static bool wp3_arena_emitter_fixture()
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_registers *regs)
 {
 	const uint32_t base = jit_ram_guest_base(ram);
-	if (size < 0x00800000u) return false;
+	if (size < 0x00c00000u) return false;
 	const uint32_t CODE = base + 0x00200000u;                 /* the test block */
 	const uint32_t P = base + 0x00300000u, P2 = P + 0x1000u;  /* EA pages (flat content A) */
 	const uint32_t F = base + 0x00380000u, F2 = base + 0x00390000u;   /* their frames (content B) */
-	const uint32_t OTHER = P + 0x00400000u;                   /* same TLB slot as P */
+	/* Same TLB slot as P in both 2048-entry LD (8 MiB span) and 512-entry ST (2 MiB span). */
+	const uint32_t OTHER = P + (NS_XLATE_JIT_TLB_LD_ENTRIES << 12);
 	uint8_t *const host_of = ram - base;                      /* host_of + EA = flat byte */
 	uint32_t *raw = (uint32_t *)(void *)regs;
 	auto put = [&](uint32_t at, uint32_t word) {
@@ -232,7 +233,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		 * neighbour (the bug the straddle check prevents) is visible */
 		for (uint32_t i = 0; i < 0x1000u; ++i) host_of[F + 0x1000u + i] = (uint8_t)(0xE0u ^ (i * 13u));
 	};
-	auto tlb_clear = [&]() { memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb); };
+	auto tlb_clear = [&]() {
+		memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+		ns_xlate_jit_tlb_clear_meta();
+	};
 	auto fill_entry = [&](uint32_t ea_page, uint32_t msr, uint32_t frame, bool store) {
 		const uint64_t b = (uint64_t)(uintptr_t)(host_of + frame) - (uint64_t)ea_page;
 		ns_xlate_jit_tlb_put(store ? 1u : 0u, ea_page, msr, b);
@@ -253,11 +257,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool ool_legacy_switch = ns_xl_ool_legacy_enabled();
 	const bool hot_cold_switch = ns_xl_hot_cold_enabled();
 	const bool fast_tight_switch = ns_xl_fast_tight_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d cold_flush=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d\n",
+	const bool leaf_fastfill_switch = ns_xl_leaf_fastfill_enabled();
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d cold_flush=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d leaf_fastfill=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
 	        multi_fast_switch ? 1 : 0, vec_fast_switch ? 1 : 0, cold_flush_switch ? 1 : 0,
 	        seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0,
-	        fast_tight_switch ? 1 : 0);
+	        fast_tight_switch ? 1 : 0, leaf_fastfill_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -355,7 +360,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				fill_entry(OTHER, msr, F, store);
 			} else if (!strcmp(c, "tag-only")) {
 				fill_entry(P, msr, F, store);
-				for (int t = 0; t < 2; ++t) ns_xlate_jit_tlb[t][(P >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)].ftag = 0;
+				ns_xlate_jit_tlb.ld[(P >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].ftag = 0;
+				ns_xlate_jit_tlb.st[(P >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)].ftag = 0;
 			} else if (!strcmp(c, "straddle")) {
 				fill_entry(P, msr, F, store); fill_entry(P2, msr, F2, store);
 			} else if (!strcmp(c, "readonly")) {
@@ -2560,8 +2566,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		 * hoist emission, leaving X13/X14 on the dummy buffer (miss > 0 -> FAIL). */
 		{
 			s_xl_fast_tight_mutant = (ft_mutant == 2) ? 2 : 0;
-			alignas(4096) static ns_xlate_jit_tlb_entry_t dummy_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
-			memset(dummy_tlb, 0, sizeof(dummy_tlb));
+			alignas(4096) static ns_xlate_jit_tlb_tables_t dummy_tlb;
+			memset(&dummy_tlb, 0, sizeof(dummy_tlb));
 			bool th_ok = true;
 			seed_mem();
 			tlb_clear();
@@ -2598,8 +2604,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			counts(m0, fi0, sl0);
 			if (th_ok) {
 				register void *x0_r __asm__("x0") = regs;
-				register void *x13_p __asm__("x13") = (void *)&dummy_tlb[0][0];
-				register void *x14_p __asm__("x14") = (void *)&dummy_tlb[1][0];
+				register void *x13_p __asm__("x13") = (void *)&dummy_tlb.ld[0];
+				register void *x14_p __asm__("x14") = (void *)&dummy_tlb.st[0];
 				register void *x16_f __asm__("x16") = (void *)thb.code;
 				__asm__ volatile("blr x16"
 				                 : "+r"(x0_r), "+r"(x13_p), "+r"(x14_p)
@@ -2620,6 +2626,249 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				        (unsigned long long)(m1 - m0), raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(6) / 4]);
 			} else {
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=fast-tight/tlb-hoist-poison PASS\n");
+			}
+		}
+		/* Case 3: fast-tight/tlb-asym-2048-512 (#36 Item 10.2b):
+		 * - P and P + 4 MiB coexist in the 2048-entry LD table (miss=0);
+		 * - P and P + 2 MiB coexist in the 2048-entry LD table (miss=0), while filling
+		 *   P + 2 MiB in the 512-entry ST table evicts P's ST slot (ST miss=1, LD miss=0). */
+		if (ft_mutant == 0) {
+			s_xl_fast_tight_mutant = 0;
+			bool asym_ok = true;
+			const uint32_t P_4M = P + 0x00400000u;
+			const uint32_t P_2M = P + 0x00200000u;
+			seed_mem();
+			tlb_clear();
+			s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+			s_xlfh_fx_page[1] = P_4M; s_xlfh_fx_frame[1] = host_of + F2;
+			s_xlfh_fx_readonly = false;
+			fill_entry(P, MSR_BASE, F, false);
+			fill_entry(P_4M, MSR_BASE, F2, false);
+			const int saved_seq = s_xl_seq_coalesce;
+			s_xl_seq_coalesce = 0;
+			put(CODE + 0u,  D(32, 3, 4, 0));   /* lwz r3, 0(r4) */
+			put(CODE + 4u,  D(32, 6, 5, 0));   /* lwz r6, 0(r5) */
+			put(CODE + 8u,  0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			ppc_jit_block ab = {};
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			asym_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &ab) && ab.code != NULL;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P + 0x100u;
+			raw[PPCR_GPR(5) / 4] = P_4M + 0x100u;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			const uint32_t want_a = ((uint32_t)host_of[F + 0x100u] << 24) | ((uint32_t)host_of[F + 0x101u] << 16) |
+			                        ((uint32_t)host_of[F + 0x102u] << 8) | host_of[F + 0x103u];
+			const uint32_t want_b = ((uint32_t)host_of[F2 + 0x100u] << 24) | ((uint32_t)host_of[F2 + 0x101u] << 16) |
+			                        ((uint32_t)host_of[F2 + 0x102u] << 8) | host_of[F2 + 0x103u];
+			uint64_t m0, fi0, sl0, m1, fi1, sl1;
+			counts(m0, fi0, sl0);
+			if (asym_ok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)ab.code, regs);
+			counts(m1, fi1, sl1);
+			asym_ok &= (m1 == m0 && raw[PPCR_GPR(3) / 4] == want_a && raw[PPCR_GPR(6) / 4] == want_b);
+
+			/* Now check ST 512-entry (2 MiB) alias vs LD 2048-entry (8 MiB) coexistence. */
+			tlb_clear();
+			s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+			s_xlfh_fx_page[1] = P_2M; s_xlfh_fx_frame[1] = host_of + F2;
+			fill_entry(P, MSR_BASE, F, true);
+			fill_entry(P_2M, MSR_BASE, F2, true); /* evicts P in ST[slot], coexists in LD */
+			put(CODE + 0u,  D(32, 3, 4, 0));   /* lwz r3, 0(r4) -> P LD hit */
+			put(CODE + 4u,  D(32, 6, 5, 0));   /* lwz r6, 0(r5) -> P_2M LD hit */
+			put(CODE + 8u,  D(36, 3, 4, 16));  /* stw r3, 16(r4) -> P ST miss+refill */
+			put(CODE + 12u, 0x48000000u | 0x100u);
+			ppc_jit_aarch64_flush();
+			ppc_jit_block ab2 = {};
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+			asym_ok &= ppc_jit_aarch64_compile(CODE, ram, size, &ab2) && ab2.code != NULL;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+			s_xl_seq_coalesce = saved_seq;
+			memset(raw, 0, PPCR_MSR + 4);
+			raw[PPCR_GPR(4) / 4] = P + 0x100u;
+			raw[PPCR_GPR(5) / 4] = P_2M + 0x100u;
+			raw[PPCR_PC / 4] = CODE;
+			raw[PPCR_MSR / 4] = MSR_BASE;
+			counts(m0, fi0, sl0);
+			if (asym_ok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)ab2.code, regs);
+			counts(m1, fi1, sl1);
+			const uint32_t got_st = ((uint32_t)host_of[F + 0x110u] << 24) | ((uint32_t)host_of[F + 0x111u] << 16) |
+			                        ((uint32_t)host_of[F + 0x112u] << 8) | host_of[F + 0x113u];
+			asym_ok &= ((m1 - m0) == 1u && (fi1 - fi0) == 1u &&
+			            raw[PPCR_GPR(3) / 4] == want_a && raw[PPCR_GPR(6) / 4] == want_b &&
+			            got_st == want_a);
+			if (!asym_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=fast-tight/tlb-asym-2048-512 miss=%llu fill=%llu\n",
+				        (unsigned long long)(m1 - m0), (unsigned long long)(fi1 - fi0));
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=fast-tight/tlb-asym-2048-512 PASS\n");
+			}
+		}
+		/* Case 4: leaf-fastfill/tier1-no-simd-clobber (#36 Item 10.2b):
+		 * Drive the real Tier-1 -mgeneral-regs-only leaf path AND Tier-2 fallback directly
+		 * through ns_xlate_jit_miss_stub with live 128-bit canary values in all Q0..Q31,
+		 * non-zero FPCR/FPSR, and NZCV, proving bit-exact preservation on both tiers. */
+		if (ft_mutant == 0) {
+			bool lf_ok = true;
+			const uint32_t saved_lf_armed = ns_xlate_leaf_fastfill_armed;
+			auto *const saved_td = ns_xlate_jit_test_data;
+			const uint64_t saved_clear_lo = mmio_fast_clear_lo;
+			void (*const saved_mmio_hook)(void) = mmio_registry_change_hook;
+			const uint32_t saved_s1 = ns_s1_low_armed;
+			const bool was_ready = guest_xlate_adapter_ready();
+			alignas(16) static uint8_t dummy_rom[0x1000];
+			if (!was_ready) {
+				using namespace newsheep::nkdr::internal;
+				GuestDataMmuPhysicalGeometry geo;
+				geo.ram[geo.ram_count++] = GuestDataMmuPhysicalExtent(base, (uint32_t)size, (uintptr_t)ram);
+				geo.rom = GuestDataMmuPhysicalExtent(0x50000000u, (uint32_t)sizeof(dummy_rom), (uintptr_t)dummy_rom);
+				lf_ok &= (guest_data_mmu_live_register_geometry(geo) || ns_xlate_leaf_geo_state.valid != 0) &&
+				         guest_xlate_arm();
+			}
+			/* Seed C-TLB READ/WRITE entries for P (above S1 LOW_END) -> F, clear JIT TLB. */
+			const uint32_t LF_EA = base + 0x00c20000u; /* > 0x00c00000, in 16 MiB fixture RAM */
+			const uint32_t LF_PA = base + 0x00c30000u;
+			if (LF_PA - base + 0x1000u > size) {
+				/* Fallback to low page identity mapping if fixture RAM < 13 MiB. */
+				lf_ok = false;
+			}
+			guest_tlb_t *const ctlb = ns_xlate_leaf_tlb_ptr;
+			const uint32_t cslot = (LF_EA >> 12) & (GUEST_TLB_ENTRIES - 1u);
+			const guest_tlb_entry_t saved_ctlb_rd = ctlb->table[GUEST_TLB_READ][cslot];
+			const guest_tlb_entry_t saved_ctlb_wr = ctlb->table[GUEST_TLB_WRITE][cslot];
+			if (lf_ok) {
+				ctlb->table[GUEST_TLB_READ][cslot].tag = (LF_EA & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_READ][cslot].pa_page = LF_PA & 0xfffff000u;
+				ctlb->table[GUEST_TLB_READ][cslot].route = GUEST_TLB_ROUTE_PTE;
+				ctlb->table[GUEST_TLB_WRITE][cslot].tag = (LF_EA & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_WRITE][cslot].pa_page = LF_PA & 0xfffff000u;
+				ctlb->table[GUEST_TLB_WRITE][cslot].route = GUEST_TLB_ROUTE_PTE;
+				ns_xlate_jit_test_data = NULL;
+				mmio_fast_clear_lo = 0x80000000ull;
+				mmio_registry_change_hook = ns_xlate_leaf_expected_mmio_hook;
+				ns_xlate_armed = 1;
+				raw[PPCR_MSR / 4] = MSR_BASE;
+				auto invoke_miss_stub_canary = [&](uint32_t ea_arg, uint32_t flags_arg, uint64_t &out_base) -> bool {
+					alignas(16) uint8_t q_in[32 * 16], q_out[32 * 16];
+					for (size_t i = 0; i < sizeof(q_in); ++i)
+						q_in[i] = (uint8_t)(0x37u ^ (i * 29u + (i >> 4) * 13u));
+					memset(q_out, 0, sizeof(q_out));
+					uint64_t saved_fpcr = 0, saved_fpsr = 0;
+					uint64_t want_fpcr = 0, want_fpsr = 0;
+					uint64_t got_fpcr = 0, got_fpsr = 0, got_nzcv = 0;
+					const uint64_t want_nzcv = 0xA0000000ull; /* N=1, Z=0, C=1, V=0 */
+					uint64_t ret_x10 = 0;
+					__asm__ volatile(
+						"mrs %[sfpcr], fpcr\n"
+						"mrs %[sfpsr], fpsr\n"
+						"orr x9, %[sfpcr], #(1 << 25)\n" /* DN=1 canary bit */
+						"msr fpcr, x9\n"
+						"mrs %[wfpcr], fpcr\n"
+						"orr x9, %[sfpsr], #0x1f\n"      /* IOC..IXC canary bits */
+						"msr fpsr, x9\n"
+						"mrs %[wfpsr], fpsr\n"
+						"ldp q0,  q1,  [%[qin], #0]\n"
+						"ldp q2,  q3,  [%[qin], #32]\n"
+						"ldp q4,  q5,  [%[qin], #64]\n"
+						"ldp q6,  q7,  [%[qin], #96]\n"
+						"ldp q8,  q9,  [%[qin], #128]\n"
+						"ldp q10, q11, [%[qin], #160]\n"
+						"ldp q12, q13, [%[qin], #192]\n"
+						"ldp q14, q15, [%[qin], #224]\n"
+						"ldp q16, q17, [%[qin], #256]\n"
+						"ldp q18, q19, [%[qin], #288]\n"
+						"ldp q20, q21, [%[qin], #320]\n"
+						"ldp q22, q23, [%[qin], #352]\n"
+						"ldp q24, q25, [%[qin], #384]\n"
+						"ldp q26, q27, [%[qin], #416]\n"
+						"ldp q28, q29, [%[qin], #448]\n"
+						"ldp q30, q31, [%[qin], #480]\n"
+						"mov w16, %w[ea]\n"
+						"mov w17, %w[fl]\n"
+						"mov x20, %[rp]\n"
+						"msr nzcv, %[wnzcv]\n"
+						"blr %[stub]\n"
+						"mov %[rx10], x10\n"
+						"mrs %[gnzcv], nzcv\n"
+						"mrs %[gfpcr], fpcr\n"
+						"mrs %[gfpsr], fpsr\n"
+						"stp q0,  q1,  [%[qout], #0]\n"
+						"stp q2,  q3,  [%[qout], #32]\n"
+						"stp q4,  q5,  [%[qout], #64]\n"
+						"stp q6,  q7,  [%[qout], #96]\n"
+						"stp q8,  q9,  [%[qout], #128]\n"
+						"stp q10, q11, [%[qout], #160]\n"
+						"stp q12, q13, [%[qout], #192]\n"
+						"stp q14, q15, [%[qout], #224]\n"
+						"stp q16, q17, [%[qout], #256]\n"
+						"stp q18, q19, [%[qout], #288]\n"
+						"stp q20, q21, [%[qout], #320]\n"
+						"stp q22, q23, [%[qout], #352]\n"
+						"stp q24, q25, [%[qout], #384]\n"
+						"stp q26, q27, [%[qout], #416]\n"
+						"stp q28, q29, [%[qout], #448]\n"
+						"stp q30, q31, [%[qout], #480]\n"
+						"msr fpcr, %[sfpcr]\n"
+						"msr fpsr, %[sfpsr]\n"
+						: [sfpcr]"=&r"(saved_fpcr), [sfpsr]"=&r"(saved_fpsr),
+						  [wfpcr]"=&r"(want_fpcr), [wfpsr]"=&r"(want_fpsr),
+						  [gfpcr]"=&r"(got_fpcr), [gfpsr]"=&r"(got_fpsr),
+						  [gnzcv]"=&r"(got_nzcv), [rx10]"=&r"(ret_x10)
+						: [qin]"r"(q_in), [qout]"r"(q_out),
+						  [ea]"r"(ea_arg), [fl]"r"(flags_arg), [rp]"r"(regs),
+						  [wnzcv]"r"(want_nzcv), [stub]"r"((const void *)&ns_xlate_jit_miss_stub)
+						: "x9", "x10", "x16", "x17", "x20", "x30",
+						  "v0","v1","v2","v3","v4","v5","v6","v7",
+						  "v8","v9","v10","v11","v12","v13","v14","v15",
+						  "v16","v17","v18","v19","v20","v21","v22","v23",
+						  "v24","v25","v26","v27","v28","v29","v30","v31",
+						  "memory", "cc");
+					out_base = ret_x10;
+					return memcmp(q_in, q_out, sizeof(q_in)) == 0 &&
+					       got_fpcr == want_fpcr && got_fpsr == want_fpsr &&
+					       got_nzcv == want_nzcv;
+				};
+				const uint64_t want_base = (uint64_t)(uintptr_t)(host_of + LF_PA) - (uint64_t)LF_EA;
+				/* 1) Tier-1 armed: load hit + store hit (store also primes LD slot). */
+				tlb_clear();
+				ns_xlate_leaf_fastfill_armed = 1u;
+				const uint64_t lh0 = ns_xlate_leaf_hits, lfb0 = ns_xlate_leaf_fallbacks;
+				uint64_t got_b = 0;
+				lf_ok &= invoke_miss_stub_canary(LF_EA + 0x20u, 4u, got_b) && got_b == want_base;
+				lf_ok &= (ns_xlate_leaf_hits == lh0 + 1u && ns_xlate_leaf_fallbacks == lfb0);
+				lf_ok &= (ns_xlate_jit_tlb.ld[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].base == want_base);
+				tlb_clear();
+				lf_ok &= invoke_miss_stub_canary(LF_EA + 0x40u, 0x104u, got_b) && got_b == want_base;
+				lf_ok &= (ns_xlate_leaf_hits == lh0 + 2u && ns_xlate_leaf_fallbacks == lfb0);
+				lf_ok &= (ns_xlate_jit_tlb.st[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)].base == want_base &&
+				          ns_xlate_jit_tlb.ld[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].base == want_base);
+				/* 2) Tier-1 armed straddle -> falls back cleanly to Tier-2 (returns 0) with Q/FPCR/FPSR intact. */
+				lf_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
+				lf_ok &= (ns_xlate_leaf_hits == lh0 + 2u && ns_xlate_leaf_fallbacks == lfb0 + 1u);
+				/* 3) Rollback knob NS_JIT_XLATE_LEAF_FASTFILL=0 -> skips Tier-1, Tier-2 returns same base. */
+				tlb_clear();
+				ns_xlate_leaf_fastfill_armed = 0u;
+				lf_ok &= invoke_miss_stub_canary(LF_EA + 0x20u, 4u, got_b) && got_b == want_base;
+				lf_ok &= (ns_xlate_leaf_hits == lh0 + 2u && ns_xlate_leaf_fallbacks == lfb0 + 1u);
+				lf_ok &= (ns_xlate_jit_tlb.ld[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].base == want_base);
+			}
+			ctlb->table[GUEST_TLB_READ][cslot] = saved_ctlb_rd;
+			ctlb->table[GUEST_TLB_WRITE][cslot] = saved_ctlb_wr;
+			ns_xlate_jit_test_data = saved_td;
+			mmio_fast_clear_lo = saved_clear_lo;
+			mmio_registry_change_hook = saved_mmio_hook;
+			ns_s1_low_armed = saved_s1;
+			ns_xlate_leaf_fastfill_armed = saved_lf_armed;
+			if (!was_ready)
+				guest_xlate_reset_boot();
+			tlb_clear();
+			if (!lf_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=leaf-fastfill/tier1-no-simd-clobber\n");
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=leaf-fastfill/tier1-no-simd-clobber PASS\n");
 			}
 		}
 		s_xl_fast_tight_mutant = old_ft_mut;
