@@ -140,19 +140,28 @@ css-length-cap-ignored|sheepssl_http.cpp|s/else if (framing_ == "length" \&\& le
 css-held-cap-ignored|sheepssl_http.cpp|s/if (held_ \&\& raw_.size() > held_->body_max()) abandon_held(out, events, "too-large");//g
 css-chunk-cap-ignored|sheepssl_http.cpp|s/if (held_ \&\& (body_.size() > held_->body_max() || raw_.size() > 2 \* held_->body_max()))/if (false)/
 css-length-not-updated|sheepssl_http.cpp|s/h += "Content-Length: " + std::to_string(rw.body.size())/h += "Content-Length: " + std::to_string(b.size())/
-css-transfer-encoding-kept|sheepssl_http.cpp|s/if (n == "content-length" || n == "transfer-encoding" || n == "trailer") continue;/if (n == "content-length" || n == "trailer") continue;/
+css-transfer-encoding-kept|sheepssl_http.cpp|s/return n == "content-length" || n == "transfer-encoding" || n == "trailer";/return n == "content-length" || n == "trailer";/
 css-head-response-has-body|sheepssl_http.cpp|s/const bool no_body = was_head || /const bool no_body = (was_head \&\& false) || /
 css-te-and-length-accepted|sheepssl_http.cpp|s/        if (has_cl) return give_up(out);//
 css-interim-pops-request|sheepssl_http.cpp|s/if (status >= 100 \&\& status < 200) {/if (status == 99) {/
 css-chunk-ext-misread|sheepssl_http.cpp|s/trim(l.substr(0, l.find(';')))/trim(l)/
-css-unsolicited-interpreted|sheepssl_http.cpp|s/if (pending_.empty()) return give_up(out);/if (pending_.empty()) pending_.push_back(false);/
+css-unsolicited-interpreted|sheepssl_http.cpp|s/if (pending_.empty()) return give_up(out);/if (pending_.empty()) pending_.push_back(Request());/
 css-pending-unbounded|sheepssl_http.cpp|s/if (pending_.size() > kPendingMax) lost_ = true;//
 css-close-body-not-finished|sheepssl_http.cpp|s/        end_response(out, events); \/\/ EOF is this body's end/        abandon_held(out, events, "incomplete");/
-http-first-owner-not-final|sheepssl_http.cpp|s/if (t->wants(status, head_)) { owner = t; break; }/if (t->wants(status, head_)) { owner = t; }/
+http-first-owner-not-final|sheepssl_http.cpp|s/if (t->wants(req_, status, head_)) { owner = t; break; }/if (t->wants(req_, status, head_)) { owner = t; }/
 http-set-header-not-replaced|sheepssl_http.cpp|s/if (!replaced) h += line + "\\r\\n";/h += line + "\\r\\n";/
+http-set-header-dup-kept|sheepssl_http.cpp|s/if (!used\[k\]) h += trim(rw.set_headers\[k\].first)/h += trim(rw.set_headers[k].first)/
 http-set-header-not-appended|sheepssl_http.cpp|s/if (!used\[k\] \&\& !is_framing_field(/if (used[k] \&\& !is_framing_field(/
-http-set-header-framing-accepted|sheepssl_http.cpp|s/!is_framing_field(lower_c(rw.set_headers\[k\].first))/!is_framing_field("x")/
-http-request-chain-skipped|sheepssl_http.cpp|s/for (const BodyTransform \*t : transforms_) sent = t->request_head(sent);//
+http-set-header-framing-accepted|sheepssl_http.cpp|s/!is_framing_field(norm_name(rw.set_headers\[k\].first))/!is_framing_field("x")/
+http-set-header-name-untrimmed|sheepssl_http.cpp|s/std::string norm_name(const std::string \&n) { return lower_c(trim(n)); }/std::string norm_name(const std::string \&n) { return lower_c(n); }/
+http-request-chain-skipped|sheepssl_http.cpp|s/        sent = t->request_head(sent, r);/        (void)t;/
+http-request-flags-lost|sheepssl_http.cpp|s/    pending_.back().flags = flags;//
+http-url-host-ignored|sheepssl_http.cpp|s/r.url = std::string(scheme) + ":\/\/" + host\[0\] + r.target;/r.url = std::string(scheme) + ":\/\/" + r.target;/
+http-url-host-ambiguous|sheepssl_http.cpp|s/if (host.size() == 1 \&\& /if (!host.empty() \&\& /
+http-drop-headers-ignored|sheepssl_http.cpp|s/dropped |= norm_name(d) == n;/(void)d;/
+http-bad-header-accepted|sheepssl_http.cpp|s/if (ok \&\& !set_headers_safe(rw)) {/if (false \&\& !set_headers_safe(rw)) {/
+http-bad-header-nul-allowed|sheepssl_http.cpp|s/std::string("\\r\\n\\0", 3)/std::string("\\r\\n", 2)/
+http-out-max-ignored|sheepssl_http.cpp|s/if (ok \&\& rw.body.size() > held_->out_max()) {/if (false) {/
 css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compare(path.size() - 4, 4, ".css") != 0) return head;//
 css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
 css-request-strip-none|sheepssl_css.cpp|s/            stripped = true;/            stripped = true; out += l;/
@@ -231,6 +240,16 @@ need "$HERE/sheepssl_css.cpp" 'return css_request_head(head, stripped);' "CSS re
 need "$HERE/sheepssl_bridge.cpp" 'stream.feed(data.data(), data.size(), out, events)' "response bytes via ResponseStream"
 need "$HERE/sheepssl_bridge.cpp" 'if (!more) stream.finish(out, events)' "close-delimited sheets finished at EOF"
 if grep -q 'class [A-Za-z]*ResponseStream' "$HERE/sheepssl_bridge.cpp"; then echo "WIRING: bridge defines its own ResponseStream" >&2; fails=$((fails + 1)); fi
+# Exactly one stream per connection, built with the CSS escape, and every
+# head and upstream byte through that one stream: no second instance or
+# call site that a later edit could feed instead.
+for spec in 'ResponseStream :1' 'stream\.request(:1' 'stream\.feed(:1' 'stream\.finish(:1' 'css_escape_transform():1'; do
+    pat=${spec%:*}; want=${spec##*:}
+    got=$(grep -c -- "$pat" "$HERE/sheepssl_bridge.cpp" || true)
+    if [ "$got" -ne "$want" ]; then
+        echo "WIRING: expected $want line(s) matching '$pat' in sheepssl_bridge.cpp, found $got" >&2; fails=$((fails + 1))
+    fi
+done
 need "$HERE/sheepssl_bridge.cpp" 'css_escape_enabled(getenv("NS_SHEEPSSL_CSS_ESCAPE"))' "NS_SHEEPSSL_CSS_ESCAPE off switch"
 if [ "$(grep -c 'up.send(' "$HERE/sheepssl_bridge.cpp")" -ne 2 ]; then
     echo "WIRING: a request head reaches upstream without send_head (expected 2 up.send: bodies and send_head)" >&2

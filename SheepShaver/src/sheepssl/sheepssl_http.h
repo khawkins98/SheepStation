@@ -24,7 +24,9 @@
 //     with one "<name>=skipped" event;
 //   - a held body that passes body_max() (or, chunked, whose raw bytes pass
 //     twice that) is released unchanged as it stands, then streams on;
-//   - when apply() declines, the response goes out exactly as received;
+//   - when apply() declines, its output passes the owner's out_max(), or it
+//     asks to set a header with CR, LF or NUL in it, the response goes out
+//     exactly as received;
 //   - any framing the parser cannot follow exactly switches the connection to
 //     raw passthrough for good, so a parser gap degrades to today's relay,
 //     never to a corrupted stream.
@@ -52,6 +54,20 @@ std::string charset_param(const std::string &content_type);
 
 // ------------------------------------------------------------ body transforms
 
+// The request a response answers, recorded when its head went upstream.
+struct Request {
+    std::string method;   // "GET", "HEAD", ... as the guest wrote it
+    std::string target;   // the request-target as sent upstream
+    // The absolute URL: the target itself in absolute form, else
+    // scheme://<Host field><target>; "" when there is no usable Host.
+    std::string url;
+    // Per-request marks set by request_head() hooks (e.g. a "show the
+    // original" opt-out), read back by the same or a later transform.
+    std::vector<std::string> flags;
+    bool head() const { return method == "HEAD"; }
+    bool has_flag(const char *f) const;
+};
+
 // What a transform makes of a held body.
 struct BodyRewrite {
     std::string body;
@@ -59,8 +75,15 @@ struct BodyRewrite {
     // that field name is replaced in place (the first; later duplicates are
     // dropped), or the field is appended when absent. Framing fields
     // (Content-Length, Transfer-Encoding, Trailer) are ignored here: the
-    // stream always writes those itself.
+    // stream always writes those itself. A name or value holding CR, LF or
+    // NUL (or an empty name, or a name with a colon) would let a transform
+    // forge header lines, so the whole rewrite is refused and the response
+    // is relayed as received ("<name>=skipped reason=bad-header ...").
     std::vector<std::pair<std::string, std::string>> set_headers;
+    // Header fields to remove from the rewritten head (case-insensitive),
+    // e.g. validators (ETag, Last-Modified, Content-MD5, Digest) that would
+    // otherwise describe the original bytes. Framing fields are ignored.
+    std::vector<std::string> drop_headers;
     // Appended to the "<name>=rewritten ..." event, e.g. "escaped=3 replaced=0".
     std::string detail;
 };
@@ -71,20 +94,29 @@ public:
     // The event prefix: "<name>=rewritten ...", "<name>=skipped ...".
     virtual const char *name() const = 0;
     // A request head on its way upstream. A transform may rewrite it (e.g.
-    // drop Accept-Encoding so its responses arrive in identity encoding);
-    // the default forwards it unchanged.
-    virtual std::string request_head(const std::string &head) const { return head; }
+    // drop Accept-Encoding so its responses arrive in identity encoding)
+    // and mark req.flags; the default forwards it unchanged. req.method,
+    // target and url describe the head as it arrived at this hook.
+    virtual std::string request_head(const std::string &head, Request &req) const
+    {
+        (void)req;
+        return head;
+    }
     // Does this transform own a final response with a body? head is the
     // response head exactly as received.
-    virtual bool wants(int status, const std::string &head) const = 0;
+    virtual bool wants(const Request &req, int status, const std::string &head) const = 0;
     // The largest body this transform holds; a larger one streams unchanged.
     virtual size_t body_max() const = 0;
+    // The largest rewritten body the stream will send; a larger result is
+    // refused ("<name>=skipped reason=output-too-large ...") and the
+    // response is relayed as received.
+    virtual size_t out_max() const = 0;
     // Returns true with rw filled when the body changes. Returns false to
     // relay the response exactly as received; a non-empty why is logged as
     // "<name>=skipped reason=<why> ...", an empty one means "nothing to do".
     // content_type is the response's first Content-Type value ("" if none).
-    virtual bool apply(const std::string &body, const std::string &content_type, BodyRewrite &rw,
-                       std::string &why) const = 0;
+    virtual bool apply(const Request &req, const std::string &body, const std::string &content_type,
+                       BodyRewrite &rw, std::string &why) const = 0;
 };
 
 // ------------------------------------------------------------ response stream
@@ -95,10 +127,11 @@ public:
     explicit ResponseStream(std::vector<const BodyTransform *> transforms);
     // One request head on its way upstream: passed through every transform's
     // request_head() in order, recorded (responses arrive in request order),
-    // and returned as the bytes to send.
-    std::string request(const std::string &head);
+    // and returned as the bytes to send. scheme builds Request::url for an
+    // origin-form target (the bridge only carries https).
+    std::string request(const std::string &head, const char *scheme = "https");
     // Records one forwarded request head as is (no transform rewrite).
-    void on_request(const std::string &head);
+    void on_request(const std::string &head, const char *scheme = "https");
     // Upstream bytes. Appends what the guest should receive to out, and one
     // log fragment per transform decision to events ("css_escape=rewritten ...").
     void feed(const char *data, size_t len, std::string &out, std::vector<std::string> &events);
@@ -121,7 +154,8 @@ private:
 
     std::vector<const BodyTransform *> transforms_;
     State state_ = State::head;
-    std::deque<bool> pending_; // per forwarded request: true when it was HEAD
+    std::deque<Request> pending_; // per forwarded request, in order
+    Request req_;                 // the request the current response answers
     bool lost_ = false;        // more than kPendingMax unanswered requests
     std::string head_;         // response head being read
     std::string line_;         // chunk-size or trailer line being read

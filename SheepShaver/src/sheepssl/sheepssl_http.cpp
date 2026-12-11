@@ -39,7 +39,51 @@ bool is_framing_field(const std::string &n)
     return n == "content-length" || n == "transfer-encoding" || n == "trailer";
 }
 
+// The lower-cased, trimmed form a transform-supplied name is matched by,
+// the same normalisation field_name() applies to the head's own lines.
+std::string norm_name(const std::string &n) { return lower_c(trim(n)); }
+
+// A transform-supplied header part that could end or split a header line.
+bool forges_line(const std::string &s) { return s.find_first_of(std::string("\r\n\0", 3)) != std::string::npos; }
+
+bool set_headers_safe(const BodyRewrite &rw)
+{
+    for (auto &h : rw.set_headers) {
+        const std::string n = trim(h.first);
+        if (n.empty() || n.find(':') != std::string::npos || forges_line(h.first) || forges_line(h.second))
+            return false;
+    }
+    return true;
+}
+
+// The request record for one head: method, request-target and absolute URL.
+Request parse_request(const std::string &head, const char *scheme)
+{
+    Request r;
+    const std::string line = head.substr(0, head.find_first_of("\r\n"));
+    const size_t sp1 = line.find(' ');
+    r.method = line.substr(0, sp1);
+    if (sp1 == std::string::npos) return r;
+    const size_t sp2 = line.find(' ', sp1 + 1);
+    r.target = line.substr(sp1 + 1, sp2 == std::string::npos ? std::string::npos : sp2 - sp1 - 1);
+    if (r.target.find("://") != std::string::npos) {
+        r.url = r.target;
+    } else if (!r.target.empty() && r.target[0] == '/') {
+        const std::vector<std::string> host = values_of(head, "host");
+        if (host.size() == 1 && !host[0].empty() && !forges_line(host[0]))
+            r.url = std::string(scheme) + "://" + host[0] + r.target;
+    }
+    return r;
+}
+
 } // namespace
+
+bool Request::has_flag(const char *f) const
+{
+    for (auto &x : flags)
+        if (x == f) return true;
+    return false;
+}
 
 // ------------------------------------------------------------ header helpers
 
@@ -96,18 +140,24 @@ std::string media_type(const std::string &ct) { return lower_c(trim(ct.substr(0,
 
 ResponseStream::ResponseStream(std::vector<const BodyTransform *> transforms) : transforms_(std::move(transforms)) {}
 
-std::string ResponseStream::request(const std::string &head)
+std::string ResponseStream::request(const std::string &head, const char *scheme)
 {
     std::string sent = head;
-    for (const BodyTransform *t : transforms_) sent = t->request_head(sent);
-    on_request(sent);
+    std::vector<std::string> flags;
+    for (const BodyTransform *t : transforms_) {
+        Request r = parse_request(sent, scheme);
+        r.flags = flags;
+        sent = t->request_head(sent, r);
+        flags = r.flags;
+    }
+    on_request(sent, scheme);
+    pending_.back().flags = flags;
     return sent;
 }
 
-void ResponseStream::on_request(const std::string &head)
+void ResponseStream::on_request(const std::string &head, const char *scheme)
 {
-    const std::string method = head.substr(0, head.find(' '));
-    pending_.push_back(method == "HEAD");
+    pending_.push_back(parse_request(head, scheme));
     // More unanswered requests than any 2001 browser pipelines: the matching of
     // responses to requests can no longer be trusted, so stop interpreting.
     if (pending_.size() > kPendingMax) lost_ = true;
@@ -164,8 +214,9 @@ void ResponseStream::start_response(std::string &out, std::vector<std::string> &
         return;
     }
     if (pending_.empty()) return give_up(out); // a response nobody asked for
-    const bool was_head = pending_.front();
+    req_ = pending_.front();
     pending_.pop_front();
+    const bool was_head = req_.head();
 
     const std::vector<std::string> te = values_of(head_, "transfer-encoding");
     const bool has_cl = !values_of(head_, "content-length").empty();
@@ -195,7 +246,7 @@ void ResponseStream::start_response(std::string &out, std::vector<std::string> &
     held_ = nullptr;
     const BodyTransform *owner = nullptr;
     for (const BodyTransform *t : transforms_)
-        if (t->wants(status, head_)) { owner = t; break; }
+        if (t->wants(req_, status, head_)) { owner = t; break; }
     if (owner) {
         const char *skip = nullptr;
         bool folded = false;
@@ -231,29 +282,43 @@ void ResponseStream::end_response(std::string &out, std::vector<std::string> &ev
         const std::string &b = framing_ == "chunked" ? body_ : raw_;
         BodyRewrite rw;
         std::string why;
-        if (held_->apply(b, content_type_, rw, why)) {
-            // The head as received, minus every framing field, plus the new
-            // length. Header lines are kept in order (no obs-fold: checked);
-            // a field the transform sets replaces the first line of that name.
+        bool ok = held_->apply(req_, b, content_type_, rw, why);
+        if (ok && rw.body.size() > held_->out_max()) {
+            ok = false;
+            why = "output-too-large";
+        }
+        if (ok && !set_headers_safe(rw)) {
+            ok = false;
+            why = "bad-header";
+        }
+        if (ok) {
+            // The head as received, minus every framing field and every field
+            // the transform drops, plus the new length. Header lines are kept
+            // in order (no obs-fold: checked); a field the transform sets
+            // replaces the first line of that name, and later lines of that
+            // name are dropped.
             std::string h = held_head_.substr(0, held_head_.find('\n'));
             if (!h.empty() && h.back() == '\r') h.pop_back();
             h += "\r\n";
             std::vector<bool> used(rw.set_headers.size(), false);
             for (auto &line : header_lines(held_head_)) {
                 const std::string n = field_name(line);
-                if (n == "content-length" || n == "transfer-encoding" || n == "trailer") continue;
+                if (is_framing_field(n)) continue;
+                bool dropped = false;
+                for (auto &d : rw.drop_headers) dropped |= norm_name(d) == n;
+                if (dropped) continue;
                 bool replaced = false;
                 for (size_t k = 0; k < rw.set_headers.size(); ++k) {
-                    if (lower_c(rw.set_headers[k].first) != n) continue;
-                    if (!used[k]) h += rw.set_headers[k].first + ": " + rw.set_headers[k].second + "\r\n";
+                    if (norm_name(rw.set_headers[k].first) != n) continue;
+                    if (!used[k]) h += trim(rw.set_headers[k].first) + ": " + rw.set_headers[k].second + "\r\n";
                     used[k] = replaced = true;
                     break;
                 }
                 if (!replaced) h += line + "\r\n";
             }
             for (size_t k = 0; k < rw.set_headers.size(); ++k)
-                if (!used[k] && !is_framing_field(lower_c(rw.set_headers[k].first)))
-                    h += rw.set_headers[k].first + ": " + rw.set_headers[k].second + "\r\n";
+                if (!used[k] && !is_framing_field(norm_name(rw.set_headers[k].first)))
+                    h += trim(rw.set_headers[k].first) + ": " + rw.set_headers[k].second + "\r\n";
             h += "Content-Length: " + std::to_string(rw.body.size()) + "\r\n\r\n";
             out += h;
             out += rw.body;

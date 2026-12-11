@@ -267,19 +267,27 @@ namespace {
 class CssEscapeTransform : public BodyTransform {
 public:
     const char *name() const override { return "css_escape"; }
-    std::string request_head(const std::string &head) const override
+    std::string request_head(const std::string &head, Request &) const override
     {
         bool stripped = false;
         return css_request_head(head, stripped);
     }
     // Is this a sheet the rewrite may touch?
-    bool wants(int status, const std::string &head) const override
+    bool wants(const Request &, int status, const std::string &head) const override
     {
         const std::vector<std::string> ct = values_of(head, "content-type");
         return status == 200 && ct.size() == 1 && media_type(ct.front()) == "text/css";
     }
     size_t body_max() const override { return kCssBodyMax; }
-    bool apply(const std::string &body, const std::string &content_type, BodyRewrite &rw,
+    // css_escape_body() already refuses past this cap with the same reason,
+    // so the stream's check never changes a CSS outcome.
+    size_t out_max() const override { return kCssOutMax; }
+    // Validators (ETag, Last-Modified, ...) are deliberately kept: dropping
+    // them would change the bytes the guest has received since #3756, and the
+    // escape is deterministic and on unless NS_SHEEPSSL_CSS_ESCAPE=0, so a
+    // revalidated sheet still matches what this rewrite produces. Revisit with
+    // the #47 Off setting.
+    bool apply(const Request &, const std::string &body, const std::string &content_type, BodyRewrite &rw,
                std::string &why) const override
     {
         CssEscapeStats st;
