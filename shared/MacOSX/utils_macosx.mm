@@ -186,6 +186,8 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 
 	// Dynamic menu references updated on chrome sync.
 	NSMenuItem *_restartMenuItem;
+	NSMenuItem *_saveSnapshotMenuItem;
+	NSMenuItem *_suspendMenuItem;
 	NSMenuItem *_muteMenuItem;
 	NSMenuItem *_pointerMenuItem;
 	NSMenuItem *_lockResolutionMenuItem;
@@ -202,6 +204,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	// Toolbar controls & dynamic toolbar menus.
 	NSMenu *_toolbarPowerMenu;
 	NSMenuItem *_toolbarRestartItem;
+	NSMenuItem *_toolbarSuspendItem;
 	NSMenu *_toolbarDevicesMenu;
 	NSButton *_lockResolutionButton;
 	NSButton *_resolutionButton;
@@ -217,6 +220,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	BOOL _mouseGrabbed;
 	BOOL _fullscreen;
 	BOOL _canRestart;
+	BOOL _snapshotBusy;
 	int _cpuPct;
 	NSString *_vmId;
 	NSString *_macName;
@@ -434,6 +438,12 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[machineMenu addItem:[self makeActionItem:@"Shut Down…" actionId:@"mac.shutdown" enabled:YES]];
 	_restartMenuItem = [[self makeActionItem:@"Restart…" actionId:@"mac.restart" enabled:YES] retain];
 	[machineMenu addItem:_restartMenuItem];
+	[machineMenu addItem:[NSMenuItem separatorItem]];
+	_saveSnapshotMenuItem = [[self makeActionItem:@"Save Snapshot" actionId:@"mac.savesnapshot" enabled:YES] retain];
+	[machineMenu addItem:_saveSnapshotMenuItem];
+	_suspendMenuItem = [[self makeActionItem:@"Suspend & Close" actionId:@"mac.suspend" enabled:YES] retain];
+	[machineMenu addItem:_suspendMenuItem];
+	[machineMenu addItem:[NSMenuItem separatorItem]];
 	[machineMenu addItem:[self makeActionItem:@"Force Stop…" actionId:@"mac.forcestop" enabled:YES]];
 	[machineMenu addItem:[NSMenuItem separatorItem]];
 	_muteMenuItem = [[self makeActionItem:@"Mute Audio" actionId:@"mac.mute" enabled:YES] retain];
@@ -521,6 +531,9 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[_toolbarPowerMenu addItem:[self makeActionItem:@"Shut Down…" actionId:@"mac.shutdown" enabled:YES]];
 	_toolbarRestartItem = [[self makeActionItem:@"Restart…" actionId:@"mac.restart" enabled:YES] retain];
 	[_toolbarPowerMenu addItem:_toolbarRestartItem];
+	_toolbarSuspendItem = [[self makeActionItem:@"Suspend & Close" actionId:@"mac.suspend" enabled:YES] retain];
+	[_toolbarPowerMenu addItem:_toolbarSuspendItem];
+	[_toolbarPowerMenu addItem:[NSMenuItem separatorItem]];
 	[_toolbarPowerMenu addItem:[self makeActionItem:@"Force Stop…" actionId:@"mac.forcestop" enabled:YES]];
 
 	_toolbarDevicesMenu = [[NSMenu alloc] initWithTitle:@"Devices"];
@@ -648,6 +661,8 @@ static SSManagedChromeController *g_managedChrome = nil;
 		[NSApp setMainMenu:nil];
 	}
 	[_restartMenuItem release]; _restartMenuItem = nil;
+	[_saveSnapshotMenuItem release]; _saveSnapshotMenuItem = nil;
+	[_suspendMenuItem release]; _suspendMenuItem = nil;
 	[_muteMenuItem release]; _muteMenuItem = nil;
 	[_pointerMenuItem release]; _pointerMenuItem = nil;
 	[_lockResolutionMenuItem release]; _lockResolutionMenuItem = nil;
@@ -663,6 +678,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 
 	[_toolbarPowerMenu release]; _toolbarPowerMenu = nil;
 	[_toolbarRestartItem release]; _toolbarRestartItem = nil;
+	[_toolbarSuspendItem release]; _toolbarSuspendItem = nil;
 	[_toolbarDevicesMenu release]; _toolbarDevicesMenu = nil;
 	[_lockResolutionButton release]; _lockResolutionButton = nil;
 	[_resolutionButton release]; _resolutionButton = nil;
@@ -792,6 +808,15 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 	if (_toolbarRestartItem) {
 		[_toolbarRestartItem setEnabled:_canRestart];
+	}
+	if (_saveSnapshotMenuItem) {
+		[_saveSnapshotMenuItem setEnabled:!_snapshotBusy];
+	}
+	if (_suspendMenuItem) {
+		[_suspendMenuItem setEnabled:!_snapshotBusy];
+	}
+	if (_toolbarSuspendItem) {
+		[_toolbarSuspendItem setEnabled:!_snapshotBusy];
 	}
 	if (_muteMenuItem) {
 		[_muteMenuItem setState:(_hostMuted ? NSControlStateValueOn : NSControlStateValueOff)];
@@ -1028,6 +1053,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	_hostMuted = ssJsonBool(dict, @"host_muted", _hostMuted);
 	_mouseGrabbed = ssJsonBool(dict, @"mouse_grabbed", _mouseGrabbed);
 	_canRestart = ssJsonBool(dict, @"can_restart", _canRestart);
+	_snapshotBusy = ssJsonBool(dict, @"snapshot_busy", _snapshotBusy);
 	BOOL nextFullscreen = ssJsonBool(dict, @"fullscreen", _fullscreen);
 	if (nextFullscreen != _fullscreen) {
 		[self setFullscreenHidden:nextFullscreen];

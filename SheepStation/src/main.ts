@@ -3651,6 +3651,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     mouse_grabbed: sdl3MouseGrabbedByVm.get(vm.id) ?? false,
     fullscreen: sdl3FullscreenByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
+    snapshot_busy: snapshotBusyByVm.has(vm.id),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
     has_disc: Boolean(vm.runtime_optical_media),
     optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
@@ -3852,6 +3853,12 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       await requestGuestRestart(vmId);
       return;
     }
+    case "mac.savesnapshot":
+      triggerVmAction("save-snapshot", vmId);
+      return;
+    case "mac.suspend":
+      triggerVmAction("suspend-to-disk", vmId);
+      return;
     case "mac.forcestop": {
       const targetVm = vms.find((candidate) => candidate.id === vmId);
       if (!targetVm) return;
@@ -5957,6 +5964,7 @@ async function handleAction(e: Event) {
       if (!id || snapshotBusyByVm.has(id)) break;
       snapshotBusyByVm.set(id, "Saving snapshot…");
       render();
+      void syncSdl3ChromeForVm(id);
       try {
         await invoke<SnapshotSummary>("save_vm_snapshot", {
           id,
@@ -5971,6 +5979,7 @@ async function handleAction(e: Event) {
       } finally {
         snapshotBusyByVm.delete(id);
         render();
+        void syncSdl3ChromeForVm(id);
       }
       break;
     }
@@ -5979,6 +5988,7 @@ async function handleAction(e: Event) {
       if (!id || snapshotBusyByVm.has(id)) break;
       snapshotBusyByVm.set(id, "Suspending Mac to disk…");
       render();
+      void syncSdl3ChromeForVm(id);
       try {
         await invoke<SnapshotSummary>("suspend_vm_to_disk", { id });
         sleepingVmIds.delete(id);
@@ -5991,6 +6001,7 @@ async function handleAction(e: Event) {
       } finally {
         snapshotBusyByVm.delete(id);
         render();
+        void syncSdl3ChromeForVm(id);
       }
       break;
     }
@@ -8836,6 +8847,7 @@ async function syncMacMenu(): Promise<void> {
   const state = {
     vmName: vm?.name ?? null,
     running,
+    snapshotBusy: Boolean(vm && snapshotBusyByVm.has(vm.id)),
     canRestart: Boolean(vm && canRestartMac(vm)),
     // Runtime optical exists only when the storage topology provisions ATA device 1 and no
     // Removable Disk already occupies it -- the same rule the Library running panel uses.

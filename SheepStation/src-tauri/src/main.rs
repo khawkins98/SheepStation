@@ -9714,12 +9714,27 @@ mod main_tests {
 
     #[test]
     fn frontend_menu_routes_include_view_and_devices_but_exclude_backend_and_explanations() {
-        for id in ["file.newmac", "mac.start", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
+        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
             assert!(super::frontend_menu_command(id), "dropped frontend command: {id}");
         }
         for id in ["app.quit", "app.settings", "window.library", "window.focus.console-x", "devices.optical.reason", "unknown.action"] {
             assert!(!super::frontend_menu_command(id), "unexpected route: {id}");
         }
+    }
+
+    #[test]
+    fn mac_menu_state_deserializes_snapshot_busy_with_false_default() {
+        let minimal: super::MacMenuState = serde_json::from_str(
+            r#"{"running":true,"canUseOptical":false,"hasDisc":false,"isConsole":true}"#,
+        )
+        .unwrap();
+        assert!(minimal.running);
+        assert!(!minimal.snapshot_busy);
+        let busy: super::MacMenuState = serde_json::from_str(
+            r#"{"running":true,"snapshotBusy":true,"canUseOptical":false,"hasDisc":false,"isConsole":true}"#,
+        )
+        .unwrap();
+        assert!(busy.snapshot_busy);
     }
 
 
@@ -15396,6 +15411,8 @@ struct MacMenuItems {
     start: tauri::menu::MenuItem<tauri::Wry>,
     shut_down: tauri::menu::MenuItem<tauri::Wry>,
     restart: tauri::menu::MenuItem<tauri::Wry>,
+    save_snapshot: tauri::menu::MenuItem<tauri::Wry>,
+    suspend: tauri::menu::MenuItem<tauri::Wry>,
     force_stop: tauri::menu::MenuItem<tauri::Wry>,
     configure: tauri::menu::MenuItem<tauri::Wry>,
     insert_disc: tauri::menu::MenuItem<tauri::Wry>,
@@ -15460,6 +15477,8 @@ fn frontend_menu_command(id: &str) -> bool {
 struct MacMenuState {
     vm_name: Option<String>,
     running: bool,
+    #[serde(default)]
+    snapshot_busy: bool,
     #[serde(default)]
     can_restart: bool,
     can_use_optical: bool,
@@ -15541,6 +15560,8 @@ fn sync_mac_menu(
     set(&items.start, has_vm && !state.running);
     set(&items.shut_down, state.running);
     set(&items.restart, state.running && state.can_restart);
+    set(&items.save_snapshot, state.running && !state.snapshot_busy);
+    set(&items.suspend, state.running && !state.snapshot_busy);
     set(&items.force_stop, state.running);
     set(&items.configure, has_vm);
     // Optical controls exist only for a Mac whose topology has a runtime optical device. The
@@ -15934,6 +15955,9 @@ fn main() {
                 .accelerator("CmdOrCtrl+Shift+D")
                 .build(app)?;
             let restart = MenuItemBuilder::with_id("mac.restart", "Restart").build(app)?;
+            let save_snapshot =
+                MenuItemBuilder::with_id("mac.savesnapshot", "Save Snapshot").build(app)?;
+            let suspend = MenuItemBuilder::with_id("mac.suspend", "Suspend & Close").build(app)?;
             let force_stop = MenuItemBuilder::with_id("mac.forcestop", "Force Stop").build(app)?;
             // No accelerator. Cmd-comma is the macOS shortcut for APP settings, and it used to
             // open a per-Mac document window instead -- see the IA spec, section 3.1.
@@ -16023,6 +16047,9 @@ fn main() {
                 .item(&start)
                 .item(&shut_down)
                 .item(&restart)
+                .separator()
+                .item(&save_snapshot)
+                .item(&suspend)
                 .separator()
                 .item(&force_stop)
                 .separator()
@@ -16154,6 +16181,8 @@ fn main() {
                 start,
                 shut_down,
                 restart,
+                save_snapshot,
+                suspend,
                 force_stop,
                 configure,
                 insert_disc,
