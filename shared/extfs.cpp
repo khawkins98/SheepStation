@@ -305,6 +305,73 @@ const int STACK_SIZE = 0x10000;
 const int AL_BLK_SIZE = 0x4000;
 const int CLUMP_SIZE = 0x4000;
 
+/*
+ *  Host files larger than the classic File Manager can describe.
+ *
+ *  HFS lengths and marks are 32-bit and the File Manager treats an EOF as a
+ *  signed SInt32, so a (uint32) cast of st_size wrapped a 5 GiB host file to
+ *  1 GiB and made a 3 GiB one a negative EOF.  extfs_size_to_mac() clamps to
+ *  0x7fffffff - AL_BLK_SIZE, so the physical length rounded up to the next
+ *  allocation block ((size | (AL_BLK_SIZE - 1)) + 1) is still a positive
+ *  SInt32; a negative size reports as 0.  Tier 3 port of the helper in
+ *  Photosounder's kanjitalk755/macemu 6ee810156b ("Clamp oversized file sizes
+ *  for MacOS") with asvitkine's follow-up e6d6dd5187 (int64 argument,
+ *  size <= 0 -> 0), BasiliskII/src/extfs.cpp, GPL-2.0-or-later; renamed here.
+ *
+ *  A clamp alone is unsafe: the guest would see a short file while seeks,
+ *  writes and SetEOF still acted on the real host size, so a guest SetEOF
+ *  could truncate the host file.  So an oversized fork (extfs_size_oversized)
+ *  is also read-only to the guest: reported locked, opened read-only, SetEOF
+ *  and Write refused with wrPermErr, and positions/reads bounded by the
+ *  clamped EOF (extfs_size_seek).  That part is local, not from upstream.
+ *  Bound: only forks over the limit take these paths; every other file keeps
+ *  its existing seek/read/write behaviour byte for byte.
+ */
+static uint32 extfs_size_to_mac(int64 size)
+{
+	const int64 max_size = 0x7fffffff - AL_BLK_SIZE;
+	if (size <= 0)
+		return 0;
+	return size > max_size ? (uint32)max_size : (uint32)size;
+}
+
+static bool extfs_size_oversized(int64 size)
+{
+	return size > (int64)extfs_size_to_mac(size);
+}
+
+/* Position an oversized fork's mark as the File Manager would against the
+ * clamped EOF `eof`: before the start is posErr; past the EOF moves the mark to
+ * the EOF and returns eofErr (Inside Macintosh: Files, PBSetFPos / PBRead).
+ * fsFromStart offsets are unsigned, as in the ordinary path. */
+static int16 extfs_size_seek(int fd, uint16 pos_mode, uint32 pos_offset, uint32 eof)
+{
+	int64 target;
+	switch (pos_mode & 3) {
+		case fsFromStart:
+			target = pos_offset;
+			break;
+		case fsFromLEOF:
+			target = (int64)eof + (int32)pos_offset;
+			break;
+		case fsFromMark: {
+			const off_t mark = lseek(fd, 0, SEEK_CUR);
+			if (mark < 0)
+				return posErr;
+			target = (int64)mark + (int32)pos_offset;
+			break;
+		}
+		default:	// fsAtMark
+			return noErr;
+	}
+	if (target < 0)
+		return posErr;
+	const bool past_eof = target > (int64)eof;
+	if (lseek(fd, past_eof ? (off_t)eof : (off_t)target, SEEK_SET) < 0)
+		return posErr;
+	return past_eof ? eofErr : noErr;
+}
+
 // Drive number of our pseudo-drive
 static int drive_number;
 
@@ -1689,34 +1756,59 @@ static int16 fs_get_vol_parms(uint32 pb)
 	if (actual > SIZEOF_GetVolParmsInfoBuffer)
 		actual = SIZEOF_GetVolParmsInfoBuffer;
 	uint32 p = ReadMacInt32(pb + ioBuffer);
-	/* #1958: ioBuffer is the caller's GetVolParmsInfoBuffer; the writes below
-	 * stay per-field, so prove only that each page of the `actual` bytes
-	 * resolves.  Refused before ioActCount is written, so a refusal reports
-	 * nothing as transferred. */
-	if (!extfs_fields_ok(EXTFS_SITE(VOLPARMS), p, actual, VMGB_ACCESS_WRITE))
+	/* A NULL ioBuffer is guest address 0, which is ordinary low memory, so the
+	 * page check below would admit it and the record would land on the low-
+	 * memory vectors; refuse it.  Port of asvitkine's kanjitalk755/macemu
+	 * 9107beb254 (cebix 32b0e8757a), BasiliskII/src/extfs.cpp, GPL-2.0-or-later. */
+	if (p == 0 && actual > 0)
+		return paramErr;
+	/* Build the whole big-endian record, then copy exactly `actual` bytes, so
+	 * ioActCount matches what was written and ioReqCount = 1 writes one byte
+	 * rather than the whole 2-byte vMVersion field.  Upstream instead writes a
+	 * field only when it fits whole; the byte copy is our reimplementation.
+	 * #1958: extfs_write_bytes proves every page of the `actual` bytes resolves
+	 * before writing any, and refusal comes before ioActCount is written. */
+	uint8 info[SIZEOF_GetVolParmsInfoBuffer] = {};
+	const uint32 attrib = kNoMiniFndr | kNoVNEdit | kNoLclSync | kTrshOffLine | kNoSwitchTo | kNoBootBlks | kNoSysDir | kHasExtFSVol;
+	info[vMVersion + 1] = 2;
+	for (int i = 0; i < 4; ++i)
+		info[vMAttrib + i] = (uint8)(attrib >> (24 - 8 * i));
+	// vMLocalHand, vMServerAdr, vMVolumeGrade and vMForeignPrivID stay 0.
+	if (!extfs_write_bytes(EXTFS_SITE(VOLPARMS), p, info, actual))
 		return paramErr;
 	WriteMacInt32(pb + ioActCount, actual);
-	if (actual > vMVersion) WriteMacInt16(p + vMVersion, 2);
-	if (actual > vMAttrib) WriteMacInt32(p + vMAttrib, kNoMiniFndr | kNoVNEdit | kNoLclSync | kTrshOffLine | kNoSwitchTo | kNoBootBlks | kNoSysDir | kHasExtFSVol);
-	if (actual > vMLocalHand) WriteMacInt32(p + vMLocalHand, 0);
-	if (actual > vMServerAdr) WriteMacInt32(p + vMServerAdr, 0);
-	if (actual > vMVolumeGrade) WriteMacInt32(p + vMVolumeGrade, 0);
-	if (actual > vMForeignPrivID) WriteMacInt16(p + vMForeignPrivID, 0);
 	return noErr;
 }
 
-// Get default volume (WDParam)
-static int16 fs_get_vol(uint32 pb)
+// Get default volume (WDParam for PBHGetVol, IOParam for PBGetVol)
+static int16 fs_get_vol(uint32 pb, bool hfs)
 {
 	D(bug(" fs_get_vol(%08lx)\n", pb));
 	M68kRegisters r = {};
 
+	/* UTGetDefaultVol fills a WDParam, including ioWDDirID at 48..51.  A
+	 * non-HFS PBGetVol passes a 50-byte IOParam, so hand UTGetDefaultVol a
+	 * zeroed scratch WDParam in our own fs_data and copy back only the IOParam
+	 * outputs (ioVRefNum; the name is written through the caller's ioNamePtr).
+	 * Port of asvitkine's kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a),
+	 * BasiliskII/src/extfs.cpp, GPL-2.0-or-later; the scratch is cleared with
+	 * typed writes instead of Mac_memset.  PBHGetVol keeps the caller's block. */
+	const uint32 wdpb = hfs ? pb : fs_data + fsReturn;
+	if (!hfs) {
+		for (uint32 i = 0; i < SIZEOF_WDParam; i += 4)
+			WriteMacInt32(wdpb + i, 0);
+		WriteMacInt32(wdpb + ioNamePtr, ReadMacInt32(pb + ioNamePtr));
+	}
+
 	// Getting default volume
 	D(bug("  getting default volume\n"));
-	r.a[0] = pb;
+	r.a[0] = wdpb;
 	Execute68k(fs_data + fsGetDefaultVol, &r);
 	D(bug("  UTGetDefaultVol() returned %d\n", r.d[0]));
-	return (int16)r.d[0];
+	const int16 err = (int16)r.d[0];
+	if (!hfs && err == noErr)
+		WriteMacInt16(pb + ioVRefNum, ReadMacInt16(wdpb + ioVRefNum));
+	return err;
 }
 
 // Set default volume (WDParam)
@@ -1781,7 +1873,7 @@ static int16 fs_set_vol(uint32 pb, bool hfs, uint32 vcb)
 }
 
 // Query file attributes (HFileParam)
-static int16 fs_get_file_info(uint32 pb, bool hfs, uint32 dirID)
+static int16 fs_get_file_info(uint32 pb, uint32 dirID)
 {
 	D(bug(" fs_get_file_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), dirID));
 
@@ -1837,10 +1929,16 @@ read_next_de:
 		return fnfErr;
 
 	// Fill in struct from fs_item and stats
-	if (ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
+	/* With ioFDirIndex <= 0, ioNamePtr is the caller's input (a name or partial
+	 * path, possibly a constant); only an indexed call returns a name (Inside
+	 * Macintosh: Files, PBHGetFInfo).  Overwriting the input was tied upstream
+	 * to NavigationLib / NavChooseFolder crashes.  Port of asvitkine's
+	 * kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a), GPL-2.0-or-later. */
+	if (dir_index > 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
 		return paramErr;	// #1958: output name we cannot resolve
 	WriteMacInt16(pb + ioFRefNum, 0);
-	WriteMacInt8(pb + ioFlAttrib, access(full_path, W_OK) == 0 ? 0 : faLocked);
+	// An oversized host file is read-only to the guest (see extfs_size_to_mac).
+	WriteMacInt8(pb + ioFlAttrib, access(full_path, W_OK) == 0 && !extfs_size_oversized(st.st_size) ? 0 : faLocked);
 	WriteMacInt32(pb + ioDirID, fs_item->id);
 
 #if defined(__BEOS__) || defined(WIN32)
@@ -1852,29 +1950,29 @@ read_next_de:
 #endif
 	WriteMacInt32(pb + ioFlMdDat, TimeToMacTime(st.st_mtime));
 
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, hfs ? pb + ioFlXFndrInfo : 0, VMGB_ACCESS_WRITE))	// #1958
+	/* PBGetFInfo / PBHGetFInfo return a FileParam / HFileParam, which ends at
+	 * ioFlMdDat (80 bytes).  ioFlXFndrInfo, ioFlBkDat, ioFlParID and ioFlClpSiz
+	 * (80..107) exist only in CInfoPBRec (PBGetCatInfo), so writing them here
+	 * overran a caller's bare 80-byte block.  Inside Macintosh: Files lists no
+	 * such outputs for PBHGetFInfo; upstream deleted the same branch
+	 * (asvitkine, kanjitalk755/macemu 9107beb254 / cebix 32b0e8757a, port). */
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_WRITE))	// #1958
 		return paramErr;
-	get_finfo(full_path, pb + ioFlFndrInfo, hfs ? pb + ioFlXFndrInfo : 0, false);
+	get_finfo(full_path, pb + ioFlFndrInfo, 0, false);
 
 	WriteMacInt16(pb + ioFlStBlk, 0);
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_size_to_mac(st.st_size);
 	WriteMacInt32(pb + ioFlLgLen, file_size);
 	WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt16(pb + ioFlRStBlk, 0);
-	uint32 rf_size = get_rfork_size(full_path);
+	uint32 rf_size = extfs_size_to_mac(get_rfork_size(full_path));
 	WriteMacInt32(pb + ioFlRLgLen, rf_size);
 	WriteMacInt32(pb + ioFlRPyLen, (rf_size | (AL_BLK_SIZE - 1)) + 1);
-
-	if (hfs) {
-		WriteMacInt32(pb + ioFlBkDat, 0);
-		WriteMacInt32(pb + ioFlParID, fs_item->parent_id);
-		WriteMacInt32(pb + ioFlClpSiz, 0);
-	}
 	return noErr;
 }
 
 // Set file attributes (HFileParam)
-static int16 fs_set_file_info(uint32 pb, bool hfs, uint32 dirID)
+static int16 fs_set_file_info(uint32 pb, uint32 dirID)
 {
 	D(bug(" fs_set_file_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), dirID));
 
@@ -1891,10 +1989,15 @@ static int16 fs_set_file_info(uint32 pb, bool hfs, uint32 dirID)
 	if (S_ISDIR(st.st_mode))
 		return fnfErr;
 
-	// Set Finder info
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, hfs ? pb + ioFlXFndrInfo : 0, VMGB_ACCESS_READ))	// #1958
+	/* Set Finder info.  An HFileParam has no extended Finder info: bytes
+	 * 84..99 (ioFlXFndrInfo in CInfoPBRec) are past its 80-byte end, so with
+	 * the HFS bit set every PBHSetFInfo / FSpSetFInfo used to copy whatever sat
+	 * there (union tail or stack residue) into the host file's extended Finder
+	 * info.  Only PBSetCatInfo (fs_set_cat_info) may set it.  Port of
+	 * asvitkine's kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a). */
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_READ))	// #1958
 		return paramErr;
-	set_finfo(full_path, pb + ioFlFndrInfo, hfs ? pb + ioFlXFndrInfo : 0, false);
+	set_finfo(full_path, pb + ioFlFndrInfo, 0, false);
 
 	//!! times
 	return noErr;
@@ -1965,10 +2068,15 @@ read_next_de:
 		return dirNFErr;
 
 	// Fill in struct from fs_item and stats
-	if (ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
+	/* ioFDirIndex = 0 names the item by ioNamePtr, which is then input only;
+	 * a negative or positive index returns the item's name there (Inside
+	 * Macintosh: Files, PBGetCatInfo).  Port of asvitkine's
+	 * kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a), GPL-2.0-or-later. */
+	if (dir_index != 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
 		return paramErr;	// #1958: output name we cannot resolve
 	WriteMacInt16(pb + ioFRefNum, 0);
-	WriteMacInt8(pb + ioFlAttrib, (S_ISDIR(st.st_mode) ? faIsDir : 0) | (access(full_path, W_OK) == 0 ? 0 : faLocked));
+	// An oversized host file is read-only to the guest (see extfs_size_to_mac).
+	WriteMacInt8(pb + ioFlAttrib, (S_ISDIR(st.st_mode) ? faIsDir : 0) | (access(full_path, W_OK) == 0 && !extfs_size_oversized(st.st_size) ? 0 : faLocked));
 	WriteMacInt8(pb + ioACUser, 0);
 	WriteMacInt32(pb + ioDirID, fs_item->id);
 	WriteMacInt32(pb + ioFlParID, fs_item->parent_id);
@@ -2018,11 +2126,11 @@ read_next_de:
 		WriteMacInt16(pb + ioDrNmFls, count);
 	} else {
 		WriteMacInt16(pb + ioFlStBlk, 0);
-		uint32 file_size = (uint32) st.st_size;
+		uint32 file_size = extfs_size_to_mac(st.st_size);
 		WriteMacInt32(pb + ioFlLgLen, file_size);
 		WriteMacInt32(pb + ioFlPyLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 		WriteMacInt16(pb + ioFlRStBlk, 0);
-		uint32 rf_size = get_rfork_size(full_path);
+		uint32 rf_size = extfs_size_to_mac(get_rfork_size(full_path));
 		WriteMacInt32(pb + ioFlRLgLen, rf_size);
 		WriteMacInt32(pb + ioFlRPyLen, (rf_size | (AL_BLK_SIZE - 1)) + 1);
 		WriteMacInt32(pb + ioFlClpSiz, 0);
@@ -2070,7 +2178,8 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	// Convert ioPermssn to open() flag
 	int flag = 0;
 	bool write_ok = (access(full_path, W_OK) == 0);
-	switch (ReadMacInt8(pb + ioPermssn)) {
+	const uint8 permssn = ReadMacInt8(pb + ioPermssn);
+	switch (permssn) {
 		case fsCurPerm:		// Whatever is currently allowed
 			if (write_ok)
 				flag = O_RDWR;
@@ -2116,6 +2225,29 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 		}
 	}
 
+	/* A fork over the classic size limit is read-only to the guest (see
+	 * extfs_size_to_mac): it is reported locked, fsCurPerm gets a read-only
+	 * open, and an explicit write permission is refused with permErr, the
+	 * Inside Macintosh: Files result for opening a locked file for writing.
+	 * The size is known only after the open, so a writable descriptor is
+	 * closed unused and, for fsCurPerm, reopened read-only. */
+	if (fd >= 0 && extfs_size_oversized(st.st_size)) {
+		write_ok = false;
+		if (flag != O_RDONLY) {
+			close(fd);
+			if (permssn != fsCurPerm)
+				return permErr;
+			flag = O_RDONLY;
+			fd = resource_fork ? open_rfork(full_path, flag) : open(full_path, flag);
+			if (fd < 0)
+				return errno2oserr();
+			if (fstat(fd, &st) < 0) {
+				close(fd);
+				return errno2oserr();
+			}
+		}
+	}
+
 	// File open, allocate FCB
 	D(bug("  allocating FCB\n"));
 	r.a[0] = pb + ioRefNum;
@@ -2143,7 +2275,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	// Initialize FCB, fd is stored in fcbCatPos
 	WriteMacInt32(fcb + fcbFlNm, fs_item->id);
 	WriteMacInt8(fcb + fcbFlags, ((flag == O_WRONLY || flag == O_RDWR) ? fcbWriteMask : 0) | (resource_fork ? fcbResourceMask : 0) | (write_ok ? 0 : fcbFileLockedMask));
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_size_to_mac(st.st_size);
 	WriteMacInt32(fcb + fcbEOF, file_size);
 	WriteMacInt32(fcb + fcbPLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt32(fcb + fcbCrPs, 0);
@@ -2282,7 +2414,7 @@ static int16 fs_get_eof(uint32 pb)
 		return errno2oserr();
 
 	// Adjust FCBs
-	uint32 file_size = (uint32) st.st_size;
+	uint32 file_size = extfs_size_to_mac(st.st_size);
 	WriteMacInt32(fcb + fcbEOF, file_size);
 	WriteMacInt32(fcb + fcbPLen, (file_size | (AL_BLK_SIZE - 1)) + 1);
 	WriteMacInt32(pb + ioMisc, file_size);
@@ -2312,6 +2444,15 @@ static int16 fs_set_eof(uint32 pb)
 		else
 			return fnOpnErr;
 	}
+
+	/* An oversized fork is read-only to the guest (see extfs_size_to_mac); a
+	 * guest SetEOF would otherwise truncate the real host file.  This also
+	 * covers a file that grew past the limit after a writable open. */
+	struct stat st;
+	if (fstat(fd, &st) < 0)
+		return errno2oserr();
+	if (extfs_size_oversized(st.st_size))
+		return wrPermErr;
 
 	// Truncate file
 	uint32 size = ReadMacInt32(pb + ioMisc);
@@ -2379,27 +2520,38 @@ static int16 fs_set_fpos(uint32 pb)
 			return fnOpnErr;
 	}
 
-	// Set file position
-	switch (ReadMacInt16(pb + ioPosMode) & 3) {
-		case fsFromStart:
-			if (lseek(fd, ReadMacInt32(pb + ioPosOffset), SEEK_SET) < 0)
-				return posErr;
-			break;
-		case fsFromLEOF:
-			if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_END) < 0)
-				return posErr;
-			break;
-		case fsFromMark:
-			if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_CUR) < 0)
-				return posErr;
-			break;
-		default:
-			break;
+	// An oversized fork positions against its clamped EOF (see extfs_size_to_mac)
+	struct stat st;
+	if (fstat(fd, &st) < 0)
+		return errno2oserr();
+	int16 result = noErr;
+	if (extfs_size_oversized(st.st_size)) {
+		result = extfs_size_seek(fd, ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset), extfs_size_to_mac(st.st_size));
+		if (result == posErr)
+			return posErr;
+	} else {
+		// Set file position
+		switch (ReadMacInt16(pb + ioPosMode) & 3) {
+			case fsFromStart:
+				if (lseek(fd, ReadMacInt32(pb + ioPosOffset), SEEK_SET) < 0)
+					return posErr;
+				break;
+			case fsFromLEOF:
+				if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_END) < 0)
+					return posErr;
+				break;
+			case fsFromMark:
+				if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_CUR) < 0)
+					return posErr;
+				break;
+			default:
+				break;
+		}
 	}
 	uint32 pos = (uint32) lseek(fd, 0, SEEK_CUR);
 	WriteMacInt32(fcb + fcbCrPs, pos);
 	WriteMacInt32(pb + ioPosOffset, pos);
-	return noErr;
+	return result;
 }
 
 static ssize_t extfs_iobuf_io(int fd, uint32 buf_addr, uint32 count, bool is_write)
@@ -2655,24 +2807,45 @@ static int16 fs_read(uint32 pb)
 	if (read_count && !extfs_fields_ok(EXTFS_SITE(IOBUF), read_buf_addr, read_count, VMGB_ACCESS_WRITE))
 		return paramErr;
 
-	// Seek
-	switch (ReadMacInt16(pb + ioPosMode) & 3) {
-		case fsFromStart:
-			if (lseek(fd, ReadMacInt32(pb + ioPosOffset), SEEK_SET) < 0)
-				return posErr;
-			break;
-		case fsFromLEOF:
-			if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_END) < 0)
-				return posErr;
-			break;
-		case fsFromMark:
-			if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_CUR) < 0)
-				return posErr;
-			break;
+	/* An oversized fork reads only up to its clamped EOF (see
+	 * extfs_size_to_mac): position against that EOF and shorten the transfer
+	 * so the guest never sees bytes past the size it was told.  A short count
+	 * returns eofErr through the ordinary actual != ioReqCount check below. */
+	struct stat st;
+	if (fstat(fd, &st) < 0)
+		return errno2oserr();
+	uint32 io_count = read_count;
+	int16 seek_err = noErr;
+	if (extfs_size_oversized(st.st_size)) {
+		const uint32 eof = extfs_size_to_mac(st.st_size);
+		seek_err = extfs_size_seek(fd, ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset), eof);
+		if (seek_err == posErr)
+			return posErr;
+		const off_t mark = lseek(fd, 0, SEEK_CUR);
+		if (mark < 0)
+			return posErr;
+		if ((uint64)mark + io_count > eof)
+			io_count = mark < (off_t)eof ? (uint32)(eof - mark) : 0;
+	} else {
+		// Seek
+		switch (ReadMacInt16(pb + ioPosMode) & 3) {
+			case fsFromStart:
+				if (lseek(fd, ReadMacInt32(pb + ioPosOffset), SEEK_SET) < 0)
+					return posErr;
+				break;
+			case fsFromLEOF:
+				if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_END) < 0)
+					return posErr;
+				break;
+			case fsFromMark:
+				if (lseek(fd, (int32)ReadMacInt32(pb + ioPosOffset), SEEK_CUR) < 0)
+					return posErr;
+				break;
+		}
 	}
 
 	// Read
-	ssize_t actual = extfs_iobuf_io(fd, read_buf_addr, read_count, false);
+	ssize_t actual = extfs_iobuf_io(fd, read_buf_addr, io_count, false);
 	int16 read_err = errno2oserr();
 	D(bug("  actual %d\n", actual));
 	WriteMacInt32(pb + ioActCount, actual >= 0 ? actual : 0);
@@ -2682,7 +2855,7 @@ static int16 fs_read(uint32 pb)
 	if (actual != (ssize_t)ReadMacInt32(pb + ioReqCount))
 		return actual < 0 ? read_err : eofErr;
 	else
-		return noErr;
+		return seek_err;	// eofErr when a zero-count read was positioned past the clamped EOF
 }
 
 // Write to file
@@ -2709,6 +2882,17 @@ static int16 fs_write(uint32 pb)
 			return noErr;
 		} else
 			return fnOpnErr;
+	}
+
+	/* An oversized fork is read-only to the guest (see extfs_size_to_mac);
+	 * this also covers a file that grew past the limit after a writable open,
+	 * whose fsFromLEOF writes would otherwise land at the real host end. */
+	struct stat st;
+	if (fstat(fd, &st) < 0)
+		return errno2oserr();
+	if (extfs_size_oversized(st.st_size)) {
+		WriteMacInt32(pb + ioActCount, 0);
+		return wrPermErr;
 	}
 
 	/* #1958/#2871: the write-side twin of fs_read's buffer validation, also
@@ -3128,12 +3312,13 @@ static uint32 extfs_hfs_pb_extent(uint16 trapWord, bool hfs)
 		case kFSMCreate:
 		case kFSMDelete:      return hfs ? ioDirID + 4 : ioVRefNum + 2;
 		case kFSMRename:      return hfs ? ioDirID + 4 : SIZEOF_IOParam;
-		case kFSMGetFileInfo: return hfs ? ioFlClpSiz + 4 : ioFlMdDat + 4;
-		case kFSMSetFileInfo: return hfs ? ioFlXFndrInfo + 16 : ioFlFndrInfo + 16;
+		case kFSMGetFileInfo: return ioFlMdDat + 4;	// FileParam/HFileParam end; not 80..107
+		case kFSMSetFileInfo: return hfs ? ioDirID + 4 : ioFlFndrInfo + 16;
 		case kFSMMountVol:    return ioVRefNum + 2;
 		case kFSMAllocate:    return ioActCount + 4;
 		case kFSMGetEOF:
 		case kFSMSetEOF:      return ioMisc + 4;
+		case kFSMGetVol:      return ioVRefNum + 2;	// non-HFS reads ioNamePtr, writes ioVRefNum
 		case kFSMSetVol:      return hfs ? ioWDDirID + 4 : ioVRefNum + 2;
 		case kFSMGetFPos:
 		case kFSMSetFPos:     return ioPosOffset + 4;
@@ -3302,10 +3487,10 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 			return fs_rename(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
 
 		case kFSMGetFileInfo:
-			return fs_get_file_info(paramBlock, hfs, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
+			return fs_get_file_info(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
 
 		case kFSMSetFileInfo:
-			return fs_set_file_info(paramBlock, hfs, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
+			return fs_set_file_info(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0);
 
 		case kFSMUnmountVol:
 			return fs_unmount_vol(vcb);
@@ -3325,7 +3510,7 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 			return fs_set_eof(paramBlock);
 
 		case kFSMGetVol:
-			return fs_get_vol(paramBlock);
+			return fs_get_vol(paramBlock, hfs);
 
 		case kFSMSetVol:
 			return fs_set_vol(paramBlock, hfs, vcb);
