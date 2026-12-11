@@ -4126,6 +4126,22 @@ static inline bool jit_altivec_sat_qc_enabled(void) {
 	return s_jit_altivec_sat_qc != 0;
 }
 
+/* Wave 2 Lead 8B (#36 census #394, inspired by Ptolemy PT_STATS exit-census
+ * methodology / dadanobel, GPL-2.0 reference): native NEON lowering for
+ * 128-bit AltiVec whole-vector shifts (vsl/vsr/vslo/vsro). Default ON;
+ * NS_JIT_ALTIVEC_SHIFT_128=0 rolls back to the interpreter bridge. */
+static int s_jit_altivec_shift_128 = -1;
+static inline bool jit_altivec_shift_128_enabled(void) {
+	if (__builtin_expect(s_jit_altivec_shift_128 < 0, 0)) {
+		const char *e = getenv("NS_JIT_ALTIVEC_SHIFT_128");
+		const bool from_env = (e && *e);
+		s_jit_altivec_shift_128 = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-VSHIFT128] enabled=%d (NS_JIT_ALTIVEC_SHIFT_128; %s)\n",
+		        s_jit_altivec_shift_128, from_env ? "env" : "default");
+	}
+	return s_jit_altivec_shift_128 != 0;
+}
+
 /* Arm hardware FPSR.QC tracking once per block (uses X16 only, preserves NZCV). */
 static inline void emit_vscr_sat_qc_arm(void) {
 	if (s_vscr_sat_qc_armed)
@@ -10501,6 +10517,93 @@ static void emit_vmrg(int va, int vb, int vd, uint32_t zip)
 	emit32(0x6E200800u | ((uint32_t)hB << 5) | 1u);     /* REV32.16B v1, hB */
 	emit32(zip | (1u << 16) | (0u << 5) | 0u);          /* ZIP1/2/UZP2 v0, v0, v1 */
 	emit32(0x6E200800u | (0u << 5) | (uint32_t)hD);     /* REV32.16B hD, v0 (back to ev_mixed) */
+	ra_vr_commit_or(hD, vd);
+}
+
+/* Wave 2 Lead 8B (#36 census #394, Ptolemy PT_STATS exit-census methodology /
+ * dadanobel, GPL-2.0 reference): native NEON lowering for whole-vector 128-bit
+ * AltiVec shifts vslo (1036), vsro (1100), vsl (452), and vsr (708).
+ *
+ * SheepStation ev_mixed VR layout:
+ *  - Q-reg .4S lanes hold {v.w[0], v.w[1], v.w[2], v.w[3]} in host-endian
+ *    order (w[0] = PPC bits 0..31 MSB, w[3] = PPC bits 96..127 LSB).
+ *  - PPC byte element 15 (bits 120..127, low byte of w[3]) lives at host byte
+ *    offset ev_mixed::byte_element(15) = 12, i.e. NEON lane B[12].
+ *  - Both interpreter paths (execute_vector_shift / execute_vector_shift_octet
+ *    with SHBO) read ONLY vB.b[12]; reading V(hB).B[12] matches the interpreter
+ *    bit-for-bit even when other bytes of vB are non-uniform.
+ *  - Register aliasing safety: hB is read before v1 is written and hA is read
+ *    before v0/hD is written, so vD==vA, vD==vB, vA==vB, vD==vA==vB are safe
+ *    under both VR RA (V8..V31) and rollback NS_JIT_VR_RA=0 (v0/v1). */
+alignas(16) static const uint8_t s_vec_iota16[16] = {
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+};
+
+static void emit_load_const_q(int vd, const void *ptr)
+{
+	const uintptr_t addr = (uintptr_t)ptr;
+	const uintptr_t pc_page = (uintptr_t)jit_code_ptr & ~(uintptr_t)0xFFFu;
+	const uintptr_t tgt_page = addr & ~(uintptr_t)0xFFFu;
+	const int64_t page_delta = ((int64_t)tgt_page - (int64_t)pc_page) >> 12;
+	if ((addr & 0xFu) == 0 && page_delta >= -(1LL << 20) && page_delta < (1LL << 20)) {
+		const uint32_t imm = (uint32_t)page_delta & 0x1FFFFFu;
+		const uint32_t off12 = (uint32_t)((addr & 0xFFFu) >> 4);
+		emit32(0x90000000u | ((imm & 3u) << 29) | (((imm >> 2) & 0x7FFFFu) << 5) | 16u); /* ADRP x16, page */
+		emit32(0x3DC00000u | (off12 << 10) | (16u << 5) | (uint32_t)vd);                /* LDR q(vd), [x16, #off] */
+	} else {
+		emit_load_imm64(16, (uint64_t)addr);
+		emit32(0x3DC00000u | (16u << 5) | (uint32_t)vd);                                /* LDR q(vd), [x16] */
+	}
+}
+
+/* vslo (is_right=false, XO=1036) / vsro (is_right=true, XO=1100):
+ * Shift 128-bit vector by sh = (vB.b[12] >> 3) & 15 octets with zero fill.
+ * REV32.16B normalizes ev_mixed -> PPC byte order so 1-reg TBL with index
+ * iota +/- sh returns 0 for all out-of-range lanes (>= 16), then REV32 back. */
+static void emit_vslo_vsro(int va, int vb, int vd, bool is_right)
+{
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit_load_const_q(2, s_vec_iota16);                             /* q2 = {0..15} */
+	emit32(0x4E190400u | ((uint32_t)hB << 5) | 1u);                 /* DUP v1.16b, v(hB).b[12] */
+	emit32(0x6E200800u | ((uint32_t)hA << 5) | 0u);                 /* REV32 v0.16b, v(hA).16b */
+	emit32(0x4F095421u);                                            /* SHL v1.16b, v1.16b, #1 */
+	emit32(0x6F0C0421u);                                            /* USHR v1.16b, v1.16b, #4 -> (b15>>3)&15 */
+	emit32(is_right ? 0x6E218441u : 0x4E218441u);                   /* SUB/ADD v1.16b, v2.16b, v1.16b */
+	emit32(0x4E010000u);                                            /* TBL v0.16b, {v0.16b}, v1.16b */
+	emit32(0x6E200800u | (0u << 5) | (uint32_t)hD);                 /* REV32 v(hD).16b, v0.16b */
+	ra_vr_commit_or(hD, vd);
+}
+
+/* vsl (is_right=false, XO=452) / vsr (is_right=true, XO=708):
+ * Shift 128-bit vector by sh = vB.b[12] & 7 bits with zero fill.
+ * Operates directly on ev_mixed .4S word lanes (no REV32 needed): EXT builds
+ * the neighbor word vector ({w1,w2,w3,0} for vsl; {0,w0,w1,w2} for vsr), and
+ * ARM64 USHL.4S treats signed byte shift count +/-32 (when sh==0) as shifting
+ * all 32 bits out to 0, handling sh=0..7 branchlessly. */
+static void emit_vsl_vsr(int va, int vb, int vd, bool is_right)
+{
+	int hA = ra_vr_load_or(va, 0);
+	int hB = ra_vr_load_or(vb, 1, ra_vec_pin_bit(hA));
+	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hA) | ra_vec_pin_bit(hB));
+	emit32(0x4E190400u | ((uint32_t)hB << 5) | 2u);                 /* DUP v2.16b, v(hB).b[12] */
+	emit32(0x4F0D5442u);                                            /* SHL v2.16b, v2.16b, #5 */
+	emit32(0x6F0B0442u);                                            /* USHR v2.16b, v2.16b, #5 -> b15 & 7 */
+	emit32(0x4F00E403u);                                            /* MOVI v3.16b, #0 */
+	if (!is_right) {
+		emit32(0x6E002000u | (3u << 16) | ((uint32_t)hA << 5) | 1u); /* EXT v1.16b, v(hA).16b, v3.16b, #4 */
+		emit32(0x4F01E403u);                                         /* MOVI v3.16b, #32 */
+		emit32(0x6E238443u);                                         /* SUB v3.16b, v2.16b, v3.16b (sh - 32) */
+	} else {
+		emit32(0x6E006000u | ((uint32_t)hA << 16) | (3u << 5) | 1u); /* EXT v1.16b, v3.16b, v(hA).16b, #12 */
+		emit32(0x4F01E403u);                                         /* MOVI v3.16b, #32 */
+		emit32(0x6E228463u);                                         /* SUB v3.16b, v3.16b, v2.16b (32 - sh) */
+		emit32(0x6E20B842u);                                         /* NEG v2.16b, v2.16b (-sh) */
+	}
+	emit32(0x6EA24400u | ((uint32_t)hA << 5) | 0u);                 /* USHL v0.4s, v(hA).4s, v2.4s */
+	emit32(0x6EA34421u);                                            /* USHL v1.4s, v1.4s, v3.4s */
+	emit32(0x4EA11C00u | (0u << 5) | (uint32_t)hD);                 /* ORR v(hD).16b, v0.16b, v1.16b */
 	ra_vr_commit_or(hD, vd);
 }
 
@@ -21730,21 +21833,13 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		 * code; the SXTL-without-normalize they emitted would have been WRONG if ever reached.
 		 * Deleting them is behaviour-neutral (test-jit stays 100). The run.sh altivec-dead-xo
 		 * guard now rejects any re-introduced case at a non-decodable XO. See issue #202. */
-		/* WHOLE-VECTOR shifts vsl/vslo/vsro (XOs 452/1036/1100) -- these XOs were SCRAMBLED
-		 * and given PER-LANE NEON codegen, which is WRONG: they shift the full 128-bit
-		 * register, not each lane. (case 452/vsl ran vsldoi EXT-by-constant; 1036/vslo ran
-		 * per-byte SSHL; 1100/vsro ran per-byte NEG+USHL.) Confirmed diverging by the
-		 * av_vsl/av_vslo/av_vsro vectors. vsr (708) and vsldoi already fall back correctly.
-		 * Routed to the interpreter (correct) until native codegen lands. Native plan
-		 * (perf follow-up): vslo/vsro = TBL.16B with a runtime index vector ([0..15] +/- sh,
-		 * sh from vB[121:124]); vsl-by-bits = per-byte shift + cross-byte carry merge.
-		 * WARNING: the TBL plan above is position-dependent under ev_mixed -- any native
-		 * impl MUST REV32.16B-normalize operands + mask the index (see the vperm fix,
-		 * case 43, 2026-07-07), or the [0..15]+/-sh index math byte-reverses each word.
-		 * Fixed 2026-06-07 (gated by av_vsl/av_vslo/av_vsro). */
-		case 452:  return false; /* vsl  -- interp fallback (was vsldoi EXT code; wrong op) */
-		case 1036: return false; /* vslo -- interp fallback (was per-lane SSHL; wrong) */
-		case 1100: return false; /* vsro -- interp fallback (was per-lane NEG+USHL; wrong) */
+		/* Whole-vector 128-bit shifts vsl/vsr/vslo/vsro (Wave 2 Lead 8B, #36 census #394).
+		 * Native NEON lowering integrated with VR RA (V8..V31); NS_JIT_ALTIVEC_SHIFT_128=0
+		 * rolls back to the interpreter bridge. */
+		case 452:  if (!jit_altivec_shift_128_enabled()) return false; emit_vsl_vsr(va, vb, vd, false);  return true; /* vsl  */
+		case 708:  if (!jit_altivec_shift_128_enabled()) return false; emit_vsl_vsr(va, vb, vd, true);   return true; /* vsr  */
+		case 1036: if (!jit_altivec_shift_128_enabled()) return false; emit_vslo_vsro(va, vb, vd, false); return true; /* vslo */
+		case 1100: if (!jit_altivec_shift_128_enabled()) return false; emit_vslo_vsro(va, vb, vd, true);  return true; /* vsro */
 		/* mtvscr/mfvscr -- interp fallback (#1260, 2026-09-10). PREVIOUSLY BROKEN AND
 		 * SILENTLY SO: mtvscr was compiled to a NOP and mfvscr to a constant zero, so
 		 * every JIT-compiled VSCR access DISCARDED the write and FABRICATED the read.
@@ -30398,6 +30493,13 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 		/* Unary (vB -> vD) */
 		case 266: case 330: case 522: case 524: case 586: case 588: case 652:
 		case 778: case 842: case 846: case 906: case 970: case 974:
+			use_vr(vb);
+			def_vr(vd);
+			return true;
+		/* Whole-vector 128-bit shifts (gated on NS_JIT_ALTIVEC_SHIFT_128) */
+		case 452: case 708: case 1036: case 1100:
+			if (!jit_altivec_shift_128_enabled()) return false;
+			use_vr(va);
 			use_vr(vb);
 			def_vr(vd);
 			return true;

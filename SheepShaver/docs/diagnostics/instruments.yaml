@@ -13579,3 +13579,17 @@ records:
     added: "2026-12-11"
     superseded_by: null
     receipt: "make -C SheepShaver test-jit-codegen; NS_TEST_JIT_CODEGEN: compiled ... complete=1"
+  - name: "NS_JIT_ALTIVEC_SHIFT_128"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_altivec_shift_128_enabled"
+    purpose: "Native NEON lowering for whole-vector 128-bit AltiVec shifts vsl (452), vsr (708), vslo (1036), and vsro (1100) (#36 Wave 2 Lead 8B, promoted from census #394, inspired by Ptolemy PT_STATS exit-census methodology / dadanobel, GPL-2.0 reference). Integrated with unified VR RA (V8..V31) and self-loop persistence. Literal 0 rolls back all four ops to the interpreter bridge."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-VSHIFT128]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT primary-opcode-4 VX forms 452/708/1036/1100 and jit_self_loop_scan_op"
+    blind_to: "Per-lane shifts (vslb/vslh/vslw/vsrb/vsrh/vsrw/vsrab/vsrah/vsraw) and vsldoi"
+    issue: "#36"
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "jit-test/run-altivec-shift128.py; [JIT-VSHIFT128] enabled="
