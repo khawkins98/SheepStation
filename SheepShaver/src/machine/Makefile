@@ -1390,7 +1390,7 @@ test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../.
 
 # Whole-machine VM snapshot bundle format, TLV container, disk binding, and CoW dual-alias proof.
 test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp ../include/vm_snapshot.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_vm_snapshot.cpp vm_snapshot.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -pthread -o $@ test_vm_snapshot.cpp vm_snapshot.cpp
 
 test_ram_cow_alias: test_ram_cow_alias.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_ram_cow_alias.cpp
