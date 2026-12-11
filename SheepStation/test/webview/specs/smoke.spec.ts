@@ -1543,7 +1543,7 @@ describe("SheepStation packaged WebView", () => {
     await expect((await libraryVmState())).toHaveText(expect.stringMatching(RUNNING_VM_STATE));
     expect(await browser.execute(() => Array.from(document.querySelectorAll<HTMLElement>(
       '.cc-toolbar .btn, .detail-header__actions .btn')).map(button => button.dataset.action)))
-      .toEqual(["wizard", "settings", "console-power", "show-vm"]);
+      .toEqual(["wizard", "settings", "sleep", "console-power", "show-vm"]);
     expect(await $('.library-recovery').isExisting()).toBe(false);
     expect(await browser.execute(() => { const detail = document.querySelector('.cc-detail')!; return detail.scrollHeight - detail.clientHeight; })).toBeLessThanOrEqual(1);
     await browser.saveScreenshot(path.join(artifacts, `webview-${phase}-chooser.png`));
