@@ -189,6 +189,7 @@ product references. Commit links below are review anchors, not permission to cop
 | [Infinite Mac](https://github.com/mihaip/infinite-mac) | `main` [`47890b9139`](https://github.com/mihaip/infinite-mac/commit/47890b9139803070ab01ef0813a833b20f054948) (2026-12-07) | Browser delivery/product reference incorporating multiple emulator cores. | Apache-2.0 | 2026-12-10 |
 | [UTM](https://github.com/utmapp/UTM) | `main` [`3d4b8d8cb1`](https://github.com/utmapp/UTM/commit/3d4b8d8cb1ce93a8b1a9610695c12487685f0c15) (2026-11-18) | Mature QEMU frontend; VM-manager workflow and diagnostics reference. | Apache-2.0 | 2026-12-10 |
 | [VirtualBuddy](https://github.com/insidegui/VirtualBuddy) | `main` [`17bf207090`](https://github.com/insidegui/VirtualBuddy/commit/17bf2070906734308e38175020b4693f230bac10) (2026-12-08) | Native SwiftUI VM manager; SheepStation information-architecture and lifecycle reference. | BSD-2-Clause | 2026-12-10 |
+| [Ptolemy](https://github.com/dadanobel/ptolemy) | `main` [`13a6af6958`](https://github.com/dadanobel/ptolemy/commit/13a6af6958f3d11840e9a0647cee4d5181a6aa74) (2026-12-10); release [`v1.0-beta6`](https://github.com/dadanobel/ptolemy/releases/tag/v1.0-beta6) | PowerPC Mac emulator for Apple silicon (dadanobel). Its Epicycle CPU core was evaluated and closed as a donor ([EPICYCLE-DECISION](planning/EPICYCLE-DECISION.md)). Since 1.0b6 it installs and boots Mac OS 9.2.2 natively, so it is now a direct product and benchmark comparison ([#53](https://github.com/khawkins98/SheepStation/pull/53), [BENCHMARKS](BENCHMARKS.md)). It is also a technique source: #57 credits its quiet-USB batching. | GPL-2.0 (some files GPL-2.0-or-later) | 2026-12-10 |
 | [QEMU](https://gitlab.com/qemu-project/qemu) | `master` [`20c0565dea`](https://github.com/qemu/qemu/commit/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746) (2026-12-10); the trajectory oracle is pinned at 11.0.2 `e545d8bb9d` | `mac99` trajectory and device oracle (`ss-trajdiff`). Known deltas after 11.0.2: OpenPIC CTPR edge handling (`2c87618bcc`), DEC zero write (`901bb23ef4`), macio IDE DMA callback (`defe8cc7d4`). | GPL-2.0 (some files MIT-style) | 2026-12-10 |
 
 QEMU, Dolphin, Elliot Nunn's NanoKernel/OldKern/tbxi work and the other specification sources are
@@ -197,7 +198,8 @@ catalogued at finer granularity in
 their per-finding source boundaries here.
 
 License compatibility is not the same as permission to preserve SheepStation's current license choice.
-Snow's MIT and VirtualBuddy's BSD-2-Clause code can be incorporated with notices. DingusPPC's
+Snow's MIT and VirtualBuddy's BSD-2-Clause code can be incorporated with notices. Ptolemy's code is GPL-compatible, but its GPL-2.0-only files would narrow the
+engine to GPL-2.0-only, so a port must check each file's grant. The default is reimplementation with credit. DingusPPC's
 GPL-3.0 and Apache-2.0 code from Infinite Mac or UTM must remain reference-only unless the project
 deliberately gives up its GPLv2 distribution option. File-level provenance still controls.
 
