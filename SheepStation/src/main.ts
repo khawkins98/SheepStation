@@ -187,6 +187,7 @@ import {
   formatSdl3WindowTitle,
   parseSdl3CpuPercent,
   partitionSdl3DroppedPaths,
+  planSdl3NoWorkDiskDrop,
   sdl3WindowFramePayload,
 } from "./shared/sdl3-console.ts";
 import { shouldResendMenuState } from "./shared/menu-sync.ts";
@@ -2217,6 +2218,9 @@ async function stageAndInsert(
     skipBusy?: boolean;
     writable?: boolean;
     operationId?: string;
+    /** Stage a lone ordinary file as a one-file disc (`sheep stage --allow-file`). Only the
+     *  Machine-window drop fallback sets this; every other caller keeps the refusal. */
+    allowFile?: boolean;
     /** Handle the failure in context. When given, no toast is shown. */
     onFailure?: (headline: string, detail?: string) => void;
   },
@@ -2231,7 +2235,7 @@ async function stageAndInsert(
       const staged = await invoke<{
         path: string; volume: string; cached: boolean; kind: string; renamed?: NameChange[];
       }>("stage_software", { path: sourcePath, volumeName: requestedVolumeName,
-        operationId: opts?.operationId });
+        operationId: opts?.operationId, allowFile: opts?.allowFile === true });
       await closeSoftwareCancellation(opts?.operationId);
       const displayName = requestedVolumeName ?? staged.volume;
       saveDiscTitle(staged.path, displayName);
@@ -3697,8 +3701,20 @@ async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<vo
     if (workVol) {
       await copyFilesOntoVolume(vmId, workVol, volumeFiles);
     } else {
-      for (const dropped of volumeFiles) {
-        await stageAndInsert(vmId, dropped, { title: titleFromFileName(fileName(dropped)) });
+      // No writable volume: one ordinary file (or folder) arrives as a disc holding it, forks
+      // and type/creator kept. No title is passed, so `sheep stage` names the disc and the toast
+      // shows what was stamped: a file from its full name, a folder from its stem, both with
+      // colons turned into hyphens and a MacRoman-safe fallback (software_stage._safe_volume_name).
+      const plan = planSdl3NoWorkDiskDrop(stageable, volumeFiles);
+      if (plan.insert) await stageAndInsert(vmId, plan.insert, { allowFile: true });
+      if (plan.skipped > 0) {
+        showToast(
+          `Without a Work Disk this Mac takes one dropped item at a time; ${plan.skipped} ` +
+            `${plan.skipped === 1 ? "item was" : "items were"} not added. Add a Work Disk in ` +
+            "Mac Settings to copy several files at once.",
+          "info",
+          8000,
+        );
       }
     }
   }

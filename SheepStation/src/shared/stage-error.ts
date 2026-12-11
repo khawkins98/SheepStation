@@ -46,6 +46,21 @@ export function humanizeStageError(rawMessage: string): HumanizedError {
     };
   }
 
+  // `sheep stage` refuses a file named like a disc image that it cannot read (an old DiskCopy
+  // `.img`, a damaged ISO) instead of wrapping it as a file; the parenthesised reader detail
+  // stays in `detail` for bug reports.
+  const unreadableImage = message.match(
+    /unsupported input:\s*(.+?)\s+is not a disc image SheepStation can read\s*(?:\((.*)\))?/i,
+  );
+  if (unreadableImage) {
+    return {
+      headline: `SheepStation can't read the disc image "${unreadableImage[1]}".`,
+      detail: "It may be an older DiskCopy or NDIF image, or damaged. Convert it to a standard " +
+        "image (for example with Disk Utility or DiskCopy 6.3) and try again." +
+        (unreadableImage[2] ? ` (${unreadableImage[2]})` : ""),
+    };
+  }
+
   if (/required host tool not found/i.test(message)) {
     return {
       headline: "SheepStation is missing a helper tool it needs to open this kind of file.",

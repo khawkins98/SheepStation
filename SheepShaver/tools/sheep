@@ -2659,7 +2659,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                                        cache_dir=cache_dir,
                                        volume_name=args.volume_name,
                                        renamed=renamed,
-                                       progress=_progress_reporter(args.progress_json))
+                                       progress=_progress_reporter(args.progress_json),
+                                       allow_file=args.allow_file)
         info = media_mod.inspect(path)
     except (stage_mod.StageError, media_mod.MediaError, ValueError, RuntimeError,
             OSError, subprocess.CalledProcessError) as exc:
@@ -2987,9 +2988,13 @@ def main(argv: list[str] | None = None) -> int:
     mg.set_defaults(func=cmd_media_graft)
 
     st = sub.add_parser("stage",
-                        help="turn an archive, folder or volume into mountable media")
+                        help="turn an archive, folder or volume (or, with --allow-file, a "
+                             "single file) into mountable media")
     st.add_argument("source")
     st.add_argument("--volume-name", help="volume name to stamp (default: the source name)")
+    st.add_argument("--allow-file", action="store_true",
+                    help="also stage a lone ordinary file as a disc holding it, with its "
+                         "resource fork and type/creator (default: refused)")
     st.add_argument("--cache-dir", help=f"cache location (default: {DEFAULT_STAGE_CACHE})")
     st.add_argument("--json", action="store_true", help="machine-readable result")
     st.add_argument("--progress-json", action="store_true",

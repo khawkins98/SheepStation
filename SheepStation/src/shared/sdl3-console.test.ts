@@ -10,8 +10,35 @@ import {
   parseSdl3CpuPercent,
   parseSdl3PresentFrames,
   partitionSdl3DroppedPaths,
+  planSdl3NoWorkDiskDrop,
   sdl3WindowFramePayload,
 } from "./sdl3-console.ts";
+
+describe("no-Work-Disk drop plan", () => {
+  it("inserts only the first ordinary file and reports the rest", () => {
+    expect(planSdl3NoWorkDiskDrop([], ["/a/Marathon", "/a/ReadMe", "/a/Notes"]))
+      .toEqual({ insert: "/a/Marathon", skipped: 2 });
+  });
+
+  it("inserts nothing when a disc image in the same drop takes the drive", () => {
+    expect(planSdl3NoWorkDiskDrop(["/a/Game.iso"], ["/a/ReadMe"]))
+      .toEqual({ insert: null, skipped: 1 });
+  });
+
+  it("is a no-op for an image-only drop", () => {
+    expect(planSdl3NoWorkDiskDrop(["/a/Game.iso"], [])).toEqual({ insert: null, skipped: 0 });
+  });
+
+  it("opts into lone-file staging only from the Machine-window fallback", () => {
+    // Every other stageAndInsert caller (Library drop, picker, catalogue) must keep the
+    // `sheep stage` refusal of unrecognised files.
+    const optIns = mainTs.match(/allowFile: true/g) ?? [];
+    expect(optIns).toHaveLength(1);
+    expect(mainTs).toMatch(
+      /planSdl3NoWorkDiskDrop\(stageable, volumeFiles\);\s*if \(plan\.insert\) await stageAndInsert\(vmId, plan\.insert, \{ allowFile: true \}\);/,
+    );
+  });
+});
 
 describe("sdl3 console helpers", () => {
   it("routes both native Guest Tools menus through parent readiness and insertion", () => {

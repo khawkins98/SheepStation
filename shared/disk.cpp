@@ -1909,7 +1909,8 @@ bool DiskFindVolumeForRefNum(int16 refnum, int16 *drive_out, char *name, unsigne
 }
 
 // These observers validate the complete fields they consume, including vcbFSID
-// at +76. The older refnum observer cannot distinguish Unix from Work at -63.
+// at +76. The older refnum observer cannot distinguish Unix from Work, which share
+// the single owner's refnum.
 static bool disk_find_shared_volume(int16 wanted_drive, int16 refnum, bool unix_volume,
                                    int16 *drive_out, char *name, unsigned name_size)
 {
@@ -1966,14 +1967,16 @@ bool DiskFindMountedVolumeForPath(const char *path, int16 refnum,
 		disk_find_shared_volume(state.drive, refnum, false, drive_out, name, name_size);
 }
 
-bool DiskFindExtfsVolume(int16 *drive_out, char *name, unsigned name_size)
+// #38: `refnum` is the label Unix must carry: the verified owner's actual unit.  A Unix
+// VCB/DQE still labelled -63 while the owner is elsewhere is NOT accepted.
+bool DiskFindExtfsVolume(int16 refnum, int16 *drive_out, char *name, unsigned name_size)
 {
 	int16 drive = 0;
-	if (!disk_find_shared_volume(0, DiskRefNum, true, &drive, name, name_size)) return false;
+	if (!disk_find_shared_volume(0, refnum, true, &drive, name, name_size)) return false;
 	uint32 dqe = ns_m18_read_68k_lowmem32(0x030a);
 	for (int n = 0; n < 128 && ns_m18_queue_pointer_valid(dqe, dsQFSID - dsQLink + 2); ++n) {
 		if ((int16)ReadMacInt16(dqe + dsQDrive - dsQLink) == drive &&
-			(int16)ReadMacInt16(dqe + dsQRefNum - dsQLink) == DiskRefNum &&
+			(int16)ReadMacInt16(dqe + dsQRefNum - dsQLink) == refnum &&
 				ReadMacInt16(dqe + dsQFSID - dsQLink) == EMULATOR_ID_2) {
 			if (drive_out) *drive_out = drive;
 			return true;
