@@ -20,6 +20,7 @@ from sse2e.library_manifest import read_manifest
 
 from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
 from sse2e.vnc import Vnc
+from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
 import run_siliconsheep_import as imported
@@ -398,7 +399,7 @@ def qualify_imported_vm(
         if focus_desktop:
             shared_gate.finder_focus_desktop(vnc, ui, proc)
         installer.stop_authentically(vm_home, proc)
-        if "[CUDA] authentic guest POWERDOWN acknowledged" not in log.read_text(errors="replace"):
+        if powerdown_ack_count(log.read_text(errors="replace")) < 1:
             raise siliconsheep.AcceptanceError(
                 "qualification boot lacks authentic guest POWERDOWN evidence"
             )
@@ -674,11 +675,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     first_final = first_log.read_text(errors="replace")
     restart_final = restart_log.read_text(errors="replace")
-    if first_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+    if reset_ack_count(first_final) < 1:
         raise siliconsheep.AcceptanceError(
             "first exchange boot lacks authentic guest RESET evidence"
         )
-    if restart_final.count("[CUDA] authentic guest POWERDOWN acknowledged") < 1:
+    if powerdown_ack_count(restart_final) < 1:
         raise siliconsheep.AcceptanceError(
             "restarted exchange boot lacks authentic guest POWERDOWN evidence"
         )

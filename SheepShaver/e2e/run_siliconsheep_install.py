@@ -20,6 +20,7 @@ from sse2e import (fast_path, imagecmp, observe, phase_profile, rpc, shutdown_wa
                    uidump, vnc as vnc_driver)
 from sse2e import guest_software_update, install_patch_receipt, install_stall
 from sse2e.vnc import Vnc
+from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
 
@@ -2287,11 +2288,11 @@ def main(argv: list[str] | None = None) -> int:
     first_final = target_boot.read_text(errors="replace")
     second_final = relaunched_boot.read_text(errors="replace")
     third_final = second_relaunch_boot.read_text(errors="replace")
-    if first_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+    if reset_ack_count(first_final) < 1:
         raise siliconsheep.AcceptanceError("first target boot lacks authentic RESET acknowledgement")
-    if second_final.count("[CUDA] authentic guest RESET acknowledged") < 2:
+    if reset_ack_count(second_final) < 2:
         raise siliconsheep.AcceptanceError("first relaunch lacks authentic RESET acknowledgement")
-    if third_final.count("[CUDA] authentic guest POWERDOWN acknowledged") < 1:
+    if powerdown_ack_count(third_final) < 1:
         raise siliconsheep.AcceptanceError("second relaunch lacks authentic POWERDOWN acknowledgement")
     # DUMP-DONE is specifically gated by NS_TERM_DUMP: it authenticates a diagnostic
     # timeout's atexit drain, not a normal packaged lifecycle. These three runs instead

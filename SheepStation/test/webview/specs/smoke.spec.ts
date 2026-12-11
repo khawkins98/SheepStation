@@ -46,6 +46,10 @@ import {
   freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
 
+// The engine tags power receipts with the power controller: Cuda on desktop Macs, PMU on the
+// PowerBook profile (#37), which the app picks by default on a battery-powered host.
+const POWERDOWN_ACK = /\[(?:CUDA|PMU)\] authentic guest POWERDOWN acknowledged/;
+
 // Toasts last 5 s (shared/toast.ts) and a spec may be busy elsewhere for longer than that, so a
 // one-shot read of #toast-container can miss a toast the product really showed (#3686). Latch
 // every toast text the CURRENT window's document renders from now on. Per document: call it in
@@ -2333,7 +2337,7 @@ describe("SheepStation packaged WebView", () => {
       await recordNativeService(firstBootLog, "before-restart");
       const consoleHandle = await browser.getWindowHandle();
       const restartMarker = "[BOOT] host restart requested — ADB Power key down";
-      const resetMarker = "[CUDA] authentic guest RESET acknowledged";
+      const resetMarker = /\[(?:CUDA|PMU)\] authentic guest RESET acknowledged/;
       const restartMarkersBefore = (fs.readFileSync(firstBootLog, "utf8").match(
         /\[BOOT\] host restart requested — ADB Power key down/g,
       ) || []).length;
@@ -2375,7 +2379,7 @@ describe("SheepStation packaged WebView", () => {
       const samePidMarker = "[RESTART] machine reset/rebind complete";
       await browser.waitUntil(async () => {
         const text = fs.readFileSync(firstBootLog, "utf8");
-        return text.includes(resetMarker) && text.includes(samePidMarker);
+        return resetMarker.test(text) && text.includes(samePidMarker);
       }, {
         timeout: 90_000,
         interval: 250,
@@ -2409,7 +2413,7 @@ describe("SheepStation packaged WebView", () => {
         consoleHandlePreserved: true,
         firstBootLog,
         restartConsumer: restartMarker,
-        authenticReset: resetMarker,
+        authenticReset: resetMarker.source,
         samePidRestart: true,
         samePidRebind: samePidMarker,
         restartedBootLog: activeLog,
@@ -2449,7 +2453,7 @@ describe("SheepStation packaged WebView", () => {
     });
     const shutdownText = fs.readFileSync(activeLog, "utf8");
     expect(shutdownText).toContain(shutdownMarker);
-    expect(shutdownText).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+    expect(shutdownText).toMatch(POWERDOWN_ACK);
     await browser.waitUntil(async () => managedExitEvidence(activeLog, 0) !== null, {
       timeout: 10_000,
       interval: 100,
@@ -4139,7 +4143,7 @@ describe("SheepStation packaged WebView", () => {
       });
       const completedTrace = activeLogText();
       expect(completedTrace).toContain(shutdownMarker);
-      expect(completedTrace).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+      expect(completedTrace).toMatch(POWERDOWN_ACK);
       await browser.waitUntil(async () => managedExitEvidence(activeLog, 0) !== null, {
         timeout: 10_000,
         interval: 100,
@@ -4280,7 +4284,7 @@ describe("SheepStation packaged WebView", () => {
     await browser.waitUntil(() => managedExitEvidence(run.identity.log, 0) !== null, {
       timeout: 10_000, timeoutMsg: "Automatic startup lacks its exact successful shutdown receipt",
     });
-    expect(fs.readFileSync(run.identity.log, "utf8")).toContain("[CUDA] authentic guest POWERDOWN acknowledged");
+    expect(fs.readFileSync(run.identity.log, "utf8")).toMatch(POWERDOWN_ACK);
     expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
     fs.writeFileSync(path.join(artifacts, "install-completion.json"), `${JSON.stringify({
       verdict: "PASS", vmId, dialogCancelPreservedManifest: true, graphicsCancelLeftStartAvailable: true,
@@ -4500,7 +4504,7 @@ describe("SheepStation packaged WebView", () => {
         evidence.shutdown = managedExitEvidence(run.log, 0);
         const log = runLog();
         evidence.engineSeen = log.includes(ENGINE);
-        evidence.powerdownAcknowledged = log.includes("[CUDA] authentic guest POWERDOWN acknowledged");
+        evidence.powerdownAcknowledged = POWERDOWN_ACK.test(log);
         expect(evidence.powerdownAcknowledged).toBe(true);
       }
       evidence.samples = kindsSeen.length;

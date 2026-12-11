@@ -14,6 +14,7 @@ from sse2e.library_manifest import read_manifest
 
 from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
 from sse2e.vnc import Vnc
+from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
 import run_newworld_restart
@@ -793,9 +794,9 @@ def _main(argv: list[str] | None = None) -> int:
 
     first_final = first_log.read_text(errors="replace")
     restart_final = restart_log.read_text(errors="replace")
-    if first_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+    if reset_ack_count(first_final) < 1:
         raise siliconsheep.AcceptanceError("first boot lacks authentic guest RESET evidence")
-    if "[CUDA] authentic guest POWERDOWN acknowledged" not in installer.post_restart_slice(restart_final):
+    if powerdown_ack_count(installer.post_restart_slice(restart_final)) < 1:
         raise siliconsheep.AcceptanceError("restarted boot lacks authentic guest POWERDOWN evidence")
     if not guest_copy.is_file():
         raise siliconsheep.AcceptanceError("guest-created copy disappeared after shutdown")

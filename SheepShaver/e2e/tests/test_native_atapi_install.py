@@ -4833,3 +4833,28 @@ def test_packaged_installer_endpoint_skips_vnc(tmp_path, monkeypatch):
     guest = SimpleNamespace(sysv="0922", name="Mac OS 9.2.2")
     endpoint, sysv = native.wait_for_installer_endpoint(log, None, guest, rpc_console=True)
     assert endpoint == Path("/tmp/ss-rpc/slot0.sock") and sysv == 1.0
+
+
+def test_power_receipts_accept_pmu_powerbook_tag():
+    # #37: on a battery-powered host the app boots the PowerBook profile, whose engine
+    # tags the same authentic receipts "[PMU]" instead of "[CUDA]".
+    from sse2e import session
+    pmu = ("[PMU] authentic guest RESET acknowledged; unwinding CPU\n"
+           "[PMU] authentic guest POWERDOWN acknowledged; Shutdown complete.\n")
+    cuda = pmu.replace("[PMU]", "[CUDA]")
+    for text in (pmu, cuda):
+        assert session.powerdown_ack_count(text) == 1
+        assert session.reset_ack_count(text) == 1
+    assert session.powerdown_ack_count(pmu + cuda) == 2
+    assert session.powerdown_ack_count("[ADB] authentic guest POWERDOWN acknowledged\n") == 0
+
+
+def test_power_sequence_marks_pmu_acknowledgement():
+    import run_native_atapi_install as journey
+    for tag, kind, what in (("[PMU]", "shutdown", "POWERDOWN"), ("[PMU]", "restart", "RESET"),
+                            ("[CUDA]", "shutdown", "POWERDOWN")):
+        text = (f"[BOOT] host {kind} requested - ADB Power key down\n"
+                "[BOOT] Power key up\n"
+                f"{tag} authentic guest {what} acknowledged; Shutdown complete.\n")
+        markers = journey.classify_host_power_sequence(text)["markerLines"]
+        assert markers["acknowledged"] == 3, (tag, kind)

@@ -29,6 +29,7 @@ from sse2e import (fast_path, guest_software_update, install_ownership, install_
                    jit_native_map, native_nvram, newworld, session, shutdown_wait, uidump)
 from sse2e import modal_alert as uidump_modal_alert
 from sse2e.console_frame import RpcConsole
+from sse2e.session import powerdown_ack_count, reset_ack_count
 from sse2e.vnc import Vnc
 
 import run_newworld
@@ -4022,7 +4023,7 @@ def authenticate_stopped_shutdown(proc: subprocess.Popen[str], boot_log: Path,
     if exit_code != 0:
         raise JourneyError(f"{label} process exited {exit_code} at stopped-disk inspection")
     text = boot_log.read_text(errors="replace")
-    if "[CUDA] authentic guest POWERDOWN acknowledged" not in text:
+    if powerdown_ack_count(text) < 1:
         raise JourneyError(f"{label} lacks authentic POWERDOWN acknowledgement")
     # NS_TERM_DUMP gates this sentinel; normal packaged POWERDOWN does not emit it.
     # Keep it mandatory for dump-armed/direct boots, but use the guest Cuda receipt
@@ -4370,9 +4371,9 @@ def classify_host_power_sequence(text: str) -> dict[str, object]:
     kind = _HOST_POWER_REQUEST.match(lines[start]).group(1)
     tail = lines[start:]
 
-    def first(marker: str) -> int | None:
+    def first(*markers: str) -> int | None:
         for offset, line in enumerate(tail):
-            if line.startswith(marker):
+            if line.startswith(markers):
                 return start + offset + 1
         return None
 
@@ -4383,9 +4384,9 @@ def classify_host_power_sequence(text: str) -> dict[str, object]:
         "actionReady": first("[BOOT] action control ready"),
         "confirmSent": first("[BOOT] confirming stable Shut Down"),
         "dialogCleared": first("[BOOT] dialog cleared"),
-        "acknowledged": first("[CUDA] authentic guest POWERDOWN acknowledged"
-                              if kind == "shutdown" else
-                              "[CUDA] authentic guest RESET acknowledged"),
+        "acknowledged": first(*(session.POWERDOWN_ACK_MARKERS
+                                if kind == "shutdown" else
+                                session.RESET_ACK_MARKERS)),
     }
     # #2502: the emulator's own receipts for this request (request + heartbeat lines). A
     # missing receipt is UNPRINTED (older binary, NS_JIT_NO_HEARTBEAT, interpreter), not
@@ -4535,7 +4536,7 @@ def stop_installer_after_copy(
                 "supervisorExitCode": proc.poll(),
                 "hostSigsegv": None if shutdown_log is None else "SIGSEGV\n" in shutdown_log,
                 "authenticPowerdown": (None if shutdown_log is None else
-                                      "[CUDA] authentic guest POWERDOWN acknowledged" in shutdown_log),
+                                      powerdown_ack_count(shutdown_log) > 0),
                 "dumpDone": (None if shutdown_log is None else
                              "[DUMP-DONE] atexit dumps complete" in shutdown_log),
                 "error": str(shutdown_error) if shutdown_error is not None else None,
@@ -7337,9 +7338,9 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
         lifecycle.observe("post-restart-target", "software-update-schedule-off")
         first_target_final = target_log.read_text(errors="replace")
         restart_final = relaunched_log.read_text(errors="replace")
-        if first_target_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+        if reset_ack_count(first_target_final) < 1:
             raise JourneyError("target boot lacks authentic RESET acknowledgement")
-        if restart_final.count("[CUDA] authentic guest POWERDOWN acknowledged") < 1:
+        if powerdown_ack_count(restart_final) < 1:
             raise JourneyError("post-Restart target lacks authentic POWERDOWN acknowledgement")
         for label, final_text in (("target", first_target_final), ("restart", restart_final)):
             assert_iso_free_atapi(final_text, f"{label} target", require_summary=True)
@@ -7370,7 +7371,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
         stop_packaged_boundary(vm_home, mutated_proc, mutated_log, artifacts, "mutated-target",
                                owned_pid=owned_pid(mutated_proc, mutated_log))
         mutated_final = mutated_log.read_text(errors="replace")
-        if "[CUDA] authentic guest POWERDOWN acknowledged" not in mutated_final:
+        if powerdown_ack_count(mutated_final) < 1:
             raise JourneyError("mutated state B boot lacks authentic POWERDOWN acknowledgement")
         assert_iso_free_atapi(mutated_final, "mutated state B boot", require_summary=True)
 
@@ -7401,7 +7402,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
                                "restored-target",
                                owned_pid=owned_pid(restored_proc, restored_log))
         restored_final = restored_log.read_text(errors="replace")
-        if "[CUDA] authentic guest POWERDOWN acknowledged" not in restored_final:
+        if powerdown_ack_count(restored_final) < 1:
             raise JourneyError("restored state A boot lacks authentic POWERDOWN acknowledgement")
         assert_iso_free_atapi(restored_final, "restored state A boot", require_summary=True)
         stopped_proc, stopped_log = restored_proc, restored_log

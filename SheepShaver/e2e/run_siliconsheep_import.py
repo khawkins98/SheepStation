@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from sse2e import fast_path, native_nvram, siliconsheep
+from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
 import run_siliconsheep_install as installer
@@ -135,9 +136,9 @@ def main(argv: list[str] | None = None) -> int:
     installer.stop_authentically(vm_home, proc)
     first_final = first_log.read_text(errors="replace")
     restart_final = restart_log.read_text(errors="replace")
-    if first_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+    if reset_ack_count(first_final) < 1:
         raise siliconsheep.AcceptanceError("first import boot lacks authentic RESET evidence")
-    if restart_final.count("[CUDA] authentic guest POWERDOWN acknowledged") < 1:
+    if powerdown_ack_count(restart_final) < 1:
         raise siliconsheep.AcceptanceError("restarted import lacks authentic POWERDOWN evidence")
     if sha256(source) != source_before or source.stat().st_size != source_size:
         raise siliconsheep.AcceptanceError("runtime writes escaped the managed copy into the source")
