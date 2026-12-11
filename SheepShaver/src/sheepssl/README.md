@@ -19,7 +19,8 @@ controls and log lines are in
 | `sheepssl_bridge.cpp` | Runtime: socketpair hand-off, one worker thread per connection, legacy GnuTLS server, per-request `Host` check, relay, CA page, and Restart/quit lifecycle. |
 | `sheepssl_runtime.h` | Lifecycle calls made by `ether_unix.cpp`. |
 | `sheepssl_pki.*` | Local CA and leaf issuance (SHA-1/RSA-2048, PrintableString/T61String names, a CN shell expression, one shared leaf key). |
-| `sheepssl_css.*` | The [#3756](https://github.com/khawkins98/NewSheep/issues/3756) workaround: escapes non-ASCII in bridged `text/css` responses as CSS escapes, following each response's framing (pure, unit-tested with `sheepssl_css_test.cpp`). |
+| `sheepssl_http.*` | HTTP/1.x response framing for bridged connections ([#47](https://github.com/khawkins98/SheepStation/issues/47)): follows each response (status, 1xx, HEAD/204/304, Content-Length, chunked, close-delimited), offers whole bodies to an ordered list of body transforms, and re-frames a rewritten body; also the shared header helpers (pure, unit-tested with `sheepssl_http_test.cpp` and through the CSS transform). |
+| `sheepssl_css.*` | The [#3756](https://github.com/khawkins98/NewSheep/issues/3756) workaround: escapes non-ASCII in bridged `text/css` responses as CSS escapes. It is the first body transform of `sheepssl_http.*`'s response stream (pure, unit-tested with `sheepssl_css_test.cpp`). |
 | `sheepssl_html.*` | The [#47](https://github.com/khawkins98/SheepStation/issues/47) HTML simplifier, **not yet wired into the bridge**: a pure function that rewrites one HTML document for Navigator 4.77 and IE 5 (unit-tested with `sheepssl_html_test.cpp` and `fixtures/html/`). |
 | `sheepssl_dnsmap.*` | A bounded map from destination address to the names recently resolved to it, fed from slirp's DNS replies. |
 | `sheepssl_gnutls.h` | The only way the bridge includes GnuTLS, with a `static_assert` that the headers are the pinned release. |

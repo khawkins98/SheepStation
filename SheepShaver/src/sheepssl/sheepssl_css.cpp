@@ -24,37 +24,6 @@ std::string trim(const std::string &s)
     return s.substr(a, b - a + 1);
 }
 
-// Every header line of a head, after the start line, without its line ending.
-std::vector<std::string> header_lines(const std::string &head)
-{
-    std::vector<std::string> out;
-    size_t pos = head.find('\n');
-    pos = pos == std::string::npos ? head.size() : pos + 1;
-    while (pos < head.size()) {
-        size_t eol = head.find('\n', pos);
-        if (eol == std::string::npos) eol = head.size();
-        std::string line = head.substr(pos, eol - pos);
-        pos = eol + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) out.push_back(line);
-    }
-    return out;
-}
-
-std::string field_name(const std::string &line)
-{
-    const size_t colon = line.find(':');
-    return colon == std::string::npos ? std::string() : lower_c(trim(line.substr(0, colon)));
-}
-
-std::vector<std::string> values_of(const std::string &head, const char *name)
-{
-    std::vector<std::string> v;
-    for (auto &line : header_lines(head))
-        if (field_name(line) == name) v.push_back(trim(line.substr(line.find(':') + 1)));
-    return v;
-}
-
 bool is_css_ws(unsigned char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
 
 // WHATWG windows-1252 for 0x80-0x9F (0xA0-0xFF map to the same code point).
@@ -102,26 +71,6 @@ Cp next_utf8(const std::string &s, size_t i)
     }
     return {cp, j, false};
 }
-
-// The charset parameter of a Content-Type value, unquoted; "" if none.
-std::string charset_param(const std::string &ct)
-{
-    size_t pos = ct.find(';');
-    while (pos != std::string::npos) {
-        const size_t next = ct.find(';', pos + 1);
-        const std::string p = ct.substr(pos + 1, next == std::string::npos ? std::string::npos : next - pos - 1);
-        const size_t eq = p.find('=');
-        if (eq != std::string::npos && lower_c(trim(p.substr(0, eq))) == "charset") {
-            std::string v = trim(p.substr(eq + 1));
-            if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
-            return v;
-        }
-        pos = next;
-    }
-    return {};
-}
-
-std::string media_type(const std::string &ct) { return lower_c(trim(ct.substr(0, ct.find(';')))); }
 
 std::string fmt(const char *f, ...) __attribute__((format(printf, 1, 2)));
 std::string fmt(const char *f, ...)
@@ -311,271 +260,49 @@ std::string css_request_head(const std::string &head, bool &stripped)
     return out;
 }
 
-// ------------------------------------------------------------ response stream
+// ------------------------------------------------------------ body transform
 
-void CssResponseStream::on_request(const std::string &head)
-{
-    const std::string method = head.substr(0, head.find(' '));
-    pending_.push_back(method == "HEAD");
-    // More unanswered requests than any 2001 browser pipelines: the matching of
-    // responses to requests can no longer be trusted, so stop interpreting.
-    if (pending_.size() > kPendingMax) lost_ = true;
-}
+namespace {
 
-void CssResponseStream::give_up(std::string &out)
-{
-    if (css_) {
-        out += held_head_;
-        out += raw_;
+class CssEscapeTransform : public BodyTransform {
+public:
+    const char *name() const override { return "css_escape"; }
+    std::string request_head(const std::string &head, Request &) const override
+    {
+        bool stripped = false;
+        return css_request_head(head, stripped);
     }
-    out += head_;
-    head_.clear();
-    held_head_.clear();
-    raw_.clear();
-    body_.clear();
-    css_ = false;
-    state_ = State::passthrough;
-}
-
-void CssResponseStream::raw_bytes(const char *d, size_t n, std::string &out)
-{
-    if (css_) raw_.append(d, n);
-    else out.append(d, n);
-}
-
-void CssResponseStream::abandon_css(std::string &out, std::vector<std::string> &events, const char *reason)
-{
-    if (!css_) return;
-    events.push_back(fmt("css_escape=skipped reason=%s framing=%s", reason, framing_.c_str()));
-    out += held_head_;
-    out += raw_;
-    held_head_.clear();
-    raw_.clear();
-    body_.clear();
-    css_ = false;
-}
-
-void CssResponseStream::start_response(std::string &out, std::vector<std::string> &events)
-{
-    // Status line: "HTTP/1.x SSS ...".
-    const bool shape = head_.size() >= 12 && head_.compare(0, 7, "HTTP/1.") == 0 && head_[8] == ' ' &&
-                       std::isdigit(static_cast<unsigned char>(head_[9])) &&
-                       std::isdigit(static_cast<unsigned char>(head_[10])) &&
-                       std::isdigit(static_cast<unsigned char>(head_[11]));
-    if (!shape) return give_up(out);
-    const int status = (head_[9] - '0') * 100 + (head_[10] - '0') * 10 + (head_[11] - '0');
-    if (status >= 100 && status < 200) {
-        // 101 hands the connection to another protocol; other 1xx are interim
-        // and the final response to the same request follows.
-        out += head_;
-        head_.clear();
-        if (status == 101) state_ = State::passthrough;
-        return;
-    }
-    if (pending_.empty()) return give_up(out); // a response nobody asked for
-    const bool was_head = pending_.front();
-    pending_.pop_front();
-
-    const std::vector<std::string> te = values_of(head_, "transfer-encoding");
-    const bool has_cl = !values_of(head_, "content-length").empty();
-    const bool no_body = was_head || status == 204 || status == 304;
-    if (no_body) {
-        out += head_;
-        head_.clear();
-        return;
-    }
-    left_ = 0;
-    if (!te.empty()) {
-        // RFC 7230 3.3.3: both is a smuggling shape; and only a final
-        // "chunked" coding has framing this parser can follow.
-        if (has_cl) return give_up(out);
-        const std::string last = lower_c(te.back());
-        const size_t comma = last.rfind(',');
-        if (trim(comma == std::string::npos ? last : last.substr(comma + 1)) != "chunked") return give_up(out);
-        framing_ = "chunked";
-    } else if (has_cl) {
-        if (!parse_content_length(head_, left_)) return give_up(out);
-        framing_ = "length";
-    } else {
-        framing_ = "close";
-    }
-
     // Is this a sheet the rewrite may touch?
-    css_ = false;
-    const std::vector<std::string> ct = values_of(head_, "content-type");
-    if (status == 200 && ct.size() == 1 && media_type(ct.front()) == "text/css") {
-        const char *skip = nullptr;
-        bool folded = false;
-        for (size_t p = head_.find('\n'); p != std::string::npos && p + 1 < head_.size(); p = head_.find('\n', p + 1))
-            folded |= head_[p + 1] == ' ' || head_[p + 1] == '\t';
-        bool coded = false;
-        for (auto &v : values_of(head_, "content-encoding")) coded |= lower_c(v) != "identity";
-        if (folded) skip = "header-form";
-        else if (coded) skip = "compressed";
-        else if (te.size() > 1 || (!te.empty() && lower_c(te.front()) != "chunked")) skip = "transfer-coding";
-        else if (!values_of(head_, "content-range").empty()) skip = "range";
-        else if (framing_ == "length" && left_ > kCssBodyMax) skip = "too-large";
-        if (skip) {
-            events.push_back(fmt("css_escape=skipped reason=%s framing=%s", skip, framing_.c_str()));
-        } else {
-            css_ = true;
-            content_type_ = ct.front();
-            held_head_ = head_;
-        }
+    bool wants(const Request &, int status, const std::string &head) const override
+    {
+        const std::vector<std::string> ct = values_of(head, "content-type");
+        return status == 200 && ct.size() == 1 && media_type(ct.front()) == "text/css";
     }
-    if (!css_) out += head_;
-    head_.clear();
-    if (framing_ == "chunked") state_ = State::chunk_size;
-    else if (framing_ == "close") state_ = State::body_close;
-    else if (left_ == 0) end_response(out, events);
-    else state_ = State::body_length;
-}
-
-void CssResponseStream::end_response(std::string &out, std::vector<std::string> &events)
-{
-    if (css_) {
-        const std::string &b = framing_ == "chunked" ? body_ : raw_;
-        std::string esc, why;
+    size_t body_max() const override { return kCssBodyMax; }
+    // css_escape_body() already refuses past this cap with the same reason,
+    // so the stream's check never changes a CSS outcome.
+    size_t out_max() const override { return kCssOutMax; }
+    // Validators (ETag, Last-Modified, ...) are deliberately kept: dropping
+    // them would change the bytes the guest has received since #3756, and the
+    // escape is deterministic and on unless NS_SHEEPSSL_CSS_ESCAPE=0, so a
+    // revalidated sheet still matches what this rewrite produces. Revisit with
+    // the #47 Off setting.
+    bool apply(const Request &, const std::string &body, const std::string &content_type, BodyRewrite &rw,
+               std::string &why) const override
+    {
         CssEscapeStats st;
-        if (css_escape_body(b, content_type_, esc, st, why)) {
-            // The head as received, minus every framing field, plus the new
-            // length. Header lines are kept in order (no obs-fold: checked).
-            std::string h = held_head_.substr(0, held_head_.find('\n'));
-            if (!h.empty() && h.back() == '\r') h.pop_back();
-            h += "\r\n";
-            for (auto &line : header_lines(held_head_)) {
-                const std::string n = field_name(line);
-                if (n == "content-length" || n == "transfer-encoding" || n == "trailer") continue;
-                h += line + "\r\n";
-            }
-            h += "Content-Length: " + std::to_string(esc.size()) + "\r\n\r\n";
-            out += h;
-            out += esc;
-            events.push_back(fmt("css_escape=rewritten framing=%s bytes_in=%zu bytes_out=%zu escaped=%zu replaced=%zu",
-                                 framing_.c_str(), b.size(), esc.size(), st.escaped, st.replaced));
-        } else {
-            out += held_head_;
-            out += raw_;
-            if (!why.empty())
-                events.push_back(fmt("css_escape=skipped reason=%s framing=%s bytes=%zu", why.c_str(),
-                                     framing_.c_str(), b.size()));
-        }
-        held_head_.clear();
-        raw_.clear();
-        body_.clear();
-        css_ = false;
+        if (!css_escape_body(body, content_type, rw.body, st, why)) return false;
+        rw.detail = fmt("escaped=%zu replaced=%zu", st.escaped, st.replaced);
+        return true;
     }
-    state_ = State::head;
-    left_ = 0;
-    line_.clear();
-}
+};
 
-void CssResponseStream::feed(const char *d, size_t len, std::string &out, std::vector<std::string> &events)
-{
-    if (lost_ && state_ != State::passthrough) give_up(out);
-    size_t i = 0;
-    while (i < len) {
-        switch (state_) {
-        case State::passthrough:
-            out.append(d + i, len - i);
-            return;
-        case State::head: {
-            const char c = d[i++];
-            if (head_.empty() && (c == '\r' || c == '\n')) { // stray CRLF between messages
-                out += c;
-                break;
-            }
-            head_ += c;
-            static const char kHttp[] = "HTTP/";
-            const size_t n = head_.size() < 5 ? head_.size() : 5;
-            if (head_.compare(0, n, kHttp, n) != 0 || head_.size() > kHeadMax) {
-                give_up(out); // not an HTTP/1.x response (or an absurd head): relay raw
-                break;
-            }
-            const size_t h = head_.size();
-            if ((h >= 4 && head_.compare(h - 4, 4, "\r\n\r\n") == 0) || (h >= 2 && head_.compare(h - 2, 2, "\n\n") == 0))
-                start_response(out, events);
-            break;
-        }
-        case State::body_length: {
-            const size_t take = size_t(left_ < len - i ? left_ : len - i);
-            raw_bytes(d + i, take, out);
-            left_ -= take;
-            i += take;
-            if (css_ && raw_.size() > kCssBodyMax) abandon_css(out, events, "too-large");
-            if (left_ == 0) end_response(out, events);
-            break;
-        }
-        case State::body_close:
-            raw_bytes(d + i, len - i, out);
-            i = len;
-            if (css_ && raw_.size() > kCssBodyMax) abandon_css(out, events, "too-large");
-            break;
-        case State::chunk_size:
-        case State::chunk_crlf:
-        case State::chunk_trailer: {
-            const char c = d[i++];
-            raw_bytes(&c, 1, out);
-            line_ += c;
-            if (line_.size() > kLineMax) { give_up(out); break; }
-            if (c != '\n') break;
-            std::string l = line_;
-            line_.clear();
-            if (l.size() >= 2 && l[l.size() - 2] == '\r') l.erase(l.size() - 2);
-            else l.erase(l.size() - 1);
-            if (state_ == State::chunk_crlf) {
-                if (!l.empty()) { give_up(out); break; }
-                state_ = State::chunk_size;
-            } else if (state_ == State::chunk_trailer) {
-                if (l.empty()) end_response(out, events); // else one trailer field, dropped on rewrite
-            } else {
-                // chunk-size [ chunk-ext ]: hex digits, then optional ";..." or whitespace.
-                const std::string hex = trim(l.substr(0, l.find(';')));
-                if (hex.empty() || hex.size() > 12) { give_up(out); break; }
-                unsigned long long v = 0;
-                bool ok = true;
-                for (char h : hex) {
-                    const int x = std::isdigit(static_cast<unsigned char>(h)) ? h - '0'
-                                  : (h >= 'a' && h <= 'f') ? h - 'a' + 10
-                                  : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
-                    if (x < 0) { ok = false; break; }
-                    v = v * 16 + unsigned(x);
-                }
-                if (!ok) { give_up(out); break; }
-                left_ = v;
-                state_ = v == 0 ? State::chunk_trailer : State::chunk_data;
-            }
-            break;
-        }
-        case State::chunk_data: {
-            const size_t take = size_t(left_ < len - i ? left_ : len - i);
-            raw_bytes(d + i, take, out);
-            if (css_) body_.append(d + i, take);
-            left_ -= take;
-            i += take;
-            // Chunk framing adds bytes to raw_: tiny chunks with long
-            // extensions must not let it grow unbounded either.
-            if (css_ && (body_.size() > kCssBodyMax || raw_.size() > 2 * kCssBodyMax))
-                abandon_css(out, events, "too-large");
-            if (left_ == 0) state_ = State::chunk_crlf;
-            break;
-        }
-        }
-    }
-}
+} // namespace
 
-void CssResponseStream::finish(std::string &out, std::vector<std::string> &events)
+const BodyTransform &css_escape_transform()
 {
-    if (state_ == State::body_close) {
-        end_response(out, events); // EOF is this body's end
-        return;
-    }
-    // EOF inside a length or chunked body, or a partial head: whatever was
-    // held goes out exactly as received.
-    abandon_css(out, events, "incomplete");
-    out += head_;
-    head_.clear();
-    state_ = State::passthrough;
+    static const CssEscapeTransform t;
+    return t;
 }
 
 } // namespace sheepssl

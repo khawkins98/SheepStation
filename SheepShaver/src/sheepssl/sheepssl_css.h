@@ -28,12 +28,15 @@
 //   - any framing the parser cannot follow exactly switches the connection to
 //     raw passthrough for good, so a parser gap degrades to today's relay,
 //     never to a corrupted stream.
+// The framing and the generic holding rules (encoding, range, obs-fold, the
+// size cap's enforcement) live in sheepssl_http.{h,cpp} since #47; this file
+// keeps the CSS policy: which responses, the caps' values, and the rewrite.
 #pragma once
+#include "sheepssl_http.h"
+
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <string>
-#include <vector>
 
 namespace sheepssl {
 
@@ -121,44 +124,11 @@ bool css_escape_body(const std::string &body, const std::string &content_type, s
 // compressed and is then relayed unchanged (one log line).
 std::string css_request_head(const std::string &head, bool &stripped);
 
-// Follows the response stream of one kept-alive connection (RFC 7230 3.3.3
-// message framing) and rewrites the text/css bodies above. Pure: the caller
-// feeds upstream bytes and writes `out` to the guest unchanged.
-class CssResponseStream {
-public:
-    // One forwarded request head, in order (responses arrive in request order).
-    void on_request(const std::string &head);
-    // Upstream bytes. Appends what the guest should receive to out, and one
-    // log fragment per CSS decision to events ("css_escape=rewritten ...").
-    void feed(const char *data, size_t len, std::string &out, std::vector<std::string> &events);
-    // Upstream EOF: completes a close-delimited body, flushes anything held.
-    void finish(std::string &out, std::vector<std::string> &events);
-    bool passthrough() const { return state_ == State::passthrough; }
-
-    // Bounds on what the parser holds before it gives up and relays raw.
-    static constexpr size_t kHeadMax = 64 * 1024;
-    static constexpr size_t kLineMax = 4096;   // chunk-size and trailer lines
-    static constexpr size_t kPendingMax = 64;  // requests awaiting a response
-
-private:
-    enum class State { head, body_length, chunk_size, chunk_data, chunk_crlf, chunk_trailer, body_close, passthrough };
-    void start_response(std::string &out, std::vector<std::string> &events);
-    void body_bytes(const char *d, size_t n, std::string &out, std::vector<std::string> &events);
-    void raw_bytes(const char *d, size_t n, std::string &out);
-    void abandon_css(std::string &out, std::vector<std::string> &events, const char *reason);
-    void end_response(std::string &out, std::vector<std::string> &events);
-    void give_up(std::string &out);
-
-    State state_ = State::head;
-    std::deque<bool> pending_; // per forwarded request: true when it was HEAD
-    bool lost_ = false;        // more than kPendingMax unanswered requests
-    std::string head_;         // response head being read
-    std::string line_;         // chunk-size or trailer line being read
-    unsigned long long left_ = 0;
-    // The CSS response being held: its head, its bytes exactly as received
-    // (framing included, relayed if the rewrite does not apply) and its body.
-    bool css_ = false;
-    std::string held_head_, raw_, body_, content_type_, framing_;
-};
+// The #3756 escape as the first ResponseStream body transform
+// (sheepssl_http.h): it owns a 200 response with exactly one Content-Type
+// whose media type is text/css, holds at most kCssBodyMax bytes, rewrites the
+// body with css_escape_body() (event detail "escaped=N replaced=N") and sends
+// every request head through css_request_head(). One shared stateless instance.
+const BodyTransform &css_escape_transform();
 
 } // namespace sheepssl
