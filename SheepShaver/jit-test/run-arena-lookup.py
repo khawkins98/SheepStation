@@ -89,12 +89,14 @@ for f in ('blr', 'bgelr', 'blrl', 'bdnzlr', 'bctr', 'bgectr', 'bctrl', 'bsoctrl'
     assert f'[JIT-ILOOKUP-ARENA-SELFTEST] form={f} PASS' in text, f
 for g in ('source kind', 'ram source', 'rollback', 'bcctr rollback', 'vm-shadow refusal',
           'ui-auth service point', 'clock stream', 'clock stream bcctr', 'clock control', 'clock chain',
-          'clock bound', 'flat vs legacy', 'arena pin gprs'):
+          'clock bound', 'flat vs legacy', 'arena pin gprs', 'arena w3 fast'):
     assert f'[JIT-ILOOKUP-ARENA-SELFTEST] {g} PASS' in text, g
 assert '[JIT-ILOOKUP-ARENA] arena_flat=1 (NS_JIT_JUMP_CACHE_ARENA_FLAT, #3493 Step 1; default)' in text, text[-2000:]
 assert '[JIT-ARENA-PIN] armed=1 (NS_JIT_ARENA_PIN_GPRS, #3493 Step 2; default)' in text, text[-2000:]
+assert '[JIT-ARENA-DISP-OPT] armed=1 (NS_JIT_ARENA_DISPATCH_OPT, #36 Wave 3; default)' in text, text[-2000:]
+assert '[JIT-ARENA-BCCTR-FT] armed=1 (NS_JIT_ARENA_BCCTR_FT, #36 Wave 3; default)' in text, text[-2000:]
 print('arena-lookup fixture: PASS (4 bclr + 4 bcctr forms; kind, RAM source, rollback words (3b, 3c), '
-      'VM-shadow refusal, UI-AUTH service point, guest-clock stream (bclr, bcctr)/control/chain/bound, flat vs legacy, arena pin gprs)')
+      'VM-shadow refusal, UI-AUTH service point, guest-clock stream (bclr, bcctr)/control/chain/bound, flat vs legacy, arena pin gprs, arena w3 fast)')
 
 # 1b. #3493 Step 1 & Step 2: rollback switches (NS_JIT_JUMP_CACHE_ARENA_FLAT=0, NS_JIT_ARENA_PIN_GPRS=0) pass full fixture cleanly
 rc_leg, text_leg = run({**FIXTURE, 'NS_JIT_JUMP_CACHE_ARENA_FLAT': '0'})
@@ -120,6 +122,16 @@ rc_xlh0, text_xlh0 = run({**FIXTURE, 'NS_JIT_ARENA_XLATE_HOIST': '0'})
 assert rc_xlh0 == 0 and '[JIT-ILOOKUP-ARENA-SELFTEST] PASS\n' in text_xlh0, (rc_xlh0, text_xlh0[-2000:])
 assert '[JIT-ARENA-XL-HOIST] armed=0 (NS_JIT_ARENA_XLATE_HOIST, #36; env)' in text_xlh0, text_xlh0[-2000:]
 print('arena-lookup arena-xlate-hoist=0 rollback fixture: PASS')
+
+for env_k, marker in (
+    ('NS_JIT_ARENA_DISPATCH_OPT', '[JIT-ARENA-DISP-OPT] armed=0 (NS_JIT_ARENA_DISPATCH_OPT, #36 Wave 3; env)'),
+    ('NS_JIT_ARENA_BCCTR_FT', '[JIT-ARENA-BCCTR-FT] armed=0 (NS_JIT_ARENA_BCCTR_FT, #36 Wave 3; env)'),
+):
+    rc_w3, text_w3 = run({**FIXTURE, env_k: '0'})
+    (out / f'fixture-rollback-{env_k.lower()}.log').write_text(text_w3)
+    assert rc_w3 == 0 and '[JIT-ILOOKUP-ARENA-SELFTEST] PASS\n' in text_w3, (env_k, rc_w3, text_w3[-2000:])
+    assert marker in text_w3, (env_k, text_w3[-2000:])
+    print(f'arena-lookup {env_k}=0 rollback fixture: PASS')
 
 # 1c. #3493 Step 1 & Step 2 + #36: required-RED mutation controls
 FLAT_MUTANTS = (
