@@ -954,7 +954,7 @@ readable globals (`CurApName`, `MenuList`, `Time` and others) is in the retired
 Guest Tools also call two 68k interfaces directly.
 
 - **Settings and Get Classic Software** send Pascal-string commands through
-  [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). Settings validates its
+  [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). The Settings handler validates its
   allowlisted requests, rate-limits actions before queueing them, and returns status in
   `D0`–`D3`. [Settings PR #43](https://github.com/khawkins98/SheepStation/pull/43)
 - **Finder Hibernate** uses [`0xfe7f`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)
@@ -973,8 +973,6 @@ Limits that hold without a guest agent:
 - Only traps whose dispatch vector can be located are interceptable. Calls through direct PPC
   function pointers (CFM imports, C++ vtables in shared libraries) are not, without patching every
   call site; Mixed Mode 68k trap dispatch is fully interceptable.
-- Guest requests enter through a trap or opcode. The engine can then queue an event for the
-  host app, as Hibernate does.
 - A reusable exchange image has one writer at a time, so host-side staging into it happens while
   the Mac is stopped (the Managed Exchange Disk workflow, [#951](https://github.com/khawkins98/NewSheep/issues/951)/[#956](https://github.com/khawkins98/NewSheep/issues/956)).
 - Host files lose HFS-specific metadata (resource forks, Finder flags) unless ExtFS maps it to
