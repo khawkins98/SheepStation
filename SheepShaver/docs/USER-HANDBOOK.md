@@ -221,13 +221,17 @@ report the bug).
 
 ## Moving files into a running Mac
 
-Every route below keeps a file's resource fork and Finder type/creator, which is where a classic
-application keeps its code and what decides which program opens a document:
+Every route below keeps a file's resource fork and Finder type/creator. The resource fork is
+where a classic application keeps its code; a document whose type/creator is set opens in the
+program that made it.
 
-- **Drop it on the Mac's window.** Disc images and Mac archives (`.sit`, `.hqx`, `.bin`, …) are
-  inserted as discs. Other files go onto the Work Disk when this Mac has one (drop the files inside
-  a folder, not the folder itself); otherwise each file or folder arrives as a read-only disc
-  holding it. Drag the item to your hard disk to keep it.
+- **Drop it on the Mac's window.** Disc images SheepStation can read and Mac archives (`.sit`,
+  `.sitx`, `.hqx`, `.bin`, …) are inserted as discs; an image it cannot read (for example an old
+  DiskCopy `.img`) is refused with the reason. Other files go onto the Work Disk when this Mac has
+  one (drop the files inside a folder, not the folder itself). Without a Work Disk the Mac takes
+  **one item per drop**: the first file or folder arrives as a read-only disc holding it, and
+  SheepStation tells you how many others were not added. Drag the item to your hard disk to keep
+  it.
 - **Work Disk.** Files dropped on a Work Disk appear on it within a few seconds; Mac OS briefly
   unmounts and remounts the disk while they are copied.
 - **Shared Folder.** Connect a folder in **Mac Settings → Shared Folders** while the Mac is stopped.

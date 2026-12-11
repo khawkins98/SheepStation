@@ -166,15 +166,64 @@ def test_normalize_rejects_decoded_dmg_without_classic_media(tmp_path, monkeypat
     assert not output.exists()
 
 
-def test_classify_stages_an_unrecognised_regular_file_as_a_file(tmp_path):
+def test_classify_rejects_an_unknown_input_by_default(tmp_path):
+    # Library drops, the picker and catalogue downloads stage without --allow-file: an
+    # unrecognised file is reported (stage-error.ts humanises this exact message).
     path = tmp_path / "mystery.xyz"
     path.write_bytes(b"\x00" * 4096)
-    assert software_stage.classify_input(path) == "file"
+    with pytest.raises(software_stage.StageError, match="unsupported input: mystery.xyz is neither"):
+        software_stage.classify_input(path)
+
+
+def test_classify_stages_a_lone_file_only_when_allowed(tmp_path):
+    path = tmp_path / "mystery.xyz"
+    path.write_bytes(b"\x00" * 4096)
+    assert software_stage.classify_input(path, allow_file=True) == "file"
+
+
+@pytest.mark.parametrize("suffix", [".img", ".dsk", ".hfv", ".image", ".iso", ".toast", ".cdr"])
+def test_classify_refuses_an_unreadable_disc_image_even_with_allow_file(tmp_path, suffix):
+    # A DiskCopy/NDIF or damaged image must not be wrapped as `Game.img` inside a disc.
+    path = tmp_path / f"Game{suffix}"
+    path.write_bytes(b"\x00" * 4096)
+    with pytest.raises(software_stage.StageError, match="not a disc image SheepStation can read"):
+        software_stage.classify_input(path, allow_file=True)
+
+
+def test_classify_treats_sitx_as_an_archive(tmp_path):
+    path = tmp_path / "Title.sitx"
+    path.write_bytes(b"StuffIt!" + b"\x00" * 64)
+    assert software_stage.classify_input(path) == "archive"
+
+
+def test_classify_names_a_pipe_accurately(tmp_path):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(software_stage.StageError, match="not a regular file or folder"):
+        software_stage.classify_input(fifo, allow_file=True)
 
 
 def test_classify_still_rejects_a_missing_input(tmp_path):
     with pytest.raises(software_stage.StageError, match="no such file"):
-        software_stage.classify_input(tmp_path / "absent")
+        software_stage.classify_input(tmp_path / "absent", allow_file=True)
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Marathon 2.0", "Marathon 2.0"),                      # full name, not Path.stem
+    ("Cafe\u0301 Menu", "Caf\u00e9 Menu"),                 # decomposed -> composed
+    ("Re\u0301sume\u0301 \u2713", "R\u00e9sum\u00e9 _"),  # unrepresentable char replaced
+    ("\u65e5\u672c\u8a9e", "Dropped File"),                  # nothing representable left
+    ("a:b", "a-b"),
+    ("x" * 40, "x" * 27),
+])
+def test_lone_file_volume_name(name, expected):
+    got = software_stage._lone_file_volume_name(Path(name))
+    assert got == expected
+    software_stage._validate_volume_name(got)
+
+
+def test_validate_volume_name_accepts_a_decomposed_name():
+    assert software_stage._validate_volume_name("Cafe\u0301") == "Caf\u00e9".encode("mac_roman")
 
 
 def _set_finder_info(path: Path, type_creator: bytes) -> None:
@@ -184,28 +233,67 @@ def _set_finder_info(path: Path, type_creator: bytes) -> None:
                    check=True, timeout=30)
 
 
+PINNED_TIME = (1_700_000_000, 1_700_000_000)
+
+
 def _forked_file(path: Path, *, rsrc: bytes = b"CODE resources",
                  type_creator: bytes = b"APPLSStn") -> Path:
     path.write_bytes(b"data fork")
     Path(f"{path}/..namedfork/rsrc").write_bytes(rsrc)
     _set_finder_info(path, type_creator)
+    os.utime(path, PINNED_TIME)
     return path
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="resource forks need macOS")
-def test_cache_key_of_a_lone_file_covers_its_forks_and_name(tmp_path):
-    first = _forked_file(tmp_path / "App")
-    key = software_stage.source_key(first)
+def test_cache_key_of_a_lone_file_covers_its_resource_fork(tmp_path):
+    source = _forked_file(tmp_path / "App")
+    key = software_stage.source_key(source, allow_file=True)
 
-    Path(f"{first}/..namedfork/rsrc").write_bytes(b"other resources")
-    assert software_stage.source_key(first) != key, "resource-fork edit must miss the cache"
+    Path(f"{source}/..namedfork/rsrc").write_bytes(b"other resources")
+    os.utime(source, PINNED_TIME)   # only the resource fork differs now
+    assert software_stage.source_key(source, allow_file=True) != key
 
-    second = _forked_file(tmp_path / "App2", type_creator=b"APPLSStn")
-    third = _forked_file(tmp_path / "App3", type_creator=b"TEXTttxt")
-    os.utime(second, (1_700_000_000, 1_700_000_000))
-    os.utime(third, (1_700_000_000, 1_700_000_000))
-    assert software_stage.source_key(second) != software_stage.source_key(third), \
-        "type/creator must be part of the key"
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="resource forks need macOS")
+def test_cache_key_of_a_lone_file_covers_its_type_creator(tmp_path):
+    # Same name, data, resource fork and mtime: ONLY type/creator differs.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    appl = _forked_file(tmp_path / "a" / "App", type_creator=b"APPLSStn")
+    text = _forked_file(tmp_path / "b" / "App", type_creator=b"TEXTttxt")
+    same = _forked_file(tmp_path / "b" / "Twin", type_creator=b"APPLSStn")
+    assert software_stage.source_key(appl, allow_file=True) != \
+        software_stage.source_key(text, allow_file=True)
+    # Positive control: identical inputs under the same name hash the same.
+    (tmp_path / "c").mkdir()
+    again = _forked_file(tmp_path / "c" / "App", type_creator=b"APPLSStn")
+    assert software_stage.source_key(appl, allow_file=True) == \
+        software_stage.source_key(again, allow_file=True)
+    assert software_stage.source_key(same, allow_file=True) != \
+        software_stage.source_key(appl, allow_file=True), "the name is part of the key"
+
+
+def _root_file(image: Path, name: str):
+    from contextlib import closing
+    from ns_hfs_disk_receipt import Extent, Fork, Reader, parse_apm, select_volume
+
+    with closing(Reader(image)) as reader:
+        _, volume, _ = select_volume(reader, parse_apm(reader))
+        files = [item for item in volume.catalog_inventory()
+                 if item["type"] == "file" and item["parentCNID"] == 2]
+
+        def read(fact):
+            return volume.read_fork(Fork(fact["size"], fact["totalBlocks"],
+                                         [Extent(*span) for span in fact["extents"]]), name)
+
+        item = files[0]
+        raw = item["recordSpan"].raw
+        key_len = struct.unpack_from(">H", raw, 0)[0]
+        value_at = 2 + key_len + (key_len & 1)
+        # HFSPlusCatalogFile.userInfo (FInfo) starts 48 bytes into the record value.
+        return ([f["name"] for f in files], read(item["dataFork"]), read(item["resourceFork"]),
+                bytes(raw[value_at + 48:value_at + 56]))
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
@@ -215,35 +303,52 @@ def test_normalize_stages_a_lone_file_with_its_forks_and_type_creator(tmp_path):
 
     Read back from the finished catalog (the builder already mounted its private image to
     copy the file; this test does not attach it again)."""
-    from contextlib import closing
-    from ns_hfs_disk_receipt import Extent, Fork, Reader, parse_apm, select_volume
-
-    source = _forked_file(tmp_path / "Marathon", rsrc=b"CODE 0 -- the application")
+    source = _forked_file(tmp_path / "Marathon 2.0", rsrc=b"CODE 0 -- the application")
     output = tmp_path / "out.img"
 
-    software_stage.normalize(source, output)
+    software_stage.normalize(source, output, allow_file=True)
 
     info = media.inspect(output)
     assert info.kind == "apm-hfsplus-data"
-    assert info.volume == "Marathon"
-    with closing(Reader(output)) as reader:
-        _, volume, _ = select_volume(reader, parse_apm(reader))
-        files = [item for item in volume.catalog_inventory()
-                 if item["type"] == "file" and item["parentCNID"] == 2]
-        assert [item["name"] for item in files] == ["Marathon"]
-        item = files[0]
+    assert info.volume == "Marathon 2.0"
+    names, data, rsrc, type_creator = _root_file(output, "Marathon 2.0")
+    assert names == ["Marathon 2.0"]
+    assert data == b"data fork"
+    assert rsrc == b"CODE 0 -- the application"
+    assert type_creator == b"APPLSStn"
 
-        def read(fact):
-            return volume.read_fork(Fork(fact["size"], fact["totalBlocks"],
-                                         [Extent(*span) for span in fact["extents"]]), "Marathon")
 
-        assert read(item["dataFork"]) == b"data fork"
-        assert read(item["resourceFork"]) == b"CODE 0 -- the application"
-        raw = item["recordSpan"].raw
-        key_len = struct.unpack_from(">H", raw, 0)[0]
-        value_at = 2 + key_len + (key_len & 1)
-        # HFSPlusCatalogFile.userInfo (FInfo) starts 48 bytes into the record value.
-        assert raw[value_at + 48:value_at + 56] == b"APPLSStn"
+@pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
+@pytest.mark.host_integration
+def test_built_disc_verification_refuses_a_mismatch(tmp_path):
+    # The post-build check reads the HFS+ catalog, not the temporary APFS copy: hand it facts
+    # the disc does not match and it must refuse.
+    source = _forked_file(tmp_path / "App", rsrc=b"CODE resources")
+    output = tmp_path / "out.img"
+    software_stage.normalize(source, output, allow_file=True)
+    facts = software_stage._lone_file_facts(source)
+    software_stage._verify_lone_file_image(output, "App", facts)   # positive control
+
+    for key, wrong in (("type_creator", b"TEXTttxt"), ("rsrc_sha256", "0" * 64),
+                       ("rsrc_len", 3), ("data_len", 1)):
+        bad = dict(facts, **{key: wrong})
+        with pytest.raises(software_stage.StageError, match="did not arrive intact"):
+            software_stage._verify_lone_file_image(output, "App", bad)
+    with pytest.raises(software_stage.StageError, match="found 0"):
+        software_stage._verify_lone_file_image(output, "Other", facts)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
+@pytest.mark.host_integration
+def test_normalize_removes_a_disc_that_fails_verification(tmp_path, monkeypatch):
+    source = _forked_file(tmp_path / "App")
+    output = tmp_path / "out.img"
+    real = software_stage._lone_file_facts
+    monkeypatch.setattr(software_stage, "_lone_file_facts",
+                        lambda path: dict(real(path), type_creator=b"TEXTttxt"))
+    with pytest.raises(software_stage.StageError, match="did not arrive intact"):
+        software_stage.normalize(source, output, allow_file=True)
+    assert not output.exists()
 
 
 def test_classify_refuses_a_lone_symlink_before_reading_its_target(tmp_path):
@@ -252,9 +357,9 @@ def test_classify_refuses_a_lone_symlink_before_reading_its_target(tmp_path):
     link = tmp_path / "Link"
     link.symlink_to(target)
     with pytest.raises(software_stage.StageError, match="link"):
-        software_stage.classify_input(link)
+        software_stage.classify_input(link, allow_file=True)
     with pytest.raises(software_stage.StageError, match="link"):
-        software_stage.source_key(link)
+        software_stage.source_key(link, allow_file=True)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="resource forks need macOS")

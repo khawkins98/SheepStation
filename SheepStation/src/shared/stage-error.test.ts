@@ -15,6 +15,14 @@ describe("humanizeStageError", () => {
     expect(result.detail).not.toMatch(/neither mountable media/);
   });
 
+  it("explains an unreadable disc image instead of wrapping it", () => {
+    const raw = "sheep stage: unsupported input: Game.img is not a disc image SheepStation can " +
+      "read (no HFS volume found)";
+    const result = humanizeStageError(raw);
+    expect(result.headline).toBe('SheepStation can\'t read the disc image "Game.img".');
+    expect(result.detail).toMatch(/DiskCopy/);
+  });
+
   it("explains a missing host tool without a shell command", () => {
     const raw = "sheep stage: required host tool not found: unar (brew install unar)";
     const result = humanizeStageError(raw);

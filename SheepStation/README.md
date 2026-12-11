@@ -394,11 +394,12 @@ modified).
   previews/Put Back ignore dotfiles (including nested `.DS_Store`; guest dotfiles stay untouched),
   refuse symlinks/special objects, preserve resource forks + type/creator, and refuse calmly if
   Mac OS holds an open file.
-- **Dropping onto a running Mac's window:** disc images and Mac archives are inserted as discs;
-  other files (not folders) are copied onto the Work Disk (or another writable disk) when one is
-  attached. Without one, each dropped file or folder arrives as a read-only disc holding it, with its
-  resource fork and type/creator, so a classic application or document still opens; drag it to
-  your hard disk to keep it.
+- **Dropping onto a running Mac's window:** readable disc images and Mac archives are inserted as
+  discs (an unreadable image is refused with the reason); other files (not folders) are copied
+  onto the Work Disk (or another writable disk) when one is attached. Without one, the Mac takes
+  one item per drop: the first file or folder arrives as a read-only disc holding it, with its
+  resource fork and type/creator, and the rest are reported as not added. Drag it to your hard disk
+  to keep it.
 - **HFS+ naming & recovery:** Preserves host names through 63 chars (Mac OS 9 Finder may display
   ≤31 bytes, which does not shorten stored HFS+ names), checks MacRoman representability per path
   component (quoting unsupported characters; shortening cannot fix unrepresentable characters), and

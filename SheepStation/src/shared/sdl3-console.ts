@@ -53,6 +53,24 @@ export function partitionSdl3DroppedPaths(paths: readonly string[]): {
   return { stageable, volumeFiles };
 }
 
+/**
+ * Which ordinary dropped file to stage as a one-file disc when the Mac has no writable volume.
+ *
+ * The Mac has one optical drive and inserting needs an empty tray, so at most ONE item can
+ * arrive this way per drop: the first ordinary file, and none at all when the same drop also
+ * carried a disc image or archive (those are inserted first and occupy the drive). Everything
+ * else is reported as skipped rather than built into discs that could never be inserted.
+ */
+export function planSdl3NoWorkDiskDrop(stageable: readonly string[], volumeFiles: readonly string[]): {
+  insert: string | null;
+  skipped: number;
+} {
+  if (stageable.length > 0 || volumeFiles.length === 0) {
+    return { insert: null, skipped: volumeFiles.length };
+  }
+  return { insert: volumeFiles[0], skipped: volumeFiles.length - 1 };
+}
+
 export function sdl3WindowFramePayload(plan: {
   width: number;
   height: number;
