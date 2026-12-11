@@ -4644,6 +4644,7 @@ static bool nw_pic_vwin_on = false;   // #137/#138 vwin sync (NS_M18_PIC_VWIN=1,
  * register values as generation 1, so value comparison alone cannot detect
  * that they must be replayed. */
 static std::atomic<uint32_t> nw_pic_vwin_epoch(0);
+static std::atomic<bool> nw_pic_vwin_seed_baseline(false);
 
 /* #1128 stall snapshot for source 0x19. This is observation-only and may run
  * from the scheduler thread while the CPU owns the PIC; individual fields are
@@ -17293,6 +17294,21 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_extint_idr_raw;
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
+	if (full_replay && nw_pic_vwin_seed_baseline.exchange(false, std::memory_order_acq_rel)) {
+		last_ctpr_raw = vm_phys_read_memory_4(VBASE + 0x20080u);
+		for (unsigned i = 0; i < n_wired; ++i) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)wired[i] << 5);
+			last_ivpr_raw[i] = vm_phys_read_memory_4(VBASE + ioff);
+			last_idr_raw[i] = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		}
+		if (MachineIsLaptop()) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+			last_extint_ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+			last_extint_idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		}
+		seen_epoch = epoch;
+		return;
+	}
 	if (full_replay) {
 		last_ctpr_raw = ~0u;
 		for (unsigned i = 0; i < n_wired; ++i) {
@@ -18985,6 +19001,9 @@ static bool snapshot_start_post_restore_runtime(void)
 			return false;
 	}
 	if (!tick_thread_active) {
+		/* Seed pic_vwin_sync_locked()'s delta-tracking baseline from restored RAM
+		 * without replaying stale early-boot MASKED shadow bytes over restored OpenPIC. */
+		nw_pic_vwin_seed_baseline.store(true, std::memory_order_release);
 		tick_thread_cancel = false;
 		atexit(tick_health_atexit);
 		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
