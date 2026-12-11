@@ -1934,6 +1934,23 @@ mod stale_driver_refusal_tests {
     }
 
     #[test]
+    fn disc_insert_preflight_never_rejudges_the_admitted_system_disk() {
+        // B2: Insert Disc on a running New Classic Mac, or a legacy combined Mac not yet
+        // started since upgrade, must not be refused over device 0's driver.
+        let vars = HashMap::from([("NS_SHEEP_ROM_NEWWORLD_922".to_string(), "/admitted.rom".to_string())]);
+        let command = build_disc_insert_preflight_command(
+            "/sheep", "/owned-engine", "/discs/Data CD.iso", "/Macs/A.sheepvm/system.dsk", &vars,
+        )
+        .unwrap();
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[0], "preflight");
+        assert!(args.windows(2).any(|p| p == ["--optical", "/discs/Data CD.iso"]), "{args:?}");
+        assert!(args.windows(2).any(|p| p == ["--system", "/Macs/A.sheepvm/system.dsk"]), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("--disc-insert"));
+        assert!(!args.iter().any(|a| a == "--exchange" || a == "boot"), "{args:?}");
+    }
+
+    #[test]
     fn tagged_stale_driver_refusal_becomes_gui_wording() {
         let refusal = parse_stale_driver_refusal(&sheep_output("exchange")).unwrap();
         assert_eq!(refusal.role, "exchange");
@@ -1965,6 +1982,48 @@ mod stale_driver_refusal_tests {
         assert_eq!(parse_stale_driver_refusal(other), None);
         assert_eq!(parse_stale_driver_refusal("sheep-refusal: not json"), None);
     }
+}
+
+/// Preflight for Insert Disc. `--disc-insert` tells sheep not to re-judge device 0's ATA
+/// driver: that disk's own launch path already did (native refusal, legacy combined
+/// migration, or New Classic's HLE exemption), so a disc insert into a running New Classic
+/// Mac or a not-yet-migrated combined Mac keeps working as it did before #58.
+fn build_disc_insert_preflight_command(
+    sheep: &str,
+    emulator: &str,
+    optical: &str,
+    system: &str,
+    env_vars: &HashMap<String, String>,
+) -> Result<Command, String> {
+    let mut command = build_native_newworld_command(
+        "preflight", sheep, emulator, Some(optical), None, Some(system), None, None, Some(env_vars),
+    )?;
+    command.arg("--disc-insert");
+    Ok(command)
+}
+
+fn run_disc_insert_preflight(
+    optical: &str,
+    system: &str,
+    env_vars: &HashMap<String, String>,
+) -> Result<(), String> {
+    let sheep = find_sheep_cli().ok_or(
+        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
+    )?;
+    let emulator = find_emulator_binary()?;
+    let check = build_disc_insert_preflight_command(&sheep, &emulator, optical, system, env_vars)?
+        .output()
+        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
+    if check.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    )
+    .trim()
+    .to_string())
 }
 
 fn run_native_newworld_preflight(
@@ -2689,9 +2748,9 @@ fn insert_runtime_optical_impl(
         None if rpc.is_some() => return Err("Live optical preflight requires this run's ROM selection.".into()),
         None => resolve_profile_rom(&profile, None)?,
     };
-    let selected_rom = Some(media_rom_env(&binding)?);
-    run_native_newworld_preflight(Some(&path), None, Some(system), None, selected_rom.as_ref())
-        .map_err(|detail| native_preflight_error("Optical image is unavailable or incompatible", detail))?;
+    let selected_rom = media_rom_env(&binding)?;
+    run_disc_insert_preflight(path, system, &selected_rom)
+        .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail))?;
     if let Some(client) = rpc.as_deref_mut() {
         let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
         optical_rpc_status(&response)?;
