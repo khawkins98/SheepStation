@@ -35,7 +35,9 @@
 //      pass); the fallback content of <iframe>, <noembed> and <noframes>
 //      (Navigator 4 has no iframe and would render it as live markup), and
 //      any <iframe> inside <noscript>. rel/http-equiv/type values are matched
-//      with their ASCII character references decoded ("pre&#108;oad").
+//      with their ASCII character references decoded ("pre&#108;oad"); only
+//      references of at most 10 bytes with strict digits count, so the
+//      search stays linear. An unclosed <noscript> ends at </body>.
 //      <meta http-equiv=refresh> is KEPT: it worked in 2001.
 //
 //   Stripping is BEST EFFORT, NOT A SANDBOX. It exists so pages render, not to

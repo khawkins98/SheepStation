@@ -330,19 +330,34 @@ std::vector<Candidate> parse_srcset(const std::string &s)
 std::string ascii_refs(const std::string &v)
 {
     if (v.find('&') == std::string::npos) return v;
+    // The longest reference accepted is "&#x0000;"-sized ("&#00000;" or a
+    // 4-letter name plus '&' and ';' fits too): the ';' is looked for only
+    // within kRefMax bytes, so a value of nothing but '&' stays linear
+    // (an unbounded find per '&' was quadratic: 4 MiB took minutes).
+    static const size_t kRefMax = 10;
     std::string o;
     for (size_t k = 0; k < v.size();) {
         if (v[k] == '&') {
-            const size_t semi = v.find(';', k);
-            if (semi != std::string::npos && semi - k <= 10) {
+            size_t semi = std::string::npos;
+            for (size_t j = k + 1; j < v.size() && j <= k + kRefMax; ++j)
+                if (v[j] == ';') { semi = j; break; }
+            if (semi != std::string::npos) {
                 const std::string r = v.substr(k + 1, semi - k - 1);
                 long c = -1;
                 if (r.size() > 1 && r[0] == '#') {
+                    // Strict digits only (no sign, space or "0x" as strtol
+                    // would take): what a browser accepts as a reference.
                     const bool hex = r[1] == 'x' || r[1] == 'X';
-                    const std::string digits = r.substr(hex ? 2 : 1);
-                    char *endp = nullptr;
-                    if (!digits.empty()) c = std::strtol(digits.c_str(), &endp, hex ? 16 : 10);
-                    if (!endp || *endp) c = -1;
+                    const size_t ds = hex ? 2 : 1;
+                    if (r.size() > ds) {
+                        c = 0;
+                        for (size_t d = ds; d < r.size() && c >= 0; ++d) {
+                            const char ch = lower_ch(r[d]);
+                            if (is_digit(ch)) c = c * (hex ? 16 : 10) + (ch - '0');
+                            else if (hex && ch >= 'a' && ch <= 'f') c = c * 16 + (ch - 'a' + 10);
+                            else c = -1;
+                        }
+                    }
                 } else if (r == "amp") c = '&';
                 else if (r == "lt") c = '<';
                 else if (r == "gt") c = '>';
@@ -1029,6 +1044,9 @@ private:
             return;
         }
         if (name == "noscript") { if (noscript_ > 0) --noscript_; return; }
+        // An unclosed <noscript> must not drop every later iframe: the body
+        // end closes whatever is still open.
+        if (name == "body") noscript_ = 0;
         if (name == "iframe" && noscript_ > 0) return; // its start tag was dropped too
         if (name == "script" || name == "template" || name == "svg" || name == "math" ||
             name == "source" || name == "video" || name == "audio")

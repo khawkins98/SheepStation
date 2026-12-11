@@ -735,6 +735,18 @@ static void test_review()
     CHECK(nb("<picture><source srcset=a.jpg><p>t</p> <b>u</b> <img src=c.jpg>") ==
           "<p>t</p> <b>u</b> <img src=\"c.jpg\">"); // a non-source tag ends it too
     CHECK(nb("<b><i><picture><img src=b.jpg></i> </b>") == "<b><i><img src=\"b.jpg\"></i> </b>"); // so does its img
+    // re-review: references in rule values are at most 10 bytes and strictly
+    // numeric ("&#+108;", "&# 108;", "&#x0x6c;" are not references)
+    CHECK(nb("<link rel=\"pre&#0000108;oad\" href=x>") == "");
+    CHECK(nb("<link rel=\"pre&#00000000108;oad\" href=x>") ==
+          "<link rel=\"pre&#00000000108;oad\" href=\"x\">"); // longer than the bound: not decoded
+    CHECK(nb("<link rel=\"pre&#+108;oad\" href=x><link rel=\"pre&# 108;oad\" href=y>"
+             "<link rel=\"pre&#x0x6c;oad\" href=z>") ==
+          "<link rel=\"pre&amp;#+108;oad\" href=\"x\"><link rel=\"pre&amp;# 108;oad\" href=\"y\">"
+          "<link rel=\"pre&amp;#x0x6c;oad\" href=\"z\">"); // not references, so their '&' is escaped
+    // an unclosed <noscript> stops at </body>
+    CHECK(nb("<body><noscript><p>n</body><iframe src=a.html></iframe>") ==
+          "<body><p>n</body><iframe src=\"a.html\"></iframe>");
     // nit: rule matching sees through ASCII character references
     CHECK(nb("<head><link rel=\"pre&#108;oad\" href=x><meta http-equiv=\"Content-&#83;ecurity-Policy\" content=y>"
              "<link rel=\"style&#x73;heet\" href=s></head>") == "<head><link rel=\"style&#x73;heet\" href=\"s\"></head>");
@@ -791,6 +803,10 @@ static void test_performance()
         {"lt-run", std::string(big, '<')},
         {"end-tag-run", repeat("</a", big)},
         {"srcset", srcset_page(big)},
+        // re-review: the reference decoder for rule values (rel, http-equiv)
+        // searched for ';' to the end of the value for every '&' (242 s)
+        {"link-rel-amps", "<link rel=\"" + std::string(big - 16, '&') + "\">"},
+        {"meta-http-equiv-amps", "<meta http-equiv=\"" + std::string(big - 24, '&') + ";\">"},
     };
     for (Case &c : cases) {
         bool ok = false;

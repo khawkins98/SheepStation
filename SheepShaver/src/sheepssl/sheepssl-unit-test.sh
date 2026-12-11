@@ -264,12 +264,29 @@ html-picture-not-ended-by-img|s/^        picture_ = false; \/\/ one <img> per <p
 html-rule-refs-not-decoded|s/if (c > 0 \&\& c < 0x80) {/if (false \&\& c > 0) {/
 html-out-cap-checked-late|s/if (out_.size() > kHtmlOutMax) { cap_check(); return; } \/\/ per byte: bounded growth//
 html-raw-crosses-cap|s/if (out_.size() + m.size() > kHtmlOutMax) {/if (out_.size() > 100 * kHtmlOutMax + m.size()) {/
+html-rule-ref-search-unbounded|s/j < v.size() \&\& j <= k + kRefMax; ++j/j < v.size() \&\& kRefMax > 0; ++j/
+html-rule-ref-digits-lax|s/^                            else c = -1;$/                            else c = c + 0;/
+html-noscript-not-reset-at-body|s/if (name == "body") noscript_ = 0;//
 EOF
 
 # No mutable static state in the simplifier (#60 review): the bridge will call
-# it from one thread per connection, so every static must be const data.
-if grep -nE '\bstatic\b' "$HERE/sheepssl_html.cpp" | grep -vE '\bstatic const(expr)?\b'; then
-    echo "WIRING: sheepssl_html.cpp holds a non-const static (shared between connection threads)" >&2
+# it from one thread per connection, so every static must be const data. Three
+# patterns: a static that is not const; a static const pointer that is itself
+# mutable (`static const char *p`); and a namespace-scope (column 0) variable
+# definition that is not const/constexpr. A source-text check, so it covers
+# the layout this file uses, not every C++ spelling.
+mutable_state=$(
+    {
+        grep -nE '\bstatic\b' "$HERE/sheepssl_html.cpp" | grep -vE '\bstatic const(expr)?\b'
+        grep -nE '\bstatic const[^=;(]*\*[[:space:]]*[A-Za-z_]' "$HERE/sheepssl_html.cpp" |
+            grep -vE '\*[[:space:]]*const\b'
+        grep -nE '^[A-Za-z_][A-Za-z_0-9:<>, ]*[[:space:]][*&]?[A-Za-z_][A-Za-z_0-9]*[[:space:]]*(=|;|\[)' \
+            "$HERE/sheepssl_html.cpp" | grep -vE '^[0-9]+:(const|constexpr|struct|class|enum|namespace|using|typedef|return)\b'
+    } || true
+)
+if [ -n "$mutable_state" ]; then
+    echo "$mutable_state" >&2
+    echo "WIRING: sheepssl_html.cpp holds mutable static or global state (shared between connection threads)" >&2
     fails=$((fails + 1))
 fi
 
