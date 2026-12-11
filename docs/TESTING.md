@@ -63,6 +63,20 @@ This is a backend contract. Guest File Manager behavior, VM-on acceptance,
 and future Finder-info precedence and write-failure policy remain open in
 [#3735](https://github.com/khawkins98/NewSheep/issues/3735).
 
+### ExtFS parameter blocks and large host files
+
+Run `cd SheepShaver/tools && python3 -m unittest -v test_extfs_pb_safety` on macOS with an
+APFS temporary directory; the tool suite also runs it. It cuts the shipped File Manager
+handlers out of `shared/extfs.cpp`, links the real macOS Finder-info backend, and runs them
+against a flat byte array standing in for guest memory, with canary bytes after short
+parameter blocks. It checks that `PBHSetFInfo` leaves the host's extended Finder info alone,
+that `PBHGetFInfo` stays inside its 80-byte block, that `ioNamePtr` is written only for indexed
+calls, that a non-HFS `PBGetVol` stays inside its 50-byte block, and that `GetVolParms` copies
+exactly `ioReqCount` bytes and refuses a NULL buffer. Sparse 2.5 GiB and 5 GiB files check the
+clamped size, the read-only opens, the refused `SetEOF` and `Write`, and EOF-relative positioning.
+Path resolution and the File Manager utility calls are test doubles. Guest-visible behavior on
+a booted 9.2.2 machine is not measured by this fixture.
+
 ## Test tiers
 
 Start with one named tier. The targets below are narrow variations on the product route,
