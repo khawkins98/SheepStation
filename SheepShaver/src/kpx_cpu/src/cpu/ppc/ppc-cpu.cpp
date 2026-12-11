@@ -44577,6 +44577,10 @@ bool powerpc_cpu::ss_snapshot_restore_cpu(const SsPpcCpuSnapshot *in)
 	r.fpscr = in->fpscr;
 	r.vscr.set(in->vscr);
 	r.vrsave = in->vrsave;
+	/* #49 Host RAS ring is non-architectural JIT scratch holding host_x30
+	 * return pointers; clear it on snapshot restore alongside the JIT cache. */
+	r.ras_top = 0;
+	memset(r.ras_ring, 0, sizeof(r.ras_ring));
 	r.cr.set(in->cr);
 	r.lr = in->lr;
 	r.ctr = in->ctr;
