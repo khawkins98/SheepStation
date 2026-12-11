@@ -265,8 +265,9 @@ small GPL-2.0-or-later ports and which are independent reimplementations.
   kanjitalk755 `9107beb254`, cebix `32b0e8757a`) and safe handling of host files over 2 GiB
   (Photosounder `6ee810156b`, asvitkine `e6d6dd5187`, plus local read-only guarding).
 
-**Remaining candidates.** Each is unmeasured on a 9.2.2 guest unless stated. Open one issue per
-accepted candidate (step 13).
+**Remaining candidates.** Each is unmeasured on a 9.2.2 guest unless stated. All of them, together
+with ideas from other emulator sources, are tracked with credits in
+[#78](https://github.com/khawkins98/SheepStation/issues/78), and they move to their own issue when work starts.
 
 - **Mach timer lost wake-up** (invariablyafk `c338b1edab`, asvitkine `92f6dd6a75`). Low impact:
   the default clamp guest clock bounds the timer sleep to 10 ms. It is still worth porting for the
