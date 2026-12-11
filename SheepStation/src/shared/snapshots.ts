@@ -222,6 +222,10 @@ export function formatSnapshotActionError(
     return `${lead}: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.`;
   }
 
+  if (action === "restore" && /format_version mismatch|schema_version|unsupported .*version/i.test(raw)) {
+    return `${lead}: this snapshot was created by an incompatible version of SheepStation and cannot be restored.`;
+  }
+
   if ((action === "save" || action === "suspend") && /not running|not connected/i.test(raw)) {
     return `${lead}: this Mac isn't running. Start this Mac first and try again.`;
   }

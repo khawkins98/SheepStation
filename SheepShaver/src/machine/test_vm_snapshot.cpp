@@ -384,12 +384,28 @@ void TestBundleCompatAndRefusals()
 
 	CHECK(VmSnapshotVerifyCompat(loaded, rt, &err));
 
-	// 1) Build ID mismatch refused.
+	// 1) Cross-build compat: different build_id passes by default when
+	//    format_version + hardware/ROM/disk state match, fails when exact
+	//    build_id matching is requested, and empty/wrong format_version fail closed.
 	{
-		RuntimeCompatExpectation bad = rt;
-		bad.build_id = "git-different";
-		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		RuntimeCompatExpectation cross = rt;
+		cross.build_id = "git-different";
+		CHECK(VmSnapshotVerifyCompat(loaded, cross, &err));
+
+		RuntimeCompatExpectation strict = cross;
+		strict.require_exact_build_id = true;
+		CHECK(!VmSnapshotVerifyCompat(loaded, strict, &err));
 		CHECK(err.find("build_id") != std::string::npos);
+
+		SnapshotManifest empty_bid = loaded;
+		empty_bid.build_id.clear();
+		CHECK(!VmSnapshotVerifyCompat(empty_bid, rt, &err));
+		CHECK(err.find("build_id") != std::string::npos);
+
+		SnapshotManifest bad_fmt = loaded;
+		bad_fmt.format_version = kFormatVersion + 1u;
+		CHECK(!VmSnapshotVerifyCompat(bad_fmt, rt, &err));
+		CHECK(err.find("format_version") != std::string::npos);
 	}
 	// 2) ROM digest mismatch refused.
 	{

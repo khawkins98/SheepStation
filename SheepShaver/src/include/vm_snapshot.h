@@ -172,6 +172,11 @@ struct SnapshotManifest {
 // VmSnapshotVerifyCompat() hashes and stats `path` on disk before comparing.
 struct RuntimeCompatExpectation {
 	std::string build_id;
+	// build_id is recorded in manifest.json and snapshot_digest as provenance;
+	// cross-update compatibility relies on format_version, TLV schema_version,
+	// section/device block versions, and ROM/hardware/disk checks. Set true only
+	// when exact build identity matching is explicitly required.
+	bool require_exact_build_id;
 	std::string profile;
 	std::string rom_digest_sha256;
 	std::string rom_version;
@@ -185,7 +190,8 @@ struct RuntimeCompatExpectation {
 	std::vector<DiskDescriptor> disks;
 
 	RuntimeCompatExpectation()
-		: pvr(0),
+		: require_exact_build_id(false),
+		  pvr(0),
 		  ram_size_bytes(0),
 		  ram_offset(0),
 		  check_ram_offset(false),

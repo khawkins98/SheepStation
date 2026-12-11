@@ -232,6 +232,20 @@ describe("snapshot formatting and state", () => {
       "Couldn't restore this Mac from snapshot: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.",
     );
 
+    const incompatibleFormat = formatSnapshotActionError(
+      "restore",
+      "snapshot format_version mismatch: got 2, expected 1",
+    );
+    expect(incompatibleFormat).toBe(
+      "Couldn't restore this Mac from snapshot: this snapshot was created by an incompatible version of SheepStation and cannot be restored.",
+    );
+
+    const incompatibleSchema = formatSnapshotActionError(
+      "restore",
+      "unsupported TLV section schema_version for kDevices: got 2, expected 1",
+    );
+    expect(incompatibleSchema).toBe(incompatibleFormat);
+
     const deleteErr = formatSnapshotActionError(
       "delete",
       "Couldn't delete snapshot: Error: Permission denied",
@@ -261,6 +275,8 @@ describe("snapshot formatting and state", () => {
       emptyFallback,
       startupExit,
       startupRefusedDigest,
+      incompatibleFormat,
+      incompatibleSchema,
       deleteErr,
       vmSanitized,
     ];

@@ -2080,7 +2080,11 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 		                    std::to_string(kFormatVersion));
 		return false;
 	}
-	if (manifest.build_id != expected.build_id) {
+	if (manifest.build_id.empty()) {
+		SetError(error_out, "manifest missing required build_id");
+		return false;
+	}
+	if (expected.require_exact_build_id && manifest.build_id != expected.build_id) {
 		SetError(error_out, "build_id mismatch: snapshot='" + manifest.build_id +
 		                    "' runtime='" + expected.build_id + "'");
 		return false;
