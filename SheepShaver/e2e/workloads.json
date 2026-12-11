@@ -14,7 +14,7 @@
       "media": [
         {
           "description": "Mac OS 9.2.2 boot disk with the private applications disk attached",
-          "source": "NS_E2E_NEWWORLD_BOOT or /Users/Shared/macemu/macos922-bench-ata.dsk; NS_E2E_APPSDISK or /Users/Shared/macemu/e2e-apps.dsk",
+          "source": "NS_E2E_NEWWORLD_BOOT or /Users/Shared/macemu/macos922-bench-ata-drv526.dsk; NS_E2E_APPSDISK or /Users/Shared/macemu/e2e-apps.dsk",
           "license": "private-demo",
           "redistributable": false
         }
