@@ -1463,21 +1463,30 @@ def system_path(value: str | None, *, import_source: bool = False,
     # source is refused as well, because the app's import copies it byte-for-byte and the
     # copy would then be refused at launch. Legacy combined app VMs are unaffected in
     # practice: SheepStation's launch-time migration refreshes them before any preflight.
-    # `check_driver=False` is for New Classic (it serves the disk through the .Disk HLE seam
-    # and never loads the on-disk ATA driver) and for build_boot_command, whose callers have
-    # already validated; it must not become a general opt-out.
+    # `check_driver=False` has exactly two callers: a New Classic launch (the .Disk HLE seam
+    # never loads the on-disk ATA driver) and `preflight --disc-insert`, where device 0 was
+    # already admitted by its own launch path. It must not become a general opt-out.
     if check_driver:
         refuse_stale_generated_driver("import-source" if import_source else "system", path)
     return path, info
 
 
-def profile_loads_disk_ata_driver(prof) -> bool:
+def profile_loads_disk_ata_driver(prof, user_env: list[str] | None = None) -> bool:
     """Whether the guest loads the system disk's own Apple_Driver_ATA under `prof`.
 
     New Classic profiles (NS_II_BOOT_DISK_HLE=1) attach the disk through the boot-time
     .Disk HLE seam instead, so a stale generated driver there is not evidence of anything.
+    Reads the effective value: `--env` overlays the profile (last assignment wins), so a
+    user `NS_II_BOOT_DISK_HLE=0` on a New Classic profile turns the check back on, and a
+    user `=1` on a native profile cannot switch it off (only a profile may exempt itself).
     """
-    return prof.env_map.get("NS_II_BOOT_DISK_HLE") != "1"
+    profile_hle = prof.env_map.get("NS_II_BOOT_DISK_HLE") == "1"
+    effective = profile_hle
+    for token in user_env or []:
+        key, sep, value = token.partition("=")
+        if sep and key == "NS_II_BOOT_DISK_HLE":
+            effective = value == "1"
+    return not (profile_hle and effective)
 
 
 def exchange_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
@@ -1737,8 +1746,18 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             # Retain system topology/profile checks without certifying a writable
             # backend for the original. This selector exists only on preflight.
             args.system = import_source
+        disc_insert = getattr(args, "disc_insert", False)
+        if disc_insert and (import_source or not getattr(args, "system", None)
+                            or not getattr(args, "optical", None)
+                            or getattr(args, "exchange", None)):
+            raise ValueError("--disc-insert requires --system and --optical, and nothing else")
+        # #58 B2: inserting a disc into an installed Mac does not re-judge its device-0
+        # driver. That disk's own launch path already did (native refusal, legacy combined
+        # migration, or New Classic's HLE exemption); refusing a disc there would block a
+        # running Mac and name the wrong remedy.
         system_info = system_path(getattr(args, "system", None), import_source=bool(import_source),
-                                  check_driver=profile_loads_disk_ata_driver(prof))
+                                  check_driver=not disc_insert and profile_loads_disk_ata_driver(
+                                      prof, args.env))
         system = system_info[0] if system_info else None
         exchange_info = exchange_path(getattr(args, "exchange", None))
         exchange = exchange_info[0] if exchange_info else None
@@ -1880,7 +1899,7 @@ def cmd_boot(args: argparse.Namespace) -> int:
     try:
         optical = optical_path(optical_value)
         target = target_path(args.target)
-        system_info = system_path(system_value, check_driver=profile_loads_disk_ata_driver(prof))
+        system_info = system_path(system_value, check_driver=profile_loads_disk_ata_driver(prof, args.env))
         system = system_info[0] if system_info else None
         exchange_info = exchange_path(exchange_value)
         exchange = exchange_info[0] if exchange_info else None
@@ -1993,7 +2012,8 @@ def build_boot_command(prof, pf, args) -> tuple[list[str], dict[str, str], str |
     # was then never cleaned up.
     media_path = getattr(args, "media", None)
     optical = optical_path(getattr(args, "optical", None))
-    system_info = system_path(getattr(args, "system", None), check_driver=False)
+    system_info = system_path(getattr(args, "system", None),
+                              check_driver=profile_loads_disk_ata_driver(prof, args.env))
     system = system_info[0] if system_info else None
     caller_supplied_ata = any(
         tok.startswith("NS_M18_ATA_IMAGE=") for tok in (args.env or [])) or bool(system)
@@ -3028,6 +3048,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="validate a writable persistent ATA device-0 system disk")
     pf.add_argument("--import-source", metavar="DISK",
                     help="inspect a readable ATA system disk for copying, never for attachment")
+    pf.add_argument("--disc-insert", action="store_true",
+                    help="validate --optical for insertion into an installed Mac whose --system "
+                         "disk its own launch already admitted; skips only the stale-driver "
+                         "judgement of that disk (preflight only)")
     pf.add_argument("--exchange", metavar="DISK",
                     help="validate a formatted writable ATA/APM HFS exchange disk for device 1")
     pf.add_argument("--env", action="append", metavar="K=V",
@@ -3178,6 +3202,12 @@ def main(argv: list[str] | None = None) -> int:
             token.split("=", 1)[0] == "--import-source"
             for token in unknown + list(getattr(args, "passthrough", None) or [])):
         ap.error("--import-source is preflight-only; it cannot attach a disk")
+    # --disc-insert skips a launch-time driver judgement, so it must never reach a launch
+    # (forwarded to ss-slot-boot.sh it would be meaningless at best).
+    if args.cmd != "preflight" and any(
+            token.split("=", 1)[0] == "--disc-insert"
+            for token in unknown + list(getattr(args, "passthrough", None) or [])):
+        ap.error("--disc-insert is preflight-only")
     if unknown:
         if args.cmd in ("boot", "reap"):
             args.passthrough = _forward_in_argv_order(

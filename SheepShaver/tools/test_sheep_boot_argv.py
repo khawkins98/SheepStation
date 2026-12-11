@@ -648,6 +648,66 @@ class BootArgvCase(unittest.TestCase):
         self.assertNotIn(sheep_cli.STALE_DRIVER_MARKER, err.getvalue())
         self.assertEqual(check.call_count, 1, err.getvalue())
 
+    def test_hle_exemption_reads_the_effective_env(self):
+        # P2: --env overlays the profile; only a profile may exempt itself.
+        from sheeplib import profiles as sheep_profiles
+        classic = sheep_profiles.resolve_profile("newclassic-product-v0228")
+        native = sheep_profiles.resolve_profile("newworld-native-product-v0228")
+        loads = sheep_cli.profile_loads_disk_ata_driver
+        self.assertFalse(loads(classic, None))
+        self.assertTrue(loads(classic, ["NS_II_BOOT_DISK_HLE=0"]))
+        self.assertFalse(loads(classic, ["NS_II_BOOT_DISK_HLE=0", "NS_II_BOOT_DISK_HLE=1"]))
+        self.assertTrue(loads(native, ["NS_II_BOOT_DISK_HLE=1"]))
+
+    def test_build_boot_command_judges_the_driver_by_profile(self):
+        # P1: the builder does not rely on its caller having validated.
+        from sheeplib import profiles as sheep_profiles
+        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        system = self.root / "system.dsk"
+        system.write_bytes(payload)
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash})), redirect_stdout(StringIO()):
+            with self.assertRaises(sheep_cli.StaleDriverRefusal):
+                self.build(ResolvedProfile(name="newworld-native-product"), {},
+                           Args(profile="newworld-native-product", system=str(system)))
+            classic = sheep_profiles.resolve_profile("newclassic-product-v0228")
+            cmd, _, _ = self.build(classic, {}, Args(profile=classic.name, system=str(system)))
+        self.assertIn(f"NS_M18_ATA_IMAGE={system.resolve()}", cmd)
+
+    def test_disc_insert_preflight_does_not_rejudge_the_admitted_system_disk(self):
+        # B2: Insert Disc into an installed Mac must not refuse on device 0's driver.
+        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        system = self.root / "system.dsk"
+        system.write_bytes(payload)
+        optical = self.root / "data.iso"
+        optical.write_bytes(atapi_image(bare_hfs(name="Data CD")))
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({old_hash}))
+        for disc_insert, refused in ((True, False), (False, True)):
+            with self.subTest(disc_insert=disc_insert):
+                args = Args(profile="newworld-native-product-v0228", system=str(system),
+                            optical=str(optical))
+                args.disc_insert = disc_insert
+                err = StringIO()
+                with known, mock.patch.object(sheep_cli, "preflight_boot",
+                                              return_value=None) as check, \
+                        redirect_stderr(err), redirect_stdout(StringIO()):
+                    sheep_cli.cmd_preflight(args)
+                self.assertEqual(sheep_cli.STALE_DRIVER_MARKER in err.getvalue(), refused)
+                self.assertEqual(check.call_count, 0 if refused else 1, err.getvalue())
+        # Bounded: never without a disc, never on boot.
+        args = Args(profile="newworld-native-product-v0228", system=str(system))
+        args.disc_insert = True
+        with redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()):
+            self.assertEqual(sheep_cli.cmd_preflight(args), 2)
+        self.assertIn("--disc-insert requires", err.getvalue())
+        for tail in (["--disc-insert"], ["--", "--disc-insert"]):
+            with self.subTest(tail=tail), mock.patch.object(sheep_cli, "cmd_boot") as boot, \
+                    redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                sheep_cli.main(["boot", "--profile", "newworld-native-product-v0228",
+                                "--system", str(system), *tail])
+            boot.assert_not_called()
+
     def test_stale_exchange_disk_refuses_boot_before_launch(self):
         # N7: drive cmd_boot itself, not only the shared validator.
         payload, old_hash = stale_driver_disk()
