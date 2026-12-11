@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -158,7 +159,8 @@ def build_workload_media(
         if boot.name == DEFAULT_BOOT_922.name and legacy.is_file():
             # #70 stage 3: a host with only the pre-migration file needs the copy-only refresh.
             hint = (f" (asset disk-boot-922-bench; make it from the stale original with "
-                    f"`sheep media refresh-driver {legacy} -o {boot}`, or set "
+                    f"`sheep media refresh-driver {shlex.quote(str(legacy))} "
+                    f"-o {shlex.quote(str(boot))}`, or set "
                     f"NS_E2E_NEWWORLD_BOOT)")
         raise RuntimeError(f"NewWorld 9.2.2 boot disk is absent: {boot}{hint}")
     # The graft below copies the source's driver verbatim, so a stale one would reach the guest.

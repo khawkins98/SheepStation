@@ -1304,10 +1304,9 @@ def publish_boot_rom_command(args, cmd, child_env):
         raise ValueError("standalone ROM provenance exceeds its 16 KiB launch-token bound")
     # Replace only our structured token, never regenerate media or change caller args.
     key = ROM_KEYS[binding["asset"]]
-    indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
-               and cmd[index].startswith("NS_SHEEP_BOOT_ROM_BINDING_B64=")]
-    rom_indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
-                   and any(cmd[index].startswith(candidate + "=") for candidate in ROM_KEYS.values())]
+    indices = setenv_indices(cmd, lambda token: token.startswith("NS_SHEEP_BOOT_ROM_BINDING_B64="))
+    rom_indices = setenv_indices(cmd, lambda token: any(
+        token.startswith(candidate + "=") for candidate in ROM_KEYS.values()))
     if len(indices) > 1 or len(rom_indices) > 1:
         raise ValueError("duplicate standalone ROM/provenance declaration; not launching")
     if any(cmd[index] != key + "=" + binding["path"] for index in rom_indices):
@@ -1757,6 +1756,24 @@ def refuse_multi_assignment_env(env_tokens: list[str] | None) -> bool:
     return False
 
 
+def setenv_indices(tokens, predicate) -> list[int]:
+    """Indices of the values of `--setenv KEY=VALUE` pairs in `tokens` matching `predicate`.
+
+    The one scanner for forwarded `--setenv` pairs (ss-slot-boot.sh's flag, reached via the
+    `sheep boot ... -- --setenv ...` passthrough), used both for the ROM-binding replacement
+    and for reading launch variables the app passes that way.
+    """
+    return [index for index in range(1, len(tokens))
+            if tokens[index - 1] == "--setenv" and predicate(tokens[index])]
+
+
+def setenv_override(tokens, name: str) -> str | None:
+    """The last forwarded `--setenv NAME=value` value, if any (later wins, as in the slot)."""
+    prefix = f"{name}="
+    found = setenv_indices(tokens or [], lambda token: token.startswith(prefix))
+    return tokens[found[-1]][len(prefix):] if found else None
+
+
 def env_override(env_tokens: list[str] | None, name: str) -> str | None:
     """Return the last explicit ``--env NAME=value`` override, if any."""
     prefix = f"{name}="
@@ -1777,7 +1794,8 @@ def effective_env_value(profile: profiles_mod.ResolvedProfile,
 
 
 def validate_manual_ata_override(
-        env_tokens: list[str] | None, prof=None) -> media_mod.MediaInfo | None:
+        env_tokens: list[str] | None, prof=None,
+        passthrough: list[str] | None = None) -> media_mod.MediaInfo | None:
     """Reject media whose on-disk driver class cannot run on the ATA transport.
 
     ``--media`` is the normal compatibility adapter and deliberately accepts bare HFS
@@ -1826,9 +1844,13 @@ def validate_manual_ata_override(
         # already loaded this disk's driver, so the on-disk copy is not what runs, and the
         # app deliberately skips its launch-time driver migration on restore (main.rs
         # `restoring_snapshot`) so the disk matches the snapshot. Refusing there would turn
-        # a restorable Mac into an unexplained spawn failure. The exemption is bounded to
-        # the stale refusal: it still warns, and a cold boot of the same disk still refuses.
-        restoring = bool(env_override(env_tokens, "NS_RESTORE_SNAPSHOT"))
+        # a restorable Mac into an unexplained spawn failure. The app passes the variable as
+        # a forwarded `--setenv` pair, so both that and `--env` count. Bounds: the value must
+        # be non-empty and name an existing path (a typo or deleted bundle is a cold boot,
+        # still refused); the exemption covers only the stale refusal, which still warns.
+        requested = (setenv_override(passthrough, "NS_RESTORE_SNAPSHOT")
+                     or env_override(env_tokens, "NS_RESTORE_SNAPSHOT"))
+        restoring = bool(requested) and Path(requested).expanduser().exists()
         if driver_state == "stale":
             if os.environ.get(ALLOW_STALE_ENV) != "1" and not restoring:
                 raise StaleDriverRefusal("manual-ata", info.path)
@@ -1837,7 +1859,8 @@ def validate_manual_ata_override(
                 f"{_ROLE_NOUN['manual-ata']} carries a stale SheepStation-generated ATA "
                 f"driver: {info.path}\n  {_STALE_MEASURED}.\n"
                 "  Attached anyway because "
-                + ("this launch restores a snapshot (its driver is already in the restored RAM)"
+                + ("this launch is a requested snapshot restore (its driver is already in the "
+                   "restored RAM)"
                    if restoring else f"{ALLOW_STALE_ENV}=1")
                 + ". Refresh a copy (the original "
                 "is left untouched):\n"
@@ -2028,7 +2051,7 @@ def cmd_boot(args: argparse.Namespace) -> int:
         print("sheep: --media and --system are mutually exclusive", file=sys.stderr)
         return 2
     try:
-        validate_manual_ata_override(args.env, prof)
+        validate_manual_ata_override(args.env, prof, getattr(args, "passthrough", None))
     except StaleDriverRefusal as exc:
         report_storage_refusal(exc)
         return 2
