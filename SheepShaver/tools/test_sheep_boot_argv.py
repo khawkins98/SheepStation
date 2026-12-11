@@ -14,7 +14,9 @@ Offline: builds the argv only, never launches anything.
 Run: python3 -m unittest test_sheep_boot_argv  (from SheepShaver/tools/)
 """
 
+import argparse
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -29,7 +31,8 @@ import apm
 import ata_driver
 from sheeplib import preflight
 from sheeplib.profiles import ResolvedProfile
-from test_sheep_media import atapi_image, bare_hfs, bare_hfs_data, data_volume_image
+from test_sheep_media import (atapi_image, bare_hfs, bare_hfs_data, data_volume_image,
+                              stale_driver_disk)
 from test_sheep_runs import hermetic_path
 
 TOOLS = Path(__file__).resolve().parent
@@ -545,6 +548,94 @@ class BootArgvCase(unittest.TestCase):
             with self.subTest(candidate=candidate.name), self.assertRaisesRegex(
                     ValueError, "exchange disk"):
                 sheep_cli.exchange_path(str(candidate))
+
+    def test_exchange_disk_with_stale_generated_driver_is_refused_with_recovery(self):
+        # #58: this disk used to attach, boot, and silently never mount in the guest.
+        payload, old_hash = stale_driver_disk()
+        exchange = self.root / "old exchange.dsk"
+        exchange.write_bytes(payload)
+        known = mock.patch.object(
+            sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256", frozenset({old_hash}))
+        with known:
+            with self.assertRaises(ValueError) as refused:
+                sheep_cli.exchange_path(str(exchange))
+        message = str(refused.exception)
+        self.assertIn("stale", message)
+        recovery = sheep_cli.stale_driver_recovery_command(exchange.resolve())
+        self.assertIn(recovery, message)
+        self.assertEqual(
+            recovery,
+            f"sheep media refresh-driver '{exchange.resolve()}' "
+            f"-o '{exchange.resolve().with_name('old exchange-refreshed.dsk')}'")
+        self.assertEqual(exchange.read_bytes(), payload, "refusal must not rewrite the original")
+
+        # Following the printed recovery yields a copy --exchange accepts, original intact.
+        refreshed = exchange.resolve().with_name("old exchange-refreshed.dsk")
+        with known:
+            args = argparse.Namespace(
+                image=str(exchange), output=str(refreshed), force=False,
+                if_needed=False, json=True)
+            with redirect_stdout(StringIO()):
+                self.assertEqual(sheep_cli.cmd_media_refresh_driver(args), 0)
+            resolved, _info = sheep_cli.exchange_path(str(refreshed))
+        self.assertEqual(resolved, refreshed)
+        self.assertEqual(exchange.read_bytes(), payload)
+
+    def test_exchange_disk_with_unmanaged_driver_still_attaches(self):
+        # Unknown identities are not ours to judge: the #58 check must not widen to them.
+        payload, _old_hash = stale_driver_disk()
+        exchange = self.root / "unknown-driver-exchange.dsk"
+        exchange.write_bytes(payload)
+        resolved, info = sheep_cli.exchange_path(str(exchange))
+        self.assertEqual(resolved, exchange.resolve())
+        self.assertTrue(info.exchange_ready)
+
+    def test_stale_exchange_disk_fails_preflight_before_launch(self):
+        payload, old_hash = stale_driver_disk()
+        system = self.root / "system.dsk"
+        system.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
+        exchange = self.root / "exchange.dsk"
+        exchange.write_bytes(payload)
+        err = StringIO()
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash})), \
+                mock.patch.object(sheep_cli, "preflight_boot") as check, \
+                redirect_stderr(err), redirect_stdout(StringIO()):
+            rc = sheep_cli.cmd_preflight(Args(
+                profile="newworld-native-product-v0228", system=str(system),
+                exchange=str(exchange)))
+        self.assertEqual(rc, 2)
+        check.assert_not_called()
+        self.assertIn("sheep media refresh-driver", err.getvalue())
+
+    def test_media_inspect_reports_driver_state(self):
+        payload, old_hash = stale_driver_disk()
+        stale = self.root / "stale.dsk"
+        stale.write_bytes(payload)
+        current = self.root / "current.dsk"
+        current.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="Current"), ata_driver.driver_image(), writable=True))
+        bare = self.root / "bare.hfs"
+        bare.write_bytes(bare_hfs())
+        def inspect(path, as_json):
+            out = StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    sheep_cli.cmd_media_inspect(argparse.Namespace(image=str(path), json=as_json)), 0)
+            return out.getvalue()
+
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash})):
+            facts = json.loads(inspect(stale, True))
+            text = inspect(stale, False)
+            self.assertEqual(json.loads(inspect(current, True))["driver_state"], "current")
+        self.assertEqual(facts["driver_state"], "stale")
+        self.assertIn("STALE", text)
+        self.assertIn(sheep_cli.stale_driver_recovery_command(stale.resolve()), text)
+        self.assertEqual(json.loads(inspect(stale, True))["driver_state"], "unmanaged")
+        self.assertIsNone(json.loads(inspect(bare, True))["driver_state"])
+        self.assertEqual(stale.read_bytes(), payload)
 
     def test_hfsplus_ata_exchange_disk_attaches_to_exchange_but_is_rejected_by_boot_paths(self):
         hfsplus_body = bytearray(16 * apm.BS)

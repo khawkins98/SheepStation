@@ -366,6 +366,22 @@ def generated_driver_refresh_status(
     return source_hash, target_hash, True
 
 
+def generated_driver_state(source: str | os.PathLike[str]) -> str:
+    """Classify the ATA driver as ``current``, ``stale`` or ``unmanaged``. Read-only.
+
+    ``stale`` means exactly what ``refresh-driver --if-needed`` would rewrite: a known
+    historical NewSheep clean-room payload (#58: such a disk attaches as an exchange disk
+    but the guest never mounts it). ``unmanaged`` covers proprietary, locally modified,
+    unknown-identity and missing drivers; those are not ours to judge, so callers must
+    treat them exactly as they did before this check existed.
+    """
+    try:
+        _source_hash, _target_hash, changed = generated_driver_refresh_status(source)
+    except DriverNotManaged:
+        return "unmanaged"
+    return "stale" if changed else "current"
+
+
 def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
     """Create the staged media, using APFS copy-on-write when the host supports it."""
     if output.exists():
