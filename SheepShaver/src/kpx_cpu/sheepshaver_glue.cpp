@@ -24830,9 +24830,13 @@ extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t
 	if (g_ns_legacy_inforecord_not_applicable) flags |= (1u << 8);
 	if (g_ns_processor_info_not_applicable) flags |= (1u << 9);
 	if (g_ns_lowmem_zero_latched) flags |= (1u << 10);
+#if defined(__APPLE__)
 	if (ns_m18_legacy_inforecord_aliased) flags |= (1u << 11);
+#endif
 	if (g_ns_processor_info_published) flags |= (1u << 12);
+#if defined(__APPLE__)
 	if (ns_m18_sysinfo_published) flags |= (1u << 13);
+#endif
 	if (g_ns_context_alias_topup_done) flags |= (1u << 14);
 	if (g_ns_forge_topup_done) flags |= (1u << 15);
 	{
@@ -24921,9 +24925,13 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 	g_ns_legacy_inforecord_not_applicable = (flags & (1u << 8)) != 0;
 	g_ns_processor_info_not_applicable = (flags & (1u << 9)) != 0;
 	g_ns_lowmem_zero_latched = (flags & (1u << 10)) != 0;
+#if defined(__APPLE__)
 	ns_m18_legacy_inforecord_aliased = (flags & (1u << 11)) != 0;
+#endif
 	g_ns_processor_info_published = (flags & (1u << 12)) != 0;
+#if defined(__APPLE__)
 	ns_m18_sysinfo_published = (flags & (1u << 13)) != 0;
+#endif
 	g_ns_context_alias_topup_done = (flags & (1u << 14)) != 0;
 	g_ns_forge_topup_done = (flags & (1u << 15)) != 0;
 	{

@@ -92,6 +92,8 @@ void hibernate_init_entry(void)
                                (ProcInfoType)kCStackBased,
                                kPowerPCISA);
     if (upp == NULL) {
+        CloseConnection(&conn);
+        DisposePtr(pef);
         return;
     }
     ((PatchMainFn)(void *)upp)();
