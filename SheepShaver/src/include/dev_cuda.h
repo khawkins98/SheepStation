@@ -218,6 +218,9 @@ typedef int (*CudaADBHandler)(void *opaque, uint8_t cmd,
 // NULL leaves the historical acknowledge + telemetry behavior intact.
 typedef void (*CudaSystemControlHandler)(void *opaque, uint8_t command);
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct CudaDevice {
 	// --- handshake state ---
 	uint8_t  sr;             // shift-register byte in flight (the VIA forwards SR
@@ -418,6 +421,9 @@ struct CudaDevice {
 	uint64_t rx_attn_superseded;      // ...guest started the packet first (edge latched)
 	uint64_t rx_attn_timeouts;        // ...raised by the backstop (tail read never came)
 	uint64_t test_tail_polls;         // NS_CUDA_TEST_TAIL_POST forced polls (test knob)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // #2959 backstop: busy autopoll ticks (~11 ms each) a deferred announcement waits

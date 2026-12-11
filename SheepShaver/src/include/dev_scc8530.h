@@ -20,6 +20,9 @@
 
 #define SCC_RX_QUEUE_MAX 16
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct SCC8530 {
 	uint32_t base;
 	uint8_t  wr[2][16];     // stored write registers per channel
@@ -67,6 +70,9 @@ struct SCC8530 {
 	uint64_t irq_raises[2]; // telemetry: assert edges per channel
 	uint64_t irq_lowers[2]; // telemetry: deassert edges per channel
 	// (append any future fields HERE, last)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void SCCReset(SCC8530 *s, uint32_t base);

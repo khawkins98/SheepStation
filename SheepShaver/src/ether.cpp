@@ -35,6 +35,7 @@
 #include "openfirmware_ci.h"
 #include "pseudo_kernel.h"
 #include "thunks.h"
+#include "device_state_codec.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -1850,3 +1851,144 @@ EthernetPacket::~EthernetPacket()
 #else
 void EtherResetCachedAllocation() { }
 #endif
+
+extern bool EtherSaveSnapshotState(uint8 *buf, size_t cap, size_t *out_len)
+{
+	DeviceStateWriter w;
+	const uint32 dlpi_guest = dlpi_stream_list
+	    ? Host2MacAddr((uint8 *)(DLPIStream *)dlpi_stream_list)
+	    : 0u;
+#ifdef USE_ETHER_FULL_DRIVER
+	const uint32 dispatch_tv = ether_dispatch_packet_tvect;
+#else
+	const uint32 dispatch_tv = 0u;
+#endif
+#if SIZEOF_VOID_P != 4 || REAL_ADDRESSING == 0
+	const uint32 cached_pkt = ether_packet;
+#else
+	const uint32 cached_pkt = 0u;
+#endif
+	if (!w.WriteU32(1u) ||
+	    !w.WriteBool(ether_driver_opened) ||
+	    !w.WriteBytes(hardware_address, 6u) ||
+	    !w.WriteU32(dlpi_guest) ||
+	    !w.WriteU32(cached_pkt) ||
+	    !w.WriteU32(allocb_tvect) ||
+	    !w.WriteU32(freemsg_tvect) ||
+	    !w.WriteU32(copyb_tvect) ||
+	    !w.WriteU32(dupmsg_tvect) ||
+	    !w.WriteU32(getq_tvect) ||
+	    !w.WriteU32(putq_tvect) ||
+	    !w.WriteU32(putnext_tvect) ||
+	    !w.WriteU32(putnextctl1_tvect) ||
+	    !w.WriteU32(canputnext_tvect) ||
+	    !w.WriteU32(qreply_tvect) ||
+	    !w.WriteU32(flushq_tvect) ||
+	    !w.WriteU32(msgdsize_tvect) ||
+	    !w.WriteU32(otenterint_tvect) ||
+	    !w.WriteU32(otleaveint_tvect) ||
+	    !w.WriteU32(mi_open_comm_tvect) ||
+	    !w.WriteU32(mi_close_comm_tvect) ||
+	    !w.WriteU32(mi_next_ptr_tvect) ||
+	    !w.WriteU32(dispatch_tv) ||
+	    !w.WriteI32(num_wput) ||
+	    !w.WriteI32(num_error_acks) ||
+	    !w.WriteI32(num_tx_packets) ||
+	    !w.WriteI32(num_tx_raw_packets) ||
+	    !w.WriteI32(num_tx_normal_packets) ||
+	    !w.WriteI32(num_tx_buffer_full) ||
+	    !w.WriteI32(num_rx_packets) ||
+	    !w.WriteI32(num_ether_irq) ||
+	    !w.WriteI32(num_unitdata_ind) ||
+	    !w.WriteI32(num_rx_fastpath) ||
+	    !w.WriteI32(num_rx_no_mem) ||
+	    !w.WriteI32(num_rx_dropped) ||
+	    !w.WriteI32(num_rx_stream_not_ready) ||
+	    !w.WriteI32(num_rx_no_unitdata_mem)) {
+		return false;
+	}
+	const std::vector<uint8_t> &bytes = w.Data();
+	if (bytes.size() > cap)
+		return false;
+	if (!bytes.empty() && buf)
+		memcpy(buf, bytes.data(), bytes.size());
+	if (out_len)
+		*out_len = bytes.size();
+	return true;
+}
+
+extern bool EtherLoadSnapshotState(const uint8 *buf, size_t len, const uint8 *mac_override)
+{
+	if (!buf && len > 0)
+		return false;
+	DeviceStateReader r(buf, len);
+	uint32 ver = 0;
+	bool opened_v = false;
+	uint8 hw[6] = {};
+	uint32 dlpi_guest = 0, cached_pkt = 0;
+	uint32 tv[18] = {};
+	int32 st[14] = {};
+	if (!r.ReadU32(&ver) || ver != 1u ||
+	    !r.ReadBool(&opened_v) ||
+	    !r.ReadBytes(hw, 6u) ||
+	    !r.ReadU32(&dlpi_guest) ||
+	    !r.ReadU32(&cached_pkt)) {
+		return false;
+	}
+	for (size_t i = 0; i < 18u; ++i) {
+		if (!r.ReadU32(&tv[i]))
+			return false;
+	}
+	for (size_t i = 0; i < 14u; ++i) {
+		if (!r.ReadI32(&st[i]))
+			return false;
+	}
+	if (!r.ExpectEOF())
+		return false;
+
+	ether_driver_opened = opened_v;
+	if (mac_override)
+		memcpy(hardware_address, mac_override, 6u);
+	else
+		memcpy(hardware_address, hw, 6u);
+	dlpi_stream_list = dlpi_guest ? (DLPIStream *)Mac2HostAddr(dlpi_guest) : NULL;
+#if SIZEOF_VOID_P != 4 || REAL_ADDRESSING == 0
+	ether_packet = cached_pkt;
+	n_ether_packets = 0;
+#endif
+	allocb_tvect = tv[0];
+	freemsg_tvect = tv[1];
+	copyb_tvect = tv[2];
+	dupmsg_tvect = tv[3];
+	getq_tvect = tv[4];
+	putq_tvect = tv[5];
+	putnext_tvect = tv[6];
+	putnextctl1_tvect = tv[7];
+	canputnext_tvect = tv[8];
+	qreply_tvect = tv[9];
+	flushq_tvect = tv[10];
+	msgdsize_tvect = tv[11];
+	otenterint_tvect = tv[12];
+	otleaveint_tvect = tv[13];
+	mi_open_comm_tvect = tv[14];
+	mi_close_comm_tvect = tv[15];
+	mi_next_ptr_tvect = tv[16];
+#ifdef USE_ETHER_FULL_DRIVER
+	ether_dispatch_packet_tvect = tv[17];
+#endif
+	num_wput = st[0];
+	num_error_acks = st[1];
+	num_tx_packets = st[2];
+	num_tx_raw_packets = st[3];
+	num_tx_normal_packets = st[4];
+	num_tx_buffer_full = st[5];
+	num_rx_packets = st[6];
+	num_ether_irq = st[7];
+	num_unitdata_ind = st[8];
+	num_rx_fastpath = st[9];
+	num_rx_no_mem = st[10];
+	num_rx_dropped = st[11];
+	num_rx_stream_not_ready = st[12];
+	num_rx_no_unitdata_mem = st[13];
+	return true;
+}

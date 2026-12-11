@@ -1,0 +1,762 @@
+/*
+ * test_vm_snapshot.cpp - Portable unit tests for versioned VM snapshot bundle
+ *                        format, TLV state container, disk binding, atomic
+ *                        publication, canonical round-trip equality, and APFS
+ *                        clone/copy helpers.
+ */
+
+#include "vm_snapshot.h"
+
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+int g_passed = 0;
+
+#define CHECK(cond)                                                               \
+	do {                                                                          \
+		if (!(cond)) {                                                            \
+			std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+			std::exit(1);                                                         \
+		}                                                                         \
+	} while (0)
+
+void RemoveTree(const std::string &path)
+{
+	struct stat st;
+	if (::lstat(path.c_str(), &st) != 0)
+		return;
+	if (!S_ISDIR(st.st_mode)) {
+		::chmod(path.c_str(), 0644);
+		::unlink(path.c_str());
+		return;
+	}
+	DIR *d = ::opendir(path.c_str());
+	if (d) {
+		struct dirent *ent = nullptr;
+		while ((ent = ::readdir(d)) != nullptr) {
+			if (std::strcmp(ent->d_name, ".") == 0 ||
+			    std::strcmp(ent->d_name, "..") == 0)
+				continue;
+			RemoveTree(path + "/" + ent->d_name);
+		}
+		::closedir(d);
+	}
+	::rmdir(path.c_str());
+}
+
+struct TempDirGuard {
+	std::string path;
+	TempDirGuard()
+	{
+		char tmpl[] = "/tmp/ss-vm-snapshot-test-XXXXXX";
+		char *res = ::mkdtemp(tmpl);
+		CHECK(res != nullptr);
+		path = res;
+	}
+	~TempDirGuard() { RemoveTree(path); }
+};
+
+void WriteBytesFile(const std::string &path, const std::vector<uint8_t> &data)
+{
+	int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	CHECK(fd >= 0);
+	size_t off = 0;
+	while (off < data.size()) {
+		ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+		CHECK(n > 0);
+		off += static_cast<size_t>(n);
+	}
+	CHECK(::close(fd) == 0);
+}
+
+void FlipSingleByteInFile(const std::string &path, size_t offset)
+{
+	int fd = ::open(path.c_str(), O_RDWR);
+	CHECK(fd >= 0);
+	uint8_t b = 0;
+	CHECK(::pread(fd, &b, 1, static_cast<off_t>(offset)) == 1);
+	b ^= 0x01u;
+	CHECK(::pwrite(fd, &b, 1, static_cast<off_t>(offset)) == 1);
+	CHECK(::close(fd) == 0);
+}
+
+void TestSha256AndCrc32()
+{
+	using namespace vm_snapshot;
+
+	// Official FIPS 180-4 SHA-256 vectors.
+	CHECK(Sha256Hex("", 0) ==
+	      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+	CHECK(Sha256Hex("abc", 3) ==
+	      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+	// Multi-chunk streaming across 64-byte block boundaries.
+	const std::string msg =
+		"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+	Sha256 h;
+	for (size_t i = 0; i < msg.size(); i += 7) {
+		const size_t n = (i + 7 <= msg.size()) ? 7 : (msg.size() - i);
+		h.Update(msg.data() + i, n);
+	}
+	CHECK(h.FinalHex() ==
+	      "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+	// IEEE 802.3 CRC-32 standard check value.
+	CHECK(Crc32("123456789", 9) == 0xcbf43926u);
+
+	++g_passed;
+	std::printf("  PASS test_sha256_and_crc32\n");
+}
+
+void TestTlvRoundTripAndCorruption()
+{
+	using namespace vm_snapshot;
+
+	// Build two payloads using ByteWriter.
+	ByteWriter cpu_w;
+	cpu_w.WriteU32LE(0x50310040u); // PC
+	cpu_w.WriteU64LE(0x1122334455667788ULL);
+	cpu_w.WriteString("g4-7450");
+
+	ByteWriter dev_w;
+	dev_w.WriteU8(0x7fu);
+	dev_w.WriteU16LE(0xabcd);
+	dev_w.WriteU32LE(0xdeadbeefu);
+
+	// Order 1: CPU then DEVICES then CLOCKS.
+	StateTlvWriter w1;
+	std::string err;
+	CHECK(w1.AddSection(SectionId::kCpuPpc, 1u, cpu_w.Bytes(), &err));
+	CHECK(w1.AddSection(SectionId::kDevices, 2u, dev_w.Bytes(), &err));
+	CHECK(w1.AddSection(SectionId::kClocks, 1u, std::vector<uint8_t>{1, 2, 3, 4}, &err));
+	// Duplicate section ID must be refused.
+	CHECK(!w1.AddSection(SectionId::kCpuPpc, 1u, cpu_w.Bytes(), &err));
+	// schema_version == 0 must be refused.
+	CHECK(!w1.AddSection(SectionId::kMmuState, 0u, std::vector<uint8_t>{0}, &err));
+
+	std::vector<uint8_t> bytes1;
+	CHECK(w1.Finalize(&bytes1, &err));
+
+	// Order 2: reverse insertion order must produce byte-identical state.bin!
+	StateTlvWriter w2;
+	CHECK(w2.AddSection(SectionId::kDevices, 2u, dev_w.Bytes(), &err));
+	CHECK(w2.AddSection(SectionId::kClocks, 1u, std::vector<uint8_t>{1, 2, 3, 4}, &err));
+	CHECK(w2.AddSection(SectionId::kCpuPpc, 1u, cpu_w.Bytes(), &err));
+	std::vector<uint8_t> bytes2;
+	CHECK(w2.Finalize(&bytes2, &err));
+	CHECK(bytes1 == bytes2);
+
+	// Decode and verify exact payloads.
+	StateTlvReader r;
+	CHECK(r.Parse(bytes1, &err));
+	CHECK(r.Sections().size() == 3u);
+	const TlvSection *cpu_sec = r.FindSection(SectionId::kCpuPpc);
+	CHECK(cpu_sec != nullptr && cpu_sec->schema_version == 1u);
+	ByteReader cpu_r(cpu_sec->payload);
+	uint32_t pc = 0;
+	uint64_t reg = 0;
+	std::string model;
+	CHECK(cpu_r.ReadU32LE(&pc) && pc == 0x50310040u);
+	CHECK(cpu_r.ReadU64LE(&reg) && reg == 0x1122334455667788ULL);
+	CHECK(cpu_r.ReadString(&model) && model == "g4-7450");
+	CHECK(cpu_r.AtEnd());
+	uint8_t extra = 0;
+	CHECK(!cpu_r.ReadU8(&extra));
+
+	// Flip 1 bit in payload -> whole-file SHA-256 refuses.
+	std::vector<uint8_t> bad_sha = bytes1;
+	bad_sha[24 + 16] ^= 0x80u;
+	CHECK(!r.Parse(bad_sha, &err));
+	CHECK(err.find("SHA-256") != std::string::npos);
+
+	// Flip 1 bit in payload AND recompute whole-file SHA-256 trailer -> per-section CRC32 refuses!
+	std::vector<uint8_t> bad_crc = bytes1;
+	bad_crc[24 + 16] ^= 0x01u;
+	Sha256 h;
+	h.Update(bad_crc.data(), bad_crc.size() - 32u);
+	h.FinalRaw(bad_crc.data() + bad_crc.size() - 32u);
+	CHECK(!r.Parse(bad_crc, &err));
+	CHECK(err.find("CRC32") != std::string::npos);
+
+	// Corrupt magic -> refuses.
+	std::vector<uint8_t> bad_magic = bytes1;
+	bad_magic[0] = 'X';
+	CHECK(!r.Parse(bad_magic, &err));
+
+	// Truncated buffer -> refuses.
+	std::vector<uint8_t> truncated(bytes1.begin(), bytes1.begin() + 20);
+	CHECK(!r.Parse(truncated, &err));
+
+	++g_passed;
+	std::printf("  PASS test_tlv_roundtrip_and_corruption\n");
+}
+
+vm_snapshot::BundleWriteInput MakeSampleBundleInput(const std::string &disk_path,
+                                                    const std::string &disk_sha,
+                                                    uint64_t disk_size,
+                                                    std::vector<uint8_t> &ram,
+                                                    std::vector<uint8_t> &emu,
+                                                    std::vector<uint8_t> &nvram,
+                                                    std::vector<uint8_t> &vram)
+{
+	using namespace vm_snapshot;
+
+	ram.resize(4u * 16384u); // 64 KiB (4 pages)
+	for (size_t i = 0; i < ram.size(); ++i)
+		ram[i] = static_cast<uint8_t>((i * 131u + 17u) & 0xffu);
+
+	emu.resize(kEmuLowmemPayloadBytes);
+	for (size_t i = 0; i < emu.size(); ++i)
+		emu[i] = static_cast<uint8_t>((i * 73u + 5u) & 0xffu);
+
+	nvram.resize(kNvramBytes);
+	for (size_t i = 0; i < nvram.size(); ++i)
+		nvram[i] = static_cast<uint8_t>((i * 29u + 3u) & 0xffu);
+
+	vram.resize(16u * 1024u);
+	for (size_t i = 0; i < vram.size(); ++i)
+		vram[i] = static_cast<uint8_t>((i * 19u + 11u) & 0xffu);
+
+	BundleWriteInput in;
+	in.ram_data = ram.data();
+	in.ram_size = ram.size();
+	in.emu_lowmem_data = emu.data();
+	in.emu_lowmem_size = emu.size();
+	in.pad_emu_lowmem_to_page = true;
+	in.nvram_data = nvram.data();
+	in.nvram_size = nvram.size();
+	in.vram_data = vram.data();
+	in.vram_size = vram.size();
+
+	SnapshotManifest &m = in.manifest_template;
+	m.build_id = "git-481929fa-test";
+	m.profile = "newworld-native-product-v0228";
+	m.rom_digest_sha256 =
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+	m.rom_version = "v02.28";
+	m.machine_form_factor = "desktop";
+	m.ram_page_size = 16384u;
+	m.ram_offset = 0u;
+
+	m.ram_layout.vram.width = 1024u;
+	m.ram_layout.vram.height = 768u;
+	m.ram_layout.vram.depth = 32u;
+	m.ram_layout.vram.bytes_per_row = 4096u;
+
+	DiskDescriptor hd;
+	hd.role = "hd0";
+	hd.path = disk_path;
+	hd.size_bytes = disk_size;
+	hd.sha256 = disk_sha;
+	hd.read_only = false;
+	hd.mounted = true;
+	m.disks.push_back(hd);
+
+	m.clock_policy.mode = ClockPolicyMode::kFrozen;
+	m.clock_policy.ticks_16a = 0x00012345u;
+	m.clock_policy.mac_time_20c = 0xbc123456u;
+	m.clock_policy.tb_raw = 0x0000112233445566ULL;
+
+	m.network.mac_address = {{0x02u, 0x53u, 0x53u, 0x10u, 0x20u, 0x30u}};
+	m.network.mode = "vde";
+
+	in.state_sections.push_back(TlvSection(SectionId::kCpuPpc, 1u, {0x01, 0x02, 0x03, 0x04}));
+	in.state_sections.push_back(TlvSection(SectionId::kMmuState, 1u, {0xaa, 0xbb}));
+	in.state_sections.push_back(TlvSection(SectionId::kNkPk, 1u, {0x10, 0x20, 0x30}));
+	in.state_sections.push_back(TlvSection(SectionId::kClocks, 1u, {0xde, 0xad}));
+	in.state_sections.push_back(TlvSection(SectionId::kDevices, 1u, {0xbe, 0xef}));
+	in.state_sections.push_back(TlvSection(SectionId::kHleDrivers, 1u, {0xca, 0xfe}));
+	in.state_sections.push_back(TlvSection(SectionId::kStorageMeta, 1u, {0x42}));
+
+	return in;
+}
+
+void TestBundleCompatAndRefusals()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	// Create a real backing disk image on disk.
+	const std::string disk_path = tmp.path + "/os922.dsk";
+	std::vector<uint8_t> disk_bytes(32768u, 0x5au);
+	disk_bytes[1234] = 0x99u;
+	WriteBytesFile(disk_path, disk_bytes);
+
+	std::string disk_sha, err;
+	uint64_t disk_size = 0;
+	CHECK(Sha256File(disk_path, &disk_sha, &disk_size, &err));
+	CHECK(disk_size == disk_bytes.size());
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(disk_path, disk_sha, disk_size,
+	                                            ram, emu, nvram, vram);
+
+	const std::string bundle_dir = tmp.path + "/golden-bundle";
+	SnapshotManifest written;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+
+	// Verify bundle integrity and manifest reload.
+	SnapshotManifest loaded;
+	std::vector<TlvSection> sections;
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, &loaded, &sections, &err));
+	CHECK(sections.size() == 7u);
+	CHECK(loaded.snapshot_digest == written.snapshot_digest);
+	CHECK(loaded.ram_layout.emu_lowmem.size_bytes == 16384u);
+	CHECK(loaded.ram_layout.emu_lowmem.payload_bytes == kEmuLowmemPayloadBytes);
+
+	// Exact runtime compat check (letting VmSnapshotVerifyCompat hash disk_path directly).
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.host_page_size = 16384u;
+	DiskDescriptor rt_disk;
+	rt_disk.role = "hd0";
+	rt_disk.path = disk_path; // sha256 left empty -> hashed on disk!
+	rt_disk.size_bytes = disk_size;
+	rt_disk.read_only = false;
+	rt_disk.mounted = true;
+	rt.disks.push_back(rt_disk);
+
+	CHECK(VmSnapshotVerifyCompat(loaded, rt, &err));
+
+	// 1) Build ID mismatch refused.
+	{
+		RuntimeCompatExpectation bad = rt;
+		bad.build_id = "git-different";
+		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		CHECK(err.find("build_id") != std::string::npos);
+	}
+	// 2) ROM digest mismatch refused.
+	{
+		RuntimeCompatExpectation bad = rt;
+		bad.rom_digest_sha256[0] = 'f';
+		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		CHECK(err.find("rom_digest_sha256") != std::string::npos);
+	}
+	// 3) Profile mismatch refused.
+	{
+		RuntimeCompatExpectation bad = rt;
+		bad.profile = "oldworld-86";
+		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		CHECK(err.find("profile") != std::string::npos);
+	}
+	// 4) Machine form factor mismatch refused.
+	{
+		RuntimeCompatExpectation bad = rt;
+		bad.machine_form_factor = "laptop";
+		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		CHECK(err.find("machine_form_factor") != std::string::npos);
+	}
+	// 5) RAM size mismatch refused.
+	{
+		RuntimeCompatExpectation bad = rt;
+		bad.ram_size_bytes = written.ram_size_bytes * 2u;
+		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		CHECK(err.find("ram_size_bytes") != std::string::npos);
+	}
+	// 6) Same-size modified disk MUST be refused!
+	FlipSingleByteInFile(disk_path, 4096u);
+	CHECK(!VmSnapshotVerifyCompat(loaded, rt, &err));
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	// 7) Corrupting 1 byte in ram.bin -> integrity check refuses.
+	FlipSingleByteInFile(bundle_dir + "/ram.bin", 100u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+	CHECK(err.find("ram.bin") != std::string::npos);
+	FlipSingleByteInFile(bundle_dir + "/ram.bin", 100u); // restore
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+
+	// 8) Corrupting 1 byte in state.bin -> integrity check refuses.
+	FlipSingleByteInFile(bundle_dir + "/state.bin", 30u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+
+	++g_passed;
+	std::printf("  PASS test_bundle_compat_and_refusals\n");
+}
+
+void TestCanonicalSaveRestoreSaveEquality()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string disk_a = tmp.path + "/template-hd0.dsk";
+	const std::string disk_b = tmp.path + "/instance-hd0.dsk";
+	std::vector<uint8_t> disk_bytes(16384u, 0x33u);
+	WriteBytesFile(disk_a, disk_bytes);
+	WriteBytesFile(disk_b, disk_bytes);
+
+	std::string disk_sha, err;
+	uint64_t disk_size = 0;
+	CHECK(Sha256File(disk_a, &disk_sha, &disk_size, &err));
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in_a = MakeSampleBundleInput(disk_a, disk_sha, disk_size,
+	                                              ram, emu, nvram, vram);
+	in_a.manifest_template.snapshot_uuid = "11111111-1111-4111-8111-111111111111";
+	in_a.manifest_template.created_unix_ms = 1700000000001ULL;
+
+	const std::string dir_a = tmp.path + "/snap-a";
+	SnapshotManifest ma;
+	CHECK(VmSnapshotWriteBundle(dir_a, in_a, &ma, &err));
+
+	// Simulate restore -> re-save into snap-b with different envelope metadata,
+	// reversed TLV insertion order, and cloned disk path.
+	SnapshotManifest restored_m;
+	std::vector<TlvSection> restored_sections;
+	CHECK(VmSnapshotVerifyBundleIntegrity(dir_a, &restored_m, &restored_sections, &err));
+
+	BundleWriteInput in_b = MakeSampleBundleInput(disk_b, disk_sha, disk_size,
+	                                              ram, emu, nvram, vram);
+	in_b.manifest_template.snapshot_uuid = "22222222-2222-4222-8222-222222222222";
+	in_b.manifest_template.created_unix_ms = 1799999999999ULL;
+	in_b.state_sections.assign(restored_sections.rbegin(), restored_sections.rend());
+
+	const std::string dir_b = tmp.path + "/snap-b";
+	SnapshotManifest mb;
+	CHECK(VmSnapshotWriteBundle(dir_b, in_b, &mb, &err));
+
+	// Envelope differs, canonical digest & payload files match!
+	CHECK(ma.snapshot_uuid != mb.snapshot_uuid);
+	CHECK(ma.created_unix_ms != mb.created_unix_ms);
+	CHECK(ma.snapshot_digest == mb.snapshot_digest);
+	CHECK(VmSnapshotBundlesCanonicallyEqual(dir_a, dir_b, &err));
+
+	// Cloned disk at new path still passes compatibility against Bundle A.
+	RuntimeCompatExpectation rt;
+	rt.build_id = ma.build_id;
+	rt.profile = ma.profile;
+	rt.rom_digest_sha256 = ma.rom_digest_sha256;
+	rt.rom_version = ma.rom_version;
+	rt.machine_form_factor = ma.machine_form_factor;
+	rt.ram_size_bytes = ma.ram_size_bytes;
+	rt.host_page_size = 16384u;
+	DiskDescriptor rd;
+	rd.role = "hd0";
+	rd.path = disk_b;
+	rd.read_only = false;
+	rd.mounted = true;
+	rt.disks.push_back(rd);
+	CHECK(VmSnapshotVerifyCompat(ma, rt, &err));
+
+	// Mutating 1 byte of RAM in snap-c must break canonical equality.
+	BundleWriteInput in_c = MakeSampleBundleInput(disk_b, disk_sha, disk_size,
+	                                              ram, emu, nvram, vram);
+	ram[0x4000] ^= 0xffu;
+	in_c.ram_data = ram.data();
+	const std::string dir_c = tmp.path + "/snap-c";
+	CHECK(VmSnapshotWriteBundle(dir_c, in_c, nullptr, &err));
+	CHECK(!VmSnapshotBundlesCanonicallyEqual(dir_a, dir_c, &err));
+
+	++g_passed;
+	std::printf("  PASS test_canonical_save_restore_save_equality\n");
+}
+
+void TestAtomicPublishAndCleanup()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string stage1 = tmp.path + "/stage1";
+	const std::string final_dir = tmp.path + "/published";
+	CHECK(::mkdir(stage1.c_str(), 0755) == 0);
+	WriteBytesFile(stage1 + "/marker.bin", {1, 2, 3, 4});
+
+	std::string err;
+	CHECK(VmSnapshotPublishAtomic(stage1, final_dir, &err));
+
+	struct stat st;
+	CHECK(::lstat(stage1.c_str(), &st) != 0 && errno == ENOENT);
+	CHECK(::lstat((final_dir + "/marker.bin").c_str(), &st) == 0);
+
+	// Second publish to the same existing final_dir MUST fail closed AND clean up stage2.
+	const std::string stage2 = tmp.path + "/stage2";
+	CHECK(::mkdir(stage2.c_str(), 0755) == 0);
+	WriteBytesFile(stage2 + "/marker.bin", {9, 9, 9, 9});
+	CHECK(!VmSnapshotPublishAtomic(stage2, final_dir, &err));
+	CHECK(::lstat(stage2.c_str(), &st) != 0 && errno == ENOENT);
+	// Original published bundle remains intact.
+	CHECK(::lstat((final_dir + "/marker.bin").c_str(), &st) == 0);
+
+	++g_passed;
+	std::printf("  PASS test_atomic_publish_and_cleanup\n");
+}
+
+void TestCloneDiskOrCopy()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string src = tmp.path + "/golden-template.dsk";
+	const std::string dst = tmp.path + "/instance-clone.dsk";
+	std::vector<uint8_t> orig(128u * 1024u);
+	for (size_t i = 0; i < orig.size(); ++i)
+		orig[i] = static_cast<uint8_t>((i * 41u + 7u) & 0xffu);
+	WriteBytesFile(src, orig);
+	// Lock template read-only like an immutable golden template.
+	CHECK(::chmod(src.c_str(), 0444) == 0);
+
+	std::string orig_sha, err;
+	uint64_t orig_size = 0;
+	CHECK(Sha256File(src, &orig_sha, &orig_size, &err));
+
+	struct stat st_src_before;
+	CHECK(::lstat(src.c_str(), &st_src_before) == 0);
+
+	CloneMethod method = CloneMethod::kNone;
+	CHECK(VmSnapshotCloneDiskOrCopy(src, dst, &method, &err));
+	CHECK(method == CloneMethod::kApfsClonefile || method == CloneMethod::kByteCopy);
+
+	std::string dst_sha;
+	uint64_t dst_size = 0;
+	CHECK(Sha256File(dst, &dst_sha, &dst_size, &err));
+	CHECK(dst_size == orig_size && dst_sha == orig_sha);
+
+	// Distinct inode (not a hard link).
+	struct stat st_dst;
+	CHECK(::lstat(dst.c_str(), &st_dst) == 0);
+	CHECK(st_dst.st_ino != st_src_before.st_ino);
+
+	// Mutating the clone MUST NOT alter the read-only template!
+	FlipSingleByteInFile(dst, 65536u);
+	std::string src_sha_after, dst_sha_after;
+	CHECK(Sha256File(src, &src_sha_after, nullptr, &err));
+	CHECK(Sha256File(dst, &dst_sha_after, nullptr, &err));
+	CHECK(src_sha_after == orig_sha);
+	CHECK(dst_sha_after != orig_sha);
+
+	// Source template permissions must stay read-only (0444).
+	struct stat st_src_after;
+	CHECK(::lstat(src.c_str(), &st_src_after) == 0);
+	CHECK((st_src_after.st_mode & 0777u) == 0444u);
+
+	// Refuses to overwrite existing destination.
+	CloneMethod refuse_method = CloneMethod::kNone;
+	CHECK(!VmSnapshotCloneDiskOrCopy(src, dst, &refuse_method, &err));
+	CHECK(refuse_method == CloneMethod::kNone);
+
+	++g_passed;
+	std::printf("  PASS test_clone_disk_or_copy (method=%s)\n",
+	            method == CloneMethod::kApfsClonefile ? "apfs-clonefile" :
+	            (method == CloneMethod::kByteCopy ? "byte-copy" : "none"));
+}
+
+void TestBundledDiskClonesAndCompat()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string src_ata0 = tmp.path + "/live-ata0.dsk";
+	const std::string src_cd = tmp.path + "/installer.iso";
+	std::vector<uint8_t> ata_bytes(65536u, 0xa5u);
+	ata_bytes[4096] = 0x42u;
+	WriteBytesFile(src_ata0, ata_bytes);
+
+	std::vector<uint8_t> cd_bytes(32768u, 0x7eu);
+	cd_bytes[2048] = 0x19u;
+	WriteBytesFile(src_cd, cd_bytes);
+
+	std::string cd_sha, ata_sha, err;
+	uint64_t cd_size = 0, ata_size = 0;
+	CHECK(Sha256File(src_cd, &cd_sha, &cd_size, &err));
+	CHECK(Sha256File(src_ata0, &ata_sha, &ata_size, &err));
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(src_cd, cd_sha, cd_size,
+	                                            ram, emu, nvram, vram);
+	// Replace manifest_template.disks with only the read-only CD; supply writable
+	// ata0 via disk_clones so VmSnapshotWriteBundle clones it into disks/ata0.img.
+	in.manifest_template.disks.clear();
+	DiskDescriptor cd_desc;
+	cd_desc.role = "atapi0";
+	cd_desc.path = src_cd;
+	cd_desc.size_bytes = cd_size;
+	cd_desc.sha256 = cd_sha;
+	cd_desc.read_only = true;
+	cd_desc.mounted = true;
+	in.manifest_template.disks.push_back(cd_desc);
+
+	DiskCloneSpec clone_spec;
+	clone_spec.src_host_path = src_ata0;
+	clone_spec.bundle_rel_path = "disks/ata0.img";
+	clone_spec.role = "ata0";
+	clone_spec.read_only = false;
+	clone_spec.mounted = true;
+	in.disk_clones.push_back(clone_spec);
+
+	const std::string bundle_dir = tmp.path + "/bundled-snap";
+	SnapshotManifest written;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+	CHECK(written.disks.size() == 2u);
+
+	// Verify bundled disks/ata0.img exists, matches hash, and is independent of live src.
+	const std::string bundled_ata = bundle_dir + "/disks/ata0.img";
+	struct stat st;
+	CHECK(::lstat(bundled_ata.c_str(), &st) == 0 && S_ISREG(st.st_mode));
+	std::string bundled_sha;
+	uint64_t bundled_size = 0;
+	CHECK(Sha256File(bundled_ata, &bundled_sha, &bundled_size, &err));
+	CHECK(bundled_size == ata_size && bundled_sha == ata_sha);
+
+	// Mutating the original live disk must NOT affect the bundled snapshot disk!
+	FlipSingleByteInFile(src_ata0, 12345u);
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+
+	// Compat check against a cloned working disk passes.
+	const std::string working_ata = tmp.path + "/working-clone-ata0.img";
+	CHECK(VmSnapshotCloneDiskOrCopy(bundled_ata, working_ata, nullptr, &err));
+
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.host_page_size = 16384u;
+
+	DiskDescriptor rt_cd = cd_desc;
+	rt_cd.sha256.clear();
+	rt.disks.push_back(rt_cd);
+
+	DiskDescriptor rt_ata;
+	rt_ata.role = "ata0";
+	rt_ata.path = working_ata;
+	rt_ata.read_only = false;
+	rt_ata.mounted = true;
+	rt.disks.push_back(rt_ata);
+
+	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+
+	// Mutating working_ata (same size!) must be refused by VmSnapshotVerifyCompat.
+	FlipSingleByteInFile(working_ata, 8192u);
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	// Bundled golden disk image must be read-only (0444) at rest.
+	struct stat st_bundled = {};
+	CHECK(::stat(bundled_ata.c_str(), &st_bundled) == 0);
+	CHECK((st_bundled.st_mode & 0222) == 0);
+
+	// Tampering with bundled disks/ata0.img must be refused by VmSnapshotVerifyBundleIntegrity.
+	CHECK(::chmod(bundled_ata.c_str(), 0644) == 0);
+	FlipSingleByteInFile(bundled_ata, 16u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	++g_passed;
+	std::printf("  PASS test_bundled_disk_clones_and_compat\n");
+}
+
+static void TestRedTeamCompatAndFilenameRefusals()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+	const std::string bundle_dir = tmp.path + "/bundle";
+	const std::string iso_path = tmp.path + "/cd.iso";
+	std::vector<uint8_t> iso_bytes(4096u, 0x3Cu);
+	WriteBytesFile(iso_path, iso_bytes);
+
+	std::string cd_sha, err;
+	uint64_t cd_size = 0;
+	CHECK(Sha256File(iso_path, &cd_sha, &cd_size, &err));
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(iso_path, cd_sha, cd_size,
+	                                            ram, emu, nvram, vram);
+	in.manifest_template.pvr = 0x000c0000u;
+	in.manifest_template.ram_offset = 0x00000000u;
+	in.manifest_template.network.mode = "slirp";
+
+	SnapshotManifest written;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.pvr = 0x000c0000u;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.ram_offset = 0x00000000u;
+	rt.check_ram_offset = true;
+	rt.host_page_size = written.ram_page_size;
+	rt.network_mode = "slirp";
+	DiskDescriptor cd = written.disks[0];
+	cd.sha256.clear();
+	rt.disks.push_back(cd);
+	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+
+	// PVR mismatch (e.g. G4 snapshot on G3 host) must refuse fail-closed.
+	rt.pvr = 0x00080000u;
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("PVR") != std::string::npos);
+	rt.pvr = 0x000c0000u;
+
+	// RAM offset mismatch must refuse fail-closed.
+	rt.ram_offset = 0x10000000u;
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("ram_offset") != std::string::npos);
+	rt.ram_offset = 0x00000000u;
+
+	// network.mode mismatch must refuse fail-closed.
+	rt.network_mode = "vde";
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("network.mode") != std::string::npos);
+	rt.network_mode = "slirp";
+
+	// Non-canonical ram.filename (even with valid recomputed digest) must refuse.
+	const std::string evil_bundle = tmp.path + "/evil";
+	CHECK(::mkdir(evil_bundle.c_str(), 0755) == 0);
+	const std::string evil_alt = evil_bundle + "/alt.bin";
+	WriteBytesFile(evil_alt, ram);
+	WriteBytesFile(evil_bundle + "/ram.bin", std::vector<uint8_t>(ram.size(), 0x99u));
+	SnapshotManifest evil_m = written;
+	evil_m.ram_layout.ram.filename = "alt.bin";
+	evil_m.snapshot_digest = ComputeCanonicalSnapshotDigest(evil_m);
+	std::string evil_json;
+	CHECK(SerializeManifestJson(evil_m, &evil_json, &err));
+	CHECK(::link((bundle_dir + "/emu_lowmem.bin").c_str(), (evil_bundle + "/emu_lowmem.bin").c_str()) == 0);
+	CHECK(::link((bundle_dir + "/nvram.bin").c_str(), (evil_bundle + "/nvram.bin").c_str()) == 0);
+	CHECK(::link((bundle_dir + "/vram.bin").c_str(), (evil_bundle + "/vram.bin").c_str()) == 0);
+	CHECK(::link((bundle_dir + "/state.bin").c_str(), (evil_bundle + "/state.bin").c_str()) == 0);
+	WriteBytesFile(evil_bundle + "/manifest.json",
+	               std::vector<uint8_t>(evil_json.begin(), evil_json.end()));
+	CHECK(!VmSnapshotVerifyBundleIntegrity(evil_bundle, nullptr, nullptr, &err));
+	CHECK(err.find("non-canonical region filename") != std::string::npos);
+
+	++g_passed;
+	std::printf("  PASS test_red_team_compat_and_filename_refusals\n");
+}
+
+} // namespace
+
+int main()
+{
+	std::printf("=== test_vm_snapshot ===\n");
+	TestSha256AndCrc32();
+	TestTlvRoundTripAndCorruption();
+	TestBundleCompatAndRefusals();
+	TestCanonicalSaveRestoreSaveEquality();
+	TestAtomicPublishAndCleanup();
+	TestCloneDiskOrCopy();
+	TestBundledDiskClonesAndCompat();
+	TestRedTeamCompatAndFilenameRefusals();
+	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
+	return 0;
+}

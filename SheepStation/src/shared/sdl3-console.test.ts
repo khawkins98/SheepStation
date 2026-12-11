@@ -62,6 +62,14 @@ describe("sdl3 console helpers", () => {
     expect(mainTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
   });
 
+  it("exposes Save Snapshot and Suspend & Close in the native Machine menu and routes them", () => {
+    expect(nativeChrome).toContain('actionId:@"mac.savesnapshot"');
+    expect(nativeChrome).toContain('actionId:@"mac.suspend"');
+    expect(mainTs).toMatch(/case "mac\.savesnapshot":[\s\S]*?triggerVmAction\("save-snapshot", vmId\);/);
+    expect(mainTs).toMatch(/case "mac\.suspend":[\s\S]*?triggerVmAction\("suspend-to-disk", vmId\);/);
+    expect(mainTs).toMatch(/case "hibernate_requested":[\s\S]*?triggerVmAction\("suspend-to-disk", id\);/);
+  });
+
   it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {
     expect(isSdl3StageablePath("/Users/alice/Downloads/ClarisWorks.sit")).toBe(true);
     expect(isSdl3StageablePath("/Users/alice/Downloads/Games.ISO")).toBe(true);
@@ -120,6 +128,7 @@ describe("sdl3 console helpers", () => {
       mouse_grabbed: true,
       fullscreen: false,
       can_restart: true,
+      snapshot_busy: false,
       can_use_optical: true,
       has_disc: true,
       optical_label: "Games.iso",

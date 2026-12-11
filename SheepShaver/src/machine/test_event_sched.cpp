@@ -156,6 +156,33 @@ int main()
 		CHECK(seen.size() == 2);                      // cleared: the cyclic fire is not reported
 	}
 
+	/* --- reschedule_event: in-place deadline/period update + notify only on earlier --- */
+	{
+		EventScheduler rs;
+		uint64_t rnow = 0;
+		unsigned notifies = 0, fires = 0;
+		rs.set_clock_source([&]() { return rnow; });
+		rs.set_queue_changed_hook([&]() { notifies++; });
+		const uint32_t id = rs.schedule_at(1000, 1000, [&]() { fires++; }, true);
+		CHECK(notifies == 1);
+		/* Moving later (1 ms -> 16 ms quiet) does NOT spuriously kick the pump. */
+		CHECK(rs.reschedule_event(id, 16000, 16000));
+		CHECK(notifies == 1);
+		rnow = 5000;
+		rs.run_due_events();
+		CHECK(fires == 0);
+		/* Moving earlier (immediate wake at now=5000, 1 ms period) kicks the pump. */
+		CHECK(rs.reschedule_event(id, rnow, 1000));
+		CHECK(notifies == 2);
+		rs.run_due_events();
+		CHECK(fires == 1);
+		rnow = 6000;
+		rs.run_due_events();
+		CHECK(fires == 2);
+		rs.cancel_event(id);
+		CHECK(!rs.reschedule_event(id, 7000, 1000));
+	}
+
 	printf("RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

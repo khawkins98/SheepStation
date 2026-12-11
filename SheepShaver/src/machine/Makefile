@@ -99,6 +99,9 @@ TESTS += test_mmio_access_pc
 TESTS += test_pk_vec_state
 TESTS += test_pk_device_tree test_pk_diagnostics
 TESTS += test_host_battery test_dev_pmu
+TESTS += test_vm_snapshot test_ram_cow_alias
+TESTS += test_newworld_device_save_restore
+TESTS += test_cpu_mmu_snapshot
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -269,6 +272,10 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_pk_diagnostics
 	./test_host_battery
 	./test_dev_pmu
+	./test_vm_snapshot
+	./test_ram_cow_alias
+	./test_newworld_device_save_restore
+	./test_cpu_mmu_snapshot
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -500,6 +507,22 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	    usb_mass_storage.cpp \
 	    dev_display.cpp \
 	    event_sched.cpp mmio_bus.cpp machine_profile.cpp
+
+test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
+                       virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+                       dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+                       mmio_bus.cpp machine_profile.cpp \
+                       ../include/device_state_codec.h ../include/newworld_machine.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_newworld_device_save_restore.cpp \
+	    newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+	    dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+	    dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+	    mmio_bus.cpp machine_profile.cpp
 
 # Same device set as test_newworld_machine, deliberately WITHOUT event_sched.cpp: the test
 # defines the EventScheduler members itself to record which timer IDs the production
@@ -1364,3 +1387,15 @@ check-machine-py-timeouts:
 # Capture-only pointer provenance shares the actual TLS definition across TUs.
 test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../../../shared/include/native_pointer_trace.h ../include/host_ext_input.hpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_native_pointer_trace.cpp host_ext_input.cpp
+
+# Whole-machine VM snapshot bundle format, TLV container, disk binding, and CoW dual-alias proof.
+test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp ../include/vm_snapshot.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_vm_snapshot.cpp vm_snapshot.cpp
+
+test_ram_cow_alias: test_ram_cow_alias.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_ram_cow_alias.cpp
+
+test_cpu_mmu_snapshot: test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp \
+                       ../include/cpu_mmu_snapshot.h ../include/paged_mmu.h ../include/paged_mmu_live.h \
+                       ../include/guest_tlb.h ../include/exc_core.h ../include/vm_shadow_map.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp

@@ -135,6 +135,9 @@ typedef int  (*PmuADBHandler)(void *opaque, uint8_t cmd,
 typedef void (*PmuSystemControlHandler)(void *opaque, uint8_t command);
 typedef void (*PmuBacklightFn)(void *opaque, uint8_t brightness, bool powered);
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct PmuDevice {
 	// --- Handshake / SR protocol state ---
 	uint8_t  sr;
@@ -234,6 +237,9 @@ struct PmuDevice {
 	uint64_t sr_timer_reschedules;
 	uint32_t wakeup_time;
 	uint8_t  wakeup_enabled;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void PmuReset(PmuDevice *p,

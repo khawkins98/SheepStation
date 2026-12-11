@@ -189,6 +189,9 @@ struct AtaBackend {
 	int              read_only;       // 1 => WRITE SECTORS aborts
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct AtaDevice {
 	uint32_t base;                    // guest-physical region base
 	AtaBackend backend;
@@ -349,6 +352,9 @@ struct AtaDevice {
 	uint64_t disk_dma_not_ready;
 	uint64_t disk_dma_aborts;
 	// (append any future fields HERE, last)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // Power-on reset: zeroes everything, sets base + backend, applies ATA reset state
@@ -422,6 +428,7 @@ extern void AtaSetDiskDma(AtaDevice *d, bool on);
 extern int AtaDiskDmaActive(const AtaDevice *d);
 extern int AtaDiskDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved);
 extern int AtaDiskDmaWrite(AtaDevice *d, const uint8_t *src, uint32_t len, uint32_t *moved);
+extern bool AtaHasInFlightDMA(const AtaDevice *d);
 
 // MMIODevice trampolines (opaque = AtaDevice*; addr = absolute guest address).
 extern uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size);
@@ -516,6 +523,7 @@ extern void AtaErrReceiptResetForTest(void);
 // buffer — so the transport is proven with no file I/O.
 extern int AtaBackendOpenFile(const char *path, AtaBackend *out);
 extern void AtaBackendCloseFile(AtaBackend *b);
+extern bool AtaBackendFlushFile(const AtaBackend *b);
 
 struct AtaBackendProfileSnapshot {
 	bool clock_valid;

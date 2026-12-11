@@ -1815,13 +1815,13 @@ class SourceOffer(unittest.TestCase):
             self.assertEqual(pr.gh_status("https://api.github.com/repos/o/r"), "gh is not installed")
 
 
-def guest_tools_macbinary(rsrc=b"\0" * 256) -> bytes:
-    """A minimal MacBinary II APPL/NSGT standing in for the Retro68 Install Certificate program."""
+def guest_tools_macbinary(rsrc=b"\0" * 256, ftype: bytes = b"APPL") -> bytes:
+    """A minimal MacBinary II APPL/INIT standing in for a Retro68 Guest Tools artifact."""
     name = b"InstallCertificate"
     head = bytearray(128)
     head[1] = len(name)
     head[2:2 + len(name)] = name
-    head[65:73] = b"APPLNSGT"
+    head[65:73] = ftype + b"NSGT"
     head[87:91] = len(rsrc).to_bytes(4, "big")
     head[122], head[123] = 129, 129
     crc = 0
@@ -1849,7 +1849,10 @@ class GuestTools(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir(exist_ok=True)
         for artifact_id in sorted(gt.known_artifacts(manifest)):
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(guest_tools_macbinary())
+            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
+                guest_tools_macbinary(ftype=ftype)
+            )
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):
             gt.main(["--template", "--bundle-dir", str(bundle), "--artifact-dir", str(art_dir)])
@@ -1949,7 +1952,10 @@ class GuestTools(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(manifest)):
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(guest_tools_macbinary())
+            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
+                guest_tools_macbinary(ftype=ftype)
+            )
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):
             gt.main(["--manifest", str(manifest_path), "--release-bundle",

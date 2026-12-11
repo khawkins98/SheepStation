@@ -3060,12 +3060,32 @@ guest_xlate_counts_t *const ns_xlate_leaf_counts_ptr = &s_xlate_counts;
 const bool *const ns_xlate_leaf_ready_ptr = &s_xlate_ready;
 }
 
+/* #36 Wave 3 W3-B2: 4-way set-associative C-TLB data tables rollback knob
+ * (NS_XLATE_CTLB_4WAY, default ON = 4-way 16,384 entries, =0 forces 1-way 4,096 entries).
+ * Inspired by Dolphin/Ptolemy set-associative software TLB designs. */
+#ifndef NS_XLATE_CTLB_4WAY_DEFAULT
+#define NS_XLATE_CTLB_4WAY_DEFAULT 1
+#endif
+static int s_xlate_ctlb_4way = -1;
+
+extern "C" bool guest_xlate_ctlb_4way_enabled(void)
+{
+	if (__builtin_expect(s_xlate_ctlb_4way < 0, 0)) {
+		const char *e = getenv("NS_XLATE_CTLB_4WAY");
+		s_xlate_ctlb_4way = (e && *e) ? (strcmp(e, "0") != 0) : NS_XLATE_CTLB_4WAY_DEFAULT;
+		fprintf(stderr, "[XL-CTLB-4WAY] armed=%d (NS_XLATE_CTLB_4WAY, #36; %s)\n",
+		        s_xlate_ctlb_4way, (e && *e) ? "env" : "default");
+	}
+	return s_xlate_ctlb_4way == 1;
+}
+
 extern "C" bool guest_xlate_arm(void)
 {
 	if (!g_geometry.configured || g_geometry.poisoned)
 		return false;
 	/* Keep apertures registered before arming; only the translation tables restart. */
 	guest_tlb_flush_all(&s_xlate_tlb);
+	guest_tlb_set_data_1way(&s_xlate_tlb, !guest_xlate_ctlb_4way_enabled());
 	guest_tlb_pa_index_init(&s_xlate_pa_index);
 	s_xlate_ready = true;
 	return true;
@@ -3265,12 +3285,15 @@ extern "C" uint8_t *guest_xlate_served_host(uint32_t ea, uint32_t width, uint32_
 	const uint32_t slot = (ea >> 12) & (GUEST_TLB_ENTRIES - 1u);
 	const uint32_t tag = (ea & 0xfffff000u) | (xlate_problem(msr) ? 0x2u : 0u) | 0x1u;
 	const guest_tlb_kind_t kinds[2] = { GUEST_TLB_READ, GUEST_TLB_WRITE };
+	const unsigned nways = s_xlate_tlb.data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
 	for (unsigned k = 0; k < 2; ++k) {
-		const guest_tlb_entry_t &e = s_xlate_tlb.table[kinds[k]][slot];
-		uint8_t *host = 0;
-		if (e.tag == tag &&
-		    ram_extent_for_span(e.pa_page | (ea & 0xfffu), width, &host) >= 0)
-			return host;
+		const guest_tlb_entry_t *ways = s_xlate_tlb.table[kinds[k]][slot];
+		for (unsigned w = 0; w < nways; ++w) {
+			uint8_t *host = 0;
+			if (ways[w].tag == tag &&
+			    ram_extent_for_span(ways[w].pa_page | (ea & 0xfffu), width, &host) >= 0)
+				return host;
+		}
 	}
 	++s_xlate_counts.served_peek_miss;
 	return 0;

@@ -9629,16 +9629,24 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_fc_miss_cls[0], (unsigned long long)s_xl_fc_miss_cls[1],
 	        (unsigned long long)s_xl_fc_miss_cls[2], (unsigned long long)g_guest_tlb_fetch_epoch);
 	fprintf(stderr, "[XLATE] REPORT tlb_narrow{bat_noop_invalid=%llu bat_dbat=%llu bat_ibat=%llu "
-	        "mirror_page_invals=%llu mirror_seg_clears=%llu mirror_bat_clears=%llu fetch_evicts=%llu}\n",
+	        "mirror_page_invals=%llu mirror_seg_clears=%llu mirror_bat_clears=%llu fetch_evicts=%llu "
+	        "data_4way=%u data_evicts_r=%llu data_evicts_w=%llu}\n",
 	        (unsigned long long)s_xl_bat_noop_invalid, (unsigned long long)s_xl_bat_dbat_flushes,
 	        (unsigned long long)s_xl_bat_ibat_flushes, (unsigned long long)s_xl_jit_page_invals,
 	        (unsigned long long)s_xl_jit_seg_clears, (unsigned long long)s_xl_jit_bat_clears,
-	        (unsigned long long)t.fetch_evicts);
+	        (unsigned long long)t.fetch_evicts,
+	        guest_xlate_ctlb_4way_enabled() ? 1u : 0u,
+	        (unsigned long long)t.data_evicts[GUEST_TLB_READ],
+	        (unsigned long long)t.data_evicts[GUEST_TLB_WRITE]);
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
-	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu}\n",
+	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu "
+	        "straddle_armed=%u straddle_hits=%llu straddle_fallbacks=%llu}\n",
 	        ns_xlate_leaf_fastfill_armed,
 	        (unsigned long long)ns_xlate_leaf_hits,
-	        (unsigned long long)ns_xlate_leaf_fallbacks);
+	        (unsigned long long)ns_xlate_leaf_fallbacks,
+	        ns_xlate_leaf_straddle_armed,
+	        (unsigned long long)ns_xlate_leaf_straddle_hits,
+	        (unsigned long long)ns_xlate_leaf_straddle_fallbacks);
 #endif
 	fprintf(stderr, "[XLATE] REPORT hle_writes{tlb=%llu map=%llu page_list=%llu page_list_reads=%llu "
 	        "dirty_updates=%llu dirty_retries=%llu dirty_inhtab=%llu}\n",
@@ -14010,11 +14018,16 @@ static bool pownap_tickless_enabled(void)
 		const char *e = getenv("NS_NAP_TICKLESS");
 		if (!e || !e[0] || !strcmp(e, "1")) {
 			on = 1;
+			const char *gclk_status = !ns_guest_clock_armed()
+			    ? "unarmed: active"
+			    : (ns_guest_clock_idle_relax_armed()
+			        ? "clamp idle-relax: active"
+			        : "armed: INERT, 1 ms slices kept");
 			fprintf(stderr, "[NAP-TICKLESS] ARMED (%s): MSR[POW] nap waits on the interrupt kick "
 			        "until its deadline (cap 25 ms or the virtual-tick ceiling); "
 			        "NS_GUEST_CLOCK=%s (#2001)\n",
 			        (e && e[0]) ? "env" : "default",
-			        ns_guest_clock_armed() ? "armed: INERT, 1 ms slices kept" : "unarmed: active");
+			        gclk_status);
 		} else if (!strcmp(e, "0") || !strcasecmp(e, "off") || !strcasecmp(e, "false") ||
 		           !strcasecmp(e, "no")) {
 			on = 0;
@@ -14069,11 +14082,15 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 				vt_pace_ns = dec_ns;
 		}
 	}
-	/* #2001 NS_NAP_TICKLESS: under NS_GUEST_CLOCK the nap stays sliced, because the paced
-	 * clock only advances when ns_guest_clock_nap_sleep notes each slice (capped at 2 ms) and
-	 * checkpoints; one 25 ms wait would stand the clock still, so the DEC the nap is waiting
-	 * for could not expire until the cap, and the note would be clipped at the ceiling. */
-	const bool tickless = pownap_tickless_enabled() && !ns_guest_clock_armed();
+	/* #2001 NS_NAP_TICKLESS: under NS_GUEST_CLOCK=cpu|work the nap stays sliced, because
+	 * those paced clocks only advance when ns_guest_clock_nap_sleep notes each slice (capped
+	 * at 2 ms) and checkpoints. Under mode=clamp with NS_GCLK_IDLE_RELAX=1 (default; tracker
+	 * #36, census #394), guest time is wall time minus whole-process freezes: bracketing the
+	 * tickless wait with ns_guest_clock_idle_begin/end lets non-owner timers advance smoothly
+	 * and relaxes gclk_heartbeat_main without 1 kHz nap wakeups. */
+	const bool clamp_idle_relax = ns_guest_clock_armed() && ns_guest_clock_idle_relax_armed();
+	const bool tickless = pownap_tickless_enabled() &&
+	                      (!ns_guest_clock_armed() || clamp_idle_relax);
 	if (pownap_tickless_enabled() && !tickless)
 		pownap_tl_sliced++;
 	if (tickless)
@@ -14143,7 +14160,12 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 				until = vt_pace_ns - el;
 			pownap_tl_waits++;
 			pownap_host_sleeps++;
-			if (idle_wait_kick_ns(until))
+			if (clamp_idle_relax)
+				ns_guest_clock_idle_begin(until);
+			const bool kicked = idle_wait_kick_ns(until);
+			if (clamp_idle_relax)
+				ns_guest_clock_idle_end();
+			if (kicked)
 				pownap_tl_kicked++;
 			continue;
 		}

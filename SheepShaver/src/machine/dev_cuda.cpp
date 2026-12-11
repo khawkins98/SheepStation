@@ -27,6 +27,7 @@
  */
 
 #include "dev_cuda.h"
+#include "device_state_codec.h"
 #include <stdio.h>    // snprintf only (CudaFormatStats; no FILE* I/O)
 #include <string.h>
 #include <time.h>
@@ -1318,4 +1319,273 @@ size_t CudaFormatStatsRegistered(char *buf, size_t buflen)
 {
 	if (!g_diag_cuda) return 0;
 	return CudaFormatStats(g_diag_cuda, buf, buflen);
+}
+
+static const uint32_t kCudaStateTag = 0x41445543u; /* "CUDA" */
+static const uint16_t kCudaStateVersion = 1u;
+
+bool CudaDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kCudaStateTag, kCudaStateVersion))
+		return false;
+	if (!w.WriteU8(this->sr) ||
+	    !w.WriteU8(this->last_b) ||
+	    !w.WriteU8(this->treq_asserted) ||
+	    !w.WriteU8(this->sr_int_pending) ||
+	    !w.WriteI32(this->in_count) ||
+	    !w.WriteBytes(this->in_buf, sizeof(this->in_buf)) ||
+	    !w.WriteI32(this->out_size) ||
+	    !w.WriteI32(this->out_pos) ||
+	    !w.WriteBytes(this->out_buf, sizeof(this->out_buf)) ||
+	    !w.WriteU8(this->autopoll_on) ||
+	    !w.WriteU8(this->autopoll_rate) ||
+	    !w.WriteU16(this->device_list) ||
+	    !w.WriteU8(this->file_server_flag) ||
+	    !w.WriteU32(this->time_delta) ||
+	    !w.WriteBytes(this->pram, sizeof(this->pram)) ||
+	    !w.WriteBytes(this->mcu_ram, sizeof(this->mcu_ram)) ||
+	    !w.WriteU8(this->sr_xfer_state) ||
+	    !w.WriteU8(this->sr_transport_engaged) ||
+	    !w.WriteU8(this->autopoll_index) ||
+	    !w.WriteU8(this->sr_timer_passive) ||
+	    !w.WriteU8(this->rx_tail_open) ||
+	    !w.WriteU8(this->rx_tail_posted) ||
+	    !w.WriteU8(this->sr_rx_latched) ||
+	    !w.WriteU8(this->tail_attn_immediate) ||
+	    !w.WriteU8(this->rx_attn_deferred) ||
+	    !w.WriteU32(this->rx_attn_wait) ||
+	    !w.WriteU64(this->orb_writes) ||
+	    !w.WriteU64(this->sr_reads) ||
+	    !w.WriteU64(this->sr_writes) ||
+	    !w.WriteU64(this->syncs) ||
+	    !w.WriteU64(this->bytes_in) ||
+	    !w.WriteU64(this->bytes_out) ||
+	    !w.WriteU64(this->packets) ||
+	    !w.WriteU64(this->responses) ||
+	    !w.WriteU64(this->in_overflows) ||
+	    !w.WriteU64(this->cmd_adb) ||
+	    !w.WriteU64(this->adb_absent) ||
+	    !w.WriteU64(this->cmd_get_time) ||
+	    !w.WriteU64(this->cmd_set_time) ||
+	    !w.WriteU64(this->cmd_autopoll) ||
+	    !w.WriteU64(this->cmd_pram_read) ||
+	    !w.WriteU64(this->cmd_pram_write) ||
+	    !w.WriteU64(this->cmd_acked) ||
+	    !w.WriteU64(this->cmd_bad_param) ||
+	    !w.WriteU64(this->cmd_unknown) ||
+	    !w.WriteU8(this->last_unknown_type) ||
+	    !w.WriteU8(this->last_unknown_cmd) ||
+	    !w.WriteU64(this->resets_latched) ||
+	    !w.WriteU64(this->powerdowns_latched) ||
+	    !w.WriteU8(this->warned) ||
+	    !w.WriteU64(this->cmd_i2c) ||
+	    !w.WriteU64(this->i2c_absent) ||
+	    !w.WriteBytes(this->i2c_addrs, sizeof(this->i2c_addrs)) ||
+	    !w.WriteI32(this->i2c_addr_count) ||
+	    !w.WriteU64(this->sr_timer_arms) ||
+	    !w.WriteU64(this->sr_timer_fires) ||
+	    !w.WriteU64(this->sr_timer_reschedules) ||
+	    !w.WriteU64(this->sr_shift_arms) ||
+	    !w.WriteU64(this->sr_captures) ||
+	    !w.WriteU64(this->sr_commits) ||
+	    !w.WriteU64(this->sr_rx_bytes) ||
+	    !w.WriteU64(this->autopoll_ticks) ||
+	    !w.WriteU64(this->autopoll_skips) ||
+	    !w.WriteU64(this->autopoll_skip_unbound) ||
+	    !w.WriteU64(this->autopoll_skip_ier) ||
+	    !w.WriteU64(this->autopoll_skip_off) ||
+	    !w.WriteU64(this->autopoll_skip_busy) ||
+	    !w.WriteU64(this->autopoll_skip_busy_state) ||
+	    !w.WriteU64(this->autopoll_skip_busy_in) ||
+	    !w.WriteU64(this->autopoll_skip_busy_treq) ||
+	    !w.WriteU64(this->sr_reads_served) ||
+	    !w.WriteU64(this->sr_reads_overread) ||
+	    !w.WriteU64(this->sr_reads_nosched) ||
+	    !w.WriteU64(this->sr_reads_notrx) ||
+	    !w.WriteU64(this->busy_streak) ||
+	    !w.WriteU64(this->stall_at_polls) ||
+	    !w.WriteU64(this->stall_at_sr_reads) ||
+	    !w.WriteU64(this->stall_at_served) ||
+	    !w.WriteU64(this->stall_at_notrx) ||
+	    !w.WriteI32(this->stall_reported) ||
+	    !w.WriteU64(this->autopoll_skip_empty) ||
+	    !w.WriteU64(this->cmd_set_auto_rate) ||
+	    !w.WriteU64(this->autopoll_pkts) ||
+	    !w.WriteU64(this->autopoll_polls) ||
+	    !w.WriteU64(this->hle_adb_syncs) ||
+	    !w.WriteU64(this->rx_tail_opens) ||
+	    !w.WriteU64(this->rx_tail_closed_by_read) ||
+	    !w.WriteU64(this->rx_tail_closed_by_tx) ||
+	    !w.WriteU64(this->apoll_tail_checked) ||
+	    !w.WriteU64(this->apoll_dequeue_in_tail) ||
+	    !w.WriteU64(this->rx_byte0_stolen) ||
+	    !w.WriteU64(this->apoll_retire_deferred) ||
+	    !w.WriteU64(this->rx_attn_deferrals) ||
+	    !w.WriteU64(this->rx_attn_raised_at_read) ||
+	    !w.WriteU64(this->rx_attn_superseded) ||
+	    !w.WriteU64(this->rx_attn_timeouts) ||
+	    !w.WriteU64(this->test_tail_polls))
+		return false;
+	for (int i = 0; i < 8; ++i) {
+		if (!w.WriteU64(this->rx_byte0_stolen_first_pkt[i]) ||
+		    !w.WriteU64(this->apoll_in_tail_first_pkt[i]))
+			return false;
+	}
+	return w.EndBlock();
+}
+
+bool CudaDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kCudaStateTag, kCudaStateVersion, &sub))
+		return false;
+
+	CudaDevice tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	int32_t in_count_v = 0, out_size_v = 0, out_pos_v = 0;
+	int32_t i2c_addr_count_v = 0, stall_reported_v = 0;
+
+	if (!sub.ReadU8(&tmp.sr) ||
+	    !sub.ReadU8(&tmp.last_b) ||
+	    !sub.ReadU8(&tmp.treq_asserted) ||
+	    !sub.ReadU8(&tmp.sr_int_pending) ||
+	    !sub.ReadI32(&in_count_v) ||
+	    !sub.ReadBytes(tmp.in_buf, sizeof(tmp.in_buf)) ||
+	    !sub.ReadI32(&out_size_v) ||
+	    !sub.ReadI32(&out_pos_v) ||
+	    !sub.ReadBytes(tmp.out_buf, sizeof(tmp.out_buf)) ||
+	    !sub.ReadU8(&tmp.autopoll_on) ||
+	    !sub.ReadU8(&tmp.autopoll_rate) ||
+	    !sub.ReadU16(&tmp.device_list) ||
+	    !sub.ReadU8(&tmp.file_server_flag) ||
+	    !sub.ReadU32(&tmp.time_delta) ||
+	    !sub.ReadBytes(tmp.pram, sizeof(tmp.pram)) ||
+	    !sub.ReadBytes(tmp.mcu_ram, sizeof(tmp.mcu_ram)) ||
+	    !sub.ReadU8(&tmp.sr_xfer_state) ||
+	    !sub.ReadU8(&tmp.sr_transport_engaged) ||
+	    !sub.ReadU8(&tmp.autopoll_index) ||
+	    !sub.ReadU8(&tmp.sr_timer_passive) ||
+	    !sub.ReadU8(&tmp.rx_tail_open) ||
+	    !sub.ReadU8(&tmp.rx_tail_posted) ||
+	    !sub.ReadU8(&tmp.sr_rx_latched) ||
+	    !sub.ReadU8(&tmp.tail_attn_immediate) ||
+	    !sub.ReadU8(&tmp.rx_attn_deferred) ||
+	    !sub.ReadU32(&tmp.rx_attn_wait) ||
+	    !sub.ReadU64(&tmp.orb_writes) ||
+	    !sub.ReadU64(&tmp.sr_reads) ||
+	    !sub.ReadU64(&tmp.sr_writes) ||
+	    !sub.ReadU64(&tmp.syncs) ||
+	    !sub.ReadU64(&tmp.bytes_in) ||
+	    !sub.ReadU64(&tmp.bytes_out) ||
+	    !sub.ReadU64(&tmp.packets) ||
+	    !sub.ReadU64(&tmp.responses) ||
+	    !sub.ReadU64(&tmp.in_overflows) ||
+	    !sub.ReadU64(&tmp.cmd_adb) ||
+	    !sub.ReadU64(&tmp.adb_absent) ||
+	    !sub.ReadU64(&tmp.cmd_get_time) ||
+	    !sub.ReadU64(&tmp.cmd_set_time) ||
+	    !sub.ReadU64(&tmp.cmd_autopoll) ||
+	    !sub.ReadU64(&tmp.cmd_pram_read) ||
+	    !sub.ReadU64(&tmp.cmd_pram_write) ||
+	    !sub.ReadU64(&tmp.cmd_acked) ||
+	    !sub.ReadU64(&tmp.cmd_bad_param) ||
+	    !sub.ReadU64(&tmp.cmd_unknown) ||
+	    !sub.ReadU8(&tmp.last_unknown_type) ||
+	    !sub.ReadU8(&tmp.last_unknown_cmd) ||
+	    !sub.ReadU64(&tmp.resets_latched) ||
+	    !sub.ReadU64(&tmp.powerdowns_latched) ||
+	    !sub.ReadU8(&tmp.warned) ||
+	    !sub.ReadU64(&tmp.cmd_i2c) ||
+	    !sub.ReadU64(&tmp.i2c_absent) ||
+	    !sub.ReadBytes(tmp.i2c_addrs, sizeof(tmp.i2c_addrs)) ||
+	    !sub.ReadI32(&i2c_addr_count_v) ||
+	    !sub.ReadU64(&tmp.sr_timer_arms) ||
+	    !sub.ReadU64(&tmp.sr_timer_fires) ||
+	    !sub.ReadU64(&tmp.sr_timer_reschedules) ||
+	    !sub.ReadU64(&tmp.sr_shift_arms) ||
+	    !sub.ReadU64(&tmp.sr_captures) ||
+	    !sub.ReadU64(&tmp.sr_commits) ||
+	    !sub.ReadU64(&tmp.sr_rx_bytes) ||
+	    !sub.ReadU64(&tmp.autopoll_ticks) ||
+	    !sub.ReadU64(&tmp.autopoll_skips) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_unbound) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_ier) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_off) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_busy) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_busy_state) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_busy_in) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_busy_treq) ||
+	    !sub.ReadU64(&tmp.sr_reads_served) ||
+	    !sub.ReadU64(&tmp.sr_reads_overread) ||
+	    !sub.ReadU64(&tmp.sr_reads_nosched) ||
+	    !sub.ReadU64(&tmp.sr_reads_notrx) ||
+	    !sub.ReadU64(&tmp.busy_streak) ||
+	    !sub.ReadU64(&tmp.stall_at_polls) ||
+	    !sub.ReadU64(&tmp.stall_at_sr_reads) ||
+	    !sub.ReadU64(&tmp.stall_at_served) ||
+	    !sub.ReadU64(&tmp.stall_at_notrx) ||
+	    !sub.ReadI32(&stall_reported_v) ||
+	    !sub.ReadU64(&tmp.autopoll_skip_empty) ||
+	    !sub.ReadU64(&tmp.cmd_set_auto_rate) ||
+	    !sub.ReadU64(&tmp.autopoll_pkts) ||
+	    !sub.ReadU64(&tmp.autopoll_polls) ||
+	    !sub.ReadU64(&tmp.hle_adb_syncs) ||
+	    !sub.ReadU64(&tmp.rx_tail_opens) ||
+	    !sub.ReadU64(&tmp.rx_tail_closed_by_read) ||
+	    !sub.ReadU64(&tmp.rx_tail_closed_by_tx) ||
+	    !sub.ReadU64(&tmp.apoll_tail_checked) ||
+	    !sub.ReadU64(&tmp.apoll_dequeue_in_tail) ||
+	    !sub.ReadU64(&tmp.rx_byte0_stolen) ||
+	    !sub.ReadU64(&tmp.apoll_retire_deferred) ||
+	    !sub.ReadU64(&tmp.rx_attn_deferrals) ||
+	    !sub.ReadU64(&tmp.rx_attn_raised_at_read) ||
+	    !sub.ReadU64(&tmp.rx_attn_superseded) ||
+	    !sub.ReadU64(&tmp.rx_attn_timeouts) ||
+	    !sub.ReadU64(&tmp.test_tail_polls))
+		return false;
+	for (int i = 0; i < 8; ++i) {
+		if (!sub.ReadU64(&tmp.rx_byte0_stolen_first_pkt[i]) ||
+		    !sub.ReadU64(&tmp.apoll_in_tail_first_pkt[i]))
+			return false;
+	}
+	if (!sub.ExpectEOF())
+		return false;
+
+	if (in_count_v < 0 || in_count_v > CUDA_IN_BUF_SIZE ||
+	    out_size_v < 0 || out_size_v > CUDA_OUT_BUF_SIZE ||
+	    out_pos_v < 0 || out_pos_v > out_size_v ||
+	    i2c_addr_count_v < 0 || i2c_addr_count_v > 16 ||
+	    tmp.sr_xfer_state > CUDA_SR_RX)
+		return false;
+
+	tmp.in_count = in_count_v;
+	tmp.out_size = out_size_v;
+	tmp.out_pos = out_pos_v;
+	tmp.i2c_addr_count = i2c_addr_count_v;
+	tmp.stall_reported = stall_reported_v;
+
+	/* Preserve all wired host callbacks and injected services across restore. */
+	tmp.now_mac = this->now_mac;
+	tmp.now_opaque = this->now_opaque;
+	tmp.adb_fn = this->adb_fn;
+	tmp.adb_opaque = this->adb_opaque;
+	tmp.sr_schedule = this->sr_schedule;
+	tmp.sr_sched_opaque = this->sr_sched_opaque;
+	tmp.sr_latch = this->sr_latch;
+	tmp.sr_via_opaque = this->sr_via_opaque;
+	tmp.sr_ier_ready = this->sr_ier_ready;
+	tmp.sr_via_state = this->sr_via_state;
+	tmp.system_control_fn = this->system_control_fn;
+	tmp.system_control_opaque = this->system_control_opaque;
+	tmp.warn_what = NULL;
+
+	*this = tmp;
+
+	/* Single timer ownership: re-arm SR delivery timer if pending and bound. */
+	if (this->sr_int_pending && this->sr_schedule &&
+	    (!this->sr_timer_passive || this->sr_xfer_state == CUDA_SR_RX)) {
+		this->sr_schedule(this->sr_sched_opaque, CUDA_SR_DELAY_NS,
+		                  cuda_sr_timer_fire, this);
+	}
+	return true;
 }

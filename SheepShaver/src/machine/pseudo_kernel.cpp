@@ -48,9 +48,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <map>
+#include <set>
 #include <deque>
 #include <string>
 #include <vector>
+#include "cpu_mmu_snapshot.h"
 #include "prefs.h"
 #include "rom_patches.h"
 #include "emul_op.h"
@@ -636,6 +638,7 @@ static uint32 g_pk_rr_last = 0;
 static_assert(sizeof(((powerpc_registers *)0)->vr) == sizeof(((PkVecState *)0)->vr),
               "PkVecState::vr size must match powerpc_registers::vr");
 static PkCbVecStore g_pk_cb_vec;
+static std::set<uint32> g_pk_cb_vec_keys;
 static PkVecStats   g_pk_vec_stats = {};
 static int          g_pk_vec_save_on = -1;
 
@@ -721,8 +724,10 @@ static void pk_save_cb(uint32 cb, const powerpc_registers *r, uint32 resume_pc)
 	WriteMacInt32(cb + 0xec, r->lr);
 	WriteMacInt32(cb + 0xf4, r->ctr);
 	WriteMacInt32(cb + 0xfc, resume_pc);
-	if (pk_vec_save_enabled())
+	if (pk_vec_save_enabled()) {
 		g_pk_cb_vec.save(cb, PK_ECB, g_pk_cur_cb, r->vr, r->vscr.get(), r->vrsave, &g_pk_vec_stats);
+		g_pk_cb_vec_keys.insert(cb);
+	}
 }
 static void pk_load_cb(uint32 cb, powerpc_registers *r)
 {
@@ -2299,4 +2304,271 @@ bool PkRegisterDevices(void)
 	        "no 6522/Cuda/OpenPIC semantics); sub-blocks counted: via1 f3016000, openpic "
 	        "f3040000, other\n", PK_MACIO_BASE, PK_MACIO_BASE + PK_MACIO_SIZE);
 	return true;
+}
+
+/* ---- Whole-machine VM snapshot serialization for PseudoKernel ---- */
+
+static void pk_task_to_snapshot(const PkTask &src, SsPkTaskSnapshot *dst)
+{
+	memset(dst, 0, sizeof(*dst));
+	dst->id = src.id;
+	dst->state = (uint32_t)src.state;
+	for (unsigned i = 0; i < 32u; ++i) {
+		dst->gpr[i] = src.gpr[i];
+		dst->fpr[i] = src.fpr[i];
+	}
+	dst->cr = src.cr;
+	dst->xer = src.xer;
+	dst->lr = src.lr;
+	dst->ctr = src.ctr;
+	dst->pc = src.pc;
+	dst->msr = src.msr;
+	dst->fpscr = src.fpscr;
+	for (unsigned i = 0; i < 32u; ++i) {
+		dst->vr[i][0] = src.vec.vr[i][0];
+		dst->vr[i][1] = src.vec.vr[i][1];
+	}
+	dst->vscr = src.vec.vscr;
+	dst->vrsave = src.vec.vrsave;
+	dst->wait_cls = src.wait_cls;
+	dst->wait_id = src.wait_id;
+	dst->wait_deadline = src.wait_deadline;
+	dst->code = src.code;
+	dst->toc = src.toc;
+	dst->r12 = src.r12;
+	dst->lr0 = src.lr0;
+	dst->term_q = src.term_q;
+	dst->runs = src.runs;
+}
+
+static void pk_task_from_snapshot(const SsPkTaskSnapshot &src, PkTask *dst)
+{
+	*dst = PkTask();
+	dst->id = src.id;
+	dst->state = (PkTaskState)src.state;
+	for (unsigned i = 0; i < 32u; ++i) {
+		dst->gpr[i] = src.gpr[i];
+		dst->fpr[i] = src.fpr[i];
+	}
+	dst->cr = src.cr;
+	dst->xer = src.xer;
+	dst->lr = src.lr;
+	dst->ctr = src.ctr;
+	dst->pc = src.pc;
+	dst->msr = src.msr;
+	dst->fpscr = src.fpscr;
+	for (unsigned i = 0; i < 32u; ++i) {
+		dst->vec.vr[i][0] = src.vr[i][0];
+		dst->vec.vr[i][1] = src.vr[i][1];
+	}
+	dst->vec.vscr = src.vscr;
+	dst->vec.vrsave = src.vrsave;
+	dst->wait_cls = src.wait_cls;
+	dst->wait_id = src.wait_id;
+	dst->wait_deadline = src.wait_deadline;
+	dst->code = src.code;
+	dst->toc = src.toc;
+	dst->r12 = src.r12;
+	dst->lr0 = src.lr0;
+	dst->term_q = src.term_q;
+	dst->runs = src.runs;
+}
+
+bool ss_pk_capture_struct(SsPseudoKernelSnapshot *out)
+{
+	if (!out)
+		return false;
+	*out = SsPseudoKernelSnapshot();
+	const bool active = MachineProfileIsNewClassic();
+	out->active = active ? 1u : 0u;
+	out->arena_mapped = g_pk_arena_mapped ? 1u : 0u;
+	out->kdp_addr = PK_LA_KERNEL_DATA;
+	out->edp_addr = PK_LA_EMULATOR_DATA;
+	out->ecb_addr = PK_ECB;
+	out->arena_base = PK_ARENA_BASE;
+	out->arena_size = PK_ARENA_SIZE;
+	if (!active)
+		return true;
+
+	out->objs_ready = g_pk_objs_ready ? 1u : 0u;
+	out->blue_suspended = g_pk_blue_suspended ? 1u : 0u;
+	out->vbl_due = g_pk_vbl_due ? 1u : 0u;
+	out->vbl_posted = g_pk_vbl_posted ? 1u : 0u;
+	out->ctx = (g_pk_ctx == PK_CTX_ALT) ? 1u : 0u;
+	out->cur_cb = g_pk_cur_cb;
+	out->cur_task = g_pk_cur;
+	out->blue_pid = g_pk_blue_pid;
+	out->next_index = g_pk_next_index;
+	out->rr_last = g_pk_rr_last;
+	out->mcr = g_pk_mcr;
+	out->blue_deadline = g_pk_blue_deadline;
+	out->blue_spinning = g_pk_blue_spinning;
+	out->next_due = g_pk_next_due;
+	pk_task_to_snapshot(g_pk_blue, &out->blue_task);
+
+	/* Capture live CB vector entries in sorted cb_addr order, pruning any keys
+	 * evicted by PkCbVecStore's capacity cap. */
+	for (std::set<uint32>::iterator it = g_pk_cb_vec_keys.begin();
+	     it != g_pk_cb_vec_keys.end(); ) {
+		if (!g_pk_cb_vec.contains(*it)) {
+			std::set<uint32>::iterator dead = it++;
+			g_pk_cb_vec_keys.erase(dead);
+			continue;
+		}
+		SsPkVecEntry entry;
+		memset(&entry, 0, sizeof(entry));
+		entry.cb_addr = *it;
+		if (g_pk_cb_vec.load(*it, entry.vr, &entry.vscr, &entry.vrsave, NULL))
+			out->cb_vecs.push_back(entry);
+		++it;
+	}
+
+	out->tasks.reserve(g_pk_tasks.size());
+	for (std::map<uint32, PkTask>::const_iterator it = g_pk_tasks.begin();
+	     it != g_pk_tasks.end(); ++it) {
+		SsPkTaskSnapshot ts;
+		pk_task_to_snapshot(it->second, &ts);
+		ts.id = it->first;
+		out->tasks.push_back(ts);
+	}
+
+	out->objs.reserve(g_pk_objs.size());
+	for (std::map<uint32, PkObj>::const_iterator it = g_pk_objs.begin();
+	     it != g_pk_objs.end(); ++it) {
+		const PkObj &src = it->second;
+		SsPkObjSnapshot dst;
+		dst.id = it->first;
+		dst.cls = src.cls;
+		dst.owner = src.owner;
+		dst.a = src.a;
+		dst.b = src.b;
+		dst.c = src.c;
+		dst.d = src.d;
+		dst.e = src.e;
+		dst.tq = src.tq;
+		dst.tm1 = src.tm1;
+		dst.tm2 = src.tm2;
+		dst.tm3 = src.tm3;
+		dst.tsem = src.tsem;
+		dst.tev = src.tev;
+		dst.tflags = src.tflags;
+		dst.keep = src.keep ? 1u : 0u;
+		dst.deadline = src.deadline;
+		dst.ttime = src.ttime;
+		dst.msgs.reserve(src.q.size());
+		for (size_t m = 0; m < src.q.size(); ++m) {
+			SsPkMsgSnapshot msg;
+			msg.w1 = src.q[m].w1;
+			msg.w2 = src.q[m].w2;
+			msg.w3 = src.q[m].w3;
+			dst.msgs.push_back(msg);
+		}
+		out->objs.push_back(dst);
+	}
+
+	out->macio.assign(g_pk_macio, g_pk_macio + PK_MACIO_SIZE);
+	return ss_snapshot_pk_validate(out);
+}
+
+bool ss_pk_restore_struct(const SsPseudoKernelSnapshot *in)
+{
+	if (!in || !ss_snapshot_pk_validate(in))
+		return false;
+	const bool active = MachineProfileIsNewClassic();
+	if ((in->active != 0u) != active)
+		return false;
+	if (!active)
+		return true;
+	if (in->kdp_addr != PK_LA_KERNEL_DATA ||
+	    in->edp_addr != PK_LA_EMULATOR_DATA ||
+	    in->ecb_addr != PK_ECB ||
+	    in->arena_base != PK_ARENA_BASE ||
+	    in->arena_size != PK_ARENA_SIZE)
+		return false;
+
+	g_pk_arena_mapped = (in->arena_mapped != 0u);
+	g_pk_objs_ready = (in->objs_ready != 0u);
+	g_pk_blue_suspended = (in->blue_suspended != 0u);
+	g_pk_vbl_due = (in->vbl_due != 0u);
+	g_pk_vbl_posted = (in->vbl_posted != 0u);
+	g_pk_ctx = (in->ctx != 0u) ? PK_CTX_ALT : PK_CTX_SYSTEM;
+	g_pk_cur_cb = in->cur_cb;
+	g_pk_cur = in->cur_task;
+	g_pk_blue_pid = in->blue_pid;
+	g_pk_next_index = in->next_index;
+	g_pk_rr_last = in->rr_last;
+	g_pk_mcr = in->mcr;
+	g_pk_blue_deadline = in->blue_deadline;
+	g_pk_blue_spinning = in->blue_spinning;
+	g_pk_next_due = in->next_due;
+	pk_task_from_snapshot(in->blue_task, &g_pk_blue);
+
+	g_pk_cb_vec = PkCbVecStore();
+	g_pk_cb_vec_keys.clear();
+	for (size_t i = 0; i < in->cb_vecs.size(); ++i) {
+		const SsPkVecEntry &v = in->cb_vecs[i];
+		g_pk_cb_vec.save(v.cb_addr, PK_ECB, g_pk_cur_cb,
+		                 v.vr, v.vscr, v.vrsave, NULL);
+		g_pk_cb_vec_keys.insert(v.cb_addr);
+	}
+
+	g_pk_tasks.clear();
+	for (size_t i = 0; i < in->tasks.size(); ++i) {
+		PkTask t;
+		pk_task_from_snapshot(in->tasks[i], &t);
+		g_pk_tasks[in->tasks[i].id] = t;
+	}
+
+	g_pk_objs.clear();
+	for (size_t i = 0; i < in->objs.size(); ++i) {
+		const SsPkObjSnapshot &src = in->objs[i];
+		PkObj o = {};
+		o.cls = src.cls;
+		o.owner = src.owner;
+		o.a = src.a;
+		o.b = src.b;
+		o.c = src.c;
+		o.d = src.d;
+		o.e = src.e;
+		o.tq = src.tq;
+		o.tm1 = src.tm1;
+		o.tm2 = src.tm2;
+		o.tm3 = src.tm3;
+		o.tsem = src.tsem;
+		o.tev = src.tev;
+		o.tflags = src.tflags;
+		o.keep = (src.keep != 0u);
+		o.deadline = src.deadline;
+		o.ttime = src.ttime;
+		for (size_t m = 0; m < src.msgs.size(); ++m) {
+			PkMsg msg;
+			msg.w1 = src.msgs[m].w1;
+			msg.w2 = src.msgs[m].w2;
+			msg.w3 = src.msgs[m].w3;
+			o.q.push_back(msg);
+		}
+		g_pk_objs[src.id] = o;
+	}
+
+	if (in->macio.size() == PK_MACIO_SIZE)
+		memcpy(g_pk_macio, &in->macio[0], PK_MACIO_SIZE);
+	else
+		memset(g_pk_macio, 0, PK_MACIO_SIZE);
+	return true;
+}
+
+extern "C" bool ss_pk_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsPseudoKernelSnapshot snap;
+	if (!ss_pk_capture_struct(&snap))
+		return false;
+	return ss_snapshot_pk_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_pk_load(const uint8_t *buf, size_t len)
+{
+	SsPseudoKernelSnapshot snap;
+	if (!ss_snapshot_pk_decode(buf, len, &snap))
+		return false;
+	return ss_pk_restore_struct(&snap);
 }

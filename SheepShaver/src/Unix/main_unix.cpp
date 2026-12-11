@@ -197,6 +197,7 @@
 #include "event_sched.h"
 #include "dev_pmu.h"
 #include "vm_sleep.h"
+#include "vm_snapshot_runtime.h"
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/personality.h>
 #endif
@@ -2249,7 +2250,8 @@ static bool ns_m18_build_natmem_emu(void)
 	/* #1621 S3 PR1 (NS_M18_XLATE=1): same seam, same reasons as S1a's. */
 	ns_xlate_prepare(EMU_BASE, coherent);
 
-	ns_m18_seed_emu_lowmem(EMU_BASE);
+	if (!ss_snapshot_is_restoring())
+		ns_m18_seed_emu_lowmem(EMU_BASE);
 
 	ns_m18_natmem_emu_base = EMU_BASE;   // publish for the JIT (W2)
 
@@ -2737,6 +2739,7 @@ static bool load_mac_rom(void)
 		delete[] rom_tmp;
 		return false;
 	}
+	ss_snapshot_record_raw_rom_digest(ROMBaseHost, ROM_SIZE);
 	delete[] rom_tmp;
 	return true;
 }
@@ -3065,8 +3068,14 @@ static void mmio_stub_write(void *, uint32_t addr, unsigned size, uint64_t v)
 // M2: the single host time authority. GetTicks_usec() is the emulator's existing
 // monotonic source; everything (TB, DEC, VIA ticks, scheduler deadlines) derives
 // from it through the virtual clock so all guest-visible time is mutually consistent.
+static std::atomic<bool> g_snapshot_clock_frozen{false};
+static std::atomic<uint64_t> g_snapshot_frozen_host_ns{0};
+static bool g_snapshot_froze_gclk = false;
+
 static uint64_t vclk_host_now_ns(void *)
 {
+	if (g_snapshot_clock_frozen.load(std::memory_order_acquire))
+		return g_snapshot_frozen_host_ns.load(std::memory_order_acquire);
 	return GetTicks_usec() * 1000ull;
 }
 
@@ -3242,8 +3251,25 @@ static inline uint64_t gclk_checkpoint(uint64_t wall)
  * -- so idle notes drain and other threads see progress even if the tick thread that raises
  * checkpoints is starved.  Any other thread (pump, tick, Mach exception, timer): the
  * published value only. */
+static bool g_gclk_idle_relax = false;
+static pthread_mutex_t gclk_hb_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gclk_hb_cv = PTHREAD_COND_INITIALIZER;
+static std::atomic<bool> gclk_hb_parked{false};
+static std::atomic<bool> gclk_hb_quit{false};
+
+static void gclk_hb_request_stop(void)
+{
+	pthread_mutex_lock(&gclk_hb_mtx);
+	gclk_hb_quit.store(true, std::memory_order_release);
+	pthread_cond_broadcast(&gclk_hb_cv);
+	pthread_mutex_unlock(&gclk_hb_mtx);
+}
+
 static uint64_t gclk_now_ns(void)
 {
+	if (g_snapshot_clock_frozen.load(std::memory_order_acquire) ||
+	    g_gclk.suspend_active.load(std::memory_order_acquire))
+		return GuestClockReadPublished(&g_gclk);
 	if (gclk_on_owner()) {
 		const uint64_t wall = gclk_wall_ns();
 		if (GuestClockOwnerCheckpointDue(&g_gclk, wall)) {
@@ -3252,6 +3278,8 @@ static uint64_t gclk_now_ns(void)
 		}
 		return GuestClockReadOwnerAt(&g_gclk, wall, gclk_units());
 	}
+	if (g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP)
+		return GuestClockReadPublishedAt(&g_gclk, gclk_wall_ns());
 	return GuestClockReadPublished(&g_gclk);
 }
 
@@ -3265,6 +3293,29 @@ extern "C" void ns_guest_clock_cpu_checkpoint(void)
 	if (!ns_guest_clock_armed() || !gclk_on_owner())
 		return;
 	gclk_checkpoint(gclk_wall_ns());
+}
+
+extern "C" void ns_guest_clock_idle_begin(uint64_t max_sleep_ns)
+{
+	if (!ns_guest_clock_armed() || !g_gclk_idle_relax ||
+	    g_gclk.mode != GUEST_CLOCK_MODE_CLAMP || !gclk_on_owner())
+		return;
+	GuestClockIdleBegin(&g_gclk, gclk_wall_ns(), max_sleep_ns);
+}
+
+extern "C" void ns_guest_clock_idle_end(void)
+{
+	if (!ns_guest_clock_armed() || !g_gclk_idle_relax ||
+	    g_gclk.mode != GUEST_CLOCK_MODE_CLAMP || !gclk_on_owner())
+		return;
+	GuestClockIdleEnd(&g_gclk, gclk_wall_ns());
+	/* Dekker seq_cst with gclk_heartbeat_main's gclk_hb_parked store: only acquire
+	 * the mutex when the heartbeat thread actually parked during this nap. */
+	if (gclk_hb_parked.load(std::memory_order_seq_cst)) {
+		pthread_mutex_lock(&gclk_hb_mtx);
+		pthread_cond_signal(&gclk_hb_cv);
+		pthread_mutex_unlock(&gclk_hb_mtx);
+	}
 }
 
 static std::atomic<bool> g_battery_idle_throttle{false};
@@ -3453,6 +3504,7 @@ static void vm_sleep_abort_for_shutdown(void)
 	pthread_cond_broadcast(&vm_sleep_cv);
 	pthread_cond_broadcast(&vm_sleep_state_cv);
 	pthread_mutex_unlock(&vm_sleep_mtx);
+	gclk_hb_request_stop();
 }
 
 static void vm_sleep_wait_if_active_ms(uint32_t ms)
@@ -3482,27 +3534,70 @@ static const NsVmSleepOps k_vm_sleep_ops = {
 	vm_sleep_cpu_park,
 	vm_sleep_wait_if_active_sched,
 	vm_sleep_wait_if_active_ms,
+	ss_snapshot_save_to_bundle,
+	ss_snapshot_get_restore_status,
 };
 
-/* mode=clamp freeze detector: stamps the host clock every ~0.5 ms (guest_clock.h, THE RULE).
- * USER_INTERACTIVE on macOS so the scheduler does not deschedule it ALONE (which would read as
- * a freeze; the owner bounds that by its own gap, see WHAT mode=clamp DOES NOT ESTABLISH).  Cost:
- * ~2 kHz wakeups of a nanosleep loop, only under mode=clamp.  Runs until process exit. */
+/* mode=clamp freeze detector: stamps the host clock every ~0.5 ms while the CPU is
+ * executing (guest_clock.h, THE RULE). USER_INTERACTIVE on macOS so the scheduler does not
+ * deschedule it ALONE. When NS_GCLK_IDLE_RELAX=1 (default; tracker #36, census #394), the
+ * heartbeat parks on gclk_hb_cv while the CPU thread is napping in pownap_wait/idle_wait
+ * and wakes immediately on nap exit, eliminating ~2 kHz idle wakeups while preserving full
+ * 500 us freeze detection during active execution and boot calibration. */
+static bool g_gclk_hb_started = false;
 static void *gclk_heartbeat_main(void *)
 {
 #if defined(__APPLE__)
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
 	const struct timespec ts = { 0, (long)g_gclk.clamp_hb_period_ns };
+	uint64_t active_beats = 0;
 	for (;;) {
+		if (gclk_hb_quit.load(std::memory_order_acquire))
+			break;
 		if (ns_vm_sleep_is_active()) {
 			ns_vm_sleep_wait_if_active_ms(200u);
 			continue;
 		}
+		if (g_gclk_idle_relax && GuestClockIsIdle(&g_gclk)) {
+			pthread_mutex_lock(&gclk_hb_mtx);
+			gclk_hb_parked.store(true, std::memory_order_seq_cst);
+			bool parked_once = false;
+			while (GuestClockIsIdle(&g_gclk) &&
+			       !gclk_hb_quit.load(std::memory_order_acquire) &&
+			       !ns_vm_sleep_is_active()) {
+				if (!parked_once) {
+					g_gclk.idle_relax_parks.fetch_add(1, std::memory_order_relaxed);
+					parked_once = true;
+				}
+				pthread_cond_wait(&gclk_hb_cv, &gclk_hb_mtx);
+			}
+			gclk_hb_parked.store(false, std::memory_order_relaxed);
+			pthread_mutex_unlock(&gclk_hb_mtx);
+			active_beats = 0;
+			if (gclk_hb_quit.load(std::memory_order_acquire))
+				break;
+			continue;
+		}
 		nanosleep(&ts, NULL);
+		if (gclk_hb_quit.load(std::memory_order_acquire))
+			break;
 		if (ns_vm_sleep_is_active())
 			continue;
+		if (g_gclk_idle_relax && GuestClockIsIdle(&g_gclk))
+			continue;
 		GuestClockHeartbeat(&g_gclk, gclk_wall_ns());
+		/* While CPU is active under NS_GCLK_IDLE_RELAX=1 after at least one nap
+		 * (and only while the live 60 Hz tick thread is running, never during
+		 * NS_TEST_HEX in-process JIT selftests where tick_thread_active==false),
+		 * tick_sleep_paced_until may still be sleeping out its 16.625 ms idle tick.
+		 * Driving ~1 kHz checkpoint requests on every 2nd active heartbeat (starting
+		 * on beat 0) keeps published_ns advancing for EventScheduler/OHCI/Cuda/DEC
+		 * timers immediately on early nap exit with zero extra host wakeups. */
+		if (g_gclk_idle_relax && tick_thread_active && !tick_thread_cancel &&
+		    g_gclk.idle_relax_entries.load(std::memory_order_relaxed) > 0 &&
+		    (active_beats++ & 1ull) == 0)
+			ns_request_cpu_clock_checkpoint();
 	}
 	return NULL;
 }
@@ -3558,7 +3653,8 @@ static void gclk_report(const char *when)
 		        "guest_per_wall=%.5f clipped_us=%.0f clips=%llu frozen_us=%.0f frozen_events=%llu "
 		        "busy_gaps=%llu busy_ckpt=%llu busy_us=%.0f "
 		        "busy_hist=<2ms:%llu,<5ms:%llu,<20ms:%llu,<100ms:%llu,>=100ms:%llu "
-		        "max_gap_us=%.0f observations=%llu hb_beats=%llu hb_max_gap_us=%.0f when=%s\n",
+		        "max_gap_us=%.0f observations=%llu hb_beats=%llu hb_max_gap_us=%.0f "
+		        "idle_relax=%d idle_relax_entries=%llu idle_relax_parks=%llu when=%s\n",
 		        r.max_step_ms * 1e3, guest_us, wall_us,
 		        wall_us > 0.0 ? guest_us / wall_us : 0.0, r.clipped_s * 1e6,
 		        (unsigned long long)r.clamp_clips, r.frozen_ms * 1e3,
@@ -3568,7 +3664,9 @@ static void gclk_report(const char *when)
 		        (unsigned long long)r.busy_hist[2], (unsigned long long)r.busy_hist[3],
 		        (unsigned long long)r.busy_hist[4], r.clamp_max_gap_ms * 1e3,
 		        (unsigned long long)r.clamp_observations, (unsigned long long)r.hb_beats,
-		        r.hb_max_gap_ms * 1e3, when);
+		        r.hb_max_gap_ms * 1e3, g_gclk_idle_relax ? 1 : 0,
+		        (unsigned long long)r.idle_relax_entries,
+		        (unsigned long long)r.idle_relax_parks, when);
 	}
 	if (g_gclk_counting) {
 		/* #1981 round 2 receipt, printed whenever the lanes count (mode=work, or mode=cpu with
@@ -3610,6 +3708,7 @@ static void gclk_report(const char *when)
 
 static void gclk_report_atexit(void)
 {
+	gclk_hb_request_stop();
 	gclk_report("exit");
 	if (g_gclk_calib) {
 		fflush(g_gclk_calib);
@@ -3703,26 +3802,51 @@ static bool ns_guest_clock_init_from_env(void)
 #if defined(__APPLE__) && defined(__MACH__)
 		g_gclk_owner_port = pthread_mach_thread_np(self);
 #endif
+		/* NS_GCLK_IDLE_RELAX (default ON; tracker #36, census #394): relax clamp heartbeat,
+		 * tick_sleep_paced_until, and pownap_wait while the CPU is napping. 0/off/false/no
+		 * restores the continuous 500 us heartbeat + 1 ms nap/tick slices. */
+		const char *relax_env = getenv("NS_GCLK_IDLE_RELAX");
+		const bool relax_off = relax_env && (!strcmp(relax_env, "0") ||
+		    !strcasecmp(relax_env, "off") || !strcasecmp(relax_env, "false") ||
+		    !strcasecmp(relax_env, "no"));
+		if (relax_env && *relax_env && !relax_off && strcmp(relax_env, "1") != 0 &&
+		    strcasecmp(relax_env, "on") != 0 && strcasecmp(relax_env, "true") != 0 &&
+		    strcasecmp(relax_env, "yes") != 0) {
+			fprintf(stderr, "[GCLK] FATAL NS_GCLK_IDLE_RELAX=%s is not recognised "
+			        "(want 1/on/true/yes or 0/off/false/no) -- refusing to guess\n",
+			        relax_env);
+			fflush(stderr);
+			exit(2);
+		}
+		g_gclk_idle_relax = !relax_off;
+		*ns_guest_clock_idle_relax_word() = g_gclk_idle_relax ? 1 : 0;
+		gclk_hb_quit.store(false, std::memory_order_relaxed);
+		gclk_hb_parked.store(false, std::memory_order_relaxed);
 		/* Same origin as mode=cpu (host uptime at arming).  The CPU reading is unused. */
 		GuestClockInit(&g_gclk, GetTicks_usec() * 1000ull, gclk_wall_ns(), 0, 0, 0);
 		GuestClockConfigureClamp(&g_gclk, step_ns, 0, 0);
 		/* The freeze detector (guest_clock.h, THE RULE).  Started before the armed word is
 		 * set and before any guest code, so no owner gap can predate the heartbeat.  A thread
-		 * that cannot start is refused: every long busy gap would then read as frozen. */
-		pthread_t hb_thread;
-		if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0) {
-			fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=clamp cannot start its heartbeat "
-			        "thread: %s\n", strerror(errno));
-			fflush(stderr);
-			exit(2);
+		 * that cannot start is refused: every long busy gap would then read as frozen.
+		 * On snapshot restore, defer starting hb_thread until snapshot_start_post_restore_runtime()
+		 * so hb_beats cannot increment during pre-resume restore/park-and-resave. */
+		if (!ss_snapshot_is_restoring()) {
+			pthread_t hb_thread;
+			if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0) {
+				fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=clamp cannot start its heartbeat "
+				        "thread: %s\n", strerror(errno));
+				fflush(stderr);
+				exit(2);
+			}
+			pthread_detach(hb_thread);
+			g_gclk_hb_started = true;
 		}
-		pthread_detach(hb_thread);
 		*ns_guest_clock_armed_word() = 1;
 		MMIOBusSetIdleSleep(gclk_mmio_idle_sleep);
 		TimerConfigurePacedClock(gclk_timer_now_ns);
 		atexit(gclk_report_atexit);
 		fprintf(stderr, "[GCLK] ARMED mode=clamp max_step_us=%llu (%s) hb_period_us=%llu "
-		        "hb_threshold_us=%llu source=%s.  Guest time = wall, except that WHOLE-PROCESS frozen time "
+		        "hb_threshold_us=%llu idle_relax=%d (%s) source=%s.  Guest time = wall, except that WHOLE-PROCESS frozen time "
 		        "(heartbeat thread overslept > threshold) inside one gap between CPU-thread clock "
 		        "observations contributes at most max_step (#1938 design (A), revised); busy or "
 		        "blocked CPU-thread gaps are credited in full; nothing discarded is repaid.  "
@@ -3733,6 +3857,8 @@ static bool ns_guest_clock_init_from_env(void)
 		        step_set ? "NS_GUEST_CLOCK_MAX_STEP_US" : "default",
 		        (unsigned long long)(g_gclk.clamp_hb_period_ns / 1000ull),
 		        (unsigned long long)(g_gclk.clamp_hb_threshold_ns / 1000ull),
+		        g_gclk_idle_relax ? 1 : 0,
+		        (relax_env && *relax_env) ? "NS_GCLK_IDLE_RELAX" : "default",
 		        mode_explicit ? "NS_GUEST_CLOCK" : "default; NS_GUEST_CLOCK=host opts out",
 		        ns_virt_tick_armed() ? "  NS_VIRT_TICK=icount is also armed: it owns 60 Hz tick "
 		                               "delivery; this clock paces tick_func's other duties." : "");
@@ -4624,6 +4750,7 @@ static bool nw_pic_vwin_on = false;   // #137/#138 vwin sync (NS_M18_PIC_VWIN=1,
  * register values as generation 1, so value comparison alone cannot detect
  * that they must be replayed. */
 static std::atomic<uint32_t> nw_pic_vwin_epoch(0);
+static std::atomic<bool> nw_pic_vwin_seed_baseline(false);
 
 /* #1128 stall snapshot for source 0x19. This is observation-only and may run
  * from the scheduler thread while the CPU owns the PIC; individual fields are
@@ -4998,6 +5125,7 @@ static void ns_console_publish_standalone_atapi_activity()
 struct NsRuntimeOpticalSwap {
 	AtapiBackend next;
 	AtapiBackend prior;
+	const char *incoming_path;
 	bool insert;
 	bool require_empty;
 	bool occupied;
@@ -5010,7 +5138,7 @@ static void ns_runtime_optical_swap_locked(void *opaque)
 	NsRuntimeOpticalSwap *swap = (NsRuntimeOpticalSwap *)opaque;
 	swap->applied = newworld_machine.ExchangeSharedAtapiMedia(
 	    &swap->next, swap->insert, swap->require_empty, &swap->prior,
-	    &swap->occupied, &swap->generation);
+	    &swap->occupied, &swap->generation, swap->incoming_path);
 }
 
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size)
@@ -5021,6 +5149,7 @@ int ns_runtime_optical_insert(const char *path, char *status, size_t status_size
 		         "{\"ok\":false,\"error\":\"Optical image must be a readable, non-empty multiple of 512 bytes\"}");
 		return -1;
 	}
+	swap.incoming_path = path;
 	swap.insert = true;
 	swap.require_empty = true;
 	if (!MMIOBusWithRegion(ATA_CORE99_BASE, ns_runtime_optical_swap_locked, &swap) ||
@@ -6370,6 +6499,13 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	return true;
 }
 
+static bool usb_quiet_is_captured(void *)
+{
+	return usb_host_mouse_route.relative;
+}
+
+static bool usb_ohci_quiet_on = false;
+
 static void usb_host_mouse_locked(void *opaque)
 {
 	UsbHostMouseCall *c = (UsbHostMouseCall *)opaque;
@@ -6387,6 +6523,7 @@ static void usb_host_mouse_locked(void *opaque)
 		r->absolute_valid = false;
 		r->guest_valid = false;
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		return;
 	}
 	if (c->op == USB_HOST_BUTTON) {
@@ -6401,6 +6538,7 @@ static void usb_host_mouse_locked(void *opaque)
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		r->button_events++;
 		if (c->trace) {
 			// Copy only state the normal button path already refreshed, under its
@@ -6441,6 +6579,7 @@ static void usb_host_mouse_locked(void *opaque)
 		if (target_changed) {
 			r->guest_valid = false;
 			if (was_valid) UsbOhciHidMouseWakeup(&usb_ohci);
+			newworld_machine.WakeUSBFrameTimerLocked();
 		}
 		if (usb_host_mouse_refresh_absolute(r)) {
 			r->motion_events++;
@@ -6455,6 +6594,7 @@ static void usb_host_mouse_locked(void *opaque)
 		const int dy = c->y - prior_y;
 		if (dx || dy) {
 			usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+			newworld_machine.WakeUSBFrameTimerLocked();
 			r->motion_events++;
 		}
 		return;
@@ -6482,6 +6622,7 @@ static void usb_host_mouse_locked(void *opaque)
 	if (dx || dy) {
 		UsbOhciHidMouseWakeup(&usb_ohci);
 		usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		r->motion_events++;
 	}
 }
@@ -6809,7 +6950,8 @@ static void ns_usb_ohci_report(void)
 	        "hcca-frame={writes=%llu failures=%llu} "
 	        "schedule={eds=%llu tds=%llu naks=%llu stalls=%llu "
 	        "done-wb=%llu deferred=%llu dma-failures=%llu "
-	        "malformed=%llu}\n",
+	        "malformed=%llu} quiet={on=%d entries=%llu quiet-ticks=%llu "
+	        "active-ticks=%llu wakes=%llu hid-retired=%d}\n",
 	        (unsigned long long)usb_ohci.reads, (unsigned long long)usb_ohci.writes,
 	        usb_ohci.resets, (unsigned long long)usb_ohci.doorbells,
 	        (unsigned long long)usb_ohci.port_resets,
@@ -6824,7 +6966,13 @@ static void ns_usb_ohci_report(void)
 	        (unsigned long long)usb_ohci.done_writebacks,
 	        (unsigned long long)usb_ohci.done_write_deferrals,
 	        (unsigned long long)usb_ohci.dma_failures,
-	        (unsigned long long)usb_ohci.malformed_lists);
+	        (unsigned long long)usb_ohci.malformed_lists,
+	        usb_ohci_quiet_on ? 1 : 0,
+	        (unsigned long long)newworld_machine.usb_quiet_entries(),
+	        (unsigned long long)newworld_machine.usb_quiet_ticks(),
+	        (unsigned long long)newworld_machine.usb_active_ticks(),
+	        (unsigned long long)usb_ohci.quiet_wake_events,
+	        newworld_machine.usb_hid_timer_retired() ? 1 : 0);
 	if (usb_hid_mouse_on)
 		fprintf(stderr, "[USB-HID] address=%u configured=%u protocol=%s "
 		        "reports=%llu units={in=%llu out=%llu superseded=%llu} clamped=%llu "
@@ -16473,15 +16621,16 @@ static void ati_vblank_locked(void *opaque)
  * real host input arrives; an explicit mousebus=usb never falls back at all and
  * never said why. One-shot notice covering both shapes; makes no transport
  * decision of its own. Tagged [WARN] so SiliconSheep surfaces it. */
-static void usb_hid_claim_watchdog_locked(void)
+static void usb_hid_claim_watchdog_locked(uint32_t elapsed_ms)
 {
 	if (usb_hid_claim_warned || !usb_hid_mouse_on)
 		return;
-	/* Driven from the 1 kHz frame so it still runs under shape (a), which never
-	 * reaches the hotplug tick's attach path. Round 2 lands ~20 s after attach on
-	 * a healthy volume; wait well past that so a slow-but-working enumeration is
-	 * never mislabelled. */
-	if (++usb_hid_claim_frames < 60000)
+	/* Driven from the OHCI frame timer (1 ms active, 10/16 ms quiet) so it still
+	 * runs under shape (a), which never reaches the hotplug tick's attach path.
+	 * Round 2 lands ~20 s after attach on a healthy volume; wait well past that
+	 * so a slow-but-working enumeration is never mislabelled. */
+	usb_hid_claim_frames += elapsed_ms ? elapsed_ms : 1u;
+	if (usb_hid_claim_frames < 60000)
 		return;
 	usb_hid_claim_warned = true;
 	if (usb_hid_mouse.configured)
@@ -16505,7 +16654,8 @@ static void usb_hid_claim_watchdog_locked(void)
 
 static void usb_frame_prepare(void *opaque)
 {
-	usb_hid_claim_watchdog_locked();	/* #574 one-shot notice */
+	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
+	usb_hid_claim_watchdog_locked(elapsed_ms);	/* #574 one-shot notice */
 	/* Absolute input is closed-loop. Queue at most one correction for each new
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
@@ -16527,14 +16677,14 @@ static void usb_frame_prepare(void *opaque)
 	 * cursor. The ADB route does not have this problem because its publisher
 	 * hangs off the ~91Hz Talk poll, which runs whether or not the host moves.
 	 *
-	 * Sampled at ~100Hz rather than the full 1kHz frame rate: this is a guest
-	 * memory read serving a host-side UI decision, the consumer only needs to
-	 * stay inside a 500ms staleness window, and matching ADB's order of
-	 * magnitude keeps the two transports' behaviour comparable. */
+	 * Sampled at ~100Hz in both 1 kHz active mode and 10 ms captured quiet mode
+	 * (accumulating elapsed_ms rather than raw callback count) so the consumer
+	 * always stays well inside its 500ms staleness window. */
 	if (usb_host_mouse_route.relative) {
-		static uint32_t cursor_sample_tick = 0;
-		if (++cursor_sample_tick >= 10) {
-			cursor_sample_tick = 0;
+		static uint32_t cursor_sample_ms = 0;
+		cursor_sample_ms += elapsed_ms;
+		if (cursor_sample_ms >= 10) {
+			cursor_sample_ms = 0;
 			const uint32_t raw_mouse = ns_m18_bootstate_read32(0x082cu);
 			if (raw_mouse != 0xffffffffu)
 				ADBObserveGuestCursor((int)(int16_t)(raw_mouse & 0xffffu),
@@ -17271,6 +17421,21 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_extint_idr_raw;
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
+	if (full_replay && nw_pic_vwin_seed_baseline.exchange(false, std::memory_order_acq_rel)) {
+		last_ctpr_raw = vm_phys_read_memory_4(VBASE + 0x20080u);
+		for (unsigned i = 0; i < n_wired; ++i) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)wired[i] << 5);
+			last_ivpr_raw[i] = vm_phys_read_memory_4(VBASE + ioff);
+			last_idr_raw[i] = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		}
+		if (MachineIsLaptop()) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
+			last_extint_ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+			last_extint_idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+		}
+		seen_epoch = epoch;
+		return;
+	}
 	if (full_replay) {
 		last_ctpr_raw = ~0u;
 		for (unsigned i = 0; i < n_wired; ++i) {
@@ -18834,11 +18999,203 @@ static void *ppc_cpu_thread_entry(void *arg)
 }
 #endif
 
+static void snapshot_clock_freeze_set(bool frozen)
+{
+	if (frozen) {
+		if (ns_guest_clock_armed() && !g_gclk.suspend_active.load(std::memory_order_acquire)) {
+			const uint64_t cpu =
+			    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+			GuestClockSuspendBegin(&g_gclk, gclk_wall_ns(), cpu, gclk_units());
+			g_snapshot_froze_gclk = true;
+		}
+		g_snapshot_frozen_host_ns.store(GetTicks_usec() * 1000ull, std::memory_order_release);
+		g_snapshot_clock_frozen.store(true, std::memory_order_release);
+	} else {
+		g_snapshot_clock_frozen.store(false, std::memory_order_release);
+		if (g_snapshot_froze_gclk) {
+			g_snapshot_froze_gclk = false;
+			if (ns_guest_clock_armed() && g_gclk.suspend_active.load(std::memory_order_acquire)) {
+				const uint64_t cpu =
+				    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+				GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), cpu, gclk_units());
+			}
+		}
+	}
+}
+
+static void snapshot_guest_clock_unsuspend_after_restore(void)
+{
+	if (ns_guest_clock_armed() && g_gclk.suspend_active.load(std::memory_order_acquire)) {
+		const uint64_t cpu =
+		    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+		GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), cpu, gclk_units());
+	}
+}
+
+static uint64_t snapshot_guest_clock_cpu_ns(void)
+{
+	return g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
+}
+
+static void *snapshot_mac_raw_host(uint32_t guest_addr)
+{
+	return vm_mac_raw_host(guest_addr);
+}
+
+static uint64_t snapshot_vclk_raw_now_ns(void)
+{
+	return g_virt_clock.now_ns ? g_virt_clock.now_ns(g_virt_clock.opaque) : 0;
+}
+
+static uint64_t snapshot_vclk_guest_now_ns(void)
+{
+	return vclk_guest_now_ns(NULL);
+}
+
+static EventScheduler *snapshot_event_scheduler(void)
+{
+	return g_event_sched;
+}
+
+static bool snapshot_emu_lowmem_is_coherent(void)
+{
+	return true;
+}
+
+static uint64_t snapshot_emu_lowmem_base(void)
+{
+	return ns_m18_natmem_emu_base;
+}
+
+static bool snapshot_s1_low_armed(void)
+{
+#if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
+	return __atomic_load_n(&ns_s1_low_armed, __ATOMIC_ACQUIRE) != 0;
+#else
+	return false;
+#endif
+}
+
+static bool snapshot_s1_restore_alias(void)
+{
+#if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
+	if (!s_s1_emu_base)
+		return false;
+	if (__atomic_load_n(&ns_s1_low_armed, __ATOMIC_ACQUIRE) != 0)
+		return true;
+	if (!ns_s1_build_alias(s_s1_emu_base))
+		return false;
+	ns_s1_jit_mode = 1;
+	ns_s1_request_jit_flush();
+	__atomic_store_n(&ns_s1_low_armed, 1u, __ATOMIC_RELEASE);
+	return true;
+#else
+	return false;
+#endif
+}
+
+static bool snapshot_start_post_restore_runtime(void)
+{
+	if (g_gclk.mode == GUEST_CLOCK_MODE_CLAMP && !g_gclk_hb_started) {
+		pthread_t hb_thread;
+		if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0)
+			return false;
+		pthread_detach(hb_thread);
+		g_gclk_hb_started = true;
+	}
+	if (g_event_sched && !sched_pump_started) {
+		if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0)
+			return false;
+		sched_pump_started = true;
+		atexit(vclk_dump_stats_atexit);
+		atexit(sched_pump_stop);
+	}
+	if (MachineUsesMMIOBus()) {
+		if (ns_ati_rage128_mmio_on &&
+		    (ns_ati_vblank_status_on || ns_ati_vblank_irq_on) &&
+		    ns_ati_vblank_timer == 0 && g_event_sched) {
+			const uint64_t cadence_ns = 16625000ull;
+			ns_ati_vblank_timer = g_event_sched->schedule_at(
+			    VirtClockNowNS(&g_virt_clock) + cadence_ns, cadence_ns,
+			    []() {
+				    MMIOBusWithRegion(ATI_RAGE128_BAR2_BASE,
+				                      ati_vblank_locked,
+				                      &ns_ati_rage128_probe);
+			    }, true);
+			atexit(ati_vblank_stop);
+		}
+		if (!newworld_machine.ResumeRestoredRuntime())
+			return false;
+	}
+	if (!tick_thread_active) {
+		/* Seed pic_vwin_sync_locked()'s delta-tracking baseline from restored RAM
+		 * without replaying stale early-boot MASKED shadow bytes over restored OpenPIC. */
+		nw_pic_vwin_seed_baseline.store(true, std::memory_order_release);
+		tick_thread_cancel = false;
+		atexit(tick_health_atexit);
+		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
+		if (!tick_thread_active)
+			return false;
+	}
+	if (!nvram_thread_active) {
+		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+		nvram_thread_cancel = false;
+		nvram_thread_active = (pthread_create(&nvram_thread, NULL, nvram_func, NULL) == 0);
+		if (!nvram_thread_active)
+			return false;
+	}
+	return true;
+}
+
+static void snapshot_register_runtime_host(void)
+{
+	SsSnapshotRuntimeHost host = {};
+	host.newworld_machine = &newworld_machine;
+	host.gmac_state = &gmac_state;
+	host.gmac_on = &gmac_on;
+	host.pci_config = &pci_config;
+	host.pci_scan_on = &pci_scan_on;
+	host.pci_agp_config = &pci_agp_config;
+	host.ati_agp_topology_on = &ati_agp_topology_on;
+	host.ati_rage128_probe = &ns_ati_rage128_probe;
+	host.ati_rage128_mmio_on = &ns_ati_rage128_mmio_on;
+	host.virt_clock = &g_virt_clock;
+	host.guest_clock = &g_gclk;
+	host.guest_clock_armed = ns_guest_clock_armed;
+	host.guest_clock_wall_ns = gclk_wall_ns;
+	host.guest_clock_cpu_ns = snapshot_guest_clock_cpu_ns;
+	host.guest_clock_work_units = gclk_units;
+	host.virt_clock_raw_now_ns = snapshot_vclk_raw_now_ns;
+	host.virt_clock_guest_now_ns = snapshot_vclk_guest_now_ns;
+	host.clock_freeze_set = snapshot_clock_freeze_set;
+	host.guest_clock_unsuspend_after_restore = snapshot_guest_clock_unsuspend_after_restore;
+	host.event_scheduler = snapshot_event_scheduler;
+	host.scheduler_drain = ns_scheduler_drain;
+	host.fb_aperture_mapped = &fb_aperture_mapped;
+	host.fb_aperture_alias_views = &fb_aperture_alias_views;
+	host.fb_aperture_base = &fb_aperture_base;
+	host.fb_aperture_size = &fb_aperture_size;
+	host.fb_scanout_base = &fb_scanout_base;
+	host.mac_raw_host = snapshot_mac_raw_host;
+	host.emu_lowmem_is_coherent = snapshot_emu_lowmem_is_coherent;
+	host.emu_lowmem_base = snapshot_emu_lowmem_base;
+	host.s1_low_armed = snapshot_s1_low_armed;
+	host.s1_restore_alias = snapshot_s1_restore_alias;
+	host.last_xpram = last_xpram;
+	host.last_xpram_size = sizeof(last_xpram);
+	host.vm_sleep_set = vm_sleep_set;
+	host.start_post_restore_runtime = snapshot_start_post_restore_runtime;
+	host.rpc_exit_server = ns_rpc_exit_server;
+	ss_snapshot_register_host(&host);
+}
+
 int main(int argc, char **argv)
 {
+	const char *cli_restore_snapshot = NULL;
 	g_main_thread = pthread_self();
 	g_main_thread_set.store(true, std::memory_order_release);
 	ns_vm_sleep_register_ops(&k_vm_sleep_ops);
+	snapshot_register_runtime_host();
     if(!ns_nvram::native_wire_parse(argc,argv)) return 70;
 	/* #2036: expand NS_TIME_MODE before ANY guest-time switch is read (all reads are later,
 	 * inside init functions). A preset fills only unset variables; unknown values are fatal. */
@@ -19121,6 +19478,16 @@ int main(int argc, char **argv)
 				UserPrefsPath = argv[i];
 				argv[i] = NULL;
 			}
+		} else if (strcmp(argv[i], "--restore-snapshot") == 0) {
+			argv[i++] = NULL;
+			if (i < argc) {
+				cli_restore_snapshot = argv[i];
+				argv[i] = NULL;
+			} else {
+				fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=--restore-snapshot requires a directory path\n");
+				fflush(stderr);
+				return 2;
+			}
 		} else if (strcmp(argv[i], "--nogui") == 0) {
 			// We intercept the --nogui commandline so that the settings
 			// window can change the setting from the prefs file
@@ -19165,6 +19532,12 @@ int main(int argc, char **argv)
 				argv[j-k] = argv[j];
 			argc -= k;
 		}
+	}
+
+	ss_snapshot_configure_from_cli_and_env(cli_restore_snapshot);
+	if (ss_snapshot_is_restoring() && !ss_snapshot_prepare_restore_early()) {
+		fflush(NULL);
+		_Exit(2);
 	}
 
 	// Connect to the external GUI
@@ -19449,6 +19822,12 @@ int main(int argc, char **argv)
 
 		ram_rom_areas_contiguous = true;
 #else
+		if (ss_snapshot_is_restoring() &&
+		    !ss_snapshot_check_ram_geometry(RAMSize, main_ram_base)) {
+			ns_rpc_exit_server();
+			fflush(NULL);
+			_Exit(2);
+		}
 		if (newsheep::placement::acquire_main_ram(
 		        main_ram_base, Mac2HostAddr(main_ram_base), RAMSize) < 0) {
 			sprintf(str, GetString(STR_RAM_MMAP_ERR), strerror(errno));
@@ -19459,6 +19838,12 @@ int main(int argc, char **argv)
 		vm_mac_acquire_fixed(main_ram_base + RAMSize, 0x10000);
 		RAMBase = main_ram_base;
 		RAMBaseHost = Mac2HostAddr(RAMBase);
+		if (ss_snapshot_is_restoring() &&
+		    !ss_snapshot_map_ram(RAMBaseHost, RAMSize)) {
+			ns_rpc_exit_server();
+			fflush(NULL);
+			_Exit(2);
+		}
 #endif
 	}
 #if !EMULATED_PPC
@@ -19489,8 +19874,14 @@ int main(int argc, char **argv)
 	// NS_M18_HEAVY_68K + newworld only — default/paravirtual/opcode-harness are
 	// byte-identical (this branch is unreachable when the gate is off).
 	if (MachineProfileIsNewWorld() && MachineHeavy68kEnabled()) {
-		if (!ns_m18_map_arena_alias())
+		if (!ns_m18_map_arena_alias()) {
 			fprintf(stderr, "[HEAVY-68K] arena alias not established — HEAVY 68k will SIGSEGV at the arena fetch\n");
+		} else if (ss_snapshot_is_restoring() &&
+		           !ss_snapshot_repair_arena_after_map(RAMBaseHost, RAMSize, 0x00f00000u, 0x00100000u)) {
+			ns_rpc_exit_server();
+			fflush(NULL);
+			_Exit(2);
+		}
 	}
 #endif
 
@@ -19711,14 +20102,16 @@ int main(int argc, char **argv)
 			g_event_sched->set_queue_changed_hook(sched_pump_kick);
 		g_virt_clock.on_dec_write = vclk_dec_arm;
 		g_virt_clock.cb_opaque = NULL;
-		if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0) {
-			fprintf(stderr, "[ESCHED] FATAL: cannot start scheduler pump thread\n");
-			QuitEmulator();
+		if (!ss_snapshot_is_restoring()) {
+			if (pthread_create(&sched_pump_thread, NULL, sched_pump_main, NULL) != 0) {
+				fprintf(stderr, "[ESCHED] FATAL: cannot start scheduler pump thread\n");
+				QuitEmulator();
+			}
+			sched_pump_started = true;
+			atexit(vclk_dump_stats_atexit);   // registered BEFORE stop => runs AFTER it (LIFO)
+			atexit(sched_pump_stop);
+			fprintf(stderr, "[ESCHED] event scheduler pump running (cap 10ms)\n");
 		}
-		sched_pump_started = true;
-		atexit(vclk_dump_stats_atexit);   // registered BEFORE stop => runs AFTER it (LIFO)
-		atexit(sched_pump_stop);
-		fprintf(stderr, "[ESCHED] event scheduler pump running (cap 10ms)\n");
 	}
 
 	// #2847 PK-1: newclassic registers no device model, only the receipted
@@ -20693,6 +21086,27 @@ int main(int argc, char **argv)
 			usb.mass_storage_attach_ticks = 10;
 			usb.now_ns = vclk_guest_now_ns;
 			usb.memory = usb_ohci_memory;
+			/* NS_USB_OHCI_QUIET (default ON; tracker #36, census #394; inspired by
+			 * Ptolemy dadanobel/ptolemy pt_ohci_quiet, GPL-2.0, reimplemented to spec).
+			 * 0/off/false/no restores continuous 1 kHz OHCI frame ticks and 10 Hz hotplug. */
+			const char *ohci_quiet_env = getenv("NS_USB_OHCI_QUIET");
+			const bool ohci_quiet_off = ohci_quiet_env && (!strcmp(ohci_quiet_env, "0") ||
+			    !strcasecmp(ohci_quiet_env, "off") || !strcasecmp(ohci_quiet_env, "false") ||
+			    !strcasecmp(ohci_quiet_env, "no"));
+			if (ohci_quiet_env && *ohci_quiet_env && !ohci_quiet_off &&
+			    strcmp(ohci_quiet_env, "1") != 0 && strcasecmp(ohci_quiet_env, "on") != 0 &&
+			    strcasecmp(ohci_quiet_env, "true") != 0 && strcasecmp(ohci_quiet_env, "yes") != 0) {
+				fprintf(stderr, "[USB] FATAL NS_USB_OHCI_QUIET=%s is not recognised "
+				        "(want 1/on/true/yes or 0/off/false/no) -- refusing to guess\n",
+				        ohci_quiet_env);
+				fflush(stderr);
+				exit(2);
+			}
+			const bool usb_quiet_det_inert = ns_virt_tick_armed() || ns_virt_events_armed() ||
+			    ns_virt_tb_parse_mode(getenv("NS_VIRT_TB")) == NS_VIRT_TICK_ARMED;
+			usb_ohci_quiet_on = usb_on && !ohci_quiet_off && !usb_quiet_det_inert;
+			usb.quiet_enabled = usb_ohci_quiet_on;
+			usb.quiet_captured = usb_quiet_is_captured;
 			if (!newworld_machine.ConfigureUSB(usb)) {
 				fprintf(stderr, "[MMIO] FATAL: NewWorld USB configured more than once\n");
 				QuitEmulator();
@@ -20983,7 +21397,8 @@ int main(int argc, char **argv)
 			        "fire-while-yielded; device remains disabled/masked "
 			        "until the guest opens it\n");
 		}
-		if (ns_ati_rage128_mmio_on &&
+		if (!ss_snapshot_is_restoring() &&
+		    ns_ati_rage128_mmio_on &&
 		    (ns_ati_vblank_status_on || ns_ati_vblank_irq_on)) {
 			const uint64_t cadence_ns = 16625000ull;
 			ns_ati_vblank_timer = g_event_sched->schedule_at(
@@ -21012,7 +21427,11 @@ int main(int argc, char **argv)
 			        usb_hid_attach_ticks / 10.0);
 		}
 		if (usb_on) {
-			fprintf(stderr, "[USB] OHCI 1kHz frame source armed\n");
+			const bool det_inert = ns_virt_tick_armed() || ns_virt_events_armed() ||
+			    ns_virt_tb_parse_mode(getenv("NS_VIRT_TB")) == NS_VIRT_TICK_ARMED;
+			fprintf(stderr, "[USB] OHCI 1kHz frame source armed (quiet-batching=%s [NS_USB_OHCI_QUIET])\n",
+			        usb_ohci_quiet_on ? "on: 10ms captured / 16ms uncaptured"
+			                          : (det_inert ? "inert: determinism armed" : "off: fixed 1kHz"));
 		}
 		NewWorldProducerConfig producers = {};
 		producers.scheduler = g_event_sched;
@@ -21021,7 +21440,7 @@ int main(int argc, char **argv)
 		producers.before_usb_frame = usb_frame_prepare;
 		producers.after_usb_frame = usb_frame_complete;
 		if (!newworld_machine.ConfigureProducers(producers) ||
-		    !newworld_machine.StartRuntime()) {
+		    (!ss_snapshot_is_restoring() && !newworld_machine.StartRuntime())) {
 			fprintf(stderr, "[MMIO] FATAL: NewWorld producers failed to start\n");
 			QuitEmulator();
 		}
@@ -21375,6 +21794,11 @@ int main(int argc, char **argv)
 	/* #2871: PatchROM has bound the ROM identity; settle the system architecture before
 	 * the first guest instruction (see ns_architecture_finalize). */
 	ns_architecture_finalize();
+	if (ss_snapshot_is_restoring() && !ss_snapshot_verify_runtime_compat()) {
+		ns_rpc_exit_server();
+		fflush(NULL);
+		_Exit(2);
+	}
 	if (ns_wp3_edp_one_page() && !ns_edp_redirect_arm_stage6())
 		exit(78);
 	emit_config_fingerprint();
@@ -21404,21 +21828,23 @@ int main(int argc, char **argv)
 #endif
 	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ | VM_PAGE_EXECUTE);
 
-	// Start 60Hz thread
-	tick_thread_cancel = false;
-	/* #1151: register the tick-health receipt BEFORE the thread exists, so a run
-	 * whose tick thread never woke still PRINTS -- as NON-MEASUREMENT, which is a
-	 * different rendering from a healthy zero AND from a binary that predates the
-	 * instrument (no line at all).  Three states, never two. */
-	atexit(tick_health_atexit);
-	tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
-	D(bug("Tick thread installed (%ld)\n", tick_thread));
+	if (!ss_snapshot_is_restoring()) {
+		// Start 60Hz thread
+		tick_thread_cancel = false;
+		/* #1151: register the tick-health receipt BEFORE the thread exists, so a run
+		 * whose tick thread never woke still PRINTS -- as NON-MEASUREMENT, which is a
+		 * different rendering from a healthy zero AND from a binary that predates the
+		 * instrument (no line at all).  Three states, never two. */
+		atexit(tick_health_atexit);
+		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
+		D(bug("Tick thread installed (%ld)\n", tick_thread));
 
-	// Start NVRAM watchdog thread
-	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
-	nvram_thread_cancel = false;
-	nvram_thread_active = (pthread_create(&nvram_thread, NULL, nvram_func, NULL) == 0);
-	D(bug("NVRAM thread installed (%ld)\n", nvram_thread));
+		// Start NVRAM watchdog thread
+		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+		nvram_thread_cancel = false;
+		nvram_thread_active = (pthread_create(&nvram_thread, NULL, nvram_func, NULL) == 0);
+		D(bug("NVRAM thread installed (%ld)\n", nvram_thread));
+	}
 
 #if !EMULATED_PPC
 	// Install SIGILL handler
@@ -23618,7 +24044,15 @@ static void ns_virt_tb_init_from_env(void)
  * the guest's clocks no longer see. */
 static inline uint64 tick_clock_us(bool paced)
 {
-	return paced ? GuestClockReadPublished(&g_gclk) / 1000ull : GetTicks_usec();
+	if (!paced)
+		return GetTicks_usec();
+	/* Under mode=clamp + NS_GCLK_IDLE_RELAX, read the idle-projected guest clock
+	 * so tick_sleep_paced_until and 60 Hz pacing do not observe a stale published_ns
+	 * while the heartbeat thread is parked and OHCI is quiet-batched. */
+	const uint64_t ns = (g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP)
+		? GuestClockReadPublishedAt(&g_gclk, gclk_wall_ns())
+		: GuestClockReadPublished(&g_gclk);
+	return ns / 1000ull;
 }
 
 /* #1981: sleep until the paced guest clock reaches `target_us`.  Sleeps the wall remainder
@@ -23631,15 +24065,19 @@ static inline uint64 tick_clock_us(bool paced)
  * interpolation cap is the backstop; [GCLK] max_checkpoint_gap_ms and gap_hist measure it). */
 static void tick_sleep_paced_until(uint64 target_us)
 {
+	const bool clamp_relax = g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP;
 	for (;;) {
 		if (ns_vm_sleep_is_active() || tick_thread_cancel)
 			return;
-		ns_request_cpu_clock_checkpoint();
+		const bool cpu_idle = clamp_relax && GuestClockIsIdle(&g_gclk);
+		if (!cpu_idle)
+			ns_request_cpu_clock_checkpoint();
 		const uint64 now = tick_clock_us(true);
 		if (now >= target_us || tick_thread_cancel || ns_vm_sleep_is_active())
 			return;
 		const uint64 d = target_us - now;
-		Delay_usec(d < 1000 ? d : 1000);
+		const uint64 cap = cpu_idle ? 16625ull : 1000ull;
+		Delay_usec(d < cap ? d : cap);
 	}
 }
 

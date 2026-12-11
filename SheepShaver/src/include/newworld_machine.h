@@ -82,6 +82,13 @@ struct NewWorldUSBConfig {
 	void *clock_opaque;
 	UsbOhciMemoryFn memory;
 	void *memory_opaque;
+	/* NS_USB_OHCI_QUIET (tracker #36, census #394; inspired by Ptolemy
+	 * dadanobel/ptolemy pt_ohci_quiet, GPL-2.0, reimplemented to spec):
+	 * batch idle 1 kHz OHCI ticks to 10 ms (captured) / 16 ms (uncaptured)
+	 * and retire the 10 Hz hotplug poll once all configured ports attach. */
+	bool quiet_enabled;
+	bool (*quiet_captured)(void *opaque);
+	void *quiet_captured_opaque;
 };
 
 struct NewWorldUSBMMIOConfig {
@@ -206,6 +213,9 @@ struct NewWorldStorageConfig {
 	void *dbdma_irq_opaque;
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 class NewWorldMachine {
 public:
 	/* #1128: read-only VIA interrupt-state formatter handed to the Cuda stall
@@ -243,6 +253,18 @@ public:
 	 * HID report was consumed so closed-loop input can retire its old target. */
 	bool USBHotplugTick();
 	bool USBFrameTick();
+	/* Called under the OHCI region lock on host mouse motion/button/mode or
+	 * OHCI MMIO activity: exits quiet batching immediately and kicks the pump. */
+	void WakeUSBFrameTimerLocked();
+	uint64_t usb_frame_period_ns() const { return usb_frame_period_ns_; }
+	uint32_t usb_frame_elapsed_ms() const {
+		return usb_frame_period_ns_ >= 1000000ull
+		     ? (uint32_t)(usb_frame_period_ns_ / 1000000ull) : 1u;
+	}
+	uint64_t usb_quiet_entries() const { return usb_quiet_entries_; }
+	uint64_t usb_quiet_ticks() const { return usb_quiet_ticks_; }
+	uint64_t usb_active_ticks() const { return usb_active_ticks_; }
+	bool usb_hid_timer_retired() const { return usb_hid_timer_retired_; }
 	bool ConfigureDisplay(const NewWorldDisplayConfig &config);
 	void ResetDisplay();
 	void BindDisplayIRQ(NSDisplayIRQOutputFn fn, void *opaque);
@@ -263,6 +285,7 @@ public:
 	void ResetRuntimeForRestart();
 	void BindRuntime();
 	bool StartRuntime();
+	bool ResumeRestoredRuntime();
 	void StopRuntime();
 
 	bool OpenAtaBackend(const char *path);
@@ -276,7 +299,8 @@ public:
 	 * afterward, so neither host I/O nor close occurs while the lock is held. */
 	bool ExchangeSharedAtapiMedia(AtapiBackend *incoming, bool insert,
 	                              bool require_empty, AtapiBackend *retired,
-	                              bool *occupied, uint64_t *generation);
+	                              bool *occupied, uint64_t *generation,
+	                              const char *incoming_path = NULL);
 	void StopStorage();
 
 	/* These mutable device references are temporary adapter seams for frontend
@@ -303,12 +327,24 @@ public:
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
 	NewWorldBackendInfo StandaloneAtapiBackendInfo() const;
+	NewWorldBackendInfo UsbMassStorageBackendInfo() const;
+	const char *AtaBackendPath() const { return ata_backend_path_; }
+	const char *AtaSlaveBackendPath() const { return ata_slave_backend_path_; }
+	const char *SharedAtapiBackendPath() const { return shared_atapi_backend_path_; }
+	const char *StandaloneAtapiBackendPath() const { return standalone_atapi_backend_path_; }
+	const char *UsbMassStorageBackendPath() const { return usb_mass_storage_backend_path_; }
+	bool FlushWritableStorage() const;
 	/* Snapshot only backend-owned diagnostic counters. File handles stay private,
 	 * and an unarmed/non-file source remains explicitly unqualified. */
 	void CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const;
 	/* buffer must provide ATA_SECTOR_SIZE bytes. Keeping the read operation on
 	 * the owner avoids leaking a mutable host-file handle merely for APM probes. */
 	bool ReadAtaBackendSector(uint64_t lba, void *buffer) const;
+
+	/* Canonical whole-machine device serialization & DMA quiesce check. */
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_now_ns);
+	bool HasInFlightDMA() const;
 
 private:
 	struct ProducerCallbackContext {
@@ -322,9 +358,12 @@ private:
 	static void DisplayQuiesceLocked(void *opaque);
 	static void USBHotplugProducerLocked(void *opaque);
 	static void USBFrameProducerLocked(void *opaque);
-	static void USBProducerBarrierLocked(void *opaque);
+	static void USBWakeOutputLocked(void *opaque);
+	static void USBProducerStopLocked(void *opaque);
 	static void USBPointerResetLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
+	bool AllConfiguredUSBPortsAttached() const;
+	void UpdateUSBFrameCadenceLocked(bool activity);
 
 	SCC8530 scc_;
 	VIA6522 via_;
@@ -374,6 +413,12 @@ private:
 	uint32_t display_vbl_timer_;
 	uint32_t usb_hid_timer_;
 	uint32_t usb_frame_timer_;
+	uint64_t usb_frame_period_ns_;
+	uint32_t usb_quiet_hold_frames_;
+	uint64_t usb_quiet_entries_;
+	uint64_t usb_quiet_ticks_;
+	uint64_t usb_active_ticks_;
+	bool usb_hid_timer_retired_;
 	bool core_mmio_registration_attempted_;
 	bool storage_mmio_registration_attempted_;
 	NewWorldStorageConfig storage_config_;
@@ -391,6 +436,16 @@ private:
 	PmuDevice pmu_;
 	KeyLargoGPIO gpio_;
 	MMIODevice gpio_mmio_;
+	/* Producer next-fire deadlines in guest ns (for canonical timer delta save/restore). */
+	uint64_t display_vbl_deadline_ns_;
+	uint64_t usb_hid_deadline_ns_;
+	uint64_t usb_frame_deadline_ns_;
+	/* Host paths for open storage backends (appended last; used by VM snapshot save/restore). */
+	char ata_backend_path_[1024];
+	char ata_slave_backend_path_[1024];
+	char shared_atapi_backend_path_[1024];
+	char standalone_atapi_backend_path_[1024];
+	char usb_mass_storage_backend_path_[1024];
 };
 
 #endif

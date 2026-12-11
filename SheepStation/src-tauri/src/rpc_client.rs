@@ -67,6 +67,8 @@ pub const METHOD_SYNC_GUEST_STATUS: i32 = 62;
 pub const METHOD_YIELD_ACTIVATION: i32 = 63;
 #[allow(dead_code)]
 pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
+pub const METHOD_SAVE_SNAPSHOT: i32 = 65;
+pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -103,6 +105,19 @@ pub struct WindowFrame {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SaveSnapshotReply {
+    pub path: String,
+    pub snapshot_uuid: String,
+    pub snapshot_digest: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SnapshotStatusReply {
+    pub restoring: bool,
+    pub restore_completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum ConsoleEvent {
@@ -121,6 +136,7 @@ pub enum ConsoleEvent {
         #[serde(default)]
         value_str: Option<String>,
     },
+    HibernateRequested { seq: u64 },
 }
 
 impl RpcClient {
@@ -411,6 +427,37 @@ impl RpcClient {
         let v: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid get_vm_sleep JSON: {}", e))?;
         Ok(v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false))
+    }
+
+    pub fn save_snapshot(
+        &mut self,
+        output_dir: &str,
+        clock_policy_mode: i32,
+    ) -> Result<SaveSnapshotReply, String> {
+        // Snapshot save writes RAM, device state, CoW disk copies (or multi-GB byte-copy
+        // fallback), and SHA-256 digests, so extend the read timeout well beyond 2 s.
+        self.with_read_timeout(Duration::from_secs(300), |client| {
+            client.write_i32(RPC_MESSAGE_START)?;
+            client.write_i32(METHOD_SAVE_SNAPSHOT)?;
+            client.write_i32(RPC_TYPE_STRING)?;
+            client.write_i32(output_dir.len() as i32)?;
+            client
+                .stream
+                .write_all(output_dir.as_bytes())
+                .map_err(|e| format!("RPC write string: {}", e))?;
+            client.write_i32(RPC_TYPE_INT32)?;
+            client.write_i32(clock_policy_mode)?;
+            client.write_i32(RPC_MESSAGE_END)?;
+
+            let raw = client.read_string_reply()?;
+            parse_save_snapshot_reply(&raw)
+        })
+    }
+
+    pub fn get_snapshot_status(&mut self) -> Result<SnapshotStatusReply, String> {
+        let raw = self.invoke_get_string(METHOD_GET_SNAPSHOT_STATUS)?;
+        serde_json::from_str::<SnapshotStatusReply>(&raw)
+            .map_err(|e| format!("Invalid snapshot status JSON: {}", e))
     }
 
     #[allow(dead_code)]
@@ -745,6 +792,43 @@ impl RpcClient {
             Err("Unexpected reply type".to_string())
         }
     }
+}
+
+fn parse_save_snapshot_reply(raw: &str) -> Result<SaveSnapshotReply, String> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| format!("Invalid save_snapshot JSON: {}", e))?;
+    let ok = value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !ok {
+        let error = value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Snapshot save failed");
+        return Err(error.to_string());
+    }
+    let path = value
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "save_snapshot reply missing path".to_string())?
+        .to_string();
+    let snapshot_uuid = value
+        .get("snapshot_uuid")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "save_snapshot reply missing snapshot_uuid".to_string())?
+        .to_string();
+    let snapshot_digest = value
+        .get("snapshot_digest")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "save_snapshot reply missing snapshot_digest".to_string())?
+        .to_string();
+    Ok(SaveSnapshotReply {
+        path,
+        snapshot_uuid,
+        snapshot_digest,
+    })
 }
 
 fn next_volume_request_id() -> Result<i32, String> {
@@ -1356,6 +1440,9 @@ mod tests {
         let parsed: ConsoleEvent =
             serde_json::from_str(r#"{"event":"sleep_state","seq":7,"sleeping":true}"#).unwrap();
         assert_eq!(parsed, ConsoleEvent::SleepState { seq: 7, sleeping: true });
+        let parsed_hibernate: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"hibernate_requested","seq":8}"#).unwrap();
+        assert_eq!(parsed_hibernate, ConsoleEvent::HibernateRequested { seq: 8 });
 
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
         let server = thread::spawn(move || {
@@ -1419,6 +1506,88 @@ mod tests {
         };
         assert_eq!(client.set_vm_sleep(true, Some("ui-sleep")).unwrap(), true);
         assert_eq!(client.get_vm_sleep().unwrap(), false);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn save_snapshot_rpc_frames_method_62_and_parses_ok_and_error_replies() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut expect_call = |expected_dir: &[u8], expected_mode: i32, reply: &[u8]| {
+                let mut hdr = [0u8; 16];
+                server_stream.read_exact(&mut hdr).unwrap();
+                let words: Vec<i32> = hdr
+                    .chunks_exact(4)
+                    .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                    .collect();
+                assert_eq!(
+                    words[..3],
+                    [RPC_MESSAGE_START, METHOD_SAVE_SNAPSHOT, RPC_TYPE_STRING]
+                );
+                let len = words[3] as usize;
+                let mut dir = vec![0u8; len];
+                server_stream.read_exact(&mut dir).unwrap();
+                assert_eq!(dir, expected_dir);
+
+                let mut tail = [0u8; 12];
+                server_stream.read_exact(&mut tail).unwrap();
+                let tail_words: Vec<i32> = tail
+                    .chunks_exact(4)
+                    .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                    .collect();
+                assert_eq!(
+                    tail_words,
+                    [RPC_TYPE_INT32, expected_mode, RPC_MESSAGE_END]
+                );
+
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            expect_call(
+                b"/tmp/mac/snapshots/snap-1",
+                0,
+                br#"{"ok":true,"path":"/tmp/mac/snapshots/snap-1","snapshot_uuid":"11111111-2222-4333-8444-555555555555","snapshot_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            );
+            expect_call(
+                b"/tmp/mac/snapshots/snap-2",
+                1,
+                br#"{"ok":false,"error":"cannot park guest CPU"}"#,
+            );
+            // Confirm connection stays synchronized after an error reply.
+            let mut ping = [0u8; 12];
+            server_stream.read_exact(&mut ping).unwrap();
+            let ping_words: Vec<i32> = ping
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(ping_words, [RPC_MESSAGE_START, METHOD_GET_STATS, RPC_MESSAGE_END]);
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let reply = client.save_snapshot("/tmp/mac/snapshots/snap-1", 0).unwrap();
+        assert_eq!(
+            reply,
+            SaveSnapshotReply {
+                path: "/tmp/mac/snapshots/snap-1".to_string(),
+                snapshot_uuid: "11111111-2222-4333-8444-555555555555".to_string(),
+                snapshot_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_string(),
+            }
+        );
+        let err = client
+            .save_snapshot("/tmp/mac/snapshots/snap-2", 1)
+            .unwrap_err();
+        assert_eq!(err, "cannot park guest CPU");
+        assert_eq!(client.invoke_get_string(METHOD_GET_STATS).unwrap(), "");
         server.join().unwrap();
     }
 }

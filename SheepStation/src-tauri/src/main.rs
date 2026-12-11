@@ -22,6 +22,7 @@ mod ram_policy;
 mod boot_admission;
 mod shutdown_watch;
 mod newclassic_snapshot;
+mod snapshots;
 mod software_update;
 mod bug_report;
 mod guest_tools;
@@ -1151,6 +1152,7 @@ struct RunningVm {
     event_thread: Option<std::thread::JoinHandle<()>>,
     thumbnail_thread: Option<std::thread::JoinHandle<()>>,
     printer_watcher: Option<printer::VmWatcherGuard>,
+    pending_restore_swap_guard: Option<snapshots::RestoredDiskSwapGuard>,
 }
 
 impl Drop for RunningVm {
@@ -1419,6 +1421,7 @@ struct AppState {
     host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
     /// Per-VM foreground focus gate and live flags for in-guest SheepStation Settings (Issue #35).
     guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
+    snapshot_ops_in_flight: Mutex<HashSet<String>>,
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -5668,7 +5671,12 @@ fn spawn_vm(
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
         let emulator = find_emulator_binary()?;
-        refresh_legacy_generated_driver(&profile, &sheep)?;
+        let restoring_snapshot = env_vars
+            .as_ref()
+            .is_some_and(|m| m.contains_key("NS_RESTORE_SNAPSHOT"));
+        if !restoring_snapshot {
+            refresh_legacy_generated_driver(&profile, &sheep)?;
+        }
         vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
         if let Some((binding, _)) = &rom_selection {
             let path = vm_dir.join("prefs");
@@ -6244,6 +6252,7 @@ fn spawn_vm(
         event_thread,
         thumbnail_thread,
         printer_watcher,
+        pending_restore_swap_guard: None,
     })
 }
 
@@ -9264,8 +9273,434 @@ fn restore_vm_backup(
     vm::restore_disk_backup(&id, &backup_id)
 }
 
+fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
+    let payload = serde_json::json!({ "id": id });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vm-snapshots-changed", payload);
+    } else {
+        let _ = app.emit("vm-snapshots-changed", payload);
+    }
+}
+
+fn build_restore_snapshot_env(
+    bundle_dir: &Path,
+    resync_rtc: Option<bool>,
+    mac_override: Option<&str>,
+) -> Result<HashMap<String, String>, String> {
+    let mut env = HashMap::new();
+    env.insert(
+        "NS_RESTORE_SNAPSHOT".to_string(),
+        bundle_dir.to_string_lossy().to_string(),
+    );
+    env.insert("NS_SNAPSHOT_RAM_MMAP".to_string(), "1".to_string());
+    if resync_rtc == Some(true) {
+        env.insert("NS_RESTORE_RTC_RESYNC".to_string(), "1".to_string());
+    }
+    if let Some(mac) = snapshots::normalize_mac_override(mac_override)? {
+        env.insert("NS_RESTORE_MAC".to_string(), mac);
+    }
+    Ok(env)
+}
+
+struct SnapshotOpGuard<'a> {
+    state: &'a AppState,
+    id: String,
+}
+
+impl<'a> SnapshotOpGuard<'a> {
+    fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
+        let mut ops = state
+            .snapshot_ops_in_flight
+            .lock()
+            .map_err(|_| "Snapshot operation lock unavailable".to_string())?;
+        if !ops.insert(id.to_string()) {
+            return Err("Another snapshot operation is already in progress for this Mac".to_string());
+        }
+        Ok(Self {
+            state,
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for SnapshotOpGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut ops) = self.state.snapshot_ops_in_flight.lock() {
+            ops.remove(&self.id);
+        }
+    }
+}
+
+fn sanitize_snapshot_error(err: String) -> String {
+    err.replace("VM ", "Mac ").replace(" VM", " Mac")
+}
+
+fn save_vm_snapshot_impl_with_flags(
+    id: &str,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    keep_quiesced: bool,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _profile = vm::get_profile(id)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
+
+    let trimmed_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let snapshot_id = snapshots::allocate_snapshot_id(&root, trimmed_name.as_deref())?;
+    let output_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
+    let output_dir_str = output_dir.to_string_lossy().to_string();
+    let mut clock_policy_mode = if resync_rtc.unwrap_or(false) { 1i32 } else { 0i32 };
+    if keep_quiesced {
+        clock_policy_mode |= 2i32;
+    }
+
+    let reply = match with_borrowed_rpc(state, id, |client| {
+        client.save_snapshot(&output_dir_str, clock_policy_mode)
+    })
+    .map_err(sanitize_snapshot_error)?
+    {
+        Some(reply) => reply,
+        None => return Err("That Mac is not running".to_string()),
+    };
+
+    if let Some(ref label) = trimmed_name {
+        snapshots::set_snapshot_label(&root, &snapshot_id, label)?;
+    }
+
+    let summary = match snapshots::load_snapshot_summary(&root, &snapshot_id) {
+        Ok(summary) => summary,
+        Err(_) => {
+            // If the engine published to reply.path explicitly, try loading its manifest directly.
+            let reply_path = Path::new(&reply.path);
+            let manifest = snapshots::load_manifest(reply_path)?;
+            snapshots::summary_from_manifest(&snapshot_id, reply_path, &manifest, trimmed_name)
+        }
+    };
+    emit_vm_snapshots_changed(app, id);
+    Ok(summary)
+}
+
+#[tauri::command]
+fn save_vm_snapshot(
+    id: String,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    save_vm_snapshot_impl_with_flags(&id, name, resync_rtc, false, &state, &app)
+}
+
+#[tauri::command]
+fn suspend_vm_to_disk(
+    id: String,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
+    let summary = save_vm_snapshot_impl_with_flags(
+        &id,
+        Some("Suspended".to_string()),
+        Some(false),
+        true,
+        &state,
+        &app,
+    )?;
+    if let Err(stop_err) = force_stop_vm_for_state(&id, &state) {
+        let still_running = state
+            .running
+            .lock()
+            .map(|r| r.contains_key(&id))
+            .unwrap_or(false);
+        if still_running {
+            return Err(sanitize_snapshot_error(format!(
+                "Snapshot '{}' was saved, but stopping this Mac failed: {}",
+                summary.id, stop_err
+            )));
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (still_present, reaped_threads) = {
+            let mut running = state.running.lock().map_err(|e| e.to_string())?;
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            (running.contains_key(&id), threads)
+        };
+        join_reaped_threads(reaped_threads);
+        if !still_present {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Snapshot '{}' was saved, but this Mac did not stop within 10 seconds",
+                summary.id
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+fn list_vm_snapshots(id: String) -> Result<Vec<snapshots::SnapshotSummary>, String> {
+    let _profile = vm::get_profile(&id)?;
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::list_snapshots(&root)
+}
+
+#[tauri::command]
+fn restore_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    resync_rtc: Option<bool>,
+    mac_override: Option<String>,
+    clone_disks: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
+        return Err(rejection);
+    }
+
+    let profile = vm::get_profile(&id)?;
+    let mac_dir = vm::vm_dir_for(&id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
+    let _manifest = snapshots::load_manifest(&bundle_dir)?;
+    let restore_env =
+        build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override.as_deref())?;
+
+    // Clone writable snapshot disk images via CoW into independent active disk files before
+    // launch so the golden snapshot bundle is never mutated or shared between sessions.
+    let swap_guard = {
+        let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
+        let instance_id = snapshots::allocate_instance_id();
+        let overlays = if clone_disks.unwrap_or(true) {
+            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?
+        } else {
+            Vec::new()
+        };
+        let has_nvram_state = std::fs::symlink_metadata(mac_dir.join("nvram-state")).is_ok();
+        if overlays.is_empty() && !has_nvram_state {
+            None
+        } else {
+            let primary_disk = profile
+                .system_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.first().map(String::as_str));
+            let secondary_disk = profile
+                .exchange_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.get(1).map(String::as_str));
+            let mut writable_volume_paths: Vec<String> = Vec::new();
+            if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
+                writable_volume_paths.push(first.path.clone());
+            }
+            for vol in &profile.writable_volumes {
+                if volume_attachable_at_launch(&mac_dir, vol)
+                    && !writable_volume_paths.contains(&vol.path)
+                {
+                    writable_volume_paths.push(vol.path.clone());
+                }
+            }
+            Some(snapshots::RestoredDiskSwapGuard::apply(
+                &mac_dir,
+                overlays_dir,
+                &instance_id,
+                overlays,
+                primary_disk,
+                secondary_disk,
+                &profile.disk_paths,
+                &writable_volume_paths,
+            )?)
+        }
+    };
+
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        vm::retry_native_target_boot(&id)?;
+    }
+
+    let mut rv = match spawn_vm(
+        &id,
+        Some(restore_env),
+        &state.inspector,
+        &running,
+        Some(app),
+        &state.next_run_id,
+    ) {
+        Ok(rv) => rv,
+        Err(detail) => {
+            drop(swap_guard);
+            return Err(sanitize_snapshot_error(detail));
+        }
+    };
+
+    let has_swap_guard = swap_guard.is_some();
+    rv.pending_restore_swap_guard = swap_guard;
+    if rv.console_transport == vm::ConsoleTransport::Sdl3 {
+        if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
+            *focused = Some(id.clone());
+        }
+    }
+    running.insert(id.clone(), rv);
+    drop(running);
+
+    if has_swap_guard {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let (outcome, reaped_threads) = {
+                let mut running = state.running.lock().map_err(|e| e.to_string())?;
+                let (_, mut threads) =
+                    refresh_running_vms_collecting(&mut running, &state.inspector);
+                let mut step_outcome: Option<Result<(), String>> = if !running.contains_key(&id) {
+                    Some(Err("Snapshot restore failed during Mac startup".to_string()))
+                } else if ensure_rpc(&mut running, &id).is_ok() {
+                    let status_res = running
+                        .get_mut(&id)
+                        .and_then(|vm| vm.rpc.as_mut())
+                        .map(|client| client.get_snapshot_status());
+                    match status_res {
+                        Some(Ok(st)) if !st.restoring || st.restore_completed => {
+                            if let Some(vm) = running.get_mut(&id) {
+                                if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                                    guard.commit();
+                                }
+                            }
+                            Some(Ok(()))
+                        }
+                        Some(Err(_)) => {
+                            if let Some(vm) = running.get_mut(&id) {
+                                vm.rpc = None;
+                            }
+                            None
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if step_outcome.is_none() && std::time::Instant::now() >= deadline {
+                    if let Some(mut vm) = running.remove(&id) {
+                        vm.thumbnail_stop.stop();
+                        let _ = vm.child.kill();
+                        let _ = vm.child.wait();
+                        for th in [
+                            vm.reader_thread.take(),
+                            vm.event_thread.take(),
+                            vm.thumbnail_thread.take(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            threads.push(th);
+                        }
+                        // Dropping `vm` after child exit rolls back disk overlays & nvram-state.
+                        drop(vm);
+                    }
+                    step_outcome = Some(Err(
+                        "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
+                            .to_string(),
+                    ));
+                }
+                (step_outcome, threads)
+            };
+            join_reaped_threads(reaped_threads);
+            if let Some(res) = outcome {
+                return res;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    let _profile = vm::get_profile(&id)?;
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::delete_snapshot(&root, &snapshot_id)?;
+    emit_vm_snapshots_changed(&app, &id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod main_tests {
+
+    #[test]
+    fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
+        let bundle = std::path::Path::new("/tmp/Test Mac.sheepvm/snapshots/snap-1");
+        let env = super::build_restore_snapshot_env(
+            bundle,
+            Some(true),
+            Some("52:54:00:AB:CD:EF"),
+        )
+        .unwrap();
+        assert_eq!(
+            env.get("NS_RESTORE_SNAPSHOT").map(String::as_str),
+            Some("/tmp/Test Mac.sheepvm/snapshots/snap-1")
+        );
+        assert_eq!(env.get("NS_SNAPSHOT_RAM_MMAP").map(String::as_str), Some("1"));
+        assert_eq!(env.get("NS_RESTORE_RTC_RESYNC").map(String::as_str), Some("1"));
+        assert_eq!(
+            env.get("NS_RESTORE_MAC").map(String::as_str),
+            Some("52:54:00:ab:cd:ef")
+        );
+        super::validate_newworld_env_vars(Some(&env)).unwrap();
+
+        let cmd = super::build_native_newworld_command(
+            "boot",
+            "/usr/local/bin/sheep",
+            "/usr/local/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Mac.sheepvm/system.dsk"),
+            None,
+            Some(std::path::Path::new("/tmp/Test Mac.sheepvm")),
+            Some(&env),
+        )
+        .unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for expected in [
+            "NS_RESTORE_SNAPSHOT=/tmp/Test Mac.sheepvm/snapshots/snap-1",
+            "NS_SNAPSHOT_RAM_MMAP=1",
+            "NS_RESTORE_RTC_RESYNC=1",
+            "NS_RESTORE_MAC=52:54:00:ab:cd:ef",
+        ] {
+            assert!(
+                args.windows(2).any(|w| w[0] == "--setenv" && w[1] == expected),
+                "missing --setenv {expected} in {args:?}"
+            );
+        }
+
+        let minimal = super::build_restore_snapshot_env(bundle, Some(false), None).unwrap();
+        assert!(!minimal.contains_key("NS_RESTORE_RTC_RESYNC"));
+        assert!(!minimal.contains_key("NS_RESTORE_MAC"));
+        assert_eq!(
+            minimal.get("NS_SNAPSHOT_RAM_MMAP").map(String::as_str),
+            Some("1")
+        );
+    }
 
     #[test]
     fn library_command_handoff_survives_cold_window_startup() {
@@ -9279,12 +9714,27 @@ mod main_tests {
 
     #[test]
     fn frontend_menu_routes_include_view_and_devices_but_exclude_backend_and_explanations() {
-        for id in ["file.newmac", "mac.start", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
+        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
             assert!(super::frontend_menu_command(id), "dropped frontend command: {id}");
         }
         for id in ["app.quit", "app.settings", "window.library", "window.focus.console-x", "devices.optical.reason", "unknown.action"] {
             assert!(!super::frontend_menu_command(id), "unexpected route: {id}");
         }
+    }
+
+    #[test]
+    fn mac_menu_state_deserializes_snapshot_busy_with_false_default() {
+        let minimal: super::MacMenuState = serde_json::from_str(
+            r#"{"running":true,"canUseOptical":false,"hasDisc":false,"isConsole":true}"#,
+        )
+        .unwrap();
+        assert!(minimal.running);
+        assert!(!minimal.snapshot_busy);
+        let busy: super::MacMenuState = serde_json::from_str(
+            r#"{"running":true,"snapshotBusy":true,"canUseOptical":false,"hasDisc":false,"isConsole":true}"#,
+        )
+        .unwrap();
+        assert!(busy.snapshot_busy);
     }
 
 
@@ -11467,6 +11917,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -11517,6 +11968,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             },
         );
         assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
@@ -13319,6 +13771,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -13360,6 +13813,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             }
         };
 
@@ -13916,6 +14370,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         for id in [nw_id, nc_id] {
@@ -13978,6 +14433,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 event_thread: None,
                 thumbnail_thread: None,
                 printer_watcher: None,
+                pending_restore_swap_guard: None,
             },
         );
         let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -14419,6 +14875,7 @@ sys.exit(cli.main(sys.argv[1:]))
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         };
 
         let stop_child = |id: &str| {
@@ -14954,6 +15411,8 @@ struct MacMenuItems {
     start: tauri::menu::MenuItem<tauri::Wry>,
     shut_down: tauri::menu::MenuItem<tauri::Wry>,
     restart: tauri::menu::MenuItem<tauri::Wry>,
+    save_snapshot: tauri::menu::MenuItem<tauri::Wry>,
+    suspend: tauri::menu::MenuItem<tauri::Wry>,
     force_stop: tauri::menu::MenuItem<tauri::Wry>,
     configure: tauri::menu::MenuItem<tauri::Wry>,
     insert_disc: tauri::menu::MenuItem<tauri::Wry>,
@@ -15018,6 +15477,8 @@ fn frontend_menu_command(id: &str) -> bool {
 struct MacMenuState {
     vm_name: Option<String>,
     running: bool,
+    #[serde(default)]
+    snapshot_busy: bool,
     #[serde(default)]
     can_restart: bool,
     can_use_optical: bool,
@@ -15099,6 +15560,8 @@ fn sync_mac_menu(
     set(&items.start, has_vm && !state.running);
     set(&items.shut_down, state.running);
     set(&items.restart, state.running && state.can_restart);
+    set(&items.save_snapshot, state.running && !state.snapshot_busy);
+    set(&items.suspend, state.running && !state.snapshot_busy);
     set(&items.force_stop, state.running);
     set(&items.configure, has_vm);
     // Optical controls exist only for a Mac whose topology has a runtime optical device. The
@@ -15350,6 +15813,11 @@ macro_rules! silicon_sheep_invoke_handler {
             set_vm_sleep,
             get_vm_sleep,
             get_sleeping_vms,
+            save_vm_snapshot,
+            suspend_vm_to_disk,
+            list_vm_snapshots,
+            restore_vm_snapshot,
+            delete_vm_snapshot,
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,
@@ -15472,6 +15940,7 @@ fn main() {
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -15486,6 +15955,9 @@ fn main() {
                 .accelerator("CmdOrCtrl+Shift+D")
                 .build(app)?;
             let restart = MenuItemBuilder::with_id("mac.restart", "Restart").build(app)?;
+            let save_snapshot =
+                MenuItemBuilder::with_id("mac.savesnapshot", "Save Snapshot").build(app)?;
+            let suspend = MenuItemBuilder::with_id("mac.suspend", "Suspend & Close").build(app)?;
             let force_stop = MenuItemBuilder::with_id("mac.forcestop", "Force Stop").build(app)?;
             // No accelerator. Cmd-comma is the macOS shortcut for APP settings, and it used to
             // open a per-Mac document window instead -- see the IA spec, section 3.1.
@@ -15575,6 +16047,9 @@ fn main() {
                 .item(&start)
                 .item(&shut_down)
                 .item(&restart)
+                .separator()
+                .item(&save_snapshot)
+                .item(&suspend)
                 .separator()
                 .item(&force_stop)
                 .separator()
@@ -15706,6 +16181,8 @@ fn main() {
                 start,
                 shut_down,
                 restart,
+                save_snapshot,
+                suspend,
                 force_stop,
                 configure,
                 insert_disc,
@@ -16213,6 +16690,7 @@ mod tests {
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             });
 
             assert_eq!(
@@ -16248,6 +16726,7 @@ mod tests {
                     event_thread: None,
                     thumbnail_thread: None,
                     printer_watcher: None,
+                    pending_restore_swap_guard: None,
                 },
             );
 

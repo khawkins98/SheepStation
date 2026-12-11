@@ -9,6 +9,7 @@
  */
 
 #include "virt_clock.h"
+#include "device_state_codec.h"
 #include "ns_virt_tick.h"   /* #1950 increment 2: work->TB rounding helpers (header-only) */
 #include <string.h>
 #include <stdlib.h>   /* getenv — gated [DEC-PROBE] diagnostic only */
@@ -646,4 +647,141 @@ void VirtClockDumpStats(const VirtClock *c, FILE *f)
 		        (unsigned long long)ns_virt_tb_from_work(*c->work_src, c->work_tb_num,
 		                                                 c->work_tb_den),
 		        (unsigned long long)c->tb_offset, (unsigned long long)c->tb_reads);
+}
+
+static const uint32_t kVirtClockStateTag = 0x4B4C4356u; /* "VCLK" */
+static const uint16_t kVirtClockStateVersion = 1u;
+
+bool VirtClock::SaveState(DeviceStateWriter &w) const
+{
+	const uint64_t host_now = this->now_ns ? this->now_ns(this->opaque) : this->host_anchor_ns;
+	const uint64_t guest_now = scaled_now_ns(this, host_now);
+	const uint64_t arm_word = __atomic_load_n(const_cast<uint64_t *>(&this->dec_arm_word),
+	                                          __ATOMIC_ACQUIRE);
+	const uint32_t pending = __atomic_load_n(const_cast<uint32_t *>(&this->dec_pending),
+	                                         __ATOMIC_ACQUIRE);
+	const uint32_t pending_gen = __atomic_load_n(
+	    const_cast<uint32_t *>(&this->dec_pending_generation), __ATOMIC_ACQUIRE);
+	const uint64_t expiries = __atomic_load_n(const_cast<uint64_t *>(&this->dec_expiries),
+	                                          __ATOMIC_RELAXED);
+
+	if (!w.BeginBlock(kVirtClockStateTag, kVirtClockStateVersion))
+		return false;
+	if (!w.WriteU32(this->tb_freq_hz) ||
+	    !w.WriteU32(this->time_scale) ||
+	    !w.WriteU64(guest_now) ||
+	    !w.WriteU64(this->tb_offset) ||
+	    !w.WriteU32(this->dec_set_value) ||
+	    !w.WriteU64(this->dec_set_tb) ||
+	    !w.WriteU64(arm_word) ||
+	    !w.WriteU32(pending ? 1u : 0u) ||
+	    !w.WriteU32(pending_gen) ||
+	    !w.WriteU64(this->mfspr_dec_reads) ||
+	    !w.WriteU64(this->mtspr_dec_writes) ||
+	    !w.WriteU64(this->tb_writes) ||
+	    !w.WriteU64(expiries) ||
+	    !w.WriteU64(this->work_tb_num) ||
+	    !w.WriteU64(this->work_tb_den) ||
+	    !w.WriteU64(this->tb_reads))
+		return false;
+	return w.EndBlock();
+}
+
+bool VirtClock::LoadState(DeviceStateReader &r, uint64_t fresh_host_now_ns)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kVirtClockStateTag, kVirtClockStateVersion, &sub))
+		return false;
+
+	uint32_t tb_freq_hz_v = 0, time_scale_v = 0;
+	uint64_t guest_now_v = 0, tb_offset_v = 0;
+	uint32_t dec_set_value_v = 0;
+	uint64_t dec_set_tb_v = 0, arm_word_v = 0;
+	uint32_t pending_v = 0, pending_gen_v = 0;
+	uint64_t mfspr_dec_reads_v = 0, mtspr_dec_writes_v = 0;
+	uint64_t tb_writes_v = 0, expiries_v = 0;
+	uint64_t work_tb_num_v = 0, work_tb_den_v = 0, tb_reads_v = 0;
+
+	if (!sub.ReadU32(&tb_freq_hz_v) ||
+	    !sub.ReadU32(&time_scale_v) ||
+	    !sub.ReadU64(&guest_now_v) ||
+	    !sub.ReadU64(&tb_offset_v) ||
+	    !sub.ReadU32(&dec_set_value_v) ||
+	    !sub.ReadU64(&dec_set_tb_v) ||
+	    !sub.ReadU64(&arm_word_v) ||
+	    !sub.ReadU32(&pending_v) ||
+	    !sub.ReadU32(&pending_gen_v) ||
+	    !sub.ReadU64(&mfspr_dec_reads_v) ||
+	    !sub.ReadU64(&mtspr_dec_writes_v) ||
+	    !sub.ReadU64(&tb_writes_v) ||
+	    !sub.ReadU64(&expiries_v) ||
+	    !sub.ReadU64(&work_tb_num_v) ||
+	    !sub.ReadU64(&work_tb_den_v) ||
+	    !sub.ReadU64(&tb_reads_v) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tb_freq_hz_v == 0 || time_scale_v < 1 || time_scale_v > 16 || pending_v > 1)
+		return false;
+
+	/* Commit restored guest state while preserving all wired host callbacks. */
+	this->tb_freq_hz = tb_freq_hz_v;
+	this->time_scale = time_scale_v;
+	this->host_anchor_ns = fresh_host_now_ns;
+	this->guest_anchor_ns = guest_now_v;
+	this->tb_offset = tb_offset_v;
+	this->dec_set_value = dec_set_value_v;
+	this->dec_set_tb = dec_set_tb_v;
+	__atomic_store_n(&this->dec_arm_word, arm_word_v, __ATOMIC_RELEASE);
+	__atomic_store_n(&this->dec_pending, pending_v, __ATOMIC_RELEASE);
+	__atomic_store_n(&this->dec_pending_generation, pending_gen_v, __ATOMIC_RELEASE);
+	this->mfspr_dec_reads = mfspr_dec_reads_v;
+	this->mtspr_dec_writes = mtspr_dec_writes_v;
+	this->tb_writes = tb_writes_v;
+	__atomic_store_n(&this->dec_expiries, expiries_v, __ATOMIC_RELAXED);
+	this->work_tb_num = work_tb_num_v;
+	this->work_tb_den = work_tb_den_v;
+	this->tb_reads = tb_reads_v;
+
+	/* Clear capture-only diagnostic rings on restore. */
+	memset(this->dec_write_ring, 0, sizeof(this->dec_write_ring));
+	memset(this->dec_write_pc_ring, 0, sizeof(this->dec_write_pc_ring));
+	this->dec_write_note_pc = 0;
+	this->dec_write_ring_pos = 0;
+	this->dec_w_zero = this->dec_w_tiny = this->dec_w_small = 0;
+	this->dec_w_mid = this->dec_w_msb = 0;
+	memset(&this->dec_lifecycle, 0, sizeof(this->dec_lifecycle));
+
+	/* Single timer ownership: re-arm the DEC expiry callback if DEC is armed. */
+	if ((arm_word_v & 1ull) != 0 && !g_vclk_host_dec_suppressed) {
+		const uint32_t gen = (uint32_t)(arm_word_v >> 1);
+		if (this->work_src) {
+			if (this->on_dec_work && this->work_tb_num && this->work_tb_den) {
+				const uint64_t target_tb =
+				    this->dec_set_tb + (uint64_t)this->dec_set_value + 1ull;
+				this->on_dec_work(
+				    this->cb_opaque,
+				    ns_virt_tb_work_deadline(target_tb, this->work_tb_num,
+				                             this->work_tb_den),
+				    gen);
+			}
+		} else if (this->on_dec_write) {
+			const uint64_t cur_tb = ns_to_tb(this, this->guest_anchor_ns) +
+			                        this->tb_offset;
+			const uint64_t elapsed = cur_tb - this->dec_set_tb;
+			const uint64_t remaining_ticks =
+			    (elapsed <= (uint64_t)this->dec_set_value)
+			        ? ((uint64_t)this->dec_set_value + 1ull - elapsed)
+			        : 0ull;
+			this->on_dec_write(this->cb_opaque,
+			                   tb_to_ns(this, remaining_ticks), gen);
+		}
+	}
+	return true;
+}
+
+bool VirtClock::LoadState(DeviceStateReader &r)
+{
+	const uint64_t fresh_host = this->now_ns ? this->now_ns(this->opaque) : 0;
+	return LoadState(r, fresh_host);
 }

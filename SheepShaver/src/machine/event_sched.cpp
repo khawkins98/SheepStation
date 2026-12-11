@@ -272,6 +272,84 @@ void EventScheduler::cancel_all_events()
 	m->sweep_dead_locked();
 }
 
+bool EventScheduler::reschedule_event(uint32_t event_id, uint64_t new_deadline_ns,
+                                      uint64_t new_period_ns)
+{
+	QueueChangedFn notify_copy;
+	bool found = false;
+	bool earlier = false;
+	{
+		std::lock_guard<std::mutex> g(m->lock);
+		for (size_t i = 0; i < m->timers.size(); ++i) {
+			TimerRec *t = m->timers[i];
+			if (t->event_id == event_id && !t->dead) {
+				earlier = new_deadline_ns < t->deadline;
+				t->deadline = new_deadline_ns;
+				t->period = new_period_ns;
+				found = true;
+				if (earlier)
+					notify_copy = m->notify;
+				break;
+			}
+		}
+	}
+	if (earlier && notify_copy)
+		notify_copy();
+	return found;
+}
+
+void EventScheduler::ResetAndClearAll()
+{
+	std::lock_guard<std::mutex> g(m->lock);
+	for (size_t i = 0; i < m->timers.size(); ++i)
+		m->timers[i]->dead = true;
+	m->sweep_dead_locked();
+	m->next_id = 1;
+}
+
+size_t EventScheduler::PendingCount() const
+{
+	std::lock_guard<std::mutex> g(m->lock);
+	size_t count = 0;
+	for (size_t i = 0; i < m->timers.size(); ++i) {
+		if (!m->timers[i]->dead)
+			++count;
+	}
+	return count;
+}
+
+bool EventScheduler::GetTimerDeadline(uint32_t event_id,
+                                      uint64_t *out_deadline_ns,
+                                      uint64_t *out_period_ns) const
+{
+	if (!event_id)
+		return false;
+	std::lock_guard<std::mutex> g(m->lock);
+	for (size_t i = 0; i < m->timers.size(); ++i) {
+		const TimerRec *t = m->timers[i];
+		if (!t->dead && t->event_id == event_id) {
+			if (out_deadline_ns)
+				*out_deadline_ns = t->deadline;
+			if (out_period_ns)
+				*out_period_ns = t->period;
+			return true;
+		}
+	}
+	return false;
+}
+
+uint64_t EventScheduler::CurrentTimeNS() const
+{
+	std::lock_guard<std::mutex> g(m->lock);
+	return m->now_ns();
+}
+
+uint32_t EventScheduler::TimeScale() const
+{
+	std::lock_guard<std::mutex> g(m->lock);
+	return m->time_scale;
+}
+
 uint64_t EventScheduler::run_due_events(bool *pump_again)
 {
 	if (pump_again)

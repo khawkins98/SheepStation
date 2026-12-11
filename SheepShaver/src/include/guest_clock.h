@@ -220,6 +220,9 @@ enum {
 /* Checkpoint-gap histogram bucket upper bounds (ms): <2, <5, <20, <100, >=100. */
 enum { GUEST_CLOCK_GAP_BUCKETS = 5 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct GuestClock {
 	/* Configuration, written once by GuestClockInit before any other thread reads. */
 	uint64_t interp_cap_ns;
@@ -281,6 +284,25 @@ struct GuestClock {
 	/* Owner-driven host sleep/wake suspension: owner writes, heartbeat reads. */
 	std::atomic<bool>     suspend_active;
 	std::atomic<uint64_t> suspend_resume_wall_ns;
+
+	/* Owner-driven idle/nap relaxation (NS_GCLK_IDLE_RELAX=1, mode=clamp only;
+	 * tracker #36, census #394). Seqlock idle_seq (% 4 == 0 inactive, 1 writing,
+	 * 2 active idle): while idle, non-owner readers extrapolate monotonically up to
+	 * idle_max_wall_ns so EventScheduler/DEC/tick timers advance without 1 kHz owner
+	 * checkpoints or 2 kHz heartbeat wakeups; idle_resume_wall_ns prevents false
+	 * freeze spans on wake. Never touched in mode=cpu|work or deterministic runs. */
+	std::atomic<uint64_t> idle_seq;
+	std::atomic<uint64_t> idle_base_guest_ns;
+	std::atomic<uint64_t> idle_start_wall_ns;
+	std::atomic<uint64_t> idle_max_wall_ns;
+	std::atomic<uint64_t> idle_resume_wall_ns;
+	std::atomic<uint64_t> idle_relax_entries;
+	std::atomic<uint64_t> idle_relax_parks;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_wall_ns,
+	               uint64_t fresh_cpu_ns, const uint64_t *fresh_units = NULL);
+	bool LoadState(DeviceStateReader &r);
 };
 
 /* Initialise.  base_guest_ns is the guest-ns value the clock starts at (the glue passes the
@@ -317,6 +339,26 @@ extern void     GuestClockSuspendBegin(GuestClock *c, uint64_t wall_ns, uint64_t
                                        const uint64_t *units);
 extern void     GuestClockSuspendEnd(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
                                      const uint64_t *units);
+
+/* OWNER ONLY (mode=clamp, NS_GCLK_IDLE_RELAX=1): mark the CPU thread parked in a bounded
+ * host nap (pownap_wait / idle_wait) so the clamp heartbeat thread can sleep on a condvar
+ * instead of waking at 2 kHz, and non-owner readers can advance monotonically up to
+ * wall_ns + max_sleep_ns.  Oversleeps beyond max_sleep_ns + clamp_hb_threshold_ns are
+ * still detected and clamped at GuestClockIdleEnd. */
+extern void     GuestClockIdleBegin(GuestClock *c, uint64_t wall_ns, uint64_t max_sleep_ns);
+extern uint64_t GuestClockIdleEnd(GuestClock *c, uint64_t wall_ns);
+
+/* ANY THREAD: true while the owner is inside a relaxed mode=clamp idle window.
+ * Uses seq_cst so the heartbeat thread's Dekker park protocol cannot miss a wake. */
+static inline bool GuestClockIsIdle(const GuestClock *c)
+{
+	return (c->idle_seq.load(std::memory_order_seq_cst) & 3ull) == 2ull;
+}
+
+/* ANY THREAD: monotonic published read that extrapolates up to idle_max_wall_ns while
+ * the owner is parked in a relaxed mode=clamp idle window; identical to
+ * GuestClockReadPublished outside mode=clamp idle windows. */
+extern uint64_t GuestClockReadPublishedAt(GuestClock *c, uint64_t wall_ns);
 
 /* NS_GUEST_CLOCK_MAX_STEP_US: one decimal integer of microseconds within
  * [GUEST_CLOCK_MIN_MAX_STEP_NS, GUEST_CLOCK_MAX_MAX_STEP_NS].  NULL/empty returns `dflt_ns`;
@@ -394,6 +436,7 @@ struct GuestClockReport {
 	uint64_t clamp_observations, clamp_clips;   /* mode=clamp */
 	double frozen_ms, busy_ms, hb_max_gap_ms;   /* mode=clamp */
 	uint64_t frozen_events, busy_gaps, busy_gaps_ckpt, hb_beats;
+	uint64_t idle_relax_entries, idle_relax_parks;
 	uint64_t busy_hist[GUEST_CLOCK_GAP_BUCKETS];
 	uint64_t gap_hist[GUEST_CLOCK_GAP_BUCKETS];
 };
@@ -420,11 +463,29 @@ static inline bool ns_guest_clock_armed(void)
 	return __builtin_expect(*ns_guest_clock_armed_word() != 0, 0);
 }
 
+/* Nonzero only when NS_GUEST_CLOCK=clamp AND NS_GCLK_IDLE_RELAX=1 (default).
+ * Same function-local static idiom as ns_guest_clock_armed_word() so standalone
+ * harnesses that do not link main_unix.o stay link-clean. */
+inline int *ns_guest_clock_idle_relax_word(void)
+{
+	static int relax;
+	return &relax;
+}
+
+static inline bool ns_guest_clock_idle_relax_armed(void)
+{
+	return __builtin_expect(*ns_guest_clock_idle_relax_word() != 0, 0);
+}
+
 extern "C" {
 /* CPU thread, from check_spcflags on SPCFLAG_CPU_CLOCK_CHECKPOINT: credit and publish. */
 void ns_guest_clock_cpu_checkpoint(void);
 /* CPU thread, from pownap_wait: sleep one nap slice, note it as guest idle, checkpoint. */
 void ns_guest_clock_nap_sleep(long slice_ns);
+/* CPU thread, from pownap_wait / idle_wait under mode=clamp + NS_GCLK_IDLE_RELAX=1:
+ * relax gclk_heartbeat_main while napping and wake it immediately on exit. */
+void ns_guest_clock_idle_begin(uint64_t max_sleep_ns);
+void ns_guest_clock_idle_end(void);
 /* Any host thread (sheepshaver_glue.cpp): raise SPCFLAG_CPU_CLOCK_CHECKPOINT on the CPU. */
 void ns_request_cpu_clock_checkpoint(void);
 /* CPU thread (emul_op.cpp, right after [SYSV] / [READY] print): a [GCLK] when=<name>

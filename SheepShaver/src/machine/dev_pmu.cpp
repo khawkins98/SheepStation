@@ -3,6 +3,7 @@
  */
 
 #include "dev_pmu.h"
+#include "device_state_codec.h"
 
 #include <atomic>
 #include <stdio.h>
@@ -1062,4 +1063,205 @@ uint8_t PmuBacklightHostColorMod(void)
 	if (g_pmu_backlight_sleep_blackout.load(std::memory_order_relaxed))
 		return 0u;
 	return g_pmu_host_color_mod.load(std::memory_order_relaxed);
+}
+
+static const uint32_t kPmuStateTag = 0x39554D50u; /* "PMU9" */
+static const uint16_t kPmuStateVersion = 1u;
+
+bool PmuDevice::SaveState(DeviceStateWriter &w) const
+{
+	/* Note: g_pmu_backlight_sleep_blackout and g_pmu_host_color_mod are
+	 * host-only presentation state and intentionally excluded from canonical
+	 * guest snapshot bytes; only guest brightness/power/battery/RTC/SR state
+	 * is serialized here. */
+	if (!w.BeginBlock(kPmuStateTag, kPmuStateVersion))
+		return false;
+	if (!w.WriteU8(this->sr) ||
+	    !w.WriteU8(this->last_b) ||
+	    !w.WriteU8(this->tack_low) ||
+	    !w.WriteU8(this->sr_int_pending) ||
+	    !w.WriteU8(this->cmd_state) ||
+	    !w.WriteU8(this->cmd) ||
+	    !w.WriteI32(this->cmd_len) ||
+	    !w.WriteI32(this->rsp_len) ||
+	    !w.WriteBytes(this->cmd_buf, sizeof(this->cmd_buf)) ||
+	    !w.WriteI32(this->cmd_buf_pos) ||
+	    !w.WriteBytes(this->cmd_rsp, sizeof(this->cmd_rsp)) ||
+	    !w.WriteU8(this->cmd_rsp_sz) ||
+	    !w.WriteU8(this->cmd_rsp_pos) ||
+	    !w.WriteU8(this->intbits) ||
+	    !w.WriteU8(this->intmask) ||
+	    !w.WriteU8(this->extirq_asserted) ||
+	    !w.WriteBytes(this->adb_reply, sizeof(this->adb_reply)) ||
+	    !w.WriteU8(this->adb_reply_size) ||
+	    !w.WriteU8(this->adb_reply_auto) ||
+	    !w.WriteU8(this->autopoll_on) ||
+	    !w.WriteU8(this->autopoll_index) ||
+	    !w.WriteU16(this->autopoll_mask) ||
+	    !w.WriteU8(this->hle_adb_active) ||
+	    !w.WriteU32(this->time_delta) ||
+	    !w.WriteBytes(this->pram, sizeof(this->pram)) ||
+	    !w.WriteBytes(this->nvram, sizeof(this->nvram)) ||
+	    !w.WriteU8(this->power_ctrl0) ||
+	    !w.WriteU8(this->power_ctrl) ||
+	    !w.WriteU8(this->vol_button) ||
+	    !w.WriteU8(this->backlight_level) ||
+	    !w.WriteU8(this->backlight_on) ||
+	    !w.WriteU16(this->powerup_events) ||
+	    !w.WriteU16(this->wakeup_events) ||
+	    !w.WriteU64(this->last_battery_seq) ||
+	    !w.WriteU8(this->last_lid_closed) ||
+	    !w.WriteU8(this->last_ac_connected) ||
+	    !w.WriteU32(this->wakeup_time) ||
+	    !w.WriteU8(this->wakeup_enabled) ||
+	    !w.WriteU8(this->warned) ||
+	    !w.WriteU64(this->orb_writes) ||
+	    !w.WriteU64(this->sr_reads) ||
+	    !w.WriteU64(this->sr_writes) ||
+	    !w.WriteU64(this->commands) ||
+	    !w.WriteU64(this->cmd_adb) ||
+	    !w.WriteU64(this->cmd_battery) ||
+	    !w.WriteU64(this->cmd_smart_battery) ||
+	    !w.WriteU64(this->cmd_get_rtc) ||
+	    !w.WriteU64(this->cmd_set_rtc) ||
+	    !w.WriteU64(this->cmd_pram_read) ||
+	    !w.WriteU64(this->cmd_pram_write) ||
+	    !w.WriteU64(this->cmd_int_ack) ||
+	    !w.WriteU64(this->cmd_unknown) ||
+	    !w.WriteU8(this->last_unknown_cmd) ||
+	    !w.WriteU64(this->extirq_raises) ||
+	    !w.WriteU64(this->extirq_lowers) ||
+	    !w.WriteU64(this->autopoll_pkts) ||
+	    !w.WriteU64(this->autopoll_polls) ||
+	    !w.WriteU64(this->battery_events) ||
+	    !w.WriteU64(this->env_events) ||
+	    !w.WriteU64(this->tick_events) ||
+	    !w.WriteU64(this->rtc_resyncs) ||
+	    !w.WriteU64(this->resets_latched) ||
+	    !w.WriteU64(this->powerdowns_latched) ||
+	    !w.WriteU64(this->sr_timer_arms) ||
+	    !w.WriteU64(this->sr_timer_fires) ||
+	    !w.WriteU64(this->sr_timer_reschedules))
+		return false;
+	return w.EndBlock();
+}
+
+bool PmuDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kPmuStateTag, kPmuStateVersion, &sub))
+		return false;
+
+	PmuDevice tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	int32_t cmd_len_v = 0, rsp_len_v = 0, cmd_buf_pos_v = 0;
+
+	if (!sub.ReadU8(&tmp.sr) ||
+	    !sub.ReadU8(&tmp.last_b) ||
+	    !sub.ReadU8(&tmp.tack_low) ||
+	    !sub.ReadU8(&tmp.sr_int_pending) ||
+	    !sub.ReadU8(&tmp.cmd_state) ||
+	    !sub.ReadU8(&tmp.cmd) ||
+	    !sub.ReadI32(&cmd_len_v) ||
+	    !sub.ReadI32(&rsp_len_v) ||
+	    !sub.ReadBytes(tmp.cmd_buf, sizeof(tmp.cmd_buf)) ||
+	    !sub.ReadI32(&cmd_buf_pos_v) ||
+	    !sub.ReadBytes(tmp.cmd_rsp, sizeof(tmp.cmd_rsp)) ||
+	    !sub.ReadU8(&tmp.cmd_rsp_sz) ||
+	    !sub.ReadU8(&tmp.cmd_rsp_pos) ||
+	    !sub.ReadU8(&tmp.intbits) ||
+	    !sub.ReadU8(&tmp.intmask) ||
+	    !sub.ReadU8(&tmp.extirq_asserted) ||
+	    !sub.ReadBytes(tmp.adb_reply, sizeof(tmp.adb_reply)) ||
+	    !sub.ReadU8(&tmp.adb_reply_size) ||
+	    !sub.ReadU8(&tmp.adb_reply_auto) ||
+	    !sub.ReadU8(&tmp.autopoll_on) ||
+	    !sub.ReadU8(&tmp.autopoll_index) ||
+	    !sub.ReadU16(&tmp.autopoll_mask) ||
+	    !sub.ReadU8(&tmp.hle_adb_active) ||
+	    !sub.ReadU32(&tmp.time_delta) ||
+	    !sub.ReadBytes(tmp.pram, sizeof(tmp.pram)) ||
+	    !sub.ReadBytes(tmp.nvram, sizeof(tmp.nvram)) ||
+	    !sub.ReadU8(&tmp.power_ctrl0) ||
+	    !sub.ReadU8(&tmp.power_ctrl) ||
+	    !sub.ReadU8(&tmp.vol_button) ||
+	    !sub.ReadU8(&tmp.backlight_level) ||
+	    !sub.ReadU8(&tmp.backlight_on) ||
+	    !sub.ReadU16(&tmp.powerup_events) ||
+	    !sub.ReadU16(&tmp.wakeup_events) ||
+	    !sub.ReadU64(&tmp.last_battery_seq) ||
+	    !sub.ReadU8(&tmp.last_lid_closed) ||
+	    !sub.ReadU8(&tmp.last_ac_connected) ||
+	    !sub.ReadU32(&tmp.wakeup_time) ||
+	    !sub.ReadU8(&tmp.wakeup_enabled) ||
+	    !sub.ReadU8(&tmp.warned) ||
+	    !sub.ReadU64(&tmp.orb_writes) ||
+	    !sub.ReadU64(&tmp.sr_reads) ||
+	    !sub.ReadU64(&tmp.sr_writes) ||
+	    !sub.ReadU64(&tmp.commands) ||
+	    !sub.ReadU64(&tmp.cmd_adb) ||
+	    !sub.ReadU64(&tmp.cmd_battery) ||
+	    !sub.ReadU64(&tmp.cmd_smart_battery) ||
+	    !sub.ReadU64(&tmp.cmd_get_rtc) ||
+	    !sub.ReadU64(&tmp.cmd_set_rtc) ||
+	    !sub.ReadU64(&tmp.cmd_pram_read) ||
+	    !sub.ReadU64(&tmp.cmd_pram_write) ||
+	    !sub.ReadU64(&tmp.cmd_int_ack) ||
+	    !sub.ReadU64(&tmp.cmd_unknown) ||
+	    !sub.ReadU8(&tmp.last_unknown_cmd) ||
+	    !sub.ReadU64(&tmp.extirq_raises) ||
+	    !sub.ReadU64(&tmp.extirq_lowers) ||
+	    !sub.ReadU64(&tmp.autopoll_pkts) ||
+	    !sub.ReadU64(&tmp.autopoll_polls) ||
+	    !sub.ReadU64(&tmp.battery_events) ||
+	    !sub.ReadU64(&tmp.env_events) ||
+	    !sub.ReadU64(&tmp.tick_events) ||
+	    !sub.ReadU64(&tmp.rtc_resyncs) ||
+	    !sub.ReadU64(&tmp.resets_latched) ||
+	    !sub.ReadU64(&tmp.powerdowns_latched) ||
+	    !sub.ReadU64(&tmp.sr_timer_arms) ||
+	    !sub.ReadU64(&tmp.sr_timer_fires) ||
+	    !sub.ReadU64(&tmp.sr_timer_reschedules) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.cmd_state > PMU_STATE_RSP ||
+	    cmd_len_v < -1 || cmd_len_v > PMU_CMD_BUF_SIZE ||
+	    rsp_len_v < -1 || rsp_len_v > PMU_RSP_BUF_SIZE ||
+	    cmd_buf_pos_v < 0 || cmd_buf_pos_v > PMU_CMD_BUF_SIZE ||
+	    tmp.cmd_rsp_pos > tmp.cmd_rsp_sz ||
+	    tmp.extirq_asserted > 1u)
+		return false;
+
+	tmp.cmd_len = cmd_len_v;
+	tmp.rsp_len = rsp_len_v;
+	tmp.cmd_buf_pos = cmd_buf_pos_v;
+
+	/* Preserve all wired host services and callbacks across restore. */
+	tmp.now_mac = this->now_mac;
+	tmp.now_opaque = this->now_opaque;
+	tmp.battery_store = this->battery_store;
+	tmp.adb_fn = this->adb_fn;
+	tmp.adb_opaque = this->adb_opaque;
+	tmp.system_control_fn = this->system_control_fn;
+	tmp.system_control_opaque = this->system_control_opaque;
+	tmp.extirq_fn = this->extirq_fn;
+	tmp.extirq_opaque = this->extirq_opaque;
+	tmp.backlight_fn = this->backlight_fn;
+	tmp.backlight_opaque = this->backlight_opaque;
+	tmp.sr_schedule = this->sr_schedule;
+	tmp.sr_sched_opaque = this->sr_sched_opaque;
+	tmp.sr_latch = this->sr_latch;
+	tmp.sr_via_opaque = this->sr_via_opaque;
+	tmp.sr_ier_ready = this->sr_ier_ready;
+	tmp.warn_what = NULL;
+
+	*this = tmp;
+
+	/* Single timer ownership: re-arm SR delivery timer if pending and bound. */
+	if (this->sr_int_pending && this->sr_schedule) {
+		this->sr_schedule(this->sr_sched_opaque, PMU_SR_DELAY_NS,
+		                  pmu_sr_timer_fire, this);
+	}
+	return true;
 }

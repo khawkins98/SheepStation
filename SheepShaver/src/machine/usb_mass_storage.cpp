@@ -311,3 +311,12 @@ void UsbMassStorageBackendCloseFile(UsbMassStorageBackend *backend)
 	if (f->fd >= 0) close(f->fd);
 	free(f); memset(backend, 0, sizeof(*backend));
 }
+bool UsbMassStorageBackendFlushFile(const UsbMassStorageBackend *backend)
+{
+	if (!backend || !backend->opaque || backend->read_block != file_read)
+		return true;
+	const UsbMassStorageFileBackend *f = (const UsbMassStorageFileBackend *)backend->opaque;
+	if (!f->writable || f->fd < 0)
+		return true;
+	return fsync(f->fd) == 0;
+}

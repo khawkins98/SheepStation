@@ -33,6 +33,8 @@ struct VIASROrderRecord {
 };
 
 class EventScheduler;   // event_sched.h not required by pure users
+class DeviceStateWriter;
+class DeviceStateReader;
 struct CudaDevice;      // dev_cuda.h not required by pure users (M3b seam)
 struct PmuDevice;       // dev_pmu.h not required by pure users (Issue #10)
 
@@ -95,6 +97,9 @@ struct VIA6522 {
 	// Issue #10: bound KeyLargo PMU model (APPENDED LAST per stale-.o rule).
 	PmuDevice *pmu;
 	// (append any future fields HERE, last)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void VIAReset(VIA6522 *v, uint32_t base,

@@ -256,6 +256,16 @@ static inline void usb_hid_mouse_buttons(UsbHidMouse *m, unsigned mask)
 	mouse_button_queue_set(&m->button_queue, m->buttons);
 }
 
+/* Pure non-consuming predicate for OHCI quiet-batching (NS_USB_OHCI_QUIET):
+ * true iff the next interrupt IN poll would emit a report rather than NAK. */
+static inline bool usb_hid_mouse_has_pending(const UsbHidMouse *m)
+{
+	if (!m)
+		return false;
+	return m->dx != 0 || m->dy != 0 || m->wheel != 0 ||
+	       mouse_button_queue_pending(&m->button_queue, m->last_buttons);
+}
+
 /* `auto` is a capability policy, not a hardware-presence assertion. Input that
  * needs delivery now may stay on USB only after the guest has completed
  * SET_CONFIGURATION. Passive absolute targets are different: a VNC viewer can

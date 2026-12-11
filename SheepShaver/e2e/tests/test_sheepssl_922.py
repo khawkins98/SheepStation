@@ -664,3 +664,51 @@ def test_ie_ca_flow_handles_reused_dialog_ptr_and_visit_rules(monkeypatch, tmp_p
     assert visit_rec["dismissed"] == ["ie-security-notice"]
     assert len(visit_clicks) == 1
     assert any("not clickable" in note for note in visit_rec["modal_notes"])
+
+
+def test_navigator_finder_steps_read_foreground_qualified_snapshots(monkeypatch, tmp_path):
+    # #64: the Finder waits run on a foreground-qualified driver carrying the lane's
+    # guards; the caller's ordinary driver is not used for them.
+    events, built = [], []
+    pipeline, ordinary = object(), object()
+
+    def fake_nav_driver(runner, vnc, artifacts, *, guards_pipeline=None):
+        transport = lane.nf.finder_snapshot_transport(runner)
+        built.append((transport.qualified, guards_pipeline))
+        return "qualified-driver"
+
+    monkeypatch.setattr(lane.nf, "finder_navigation_driver", fake_nav_driver)
+    monkeypatch.setattr(lane.finder_mod, "close_to_desktop",
+                        lambda d, **_kw: events.append(("close", d)))
+    monkeypatch.setattr(lane.finder_mod, "open_item",
+                        lambda d, c, **kw: events.append(("open", d, c, kw["parent_title"])))
+    monkeypatch.setattr(lane.nf, "chord", lambda *_a, **_kw: None)
+    monkeypatch.setattr(lane.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(lane.waits, "wait_for_app_event", lambda *_a, **_kw: None)
+    runner = SimpleNamespace(dump_dir=tmp_path, log_text=lambda: "",
+                             extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
+    vnc = SimpleNamespace(type_text=lambda *_a, **_kw: None)
+    lane._launch_browser(runner, vnc, ordinary, tmp_path, "navigator", pipeline)
+    assert built == [(True, pipeline)]
+    components = lane.BROWSERS["navigator"][0]
+    assert events == [("close", "qualified-driver")] + [
+        ("open", "qualified-driver", c, "Desktop" if i == 0 else components[i - 1])
+        for i, c in enumerate(components)]
+
+
+def test_navigator_unauthenticated_finder_owner_scores_unmeasured(monkeypatch, tmp_path):
+    # #64 review: a qualified identity refusal during navigation is UNMEASURED, not FAIL.
+    monkeypatch.setattr(lane.nf, "finder_navigation_driver", lambda *_a, **_kw: "qualified-driver")
+    monkeypatch.setattr(lane.finder_mod, "close_to_desktop", lambda *_a, **_kw: None)
+
+    def refused(*_a, **_kw):
+        raise lane.nf.CensusUnmeasured("foreground snapshot identity unavailable")
+
+    monkeypatch.setattr(lane.finder_mod, "open_item", refused)
+    runner = SimpleNamespace(dump_dir=tmp_path, log_text=lambda: "")
+    with pytest.raises(lane.nf.ObservationUnavailable):
+        lane._launch_browser(runner, SimpleNamespace(), object(), tmp_path, "navigator", object())
+    # The lane's catch-all is what turns that exception into the verdict.
+    src = Path(lane.__file__).read_text()
+    unmeasured = src.split('"UNMEASURED" if isinstance(exc, (', 1)[1].split(")) else", 1)[0]
+    assert "nf.ObservationUnavailable" in unmeasured

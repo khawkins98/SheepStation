@@ -14,6 +14,7 @@
  */
 #include "paged_mmu_live.h"
 #include "paged_mmu.h"
+#include "cpu_mmu_snapshot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -823,4 +824,83 @@ int pml_live_translate_arch_instruction(uint32_t ea, uint32_t *out_pa)
 	if (out_pa && ok)
 		*out_pa = pa;
 	return ok;
+}
+
+void ss_snapshot_pml_set_nk_namespace_installed(int installed)
+{
+	__atomic_store_n(&s_nk_namespace_installed, installed ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int ss_snapshot_pml_capture(const paged_mmu_live_t *m, struct SsMmuSnapshot *out)
+{
+	if (!m || !out)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	out->verify_identity = m->verify_identity ? 1u : 0u;
+	out->nk_namespace_installed = ns_m18_nk_namespace_installed() ? 1u : 0u;
+	out->tlb_policy = SS_MMU_TLB_POLICY_COLD_REBUILD;
+	uint32_t flags = 0u;
+	if (s_pml_phys_reader_flat)
+		flags |= SS_MMU_MODE_PHYS_READER_FLAT;
+	if (s_identity_page_cache_on)
+		flags |= SS_MMU_MODE_IDENTITY_PAGE_CACHE;
+	if (s_identity_page_profile_on)
+		flags |= SS_MMU_MODE_IDENTITY_PAGE_PROFILE;
+	out->mode_flags = flags;
+	out->sdr1 = m->sdr1;
+	out->htab_base = m->sdr1 & 0xffff0000u;
+	out->htab_mask = m->sdr1 & 0x000001ffu;
+	out->msr = m->msr;
+	for (unsigned i = 0; i < 16u; ++i)
+		out->sr[i] = m->sr[i];
+	for (unsigned p = 0; p < 4u; ++p) {
+		out->ibat[p][0] = m->bat[p * 2u];
+		out->ibat[p][1] = m->bat[p * 2u + 1u];
+		out->dbat[p][0] = m->bat[8u + p * 2u];
+		out->dbat[p][1] = m->bat[8u + p * 2u + 1u];
+	}
+	const uint32_t n_maps = (m->n_of_maps > 0)
+	    ? ((uint32_t)m->n_of_maps <= SS_MMU_MAX_OF_MAPS ? (uint32_t)m->n_of_maps : SS_MMU_MAX_OF_MAPS)
+	    : 0u;
+	out->of_map_count = n_maps;
+	for (uint32_t i = 0; i < n_maps; ++i) {
+		out->of_maps[i].virt = m->of_maps[i].virt;
+		out->of_maps[i].phys = m->of_maps[i].phys;
+		out->of_maps[i].size = m->of_maps[i].size;
+		out->of_maps[i].mode = m->of_maps[i].mode;
+	}
+	return 1;
+}
+
+int ss_snapshot_pml_restore(paged_mmu_live_t *m, const struct SsMmuSnapshot *in)
+{
+	if (!m || !in || !ss_snapshot_mmu_validate(in))
+		return 0;
+	for (unsigned i = 0; i < 16u; ++i)
+		m->sr[i] = in->sr[i];
+	for (unsigned p = 0; p < 4u; ++p) {
+		m->bat[p * 2u]      = in->ibat[p][0];
+		m->bat[p * 2u + 1u] = in->ibat[p][1];
+		m->bat[8u + p * 2u]      = in->dbat[p][0];
+		m->bat[8u + p * 2u + 1u] = in->dbat[p][1];
+	}
+	m->sdr1 = in->sdr1;
+	m->msr = in->msr;
+	m->verify_identity = in->verify_identity ? 1 : 0;
+	m->n_of_maps = (int)in->of_map_count;
+	memset(m->of_maps, 0, sizeof(m->of_maps));
+	for (uint32_t i = 0; i < in->of_map_count; ++i) {
+		m->of_maps[i].virt = in->of_maps[i].virt;
+		m->of_maps[i].phys = in->of_maps[i].phys;
+		m->of_maps[i].size = in->of_maps[i].size;
+		m->of_maps[i].mode = in->of_maps[i].mode;
+	}
+	pml_rebuild_extents(m);
+	pml_set_phys_reader_flat((in->mode_flags & SS_MMU_MODE_PHYS_READER_FLAT) ? 1 : 0);
+	pml_set_identity_page_cache((in->mode_flags & SS_MMU_MODE_IDENTITY_PAGE_CACHE) ? 1 : 0);
+	pml_set_identity_page_profile((in->mode_flags & SS_MMU_MODE_IDENTITY_PAGE_PROFILE) ? 1 : 0);
+	ss_snapshot_pml_set_nk_namespace_installed(in->nk_namespace_installed ? 1 : 0);
+	m->mutation_generation++;
+	g_pml_real_mode_identity_gen++;
+	return 1;
 }
