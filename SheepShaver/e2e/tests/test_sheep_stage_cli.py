@@ -149,11 +149,24 @@ def test_stage_human_mode_reports_the_completed_native_build(tmp_path):
     assert result.stderr == ""
 
 
-def test_stage_rejects_an_unsupported_input(tmp_path):
+@pytest.mark.skipif(sys.platform != "darwin", reason="native HFS+ requires macOS")
+@pytest.mark.host_integration
+def test_stage_builds_a_disc_from_a_lone_file(tmp_path):
+    # A single ordinary file (what a running Mac's window falls back to staging when the
+    # Mac has no writable volume) becomes a one-file disc instead of being refused.
     source = tmp_path / "mystery.xyz"
     source.write_bytes(b"\x00" * 4096)
 
-    result = _run("stage", str(source), "--cache-dir", str(tmp_path / "cache"))
+    result = _run("stage", str(source), "--cache-dir", str(tmp_path / "cache"), "--json")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["volume"] == "mystery"
+    assert payload["kind"] == "apm-hfsplus-data"
+
+
+def test_stage_rejects_a_missing_input(tmp_path):
+    result = _run("stage", str(tmp_path / "absent"), "--cache-dir", str(tmp_path / "cache"))
 
     assert result.returncode == 1
     assert "sheep stage:" in result.stderr

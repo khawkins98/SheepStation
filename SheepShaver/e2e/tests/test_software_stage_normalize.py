@@ -181,7 +181,7 @@ def _set_finder_info(path: Path, type_creator: bytes) -> None:
     # macOS CPython has no os.setxattr; xattr(1) is how the rest of the tools write it.
     value = type_creator.ljust(32, b"\0")
     subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.FinderInfo", value.hex(), str(path)],
-                   check=True)
+                   check=True, timeout=30)
 
 
 def _forked_file(path: Path, *, rsrc: bytes = b"CODE resources",
