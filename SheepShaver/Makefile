@@ -689,7 +689,7 @@ test-jit-invalidation-profile:
 
 # InterruptFlags RMW helpers (src/Unix/interrupt_flag_atomics.h): threads own
 # disjoint bits and or/and them; a lost or revived bit is a lost interrupt.
-# -O2 and out-of-line calls match how main_unix.cpp's wrappers are built.
+# Built -O2 with the helpers forced out of line so each RMW stays a real call.
 # A separate prerequisite line keeps the long test-jit list untouched.
 .PHONY: test-interrupt-flag-atomics
 test-jit: test-interrupt-flag-atomics

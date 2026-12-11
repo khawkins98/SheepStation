@@ -34,10 +34,11 @@
  * then reads InterruptFlags to decide whether to deassert. That is a
  * store-then-load-of-another-location pattern on two threads, which acq_rel
  * does not forbid. Formally the later loads are plain/volatile, not seq_cst,
- * so the C++ model does not fully order them either; in practice the arm64
- * LDSETAL/LDCLRAL/LDADDAL (the same instruction acq_rel would emit, so no
- * extra cost) keeps later loads after the RMW, and the callers' re-checks are
- * what close the remaining window.
+ * so the C++ model does not fully order them either. On LSE targets (the
+ * Apple arm64 default) the RMW is one LDSETAL/LDCLRAL/LDADDAL, the same
+ * instruction acq_rel would emit, so seq_cst costs nothing; a non-LSE armv8.0
+ * build emits an LDAXR/STLXR loop that does not order a later plain load
+ * after its store. Either way the callers' re-checks close the window.
  *
  * Bound: this makes each individual RMW atomic. It does not make a caller's
  * multi-step sequence (RMW, then latch, then PIC edge, then kick) atomic;

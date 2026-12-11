@@ -22,7 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Out of line, like the shipped extern "C" wrappers, so -O2 cannot fuse the
+/* Forced out of line (the shipped wrappers may be inlined into their callers;
+ * this is a test choice, not a copy of product codegen) so -O2 cannot fuse the
  * owner's OR, check and AND into one register-held sequence. */
 __attribute__((noinline)) static int call_or(int *w, int v) { return ns_atomic_fetch_or_int(w, v); }
 __attribute__((noinline)) static int call_and(int *w, int v) { return ns_atomic_fetch_and_int(w, v); }
