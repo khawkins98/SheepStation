@@ -57,6 +57,8 @@ static uint32 TimeToMacTime(time_t value) { return uint32(value); }
 static uint32 get_creation_time(const char *) { return 0; }
 #define save_trace_current 0
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}
+void ss_extfs_note_handle_open(void) {}
+void ss_extfs_note_handle_close(void) {}
 
 // ---- guest memory: one flat array; address 0 is ordinary RAM (low memory) ----
 static constexpr uint32 MEM_SIZE = 1u << 20;
