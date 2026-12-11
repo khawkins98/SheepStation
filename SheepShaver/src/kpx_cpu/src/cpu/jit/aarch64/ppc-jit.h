@@ -154,6 +154,12 @@ bool ppc_jit_aarch64_is_compilable(uint32_t pc);
 
 typedef void (*ppc_jit_entry_fn)(void *regs);
 
+/* #36 GO #3: Host RAS software ring offsets inside powerpc_registers (RSTATE).
+ * Pinned by static_asserts in ppc-cpu.cpp. */
+#define PPC_JIT_PPCR_RAS_TOP  1308u
+#define PPC_JIT_PPCR_RAS_RING 1312u
+#define PPC_JIT_RAS_ENTRIES   64u
+
 /* C->JIT entry boundary helper (#36 Item #9):
  * Compiled JIT blocks allocate the full unified 24-register FP/VR pool
  * (V8..V31) without emitting per-block prologue/epilogue STP/LDP D8..D15
@@ -181,6 +187,11 @@ ppc_jit_invoke(ppc_jit_entry_fn fn, void *regs)
 		  "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
 		  "cc", "memory"
 	);
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	/* #36 GO #3: clear Host RAS ring depth on every C->JIT exit so stale
+	 * host_x30 pointers never survive C dispatches, EMUL_OPs, or exceptions. */
+	*(uint32_t *)((uint8_t *)regs + PPC_JIT_PPCR_RAS_TOP) = 0u;
+#endif
 #else
 	fn(regs);
 #endif

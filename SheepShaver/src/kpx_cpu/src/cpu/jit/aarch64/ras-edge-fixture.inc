@@ -573,11 +573,15 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		put(LEAF + 0x00u, ppc_addi(5, 5, 1));
 		put(LEAF + 0x04u, PPC_BLR);
 
-		raw[PPCR_GPR(5) / 4] = 0u;
-		raw[PPCR_GPR(6) / 4] = 0u;
-		raw[PPCR_GPR(7) / 4] = PAD;
-		ok = ok && require(run_flat_until(FA, DONE, 256), "longjmp-run");
-		ok = ok && require(raw[PPCR_GPR(5) / 4] == 51u && raw[PPCR_GPR(6) / 4] == 0u, "longjmp-result");
+		/* Run twice: pass 1 compiles FA..FD/PAD/LEAF; pass 2 runs fully chained in one
+		 * ppc_jit_invoke so FD sees a live 3-deep RAS ring and triggers L_miss_lr! */
+		for (int pass = 0; pass < 2 && ok; ++pass) {
+			raw[PPCR_GPR(5) / 4] = 0u;
+			raw[PPCR_GPR(6) / 4] = 0u;
+			raw[PPCR_GPR(7) / 4] = PAD;
+			ok = ok && require(run_flat_until(FA, DONE, 256), "longjmp-run");
+			ok = ok && require(raw[PPCR_GPR(5) / 4] == 51u && raw[PPCR_GPR(6) / 4] == 0u, "longjmp-result");
+		}
 
 		/* Subcase 4c: bcl 20,31,.+4 (PIC LR-grab with no matching blr), 100 iterations */
 		const uint32_t PIC_MAIN = CODE + 0x600u;
@@ -762,7 +766,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ok = ok && require(s_ras_census.pushes_bl == 5u, "census-pushes-bl");
 			ok = ok && require(s_ras_census.skipped_pic_bcl == 3u, "census-skipped-pic");
 			ok = ok && require(s_ras_census.bclr_total == 5u && s_ras_census.bclr_match_global == 5u, "census-bclr-match");
-			ok = ok && require(s_ras_census.rom_hits_bclr >= 4u && s_ras_census.rom_hits_bcctr == 1u, "census-rom-split");
+			ok = ok && require((s_ras_census.rom_hits_bclr + s_host_ras.hits) >= 4u &&
+			                   s_ras_census.rom_hits_bcctr == 1u, "census-rom-split");
 
 			jit_ras_census_report("selftest");
 			ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);
@@ -770,6 +775,138 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		}
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=ras-census PASS\n");
+	}
+
+	/* =========================================================================
+	 * Case 7: Host RAS telemetry, in-invoke epoch/mode invalidation, and rollback
+	 * ========================================================================= */
+	if (ok) {
+		uint8_t *raw_bytes = (uint8_t *)(void *)regs;
+		auto ras_top_ref = [&]() -> uint32_t & {
+			return *(uint32_t *)(raw_bytes + PPC_JIT_PPCR_RAS_TOP);
+		};
+		auto seed_ras_slot0 = [&](uint32_t ret_pc, uint64_t host_x30, uint64_t epoch_mode) {
+			uint8_t *slot = raw_bytes + PPC_JIT_PPCR_RAS_RING;
+			*(uint32_t *)(slot + 0) = ret_pc;
+			*(uint32_t *)(slot + 4) = 0u;
+			*(uint64_t *)(slot + 8) = host_x30;
+			*(uint64_t *)(slot + 16) = epoch_mode;
+			ras_top_ref() = 1u;
+		};
+		if (jit_host_ras_enabled()) {
+			/* Verify earlier cases actually exercised Host RAS hits and LR mismatch */
+			ok = ok && require(s_host_ras.sites_bl > 0 && s_host_ras.sites_blr > 0, "ras-sites-emitted");
+			ok = ok && require(s_host_ras.pushes >= 150u && s_host_ras.hits >= 150u, "ras-hits-live");
+			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_LR] >= 1u, "ras-lr-mismatch-counted");
+			ok = ok && require(ras_top_ref() == 0u, "ras-top-reset-on-invoke-exit");
+
+			/* Direct in-invoke xl_epoch_mode guard verification:
+			 * Seed ras_ring[0] with a poisoned host_x30 = 0xDEAD0000 (jumping to it would
+			 * crash!) and mismatched epoch / MSR[PR], then invoke an XLATE-compiled blr
+			 * block directly. Both epoch mismatch and MSR[PR] flip MUST take L_miss_epoch
+			 * and exit cleanly without touching host_x30! */
+			ns_xlate_requested = 1;
+			ns_xlate_armed = 1;
+			ppc_jit_aarch64_flush();
+			const uint32_t PX = base + 0x00310000u;
+			const uint32_t BLR_PC = PX + 0x100u;
+			const uint32_t RET_PC = PX + 0x200u;
+			const uint32_t K_PX = PX | 1u;
+			const uint32_t IR = 0x20u, PR = 0x4000u;
+			put(BLR_PC, PPC_BLR);
+			ppc_jit_block b_blr = {};
+			ppc_jit_aarch64_xlate_prepare(BLR_PC, K_PX, ram + (PX - base));
+			const bool comp_ok = ppc_jit_aarch64_compile(BLR_PC, ram, size, &b_blr) && b_blr.code && b_blr.complete;
+			ppc_jit_aarch64_xlate_done(BLR_PC, K_PX);
+			ok = ok && require(comp_ok, "ras-epoch-compile-blr");
+
+			/* (a) Stale fetch_epoch -> MUST miss with JIT_HOST_RAS_MISS_EPOCH */
+			const uint64_t ep_miss_0 = s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH];
+			const uint64_t cur_ep = g_guest_tlb_fetch_epoch;
+			seed_ras_slot0(RET_PC, UINT64_C(0xDEAD0000), ((cur_ep - 1u) << 16) | IR);
+			raw[PPCR_LR / 4] = RET_PC;
+			raw[PPCR_PC / 4] = BLR_PC;
+			raw[PPCR_MSR / 4] = IR;
+			raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
+			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_0 + 1u, "ras-stale-epoch-missed");
+			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-stale-epoch-clean-exit");
+
+			/* (b) MSR[PR] flip (saved IR, live IR|PR) -> MUST miss with JIT_HOST_RAS_MISS_EPOCH */
+			const uint64_t ep_miss_1 = s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH];
+			seed_ras_slot0(RET_PC, UINT64_C(0xDEAD0000), (cur_ep << 16) | IR);
+			raw[PPCR_LR / 4] = RET_PC;
+			raw[PPCR_PC / 4] = BLR_PC;
+			raw[PPCR_MSR / 4] = IR | PR;
+			raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
+			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_1 + 1u, "ras-pr-flip-missed");
+			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-pr-flip-clean-exit");
+
+			/* (c) Pending spcflag bit 11 (deferred flush) -> MUST miss with JIT_HOST_RAS_MISS_FLAGS */
+			const uint64_t fl_miss_0 = s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS];
+			seed_ras_slot0(RET_PC, UINT64_C(0xDEAD0000), (cur_ep << 16) | IR);
+			raw[PPCR_LR / 4] = RET_PC;
+			raw[PPCR_PC / 4] = BLR_PC;
+			raw[PPCR_MSR / 4] = IR;
+			raw[PPCR_SPCFLAGS / 4] = (1u << 11); /* SPCFLAG_JIT_FLUSH_REQUEST */
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
+			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS] == fl_miss_0 + 1u, "ras-flush-flag-missed");
+			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-flush-flag-clean-exit");
+
+			ns_xlate_requested = 0;
+			ns_xlate_armed = 0;
+
+			/* (d) Content-reuse revival of a retired Host RAS bl block (is_call=true):
+			 * Retire must revert patch_loc to JIT_RAS_CALL_UNPATCHED_B, revive must accept it
+			 * (not miss with JIT_CR_MISS_OUTGOING), re-patch BL, and hit Host RAS cleanly. */
+			if (jit_content_reuse_mode == JIT_CR_ON) {
+				ppc_jit_aarch64_flush();
+				const uint32_t CR_CALLER = base + 0x00320000u;
+				const uint32_t CR_CONT = CR_CALLER + 4u;
+				const uint32_t CR_CALLEE = base + 0x00320100u;
+				const uint32_t CR_HALT = base + 0x00320200u;
+				put(CR_CALLER, ppc_bl(CR_CALLER, CR_CALLEE));
+				put(CR_CONT, ppc_addi(3, 3, 1));
+				put(CR_CONT + 4u, ppc_b(CR_CONT + 4u, CR_HALT));
+				put(CR_CALLEE, ppc_addi(3, 3, 10));
+				put(CR_CALLEE + 4u, PPC_BLR);
+				put(CR_HALT, 0x60000000u); /* nop */
+
+				ppc_jit_block b1 = {}, b2 = {}, b3 = {};
+				bool cr_ok = ppc_jit_aarch64_compile(CR_CALLEE, ram, size, &b1) && b1.code &&
+				             ppc_jit_aarch64_compile(CR_CONT, ram, size, &b2) && b2.code &&
+				             ppc_jit_aarch64_compile(CR_CALLER, ram, size, &b3) && b3.code;
+				ok = ok && require(cr_ok, "ras-cr-compile");
+				void *orig_code = b3.code;
+
+				/* Retire CR_CALLER (reverts is_call site to JIT_RAS_CALL_UNPATCHED_B) */
+				ppc_jit_aarch64_invalidate_range(CR_CALLER, CR_CALLER + 4u);
+				const uint64_t cr_hits_0 = jit_cr.hits;
+				ppc_jit_block b3_rev = {};
+				const bool rev_ok = ppc_jit_aarch64_compile(CR_CALLER, ram, size, &b3_rev) && b3_rev.code;
+				ok = ok && require(rev_ok && jit_cr.hits == cr_hits_0 + 1u && b3_rev.code == orig_code,
+				                   "ras-cr-bl-revived");
+
+				/* Execute revived block directly and confirm BL + RET hit Host RAS */
+				const uint64_t ras_hits_0 = s_host_ras.hits;
+				raw[PPCR_GPR(3) / 4] = 0u;
+				raw[PPCR_LR / 4] = CR_HALT;
+				raw[PPCR_PC / 4] = CR_CALLER;
+				raw[PPCR_SPCFLAGS / 4] = 0u;
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)b3_rev.code, regs);
+				ok = ok && require(raw[PPCR_GPR(3) / 4] == 11u && raw[PPCR_PC / 4] == CR_HALT &&
+				                   s_host_ras.hits >= ras_hits_0 + 1u && ras_top_ref() == 0u,
+				                   "ras-cr-bl-exec-hit");
+			}
+		} else {
+			/* Exact rollback when NS_JIT_HOST_RAS=0 */
+			ok = ok && require(s_host_ras.sites_bl == 0 && s_host_ras.sites_blr == 0 &&
+			                   s_host_ras.pushes == 0 && s_host_ras.hits == 0, "ras-rollback-zero");
+		}
+		jit_host_ras_report("selftest");
+		if (ok)
+			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=host-ras-verify PASS\n");
 	}
 
 	/* Restore all global state */

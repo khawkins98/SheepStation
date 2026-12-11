@@ -21009,7 +21009,8 @@ have_ram:
                         const unsigned leaders=ppc_jit_aarch64_retry_tail_leader_count();
                         for(unsigned i=0;i<leaders&&i<4;++i)ppc_jit_aarch64_retry_tail_leader(i,&pcs[i],&n[i],ops[i]);
                         constexpr size_t fb=offsetof(powerpc_registers,spcflags),fe=fb+sizeof(retry_regs->spcflags);
-                        uint8_t saved[sizeof(powerpc_registers)],expected[sizeof(powerpc_registers)];
+                        constexpr size_t arch_end=offsetof(powerpc_registers,ras_top);
+                        uint8_t saved[arch_end],expected[arch_end];
                         for(unsigned i=0;i<leaders&&i<4&&ok;++i)for(unsigned variant=0;variant<2&&ok;++variant) {
                             for(unsigned g=0;g<32;++g)retry_regs->gpr[g]=0x13579bdfu^(g*0x10204081u)^variant;
                             // #2927: with native SPRG the 00f15928 body runs mtlr r25 ... beqlr in one
@@ -21048,7 +21049,8 @@ have_ram:
                         // architectural state: neither copy nor overwrite it.
                         constexpr size_t flags_begin=offsetof(powerpc_registers,spcflags);
                         constexpr size_t flags_end=flags_begin+sizeof(retry_regs->spcflags);
-                        uint8 initial[sizeof(powerpc_registers)], expected[sizeof(powerpc_registers)];
+                        constexpr size_t arch_end=offsetof(powerpc_registers,ras_top);
+                        uint8 initial[arch_end], expected[arch_end];
                         for (unsigned i=0;i<32;++i) retry_regs->gpr[i]=0x13579bdfu ^ (i*0x10204081u);
                         for(unsigned i=0;i<32;++i)retry_regs->fpr[i].j=UINT64_C(0x3ff0010203040506)+(UINT64_C(0x102030405)*i);
                         for(unsigned i=0;i<sizeof(retry_regs->vr);++i)((uint8*)retry_regs->vr)[i]=(uint8)(i*37u+11u);

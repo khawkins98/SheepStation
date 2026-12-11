@@ -326,6 +326,23 @@ struct powerpc_registers
 	                           // after xer when XER grew to 8 bytes. #3239: native saturating
 	                           // NEON emitters update sticky VSCR[SAT] at PPCR_VSCR (1304),
 	                           // pinned by static_asserts in ppc-cpu.cpp.
+	// #36 GO #3: Host Return-Address Stack (RAS) software ring in RSTATE.
+	// Zero host SP drift: never modifies ARM64 SP, preserving fixed 96-byte JIT
+	// stack frames (s_bare_epilogue_stub, s_xl_slow_exit_stub, arena_abi_tail_tramp,
+	// emit_epilogue_with_pc). Upstream inspirations: Dolphin Emulator Project
+	// (JitArm64 WriteBLRExit / JosJuice, GPL-2.0-or-later) and Box64
+	// (BOX64_DYNAREC_CALLRET / ptitSeb & ksco, MIT).
+	// Non-architectural JIT scratch: reset ras_top = 0 on ppc_jit_invoke exit
+	// (ppc-jit.h) and jit_cache_full_reset (ppc-jit.cpp).
+	struct jit_ras_entry {
+		uint32 guest_ret_pc;    // +0:  expected LR & ~3
+		uint32 pad0;            // +4:  0
+		uint64 host_x30;        // +8:  host continuation address right after BL
+		uint64 xl_epoch_mode;   // +16: packed (fetch_epoch << 16) | (MSR & 0x4020), 0 when flat
+		uint64 pad1;            // +24: pad to 32 bytes for LSL #5 ring indexing
+	};
+	uint32 ras_top;             // offset 1308: 0 = empty; top slot = (ras_top - 1) & 63
+	jit_ras_entry ras_ring[64]; // offset 1312..3359 (64 x 32B = 2048B)
 };
 
 #endif /* PPC_REGISTERS_H */

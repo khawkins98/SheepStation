@@ -12754,6 +12754,20 @@ records:
     added: "2026-12-11"
     superseded_by: null
     receipt: "[JIT-RAS-CENSUS] phase=ready|exit|selftest with pushes_bl, skipped_pic_bcl, bclr_total, global_match_pct, injit_match_pct, ilk_ram_bclr/bcctr, and ilk_rom_bclr/bcctr"
+  - name: "NS_JIT_HOST_RAS"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 GO #3 Host Return-Address Stack (RAS) for non-arena bl/blr using a zero-SP-drift 64-entry software ring in RSTATE (ras_top + ras_ring[64]) paired with native ARM64 BL/RET to leverage Apple Silicon's hardware RSB predictor, DEFAULT ON (JIT_HOST_RAS_DEFAULT=1). Validates LR == guest_ret_pc, (fetch_epoch, MSR[IR|PR]) == xl_epoch_mode, g_dispatch_observe_mask == 0, and actionable spcflags == 0 before RET; registers pc+4 continuation in chain_site_pool so icbi safely reverts; resets ras_top = 0 on ppc_jit_invoke exit and jit_cache_full_reset; excludes 68k DR arena and PIC LR-grabs (bcl 20,31,.+4 / bl .+4). Literal 0 rolls back to baseline direct B + indirect jump-cache blr probes."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-HOST-RAS]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT non-arena bl/blr/bclr sites; printed at ready and exit"
+    blind_to: "68k DR arena calls/returns, bcctr indirect jumps, and interpreter-only execution"
+    issue: 36
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "[JIT-HOST-RAS] armed=0|1 and phase=ready|exit|selftest sites_bl/sites_blr/pushes/hits/misses_empty/misses_lr/misses_epoch/misses_flags/hit_pct; jit-test/run-ras-edge.py"
 
   - name: "NS_TEST_JIT_INDIRECT_LOOKUP"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"

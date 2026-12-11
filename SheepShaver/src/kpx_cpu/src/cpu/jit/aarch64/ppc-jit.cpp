@@ -445,6 +445,10 @@ static bool jit_rage128ps_selected_sink_store_enabled(uint32_t pc)
  * LDP x27, x30 — it restored the saved x28 into LR and left x28 stale on every
  * chain revert (~15 per boot). */
 #define JIT_EPILOGUE_FIRST_LDP 0xA8C173FBU
+/* #36 GO #3: unpatched/reverted word at a Host RAS BL call site (patch_loc + 0).
+ * Jumps +8 words over cont_patch_loc (1 word) + shared epilogue tail (6 words)
+ * to target_epilogue (patch_loc + 8: LDP x27,x28 ; B patch_loc+2). */
+#define JIT_RAS_CALL_UNPATCHED_B 0x14000008u
 
 /* Physical capacity of the chain-site pool. The ACTIVE cap is
  * chain_site_pool_limit. Blocks average ~1.26-1.33 chain sites each, so sizing
@@ -468,6 +472,7 @@ struct jit_chain_site {
 	 * Only ns_xl_repatch_refused reads it; a site recorded by any other path keeps 0, which
 	 * that check refuses for a cross-page edge (fails closed). */
 	uint8_t   xl_guard;
+	bool      is_call;   /* #36 GO #3: true = Host RAS BL site (patches BL, reverts to B +8) */
 	int       next;      /* next target-bucket site, or next reusable slot */
 	int       page_prev; /* prev site in 4 KiB target-page bucket, -1 = head */
 	int       page_next; /* next site in 4 KiB target-page bucket, -1 = end */
@@ -1885,6 +1890,7 @@ static struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patc
 	chain_site_pool[idx].active    = true;
 	chain_site_pool[idx].owner_live_when_patched = false;
 	chain_site_pool[idx].xl_guard  = 0;
+	chain_site_pool[idx].is_call   = false;
 	chain_site_pool[idx].next      = chain_site_heads[bucket];
 	chain_site_heads[bucket]       = idx;
 	const int pbucket = (int)((next_pc >> 12) & JIT_BC_PAGE_MASK);
@@ -1973,6 +1979,9 @@ static inline bool jit_b_imm26_reachable(const void *patch_loc, const void *targ
 }
 static inline uint32_t jit_encode_b_imm26(ptrdiff_t byte_off) {
 	return 0x14000000u | ((uint32_t)(byte_off >> 2) & 0x03FFFFFFu);
+}
+static inline uint32_t jit_encode_bl_imm26(ptrdiff_t byte_off) {
+	return 0x94000000u | ((uint32_t)(byte_off >> 2) & 0x03FFFFFFu);
 }
 
 /* #3493 Track 2: exact coalesced per-site icache invalidation and batched W^X
@@ -2140,7 +2149,7 @@ static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 						*defer_lit = defer_tk;
 						batch_locs[batch_count++] = defer_lit;
 					}
-					*site->patch_loc = jit_encode_b_imm26(off); /* B offset */
+					*site->patch_loc = site->is_call ? jit_encode_bl_imm26(off) : jit_encode_b_imm26(off); /* B/BL offset */
 					batch_locs[batch_count++] = site->patch_loc;
 					if (batch_count == 64u) {
 						jit_cache_end_write_only();
@@ -2150,7 +2159,7 @@ static void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 					}
 				} else {
 					jit_cache_begin_write();
-					*site->patch_loc = jit_encode_b_imm26(off); /* B offset */
+					*site->patch_loc = site->is_call ? jit_encode_bl_imm26(off) : jit_encode_b_imm26(off); /* B/BL offset */
 					jit_cache_flush(site->patch_loc, sizeof(uint32_t));
 					jit_cache_end_write(site->patch_loc, sizeof(uint32_t));
 				}
@@ -6335,17 +6344,18 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
  * The literal must sit at patch_loc[JIT_XL_CROSS_LIT_WORDS] because ns_xl_repatch_refused
  * finds it from the site alone; the optional census bump therefore goes after it. */
 static inline bool jit_census_on(void);
-static void emit_xl_cross_chain_tail(XlCrossGuard &g, uint32_t *patch_loc, uint32_t key)
+static void emit_xl_cross_chain_tail(XlCrossGuard &g, uint32_t *patch_loc, uint32_t key, bool is_call = false)
 {
 	uint32_t *slow = jit_code_ptr;
 	emit32(JIT_EPILOGUE_FIRST_LDP);                                        /* LDP x27,x28,[sp],#16 */
-	const int32_t back = (int32_t)((uint8_t *)(patch_loc + 1) - (uint8_t *)jit_code_ptr);
-	emit32(0x14000000u | (((uint32_t)back >> 2) & 0x03ffffffu));          /* B patch_loc+1 */
+	const int32_t back = (int32_t)((uint8_t *)(patch_loc + (is_call ? 2 : 1)) - (uint8_t *)jit_code_ptr);
+	emit32(0x14000000u | (((uint32_t)back >> 2) & 0x03ffffffu));          /* B patch_loc+1 (or +2 for call) */
 	uint32_t *lit = jit_code_ptr;
 	emit32(key);
-	if (lit != patch_loc + JIT_XL_CROSS_LIT_WORDS) {
+	const int expected_lit_words = JIT_XL_CROSS_LIT_WORDS + (is_call ? 1 : 0);
+	if (lit != patch_loc + expected_lit_words) {
 		fprintf(stderr, "[XLATE] FATAL cross-page chain literal at +%ld, expected +%d\n",
-		        (long)(lit - patch_loc), JIT_XL_CROSS_LIT_WORDS);
+		        (long)(lit - patch_loc), expected_lit_words);
 		abort();
 	}
 	if (jit_census_on()) {
@@ -6391,7 +6401,7 @@ static bool ns_xl_repatch_refused(const struct jit_chain_site *site, uint32_t ta
 			return true;
 		}
 		if (site->xl_guard == 1) {
-			uint32_t *lit = site->patch_loc + JIT_XL_CROSS_LIT_WORDS;
+			uint32_t *lit = site->patch_loc + JIT_XL_CROSS_LIT_WORDS + (site->is_call ? 1 : 0);
 			if (defer_lit_out && defer_tk_out) {
 				/* Defer literal write to patch_chain_sites()'s active W^X write window
 				 * so we never call jit_cache_end_write() mid-batch (which would drop
@@ -14407,6 +14417,506 @@ static void jit_ras_census_report(const char *when)
 	        (unsigned long long)s_ras_census.rom_hits_bclr,
 	        (unsigned long long)s_ras_census.rom_hits_bcctr);
 }
+
+/* ---- #36 GO #3: Host Return-Address Stack (RAS) for bl/blr -----------------
+ * Zero-SP-drift software RAS ring in RSTATE + native ARM64 BL/RET using Apple
+ * Silicon's hardware Return Stack Buffer (RSB) predictor.
+ *
+ * Upstream inspirations:
+ *   - Dolphin Emulator Project (Source/Core/Core/PowerPC/JitArm64/Jit.cpp
+ *     WriteBLRExit / JosJuice, GPL-2.0-or-later)
+ *   - Box64 (BOX64_DYNAREC_CALLRET / ptitSeb & ksco, MIT)
+ *   - Ptolemy (tests/ras-jit.c / dadanobel, GPL-2.0 edge test reference)
+ *
+ * CRITICAL ABI INVARIANT: Never pushes onto host SP, preserving the fixed
+ * 96-byte JIT stack frame expected by s_bare_epilogue_stub, s_xl_slow_exit_stub,
+ * arena_abi_tail_tramp, and emit_epilogue_with_pc. Instead:
+ *   1. A 64-entry software ring lives in RSTATE (ras_top + ras_ring[64]), reset
+ *      to ras_top = 0 on every ppc_jit_invoke() exit (ppc-jit.h) and
+ *      jit_cache_full_reset() (ppc-jit.cpp).
+ *   2. Eligible non-arena bl sites (excluding bl .+4, bcl 20,31,.+4, 68k DR
+ *      arena, and XLATE page-straddling bl at offset 0xffc) push
+ *      {pc+4, cont_patch_loc, xl_epoch_mode} and execute BL callee->chain_code,
+ *      with cont_patch_loc = patch_loc + 1 registered in chain_site_pool for
+ *      pc+4 so icbi on pc+4 reverts cont_patch_loc to JIT_EPILOGUE_FIRST_LDP.
+ *   3. Eligible non-arena blr/bclr sites validate ras_top > 0, LR == guest_ret_pc,
+ *      (fetch_epoch, MSR[IR|PR]) == xl_epoch_mode, g_dispatch_observe_mask == 0,
+ *      and (spcflags & ~JIT_SPCFLAG_JIT_EXEC_RETURN) == 0, then pop ras_top,
+ *      publish PPCR_PC = LR, charge icount, load x30 = host_x30, and execute
+ *      ARM64 RET. Any mismatch leaves SP untouched and falls straight through
+ *      to emit_indirect_lookup_bclr / emit_ilk_ram_site / standard exit.
+ *
+ * Rollback knob: NS_JIT_HOST_RAS (default 1 = ON; 0 = exact rollback). */
+#define JIT_HOST_RAS_DEFAULT 1
+enum {
+	JIT_HOST_RAS_MISS_EMPTY = 0,
+	JIT_HOST_RAS_MISS_LR = 1,
+	JIT_HOST_RAS_MISS_EPOCH = 2,
+	JIT_HOST_RAS_MISS_FLAGS = 3,
+	JIT_HOST_RAS_MISS_COUNT = 4
+};
+/* Page-align s_host_ras so ADRP+LDR/STR/ADD page offsets (+0 pushes, +8 hits,
+ * +16 miss[0]) are linker-layout-invariant for check_jit_codegen.py. */
+struct alignas(4096) JitHostRasStats {
+	uint64_t pushes;
+	uint64_t hits;
+	uint64_t miss[JIT_HOST_RAS_MISS_COUNT];
+	uint64_t sites_bl;
+	uint64_t sites_blr;
+};
+static JitHostRasStats s_host_ras = {};
+
+static inline uint64_t jit_host_ras_hits(void)
+{
+	return s_host_ras.hits;
+}
+
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+static int s_host_ras_enabled = -1;
+static inline bool jit_host_ras_enabled(void)
+{
+	if (__builtin_expect(s_host_ras_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_HOST_RAS");
+		s_host_ras_enabled = (e && *e) ? (strcmp(e, "0") != 0 ? 1 : 0) : JIT_HOST_RAS_DEFAULT;
+		fprintf(stderr, "[JIT-HOST-RAS] armed=%d (NS_JIT_HOST_RAS, #36 GO #3; %s)\n",
+		        s_host_ras_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_host_ras_enabled == 1;
+}
+
+static inline bool jit_host_ras_common_ok(uint32_t pc)
+{
+	if (!jit_host_ras_enabled() || !jit_compile_chaining_allowed() ||
+	    jit_chain_runtime_disabled() || ns_icount_verify())
+		return false;
+	if (jit_pc_in_dr_emulator(pc) || jit_pc_in_arena_emulator(pc) ||
+	    (pc >= 0x68000000u && pc < 0x68100000u))
+		return false;
+	if (jit_chain_break_armed || jit_vm_activation_boundaries_armed ||
+	    ns_dispatch_68k_observers_armed() || jit_input_edge_trace_enabled())
+		return false;
+	if (ns_m18_vm_shadow_active_flag != 0 || MachineProfileIsNewClassic() ||
+	    jit_ilk_ram_nk_copy_refused())
+		return false;
+	return true;
+}
+
+static inline bool jit_host_ras_bl_ok(uint32_t pc, uint32_t target)
+{
+	if (!jit_host_ras_common_ok(pc))
+		return false;
+	if (target == pc + 4u)
+		return false; /* exclude PIC LR-grab (bl .+4) */
+	if (jit_pc_in_dr_emulator(target) || jit_pc_in_arena_emulator(target) ||
+	    (target >= 0x68000000u && target < 0x68100000u))
+		return false;
+	if (passive_native_emission.active)
+		return false;
+	const uint32_t ret_pc = pc + 4u;
+	if (jit_chain_break_target(target) || jit_chain_break_target(ret_pc) ||
+	    jit_retry_tail_target(target) || jit_retry_tail_target(ret_pc) ||
+	    jit_retry_sc_incoming_target(target) || jit_retry_sc_incoming_target(ret_pc))
+		return false;
+	if (jit_chain_refuse_skip_poll_self(chain_site_compile_owner_pc, target))
+		return false;
+	if (__builtin_expect(ns_s1_jit_mode != 0, 0) &&
+	    (s1::chain_forbidden(chain_site_compile_owner_pc, target) ||
+	     s1::chain_forbidden(chain_site_compile_owner_pc, ret_pc)))
+		return false;
+	if (__builtin_expect(s_xl_jit_emit, false)) {
+		if (pc < 0x50000000u) {
+			/* Caller continuation ret_pc must share the caller's 4 KiB page and xl_key. */
+			if (s_xl_compile_key == 0xffffffffu ||
+			    (chain_site_compile_owner_pc & 0xfffff000u) != (ret_pc & 0xfffff000u))
+				return false;
+		}
+		/* Reject cross-realm RAM<->ROM bl under XLATE (cannot direct-chain). */
+		const bool both_rom = (chain_site_compile_owner_pc >= 0x50000000u && target >= 0x50000000u);
+		const bool same_ram_pg = (chain_site_compile_owner_pc < 0x50000000u && target < 0x50000000u &&
+		                          (chain_site_compile_owner_pc & 0xfffff000u) == (target & 0xfffff000u));
+		const uint8_t cross_k = ns_xl_cross_guard_kind(chain_site_compile_owner_pc, target);
+		if (!both_rom && !same_ram_pg && cross_k == 0)
+			return false;
+	}
+	return true;
+}
+
+static inline bool jit_host_ras_blr_ok(uint32_t pc, bool site_observer)
+{
+	if (site_observer)
+		return false;
+	return jit_host_ras_common_ok(pc);
+}
+
+/* Helper: try ADRP to target address (within +/-4 GiB). */
+static inline bool host_ras_try_adrp(int rd, uintptr_t target)
+{
+	const int64_t page_delta = ((int64_t)(target & ~(uintptr_t)0xfffu) -
+	                            (int64_t)((uintptr_t)jit_code_ptr & ~(uintptr_t)0xfffu)) >> 12;
+	if (page_delta < -(1ll << 20) || page_delta >= (1ll << 20))
+		return false;
+	const uint32_t imm = (uint32_t)page_delta;
+	emit32(0x90000000u | ((imm & 3u) << 29) | (((imm >> 2) & 0x7ffffu) << 5) | (uint32_t)rd);
+	return true;
+}
+
+/* Increment a 64-bit RAS counter using only scratch registers `addr_x` and `val_x`. */
+static void emit_host_ras_inc64(uint64_t *ctr, int addr_x, int val_x)
+{
+	const uintptr_t t = (uintptr_t)ctr;
+	const uintptr_t pgoff = t & 0xfffu;
+	if ((pgoff & 7u) == 0 && host_ras_try_adrp(addr_x, t)) {
+		const uint32_t idx = (uint32_t)(pgoff >> 3);
+		emit32(0xF9400000u | (idx << 10) | ((uint32_t)addr_x << 5) | (uint32_t)val_x);
+		emit32(0x91000400u | ((uint32_t)val_x << 5) | (uint32_t)val_x);
+		emit32(0xF9000000u | (idx << 10) | ((uint32_t)addr_x << 5) | (uint32_t)val_x);
+	} else {
+		emit_load_imm64(addr_x, (uint64_t)t);
+		emit32(0xF9400000u | ((uint32_t)addr_x << 5) | (uint32_t)val_x);
+		emit32(0x91000400u | ((uint32_t)val_x << 5) | (uint32_t)val_x);
+		emit32(0xF9000000u | ((uint32_t)addr_x << 5) | (uint32_t)val_x);
+	}
+}
+
+/* Pack current (g_guest_tlb_fetch_epoch << 16) | (MSR & 0x4020u) into `dst_x` when
+ * s_xl_jit_emit is true, or 0 when flat/unarmed. Uses ONLY `dst_x` and `scratch_x`. */
+static void emit_host_ras_pack_epoch_mode(int dst_x, int scratch_x)
+{
+	if (!s_xl_jit_emit) {
+		emit32(0xD2800000u | (uint32_t)dst_x); /* MOVZ Xdst, #0 */
+		return;
+	}
+	a64_ldr_w_imm(dst_x, RSTATE, PPCR_MSR);
+	emit32(0x12120000u | ((uint32_t)dst_x << 5) | (uint32_t)scratch_x);       /* AND Wscr, Wdst, #0x4000 (PR) */
+	emit32(0x121B0000u | ((uint32_t)dst_x << 5) | (uint32_t)dst_x);           /* AND Wdst, Wdst, #0x20 (IR) */
+	emit32(0x2A000000u | ((uint32_t)scratch_x << 16) | ((uint32_t)dst_x << 5) | (uint32_t)dst_x); /* ORR Wdst, Wdst, Wscr */
+	const uintptr_t ep = (uintptr_t)&g_guest_tlb_fetch_epoch;
+	const uintptr_t pgoff = ep & 0xfffu;
+	if ((pgoff & 7u) == 0 && host_ras_try_adrp(scratch_x, ep)) {
+		emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | ((uint32_t)scratch_x << 5) | (uint32_t)scratch_x);
+	} else {
+		emit_load_imm64(scratch_x, (uint64_t)ep);
+		emit32(0xF9400000u | ((uint32_t)scratch_x << 5) | (uint32_t)scratch_x);
+	}
+	emit32(0xAA004000u | ((uint32_t)scratch_x << 16) | ((uint32_t)dst_x << 5) | (uint32_t)dst_x); /* ORR Xdst, Xdst, Xscr, LSL #16 */
+}
+
+/* Push {ret_pc, cont_patch_loc, xl_epoch_mode} onto RSTATE->ras_ring without modifying SP.
+ * Clobbers RTMP0, RTMP1, RTMP3, x16, x17. */
+static void emit_host_ras_push(uint32_t ret_pc, uint32_t **adr_patch_out)
+{
+	emit_host_ras_pack_epoch_mode(RTMP3, RTMP0);                               /* X3 = xl_epoch_mode */
+	a64_ldr_w_imm(17, RSTATE, PPC_JIT_PPCR_RAS_TOP);                           /* W17 = ras_top */
+	emit32(0x12001400u | (17u << 5) | RTMP0);                                  /* AND W0, W17, #63 */
+	emit32(0x11000400u | (17u << 5) | 17u);                                    /* ADD W17, W17, #1 */
+	a64_str_w_imm(17, RSTATE, PPC_JIT_PPCR_RAS_TOP);                           /* ras_top = W17 */
+	emit32(0x91000000u | (PPC_JIT_PPCR_RAS_RING << 10) | (RSTATE << 5) | 16u); /* ADD X16, RSTATE, #RAS_RING */
+	emit32(0x8B001400u | (RTMP0 << 16) | (16u << 5) | 16u);                    /* ADD X16, X16, X0, LSL #5 */
+	emit_load_imm32(RTMP0, (int32_t)ret_pc);                                   /* X0 = {ret_pc, 0} */
+	*adr_patch_out = jit_code_ptr;
+	emit32(0);                                                                 /* placeholder ADR X1, cont_patch_loc */
+	emit32(0xA9000000u | (RTMP1 << 10) | (16u << 5) | RTMP0);                  /* STP X0, X1, [X16] */
+	emit32(0xF9000800u | (16u << 5) | RTMP3);                                  /* STR X3, [X16, #16] */
+	emit_host_ras_inc64(&s_host_ras.pushes, 16, RTMP0);
+}
+
+/* Emit a Host RAS bl call site (zero SP drift):
+ *   [guard if XLATE cross-page] -> [RAS push] ->
+ *   patch_loc+0: BL target->chain_code (or B +8 -> target_epilogue)
+ *   patch_loc+1: B (pc+4)->chain_code  (or LDP x27,x28 -> shared epilogue tail, PC=pc+4)
+ *   patch_loc+2..7: LDP x25..x30 ; RET (shared epilogue tail)
+ *   patch_loc+8..9: LDP x27,x28 ; B patch_loc+2 (target_epilogue, PC=target) [+ key lit at +10] */
+static void emit_ras_call_epilogue(uint32_t pc, uint32_t target)
+{
+	const uint32_t ret_pc = pc + 4u;
+	emit_flush_live_ca();
+	XlCrossGuard xl_cross = {};
+	xl_cross.kind = ns_xl_cross_guard_kind(chain_site_compile_owner_pc, target);
+	if (xl_cross.kind)
+		lazy_flush_cr0();
+	ra_flush_all();
+	emit_load_imm32(RTMP0, (int32_t)target);
+	a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
+	emit_icount_exit();
+
+	bool xl_chain_intrapage = false, xl_chain_deferred = false;
+	if (__builtin_expect(s_xl_jit_emit, false) && s_xl_compile_key != 0xffffffffu &&
+	    chain_site_compile_owner_pc < 0x50000000u && target < 0x50000000u &&
+	    (chain_site_compile_owner_pc & 0xfffff000u) == (target & 0xfffff000u)) {
+		const struct jit_bc_entry *t = ns_xl_chain_key_probe(target);
+		xl_chain_intrapage = t && t->complete && t->chain_code && t->xl_key == s_xl_compile_key;
+		xl_chain_deferred = !xl_chain_intrapage;
+	}
+	bool xl_cross_direct_ok = false;
+	uint32_t xl_cross_key = 0xffffffffu;
+	if (xl_cross.kind) {
+		const struct jit_bc_entry *t = ns_xl_chain_key_probe(target);
+		if (t && t->complete && t->chain_code &&
+		    ns_xl_cross_target_key_ok(xl_cross.kind, target, t->xl_key)) {
+			xl_cross_direct_ok = true;
+			xl_cross_key = t->xl_key;
+		}
+		if (xl_cross.kind == 1) ++s_xl_cross_sites_ir1; else ++s_xl_cross_sites_ir0;
+	}
+	if (xl_chain_intrapage) ++s_xl_chain_intrapage;
+	if (xl_chain_deferred) ++s_xl_chain_deferred;
+
+	if (xl_cross.kind)
+		emit_xl_cross_chain_guard(xl_cross, target);
+
+	uint32_t *adr_patch = NULL;
+	emit_host_ras_push(ret_pc, &adr_patch);
+
+	/* patch_loc + 0: BL target->chain_code (or JIT_RAS_CALL_UNPATCHED_B -> patch_loc + 8) */
+	uint32_t *patch_loc = jit_code_ptr;
+	const struct jit_bc_entry *chain_target = jit_bc_lookup(target);
+	bool emit_direct_call = false;
+	uint32_t direct_call_word = JIT_RAS_CALL_UNPATCHED_B;
+	bool reg_attempted = false;
+	const bool xl_cross_blocks_direct = xl_cross.kind != 0 && !xl_cross_direct_ok;
+	if (!xl_chain_deferred && !xl_cross_blocks_direct &&
+	    chain_target && chain_target->complete && chain_target->chain_code &&
+	    !jit_chain_refuse_skip_poll_self(chain_site_compile_owner_pc, target)) {
+		ptrdiff_t off = 0;
+		if (jit_b_imm26_reachable(patch_loc, chain_target->chain_code, &off)) {
+			reg_attempted = true;
+			struct jit_chain_site *site = record_chain_site(target, patch_loc);
+			if (site) {
+				site->patched = true;
+				site->is_call = true;
+				site->xl_guard = xl_cross.kind;
+				if (xl_cross.kind)
+					++s_xl_cross_direct;
+				jit_chain_owner_note_patch(site, true, true);
+				chain_sites_patched++;
+				jit_chain_note_skip_poll_edge(chain_site_compile_owner_pc, target);
+				jit_chain_watch_patched(target);
+				emit_direct_call = true;
+				direct_call_word = jit_encode_bl_imm26(off);
+			}
+		} else {
+			++jit_b_imm26_reach_misses;
+		}
+	}
+	if (!emit_direct_call && !reg_attempted) {
+		struct jit_chain_site *deferred = record_chain_site(target, patch_loc);
+		if (deferred) {
+			deferred->is_call = true;
+			deferred->xl_guard = xl_cross.kind;
+		}
+	}
+	emit32(direct_call_word);
+
+	/* patch_loc + 1: host_after_bl (cont_patch_loc) for ret_pc = pc + 4.
+	 * Registered in chain_site_pool (is_call = false, xl_guard = 0) so icbi on pc+4
+	 * reverts this word to JIT_EPILOGUE_FIRST_LDP (LDP x27,x28) and returns cleanly
+	 * to the C dispatcher with PPCR_PC == pc + 4. */
+	uint32_t *cont_patch_loc = jit_code_ptr;
+	{
+		const int64_t adr_off = (int64_t)((uint8_t *)cont_patch_loc - (uint8_t *)adr_patch);
+		*adr_patch = 0x10000000u | (((uint32_t)adr_off & 3u) << 29) |
+		             ((((uint32_t)adr_off >> 2) & 0x7ffffu) << 5) | RTMP1; /* ADR X1, cont_patch_loc */
+	}
+	bool cont_xl_ok = true;
+	if (__builtin_expect(s_xl_jit_emit, false) && ret_pc < 0x50000000u) {
+		const struct jit_bc_entry *ct = ns_xl_chain_key_probe(ret_pc);
+		cont_xl_ok = ct && ct->complete && ct->chain_code && ct->xl_key == s_xl_compile_key;
+	}
+	const struct jit_bc_entry *cont_target = jit_bc_lookup(ret_pc);
+	bool emit_direct_cont = false;
+	uint32_t direct_cont_word = JIT_EPILOGUE_FIRST_LDP;
+	bool cont_reg_attempted = false;
+	if (cont_xl_ok && cont_target && cont_target->complete && cont_target->chain_code &&
+	    !jit_chain_refuse_skip_poll_self(chain_site_compile_owner_pc, ret_pc)) {
+		ptrdiff_t off = 0;
+		if (jit_b_imm26_reachable(cont_patch_loc, cont_target->chain_code, &off)) {
+			cont_reg_attempted = true;
+			struct jit_chain_site *csite = record_chain_site(ret_pc, cont_patch_loc);
+			if (csite) {
+				csite->patched = true;
+				jit_chain_owner_note_patch(csite, true, true);
+				chain_sites_patched++;
+				jit_chain_note_skip_poll_edge(chain_site_compile_owner_pc, ret_pc);
+				jit_chain_watch_patched(ret_pc);
+				emit_direct_cont = true;
+				direct_cont_word = jit_encode_b_imm26(off);
+			}
+		} else {
+			++jit_b_imm26_reach_misses;
+		}
+	}
+	if (!emit_direct_cont && !cont_reg_attempted)
+		(void)record_chain_site(ret_pc, cont_patch_loc);
+	emit32(direct_cont_word);
+
+	/* patch_loc + 2..7: shared 6-word epilogue tail */
+	a64_ldp_post(25, 26, A64_SP, 16);
+	a64_ldp_post(23, 24, A64_SP, 16);
+	a64_ldp_post(21, 22, A64_SP, 16);
+	a64_ldp_post(19, RSTATE, A64_SP, 16);
+	gs_r24_set(GS_R24_FIXED_REGS);
+	a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
+	a64_ret();
+
+	/* patch_loc + 8..9 (+10 key lit if xl_cross): target_epilogue (returns with PPCR_PC = target) */
+	assert(jit_code_ptr == patch_loc + 8);
+	if (xl_cross.kind) {
+		emit_xl_cross_chain_tail(xl_cross, patch_loc, xl_cross_key, true);
+	} else {
+		emit32(JIT_EPILOGUE_FIRST_LDP);
+		const int32_t back = (int32_t)((uint8_t *)(patch_loc + 2) - (uint8_t *)jit_code_ptr);
+		emit32(0x14000000u | (((uint32_t)back >> 2) & 0x03ffffffu)); /* B patch_loc+2 */
+	}
+	++s_host_ras.sites_bl;
+}
+
+/* Probe RSTATE->ras_ring on a taken non-arena blr/bclr (!lk).
+ * Input: RTMP2 (W2) = LR & ~3 (preserved on all miss paths), lazy CR0 + RA flushed.
+ * On hit: pops ras_top, stores PPCR_PC = W2, bumps hits, charges icount, loads
+ * X30 = host_x30, and executes native ARM64 RET (Apple Silicon hardware RSB!).
+ * On miss: counts exact miss reason and falls straight through with W2 intact and SP untouched. */
+static void emit_host_ras_blr_probe(uint32_t pc, int charge)
+{
+	(void)pc;
+	auto patch_cbz_w = [](uint32_t *at, uint32_t *to, int rt, bool nz) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = (nz ? 0x35000000u : 0x34000000u) | (((off >> 2) & 0x7FFFFu) << 5) | (uint32_t)rt;
+	};
+	auto patch_cbz_x = [](uint32_t *at, uint32_t *to, int rt, bool nz) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = (nz ? 0xB5000000u : 0xB4000000u) | (((off >> 2) & 0x7FFFFu) << 5) | (uint32_t)rt;
+	};
+	auto patch_bne = [](uint32_t *at, uint32_t *to) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = 0x54000001u | (((off >> 2) & 0x7FFFFu) << 5);
+	};
+	auto patch_b = [](uint32_t *at, uint32_t *to) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = 0x14000000u | ((off >> 2) & 0x03FFFFFFu);
+	};
+
+	/* 1. Check ras_top != 0 */
+	a64_ldr_w_imm(17, RSTATE, PPC_JIT_PPCR_RAS_TOP);
+	uint32_t *b_empty = jit_code_ptr; emit32(0);                               /* CBZ W17, L_miss_empty */
+
+	/* 2. Load top entry: W17 = ras_top - 1; X16 = &ras_ring[W17 & 63]; LDP X0, X1, [X16] */
+	emit32(0x51000400u | (17u << 5) | 17u);                                    /* SUB W17, W17, #1 */
+	emit32(0x12001400u | (17u << 5) | RTMP0);                                  /* AND W0, W17, #63 */
+	emit32(0x91000000u | (PPC_JIT_PPCR_RAS_RING << 10) | (RSTATE << 5) | 16u); /* ADD X16, RSTATE, #RAS_RING */
+	emit32(0x8B001400u | (RTMP0 << 16) | (16u << 5) | 16u);                    /* ADD X16, X16, X0, LSL #5 */
+	emit32(0xA9400000u | (RTMP1 << 10) | (16u << 5) | RTMP0);                  /* LDP X0, X1, [X16] */
+	emit32(0x6B00001Fu | (RTMP2 << 16) | (RTMP0 << 5));                        /* CMP W0, W2 */
+	uint32_t *b_lr = jit_code_ptr; emit32(0);                                  /* B.NE L_miss_lr */
+
+	/* 3. Validate xl_epoch_mode (preserves X1=host_x30, W2=LR, W17=new ras_top) */
+	emit32(0xF9400800u | (16u << 5) | RTMP3);                                  /* LDR X3, [X16, #16] */
+	uint32_t *b_epoch = NULL;
+	bool b_epoch_cbnz = false;
+	if (s_xl_jit_emit) {
+		emit_host_ras_pack_epoch_mode(RTMP0, 16);
+		emit32(0xEB00001Fu | (RTMP0 << 16) | (RTMP3 << 5));                    /* CMP X3, X0 */
+		b_epoch = jit_code_ptr; emit32(0);                                     /* B.NE L_miss_epoch */
+	} else {
+		b_epoch = jit_code_ptr; emit32(0);                                     /* CBNZ X3, L_miss_epoch */
+		b_epoch_cbnz = true;
+	}
+
+	/* 4. Check g_dispatch_observe_mask == 0 and actionable spcflags == 0 (incl. bit 11 flush) */
+	{
+		const uintptr_t ma = (uintptr_t)ns_dispatch_observe_mask_addr();
+		const uintptr_t pgoff = ma & 0xfffu;
+		if ((pgoff & 7u) == 0 && host_ras_try_adrp(16, ma)) {
+			emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | (16u << 5) | RTMP0);
+		} else {
+			emit_load_imm64(16, (uint64_t)ma);
+			emit32(0xF9400000u | (16u << 5) | RTMP0);
+		}
+	}
+	uint32_t *b_mask = jit_code_ptr; emit32(0);                                /* CBNZ X0, L_miss_flags */
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_SPCFLAGS);
+	emit_and_imm32(RTMP0, RTMP0, ~JIT_SPCFLAG_JIT_EXEC_RETURN, 16);
+	uint32_t *b_flags = jit_code_ptr; emit32(0);                               /* CBNZ W0, L_miss_flags */
+
+	/* 5. Commit hit: pop ras_top, publish PPCR_PC, bump hits, charge icount, MOV X30, X1; RET */
+	a64_str_w_imm(17, RSTATE, PPC_JIT_PPCR_RAS_TOP);
+	a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
+	emit_host_ras_inc64(&s_host_ras.hits, 16, RTMP0);
+	emit_icount_charge(charge);                                                /* clobbers X16/X17 only */
+	emit32(0xAA0003E0u | (RTMP1 << 16) | 30u);                                 /* MOV X30, X1 */
+	emit32(0xD65F03C0u);                                                       /* RET */
+
+	/* Cold miss attribution tail (preserves W2 = LR & ~3) */
+	uint32_t *l_empty = jit_code_ptr;
+	a64_movz(RTMP1, JIT_HOST_RAS_MISS_EMPTY, 0);
+	uint32_t *b_c0 = jit_code_ptr; emit32(0);
+	uint32_t *l_lr = jit_code_ptr;
+	a64_movz(RTMP1, JIT_HOST_RAS_MISS_LR, 0);
+	uint32_t *b_c1 = jit_code_ptr; emit32(0);
+	uint32_t *l_epoch = jit_code_ptr;
+	a64_movz(RTMP1, JIT_HOST_RAS_MISS_EPOCH, 0);
+	uint32_t *b_c2 = jit_code_ptr; emit32(0);
+	uint32_t *l_flags = jit_code_ptr;
+	a64_movz(RTMP1, JIT_HOST_RAS_MISS_FLAGS, 0);
+	uint32_t *l_count = jit_code_ptr;
+	{
+		const uintptr_t mp = (uintptr_t)&s_host_ras.miss[0];
+		const uint32_t pgoff = (uint32_t)(mp & 0xfffu);
+		if (host_ras_try_adrp(16, mp)) {
+			if (pgoff != 0)
+				emit32(0x91000000u | (pgoff << 10) | (16u << 5) | 16u);
+		} else {
+			emit_load_imm64(16, (uint64_t)mp);
+		}
+	}
+	emit32(0xF8607800u | (RTMP1 << 16) | (16u << 5) | RTMP0);                  /* LDR X0, [X16, X1, LSL #3] */
+	emit32(0x91000400u | (RTMP0 << 5) | RTMP0);                                /* ADD X0, X0, #1 */
+	emit32(0xF8207800u | (RTMP1 << 16) | (16u << 5) | RTMP0);                  /* STR X0, [X16, X1, LSL #3] */
+
+	patch_cbz_w(b_empty, l_empty, 17, false);
+	patch_bne(b_lr, l_lr);
+	if (b_epoch_cbnz)
+		patch_cbz_x(b_epoch, l_epoch, RTMP3, true);
+	else
+		patch_bne(b_epoch, l_epoch);
+	patch_cbz_x(b_mask, l_flags, RTMP0, true);
+	patch_cbz_w(b_flags, l_flags, RTMP0, true);
+	patch_b(b_c0, l_count);
+	patch_b(b_c1, l_count);
+	patch_b(b_c2, l_count);
+	++s_host_ras.sites_blr;
+}
+
+static void jit_host_ras_report(const char *when)
+{
+	const int armed = jit_host_ras_enabled() ? 1 : 0;
+	const uint64_t total_probes = s_host_ras.hits +
+	    s_host_ras.miss[JIT_HOST_RAS_MISS_EMPTY] +
+	    s_host_ras.miss[JIT_HOST_RAS_MISS_LR] +
+	    s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] +
+	    s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS];
+	const double hit_pct = total_probes ? (100.0 * (double)s_host_ras.hits / (double)total_probes) : 0.0;
+	fprintf(stderr,
+	        "[JIT-HOST-RAS] phase=%s armed=%d sites_bl=%llu sites_blr=%llu pushes=%llu hits=%llu "
+	        "misses_empty=%llu misses_lr=%llu misses_epoch=%llu misses_flags=%llu hit_pct=%.2f\n",
+	        when, armed,
+	        (unsigned long long)s_host_ras.sites_bl,
+	        (unsigned long long)s_host_ras.sites_blr,
+	        (unsigned long long)s_host_ras.pushes,
+	        (unsigned long long)s_host_ras.hits,
+	        (unsigned long long)s_host_ras.miss[JIT_HOST_RAS_MISS_EMPTY],
+	        (unsigned long long)s_host_ras.miss[JIT_HOST_RAS_MISS_LR],
+	        (unsigned long long)s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH],
+	        (unsigned long long)s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS],
+	        hit_pct);
+}
+#else
+static inline bool jit_host_ras_enabled(void) { return false; }
+static inline bool jit_host_ras_bl_ok(uint32_t, uint32_t) { return false; }
+static inline bool jit_host_ras_blr_ok(uint32_t, bool) { return false; }
+static inline void emit_ras_call_epilogue(uint32_t, uint32_t) {}
+static inline void emit_host_ras_blr_probe(uint32_t, int) {}
+static inline void jit_host_ras_report(const char *) {}
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 /* The site, at the stage-2 probe's miss_range.  Returns the CBZ placeholder the caller patches to
  * its range-miss counting code (the stub's miss); a hit leaves here.  For bcctrl (`lk`), LR = pc+4
@@ -14804,6 +15314,7 @@ extern "C" void ppc_jit_aarch64_indirect_lookup_report(const char *when)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	jit_ilk_ram_report(when);   /* #2927 C4 stage 4 sibling line */
 #endif
+	jit_host_ras_report(when);
 	jit_ras_census_report(when);
 }
 /* HB suffix: the hits the heartbeat's blocks= no longer contains.  Empty when off. */
@@ -14894,7 +15405,7 @@ static uint64_t jit_fastpath_hits(void)
 {
 	/* #2927 C4 stage 4: RAM-target stub hits are probe hits too (their mask misses are in
 	 * ppc_jit_aarch64_ilk_miss_mask), so the LIVE/OFF comparison stays like for like. */
-	return jit_ilk_hits_total() + jit_ilk_arena_hits_total() + jit_ilk_arena_bcctr_hits_total() + jit_ilk_ram_hits();
+	return jit_ilk_hits_total() + jit_ilk_arena_hits_total() + jit_ilk_arena_bcctr_hits_total() + jit_ilk_ram_hits() + jit_host_ras_hits();
 }
 static const char *jit_fastpath_state(uint64_t hits, uint64_t miss_mask)
 {
@@ -20028,9 +20539,11 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			const int ilk_kind = jit_indirect_lookup_bclr_kind(pc,
 			    gap_observe || jip_observe || passive_native_emission.active);
 			const bool ilk = ilk_kind != JIT_ILK_NONE;
+			const bool host_ras_blr = !(op & 1u) && jit_host_ras_blr_ok(pc,
+			    gap_observe || jip_observe || passive_native_emission.active);
 			const bool ool_mm = jit_ool_poll_mm_enabled();
-			if (indirect_ft || ilk || ool_mm) lazy_flush_cr0();
-			if (ool_mm) emit_flush_live_ca();
+			if (ool_mm || host_ras_blr) emit_flush_live_ca();
+			if (indirect_ft || ilk || ool_mm || host_ras_blr) lazy_flush_cr0();
 			const int lr_host = (s_lr_shadow_ppc >= 0 && jit_lr_forward_enabled())
 				? ra_ppc_to_host[s_lr_shadow_ppc] : -1;
 			if (lr_host >= 0)
@@ -20173,6 +20686,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				}
 				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
 					emit_ras_census_bclr_probe();
+				if (host_ras_blr && ilk_kind != JIT_ILK_ARENA)
+					emit_host_ras_blr_probe(pc, jit_icount_pos);
 				emit_indirect_lookup_bclr(pc, ilk_kind, jit_icount_pos);
 				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA &&
 				    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
@@ -20222,6 +20737,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				ra_flush_all();
 				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
 					emit_ras_census_bclr_probe();
+				if (host_ras_blr)
+					emit_host_ras_blr_probe(pc, jit_icount_pos);
 				a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit();   /* #1951: the bclr executed */
 				a64_ldp_post(27, 28, A64_SP, 16);
@@ -20515,6 +21032,10 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		lazy_flush_cr0();
 		if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
 			emit_ras_census_push(pc + 4u, false, target == pc + 4u);
+		if (lk && jit_host_ras_bl_ok(pc, target)) {
+			emit_ras_call_epilogue(pc, target);
+			return true;
+		}
 		emit_epilogue_with_pc(target);
 		return true;
 	}
@@ -26127,6 +26648,10 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 	__atomic_add_fetch(&jit_cache_flushes, 1u, __ATOMIC_ACQ_REL);
 	jit_cache_wp = (uint32_t *)jit_cache_base;
 	s_ras_census.jit_depth = 0;
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (void *ras_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE))
+		*(uint32_t *)((uint8_t *)ras_regs + PPC_JIT_PPCR_RAS_TOP) = 0u;
+#endif
 	guest_probe_rewind();
 	jit_mmio_site_pc_map.clear();
 	jit_cache_receipt_clear();
@@ -26804,9 +27329,12 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         r->mmio_n = (uint32_t)jit_content_reuse_mmio_count();
     }
     uint32_t *sites = jit_cr_arena + r->sites_off;
-    for (unsigned i = 0; i < r->nsites; ++i)
-        if (r->code[sites[3 * i] & 0x00FFFFFFu] != JIT_EPILOGUE_FIRST_LDP)
+    for (unsigned i = 0; i < r->nsites; ++i) {
+        const uint32_t expected_unpatched =
+            (sites[3 * i] & 0x80000000u) ? JIT_RAS_CALL_UNPATCHED_B : JIT_EPILOGUE_FIRST_LDP;
+        if (r->code[sites[3 * i] & 0x00FFFFFFu] != expected_unpatched)
             return jit_content_reuse_miss(JIT_CR_MISS_OUTGOING);
+    }
     if (jit_content_reuse_mode == JIT_CR_SHADOW) {
         /* Would hit. Compile fresh (today's behaviour) and compare at publish. */
         jit_cr.shadow_would_hit++;
@@ -26820,11 +27348,12 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         jit_chain_owner_compile_scope owner(pc, r->code);
         for (; registered < (int)r->nsites; ++registered) {
             const uint32_t off = sites[3 * registered] & 0x00FFFFFFu;
-            const uint8_t xl_guard = (uint8_t)(sites[3 * registered] >> 24);
+            const uint8_t flags = (uint8_t)(sites[3 * registered] >> 24);
             jit_chain_site *s = record_chain_site(sites[3 * registered + 1],
                                                   r->code + off);
             if (!s) break;
-            s->xl_guard = xl_guard;
+            s->xl_guard = flags & 0x7Fu;
+            s->is_call = (flags & 0x80u) != 0;
             sites[3 * registered + 2] = (uint32_t)(s - chain_site_pool);
         }
     }
@@ -26852,7 +27381,7 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
                 if (!ns_xl_cross_target_key_ok(s->xl_guard, target, t->xl_key))
                     continue;
                 if (s->xl_guard == 1) {
-                    lit_loc = s->patch_loc + JIT_XL_CROSS_LIT_WORDS;
+                    lit_loc = s->patch_loc + JIT_XL_CROSS_LIT_WORDS + (s->is_call ? 1 : 0);
                     lit_val = t->xl_key;
                 }
             } else {
@@ -26865,7 +27394,7 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         if (!jit_b_imm26_reachable(s->patch_loc, t->chain_code, &off)) continue;
         if (!lo) jit_cache_begin_write();
         if (lit_loc) { *lit_loc = lit_val; if (!lo || lit_loc < lo) lo = lit_loc; if (!hi || lit_loc > hi) hi = lit_loc; } // CR-MUTATION:xl-cross-lit
-        *s->patch_loc = jit_encode_b_imm26(off);
+        *s->patch_loc = s->is_call ? jit_encode_bl_imm26(off) : jit_encode_b_imm26(off);
         if (!lo || s->patch_loc < lo) lo = s->patch_loc;
         if (!hi || s->patch_loc > hi) hi = s->patch_loc;
         s->patched = true;
@@ -26933,9 +27462,11 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
     const uint32_t *sites = jit_cr_arena + r->sites_off;
     bool same_sites = r->nsites == jit_content_reuse_site_n && !jit_content_reuse_site_lost;
     for (int i = 0; same_sites && i < jit_content_reuse_site_n; ++i) {
-        const uint8_t fg = (jit_content_reuse_sites[i].idx >= 0 &&
-                            jit_content_reuse_sites[i].idx < chain_site_pool_next)
-            ? chain_site_pool[jit_content_reuse_sites[i].idx].xl_guard : 0u;
+        const int sidx = jit_content_reuse_sites[i].idx;
+        const uint8_t fg = (sidx >= 0 && sidx < chain_site_pool_next)
+            ? (uint8_t)((chain_site_pool[sidx].xl_guard & 0x7Fu) |
+                        (chain_site_pool[sidx].is_call ? 0x80u : 0u))
+            : 0u;
         same_sites = (sites[3 * i] & 0x00FFFFFFu) == (uint32_t)(jit_content_reuse_sites[i].patch_loc - code) &&
                      (uint8_t)(sites[3 * i] >> 24) == fg &&
                      sites[3 * i + 1] == jit_content_reuse_sites[i].target_pc;
@@ -26955,8 +27486,10 @@ static void jit_content_reuse_shadow_compare(const JitContentReuseRecord *r, uin
             const uint8_t sg = (uint8_t)(sites[3 * i] >> 24);
             site = soff == (uint32_t)k;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-            if ((sg == 1u || sg == 2u) && soff + JIT_XL_CROSS_LIT_WORDS == (uint32_t)k)
-                site = true; /* cross-chain key literal (patched on link for sg==1, unused for sg==2) */
+            const uint8_t xl_g = sg & 0x7Fu;
+            const uint32_t is_c = (sg & 0x80u) ? 1u : 0u;
+            if ((xl_g == 1u || xl_g == 2u) && soff + JIT_XL_CROSS_LIT_WORDS + is_c == (uint32_t)k)
+                site = true; /* cross-chain key literal (patched on link for xl_g==1, unused for xl_g==2) */
 #else
             (void)sg;
 #endif
@@ -27055,9 +27588,11 @@ static void jit_content_reuse_capture(uint32_t pc, const uint8_t *ram, size_t si
     for (int i = 0; i < jit_content_reuse_site_n; ++i) {
         const uint32_t soff = (uint32_t)(jit_content_reuse_sites[i].patch_loc - code);
         const int sidx = jit_content_reuse_sites[i].idx;
-        const uint8_t xl_guard = (sidx >= 0 && sidx < chain_site_pool_next)
-            ? chain_site_pool[sidx].xl_guard : 0u;
-        jit_cr_arena[jit_cr_arena_next++] = (soff & 0x00FFFFFFu) | ((uint32_t)xl_guard << 24);
+        const uint8_t sflags = (sidx >= 0 && sidx < chain_site_pool_next)
+            ? (uint8_t)((chain_site_pool[sidx].xl_guard & 0x7Fu) |
+                        (chain_site_pool[sidx].is_call ? 0x80u : 0u))
+            : 0u;
+        jit_cr_arena[jit_cr_arena_next++] = (soff & 0x00FFFFFFu) | ((uint32_t)sflags << 24);
         jit_cr_arena[jit_cr_arena_next++] = jit_content_reuse_sites[i].target_pc;
         jit_cr_arena[jit_cr_arena_next++] = (uint32_t)sidx;
     }
@@ -27717,7 +28252,10 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 			write_open = true;
 			if (effect) effect->write_windows++;
 		}
-			*s->patch_loc = JIT_EPILOGUE_FIRST_LDP; /* restore LDP x27,x28,[sp],#16 */
+			if (s->is_call)
+				*s->patch_loc = JIT_RAS_CALL_UNPATCHED_B; /* B target_epilogue (+8 words) */
+			else
+				*s->patch_loc = JIT_EPILOGUE_FIRST_LDP; /* restore LDP x27,x28,[sp],#16 */
 			if (!flush_lo || s->patch_loc < flush_lo) flush_lo = s->patch_loc;
 			if (!flush_hi || s->patch_loc > flush_hi) flush_hi = s->patch_loc;
 			if (exact_icache) {
@@ -31257,15 +31795,22 @@ bool ppc_jit_aarch64_compile_body(
 				emit_and_imm32(RTMP2, RTMP0, ~3u, RTMP1);
 				if (!jit_pc_in_arena_emulator(cur_pc) && jit_ras_census_enabled())
 					emit_ras_census_bclr_probe();
+				if (blr_ilk != JIT_ILK_ARENA && jit_host_ras_blr_ok(cur_pc, passive_native_emission.active))
+					emit_host_ras_blr_probe(cur_pc, n_compiled + 1);
 				emit_indirect_lookup_bclr(cur_pc, blr_ilk, n_compiled + 1);
 				if (blr_pin_arena && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 					emit_arena_pin_flush(true);
 				a64_mov_reg(RTMP0, RTMP2);   /* miss: today's exit below, unchanged */
 			} else {
 				emit_and_imm32(RTMP0, RTMP0, ~3u, RTMP1);
-				if (!jit_pc_in_arena_emulator(cur_pc) && jit_ras_census_enabled()) {
+				const bool blr_ras_ok = jit_host_ras_blr_ok(cur_pc, passive_native_emission.active);
+				const bool blr_census_ok = !jit_pc_in_arena_emulator(cur_pc) && jit_ras_census_enabled();
+				if (blr_ras_ok || blr_census_ok) {
 					a64_mov_reg(RTMP2, RTMP0);
-					emit_ras_census_bclr_probe();
+					if (blr_census_ok)
+						emit_ras_census_bclr_probe();
+					if (blr_ras_ok)
+						emit_host_ras_blr_probe(cur_pc, n_compiled + 1);
 					a64_mov_reg(RTMP0, RTMP2);
 				}
 			}

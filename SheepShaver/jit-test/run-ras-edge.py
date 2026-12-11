@@ -47,6 +47,7 @@ BASE_CASES = (
     'tlbie-mtsr-remap',
     'deep-recursion-longjmp-pic',
     'cross-thread-spcflags-loop',
+    'host-ras-verify',
 )
 
 
@@ -65,7 +66,12 @@ def run_arm(name, extra):
 
 text_default = run_arm('default', {})
 assert '[JIT-RAS-CENSUS]' not in text_default, 'default-off NS_JIT_RAS_CENSUS emitted output'
-print(f'ras-edge default: PASS ({len(BASE_CASES)} cases, census silent when off)')
+assert '[JIT-HOST-RAS] phase=selftest armed=1 ' in text_default, text_default[-2000:]
+print(f'ras-edge default (NS_JIT_HOST_RAS=1): PASS ({len(BASE_CASES)} cases, census silent when off)')
+
+text_ras_off = run_arm('ras-off', {'NS_JIT_HOST_RAS': '0'})
+assert '[JIT-HOST-RAS] phase=selftest armed=0 sites_bl=0 sites_blr=0 pushes=0 hits=0 ' in text_ras_off, text_ras_off[-2000:]
+print(f'ras-edge ras-off (NS_JIT_HOST_RAS=0 rollback): PASS ({len(BASE_CASES)} cases)')
 
 text_reuse_off = run_arm('reuse-off', {'NS_JIT_CONTENT_REUSE': '0'})
 print(f'ras-edge reuse-off: PASS ({len(BASE_CASES)} cases)')
@@ -78,4 +84,4 @@ assert 'bclr_total=5 global_match=5 ' in text_census, text_census[-2000:]
 assert 'ilk_rom_bcctr=1' in text_census, text_census[-2000:]
 print(f'ras-edge census-on: PASS ({len(BASE_CASES) + 1} cases, [JIT-RAS-CENSUS] verified)')
 
-print(f'JIT RAS edge + census fixture: PASS (logs {out})')
+print(f'JIT RAS edge + Host RAS + census fixture: PASS (logs {out})')
