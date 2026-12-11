@@ -1253,6 +1253,28 @@ void ns_macosx_raise_window(SDL_Window *window) {
 	}
 }
 
+bool ns_macosx_yield_activation_to_pid(int target_pid) {
+	if (target_pid <= 0 || ![NSThread isMainThread]) {
+		return false;
+	}
+	@autoreleasepool {
+		NSRunningApplication *target =
+		    [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)target_pid];
+		if (!target) {
+			return false;
+		}
+		if (@available(macOS 14.0, *)) {
+			[NSApp yieldActivationToApplication:target];
+		}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		[target activateWithOptions:(NSApplicationActivateAllWindows |
+		                             NSApplicationActivateIgnoringOtherApps)];
+#pragma clang diagnostic pop
+		return true;
+	}
+}
+
 bool ns_macosx_has_managed_chrome(SDL_Window *window) {
 	if (!window || ![NSThread isMainThread] || !g_managedChrome) {
 		return false;

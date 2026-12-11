@@ -199,6 +199,7 @@ import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
 import { formatCacheSize } from "./settings/app-settings.ts";
 import { actionForMenuCommand, libraryMenuAction } from "./shared/menu-commands.ts";
+import { parseGuestSettingsAction } from "./shared/guest-settings.ts";
 import { deviceActivityText, deviceMenu, deviceMenuItems, deviceMenuMechanism, DEVICE_NAMES, renderDeviceMenuHtml, updateConsoleWorkDisk, type DeviceKind } from "./shared/device-menus.ts";
 import { renderAppSettings, type AppSettingsContext, type EmulatorEngineStatus, type StagedCacheStatus } from "./settings/app-settings.ts";
 import { bindRuntimeToggles } from "./settings/runtime-toggle.ts";
@@ -3224,13 +3225,20 @@ function waitForConfigurationSaves(): Promise<void> {
 /** One settings window per Mac, independent of whether its display is open.
  * Keeping settings out of the Console prevents configuration from resizing or replacing the guest.
  */
-async function openMacSettings(vmId: string, section = "general"): Promise<void> {
+async function openMacSettings(
+  vmId: string,
+  section = "general",
+  options?: { activateHost?: boolean },
+): Promise<void> {
   const label = `configuration-${vmId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing) {
     await emit("show-configuration-section", { id: vmId, section });
     await existing.unminimize().catch(() => {});
     await existing.show();
+    if (options?.activateHost) {
+      await invoke("activate_host_app_macos").catch(() => {});
+    }
     await existing.setFocus();
     return;
   }
@@ -3246,6 +3254,9 @@ async function openMacSettings(vmId: string, section = "general"): Promise<void>
   });
   void win.once("tauri://created", () => {
     void win.show().catch(() => {});
+    if (options?.activateHost) {
+      void invoke("activate_host_app_macos").catch(() => {});
+    }
     void win.setFocus().catch(() => {});
   });
   void win.setFocus().catch(() => {});
@@ -3873,6 +3884,58 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
   }
 }
 
+async function handleGuestSettingsAction(
+  vmId: string,
+  event: { kind: string; target: string; value?: boolean },
+): Promise<void> {
+  const parsed = parseGuestSettingsAction(event);
+  if (!parsed) return;
+  if (parsed.kind === "open_section") {
+    await openMacSettings(vmId, parsed.section, { activateHost: true });
+    return;
+  }
+  if (!runningVmIds.has(vmId)) return;
+  switch (parsed.toggle) {
+    case "audio_mute":
+      try {
+        await invoke("set_vm_host_audio_quiet", { id: vmId, quiet: parsed.value });
+        sdl3HostAudioQuietByVm.set(vmId, parsed.value);
+        sdl3LastChromeJsonByVm.delete(vmId);
+        void syncSdl3ChromeForVm(vmId, true);
+        render();
+      } catch (err) {
+        showToast(`Could not change host sound: ${String(err)}`, "error", 6000);
+      }
+      break;
+    case "resolution_lock":
+      if (parsed.value) {
+        sdl3ResolutionLocked.add(vmId);
+      } else {
+        sdl3ResolutionLocked.delete(vmId);
+      }
+      sdl3LastChromeJsonByVm.delete(vmId);
+      void syncSdl3ChromeForVm(vmId, true);
+      render();
+      break;
+    case "printer_open_preview":
+      try {
+        await invoke("update_vm_setting", {
+          id: vmId,
+          key: "printer_open_preview",
+          value: parsed.value ? "true" : "false",
+        });
+        const vm = vms.find((candidate) => candidate.id === vmId);
+        if (vm) vm.printer_open_preview = parsed.value;
+        sdl3LastChromeJsonByVm.delete(vmId);
+        void syncSdl3ChromeForVm(vmId, true);
+        render();
+      } catch (err) {
+        showToast(`Could not change Open in Preview: ${String(err)}`, "error", 6000);
+      }
+      break;
+  }
+}
+
 async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promise<void> {
   const { id, event } = envelope;
   if (!id || !event) return;
@@ -3897,6 +3960,9 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       break;
     case "menu_action":
       await dispatchSdl3MenuCommand(id, event.action);
+      break;
+    case "guest_settings_action":
+      await handleGuestSettingsAction(id, event);
       break;
   }
 }
@@ -4527,11 +4593,14 @@ function bindEvents() {
             } catch {
               // The persisted value remains valid for the next start if live RPC is unavailable.
             }
+          } else if (isRunning && key === "printer_open_preview") {
+            appliedLive = true;
           }
           if (appliedLive) {
             showToast("Applied live", "success", 1600);
           } else if (isRunning && !isMetadata) {
-            showToast(key + " updated — takes effect on next restart", "info", 3000);
+            const label = key === "ramsize" ? "Mac Memory" : key;
+            showToast(`${label} updated — takes effect on next restart`, "info", 3000);
           } else {
             showToast("Saved", "success", 1600);
           }
@@ -8180,7 +8249,11 @@ async function init() {
       vms = await loadVms();
       await loadVmPrefs(settingsVmId);
       await Promise.all([guestToolsWarm, machineTypeWarm]);
-      if (!settingsClosed) render();
+      if (!settingsClosed) {
+        const updatedVm = vms.find((vm) => vm.id === settingsVmId);
+        if (updatedVm) await getCurrentWindow().setTitle(`Settings for “${updatedVm.name}”`);
+        render();
+      }
     }));
     registerSettingsUnlisten(listen("vm-samepid-restarted", async (event) => {
       const restartedId = (event.payload as { id?: string })?.id;

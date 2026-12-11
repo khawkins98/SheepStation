@@ -943,6 +943,21 @@ impl VmWatcherGuard {
         );
         Self { key, token }
     }
+
+    /// Update this VM subscription's `open_preview` setting live without restarting
+    /// the directory watcher (Issue #35 Phase 2 host-parity live toggle).
+    pub fn set_open_preview(&self, open_preview: bool) {
+        let pool = global_watcher_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = pool.dirs.get(&self.key) {
+            if let Ok(mut subs) = entry.subscribers.lock() {
+                if let Some(sub) = subs.iter_mut().find(|s| s.token == self.token) {
+                    sub.open_preview = open_preview;
+                }
+            }
+        }
+    }
 }
 
 impl Drop for VmWatcherGuard {
@@ -1795,5 +1810,32 @@ mod tests {
         assert!(!install_root.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn watcher_updates_open_preview_flag_live_for_matching_subscriber() {
+        let dir = std::env::temp_dir().join(format!("ss-printer-live-toggle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let guard1 = VmWatcherGuard::start("vm-a".into(), dir.clone(), false, |_| {});
+        let guard2 = VmWatcherGuard::start("vm-b".into(), dir.clone(), true, |_| {});
+
+        guard1.set_open_preview(true);
+        guard2.set_open_preview(false);
+
+        {
+            let pool = global_watcher_pool().lock().unwrap();
+            let key = normalize_watch_key(&dir);
+            let subs = pool.dirs.get(&key).unwrap().subscribers.lock().unwrap();
+            let sub_a = subs.iter().find(|s| s.vm_id == "vm-a").unwrap();
+            let sub_b = subs.iter().find(|s| s.vm_id == "vm-b").unwrap();
+            assert!(sub_a.open_preview, "vm-a open_preview should update live to true");
+            assert!(!sub_b.open_preview, "vm-b open_preview should update live to false");
+        }
+
+        drop(guard1);
+        drop(guard2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

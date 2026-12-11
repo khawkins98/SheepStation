@@ -96,6 +96,8 @@ describe("what a running Mac lets you change", () => {
     expect(renderHardwarePage(mac(), true, "display", context())).toContain("Refresh rate applies live");
     expect(runningAvailability("work-disk")).toBe("partly-live");
     expect(runningAvailability("optical")).toBe("partly-live");
+    expect(runningAvailability("network")).toBe("partly-live");
+    expect(runningAvailability("memory")).toBe("partly-live");
   });
 
   it("distinguishes editable-but-not-yet-effective from cannot-change", () => {

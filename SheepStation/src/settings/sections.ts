@@ -192,14 +192,12 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
  * and an engine carrying `NewSheep-Engine-Capability/printer/1`.
  */
 function renderPrinterSetting(
-  vm: VmProfile,
   context: SettingsRenderContext,
 ): string {
   const on = printerEnabled(getPref("printer"));
   const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
   const savedDir = (getPref("printer_dir") || "").trim();
   const displayDir = savedDir || context.defaultPrinterDir || "~/Documents/SheepStation Prints";
-  const openPreview = vm.printer_open_preview === true;
   const printerEngine = context.printerEngine;
 
   const reason = printerEngine === false
@@ -228,8 +226,24 @@ function renderPrinterSetting(
           <button type="button" class="btn btn-secondary btn-sm" data-action="pick-setting-printer-dir" ${subDisabled ? "disabled" : ""}>Choose Folder…</button>
           ${savedDir ? `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-setting-printer-dir" ${subDisabled ? "disabled" : ""}>Use Default</button>` : ""}
         </div>
-      </div>
-      <div class="form-group">
+      </div>`;
+}
+
+/**
+ * Live-mutable "Open in Preview after printing" setting (Issue #35 Phase 2).
+ * Rendered OUTSIDE the running-Mac `<fieldset disabled>` lock because updating
+ * the host watcher's `open_preview` flag takes effect on the very next print
+ * without shutting down Mac OS 9 — keeping strict parity with the in-guest toggle.
+ */
+function renderPrinterOpenPreviewSetting(
+  vm: VmProfile,
+  context: SettingsRenderContext,
+): string {
+  const on = printerEnabled(getPref("printer"));
+  const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
+  const openPreview = vm.printer_open_preview === true;
+  const subDisabled = context.printerEngine !== true || !natOn || !on;
+  return `<div class="form-group">
         <label for="setting-printer_open_preview">Open in Preview after printing</label>
         <select class="input" id="setting-printer_open_preview" ${subDisabled ? "disabled" : ""}>
           <option value="false" ${!openPreview ? "selected" : ""}>Off (save quietly)</option>
@@ -963,8 +977,9 @@ export function renderSettingsSectionContent(
         <label for="setting-vncport">VNC Port</label>
         <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
       </div>
-      ${renderPrinterSetting(vm, context)}
+      ${renderPrinterSetting(context)}
       </fieldset>
+      ${renderPrinterOpenPreviewSetting(vm, context)}
       ${renderPdfConverterSection(context)}
     `;
     })(),

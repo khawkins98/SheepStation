@@ -9974,7 +9974,7 @@ mod tests {
             shutdown_watch:std::sync::Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
             thumbnail_stop: crate::ThumbnailStopSignal::new(),
             reader_thread:None, event_thread:None, thumbnail_thread:None,
-            _printer_watcher:None }
+            printer_watcher:None }
     }
     #[test]
     fn failed_child_inspection_retains_running_entry_and_exclusive_lease() {

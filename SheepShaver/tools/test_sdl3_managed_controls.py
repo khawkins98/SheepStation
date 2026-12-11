@@ -91,6 +91,7 @@ inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolum
     "paged_mmu_live.h": "#pragma once\n",
     "my_sdl.h": "#pragma once\n#define SDL_VERSION_ATLEAST(X, Y, Z) 0\n",
     "ui_introspect.h": "#pragma once\n#include <string>\ninline void ns_ui_snapshot_set_wake_hook(bool (*)(void)) {}\ninline std::string ns_ui_snapshot_rpc(const std::string &) { return \"{}\"; }\n",
+    "guest_settings_bridge.h": RPC_TRANSPORT_STUB_HEADERS["guest_settings_bridge.h"],
 }
 
 

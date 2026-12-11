@@ -75,6 +75,7 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_wp3_bridge.h"
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
+#include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 
 #define DEBUG 0
 #include "debug.h"
@@ -156,7 +157,87 @@ extern "C" int SheepExcHostIrqFormatStats(char *buf, int len) __attribute__((wea
 /* Defined in src/Unix/rpc_server.cpp; weak so non-Unix or standalone builds
  * without the RPC server link cleanly and treat an absent subscriber as false. */
 bool ns_rpc_emit_guest_menu_action(const char *action) __attribute__((weak));
+bool ns_rpc_has_event_subscriber(void) __attribute__((weak));
+bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int value_tristate, const char *value_str) __attribute__((weak));
 #endif
+
+static int ns_guest_settings_emit_trampoline(const char *kind, const char *target, int value_tristate, const char *value_str) {
+#if !defined(_WIN32)
+	return (ns_rpc_emit_guest_settings_action &&
+	        ns_rpc_emit_guest_settings_action(kind, target, value_tristate, value_str)) ? 1 : 0;
+#else
+	(void)kind;
+	(void)target;
+	(void)value_tristate;
+	(void)value_str;
+	return 0;
+#endif
+}
+
+static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
+	NsGuestSettingsFallback fb = {0u, 0u, 0u};
+	const char *ether = PrefsFindString("ether");
+	const bool nonet = PrefsFindBool("nonet");
+	uint32_t net_mode = NS_GS_NET_OFF;
+	if (!nonet && ether && ether[0] != '\0') {
+		if (strcmp(ether, "slirp") == 0)
+			net_mode = NS_GS_NET_SLIRP;
+		else if (strcmp(ether, "vde") == 0 || strncmp(ether, "vde:", 4) == 0)
+			net_mode = NS_GS_NET_VDE;
+		else
+			net_mode = NS_GS_NET_OTHER;
+	}
+	const char *extfs = PrefsFindString("extfs");
+	if (extfs && extfs[0] != '\0')
+		fb.d0_flags |= NS_GS_FLAG_SHARED_FOLDER_CONFIGURED;
+	if (!PrefsFindBool("noclipboard"))
+		fb.d0_flags |= NS_GS_FLAG_CLIPBOARD_ENABLED;
+	if (PrefsFindBool("dynamic_resize"))
+		fb.d0_flags |= NS_GS_FLAG_DYNAMIC_RESIZE_ENABLED;
+	const char *printer = PrefsFindString("printer");
+	const bool printer_off = printer && (
+		strcasecmp(printer, "off") == 0 ||
+		strcasecmp(printer, "false") == 0 ||
+		strcmp(printer, "0") == 0 ||
+		strcasecmp(printer, "no") == 0);
+	if (net_mode == NS_GS_NET_SLIRP && !printer_off)
+		fb.d0_flags |= NS_GS_FLAG_PRINTER_EFFECTIVE;
+#ifdef ENABLE_SHEEPSSL
+	const char *sheepssl = PrefsFindString("sheepssl");
+	if (net_mode == NS_GS_NET_SLIRP && (!sheepssl || strcasecmp(sheepssl, "off") != 0))
+		fb.d0_flags |= NS_GS_FLAG_SHEEPSSL_EFFECTIVE;
+#endif
+
+	uint32_t vm_policy = NS_GS_VM_AUTO;
+	const char *vm_off = getenv("NS_M18_GUEST_VM_OFF");
+	if (vm_off && strcmp(vm_off, "1") == 0)
+		vm_policy = NS_GS_VM_OFF;
+	else if (vm_off && strcmp(vm_off, "0") == 0)
+		vm_policy = NS_GS_VM_ON;
+
+	uint32_t eth_adapter = NS_GS_ETH_GMAC;
+	const char *adapter = PrefsFindString("ethernet_adapter");
+	if (adapter && strcmp(adapter, "host-call") == 0)
+		eth_adapter = NS_GS_ETH_HOST_CALL;
+
+	int32_t scale_pct = PrefsFindInt32("mousegrabscale");
+	if (scale_pct < 25 || scale_pct > 400)
+		scale_pct = 150;
+	const uint32_t scale5 = (uint32_t)((scale_pct + 2) / 5);
+	uint32_t ram_mib = (uint32_t)(PrefsFindInt32("ramsize") / (1024 * 1024));
+	if (ram_mib > 2048u)
+		ram_mib = 2048u;
+	uint32_t running_mib = (uint32_t)(RAMSize >> 20);
+	if (running_mib == 0u)
+		running_mib = ram_mib;
+	if (running_mib > 2048u)
+		running_mib = 2048u;
+
+	fb.d1_details = net_mode | (vm_policy << 2) | (eth_adapter << 6) |
+	                (scale5 << 8) | (ram_mib << 16);
+	fb.running_ram_mb = running_mib;
+	return fb;
+}
 static void ns_ready_cpu_receipt(void)
 {
 	const char *e = getenv("NS_READY_CPU");
@@ -3260,6 +3341,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 #else
 				r->d[0] = 0u;
 #endif
+				break;
+			}
+			/* Issue #35: In-guest SheepStation Settings bridge on OP_DEBUG_STR (0xfe67).
+			 * Consumes every "[SHEEPSTATION-SETTINGS]..." request cleanly (zero guest RAM
+			 * writes, strict allowlist + pre-queue rate limiter, never leaks to WarningAlert). */
+			if (pstr_len >= 23 && memcmp(str, "[SHEEPSTATION-SETTINGS]", 23) == 0) {
+#if !defined(_WIN32)
+				const int sub_connected = (ns_rpc_has_event_subscriber && ns_rpc_has_event_subscriber()) ? 1 : 0;
+#else
+				const int sub_connected = 0;
+#endif
+				const NsGuestSettingsFallback fallback = ns_build_guest_settings_fallback();
+				uint32_t out_d0 = 0u, out_d1 = 0u, out_d2 = 0u, out_d3 = 0u;
+				ns_guest_settings_dispatch(
+				    str, pstr_len, sub_connected, &fallback,
+				    ns_guest_settings_now_ms(), ns_guest_settings_emit_trampoline,
+				    &out_d0, &out_d1, &out_d2, &out_d3);
+				r->d[0] = out_d0;
+				r->d[1] = out_d1;
+				r->d[2] = out_d2;
+				r->d[3] = out_d3;
 				break;
 			}
 			if (PrefsFindBool("nogui"))

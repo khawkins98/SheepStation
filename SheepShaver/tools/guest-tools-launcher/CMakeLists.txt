@@ -59,3 +59,7 @@ add_guest_tool(SetupPrinter
     setup_printer.c
     setup_printer.r)
 target_link_libraries(SetupPrinter ObjectSupportLib)
+
+add_guest_tool(SheepStationSettings
+    sheepstation_settings.c
+    sheepstation_settings.r)
