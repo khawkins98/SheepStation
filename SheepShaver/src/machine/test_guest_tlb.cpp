@@ -404,16 +404,55 @@ static void test_direct_mapped_eviction_has_no_false_hit(void)
 	paged_mmu_arch_state_t st;
 	ctx c = {};
 	reset(&st, 0x10u);
-	const uint32_t a = 0x00007000u;
-	const uint32_t b = a + GUEST_TLB_ENTRIES * 0x1000u;   /* same slot, different page */
-	install_pte(0x100u, a, 0x00111u, 0x182u);
-	install_pte(0x100u, b, 0x00222u, 0x182u);
+	const uint32_t stride = GUEST_TLB_ENTRIES * 0x1000u;  /* 16 MiB: same set, distinct tags */
+	const uint32_t eas[5] = {
+		0x00007000u + 0u * stride,
+		0x00007000u + 1u * stride,
+		0x00007000u + 2u * stride,
+		0x00007000u + 3u * stride,
+		0x00007000u + 4u * stride,
+	};
+	const uint32_t rpns[5] = { 0x00111u, 0x00222u, 0x00333u, 0x00444u, 0x00555u };
+	for (unsigned i = 0; i < 5u; ++i)
+		install_pte(0x100u, eas[i], rpns[i], 0x182u);
+
+	/* 1) Default 4-way set-associative data C-TLB: 4 16 MiB-aliased pages coexist with 0 evicts. */
 	guest_tlb_init(&tlb);
-	CHECK(fill(GUEST_TLB_READ, &st, a, &c).status == GUEST_TLB_FILL_OK);
-	CHECK(fill(GUEST_TLB_READ, &st, b, &c).status == GUEST_TLB_FILL_OK);
-	uint32_t pa;
-	CHECK(!hit(GUEST_TLB_READ, a, false, &pa));
-	CHECK(hit(GUEST_TLB_READ, b, false, &pa) && pa == 0x00222000u);
+	for (unsigned i = 0; i < GUEST_TLB_DATA_WAYS; ++i)
+		CHECK(fill(GUEST_TLB_READ, &st, eas[i], &c).status == GUEST_TLB_FILL_OK);
+	CHECK(tlb.stats.data_evicts[GUEST_TLB_READ] == 0u);
+	uint32_t pa = 0;
+	for (unsigned i = 0; i < GUEST_TLB_DATA_WAYS; ++i)
+		CHECK(hit(GUEST_TLB_READ, eas[i], false, &pa) && pa == (rpns[i] << 12));
+
+	/* 5th page in same set evicts way 0 (eas[0]) round-robin with no false hit; ways 1..3 survive. */
+	CHECK(fill(GUEST_TLB_READ, &st, eas[4], &c).status == GUEST_TLB_FILL_OK);
+	CHECK(tlb.stats.data_evicts[GUEST_TLB_READ] == 1u);
+	CHECK(!hit(GUEST_TLB_READ, eas[0], false, &pa));
+	for (unsigned i = 1u; i < 5u; ++i)
+		CHECK(hit(GUEST_TLB_READ, eas[i], false, &pa) && pa == (rpns[i] << 12));
+
+	/* Selective tlbie on eas[2]: clears ONLY matching EA[4:19] way, preserves ways with different bits 16..19. */
+	guest_tlb_invalidate_page(&tlb, eas[2]);
+	CHECK(!hit(GUEST_TLB_READ, eas[2], false, &pa));
+	CHECK(hit(GUEST_TLB_READ, eas[1], false, &pa) && pa == (rpns[1] << 12));
+	CHECK(hit(GUEST_TLB_READ, eas[3], false, &pa) && pa == (rpns[3] << 12));
+	CHECK(hit(GUEST_TLB_READ, eas[4], false, &pa) && pa == (rpns[4] << 12));
+
+	/* Selective guest_tlb_forget on eas[3]: clears ONLY eas[3], preserves eas[1] and eas[4]. */
+	guest_tlb_forget(&tlb, GUEST_TLB_READ, eas[3]);
+	CHECK(!hit(GUEST_TLB_READ, eas[3], false, &pa));
+	CHECK(hit(GUEST_TLB_READ, eas[1], false, &pa) && pa == (rpns[1] << 12));
+	CHECK(hit(GUEST_TLB_READ, eas[4], false, &pa) && pa == (rpns[4] << 12));
+
+	/* 2) Rollback mode (NS_XLATE_CTLB_4WAY=0 -> guest_tlb_set_data_1way(true)): direct-mapped 1-way eviction. */
+	guest_tlb_init(&tlb);
+	guest_tlb_set_data_1way(&tlb, true);
+	CHECK(fill(GUEST_TLB_READ, &st, eas[0], &c).status == GUEST_TLB_FILL_OK);
+	CHECK(fill(GUEST_TLB_READ, &st, eas[1], &c).status == GUEST_TLB_FILL_OK);
+	CHECK(tlb.stats.data_evicts[GUEST_TLB_READ] == 1u);
+	CHECK(!hit(GUEST_TLB_READ, eas[0], false, &pa));
+	CHECK(hit(GUEST_TLB_READ, eas[1], false, &pa) && pa == (rpns[1] << 12));
 }
 
 static void test_apertures(void)

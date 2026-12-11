@@ -73,6 +73,8 @@ bool guest_xlate_arm(void);
 void guest_xlate_reset_boot(void);
 /* Read-only boot diagnostic. The adapter's latch is distinct from ns_xlate_armed. */
 bool guest_xlate_adapter_ready(void);
+/* #36 Wave 3 W3-B2: rollback knob NS_XLATE_CTLB_4WAY (default 1 = 4-way data C-TLB). */
+bool guest_xlate_ctlb_4way_enabled(void);
 /* Register a §2.4 aperture; base/size are rounded out to 4 KiB.  Returns the index or -1. */
 int guest_xlate_add_aperture(const char *name, uint32_t base, uint32_t size);
 /* Register a miss-only fallback aperture; BAT/HTAB mappings and protection faults still

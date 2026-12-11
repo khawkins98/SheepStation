@@ -69,6 +69,18 @@ static inline __attribute__((always_inline)) bool ns_xl_leaf_s1_consistent(uint3
 	return true;
 }
 
+static inline __attribute__((always_inline)) const guest_tlb_entry_t *
+ns_xl_leaf_lookup_ctlb(const guest_tlb_t *tlb, uint32_t store, uint32_t slot, uint32_t tag)
+{
+	const guest_tlb_entry_t *const ways = tlb->table[store][slot];
+	const uint32_t nways = tlb->data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
+	for (uint32_t w = 0; w < nways; ++w) {
+		if (ways[w].tag == tag)
+			return &ways[w];
+	}
+	return NULL;
+}
+
 uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_ptr)
 {
 	if (!ns_xlate_leaf_fastfill_armed)
@@ -123,8 +135,8 @@ uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_pt
 	const uint32_t page0 = ea & 0xfffff000u;
 	const uint32_t slot0 = (page0 >> 12) & (GUEST_TLB_ENTRIES - 1u);
 	const uint32_t tag0 = page0 | pr_bit | 0x1u;
-	const guest_tlb_entry_t *const ent0 = &tlb->table[store][slot0];
-	if (ent0->tag != tag0)
+	const guest_tlb_entry_t *const ent0 = ns_xl_leaf_lookup_ctlb(tlb, store, slot0, tag0);
+	if (ent0 == NULL)
 		goto any_fallback;
 
 	const uint32_t pa_page0 = ent0->pa_page;
@@ -137,8 +149,8 @@ uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_pt
 		const uint32_t page1 = page0 + 0x1000u;
 		const uint32_t slot1 = (page1 >> 12) & (GUEST_TLB_ENTRIES - 1u);
 		const uint32_t tag1 = page1 | pr_bit | 0x1u;
-		const guest_tlb_entry_t *const ent1 = &tlb->table[store][slot1];
-		if (ent1->tag != tag1 || ent1->pa_page != pa_page0 + 0x1000u)
+		const guest_tlb_entry_t *const ent1 = ns_xl_leaf_lookup_ctlb(tlb, store, slot1, tag1);
+		if (ent1 == NULL || ent1->pa_page != pa_page0 + 0x1000u)
 			goto straddle_fallback;
 	}
 
@@ -211,6 +223,18 @@ fallback:
 }
 
 #else
+
+static inline __attribute__((always_inline)) const guest_tlb_entry_t *
+ns_xl_leaf_lookup_ctlb(const guest_tlb_t *tlb, uint32_t store, uint32_t slot, uint32_t tag)
+{
+	const guest_tlb_entry_t *const ways = tlb->table[store][slot];
+	const uint32_t nways = tlb->data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
+	for (uint32_t w = 0; w < nways; ++w) {
+		if (ways[w].tag == tag)
+			return &ways[w];
+	}
+	return NULL;
+}
 
 uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_ptr)
 {

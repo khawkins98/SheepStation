@@ -13,6 +13,9 @@
 static_assert(GUEST_TLB_ENTRIES != 0 && (GUEST_TLB_ENTRIES & (GUEST_TLB_ENTRIES - 1u)) == 0 &&
               GUEST_TLB_ENTRIES <= 65536u,
               "tlbie superset argument needs a power-of-two table of at most 2^16 slots");
+static_assert(GUEST_TLB_DATA_WAYS != 0 &&
+              (GUEST_TLB_DATA_WAYS & (GUEST_TLB_DATA_WAYS - 1u)) == 0,
+              "DATA way count must be a power of two");
 static_assert(GUEST_TLB_FETCH_WAYS != 0 &&
               (GUEST_TLB_FETCH_WAYS & (GUEST_TLB_FETCH_WAYS - 1u)) == 0,
               "FETCH way count must be a power of two");
@@ -90,10 +93,29 @@ void install(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea, bool problem_
 		ways[target].pa_page = pa & kPageMask;
 		ways[target].route = route;
 	} else {
-		guest_tlb_entry_t &e = tlb->table[kind][slot];
-		e.tag = tag;
-		e.pa_page = pa & kPageMask;
-		e.route = route;
+		guest_tlb_entry_t *ways = tlb->table[kind][slot];
+		const unsigned nways = tlb->data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
+		unsigned target = nways;
+		for (unsigned w = 0; w < nways; ++w) {
+			if (ways[w].tag == tag) {
+				target = w;
+				break;
+			}
+			if (ways[w].tag == 0 && target == nways)
+				target = w;
+		}
+		if (target == nways) {
+			if (nways == 1u) {
+				target = 0u;
+			} else {
+				target = tlb->data_rr[kind][slot] & (GUEST_TLB_DATA_WAYS - 1u);
+				tlb->data_rr[kind][slot] = (uint8_t)((target + 1u) & (GUEST_TLB_DATA_WAYS - 1u));
+			}
+			tlb->stats.data_evicts[kind]++;
+		}
+		ways[target].tag = tag;
+		ways[target].pa_page = pa & kPageMask;
+		ways[target].route = route;
 	}
 	tlb->any_seg_mask[kind] |= seg_bit;
 	if (route == GUEST_TLB_ROUTE_PTE) {
@@ -120,28 +142,33 @@ void clear_data_bat_one(guest_tlb_t *tlb, uint32_t batu)
 	for (unsigned k = 0; k < 2u; ++k) {
 		if ((tlb->any_seg_mask[k] & seg_bit) == 0)
 			continue;
-		guest_tlb_entry_t *tbl = tlb->table[k];
 		if (contiguous && pages < GUEST_TLB_ENTRIES) {
 			const uint32_t start = (bepi >> 12) & (GUEST_TLB_ENTRIES - 1u);
 			for (uint32_t p = 0; p < pages; ++p) {
 				const uint32_t slot = (start + p) & (GUEST_TLB_ENTRIES - 1u);
-				if (tbl[slot].tag != 0 && (tbl[slot].tag & ~hmask) == bepi)
-					tbl[slot].tag = 0;
+				guest_tlb_entry_t *ways = tlb->table[k][slot];
+				for (unsigned w = 0; w < GUEST_TLB_DATA_WAYS; ++w) {
+					if (ways[w].tag != 0 && (ways[w].tag & ~hmask) == bepi)
+						ways[w].tag = 0;
+				}
 			}
 		} else {
 			bool any_left = false, pte_left = false, bat_left = false;
 			for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
-				const uint32_t tag = tbl[i].tag;
-				if (tag == 0)
-					continue;
-				if ((tag & ~hmask) == bepi) {
-					tbl[i].tag = 0;
-				} else if ((tag >> 28) == seg) {
-					any_left = true;
-					if (tbl[i].route == GUEST_TLB_ROUTE_PTE)
-						pte_left = true;
-					else
-						bat_left = true;
+				guest_tlb_entry_t *ways = tlb->table[k][i];
+				for (unsigned w = 0; w < GUEST_TLB_DATA_WAYS; ++w) {
+					const uint32_t tag = ways[w].tag;
+					if (tag == 0)
+						continue;
+					if ((tag & ~hmask) == bepi) {
+						ways[w].tag = 0;
+					} else if ((tag >> 28) == seg) {
+						any_left = true;
+						if (ways[w].route == GUEST_TLB_ROUTE_PTE)
+							pte_left = true;
+						else
+							bat_left = true;
+					}
 				}
 			}
 			if (!any_left)
@@ -476,6 +503,13 @@ extern "C" void guest_tlb_init(guest_tlb_t *tlb)
 	guest_tlb_note_fetch_change();   /* #2871 perf2 fetch epoch: aperture list reset too */
 }
 
+extern "C" void guest_tlb_set_data_1way(guest_tlb_t *tlb, bool one_way)
+{
+	if (!tlb)
+		return;
+	tlb->data_1way_mode = one_way ? 1u : 0u;
+}
+
 extern "C" int guest_tlb_add_aperture(guest_tlb_t *tlb, const char *name, uint32_t base,
                                       uint32_t size)
 {
@@ -526,14 +560,17 @@ extern "C" bool guest_tlb_lookup(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32
 		tlb->stats.misses[GUEST_TLB_FETCH]++;
 		return false;
 	}
-	const guest_tlb_entry_t &e = tlb->table[kind][slot_of(ea)];
-	if (e.tag != want) {
-		tlb->stats.misses[kind]++;
-		return false;
+	const guest_tlb_entry_t *ways = tlb->table[kind][slot_of(ea)];
+	const unsigned nways = tlb->data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
+	for (unsigned w = 0; w < nways; ++w) {
+		if (ways[w].tag == want) {
+			tlb->stats.hits[kind]++;
+			*out_pa = ways[w].pa_page | (ea & ~kPageMask);
+			return true;
+		}
 	}
-	tlb->stats.hits[kind]++;
-	*out_pa = e.pa_page | (ea & ~kPageMask);
-	return true;
+	tlb->stats.misses[kind]++;
+	return false;
 }
 
 extern "C" guest_tlb_fill_status_t guest_tlb_fill(
@@ -591,9 +628,11 @@ extern "C" void guest_tlb_invalidate_page(guest_tlb_t *tlb, uint32_t ea)
 	 * evicting unrelated pages 16 MiB away that share the low 12 bits.  #3493: bump
 	 * g_guest_tlb_fetch_epoch only when at least one FETCH entry in this set was cleared. */
 	for (unsigned k = 0; k < 2u; ++k) {
-		guest_tlb_entry_t &e = tlb->table[k][slot];
-		if (e.tag != 0 && (e.tag & kTlbiePageMask) == page_idx)
-			e.tag = 0;
+		guest_tlb_entry_t *ways = tlb->table[k][slot];
+		for (unsigned w = 0; w < GUEST_TLB_DATA_WAYS; ++w) {
+			if (ways[w].tag != 0 && (ways[w].tag & kTlbiePageMask) == page_idx)
+				ways[w].tag = 0;
+		}
 	}
 	bool had_fetch = false;
 	guest_tlb_entry_t *ways = tlb->fetch_table[slot];
@@ -623,7 +662,12 @@ extern "C" void guest_tlb_forget(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32
 		guest_tlb_note_fetch_change();
 		return;
 	}
-	tlb->table[kind][slot].tag = 0;
+	const uint32_t page = ea & kPageMask;
+	guest_tlb_entry_t *ways = tlb->table[kind][slot];
+	for (unsigned w = 0; w < GUEST_TLB_DATA_WAYS; ++w) {
+		if (ways[w].tag != 0 && (ways[w].tag & kPageMask) == page)
+			ways[w].tag = 0;
+	}
 }
 
 extern "C" void guest_tlb_flush_all(guest_tlb_t *tlb)
@@ -632,6 +676,7 @@ extern "C" void guest_tlb_flush_all(guest_tlb_t *tlb)
 		return;
 	memset(tlb->table, 0, sizeof(tlb->table));
 	memset(tlb->fetch_table, 0, sizeof(tlb->fetch_table));
+	memset(tlb->data_rr, 0, sizeof(tlb->data_rr));
 	memset(tlb->fetch_rr, 0, sizeof(tlb->fetch_rr));
 	memset(tlb->pte_seg_mask, 0, sizeof(tlb->pte_seg_mask));
 	memset(tlb->bat_seg_mask, 0, sizeof(tlb->bat_seg_mask));
@@ -666,7 +711,6 @@ extern "C" void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx)
 	for (unsigned k = 0; k < 2u; ++k) {
 		if ((tlb->pte_seg_mask[k] & seg_bit) == 0)
 			continue;
-		guest_tlb_entry_t *tbl = tlb->table[k];
 		uint64_t wm = tlb->pte_word_mask[k][seg];
 		tlb->pte_word_mask[k][seg] = 0;
 		while (wm != 0) {
@@ -677,10 +721,12 @@ extern "C" void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx)
 			while (bits != 0) {
 				const unsigned b = (unsigned)__builtin_ctzll(bits);
 				bits &= bits - 1u;
-				const uint32_t i = (w << 6) | b;
-				if (tbl[i].tag != 0 && (tbl[i].tag >> 28) == seg &&
-				    tbl[i].route == GUEST_TLB_ROUTE_PTE)
-					tbl[i].tag = 0;
+				guest_tlb_entry_t *ways = tlb->table[k][(w << 6) | b];
+				for (unsigned way = 0; way < GUEST_TLB_DATA_WAYS; ++way) {
+					if (ways[way].tag != 0 && (ways[way].tag >> 28) == seg &&
+					    ways[way].route == GUEST_TLB_ROUTE_PTE)
+						ways[way].tag = 0;
+				}
 			}
 		}
 		tlb->pte_seg_mask[k] &= (uint16_t)~seg_bit;

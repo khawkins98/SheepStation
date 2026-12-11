@@ -259,11 +259,13 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool fast_tight_switch = ns_xl_fast_tight_enabled();
 	const bool leaf_fastfill_switch = ns_xl_leaf_fastfill_enabled();
 	const bool leaf_straddle_switch = ns_xl_leaf_straddle_enabled();
-	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d cold_flush=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d leaf_fastfill=%d leaf_straddle=%d\n",
+	const bool ctlb_4way_switch = guest_xlate_ctlb_4way_enabled();
+	fprintf(stderr, "[JIT-XLFH-SELFTEST] process switch=%d dr0_keep=%d msr_hoist=%d multi_fast=%d vec_fast=%d cold_flush=%d seq_coalesce=%d ool_legacy=%d hot_cold=%d fast_tight=%d leaf_fastfill=%d leaf_straddle=%d ctlb_4way=%d\n",
 	        process_switch ? 1 : 0, dr0_switch ? 1 : 0, msr_hoist_switch ? 1 : 0,
 	        multi_fast_switch ? 1 : 0, vec_fast_switch ? 1 : 0, cold_flush_switch ? 1 : 0,
 	        seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0,
-	        fast_tight_switch ? 1 : 0, leaf_fastfill_switch ? 1 : 0, leaf_straddle_switch ? 1 : 0);
+	        fast_tight_switch ? 1 : 0, leaf_fastfill_switch ? 1 : 0, leaf_straddle_switch ? 1 : 0,
+	        ctlb_4way_switch ? 1 : 0);
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -2741,22 +2743,30 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			guest_tlb_t *const ctlb = ns_xlate_leaf_tlb_ptr;
 			const uint32_t cslot = (LF_EA >> 12) & (GUEST_TLB_ENTRIES - 1u);
 			const uint32_t cslot1 = (LF_EA1 >> 12) & (GUEST_TLB_ENTRIES - 1u);
-			const guest_tlb_entry_t saved_ctlb_rd = ctlb->table[GUEST_TLB_READ][cslot];
-			const guest_tlb_entry_t saved_ctlb_wr = ctlb->table[GUEST_TLB_WRITE][cslot];
-			const guest_tlb_entry_t saved_ctlb1_rd = ctlb->table[GUEST_TLB_READ][cslot1];
-			const guest_tlb_entry_t saved_ctlb1_wr = ctlb->table[GUEST_TLB_WRITE][cslot1];
+			guest_tlb_entry_t saved_ctlb_rd[GUEST_TLB_DATA_WAYS];
+			guest_tlb_entry_t saved_ctlb_wr[GUEST_TLB_DATA_WAYS];
+			guest_tlb_entry_t saved_ctlb1_rd[GUEST_TLB_DATA_WAYS];
+			guest_tlb_entry_t saved_ctlb1_wr[GUEST_TLB_DATA_WAYS];
+			memcpy(saved_ctlb_rd, ctlb->table[GUEST_TLB_READ][cslot], sizeof(saved_ctlb_rd));
+			memcpy(saved_ctlb_wr, ctlb->table[GUEST_TLB_WRITE][cslot], sizeof(saved_ctlb_wr));
+			memcpy(saved_ctlb1_rd, ctlb->table[GUEST_TLB_READ][cslot1], sizeof(saved_ctlb1_rd));
+			memcpy(saved_ctlb1_wr, ctlb->table[GUEST_TLB_WRITE][cslot1], sizeof(saved_ctlb1_wr));
+			const uint8_t saved_1way = ctlb->data_1way_mode;
 			const ns_xlate_leaf_geo_t saved_leaf_geo = ns_xlate_leaf_geo_state;
 			uint64_t saved_eager_bmp[4];
 			memcpy(saved_eager_bmp, ctlb->eager_chunk_bitmap, sizeof(saved_eager_bmp));
 			if (lf_ok) {
-				ctlb->table[GUEST_TLB_READ][cslot].tag = (LF_EA & 0xfffff000u) | 1u;
-				ctlb->table[GUEST_TLB_READ][cslot].pa_page = LF_PA & 0xfffff000u;
-				ctlb->table[GUEST_TLB_READ][cslot].route = GUEST_TLB_ROUTE_PTE;
-				ctlb->table[GUEST_TLB_WRITE][cslot].tag = (LF_EA & 0xfffff000u) | 1u;
-				ctlb->table[GUEST_TLB_WRITE][cslot].pa_page = LF_PA & 0xfffff000u;
-				ctlb->table[GUEST_TLB_WRITE][cslot].route = GUEST_TLB_ROUTE_PTE;
-				ctlb->table[GUEST_TLB_READ][cslot1].tag = 0u;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].tag = 0u;
+				memset(ctlb->table[GUEST_TLB_READ][cslot], 0, sizeof(saved_ctlb_rd));
+				memset(ctlb->table[GUEST_TLB_WRITE][cslot], 0, sizeof(saved_ctlb_wr));
+				memset(ctlb->table[GUEST_TLB_READ][cslot1], 0, sizeof(saved_ctlb1_rd));
+				memset(ctlb->table[GUEST_TLB_WRITE][cslot1], 0, sizeof(saved_ctlb1_wr));
+				ctlb->data_1way_mode = 0u;
+				ctlb->table[GUEST_TLB_READ][cslot][0].tag = (LF_EA & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_READ][cslot][0].pa_page = LF_PA & 0xfffff000u;
+				ctlb->table[GUEST_TLB_READ][cslot][0].route = GUEST_TLB_ROUTE_PTE;
+				ctlb->table[GUEST_TLB_WRITE][cslot][0].tag = (LF_EA & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_WRITE][cslot][0].pa_page = LF_PA & 0xfffff000u;
+				ctlb->table[GUEST_TLB_WRITE][cslot][0].route = GUEST_TLB_ROUTE_PTE;
 				ns_xlate_jit_test_data = NULL;
 				mmio_fast_clear_lo = 0x80000000ull;
 				mmio_registry_change_hook = ns_xlate_leaf_expected_mmio_hook;
@@ -2869,16 +2879,16 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				lf_ok &= (ns_xlate_leaf_hits == lh0 + 2u && ns_xlate_leaf_fallbacks == lfb0 + 1u);
 				lf_ok &= (ns_xlate_jit_tlb.ld[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].base == want_base);
 
-				/* 4) Wave 3 W3-B1: Contiguous-PA 4 KiB page straddle fast path + negative guards. */
+				/* 4) Wave 3 W3-B1 + W3-B2: Contiguous-PA 4 KiB page straddle + 4-way C-TLB leaf tests. */
 				bool ls_ok = true;
 				ns_xlate_leaf_fastfill_armed = 1u;
 				ns_xlate_leaf_straddle_armed = 1u;
-				ctlb->table[GUEST_TLB_READ][cslot1].tag = (LF_EA1 & 0xfffff000u) | 1u;
-				ctlb->table[GUEST_TLB_READ][cslot1].pa_page = LF_PA1 & 0xfffff000u;
-				ctlb->table[GUEST_TLB_READ][cslot1].route = GUEST_TLB_ROUTE_PTE;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].tag = (LF_EA1 & 0xfffff000u) | 1u;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].pa_page = LF_PA1 & 0xfffff000u;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].route = GUEST_TLB_ROUTE_PTE;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].tag = (LF_EA1 & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].pa_page = LF_PA1 & 0xfffff000u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].route = GUEST_TLB_ROUTE_PTE;
+				ctlb->table[GUEST_TLB_WRITE][cslot1][0].tag = (LF_EA1 & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_WRITE][cslot1][0].pa_page = LF_PA1 & 0xfffff000u;
+				ctlb->table[GUEST_TLB_WRITE][cslot1][0].route = GUEST_TLB_ROUTE_PTE;
 				/* 4a) Scalar 4B load + 64B lmw-style load + 8B store + 64B stmw-style store:
 				 *     all hit Tier-1 with Q0..Q31/FPCR/FPSR/NZCV intact and do NOT populate JIT TLB. */
 				tlb_clear();
@@ -2891,19 +2901,19 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				ls_ok &= (ns_xlate_jit_tlb.ld[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)].ftag == 0u &&
 				          ns_xlate_jit_tlb.st[(LF_EA >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)].ftag == 0u);
 				/* 4b) Discontiguous PA (page1 -> LF_PA + 0x2000) -> MUST reject cleanly to Tier-2. */
-				ctlb->table[GUEST_TLB_READ][cslot1].pa_page = (LF_PA + 0x2000u) & 0xfffff000u;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].pa_page = (LF_PA + 0x2000u) & 0xfffff000u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].pa_page = (LF_PA + 0x2000u) & 0xfffff000u;
+				ctlb->table[GUEST_TLB_WRITE][cslot1][0].pa_page = (LF_PA + 0x2000u) & 0xfffff000u;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffcu, 0x108u, got_b) && got_b == 0u;
 				ls_ok &= (ns_xlate_leaf_straddle_hits == sh0 + 4u && ns_xlate_leaf_straddle_fallbacks == sfb0 + 2u);
 				/* Restore contiguous page1 PA. */
-				ctlb->table[GUEST_TLB_READ][cslot1].pa_page = LF_PA1 & 0xfffff000u;
-				ctlb->table[GUEST_TLB_WRITE][cslot1].pa_page = LF_PA1 & 0xfffff000u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].pa_page = LF_PA1 & 0xfffff000u;
+				ctlb->table[GUEST_TLB_WRITE][cslot1][0].pa_page = LF_PA1 & 0xfffff000u;
 				/* 4c) PR mismatch on page1 (page1 PR=1 while MSR PR=0) -> MUST reject cleanly. */
-				ctlb->table[GUEST_TLB_READ][cslot1].tag = (LF_EA1 & 0xfffff000u) | 0x3u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].tag = (LF_EA1 & 0xfffff000u) | 0x3u;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
 				ls_ok &= (ns_xlate_leaf_straddle_fallbacks == sfb0 + 3u);
-				ctlb->table[GUEST_TLB_READ][cslot1].tag = (LF_EA1 & 0xfffff000u) | 1u;
+				ctlb->table[GUEST_TLB_READ][cslot1][0].tag = (LF_EA1 & 0xfffff000u) | 1u;
 				/* 4d) Cross-RAM-extent boundary (ram[0] ends right after page0 PA) -> MUST reject. */
 				ns_xlate_leaf_geo_state.ram[0].size = (LF_PA - base) + 0x1000u;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
@@ -2915,10 +2925,13 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				const uint32_t edge_p1 = edge_p0 + 0x1000u;
 				const uint32_t eslot0 = (edge_p0 >> 12) & (GUEST_TLB_ENTRIES - 1u);
 				const uint32_t eslot1 = (edge_p1 >> 12) & (GUEST_TLB_ENTRIES - 1u);
-				const guest_tlb_entry_t saved_e0 = ctlb->table[GUEST_TLB_READ][eslot0];
-				const guest_tlb_entry_t saved_e1 = ctlb->table[GUEST_TLB_READ][eslot1];
-				ctlb->table[GUEST_TLB_READ][eslot0] = { edge_p0 | 1u, LF_PA & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
-				ctlb->table[GUEST_TLB_READ][eslot1] = { edge_p1 | 1u, LF_PA1 & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				guest_tlb_entry_t saved_e0[GUEST_TLB_DATA_WAYS], saved_e1[GUEST_TLB_DATA_WAYS];
+				memcpy(saved_e0, ctlb->table[GUEST_TLB_READ][eslot0], sizeof(saved_e0));
+				memcpy(saved_e1, ctlb->table[GUEST_TLB_READ][eslot1], sizeof(saved_e1));
+				memset(ctlb->table[GUEST_TLB_READ][eslot0], 0, sizeof(saved_e0));
+				memset(ctlb->table[GUEST_TLB_READ][eslot1], 0, sizeof(saved_e1));
+				ctlb->table[GUEST_TLB_READ][eslot0][0] = { edge_p0 | 1u, LF_PA & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				ctlb->table[GUEST_TLB_READ][eslot1][0] = { edge_p1 | 1u, LF_PA1 & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
 				const uint64_t want_edge_base = (uint64_t)(uintptr_t)(host_of + LF_PA) - (uint64_t)edge_p0;
 				ctlb->eager_chunk_bitmap[edge_p1 >> 30] &= ~(UINT64_C(1) << ((edge_p1 >> 24) & 63u));
 				ls_ok &= invoke_miss_stub_canary(edge_ea, 4u, got_b) && got_b == want_edge_base;
@@ -2927,12 +2940,33 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				ls_ok &= invoke_miss_stub_canary(edge_ea, 4u, got_b) && got_b == 0u;
 				ls_ok &= (ns_xlate_leaf_straddle_fallbacks == sfb0 + 5u);
 				memcpy(ctlb->eager_chunk_bitmap, saved_eager_bmp, sizeof(saved_eager_bmp));
-				ctlb->table[GUEST_TLB_READ][eslot0] = saved_e0;
-				ctlb->table[GUEST_TLB_READ][eslot1] = saved_e1;
-				/* 4f) Rollback knob NS_JIT_XLATE_LEAF_STRADDLE=0 -> straddle falls back, single-page still hits. */
-				ns_xlate_leaf_straddle_armed = 0u;
+				memcpy(ctlb->table[GUEST_TLB_READ][eslot0], saved_e0, sizeof(saved_e0));
+				memcpy(ctlb->table[GUEST_TLB_READ][eslot1], saved_e1, sizeof(saved_e1));
+				/* 4f) W3-B2: 4-way C-TLB hit on non-zero ways (page0 in way 2, page1 in way 3),
+				 *     plus data_1way_mode=1 rollback ignoring non-zero ways. */
+				memset(ctlb->table[GUEST_TLB_READ][cslot], 0, sizeof(saved_ctlb_rd));
+				memset(ctlb->table[GUEST_TLB_READ][cslot1], 0, sizeof(saved_ctlb1_rd));
+				ctlb->table[GUEST_TLB_READ][cslot][2] = { (LF_EA & 0xfffff000u) | 1u, LF_PA & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				ctlb->table[GUEST_TLB_READ][cslot1][3] = { (LF_EA1 & 0xfffff000u) | 1u, LF_PA1 & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				tlb_clear();
+				const uint64_t lh_4w = ns_xlate_leaf_hits, sh_4w = ns_xlate_leaf_straddle_hits;
+				ls_ok &= invoke_miss_stub_canary(LF_EA + 0x20u, 4u, got_b) && got_b == want_base;
+				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == want_base;
+				ls_ok &= (ns_xlate_leaf_hits == lh_4w + 2u && ns_xlate_leaf_straddle_hits == sh_4w + 1u);
+				/* With 1-way rollback armed, way 2/3 must NOT match in Tier-1. */
+				ctlb->data_1way_mode = 1u;
+				const uint64_t lfb_1w = ns_xlate_leaf_fallbacks;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
-				ls_ok &= (ns_xlate_leaf_straddle_fallbacks == sfb0 + 6u);
+				ls_ok &= (ns_xlate_leaf_fallbacks == lfb_1w + 1u);
+				ctlb->data_1way_mode = 0u;
+				/* Restore way 0 for 4g rollback check. */
+				ctlb->table[GUEST_TLB_READ][cslot][0] = { (LF_EA & 0xfffff000u) | 1u, LF_PA & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				ctlb->table[GUEST_TLB_READ][cslot1][0] = { (LF_EA1 & 0xfffff000u) | 1u, LF_PA1 & 0xfffff000u, GUEST_TLB_ROUTE_PTE };
+				/* 4g) Rollback knob NS_JIT_XLATE_LEAF_STRADDLE=0 -> straddle falls back, single-page still hits. */
+				ns_xlate_leaf_straddle_armed = 0u;
+				const uint64_t sfb_pre = ns_xlate_leaf_straddle_fallbacks;
+				ls_ok &= invoke_miss_stub_canary(LF_EA + 0xffeu, 4u, got_b) && got_b == 0u;
+				ls_ok &= (ns_xlate_leaf_straddle_fallbacks == sfb_pre + 1u);
 				tlb_clear();
 				const uint64_t lh_pre = ns_xlate_leaf_hits;
 				ls_ok &= invoke_miss_stub_canary(LF_EA + 0x20u, 4u, got_b) && got_b == want_base;
@@ -2944,10 +2978,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=leaf-straddle/contiguous-pa-parity PASS\n");
 				}
 			}
-			ctlb->table[GUEST_TLB_READ][cslot] = saved_ctlb_rd;
-			ctlb->table[GUEST_TLB_WRITE][cslot] = saved_ctlb_wr;
-			ctlb->table[GUEST_TLB_READ][cslot1] = saved_ctlb1_rd;
-			ctlb->table[GUEST_TLB_WRITE][cslot1] = saved_ctlb1_wr;
+			memcpy(ctlb->table[GUEST_TLB_READ][cslot], saved_ctlb_rd, sizeof(saved_ctlb_rd));
+			memcpy(ctlb->table[GUEST_TLB_WRITE][cslot], saved_ctlb_wr, sizeof(saved_ctlb_wr));
+			memcpy(ctlb->table[GUEST_TLB_READ][cslot1], saved_ctlb1_rd, sizeof(saved_ctlb1_rd));
+			memcpy(ctlb->table[GUEST_TLB_WRITE][cslot1], saved_ctlb1_wr, sizeof(saved_ctlb1_wr));
+			ctlb->data_1way_mode = saved_1way;
 			ns_xlate_leaf_geo_state = saved_leaf_geo;
 			memcpy(ctlb->eager_chunk_bitmap, saved_eager_bmp, sizeof(saved_eager_bmp));
 			ns_xlate_jit_test_data = saved_td;

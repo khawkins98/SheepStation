@@ -9629,11 +9629,15 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_fc_miss_cls[0], (unsigned long long)s_xl_fc_miss_cls[1],
 	        (unsigned long long)s_xl_fc_miss_cls[2], (unsigned long long)g_guest_tlb_fetch_epoch);
 	fprintf(stderr, "[XLATE] REPORT tlb_narrow{bat_noop_invalid=%llu bat_dbat=%llu bat_ibat=%llu "
-	        "mirror_page_invals=%llu mirror_seg_clears=%llu mirror_bat_clears=%llu fetch_evicts=%llu}\n",
+	        "mirror_page_invals=%llu mirror_seg_clears=%llu mirror_bat_clears=%llu fetch_evicts=%llu "
+	        "data_4way=%u data_evicts_r=%llu data_evicts_w=%llu}\n",
 	        (unsigned long long)s_xl_bat_noop_invalid, (unsigned long long)s_xl_bat_dbat_flushes,
 	        (unsigned long long)s_xl_bat_ibat_flushes, (unsigned long long)s_xl_jit_page_invals,
 	        (unsigned long long)s_xl_jit_seg_clears, (unsigned long long)s_xl_jit_bat_clears,
-	        (unsigned long long)t.fetch_evicts);
+	        (unsigned long long)t.fetch_evicts,
+	        guest_xlate_ctlb_4way_enabled() ? 1u : 0u,
+	        (unsigned long long)t.data_evicts[GUEST_TLB_READ],
+	        (unsigned long long)t.data_evicts[GUEST_TLB_WRITE]);
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu "
 	        "straddle_armed=%u straddle_hits=%llu straddle_fallbacks=%llu}\n",
