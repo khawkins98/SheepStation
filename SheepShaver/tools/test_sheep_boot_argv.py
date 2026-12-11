@@ -25,6 +25,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -922,6 +923,150 @@ class BootArgvCase(unittest.TestCase):
         facts = json.loads(lines[-1][len(sheep_cli.STALE_DRIVER_MARKER):])
         self.assertEqual((facts["code"], facts["role"]), ("stale-ata-driver", "manual-ata"))
         self.assertEqual(disk.read_bytes(), payload)
+
+    def _no_allow_env(self):
+        return {k: v for k, v in os.environ.items()
+                if k not in (sheep_cli.ALLOW_STALE_ENV, "NS_RESTORE_SNAPSHOT")}
+
+    def _run_launch(self, command, args, resolved=None, extra_env=None):
+        """Run cmd_preflight/cmd_boot up to the launch with the asset/binary checks stubbed."""
+        class Launched(Exception):
+            pass
+
+        environ = self._no_allow_env()
+        environ.update(extra_env or {})
+        pf = SimpleNamespace(resolved=resolved or {})
+        err = StringIO()
+        rc = None
+        sheep_cli._WARNED.clear()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sheep_cli, "preflight_boot", return_value=pf), \
+                mock.patch.object(sheep_cli, "build_boot_command",
+                                  side_effect=Launched) as build, \
+                redirect_stderr(err), redirect_stdout(StringIO()):
+            try:
+                rc = command(args)
+            except Launched:
+                rc = "launched"
+        return rc, err.getvalue(), build
+
+    def refusal(self, text):
+        lines = [line for line in text.splitlines()
+                 if line.startswith(sheep_cli.STALE_DRIVER_MARKER)]
+        return json.loads(lines[-1][len(sheep_cli.STALE_DRIVER_MARKER):]) if lines else None
+
+    def test_locked_profile_ready_media_with_stale_driver_is_refused(self):
+        # #70 parent review B1: --media copies a locked partition-6 ATA image verbatim, so its
+        # stale driver reaches the guest; preflight and boot refuse it (role "media"). A
+        # writable image is re-wrapped with the current driver and passes.
+        locked_payload, old_hash = stale_driver_disk(name="Mac OS 9", writable=False)
+        locked = self.root / "locked.dsk"
+        locked.write_bytes(locked_payload)
+        writable_payload, writable_hash = stale_driver_disk(name="Mac OS 9", writable=True)
+        writable = self.root / "writable.dsk"
+        writable.write_bytes(writable_payload)
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({old_hash, writable_hash}))
+        profile = "newworld-native-product-v0228"
+        with known:
+            for command, done in ((sheep_cli.cmd_preflight, 0), (sheep_cli.cmd_boot, "launched")):
+                with self.subTest(command=command.__name__):
+                    rc, text, _ = self._run_launch(command, Args(profile=profile, media=str(locked)))
+                    self.assertEqual(rc, 2, text)
+                    facts = self.refusal(text)
+                    self.assertEqual((facts["code"], facts["role"]), ("stale-ata-driver", "media"))
+                    self.assertIn("--media", text)
+                    rc, text, _ = self._run_launch(command, Args(profile=profile, media=str(writable)))
+                    self.assertEqual(rc, done, text)
+                    self.assertIsNone(self.refusal(text))
+        self.assertEqual(locked.read_bytes(), locked_payload)
+
+    def test_profile_ata_image_asset_with_stale_driver_is_refused(self):
+        # B1: the profile ATA_IMAGE branch clones the asset per run; judge the source.
+        payload, old_hash = stale_driver_disk(name="Macintosh HD", writable=False)
+        asset = self.root / "asset.dsk"
+        asset.write_bytes(payload)
+        resolved = {"disk-ata-921-photoshop": asset}
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({old_hash}))
+        with known:
+            for command in (sheep_cli.cmd_preflight, sheep_cli.cmd_boot):
+                with self.subTest(command=command.__name__):
+                    rc, text, build = self._run_launch(
+                        command, Args(profile="heavy-finder-v0227-vmon"), resolved)
+                    self.assertEqual(rc, 2, text)
+                    build.assert_not_called()
+                    self.assertEqual(self.refusal(text)["role"], "asset")
+            # A caller-supplied NS_M18_ATA_IMAGE wins over the asset, so the asset is not judged.
+            current = self.root / "current.dsk"
+            current.write_bytes(apm.wrap_hfs_with_driver(
+                bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
+            rc, text, _ = self._run_launch(
+                sheep_cli.cmd_boot,
+                Args(profile="heavy-finder-v0227-vmon", env=[f"NS_M18_ATA_IMAGE={current}"]),
+                resolved)
+            self.assertEqual(rc, "launched", text)
+        self.assertEqual(asset.read_bytes(), payload)
+
+    def test_stale_target_is_refused_and_blank_target_passes(self):
+        payload, old_hash = stale_driver_disk(name="Target", writable=True)
+        target = self.root / "target.dsk"
+        target.write_bytes(payload)
+        blank = self.root / "blank.dsk"
+        blank.write_bytes(b"\0" * 1024 * 1024)
+        media = self.root / "boot.hfs"
+        media.write_bytes(bare_hfs(name="Installer"))
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash})):
+            rc, text, _ = self._run_launch(
+                sheep_cli.cmd_boot, Args(profile="newworld-native-product-v0228",
+                                         media=str(media), target=str(target)))
+            self.assertEqual(rc, 2, text)
+            self.assertEqual(self.refusal(text)["role"], "target")
+            rc, text, _ = self._run_launch(
+                sheep_cli.cmd_boot, Args(profile="newworld-native-product-v0228",
+                                         media=str(media), target=str(blank)))
+            self.assertEqual(rc, "launched", text)
+        self.assertEqual(target.read_bytes(), payload)
+
+    def test_restore_and_escape_hatch_downgrade_every_role(self):
+        # One rule (review polish 1 and 5): a requested restore of an existing snapshot, or
+        # the exported escape hatch, turns the stale refusal into the tagged warning for
+        # --system and --exchange as well as manual-ata.
+        system_payload, system_hash = stale_driver_disk(name="Macintosh HD", writable=True)
+        system = self.root / "system.dsk"
+        system.write_bytes(system_payload)
+        exchange_payload, exchange_hash = stale_driver_disk(writable=True)
+        exchange = self.root / "exchange.dsk"
+        exchange.write_bytes(exchange_payload)
+        snapshot = self.root / "snapshots" / "s1"
+        snapshot.mkdir(parents=True)
+        args = dict(profile="newworld-native-product-v0228", system=str(system),
+                    exchange=str(exchange))
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({system_hash, exchange_hash}))
+        with known:
+            rc, text, _ = self._run_launch(sheep_cli.cmd_preflight, Args(**args))
+            self.assertEqual(rc, 2, text)
+            for label, extra_env, argv_extra in (
+                    ("preflight env restore", {"NS_RESTORE_SNAPSHOT": str(snapshot)}, {}),
+                    ("boot --setenv restore", {},
+                     {"passthrough": ["--setenv", f"NS_RESTORE_SNAPSHOT={snapshot}"]}),
+                    ("escape hatch", {sheep_cli.ALLOW_STALE_ENV: "1"}, {})):
+                with self.subTest(label):
+                    command = (sheep_cli.cmd_boot if "boot" in label else sheep_cli.cmd_preflight)
+                    rc, text, _ = self._run_launch(command, Args(**args, **argv_extra),
+                                                   extra_env=extra_env)
+                    self.assertIn(rc, (0, "launched"), text)
+                    self.assertIsNone(self.refusal(text))
+                    roles = sorted(w["role"] for w in self.warnings(text)
+                                   if w["code"] == "stale-ata-driver")
+                    self.assertEqual(roles, ["exchange", "system"], text)
+            # A snapshot path that does not exist is a cold boot.
+            rc, text, _ = self._run_launch(
+                sheep_cli.cmd_preflight, Args(**args),
+                extra_env={"NS_RESTORE_SNAPSHOT": str(self.root / "gone")})
+            self.assertEqual(rc, 2, text)
 
     def test_stale_exchange_disk_fails_preflight_before_launch(self):
         payload, old_hash = stale_driver_disk()
@@ -2133,6 +2278,78 @@ class BootAdmission(unittest.TestCase):
             cmd = sheep_cli.admitted_command(["/x/ss-slot-boot.sh"], "sheep boot --profile p")
         self.assertEqual(cmd, ["/x/ss-slot-boot.sh"])
         self.assertIn("NS_SHEEP_BOOT_NO_TOKEN=1", buf.getvalue())
+
+
+class SheepRefusalGolden(unittest.TestCase):
+    """Cross-language seam (#70 parent review): real `sheep` stale-driver refusal output.
+
+    SheepStation's Rust test `real_sheep_refusal_output_parses_for_every_role` parses the
+    checked-in golden file; this test regenerates the output from the real CLI functions and
+    fails if it drifts, so the marker, JSON keys and role strings cannot change on one side
+    only. Paths are normalised (temp root -> /Macs/A.sheepvm, this script -> /sheep).
+    Regenerate with NS_UPDATE_SHEEP_REFUSAL_GOLDEN=1.
+    """
+
+    GOLDEN = TOOLS.parents[1] / "SheepStation" / "src-tauri" / "testdata" / "sheep-stale-driver-refusals.txt"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def capture(self, command, args, pf=None):
+        environ = {k: v for k, v in os.environ.items()
+                   if k not in (sheep_cli.ALLOW_STALE_ENV, "NS_RESTORE_SNAPSHOT")}
+        err = StringIO()
+        sheep_cli._WARNED.clear()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sheep_cli, "preflight_boot",
+                                  return_value=pf or SimpleNamespace(resolved={})), \
+                mock.patch.object(sheep_cli, "build_boot_command",
+                                  side_effect=AssertionError("must refuse first")), \
+                redirect_stderr(err), redirect_stdout(StringIO()):
+            rc = command(args)
+        self.assertEqual(rc, 2, err.getvalue())
+        text = err.getvalue()
+        # Longest first: the resolved /private/var form contains the /var form.
+        for form in sorted({str(self.root), str(Path(self.tmp.name))}, key=len, reverse=True):
+            text = text.replace(form, "/Macs/A.sheepvm")
+        return text.replace(sheep_cli._sheep_invocation(), "/sheep")
+
+    def test_golden_matches_real_sheep_output(self):
+        stale_payload, old_hash = stale_driver_disk(name="Macintosh HD", writable=True)
+        locked_payload, locked_hash = stale_driver_disk(name="Mac OS 9", writable=False)
+        exchange_payload, exchange_hash = stale_driver_disk(writable=True)
+        current = self.root / "current.dsk"
+        current.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
+        paths = {}
+        for name, payload in (("system.dsk", stale_payload), ("exchange.dsk", exchange_payload),
+                              ("boot.dsk", locked_payload), ("combined.dsk", stale_payload)):
+            paths[name] = self.root / name
+            paths[name].write_bytes(payload)
+        profile = "newworld-native-product-v0228"
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash, locked_hash, exchange_hash})):
+            blocks = [
+                ("exchange", self.capture(sheep_cli.cmd_preflight, Args(
+                    profile=profile, system=str(current), exchange=str(paths["exchange.dsk"])))),
+                ("system", self.capture(sheep_cli.cmd_preflight, Args(
+                    profile=profile, system=str(paths["system.dsk"])))),
+                ("media", self.capture(sheep_cli.cmd_preflight, Args(
+                    profile=profile, media=str(paths["boot.dsk"])))),
+                ("manual-ata", self.capture(sheep_cli.cmd_boot, Args(
+                    profile=profile, env=[f"NS_M18_ATA_IMAGE={paths['combined.dsk']}"]))),
+            ]
+        text = "".join(f"=== role: {role} ===\n{output}" for role, output in blocks)
+        for role, output in blocks:
+            self.assertIn(f'"role": "{role}"', output)
+        if os.environ.get("NS_UPDATE_SHEEP_REFUSAL_GOLDEN") == "1":
+            self.GOLDEN.parent.mkdir(parents=True, exist_ok=True)
+            self.GOLDEN.write_text(text)
+        self.assertEqual(self.GOLDEN.read_text(), text,
+                         "sheep refusal output drifted from the app's golden file; rerun with "
+                         "NS_UPDATE_SHEEP_REFUSAL_GOLDEN=1 and check the Rust parser still agrees")
 
 if __name__ == "__main__":
     unittest.main()

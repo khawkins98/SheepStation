@@ -1,8 +1,9 @@
 """Fail fast on an e2e graft SOURCE disk whose generated ATA driver is known stale (#70 stage 3).
 
 WHY: a disk carrying a pre-#526 generated driver (``sheeplib.media.REFRESHABLE_DRIVER_SHA256``)
-boots the v02.28 product path to a blinking `?` and never mounts as a second or exchange disk
-(#58, #70 measurement 2026-12-11). The launch refusal itself is owned by `sheep`
+is refused by `sheep` at launch. One such identity (bdc8c141...) was measured to boot the
+v02.28 product path to a blinking `?` and not to mount as an exchange disk (#58, #70,
+2026-12-11); the others are unmeasured (``media.STALE_MEASURED``). The launch refusal itself is owned by `sheep`
 (``validate_manual_ata_override``), the one seam every ``NS_M18_ATA_IMAGE`` caller shares. This
 module only checks the workload lanes' graft source before the graft, so the failure names the
 asset to migrate instead of a disposable derived copy, and costs no graft work.
@@ -45,8 +46,7 @@ def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> str | None
     if state == "stale":
         copy = _media.refreshed_copy_path(path)
         message = (f"e2e {role} {path} carries the stale pre-#526 generated ATA driver "
-                   f"{(sha256 or '')[:12]}, which does not boot or mount on the v02.28 "
-                   f"product path (#70). Refresh a copy (the original is never opened "
+                   f"{(sha256 or '')[:12]}; {_media.STALE_MEASURED} (#70). Refresh a copy (the original is never opened "
                    f"writable) and point the asset or env override at it: "
                    f"sheep media refresh-driver {shlex.quote(str(path))} "
                    f"-o {shlex.quote(str(copy))}")

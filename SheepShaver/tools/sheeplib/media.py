@@ -69,6 +69,15 @@ class MediaError(ValueError):
     """The input is not usable media, or the requested output is unsafe."""
 
 
+# What has been measured about stale identities, shared by every message that claims a
+# consequence (sheep's refusals and doctor, the e2e preflight): only identity bdc8c141... on
+# newworld-native-product-v0228; the other refreshable identities are unmeasured.
+STALE_MEASURED = ("one such driver kept an exchange disk from mounting (#58) and a system "
+                  "disk from booting (blinking ?, measured 2026-12-11 on "
+                  "newworld-native-product-v0228); other old driver versions are treated "
+                  "the same way but were not measured")
+
+
 class DriverNotManaged(MediaError):
     """The ATA driver is not an exact NewSheep artifact eligible for refresh."""
 

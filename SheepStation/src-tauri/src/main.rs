@@ -355,6 +355,12 @@ fn publish_rom_environment(command: &mut Command, vars: Option<&HashMap<String, 
     }
 }
 
+/// sheep's deliberate opt-in to attach a known-stale ATA driver (#70 stage 3). It is read only
+/// from sheep's process environment and is meant for e2e measurements, so every app launch and
+/// preflight strips it: a shell export (or a per-Mac env entry relayed as process env to a
+/// preflight) must never weaken a user's Mac.
+const STALE_DRIVER_ALLOW_ENV: &str = "NS_E2E_ALLOW_STALE_ATA_DRIVER";
+
 fn validate_newworld_env_vars(env_vars: Option<&HashMap<String, String>>) -> Result<(), String> {
     const LAUNCHER_OWNED: &[&str] = &[
         "HOME",
@@ -427,6 +433,7 @@ fn build_newworld_preflight_command(
             }
         }
     }
+    command.env_remove(STALE_DRIVER_ALLOW_ENV);
     command.env("NS_SLOT_BINARY", emulator);
     Ok(command)
 }
@@ -701,6 +708,7 @@ fn build_native_newworld_command_with_transport(
             }
         }
     }
+    command.env_remove(STALE_DRIVER_ALLOW_ENV);
     Ok(command)
 }
 
@@ -1850,12 +1858,14 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
 
 /// GUI wording for #58's stale-driver refusal. Native-separate Macs and Removable Disks have
 /// no in-app driver refresh. Legacy combined Macs do: `refresh_legacy_generated_driver` runs
-/// before their launch, so a cold boot never meets sheep's `manual-ata` refusal; a snapshot
-/// restore skips that refresh, and sheep exempts restores from the refusal (it only warns,
-/// because the driver is already in the restored RAM). Should a `manual-ata` refusal ever be
-/// parsed here, it takes the generic `_` wording (pinned by a test). Until native-separate Macs
-/// get an in-app refresh, the Terminal command sheep printed is a stopgap recovery, then
-/// reconnecting or importing the copy.
+/// before a cold boot, so their launch never meets the refusal. A snapshot restore skips that
+/// refresh, and sheep downgrades the refusal to a warning for every role on a requested restore
+/// (the restored RAM already holds the driver), so restores do not reach this either.
+/// Plain-media Macs reach the `media` arm through `sheep preflight --media` when their image is a
+/// locked profile-ready ATA disk, which sheep copies verbatim. `manual-ata`, `asset` and `target`
+/// are CLI roles the app does not produce; they take the generic `_` wording (pinned by tests).
+/// Until native-separate Macs get an in-app refresh, the Terminal command sheep printed is a
+/// stopgap recovery, then reconnecting or importing the copy.
 /// Claims stay within what was measured (driver identity bdc8c141..., native product profile):
 /// an exchange disk did not mount (#58) and a system disk stopped at the blinking ? (2026-12-11).
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
@@ -1878,6 +1888,13 @@ fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
              SheepStation did not start this Mac and left the disk unchanged.\n\nTo keep using it, make a refreshed copy by running this \
              in Terminal (the copy keeps every file; the original is not changed):\n{recovery}\n\
              Then import the copy as a new Mac with \u{201c}Use an existing Mac OS system disk\u{201d}."
+        ),
+        "media" => format!(
+            "This Mac\u{2019}s boot disk image \u{201c}{name}\u{201d} has an out-of-date built-in \
+             disk driver from an earlier SheepStation build, and Mac OS may not start from it. \
+             SheepStation did not start this Mac and left the image unchanged.\n\nMake a \
+             refreshed copy by running this in Terminal (the original is not changed), then \
+             choose the copy as this Mac\u{2019}s boot media:\n{recovery}"
         ),
         "import-source" => format!(
             "The disk \u{201c}{name}\u{201d} has an out-of-date built-in disk driver from an \
@@ -1905,6 +1922,37 @@ fn native_preflight_error(context: &str, detail: String) -> String {
 #[cfg(test)]
 mod stale_driver_refusal_tests {
     use super::*;
+
+    /// Real `sheep` refusal output, captured by SheepShaver/tools/test_sheep_boot_argv.py
+    /// (`SheepRefusalGolden`), which fails if sheep's output drifts from this file. Pins the
+    /// marker, JSON keys and role strings across the two languages.
+    const SHEEP_REFUSAL_GOLDEN: &str = include_str!("../testdata/sheep-stale-driver-refusals.txt");
+
+    #[test]
+    fn real_sheep_refusal_output_parses_for_every_role() {
+        let mut seen = Vec::new();
+        for block in SHEEP_REFUSAL_GOLDEN.split("=== role: ").skip(1) {
+            let (role, output) = block.split_once(" ===\n").expect("golden block header");
+            let refusal = parse_stale_driver_refusal(output)
+                .unwrap_or_else(|| panic!("no refusal parsed for {role}: {output}"));
+            assert_eq!(refusal.role, role);
+            assert!(refusal.path.starts_with("/Macs/A.sheepvm/"), "{refusal:?}");
+            assert!(refusal.recovery.starts_with("/sheep media refresh-driver "), "{refusal:?}");
+            assert!(refusal.recovery.contains("-refreshed.dsk"), "{refusal:?}");
+            let message = native_preflight_error("Native NewWorld preflight failed", output.to_string());
+            assert!(!message.contains("sheep-refusal"), "{message}");
+            assert!(message.contains(&refusal.recovery), "{message}");
+            let expected = match role {
+                "exchange" => "Removable Disk",
+                "system" => "system disk",
+                "media" => "boot disk image",
+                _ => "out-of-date built-in disk driver",
+            };
+            assert!(message.contains(expected), "{role}: {message}");
+            seen.push(role.to_string());
+        }
+        assert_eq!(seen, ["exchange", "system", "media", "manual-ata"]);
+    }
 
     fn sheep_output_at(role: &str, path: &str, recovery: &str) -> String {
         // Shape of real `sheep preflight` output: prose first, then the tagged JSON line
@@ -5896,9 +5944,13 @@ fn spawn_vm(
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
         let emulator = find_emulator_binary()?;
+        // Same predicate as sheep's requested_snapshot_restore: a non-empty value naming an
+        // existing bundle. Otherwise this is a cold boot, which must migrate first, or sheep
+        // would refuse the stale disk at spawn with no GUI wording.
         let restoring_snapshot = env_vars
             .as_ref()
-            .is_some_and(|m| m.contains_key("NS_RESTORE_SNAPSHOT"));
+            .and_then(|m| m.get("NS_RESTORE_SNAPSHOT"))
+            .is_some_and(|v| !v.is_empty() && Path::new(v).exists());
         if !restoring_snapshot {
             refresh_legacy_generated_driver(&profile, &sheep)?;
         }
@@ -6013,7 +6065,7 @@ fn spawn_vm(
             // Fail synchronously with the shared launcher's actionable remedies. The GUI does
             // not duplicate media classification, asset resolution, or profile validation.
             run_newworld_preflight(media, env_vars.as_ref())
-                .map_err(|detail| format!("NewWorld preflight failed:\n{}", detail))?;
+                .map_err(|detail| native_preflight_error("NewWorld preflight failed", detail))?;
             if let Some(partition) = profile.active_boot_partition {
                 if let Some(optical) = profile.runtime_optical_media.as_deref() {
                     run_native_newworld_preflight(
@@ -6079,6 +6131,7 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove(STALE_DRIVER_ALLOW_ENV);
     cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     cmd.env_remove(printer::PRINTER_ENV);
     cmd.env_remove(printer::PRINTER_DIR_ENV);
