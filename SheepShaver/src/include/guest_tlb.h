@@ -125,7 +125,13 @@ typedef struct guest_tlb {
 	 * installed; cleared only after an exhaustive clear/scan confirms none remain).  False
 	 * positives are harmless; false negatives are impossible because install() is the sole writer. */
 	uint16_t pte_seg_mask[GUEST_TLB_KIND_COUNT];
+	uint16_t bat_seg_mask[GUEST_TLB_KIND_COUNT];
 	uint16_t any_seg_mask[GUEST_TLB_KIND_COUNT];
+	/* #36 Item 10.2b: two-level per-segment PTE slot occupancy bitmaps so mtsr
+	 * guest_tlb_flush_segment() is O(populated PTE slots in segment) instead of scanning
+	 * 4096 READ + 4096 WRITE + 16384 FETCH slots (~288 KiB). */
+	uint64_t pte_word_mask[GUEST_TLB_KIND_COUNT][16];
+	uint64_t pte_slot_bmp[GUEST_TLB_KIND_COUNT][16][GUEST_TLB_ENTRIES / 64u];
 	guest_tlb_aperture_t apertures[GUEST_TLB_MAX_APERTURES];
 	uint32_t aperture_count;
 	/* #3493: 256-bit pre-filter (1 bit per 16 MiB chunk, ea >> 24) for eager apertures only.

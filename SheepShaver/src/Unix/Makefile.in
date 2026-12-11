@@ -25,6 +25,7 @@ LIBS = @LIBS@
 SYSSRCS = @SYSSRCS@
 CPUSRCS = @CPUSRCS@
 IJIT_OWNER_SRCS = ../kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.cpp
+XLATE_LEAF_SRCS = ../kpx_cpu/src/cpu/jit/aarch64/ns_xlate_jit_leaf.c
 # NOTE: ns_m18_same_store_{observer,query}.cpp are supplied by @CPUSRCS@ (see
 # configure.ac's CPUSRCS line). Do NOT list them again here -- a second entry links
 # each TU twice and a clean `./configure` build dies with "ld: 4 duplicate symbols".
@@ -133,7 +134,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../gfxaccel.cpp ../video.cpp ../audio.cpp ../ether.cpp ../thunks.cpp \
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
-    sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) \
+    sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) $(XLATE_LEAF_SRCS) \
     $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS) $(PRINTER_SRCS)
 APP = SheepShaver
 APP_EXE = $(APP)$(EXEEXT)
@@ -325,6 +326,17 @@ $(OBJ_DIR)/SDLMain.o : SDLMain.m
 # GnuTLS headers for the pinned static library (#3758). sheepssl_gnutls.h
 # static_asserts the version as a backstop.
 $(OBJ_DIR)/sheepssl_%.o : CPPFLAGS := $(SHEEPSSL_CPPFLAGS) $(CPPFLAGS)
+# #36 Item 10.2b: Tier-1 XLATE JIT miss leaf fast-fill MUST be compiled with
+# -mgeneral-regs-only on AArch64 so Clang/GCC cannot emit any FP/SIMD/NEON
+# instruction that would clobber live V8..V31 / FPCR / FPSR on the GPR-only path.
+ifneq (,$(findstring USE_AARCH64_JIT,$(CPPFLAGS)))
+XLATE_LEAF_CFLAGS = -mgeneral-regs-only
+else
+XLATE_LEAF_CFLAGS =
+endif
+$(OBJ_DIR)/ns_xlate_jit_leaf.o : ../kpx_cpu/src/cpu/jit/aarch64/ns_xlate_jit_leaf.c
+	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(XLATE_LEAF_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
 $(OBJ_DIR)/%.o : ../slirp/%.c
 	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(SLIRP_CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.c

@@ -1123,7 +1123,7 @@ for _op,_xo,_arity in (("vperm",43,4),("vsldoi",44,3),
                 _name='av_permute_shift_%s_%s_p%02d_%s'%(_op,_alias,_profile,_state)
                 p(_name,_words,_op+': '+_alias+'; all physical VR1,2,3,6/VSCR/CR')
                 PERMUTE_SHIFT_CASES.append(dict(name=_name,op=_op,xo=_xo,
-                    default_bridge=_op in ('vsro','vslo'),
+                    default_bridge=False,
                     skip_env='NS_JIT_SKIP_VAO' if _op in ('vperm','vsldoi') else 'NS_JIT_SKIP_VXO',
                     skip_value=_xo,target=_target,target_pc=0x10004000+4*_target_index,
                     hex=PASS[-1][1],expected=dict(zip(range(5,23),_expected))))
@@ -1726,7 +1726,7 @@ def integer_shift_cases():
                     after[vd] = sat_lane_bytes(result, width, False)
                     target = vx(vd, va_reg, vb_reg, xo)
                     yield dict(name=f'av_int_shift_{op}_{alias}_{group}_{state}', op=op,
-                               default_bridge=whole, skip_env='NS_JIT_SKIP_VXO', skip_value=xo,
+                               default_bridge=False, skip_env='NS_JIT_SKIP_VXO', skip_value=xo,
                                **vector_state_case(target, images, after, vscr, cr, vscr, cr))
 
 

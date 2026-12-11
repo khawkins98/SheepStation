@@ -1236,6 +1236,40 @@ static void test_flush_bat(void)
 	CHECK(hit(GUEST_TLB_FETCH, 0x44005004u, false, &pa) && pa == 0x00645004u);
 }
 
+/* #36 Item 10.2b: verify O(populated) PTE occupancy bitmap across segment overwrite + BAT coexistence. */
+static void test_flush_segment_bitmap_overwrite(void)
+{
+	paged_mmu_arch_state_t st;
+	ctx c = {};
+	reset(&st, 0x30u);                                           /* DR=1, IR=1 */
+	st.sr[2] = 0x200u;
+	st.sr[3] = 0x300u;
+	/* DBAT0 covers [0x20020000, 0x20040000) -> 0x00060000 (seg 2 BAT, 128 KiB aligned). */
+	set_dbat(&st, 0, 0x20020000u, 0x00060000u, 0x0u, 0x2u, 0x2u);
+	/* PTE in seg 2 at slot 5 (0x20005000), PTE in seg 3 at same slot 5 (0x30005000),
+	 * plus distinct PTE in seg 2 at slot 9 (0x20009000). */
+	install_pte(0x200u, 0x20005000u, 0x00040u, 0x2u);
+	install_pte(0x300u, 0x30005000u, 0x00041u, 0x2u);
+	install_pte(0x200u, 0x20009000u, 0x00042u, 0x2u);
+	guest_tlb_init(&tlb);
+	CHECK(fill(GUEST_TLB_READ, &st, 0x20021000u, &c).status == GUEST_TLB_FILL_OK);
+	CHECK(fill(GUEST_TLB_READ, &st, 0x20005000u, &c).status == GUEST_TLB_FILL_OK);
+	CHECK(fill(GUEST_TLB_READ, &st, 0x30005000u, &c).status == GUEST_TLB_FILL_OK);
+	CHECK(fill(GUEST_TLB_READ, &st, 0x20009000u, &c).status == GUEST_TLB_FILL_OK);
+	/* Flush seg 2: must clear 0x20009000, preserve seg 3's 0x30005000 (which overwrote slot 5),
+	 * and preserve seg 2's DBAT entry 0x20021000 (with bat_seg_mask keeping any_seg_mask set). */
+	guest_tlb_flush_segment(&tlb, 2u);
+	uint32_t pa = 0;
+	CHECK(!hit(GUEST_TLB_READ, 0x20009000u, false, &pa));
+	CHECK(hit(GUEST_TLB_READ, 0x30005000u, false, &pa) && pa == 0x00041000u);
+	CHECK(hit(GUEST_TLB_READ, 0x20021000u, false, &pa) && pa == 0x00061000u);
+	CHECK((tlb.any_seg_mask[GUEST_TLB_READ] & (1u << 2)) != 0);
+	CHECK(tlb.pte_word_mask[GUEST_TLB_READ][2] == 0);
+	/* Subsequent DBAT flush of seg 2 must still clear the surviving BAT entry. */
+	guest_tlb_flush_bat(&tlb, true, st.bat[8], 0u);
+	CHECK(!hit(GUEST_TLB_READ, 0x20021000u, false, &pa));
+}
+
 int main()
 {
 	test_real_mode_is_not_cached();
@@ -1255,6 +1289,7 @@ int main()
 	test_fetch_epoch();
 	test_flush_segment();
 	test_flush_bat();
+	test_flush_segment_bitmap_overwrite();
 	test_direct_store_segment();
 	test_hle_resolver();
 	test_flat_page_list_dirtying();
