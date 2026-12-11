@@ -42,6 +42,8 @@ guest-tools-launcher:
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-ld -T /src/hibernate-init/hibernate_init.ld /out/hibernate_init.o -o /out/hibernate_init.elf \
 	     && test -z "$$(/Retro68-build/toolchain/bin/m68k-apple-macos-readelf -r /out/hibernate_init.elf | grep -E "R_68K_")" \
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-objcopy -O binary /out/hibernate_init.elf /out/hibernate_init.code.bin \
+	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,hibernate_patch_main /src/hibernate-init/hibernate_patch_ppc.c -lInterfaceLib -o /out/hibernate_patch.xcoff \
+	     && /Retro68-build/toolchain/bin/MakePEF /out/hibernate_patch.xcoff -o /out/hibernate_patch.pef \
 	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/hibernate-init/hibernate_init.r -o /out/HibernateExtension.bin -t INIT -c NSGT)'
 	shasum -a 256 "$(GUEST_TOOLS_LAUNCHER_DIR)"/*.bin
 guest-tools-disc:

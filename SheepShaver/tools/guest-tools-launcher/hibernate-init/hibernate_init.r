@@ -1,7 +1,9 @@
-/* Resource definitions for SheepStation Hibernate System Extension ('INIT' 128). */
-#include "Types.r"
-
+/* Resource definition for "SheepStation Hibernate" System Extension ('INIT'/'NSGT'). */
 type 'INIT' {
+    hex string;
+};
+
+type 'NSHP' {
     hex string;
 };
 
@@ -9,9 +11,6 @@ resource 'INIT' (128, "SheepStation Hibernate", sysheap, locked, preload) {
     $$read("hibernate_init.code.bin")
 };
 
-resource 'vers' (1) {
-    0x01, 0x00, release, 0x00,
-    verUS,
-    "1.0",
-    "1.0, SheepStation Hibernate"
+resource 'NSHP' (128, "SheepStation Hibernate PPC", sysheap, purgeable) {
+    $$read("hibernate_patch.pef")
 };
