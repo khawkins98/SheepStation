@@ -436,12 +436,7 @@ class HostExclusiveLease:
     ):
         self.root = (
             root
-            or Path(
-                os.environ.get("NS_BOOT_FLOCK_ROOT")
-                or os.environ.get("NS_BOOT_SHARED_ROOT")
-                or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
-                or str(HOST_EXCLUSIVE_ROOT)
-            )
+            or ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
         ).absolute()
         self.lock = self.root / "lock"
         self.idle_seconds = idle_seconds
@@ -1077,12 +1072,7 @@ def _own_wrapper_holds_host_lease(
     relay_pid: int, processes: dict[int, dict[str, object]],
 ) -> bool:
     """True when a descendant of our relay holds an exclusive boot flock (#2326, #39)."""
-    root = Path(
-        os.environ.get("NS_BOOT_FLOCK_ROOT")
-        or os.environ.get("NS_BOOT_SHARED_ROOT")
-        or os.environ.get("NS_HOST_EXCLUSIVE_ROOT")
-        or str(HOST_EXCLUSIVE_ROOT)
-    )
+    root = ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
     holders = root / "holders"
     try:
         entries = list(holders.iterdir())
@@ -1351,7 +1341,7 @@ def _shared_boot_admission(*, allow_exclusive: bool = False) -> dict[str, object
     Exclusive admission does not satisfy a shared-only (VM-on) lane: that arm's
     refusal is unchanged.
     """
-    root = ns_flock.boot_flock_root()
+    root = ns_flock.boot_flock_root(default=HOST_EXCLUSIVE_ROOT)
     holders = ns_flock.live_ancestor_holders(
         root, lambda: _ancestor_pids() - {os.getpid()})
     admitted = os.environ.get("NS_BOOT_ADMITTED", "")

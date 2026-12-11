@@ -223,10 +223,16 @@ def chord(vnc, key):
 
 
 def _shared_boot_admission() -> dict[str, object]:
-    """Verify outer shared boot admission via ``sse2e.session``."""
-    if os.environ.get("NS_BOOT_ADMITTED") == "exclusive":
-        return session._shared_boot_admission(allow_exclusive=True)
-    return session._shared_boot_admission()
+    """Verify outer boot admission via ``sse2e.session``.
+
+    These outcome-only lanes (net-fetch, printer, SheepSSL) run under shared or
+    exclusive admission, so exclusive is always allowed here.  #62 review: keying
+    allow_exclusive on the NS_BOOT_ADMITTED marker refused a live exclusive
+    holder whose marker was absent (`ns_flock.py run` without --admit-env, or a
+    stripped environment).  Shared-only lanes (VM-on Photoshop) call
+    ``session._shared_boot_admission()`` directly and keep refusing exclusive.
+    """
+    return session._shared_boot_admission(allow_exclusive=True)
 
 
 def _clone_disk(source: Path, output: Path) -> Path:

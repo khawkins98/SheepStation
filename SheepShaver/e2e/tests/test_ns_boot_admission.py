@@ -34,22 +34,31 @@ PROBE = r"""
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from sse2e import session
+import run_net_fetch_922 as lane
 out = {}
-for allow in (False, True):
+checks = {"False": lambda: session._shared_boot_admission(allow_exclusive=False),
+          "True": lambda: session._shared_boot_admission(allow_exclusive=True),
+          # The helper e2e-sheepssl-922, e2e-net-fetch-922 and e2e-printer-922 call.
+          "lane": lane._shared_boot_admission}
+for key, check in checks.items():
     try:
-        out[str(allow)] = session._shared_boot_admission(allow_exclusive=allow)
+        out[key] = check()
     except session.BootAdmissionError as exc:
-        out[str(allow)] = {"refused": str(exc)}
+        out[key] = {"refused": str(exc)}
 print("PROBE " + json.dumps(out))
 """
 
 
-def _env(root: Path, *, admitted: str | None = None, alias: bool = False) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("NS_BOOT_ADMITTED", "NS_BOOT_FLOCK_ROOT", "NS_BOOT_SHARED_ROOT")}
+ROOT_VARS = ("NS_BOOT_FLOCK_ROOT", "NS_BOOT_SHARED_ROOT", "NS_HOST_EXCLUSIVE_ROOT")
+
+
+def _env(root: Path, *, admitted: str | None = None,
+         roots: dict[str, Path] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("NS_BOOT_ADMITTED", *ROOT_VARS)}
     # A private legacy root keeps ns-boot-lock.sh off the host's /tmp/ns-boot-lock.
     env["NS_BOOT_LOCK_ROOT"] = str(root.parent / "no-legacy-boot-lock")
-    env["NS_BOOT_SHARED_ROOT" if alias else "NS_BOOT_FLOCK_ROOT"] = str(root)
+    for key, value in (roots or {"NS_BOOT_FLOCK_ROOT": root}).items():
+        env[key] = str(value)
     env["NS_HOST_WAIT"] = "30"
     if admitted is not None:
         env["NS_BOOT_ADMITTED"] = admitted
@@ -62,6 +71,18 @@ def _probe(prefix: list[str], env: dict[str, str]) -> dict[str, dict]:
     lines = [line for line in proc.stdout.splitlines() if line.startswith("PROBE ")]
     assert proc.returncode == 0 and len(lines) == 1, proc.stdout + proc.stderr
     return json.loads(lines[0][len("PROBE "):])
+
+
+def _live_holder_names(root: Path) -> list[str]:
+    """holders/<pid> entries that are kernel-flocked right now, by any process."""
+    holders = root / "holders"
+    if not holders.is_dir():
+        return []
+    fd = os.open(holders, os.O_RDONLY)
+    try:
+        return [n for n in os.listdir(holders) if ns_flock.holder_entry_live(fd, n) is not None]
+    finally:
+        os.close(fd)
 
 
 def _wrappers(root: Path) -> dict[str, tuple[list[str], str]]:
@@ -101,23 +122,70 @@ def test_documented_wrapper_admits_its_child(name, tmp_path):
     assert app.get("mode") == mode, verdict
     holder = Path(app["token"])
     assert holder.parent == root / "holders" and holder.name == str(app["owner_pid"])
+    # The lane helper (SheepSSL, net-fetch, printer) admits every wrapper, including
+    # an exclusive holder with no marker.
+    assert verdict["lane"] == app, verdict
     if mode == "shared":
         assert verdict["False"] == app
     else:
         # Exclusive never satisfies a shared-only (VM-on) lane: unchanged refusal.
         assert "requires outer ns-boot-lock.sh admission" in verdict["False"]["refused"]
-    # The holder is released with the wrapper; nothing of it stays live.
-    assert ns_flock.live_ancestor_holders(root) == []
+    # The admission above required that holder to be flocked while the child ran;
+    # once the wrapper exits no holder in the pool, from any process, stays live.
+    assert _live_holder_names(root) == []
 
 
-def test_shared_root_alias_matches_ns_boot_lock(tmp_path):
-    # ns-boot-lock.sh honours NS_BOOT_SHARED_ROOT when NS_BOOT_FLOCK_ROOT is unset;
-    # the check must resolve the same root or it looks in the wrong pool.
-    root = tmp_path / "boot-flock"
-    assert ns_flock.boot_flock_root({"NS_BOOT_SHARED_ROOT": str(root)}) == root
+ROOT_COMBOS = [
+    ("NS_BOOT_FLOCK_ROOT",),
+    ("NS_BOOT_SHARED_ROOT",),
+    ("NS_HOST_EXCLUSIVE_ROOT",),
+    ("NS_BOOT_SHARED_ROOT", "NS_HOST_EXCLUSIVE_ROOT"),
+    ROOT_VARS,
+]
+
+
+@pytest.mark.parametrize("names", ROOT_COMBOS, ids=["+".join(c) for c in ROOT_COMBOS])
+def test_root_chain_matches_ns_boot_lock(names, tmp_path):
+    # Each variable gets a DIFFERENT directory, so the pool ns-boot-lock.sh writes
+    # to and the pool the check reads must be picked by the same precedence.
+    roots = {name: tmp_path / name.lower() for name in names}
+    expected = ns_flock.boot_flock_root({k: str(v) for k, v in roots.items()})
+    assert expected == roots[next(v for v in ROOT_VARS if v in roots)]
+    verdict = _probe(_wrappers(expected)["ns-boot-lock shared"][0],
+                     _env(tmp_path / "unused", roots=roots))
+    assert Path(verdict["False"]["token"]).parent == expected / "holders", verdict
     assert ns_flock.boot_flock_root({}) == Path("/tmp/ns-boot-flock")
-    verdict = _probe(_wrappers(root)["ns-boot-lock shared"][0], _env(root, alias=True))
-    assert verdict["False"]["mode"] == "shared", verdict
+
+
+def test_marker_mode_must_match_the_holder(tmp_path):
+    # An ancestor holds SHARED but the marker claims exclusive: refused, so no lane
+    # records a false exclusive admission in its result.json.
+    root = tmp_path / "boot-flock"
+    shared = _wrappers(root)["ns-boot-lock shared"][0]
+    verdict = _probe([*shared, "env", "NS_BOOT_ADMITTED=exclusive"], _env(root))
+    assert "ancestor-owned exclusive" in verdict["True"]["refused"], verdict
+    assert "ancestor-owned exclusive" in verdict["lane"]["refused"], verdict
+    assert "requires outer ns-boot-lock.sh admission" in verdict["False"]["refused"]
+
+
+def test_planted_pid1_holder_admits_nobody(tmp_path):
+    # launchd (pid 1) is every process's ancestor; a flocked holders/1 must not count.
+    root = tmp_path / "boot-flock"
+    root_fd = ns_flock.open_trusted_root(root, create=True, shared_sticky=True)
+    os.close(ns_flock.open_sub_dir(root_fd, "holders", create=True, shared_sticky=True))
+    os.close(root_fd)
+    planted = root / "holders" / "1"
+    planted.write_text("pid=1\nmode=exclusive\npurpose=planted\n")
+    fd = os.open(planted, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert _live_holder_names(root) == ["1"]
+        assert ns_flock.live_ancestor_holders(root) == []
+        assert ns_flock._ancestor_holder_mode(root) is None
+        verdict = _probe([], _env(root))
+        assert all("refused" in v for v in verdict.values()), verdict
+    finally:
+        os.close(fd)
 
 
 @pytest.mark.parametrize("admitted", ["shared", "exclusive", None])
