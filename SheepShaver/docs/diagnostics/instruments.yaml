@@ -13296,6 +13296,20 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_SCALAR_FP_NAN_ONLY"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_scalar_fp_nan_only_enabled"
+    purpose: "Dead-FPRF scalar FP NaN-only guard with hoisted per-block FPSCR[NI]==0 check (#36 Wave 2 GO #1, inspired by #286 retrospective and Ptolemy fp_owe): when FPRF is dead and FPSCR[NI]==0 is proven at block entry, replaces the 5-insn GPR-domain FMOV/UBFX/SUB/CMP/B.HI finish in emit_scalar_fp_finish_double and emit_scalar_fp_finish_single with 2-insn FCMP; B.VS cold_nan while preserving 64-bit PPC NaN payload precedence and FPSCR[NI]==1 subnormal flushing. Literal 0 rolls back to the full exponent-range check while keeping NS_JIT_SCALAR_FP_FAST. Latched at first compile."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT (!PPC_ENABLE_FPU_EXCEPTIONS builds, non-arena/DR blocks with dead-FPRF scalar FP ops)"
+    blind_to: "NS_JIT_SCALAR_FP=0, NS_JIT_SCALAR_FP_FAST=0, PPC_ENABLE_FPU_EXCEPTIONS=1 builds, canonical blocks, arena/DR blocks, and live-FPRF ops"
+    issue: "#36"
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "jit-test/run-scalar-fp-native.py"
   - name: "NS_JIT_SELF_LOOP_PERSIST"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_persist_enabled"
     purpose: "Tight single-block self-loop register persistence (#36 item 6): detects backward bdnz/bc/bdnzt/bdnzf loops targeting block_start_pc with <= 8 GPRs and <= pool FPRs+VRs, pre-loads live registers in a pre-header, hoists MSR/TLB (even for 1-mem-op loops) and FP/AltiVec unavailable-gate checks, keeps live CTR or a 64-iteration spcflags poll countdown in spare W28 when <= 7 GPRs are touched, and branches directly back to loop_top with a decimated spcflags poll (PPCR_SPCFLAGS_POLL_MASK) and cold exit/bailout flushes. Literal 0 rolls back to block-chaining self-loops."

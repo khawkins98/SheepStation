@@ -5097,6 +5097,22 @@ static bool jit_scalar_fp_fast_enabled(void)
 	return latched != 0;
 }
 
+/* Scalar FP dead-FPRF NaN-only guard (#36 Wave 2 GO #1; inspired by #286
+ * retrospective and Ptolemy dadanobel/ptolemy GPL-2.0 fp_owe reference):
+ * when FPSCR[NI]==0 is hoisted once per block and an op's FPRF is dead,
+ * replace the 5-insn GPR-domain FMOV/UBFX/SUB/CMP/B.HI finish with 2-insn
+ * FCMP; B.VS cold_nan.  Latched rollback switch: NS_JIT_SCALAR_FP_NAN_ONLY=0
+ * restores the full exponent-range check while keeping NS_JIT_SCALAR_FP_FAST. */
+static bool jit_scalar_fp_nan_only_enabled(void)
+{
+	static int latched = -1;
+	if (__builtin_expect(latched < 0, 0)) {
+		const char *env = getenv("NS_JIT_SCALAR_FP_NAN_ONLY");
+		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	}
+	return latched != 0;
+}
+
 static uint32_t s_fpr_is_exact_f32_mask = 0;
 
 static inline void jit_fpr_f32_mark(uint32_t frd)
@@ -5393,9 +5409,23 @@ __asm__(
 #undef NS_JIT_FP_SYM
 
 static bool s_dead_fprf = false;
+static bool s_fpscr_ni0_proven = false;
+
+struct FpNiColdState {
+	bool active;
+	uint32_t block_start_pc;
+	uint32_t word0;
+	uint8_t r24_state;
+	uint32_t *ni_tbnz;
+};
+static FpNiColdState s_fp_ni_cold = {};
+static inline size_t fp_ni_cold_pending_bytes(void)
+{
+	return s_fp_ni_cold.active ? 160u : 0u;
+}
 
 struct FpColdEntry {
-	uint32_t *special_br;   /* B.HI cold_special */
+	uint32_t *special_br;   /* B.HI cold_special (full) or B.VS cold_nan (nan_only) */
 	uint32_t *pre_slow_br;  /* optional B.NE slow_c (non-exact binary32 fused inputs) */
 	uint32_t *done_ptr;     /* hot continuation point */
 	uint32_t kind;          /* JitFpSlowKind */
@@ -5406,6 +5436,7 @@ struct FpColdEntry {
 	bool is_single;         /* single-precision finish (S0 -> D(hD)) */
 	bool dead_fprf;         /* skip FPRF update on +/-0.0 inline path */
 	bool write_hd_in_cold;  /* slow_c emits FMOV D(hD), D0 before B done */
+	bool nan_only;          /* GO #1: special_br is B.VS directly to slow_c */
 };
 static const int FP_COLD_MAX = 256;
 static const size_t FP_COLD_ENTRY_MAX_BYTES = 96u;
@@ -5417,12 +5448,16 @@ struct FpColdScope {
 		s_fp_cold_count = 0;
 		s_fp_cold_active = true;
 		s_dead_fprf = false;
+		s_fpscr_ni0_proven = false;
+		s_fp_ni_cold = {};
 		s_fpr_is_exact_f32_mask = 0;
 	}
 	~FpColdScope() {
 		s_fp_cold_count = 0;
 		s_fp_cold_active = false;
 		s_dead_fprf = false;
+		s_fpscr_ni0_proven = false;
+		s_fp_ni_cold = {};
 		s_fpr_is_exact_f32_mask = 0;
 	}
 };
@@ -5468,6 +5503,22 @@ static void emit_fp_cold_tails(void)
 		const int64_t ds = cold_special - e.special_br;
 		if (ds < -262144 || ds >= 262144)
 			abort();
+		if (e.nan_only) {
+			/* GO #1: dead_fprf && FPSCR[NI]==0 fast finish; only NaN (and optional
+			 * non-exact binary32 fused input) enters slow_c directly. */
+			*e.special_br = 0x54000006u | (((uint32_t)ds & 0x7FFFFu) << 5); /* B.VS cold_nan */
+			if (e.pre_slow_br) {
+				const int64_t dp = cold_special - e.pre_slow_br;
+				if (dp < -262144 || dp >= 262144)
+					abort();
+				*e.pre_slow_br = 0x54000001u | (((uint32_t)dp & 0x7FFFFu) << 5); /* B.NE cold_nan */
+			}
+			emit_scalar_fp_call_slow(e.kind, e.hA, e.hB, e.hC);
+			if (e.is_single || e.write_hd_in_cold)
+				emit_fmov_d(e.hD, 0);
+			emit_b_to(e.done_ptr);
+			continue;
+		}
 		*e.special_br = 0x54000008u | (((uint32_t)ds & 0x7FFFFu) << 5); /* B.HI cold_special */
 
 		if (!e.is_single) {
@@ -5522,6 +5573,34 @@ static void emit_scalar_fp_finish_double(int hD, int res, uint32_t kind, int hA,
 	const bool fast = jit_scalar_fp_fast_enabled();
 	const bool dead_fprf = fast && s_dead_fprf;
 	const bool use_ool = fast && s_fp_cold_active && s_fp_cold_count < FP_COLD_MAX;
+	const bool nan_only = dead_fprf && use_ool && s_fpscr_ni0_proven && jit_scalar_fp_nan_only_enabled();
+
+	if (nan_only) {
+		/* GO #1 (#36 / #286; Ptolemy dadanobel/ptolemy fp_owe reference):
+		 * FPRF is dead and FPSCR[NI]==0 was proven once at block entry, so
+		 * normal, +/-0.0, +/-Inf, and subnormal results already match PPC
+		 * IEEE-754 bit-for-bit.  Only NaN needs slow_c for 64-bit PPC payload
+		 * precedence; callers already called lazy_flush_cr0() (and s_live_ca). */
+		emit32(0x1E602000u | ((uint32_t)res << 16) | ((uint32_t)res << 5)); /* FCMP D(res), D(res) */
+		uint32_t *special = jit_code_ptr; emit32(0);                        /* B.VS cold_nan */
+		uint32_t *done_ptr = jit_code_ptr;
+		if (res != hD)
+			emit_fmov_d(hD, 0);
+		FpColdEntry &ce = s_fp_cold[s_fp_cold_count++];
+		ce.special_br = special;
+		ce.pre_slow_br = NULL;
+		ce.done_ptr = done_ptr;
+		ce.kind = kind;
+		ce.hD = hD;
+		ce.hA = hA;
+		ce.hB = hB;
+		ce.hC = hC;
+		ce.is_single = false;
+		ce.dead_fprf = true;
+		ce.write_hd_in_cold = (res == hD);
+		ce.nan_only = true;
+		return;
+	}
 
 	emit32(0x9E660000u | ((uint32_t)res << 5) | RTMP0); /* FMOV X0, D(res) */
 	emit32(0xD374F800u | (RTMP0 << 5) | RTMP1);         /* UBFX X1, X0, #52, #11 */
@@ -5552,6 +5631,7 @@ static void emit_scalar_fp_finish_double(int hD, int res, uint32_t kind, int hA,
 		ce.is_single = false;
 		ce.dead_fprf = dead_fprf;
 		ce.write_hd_in_cold = (res == hD);
+		ce.nan_only = false;
 		return;
 	}
 	uint32_t *done_norm = jit_code_ptr; emit32(0);     /* B done */
@@ -5588,6 +5668,33 @@ static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, 
 	const bool fast = jit_scalar_fp_fast_enabled();
 	const bool dead_fprf = fast && s_dead_fprf;
 	const bool use_ool = fast && s_fp_cold_active && s_fp_cold_count < FP_COLD_MAX;
+	const bool nan_only = dead_fprf && use_ool && s_fpscr_ni0_proven && jit_scalar_fp_nan_only_enabled();
+
+	if (nan_only) {
+		/* GO #1 (#36 / #286; Ptolemy dadanobel/ptolemy fp_owe reference):
+		 * FCMP S0,S0; B.VS cold_nan MUST run BEFORE FCVT D(hD),S0 so untouched
+		 * 64-bit source regs hA/hB/hC preserve full PPC NaN payload precedence
+		 * in slow_c even when hD aliases an input.  FPSCR[NI]==0 is hoisted
+		 * once per block, so binary32 subnormals/Inf/+/-0.0f widen directly. */
+		emit32(0x1E202000u);                                /* FCMP S0, S0 */
+		uint32_t *special = jit_code_ptr; emit32(0);        /* B.VS cold_nan */
+		emit32(0x1E22C000u | (0u << 5) | (uint32_t)hD);     /* FCVT D(hD), S0 */
+		uint32_t *done_ptr = jit_code_ptr;
+		FpColdEntry &ce = s_fp_cold[s_fp_cold_count++];
+		ce.special_br = special;
+		ce.pre_slow_br = pre_slow_branch;
+		ce.done_ptr = done_ptr;
+		ce.kind = kind;
+		ce.hD = hD;
+		ce.hA = hA;
+		ce.hB = hB;
+		ce.hC = hC;
+		ce.is_single = true;
+		ce.dead_fprf = true;
+		ce.write_hd_in_cold = true;
+		ce.nan_only = true;
+		return;
+	}
 
 	emit32(0x1E260000u | (0u << 5) | RTMP0);           /* FMOV W0, S0 */
 	emit32(0x53177800u | (RTMP0 << 5) | RTMP1);        /* UBFX W1, W0, #23, #8 */
@@ -5617,6 +5724,7 @@ static void emit_scalar_fp_finish_single(int hD, uint32_t kind, int hA, int hB, 
 		ce.is_single = true;
 		ce.dead_fprf = dead_fprf;
 		ce.write_hd_in_cold = true;
+		ce.nan_only = false;
 		return;
 	}
 
@@ -10806,9 +10914,15 @@ static inline bool vfp_cold_can_emit(size_t est_bytes) {
 #else
 		0u;
 #endif
+	const size_t fp_ni_pending =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		fp_ni_cold_pending_bytes();
+#else
+		0u;
+#endif
 	const size_t hot_span = s_vfp_cold_first_tbz
 		? (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) : 0u;
-	return (hot_span + xl_pending + s_vfp_cold_est_bytes + est_bytes + 512u) < 30720u;
+	return (hot_span + fp_ni_pending + xl_pending + s_vfp_cold_est_bytes + est_bytes + 512u) < 30720u;
 }
 
 static inline bool ppc_op_uses_vscr_nj(uint32_t op) {
@@ -15647,6 +15761,33 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
 	/* The bridge advanced regs->pc; do not store a new PC, do not chain. */
 	emit_bare_epilogue();
 }
+
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+/* GO #1: Cold bailout tail for blocks that hoisted an FPSCR[NI]==0 guard at
+ * entry.  If FPSCR[NI]==1 at runtime, execute word0 via the interpreter bridge
+ * before any body state mutates so subnormal flush-to-signed-zero stays exact. */
+static void emit_fp_ni_cold_tail(void)
+{
+	if (!s_fp_ni_cold.active || !s_fp_ni_cold.ni_tbnz)
+		return;
+	uint32_t *const cold_ni1 = jit_code_ptr;
+	const intptr_t diff = cold_ni1 - s_fp_ni_cold.ni_tbnz;
+	if (diff < -8192 || diff >= 8192)
+		abort();
+	*s_fp_ni_cold.ni_tbnz = 0x37100000u | (((uint32_t)diff & 0x3fffu) << 5) | 16u; /* TBNZ W16, #2, cold_ni1 */
+	const uint8_t saved_r24 = gs_r24_save();
+	const int saved_icount = jit_icount_pos;
+	const JitLiveCaState saved_live_ca = s_live_ca;
+	gs_r24_set(s_fp_ni_cold.r24_state);
+	jit_icount_pos = 1;     /* ppc_jit_interp_one executes word0 */
+	s_live_ca = JIT_CA_MEM; /* pre-body: no live host carry */
+	emit_inline_interp_call(s_fp_ni_cold.word0, s_fp_ni_cold.block_start_pc);
+	s_live_ca = saved_live_ca;
+	jit_icount_pos = saved_icount;
+	gs_r24_restore(saved_r24);
+	s_fp_ni_cold = {};
+}
+#endif
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 static int xl_get_icount_pos(void)
@@ -30333,6 +30474,98 @@ bool ppc_jit_aarch64_compile_body(
 
 	ra_fp_reset();
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	/* GO #1 (#36 / #286; Ptolemy fp_owe reference): Pre-scan once to check
+	 * whether this block contains any dead-FPRF scalar FP arithmetic/frsp op.
+	 * If so, hoist a single FPSCR[NI] (0x4u) check here (after chain_entry_start
+	 * and ra_reset, before sl_loop_top and any state mutation).  Safe for the
+	 * entire block because mtfs* always terminates blocks via interpreter bridge. */
+	{
+		const bool want_fp_ni_hoist =
+			jit_scalar_fp_nan_only_enabled() && jit_scalar_fp_fast_enabled() &&
+			jit_scalar_fp_enabled() &&
+			!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
+			!s_jit_skip_any_armed && s_max_insns <= 0 &&
+			!jit_chain_break_target(pc) &&
+			!jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
+			!jit_pointer_chase_armed &&
+			!(s_jit_compile_policy && s_jit_compile_policy->canonical) &&
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			!ns_dr_stack_transition_observe_enabled() &&
+#endif
+			true;
+		if (want_fp_ni_hoist) {
+			bool has_dead_fprf_arith = false;
+			uint32_t word0 = 0;
+			int last_arith_idx = -1;
+			uint32_t scan_pc = pc;
+			for (int s = 0; s < compile_insn_limit; ++s, scan_pc += 4u) {
+				if (s > 0 && jit_chain_break_target(scan_pc)) break;
+				if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u) break;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) &&
+				    s > 0 && (scan_pc & 0xfffff000u) != s_xl_fetch_page)
+					break;
+#endif
+				const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+				if (!sp) break;
+				const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+				                     ((uint32_t)sp[2] << 8) | sp[3];
+				if (sop == 0) break;
+				if (s == 0) {
+					word0 = sop;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (seq_span_pc_has_observer(scan_pc, sop)) break;
+#endif
+				}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				if (s > 0 && seq_span_pc_has_observer(scan_pc, sop)) {
+					last_arith_idx = -1;
+					continue;
+				}
+#endif
+				uint8_t killed = 0;
+				if (ppc_op_fprf_scan(sop, &killed)) {
+					if (killed == 0x3u) {
+						if (last_arith_idx >= 0 && (s - last_arith_idx) <= 16) {
+							has_dead_fprf_arith = true;
+							break;
+						}
+						last_arith_idx = s;
+					}
+				} else {
+					last_arith_idx = -1;
+					const uint32_t sopc = sop >> 26;
+					if (sopc == 17 || sopc == 18 || sopc == 3) break;
+					if (sopc == 19) {
+						const uint32_t sxo = (sop >> 1) & 0x3ffu;
+						if (sxo == 16 || sxo == 528) break;
+					}
+					if (sopc == 31) {
+						const uint32_t sxo = (sop >> 1) & 0x3ffu;
+						if (sxo == 4 || sxo == 146) break;
+					}
+					if (sopc == 63) {
+						const uint32_t sxo = (sop >> 1) & 0x3ffu;
+						if ((sop & 1u) || sxo == 38 || sxo == 64 || sxo == 70 ||
+						    sxo == 134 || sxo == 583 || sxo == 711)
+							break;
+					}
+				}
+			}
+			if (has_dead_fprf_arith && word0 != 0) {
+				a64_ldr_w_imm(16, RSTATE, PPCR_FPSCR);
+				s_fp_ni_cold.active = true;
+				s_fp_ni_cold.block_start_pc = pc;
+				s_fp_ni_cold.word0 = word0;
+				s_fp_ni_cold.r24_state = gs_r24_save();
+				s_fp_ni_cold.ni_tbnz = jit_code_ptr;
+				emit32(0); /* patched to TBNZ W16, #2, cold_ni1 */
+				s_fpscr_ni0_proven = true;
+			}
+		}
+	}
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (!arena_xl_hoist) {
 	s_xl_msr_hoisted = false;
@@ -30563,10 +30796,20 @@ bool ppc_jit_aarch64_compile_body(
 		// emit an explicit epilogue here (matching the page/chain-break splits
 		// below) so the split block publishes complete=true and executes natively
 		// into its continuation block instead of falling back to the interpreter.
+		const bool fp_ni_cold_tbz_near_limit =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
+		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 2048u >= 28672u);
+#else
+		    false;
+#endif
 		const bool xl_cold_tbz_near_limit =
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    (s_xl_cold_count > 0 &&
 		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		         fp_ni_cold_pending_bytes() +
+#endif
 		         xl_cold_pending_bytes() + 4096u >= 28672u);
 #else
 		    false;
@@ -30574,16 +30817,20 @@ bool ppc_jit_aarch64_compile_body(
 		const bool vfp_cold_tbz_near_limit =
 		    (s_vfp_cold_first_tbz != NULL &&
 		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		         fp_ni_cold_pending_bytes() +
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		         xl_cold_pending_bytes() +
 #endif
 		         vfp_cold_pending_bytes() + 2048u >= 28672u);
-		if (n_compiled > 0 && (xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
+		if (n_compiled > 0 && (fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
 		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()
 #endif
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		    + fp_ni_cold_pending_bytes()
 		    + fp_cold_pending_bytes()
 #endif
 		    + divw_cold_pending_bytes()
@@ -30946,19 +31193,30 @@ bool ppc_jit_aarch64_compile_body(
 			    + xl_cold_pending_bytes()
 #endif
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			    + fp_ni_cold_pending_bytes()
 			    + fp_cold_pending_bytes()
 #endif
 			    + divw_cold_pending_bytes()
 			    + vfp_cold_pending_bytes()
 			    + entry_poll_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 4096u >= 28672u) ||
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    (s_xl_cold_count > 0 &&
 			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			         fp_ni_cold_pending_bytes() +
+#endif
 			         xl_cold_pending_bytes() + 8192u >= 28672u) ||
 #endif
 			    (s_vfp_cold_first_tbz != NULL &&
 			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			         fp_ni_cold_pending_bytes() +
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			         xl_cold_pending_bytes() +
 #endif
@@ -31200,6 +31458,9 @@ bool ppc_jit_aarch64_compile_body(
 				complete = false;
 		}
 		hot_end_ptr = jit_code_ptr;
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		emit_fp_ni_cold_tail();
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
 #endif
@@ -32676,6 +32937,8 @@ ppc_jit_aarch64_compile_canonical(
 	s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 	s_dead_fprf = false;
+	s_fpscr_ni0_proven = false;
+	s_fp_ni_cold = {};
 #endif
 	s_fpr_is_exact_f32_mask = 0;
 	jit_prof_compile_vr_q_loads = 0;
