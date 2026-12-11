@@ -694,3 +694,21 @@ def test_navigator_finder_steps_read_foreground_qualified_snapshots(monkeypatch,
     assert events == [("close", "qualified-driver")] + [
         ("open", "qualified-driver", c, "Desktop" if i == 0 else components[i - 1])
         for i, c in enumerate(components)]
+
+
+def test_navigator_unauthenticated_finder_owner_scores_unmeasured(monkeypatch, tmp_path):
+    # #64 review: a qualified identity refusal during navigation is UNMEASURED, not FAIL.
+    monkeypatch.setattr(lane.nf, "finder_navigation_driver", lambda *_a, **_kw: "qualified-driver")
+    monkeypatch.setattr(lane.finder_mod, "close_to_desktop", lambda *_a, **_kw: None)
+
+    def refused(*_a, **_kw):
+        raise lane.nf.CensusUnmeasured("foreground snapshot identity unavailable")
+
+    monkeypatch.setattr(lane.finder_mod, "open_item", refused)
+    runner = SimpleNamespace(dump_dir=tmp_path, log_text=lambda: "")
+    with pytest.raises(lane.nf.ObservationUnavailable):
+        lane._launch_browser(runner, SimpleNamespace(), object(), tmp_path, "navigator", object())
+    # The lane's catch-all is what turns that exception into the verdict.
+    src = Path(lane.__file__).read_text()
+    unmeasured = src.split('"UNMEASURED" if isinstance(exc, (', 1)[1].split(")) else", 1)[0]
+    assert "nf.ObservationUnavailable" in unmeasured
