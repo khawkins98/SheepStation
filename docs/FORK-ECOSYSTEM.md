@@ -1,7 +1,7 @@
 # macemu Fork Ecosystem Survey
 
 _Last full survey: 2026-06-09. **Delta refreshes: 2026-08-11 and 2026-12-10** (the December
-findings are in [`planning/2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md)); see
+findings are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings)); see
 [Survey method & refresh](#survey-method--refresh). Covers the kanjitalk755/macemu and
 cebix/macemu networks for changes relevant to this macOS arm64 port._
 
@@ -225,8 +225,8 @@ portable work. The table is the quick answer; later sections give commit-level d
   atomic/locked source contracts" is not true on arm64. `Unix/sysdeps.h` has no `__aarch64__`
   `testandset`, so `spin_lock` compiles to nothing, and `atomic_or`/`atomic_and` on `InterruptFlags`
   are plain read-modify-writes. The same `ad80ac80` commit fixed exactly this in Cronocide's tree,
-  and e-z-g fixed it again (`2abc99f02e`). See
-  [register §1.1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#11-arm64-spin_lock-is-a-no-op-so-interruptflags-updates-are-not-atomic).
+  and e-z-g fixed it again (`2abc99f02e`). Fixed here by
+  [#51](https://github.com/khawkins98/SheepStation/pull/51).
 - **August delta:** the 56-file, 28k-line `35ca6d61` commit is not a Rage128 implementation; its
   synthetic host RAVE/OpenGL engine would bypass SheepStation's authentic NDRV/PM4 producer. Its JIT
   additions are behind SheepStation's native vector work, and its NQD path retains a documented

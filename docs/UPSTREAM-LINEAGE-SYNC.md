@@ -4,10 +4,9 @@
 **SheepStation base:** `07c6343a39` (`origin/main`)\
 **Comparison boundary:** 2026-08-11 (the previous sweep)
 
-> The 2026-12-10 sweep's ideas, evidence and credits are in
-> [`planning/2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md). This ledger keeps the tips,
-> verdicts and procedure. The August 2026 sections below are historical; all four August
-> trackers are closed.
+> The 2026-12-10 sweep's outcome, credits and remaining candidates are in the
+> [December 2026 findings](#december-2026-findings) below. This ledger keeps the tips, verdicts and
+> procedure. The August 2026 sections below are historical; all four August trackers are closed.
 
 This registry records:
 
@@ -94,7 +93,7 @@ granted a blanket conclusion for every newly added file or dependency. Re-check 
 
 **Cadence:** the four robxnano refs (dormant since late 2024) and uyjulian `core_cleanup` (dormant
 since 2025-09) may be checked every other sweep. `khawkins98/SheepStation` forks are recorded in the
-sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
+sweep's findings; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
 
 ### Fork-network delta since the August audit
 
@@ -103,15 +102,17 @@ sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
   2026-08-11 was compared with its parent, and a GitHub search for non-fork projects returned 112
   hits. New rows above: asvitkine, invariablyafk, LoetLuemmel, zenwheel, e-z-g, RandoOnSteam,
   ouro-macemu, billcavalieri and cat7. An independent red-team pass found that zenwheel had been
-  recorded as a mirror; other forks with only out-of-scope work are listed in the register.
+  recorded as a mirror. Other forks had only out-of-scope work (BasiliskII-only, Windows, other
+  hosts or packaging) and are not tracked.
 - **Three confirmed SheepStation bugs** came from this sweep: the arm64 no-op `spin_lock`, the Mach
   timer lost wake-up, and the ExtFS parameter-block overruns. A fourth, a styled-clipboard crash,
-  was withdrawn after review, because our code already guards it. Details and credits are in [register §1](planning/2026-12-10-MACEMU-FORK-IDEAS.md#1-correctness-bugs-sheepstation-still-has).
+  was withdrawn after review, because our code already guards it. Outcomes and credits are in the
+  [December 2026 findings](#december-2026-findings).
 - **Process gaps the sweep exposed**, now in the [refresh procedure](#refresh-procedure):
   - One of the three bug fixes existed only on an unmerged fork (e-z-g's `master`), and the timer fix
     first appeared on an invariablyafk topic branch. Two other P2 fixes (the slirp SYN template and
     the etherhelper deadlock) are still only on topic branches.
-  - The first draft of the register called the clipboard item VERIFIED after reading the call site
+  - The first draft of the findings called the clipboard item VERIFIED after reading the call site
     but not the guard five lines above it.
   - cat7's 9.2 work is a copied repository, not a GitHub fork.
   - The Cronocide row had recorded a headline commit rather than the branch tip.
@@ -147,9 +148,8 @@ sweep's register; the first, `Shaah/SheepStation` (2026-12-10), is a mirror.
 > `master`. asvitkine then opened [kanjitalk755 PR #332](https://github.com/kanjitalk755/macemu/pull/332)
 > based on that branch. The kanjitalk755 maintainer wrote "I don't think this PR will be merged"
 > (the PR is still open). 35 of the Sierra
-> Burkhart files in it have no GPL grant line, and 6 files have no header. The decision note and
-> the 14-scenario test inventory are in
-> [register §6](planning/2026-12-10-MACEMU-FORK-IDEAS.md#6-graphics-rage128-pm4--metal-route). The table below is the August assessment.
+> Burkhart files in it have no GPL grant line, and 6 files have no header. SheepStation does not
+> adopt it; see the [December 2026 findings](#december-2026-findings). The table below is the August assessment.
 
 PocketShaver is a major active fork that the June catalog and the initial August filter understated.
 Its original Metal acceleration work predates both lateral OpenGL ports: Sierra Burkhart's
@@ -241,22 +241,53 @@ primary licence texts, not legal advice.
 | Ref | Commits in window | Content finding | Verdict |
 |---|---:|---|---|
 | `cebix/master` | 10 (5 non-merge) | All five are the same changes as kanjitalk755 commits (`stfiwx`, ExtFS, K&R cleanup). | Covered under kanjitalk755. |
-| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Four pickup candidates; see the register. Minor items (`ZapPRAM` `vmdir`, slirp `-std=gnu99`) are classified there. |
+| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Three landed (see below); the timer port remains. Minor items (`ZapPRAM` `vmdir`, only reachable from the GTK editor; slirp `-std=gnu99`, already handled by our gnu89 probe) need no action. |
 | `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
 
-The ranked candidates (P1: two confirmed bugs, the arm64 lock and the ExtFS overruns, plus measure-first leads; the Mach timer bug is P2 because the default clamp clock bounds its sleep to 10 ms) are
-in [the register's at-a-glance table](planning/2026-12-10-MACEMU-FORK-IDEAS.md#at-a-glance). Per step 13 of the procedure,
-open one issue per accepted candidate.
+### December 2026 findings
 
-**Landed since this sweep (2026-12-11):**
+**Landed (2026-12-11).** Each PR's body and code comments record exact provenance: which parts are
+small GPL-2.0-or-later ports and which are independent reimplementations.
 
-- [#48](https://github.com/khawkins98/SheepStation/pull/48): a hardening roundup of seven small items (SDL3 init check, trackpad scroll, serial
-  parity, `rotl`/`rotr` undefined behaviour, `.mp3` type, prefs head unlink, resource-fork `open`
-  mode).
-- [#51](https://github.com/khawkins98/SheepStation/pull/51): the arm64 `InterruptFlags` atomics.
-- [#52](https://github.com/khawkins98/SheepStation/pull/52): ExtFS parameter-block safety and safe handling of host files over 2 GiB.
+- [#48](https://github.com/khawkins98/SheepStation/pull/48), a hardening roundup:
+  - SDL3 init check and renderer fallback (asvitkine, `052ed9c02f`);
+  - trackpad scroll accumulation (carbjo, PocketShaver `761d66fcb1`);
+  - serial parity in `c_cflag` (nerdistmonk, `f33c6a9b99`);
+  - masked `rotl`/`rotr` (Photosounder, `3d20150d57`);
+  - `.mp3` as `MPEG` (Mihai Parparita, `8a0941a1c7`);
+  - the `PrefsRemoveItem` head fix and the resource-fork `open` mode (asvitkine).
+- [#51](https://github.com/khawkins98/SheepStation/pull/51): the arm64 `InterruptFlags` atomics. The
+  `sysdeps.h` `testandset` is ported from e-z-g `2abc99f02e`. Cronocide `ad80ac80` fixed the same
+  class earlier.
+- [#52](https://github.com/khawkins98/SheepStation/pull/52): ExtFS parameter-block safety (asvitkine:
+  kanjitalk755 `9107beb254`, cebix `32b0e8757a`) and safe handling of host files over 2 GiB
+  (Photosounder `6ee810156b`, asvitkine `e6d6dd5187`, plus local read-only guarding).
 
-Credits and port/reimplementation provenance are in each PR.
+**Remaining candidates.** Each is unmeasured on a 9.2.2 guest unless stated. Open one issue per
+accepted candidate (step 13).
+
+- **Mach timer lost wake-up** (invariablyafk `c338b1edab`, asvitkine `92f6dd6a75`). Low impact:
+  the default clamp guest clock bounds the timer sleep to 10 ms. It is still worth porting for the
+  thread join on exit.
+- **slirp:**
+  - fill the TCP template on SYN (invariablyafk `143db2951b`, on a topic branch only);
+  - re-read host DNS after network changes (Snow `acb229d380`);
+  - decide the NAT policy for SheepSSL on LAN addresses and for guest access to host loopback (Snow
+    `85608d80e9`, `40068aa037`).
+- **OpenPIC:** a CTPR-masked edge interrupt is lost at IACK (QEMU `2c87618bcc`). Our model copies the
+  pre-fix QEMU on purpose, so measure the existing counters first, and record it as a known delta
+  from the pinned QEMU 11.0.2 oracle.
+- **Audio with no host device:** keep the guest audio clock running (carbjo `99b4523714`; DingusPPC
+  `57eb29e26c` as an oracle; Snow `7ef3ab81bf`).
+- **Sound input:** cat7's `.AppleSoundInput` (`macemu-cat7`, `usb-passthrough`).
+- **Rage128 fog:** the fog-enable bit is not read, so fogged draws render without fog. Scenario leads
+  come from the PocketShaver HLE line (Sierra Burkhart, Cronocide, RandoOnSteam). These are
+  behaviour references only.
+- **Not adopted:** kanjitalk755 PR #332 and the other HLE `gfxaccel` engines (synthetic capability,
+  and licence gaps).
+
+**Already present here:** `stfiwx`, the audio_sdl3 shutdown fix, the slirp `%256s` fix, the subfe/adde
+carry fix (rcarmo PR #1 is redundant) and the AltiVec aliasing fix.
 
 ## August 2026 delta (historical)
 
@@ -291,7 +322,7 @@ Credits and port/reimplementation provenance are in each PR.
 ## Related-project roundup
 
 This is the August 2026 roundup, kept as history. Its #681, #890 and #891 leads are closed; for
-current related-project leads, see the [December 2026 delta](#december-2026-delta) and the register.
+current related-project leads, see the [December 2026 findings](#december-2026-findings).
 
 | Priority | Project anchors | Why it matters and boundary |
 |---|---|---|
@@ -432,14 +463,14 @@ Then:
     licence grant, and headerless files. Record who wrote each idea (person and login, exact
     commit), and note when donor commits carry AI co-author trailers.
 13. Update verdicts, exact last-seen tips and the checked date even when the result is “no relevant
-    change.” Write the sweep's ideas, evidence and credits to a dated register in `docs/planning/`
-    (status header, retirement condition and credits table, as in
-    [`2026-12-10-MACEMU-FORK-IDEAS.md`](planning/2026-12-10-MACEMU-FORK-IDEAS.md)). Keep only tips,
-    verdicts and pointers here. Open one issue/quest per accepted candidate; never turn the periodic
+    change.” Record the sweep's outcome here as a dated "findings" section: what landed with exact
+    credits, the remaining candidates and the decisions. Keep longer working notes (scoring,
+    per-idea evidence, open questions) out of the published docs, in a working branch or the
+    tracking issue. Open one issue/quest per accepted candidate; never turn the periodic
     sweep into a bulk merge.
 
 **Splitting the sweep.** The work divides cleanly into six independent slices that can be reviewed
-in parallel, each writing one section of the register:
+in parallel, each writing one section of the sweep's working notes:
 
 1. vertical lineage (cebix, kanjitalk755 and its main contributors);
 2. other ARM64 JIT lines;
