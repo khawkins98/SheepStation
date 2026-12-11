@@ -366,6 +366,64 @@ def generated_driver_refresh_status(
     return source_hash, target_hash, True
 
 
+# Driver-currency states reported by generated_driver_state() (#70 stage 3).
+DRIVER_CURRENT = "current"
+DRIVER_STALE = "known-stale"
+DRIVER_UNKNOWN_GENERATED = "unknown-generated"
+DRIVER_UNMANAGED = "unmanaged"
+DRIVER_ABSENT = "absent"
+_PROVENANCE_MARKER = b"NewSheep clean-room ATA driver"
+
+
+@dataclass(frozen=True)
+class DriverState:
+    state: str
+    driver_sha256: str = ""
+    detail: str = ""
+
+
+def generated_driver_state(source: str | os.PathLike[str]) -> DriverState:
+    """Classify a disk's generated ATA driver without modifying the file.
+
+    Reads only the generated-layout prefix (blocks below apm.SYNTH_HFS_START), read-only.
+    WHY a separate classifier rather than reusing refresh_status's exceptions: doctor and the
+    e2e preflight must tell three refusals apart. A known pre-#526 identity cannot boot or mount
+    on the v02.28 product path (#70 measurement), so it is refused with the refresh command;
+    a driver with SheepStation provenance but an unlisted identity or layout is surfaced loudly
+    because nothing has measured it; an Apple or donor driver (or no APM at all) is not ours to
+    judge and stays silent. This does not establish that a CURRENT driver boots any particular
+    medium -- only that its bytes are the driver this checkout would write.
+    """
+    path = Path(source).expanduser()
+    if not path.is_file():
+        return DriverState(DRIVER_ABSENT, detail=f"cannot read media '{path}'")
+    try:
+        driver_hash, _target, needs_refresh = generated_driver_refresh_status(path)
+    except DriverNotManaged as exc:
+        message = str(exc)
+        if "unknown clean-room identity" in message:
+            return DriverState(DRIVER_UNKNOWN_GENERATED, message.rsplit(" ", 1)[-1], message)
+        try:
+            with path.open("rb") as fp:
+                prefix = fp.read(apm.SYNTH_HFS_START * BS)
+        except OSError as read_exc:
+            return DriverState(DRIVER_ABSENT, detail=str(read_exc))
+        if _PROVENANCE_MARKER in prefix:
+            return DriverState(DRIVER_UNKNOWN_GENERATED, detail=message)
+        return DriverState(DRIVER_UNMANAGED, detail=message)
+    except (MediaError, OSError) as exc:
+        return DriverState(DRIVER_ABSENT, detail=str(exc))
+    return DriverState(DRIVER_STALE if needs_refresh else DRIVER_CURRENT, driver_hash)
+
+
+def stale_driver_remedy(source: str | os.PathLike[str]) -> str:
+    """The copy-only recovery command for a known-stale generated driver."""
+    path = Path(source)
+    refreshed = path.with_name(f"{path.stem}-drv526{path.suffix}")
+    return (f"sheep media refresh-driver '{path}' -o '{refreshed}' (copy-only: the original "
+            f"is never opened writable), then point the asset or env override at the new file")
+
+
 def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
     """Create the staged media, using APFS copy-on-write when the host supports it."""
     if output.exists():

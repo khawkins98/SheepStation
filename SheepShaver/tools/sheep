@@ -131,6 +131,44 @@ def is_supported_asset(res) -> bool:
             and not getattr(spec, "optional", False))
 
 
+def asset_driver_checks(results) -> list:
+    """One line per resolved asset that carries a SheepStation-generated ATA driver (#70).
+
+    A known pre-#526 driver is a FAIL line: on the v02.28 product path such a disk never boots
+    (blinking `?`) and never mounts as an exchange disk, so the asset is unusable as-is. The line
+    keeps the asset's own scope, so a stale ADVANCED asset is printed as FAIL without turning the
+    doctor verdict NOT READY on hosts that have not migrated: only the lanes that boot that disk
+    are affected, and those refuse at their own preflight (sse2e/media_preflight.py). An unlisted
+    SheepStation-provenance driver is a WARN (never measured). Apple/donor drivers, non-APM media
+    and unresolved assets print nothing; this check judges only drivers this project wrote.
+    """
+    checks = []
+    for name, res in results.items():
+        if not res.found or res.path is None:
+            continue
+        state = media_mod.generated_driver_state(res.path)
+        scope = preflight_mod.SCOPE_BOOT if is_supported_asset(res) else SCOPE_ADVANCED
+        check_name = f"ata-driver:{name}"
+        if state.state == media_mod.DRIVER_CURRENT:
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.OK,
+                f"current generated driver {state.driver_sha256[:12]}", scope=scope))
+        elif state.state == media_mod.DRIVER_STALE:
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.FAIL,
+                f"{res.path} carries the stale pre-#526 generated driver "
+                f"{state.driver_sha256[:12]} (does not boot or mount on v02.28)",
+                media_mod.stale_driver_remedy(res.path), scope=scope))
+        elif state.state == media_mod.DRIVER_UNKNOWN_GENERATED:
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.WARN,
+                f"{res.path} carries an unlisted SheepStation-generated driver "
+                f"({state.driver_sha256[:12] or state.detail}); its behaviour is unmeasured",
+                "compare with `sheep media refresh-driver --if-needed`; see issue #70",
+                scope=scope))
+    return checks
+
+
 def missing_supported_media_note(results) -> str | None:
     """One line naming the supported assets that were not found, and the page that says which.
 
@@ -558,6 +596,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for ch in asset_checks:
         emit_check(ch)
     checks += asset_checks
+    driver_checks = asset_driver_checks(results)
+    for ch in driver_checks:
+        emit_check(ch)
+    checks += driver_checks
     media_note = missing_supported_media_note(results)
     if media_note:
         print(f"  -> {media_note}")

@@ -27,6 +27,7 @@ from . import (
     failure_bundle,
     finder as finder_mod,
     guards,
+    media_preflight,
     ocr,
     phase_profile,
     rpc,
@@ -37,7 +38,9 @@ from . import (
 
 
 DEFAULT_APPS = Path("/Users/Shared/macemu/e2e-apps.dsk")
-DEFAULT_BOOT_922 = Path("/Users/Shared/macemu/macos922-bench-ata.dsk")
+# #70 stage 3: the refreshed copy (assets.toml `disk-boot-922-bench`). The original
+# macos922-bench-ata.dsk carries the pre-#526 driver bdc8c141... and is refused below.
+DEFAULT_BOOT_922 = Path("/Users/Shared/macemu/macos922-bench-ata-drv526.dsk")
 ACTIVE_EMULATOR_CPU_PCT = 5.0
 MAX_LOAD_PER_LOGICAL_CPU = 1.0
 SUMMARY_METRICS = (
@@ -151,6 +154,8 @@ def build_workload_media(
     ).resolve()
     if not boot.is_file():
         raise RuntimeError(f"NewWorld 9.2.2 boot disk is absent: {boot}")
+    # The graft below copies the source's driver verbatim, so a stale one would reach the guest.
+    media_preflight.check_ata_driver(boot, role="NewWorld 9.2.2 boot disk source")
     tool = apm_tool if apm_tool is not None else session_mod.APM_TOOL
     work_cwd = cwd if cwd is not None else session_mod.SHEEPSHAVER.parent
     run = subprocess.run(

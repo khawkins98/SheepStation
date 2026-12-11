@@ -186,7 +186,7 @@ LAYERS = {
         "guest_clock guest_ie_homepage guest_software_update harness harness_boot hfs_extract host_pasteboard hfs_catalog hle_disk hle_span imagecmp "
         "input_consumer_evidence install_ownership install_patch_receipt install_stall jit_native_map "
         "launch_custody layout_fidelity library_manifest makefile_text memory_navigation_evidence "
-        "modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
+        "media_preflight modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
         "nvram_storage observe offline_guard persistence phase_attempt phase_profile ports "
         "process_census q1a_review_handshake qemu_key_client qemu_simpletrace_evidence "
         "qemu_ui qmp_frame_evidence repair rpc runner session sfx_capsule shutdown_wait "
@@ -209,6 +209,7 @@ EXCEPTIONS = {
     ("app_runner", "journey"),  # Runs the typed journey and consumes its result.
     ("__init__", "offline_guard"),  # Installs offline guard at package initialization.
     ("session", "harness_boot"),  # SlotRunner passes TEST_BOOT_ARG (#3741 clipboard default).
+    ("session", "media_preflight"),  # SlotRunner refuses a stale generated ATA driver (#70).
     ("classic_ui_visual", "finder_visual"),  # Uses _find_windows.
     ("classic_ui_visual", "qemu_ui"),  # Uses QmpError, decode_frame, read_frame_blob.
     ("driver", "ocr"),  # Uses read.
