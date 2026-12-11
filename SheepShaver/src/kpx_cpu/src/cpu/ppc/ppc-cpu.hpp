@@ -40,6 +40,7 @@
 #include "vec_unavailable_nk.h"
 
 struct ExcEntryPlan;
+struct SsPpcCpuSnapshot;
 #endif
 
 class powerpc_cpu
@@ -263,6 +264,13 @@ public:
 	// (depth == 1 means check_spcflags is running inside the outermost execute()).
 	// Trivial public getter only — no powerpc_registers change (no JIT offset impact).
 	int current_execute_depth() const { return execute_depth; }
+#ifdef SHEEPSHAVER
+	// Whole-machine VM snapshot capture/restore of architectural CPU registers.
+	// Capture requires execute_depth == 1 and no unwind flags; restore syncs
+	// architectural MSR/MMU shadows and flushes decode/JIT caches.
+	bool ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const;
+	bool ss_snapshot_restore_cpu(const SsPpcCpuSnapshot *in);
+#endif
 	// #2967 fixture hook (NS_TEST_JIT_FLUSH_WAKE only): run the real check_spcflags() as if at
 	// execute depth `depth`, so the offline fixture can drive the wake-bit clear rule.  No
 	// production caller; the depth is restored before returning.

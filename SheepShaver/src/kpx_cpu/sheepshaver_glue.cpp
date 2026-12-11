@@ -47,6 +47,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "macos_util.h"
 #include "machine_profile.h"
 #include "vm_sleep.h"
+#include "cpu_mmu_snapshot.h"
 #include "ns_sysinfo_prefix.h"
 #include "newworld_ram_capacity.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 */
@@ -24364,4 +24365,284 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
 	NS_ASSERT_CPU_THREAD();   /* #2985 residue (3): debug builds only */
 	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
 	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
+}
+
+/* ==========================================================================
+ *  Whole-machine VM snapshot capture/restore glue (CPU, exc_core, MMU, vm_shadow)
+ * ========================================================================== */
+
+static void ss_capture_exc_into(SsExcCoreSnapshot *out)
+{
+	out->entry_interrupt = g_exc_entry_table.interrupt_entry;
+	out->entry_syscall = g_exc_entry_table.syscall_entry;
+	out->entry_program = g_exc_entry_table.program_entry;
+	out->entry_external = g_exc_entry_table.external_entry;
+	out->entry_data_storage = g_exc_entry_table.data_storage_entry;
+	out->entry_instruction_storage = g_exc_entry_table.instruction_storage_entry;
+	out->entry_vector_unavailable = g_exc_entry_table.vector_unavailable_entry;
+	out->riser_stub_base = g_exc_riser_window.stub_base;
+	out->riser_stub_end = g_exc_riser_window.stub_end;
+	out->riser_reload_start = g_exc_riser_window.reload_start;
+	out->riser_reload_end = g_exc_riser_window.reload_end;
+	out->riser_armed = g_exc_riser_window.armed ? 1u : 0u;
+	out->deferred_ee_edge = g_exc_deferred_ee_edge ? 1u : 0u;
+	if (VirtClockReady(&g_virt_clock)) {
+		out->dec_pending = VirtClockDECPending(&g_virt_clock) ? 1u : 0u;
+		out->dec_armed = (uint8_t)(__atomic_load_n(&g_virt_clock.dec_arm_word,
+		                                           __ATOMIC_ACQUIRE) & 1u);
+	} else {
+		out->dec_pending = 0u;
+		out->dec_armed = 0u;
+	}
+	out->ext_pending = SheepExcExtPending() ? 1u : 0u;
+	out->host_irq_pending = SheepExcHostIrqPending() ? 1u : 0u;
+	out->interrupt_flags = __atomic_load_n(&InterruptFlags, __ATOMIC_ACQUIRE);
+	out->nw_kdp = g_nw_kdp;
+	out->nw_live_irp = g_nw_live_irp;
+}
+
+static void ss_restore_exc_from(const SsExcCoreSnapshot *in)
+{
+	g_exc_entry_table.interrupt_entry = in->entry_interrupt;
+	g_exc_entry_table.syscall_entry = in->entry_syscall;
+	g_exc_entry_table.program_entry = in->entry_program;
+	g_exc_entry_table.external_entry = in->entry_external;
+	g_exc_entry_table.data_storage_entry = in->entry_data_storage;
+	g_exc_entry_table.instruction_storage_entry = in->entry_instruction_storage;
+	g_exc_entry_table.vector_unavailable_entry = in->entry_vector_unavailable;
+	g_exc_riser_window.stub_base = in->riser_stub_base;
+	g_exc_riser_window.stub_end = in->riser_stub_end;
+	g_exc_riser_window.reload_start = in->riser_reload_start;
+	g_exc_riser_window.reload_end = in->riser_reload_end;
+	g_exc_riser_window.armed = in->riser_armed ? 1u : 0u;
+	g_exc_deferred_ee_edge = in->deferred_ee_edge ? 1u : 0u;
+	SheepExcExtSetPending(in->ext_pending ? 1 : 0);
+	exc_host_irq_input.deassert();
+	if (in->host_irq_pending)
+		(void)exc_host_irq_input.assert_edge();
+	__atomic_store_n(&InterruptFlags, in->interrupt_flags, __ATOMIC_RELEASE);
+	g_nw_kdp = in->nw_kdp;
+	g_nw_live_irp = in->nw_live_irp;
+}
+
+extern "C" int ss_ppc_cpu_execute_depth(void)
+{
+	return ppc_cpu ? ppc_cpu->current_execute_depth() : 0;
+}
+
+extern "C" uint32_t ss_ppc_cpu_current_pc(void)
+{
+	return ppc_cpu ? ppc_cpu->get_register(powerpc_registers::PC).i : 0u;
+}
+
+extern "C" bool ss_ppc_cpu_capture_struct(SsPpcCpuSnapshot *out)
+{
+	if (!ppc_cpu || !out)
+		return false;
+	/* Refuse capture inside an active HLE handler scope or nested execute(). */
+	if (ns_xlate_hle_scope != 0u)
+		return false;
+	if (!ppc_cpu->ss_snapshot_capture_cpu(out))
+		return false;
+
+	if (VirtClockReady(&g_virt_clock)) {
+		const uint64_t tb = VirtClockTB(&g_virt_clock);
+		out->tbl = (uint32_t)(tb & 0xffffffffu);
+		out->tbu = (uint32_t)(tb >> 32);
+		out->dec = VirtClockReadDEC(&g_virt_clock);
+	}
+	ss_capture_exc_into(&out->exc);
+
+	/* When vm_sleep_set(true) kicked SPCFLAG_CPU_TRIGGER_INTERRUPT solely to
+	 * park at check_spcflags() with no actual pending async interrupt or
+	 * deferred edge, strip that synthetic wake bit so restore begins cleanly. */
+	const bool any_async_pending =
+		out->exc.dec_pending != 0u ||
+		out->exc.ext_pending != 0u ||
+		out->exc.host_irq_pending != 0u ||
+		out->exc.deferred_ee_edge != 0u ||
+		out->exc.wp3_exact_msr_poll_pending != 0u ||
+		out->exc.interrupt_flags != 0u;
+	if (!any_async_pending && out->spcflags == SS_PPC_SPCFLAGS_TRIGGER_INTERRUPT)
+		out->spcflags = 0u;
+
+	return ss_snapshot_cpu_validate(out);
+}
+
+extern "C" bool ss_ppc_cpu_restore_struct(const SsPpcCpuSnapshot *in)
+{
+	if (!ppc_cpu || !in || !ss_snapshot_cpu_validate(in))
+		return false;
+	if (!ppc_cpu->ss_snapshot_restore_cpu(in))
+		return false;
+
+	if (VirtClockReady(&g_virt_clock)) {
+		VirtClockWriteTBU(&g_virt_clock, in->tbu);
+		VirtClockWriteTBL(&g_virt_clock, in->tbl);
+		/* Reset prior-write counter so restoring a negative DEC value never
+		 * fires a synthetic 0->1 write_edge; then restore exact arm/pending. */
+		g_virt_clock.mtspr_dec_writes = 0;
+		VirtClockWriteDEC(&g_virt_clock, in->dec);
+		if (!in->exc.dec_armed) {
+			const uint64_t arm = __atomic_load_n(&g_virt_clock.dec_arm_word,
+			                                     __ATOMIC_ACQUIRE);
+			__atomic_store_n(&g_virt_clock.dec_arm_word, arm & ~UINT64_C(1),
+			                 __ATOMIC_RELEASE);
+		}
+		if (in->exc.dec_pending)
+			__atomic_store_n(&g_virt_clock.dec_pending, 1u, __ATOMIC_RELEASE);
+		else
+			VirtClockClearDECPending(&g_virt_clock);
+	}
+	ss_restore_exc_from(&in->exc);
+
+	if (ns_xlate_armed)
+		ns_xlate_flush("snapshot-restore");
+	return true;
+}
+
+extern "C" bool ss_ppc_cpu_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsPpcCpuSnapshot snap;
+	if (!ss_ppc_cpu_capture_struct(&snap))
+		return false;
+	return ss_snapshot_cpu_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_ppc_cpu_load(const uint8_t *buf, size_t len)
+{
+	SsPpcCpuSnapshot snap;
+	if (!ss_snapshot_cpu_decode(buf, len, &snap))
+		return false;
+	return ss_ppc_cpu_restore_struct(&snap);
+}
+
+extern "C" bool ss_exc_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsExcCoreSnapshot snap;
+	memset(&snap, 0, sizeof(snap));
+	ss_capture_exc_into(&snap);
+	return ss_snapshot_exc_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_exc_load(const uint8_t *buf, size_t len)
+{
+	SsExcCoreSnapshot snap;
+	if (!ss_snapshot_exc_decode(buf, len, &snap))
+		return false;
+	ss_restore_exc_from(&snap);
+	if (VirtClockReady(&g_virt_clock)) {
+		if (!snap.dec_armed) {
+			const uint64_t arm = __atomic_load_n(&g_virt_clock.dec_arm_word,
+			                                     __ATOMIC_ACQUIRE);
+			__atomic_store_n(&g_virt_clock.dec_arm_word, arm & ~UINT64_C(1),
+			                 __ATOMIC_RELEASE);
+		}
+		if (snap.dec_pending)
+			__atomic_store_n(&g_virt_clock.dec_pending, 1u, __ATOMIC_RELEASE);
+		else
+			VirtClockClearDECPending(&g_virt_clock);
+	}
+	return true;
+}
+
+extern "C" bool ss_mmu_capture_struct(SsMmuSnapshot *out)
+{
+	if (!out)
+		return false;
+	paged_mmu_live_t *m = pml_live();
+	if (!m || !ss_snapshot_pml_capture(m, out))
+		return false;
+	out->paged_mmu_active = g_paged_mmu_active ? 1u : 0u;
+	out->xlate_requested = ns_xlate_requested ? 1u : 0u;
+	out->xlate_armed = ns_xlate_armed ? 1u : 0u;
+	return ss_snapshot_mmu_validate(out);
+}
+
+extern "C" bool ss_mmu_restore_struct(const SsMmuSnapshot *in)
+{
+	if (!in || !ss_snapshot_mmu_validate(in))
+		return false;
+	paged_mmu_live_t *m = pml_live();
+	if (!m || !ss_snapshot_pml_restore(m, in))
+		return false;
+	g_paged_mmu_active = (in->paged_mmu_active != 0u);
+	/* Flush all cached TLB/JIT-TLB/PA-index entries so post-restore accesses
+	 * cold-rebuild directly from the restored HTAB/BAT/SR/MSR state. */
+	if (ns_xlate_armed)
+		ns_xlate_flush("snapshot-restore");
+	if (ppc_cpu)
+		ppc_cpu->invalidate_cache();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	ppc_jit_aarch64_flush();
+#endif
+	return true;
+}
+
+extern "C" bool ss_mmu_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsMmuSnapshot snap;
+	if (!ss_mmu_capture_struct(&snap))
+		return false;
+	return ss_snapshot_mmu_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_mmu_load(const uint8_t *buf, size_t len)
+{
+	SsMmuSnapshot snap;
+	if (!ss_snapshot_mmu_decode(buf, len, &snap))
+		return false;
+	return ss_mmu_restore_struct(&snap);
+}
+
+extern "C" bool ss_vm_shadow_capture_struct(SsVmShadowSnapshot *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	out->active_flag = ns_m18_vm_shadow_active_flag ? 1u : 0u;
+	out->publication_generation = ns_m18_vm_shadow_publication_generation;
+	out->ea = ns_m18_vm_shadow_geometry.ea;
+	out->pa = ns_m18_vm_shadow_geometry.pa;
+	out->size = ns_m18_vm_shadow_geometry.size;
+	out->union_end = ns_m18_vm_shadow_geometry.union_end;
+	out->mode = ns_m18_vm_shadow_geometry.mode;
+	out->reserved = ns_m18_vm_shadow_geometry.reserved;
+	return ss_snapshot_vm_shadow_validate(out);
+}
+
+extern "C" bool ss_vm_shadow_restore_struct(const SsVmShadowSnapshot *in)
+{
+	if (!in || !ss_snapshot_vm_shadow_validate(in))
+		return false;
+	/* Never restore a raw host pointer: tail_host_base always resets to 0. */
+	NsVmShadowActiveGeometry g = {};
+	g.ea = in->ea;
+	g.pa = in->pa;
+	g.size = in->size;
+	g.union_end = in->union_end;
+	g.mode = in->mode;
+	g.reserved = in->reserved;
+	g.tail_host_base = 0u;
+	ns_m18_vm_shadow_geometry = g;
+	ns_m18_vm_shadow_publication_generation = in->publication_generation;
+	ns_m18_vm_shadow_active_flag = in->active_flag ? 1u : 0u;
+	ns_m18_vm_shadow_jit_flush_pending = 0u;
+	return true;
+}
+
+extern "C" bool ss_vm_shadow_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsVmShadowSnapshot snap;
+	if (!ss_vm_shadow_capture_struct(&snap))
+		return false;
+	return ss_snapshot_vm_shadow_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_vm_shadow_load(const uint8_t *buf, size_t len)
+{
+	SsVmShadowSnapshot snap;
+	if (!ss_snapshot_vm_shadow_decode(buf, len, &snap))
+		return false;
+	return ss_vm_shadow_restore_struct(&snap);
 }

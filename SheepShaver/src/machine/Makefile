@@ -101,6 +101,7 @@ TESTS += test_pk_device_tree test_pk_diagnostics
 TESTS += test_host_battery test_dev_pmu
 TESTS += test_vm_snapshot test_ram_cow_alias
 TESTS += test_newworld_device_save_restore
+TESTS += test_cpu_mmu_snapshot
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -274,6 +275,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_vm_snapshot
 	./test_ram_cow_alias
 	./test_newworld_device_save_restore
+	./test_cpu_mmu_snapshot
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -1392,3 +1394,8 @@ test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp ../include/vm_snapshot.h
 
 test_ram_cow_alias: test_ram_cow_alias.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_ram_cow_alias.cpp
+
+test_cpu_mmu_snapshot: test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp \
+                       ../include/cpu_mmu_snapshot.h ../include/paged_mmu.h ../include/paged_mmu_live.h \
+                       ../include/guest_tlb.h ../include/exc_core.h ../include/vm_shadow_map.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp

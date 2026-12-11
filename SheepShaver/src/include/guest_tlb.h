@@ -380,6 +380,15 @@ unsigned guest_tlb_pa_index_take_aliases(guest_tlb_pa_index_t *idx, uint32_t pa_
                                          uint32_t exclude_ea_page, uint32_t *out, unsigned cap,
                                          bool *out_overflow);
 
+/* Whole-machine VM snapshot contract: guest_tlb commits every PTE R/C update
+ * synchronously via atomic CAS before installing an entry and buffers zero
+ * deferred/dirty state.  Flushing on restore guarantees a clean cold rebuild
+ * from the restored guest HTAB/BAT/SR while preserving registered host
+ * apertures and advancing g_guest_tlb_fetch_epoch. */
+bool ss_snapshot_guest_tlb_has_deferred_state(const guest_tlb_t *tlb);
+void ss_snapshot_guest_tlb_post_restore_flush(guest_tlb_t *tlb,
+                                              guest_tlb_pa_index_t *pa_index);
+
 #ifdef __cplusplus
 }
 #endif

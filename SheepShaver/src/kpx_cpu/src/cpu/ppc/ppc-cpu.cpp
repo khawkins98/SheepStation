@@ -47,6 +47,7 @@
 #include "process_census_entry_diag.h"
 #include "machine_profile.h"   /* M3a Task 4: newworld gate in check_spcflags */
 #include "vm_sleep.h"
+#include "cpu_mmu_snapshot.h"
 #include "pseudo_kernel.h"     /* #2847 PK-0 block hook */
 #include "ns_chrp_transition_receipt.h"
 #include "ns_chrp_transition_observer.h"
@@ -44486,3 +44487,130 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end,
 	                              requested_start, requested_end, effect);
 #endif
 }
+
+#ifdef SHEEPSHAVER
+bool powerpc_cpu::ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	/* Refuse capture outside the depth-1 park safe point: nested execute()
+	 * frames (Execute68k/CallMacOS) carry live host C++ stack state that a
+	 * fresh process cannot resume. */
+	if (execute_depth != 1)
+		return false;
+	const uint32 raw_spc = regs().spcflags.get();
+	if ((raw_spc & (SPCFLAG_CPU_EXEC_RETURN | SPCFLAG_CPU_TERMINAL_UNWIND)) != 0)
+		return false;
+
+	const powerpc_registers &r = regs();
+	for (int i = 0; i < 32; ++i) {
+		out->gpr[i] = r.gpr[i];
+		out->gpr_hi[i] = r.gpr_hi[i];
+		out->fpr[i] = r.fpr[i].j;
+		out->vr[i][0] = r.vr[i].j[0];
+		out->vr[i][1] = r.vr[i].j[1];
+	}
+	out->fpscr = r.fpscr;
+	out->vscr = r.vscr.get();
+	out->vrsave = r.vrsave;
+	out->cr = r.cr.get();
+	out->lr = r.lr;
+	out->ctr = r.ctr;
+	out->xer = r.xer.get();
+	out->pc = r.pc;
+	out->msr = r.msr;
+	out->sdr1 = r.sdr1;
+	for (int i = 0; i < 16; ++i) {
+		out->sr[i] = r.sr[i];
+		out->high_bat[i] = r.high_bat[i];
+	}
+	for (int p = 0; p < 4; ++p) {
+		out->ibat[p][0] = r.bat[p * 2];
+		out->ibat[p][1] = r.bat[p * 2 + 1];
+		out->dbat[p][0] = r.bat[8 + p * 2];
+		out->dbat[p][1] = r.bat[8 + p * 2 + 1];
+	}
+	for (int i = 0; i < 4; ++i)
+		out->sprg[i] = r.sprg[i];
+	out->srr0 = r.srr0;
+	out->srr1 = r.srr1;
+	out->dsisr = r.dsisr;
+	out->dar = r.dar;
+	out->hid0 = r.hid0;
+	out->reserve_valid = r.reserve_valid ? 1u : 0u;
+	out->reserve_addr = r.reserve_addr;
+	out->execute_depth = (uint32_t)execute_depth;
+	out->spcflags = raw_spc & SS_PPC_SPCFLAGS_RESUMABLE_MASK;
+	out->exc.wp3_exact_msr_poll_pending = wp3_exact_msr_poll_pending ? 1u : 0u;
+	return true;
+}
+
+bool powerpc_cpu::ss_snapshot_restore_cpu(const SsPpcCpuSnapshot *in)
+{
+	if (!in || !ss_snapshot_cpu_validate(in))
+		return false;
+	/* Permit restore either before execute() starts (depth 0 in a fresh
+	 * process) or while parked at the depth-1 safe point; never mid-nested
+	 * C++ callback (depth > 1). */
+	if (execute_depth > 1)
+		return false;
+
+	powerpc_registers &r = regs();
+	for (int i = 0; i < 32; ++i) {
+		r.gpr[i] = in->gpr[i];
+		r.gpr_hi[i] = in->gpr_hi[i];
+		r.fpr[i].j = in->fpr[i];
+		r.vr[i].j[0] = in->vr[i][0];
+		r.vr[i].j[1] = in->vr[i][1];
+	}
+	r.fpscr = in->fpscr;
+	r.vscr.set(in->vscr);
+	r.vrsave = in->vrsave;
+	r.cr.set(in->cr);
+	r.lr = in->lr;
+	r.ctr = in->ctr;
+	r.xer.set(in->xer);
+	r.pc = in->pc;
+	r.sdr1 = in->sdr1;
+	for (int i = 0; i < 16; ++i) {
+		r.sr[i] = in->sr[i];
+		r.high_bat[i] = in->high_bat[i];
+	}
+	for (int p = 0; p < 4; ++p) {
+		r.bat[p * 2]      = in->ibat[p][0];
+		r.bat[p * 2 + 1]  = in->ibat[p][1];
+		r.bat[8 + p * 2]     = in->dbat[p][0];
+		r.bat[8 + p * 2 + 1] = in->dbat[p][1];
+	}
+	for (int i = 0; i < 4; ++i)
+		r.sprg[i] = in->sprg[i];
+	r.srr0 = in->srr0;
+	r.srr1 = in->srr1;
+	r.dsisr = in->dsisr;
+	r.dar = in->dar;
+	r.hid0 = in->hid0;
+	r.reserve_valid = in->reserve_valid ? 1u : 0u;
+	r.reserve_addr = in->reserve_addr;
+
+	/* Publish MSR and MMU register shadow coherently. */
+	set_msr_architectural(in->msr, "ss_snapshot_restore_cpu");
+	if (PagedMmuEnabled()) {
+		for (uint32_t i = 0; i < 16u; ++i)
+			pml_live_notify_sr(i, r.sr[i]);
+		for (uint32_t i = 0; i < 16u; ++i)
+			pml_live_notify_bat(528u + i, r.bat[i]);
+		pml_live_notify_sdr1(r.sdr1);
+	}
+
+	/* Discard pre-restore decoded/compiled code before restoring spcflags,
+	 * because invalidate_cache() sets SPCFLAG_JIT_EXEC_RETURN. */
+	invalidate_cache();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	ppc_jit_aarch64_flush();
+#endif
+	r.spcflags.init(in->spcflags & SS_PPC_SPCFLAGS_RESUMABLE_MASK);
+	wp3_exact_msr_poll_pending = (in->exc.wp3_exact_msr_poll_pending != 0u);
+	return true;
+}
+#endif
