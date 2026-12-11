@@ -439,7 +439,10 @@ filename in repo-root assets/. The lanes boot only a private clone, never this s
 # its generated ATA driver: the original macos922-bench-ata.dsk (sha256 d448bc3b...) carries the
 # pre-#526 driver bdc8c141..., which on the v02.28 product path boots to a blinking `?` (#70
 # measurement, 2026-12-11). That original is left untouched (other sessions still boot it) and
-# is no longer referenced; this entry names only the refreshed copy.
+# is no longer referenced; this entry names only the refreshed copy. Note: md5 is checked
+# only by `sheep doctor --deep` (402 MB > md5_max_bytes), and the stale original has the
+# same size, so in a plain doctor run the `ata-driver:disk-boot-922-bench` line is what
+# tells the two files apart.
 [assets.disk-boot-922-bench]
 role = "Stripped Mac OS 9.2.2 ATA boot disk for the NewWorld workload/audio e2e lanes (refreshed #526 driver)"
 filename = "macos922-bench-ata-drv526.dsk"

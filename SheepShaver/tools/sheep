@@ -135,13 +135,15 @@ def is_supported_asset(res) -> bool:
 def asset_driver_checks(results) -> list:
     """One line per resolved asset that carries a SheepStation-generated ATA driver (#70).
 
-    A stale driver is a FAIL line: on the v02.28 product path such a disk never boots
-    (blinking ?) and never mounts as an exchange disk, so the asset is unusable as-is. The line
-    keeps the asset's own scope, so a stale ADVANCED asset prints FAIL without turning the
-    doctor verdict NOT READY on hosts that have not migrated: only the lanes that boot that disk
-    are affected, and those are refused at launch (validate_manual_ata_override). An
-    unknown-generated driver is a WARN (never measured). Unmanaged drivers, non-APM media and
-    unresolved assets print nothing; this check judges only drivers this project wrote.
+    A stale driver makes the asset unusable as-is: on the v02.28 product path such a disk
+    never boots (blinking ?) and never mounts as an exchange disk. Its severity follows the
+    asset-tier convention of the wrong-file lines above: FAIL for a supported asset (it gates
+    boot), WARN for an advanced one, so a host that has not migrated is told without being
+    called NOT READY and without landing in the deferred "make e2e-setup fixes" block, which
+    fixes nothing here. The lanes that boot the disk are refused at launch anyway
+    (validate_manual_ata_override). An unknown-generated driver is a WARN (never measured).
+    Unmanaged drivers, non-APM media and unresolved assets print nothing; this check judges
+    only drivers this project wrote.
     """
     checks = []
     for name, res in results.items():
@@ -151,7 +153,8 @@ def asset_driver_checks(results) -> list:
             state, sha256 = media_mod.generated_driver_identity(res.path)
         except media_mod.MediaError:
             continue
-        scope = preflight_mod.SCOPE_BOOT if is_supported_asset(res) else SCOPE_ADVANCED
+        supported = is_supported_asset(res)
+        scope = preflight_mod.SCOPE_BOOT if supported else SCOPE_ADVANCED
         check_name = f"ata-driver:{name}"
         short = (sha256 or "")[:12]
         if state == "current":
@@ -159,8 +162,9 @@ def asset_driver_checks(results) -> list:
                 check_name, preflight_mod.OK, f"current generated driver {short}", scope=scope))
         elif state == "stale":
             checks.append(preflight_mod.Check(
-                check_name, preflight_mod.FAIL,
-                f"{res.path} carries a stale generated driver {short}; {_STALE_MEASURED}",
+                check_name, preflight_mod.FAIL if supported else preflight_mod.WARN,
+                ("" if supported else "optional, but STALE DRIVER: ")
+                + f"{res.path} carries a stale generated driver {short}; {_STALE_MEASURED}",
                 "refresh a copy (the original is left untouched), then point the asset or its "
                 f"env override at the copy: {stale_driver_recovery_command(Path(res.path))}",
                 scope=scope))
@@ -1683,8 +1687,8 @@ def stale_driver_message(role: str, path: Path) -> str:
                 "original (the copy keeps every file; later guest changes land only in it)")
     elif role == "manual-ata":
         why = measured
-        then = (f"then pass the copy as NS_M18_ATA_IMAGE (or set {ALLOW_STALE_ENV}=1 to "
-                "attach it anyway, deliberately)")
+        then = (f"then pass the copy as NS_M18_ATA_IMAGE (or, deliberately, export "
+                f"{ALLOW_STALE_ENV}=1 in the environment, not as --env, to attach it anyway)")
     else:
         why = f"an imported copy would carry it and be refused at launch; {measured}"
         then = "then import the copy"
@@ -1818,14 +1822,24 @@ def validate_manual_ata_override(
             driver_state, driver_sha256 = media_mod.generated_driver_identity(info.path)
         except media_mod.MediaError:
             driver_state, driver_sha256 = "unmanaged", None
+        # WHY exempt a snapshot restore: the guest resumes from saved RAM in which the ROM
+        # already loaded this disk's driver, so the on-disk copy is not what runs, and the
+        # app deliberately skips its launch-time driver migration on restore (main.rs
+        # `restoring_snapshot`) so the disk matches the snapshot. Refusing there would turn
+        # a restorable Mac into an unexplained spawn failure. The exemption is bounded to
+        # the stale refusal: it still warns, and a cold boot of the same disk still refuses.
+        restoring = bool(env_override(env_tokens, "NS_RESTORE_SNAPSHOT"))
         if driver_state == "stale":
-            if os.environ.get(ALLOW_STALE_ENV) != "1":
+            if os.environ.get(ALLOW_STALE_ENV) != "1" and not restoring:
                 raise StaleDriverRefusal("manual-ata", info.path)
             _emit_driver_warning(
                 "stale-ata-driver", "manual-ata", info.path,
                 f"{_ROLE_NOUN['manual-ata']} carries a stale SheepStation-generated ATA "
                 f"driver: {info.path}\n  {_STALE_MEASURED}.\n"
-                f"  Attached anyway because {ALLOW_STALE_ENV}=1. Refresh a copy (the original "
+                "  Attached anyway because "
+                + ("this launch restores a snapshot (its driver is already in the restored RAM)"
+                   if restoring else f"{ALLOW_STALE_ENV}=1")
+                + ". Refresh a copy (the original "
                 "is left untouched):\n"
                 f"    {stale_driver_recovery_command(info.path)}",
                 sha256=driver_sha256 or "",
@@ -2015,10 +2029,11 @@ def cmd_boot(args: argparse.Namespace) -> int:
         return 2
     try:
         validate_manual_ata_override(args.env, prof)
+    except StaleDriverRefusal as exc:
+        report_storage_refusal(exc)
+        return 2
     except ValueError as exc:
         print(f"sheep: unsafe ATA override: {exc}", file=sys.stderr)
-        if isinstance(exc, StaleDriverRefusal):
-            print(exc.marker(), file=sys.stderr)
         return 2
     media_info = None
     if media_path:

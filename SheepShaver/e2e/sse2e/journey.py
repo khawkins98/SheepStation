@@ -153,7 +153,14 @@ def build_workload_media(
         else Path(os.environ.get("NS_E2E_NEWWORLD_BOOT", str(DEFAULT_BOOT_922)))
     ).resolve()
     if not boot.is_file():
-        raise RuntimeError(f"NewWorld 9.2.2 boot disk is absent: {boot}")
+        hint = ""
+        legacy = boot.with_name("macos922-bench-ata.dsk")
+        if boot.name == DEFAULT_BOOT_922.name and legacy.is_file():
+            # #70 stage 3: a host with only the pre-migration file needs the copy-only refresh.
+            hint = (f" (asset disk-boot-922-bench; make it from the stale original with "
+                    f"`sheep media refresh-driver {legacy} -o {boot}`, or set "
+                    f"NS_E2E_NEWWORLD_BOOT)")
+        raise RuntimeError(f"NewWorld 9.2.2 boot disk is absent: {boot}{hint}")
     # The graft below copies the source's driver verbatim, so a stale one would reach the guest.
     media_preflight.check_ata_driver(boot, role="NewWorld 9.2.2 boot disk source")
     tool = apm_tool if apm_tool is not None else session_mod.APM_TOOL

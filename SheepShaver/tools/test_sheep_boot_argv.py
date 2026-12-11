@@ -815,6 +815,62 @@ class BootArgvCase(unittest.TestCase):
                     self.assertIn(sheep_cli.ALLOW_STALE_ENV, err.getvalue())
         self.assertEqual(disk.read_bytes(), payload)
 
+    def _stale_manual_env(self):
+        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        disk = self.root / "combined.dsk"
+        disk.write_bytes(payload)
+        environ = {k: v for k, v in os.environ.items() if k != sheep_cli.ALLOW_STALE_ENV}
+        return disk, payload, old_hash, environ
+
+    def test_manual_ata_snapshot_restore_warns_instead_of_refusing(self):
+        # #70 review B1: the app skips its launch migration on restore, and the driver
+        # already sits in the restored RAM, so a restore attaches with the tagged warning;
+        # a cold boot of the same disk is still refused.
+        from sheeplib import profiles as sheep_profiles
+        disk, payload, old_hash, environ = self._stale_manual_env()
+        native = sheep_profiles.resolve_profile("newworld-native-product-v0228")
+        known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                                  frozenset({old_hash}))
+        sheep_cli._WARNED.clear()
+        err = StringIO()
+        with known, redirect_stderr(err), mock.patch.dict(os.environ, environ, clear=True):
+            info = sheep_cli.validate_manual_ata_override(
+                [f"NS_M18_ATA_IMAGE={disk}", "NS_RESTORE_SNAPSHOT=/Macs/A.sheepvm/snapshots/s1"],
+                native)
+            self.assertTrue(info.ata_ready)
+            with self.assertRaises(sheep_cli.StaleDriverRefusal):
+                sheep_cli.validate_manual_ata_override([f"NS_M18_ATA_IMAGE={disk}"], native)
+            with self.assertRaises(sheep_cli.StaleDriverRefusal):  # an empty value is no restore
+                sheep_cli.validate_manual_ata_override(
+                    [f"NS_M18_ATA_IMAGE={disk}", "NS_RESTORE_SNAPSHOT="], native)
+        found = self.warnings(err.getvalue())
+        self.assertEqual([(w["code"], w["role"]) for w in found],
+                         [("stale-ata-driver", "manual-ata")])
+        self.assertIn("restores a snapshot", err.getvalue())
+        self.assertEqual(disk.read_bytes(), payload)
+
+    def test_cmd_boot_stale_manual_ata_exits_2_with_tagged_marker(self):
+        # #70 review polish 3: the refusal goes through report_storage_refusal, ending with
+        # the machine-readable line programs parse.
+        disk, payload, old_hash, environ = self._stale_manual_env()
+        err = StringIO()
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
+                               frozenset({old_hash})), \
+                mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sheep_cli, "preflight_boot") as check, \
+                redirect_stderr(err), redirect_stdout(StringIO()):
+            rc = sheep_cli.cmd_boot(Args(profile="newworld-native-product-v0228",
+                                         env=[f"NS_M18_ATA_IMAGE={disk}"]))
+        self.assertEqual(rc, 2)
+        check.assert_not_called()
+        lines = err.getvalue().strip().splitlines()
+        self.assertTrue(lines[0].startswith("sheep: unusable launch storage:"), lines)
+        self.assertNotIn("unsafe ATA override", err.getvalue())
+        self.assertTrue(lines[-1].startswith(sheep_cli.STALE_DRIVER_MARKER), lines)
+        facts = json.loads(lines[-1][len(sheep_cli.STALE_DRIVER_MARKER):])
+        self.assertEqual((facts["code"], facts["role"]), ("stale-ata-driver", "manual-ata"))
+        self.assertEqual(disk.read_bytes(), payload)
+
     def test_stale_exchange_disk_fails_preflight_before_launch(self):
         payload, old_hash = stale_driver_disk()
         system = self.root / "system.dsk"

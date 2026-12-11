@@ -19,6 +19,7 @@ Bounds, deliberately narrow:
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -47,7 +48,8 @@ def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> str | None
                    f"{(sha256 or '')[:12]}, which does not boot or mount on the v02.28 "
                    f"product path (#70). Refresh a copy (the original is never opened "
                    f"writable) and point the asset or env override at it: "
-                   f"sheep media refresh-driver '{path}' -o '{copy}'")
+                   f"sheep media refresh-driver {shlex.quote(str(path))} "
+                   f"-o {shlex.quote(str(copy))}")
         if os.environ.get(ALLOW_ENV) == "1":
             print(f"[E2E-MEDIA-DRIVER] STALE-ALLOWED by {ALLOW_ENV}=1: {message}",
                   file=sys.stderr)

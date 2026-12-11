@@ -53,7 +53,7 @@ def test_stale_driver_is_refused_with_copy_only_remedy(stale_disk):
     with pytest.raises(media_preflight.StaleDriverMedia) as caught:
         media_preflight.check_ata_driver(stale_disk)
     assert "pre-#526" in str(caught.value)
-    assert f"-o '{stale_disk.with_name('bench-refreshed.dsk')}'" in str(caught.value)
+    assert f"-o {stale_disk.with_name('bench-refreshed.dsk')}" in str(caught.value)
     assert stale_disk.read_bytes() == before
 
 
@@ -89,3 +89,25 @@ def test_workload_media_build_refuses_before_grafting(stale_disk, tmp_path, monk
 
 def test_default_workload_boot_disk_is_the_refreshed_copy():
     assert journey.DEFAULT_BOOT_922.name == "macos922-bench-ata-drv526.dsk"
+
+
+def test_stale_remedy_shell_quotes_spaced_paths(tmp_path, monkeypatch):
+    spaced = tmp_path / "My Disks" / "bench disk.dsk"
+    spaced.parent.mkdir()
+    monkeypatch.setattr(media, "REFRESHABLE_DRIVER_SHA256", frozenset({_historical_disk(spaced)}))
+    monkeypatch.delenv(media_preflight.ALLOW_ENV, raising=False)
+    with pytest.raises(media_preflight.StaleDriverMedia) as caught:
+        media_preflight.check_ata_driver(spaced)
+    expected = f"refresh-driver '{spaced}' -o '{spaced.with_name('bench disk-refreshed.dsk')}'"
+    assert expected in str(caught.value)
+
+
+def test_absent_default_disk_names_the_refresh_when_the_old_file_exists(tmp_path):
+    target = tmp_path / journey.DEFAULT_BOOT_922.name
+    (tmp_path / "macos922-bench-ata.dsk").write_bytes(b"old")
+    with pytest.raises(RuntimeError) as caught:
+        journey.build_workload_media(tmp_path / "out.dsk", tmp_path / "apps.dsk",
+                                     boot_disk=target, apm_tool=Path("/bin/false"))
+    message = str(caught.value)
+    assert "disk-boot-922-bench" in message
+    assert f"refresh-driver {tmp_path / 'macos922-bench-ata.dsk'} -o {target}" in message
