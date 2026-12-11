@@ -66,7 +66,8 @@ and future Finder-info precedence and write-failure policy remain open in
 ### ExtFS parameter blocks and large host files
 
 Run `cd SheepShaver/tools && python3 -m unittest -v test_extfs_pb_safety` on macOS with an
-APFS temporary directory; the tool suite also runs it. It cuts the shipped File Manager
+APFS temporary directory. `make -C SheepShaver test-tools-ci` includes it, but it skips as
+UNMEASURED off macOS, including on the Linux CI runner, so only a macOS run measures it. It cuts the shipped File Manager
 handlers out of `shared/extfs.cpp`, links the real macOS Finder-info backend, and runs them
 against a flat byte array standing in for guest memory, with canary bytes after short
 parameter blocks. It checks that `PBHSetFInfo` leaves the host's extended Finder info alone,
