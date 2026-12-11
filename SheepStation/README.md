@@ -312,7 +312,7 @@ no Apple ROM bytes are included in the app or repository.
   `vms.json` by hand. If `vms.json` is damaged, SheepStation refuses writes rather than showing an
   empty library, keeps your Macs on disk, and offers **Try Again** and **Show Library in Finder**
   until you repair or move it aside.
-- **Library and Console lifecycle:** **Mac List** (inspired by Connectix Virtual PC 6; 560 × 440
+- **Library and Console lifecycle:** **Mac List** (inspired by Connectix Virtual PC 6; 1000 × 720
   pt, min 520 × 320) lists Macs on the left beside **New Mac**, **Mac Settings**, and **Start Up**
   (replaced by **Open Mac** while running; **Shut Down** and **Force Stop** stay in **Actions**;
   install guidance shows here only while unfinished or needing recovery). It stays open while

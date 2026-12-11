@@ -106,3 +106,32 @@ def test_combined_optical_icon_box_excludes_column1_fixed_disk_icons(tmp_path):
             _FakeVnc(empty_img), ejected, empty, mounted, _FakeProc(),
             timeout=5.0, box=installer.COMBINED_OPTICAL_ICON_BOX,
         )
+
+
+def test_packaged_rpc_socket_requires_exactly_one_listener():
+    # #29: the packaged console attaches only to the one RPC endpoint this run announced.
+    line = "[RPC] C2.0 server listening at /tmp/ss-rpc/slot0.sock"
+    assert installer.packaged_rpc_socket(f"boot\n{line}\n[SYSV] osVersion=0x0922\n") == \
+        installer.Path("/tmp/ss-rpc/slot0.sock")
+    assert installer.packaged_rpc_socket("boot\n[SYSV] osVersion=0x0922\n") is None
+    assert installer.packaged_rpc_socket(f"{line}\n{line.replace('slot0', 'slot1')}\n") is None
+
+
+def test_packaged_launch_names_console_owner_only_when_asked(tmp_path):
+    binary = tmp_path / "SheepStation"
+    emulator = tmp_path / "SheepShaver"
+    binary.write_text("")
+    emulator.write_text("")
+    seen = []
+
+    def launcher(cmd, **_kwargs):
+        seen.append(cmd)
+        return object()
+
+    adapter = siliconsheep.PackagedAcceptance(binary, tmp_path / "VMs", emulator=emulator)
+    adapter.launch("vm", {"A": "1"}, launcher=launcher)
+    assert "--console-owner-pid" not in seen[-1]
+    adapter.console_owner_pid = 4242
+    adapter.launch("vm", {"A": "1"}, launcher=launcher)
+    assert seen[-1][-2:] == ["--console-owner-pid", "4242"]
+    assert seen[-1][seen[-1].index("--env") + 1] == "A=1"

@@ -53,6 +53,11 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 
 
 class PackagedAcceptance:
+    # #29: when set (to the harness's own PID), `launch` asks a ui-test app to make this process
+    # the engine's console owner, so RPC input and SHM frames are authorised for the harness.
+    # Opt-in because non-ui-test builds refuse the flag.
+    console_owner_pid: int | None = None
+
     def __init__(self, binary: Path, library: Path, *, emulator: Path):
         self.binary = binary.resolve()
         self.library = library.resolve()
@@ -206,6 +211,8 @@ class PackagedAcceptance:
         args: list[str] = ["--id", vm_id]
         for key, value in sorted(overlays.items()):
             args.extend(["--env", f"{key}={value}"])
+        if self.console_owner_pid is not None:
+            args.extend(["--console-owner-pid", str(self.console_owner_pid)])
         return (launcher or subprocess.Popen)(
             self.command("launch", *args), env=self.environment(),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

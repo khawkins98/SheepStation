@@ -111,6 +111,9 @@ extern void VideoNativeDMEndIRQDelivered(int source, int depth, uint32 restart,
 // Host-only confirmation ticket/status. Guest calls run later at the task-time seam.
 extern void VideoDisplayResizeCommand(int action, uint32 sequence, int width, int height,
                                      char *reply, size_t capacity);
+// True while the current display resize is a manual pick ("Choose another size"), whose guest
+// mode must fit inside the existing host window rather than resize it (#29 golden).
+extern bool VideoDisplayResizeKeepsHostWindow(void);
 
 // Synchronous provenance for the default-off ATI GetNextResolution iterator.
 // The PPC observer samples this only while _Status is executing, so a retained

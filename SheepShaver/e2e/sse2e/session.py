@@ -114,6 +114,23 @@ def _has_powerdown_ack(text: str) -> bool:
     return POWERDOWN_ACK_MARKER in text or PMU_POWERDOWN_ACK_MARKER in text
 
 
+# The engine tags power receipts with the machine's power controller: Cuda on desktop
+# NewWorld Macs, PMU on the PowerBook profile (#37), which the app picks by default on a
+# battery-powered host. Runners count either; neither tag proves anything the other does not.
+POWERDOWN_ACK_MARKERS = (POWERDOWN_ACK_MARKER, PMU_POWERDOWN_ACK_MARKER)
+RESET_ACK_MARKERS = (RESET_ACK_MARKER, PMU_RESET_ACK_MARKER)
+
+
+def powerdown_ack_count(text: str) -> int:
+    """Authentic guest POWERDOWN receipts in ``text``, Cuda or PMU."""
+    return sum(text.count(marker) for marker in POWERDOWN_ACK_MARKERS)
+
+
+def reset_ack_count(text: str) -> int:
+    """Authentic guest RESET receipts in ``text``, Cuda or PMU."""
+    return sum(text.count(marker) for marker in RESET_ACK_MARKERS)
+
+
 def install_shim_module(module_name: str, target: object, names: frozenset[str] | set[str]) -> None:
     """Forward attribute writes on a backwards-compatible runner shim to ``target``.
 
