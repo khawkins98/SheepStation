@@ -687,6 +687,18 @@ test-jit-invalidation-profile:
 	c++ -std=c++17 -Wall -Wextra -I src/include -o "$$profile_test" \
 		src/jit_invalidation_profile_test.cpp && "$$profile_test"
 
+# InterruptFlags RMW helpers (src/Unix/interrupt_flag_atomics.h): threads own
+# disjoint bits and or/and them; a lost or revived bit is a lost interrupt.
+# -O2 and out-of-line calls match how main_unix.cpp's wrappers are built.
+# A separate prerequisite line keeps the long test-jit list untouched.
+.PHONY: test-interrupt-flag-atomics
+test-jit: test-interrupt-flag-atomics
+test-interrupt-flag-atomics:
+	@ifa_test="$$(mktemp -t ss-interrupt-flag-atomics.XXXXXX)"; \
+	trap 'rm -f "$$ifa_test"' EXIT; \
+	c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I src -o "$$ifa_test" \
+		src/interrupt_flag_atomics_test.cpp && "$$ifa_test"
+
 test-phase-ledger-state:
 	@phase_test="$$(mktemp -t ss-phase-ledger-state.XXXXXX)"; \
 	trap 'rm -f "$$phase_test"' EXIT; \

@@ -136,6 +136,7 @@
 #include "ns_tick_health.h"    /* #1151: is the HOST 60Hz tick actually on time? */
 #include "ns_arena_work.h"     /* #1166: guest-work counter live in the ARENA lane */
 #include "phase_ledger_state.h"
+#include "interrupt_flag_atomics.h"   /* atomic_add/and/or bodies (InterruptFlags) */
 #include "cpu_emulation.h"
 #include "emul_op.h"
 #include "xlowmem.h"
@@ -699,41 +700,23 @@ uintptr SignalStackBase(void)
 
 
 /*
- *  Atomic operations
+ *  Atomic operations (bodies in interrupt_flag_atomics.h, host-tested by
+ *  src/interrupt_flag_atomics_test.cpp)
  */
-
-#if HAVE_SPINLOCKS
-static spinlock_t atomic_ops_lock = SPIN_LOCK_UNLOCKED;
-#else
-#define spin_lock(LOCK)
-#define spin_unlock(LOCK)
-#endif
 
 int atomic_add(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var += v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_add_int(var, v);
 }
 
 int atomic_and(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var &= v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_and_int(var, v);
 }
 
 int atomic_or(int *var, int v)
 {
-	spin_lock(&atomic_ops_lock);
-	int ret = *var;
-	*var |= v;
-	spin_unlock(&atomic_ops_lock);
-	return ret;
+	return ns_atomic_fetch_or_int(var, v);
 }
 #endif
 
