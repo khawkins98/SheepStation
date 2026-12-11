@@ -1,44 +1,48 @@
 #!/usr/bin/env python3
 """Guest-generated code through the AArch64 JIT: asset-free, no boot.
 
-Design: the bizarro-guests idea-4 audit ("JIT sandwich", idea4-jit-sandwich.md, planning
-material not on main).  A PowerPC "generator" loop writes `li r3,k ; blr` into a buffer B,
-runs a variant's flush sequence, calls B and stores r3 in out[k].  The program runs through powerpc_cpu::execute() with the JIT active
-(private NS_TEST_JIT_GUEST_CODEGEN fixture in sheepshaver_glue.cpp), so the dispatcher, the
-interpreter bridge that runs icbi/isync, and execute_icbi's cache_range coalescing are all the
-code under test.  The generic NS_TEST_HEX + NS_TEST_JIT loop would hand every icbi block to the
-interpreter and prove nothing about the JIT.
+A PowerPC "generator" loop writes `li r3,k ; blr` into a buffer B, runs a variant's flush
+sequence, calls B and stores r3 in out[k].  The program runs through powerpc_cpu::execute() with
+the JIT active (private NS_TEST_JIT_GUEST_CODEGEN fixture in sheepshaver_glue.cpp), so the
+dispatcher, the interpreter bridge that runs icbi/isync, and execute_icbi's cache_range
+coalescing are all the code under test.  The generic NS_TEST_HEX + NS_TEST_JIT loop would hand
+every icbi block to the interpreter and prove nothing about the JIT.
 
 Every program first calls B once with `li r3,0` (prewarm), so a stale translation is visible as
 0 rather than as a first compile of new bytes.
 
 In-band witnesses in every run (a failure here is FATAL-HARNESS, never a pass):
+  - buffer: B1 (and B2 in d) must hold a native JIT block after the program
+    (ppc_jit_aarch64_has_block).  Without this a stale value could equally come from the
+    interpreter's decode cache, which also keeps stale blocks when no icbi arrives;
   - survivor: the fixture compiles a far-away block S, rewrites it from the host with no
     invalidation, clears the interpreter decode cache after the program, and re-runs S.  The
-    old value can then come only from the JIT's cache.  It must read stale unless the variant
-    is expected to flush the whole JIT (h), where it must read fresh;
-  - native blocks after the program > 0 and compile attempts >= the number of fresh B values
-    (B really is compiled, not interpreted);
+    old value can then come only from the JIT's cache, which shows the JIT is live (for S).  It
+    must read stale, and S must still be cached, unless the variant is expected to flush the
+    whole JIT (h), where it must read fresh and be uncached;
+  - compile attempts >= the number of fresh B values (each new value was compiled);
   - the program returns to the sentinel.
 
 Each variant runs in two arms: `default` (production defaults: content reuse on) and `ledger`
 (NS_JIT_PHASE_LEDGER=1, which refuses content reuse) so the phase ledger's blocks_invalidated
 and chains_reverted are printed for the program alone.
 
-Variants (audit letters): a full dcbst/sync/icbi/isync; b icbi+sync, no isync; c no icbi;
-d two buffers on different pages, icbi both, no isync; e identical bytes rewritten (content
-reuse); f B reached by a direct `bl` (chain patch/revert); g one contiguous icbi run just over
-1 MiB then isync, XLATE NOT armed; h 10,000 rewrites in a 1 MiB code cache.
+Variants: a full dcbst/sync/icbi/isync; b icbi+sync, no isync; c no icbi; d two buffers on
+different pages, icbi both, no isync; e identical bytes rewritten (content reuse); f B reached
+by a direct `bl` (chain patch/revert); g one contiguous icbi run just over 1 MiB then isync,
+XLATE NOT armed; h 10,000 rewrites in a 1 MiB code cache.
 
 Oracle: variants a, d (B1), e, f, g, h ask for architecturally defined results.  b, c and d's
-second buffer are CHARACTERISATION of today's emulator, NOT real-hardware behaviour: a real G4
-usually tolerates a missing isync, and without icbi its small L1 would usually drop old code.
-Their expectations below were pre-registered from reading execute_icbi before the first run.
+second buffer are CHARACTERISATION of today's emulator, not a statement about hardware: without
+icbi the result is architecturally undefined (real hardware may run either the old or the new
+code), and without isync the prefetched-instruction window is likewise not guaranteed; that a
+real G4 usually tolerates a missing isync is SUSPECTED, not sourced.  These expectations pin
+the emulator's choice, and were pre-registered from reading execute_icbi before the first run.
 
-What this does NOT establish: anything under XLATE, including the audit's variant (g) proper
-(the >1 MiB icbi full-flush fail-safe in ns_xlate_icbi_cross_alias): this harness has no page
-table, and arming XLATE in it FAIL-STOPs the first guest store, so that path is UNMEASURED here.
-Nor host FlushCodeCache, any real guest JIT such as Virtual PC, multi-thread effects, or speed.
+What this does NOT establish: anything under XLATE, including the >1 MiB icbi full-flush
+fail-safe in ns_xlate_icbi_cross_alias: this harness has no page table, and arming XLATE in it
+FAIL-STOPs the first guest store, so that path is UNMEASURED here.  Nor host FlushCodeCache,
+any real guest JIT, multi-thread effects, or speed.
 """
 import argparse, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -74,8 +78,8 @@ BLR = 0x4E800020
 RAM = 0                      # this fixture maps guest RAM at 0 (sheepshaver_glue.cpp test_base)
 CODE = RAM + 0x4000          # where NS_TEST_HEX words land
 OUT = RAM + 0x100000         # NS_TEST_GUEST_CODEGEN_OUT_OFF in the fixture
-B1 = RAM + 0x300000          # generated-code buffer (the audit's RAM base + 0x300000)
-B2 = RAM + 0x302000          # second buffer, a different page and never contiguous with B1
+B1 = RAM + 0x300000          # generated-code buffer (NS_TEST_GUEST_CODEGEN_B1_OFF)
+B2 = RAM + 0x302000          # (NS_TEST_GUEST_CODEGEN_B2_OFF) second buffer, a different page and never contiguous with B1
 B2_TAG = 0x1000              # B2 returns k | 0x1000 so its values cannot be confused with B1's
 BIG_LINES = 0x8001           # (g) 0x8001 * 32 bytes = 1 MiB + 32: just over the 1 MiB fail-safe
 
@@ -144,7 +148,7 @@ def program(v, n):
 #  - So (b): at k=1 the range is only pending when B1 is called -> the prewarm translation runs
 #    (0).  At every later k the next `icbi B1` is NOT contiguous with the pending [B1,B1+32)
 #    (it starts at B1, not B1+32), so it commits that range after this iteration's store and B1
-#    is fresh.  The audit's "out[k] == k-1 for every k" does not follow from the code.
+#    is fresh.  So "out[k] == k-1 for every k" does not follow from the code.
 #  - (c): nothing ever invalidates B1, so its prewarm translation runs for every k.
 #  - (d): `icbi B1` commits the B2 range left pending by the previous iteration, `icbi B2`
 #    commits B1's.  B1 is always fresh; B2 is stale (0x1000) only at k=1.
@@ -166,6 +170,12 @@ EXPECT = {
     # the survivor is recompiled fresh after the reset.
     'h': (10000, {'NS_JIT_CACHE_KB': '1024'}, fresh, None, 'fresh', False),
 }
+
+# Checked before any temp dir exists.  A SKIP is UNMEASURED, not a pass (the fixture and the
+# AArch64 JIT exist only on arm64).
+if os.uname().machine not in ('arm64', 'aarch64'):
+    print('JIT-GUEST-CODEGEN SKIP UNMEASURED: requires an arm64 host (AArch64 JIT)')
+    sys.exit(0)
 
 out = a.output or Path(tempfile.mkdtemp(prefix='jit-guest-codegen-'))
 out.mkdir(parents=True, exist_ok=True)
@@ -194,11 +204,18 @@ def run(name, arm):
                NS_TEST_JIT_GUEST_CODEGEN=str(nout), **extra)
     if arm == 'ledger':
         env['NS_JIT_PHASE_LEDGER'] = '1'
-    q = subprocess.run([str(a.binary), '--config', str(prefs)], env=env,
-                       capture_output=True, text=True, timeout=300)
-    text = q.stdout + q.stderr
-    (out / f'{name}.{arm}.log').write_text(text)
     tag = f'{name}.{arm}'
+    try:
+        q = subprocess.run([str(a.binary), '--config', str(prefs)], env=env,
+                           capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as e:
+        def _s(x): return x.decode(errors='replace') if isinstance(x, bytes) else (x or '')
+        (out / f'{tag}.log').write_text(_s(e.stdout) + _s(e.stderr))
+        print(f'JIT-GUEST-CODEGEN {tag} FATAL-HARNESS timeout after 300 s')
+        failures.append(tag)
+        return
+    text = q.stdout + q.stderr
+    (out / f'{tag}.log').write_text(text)
     problems, fatal = [], []
     if q.returncode != 0:
         fatal.append(f'rc={q.returncode}')
@@ -207,23 +224,32 @@ def run(name, arm):
     head = next((l for l in text.splitlines() if l.startswith('[JIT-GUEST-CODEGEN] end_pc=')), '')
     surv = next((l for l in text.splitlines() if l.startswith('[JIT-GUEST-CODEGEN] survivor')), '')
     led = next((l for l in text.splitlines() if l.startswith('[JIT-GUEST-CODEGEN] ledger')), '')
+    bufs = next((l for l in text.splitlines() if l.startswith('[JIT-GUEST-CODEGEN] buffers')), '')
     vals = []
     for l in text.splitlines():
         if l.startswith('[JIT-GUEST-CODEGEN-OUT] '):
             vals += [int(x, 16) for x in l.split()[2:]]
-    if len(vals) != nout or not head or not surv:
+    if len(vals) != nout or not head or not surv or not bufs:
         fatal.append(f'missing receipts (out words {len(vals)}/{nout})')
         print(f'JIT-GUEST-CODEGEN {tag} FATAL-HARNESS {"; ".join(fatal)}')
         failures.append(tag)
         return
     # In-band witnesses.
-    blocks = int(kv(head, 'blocks_after'))
+    blocks = int(kv(head, 'blocks_after'))   # block-pool high-water mark: informational only
     compiles = int(kv(head, 'compiles'))
     sv = kv(surv, 'verdict')
-    if blocks <= 0:
-        fatal.append('native_blocks=0')
+    cached = kv(surv, 'cached_after')
+    b1n, b2n = kv(bufs, 'b1_native'), kv(bufs, 'b2_native')
+    # The buffer witness: every value judged below must come from a native B block.
+    if b1n != '1':
+        fatal.append(f'b1_native={b1n}: B1 is not a JIT block')
+    if rule2 and b2n != '1':
+        fatal.append(f'b2_native={b2n}: B2 is not a JIT block')
     if sv != surv_want:
         fatal.append(f'survivor={sv} want={surv_want}')
+    # S is still cached exactly when it ran stale; a fresh S was flushed (h).
+    if cached != ('1' if surv_want == 'stale' else '0'):
+        fatal.append(f'survivor cached_after={cached} inconsistent with want={surv_want}')
     # Output against the pre-registered rules.
     b1 = vals[:n + 1]
     if b1[0] != 0:
@@ -243,11 +269,14 @@ def run(name, arm):
             problems.append(f'B2 prewarm={b2[0]:#x}')
         if bad2:
             problems.append('B2 mismatch k=' + ','.join(f'{k}:{b2[k]:#x}' for k in bad2[:8]))
-    # B must really be compiled for every new value it returned (not interpreted).
-    if compiles < (fresh1 if v != 'e' else 1):
-        fatal.append(f'compiles={compiles} < fresh B1 values {fresh1}')
+    # Each new value B returned needs its own compile.  e with reuse on revives instead, so it
+    # needs only one; its ledger arm refuses reuse and must compile every time.
+    need = 1 if (v == 'e' and arm == 'default') else max(fresh1, 1)
+    if compiles < need:
+        fatal.append(f'compiles={compiles} < {need}')
     forced = int(kv(head, 'forced_flushes'))
     flushes = int(kv(head, 'cache_flushes'))
+    summary += f' b1_native={b1n}' + (f' b2_native={b2n}' if rule2 else '')
     summary += f' survivor={sv} blocks={blocks} compiles={compiles} forced_flushes={forced} cache_flushes={flushes}'
     # Variant-specific mechanism witnesses.
     if v == 'h' and forced < 1:
@@ -284,9 +313,6 @@ def run(name, arm):
         print(f'JIT-GUEST-CODEGEN {tag} PASS [{kind}] {summary}')
 
 
-if os.uname().machine not in ('arm64', 'aarch64'):
-    print('JIT-GUEST-CODEGEN SKIP requires an arm64 host (AArch64 JIT)')
-    sys.exit(0)
 for name in EXPECT:
     if only and name not in only:
         continue

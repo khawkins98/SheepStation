@@ -2330,12 +2330,12 @@ test-restart-contract:
 	@test -n "$(RESTART_LOG)" || (echo "RESTART_LOG is required" >&2; exit 2)
 	@python3 e2e/restart_contract.py "$(RESTART_LOG)" --enabled --cycles=2
 
-# Guest-generated code (bizarro-guests idea-4 "JIT sandwich" audit): a PPC loop
-# writes `li r3,k; blr`, flushes, calls it, through execute() with the JIT active, so guest
-# icbi/isync reach the JIT through the interpreter bridge (test-jit-chain-invalidation calls
-# the invalidation API directly). Variants b, c and d's second buffer pin CURRENT stale
-# behaviour, not real-hardware behaviour; XLATE (the >1 MiB full-flush fail-safe) is not
-# covered. Asset-free, about a second.
+# Guest-generated code: a PPC loop writes `li r3,k; blr`, flushes, calls it, through
+# execute() with the JIT active, so guest icbi/isync reach the JIT through the interpreter
+# bridge (test-jit-chain-invalidation calls the invalidation API directly). Variants b, c and
+# d's second buffer pin the emulator's CURRENT stale choice (architecturally undefined
+# without icbi/isync), not hardware behaviour; XLATE (the >1 MiB full-flush fail-safe) is not
+# covered. Asset-free; variants are defined in the runner's docstring.
 .PHONY: test-jit-guest-codegen
 test-jit-guest-codegen: build-ss
 	@python3 jit-test/run-jit-guest-codegen.py --binary src/Unix/SheepShaver

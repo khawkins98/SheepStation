@@ -18954,10 +18954,9 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
 	return true;
 }
 
-/* NS_TEST_JIT_GUEST_CODEGEN (jit-test/run-jit-guest-codegen.py; design in the
- * bizarro-guests idea-4 "JIT sandwich" audit): a guest program that
- * generates code at runtime, run through powerpc_cpu::execute() with the AArch64
- * JIT active.
+/* NS_TEST_JIT_GUEST_CODEGEN (jit-test/run-jit-guest-codegen.py): a guest
+ * program that generates code at runtime, run through powerpc_cpu::execute()
+ * with the AArch64 JIT active.
  *
  * WHY execute() and not the NS_TEST_JIT loop below: that loop hands any block
  * the JIT cannot complete to the interpreter, and icbi/isync are interpreter-
@@ -18968,9 +18967,12 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
  *   - an in-band survivor witness: a far-away block S is compiled, rewritten by
  *     the host WITHOUT any invalidation, and re-run after the program with the
  *     interpreter's decode cache cleared, so its old value can come only from
- *     the AArch64 JIT's cache.  A lane that is not really running cached native
- *     code would report survivor=fresh and the runner treats that as a harness
- *     failure, not a pass;
+ *     the AArch64 JIT's cache.  That proves the JIT is live for S only;
+ *   - a per-buffer witness: whether the generated buffers B1 (+0x300000) and
+ *     B2 (+0x302000) hold a native JIT block after the program.  Without it a
+ *     stale result could equally come from the interpreter's decode cache,
+ *     which also keeps stale blocks when no icbi arrives; the runner treats a
+ *     missing native block as a harness failure, not a pass;
  *   - counters (native blocks, compile attempts, forced and total flushes and,
  *     when NS_JIT_PHASE_LEDGER is set, the phase ledger's invalidation work);
  *   - a dump of the program's output array, judged by the runner.
@@ -18979,10 +18981,13 @@ static bool ns_test_jit_chrp_chain_entry(sheepshaver_cpu *cpu,
  * table or grant; the >1 MiB icbi full-flush fail-safe in
  * ns_xlate_icbi_cross_alias therefore stays UNMEASURED by this fixture.
  * Bounds: test RAM only (mapped at guest 0), single-vector mode only, and the
- * survivor/output addresses are fixed so the runner's programs can name them. */
+ * survivor, buffer and output addresses are fixed so the runner's programs can
+ * name them. */
 static const uint32 NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF = 0x00a00000u;
 static const uint32 NS_TEST_GUEST_CODEGEN_OUT_OFF = 0x00100000u;
 static const uint32 NS_TEST_GUEST_CODEGEN_MAX_WORDS = 0x10000u;
+static const uint32 NS_TEST_GUEST_CODEGEN_B1_OFF = 0x00300000u;
+static const uint32 NS_TEST_GUEST_CODEGEN_B2_OFF = 0x00302000u;
 
 static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
 	size_t test_ram_size, uint32 test_addr, unsigned out_words)
@@ -18992,6 +18997,13 @@ static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
 	if (test_ram_size < NS_TEST_GUEST_CODEGEN_SURVIVOR_OFF + 0x1000u ||
 	    out_words == 0 || out_words > NS_TEST_GUEST_CODEGEN_MAX_WORDS)
 		return false;
+	/* The runner's programs hard-code absolute guest addresses with RAM at 0.
+	 * Any other base (e.g. a REAL_ADDRESSING map that fell back elsewhere)
+	 * would turn their stores into wild guest writes, so refuse it. */
+	if (RAMBase != 0) {
+		fprintf(stderr, "[JIT-GUEST-CODEGEN] REJECT RAMBase=%08x (programs assume 0)\n", RAMBase);
+		return false;
+	}
 	auto put = [test_ram](uint32 off, uint32 w) {
 		uint8 *p = test_ram + off;
 		p[0] = (uint8)(w >> 24); p[1] = (uint8)(w >> 16);
@@ -19056,6 +19068,8 @@ static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
 	/* Survivor, second run.  Clearing the interpreter's decode cache first
 	 * means an old (0x5a) result can come only from the AArch64 JIT's cache;
 	 * the decode cache would otherwise also hold the stale word. */
+	const bool b1_native = ppc_jit_aarch64_has_block(RAMBase + NS_TEST_GUEST_CODEGEN_B1_OFF);
+	const bool b2_native = ppc_jit_aarch64_has_block(RAMBase + NS_TEST_GUEST_CODEGEN_B2_OFF);
 	cpu->invalidate_cache();
 	const bool surv_cached = ppc_jit_aarch64_has_block(surv_pc);
 	const uint32 surv_second = run(surv_pc);
@@ -19067,6 +19081,8 @@ static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
 	        end_pc, sentinel, ledger ? 1 : 0, blocks_before, blocks_after,
 	        compiles_after - compiles_before, forced_after - forced_before,
 	        gen_after - gen_before, total / 1024);
+	fprintf(stderr, "[JIT-GUEST-CODEGEN] buffers b1_native=%d b2_native=%d\n",
+	        b1_native ? 1 : 0, b2_native ? 1 : 0);
 	fprintf(stderr,
 	        "[JIT-GUEST-CODEGEN] survivor first=%08x native=%d cached_after=%d second=%08x verdict=%s\n",
 	        surv_first, surv_native ? 1 : 0, surv_cached ? 1 : 0, surv_second,
