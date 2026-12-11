@@ -9,6 +9,7 @@
 // requires each of those to FAIL.
 #include "sheepssl_html.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -50,10 +51,11 @@ static std::string lower(std::string s)
 
 static std::string simp(const std::string &body, const std::string &label = "", bool *ok = nullptr,
                         std::string *why = nullptr, const std::string &url = "", SimplifyStats *stats = nullptr,
-                        std::string *ct = nullptr)
+                        std::string *ct = nullptr, bool banner = true)
 {
     SimplifyOptions o;
     o.original_url = url;
+    o.banner = banner;
     std::string out, type, w;
     SimplifyStats st;
     const bool r = simplify_html(body, label, o, out, type, w, st);
@@ -422,9 +424,17 @@ static void test_banner()
     CHECK(empty.find(kBannerStart) == 0);
     // a frameset page has nowhere to show it
     CHECK(!has(simp("<html><frameset cols=\"50%,50%\"><frame src=a></frameset></html>"), "Simplified by"));
-    // a page that already has the marker: no second banner
+    // only opts.banner turns it off; the page cannot (review finding 6): not a
+    // marker inside a script string, not a real marker comment
+    CHECK(!has(simp("<body><p>x", "", nullptr, nullptr, "http://o/", nullptr, nullptr, false), "Simplified by"));
+    const std::string scripted =
+        simp("<script>var m='<!-- sheepstation-simplified -->'</script><body><p>x", "", nullptr, nullptr, "http://o/");
+    CHECK(count(scripted, "Simplified by") == 1 && has(scripted, "View original"));
+    const std::string commented = simp("<body><!-- sheepstation-simplified --><p>x", "", nullptr, nullptr, "http://o/");
+    CHECK(count(commented, "Simplified by") == 1 && has(commented, "View original"));
+    // a second pass with the banner off reproduces the first pass exactly
     const std::string once = simp("<body><p>x", "", nullptr, nullptr, "http://o/");
-    CHECK(count(simp(once, "iso-8859-1", nullptr, nullptr, "http://o/"), "Simplified by") == 1);
+    CHECK(simp(once, "iso-8859-1", nullptr, nullptr, "http://o/", nullptr, nullptr, false) == once);
     // only the first <body> gets it
     CHECK(count(simp("<body><body><p>x"), "Simplified by") == 1);
 }
@@ -604,10 +614,12 @@ static void test_fixtures(const std::string &dir)
             if (!has(out, p)) { fprintf(stderr, "  missing: %s\n", p); CHECK(has(out, p)); }
         for (const char *a : f.absent)
             if (has(out, a)) { fprintf(stderr, "  present: %s\n", a); CHECK(!has(out, a)); }
-        // idempotence: the output (ASCII, labelled iso-8859-1) simplifies to itself
+        // idempotence: the output (ASCII, labelled iso-8859-1, banner off as
+        // the caller would set it for its own output) simplifies to itself
         std::string why2;
         bool ok2 = false;
-        const std::string again = simp(out, "iso-8859-1", &ok2, &why2, "http://10.0.2.2/orig?u=1");
+        const std::string again =
+            simp(out, "iso-8859-1", &ok2, &why2, "http://10.0.2.2/orig?u=1", nullptr, nullptr, false);
         CHECK(ok2 && again == out);
         if (getenv("SHEEPSSL_HTML_DUMP")) fprintf(stderr, "==== %s\n%s\n", f.file, out.c_str());
     }
@@ -655,7 +667,9 @@ static void test_fuzz(const std::string &dir)
             CHECK(pure_ascii(out));
             CHECK(count(out, "Simplified by SheepStation") <= 1);
             std::string out2, why2;
-            const bool stable = simplify_html(out, "iso-8859-1", o, out2, ct, why2) && out2 == out;
+            SimplifyOptions o2 = o;
+            o2.banner = false;
+            const bool stable = simplify_html(out, "iso-8859-1", o2, out2, ct, why2) && out2 == out;
             if (!stable) ++unstable;
             if (!stable || !pure_ascii(out)) {
                 fprintf(stderr, "  fuzz failure on a mutant of %s\n", *f);
@@ -674,6 +688,156 @@ static void test_fuzz(const std::string &dir)
     printf("sheepssl_html_test: fuzz %zu inputs, %zu simplified, %zu unstable\n", runs, simplified, unstable);
 }
 
+// ---- PR #60 red-team findings: one functional regression check each (the
+// timing ones are in test_performance)
+
+static void test_review()
+{
+    g_ctx = "review";
+    bool ok;
+    std::string why;
+    SimplifyStats st;
+    // 2: at most kHtmlAttrMax attributes per tag are kept (first wins)
+    std::string many = "<p";
+    for (int k = 0; k < 300; ++k) many += " a" + std::to_string(k);
+    many += ">x";
+    const std::string om = nb(many);
+    CHECK(count(om, " a") == kHtmlAttrMax);
+    CHECK(has(om, " a255>") && !has(om, " a256"));
+    CHECK(nb("<p id=1 ID=2 id=3>x") == "<p id=\"1\">x");
+    // 4: the output cap holds while writing: 4 MiB of '"' (6x as &quot;) in one
+    // attribute fails without the buffer growing past the cap
+    simp("<a title='" + std::string(kHtmlOutMax - 64, '"') + "'>x</a>", "", &ok, &why, "", &st);
+    CHECK(!ok && why == "output-too-large");
+    CHECK(st.out_peak > 0 && st.out_peak <= kHtmlOutMax + 64);
+    std::string attrs = "<p";
+    for (int k = 0; k < 200; ++k) attrs += " t" + std::to_string(k) + "='" + std::string(8192, '<') + "'";
+    simp(attrs + ">", "", &ok, &why, "", &st); // many attributes, each 4x as &lt;
+    CHECK(!ok && why == "output-too-large" && st.out_peak <= kHtmlOutMax + 64);
+    simp(std::string(kHtmlOutMax / 8 + 1024, '\xE9'), "windows-1252", &ok, &why, "", &st);
+    CHECK(!ok && st.out_peak <= kHtmlOutMax + 64);
+    // 5: iframe/noembed/noframes fallback content is dropped (Navigator 4
+    // renders iframe fallback as live markup); iframes in <noscript> go entirely
+    CHECK(nb("<iframe src=a.html><script>alert(1)</script><b>x</b></iframe>y") == "<iframe src=\"a.html\"></iframe>y");
+    CHECK(nb("<p><iframe src=a.html>never closed") == "<p><iframe src=\"a.html\"></iframe>");
+    CHECK(nb("<noembed><b>n</b></noembed><noframes><script>z</script>f</noframes>y") ==
+          "<noembed></noembed><noframes></noframes>y");
+    CHECK(nb("<noscript><iframe src=\"https://gtm.example/ns.html\" height=0></iframe><p>n</p></noscript>"
+             "<iframe src=b.html></iframe>") == "<p>n</p><iframe src=\"b.html\"></iframe>");
+    // 7: inside an integration point, <script> is script data, so "</svg>" in a
+    // string does not end the SVG early
+    CHECK(nb("<p><svg><foreignObject><script>x=\"</svg><b onclick=1>leak</b>\"</script></foreignObject></svg>after") ==
+          "<p>after");
+    CHECK(nb("<p><svg><desc><style></svg><i>s</i></style></desc></svg>after") == "<p>after");
+    // 8: an unclosed <picture> ends with its <img>; later whitespace survives
+    CHECK(nb("<picture><source srcset=a.jpg><img src=b.jpg><p><b>x</b> <i>y</i>") ==
+          "<img src=\"a.jpg\"><p><b>x</b> <i>y</i>");
+    CHECK(nb("<picture><source srcset=a.jpg><p>t</p> <b>u</b> <img src=c.jpg>") ==
+          "<p>t</p> <b>u</b> <img src=\"c.jpg\">"); // a non-source tag ends it too
+    CHECK(nb("<b><i><picture><img src=b.jpg></i> </b>") == "<b><i><img src=\"b.jpg\"></i> </b>"); // so does its img
+    // nit: rule matching sees through ASCII character references
+    CHECK(nb("<head><link rel=\"pre&#108;oad\" href=x><meta http-equiv=\"Content-&#83;ecurity-Policy\" content=y>"
+             "<link rel=\"style&#x73;heet\" href=s></head>") == "<head><link rel=\"style&#x73;heet\" href=\"s\"></head>");
+}
+
+static double seconds_for(const std::string &in, bool *ok, std::string *why, SimplifyStats *st)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    simp(in, "", ok, why, "http://o/", st);
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// 1-2: linear time. Before the fix, 20,000 comments took 4.6 s and 32,000
+// attributes 0.5 s (both quadratic: a 4 MiB page would take hours or minutes).
+// The bound is loose because this test is compiled without optimisation and
+// CI hosts are shared; linear code takes a fraction of it.
+static const double kLinearBoundSeconds = 10.0;
+
+static std::string repeat(const std::string &unit, size_t bytes)
+{
+    std::string s;
+    s.reserve(bytes + unit.size());
+    while (s.size() < bytes) s += unit;
+    return s;
+}
+
+static std::string comments_page(size_t bytes) { return "<p>" + repeat("<!--x-->", bytes - 8); }
+
+static std::string srcset_page(size_t bytes)
+{
+    std::string s;
+    for (int k = 1; s.size() < bytes - 64; ++k) s += "/i-" + std::to_string(k) + ".jpg " + std::to_string(k) + "w, ";
+    return "<img alt=x srcset=\"" + s + "\">";
+}
+
+static std::string attributes_page(size_t bytes)
+{
+    std::string s = "<p";
+    for (size_t k = 0; s.size() + 16 < bytes; ++k) s += " a" + std::to_string(k);
+    return s + ">x";
+}
+
+static void test_performance()
+{
+    g_ctx = "performance";
+    const size_t big = kHtmlBodyMax - 8192;
+    struct Case {
+        const char *name;
+        std::string body;
+    } cases[] = {
+        {"comments", comments_page(big)},
+        {"attributes", attributes_page(big)},
+        {"unclosed-comment", "<p>" + std::string(big, '-')},
+        {"lt-run", std::string(big, '<')},
+        {"end-tag-run", repeat("</a", big)},
+        {"srcset", srcset_page(big)},
+    };
+    for (Case &c : cases) {
+        bool ok = false;
+        std::string why;
+        SimplifyStats st;
+        const double t = seconds_for(c.body, &ok, &why, &st);
+        printf("sheepssl_html_test: %s %zu bytes in %.3f s (%s)\n", c.name, c.body.size(), t,
+               ok ? "simplified" : why.c_str());
+        CHECK(t < kLinearBoundSeconds);
+        CHECK(st.out_peak <= kHtmlOutMax + 64);
+    }
+}
+
+// Large generated adversarial inputs (the fixture fuzz only mutates small
+// pages): many comments, many attributes, long values, '<' runs, a huge
+// srcset, unclosed constructs; each must finish, stay ASCII and in the cap.
+static void test_adversarial_fuzz()
+{
+    g_ctx = "adversarial";
+    const size_t big = kHtmlBodyMax - 8192;
+    std::vector<std::string> in;
+    in.push_back(comments_page(big / 2) + attributes_page(big / 2));
+    in.push_back(srcset_page(big));
+    in.push_back("<a href='" + std::string(big - 32, '&') + "'>x</a>");
+    in.push_back("<p title=\"" + std::string(big / 2, 'v') + "\" " + std::string(big / 2, '=') + ">");
+    in.push_back(repeat("<svg><foreignObject><script>", big));
+    in.push_back(repeat("<!--<script>--!><picture><source srcset=a.webp>", big));
+    in.push_back(repeat("<noscript><iframe>&#8217;\xE2\x80\x94", big));
+    in.push_back(repeat("<template><p a=1 a=2 a=3>", big));
+    in.push_back("<p>" + std::string(big, '\xF0'));
+    for (const std::string &b : in) {
+        bool ok = false;
+        std::string why;
+        SimplifyStats st;
+        const double t = seconds_for(b, &ok, &why, &st);
+        CHECK(t < kLinearBoundSeconds);
+        CHECK(st.out_peak <= kHtmlOutMax + 64);
+        if (ok) {
+            SimplifyOptions o;
+            std::string out, ct, w;
+            simplify_html(b, "", o, out, ct, w);
+            CHECK(pure_ascii(out) && out.size() <= kHtmlOutMax);
+        }
+    }
+    printf("sheepssl_html_test: adversarial %zu large inputs\n", in.size());
+}
+
 int main(int argc, char **argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "fixtures/html";
@@ -687,8 +851,18 @@ int main(int argc, char **argv)
     test_banner();
     test_caps();
     test_malformed();
+    test_review();
     test_fixtures(dir);
+    // The slow tests run only when everything above passed, so a mutant that
+    // makes the simplifier quadratic fails on its functional checks in
+    // seconds instead of running the 4 MiB inputs for minutes.
+    if (g_fail) {
+        fprintf(stderr, "sheepssl_html_test: %d check(s) failed (performance and fuzz tests skipped)\n", g_fail);
+        return 1;
+    }
+    test_performance();
     test_fuzz(dir);
+    test_adversarial_fuzz();
     if (g_fail) {
         fprintf(stderr, "sheepssl_html_test: %d check(s) failed\n", g_fail);
         return 1;

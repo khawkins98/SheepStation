@@ -17,8 +17,9 @@
 // one more parser of hostile input in-process. Scripting is treated as
 // disabled, so <noscript> content is parsed as markup and kept.
 //
-// Everything here is pure (no TLS, no I/O, no globals) so the offline unit
-// test and its mutants cover it.
+// Everything here is pure (no TLS, no I/O, no mutable globals: safe to call
+// from one thread per connection) so the offline unit test and its mutants
+// cover it.
 //
 // Rules (each unit-tested in sheepssl_html_test.cpp):
 //   1. strip: <script> and <template> with their contents (script data and
@@ -29,8 +30,21 @@
 //      manifest>; <meta http-equiv=Content-Security-Policy[-Report-Only]>;
 //      attributes integrity, crossorigin, nonce, loading, decoding,
 //      fetchpriority and every on* handler; custom elements (a '-' in the
-//      tag name) unwrap to their children; comments (except the marker
-//      below). <meta http-equiv=refresh> is KEPT: it worked in 2001.
+//      tag name) unwrap to their children; comments (an exact copy of the
+//      banner's marker comment is kept, so output is stable on a second
+//      pass); the fallback content of <iframe>, <noembed> and <noframes>
+//      (Navigator 4 has no iframe and would render it as live markup), and
+//      any <iframe> inside <noscript>. rel/http-equiv/type values are matched
+//      with their ASCII character references decoded ("pre&#108;oad").
+//      <meta http-equiv=refresh> is KEPT: it worked in 2001.
+//
+//   Stripping is BEST EFFORT, NOT A SANDBOX. It exists so pages render, not to
+//   contain the site. Still delivered: javascript: URLs (including entity-
+//   obfuscated ones), IE 5 CSS expression() and behavior, Navigator 4 JSSS
+//   (<style type="text/javascript">), <object>/<embed>/<applet>, and a meta
+//   refresh to a javascript: URL. The same origin delivers all of these when
+//   simplification is Off, so this is no worse than Off. <noscript> content,
+//   including a meta refresh in it, becomes live by design.
 //   2. HTML5 -> HTML 4: header nav main article section aside footer figure
 //      figcaption hgroup details dialog search -> div; summary -> div+b;
 //      mark -> b; time data bdi output -> span. <picture> emits one <img>
@@ -68,13 +82,24 @@
 //   Banner: right after the first <body> start tag (or, without one, before
 //      the first body content, or at the end), a one-line HTML 3.2 bar
 //      "Simplified by SheepStation &middot; View original", the link only when
-//      opts.original_url is non-empty. It follows a marker comment; a page
-//      already holding the marker gets no second banner (idempotence). A
-//      frameset page gets no banner.
+//      opts.original_url is non-empty, after a marker comment. Only
+//      opts.banner turns it off (the caller knows whether a body is its own
+//      output); nothing in the page can suppress it. A frameset page gets no
+//      banner.
+//
+//   Unknown named references (&alpha;, &foo;) are left as written; an old
+//   browser that lacks the name shows the text literally.
 //
 // Deliberate bounds (each unit-tested):
 //   - input at most kHtmlBodyMax bytes and output at most kHtmlOutMax bytes;
-//     otherwise false, and the caller relays the original body;
+//     otherwise false, and the caller relays the original body. The output
+//     cap is checked as bytes are written, so the buffer never grows more
+//     than a few bytes past it (SimplifyStats::out_peak);
+//   - linear time: every scan moves forward (one search per comment end,
+//     raw-text end and script end), and at most kHtmlAttrMax attributes per
+//     tag are kept, which bounds the duplicate check. A 4 MiB adversarial
+//     page (comments, attributes, '<' runs, a huge srcset) is timed in the
+//     test;
 //   - only UTF-8 or the windows-1252 family (also iso-8859-1, latin1 and
 //     us-ascii labels), chosen as: BOM; else the transport label; else a
 //     <meta> in the first 1024 bytes; else UTF-8 when the bytes are valid
@@ -87,10 +112,14 @@
 //   - foreign content (<svg>/<math>) follows only CDATA sections,
 //     self-closing tags, the integration points foreignObject/desc/title and
 //     the HTML breakout start tags (WHATWG 13.2.6.5), so an unclosed <svg>
-//     cannot swallow the page; everything else inside is dropped anyway;
+//     cannot swallow the page; inside an integration point, HTML <script>,
+//     <style>, <title>... switch the tokenizer as in HTML, so their content
+//     cannot end the SVG early; everything inside is dropped anyway;
+//   - an unclosed <picture> ends after its <img> or at the first tag that is
+//     not <source>/<img>;
 //   - a reference without ';' is not decoded (its '&' becomes &amp;), and
-//     <xmp>/<iframe>/<noembed>/<noframes>/<plaintext> content is encoded
-//     like text without reference handling;
+//     <xmp>/<plaintext> content is encoded like text without reference
+//     handling (both browsers show it literally);
 //   - an RCDATA or RAWTEXT element still open at EOF is closed in the
 //     output, so the banner appended at the end cannot land inside it;
 //   - <style> and style= are otherwise untouched (CSS reduction is M2);
@@ -119,11 +148,20 @@ constexpr int kHtmlNestMax = 256;
 // that fits a period window without horizontal scrolling.
 constexpr unsigned kHtmlImageWidthMax = 800;
 
+// Attributes kept per tag; later ones are parsed and dropped. Real tags carry
+// well under 50; the cap bounds the duplicate-attribute scan (first wins) at
+// kHtmlAttrMax compares per attribute instead of quadratic growth.
+constexpr size_t kHtmlAttrMax = 256;
+
 struct SimplifyOptions {
     // The URL the banner's "View original" link points at. The mechanism that
     // serves the original is designed in a later slice; empty omits the link.
     std::string original_url;
     unsigned max_image_width = kHtmlImageWidthMax;
+    // Insert the banner. Whether a page was already simplified is known only
+    // to the caller (slice 3: the bridge never re-simplifies its own output);
+    // nothing in the page can suppress the banner.
+    bool banner = true;
 };
 
 struct SimplifyStats {
@@ -134,6 +172,7 @@ struct SimplifyStats {
     size_t entities = 0;         // U+00A0-U+00FF written as named entities
     size_t ascii_fallbacks = 0;  // code points written as an ASCII fallback
     size_t unknown = 0;          // code points written as (part of) "[?]"
+    size_t out_peak = 0;         // largest the output buffer grew (also on failure)
 };
 
 enum class HtmlCharset { utf8, windows1252, unsupported };

@@ -141,18 +141,17 @@ const char kLatinExtA[] = "AaAaAaCcCcCcCcDd"
                           "UuUuWwYyYZzZzZzs";
 
 // The ASCII a 2001 reader would expect for a code point above U+00FF: a
-// string ("" = drop silently), or nullptr when there is none ("[?]").
+// string literal ("" = drop silently), or nullptr when there is none ("[?]").
+// Single Latin Extended-A letters come from kLatinExtA in put_cp instead, so
+// this returns only constant data (no shared buffer: the bridge will call the
+// simplifier from one thread per connection).
 const char *ascii_fallback(uint32_t cp)
 {
-    static char one[2];
-    if (cp >= 0x0100 && cp <= 0x017F) {
-        switch (cp) {
-        case 0x0132: return "IJ";
-        case 0x0133: return "ij";
-        case 0x0152: return "OE";
-        case 0x0153: return "oe";
-        default: one[0] = kLatinExtA[cp - 0x0100]; one[1] = 0; return one;
-        }
+    switch (cp) {
+    case 0x0132: return "IJ";
+    case 0x0133: return "ij";
+    case 0x0152: return "OE";
+    case 0x0153: return "oe";
     }
     if (cp >= 0x0300 && cp <= 0x036F) return ""; // combining marks (decomposed accents)
     if (cp >= 0xFE00 && cp <= 0xFE0F) return ""; // variation selectors
@@ -324,12 +323,48 @@ std::vector<Candidate> parse_srcset(const std::string &s)
 
 // ------------------------------------------------------------- simplifier
 
+// An attribute value with its ASCII character references decoded (numeric
+// below 0x80, and amp/lt/gt/quot/apos), for rule matching only: the value is
+// still written as the page had it. A browser reads "Content-&#83;ecurity-
+// Policy" or "pre&#108;oad" as the plain word, so the rules must too.
+std::string ascii_refs(const std::string &v)
+{
+    if (v.find('&') == std::string::npos) return v;
+    std::string o;
+    for (size_t k = 0; k < v.size();) {
+        if (v[k] == '&') {
+            const size_t semi = v.find(';', k);
+            if (semi != std::string::npos && semi - k <= 10) {
+                const std::string r = v.substr(k + 1, semi - k - 1);
+                long c = -1;
+                if (r.size() > 1 && r[0] == '#') {
+                    const bool hex = r[1] == 'x' || r[1] == 'X';
+                    const std::string digits = r.substr(hex ? 2 : 1);
+                    char *endp = nullptr;
+                    if (!digits.empty()) c = std::strtol(digits.c_str(), &endp, hex ? 16 : 10);
+                    if (!endp || *endp) c = -1;
+                } else if (r == "amp") c = '&';
+                else if (r == "lt") c = '<';
+                else if (r == "gt") c = '>';
+                else if (r == "quot") c = '"';
+                else if (r == "apos") c = '\'';
+                if (c > 0 && c < 0x80) {
+                    o += char(c);
+                    k = semi + 1;
+                    continue;
+                }
+            }
+        }
+        o += v[k++];
+    }
+    return o;
+}
+
 class Simplifier {
 public:
     Simplifier(const std::string &s, size_t start, HtmlCharset cs, const SimplifyOptions &o, SimplifyStats &st)
         : s_(s), i_(start), n_(s.size()), cs_(cs), opts_(o), st_(st)
     {
-        has_marker_ = s.find(kMarker) != std::string::npos;
     }
 
     bool run(std::string &out, std::string &why)
@@ -337,6 +372,7 @@ public:
         while (i_ < n_ && why_.empty()) step();
         if (why_.empty()) finish();
         if (why_.empty() && out_.size() > kHtmlOutMax) why_ = "output-too-large";
+        st_.out_peak = out_.size(); // out_ only grows, so this is its peak
         if (!why_.empty()) { why = why_; return false; }
         out.swap(out_);
         return true;
@@ -352,7 +388,8 @@ private:
     SimplifyStats &st_;
     std::string out_, why_;
     bool unknown_run_ = false;
-    bool has_marker_ = false, banner_done_ = false, frameset_ = false, plaintext_ = false;
+    bool banner_done_ = false, frameset_ = false, plaintext_ = false;
+    int noscript_ = 0;                           // open <noscript> elements (their content is kept)
     size_t implied_body_at_ = std::string::npos; // output offset of the first body content
     int template_ = 0;                           // <template> nesting (content dropped)
     int foreign_ = 0, integration_ = 0;          // <svg>/<math> nesting; foreignObject/desc/title inside
@@ -365,17 +402,28 @@ private:
 
     bool dropping() const { return template_ > 0 || foreign_ > 0 || media_ > 0; }
 
-    void cap_check()
+    // The output cap is checked as bytes are written (every page byte in
+    // put_chars, every attribute in emit_tag, every raw() block), so out_
+    // never holds more than kHtmlOutMax plus one code point's expansion or
+    // one tag name: a hostile page cannot make the simplifier buffer several
+    // times the cap before it gives up.
+    bool over_cap()
     {
         if (out_.size() > kHtmlOutMax && why_.empty()) why_ = "output-too-large";
+        return !why_.empty();
     }
+    void cap_check() { over_cap(); }
 
-    // Markup the simplifier writes itself (ASCII).
+    // Markup the simplifier writes itself (ASCII). A block that would cross
+    // the cap is not appended at all.
     void raw(const std::string &m)
     {
+        if (out_.size() + m.size() > kHtmlOutMax) {
+            if (why_.empty()) why_ = "output-too-large";
+            return;
+        }
         out_ += m;
         unknown_run_ = false;
-        cap_check();
     }
 
     void put_ascii(char c, Ctx ctx)
@@ -409,6 +457,11 @@ private:
             out_ += ';';
             unknown_run_ = false;
             ++st_.entities;
+            return;
+        }
+        if (cp >= 0x0100 && cp <= 0x017F && kLatinExtA[cp - 0x0100] != '?') {
+            ++st_.ascii_fallbacks;
+            put_ascii(kLatinExtA[cp - 0x0100], ctx);
             return;
         }
         if (const char *f = ascii_fallback(cp)) {
@@ -470,6 +523,7 @@ private:
     void put_chars(const std::string &s, size_t a, size_t b, Ctx ctx, bool refs = true)
     {
         for (size_t k = a; k < b;) {
+            if (out_.size() > kHtmlOutMax) { cap_check(); return; } // per byte: bounded growth
             const unsigned char c = static_cast<unsigned char>(s[k]);
             if (c == '&' && refs) {
                 const size_t e = char_ref(s, k, b, ctx);
@@ -494,7 +548,6 @@ private:
                 ++k;
             }
             put_cp(cp, ctx);
-            if (out_.size() > kHtmlOutMax) { cap_check(); return; }
         }
         cap_check();
     }
@@ -517,6 +570,7 @@ private:
         out_ += '<';
         out_ += name;
         for (auto &a : t.attrs) {
+            if (over_cap()) return;
             if (attr_dropped(a.name) || (skip && in_list(a.name, skip))) continue;
             out_ += ' ';
             out_ += a.name;
@@ -551,7 +605,10 @@ private:
         return b;
     }
 
-    bool banner_wanted() const { return !banner_done_ && !has_marker_ && !frameset_; }
+    // Whether a page was already simplified is decided out of band
+    // (opts.banner), never from the page: a marker string inside a script or a
+    // comment the page wrote itself must not hide "View original".
+    bool banner_wanted() const { return opts_.banner && !banner_done_ && !frameset_; }
 
     // The first body content (text that is not whitespace, or a start tag that
     // cannot live in <head>) marks where a page without <body> gets its banner.
@@ -619,7 +676,10 @@ private:
                 }
                 a.has_value = true;
             }
-            if (!t.find(a.name.c_str())) t.attrs.push_back(a); // a duplicate: the first wins
+            // A duplicate: the first wins. Past kHtmlAttrMax attributes the
+            // rest are parsed but dropped, so the duplicate scan costs at most
+            // kHtmlAttrMax compares per attribute (it was quadratic).
+            if (t.attrs.size() < kHtmlAttrMax && !t.find(a.name.c_str())) t.attrs.push_back(a);
         }
     }
 
@@ -727,10 +787,14 @@ private:
             if (p < n_ && s_[p] == '>') end = p + 1; // "<!-->" (abrupt empty comment)
             else if (s_.compare(p, 2, "->") == 0) end = p + 2;
             else {
-                const size_t a = s_.find("-->", p), b = s_.find("--!>", p);
-                if (a == std::string::npos && b == std::string::npos) end = n_;
-                else if (b == std::string::npos || (a != std::string::npos && a < b)) end = a + 3;
-                else end = b + 4;
+                // One forward scan to the first "-->" or "--!>": searching for
+                // each separately ran to EOF for every comment that lacked the
+                // other form, which was quadratic in the number of comments.
+                end = n_;
+                for (size_t q = s_.find("--", p); q != std::string::npos; q = s_.find("--", q + 1)) {
+                    if (q + 2 < n_ && s_[q + 2] == '>') { end = q + 3; break; }
+                    if (q + 3 < n_ && s_[q + 2] == '!' && s_[q + 3] == '>') { end = q + 4; break; }
+                }
             }
             if (!dropping() && s_.compare(i_, end - i_, kMarker) == 0) raw(kMarker);
             i_ = end;
@@ -801,7 +865,17 @@ private:
             // a browser that does not know RCDATA cannot see a tag in it.
             e = rawtext_end(i_, name.c_str());
             if (keep) put_chars(s_, i_, e, TEXT_ESC);
-        } else if (name == "xmp" || name == "iframe" || name == "noembed" || name == "noframes") {
+        } else if (name == "iframe" || name == "noembed" || name == "noframes") {
+            // Fallback content is DROPPED: Navigator 4 has no <iframe> and
+            // renders iframe fallback as live markup, so verbatim RAWTEXT here
+            // would turn "<iframe><script>...</script></iframe>" into a running
+            // script. noembed/noframes content only shows where embed/frames
+            // are unsupported, which is not these browsers.
+            // The start and end tags themselves are kept.
+            e = rawtext_end(i_, name.c_str());
+        } else if (name == "xmp") {
+            // Navigator 4 and IE 5 show <xmp> content literally, so it stays
+            // as text (encoded for the charset only).
             e = rawtext_end(i_, name.c_str());
             if (keep) put_chars(s_, i_, e, TEXT, false);
         } else if (name == "plaintext") {
@@ -841,7 +915,13 @@ private:
                                       (name == "font" && (t.find("color") || t.find("face") || t.find("size"))))) {
                 close_foreign();
             } else {
+                // Inside an integration point the tags are HTML, so <script>,
+                // <style>, <title>... switch the tokenizer exactly as in HTML
+                // (content still dropped); otherwise "</svg>" inside a script
+                // string would end the SVG and leak the rest as markup.
+                const bool html_ns = integration_ > 0;
                 if ((name == "svg" || name == "math") && !t.self_closing && !nest(foreign_)) return;
+                if (html_ns && name != "svg" && name != "math") content_model(name, false);
                 if ((name == "foreignobject" || name == "desc" || name == "title") && !t.self_closing) {
                     ++integration_;
                     if (name == "title" && foreign_ == 1 && integration_ == 1 && !svg_titled_) {
@@ -864,9 +944,15 @@ private:
             content_model(name, false);
             return;
         }
+        // An unclosed <picture> ends at the first tag that cannot belong to
+        // it, so its whitespace rule cannot outlive it.
+        if (picture_ && name != "source" && name != "img") { picture_ = false; sources_.clear(); }
         if (name == "script") { ++st_.scripts; content_model(name, false); return; }
         if (name == "template") { ++st_.scripts; nest(template_); return; }
-        if (name == "noscript") return; // scripting is off: keep the content, lose the tag
+        if (name == "noscript") { ++noscript_; return; } // scripting is off: keep the content, lose the tag
+        // An <iframe> in <noscript> is a tracker fallback (the Google Tag
+        // Manager pattern); promoting it would make it live in IE 5.
+        if (name == "iframe" && noscript_ > 0) { content_model(name, false); return; }
         if (name == "svg" || name == "math") {
             if (t.self_closing) return;
             svg_text_ = name == "svg" ? t.val("aria-label") : std::string();
@@ -885,7 +971,7 @@ private:
             return;
         }
         if (name == "link") {
-            const std::string rel = " " + lower_ascii(t.val("rel")) + " ";
+            const std::string rel = " " + lower_ascii(ascii_refs(t.val("rel"))) + " ";
             for (const char *const *r = kDropLinkRel; *r; ++r) {
                 for (size_t p = 0; p < rel.size(); ++p) {
                     if (!is_ws(static_cast<unsigned char>(rel[p]))) continue;
@@ -899,7 +985,7 @@ private:
             return;
         }
         if (name == "meta") {
-            const std::string he = lower_ascii(trim(t.val("http-equiv")));
+            const std::string he = lower_ascii(trim(ascii_refs(t.val("http-equiv"))));
             if (he == "content-security-policy" || he == "content-security-policy-report-only") return;
             if (t.find("charset") || he == "content-type") { raw(kMetaCharset); return; }
             emit_tag(name, t);
@@ -942,7 +1028,9 @@ private:
             if ((name == "video" || name == "audio") && --media_ == 0) close_media();
             return;
         }
-        if (name == "script" || name == "noscript" || name == "template" || name == "svg" || name == "math" ||
+        if (name == "noscript") { if (noscript_ > 0) --noscript_; return; }
+        if (name == "iframe" && noscript_ > 0) return; // its start tag was dropped too
+        if (name == "script" || name == "template" || name == "svg" || name == "math" ||
             name == "source" || name == "video" || name == "audio")
             return;
         if (name == "picture") { picture_ = false; sources_.clear(); return; }
@@ -991,7 +1079,7 @@ private:
         int rank = 0;
         // <picture>: the first <source> that offers a classic image wins.
         for (const Tag &so : sources_) {
-            const std::string type = lower_ascii(trim(so.val("type")));
+            const std::string type = lower_ascii(trim(ascii_refs(so.val("type"))));
             std::string set = so.val("srcset");
             if (set.empty()) set = so.val("data-srcset");
             int r = 0;
@@ -1029,13 +1117,15 @@ private:
             else { url = trim(src); rank = sr; }
         }
         sources_.clear();
+        const bool in_picture = picture_;
+        picture_ = false; // one <img> per <picture>: whatever follows is ordinary content
         if (rank == 0) {
             ++st_.images_to_alt;
             const std::string alt = t.val("alt");
             put_chars(alt, 0, alt.size(), TEXT_ESC);
             return;
         }
-        if (url != t.val("src") || t.find("srcset") || picture_) ++st_.images;
+        if (url != t.val("src") || t.find("srcset") || in_picture) ++st_.images;
         out_ += "<img src";
         put_attr_value(url);
         emit_tag_attrs(t);
@@ -1044,6 +1134,7 @@ private:
     void emit_tag_attrs(const Tag &t)
     {
         for (auto &a : t.attrs) {
+            if (over_cap()) return;
             if (attr_dropped(a.name) || in_list(a.name, kImgConsumed)) continue;
             out_ += ' ';
             out_ += a.name;

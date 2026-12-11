@@ -189,7 +189,7 @@ html-script-escape-ignored|s/if (s_.compare(p, 4, "<!--") == 0) { st = ESC_DASH_
 html-script-double-escape-ignored|s/st = DBL; p += 7;/st = ESC; p += 7;/
 html-end-tag-any-suffix|s/return is_ws(c) || c == '\/' || c == '>';/return is_ws(c) || c != 0;/
 html-template-kept|s/if (name == "template") { ++st_.scripts; nest(template_); return; }/if (name == "template") { ++st_.scripts; return; }/
-html-noscript-as-rawtext|s/if (name == "noscript") return;/if (name == "noscript") { i_ = rawtext_end(i_, "noscript"); return; }/
+html-noscript-as-rawtext|s/if (name == "noscript") { ++noscript_; return; }/if (name == "noscript") { ++noscript_; i_ = rawtext_end(i_, "noscript"); return; }/
 html-preload-kept|s/kDropLinkRel\[\] = {"preload", /kDropLinkRel[] = {"x-preload", /
 html-rel-substring|s/is_ws(static_cast<unsigned char>(rel\[p + 1 + len\])))/true)/
 html-csp-kept|s/if (he == "content-security-policy" || he == "content-security-policy-report-only") return;/if (false) return;/
@@ -221,7 +221,7 @@ html-media-not-linked|s/if (media_src_.empty()) return;/return;/
 html-media-last-source|s/if (name == "source" \&\& media_src_.empty()) media_src_/if (name == "source") media_src_/
 html-media-fallback-kept|s/ || media_ > 0; }/; }/
 html-latin1-wrong-name|s/out_ += kLatin1Names\[cp - 0xA0\];/out_ += kLatin1Names[0];/
-html-latin-ext-a-unknown|s/if (cp >= 0x0100 \&\& cp <= 0x017F) {/if (false) {/
+html-latin-ext-a-unknown|s/if (cp >= 0x0100 \&\& cp <= 0x017F \&\& kLatinExtA/if (cp == 0x0100 \&\& kLatinExtA/
 html-soft-hyphen-kept|s/if (cp == 0xAD) return; \/\/ soft hyphen: invisible//
 html-smart-quote-unmapped|s/case 0x02BC: return "'";/case 0x02BC: return nullptr;/
 html-unknown-not-collapsed|s/if (!unknown_run_) out_ += "\[?\]";/out_ += "[?]";/
@@ -234,7 +234,7 @@ html-bare-amp-kept|s/^                out_ += "\&amp;";$/                out_ +=
 html-attr-quote-unescaped|s/if (ctx == ATTR \&\& c == '"') out_ += "\&quot;";/if (false) out_ += "\&quot;";/
 html-attr-nul-dropped|s/if (ctx == ATTR \&\& !unknown_run_) out_ += "\[?\]";//
 html-lone-lt-raw|s/raw("\&lt;");/raw("<");/
-html-duplicate-attr-kept|s/if (!t.find(a.name.c_str())) t.attrs.push_back(a);/t.attrs.push_back(a);/
+html-duplicate-attr-kept|s/\&\& !t.find(a.name.c_str())) t.attrs.push_back(a);/) t.attrs.push_back(a);/
 html-comment-kept|s/if (!dropping() \&\& s_.compare(i_, end - i_, kMarker) == 0) raw(kMarker);/if (!dropping()) raw(s_.substr(i_, end - i_));/
 html-doctype-kept|s/if (!dropping()) raw(kDoctype);/if (!dropping()) raw(std::string(kDoctype, 15) + ">");/
 html-meta-charset-kept|s/if (t.find("charset") || he == "content-type") { raw(kMetaCharset); return; }/if (false) { raw(kMetaCharset); return; }/
@@ -242,7 +242,7 @@ html-content-type-wrong|s/out_content_type = "text\/html; charset=iso-8859-1";/o
 html-style-not-escaped|s/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why)) raw(esc);/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why) \&\& false) raw(esc);/
 html-rcdata-not-escaped|s/if (keep) put_chars(s_, i_, e, TEXT_ESC);/if (keep) put_chars(s_, i_, e, TEXT);/
 html-rawtext-left-open|s/if (keep \&\& e == n_) raw("<\/" + name + ">");//
-html-banner-twice|s/return !banner_done_ \&\& !has_marker_ \&\& !frameset_;/return !banner_done_ \&\& !frameset_;/
+html-banner-option-ignored|s/return opts_.banner \&\& !banner_done_ \&\& !frameset_;/return !banner_done_ \&\& !frameset_;/
 html-banner-link-always|s/if (!opts_.original_url.empty()) {/if (true) {/
 html-banner-not-after-body|s/if (name == "body" \&\& banner_wanted()) {/if (false) {/
 html-banner-in-frameset|s/if (name == "frameset") frameset_ = true;//
@@ -255,7 +255,23 @@ html-bom-ignored|s/{ bom = true; return HtmlCharset::utf8; }/{ bom = true; }/
 html-label-ignored|s/if (!trim(charset_label).empty()) {/if (false) {/
 html-meta-prescan-ignored|s/const std::string meta = lower_ascii(prescan_charset(body));/const std::string meta = lower_ascii(prescan_charset(body).substr(0, 0));/
 html-sniff-always-utf8|s/return valid_utf8(body) ? HtmlCharset::utf8 : HtmlCharset::windows1252;/return valid_utf8(body) ? HtmlCharset::utf8 : HtmlCharset::utf8;/
+html-attr-cap-ignored|s/if (t.attrs.size() < kHtmlAttrMax \&\& !t.find(a.name.c_str()))/if (!t.find(a.name.c_str()))/
+html-iframe-content-kept|s/} else if (name == "iframe" || name == "noembed" || name == "noframes") {/} else if (name == "x-iframe") {/
+html-noscript-iframe-kept|s/if (name == "iframe" \&\& noscript_ > 0) { content_model(name, false); return; }//
+html-integration-no-content-model|s/if (html_ns \&\& name != "svg" \&\& name != "math") content_model(name, false);/if (html_ns \&\& name != "svg" \&\& name != "math") {}/
+html-picture-not-ended-by-tag|s/if (picture_ \&\& name != "source" \&\& name != "img") { picture_ = false; sources_.clear(); }//
+html-picture-not-ended-by-img|s/^        picture_ = false; \/\/ one <img> per <picture>.*$//
+html-rule-refs-not-decoded|s/if (c > 0 \&\& c < 0x80) {/if (false \&\& c > 0) {/
+html-out-cap-checked-late|s/if (out_.size() > kHtmlOutMax) { cap_check(); return; } \/\/ per byte: bounded growth//
+html-raw-crosses-cap|s/if (out_.size() + m.size() > kHtmlOutMax) {/if (out_.size() > 100 * kHtmlOutMax + m.size()) {/
 EOF
+
+# No mutable static state in the simplifier (#60 review): the bridge will call
+# it from one thread per connection, so every static must be const data.
+if grep -nE '\bstatic\b' "$HERE/sheepssl_html.cpp" | grep -vE '\bstatic const(expr)?\b'; then
+    echo "WIRING: sheepssl_html.cpp holds a non-const static (shared between connection threads)" >&2
+    fails=$((fails + 1))
+fi
 
 # Wiring of the slirp hooks (source contract).
 need() { # file pattern what
