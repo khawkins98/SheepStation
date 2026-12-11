@@ -94,11 +94,17 @@ def fixture(op, operand, rc, raw_seed):
     elif op == "mtfsf":
         suffix.extend(m["save_fpr"](2, 12, 0x280))
         expected.update({12: 0, 13: SOURCE})
+    default_bridge = (
+        bool(rc)
+        or op == "mcrfs"
+        or (op == "mtfsb1" and operand == 29)
+        or (op == "mtfsfi" and operand[0] == 7 and bool(operand[1] & 4))
+    )
     return {
         "name": f"{op}-{operand}-rc{rc}-seed{raw_seed:08x}",
         "target": word,
         "target_pc": 0x10004000 + 4 * len(prefix),
-        "default_bridge": True,
+        "default_bridge": default_bridge,
         "expected": expected,
         "words": " ".join(f"{part:08x}" for part in (*prefix, word, *suffix)),
     }

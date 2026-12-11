@@ -129,6 +129,8 @@ bool ppc_jit_aarch64_test_indirect_fallthrough(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 1, NS_TEST_JIT_INDIRECT_FALLTHROUGH=1 */
 bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 2, NS_TEST_JIT_INDIRECT_LOOKUP=1 */
+bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* #36 Wave 2, NS_TEST_JIT_RAS_EDGE=1 */
 bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 step 3a, NS_TEST_JIT_GUEST_CLOCK_LATCH=1 */
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,
@@ -151,6 +153,12 @@ bool ppc_jit_aarch64_has_block(uint32_t pc);
 bool ppc_jit_aarch64_is_compilable(uint32_t pc);
 
 typedef void (*ppc_jit_entry_fn)(void *regs);
+
+/* #36 GO #3: Host RAS software ring offsets inside powerpc_registers (RSTATE).
+ * Pinned by static_asserts in ppc-cpu.cpp. */
+#define PPC_JIT_PPCR_RAS_TOP  1308u
+#define PPC_JIT_PPCR_RAS_RING 1312u
+#define PPC_JIT_RAS_ENTRIES   64u
 
 /* C->JIT entry boundary helper (#36 Item #9):
  * Compiled JIT blocks allocate the full unified 24-register FP/VR pool
@@ -179,6 +187,11 @@ ppc_jit_invoke(ppc_jit_entry_fn fn, void *regs)
 		  "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
 		  "cc", "memory"
 	);
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	/* #36 GO #3: clear Host RAS ring depth on every C->JIT exit so stale
+	 * host_x30 pointers never survive C dispatches, EMUL_OPs, or exceptions. */
+	*(uint32_t *)((uint8_t *)regs + PPC_JIT_PPCR_RAS_TOP) = 0u;
+#endif
 #else
 	fn(regs);
 #endif

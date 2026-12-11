@@ -63,7 +63,8 @@ void install(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea, bool problem_
 {
 	const uint32_t slot = slot_of(ea);
 	const uint32_t tag = tag_of(ea, problem_state);
-	const uint16_t seg_bit = (uint16_t)(1u << (ea >> 28));
+	const uint32_t seg = ea >> 28;
+	const uint16_t seg_bit = (uint16_t)(1u << seg);
 	if (kind == GUEST_TLB_FETCH) {
 		guest_tlb_entry_t *ways = tlb->fetch_table[slot];
 		unsigned target = GUEST_TLB_FETCH_WAYS;
@@ -95,8 +96,14 @@ void install(guest_tlb_t *tlb, guest_tlb_kind_t kind, uint32_t ea, bool problem_
 		e.route = route;
 	}
 	tlb->any_seg_mask[kind] |= seg_bit;
-	if (route == GUEST_TLB_ROUTE_PTE)
+	if (route == GUEST_TLB_ROUTE_PTE) {
+		const uint32_t word = slot >> 6;
 		tlb->pte_seg_mask[kind] |= seg_bit;
+		tlb->pte_slot_bmp[kind][seg][word] |= UINT64_C(1) << (slot & 63u);
+		tlb->pte_word_mask[kind][seg] |= UINT64_C(1) << word;
+	} else {
+		tlb->bat_seg_mask[kind] |= seg_bit;
+	}
 }
 
 void clear_data_bat_one(guest_tlb_t *tlb, uint32_t batu)
@@ -122,7 +129,7 @@ void clear_data_bat_one(guest_tlb_t *tlb, uint32_t batu)
 					tbl[slot].tag = 0;
 			}
 		} else {
-			bool any_left = false, pte_left = false;
+			bool any_left = false, pte_left = false, bat_left = false;
 			for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
 				const uint32_t tag = tbl[i].tag;
 				if (tag == 0)
@@ -133,12 +140,24 @@ void clear_data_bat_one(guest_tlb_t *tlb, uint32_t batu)
 					any_left = true;
 					if (tbl[i].route == GUEST_TLB_ROUTE_PTE)
 						pte_left = true;
+					else
+						bat_left = true;
 				}
 			}
 			if (!any_left)
 				tlb->any_seg_mask[k] &= (uint16_t)~seg_bit;
-			if (!pte_left)
+			if (!bat_left)
+				tlb->bat_seg_mask[k] &= (uint16_t)~seg_bit;
+			if (!pte_left) {
 				tlb->pte_seg_mask[k] &= (uint16_t)~seg_bit;
+				uint64_t wm = tlb->pte_word_mask[k][seg];
+				tlb->pte_word_mask[k][seg] = 0;
+				while (wm != 0) {
+					const unsigned w = (unsigned)__builtin_ctzll(wm);
+					wm &= wm - 1u;
+					tlb->pte_slot_bmp[k][seg][w] = 0;
+				}
+			}
 		}
 	}
 }
@@ -171,7 +190,7 @@ bool clear_fetch_bat_one(guest_tlb_t *tlb, uint32_t batu)
 		}
 		return had_fetch;
 	}
-	bool any_left = false, pte_left = false;
+	bool any_left = false, pte_left = false, bat_left = false;
 	for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
 		guest_tlb_entry_t *ways = tlb->fetch_table[i];
 		for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
@@ -185,13 +204,25 @@ bool clear_fetch_bat_one(guest_tlb_t *tlb, uint32_t batu)
 				any_left = true;
 				if (ways[w].route == GUEST_TLB_ROUTE_PTE)
 					pte_left = true;
+				else
+					bat_left = true;
 			}
 		}
 	}
 	if (!any_left)
 		tlb->any_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
-	if (!pte_left)
+	if (!bat_left)
+		tlb->bat_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
+	if (!pte_left) {
 		tlb->pte_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
+		uint64_t wm = tlb->pte_word_mask[GUEST_TLB_FETCH][seg];
+		tlb->pte_word_mask[GUEST_TLB_FETCH][seg] = 0;
+		while (wm != 0) {
+			const unsigned w = (unsigned)__builtin_ctzll(wm);
+			wm &= wm - 1u;
+			tlb->pte_slot_bmp[GUEST_TLB_FETCH][seg][w] = 0;
+		}
+	}
 	return had_fetch;
 }
 
@@ -603,7 +634,19 @@ extern "C" void guest_tlb_flush_all(guest_tlb_t *tlb)
 	memset(tlb->fetch_table, 0, sizeof(tlb->fetch_table));
 	memset(tlb->fetch_rr, 0, sizeof(tlb->fetch_rr));
 	memset(tlb->pte_seg_mask, 0, sizeof(tlb->pte_seg_mask));
+	memset(tlb->bat_seg_mask, 0, sizeof(tlb->bat_seg_mask));
 	memset(tlb->any_seg_mask, 0, sizeof(tlb->any_seg_mask));
+	for (unsigned k = 0; k < GUEST_TLB_KIND_COUNT; ++k) {
+		for (unsigned s = 0; s < 16u; ++s) {
+			uint64_t wm = tlb->pte_word_mask[k][s];
+			tlb->pte_word_mask[k][s] = 0;
+			while (wm != 0) {
+				const unsigned w = (unsigned)__builtin_ctzll(wm);
+				wm &= wm - 1u;
+				tlb->pte_slot_bmp[k][s][w] = 0;
+			}
+		}
+	}
 	guest_tlb_note_fetch_change();
 	tlb->stats.flushes++;
 }
@@ -612,11 +655,11 @@ extern "C" void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx)
 {
 	if (!tlb || sr_idx >= 16u)
 		return;
-	/* #3493: mtsr/mtsrin modifies SR[sr_idx] only.  In paged_mmu_walk_data() and
-	 * paged_mmu_walk_instruction(), privilege-valid DBAT/IBAT matches take priority over
+	/* #3493 + #36 Item 10.2b: mtsr/mtsrin modifies SR[sr_idx] only.  In paged_mmu_walk_data()
+	 * and paged_mmu_walk_instruction(), privilege-valid DBAT/IBAT matches take priority over
 	 * segment registers, so GUEST_TLB_ROUTE_BAT entries are unaffected and preserved.
-	 * Only PTE-backed entries whose EA[0:3] == sr_idx depend on SR[sr_idx].  pte_seg_mask
-	 * skips scanning any table that holds no PTE entries in sr_idx. */
+	 * Only PTE-backed entries whose EA[0:3] == sr_idx depend on SR[sr_idx].  Two-level
+	 * per-segment PTE occupancy bitmaps visit only populated slots in sr_idx (O(populated)). */
 	const uint32_t seg = sr_idx & 0xfu;
 	const uint16_t seg_bit = (uint16_t)(1u << seg);
 	bool had_fetch = false;
@@ -624,40 +667,49 @@ extern "C" void guest_tlb_flush_segment(guest_tlb_t *tlb, uint32_t sr_idx)
 		if ((tlb->pte_seg_mask[k] & seg_bit) == 0)
 			continue;
 		guest_tlb_entry_t *tbl = tlb->table[k];
-		bool any_left = false;
-		for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
-			if (tbl[i].tag == 0)
-				continue;
-			if ((tbl[i].tag >> 28) == seg) {
-				if (tbl[i].route == GUEST_TLB_ROUTE_PTE)
+		uint64_t wm = tlb->pte_word_mask[k][seg];
+		tlb->pte_word_mask[k][seg] = 0;
+		while (wm != 0) {
+			const unsigned w = (unsigned)__builtin_ctzll(wm);
+			wm &= wm - 1u;
+			uint64_t bits = tlb->pte_slot_bmp[k][seg][w];
+			tlb->pte_slot_bmp[k][seg][w] = 0;
+			while (bits != 0) {
+				const unsigned b = (unsigned)__builtin_ctzll(bits);
+				bits &= bits - 1u;
+				const uint32_t i = (w << 6) | b;
+				if (tbl[i].tag != 0 && (tbl[i].tag >> 28) == seg &&
+				    tbl[i].route == GUEST_TLB_ROUTE_PTE)
 					tbl[i].tag = 0;
-				else
-					any_left = true;
 			}
 		}
 		tlb->pte_seg_mask[k] &= (uint16_t)~seg_bit;
-		if (!any_left)
+		if ((tlb->bat_seg_mask[k] & seg_bit) == 0)
 			tlb->any_seg_mask[k] &= (uint16_t)~seg_bit;
 	}
 	if ((tlb->pte_seg_mask[GUEST_TLB_FETCH] & seg_bit) != 0) {
-		bool any_left = false;
-		for (uint32_t i = 0; i < GUEST_TLB_ENTRIES; ++i) {
-			guest_tlb_entry_t *ways = tlb->fetch_table[i];
-			for (unsigned w = 0; w < GUEST_TLB_FETCH_WAYS; ++w) {
-				if (ways[w].tag == 0)
-					continue;
-				if ((ways[w].tag >> 28) == seg) {
-					if (ways[w].route == GUEST_TLB_ROUTE_PTE) {
-						ways[w].tag = 0;
+		uint64_t wm = tlb->pte_word_mask[GUEST_TLB_FETCH][seg];
+		tlb->pte_word_mask[GUEST_TLB_FETCH][seg] = 0;
+		while (wm != 0) {
+			const unsigned w = (unsigned)__builtin_ctzll(wm);
+			wm &= wm - 1u;
+			uint64_t bits = tlb->pte_slot_bmp[GUEST_TLB_FETCH][seg][w];
+			tlb->pte_slot_bmp[GUEST_TLB_FETCH][seg][w] = 0;
+			while (bits != 0) {
+				const unsigned b = (unsigned)__builtin_ctzll(bits);
+				bits &= bits - 1u;
+				guest_tlb_entry_t *ways = tlb->fetch_table[(w << 6) | b];
+				for (unsigned way = 0; way < GUEST_TLB_FETCH_WAYS; ++way) {
+					if (ways[way].tag != 0 && (ways[way].tag >> 28) == seg &&
+					    ways[way].route == GUEST_TLB_ROUTE_PTE) {
+						ways[way].tag = 0;
 						had_fetch = true;
-					} else {
-						any_left = true;
 					}
 				}
 			}
 		}
 		tlb->pte_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
-		if (!any_left)
+		if ((tlb->bat_seg_mask[GUEST_TLB_FETCH] & seg_bit) == 0)
 			tlb->any_seg_mask[GUEST_TLB_FETCH] &= (uint16_t)~seg_bit;
 	}
 	if (had_fetch)

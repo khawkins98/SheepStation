@@ -37,8 +37,9 @@ alignas(8) static uint8_t rom[0x1000];
 static GuestDataMmuCpuSnapshot cpu;
 
 extern "C" {
-ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+ns_xlate_jit_tlb_tables_t ns_xlate_jit_tlb;
 uint16_t ns_xlate_jit_tlb_seg_mask = 0;
+ns_xlate_jit_tlb_meta_t ns_xlate_jit_tlb_meta = {};
 }
 
 namespace newsheep {
@@ -415,49 +416,69 @@ int main()
 		CHECK(c1.flush_bat == c0.flush_bat + 2u && g_guest_tlb_fetch_epoch != ep0);
 		CHECK(guest_xlate_served_host(ea_out, 4, kMsrDr) == ram + 0xe000u);
 
-		/* Selective JIT mirror helpers (zeroing both tag and ftag): */
-		memset(ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
-		ns_xlate_jit_tlb_seg_mask = 0;
+		/* Selective JIT mirror helpers (asymmetric 2048 ld / 512 st + O(populated) bitmaps): */
+		memset(&ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		ns_xlate_jit_tlb_clear_meta();
 		const uint64_t b1 = 0x111100000000ull;
 		const uint64_t b2 = 0x222200000000ull;
 		ns_xlate_jit_tlb_put(0u, 0x10005000u, kMsrDr, b1);
 		ns_xlate_jit_tlb_put(1u, 0x10005000u, kMsrDr, b1);
 		ns_xlate_jit_tlb_put(0u, 0x20009000u, kMsrDr, b2);
-		ns_xlate_jit_tlb_put(0u, 0x30405000u, kMsrDr, b2); /* same 10-bit slot 5, diff EA[4:19] */
-		/* Overwrite slot 5 with 0x10005000 to test cross-segment tlbie vs diff EA[4:19]. */
+		/* Asymmetric span checks: +4 MiB (0x400 pages) is distinct in 2048-entry LD,
+		 * while +2 MiB (0x200 pages) aliases in 512-entry ST and stays distinct in LD. */
+		ns_xlate_jit_tlb_put(0u, 0x30405000u, kMsrDr, b2); /* distinct 11-bit LD slot 0x405 */
+		CHECK(ns_xlate_jit_tlb.ld[5].tag != 0 && ns_xlate_jit_tlb.ld[0x405].tag != 0);
+		ns_xlate_jit_tlb_put(0u, 0x30205000u, kMsrDr, b2); /* distinct 11-bit LD slot 0x205 */
+		CHECK(ns_xlate_jit_tlb.ld[5].tag != 0 && ns_xlate_jit_tlb.ld[0x205].tag != 0);
+		ns_xlate_jit_tlb_put(1u, 0x30205000u, kMsrDr, b2); /* aliases 9-bit ST slot 5 */
+		CHECK((ns_xlate_jit_tlb.st[5].tag & 0xfffff000u) == 0x30205000u);
+		/* Restore slot 5 in both tables to 0x10005000 to test cross-segment tlbie vs diff EA[4:19]. */
 		ns_xlate_jit_tlb_put(0u, 0x10005000u, kMsrDr, b1);
-		/* tlbie with different EA[4:19] (0x0405 vs 0x0005) in same slot 5 preserves entry. */
-		ns_xlate_jit_tlb_clear_page(0x30405000u);
-		CHECK(ns_xlate_jit_tlb[0][5].tag != 0 && ns_xlate_jit_tlb[0][5].ftag != 0);
+		ns_xlate_jit_tlb_put(1u, 0x10005000u, kMsrDr, b1);
+		/* tlbie with different EA[4:19] (0x0805 vs 0x0005) in same 11-bit/9-bit slot 5 preserves entry. */
+		ns_xlate_jit_tlb_clear_page(0x30805000u);
+		CHECK(ns_xlate_jit_tlb.ld[5].tag != 0 && ns_xlate_jit_tlb.ld[5].ftag != 0);
+		CHECK(ns_xlate_jit_tlb.st[5].tag != 0 && ns_xlate_jit_tlb.st[5].ftag != 0);
 		/* Cross-segment tlbie with same EA[4:19] (0x0005) clears both load/store tag+ftag+base
 		 * and preserves slot 9 (0x20009000). */
 		ns_xlate_jit_tlb_clear_page(0x50005abcu);
-		CHECK(ns_xlate_jit_tlb[0][5].tag == 0 && ns_xlate_jit_tlb[0][5].ftag == 0 &&
-		      ns_xlate_jit_tlb[0][5].base == 0);
-		CHECK(ns_xlate_jit_tlb[1][5].tag == 0 && ns_xlate_jit_tlb[1][5].ftag == 0 &&
-		      ns_xlate_jit_tlb[1][5].base == 0);
-		CHECK(ns_xlate_jit_tlb[0][9].tag != 0 && ns_xlate_jit_tlb[0][9].ftag != 0);
+		CHECK(ns_xlate_jit_tlb.ld[5].tag == 0 && ns_xlate_jit_tlb.ld[5].ftag == 0 &&
+		      ns_xlate_jit_tlb.ld[5].base == 0);
+		CHECK(ns_xlate_jit_tlb.st[5].tag == 0 && ns_xlate_jit_tlb.st[5].ftag == 0 &&
+		      ns_xlate_jit_tlb.st[5].base == 0);
+		CHECK(ns_xlate_jit_tlb.ld[9].tag != 0 && ns_xlate_jit_tlb.ld[9].ftag != 0);
 
-		/* Segment clear: seg 1 misses seg 2; seg 2 clears 0x20009000 and keeps seg 3. */
+		/* Segment clear (O(populated) bitmap):
+		 * - Overwrite slot 9 (seg 2) in ST with seg 3 to verify clearing seg 2 NEVER
+		 *   clobbers seg 3's occupant even though seg 2's bitmap bit for slot 9 was set.
+		 * - Clear seg 1 (empty) -> no-op; clear seg 2 -> clears LD[9], keeps seg 3 entries. */
+		ns_xlate_jit_tlb_put(1u, 0x20009000u, kMsrDr, b2);
+		ns_xlate_jit_tlb_put(1u, 0x30009000u, kMsrDr, b1); /* overwrites ST[9] with seg 3 */
 		ns_xlate_jit_tlb_put(0u, 0x3000a000u, kMsrDr, b1);
 		ns_xlate_jit_tlb_clear_segment(1u);
-		CHECK(ns_xlate_jit_tlb[0][9].tag != 0 && ns_xlate_jit_tlb[0][10].tag != 0);
+		CHECK(ns_xlate_jit_tlb.ld[9].tag != 0 && ns_xlate_jit_tlb.ld[10].tag != 0);
 		ns_xlate_jit_tlb_clear_segment(2u);
-		CHECK(ns_xlate_jit_tlb[0][9].tag == 0 && ns_xlate_jit_tlb[0][9].ftag == 0);
-		CHECK(ns_xlate_jit_tlb[0][10].tag != 0 && ns_xlate_jit_tlb[0][10].ftag != 0);
+		CHECK(ns_xlate_jit_tlb.ld[9].tag == 0 && ns_xlate_jit_tlb.ld[9].ftag == 0);
+		CHECK((ns_xlate_jit_tlb.st[9].tag & 0xfffff000u) == 0x30009000u);
+		CHECK(ns_xlate_jit_tlb.ld[10].tag != 0 && ns_xlate_jit_tlb.ld[10].ftag != 0);
+		CHECK((ns_xlate_jit_tlb_seg_mask & (1u << 2)) == 0);
+		CHECK(ns_xlate_jit_tlb_meta.ld_wmask[2] == 0 && ns_xlate_jit_tlb_meta.st_wmask[2] == 0);
 
-		/* BAT range clear: small contiguous 128 KiB DBAT [0x30000000, 0x30020000) clears
-		 * 0x3000a000 (slot 10) and preserves 0x3004b000 (slot 0x4b) and seg 4. */
+		/* BAT range clear (O(populated) bitmap): small 128 KiB DBAT [0x30000000, 0x30020000)
+		 * clears 0x3000a000 (LD[10]) and 0x30009000 (ST[9]), preserves 0x3004b000 and seg 4. */
 		ns_xlate_jit_tlb_put(0u, 0x3004b000u, kMsrDr, b2);
 		ns_xlate_jit_tlb_put(0u, 0x4000c000u, kMsrDr, b2);
 		ns_xlate_jit_tlb_clear_bat_range(0x30000000u | 0x2u, 0u);
-		CHECK(ns_xlate_jit_tlb[0][10].tag == 0 && ns_xlate_jit_tlb[0][10].ftag == 0);
-		CHECK(ns_xlate_jit_tlb[0][0x4b].tag != 0 && ns_xlate_jit_tlb[0][0x4b].ftag != 0);
-		CHECK(ns_xlate_jit_tlb[0][12].tag != 0 && ns_xlate_jit_tlb[0][12].ftag != 0);
-		/* Large 16 MiB DBAT (bl=0x7f, >= 4 MiB full-scan path) clears 0x3004b000, keeps seg 4. */
+		CHECK(ns_xlate_jit_tlb.ld[10].tag == 0 && ns_xlate_jit_tlb.ld[10].ftag == 0);
+		CHECK(ns_xlate_jit_tlb.st[9].tag == 0 && ns_xlate_jit_tlb.st[9].ftag == 0);
+		CHECK(ns_xlate_jit_tlb.ld[0x4b].tag != 0 && ns_xlate_jit_tlb.ld[0x4b].ftag != 0);
+		CHECK(ns_xlate_jit_tlb.ld[12].tag != 0 && ns_xlate_jit_tlb.ld[12].ftag != 0);
+		/* Large 16 MiB DBAT (bl=0x7f) clears 0x3004b000, 0x30205000, 0x30405000, keeps seg 4. */
 		ns_xlate_jit_tlb_clear_bat_range(0x30000000u | (0x7fu << 2) | 0x2u, 0u);
-		CHECK(ns_xlate_jit_tlb[0][0x4b].tag == 0 && ns_xlate_jit_tlb[0][0x4b].ftag == 0);
-		CHECK(ns_xlate_jit_tlb[0][12].tag != 0 && ns_xlate_jit_tlb[0][12].ftag != 0);
+		CHECK(ns_xlate_jit_tlb.ld[0x4b].tag == 0 && ns_xlate_jit_tlb.ld[0x4b].ftag == 0);
+		CHECK(ns_xlate_jit_tlb.ld[0x205].tag == 0 && ns_xlate_jit_tlb.ld[0x405].tag == 0);
+		CHECK((ns_xlate_jit_tlb_seg_mask & (1u << 3)) == 0);
+		CHECK(ns_xlate_jit_tlb.ld[12].tag != 0 && ns_xlate_jit_tlb.ld[12].ftag != 0);
 	}
 
 	printf("test_guest_xlate_adapter: %u checks passed\n", n_pass);
