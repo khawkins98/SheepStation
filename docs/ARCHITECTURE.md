@@ -942,7 +942,7 @@ The host reaches the guest without guest cooperation through keyboard injection 
 ([`USB-OHCI.md`](newworld-boot/USB-OHCI.md); `mousebus=adb` is the fallback), direct guest-RAM reads and writes (`ReadMacInt*`/`WriteMacInt*`,
 `Mac2HostAddr`), ROM and A-trap patches that vector to host C++ through EmulOps, timer-queue
 replacement, and staged media inserted through the ATAPI media-change path (drag-and-drop and the
-file picker share `stageAndInsert()`). The guest reaches the host only by hitting a patched trap:
+file picker share `stageAndInsert()`). Patched traps carry guest-to-host operations such as
 clipboard `GetScrap`/`PutScrap`, ExtFS calls on the `Unix` volume, `OP_IDLE_TIME` from
 `SynchIdleTime`, `DebugStr`, and QuickDraw acceleration hooks. Clipboard behaviour and its test
 lane are in [`SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md). The `styl` export names
@@ -951,8 +951,20 @@ only the fixed classic font families, and the export still calls the Script Mana
 state are in [`UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md); a wider table of
 readable globals (`CurApName`, `MenuList`, `Time` and others) is in the retired
 [host–guest channels reference](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/HOST-GUEST-CHANNELS.md#3-guest-os-structures-readable-from-host).
-A new host call is a new EmulOp selector: an enum entry in `emul_op.h`, a handler in `emul_op.cpp`
-and a patch site in `rom_patches.cpp`.
+Guest Tools also call two 68k interfaces directly.
+
+- **Settings and Get Classic Software** send Pascal-string commands through
+  [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). The Settings handler validates its
+  allowlisted requests, rate-limits actions before queueing them, and returns status in
+  `D0`–`D3`. [Settings PR #43](https://github.com/khawkins98/SheepStation/pull/43)
+- **Finder Hibernate** uses [`0xfe7f`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)
+  on NewWorld. The guest extension probes support and requests Hibernate through registers.
+  The engine handles it before regular EmulOp dispatch and defers the `hibernate_requested`
+  event to the host app. [Hibernate PR #50](https://github.com/khawkins98/SheepStation/pull/50)
+
+Installed guest tools can outlive their installer disc. Preserve both calling conventions
+if their implementations are consolidated. The guest-generated code test runs in the offline
+JIT harness without adding a guest-to-host interface. [JIT test PR #59](https://github.com/khawkins98/SheepStation/pull/59)
 
 Limits that hold without a guest agent:
 
@@ -961,7 +973,6 @@ Limits that hold without a guest agent:
 - Only traps whose dispatch vector can be located are interceptable. Calls through direct PPC
   function pointers (CFM imports, C++ vtables in shared libraries) are not, without patching every
   call site; Mixed Mode 68k trap dispatch is fully interceptable.
-- There is no guest-to-host interrupt; polling from `OP_IDLE_TIME` is the only async-like pattern.
 - A reusable exchange image has one writer at a time, so host-side staging into it happens while
   the Mac is stopped (the Managed Exchange Disk workflow, [#951](https://github.com/khawkins98/NewSheep/issues/951)/[#956](https://github.com/khawkins98/NewSheep/issues/956)).
 - Host files lose HFS-specific metadata (resource forks, Finder flags) unless ExtFS maps it to

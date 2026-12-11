@@ -1552,9 +1552,16 @@ failure is INCONCLUSIVE; a missing save, reopen, or lifecycle condition is FAIL.
 
 `make e2e-newworld-workload WORKLOAD=pinball-smoke` uses private host assets and is therefore a
 local feasibility/performance gate, not a redistributable CI test. It expects the protected sources
-`/Users/Shared/macemu/macos922-bench-ata.dsk` and `/Users/Shared/macemu/e2e-apps.dsk`. Each run grafts
+`/Users/Shared/macemu/macos922-bench-ata-drv526.dsk` (asset `disk-boot-922-bench`) and
+`/Users/Shared/macemu/e2e-apps.dsk`. Each run grafts
 the apps HFS onto a disposable copy, seeds the stripped boot volume's missing `Desktop Folder`, and
-leaves the source images outside the emulator's write path.
+leaves the source images outside the emulator's write path. The boot disk is the copy-only
+`sheep media refresh-driver` output of the older `macos922-bench-ata.dsk`, whose pre-#526 generated
+ATA driver does not boot on the v02.28 path ([#70](https://github.com/khawkins98/SheepStation/issues/70)). `sheep` refuses any `NS_M18_ATA_IMAGE` disk carrying
+a known pre-#526 generated driver at launch; the workload media build also checks its graft
+source first (`sse2e/media_preflight.py`), so the error names the asset to refresh.
+`NS_E2E_ALLOW_STALE_ATA_DRIVER=1` admits one in both places for a run that measures stale-driver
+behaviour on purpose.
 
 The Pinball launch-dialog window remains bounded to30seconds. A missing five-second UIDUMP
 observation is retried only within that original window; each request and pacing sleep is capped

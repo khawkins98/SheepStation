@@ -433,3 +433,28 @@ acquire = """
 Supply an installed Mac OS 9.2.2 disk with volume 'untitled', Sound in System Folder/Control
 Panels and SimpleText in Applications (Mac OS 9). Set NS_E2E_APPS922_DISK or stage the
 filename in repo-root assets/. The lanes boot only a private clone, never this source."""
+
+# #70 stage 3: the stripped 9.2.2 benchmark boot disk the NewWorld workload/audio lanes graft
+# their apps disk onto (sse2e/journey.py DEFAULT_BOOT_922). Registered so `sheep doctor` checks
+# its generated ATA driver: the original macos922-bench-ata.dsk (sha256 d448bc3b...) carries the
+# pre-#526 driver bdc8c141..., which on the v02.28 product path boots to a blinking `?` (#70
+# measurement, 2026-12-11). That original is left untouched (other sessions still boot it) and
+# is no longer referenced; this entry names only the refreshed copy. Note: md5 is checked
+# only by `sheep doctor --deep` (402 MB > md5_max_bytes), and the stale original has the
+# same size, so in a plain doctor run the `ata-driver:disk-boot-922-bench` line is what
+# tells the two files apart.
+[assets.disk-boot-922-bench]
+role = "Stripped Mac OS 9.2.2 ATA boot disk for the NewWorld workload/audio e2e lanes (refreshed #526 driver)"
+filename = "macos922-bench-ata-drv526.dsk"
+env = ["NS_E2E_NEWWORLD_BOOT"]
+legacy = ["/Users/Shared/macemu/macos922-bench-ata-drv526.dsk"]
+size = 402726912
+md5 = "dfb1266e0aa214bf05a42f3d051ae104"
+acquire = """
+Derived, not sourced. On the maintainer host it was made copy-only from the pre-#526 original:
+  sheep media refresh-driver /Users/Shared/macemu/macos922-bench-ata.dsk \\
+      -o /Users/Shared/macemu/macos922-bench-ata-drv526.dsk
+(source sha256 d448bc3bcd9a70a3eab55763f3c3df029d6b0792ff77b8c3dcaba0b136c902d1, driver bdc8c141...;
+output sha256 135d21afd58b285d4c8b6eae99a7f0596e19adbaf0e94eac807a4825094ae550, driver
+51051b20...). Only the driver partition and its APM checksum fields differ; the HFS bytes are
+identical. The lanes graft the apps disk onto a disposable copy and never write this file."""
