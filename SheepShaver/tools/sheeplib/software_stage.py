@@ -188,6 +188,97 @@ def _resource_fork_bytes(path: Path) -> int:
         return 0
 
 
+def _copy_file_with_forks(source: Path, destination: Path) -> None:
+    """Copy one regular file with its resource fork and FinderInfo, or refuse.
+
+    `ditto --rsrc --extattr` is the copier native-hfsplus.py already uses. The fork length
+    and FinderInfo are compared afterwards because a copy that silently drops either one
+    produces a file that looks right on the Mac and does nothing: a classic application
+    keeps its code in the resource fork, and type/creator decide what opens it.
+    """
+    source, destination = Path(source), Path(destination)
+    if source.is_symlink() or not source.is_file():
+        raise StageError(f"only a regular file can be staged on its own: {source}")
+    result = subprocess.run(
+        ["/usr/bin/ditto", "--rsrc", "--extattr", str(source), str(destination)],
+        text=True, capture_output=True)
+    if result.returncode:
+        raise StageError(f"could not copy {source.name}: {result.stderr.strip()}")
+    if (_resource_fork_bytes(destination) != _resource_fork_bytes(source)
+            or _finder_info(destination) != _finder_info(source)):
+        raise StageError(
+            f"{source.name}: its resource fork or Finder information did not survive the "
+            "copy, so it was not staged")
+
+
+def _lone_file_facts(source: Path) -> dict:
+    """What a one-file disc must reproduce: data-fork length, resource-fork length and digest,
+    and Finder type/creator (the first 8 bytes of FinderInfo)."""
+    digest = hashlib.sha256()
+    try:
+        with open(f"{source}/..namedfork/rsrc", "rb") as fp:
+            for chunk in iter(lambda: fp.read(_HASH_CHUNK), b""):
+                digest.update(chunk)
+    except OSError:
+        pass
+    return {"data_len": Path(source).stat().st_size,
+            "rsrc_len": _resource_fork_bytes(source),
+            "rsrc_sha256": digest.hexdigest(),
+            "type_creator": _finder_info(source)[:8]}
+
+
+def _verify_lone_file_image(image: Path, name: str, expected: dict) -> None:
+    """Read the finished HFS+ catalog back and refuse unless the file arrived intact.
+
+    _copy_file_with_forks checks the temporary APFS copy; this checks what the guest will
+    actually read: exactly one root-folder file of that name, its data-fork length, its
+    resource-fork length and bytes (sha256), and the type/creator in its catalog FInfo
+    (HFSPlusCatalogFile.userInfo, 48 bytes into the record value). It reads the image file
+    without attaching it. It does not compare data-fork bytes (only length) or Finder flags.
+    """
+    import unicodedata
+    from contextlib import closing
+    from ns_hfs_disk_receipt import Extent, Fork, Reader, parse_apm, select_volume
+
+    want = unicodedata.normalize("NFD", name)
+    try:
+        with closing(Reader(image)) as reader:
+            _, volume, _ = select_volume(reader, parse_apm(reader))
+            matches = [item for item in volume.catalog_inventory()
+                       if item["type"] == "file" and item["parentCNID"] == 2
+                       and unicodedata.normalize("NFD", item["name"]) == want]
+            if len(matches) != 1:
+                raise StageError(f"{name}: expected one copy at the disc's root, found {len(matches)}")
+            item = matches[0]
+            rsrc = item["resourceFork"]
+            got_rsrc = b""
+            if rsrc and rsrc["size"]:
+                got_rsrc = volume.read_fork(
+                    Fork(rsrc["size"], rsrc["totalBlocks"], [Extent(*s) for s in rsrc["extents"]]),
+                    f"{name} resource fork")
+            raw = item["recordSpan"].raw
+            key_len = struct.unpack_from(">H", raw, 0)[0]
+            value_at = 2 + key_len + (key_len & 1)
+            type_creator = bytes(raw[value_at + 48:value_at + 56])
+            data_len = item["dataFork"]["size"] if item["dataFork"] else 0
+    except StageError:
+        raise
+    except Exception as exc:  # a catalog the reader cannot parse is not a verified disc
+        raise StageError(f"{name}: could not read the built disc back to verify it: {exc}") from exc
+    problems = []
+    if data_len != expected["data_len"]:
+        problems.append(f"data fork {data_len} bytes, expected {expected['data_len']}")
+    if (len(got_rsrc) != expected["rsrc_len"]
+            or hashlib.sha256(got_rsrc).hexdigest() != expected["rsrc_sha256"]):
+        problems.append(f"resource fork {len(got_rsrc)} bytes differs from the original "
+                        f"{expected['rsrc_len']}")
+    if type_creator != expected["type_creator"]:
+        problems.append(f"type/creator {type_creator!r}, expected {expected['type_creator']!r}")
+    if problems:
+        raise StageError(f"{name} did not arrive intact on the disc ({'; '.join(problems)}), "
+                         "so it was not staged")
+
+
 def plan_volume_bytes(source: Path) -> int:
     """Size the volume from the measured payload. Never guess low; never truncate.
 
@@ -240,7 +331,13 @@ MAX_VOLUME_NAME_BYTES = 27  # HFS volume names are limited to 27 characters
 
 
 def _validate_volume_name(name: str) -> bytes:
-    """Validate the bounded MacRoman identity shared by HFS+ and its APM entry."""
+    """Validate the bounded MacRoman identity shared by HFS+ and its APM entry.
+
+    NFC first: a decomposed "Café" (how macOS file names arrive) has no MacRoman encoding
+    as-is, but its composed form does. build_image_from_directory stamps the same NFC form.
+    """
+    import unicodedata
+    name = unicodedata.normalize("NFC", name)
     if ":" in name:
         raise StageError(
             f"'{name}' contains a colon, which classic Mac OS reserves as its "
@@ -267,8 +364,10 @@ def build_image_from_directory(source: Path, output: Path, *, volume_name: str,
 
     HFS+ names are retained; `renamed` remains an API-compatible empty accumulator.
     """
+    import unicodedata
     source, output = Path(source), Path(output)
     size = plan_volume_bytes(source)
+    volume_name = unicodedata.normalize("NFC", volume_name)
     _validate_volume_name(volume_name)
     helper = Path(__file__).resolve().parents[1] / "native-hfsplus.py"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -282,7 +381,17 @@ def build_image_from_directory(source: Path, output: Path, *, volume_name: str,
     return output
 
 
-ARCHIVE_SUFFIXES = frozenset({".sit", ".hqx", ".zip", ".sea", ".bin", ".cpt"})
+# `.sitx` (StuffIt X) is unpacked by `unar` like `.sit`; the app's drop router already sends it
+# here as an archive (SDL3_STAGEABLE_EXTENSIONS in SheepStation/src/shared/sdl3-console.ts).
+ARCHIVE_SUFFIXES = frozenset({".sit", ".sitx", ".hqx", ".zip", ".sea", ".bin", ".cpt"})
+
+# Suffixes that claim to be disc images. One media.inspect() rejects is refused with its reason
+# rather than wrapped as a lone file, even under --allow-file. `.smi` is absent: a self-mounting
+# image is a classic application, so a direct `sheep stage --allow-file X.smi` wraps it as a
+# file. The app's window drop does NOT reach that: SDL3_STAGEABLE_EXTENSIONS routes `.smi` as a
+# stageable image without --allow-file, so an `.smi` media.inspect() cannot read is refused there.
+DISC_IMAGE_SUFFIXES = frozenset({".img", ".dsk", ".hfv", ".image", ".iso", ".toast", ".cdr",
+                                 ".dmg"})
 
 # media.inspect() kinds that are a bare (non-APM) HFS volume needing a rewrap
 # before it can be inserted: a blessed volume ("bare-hfs") and a fresh,
@@ -291,11 +400,15 @@ ARCHIVE_SUFFIXES = frozenset({".sit", ".hqx", ".zip", ".sea", ".bin", ".cpt"})
 _BARE_HFS_KINDS = frozenset({"bare-hfs", "bare-hfs-data"})
 
 
-def classify_input(path: Path) -> str:
+def classify_input(path: Path, *, allow_file: bool = False) -> str:
     path = Path(path)
     if path.is_dir():
         return "directory"
     if not path.is_file():
+        if os.path.lexists(path):
+            raise StageError(
+                f"{path.name} is not a regular file or folder (a pipe, socket, device or "
+                "broken link cannot be staged)")
         raise StageError(f"no such file or directory: {path}")
     # A UDIF file can have a raw-looking APM prefix while its remaining sectors
     # need decoding. Always decode DMGs, even when inspect() accepts that prefix.
@@ -303,12 +416,31 @@ def classify_input(path: Path) -> str:
         return "disk-image"
     try:
         info = media.inspect(path)
-    except media.MediaError:
-        info = None
+        media_error = None
+    except media.MediaError as exc:
+        info, media_error = None, exc
     if info is not None:
         return "bare-hfs" if info.kind in _BARE_HFS_KINDS else "media"
-    if path.suffix.lower() in ARCHIVE_SUFFIXES:
+    suffix = path.suffix.lower()
+    if suffix in ARCHIVE_SUFFIXES:
         return "archive"
+    if suffix in DISC_IMAGE_SUFFIXES:
+        # Named like a disc image but not one SheepStation can read (DiskCopy/NDIF, a damaged
+        # ISO). Refuse with the reason: wrapping it as a file would put an unusable
+        # `Game.img` on a disc instead of the game.
+        raise StageError(
+            f"unsupported input: {path.name} is not a disc image SheepStation can read "
+            f"({media_error})")
+    if allow_file:
+        # Opt-in only (`sheep stage --allow-file`, passed by the Machine-window drop fallback
+        # for a Mac with no writable volume): any other regular file becomes a disc holding
+        # that one file, with its resource fork and Finder information. A lone-file link is
+        # refused here, before source_key() would read its target (the directory walk's rule);
+        # links to media or archives above keep their existing handling.
+        if path.is_symlink():
+            raise StageError(
+                f"a link cannot be staged on its own; choose the file it points to: {path}")
+        return "file"
     raise StageError(
         f"unsupported input: {path.name} is neither mountable media, a supported "
         f"archive ({', '.join(sorted(ARCHIVE_SUFFIXES))}), a DMG, nor a directory")
@@ -335,6 +467,58 @@ def _default_volume_name(source: Path) -> str:
     return stem[:27]     # HFS volume names are limited to 27 characters
 
 
+LONE_FILE_FALLBACK_VOLUME_NAME = "Dropped File"
+
+
+def _safe_volume_name(name: str, fallback: str) -> str:
+    """Make a host name a valid classic volume name instead of refusing it.
+
+    NFC-composed (macOS hands over decomposed names, and a decomposed "Café" has no MacRoman
+    encoding), control characters (< 0x20) dropped, colons (the classic path separator) turned
+    into hyphens, each RUN of characters MacRoman cannot hold collapsed to one underscore, leading
+    dots removed, and only then cut to the 27-byte HFS limit, so "☃☃☃☃abc" keeps "_abc". A name
+    with nothing representable left becomes `fallback`. MacRoman is one byte per character, so a
+    character slice is a byte slice.
+    """
+    import unicodedata
+    out: list[str] = []
+    for ch in unicodedata.normalize("NFC", name):
+        if ord(ch) < 0x20:
+            continue
+        if ch == ":":
+            ch = "-"
+        try:
+            ch.encode("mac_roman")
+        except UnicodeEncodeError:
+            if not out or out[-1] != "_":
+                out.append("_")
+            continue
+        out.append(ch)
+    cleaned = "".join(out).lstrip(".").strip()[:MAX_VOLUME_NAME_BYTES].strip()
+    if not cleaned.strip("_ ."):
+        return fallback
+    return cleaned
+
+
+def _lone_file_volume_name(source: Path) -> str:
+    """Volume name for a one-file disc: the FULL file name, made representable.
+
+    Not Path.stem: a classic name's "extension" is often part of the title ("Marathon 2.0"
+    would become "Marathon 2"). The file inside the disc keeps its own name either way.
+    """
+    return _safe_volume_name(Path(source).name, LONE_FILE_FALLBACK_VOLUME_NAME)
+
+
+def _directory_volume_name(source: Path) -> str:
+    """Volume name for a folder: its stem (what the app's titleFromFileName gives), sanitised.
+
+    The Machine-window no-Work-Disk drop no longer sends a title, so the app's volumeNameFor
+    colon-to-hyphen step no longer runs for a dropped folder; doing it here keeps "Folder 1:2"
+    staging as "Folder 1-2" instead of being refused for its colon.
+    """
+    return _safe_volume_name(Path(source).stem or "Software", "Software")
+
+
 def _effective_volume_name(source: Path, volume_name: str | None, *,
                            kind: str | None = None) -> str | None:
     """The single definition of what volume name a given input resolves to.
@@ -359,19 +543,24 @@ def _effective_volume_name(source: Path, volume_name: str | None, *,
         return volume_name
     if kind == "bare-hfs":
         return volume_name or media.inspect(source).volume
-    return volume_name or _default_volume_name(source)  # directory or archive
+    if kind == "file":
+        return volume_name or _lone_file_volume_name(source)
+    if kind == "directory":
+        return volume_name or _directory_volume_name(source)
+    return volume_name or _default_volume_name(source)  # archive
 
 
 def normalize(source: Path, output: Path, *, volume_name: str | None = None,
-              renamed: list | None = None) -> Path:
+              renamed: list | None = None, allow_file: bool = False) -> Path:
     """Build the guest-mountable image for `source` at `output`.
 
     `renamed` is passed straight through to build_image_from_directory (see there):
     only the directory and archive branches can rename anything, since the other two
-    copy or rewrap an image whose names are already on an HFS volume.
+    copy or rewrap an image whose names are already on an HFS volume. `allow_file` admits a
+    lone ordinary file (see classify_input).
     """
     source, output = Path(source), Path(output)
-    kind = classify_input(source)
+    kind = classify_input(source, allow_file=allow_file)
     name = _effective_volume_name(source, volume_name, kind=kind)
 
     if kind == "media":
@@ -386,6 +575,22 @@ def normalize(source: Path, output: Path, *, volume_name: str | None = None,
 
     if kind == "directory":
         return build_image_from_directory(source, output, volume_name=name, renamed=renamed)
+
+    if kind == "file":
+        # One file -> a one-file folder -> the same native HFS+ builder a folder uses, so
+        # the file lands at the volume root under its own name.
+        expected = _lone_file_facts(source)
+        with tempfile.TemporaryDirectory(prefix="newsheep-file-") as temp:
+            holder = Path(temp) / "payload"
+            holder.mkdir()
+            _copy_file_with_forks(source, holder / source.name)
+            build_image_from_directory(holder, output, volume_name=name, renamed=renamed)
+        try:
+            _verify_lone_file_image(output, source.name, expected)
+        except Exception:
+            output.unlink(missing_ok=True)
+            raise
+        return output
 
     if kind == "disk-image":
         # UDIF containers may compress or omit disk sectors. Even a readable APM
@@ -520,7 +725,8 @@ def _hash_resource_fork(digest, path: Path) -> None:
         pass
 
 
-def source_key(source: Path, *, volume_name: str | None = None) -> str:
+def source_key(source: Path, *, volume_name: str | None = None,
+               allow_file: bool = False) -> str:
     """Identify a source by its bytes plus the volume name that will be
     stamped on the built image, not by path -- the same title staged from
     two paths, with the same effective name, must hit the same cache entry;
@@ -542,7 +748,7 @@ def source_key(source: Path, *, volume_name: str | None = None) -> str:
     source = Path(source)
     digest = hashlib.sha256()
     digest.update(f"fingerprint={_normalizer_fingerprint()}\0".encode("ascii"))
-    kind = classify_input(source)
+    kind = classify_input(source, allow_file=allow_file)
     # The suffix selects DMG decoding even for a raw-looking prefix. Identical
     # container bytes passed through as .img must not satisfy a .dmg decode hit.
     digest.update(f"kind={kind}\0".encode("ascii"))
@@ -568,6 +774,20 @@ def source_key(source: Path, *, volume_name: str | None = None) -> str:
                 digest.update(_finder_info(path))
                 digest.update(b"\0mtime\0")
                 digest.update(struct.pack(">q", int(path.stat().st_mtime)))
+    elif kind == "file":
+        # Everything the one-file volume bakes in, as for a directory member: the name it
+        # lands under, both forks and FinderInfo. Hashing the data fork alone would hand
+        # back a stale disc after a type/creator or resource-only edit.
+        digest.update(b"file\0")
+        digest.update(source.name.encode("utf-8"))
+        digest.update(b"\0")
+        _hash_file(digest, source)
+        digest.update(b"\0rsrc\0")
+        _hash_resource_fork(digest, source)
+        digest.update(b"\0finfo\0")
+        digest.update(_finder_info(source))
+        digest.update(b"\0mtime\0")
+        digest.update(struct.pack(">q", int(source.stat().st_mtime)))
     elif source.is_file():
         _hash_file(digest, source)
     else:
@@ -596,7 +816,8 @@ def _read_renames(path: Path) -> list:
 
 def stage(source: Path, *, cache_dir: Path,
           volume_name: str | None = None,
-          renamed: list | None = None, progress=None) -> tuple[Path, bool]:
+          renamed: list | None = None, progress=None,
+          allow_file: bool = False) -> tuple[Path, bool]:
     """Normalize `source` into `cache_dir`, reusing a previous build when the
     source bytes and normalizer version are unchanged.
 
@@ -608,7 +829,7 @@ def stage(source: Path, *, cache_dir: Path,
     they are most likely to go looking for one.
     """
     source, cache_dir = Path(source), Path(cache_dir)
-    key = source_key(source, volume_name=volume_name)
+    key = source_key(source, volume_name=volume_name, allow_file=allow_file)
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached = cache_dir / f"{key}.img"
     # Unique partials prevent cross-deletion, but without ownership both cold
@@ -637,7 +858,8 @@ def stage(source: Path, *, cache_dir: Path,
             try:
                 if progress:
                     progress("prepare")
-                normalize(source, partial, volume_name=volume_name, renamed=changes)
+                normalize(source, partial, volume_name=volume_name, renamed=changes,
+                          allow_file=allow_file)
                 if _native_mount_receipt_exists(partial):
                     raise StageError(
                         "native HFS+ mount recovery state remains; preserving "

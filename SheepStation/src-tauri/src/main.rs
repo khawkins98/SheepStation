@@ -2299,24 +2299,32 @@ fn cancel_software_operation(operation_id: String, operations: State<StageOperat
 
 #[tauri::command]
 async fn stage_software(window: tauri::WebviewWindow, operations: State<'_, StageOperations>,
-                        operation_id: String, path: String, volume_name: Option<String>) -> Result<StagedMedia, String> {
+                        operation_id: String, path: String, volume_name: Option<String>,
+                        allow_file: Option<bool>) -> Result<StagedMedia, String> {
     // `volume_name`, when given, is forwarded as `sheep stage --volume-name` so the disc
     // that lands on the guest's desktop is stamped with the same name the app displays
     // (the catalogue entry's title, or the dropped/picked file's name) instead of always
     // falling back to the content-hash cache filename -- see shared/disc-titles.ts on the
     // JS side, which is the single place that decides what name a title resolves to.
-    let args = stage_software_args(path, volume_name, &staged_cache_dir());
+    let args = stage_software_args(path, volume_name, allow_file == Some(true), &staged_cache_dir());
     run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
-/// `sheep stage` arguments. #3712: always name the cache this app reports and clears
+/// `sheep stage` arguments. `allow_file` adds `--allow-file`, which only the Machine-window drop
+/// fallback asks for (a Mac with no writable volume to copy onto): every other caller keeps
+/// `sheep stage`'s refusal of a lone ordinary file, so a Library drop or catalogue download of
+/// an unrecognised file is still reported rather than silently wrapped.
+///
+/// #3712: always name the cache this app reports and clears
 /// (`staged_cache_dir()`). For a normal launch that is exactly `sheep`'s own default,
 /// `~/Library/Application Support/SheepStation/staged`, so nothing changes for users. Under the
 /// `--ui-acceptance --library` override it follows the isolated library, so a UI-test Insert no
 /// longer leaves a 600 MB staged ISO in the maintainer's real Application Support folder.
-fn stage_software_args(path: String, volume_name: Option<String>, cache_dir: &Path) -> Vec<String> {
+fn stage_software_args(path: String, volume_name: Option<String>, allow_file: bool,
+                       cache_dir: &Path) -> Vec<String> {
     let mut args = vec!["stage".into(), path, "--json".into(), "--progress-json".into(),
                         "--cache-dir".into(), cache_dir.to_string_lossy().into_owned()];
+    if allow_file { args.push("--allow-file".into()); }
     if let Some(name) = volume_name { args.extend(["--volume-name".into(), name]); }
     args
 }
@@ -16036,7 +16044,11 @@ mod tests {
         vm::test_with_library_root(&library, || {
             let cache = staged_cache_dir();
             assert_eq!(cache, root_dir.join("staged"));
-            let stage = stage_software_args("/media/disc.iso".into(), Some("Disc".into()), &cache);
+            let stage = stage_software_args("/media/disc.iso".into(), Some("Disc".into()), false, &cache);
+            assert!(!stage.iter().any(|a| a == "--allow-file"),
+                    "an ordinary stage must keep refusing lone files");
+            let lone = stage_software_args("/host/Marathon".into(), None, true, &cache);
+            assert!(lone.iter().any(|a| a == "--allow-file"));
             let at = stage.iter().position(|a| a == "--cache-dir").expect("--cache-dir");
             assert_eq!(stage[at + 1], cache.to_string_lossy());
             assert_eq!(&stage[..2], &["stage".to_string(), "/media/disc.iso".to_string()]);
