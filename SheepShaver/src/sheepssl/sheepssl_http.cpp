@@ -133,17 +133,52 @@ std::string charset_param(const std::string &ct)
 
 std::string media_type(const std::string &ct) { return lower_c(trim(ct.substr(0, ct.find(';')))); }
 
+// ------------------------------------------------------------ hold budget
+
+bool HoldBudget::take(size_t n)
+{
+    size_t cur = used_.load();
+    do {
+        if (n > max_ || cur > max_ - n) return false;
+    } while (!used_.compare_exchange_weak(cur, cur + n));
+    return true;
+}
+
+void HoldBudget::give(size_t n) { used_.fetch_sub(n); }
+
 // ------------------------------------------------------------ response stream
 
 ResponseStream::ResponseStream(std::vector<const BodyTransform *> transforms, const std::string &upstream_host,
-                               unsigned upstream_port)
-    : transforms_(std::move(transforms))
+                               unsigned upstream_port, HoldBudget *budget)
+    : transforms_(std::move(transforms)), budget_(budget)
 {
     // The bridge only ever fetches over https, from the name it verified;
     // host_name_ok() (LDH or a bracketed IP literal) also keeps quotes,
     // spaces and angle brackets out of every url.
     if (host_name_ok(upstream_host) && upstream_port > 0 && upstream_port < 65536)
         origin_ = "https://" + upstream_host + (upstream_port == 443 ? "" : ":" + std::to_string(upstream_port));
+}
+
+ResponseStream::~ResponseStream() { release(); }
+
+bool ResponseStream::charge(size_t n)
+{
+    if (!budget_ || !n) return true;
+    if (!budget_->take(n)) return false;
+    charged_ += n;
+    return true;
+}
+
+void ResponseStream::release()
+{
+    if (budget_ && charged_) budget_->give(charged_);
+    charged_ = 0;
+    over_budget_ = false;
+}
+
+void ResponseStream::check_budget(std::string &out, std::vector<std::string> &events)
+{
+    if (held_ && over_budget_) abandon_held(out, events, "budget");
 }
 
 Request ResponseStream::parse_request(const std::string &head) const
@@ -160,7 +195,7 @@ Request ResponseStream::parse_request(const std::string &head) const
     return r;
 }
 
-std::string ResponseStream::request(const std::string &head)
+std::string ResponseStream::request(const std::string &head, std::vector<std::string> *events)
 {
     std::string sent = head;
     std::vector<std::string> flags;
@@ -168,6 +203,9 @@ std::string ResponseStream::request(const std::string &head)
         Request r = parse_request(sent);
         r.flags = flags;
         sent = t->request_head(sent, r);
+        if (events)
+            for (size_t k = flags.size(); k < r.flags.size(); ++k)
+                events->push_back(fmt("%s=%s", t->name(), r.flags[k].c_str()));
         flags = r.flags;
     }
     if (on_request(sent)) pending_.back().flags = flags;
@@ -201,13 +239,18 @@ void ResponseStream::give_up(std::string &out)
     raw_.clear();
     body_.clear();
     held_ = nullptr;
+    release(); // passthrough: nothing is held from now on
     state_ = State::passthrough;
 }
 
 void ResponseStream::raw_bytes(const char *d, size_t n, std::string &out)
 {
-    if (held_) raw_.append(d, n);
-    else out.append(d, n);
+    if (held_) {
+        raw_.append(d, n);
+        if (!charge(n)) over_budget_ = true;
+    } else {
+        out.append(d, n);
+    }
 }
 
 void ResponseStream::abandon_held(std::string &out, std::vector<std::string> &events, const char *reason)
@@ -220,6 +263,7 @@ void ResponseStream::abandon_held(std::string &out, std::vector<std::string> &ev
     raw_.clear();
     body_.clear();
     held_ = nullptr;
+    release(); // abandoned: relayed as it stood
 }
 
 void ResponseStream::start_response(std::string &out, std::vector<std::string> &events)
@@ -309,6 +353,7 @@ void ResponseStream::end_response(std::string &out, std::vector<std::string> &ev
         BodyRewrite rw;
         std::string why;
         bool ok = held_->apply(req_, b, content_type_, rw, why);
+        if (ok) held_->finish_head(held_head_, rw);
         if (ok && rw.body.size() > held_->out_max()) {
             ok = false;
             why = "output-too-large";
@@ -362,6 +407,7 @@ void ResponseStream::end_response(std::string &out, std::vector<std::string> &ev
         raw_.clear();
         body_.clear();
         held_ = nullptr;
+        release(); // ended: rewritten or relayed
     }
     state_ = State::head;
     left_ = 0;
@@ -401,6 +447,7 @@ void ResponseStream::feed(const char *d, size_t len, std::string &out, std::vect
             left_ -= take;
             i += take;
             if (held_ && raw_.size() > held_->body_max()) abandon_held(out, events, "too-large");
+            check_budget(out, events);
             if (left_ == 0) end_response(out, events);
             break;
         }
@@ -408,12 +455,14 @@ void ResponseStream::feed(const char *d, size_t len, std::string &out, std::vect
             raw_bytes(d + i, len - i, out);
             i = len;
             if (held_ && raw_.size() > held_->body_max()) abandon_held(out, events, "too-large");
+            check_budget(out, events);
             break;
         case State::chunk_size:
         case State::chunk_crlf:
         case State::chunk_trailer: {
             const char c = d[i++];
             raw_bytes(&c, 1, out);
+            check_budget(out, events);
             line_ += c;
             if (line_.size() > kLineMax) { give_up(out); break; }
             if (c != '\n') break;
@@ -448,13 +497,17 @@ void ResponseStream::feed(const char *d, size_t len, std::string &out, std::vect
         case State::chunk_data: {
             const size_t take = size_t(left_ < len - i ? left_ : len - i);
             raw_bytes(d + i, take, out);
-            if (held_) body_.append(d + i, take);
+            if (held_) {
+                body_.append(d + i, take);
+                if (!charge(take)) over_budget_ = true;
+            }
             left_ -= take;
             i += take;
             // Chunk framing adds bytes to raw_: tiny chunks with long
             // extensions must not let it grow unbounded either.
             if (held_ && (body_.size() > held_->body_max() || raw_.size() > 2 * held_->body_max()))
                 abandon_held(out, events, "too-large");
+            check_budget(out, events);
             if (left_ == 0) state_ = State::chunk_crlf;
             break;
         }

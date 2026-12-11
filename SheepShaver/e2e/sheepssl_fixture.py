@@ -115,6 +115,40 @@ def page(names: RunNames, arm: str) -> bytes:
             f"<H1>SHEEPSSL {arm.upper()} OK</H1><H2>RUN {names.token}</H2></BODY></HTML>\r\n").encode("ascii")
 
 
+# #47 slice 3: the simplifier arms' page, served on the ok host at `<segment>/simple`. Synthetic
+# (written for this lane). It carries what the simplifier must change and a browser can show:
+# a document.write script (its "SCRIPT RAN" line appears only in the original), HTML5 sectioning
+# tags, Latin-1 both as named references and as raw UTF-8, &middot;, typographic punctuation and
+# a euro sign. It has no link of its own, so the lane can find the banner's "View original" link
+# as the blue text on the grey banner bar (find_link in run_sheepssl_922.py); yellow marks the page.
+SIMPLE_CONTENT_TYPE = "text/html; charset=utf-8"
+
+
+def simple_path(names: RunNames) -> str:
+    return f"{names.segment()}/simple"
+
+
+def simple_title(names: RunNames) -> str:
+    return f"SheepSSL simple {names.token}"
+
+
+def simple_page(names: RunNames) -> bytes:
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{simple_title(names)}</title>"
+        "<link rel=\"preload\" href=\"/none.js\" as=\"script\">"
+        "<script>document.write(\"<p>SCRIPT RAN</p>\");</script></head>\n"
+        "<body bgcolor=\"#ffff00\" text=\"#000000\">\n"
+        f"<header><h2>SIMPLIFIER FIXTURE {names.token}</h2></header>\n"
+        "<nav>Home &middot; News &middot; About</nav>\n"
+        "<main><article><section>\n"
+        "<p>Named: caf&eacute; &copy; &laquo;q&raquo; na&iuml;ve &Aring;ngstr&ouml;m 10&deg;C &frac12;</p>\n"
+        "<p>UTF-8: café © «q» naïve Ångström 10°C ½</p>\n"
+        "<p>Punct: “smart” ‘single’ a—b a–b wait… €5</p>\n"
+        "</section></article></main>\n<footer>END OF FIXTURE</footer>\n</body></html>\n"
+    ).encode("utf-8")
+
+
 # ---------------------------------------------------------------- PKI
 
 def openssl_version(binary: str) -> Optional[tuple[int, int]]:
@@ -254,11 +288,11 @@ def _parse_head(head: bytes) -> tuple[str, str, str]:
     return method, path, host
 
 
-def _respond(conn, body: Optional[bytes]) -> tuple[int, bool, Optional[str]]:
+def _respond(conn, body: Optional[bytes], content_type: str = "text/html") -> tuple[int, bool, Optional[str]]:
     status = 200 if body is not None else 404
     payload = body if body is not None else b"not found\r\n"
     reason = "OK" if status == 200 else "Not Found"
-    head = (f"HTTP/1.0 {status} {reason}\r\nContent-Type: text/html\r\nContent-Length: {len(payload)}\r\n"
+    head = (f"HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {len(payload)}\r\n"
             "Cache-Control: no-store\r\nPragma: no-cache\r\nConnection: close\r\n\r\n").encode("ascii")
     try:
         conn.sendall(head + payload)
@@ -348,9 +382,12 @@ class TlsFixture:
             method, path, host = _parse_head(head)
             arm = self.names.arm_for_host(host)
             body = page(self.names, arm) if arm and path.split("?")[0] == self.names.path(arm) else None
+            content_type = "text/html"
+            if arm == "ok" and path.split("?")[0] == simple_path(self.names):
+                body, content_type = simple_page(self.names), SIMPLE_CONTENT_TYPE
             if path == "/health":
                 body = b"health\n"
-            status, sent, error = _respond(conn, body)
+            status, sent, error = _respond(conn, body, content_type)
             self.receipts.add({"event": "request", "sni": sni, "host": host, "method": method, "path": path,
                                "arm": arm, "status": status, "response_sent": sent, "response_error": error,
                                "bytes": len(body) if body else 0,

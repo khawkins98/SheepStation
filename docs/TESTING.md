@@ -761,7 +761,17 @@ every URL carries the run token as its first segment (`/tok-<8 digits>/`). The l
 default logging rather than setting `NS_SHEEPSSL_LOG_URLS`. Optional public extras run against
 example.com and badssl.com (`--public off` skips them). They are marked `(info)` in the verdict
 line and fail the lane only on a security finding, never on network flakiness. A plain-HTTP
-control runs in every mode. The lane prints `SHEEPSSL-922-VERDICT:` and writes `result.json`.
+control runs in every mode. With the bridge on, a `simplify-state` arm requires the
+`[SHEEPSSL] html_simplify=` witness to match the pin (`off source=default` unless
+`--simplify on`). `--simplify on` ([#47](https://github.com/khawkins98/SheepStation/issues/47), bridge on only) sets `NS_SHEEPSSL_SIMPLIFY=1` and adds two local
+arms on a synthetic UTF-8 page (`/tok-<n>/simple`): `simplified` (a new connection logs
+`html_simplify=rewritten ... link=1` and the title matches) and `view-original` (the lane
+clicks the banner's link, found as the blue text on the banner's grey bar, or types
+its URL when it cannot find it, recorded as `method`, which scores the arm UNMEASURED because it
+proves the marker but not the link; the bridge must log
+`html_simplify=original`, must not rewrite that page, and the fixture must never see the
+`sheepstation-original=1` marker). Each also saves a `<arm>-window.png` crop of the page
+window. The lane prints `SHEEPSSL-922-VERDICT:` and writes `result.json`.
 Never set the macOS pasteboard, keychains or trust settings for it: the lane needs none of
 them.
 

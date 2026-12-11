@@ -301,8 +301,14 @@ static void test_request_context()
     // A flag set by request_head() reaches wants(): the opt-out request's
     // response is untouched, the next one is rewritten.
     ResponseStream rs({&css_escape_transform(), &upper}, "a");
-    rs.request("GET /p?original HTTP/1.1\r\nHost: a\r\n\r\n");
-    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n");
+    // With an events vector, each flag a hook adds is reported once, named
+    // by the transform that added it; an unflagged request reports nothing.
+    std::vector<std::string> fe;
+    rs.request("GET /p?original HTTP/1.1\r\nHost: a\r\n\r\n", &fe);
+    CHECK(fe.size() == 1 && fe[0] == "upper=original");
+    fe.clear();
+    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n", &fe);
+    CHECK(fe.empty());
     Run r = respond(rs, plain + plain);
     CHECK(r.out.compare(0, plain.size(), plain) == 0);
     CHECK(r.out.find("X-Original-URL: https://a/p\r\n", plain.size()) != std::string::npos);
@@ -367,8 +373,151 @@ static void test_pending_bounded()
     CHECK(u.passthrough() && !u.on_request(kGet));
 }
 
+// The process-wide hold budget (#47 review): an exhausted budget relays the
+// response as received with one "budget" event, and every way a stream stops
+// holding (ended, abandoned, passthrough, lost, destroyed) gives its bytes back.
+static void test_hold_budget()
+{
+    UpperTransform upper;
+    const std::string req = "GET /p HTTP/1.1\r\nHost: a\r\n\r\n";
+    const std::string body20 = "abcdefghijklmnopqrst";
+    const std::string resp20 = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 20\r\n\r\n" + body20;
+    // HoldBudget itself.
+    {
+        HoldBudget b(10);
+        CHECK(b.take(6) && b.used() == 6);
+        CHECK(!b.take(5) && b.used() == 6);
+        CHECK(b.take(4) && b.used() == 10);
+        CHECK(!b.take(1));
+        b.give(10);
+        CHECK(b.used() == 0 && !b.take(11) && b.max() == 10);
+    }
+    // Exhausted: relayed exactly, one event, nothing left charged.
+    {
+        HoldBudget b(10);
+        ResponseStream rs({&upper}, "a", 443, &b);
+        rs.request(req);
+        Run r = respond(rs, resp20, 3);
+        CHECK(r.out == resp20);
+        CHECK(r.events.size() == 1 && r.events[0] == "upper=skipped reason=budget framing=length");
+        CHECK(b.used() == 0);
+    }
+    // Within budget: charged while held, released when the response ends.
+    {
+        HoldBudget b(100);
+        ResponseStream rs({&upper}, "a", 443, &b);
+        rs.request(req);
+        const size_t head = resp20.size() - body20.size();
+        Run r = respond(rs, resp20.substr(0, head + 5));
+        CHECK(r.out.empty() && b.used() == 5);
+        rs.feed(resp20.data() + head + 5, body20.size() - 5, r.out, r.events);
+        CHECK(r.out.find("ABCDEFGHIJKLMNOPQRST") != std::string::npos && b.used() == 0);
+    }
+    // Chunked: both the raw bytes (31 here) and the de-chunked copy (20) are
+    // charged, so 40 is too little although either alone would fit.
+    {
+        const std::string chunked = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                    "14\r\n" + body20 + "\r\n0\r\n\r\n";
+        HoldBudget tight(40), roomy(51);
+        ResponseStream a({&upper}, "a", 443, &tight), b({&upper}, "a", 443, &roomy);
+        a.request(req);
+        b.request(req);
+        Run ra = respond(a, chunked), rb = respond(b, chunked);
+        CHECK(ra.out == chunked && ra.events.size() == 1 && ra.events[0].find("reason=budget") != std::string::npos);
+        CHECK(rb.events.size() == 1 && rb.events[0].compare(0, 15, "upper=rewritten") == 0);
+        CHECK(tight.used() == 0 && roomy.used() == 0);
+    }
+    // Shared by two streams: the second cannot hold while the first does.
+    {
+        HoldBudget b(25);
+        ResponseStream s1({&upper}, "a", 443, &b), s2({&upper}, "a", 443, &b);
+        s1.request(req);
+        s2.request(req);
+        const size_t head = resp20.size() - body20.size();
+        Run r1 = respond(s1, resp20.substr(0, head + 15));
+        CHECK(b.used() == 15);
+        Run r2 = respond(s2, resp20);
+        CHECK(r2.out == resp20 && r2.events.size() == 1 && r2.events[0].find("reason=budget") != std::string::npos);
+        CHECK(b.used() == 15);
+        s1.feed(resp20.data() + head + 15, 5, r1.out, r1.events);
+        CHECK(b.used() == 0 && r1.events.size() == 1 && r1.events[0].compare(0, 15, "upper=rewritten") == 0);
+    }
+    // Abandoned (over the owner's cap, and incomplete at EOF): released.
+    {
+        HoldBudget b(1000);
+        ResponseStream rs({&upper}, "a", 443, &b);
+        rs.request(req);
+        rs.request(req);
+        Run r = respond(rs, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            "46\r\n" + std::string(70, 'x') + "\r\n0\r\n\r\n");
+        CHECK(b.used() == 0);
+        r = respond(rs, resp20.substr(0, resp20.size() - 4));
+        CHECK(b.used() == 16);
+        rs.finish(r.out, r.events);
+        CHECK(b.used() == 0);
+    }
+    // Passthrough (a broken chunk-size line) while holding: released.
+    {
+        HoldBudget b(1000);
+        ResponseStream rs({&upper}, "a", 443, &b);
+        rs.request(req);
+        Run r = respond(rs, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n");
+        CHECK(b.used() > 0);
+        rs.feed("zz\r\n", 4, r.out, r.events);
+        CHECK(rs.passthrough() && b.used() == 0);
+    }
+    // Lost (too many unanswered requests) while holding: released.
+    {
+        HoldBudget b(1000);
+        ResponseStream rs({&upper}, "a", 443, &b);
+        rs.request(req);
+        Run r = respond(rs, resp20.substr(0, resp20.size() - 4));
+        CHECK(b.used() == 16);
+        for (size_t k = 0; k <= ResponseStream::kPendingMax; ++k) rs.on_request(req);
+        rs.feed("q", 1, r.out, r.events);
+        CHECK(rs.passthrough() && b.used() == 0);
+    }
+    // Destroyed while holding: released.
+    {
+        HoldBudget b(1000);
+        {
+            ResponseStream rs({&upper}, "a", 443, &b);
+            rs.request(req);
+            respond(rs, resp20.substr(0, resp20.size() - 4));
+            CHECK(b.used() == 16);
+        }
+        CHECK(b.used() == 0);
+    }
+}
+
+// finish_head() sees the head exactly as received, after apply(), and what it
+// sets is still checked for forged lines.
+class HeadEcho : public UpperTransform {
+public:
+    void finish_head(const std::string &received_head, BodyRewrite &rw) const override
+    {
+        const std::vector<std::string> v = values_of(received_head, "x-in");
+        rw.set_headers.push_back({"X-Out", v.empty() ? "-" : v.front()});
+    }
+};
+
+static void test_finish_head()
+{
+    HeadEcho echo;
+    ResponseStream rs({&echo}, "a");
+    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n");
+    Run r = respond(rs, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-In: seen\r\nContent-Length: 1\r\n\r\nz");
+    CHECK(r.out.find("\r\nX-Out: seen\r\n") != std::string::npos && r.out.find("\r\n\r\nZ") != std::string::npos);
+    rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n");
+    const std::string bad = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-In: a\rb\r\nContent-Length: 1\r\n\r\nz";
+    r = respond(rs, bad);
+    CHECK(r.out == bad);
+}
+
 int main()
 {
+    test_finish_head();
+    test_hold_budget();
     test_pending_bounded();
     test_header_helpers();
     test_second_transform();

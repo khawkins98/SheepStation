@@ -712,3 +712,114 @@ def test_navigator_unauthenticated_finder_owner_scores_unmeasured(monkeypatch, t
     src = Path(lane.__file__).read_text()
     unmeasured = src.split('"UNMEASURED" if isinstance(exc, (', 1)[1].split(")) else", 1)[0]
     assert "nf.ObservationUnavailable" in unmeasured
+
+
+# ---------------------------------------------------------------- #47 simplifier arms
+
+SIMPLE = fx.simple_path(NAMES)
+SIMPLE_TITLE = "Netscape: " + fx.simple_title(NAMES)
+
+
+def test_simplify_state_witness_matches_the_pin():
+    on = log("[SHEEPSSL] html_simplify=on source=env")
+    off = log("[SHEEPSSL] html_simplify=off source=default")
+    assert sx.score_simplify_state(sx.parse(on), expect_on=True).status == sx.VERIFIED
+    assert sx.score_simplify_state(sx.parse(off), expect_on=False).status == sx.VERIFIED
+    assert sx.score_simplify_state(sx.parse(off), expect_on=True).status == sx.FAIL
+    assert sx.score_simplify_state(sx.parse(on), expect_on=False).status == sx.FAIL
+    # An inherited NS_SHEEPSSL_SIMPLIFY=0 is not the default the off arm claims.
+    env_off = log("[SHEEPSSL] html_simplify=off source=env")
+    assert sx.score_simplify_state(sx.parse(env_off), expect_on=False).status == sx.FAIL
+    assert sx.score_simplify_state(sx.parse(log()), expect_on=False).status == sx.UNMEASURED
+    # A per-connection event is not a lifecycle witness.
+    conn_only = log(*positive_lines(), "[SHEEPSSL] conn=4 html_simplify=original")
+    assert sx.score_simplify_state(sx.parse(conn_only), expect_on=True).status == sx.UNMEASURED
+
+
+def _simplified_log(cid=4, event="html_simplify=rewritten framing=length bytes_in=900 bytes_out=700 scripts=1 "
+                                 "renamed=5 images=0 images_to_alt=0 entities=12 fallbacks=6 unknown=0 link=1"):
+    return positive_lines(cid=cid) + [f"[SHEEPSSL] conn={cid} {event}"]
+
+
+FIXTURE_SIMPLE = [{"event": "request", "host": OK, "path": SIMPLE, "status": 200, "response_sent": True}]
+
+
+def test_simplified_arm_needs_a_new_rewritten_conn_with_link():
+    def score(text, before=(), title=SIMPLE_TITLE, rows=FIXTURE_SIMPLE):
+        return sx.score_simplified(sx.parse(text), host=OK, path=SIMPLE, title=title,
+                                   expected_title=fx.simple_title(NAMES), fixture_rows=rows, conns_before=before)
+    good = log(*_simplified_log())
+    assert score(good).status == sx.VERIFIED
+    assert score(good, before=[[1, 4]]).status == sx.UNMEASURED          # an earlier arm's connection
+    assert score(log(*positive_lines())).status == sx.FAIL                # relayed, never rewritten
+    assert score(log(*_simplified_log(event="html_simplify=skipped reason=charset framing=length bytes=9"))
+                 ).status == sx.FAIL
+    assert score(log(*_simplified_log(event="html_simplify=rewritten framing=length link=0"))).status == sx.FAIL
+    assert score(good, rows=[]).status == sx.FAIL
+    assert score(good, title="Netscape: something else").status == sx.UNMEASURED
+
+
+def test_view_original_arm_needs_the_opt_out_and_no_marker_at_the_site():
+    def score(text, before=([1, 4],), rows=FIXTURE_SIMPLE, method="click"):
+        return sx.score_view_original(sx.parse(text), host=OK, path=SIMPLE, title=SIMPLE_TITLE,
+                                      expected_title=fx.simple_title(NAMES), fixture_rows=rows,
+                                      conns_before=before, method=method)
+    text = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"))
+    arm = score(text)
+    assert arm.status == sx.VERIFIED and arm.evidence["method"] == "click"
+    # No forging: a typed marker URL proves the marker, not the banner link.
+    assert score(text, method="typed").status == sx.UNMEASURED
+    assert score(text, method="none").status == sx.UNMEASURED
+    assert score(log(*_simplified_log(), *_simplified_log(cid=5)), method="typed").status == sx.FAIL
+    leaked = FIXTURE_SIMPLE + [{"event": "request", "host": OK, "path": SIMPLE + "?sheepstation-original=1",
+                                "status": 404, "response_sent": True}]
+    assert score(text, rows=leaked).status == sx.FAIL
+    assert score(log(*_simplified_log(), *_simplified_log(cid=5))).status == sx.FAIL     # simplified anyway
+    both = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"),
+               "[SHEEPSSL] conn=5 html_simplify=rewritten framing=length link=1")
+    assert score(both).status == sx.FAIL
+    assert score(log(*_simplified_log())).status == sx.UNMEASURED                       # no new conn
+
+
+def test_plan_and_args_for_simplify():
+    plan = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", "on")}
+    assert plan["simplified"] == ("local", True) and plan["view-original"] == ("local", True)
+    assert "simplified" not in {n for n, _s, _r in lane.plan_arms("on", "off")}
+    with pytest.raises(SystemExit):
+        lane.main(["--bridge", "off", "--simplify", "on", "--plan"])
+    assert lane.build_parser().parse_args([]).simplify == "off"
+
+
+def test_simplify_fixture_page_is_served_as_utf8(pki):
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",)) as srv:
+        reply = _get(srv.port, OK, SIMPLE + "?x=1", pki.ca_pem)
+    head, _, body = reply.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") and b"Content-Type: text/html; charset=utf-8" in head
+    assert body == fx.simple_page(NAMES)
+    text = body.decode("utf-8")
+    assert fx.simple_title(NAMES) in text and "&middot;" in text and "é" in text and "<script>" in text
+    assert "<a " not in text.lower()  # find_link relies on the banner being the only link
+
+
+def test_find_link_reads_blue_text_on_the_banner_only():
+    from PIL import Image as PILImage
+    img = PILImage.new("RGB", (200, 150), (221, 221, 221))
+    for x in range(10, 30):                       # a blue toolbar icon on Platinum grey
+        for y in range(5, 15):
+            img.putpixel((x, y), (0, 0, 255))
+    for x in range(5, 195):                       # the yellow page
+        for y in range(40, 145):
+            img.putpixel((x, y), (255, 255, 0))
+    for x in range(150, 190):                     # a floating palette over the page, blue icon
+        for y in range(40, 100):
+            img.putpixel((x, y), (221, 221, 221) if not (160 <= x < 170 and y < 60) else (0, 0, 255))
+    for x in range(20, 150):                      # the banner row (#e8e8e8)
+        for y in range(45, 60):
+            img.putpixel((x, y), (232, 232, 232))
+    for x in range(100, 140):                     # "View original"
+        for y in range(48, 56):
+            img.putpixel((x, y), (0, 0, 238))
+    assert lane.find_link(img, (0, 0, 200, 150)) == (119, 51)
+    assert lane.find_link(img, (0, 0, 200, 30)) is None       # no banner row in the box
+    plain = PILImage.new("RGB", (50, 50), (255, 255, 0))
+    assert lane.find_link(plain, (0, 0, 50, 50)) is None

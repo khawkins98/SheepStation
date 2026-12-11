@@ -27,10 +27,15 @@
 //   - when apply() declines, its output passes the owner's out_max(), or it
 //     asks to set a header with CR, LF or NUL in it, the response goes out
 //     exactly as received;
+//   - with a HoldBudget, the bytes every stream sharing it holds (raw and
+//     de-chunked) never pass its max: a response whose next bytes would is
+//     released unchanged as it stands ("<name>=skipped reason=budget"), then
+//     streams on;
 //   - any framing the parser cannot follow exactly switches the connection to
 //     raw passthrough for good, so a parser gap degrades to today's relay,
 //     never to a corrupted stream.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <deque>
 #include <string>
@@ -123,7 +128,46 @@ public:
     // content_type is the response's first Content-Type value ("" if none).
     virtual bool apply(const Request &req, const std::string &body, const std::string &content_type,
                        BodyRewrite &rw, std::string &why) const = 0;
+    // After a successful apply(): adjust rw from the response head exactly as
+    // received (e.g. merge its cache directives into a set header). The
+    // default leaves rw alone. rw is still checked for forged header lines
+    // afterwards.
+    virtual void finish_head(const std::string &received_head, BodyRewrite &rw) const
+    {
+        (void)received_head;
+        (void)rw;
+    }
 };
+
+// One cap on the bytes ALL response streams of a process hold at once (#47
+// review): each connection may hold up to its owner's body_max() (twice that
+// raw when chunked) and kMaxConns connections run at once, so without a
+// shared cap a burst of large pages could pin hundreds of MiB. Thread-safe;
+// the bridge shares one instance across its connection threads.
+class HoldBudget {
+public:
+    explicit HoldBudget(size_t max) : max_(max) {}
+    // Reserves n bytes; false (nothing reserved) when that would pass max.
+    bool take(size_t n);
+    void give(size_t n);
+    size_t used() const { return used_.load(); }
+    size_t max() const { return max_; }
+
+private:
+    std::atomic<size_t> used_{0};
+    const size_t max_;
+};
+
+// The bridge's process-wide HoldBudget max. Why 64 MiB: a 2001 browser opens
+// 4-8 connections per page, real HTML is ~30 KB-2 MB and stylesheets under
+// 100 KB, so a normal page load holds a few MiB at most; 64 MiB still admits
+// 16 bodies at the 4 MiB HTML cap at once. Without it, kMaxConns (32)
+// connections could each hold ~12 MiB (4 MiB chunked raw is up to 8 MiB, plus
+// the de-chunked copy), about 0.4 GiB inside the emulator. Past the budget a
+// response is relayed unchanged and logged ("reason=budget"), which is the
+// same outcome as Off for that one response. Rewritten outputs are not
+// counted: each is transient and at most out_max().
+constexpr size_t kHoldBudgetMax = 64u << 20;
 
 // ------------------------------------------------------------ response stream
 
@@ -133,12 +177,19 @@ public:
     // upstream_host/port: the name and port the bridge connected to and
     // verified (choose_upstream_host); they make Request::url. A name that
     // fails host_name_ok(), or port 0, leaves every url empty.
+    // budget (optional, not owned, must outlive the stream) caps the bytes
+    // held across every stream that shares it.
     explicit ResponseStream(std::vector<const BodyTransform *> transforms, const std::string &upstream_host = "",
-                            unsigned upstream_port = 443);
+                            unsigned upstream_port = 443, HoldBudget *budget = nullptr);
+    ~ResponseStream();
+    ResponseStream(const ResponseStream &) = delete;
+    ResponseStream &operator=(const ResponseStream &) = delete;
     // One request head on its way upstream: passed through every transform's
     // request_head() in order, recorded (responses arrive in request order),
-    // and returned as the bytes to send.
-    std::string request(const std::string &head);
+    // and returned as the bytes to send. With events, each flag a transform's
+    // hook adds is reported as "<name>=<flag>" (e.g. "html_simplify=original"),
+    // so the log shows a per-request opt-out even when no response is held.
+    std::string request(const std::string &head, std::vector<std::string> *events = nullptr);
     // Records one forwarded request head as is (no transform rewrite).
     // Returns false, recording nothing, once the stream has stopped
     // interpreting (passthrough, or more than kPendingMax unanswered), so a
@@ -163,6 +214,10 @@ private:
     void abandon_held(std::string &out, std::vector<std::string> &events, const char *reason);
     void end_response(std::string &out, std::vector<std::string> &events);
     void give_up(std::string &out);
+    // Charges n more held bytes to the budget; false when it is exhausted.
+    bool charge(size_t n);
+    void release();
+    void check_budget(std::string &out, std::vector<std::string> &events);
 
     Request parse_request(const std::string &head) const;
 
@@ -179,6 +234,9 @@ private:
     // bytes exactly as received (framing included, relayed if the rewrite
     // does not apply) and its de-chunked body.
     const BodyTransform *held_ = nullptr;
+    HoldBudget *budget_ = nullptr;
+    size_t charged_ = 0;       // bytes of the current held response charged to budget_
+    bool over_budget_ = false; // a charge failed; the held response must be released
     std::string held_head_, raw_, body_, content_type_, framing_;
 };
 
