@@ -1849,9 +1849,13 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
 }
 
 /// GUI wording for #58's stale-driver refusal. Native-separate Macs and Removable Disks have
-/// no in-app driver refresh (legacy combined Macs do: `refresh_legacy_generated_driver` runs
-/// before their launch preflight, so they never reach this). Until one exists, the Terminal
-/// command sheep printed is a stopgap recovery, then reconnecting or importing the copy.
+/// no in-app driver refresh. Legacy combined Macs do: `refresh_legacy_generated_driver` runs
+/// before their launch, so a cold boot never meets sheep's `manual-ata` refusal; a snapshot
+/// restore skips that refresh, and sheep exempts restores from the refusal (it only warns,
+/// because the driver is already in the restored RAM). Should a `manual-ata` refusal ever be
+/// parsed here, it takes the generic `_` wording (pinned by a test). Until native-separate Macs
+/// get an in-app refresh, the Terminal command sheep printed is a stopgap recovery, then
+/// reconnecting or importing the copy.
 /// Claims stay within what was measured (driver identity bdc8c141..., native product profile):
 /// an exchange disk did not mount (#58) and a system disk stopped at the blinking ? (2026-12-11).
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
@@ -1971,6 +1975,11 @@ mod stale_driver_refusal_tests {
         assert!(system.contains("Use an existing Mac OS system disk"), "{system}");
         let import = stale_driver_gui_message(&parse_stale_driver_refusal(&sheep_output("import-source")).unwrap());
         assert!(import.contains("will not import it"), "{import}");
+        // sheep's NS_M18_ATA_IMAGE refusal (#70 stage 3) has no dedicated arm: pin the fallback.
+        let manual = stale_driver_gui_message(&parse_stale_driver_refusal(&sheep_output("manual-ata")).unwrap());
+        assert!(manual.contains("out-of-date built-in disk driver"), "{manual}");
+        assert!(manual.contains("use the copy instead"), "{manual}");
+        assert!(manual.ends_with("-o /Macs/A.sheepvm/exchange-refreshed.dsk"), "{manual}");
     }
 
     #[test]

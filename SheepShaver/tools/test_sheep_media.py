@@ -321,6 +321,33 @@ class MediaCase(unittest.TestCase):
         with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
             media.generated_driver_refresh_status(unknown)
 
+    def test_refresh_status_and_identity_share_one_predicate(self):
+        # #70 review P1: refresh-driver, media inspect, launch refusals and doctor all read
+        # _driver_identity, so they agree on every state, including the damaged case.
+        current = self.put(
+            "current.dsk", apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image()))
+        payload, old_hash = stale_driver_disk()
+        stale = self.put("stale.dsk", payload)
+        damaged = bytearray(current.read_bytes())
+        driver = apm.parse_drivers(damaged)[0]
+        damaged[driver.block * apm.BS + 0x120] ^= 1
+        damaged = self.put("damaged.dsk", damaged)
+        with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", frozenset({old_hash})):
+            self.assertEqual(media.generated_driver_identity(stale), ("stale", old_hash))
+            self.assertTrue(media.generated_driver_refresh_status(stale)[2])
+        self.assertFalse(media.generated_driver_refresh_status(current)[2])
+        with self.assertRaisesRegex(media.DriverNotManaged, "unknown clean-room identity"):
+            media.generated_driver_refresh_status(stale)
+        self.assertEqual(media.generated_driver_identity(damaged), ("unmanaged", None))
+        with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
+            media.generated_driver_refresh_status(damaged)
+        with self.assertRaises(media.MediaError):
+            media.generated_driver_identity(self.root / "missing.dsk")
+
+    def test_refreshed_copy_path_sits_beside_the_original(self):
+        self.assertEqual(media.refreshed_copy_path("/m/bench.dsk"), Path("/m/bench-refreshed.dsk"))
+        self.assertEqual(media.refreshed_copy_path("/m/disk"), Path("/m/disk-refreshed.dsk"))
+
     def test_blank_volume_is_sparse_sized_and_not_silently_overwritten(self):
         output = self.root / "scratch.hfv"
         media.create_blank(output, size=1024 * 1024)

@@ -132,6 +132,51 @@ def is_supported_asset(res) -> bool:
             and not getattr(spec, "optional", False))
 
 
+def asset_driver_checks(results) -> list:
+    """One line per resolved asset that carries a SheepStation-generated ATA driver (#70).
+
+    A stale driver makes the asset unusable as-is: on the v02.28 product path such a disk
+    never boots (blinking ?) and never mounts as an exchange disk. Its severity follows the
+    asset-tier convention of the wrong-file lines above: FAIL for a supported asset (it gates
+    boot), WARN for an advanced one, so a host that has not migrated is told without being
+    called NOT READY and without landing in the deferred "make e2e-setup fixes" block, which
+    fixes nothing here. The lanes that boot the disk are refused at launch anyway
+    (validate_manual_ata_override). An unknown-generated driver is a WARN (never measured).
+    Unmanaged drivers, non-APM media and unresolved assets print nothing; this check judges
+    only drivers this project wrote.
+    """
+    checks = []
+    for name, res in results.items():
+        if not res.found or res.path is None:
+            continue
+        try:
+            state, sha256 = media_mod.generated_driver_identity(res.path)
+        except media_mod.MediaError:
+            continue
+        supported = is_supported_asset(res)
+        scope = preflight_mod.SCOPE_BOOT if supported else SCOPE_ADVANCED
+        check_name = f"ata-driver:{name}"
+        short = (sha256 or "")[:12]
+        if state == "current":
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.OK, f"current generated driver {short}", scope=scope))
+        elif state == "stale":
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.FAIL if supported else preflight_mod.WARN,
+                ("" if supported else "optional, but STALE DRIVER: ")
+                + f"{res.path} carries a stale generated driver {short}; {_STALE_MEASURED}",
+                "refresh a copy (the original is left untouched), then point the asset or its "
+                f"env override at the copy: {stale_driver_recovery_command(Path(res.path))}",
+                scope=scope))
+        elif state == "unknown-generated":
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.WARN,
+                f"{res.path} carries an unrecognised SheepStation-generated driver {short}; "
+                "its behaviour is unmeasured",
+                "report its sha256 on issue #70", scope=scope))
+    return checks
+
+
 def missing_supported_media_note(results) -> str | None:
     """One line naming the supported assets that were not found, and the page that says which.
 
@@ -559,6 +604,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for ch in asset_checks:
         emit_check(ch)
     checks += asset_checks
+    driver_checks = asset_driver_checks(results)
+    for ch in driver_checks:
+        emit_check(ch)
+    checks += driver_checks
     media_note = missing_supported_media_note(results)
     if media_note:
         print(f"  -> {media_note}")
@@ -1255,10 +1304,9 @@ def publish_boot_rom_command(args, cmd, child_env):
         raise ValueError("standalone ROM provenance exceeds its 16 KiB launch-token bound")
     # Replace only our structured token, never regenerate media or change caller args.
     key = ROM_KEYS[binding["asset"]]
-    indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
-               and cmd[index].startswith("NS_SHEEP_BOOT_ROM_BINDING_B64=")]
-    rom_indices = [index for index in range(1, len(cmd)) if cmd[index - 1] == "--setenv"
-                   and any(cmd[index].startswith(candidate + "=") for candidate in ROM_KEYS.values())]
+    indices = setenv_indices(cmd, lambda token: token.startswith("NS_SHEEP_BOOT_ROM_BINDING_B64="))
+    rom_indices = setenv_indices(cmd, lambda token: any(
+        token.startswith(candidate + "=") for candidate in ROM_KEYS.values()))
     if len(indices) > 1 or len(rom_indices) > 1:
         raise ValueError("duplicate standalone ROM/provenance declaration; not launching")
     if any(cmd[index] != key + "=" + binding["path"] for index in rom_indices):
@@ -1569,6 +1617,11 @@ _ROLE_NOUN = {"exchange": "exchange disk", "system": "system disk",
 # programs match the prefix and parse the JSON, never the prose line before it.
 DRIVER_WARNING_MARKER = "sheep-warning: "
 
+# Deliberate opt-in to attach a known-stale driver through NS_M18_ATA_IMAGE (#70 stage 3).
+# Read from the process environment, so the e2e harness's NS_E2E_ALLOW_STALE_ATA_DRIVER=1
+# (sse2e/media_preflight.py) reaches the sheep it launches with one switch, not two.
+ALLOW_STALE_ENV = "NS_E2E_ALLOW_STALE_ATA_DRIVER"
+
 # One warning per (code, role, path) per process: validators run more than once per
 # launch (preflight, then the command builder), and a repeated line reads as two disks.
 _WARNED: set[tuple[str, str, str]] = set()
@@ -1607,7 +1660,7 @@ def _sheep_invocation() -> str:
 
 def stale_driver_recovery_command(path: Path) -> str:
     """The exact copy-only recovery for a stale generated driver (never rewrites `path`)."""
-    output = path.with_name(f"{path.stem}-refreshed{path.suffix or '.dsk'}")
+    output = media_mod.refreshed_copy_path(path)
     return (f"{_sheep_invocation()} media refresh-driver {shlex.quote(str(path))} "
             f"-o {shlex.quote(str(output))}")
 
@@ -1631,6 +1684,10 @@ def stale_driver_message(role: str, path: Path) -> str:
         why = measured
         then = ("then boot the copy with --system and keep using it instead of the "
                 "original (the copy keeps every file; later guest changes land only in it)")
+    elif role == "manual-ata":
+        why = measured
+        then = (f"then pass the copy as NS_M18_ATA_IMAGE (or, deliberately, export "
+                f"{ALLOW_STALE_ENV}=1 in the environment, not as --env, to attach it anyway)")
     else:
         why = f"an imported copy would carry it and be refused at launch; {measured}"
         then = "then import the copy"
@@ -1699,6 +1756,24 @@ def refuse_multi_assignment_env(env_tokens: list[str] | None) -> bool:
     return False
 
 
+def setenv_indices(tokens, predicate) -> list[int]:
+    """Indices of the values of `--setenv KEY=VALUE` pairs in `tokens` matching `predicate`.
+
+    The one scanner for forwarded `--setenv` pairs (ss-slot-boot.sh's flag, reached via the
+    `sheep boot ... -- --setenv ...` passthrough), used both for the ROM-binding replacement
+    and for reading launch variables the app passes that way.
+    """
+    return [index for index in range(1, len(tokens))
+            if tokens[index - 1] == "--setenv" and predicate(tokens[index])]
+
+
+def setenv_override(tokens, name: str) -> str | None:
+    """The last forwarded `--setenv NAME=value` value, if any (later wins, as in the slot)."""
+    prefix = f"{name}="
+    found = setenv_indices(tokens or [], lambda token: token.startswith(prefix))
+    return tokens[found[-1]][len(prefix):] if found else None
+
+
 def env_override(env_tokens: list[str] | None, name: str) -> str | None:
     """Return the last explicit ``--env NAME=value`` override, if any."""
     prefix = f"{name}="
@@ -1719,7 +1794,8 @@ def effective_env_value(profile: profiles_mod.ResolvedProfile,
 
 
 def validate_manual_ata_override(
-        env_tokens: list[str] | None, prof=None) -> media_mod.MediaInfo | None:
+        env_tokens: list[str] | None, prof=None,
+        passthrough: list[str] | None = None) -> media_mod.MediaInfo | None:
     """Reject media whose on-disk driver class cannot run on the ATA transport.
 
     ``--media`` is the normal compatibility adapter and deliberately accepts bare HFS
@@ -1750,23 +1826,44 @@ def validate_manual_ata_override(
             "ATA wrapper, or rebuild an installer+target disk with `sheep media graft`; "
             "use ss-slot-boot.sh directly only to reproduce the unsupported raw layout")
     # #58/#70: this explicit-profile path (e2e sessions graft their own media and pass it
-    # here, sse2e/session.py) bypasses system_path(), so judge the driver here too, but
-    # WARN-ONLY, stale included. Refusing would break the workload lanes that graft the stale
-    # bench-ata asset until #70 stage 3 migrates the test assets; tighten it to a refusal
-    # then. ss-slot-boot.sh --setenv stays a deliberate unchecked research path, covered by
-    # #70's device-seam overlay. Skipped where the profile never loads the on-disk driver.
+    # here, sse2e/session.py; legacy combined app Macs too, after their launch-time refresh)
+    # bypasses system_path(), so judge the driver here. Since #70 stage 3 migrated the stale
+    # bench-ata asset, a known-stale driver is REFUSED here: this is the single launch seam
+    # every NS_M18_ATA_IMAGE caller shares, so it owns the refusal (the e2e harness only adds
+    # a fail-fast check on its graft SOURCE, sse2e/media_preflight.py). ALLOW_STALE_ENV=1 in
+    # the environment downgrades it to the tagged warning, for runs that measure stale-driver
+    # behaviour on purpose. ss-slot-boot.sh --setenv stays an unchecked research path,
+    # covered by #70's device-seam overlay. Skipped where the profile never loads the
+    # on-disk driver.
     if prof is None or profile_loads_disk_ata_driver(prof, env_tokens):
         try:
             driver_state, driver_sha256 = media_mod.generated_driver_identity(info.path)
         except media_mod.MediaError:
             driver_state, driver_sha256 = "unmanaged", None
+        # WHY exempt a snapshot restore: the guest resumes from saved RAM in which the ROM
+        # already loaded this disk's driver, so the on-disk copy is not what runs, and the
+        # app deliberately skips its launch-time driver migration on restore (main.rs
+        # `restoring_snapshot`) so the disk matches the snapshot. Refusing there would turn
+        # a restorable Mac into an unexplained spawn failure. The app passes the variable as
+        # a forwarded `--setenv` pair, so both that and `--env` count. Bounds: the value must
+        # be non-empty and name an existing path (a typo or deleted bundle is a cold boot,
+        # still refused); the exemption covers only the stale refusal, which still warns.
+        requested = (setenv_override(passthrough, "NS_RESTORE_SNAPSHOT")
+                     or env_override(env_tokens, "NS_RESTORE_SNAPSHOT"))
+        restoring = bool(requested) and Path(requested).expanduser().exists()
         if driver_state == "stale":
+            if os.environ.get(ALLOW_STALE_ENV) != "1" and not restoring:
+                raise StaleDriverRefusal("manual-ata", info.path)
             _emit_driver_warning(
                 "stale-ata-driver", "manual-ata", info.path,
                 f"{_ROLE_NOUN['manual-ata']} carries a stale SheepStation-generated ATA "
                 f"driver: {info.path}\n  {_STALE_MEASURED}.\n"
-                "  This low-level path warns instead of refusing until #70 migrates the "
-                "stale test assets. Refresh a copy (the original is left untouched):\n"
+                "  Attached anyway because "
+                + ("this launch is a requested snapshot restore (its driver is already in the "
+                   "restored RAM)"
+                   if restoring else f"{ALLOW_STALE_ENV}=1")
+                + ". Refresh a copy (the original "
+                "is left untouched):\n"
                 f"    {stale_driver_recovery_command(info.path)}",
                 sha256=driver_sha256 or "",
                 recovery=stale_driver_recovery_command(info.path))
@@ -1954,7 +2051,10 @@ def cmd_boot(args: argparse.Namespace) -> int:
         print("sheep: --media and --system are mutually exclusive", file=sys.stderr)
         return 2
     try:
-        validate_manual_ata_override(args.env, prof)
+        validate_manual_ata_override(args.env, prof, getattr(args, "passthrough", None))
+    except StaleDriverRefusal as exc:
+        report_storage_refusal(exc)
+        return 2
     except ValueError as exc:
         print(f"sheep: unsafe ATA override: {exc}", file=sys.stderr)
         return 2
@@ -2592,8 +2692,9 @@ def _print_media(info: media_mod.MediaInfo, driver_state: str | None = None,
 
 _DRIVER_STATE_TEXT = {
     "current": "current SheepStation-generated driver",
-    "stale": ("STALE SheepStation-generated driver -- refused by --exchange and --system "
-              "(#58: an exchange disk with it did not mount)"),
+    "stale": ("STALE SheepStation-generated driver -- refused at launch (#58: an exchange "
+              "disk with it did not mount; #70: a system disk with it stopped at the "
+              "blinking ? on newworld-native-product-v0228)"),
     "unknown-generated": ("UNKNOWN SheepStation-generated driver -- neither current nor a "
                           "known older version; attaches with a warning (#70)"),
     "unmanaged": "not SheepStation-generated (left as is)",
@@ -2639,7 +2740,8 @@ def cmd_media_inspect(args: argparse.Namespace) -> int:
             "partition_locked": info.partition_locked,
             "has_ata_driver": info.has_ata_driver,
             "ata_ready": info.ata_ready,
-            # null without an ATA driver; else "current", "stale" or "unmanaged" (#58).
+            # null without an ATA driver; else "current", "stale", "unknown-generated" or
+            # "unmanaged" (#58/#70; states from media.generated_driver_identity).
             "driver_state": driver_state,
             # sha256 of a SheepStation-generated driver's loaded extent (the identity #70's
             # ledger records); null for unmanaged drivers and media without one.
