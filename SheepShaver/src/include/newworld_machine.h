@@ -213,6 +213,9 @@ struct NewWorldStorageConfig {
 	void *dbdma_irq_opaque;
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 class NewWorldMachine {
 public:
 	/* #1128: read-only VIA interrupt-state formatter handed to the Cuda stall
@@ -282,6 +285,7 @@ public:
 	void ResetRuntimeForRestart();
 	void BindRuntime();
 	bool StartRuntime();
+	bool ResumeRestoredRuntime();
 	void StopRuntime();
 
 	bool OpenAtaBackend(const char *path);
@@ -295,7 +299,8 @@ public:
 	 * afterward, so neither host I/O nor close occurs while the lock is held. */
 	bool ExchangeSharedAtapiMedia(AtapiBackend *incoming, bool insert,
 	                              bool require_empty, AtapiBackend *retired,
-	                              bool *occupied, uint64_t *generation);
+	                              bool *occupied, uint64_t *generation,
+	                              const char *incoming_path = NULL);
 	void StopStorage();
 
 	/* These mutable device references are temporary adapter seams for frontend
@@ -322,12 +327,24 @@ public:
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
 	NewWorldBackendInfo StandaloneAtapiBackendInfo() const;
+	NewWorldBackendInfo UsbMassStorageBackendInfo() const;
+	const char *AtaBackendPath() const { return ata_backend_path_; }
+	const char *AtaSlaveBackendPath() const { return ata_slave_backend_path_; }
+	const char *SharedAtapiBackendPath() const { return shared_atapi_backend_path_; }
+	const char *StandaloneAtapiBackendPath() const { return standalone_atapi_backend_path_; }
+	const char *UsbMassStorageBackendPath() const { return usb_mass_storage_backend_path_; }
+	bool FlushWritableStorage() const;
 	/* Snapshot only backend-owned diagnostic counters. File handles stay private,
 	 * and an unarmed/non-file source remains explicitly unqualified. */
 	void CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const;
 	/* buffer must provide ATA_SECTOR_SIZE bytes. Keeping the read operation on
 	 * the owner avoids leaking a mutable host-file handle merely for APM probes. */
 	bool ReadAtaBackendSector(uint64_t lba, void *buffer) const;
+
+	/* Canonical whole-machine device serialization & DMA quiesce check. */
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_now_ns);
+	bool HasInFlightDMA() const;
 
 private:
 	struct ProducerCallbackContext {
@@ -419,6 +436,16 @@ private:
 	PmuDevice pmu_;
 	KeyLargoGPIO gpio_;
 	MMIODevice gpio_mmio_;
+	/* Producer next-fire deadlines in guest ns (for canonical timer delta save/restore). */
+	uint64_t display_vbl_deadline_ns_;
+	uint64_t usb_hid_deadline_ns_;
+	uint64_t usb_frame_deadline_ns_;
+	/* Host paths for open storage backends (appended last; used by VM snapshot save/restore). */
+	char ata_backend_path_[1024];
+	char ata_slave_backend_path_[1024];
+	char shared_atapi_backend_path_[1024];
+	char standalone_atapi_backend_path_[1024];
+	char usb_mass_storage_backend_path_[1024];
 };
 
 #endif

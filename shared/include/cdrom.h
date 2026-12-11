@@ -45,4 +45,7 @@ extern void CDROMOpenDone(void); // Called by CDROMOpen() once drives have been 
 void CDROMDrop(const char *path);
 void CDROMRemount();
 
+extern int CDROMVolumeCount(void);
+extern bool CDROMVolumePathAt(int index, char *path_out, size_t cap, bool *mounted_out);
+
 #endif

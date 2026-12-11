@@ -6,6 +6,7 @@
  */
 
 #include "dev_dbdma.h"
+#include "device_state_codec.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -399,4 +400,99 @@ size_t DbdmaFormatStats(const DbdmaChannel *d, char *buf, size_t buflen)
 	        (unsigned long long)d->irqs, (unsigned long long)d->branches,
 	        (unsigned long long)d->not_ready, (unsigned long long)d->kicks);
 	return n > 0 ? (size_t)n : 0;
+}
+
+bool DbdmaHasInFlightDMA(const DbdmaChannel *d)
+{
+	if (!d)
+		return false;
+	if (d->executing || d->waiting)
+		return true;
+	const uint32_t status = d->regs[DBDMA_REG_STATUS >> 2];
+	return (status & (DBDMA_RUN | DBDMA_ACTIVE)) == (DBDMA_RUN | DBDMA_ACTIVE) &&
+	       !(status & (DBDMA_PAUSE | DBDMA_DEAD));
+}
+
+static const uint32_t kDbdmaStateTag = 0x414D4244u; /* "DBMA" */
+static const uint16_t kDbdmaStateVersion = 1u;
+
+bool DbdmaChannel::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kDbdmaStateTag, kDbdmaStateVersion))
+		return false;
+	if (!w.WriteU32(this->base))
+		return false;
+	for (int i = 0; i < 16; ++i) {
+		if (!w.WriteU32(this->regs[i]))
+			return false;
+	}
+	if (!w.WriteU8(this->executing) ||
+	    !w.WriteU8(this->waiting) ||
+	    !w.WriteU32(this->wait_residual) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->control_writes) ||
+	    !w.WriteU64(this->run_starts) ||
+	    !w.WriteU64(this->run_stops) ||
+	    !w.WriteU64(this->unsupported) ||
+	    !w.WriteU64(this->descriptor_fetches) ||
+	    !w.WriteU64(this->descriptor_completions) ||
+	    !w.WriteU64(this->transfer_bytes) ||
+	    !w.WriteU64(this->transfer_failures) ||
+	    !w.WriteU64(this->irqs) ||
+	    !w.WriteU64(this->branches) ||
+	    !w.WriteU64(this->not_ready) ||
+	    !w.WriteU64(this->kicks))
+		return false;
+	return w.EndBlock();
+}
+
+bool DbdmaChannel::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kDbdmaStateTag, kDbdmaStateVersion, &sub))
+		return false;
+
+	DbdmaChannel tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU32(&tmp.base))
+		return false;
+	for (int i = 0; i < 16; ++i) {
+		if (!sub.ReadU32(&tmp.regs[i]))
+			return false;
+	}
+	if (!sub.ReadU8(&tmp.executing) ||
+	    !sub.ReadU8(&tmp.waiting) ||
+	    !sub.ReadU32(&tmp.wait_residual) ||
+	    !sub.ReadU64(&tmp.reads) ||
+	    !sub.ReadU64(&tmp.writes) ||
+	    !sub.ReadU64(&tmp.control_writes) ||
+	    !sub.ReadU64(&tmp.run_starts) ||
+	    !sub.ReadU64(&tmp.run_stops) ||
+	    !sub.ReadU64(&tmp.unsupported) ||
+	    !sub.ReadU64(&tmp.descriptor_fetches) ||
+	    !sub.ReadU64(&tmp.descriptor_completions) ||
+	    !sub.ReadU64(&tmp.transfer_bytes) ||
+	    !sub.ReadU64(&tmp.transfer_failures) ||
+	    !sub.ReadU64(&tmp.irqs) ||
+	    !sub.ReadU64(&tmp.branches) ||
+	    !sub.ReadU64(&tmp.not_ready) ||
+	    !sub.ReadU64(&tmp.kicks) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.executing > 1u || tmp.waiting > 1u)
+		return false;
+
+	/* Preserve wired host callbacks across restore. */
+	tmp.memory = this->memory;
+	tmp.memory_opaque = this->memory_opaque;
+	tmp.transfer = this->transfer;
+	tmp.transfer_opaque = this->transfer_opaque;
+	tmp.irq = this->irq;
+	tmp.irq_opaque = this->irq_opaque;
+	tmp.warn_what = NULL;
+
+	*this = tmp;
+	return true;
 }

@@ -60,6 +60,9 @@ struct VirtClockDECLifecycleLedger {
 	uint8_t ownership_lost, partial, invalid_config, reserved;
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct VirtClock {
 	uint64_t (*now_ns)(void *opaque);   // injected host monotonic nanoseconds
 	void    *opaque;
@@ -124,6 +127,10 @@ struct VirtClock {
 	void (*on_dec_work)(void *cb_opaque, uint64_t work_deadline, uint32_t gen);
 	uint64_t tb_reads;                  // VirtClockTB calls (incl. DEC paths): the
 	                                    // "has anything observed TB yet" witness
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_host_now_ns);
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void     VirtClockInit(VirtClock *c, uint32_t tb_freq_hz,

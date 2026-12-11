@@ -3,6 +3,7 @@
  */
 
 #include "dev_keylargo_gpio.h"
+#include "device_state_codec.h"
 #include <string.h>
 
 void KeyLargoGPIOReset(KeyLargoGPIO *g, uint32_t base)
@@ -78,4 +79,40 @@ void KeyLargoGPIOWrite(void *opaque, uint32_t addr, unsigned size, uint64_t valu
 	else
 		ibit = g->gpio_regs[idx] & KEYLARGO_GPIO_IN_DATA;
 	g->gpio_regs[idx] = (uint8_t)(b | ibit);
+}
+
+static const uint32_t kKeyLargoGpioStateTag = 0x4F495047u; /* "GPIO" */
+static const uint16_t kKeyLargoGpioStateVersion = 1u;
+
+bool KeyLargoGPIO::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kKeyLargoGpioStateTag, kKeyLargoGpioStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteBytes(this->levels, sizeof(this->levels)) ||
+	    !w.WriteBytes(this->gpio_regs, sizeof(this->gpio_regs)) ||
+	    !w.WriteBool(this->extint1_asserted))
+		return false;
+	return w.EndBlock();
+}
+
+bool KeyLargoGPIO::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kKeyLargoGpioStateTag, kKeyLargoGpioStateVersion, &sub))
+		return false;
+
+	KeyLargoGPIO tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadBytes(tmp.levels, sizeof(tmp.levels)) ||
+	    !sub.ReadBytes(tmp.gpio_regs, sizeof(tmp.gpio_regs)) ||
+	    !sub.ReadBool(&tmp.extint1_asserted) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	tmp.irq_fn = this->irq_fn;
+	tmp.irq_opaque = this->irq_opaque;
+	*this = tmp;
+	return true;
 }

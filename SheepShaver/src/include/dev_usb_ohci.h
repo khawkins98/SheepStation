@@ -162,6 +162,9 @@ typedef void (*UsbOhciWakeFn)(void *opaque);
 typedef int (*UsbOhciMemoryFn)(void *opaque, uint32_t physical_addr,
                               void *buf, size_t len, int write);
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct UsbOhci {
 	uint32_t base;
 	/* Injected monotonic nanosecond clock (same testability idiom as dev_via6522's
@@ -274,6 +277,15 @@ struct UsbOhci {
 	uint32_t write_trace_off[64];  /* first 64 writes, enough for UIM startup */
 	uint32_t write_trace_value[64];
 	uint32_t write_trace_count;
+
+	/* Re-anchorable relative elapsed offsets across VM save/restore (appended last). */
+	uint64_t t0_offset_ns;
+	uint64_t suspend_offset_ns;
+	uint8_t  suspend_timer_active;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_now_ns);
+	bool LoadState(DeviceStateReader &r);
 };
 
 /* Reset to power-on defaults. base = guest physical base. now_ns/clock_opaque may be
@@ -324,5 +336,6 @@ extern uint32_t UsbOhciFrameNumber(const UsbOhci *u);
  * reset counts cannot substitute because a later recovery reset may queue no TDs. */
 extern unsigned UsbOhciEnumerationPrefixes(const UsbOhci *u,
                                            uint32_t *frames, unsigned frame_cap);
+extern bool UsbOhciHasInFlightDMA(const UsbOhci *u);
 
 #endif /* DEV_USB_OHCI_H */

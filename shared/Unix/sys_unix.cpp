@@ -1502,3 +1502,24 @@ void SysCDGetVolume(void *arg, uint8 &left, uint8 &right)
 #endif
 	}
 }
+
+bool SysFlushAll(void)
+{
+	bool ok = true;
+	for (open_mac_file_handle *p = open_mac_file_handles; p != NULL; p = p->next) {
+		mac_file_handle *fh = p->fh;
+		if (!fh || fh->read_only || !fh->is_file || fh->fd < 0)
+			continue;
+		if (fsync(fh->fd) != 0)
+			ok = false;
+	}
+	return ok;
+}
+
+const char *SysGetFilePath(void *arg)
+{
+	mac_file_handle *fh = (mac_file_handle *)arg;
+	if (!fh)
+		return NULL;
+	return fh->name;
+}

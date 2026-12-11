@@ -32,7 +32,7 @@ function visibleText(html: string): string {
 describe("Console decision panels", () => {
   it("keeps every hook the webview specs click", () => {
     const close = renderConsoleCloseDecision("Tour Mac");
-    for (const value of ["keep-running", "shutdown", "force-stop", "cancel"]) {
+    for (const value of ["keep-running", "suspend", "shutdown", "force-stop", "cancel"]) {
       expect(close).toContain(`data-close-decision="${value}"`);
     }
     expect(close).toContain('id="console-close-title"');

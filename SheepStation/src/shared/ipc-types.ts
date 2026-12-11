@@ -159,7 +159,8 @@ export type Sdl3ConsoleEvent =
   | { event: "files_dropped"; seq: number; paths: string[] }
   | { event: "focus_changed"; seq: number; focused: boolean }
   | { event: "menu_action"; seq: number; action: string }
-  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean };
+  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
+  | { event: "hibernate_requested"; seq: number };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;
@@ -309,4 +310,21 @@ export interface MachineTypeStatus {
   effectiveNextStart: "laptop" | "desktop";
   runningAs?: "laptop" | "desktop" | null;
   hostHasInternalBattery: boolean;
+}
+
+export interface SnapshotSummary {
+  id: string;
+  name?: string | null;
+  path: string;
+  snapshotUuid: string;
+  snapshotDigest: string;
+  createdUnixMs: number;
+  ramSizeBytes: number;
+  romVersion: string;
+  profile: string;
+  machineFormFactor: string;
+  clockPolicyMode: string;
+  macAddress: string;
+  diskCount: number;
+  writableDiskCount: number;
 }

@@ -304,6 +304,13 @@ int  ns_m18_nk_namespace_installed(void);
 extern volatile uint32_t g_pml_real_mode_identity_gen;
 int pml_live_real_mode_page_identity(uint32_t page, uint32_t *out_gen);
 
+/* Canonical snapshot capture/restore for paged_mmu_live state (declared with
+ * forward-declared struct so paged_mmu_live.h stays lightweight). */
+struct SsMmuSnapshot;
+int ss_snapshot_pml_capture(const paged_mmu_live_t *m, struct SsMmuSnapshot *out);
+int ss_snapshot_pml_restore(paged_mmu_live_t *m, const struct SsMmuSnapshot *in);
+void ss_snapshot_pml_set_nk_namespace_installed(int installed);
+
 #ifdef __cplusplus
 }
 #endif

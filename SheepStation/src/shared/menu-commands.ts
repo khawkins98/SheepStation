@@ -28,6 +28,8 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   // dialog rather than acting silently on a running guest.
   "mac.shutdown": "console-power",
   "mac.restart": "console-power",
+  "mac.savesnapshot": "save-snapshot",
+  "mac.suspend": "suspend-to-disk",
   "mac.forcestop": "console-power",
   "mac.markinstalled": "mark-installed",
   "mac.bootinstaller": "boot-installer-again",
@@ -62,6 +64,8 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
  */
 export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
   "settings",
+  "save-snapshot",
+  "suspend-to-disk",
   "console-power",
   "show-vm",
   "cancel-queued-start",

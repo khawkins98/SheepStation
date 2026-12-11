@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "newworld_machine.h"
+#include "device_state_codec.h"
 #include "../../../shared/include/native_pointer_trace.h"
 #include "event_sched.h"
 
@@ -9,9 +10,12 @@ static const uint32_t kSccCore99Base = 0xF3012000u;
 static const uint32_t kViaCore99Base = 0xF3016000u;
 static const uint32_t kMacioCore99Base = 0xF3000000u;
 static const uint32_t kMacioCore99Span = 0x00080000u;
-static const uint64_t kUsbActiveFrameNs = 1000000ull;        /* 1 ms (1 kHz) */
-static const uint64_t kUsbQuietCapturedNs = 10000000ull;     /* 10 ms (~100 Hz) */
-static const uint64_t kUsbQuietUncapturedNs = 16000000ull;   /* 16 ms (~62.5 Hz) */
+static const uint64_t kDisplayVblCadenceNs = 16625000ull;
+static const uint64_t kUsbHidCadenceNs = 100000000ull;
+static const uint64_t kUsbFrameCadenceNs = 1000000ull;
+static const uint64_t kUsbActiveFrameNs = kUsbFrameCadenceNs;  /* 1 ms (1 kHz) */
+static const uint64_t kUsbQuietCapturedNs = 10000000ull;       /* 10 ms (~100 Hz) */
+static const uint64_t kUsbQuietUncapturedNs = 16000000ull;     /* 16 ms (~62.5 Hz) */
 /* Hold 1 kHz cadence briefly after any activity so mouse drags, double-clicks,
  * closed-loop absolute convergence, and enumeration bursts stay at full rate. */
 static const uint32_t kUsbQuietHoldFrames = 20u;
@@ -71,6 +75,9 @@ NewWorldMachine::NewWorldMachine()
 	usb_quiet_ticks_ = 0;
 	usb_active_ticks_ = 0;
 	usb_hid_timer_retired_ = false;
+	display_vbl_deadline_ns_ = 0;
+	usb_hid_deadline_ns_ = 0;
+	usb_frame_deadline_ns_ = 0;
 	core_mmio_registration_attempted_ = false;
 	storage_mmio_registration_attempted_ = false;
 	memset(&storage_config_, 0, sizeof(storage_config_));
@@ -85,6 +92,11 @@ NewWorldMachine::NewWorldMachine()
 	memset(&atapi_mmio_, 0, sizeof(atapi_mmio_));
 	memset(&usb_mmio_, 0, sizeof(usb_mmio_));
 	memset(&display_mmio_, 0, sizeof(display_mmio_));
+	ata_backend_path_[0] = '\0';
+	ata_slave_backend_path_[0] = '\0';
+	shared_atapi_backend_path_[0] = '\0';
+	standalone_atapi_backend_path_[0] = '\0';
+	usb_mass_storage_backend_path_[0] = '\0';
 }
 
 bool NewWorldMachine::ConfigureDisplay(const NewWorldDisplayConfig &config)
@@ -143,9 +155,19 @@ void NewWorldMachine::DisplayProducerLocked(void *opaque)
 {
 	ProducerCallbackContext *context =
 		static_cast<ProducerCallbackContext *>(opaque);
-	if (context->machine->producer_generation_.load(std::memory_order_acquire) ==
-	    context->generation)
-		context->machine->DisplayVBLTick();
+	NewWorldMachine *machine = context->machine;
+	if (machine->producer_generation_.load(std::memory_order_acquire) ==
+	    context->generation) {
+		if (machine->producer_config_.now_ns) {
+			const uint64_t now = machine->producer_config_.now_ns(
+				machine->producer_config_.clock_opaque);
+			uint64_t next = machine->display_vbl_deadline_ns_ + kDisplayVblCadenceNs;
+			if (next <= now)
+				next = now + kDisplayVblCadenceNs;
+			machine->display_vbl_deadline_ns_ = next;
+		}
+		machine->DisplayVBLTick();
+	}
 }
 
 void NewWorldMachine::DisplayQuiesceLocked(void *opaque)
@@ -161,6 +183,14 @@ void NewWorldMachine::USBHotplugProducerLocked(void *opaque)
 	if (machine->producer_generation_.load(std::memory_order_acquire) !=
 	    context->generation)
 		return;
+	if (machine->producer_config_.now_ns) {
+		const uint64_t now = machine->producer_config_.now_ns(
+			machine->producer_config_.clock_opaque);
+		uint64_t next = machine->usb_hid_deadline_ns_ + kUsbHidCadenceNs;
+		if (next <= now)
+			next = now + kUsbHidCadenceNs;
+		machine->usb_hid_deadline_ns_ = next;
+	}
 	machine->USBHotplugTick();
 	if (machine->usb_config_.quiet_enabled &&
 	    machine->AllConfiguredUSBPortsAttached() &&
@@ -168,6 +198,7 @@ void NewWorldMachine::USBHotplugProducerLocked(void *opaque)
 	    machine->producer_config_.scheduler != NULL) {
 		machine->producer_config_.scheduler->cancel_event(machine->usb_hid_timer_);
 		machine->usb_hid_timer_ = 0;
+		machine->usb_hid_deadline_ns_ = 0;
 		machine->usb_hid_timer_retired_ = true;
 	}
 }
@@ -183,6 +214,15 @@ void NewWorldMachine::USBFrameProducerLocked(void *opaque)
 	const NewWorldProducerConfig &config = machine->producer_config_;
 	const uint64_t tds_before = machine->usb_ohci_.tds_completed;
 	const uint64_t wb_before = machine->usb_ohci_.done_writebacks;
+	if (config.now_ns) {
+		const uint64_t now = config.now_ns(config.clock_opaque);
+		const uint64_t cadence = machine->usb_frame_period_ns_
+			? machine->usb_frame_period_ns_ : kUsbFrameCadenceNs;
+		uint64_t next = machine->usb_frame_deadline_ns_ + cadence;
+		if (next <= now)
+			next = now + cadence;
+		machine->usb_frame_deadline_ns_ = next;
+	}
 	if (config.before_usb_frame)
 		config.before_usb_frame(config.before_usb_frame_opaque);
 	const bool report_sent = machine->USBFrameTick();
@@ -211,6 +251,8 @@ void NewWorldMachine::USBProducerStopLocked(void *opaque)
 		scheduler->cancel_event(machine->usb_frame_timer_);
 		machine->usb_frame_timer_ = 0;
 	}
+	machine->usb_hid_deadline_ns_ = 0;
+	machine->usb_frame_deadline_ns_ = 0;
 }
 
 bool NewWorldMachine::ConfigureProducers(
@@ -238,18 +280,18 @@ bool NewWorldMachine::StartProducers()
 	 * 16,625,000 is 60.15 Hz display VBL, 100,000,000 is the 10 Hz measured
 	 * post-USBAddBus readiness poll, and 1,000,000 is OHCI's 1 kHz frame clock. */
 	if (display_configured_) {
-		const uint64_t cadence = 16625000ull;
+		display_vbl_deadline_ns_ = now + kDisplayVblCadenceNs;
 		display_vbl_timer_ = scheduler->schedule_at(
-			now + cadence, cadence, [this, generation]() {
+			display_vbl_deadline_ns_, kDisplayVblCadenceNs, [this, generation]() {
 				ProducerCallbackContext context = { this, generation };
 				producer_config_.locked_call(NS_DISPLAY_BAR1_BASE,
 					DisplayProducerLocked, &context);
 			}, true);
 	}
 	if (usb_config_.enabled && usb_config_.hid_mouse_enabled) {
-		const uint64_t cadence = 100000000ull;
+		usb_hid_deadline_ns_ = now + kUsbHidCadenceNs;
 		usb_hid_timer_ = scheduler->schedule_at(
-			now + cadence, cadence, [this, generation]() {
+			usb_hid_deadline_ns_, kUsbHidCadenceNs, [this, generation]() {
 				ProducerCallbackContext context = { this, generation };
 				producer_config_.locked_call(USB_OHCI_CORE99_BASE,
 					USBHotplugProducerLocked, &context);
@@ -259,9 +301,9 @@ bool NewWorldMachine::StartProducers()
 		usb_frame_period_ns_ = kUsbActiveFrameNs;
 		usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
 		usb_hid_timer_retired_ = false;
-		const uint64_t cadence = kUsbActiveFrameNs;
+		usb_frame_deadline_ns_ = now + kUsbFrameCadenceNs;
 		usb_frame_timer_ = scheduler->schedule_at(
-			now + cadence, cadence, [this, generation]() {
+			usb_frame_deadline_ns_, kUsbFrameCadenceNs, [this, generation]() {
 				ProducerCallbackContext context = { this, generation };
 				producer_config_.locked_call(USB_OHCI_CORE99_BASE,
 					USBFrameProducerLocked, &context);
@@ -284,6 +326,7 @@ void NewWorldMachine::StopProducers()
 		scheduler->cancel_event(display_vbl_timer_);
 		display_vbl_timer_ = 0;
 	}
+	display_vbl_deadline_ns_ = 0;
 	/* After generation retirement, each region lock is a barrier for callbacks
 	 * that passed the scheduler but not the device. Preserve display->OpenPIC
 	 * lock order and prevent any old tick from following quiesce. Cancel and
@@ -299,6 +342,8 @@ void NewWorldMachine::StopProducers()
 	} else {
 		usb_hid_timer_ = 0;
 		usb_frame_timer_ = 0;
+		usb_hid_deadline_ns_ = 0;
+		usb_frame_deadline_ns_ = 0;
 	}
 	producers_running_ = false;
 }
@@ -352,6 +397,15 @@ void NewWorldMachine::BindRuntime()
 bool NewWorldMachine::StartRuntime()
 {
 	return runtime_configured_ && StartProducers();
+}
+
+bool NewWorldMachine::ResumeRestoredRuntime()
+{
+	if (!runtime_configured_)
+		return false;
+	if (producers_running_)
+		return true;
+	return StartProducers();
 }
 
 void NewWorldMachine::StopRuntime()
@@ -525,6 +579,7 @@ void NewWorldMachine::WakeUSBFrameTimerLocked()
 		usb_frame_period_ns_ = kUsbActiveFrameNs;
 		usb_ohci_.quiet_wake_events++;
 		const uint64_t now = producer_config_.now_ns(producer_config_.clock_opaque);
+		usb_frame_deadline_ns_ = now;
 		producer_config_.scheduler->reschedule_event(
 			usb_frame_timer_, now, kUsbActiveFrameNs);
 	}
@@ -557,6 +612,7 @@ void NewWorldMachine::UpdateUSBFrameCadenceLocked(bool activity)
 			usb_quiet_entries_++;
 		usb_frame_period_ns_ = desired;
 		const uint64_t now = producer_config_.now_ns(producer_config_.clock_opaque);
+		usb_frame_deadline_ns_ = now + desired;
 		producer_config_.scheduler->reschedule_event(
 			usb_frame_timer_, now + desired, desired);
 	}
@@ -606,6 +662,7 @@ bool NewWorldMachine::OpenAtaBackend(const char *path)
 	if (ata_backend_open_ || AtaBackendOpenFile(path, &ata_backend_) != 0)
 		return false;
 	ata_backend_open_ = true;
+	snprintf(ata_backend_path_, sizeof(ata_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[0]++;
 	return true;
 }
@@ -618,6 +675,8 @@ bool NewWorldMachine::OpenUSBMassStorageBackend(const char *path)
 	                                  &usb_mass_storage_backend_) != 0)
 		return false;
 	usb_mass_storage_backend_open_ = true;
+	snprintf(usb_mass_storage_backend_path_, sizeof(usb_mass_storage_backend_path_),
+	         "%s", path ? path : "");
 	UsbMassStorageReset(&usb_mass_storage_, &usb_mass_storage_backend_);
 	UsbOhciBindMassStorage(&usb_ohci_, &usb_mass_storage_, 1);
 	return true;
@@ -629,6 +688,7 @@ bool NewWorldMachine::OpenAtaSlaveBackend(const char *path)
 	    AtaBackendOpenFile(path, &ata_slave_backend_) != 0)
 		return false;
 	ata_slave_backend_open_ = true;
+	snprintf(ata_slave_backend_path_, sizeof(ata_slave_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[1]++;
 	return true;
 }
@@ -639,6 +699,7 @@ bool NewWorldMachine::OpenSharedAtapiBackend(const char *path)
 	    AtapiBackendOpenFile(path, &shared_atapi_backend_) != 0)
 		return false;
 	shared_atapi_backend_open_ = true;
+	snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[2]++;
 	return true;
 }
@@ -649,6 +710,7 @@ bool NewWorldMachine::OpenSharedAtapiZipBackend(const char *path, bool writable)
 	    AtapiBackendOpenZipFile(path, writable, &shared_atapi_backend_) != 0)
 		return false;
 	shared_atapi_backend_open_ = true;
+	snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_), "%s", path ? path : "");
 	storage_backend_generations_[2]++;
 	return true;
 }
@@ -659,6 +721,8 @@ bool NewWorldMachine::OpenStandaloneAtapiBackend(const char *path)
 	    AtapiBackendOpenFile(path, &standalone_atapi_backend_) != 0)
 		return false;
 	standalone_atapi_backend_open_ = true;
+	snprintf(standalone_atapi_backend_path_, sizeof(standalone_atapi_backend_path_),
+	         "%s", path ? path : "");
 	storage_backend_generations_[3]++;
 	return true;
 }
@@ -705,6 +769,33 @@ NewWorldBackendInfo NewWorldMachine::StandaloneAtapiBackendInfo() const
 		standalone_atapi_backend_open_ ? ATAPI_BLOCK_SIZE : 0
 	};
 	return info;
+}
+
+NewWorldBackendInfo NewWorldMachine::UsbMassStorageBackendInfo() const
+{
+	NewWorldBackendInfo info = {
+		usb_mass_storage_backend_open_,
+		usb_mass_storage_backend_open_ && !usb_mass_storage_backend_.writable,
+		usb_mass_storage_backend_open_ ? usb_mass_storage_backend_.total_blocks : 0,
+		usb_mass_storage_backend_open_ ? USB_MSD_BLOCK_SIZE : 0
+	};
+	return info;
+}
+
+bool NewWorldMachine::FlushWritableStorage() const
+{
+	bool ok = true;
+	if (ata_backend_open_ && !AtaBackendFlushFile(&ata_backend_))
+		ok = false;
+	if (ata_slave_backend_open_ && !AtaBackendFlushFile(&ata_slave_backend_))
+		ok = false;
+	if (shared_atapi_backend_open_ && !AtapiBackendFlushFile(&shared_atapi_backend_))
+		ok = false;
+	if (standalone_atapi_backend_open_ && !AtapiBackendFlushFile(&standalone_atapi_backend_))
+		ok = false;
+	if (usb_mass_storage_backend_open_ && !UsbMassStorageBackendFlushFile(&usb_mass_storage_backend_))
+		ok = false;
+	return ok;
 }
 
 void NewWorldMachine::CaptureStorageProfile(NewWorldStorageProfileSnapshot *out) const
@@ -873,7 +964,8 @@ bool NewWorldMachine::RegisterStorageMMIO(
 
 bool NewWorldMachine::ExchangeSharedAtapiMedia(
 	AtapiBackend *incoming, bool insert, bool require_empty,
-	AtapiBackend *retired, bool *occupied, uint64_t *generation)
+	AtapiBackend *retired, bool *occupied, uint64_t *generation,
+	const char *incoming_path)
 {
 	if (occupied)
 		*occupied = false;
@@ -908,10 +1000,13 @@ bool NewWorldMachine::ExchangeSharedAtapiMedia(
 		shared_atapi_backend_ = *incoming;
 		memset(incoming, 0, sizeof(*incoming));
 		shared_atapi_backend_open_ = true;
+		snprintf(shared_atapi_backend_path_, sizeof(shared_atapi_backend_path_),
+		         "%s", incoming_path ? incoming_path : "");
 		AtaSetAtapiMedia(&ata_, &shared_atapi_backend_);
 	} else {
 		memset(&shared_atapi_backend_, 0, sizeof(shared_atapi_backend_));
 		shared_atapi_backend_open_ = false;
+		shared_atapi_backend_path_[0] = '\0';
 		AtaSetAtapiMedia(&ata_, NULL);
 	}
 	storage_backend_generations_[2]++;
@@ -943,6 +1038,11 @@ void NewWorldMachine::StopStorage()
 	shared_atapi_backend_open_ = false;
 	standalone_atapi_backend_open_ = false;
 	usb_mass_storage_backend_open_ = false;
+	ata_backend_path_[0] = '\0';
+	ata_slave_backend_path_[0] = '\0';
+	shared_atapi_backend_path_[0] = '\0';
+	standalone_atapi_backend_path_[0] = '\0';
+	usb_mass_storage_backend_path_[0] = '\0';
 	memset(&ata_backend_, 0, sizeof(ata_backend_));
 	memset(&ata_slave_backend_, 0, sizeof(ata_slave_backend_));
 	memset(&shared_atapi_backend_, 0, sizeof(shared_atapi_backend_));
@@ -1093,4 +1193,362 @@ void NewWorldMachine::BindCore()
 			KeyLargoGPIOBindIRQOutput(&gpio_, bindings.gpio_irq_output,
 			                          bindings.gpio_irq_output_opaque);
 	}
+}
+
+static const uint32_t kUsbHidMouseStateTag = 0x304D4855u; /* "UHM0" */
+static const uint16_t kUsbHidMouseStateVersion = 1u;
+
+static bool SaveUsbHidMouse(const UsbHidMouse &m, DeviceStateWriter &w)
+{
+	if (m.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
+	    m.button_queue.count > MOUSE_BUTTON_QUEUE_CAPACITY)
+		return false;
+	if (!w.BeginBlock(kUsbHidMouseStateTag, kUsbHidMouseStateVersion))
+		return false;
+	if (!w.WriteU8(m.address) ||
+	    !w.WriteU8(m.configured) ||
+	    !w.WriteU8(m.protocol) ||
+	    !w.WriteU8(m.idle_rate) ||
+	    !w.WriteBool(m.remote_wakeup) ||
+	    !w.WriteI32(m.dx) ||
+	    !w.WriteI32(m.dy) ||
+	    !w.WriteU8((uint8_t)m.wheel) ||
+	    !w.WriteU8(m.buttons) ||
+	    !w.WriteU8(m.last_buttons) ||
+	    !w.WriteBytes(m.button_queue.states, sizeof(m.button_queue.states)) ||
+	    !w.WriteU8(m.button_queue.read_index) ||
+	    !w.WriteU8(m.button_queue.count) ||
+	    !w.WriteU8(m.button_queue.current) ||
+	    !w.WriteBool(m.button_queue.needs_convergence) ||
+	    !w.WriteU64(m.button_queue.transitions_in) ||
+	    !w.WriteU64(m.button_queue.transitions_out) ||
+	    !w.WriteU64(m.button_queue.duplicates_coalesced) ||
+	    !w.WriteU64(m.button_queue.overflow_dropped) ||
+	    !w.WriteU64(m.units_in) ||
+	    !w.WriteU64(m.units_out) ||
+	    !w.WriteU64(m.reports_sent) ||
+	    !w.WriteU64(m.units_superseded) ||
+	    !w.WriteU64(m.clamped_reports))
+		return false;
+	return w.EndBlock();
+}
+
+static bool LoadUsbHidMouse(UsbHidMouse &m, DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kUsbHidMouseStateTag, kUsbHidMouseStateVersion, &sub))
+		return false;
+
+	UsbHidMouse tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	uint8_t wheel_u8 = 0;
+	if (!sub.ReadU8(&tmp.address) ||
+	    !sub.ReadU8(&tmp.configured) ||
+	    !sub.ReadU8(&tmp.protocol) ||
+	    !sub.ReadU8(&tmp.idle_rate) ||
+	    !sub.ReadBool(&tmp.remote_wakeup) ||
+	    !sub.ReadI32(&tmp.dx) ||
+	    !sub.ReadI32(&tmp.dy) ||
+	    !sub.ReadU8(&wheel_u8) ||
+	    !sub.ReadU8(&tmp.buttons) ||
+	    !sub.ReadU8(&tmp.last_buttons) ||
+	    !sub.ReadBytes(tmp.button_queue.states, sizeof(tmp.button_queue.states)) ||
+	    !sub.ReadU8(&tmp.button_queue.read_index) ||
+	    !sub.ReadU8(&tmp.button_queue.count) ||
+	    !sub.ReadU8(&tmp.button_queue.current) ||
+	    !sub.ReadBool(&tmp.button_queue.needs_convergence) ||
+	    !sub.ReadU64(&tmp.button_queue.transitions_in) ||
+	    !sub.ReadU64(&tmp.button_queue.transitions_out) ||
+	    !sub.ReadU64(&tmp.button_queue.duplicates_coalesced) ||
+	    !sub.ReadU64(&tmp.button_queue.overflow_dropped) ||
+	    !sub.ReadU64(&tmp.units_in) ||
+	    !sub.ReadU64(&tmp.units_out) ||
+	    !sub.ReadU64(&tmp.reports_sent) ||
+	    !sub.ReadU64(&tmp.units_superseded) ||
+	    !sub.ReadU64(&tmp.clamped_reports) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
+	    tmp.button_queue.count > MOUSE_BUTTON_QUEUE_CAPACITY)
+		return false;
+
+	tmp.wheel = (int8_t)wheel_u8;
+	tmp.pointer_trace = m.pointer_trace;
+	m = tmp;
+	return true;
+}
+
+static const uint32_t kUsbMassStorageStateTag = 0x44534D55u; /* "UMSD" */
+static const uint16_t kUsbMassStorageStateVersion = 1u;
+
+static bool SaveUsbMassStorage(const UsbMassStorage &s, DeviceStateWriter &w)
+{
+	if (s.cbw_pos > sizeof(s.cbw) ||
+	    s.block_pos > USB_MSD_BLOCK_SIZE ||
+	    s.block_valid > USB_MSD_BLOCK_SIZE ||
+	    s.csw_pos > sizeof(s.csw))
+		return false;
+	if (!w.BeginBlock(kUsbMassStorageStateTag, kUsbMassStorageStateVersion))
+		return false;
+	if (!w.WriteU8(s.address) ||
+	    !w.WriteU8(s.configured) ||
+	    !w.WriteU8(s.phase) ||
+	    !w.WriteU8(s.sense_key) ||
+	    !w.WriteU8(s.sense_asc) ||
+	    !w.WriteU8(s.sense_ascq) ||
+	    !w.WriteBytes(s.cbw, sizeof(s.cbw)) ||
+	    !w.WriteU8(s.cbw_pos) ||
+	    !w.WriteU8(s.cdb_len) ||
+	    !w.WriteU8(s.command_status) ||
+	    !w.WriteU32(s.tag) ||
+	    !w.WriteU32(s.host_transfer_len) ||
+	    !w.WriteU32(s.transferred) ||
+	    !w.WriteU64(s.lba) ||
+	    !w.WriteU32(s.blocks_left) ||
+	    !w.WriteU16(s.block_pos) ||
+	    !w.WriteU16(s.block_valid) ||
+	    !w.WriteBytes(s.block, s.block_valid) ||
+	    !w.WriteBytes(s.csw, sizeof(s.csw)) ||
+	    !w.WriteU8(s.csw_pos) ||
+	    !w.WriteU64(s.cbws) ||
+	    !w.WriteU64(s.csws) ||
+	    !w.WriteU64(s.blocks_read) ||
+	    !w.WriteU64(s.blocks_written) ||
+	    !w.WriteU64(s.malformed_cbws) ||
+	    !w.WriteU64(s.command_failures) ||
+	    !w.WriteU64(s.backend_errors))
+		return false;
+	return w.EndBlock();
+}
+
+static bool LoadUsbMassStorage(UsbMassStorage &s, DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kUsbMassStorageStateTag, kUsbMassStorageStateVersion, &sub))
+		return false;
+
+	UsbMassStorage tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU8(&tmp.address) ||
+	    !sub.ReadU8(&tmp.configured) ||
+	    !sub.ReadU8(&tmp.phase) ||
+	    !sub.ReadU8(&tmp.sense_key) ||
+	    !sub.ReadU8(&tmp.sense_asc) ||
+	    !sub.ReadU8(&tmp.sense_ascq) ||
+	    !sub.ReadBytes(tmp.cbw, sizeof(tmp.cbw)) ||
+	    !sub.ReadU8(&tmp.cbw_pos) ||
+	    !sub.ReadU8(&tmp.cdb_len) ||
+	    !sub.ReadU8(&tmp.command_status) ||
+	    !sub.ReadU32(&tmp.tag) ||
+	    !sub.ReadU32(&tmp.host_transfer_len) ||
+	    !sub.ReadU32(&tmp.transferred) ||
+	    !sub.ReadU64(&tmp.lba) ||
+	    !sub.ReadU32(&tmp.blocks_left) ||
+	    !sub.ReadU16(&tmp.block_pos) ||
+	    !sub.ReadU16(&tmp.block_valid))
+		return false;
+
+	if (tmp.cbw_pos > sizeof(tmp.cbw) ||
+	    tmp.block_valid > USB_MSD_BLOCK_SIZE ||
+	    tmp.block_pos > tmp.block_valid)
+		return false;
+	if (tmp.block_valid > 0 && !sub.ReadBytes(tmp.block, tmp.block_valid))
+		return false;
+
+	if (!sub.ReadBytes(tmp.csw, sizeof(tmp.csw)) ||
+	    !sub.ReadU8(&tmp.csw_pos) ||
+	    !sub.ReadU64(&tmp.cbws) ||
+	    !sub.ReadU64(&tmp.csws) ||
+	    !sub.ReadU64(&tmp.blocks_read) ||
+	    !sub.ReadU64(&tmp.blocks_written) ||
+	    !sub.ReadU64(&tmp.malformed_cbws) ||
+	    !sub.ReadU64(&tmp.command_failures) ||
+	    !sub.ReadU64(&tmp.backend_errors) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.csw_pos > sizeof(tmp.csw))
+		return false;
+
+	/* Preserve wired host block backend across restore. */
+	tmp.backend = s.backend;
+	s = tmp;
+	return true;
+}
+
+bool NewWorldMachine::HasInFlightDMA() const
+{
+	return AtaHasInFlightDMA(&ata_) ||
+	       AtapiHasInFlightDMA(&atapi_) ||
+	       DbdmaHasInFlightDMA(&ata_dbdma_) ||
+	       UsbOhciHasInFlightDMA(&usb_ohci_);
+}
+
+static const uint32_t kNewWorldMachineStateTag = 0x434D574Eu; /* "NWMC" */
+static const uint16_t kNewWorldMachineStateVersion = 1u;
+
+bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
+{
+	const uint64_t now = (producers_configured_ && producer_config_.now_ns)
+	    ? producer_config_.now_ns(producer_config_.clock_opaque) : 0;
+	const bool display_vbl_active = producers_running_ && display_vbl_timer_ != 0;
+	const bool usb_hid_active = producers_running_ && usb_hid_timer_ != 0;
+	const bool usb_frame_active = producers_running_ && usb_frame_timer_ != 0;
+	const uint64_t display_vbl_rem =
+	    (display_vbl_active && display_vbl_deadline_ns_ > now)
+	        ? (display_vbl_deadline_ns_ - now) : 0;
+	const uint64_t usb_hid_rem =
+	    (usb_hid_active && usb_hid_deadline_ns_ > now)
+	        ? (usb_hid_deadline_ns_ - now) : 0;
+	const uint64_t usb_frame_rem =
+	    (usb_frame_active && usb_frame_deadline_ns_ > now)
+	        ? (usb_frame_deadline_ns_ - now) : 0;
+
+	if (!w.BeginBlock(kNewWorldMachineStateTag, kNewWorldMachineStateVersion))
+		return false;
+	if (!w.WriteU32(usb_hid_ready_ticks_) ||
+	    !w.WriteBool(usb_hid_mouse_connected_) ||
+	    !w.WriteU32(usb_mass_storage_ready_ticks_) ||
+	    !w.WriteBool(usb_mass_storage_connected_) ||
+	    !w.WriteBool(producers_running_) ||
+	    !w.WriteBool(display_vbl_active) ||
+	    !w.WriteU64(display_vbl_rem) ||
+	    !w.WriteBool(usb_hid_active) ||
+	    !w.WriteU64(usb_hid_rem) ||
+	    !w.WriteBool(usb_frame_active) ||
+	    !w.WriteU64(usb_frame_rem))
+		return false;
+
+	if (!scc_.SaveState(w) ||
+	    !via_.SaveState(w) ||
+	    !cuda_.SaveState(w) ||
+	    !pmu_.SaveState(w) ||
+	    !gpio_.SaveState(w) ||
+	    !adb_.SaveState(w) ||
+	    !openpic_.SaveState(w) ||
+	    !usb_ohci_.SaveState(w) ||
+	    !SaveUsbHidMouse(usb_hid_mouse_, w) ||
+	    !SaveUsbMassStorage(usb_mass_storage_, w) ||
+	    !display_.SaveState(w) ||
+	    !ata_.SaveState(w) ||
+	    !atapi_.SaveState(w) ||
+	    !ata_dbdma_.SaveState(w))
+		return false;
+
+	return w.EndBlock();
+}
+
+bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kNewWorldMachineStateTag, kNewWorldMachineStateVersion, &sub))
+		return false;
+
+	uint32_t hid_ready_ticks_v = 0, msd_ready_ticks_v = 0;
+	bool hid_connected_v = false, msd_connected_v = false;
+	bool producers_running_v = false;
+	bool display_vbl_active = false, usb_hid_active = false, usb_frame_active = false;
+	uint64_t display_vbl_rem = 0, usb_hid_rem = 0, usb_frame_rem = 0;
+
+	if (!sub.ReadU32(&hid_ready_ticks_v) ||
+	    !sub.ReadBool(&hid_connected_v) ||
+	    !sub.ReadU32(&msd_ready_ticks_v) ||
+	    !sub.ReadBool(&msd_connected_v) ||
+	    !sub.ReadBool(&producers_running_v) ||
+	    !sub.ReadBool(&display_vbl_active) ||
+	    !sub.ReadU64(&display_vbl_rem) ||
+	    !sub.ReadBool(&usb_hid_active) ||
+	    !sub.ReadU64(&usb_hid_rem) ||
+	    !sub.ReadBool(&usb_frame_active) ||
+	    !sub.ReadU64(&usb_frame_rem))
+		return false;
+
+	/* Pre-validate framing of all 14 nested sub-blocks before clearing timers. */
+	{
+		DeviceStateReader probe = sub;
+		for (int i = 0; i < 14; ++i) {
+			DeviceStateReader dummy;
+			if (!probe.ReadAnyBlock(NULL, NULL, NULL, &dummy))
+				return false;
+		}
+		if (!probe.ExpectEOF())
+			return false;
+	}
+
+	/* Clear all scheduled events on bound scheduler(s) before devices re-arm
+	 * their own timers from restored state (single timer ownership). */
+	producer_generation_.fetch_add(1, std::memory_order_acq_rel);
+	if (producers_configured_ && producer_config_.scheduler)
+		producer_config_.scheduler->cancel_all_events();
+	if (core_configured_ && core_config_.scheduler &&
+	    (!producers_configured_ || core_config_.scheduler != producer_config_.scheduler))
+		core_config_.scheduler->cancel_all_events();
+	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = 0;
+	display_vbl_deadline_ns_ = usb_hid_deadline_ns_ = usb_frame_deadline_ns_ = 0;
+	producers_running_ = false;
+
+	if (!scc_.LoadState(sub) ||
+	    !via_.LoadState(sub) ||
+	    !cuda_.LoadState(sub) ||
+	    !pmu_.LoadState(sub) ||
+	    !gpio_.LoadState(sub) ||
+	    !adb_.LoadState(sub) ||
+	    !openpic_.LoadState(sub) ||
+	    !usb_ohci_.LoadState(sub, fresh_now_ns) ||
+	    !LoadUsbHidMouse(usb_hid_mouse_, sub) ||
+	    !LoadUsbMassStorage(usb_mass_storage_, sub) ||
+	    !display_.LoadState(sub) ||
+	    !ata_.LoadState(sub) ||
+	    !atapi_.LoadState(sub) ||
+	    !ata_dbdma_.LoadState(sub) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	usb_hid_ready_ticks_ = hid_ready_ticks_v;
+	usb_hid_mouse_connected_ = hid_connected_v;
+	usb_mass_storage_ready_ticks_ = msd_ready_ticks_v;
+	usb_mass_storage_connected_ = msd_connected_v;
+
+	/* Re-arm machine-owned periodic producers with their restored remaining deltas. */
+	if (producers_running_v && producers_configured_ && producer_config_.scheduler) {
+		EventScheduler *scheduler = producer_config_.scheduler;
+		const uint32_t generation =
+			producer_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+		if (display_vbl_active && display_configured_) {
+			display_vbl_deadline_ns_ = fresh_now_ns + display_vbl_rem;
+			display_vbl_timer_ = scheduler->schedule_at(
+				display_vbl_deadline_ns_, kDisplayVblCadenceNs,
+				[this, generation]() {
+					ProducerCallbackContext context = { this, generation };
+					producer_config_.locked_call(NS_DISPLAY_BAR1_BASE,
+						DisplayProducerLocked, &context);
+				}, true);
+		}
+		if (usb_hid_active && usb_config_.enabled && usb_config_.hid_mouse_enabled) {
+			usb_hid_deadline_ns_ = fresh_now_ns + usb_hid_rem;
+			usb_hid_timer_ = scheduler->schedule_at(
+				usb_hid_deadline_ns_, kUsbHidCadenceNs,
+				[this, generation]() {
+					ProducerCallbackContext context = { this, generation };
+					producer_config_.locked_call(USB_OHCI_CORE99_BASE,
+						USBHotplugProducerLocked, &context);
+				}, true);
+		}
+		if (usb_frame_active && usb_config_.enabled) {
+			usb_frame_period_ns_ = kUsbActiveFrameNs;
+			usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
+			usb_hid_timer_retired_ = (!usb_hid_active && AllConfiguredUSBPortsAttached());
+			usb_frame_deadline_ns_ = fresh_now_ns + usb_frame_rem;
+			usb_frame_timer_ = scheduler->schedule_at(
+				usb_frame_deadline_ns_, kUsbFrameCadenceNs,
+				[this, generation]() {
+					ProducerCallbackContext context = { this, generation };
+					producer_config_.locked_call(USB_OHCI_CORE99_BASE,
+						USBFrameProducerLocked, &context);
+				}, true);
+		}
+		producers_running_ = true;
+	}
+	return true;
 }

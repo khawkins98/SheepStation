@@ -19,6 +19,7 @@
  */
 
 #include "dev_openpic.h"
+#include "device_state_codec.h"
 
 #include <stdio.h>    // snprintf — formatters only (safe threads, never bus paths)
 #include <string.h>
@@ -888,4 +889,131 @@ size_t OpenPICFormatFirstIACKs(const OpenPICDevice *p, char *buf, size_t buflen)
 			pos = buflen - 1;
 	}
 	return pos;
+}
+
+static const uint32_t kOpenPicStateTag = 0x4349504Fu; /* "OPIC" */
+static const uint16_t kOpenPicStateVersion = 1u;
+
+bool OpenPICDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kOpenPicStateTag, kOpenPicStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU32(this->gcr) ||
+	    !w.WriteU32(this->spve))
+		return false;
+	for (int i = 0; i < OPENPIC_NUM_SRC; ++i) {
+		if (!w.WriteU32(this->ivpr[i]) ||
+		    !w.WriteU32(this->idr[i]) ||
+		    !w.WriteU8(this->pending[i]) ||
+		    !w.WriteU8(this->level[i]))
+			return false;
+	}
+	if (!w.WriteI32(this->ctpr) ||
+	    !w.WriteU64(this->raised_bits) ||
+	    !w.WriteU64(this->servicing_bits) ||
+	    !w.WriteU8(this->out_asserted) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->lowers) ||
+	    !w.WriteU64(this->iacks_total) ||
+	    !w.WriteU64(this->iacks_spurious) ||
+	    !w.WriteU64(this->iacks_bad) ||
+	    !w.WriteU64(this->eois_empty) ||
+	    !w.WriteU64(this->out_raises) ||
+	    !w.WriteU64(this->out_lowers) ||
+	    !w.WriteU64(this->lp_ctpr_gated) ||
+	    !w.WriteU64(this->lp_svc_masked) ||
+	    !w.WriteU64(this->lp_out_set) ||
+	    !w.WriteU64(this->lp_idr_notarget) ||
+	    !w.WriteU64(this->gcr_resets) ||
+	    !w.WriteU64(this->bad_inputs) ||
+	    !w.WriteU64(this->timer_touches) ||
+	    !w.WriteU64(this->ipi_touches) ||
+	    !w.WriteU64(this->pir_writes) ||
+	    !w.WriteU64(this->unknown_accesses) ||
+	    !w.WriteU64(this->first_iack_seen) ||
+	    !w.WriteBytes(this->first_iack_vec, sizeof(this->first_iack_vec)) ||
+	    !w.WriteU8(this->warned))
+		return false;
+	for (int i = 0; i < OPENPIC_NUM_SRC; ++i) {
+		if (!w.WriteU64(this->raises[i]) ||
+		    !w.WriteU64(this->iacks[i]) ||
+		    !w.WriteU64(this->eois[i]))
+			return false;
+	}
+	return w.EndBlock();
+}
+
+bool OpenPICDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kOpenPicStateTag, kOpenPicStateVersion, &sub))
+		return false;
+
+	OpenPICDevice tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadU32(&tmp.gcr) ||
+	    !sub.ReadU32(&tmp.spve))
+		return false;
+	for (int i = 0; i < OPENPIC_NUM_SRC; ++i) {
+		if (!sub.ReadU32(&tmp.ivpr[i]) ||
+		    !sub.ReadU32(&tmp.idr[i]) ||
+		    !sub.ReadU8(&tmp.pending[i]) ||
+		    !sub.ReadU8(&tmp.level[i]))
+			return false;
+		if (tmp.pending[i] > 1u || tmp.level[i] > 1u)
+			return false;
+	}
+	if (!sub.ReadI32(&tmp.ctpr) ||
+	    !sub.ReadU64(&tmp.raised_bits) ||
+	    !sub.ReadU64(&tmp.servicing_bits) ||
+	    !sub.ReadU8(&tmp.out_asserted) ||
+	    !sub.ReadU64(&tmp.reads) ||
+	    !sub.ReadU64(&tmp.writes) ||
+	    !sub.ReadU64(&tmp.lowers) ||
+	    !sub.ReadU64(&tmp.iacks_total) ||
+	    !sub.ReadU64(&tmp.iacks_spurious) ||
+	    !sub.ReadU64(&tmp.iacks_bad) ||
+	    !sub.ReadU64(&tmp.eois_empty) ||
+	    !sub.ReadU64(&tmp.out_raises) ||
+	    !sub.ReadU64(&tmp.out_lowers) ||
+	    !sub.ReadU64(&tmp.lp_ctpr_gated) ||
+	    !sub.ReadU64(&tmp.lp_svc_masked) ||
+	    !sub.ReadU64(&tmp.lp_out_set) ||
+	    !sub.ReadU64(&tmp.lp_idr_notarget) ||
+	    !sub.ReadU64(&tmp.gcr_resets) ||
+	    !sub.ReadU64(&tmp.bad_inputs) ||
+	    !sub.ReadU64(&tmp.timer_touches) ||
+	    !sub.ReadU64(&tmp.ipi_touches) ||
+	    !sub.ReadU64(&tmp.pir_writes) ||
+	    !sub.ReadU64(&tmp.unknown_accesses) ||
+	    !sub.ReadU64(&tmp.first_iack_seen) ||
+	    !sub.ReadBytes(tmp.first_iack_vec, sizeof(tmp.first_iack_vec)) ||
+	    !sub.ReadU8(&tmp.warned))
+		return false;
+	for (int i = 0; i < OPENPIC_NUM_SRC; ++i) {
+		if (!sub.ReadU64(&tmp.raises[i]) ||
+		    !sub.ReadU64(&tmp.iacks[i]) ||
+		    !sub.ReadU64(&tmp.eois[i]))
+			return false;
+	}
+	if (!sub.ExpectEOF())
+		return false;
+
+	if (tmp.ctpr < 0 || tmp.ctpr > 15 || tmp.out_asserted > 1u)
+		return false;
+
+	const uint8_t prev_out_asserted = this->out_asserted;
+	tmp.out_fn = this->out_fn;
+	tmp.out_opaque = this->out_opaque;
+	tmp.warn_what = NULL;
+	*this = tmp;
+
+	/* Synchronize downstream CPU INT wire to restored level without mutating
+	 * transition telemetry counters (preserving save->restore->save identity). */
+	if (this->out_fn && prev_out_asserted != this->out_asserted)
+		this->out_fn(this->out_opaque, this->out_asserted != 0);
+	return true;
 }

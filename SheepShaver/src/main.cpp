@@ -49,6 +49,7 @@
 #include "vm_alloc.h"
 #include "sigsegv.h"
 #include "thunks.h"
+#include "vm_snapshot_runtime.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -145,51 +146,55 @@ void InitializeLowMemory()
 
 bool InitAll(const char *vmdir)
 {
+	const bool restoring_snapshot = ss_snapshot_is_restoring();
+
 	// Load NVRAM
 	XPRAMInit(vmdir);
 
-	// Load XPRAM default values if signature not found
-	if (XPRAM[0x130c] != 0x4e || XPRAM[0x130d] != 0x75
-	 || XPRAM[0x130e] != 0x4d || XPRAM[0x130f] != 0x63) {
-		D(bug("Loading XPRAM default values\n"));
-		memset(XPRAM + 0x1300, 0, 0x100);
-		XPRAM[0x130c] = 0x4e;	// "NuMc" signature
-		XPRAM[0x130d] = 0x75;
-		XPRAM[0x130e] = 0x4d;
-		XPRAM[0x130f] = 0x63;
-		XPRAM[0x1301] = 0x80;	// InternalWaitFlags = DynWait (don't wait for SCSI devices upon bootup)
-		XPRAM[0x1310] = 0xa8;	// Standard PRAM values
-		XPRAM[0x1311] = 0x00;
-		XPRAM[0x1312] = 0x00;
-		XPRAM[0x1313] = 0x22;
-		XPRAM[0x1314] = 0xcc;
-		XPRAM[0x1315] = 0x0a;
-		XPRAM[0x1316] = 0xcc;
-		XPRAM[0x1317] = 0x0a;
-		XPRAM[0x131c] = 0x00;
-		XPRAM[0x131d] = 0x02;
-		XPRAM[0x131e] = 0x63;
-		XPRAM[0x131f] = 0x00;
-		XPRAM[0x1308] = 0x13;
-		XPRAM[0x1309] = 0x88;
-		XPRAM[0x130a] = 0x00;
-		XPRAM[0x130b] = 0xcc;
-		XPRAM[0x1376] = 0x00;	// OSDefault = MacOS
-		XPRAM[0x1377] = 0x01;
-		XPRAM[0x138a] = 0x25;	// Use PPC memory manager ("Modern Memory Manager")
+	if (!restoring_snapshot) {
+		// Load XPRAM default values if signature not found
+		if (XPRAM[0x130c] != 0x4e || XPRAM[0x130d] != 0x75
+		 || XPRAM[0x130e] != 0x4d || XPRAM[0x130f] != 0x63) {
+			D(bug("Loading XPRAM default values\n"));
+			memset(XPRAM + 0x1300, 0, 0x100);
+			XPRAM[0x130c] = 0x4e;	// "NuMc" signature
+			XPRAM[0x130d] = 0x75;
+			XPRAM[0x130e] = 0x4d;
+			XPRAM[0x130f] = 0x63;
+			XPRAM[0x1301] = 0x80;	// InternalWaitFlags = DynWait (don't wait for SCSI devices upon bootup)
+			XPRAM[0x1310] = 0xa8;	// Standard PRAM values
+			XPRAM[0x1311] = 0x00;
+			XPRAM[0x1312] = 0x00;
+			XPRAM[0x1313] = 0x22;
+			XPRAM[0x1314] = 0xcc;
+			XPRAM[0x1315] = 0x0a;
+			XPRAM[0x1316] = 0xcc;
+			XPRAM[0x1317] = 0x0a;
+			XPRAM[0x131c] = 0x00;
+			XPRAM[0x131d] = 0x02;
+			XPRAM[0x131e] = 0x63;
+			XPRAM[0x131f] = 0x00;
+			XPRAM[0x1308] = 0x13;
+			XPRAM[0x1309] = 0x88;
+			XPRAM[0x130a] = 0x00;
+			XPRAM[0x130b] = 0xcc;
+			XPRAM[0x1376] = 0x00;	// OSDefault = MacOS
+			XPRAM[0x1377] = 0x01;
+			XPRAM[0x138a] = 0x25;	// Use PPC memory manager ("Modern Memory Manager")
+		}
+
+		// Set boot volume
+		int16 i16 = PrefsFindInt32("bootdrive");
+		XPRAM[0x1378] = i16 >> 8;
+		XPRAM[0x1379] = i16 & 0xff;
+		i16 = PrefsFindInt32("bootdriver");
+		XPRAM[0x137a] = i16 >> 8;
+		XPRAM[0x137b] = i16 & 0xff;
+
+		// The cold launch also clears the final page of RAM.
+		memset(RAMBaseHost + RAMSize - 4096, 0, 4096);
+		InitializeBootGlobs();
 	}
-
-	// Set boot volume
-	int16 i16 = PrefsFindInt32("bootdrive");
-	XPRAM[0x1378] = i16 >> 8;
-	XPRAM[0x1379] = i16 & 0xff;
-	i16 = PrefsFindInt32("bootdriver");
-	XPRAM[0x137a] = i16 >> 8;
-	XPRAM[0x137b] = i16 & 0xff;
-
-	// The cold launch also clears the final page of RAM.
-	memset(RAMBaseHost + RAMSize - 4096, 0, 4096);
-	InitializeBootGlobs();
 
 	// Init thunks
 	if (!ThunksInit())
@@ -233,78 +238,80 @@ bool InitAll(const char *vmdir)
 		return false;
 	}
 
-	// Initialize Kernel Data
-	Mac_memset(KERNEL_DATA_BASE, 0, sizeof(KernelData));
-	/* #2847 PK-0: newclassic authors the kernel pages itself (PkBuildKernelState
-	 * below, every word receipted). The legacy forge here serves SheepShaver's
-	 * patched NanoKernel, which newclassic never runs, so it is skipped rather
-	 * than left as unreceipted words in pages the PseudoKernel owns. */
-	if (MachineProfileIsNewClassic()) {
-		/* nothing: see PkBuildKernelState() */
-	} else if (ROMType == ROMTYPE_NEWWORLD) {
-		uint32 of_dev_tree = SheepMem::Reserve(4 * sizeof(uint32));
-		Mac_memset(of_dev_tree, 0, 4 * sizeof(uint32));
-		uint32 vector_lookup_tbl = SheepMem::Reserve(128);
-		uint32 vector_mask_tbl = SheepMem::Reserve(64);
-		Mac_memset(KERNEL_DATA_BASE + 0xb80, 0x3d, 0x80);
-		Mac_memset(vector_lookup_tbl, 0, 128);
-		Mac_memset(vector_mask_tbl, 0, 64);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xb80, ROMBase);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xb84, of_dev_tree);			// OF device tree base
-		WriteMacInt32(KERNEL_DATA_BASE + 0xb90, vector_lookup_tbl);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xb94, vector_mask_tbl);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xb98, ROMBase);				// OpenPIC base
-		WriteMacInt32(KERNEL_DATA_BASE + 0xbb0, 0);						// ADB base
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc20, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc24, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc30, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc34, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc38, 0x00010020);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc3c, 0x00200001);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc40, 0x00010000);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc50, RAMBase);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc54, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf60, PVR);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf64, CPUClockSpeed);			// clock-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf68, BusClockSpeed);			// bus-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf6c, TimebaseSpeed);			// timebase-frequency
-	} else if (ROMType == ROMTYPE_GOSSAMER) {
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc80, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc84, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc90, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc94, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc98, 0x00010020);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc9c, 0x00200001);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xca0, 0x00010000);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xcb0, RAMBase);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xcb4, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf60, PVR);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf64, CPUClockSpeed);			// clock-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf68, BusClockSpeed);			// bus-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf6c, TimebaseSpeed);			// timebase-frequency
-	} else {
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc80, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc84, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc90, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc94, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc98, 0x00010020);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xc9c, 0x00200001);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xca0, 0x00010000);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xcb0, RAMBase);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xcb4, RAMSize);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf80, PVR);
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf84, CPUClockSpeed);			// clock-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf88, BusClockSpeed);			// bus-frequency
-		WriteMacInt32(KERNEL_DATA_BASE + 0xf8c, TimebaseSpeed);			// timebase-frequency
+	if (!restoring_snapshot) {
+		// Initialize Kernel Data
+		Mac_memset(KERNEL_DATA_BASE, 0, sizeof(KernelData));
+		/* #2847 PK-0: newclassic authors the kernel pages itself (PkBuildKernelState
+		 * below, every word receipted). The legacy forge here serves SheepShaver's
+		 * patched NanoKernel, which newclassic never runs, so it is skipped rather
+		 * than left as unreceipted words in pages the PseudoKernel owns. */
+		if (MachineProfileIsNewClassic()) {
+			/* nothing: see PkBuildKernelState() */
+		} else if (ROMType == ROMTYPE_NEWWORLD) {
+			uint32 of_dev_tree = SheepMem::Reserve(4 * sizeof(uint32));
+			Mac_memset(of_dev_tree, 0, 4 * sizeof(uint32));
+			uint32 vector_lookup_tbl = SheepMem::Reserve(128);
+			uint32 vector_mask_tbl = SheepMem::Reserve(64);
+			Mac_memset(KERNEL_DATA_BASE + 0xb80, 0x3d, 0x80);
+			Mac_memset(vector_lookup_tbl, 0, 128);
+			Mac_memset(vector_mask_tbl, 0, 64);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xb80, ROMBase);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xb84, of_dev_tree);			// OF device tree base
+			WriteMacInt32(KERNEL_DATA_BASE + 0xb90, vector_lookup_tbl);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xb94, vector_mask_tbl);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xb98, ROMBase);				// OpenPIC base
+			WriteMacInt32(KERNEL_DATA_BASE + 0xbb0, 0);						// ADB base
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc20, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc24, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc30, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc34, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc38, 0x00010020);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc3c, 0x00200001);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc40, 0x00010000);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc50, RAMBase);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc54, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf60, PVR);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf64, CPUClockSpeed);			// clock-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf68, BusClockSpeed);			// bus-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf6c, TimebaseSpeed);			// timebase-frequency
+		} else if (ROMType == ROMTYPE_GOSSAMER) {
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc80, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc84, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc90, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc94, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc98, 0x00010020);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc9c, 0x00200001);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xca0, 0x00010000);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xcb0, RAMBase);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xcb4, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf60, PVR);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf64, CPUClockSpeed);			// clock-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf68, BusClockSpeed);			// bus-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf6c, TimebaseSpeed);			// timebase-frequency
+		} else {
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc80, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc84, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc90, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc94, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc98, 0x00010020);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xc9c, 0x00200001);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xca0, 0x00010000);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xcb0, RAMBase);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xcb4, RAMSize);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf80, PVR);
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf84, CPUClockSpeed);			// clock-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf88, BusClockSpeed);			// bus-frequency
+			WriteMacInt32(KERNEL_DATA_BASE + 0xf8c, TimebaseSpeed);			// timebase-frequency
+		}
+
+		// Initialize extra low memory
+		InitializeLowMemory();
+
+		// #2847 PK-0: after the low-memory init, which zeroes 0..0x3000 that the
+		// PseudoKernel's MacLowMemInit pairs must survive.
+		if (MachineProfileIsNewClassic() && !PkBuildKernelState())
+			return false;
 	}
-
-	// Initialize extra low memory
-	InitializeLowMemory();
-
-	// #2847 PK-0: after the low-memory init, which zeroes 0..0x3000 that the
-	// PseudoKernel's MacLowMemInit pairs must survive.
-	if (MachineProfileIsNewClassic() && !PkBuildKernelState())
-		return false;
 
 #if ENABLE_MON
 	// Initialize mon

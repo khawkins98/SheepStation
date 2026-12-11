@@ -77,6 +77,8 @@
 #define DBDMA_MAX_DESCRIPTORS_PER_RUN 16384u
 
 struct DbdmaChannel;
+class DeviceStateWriter;
+class DeviceStateReader;
 typedef int (*DbdmaMemoryFn)(void *opaque, uint32_t guest_addr, void *buf,
                              size_t len, int write);
 typedef int (*DbdmaTransferFn)(DbdmaChannel *d, void *opaque, int output,
@@ -116,6 +118,9 @@ struct DbdmaChannel {
 	uint8_t  executing;         // re-entrancy guard for the synchronous executor
 	uint8_t  waiting;           // completion held by a WAIT condition
 	uint32_t wait_residual;     // residual of the held completion
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void DbdmaReset(DbdmaChannel *d, uint32_t base);
@@ -130,5 +135,6 @@ extern int DbdmaReadGuest(DbdmaChannel *d, uint32_t guest_addr, void *buf, size_
 extern int DbdmaWriteGuest(DbdmaChannel *d, uint32_t guest_addr, const void *buf, size_t len);
 extern const char *DbdmaTakePendingWarning(DbdmaChannel *d);
 extern size_t DbdmaFormatStats(const DbdmaChannel *d, char *buf, size_t buflen);
+extern bool DbdmaHasInFlightDMA(const DbdmaChannel *d);
 
 #endif

@@ -1,0 +1,23 @@
+SheepStation Hibernate
+======================
+
+Adds a "Hibernate" command to the bottom of Finder's Special menu in
+Mac OS 9.2.2 so you can suspend this Mac to a snapshot and close cleanly
+from inside the desktop.
+
+How to install
+--------------
+1. Double-click "Setup Hibernate" in this folder (or include it in Setup
+   Guest Tools). It copies "SheepStation Hibernate" into
+   System Folder:Extensions.
+2. Choose Special -> Restart once so Mac OS 9 loads the extension.
+
+How it works & how to remove
+----------------------------
+Choosing Special -> Hibernate saves the Mac's memory, devices, and disk
+state as a SheepStation snapshot and stops the emulator cleanly. Ordinary
+Sleep, Restart, Shut Down, and Energy Saver keep working normally.
+
+To uninstall, delete "SheepStation Hibernate" from
+System Folder:Extensions (or run "Setup Hibernate" and choose Remove),
+then restart.

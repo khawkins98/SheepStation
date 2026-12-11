@@ -11,6 +11,7 @@
  */
 
 #include "adb_stub.h"
+#include "device_state_codec.h"
 #include <string.h>
 #include <stdio.h>      // NS_ADB_R3_TRACE diagnostic only
 #include <stdlib.h>
@@ -299,4 +300,63 @@ int ADBStubCommand(ADBStub *a, uint8_t cmd,
 	// group): oracle devreq matches neither WRITEREG nor READREG -> zero-length
 	// success.
 	return 0;
+}
+
+static const uint32_t kAdbStubStateTag = 0x53424441u; /* "ADBS" */
+static const uint16_t kAdbStubStateVersion = 1u;
+
+bool ADBStub::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kAdbStubStateTag, kAdbStubStateVersion))
+		return false;
+	if (!w.WriteU8(this->kbd_addr) ||
+	    !w.WriteU8(this->kbd_handler) ||
+	    !w.WriteU8(this->mouse_addr) ||
+	    !w.WriteU8(this->mouse_handler) ||
+	    !w.WriteBool(this->autopoll_on) ||
+	    !w.WriteU8(this->autopoll_rate) ||
+	    !w.WriteU64(this->talks) ||
+	    !w.WriteU64(this->listens) ||
+	    !w.WriteU64(this->absent_talks) ||
+	    !w.WriteU64(this->resets) ||
+	    !w.WriteU64(this->flushes) ||
+	    !w.WriteU64(this->moves) ||
+	    !w.WriteU64(this->handler_changes) ||
+	    !w.WriteU64(this->listens_ignored) ||
+	    !w.WriteU64(this->absent_other))
+		return false;
+	return w.EndBlock();
+}
+
+bool ADBStub::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kAdbStubStateTag, kAdbStubStateVersion, &sub))
+		return false;
+
+	ADBStub tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU8(&tmp.kbd_addr) ||
+	    !sub.ReadU8(&tmp.kbd_handler) ||
+	    !sub.ReadU8(&tmp.mouse_addr) ||
+	    !sub.ReadU8(&tmp.mouse_handler) ||
+	    !sub.ReadBool(&tmp.autopoll_on) ||
+	    !sub.ReadU8(&tmp.autopoll_rate) ||
+	    !sub.ReadU64(&tmp.talks) ||
+	    !sub.ReadU64(&tmp.listens) ||
+	    !sub.ReadU64(&tmp.absent_talks) ||
+	    !sub.ReadU64(&tmp.resets) ||
+	    !sub.ReadU64(&tmp.flushes) ||
+	    !sub.ReadU64(&tmp.moves) ||
+	    !sub.ReadU64(&tmp.handler_changes) ||
+	    !sub.ReadU64(&tmp.listens_ignored) ||
+	    !sub.ReadU64(&tmp.absent_other) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.kbd_addr > 0x0Fu || tmp.mouse_addr > 0x0Fu)
+		return false;
+
+	*this = tmp;
+	return true;
 }

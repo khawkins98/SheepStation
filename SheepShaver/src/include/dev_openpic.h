@@ -169,6 +169,9 @@
 // under whatever lock the caller of the mutating entry point held).
 typedef void (*OpenPICOutputFn)(void *opaque, bool asserted);
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct OpenPICDevice {
 	uint32_t base;                       // guest-physical region base
 	// --- global registers ---
@@ -216,6 +219,9 @@ struct OpenPICDevice {
 	uint8_t  warned;                     // any warning ever latched (telemetry)
 	const char *warn_what;               // static string, pending until taken
 	// (append any future fields HERE, last)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // Power-on reset: zeroes everything (including the output binding and

@@ -141,6 +141,18 @@ bool TimerRtcSnapshot(int *mode, uint32 *mac_now, uint32 *host_ref)
 	return true;
 }
 
+void TimerReseedRtc(uint32 mac_seconds)
+{
+	const uint64 vm_now = guest_clock_now_usec ? guest_clock_now_usec(guest_clock_opaque) : 0;
+	ns_rtc_clock_seed(&guest_rtc, (enum ns_rtc_clock_mode)guest_rtc_mode, mac_seconds,
+	                  vm_now, rtc_host_now_usec());
+}
+
+int TimerGetRtcMode(void)
+{
+	return guest_rtc_mode;
+}
+
 // For NetBSD with broken pthreads headers
 #ifndef CLOCK_REALTIME
 #define CLOCK_REALTIME 0

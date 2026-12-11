@@ -2194,6 +2194,9 @@ struct AtiRage128TwoDReject {
 	uint64_t count;
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct AtiRage128ProbeDevice {
 	uint32_t base;
 	bool initialized;
@@ -3125,6 +3128,9 @@ struct AtiRage128ProbeDevice {
 	uint32_t pm4_overrun_record_count;
 	AtiRage128PM4OverrunRecord
 	    pm4_overrun_records[ATI_RAGE128_PM4_OVERRUN_RECORDS];
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 void AtiRage128ProbeObserveRejectedTexJoin(AtiRage128ProbeDevice *d,

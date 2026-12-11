@@ -5,6 +5,7 @@
  */
 
 #include "dev_ati_rage128_probe.h"
+#include "device_state_codec.h"
 #include "dev_pci_config.h"
 #include "ati_r128_2d.h"
 #include "ati_r128_raster.h"
@@ -10757,4 +10758,515 @@ bool AtiRage128ProbeFormatR100Size20Timeline(
 			return false;
 	}
 	return appendf(buf, len, &used, "}");
+}
+
+static const uint32_t kAtiRage128StateTag = 0x38323152u; /* "R128" */
+static const uint16_t kAtiRage128StateVersion = 1u;
+
+/* Exact BAR2 dword offsets whose guest-authored last_write is read back in
+ * AtiRage128ProbeRead (issue #681). */
+static const uint32_t kAtiReadbackOffsets[6] = {
+	0x0208u, 0x0228u, 0x0704u, 0x0710u, 0x07a4u, 0x0b44u
+};
+
+bool AtiRage128ProbeDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kAtiRage128StateTag, kAtiRage128StateVersion))
+		return false;
+
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteBool(this->initialized) ||
+	    !w.WriteU64(this->generation) ||
+	    !w.WriteBool(this->coherent_apertures) ||
+	    !w.WriteBool(this->r100_identity) ||
+	    !w.WriteBool(this->mem_cntl_low_byte_valid) ||
+	    !w.WriteU8(this->mem_cntl_low_byte_value) ||
+	    !w.WriteBool(this->r100_mc_agp_location_written) ||
+	    !w.WriteU32(this->r100_mc_agp_location) ||
+	    !w.WriteBool(this->r100_scratch_writeback_enabled) ||
+	    !w.WriteBool(this->r100_scratch_umsk_valid) ||
+	    !w.WriteBool(this->r100_scratch_addr_valid) ||
+	    !w.WriteU32(this->r100_scratch_umsk) ||
+	    !w.WriteU32(this->r100_scratch_addr) ||
+	    !w.WriteU32(this->r100_rbbm_guicntl) ||
+	    !w.WriteU32(this->r100_dp_dst_endian) ||
+	    !w.WriteU32(this->r100_dp_src_endian) ||
+	    !w.WriteBool(this->r100_cp_enabled) ||
+	    !w.WriteBool(this->r100_cp_prior_ok) ||
+	    !w.WriteBool(this->r100_cp_fifo_type0) ||
+	    !w.WriteU32(this->r100_cp_fifo_words_left) ||
+	    !w.WriteU32(this->r100_cp_fifo_reg) ||
+	    !w.WriteU32(this->r100_cp_fifo_reg_index) ||
+	    !w.WriteU32(this->r100_cp_ib_base) ||
+	    !w.WriteU32(this->r100_cp_ib_size) ||
+	    !w.WriteU8(this->r100_cursor32_stages) ||
+	    !w.WriteBool(this->vblank_irq_registers) ||
+	    !w.WriteU32(this->gen_int_cntl) ||
+	    !w.WriteU32(this->gen_int_status) ||
+	    !w.WriteBool(this->irq_asserted))
+		return false;
+
+	for (int i = 0; i < 5; ++i) {
+		if (!w.WriteU32(this->cursor_regs_logical[i]))
+			return false;
+	}
+	if (!w.WriteU8(this->cursor_posn_half_mask) ||
+	    !w.WriteU32(this->crtc_gen_cntl_latch) ||
+	    !w.WriteBool(this->crtc_gen_cntl_seen) ||
+	    !w.WriteU8(this->xclk_cntl_valid_lanes) ||
+	    !w.WriteU16(this->xclk_cntl) ||
+	    !w.WriteU8(this->pll_selector) ||
+	    !w.WriteBool(this->x_mpll_ref_div_valid) ||
+	    !w.WriteU8(this->x_mpll_ref_div) ||
+	    !w.WriteBool(this->ext_mem_cntl_valid) ||
+	    !w.WriteU32(this->ext_mem_cntl_bus_value) ||
+	    !w.WriteU8(this->sdram_mode_stage) ||
+	    !w.WriteU32(this->sdram_mode_bus_value) ||
+	    !w.WriteU8(this->config_cntl_low_stage) ||
+	    !w.WriteU8(this->config_cntl_low_bus_value) ||
+	    !w.WriteU8(this->crtc_pix_width_stage) ||
+	    !w.WriteU8(this->crtc_pix_width_bus_value) ||
+	    !w.WriteU8(this->dac_cntl_stage) ||
+	    !w.WriteU32(this->dac_cntl_bus_value) ||
+	    !w.WriteBool(this->ppll_ref_div_writeback) ||
+	    !w.WriteBool(this->ppll_ref_div_latched) ||
+	    !w.WriteBool(this->ppll_ref_div_served) ||
+	    !w.WriteU16(this->ppll_ref_div_bus_value) ||
+	    !w.WriteBool(this->pci_gart_page_valid) ||
+	    !w.WriteU32(this->pci_gart_page) ||
+	    !w.WriteBool(this->agp_gart_page_valid) ||
+	    !w.WriteU32(this->agp_gart_page) ||
+	    !w.WriteU32(this->pm4_fifo_words_left) ||
+	    !w.WriteU32(this->pm4_fifo_reg) ||
+	    !w.WriteU32(this->pm4_fifo_reg_index) ||
+	    !w.WriteBool(this->pm4_fifo_type0) ||
+	    !w.WriteBool(this->pm4_fifo_one_reg_wr) ||
+	    !w.WriteU32(this->pm4_indoff) ||
+	    !w.WriteU32(this->pm4_indsize) ||
+	    !w.WriteBool(this->pm4_default_offset_valid) ||
+	    !w.WriteBool(this->pm4_default_pitch_valid) ||
+	    !w.WriteU32(this->pm4_default_offset) ||
+	    !w.WriteU32(this->pm4_default_pitch) ||
+	    !w.WriteU32(this->pm4_default_sc_bottom_right) ||
+	    !w.WriteBool(this->pm4_default_sc_valid) ||
+	    !w.WriteBool(this->pm4_dp_datatype_valid) ||
+	    !w.WriteU32(this->pm4_dp_datatype) ||
+	    !w.WriteU8(this->pm4_dp_datatype_provenance) ||
+	    !w.WriteU16(this->pm4_3d_context_valid))
+		return false;
+
+	for (size_t i = 0; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i) {
+		if (!w.WriteU32(this->pm4_3d_context[i])) return false;
+	}
+	if (!w.WriteU16(this->pm4_3d_prim_tex_valid))
+		return false;
+	for (size_t i = 0; i < ATI_RAGE128_PRIM_TEX_DWORDS; ++i) {
+		if (!w.WriteU32(this->pm4_3d_prim_tex[i])) return false;
+	}
+	if (!w.WriteU16(this->pm4_3d_sec_tex_valid))
+		return false;
+	for (size_t i = 0; i < ATI_RAGE128_SEC_TEX_DWORDS; ++i) {
+		if (!w.WriteU32(this->pm4_3d_sec_tex[i])) return false;
+	}
+
+	if (!w.WriteU32(this->pm4_mc_src1_cntl) ||
+	    !w.WriteBool(this->pm4_mc_src1_cntl_valid) ||
+	    !w.WriteU32(this->pm4_scale_3d_cntl) ||
+	    !w.WriteBool(this->pm4_scale_3d_cntl_valid) ||
+	    !w.WriteU32(this->pm4_vc_fpu_setup) ||
+	    !w.WriteBool(this->pm4_vc_fpu_setup_valid) ||
+	    !w.WriteU32(this->pm4_constant_color) ||
+	    !w.WriteBool(this->pm4_constant_color_valid) ||
+	    !w.WriteU32(this->r2d_gui) ||
+	    !w.WriteU32(this->r2d_dst_y_x) ||
+	    !w.WriteU32(this->r2d_src_y_x) ||
+	    !w.WriteU32(this->r2d_brush_frgd) ||
+	    !w.WriteU32(this->r2d_dp_cntl) ||
+	    !w.WriteU32(this->r2d_valid) ||
+	    !w.WriteU32(this->r2d_cmp_control) ||
+	    !w.WriteU32(this->r2d_cmp_src) ||
+	    !w.WriteU32(this->r2d_cmp_dst) ||
+	    !w.WriteU32(this->r2d_cmp_mask) ||
+	    !w.WriteU32(this->r2d_write_mask) ||
+	    !w.WriteBool(this->pm4_2d_enabled) ||
+	    !w.WriteBool(this->pm4_2d_general) ||
+	    !w.WriteBool(this->pm4_default_hostdata_execute_enabled) ||
+	    !w.WriteBool(this->pm4_3d_enabled) ||
+	    !w.WriteBool(this->pm4_lower_hostdata_execute_enabled) ||
+	    !w.WriteBool(this->pm4_large_hostdata_execute_enabled) ||
+	    !w.WriteBool(this->pm4_split_hostdata_execute_enabled) ||
+	    !w.WriteBool(this->pm4_general_hostdata_execute_enabled) ||
+	    !w.WriteBool(this->pm4_3d_topology_expand_enabled) ||
+	    !w.WriteBool(this->pm4_depth_clear_enabled) ||
+	    !w.WriteBool(this->pm4_large_hostdata_body_pending) ||
+	    !w.WriteU16(this->pm4_large_hostdata_next_y) ||
+	    !w.WriteU16(this->pm4_large_hostdata_rows) ||
+	    !w.WriteU32(this->pm4_large_hostdata_descriptor) ||
+	    !w.WriteU64(this->pm4_large_hostdata_body_seq) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->invalid_accesses) ||
+	    !w.WriteU64(this->vblank_ticks) ||
+	    !w.WriteU64(this->irq_assertions) ||
+	    !w.WriteU64(this->irq_deassertions) ||
+	    !w.WriteU64(this->pm4_launches) ||
+	    !w.WriteU64(this->r100_cp_launches) ||
+	    !w.WriteU64(this->r100_cp_completed))
+		return false;
+
+	for (size_t i = 0; i < 6; ++i) {
+		const uint32_t idx = kAtiReadbackOffsets[i] >> 2u;
+		if (!w.WriteU32(this->write_count[idx]) ||
+		    !w.WriteU32(this->last_write[idx]))
+			return false;
+	}
+	return w.EndBlock();
+}
+
+bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kAtiRage128StateTag, kAtiRage128StateVersion, &sub))
+		return false;
+
+	uint32_t base_v = 0;
+	bool init_v = false;
+	uint64_t gen_v = 0;
+	bool coh_v = false, r100_v = false, mem_cntl_valid_v = false;
+	uint8_t mem_cntl_val_v = 0;
+	bool mc_agp_w_v = false;
+	uint32_t mc_agp_v = 0;
+	bool scratch_en_v = false, scratch_umsk_ok_v = false, scratch_addr_ok_v = false;
+	uint32_t scratch_umsk_v = 0, scratch_addr_v = 0;
+	uint32_t guicntl_v = 0, dst_end_v = 0, src_end_v = 0;
+	bool cp_en_v = false, cp_prior_v = false, cp_type0_v = false;
+	uint32_t cp_left_v = 0, cp_reg_v = 0, cp_ridx_v = 0, cp_base_v = 0, cp_size_v = 0;
+	uint8_t cur32_st_v = 0;
+	bool vblank_en_v = false, irq_asserted_v = false;
+	uint32_t gen_cntl_v = 0, gen_stat_v = 0;
+	uint32_t cur_regs_v[5];
+	uint8_t cur_half_v = 0;
+	uint32_t crtc_latch_v = 0;
+	bool crtc_seen_v = false;
+	uint8_t xclk_lanes_v = 0, pll_sel_v = 0;
+	uint16_t xclk_v = 0;
+	bool xmpll_ok_v = false;
+	uint8_t xmpll_v = 0;
+	bool ext_mem_ok_v = false;
+	uint32_t ext_mem_v = 0;
+	uint8_t sdram_st_v = 0;
+	uint32_t sdram_v = 0;
+	uint8_t cfg_st_v = 0, cfg_v = 0;
+	uint8_t pix_st_v = 0, pix_v = 0;
+	uint8_t dac_st_v = 0;
+	uint32_t dac_v = 0;
+	bool ppll_wb_v = false, ppll_lat_v = false, ppll_srv_v = false;
+	uint16_t ppll_bus_v = 0;
+	bool pci_gart_ok_v = false, agp_gart_ok_v = false;
+	uint32_t pci_gart_v = 0, agp_gart_v = 0;
+	uint32_t fifo_left_v = 0, fifo_reg_v = 0, fifo_ridx_v = 0;
+	bool fifo_type0_v = false, fifo_one_v = false;
+	uint32_t indoff_v = 0, indsize_v = 0;
+	bool def_off_ok_v = false, def_pitch_ok_v = false, def_sc_ok_v = false;
+	uint32_t def_off_v = 0, def_pitch_v = 0, def_sc_v = 0;
+	bool dp_dt_ok_v = false;
+	uint32_t dp_dt_v = 0;
+	uint8_t dp_dt_prov_v = 0;
+	uint16_t ctx_valid_v = 0, ptex_valid_v = 0, stex_valid_v = 0;
+	uint32_t ctx_v[ATI_RAGE128_3D_CONTEXT_DWORDS];
+	uint32_t ptex_v[ATI_RAGE128_PRIM_TEX_DWORDS];
+	uint32_t stex_v[ATI_RAGE128_SEC_TEX_DWORDS];
+	uint32_t mc_src1_v = 0, scale3d_v = 0, vcfpu_v = 0, ccolor_v = 0;
+	bool mc_src1_ok_v = false, scale3d_ok_v = false, vcfpu_ok_v = false, ccolor_ok_v = false;
+	uint32_t r2d_gui_v = 0, r2d_dyx_v = 0, r2d_syx_v = 0, r2d_bfg_v = 0, r2d_dpc_v = 0, r2d_val_v = 0;
+	uint32_t r2d_cc_v = 0, r2d_cs_v = 0, r2d_cd_v = 0, r2d_cm_v = 0, r2d_wm_v = 0;
+	bool en_2d_v = false, en_2dg_v = false, en_defhd_v = false, en_3d_v = false;
+	bool en_low_v = false, en_lrg_v = false, en_spl_v = false, en_gen_v = false;
+	bool en_topo_v = false, en_dclr_v = false, lrg_pend_v = false;
+	uint16_t lrg_ny_v = 0, lrg_rows_v = 0;
+	uint32_t lrg_desc_v = 0;
+	uint64_t lrg_seq_v = 0;
+	uint64_t c_reads = 0, c_writes = 0, c_inv = 0, c_vbl = 0, c_irqa = 0, c_irqd = 0;
+	uint64_t c_pm4l = 0, c_cpl = 0, c_cpc = 0;
+	uint32_t rb_wc[6], rb_lw[6];
+
+	if (!sub.ReadU32(&base_v) ||
+	    !sub.ReadBool(&init_v) ||
+	    !sub.ReadU64(&gen_v) ||
+	    !sub.ReadBool(&coh_v) ||
+	    !sub.ReadBool(&r100_v) ||
+	    !sub.ReadBool(&mem_cntl_valid_v) ||
+	    !sub.ReadU8(&mem_cntl_val_v) ||
+	    !sub.ReadBool(&mc_agp_w_v) ||
+	    !sub.ReadU32(&mc_agp_v) ||
+	    !sub.ReadBool(&scratch_en_v) ||
+	    !sub.ReadBool(&scratch_umsk_ok_v) ||
+	    !sub.ReadBool(&scratch_addr_ok_v) ||
+	    !sub.ReadU32(&scratch_umsk_v) ||
+	    !sub.ReadU32(&scratch_addr_v) ||
+	    !sub.ReadU32(&guicntl_v) ||
+	    !sub.ReadU32(&dst_end_v) ||
+	    !sub.ReadU32(&src_end_v) ||
+	    !sub.ReadBool(&cp_en_v) ||
+	    !sub.ReadBool(&cp_prior_v) ||
+	    !sub.ReadBool(&cp_type0_v) ||
+	    !sub.ReadU32(&cp_left_v) ||
+	    !sub.ReadU32(&cp_reg_v) ||
+	    !sub.ReadU32(&cp_ridx_v) ||
+	    !sub.ReadU32(&cp_base_v) ||
+	    !sub.ReadU32(&cp_size_v) ||
+	    !sub.ReadU8(&cur32_st_v) ||
+	    !sub.ReadBool(&vblank_en_v) ||
+	    !sub.ReadU32(&gen_cntl_v) ||
+	    !sub.ReadU32(&gen_stat_v) ||
+	    !sub.ReadBool(&irq_asserted_v))
+		return false;
+
+	for (int i = 0; i < 5; ++i) {
+		if (!sub.ReadU32(&cur_regs_v[i])) return false;
+	}
+	if (!sub.ReadU8(&cur_half_v) ||
+	    !sub.ReadU32(&crtc_latch_v) ||
+	    !sub.ReadBool(&crtc_seen_v) ||
+	    !sub.ReadU8(&xclk_lanes_v) ||
+	    !sub.ReadU16(&xclk_v) ||
+	    !sub.ReadU8(&pll_sel_v) ||
+	    !sub.ReadBool(&xmpll_ok_v) ||
+	    !sub.ReadU8(&xmpll_v) ||
+	    !sub.ReadBool(&ext_mem_ok_v) ||
+	    !sub.ReadU32(&ext_mem_v) ||
+	    !sub.ReadU8(&sdram_st_v) ||
+	    !sub.ReadU32(&sdram_v) ||
+	    !sub.ReadU8(&cfg_st_v) ||
+	    !sub.ReadU8(&cfg_v) ||
+	    !sub.ReadU8(&pix_st_v) ||
+	    !sub.ReadU8(&pix_v) ||
+	    !sub.ReadU8(&dac_st_v) ||
+	    !sub.ReadU32(&dac_v) ||
+	    !sub.ReadBool(&ppll_wb_v) ||
+	    !sub.ReadBool(&ppll_lat_v) ||
+	    !sub.ReadBool(&ppll_srv_v) ||
+	    !sub.ReadU16(&ppll_bus_v) ||
+	    !sub.ReadBool(&pci_gart_ok_v) ||
+	    !sub.ReadU32(&pci_gart_v) ||
+	    !sub.ReadBool(&agp_gart_ok_v) ||
+	    !sub.ReadU32(&agp_gart_v) ||
+	    !sub.ReadU32(&fifo_left_v) ||
+	    !sub.ReadU32(&fifo_reg_v) ||
+	    !sub.ReadU32(&fifo_ridx_v) ||
+	    !sub.ReadBool(&fifo_type0_v) ||
+	    !sub.ReadBool(&fifo_one_v) ||
+	    !sub.ReadU32(&indoff_v) ||
+	    !sub.ReadU32(&indsize_v) ||
+	    !sub.ReadBool(&def_off_ok_v) ||
+	    !sub.ReadBool(&def_pitch_ok_v) ||
+	    !sub.ReadU32(&def_off_v) ||
+	    !sub.ReadU32(&def_pitch_v) ||
+	    !sub.ReadU32(&def_sc_v) ||
+	    !sub.ReadBool(&def_sc_ok_v) ||
+	    !sub.ReadBool(&dp_dt_ok_v) ||
+	    !sub.ReadU32(&dp_dt_v) ||
+	    !sub.ReadU8(&dp_dt_prov_v) ||
+	    !sub.ReadU16(&ctx_valid_v))
+		return false;
+
+	for (size_t i = 0; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i) {
+		if (!sub.ReadU32(&ctx_v[i])) return false;
+	}
+	if (!sub.ReadU16(&ptex_valid_v)) return false;
+	for (size_t i = 0; i < ATI_RAGE128_PRIM_TEX_DWORDS; ++i) {
+		if (!sub.ReadU32(&ptex_v[i])) return false;
+	}
+	if (!sub.ReadU16(&stex_valid_v)) return false;
+	for (size_t i = 0; i < ATI_RAGE128_SEC_TEX_DWORDS; ++i) {
+		if (!sub.ReadU32(&stex_v[i])) return false;
+	}
+
+	if (!sub.ReadU32(&mc_src1_v) ||
+	    !sub.ReadBool(&mc_src1_ok_v) ||
+	    !sub.ReadU32(&scale3d_v) ||
+	    !sub.ReadBool(&scale3d_ok_v) ||
+	    !sub.ReadU32(&vcfpu_v) ||
+	    !sub.ReadBool(&vcfpu_ok_v) ||
+	    !sub.ReadU32(&ccolor_v) ||
+	    !sub.ReadBool(&ccolor_ok_v) ||
+	    !sub.ReadU32(&r2d_gui_v) ||
+	    !sub.ReadU32(&r2d_dyx_v) ||
+	    !sub.ReadU32(&r2d_syx_v) ||
+	    !sub.ReadU32(&r2d_bfg_v) ||
+	    !sub.ReadU32(&r2d_dpc_v) ||
+	    !sub.ReadU32(&r2d_val_v) ||
+	    !sub.ReadU32(&r2d_cc_v) ||
+	    !sub.ReadU32(&r2d_cs_v) ||
+	    !sub.ReadU32(&r2d_cd_v) ||
+	    !sub.ReadU32(&r2d_cm_v) ||
+	    !sub.ReadU32(&r2d_wm_v) ||
+	    !sub.ReadBool(&en_2d_v) ||
+	    !sub.ReadBool(&en_2dg_v) ||
+	    !sub.ReadBool(&en_defhd_v) ||
+	    !sub.ReadBool(&en_3d_v) ||
+	    !sub.ReadBool(&en_low_v) ||
+	    !sub.ReadBool(&en_lrg_v) ||
+	    !sub.ReadBool(&en_spl_v) ||
+	    !sub.ReadBool(&en_gen_v) ||
+	    !sub.ReadBool(&en_topo_v) ||
+	    !sub.ReadBool(&en_dclr_v) ||
+	    !sub.ReadBool(&lrg_pend_v) ||
+	    !sub.ReadU16(&lrg_ny_v) ||
+	    !sub.ReadU16(&lrg_rows_v) ||
+	    !sub.ReadU32(&lrg_desc_v) ||
+	    !sub.ReadU64(&lrg_seq_v) ||
+	    !sub.ReadU64(&c_reads) ||
+	    !sub.ReadU64(&c_writes) ||
+	    !sub.ReadU64(&c_inv) ||
+	    !sub.ReadU64(&c_vbl) ||
+	    !sub.ReadU64(&c_irqa) ||
+	    !sub.ReadU64(&c_irqd) ||
+	    !sub.ReadU64(&c_pm4l) ||
+	    !sub.ReadU64(&c_cpl) ||
+	    !sub.ReadU64(&c_cpc))
+		return false;
+
+	for (size_t i = 0; i < 6; ++i) {
+		if (!sub.ReadU32(&rb_wc[i]) || !sub.ReadU32(&rb_lw[i]))
+			return false;
+	}
+	if (!sub.ExpectEOF())
+		return false;
+
+	/* Reset via AtiRage128ProbeReset to invalidate GART cache, clear diagnostic
+	 * trace rings, and preserve every wired host callback & opaque pointer
+	 * without triggering a spurious IRQ deassert edge during restore. */
+	this->irq_asserted = false;
+	AtiRage128ProbeReset(this);
+
+	this->base = base_v;
+	this->initialized = init_v;
+	this->generation = gen_v;
+	this->coherent_apertures = coh_v;
+	this->r100_identity = r100_v;
+	this->mem_cntl_low_byte_valid = mem_cntl_valid_v;
+	this->mem_cntl_low_byte_value = mem_cntl_val_v;
+	this->r100_mc_agp_location_written = mc_agp_w_v;
+	this->r100_mc_agp_location = mc_agp_v;
+	this->r100_scratch_writeback_enabled = scratch_en_v;
+	this->r100_scratch_umsk_valid = scratch_umsk_ok_v;
+	this->r100_scratch_addr_valid = scratch_addr_ok_v;
+	this->r100_scratch_umsk = scratch_umsk_v;
+	this->r100_scratch_addr = scratch_addr_v;
+	this->r100_rbbm_guicntl = guicntl_v;
+	this->r100_dp_dst_endian = dst_end_v;
+	this->r100_dp_src_endian = src_end_v;
+	this->r100_cp_enabled = cp_en_v;
+	this->r100_cp_prior_ok = cp_prior_v;
+	this->r100_cp_fifo_type0 = cp_type0_v;
+	this->r100_cp_fifo_words_left = cp_left_v;
+	this->r100_cp_fifo_reg = cp_reg_v;
+	this->r100_cp_fifo_reg_index = cp_ridx_v;
+	this->r100_cp_ib_base = cp_base_v;
+	this->r100_cp_ib_size = cp_size_v;
+	this->r100_cursor32_stages = cur32_st_v;
+	this->vblank_irq_registers = vblank_en_v;
+	this->gen_int_cntl = gen_cntl_v;
+	this->gen_int_status = gen_stat_v;
+	this->irq_asserted = irq_asserted_v;
+	for (int i = 0; i < 5; ++i)
+		this->cursor_regs_logical[i] = cur_regs_v[i];
+	this->cursor_posn_half_mask = cur_half_v;
+	this->crtc_gen_cntl_latch = crtc_latch_v;
+	this->crtc_gen_cntl_seen = crtc_seen_v;
+	this->xclk_cntl_valid_lanes = xclk_lanes_v;
+	this->xclk_cntl = xclk_v;
+	this->pll_selector = pll_sel_v;
+	this->x_mpll_ref_div_valid = xmpll_ok_v;
+	this->x_mpll_ref_div = xmpll_v;
+	this->ext_mem_cntl_valid = ext_mem_ok_v;
+	this->ext_mem_cntl_bus_value = ext_mem_v;
+	this->sdram_mode_stage = sdram_st_v;
+	this->sdram_mode_bus_value = sdram_v;
+	this->config_cntl_low_stage = cfg_st_v;
+	this->config_cntl_low_bus_value = cfg_v;
+	this->crtc_pix_width_stage = pix_st_v;
+	this->crtc_pix_width_bus_value = pix_v;
+	this->dac_cntl_stage = dac_st_v;
+	this->dac_cntl_bus_value = dac_v;
+	this->ppll_ref_div_writeback = ppll_wb_v;
+	this->ppll_ref_div_latched = ppll_lat_v;
+	this->ppll_ref_div_served = ppll_srv_v;
+	this->ppll_ref_div_bus_value = ppll_bus_v;
+	this->pci_gart_page_valid = pci_gart_ok_v;
+	this->pci_gart_page = pci_gart_v;
+	this->agp_gart_page_valid = agp_gart_ok_v;
+	this->agp_gart_page = agp_gart_v;
+	this->pm4_fifo_words_left = fifo_left_v;
+	this->pm4_fifo_reg = fifo_reg_v;
+	this->pm4_fifo_reg_index = fifo_ridx_v;
+	this->pm4_fifo_type0 = fifo_type0_v;
+	this->pm4_fifo_one_reg_wr = fifo_one_v;
+	this->pm4_indoff = indoff_v;
+	this->pm4_indsize = indsize_v;
+	this->pm4_default_offset_valid = def_off_ok_v;
+	this->pm4_default_pitch_valid = def_pitch_ok_v;
+	this->pm4_default_offset = def_off_v;
+	this->pm4_default_pitch = def_pitch_v;
+	this->pm4_default_sc_bottom_right = def_sc_v;
+	this->pm4_default_sc_valid = def_sc_ok_v;
+	this->pm4_dp_datatype_valid = dp_dt_ok_v;
+	this->pm4_dp_datatype = dp_dt_v;
+	this->pm4_dp_datatype_provenance = dp_dt_prov_v;
+	this->pm4_3d_context_valid = ctx_valid_v;
+	memcpy(this->pm4_3d_context, ctx_v, sizeof(this->pm4_3d_context));
+	this->pm4_3d_prim_tex_valid = ptex_valid_v;
+	memcpy(this->pm4_3d_prim_tex, ptex_v, sizeof(this->pm4_3d_prim_tex));
+	this->pm4_3d_sec_tex_valid = stex_valid_v;
+	memcpy(this->pm4_3d_sec_tex, stex_v, sizeof(this->pm4_3d_sec_tex));
+	this->pm4_mc_src1_cntl = mc_src1_v;
+	this->pm4_mc_src1_cntl_valid = mc_src1_ok_v;
+	this->pm4_scale_3d_cntl = scale3d_v;
+	this->pm4_scale_3d_cntl_valid = scale3d_ok_v;
+	this->pm4_vc_fpu_setup = vcfpu_v;
+	this->pm4_vc_fpu_setup_valid = vcfpu_ok_v;
+	this->pm4_constant_color = ccolor_v;
+	this->pm4_constant_color_valid = ccolor_ok_v;
+	this->r2d_gui = r2d_gui_v;
+	this->r2d_dst_y_x = r2d_dyx_v;
+	this->r2d_src_y_x = r2d_syx_v;
+	this->r2d_brush_frgd = r2d_bfg_v;
+	this->r2d_dp_cntl = r2d_dpc_v;
+	this->r2d_valid = r2d_val_v;
+	this->r2d_cmp_control = r2d_cc_v;
+	this->r2d_cmp_src = r2d_cs_v;
+	this->r2d_cmp_dst = r2d_cd_v;
+	this->r2d_cmp_mask = r2d_cm_v;
+	this->r2d_write_mask = r2d_wm_v;
+	this->pm4_2d_enabled = en_2d_v;
+	this->pm4_2d_general = en_2dg_v;
+	this->pm4_default_hostdata_execute_enabled = en_defhd_v;
+	this->pm4_3d_enabled = en_3d_v;
+	this->pm4_lower_hostdata_execute_enabled = en_low_v;
+	this->pm4_large_hostdata_execute_enabled = en_lrg_v;
+	this->pm4_split_hostdata_execute_enabled = en_spl_v;
+	this->pm4_general_hostdata_execute_enabled = en_gen_v;
+	this->pm4_3d_topology_expand_enabled = en_topo_v;
+	this->pm4_depth_clear_enabled = en_dclr_v;
+	this->pm4_large_hostdata_body_pending = lrg_pend_v;
+	this->pm4_large_hostdata_next_y = lrg_ny_v;
+	this->pm4_large_hostdata_rows = lrg_rows_v;
+	this->pm4_large_hostdata_descriptor = lrg_desc_v;
+	this->pm4_large_hostdata_body_seq = lrg_seq_v;
+	this->reads = c_reads;
+	this->writes = c_writes;
+	this->invalid_accesses = c_inv;
+	this->vblank_ticks = c_vbl;
+	this->irq_assertions = c_irqa;
+	this->irq_deassertions = c_irqd;
+	this->pm4_launches = c_pm4l;
+	this->r100_cp_launches = c_cpl;
+	this->r100_cp_completed = c_cpc;
+	for (size_t i = 0; i < 6; ++i) {
+		const uint32_t idx = kAtiReadbackOffsets[i] >> 2u;
+		this->write_count[idx] = rb_wc[i];
+		this->last_write[idx] = rb_lw[i];
+	}
+	return true;
 }

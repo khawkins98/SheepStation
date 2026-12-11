@@ -130,6 +130,7 @@ export interface Sdl3ChromeState {
   mouse_grabbed: boolean;
   fullscreen: boolean;
   can_restart: boolean;
+  snapshot_busy: boolean;
   can_use_optical: boolean;
   has_disc: boolean;
   optical_label: string | null;

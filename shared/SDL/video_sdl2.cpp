@@ -2624,6 +2624,23 @@ void SDL_monitor_desc::switch_to_current_mode(void)
 	}
 }
 
+bool VideoSwitchToCurrentModeForSnapshot(void)
+{
+	if (VideoMonitors.empty())
+		return false;
+	const bool had_redraw = redraw_thread_active;
+	if (had_redraw) {
+		thread_stop_ack = false;
+		thread_stop_req = true;
+		while (!thread_stop_ack) ;
+	}
+	VideoMonitors[0]->switch_to_current_mode();
+	if (had_redraw) {
+		thread_stop_req = false;
+	}
+	return drv != NULL;
+}
+
 
 /*
  *  Can we set the MacOS cursor image into the window?
@@ -3666,6 +3683,8 @@ static int redraw_func(void *arg)
 void video_set_dirty_area(int x, int y, int w, int h)
 {
 #ifdef ENABLE_VOSF
+	if (!drv)
+		return;
 	const VIDEO_MODE &mode = drv->mode;
 	const unsigned screen_width = VIDEO_MODE_X;
 	const unsigned screen_height = VIDEO_MODE_Y;

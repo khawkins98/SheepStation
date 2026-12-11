@@ -13,6 +13,7 @@
  */
 
 #include "dev_usb_ohci.h"
+#include "device_state_codec.h"
 #include "usb_mass_storage.h"
 #include "../../../shared/include/usb_hid_mouse.h"
 #include "../../../shared/include/native_pointer_trace.h"
@@ -536,7 +537,10 @@ bool UsbOhciHidMouseWakeup(UsbOhci *u)
 		 * An unavailable or regressed clock cannot establish that interval. */
 		if (u->now_ns == NULL) return false;
 		const uint64_t now = u->now_ns(u->clock_opaque);
-		if (now < u->suspend_started_ns || now - u->suspend_started_ns < 5000000u)
+		if (now < u->suspend_started_ns)
+			return false;
+		const uint64_t suspend_elapsed = u->suspend_offset_ns + (now - u->suspend_started_ns);
+		if (suspend_elapsed < 5000000u)
 			return false;
 	}
 	uint32_t interrupt = 0;
@@ -805,7 +809,7 @@ uint32_t UsbOhciFrameNumber(const UsbOhci *u)
 	if (u->now_ns == NULL)
 		return 0;                              /* frozen: deterministic for unit tests */
 	uint64_t now = u->now_ns(u->clock_opaque);
-	uint64_t elapsed = (now > u->t0_ns) ? (now - u->t0_ns) : 0;
+	uint64_t elapsed = u->t0_offset_ns + ((now > u->t0_ns) ? (now - u->t0_ns) : 0);
 	return (uint32_t)((elapsed / OHCI_FRAME_NS) & 0xFFFFu);   /* 16-bit frame counter */
 }
 
@@ -815,7 +819,7 @@ static uint32_t ohci_fm_remaining(const UsbOhci *u)
 	if (u->now_ns == NULL)
 		return 0;
 	uint64_t now = u->now_ns(u->clock_opaque);
-	uint64_t elapsed = (now > u->t0_ns) ? (now - u->t0_ns) : 0;
+	uint64_t elapsed = u->t0_offset_ns + ((now > u->t0_ns) ? (now - u->t0_ns) : 0);
 	uint64_t into = elapsed % OHCI_FRAME_NS;                  /* ns into this frame */
 	uint32_t fi = u->fminterval & 0x3FFFu;
 	/* Counts DOWN from FI to 0 across the frame. */
@@ -911,8 +915,14 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 	case OHCI_CONTROL: {
 		const uint32_t old_hcfs = u->control & OHCI_HCFS_MASK;
 		const uint32_t new_hcfs = v & OHCI_HCFS_MASK;
-		if (new_hcfs == OHCI_HCFS_SUSPEND && old_hcfs != OHCI_HCFS_SUSPEND)
+		if (new_hcfs == OHCI_HCFS_SUSPEND && old_hcfs != OHCI_HCFS_SUSPEND) {
 			u->suspend_started_ns = u->now_ns ? u->now_ns(u->clock_opaque) : 0;
+			u->suspend_offset_ns = 0;
+			u->suspend_timer_active = 1;
+		} else if ((v & OHCI_HCFS_MASK) != OHCI_HCFS_SUSPEND) {
+			u->suspend_timer_active = 0;
+			u->suspend_offset_ns = 0;
+		}
 		u->control = v;
 		u->last_hcfs = new_hcfs;
 		if (new_hcfs != old_hcfs &&
@@ -1198,4 +1208,265 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		}
 		break;
 	}
+}
+
+bool UsbOhciHasInFlightDMA(const UsbOhci *u)
+{
+	if (!u)
+		return false;
+	return u->control_active != 0 ||
+	       u->done_head != 0 ||
+	       u->ctrl_current_ed != 0 ||
+	       u->bulk_current_ed != 0;
+}
+
+static const uint32_t kUsbOhciStateTag = 0x4943484Fu; /* "OHCI" */
+static const uint16_t kUsbOhciStateVersion = 1u;
+
+bool UsbOhci::SaveState(DeviceStateWriter &w) const
+{
+	if (this->control_reply_len > sizeof(this->control_reply) ||
+	    this->control_reply_pos > this->control_reply_len ||
+	    this->done_interrupt_delay > 7u)
+		return false;
+
+	const uint64_t cur_ns = this->now_ns ? this->now_ns(this->clock_opaque) : this->t0_ns;
+	const uint64_t elapsed_ns =
+	    this->t0_offset_ns + ((cur_ns > this->t0_ns) ? (cur_ns - this->t0_ns) : 0);
+	const bool susp_active = this->suspend_timer_active != 0 ||
+	                         ((this->control & OHCI_HCFS_MASK) == OHCI_HCFS_SUSPEND &&
+	                          this->suspend_started_ns != 0);
+	const uint64_t susp_elapsed_ns = susp_active
+	    ? (this->suspend_offset_ns +
+	       ((cur_ns > this->suspend_started_ns) ? (cur_ns - this->suspend_started_ns) : 0))
+	    : 0;
+
+	if (!w.BeginBlock(kUsbOhciStateTag, kUsbOhciStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU64(elapsed_ns) ||
+	    !w.WriteBool(susp_active) ||
+	    !w.WriteU64(susp_elapsed_ns) ||
+	    !w.WriteU32(this->control) ||
+	    !w.WriteU32(this->cmdstatus) ||
+	    !w.WriteU32(this->intstatus) ||
+	    !w.WriteU32(this->intenable) ||
+	    !w.WriteU32(this->hcca) ||
+	    !w.WriteU32(this->ctrl_head_ed) ||
+	    !w.WriteU32(this->ctrl_current_ed) ||
+	    !w.WriteU32(this->bulk_head_ed) ||
+	    !w.WriteU32(this->bulk_current_ed) ||
+	    !w.WriteU32(this->fminterval) ||
+	    !w.WriteU32(this->periodicstart) ||
+	    !w.WriteU32(this->lsthreshold) ||
+	    !w.WriteU32(this->rhstatus) ||
+	    !w.WriteU32(this->connected_mask) ||
+	    !w.WriteBool(this->irq_asserted))
+		return false;
+
+	for (unsigned i = 0; i < USB_OHCI_NDP; ++i) {
+		if (!w.WriteU32(this->portstatus[i]) ||
+		    !w.WriteU8(this->port_reset_frames[i]))
+			return false;
+	}
+
+	if (!w.WriteU32(this->done_head) ||
+	    !w.WriteU16(this->control_reply_len) ||
+	    !w.WriteU16(this->control_reply_pos) ||
+	    !w.WriteBytes(this->control_reply, this->control_reply_len) ||
+	    !w.WriteU8(this->control_active) ||
+	    !w.WriteU8(this->control_in) ||
+	    !w.WriteU8(this->control_address) ||
+	    !w.WriteU8(this->done_interrupt_delay) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU32(this->resets) ||
+	    !w.WriteU32(this->last_hcfs) ||
+	    !w.WriteU64(this->doorbells) ||
+	    !w.WriteU64(this->port_resets) ||
+	    !w.WriteU64(this->port_enables) ||
+	    !w.WriteU64(this->hcca_frame_writes) ||
+	    !w.WriteU64(this->hcca_frame_failures) ||
+	    !w.WriteU64(this->eds_visited) ||
+	    !w.WriteU64(this->tds_completed) ||
+	    !w.WriteU64(this->td_naks) ||
+	    !w.WriteU64(this->td_stalls) ||
+	    !w.WriteU64(this->done_writebacks) ||
+	    !w.WriteU64(this->done_write_deferrals) ||
+	    !w.WriteU64(this->dma_failures) ||
+	    !w.WriteU64(this->malformed_lists) ||
+	    !w.WriteU64(this->remote_wakeups))
+		return false;
+	return w.EndBlock();
+}
+
+bool UsbOhci::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kUsbOhciStateTag, kUsbOhciStateVersion, &sub))
+		return false;
+
+	uint32_t base_v = 0, control_v = 0, cmdstatus_v = 0, intstatus_v = 0;
+	uint32_t intenable_v = 0, hcca_v = 0, ctrl_head_v = 0, ctrl_cur_v = 0;
+	uint32_t bulk_head_v = 0, bulk_cur_v = 0, fminterval_v = 0;
+	uint32_t periodicstart_v = 0, lsthreshold_v = 0, rhstatus_v = 0;
+	uint32_t connected_mask_v = 0, done_head_v = 0, resets_v = 0, last_hcfs_v = 0;
+	uint64_t elapsed_ns = 0, susp_elapsed_ns = 0;
+	bool susp_active = false, irq_asserted_v = false;
+	uint32_t portstatus_v[USB_OHCI_NDP];
+	uint8_t port_reset_frames_v[USB_OHCI_NDP];
+	uint16_t reply_len_v = 0, reply_pos_v = 0;
+	uint8_t reply_buf_v[256];
+	memset(reply_buf_v, 0, sizeof(reply_buf_v));
+	uint8_t ctrl_active_v = 0, ctrl_in_v = 0, ctrl_addr_v = 0, done_delay_v = 7;
+	uint64_t c_reads = 0, c_writes = 0, c_doorbells = 0, c_pres = 0, c_pen = 0;
+	uint64_t c_hfw = 0, c_hff = 0, c_eds = 0, c_tds = 0, c_naks = 0, c_stalls = 0;
+	uint64_t c_dwb = 0, c_dwd = 0, c_dmaf = 0, c_malf = 0, c_rwake = 0;
+
+	if (!sub.ReadU32(&base_v) ||
+	    !sub.ReadU64(&elapsed_ns) ||
+	    !sub.ReadBool(&susp_active) ||
+	    !sub.ReadU64(&susp_elapsed_ns) ||
+	    !sub.ReadU32(&control_v) ||
+	    !sub.ReadU32(&cmdstatus_v) ||
+	    !sub.ReadU32(&intstatus_v) ||
+	    !sub.ReadU32(&intenable_v) ||
+	    !sub.ReadU32(&hcca_v) ||
+	    !sub.ReadU32(&ctrl_head_v) ||
+	    !sub.ReadU32(&ctrl_cur_v) ||
+	    !sub.ReadU32(&bulk_head_v) ||
+	    !sub.ReadU32(&bulk_cur_v) ||
+	    !sub.ReadU32(&fminterval_v) ||
+	    !sub.ReadU32(&periodicstart_v) ||
+	    !sub.ReadU32(&lsthreshold_v) ||
+	    !sub.ReadU32(&rhstatus_v) ||
+	    !sub.ReadU32(&connected_mask_v) ||
+	    !sub.ReadBool(&irq_asserted_v))
+		return false;
+
+	for (unsigned i = 0; i < USB_OHCI_NDP; ++i) {
+		if (!sub.ReadU32(&portstatus_v[i]) ||
+		    !sub.ReadU8(&port_reset_frames_v[i]))
+			return false;
+	}
+
+	if (!sub.ReadU32(&done_head_v) ||
+	    !sub.ReadU16(&reply_len_v) ||
+	    !sub.ReadU16(&reply_pos_v))
+		return false;
+
+	if (reply_len_v > sizeof(reply_buf_v) || reply_pos_v > reply_len_v)
+		return false;
+	if (reply_len_v > 0 && !sub.ReadBytes(reply_buf_v, reply_len_v))
+		return false;
+
+	if (!sub.ReadU8(&ctrl_active_v) ||
+	    !sub.ReadU8(&ctrl_in_v) ||
+	    !sub.ReadU8(&ctrl_addr_v) ||
+	    !sub.ReadU8(&done_delay_v) ||
+	    !sub.ReadU64(&c_reads) ||
+	    !sub.ReadU64(&c_writes) ||
+	    !sub.ReadU32(&resets_v) ||
+	    !sub.ReadU32(&last_hcfs_v) ||
+	    !sub.ReadU64(&c_doorbells) ||
+	    !sub.ReadU64(&c_pres) ||
+	    !sub.ReadU64(&c_pen) ||
+	    !sub.ReadU64(&c_hfw) ||
+	    !sub.ReadU64(&c_hff) ||
+	    !sub.ReadU64(&c_eds) ||
+	    !sub.ReadU64(&c_tds) ||
+	    !sub.ReadU64(&c_naks) ||
+	    !sub.ReadU64(&c_stalls) ||
+	    !sub.ReadU64(&c_dwb) ||
+	    !sub.ReadU64(&c_dwd) ||
+	    !sub.ReadU64(&c_dmaf) ||
+	    !sub.ReadU64(&c_malf) ||
+	    !sub.ReadU64(&c_rwake) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (done_delay_v > 7u)
+		return false;
+
+	/* Commit restored guest state; preserve host callbacks, clock, memory, and
+	 * attached device pointers across restore. */
+	this->base = base_v;
+	this->t0_ns = fresh_now_ns;
+	this->t0_offset_ns = elapsed_ns;
+	this->suspend_started_ns = susp_active ? fresh_now_ns : 0;
+	this->suspend_offset_ns = susp_active ? susp_elapsed_ns : 0;
+	this->suspend_timer_active = susp_active ? 1u : 0u;
+	this->control = control_v;
+	this->cmdstatus = cmdstatus_v;
+	this->intstatus = intstatus_v;
+	this->intenable = intenable_v;
+	this->hcca = hcca_v;
+	this->ctrl_head_ed = ctrl_head_v;
+	this->ctrl_current_ed = ctrl_cur_v;
+	this->bulk_head_ed = bulk_head_v;
+	this->bulk_current_ed = bulk_cur_v;
+	this->fminterval = fminterval_v;
+	this->periodicstart = periodicstart_v;
+	this->lsthreshold = lsthreshold_v;
+	this->rhstatus = rhstatus_v;
+	this->connected_mask = connected_mask_v;
+	this->irq_asserted = irq_asserted_v;
+	for (unsigned i = 0; i < USB_OHCI_NDP; ++i) {
+		this->portstatus[i] = portstatus_v[i];
+		this->port_reset_frames[i] = port_reset_frames_v[i];
+	}
+	this->done_head = done_head_v;
+	memcpy(this->control_reply, reply_buf_v, sizeof(this->control_reply));
+	this->control_reply_len = reply_len_v;
+	this->control_reply_pos = reply_pos_v;
+	this->control_active = ctrl_active_v;
+	this->control_in = ctrl_in_v;
+	this->control_address = ctrl_addr_v;
+	this->done_interrupt_delay = done_delay_v;
+
+	/* Clear diagnostic trace rings. */
+	memset(this->setup_trace, 0, sizeof(this->setup_trace));
+	memset(this->setup_trace_frame, 0, sizeof(this->setup_trace_frame));
+	this->setup_trace_count = 0;
+	memset(this->port_trace_value, 0, sizeof(this->port_trace_value));
+	memset(this->port_trace_port, 0, sizeof(this->port_trace_port));
+	memset(this->port_trace_write, 0, sizeof(this->port_trace_write));
+	memset(this->port_trace_frame, 0, sizeof(this->port_trace_frame));
+	this->port_trace_count = 0;
+	memset(this->control_trace, 0, sizeof(this->control_trace));
+	this->control_trace_count = 0;
+	memset(this->cmd_trace, 0, sizeof(this->cmd_trace));
+	this->cmd_trace_count = 0;
+	memset(this->control_chain_trace, 0, sizeof(this->control_chain_trace));
+	this->control_chain_trace_count = 0;
+	memset(this->reg_reads, 0, sizeof(this->reg_reads));
+	memset(this->write_trace_off, 0, sizeof(this->write_trace_off));
+	memset(this->write_trace_value, 0, sizeof(this->write_trace_value));
+	this->write_trace_count = 0;
+
+	this->reads = c_reads;
+	this->writes = c_writes;
+	this->resets = resets_v;
+	this->last_hcfs = last_hcfs_v;
+	this->doorbells = c_doorbells;
+	this->port_resets = c_pres;
+	this->port_enables = c_pen;
+	this->hcca_frame_writes = c_hfw;
+	this->hcca_frame_failures = c_hff;
+	this->eds_visited = c_eds;
+	this->tds_completed = c_tds;
+	this->td_naks = c_naks;
+	this->td_stalls = c_stalls;
+	this->done_writebacks = c_dwb;
+	this->done_write_deferrals = c_dwd;
+	this->dma_failures = c_dmaf;
+	this->malformed_lists = c_malf;
+	this->remote_wakeups = c_rwake;
+	return true;
+}
+
+bool UsbOhci::LoadState(DeviceStateReader &r)
+{
+	const uint64_t fresh = this->now_ns ? this->now_ns(this->clock_opaque) : 0;
+	return LoadState(r, fresh);
 }

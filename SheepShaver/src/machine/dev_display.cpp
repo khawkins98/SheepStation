@@ -3,6 +3,7 @@
  */
 
 #include "dev_display.h"
+#include "device_state_codec.h"
 
 #include <string.h>
 
@@ -175,4 +176,58 @@ void NSDisplayWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		d->invalid_accesses++;
 		break;
 	}
+}
+
+static const uint32_t kNsDisplayStateTag = 0x50534944u; /* "DISP" */
+static const uint16_t kNsDisplayStateVersion = 1u;
+
+bool NSDisplayDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kNsDisplayStateTag, kNsDisplayStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU32(this->control) ||
+	    !w.WriteU32(this->irq_status) ||
+	    !w.WriteU32(this->irq_mask) ||
+	    !w.WriteBool(this->irq_asserted) ||
+	    !w.WriteBool(this->initialized) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->invalid_accesses) ||
+	    !w.WriteU64(this->vbl_ticks) ||
+	    !w.WriteU64(this->vbl_latches) ||
+	    !w.WriteU64(this->irq_assertions) ||
+	    !w.WriteU64(this->irq_deassertions))
+		return false;
+	return w.EndBlock();
+}
+
+bool NSDisplayDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kNsDisplayStateTag, kNsDisplayStateVersion, &sub))
+		return false;
+
+	NSDisplayDevice tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadU32(&tmp.control) ||
+	    !sub.ReadU32(&tmp.irq_status) ||
+	    !sub.ReadU32(&tmp.irq_mask) ||
+	    !sub.ReadBool(&tmp.irq_asserted) ||
+	    !sub.ReadBool(&tmp.initialized) ||
+	    !sub.ReadU64(&tmp.reads) ||
+	    !sub.ReadU64(&tmp.writes) ||
+	    !sub.ReadU64(&tmp.invalid_accesses) ||
+	    !sub.ReadU64(&tmp.vbl_ticks) ||
+	    !sub.ReadU64(&tmp.vbl_latches) ||
+	    !sub.ReadU64(&tmp.irq_assertions) ||
+	    !sub.ReadU64(&tmp.irq_deassertions) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	tmp.irq_fn = this->irq_fn;
+	tmp.irq_opaque = this->irq_opaque;
+	*this = tmp;
+	return true;
 }

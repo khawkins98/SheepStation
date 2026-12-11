@@ -1,0 +1,1595 @@
+//! Immutable Mac snapshot bundle management, APFS copy-on-write disk cloning,
+//! and restore overlay preparation.
+//!
+//! Snapshot bundles live under `<mac_bundle>/snapshots/<snapshot_id>/` and are
+//! published atomically by the emulator (`vm_snapshot.cpp`). SheepStation treats
+//! every published bundle as strictly immutable:
+//! - Friendly names are stored in a sidecar `<mac_bundle>/snapshots/.labels.json`
+//!   so `manifest.json` and canonical digests inside the bundle are never mutated.
+//! - Restoring a snapshot clones writable bundle disks (`disks/<role>.img`) into
+//!   a per-instance file via `clonefile(2)` on macOS (falling back to byte copy
+//!   only on `EXDEV`/`ENOTSUP`) without ever overwriting an existing destination
+//!   or opening the golden template for writing.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+pub const SNAPSHOTS_DIR_NAME: &str = "snapshots";
+pub const RESTORE_OVERLAYS_DIR_NAME: &str = "snapshot-overlays";
+pub const MANIFEST_FILENAME: &str = "manifest.json";
+const LABELS_FILENAME: &str = ".labels.json";
+
+static SNAPSHOT_ID_NONCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneMethod {
+    ApfsClonefile,
+    ByteCopy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionDescriptor {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub payload_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VramDescriptor {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub bytes_per_row: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RamLayout {
+    pub ram: RegionDescriptor,
+    pub emu_lowmem: RegionDescriptor,
+    pub vram: VramDescriptor,
+    pub nvram: RegionDescriptor,
+    pub state: RegionDescriptor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotDisk {
+    pub role: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub read_only: bool,
+    pub mounted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockPolicy {
+    pub mode: String,
+    pub ticks_16a: u32,
+    pub mac_time_20c: u32,
+    pub tb_raw: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    pub mac_address: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotManifest {
+    pub format_version: u32,
+    pub snapshot_uuid: String,
+    pub created_unix_ms: u64,
+    pub build_id: String,
+    pub profile: String,
+    pub rom_digest_sha256: String,
+    pub rom_version: String,
+    pub machine_form_factor: String,
+    #[serde(default)]
+    pub pvr: u32,
+    pub ram_size_bytes: u64,
+    pub ram_page_size: u64,
+    pub ram_offset: u64,
+    pub ram_layout: RamLayout,
+    pub disks: Vec<SnapshotDisk>,
+    pub clock_policy: ClockPolicy,
+    pub network: NetworkConfig,
+    pub snapshot_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSummary {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub path: String,
+    pub snapshot_uuid: String,
+    pub snapshot_digest: String,
+    pub created_unix_ms: u64,
+    pub ram_size_bytes: u64,
+    pub rom_version: String,
+    pub profile: String,
+    pub machine_form_factor: String,
+    pub clock_policy_mode: String,
+    pub mac_address: String,
+    pub disk_count: usize,
+    pub writable_disk_count: usize,
+}
+
+pub fn snapshots_root(mac_dir: &Path) -> PathBuf {
+    mac_dir.join(SNAPSHOTS_DIR_NAME)
+}
+
+pub fn restore_overlays_dir(mac_dir: &Path) -> PathBuf {
+    mac_dir.join(RESTORE_OVERLAYS_DIR_NAME)
+}
+
+/// Validates that a snapshot identifier is a single safe directory component:
+/// non-empty, no path separators, no NUL bytes, no leading dot, no `..`, and
+/// restricted to ASCII `[A-Za-z0-9._-]`.
+pub fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
+    if snapshot_id.is_empty() {
+        return Err("Snapshot ID cannot be empty.".to_string());
+    }
+    if snapshot_id.len() > 128 {
+        return Err("Snapshot ID is too long.".to_string());
+    }
+    if snapshot_id.starts_with('.') || snapshot_id == ".." || snapshot_id.contains("..") {
+        return Err(format!("Invalid snapshot ID '{}'.", snapshot_id));
+    }
+    if snapshot_id.contains('/') || snapshot_id.contains('\\') || snapshot_id.contains('\0') {
+        return Err(format!("Invalid snapshot ID '{}'.", snapshot_id));
+    }
+    if !snapshot_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(format!(
+            "Invalid snapshot ID '{}': unsupported characters.",
+            snapshot_id
+        ));
+    }
+    Ok(())
+}
+
+pub fn snapshot_dir_for(snapshots_root: &Path, snapshot_id: &str) -> Result<PathBuf, String> {
+    validate_snapshot_id(snapshot_id)?;
+    Ok(snapshots_root.join(snapshot_id))
+}
+
+fn sanitize_slug(input: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+/// Allocates a unique, filesystem-safe snapshot ID that does not currently exist
+/// under `snapshots_root`.
+pub fn allocate_snapshot_id(snapshots_root: &Path, name: Option<&str>) -> Result<String, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let slug = name.map(sanitize_slug).unwrap_or_default();
+    let base = if slug.is_empty() {
+        format!("snap-{}", now_ms)
+    } else {
+        format!("snap-{}-{}", now_ms, slug)
+    };
+    validate_snapshot_id(&base)?;
+    if !snapshots_root.join(&base).exists() {
+        return Ok(base);
+    }
+    for attempt in 1u64..10_000 {
+        let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = format!("{}-{}-{}", base, attempt, nonce);
+        if validate_snapshot_id(&candidate).is_ok() && !snapshots_root.join(&candidate).exists() {
+            return Ok(candidate);
+        }
+    }
+    Err("Could not allocate a unique snapshot identifier.".to_string())
+}
+
+pub fn allocate_instance_id() -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+    format!("restore-{}-{}-{}", std::process::id(), now_ms, nonce)
+}
+
+/// Validates and normalizes an optional MAC address override (`XX:XX:XX:XX:XX:XX`)
+/// to lowercase hex, matching `vm_snapshot::ParseMacAddress`.
+pub fn normalize_mac_override(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!(
+            "Invalid MAC address '{}': expected XX:XX:XX:XX:XX:XX.",
+            text
+        ));
+    }
+    Ok(Some(text.to_ascii_lowercase()))
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_manifest_json(raw: &str) -> Result<SnapshotManifest, String> {
+    let manifest: SnapshotManifest =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid snapshot manifest JSON: {}", e))?;
+    if manifest.format_version != SNAPSHOT_FORMAT_VERSION {
+        return Err(format!(
+            "Unsupported snapshot format version: {}",
+            manifest.format_version
+        ));
+    }
+    if manifest.snapshot_uuid.trim().is_empty() {
+        return Err("Snapshot manifest is missing snapshot_uuid.".to_string());
+    }
+    if !is_valid_sha256_hex(&manifest.snapshot_digest) {
+        return Err("Snapshot manifest has an invalid snapshot_digest.".to_string());
+    }
+    if !is_valid_sha256_hex(&manifest.rom_digest_sha256) {
+        return Err("Snapshot manifest has an invalid rom_digest_sha256.".to_string());
+    }
+    if manifest.profile.trim().is_empty() || manifest.rom_version.trim().is_empty() {
+        return Err("Snapshot manifest is missing profile or rom_version.".to_string());
+    }
+    if manifest.ram_size_bytes == 0
+        || !manifest.ram_page_size.is_power_of_two()
+        || !manifest.ram_size_bytes.is_multiple_of(manifest.ram_page_size)
+        || !manifest.ram_offset.is_multiple_of(manifest.ram_page_size)
+    {
+        return Err("Snapshot manifest has invalid RAM alignment metadata.".to_string());
+    }
+    Ok(manifest)
+}
+
+pub fn load_manifest(bundle_dir: &Path) -> Result<SnapshotManifest, String> {
+    use std::io::Read;
+    const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+    let manifest_path = bundle_dir.join(MANIFEST_FILENAME);
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&manifest_path)
+        .map_err(|e| format!("Could not read {}: {}", manifest_path.display(), e))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Could not stat {}: {}", manifest_path.display(), e))?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "Snapshot manifest '{}' is invalid or exceeds {} bytes.",
+            manifest_path.display(),
+            MAX_MANIFEST_BYTES
+        ));
+    }
+    let mut raw = String::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Could not read {}: {}", manifest_path.display(), e))?;
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "Snapshot manifest '{}' exceeds maximum size.",
+            manifest_path.display()
+        ));
+    }
+    parse_manifest_json(&raw)
+}
+
+pub fn summary_from_manifest(
+    snapshot_id: &str,
+    bundle_dir: &Path,
+    manifest: &SnapshotManifest,
+    name: Option<String>,
+) -> SnapshotSummary {
+    let writable_disk_count = manifest
+        .disks
+        .iter()
+        .filter(|d| !d.read_only && d.mounted)
+        .count();
+    SnapshotSummary {
+        id: snapshot_id.to_string(),
+        name: name.and_then(|n| {
+            let trimmed = n.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }),
+        path: bundle_dir.to_string_lossy().to_string(),
+        snapshot_uuid: manifest.snapshot_uuid.clone(),
+        snapshot_digest: manifest.snapshot_digest.to_ascii_lowercase(),
+        created_unix_ms: manifest.created_unix_ms,
+        ram_size_bytes: manifest.ram_size_bytes,
+        rom_version: manifest.rom_version.clone(),
+        profile: manifest.profile.clone(),
+        machine_form_factor: manifest.machine_form_factor.clone(),
+        clock_policy_mode: manifest.clock_policy.mode.clone(),
+        mac_address: manifest.network.mac_address.clone(),
+        disk_count: manifest.disks.len(),
+        writable_disk_count,
+    }
+}
+
+fn load_labels(snapshots_root: &Path) -> HashMap<String, String> {
+    let path = snapshots_root.join(LABELS_FILENAME);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_labels(snapshots_root: &Path, labels: &HashMap<String, String>) -> Result<(), String> {
+    fs::create_dir_all(snapshots_root)
+        .map_err(|e| format!("Could not create snapshots directory: {}", e))?;
+    let target = snapshots_root.join(LABELS_FILENAME);
+    let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+    let staging = snapshots_root.join(format!(
+        ".labels.staging-{}-{}",
+        std::process::id(),
+        nonce
+    ));
+    let payload = serde_json::to_vec_pretty(labels)
+        .map_err(|e| format!("Could not serialize snapshot labels: {}", e))?;
+    let write_res = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)?;
+        use io::Write;
+        f.write_all(&payload)?;
+        f.sync_all()?;
+        fs::rename(&staging, &target)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&staging);
+        return Err(format!("Could not save snapshot labels: {}", err));
+    }
+    Ok(())
+}
+
+pub fn set_snapshot_label(
+    snapshots_root: &Path,
+    snapshot_id: &str,
+    label: &str,
+) -> Result<(), String> {
+    validate_snapshot_id(snapshot_id)?;
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut labels = load_labels(snapshots_root);
+    labels.insert(snapshot_id.to_string(), trimmed.to_string());
+    save_labels(snapshots_root, &labels)
+}
+
+fn remove_snapshot_label(snapshots_root: &Path, snapshot_id: &str) {
+    let mut labels = load_labels(snapshots_root);
+    if labels.remove(snapshot_id).is_some() {
+        let _ = save_labels(snapshots_root, &labels);
+    }
+}
+
+pub fn load_snapshot_summary(
+    snapshots_root: &Path,
+    snapshot_id: &str,
+) -> Result<SnapshotSummary, String> {
+    let bundle_dir = snapshot_dir_for(snapshots_root, snapshot_id)?;
+    let manifest = load_manifest(&bundle_dir)?;
+    let labels = load_labels(snapshots_root);
+    let name = labels.get(snapshot_id).cloned();
+    Ok(summary_from_manifest(
+        snapshot_id,
+        &bundle_dir,
+        &manifest,
+        name,
+    ))
+}
+
+/// Lists all valid snapshot bundles under `snapshots_root`, sorted newest-first
+/// by `created_unix_ms` (breaking ties by snapshot ID descending).
+pub fn list_snapshots(snapshots_root: &Path) -> Result<Vec<SnapshotSummary>, String> {
+    if !snapshots_root.exists() {
+        return Ok(Vec::new());
+    }
+    let labels = load_labels(snapshots_root);
+    let entries = fs::read_dir(snapshots_root).map_err(|e| {
+        format!(
+            "Could not read snapshots directory {}: {}",
+            snapshots_root.display(),
+            e
+        )
+    })?;
+
+    let mut summaries = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let file_name = entry.file_name();
+        let Some(id) = file_name.to_str() else {
+            continue;
+        };
+        if validate_snapshot_id(id).is_err() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(manifest) = load_manifest(&path) else {
+            continue;
+        };
+        let name = labels.get(id).cloned();
+        summaries.push(summary_from_manifest(id, &path, &manifest, name));
+    }
+
+    summaries.sort_by(|a, b| {
+        b.created_unix_ms
+            .cmp(&a.created_unix_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(summaries)
+}
+
+/// Clones `src` to `dst` using copy-on-write (`clonefile(2)` on macOS APFS),
+/// falling back cleanly to a byte copy ONLY on `EXDEV`/`ENOTSUP` (or on
+/// non-macOS hosts). Never opens `src` for writing and never overwrites an
+/// existing `dst`.
+pub fn clone_file_cow(src: &Path, dst: &Path) -> Result<CloneMethod, String> {
+    clone_file_cow_with(src, dst, system_clonefile)
+}
+
+fn system_clonefile(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        extern "C" {
+            fn clonefile(
+                src: *const std::os::raw::c_char,
+                dst: *const std::os::raw::c_char,
+                flags: u32,
+            ) -> std::os::raw::c_int;
+        }
+        let src_c = CString::new(src.as_os_str().as_bytes())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let dst_c = CString::new(dst.as_os_str().as_bytes())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        // SAFETY: both CStrings stay alive and NUL-terminated for the duration of the call.
+        const CLONE_NOFOLLOW: u32 = 0x0001;
+        if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (src, dst);
+        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+    }
+}
+
+fn is_cow_fallback_errno(err: &io::Error) -> bool {
+    match err.raw_os_error() {
+        Some(code) if code == libc::EXDEV || code == libc::ENOTSUP => true,
+        #[cfg(target_os = "linux")]
+        Some(code) if code == libc::EOPNOTSUPP => true,
+        _ => false,
+    }
+}
+
+fn copy_file_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut src_opts = OpenOptions::new();
+    src_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        src_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut reader = src_opts.open(src)?;
+    let mut writer = OpenOptions::new().write(true).create_new(true).open(dst)?;
+    if let Err(err) = io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all()) {
+        drop(writer);
+        let _ = fs::remove_file(dst);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn clone_file_cow_with(
+    src: &Path,
+    dst: &Path,
+    clone_fn: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<CloneMethod, String> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("Cannot stat snapshot source '{}': {}", src.display(), e))?;
+    if !src_meta.is_file() {
+        return Err(format!(
+            "Snapshot source '{}' is not a regular file.",
+            src.display()
+        ));
+    }
+    if fs::symlink_metadata(dst).is_ok() {
+        return Err(format!(
+            "Refusing to overwrite existing destination '{}'.",
+            dst.display()
+        ));
+    }
+    let Some(parent) = dst.parent() else {
+        return Err(format!(
+            "Destination '{}' has no parent directory.",
+            dst.display()
+        ));
+    };
+    if !fs::symlink_metadata(parent).map(|m| m.is_dir()).unwrap_or(false) {
+        return Err(format!(
+            "Destination parent '{}' is missing or is not a real directory.",
+            parent.display()
+        ));
+    }
+
+    match clone_fn(src, dst) {
+        Ok(()) => Ok(CloneMethod::ApfsClonefile),
+        Err(err) if is_cow_fallback_errno(&err) => {
+            copy_file_exclusive(src, dst).map_err(|copy_err| {
+                format!(
+                    "Could not copy '{}' to '{}': {}",
+                    src.display(),
+                    dst.display(),
+                    copy_err
+                )
+            })?;
+            Ok(CloneMethod::ByteCopy)
+        }
+        Err(err) => Err(format!(
+            "Could not clone '{}' to '{}': {}",
+            src.display(),
+            dst.display(),
+            err
+        )),
+    }
+}
+
+fn validate_bundle_relative_disk_path(rel_path: &str) -> Option<PathBuf> {
+    if rel_path.is_empty() || rel_path.contains('\0') || rel_path.contains('\\') {
+        return None;
+    }
+    let path = Path::new(rel_path);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut clean = PathBuf::new();
+    let mut component_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(part) => {
+                clean.push(part);
+                component_count += 1;
+            }
+            _ => return None,
+        }
+    }
+    if component_count == 0 {
+        return None;
+    }
+    Some(clean)
+}
+
+fn validate_safe_token(token: &str, label: &str) -> Result<(), String> {
+    if token.is_empty() || token.len() > 128 {
+        return Err(format!("Invalid {}: '{}'.", label, token));
+    }
+    if token.starts_with('.') || token.contains("..") || token.contains('/') || token.contains('\\') {
+        return Err(format!("Invalid {}: '{}'.", label, token));
+    }
+    if !token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(format!("Invalid {}: '{}'.", label, token));
+    }
+    Ok(())
+}
+
+/// Prepares independent per-instance writable disk overlays for every writable,
+/// mounted disk stored inside `bundle_dir` (`disks/<role>.img`).
+///
+/// Read-only optical media and unmounted disks are preserved untouched. On any
+/// failure, partially created overlays from this call are cleaned up before
+/// returning `Err`.
+pub fn prepare_restore_disk_overlays(
+    bundle_dir: &Path,
+    target_disks_dir: &Path,
+    instance_id: &str,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    validate_safe_token(instance_id, "instance ID")?;
+    let manifest = load_manifest(bundle_dir)?;
+    fs::create_dir_all(target_disks_dir).map_err(|e| {
+        format!(
+            "Could not create restore disk directory {}: {}",
+            target_disks_dir.display(),
+            e
+        )
+    })?;
+
+    let mut created: Vec<(String, PathBuf)> = Vec::new();
+    for disk in &manifest.disks {
+        if disk.read_only || !disk.mounted {
+            continue;
+        }
+        let Some(rel_path) = validate_bundle_relative_disk_path(&disk.path) else {
+            // Host-local absolute provenance paths outside the bundle are not
+            // bundled golden disk copies.
+            continue;
+        };
+        if let Err(err) = validate_safe_token(&disk.role, "disk role") {
+            cleanup_created_overlays(&created);
+            return Err(err);
+        }
+        let src = bundle_dir.join(&rel_path);
+        let src_meta = fs::symlink_metadata(&src).map_err(|e| {
+            cleanup_created_overlays(&created);
+            format!(
+                "Snapshot disk for role '{}' is missing: {} ({})",
+                disk.role,
+                src.display(),
+                e
+            )
+        })?;
+        if src_meta.file_type().is_symlink() || !src_meta.is_file() {
+            cleanup_created_overlays(&created);
+            return Err(format!(
+                "Snapshot disk for role '{}' must be a regular file (symlinks are refused): {}",
+                disk.role,
+                src.display()
+            ));
+        }
+        let dst = target_disks_dir.join(format!("{}-{}.img", instance_id, disk.role));
+        if let Err(err) = clone_file_cow(&src, &dst) {
+            cleanup_created_overlays(&created);
+            return Err(err);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dst_meta = fs::symlink_metadata(&dst).map_err(|e| {
+                let _ = fs::remove_file(&dst);
+                cleanup_created_overlays(&created);
+                format!(
+                    "Could not stat restored disk overlay '{}': {}",
+                    dst.display(),
+                    e
+                )
+            })?;
+            let mode = dst_meta.permissions().mode();
+            if (mode & 0o200) == 0 {
+                // Bundled golden disks are chmod 0444; make the per-instance overlay owner-writable
+                // while leaving the golden bundle disk untouched and read-only.
+                let mut perms = dst_meta.permissions();
+                perms.set_mode((mode & 0o777) | 0o600);
+                if let Err(err) = fs::set_permissions(&dst, perms) {
+                    let _ = fs::remove_file(&dst);
+                    cleanup_created_overlays(&created);
+                    return Err(format!(
+                        "Could not make restored disk overlay writable '{}': {}",
+                        dst.display(),
+                        err
+                    ));
+                }
+            }
+        }
+        created.push((disk.role.clone(), dst));
+    }
+
+    Ok(created)
+}
+
+fn cleanup_created_overlays(created: &[(String, PathBuf)]) {
+    for (_, path) in created {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Atomically hides and removes a snapshot bundle under `snapshots_root`,
+/// refusing path traversal, hidden names, and symlinks.
+pub fn delete_snapshot(snapshots_root: &Path, snapshot_id: &str) -> Result<(), String> {
+    let target = snapshot_dir_for(snapshots_root, snapshot_id)?;
+    let meta = fs::symlink_metadata(&target).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            format!("Snapshot '{}' does not exist.", snapshot_id)
+        } else {
+            format!("Could not inspect snapshot '{}': {}", snapshot_id, e)
+        }
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "Refusing to delete '{}': not a snapshot directory.",
+            snapshot_id
+        ));
+    }
+    let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+    let trash = snapshots_root.join(format!(
+        ".deleting-{}-{}-{}",
+        snapshot_id,
+        std::process::id(),
+        nonce
+    ));
+    fs::rename(&target, &trash).map_err(|e| {
+        format!(
+            "Could not stage deletion of snapshot '{}': {}",
+            snapshot_id, e
+        )
+    })?;
+    fs::remove_dir_all(&trash)
+        .map_err(|e| format!("Could not remove snapshot '{}': {}", snapshot_id, e))?;
+    remove_snapshot_label(snapshots_root, snapshot_id);
+    Ok(())
+}
+
+/// Resolves which bundle-local active disk path a cloned snapshot disk role maps to.
+/// Returns `None` if no explicit matching target exists inside `mac_dir`.
+pub fn resolve_active_disk_target(
+    mac_dir: &Path,
+    primary_disk: Option<&str>,
+    secondary_disk: Option<&str>,
+    disk_paths: &[String],
+    writable_volume_paths: &[String],
+    role: &str,
+) -> Option<PathBuf> {
+    let lower = role.to_ascii_lowercase();
+    let candidate = match lower.as_str() {
+        "hd0" | "ata0" | "ata_primary" | "ata_master" | "system" | "disk0" | "primary" => {
+            primary_disk
+        }
+        "hd1" | "ata1" | "ata_slave" | "ata_secondary" | "exchange" | "disk1" | "secondary" => {
+            secondary_disk
+        }
+        _ => {
+            if let Some(idx_str) = lower.strip_prefix("hle_disk_") {
+                let idx = idx_str.parse::<usize>().ok()?;
+                writable_volume_paths
+                    .get(idx)
+                    .map(String::as_str)
+                    .or_else(|| {
+                        if writable_volume_paths.is_empty() && primary_disk.is_none() {
+                            disk_paths.get(idx).map(String::as_str)
+                        } else {
+                            None
+                        }
+                    })
+            } else if let Some(idx_str) = lower.strip_prefix("disk") {
+                idx_str
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| disk_paths.get(idx).map(String::as_str))
+            } else {
+                None
+            }
+        }
+    }?;
+    let target = PathBuf::from(candidate);
+    if !path_stays_inside_dir(&target, mac_dir) {
+        return None;
+    }
+    Some(target)
+}
+
+fn path_stays_inside_dir(target: &Path, root: &Path) -> bool {
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    if target.starts_with(root) {
+        return true;
+    }
+    match (fs::canonicalize(root), target.parent().and_then(|p| fs::canonicalize(p).ok())) {
+        (Ok(canon_root), Some(canon_parent)) => canon_parent.starts_with(&canon_root),
+        _ => false,
+    }
+}
+
+/// RAII transaction guard for swapping CoW-cloned snapshot disk overlays onto a
+/// Mac's active disk files before launching the restored emulator.
+///
+/// If dropped without calling `commit()`, every replaced active disk is restored
+/// from its rollback rename and any temporary overlay files are cleaned up.
+pub struct RestoredDiskSwapGuard {
+    overlays_dir: PathBuf,
+    swapped: Vec<(PathBuf, Option<PathBuf>)>,
+    unswapped_overlays: Vec<PathBuf>,
+    nvram_dir: Option<PathBuf>,
+    nvram_backup_dir: Option<PathBuf>,
+    nvram_initial_names: std::collections::HashSet<std::ffi::OsString>,
+    nvram_backups: Vec<(PathBuf, PathBuf)>,
+    committed: bool,
+}
+
+impl RestoredDiskSwapGuard {
+    pub fn apply(
+        mac_dir: &Path,
+        overlays_dir: PathBuf,
+        instance_id: &str,
+        overlays: Vec<(String, PathBuf)>,
+        primary_disk: Option<&str>,
+        secondary_disk: Option<&str>,
+        disk_paths: &[String],
+        writable_volume_paths: &[String],
+    ) -> Result<Self, String> {
+        let mut guard = Self {
+            overlays_dir,
+            swapped: Vec::new(),
+            unswapped_overlays: Vec::new(),
+            nvram_dir: None,
+            nvram_backup_dir: None,
+            nvram_initial_names: std::collections::HashSet::new(),
+            nvram_backups: Vec::new(),
+            committed: false,
+        };
+        let nvram_dir = mac_dir.join("nvram-state");
+        match fs::symlink_metadata(&nvram_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    for (_, overlay_path) in overlays {
+                        guard.unswapped_overlays.push(overlay_path);
+                    }
+                    return Err(format!(
+                        "Refusing restore: nvram-state is a symlink or non-directory at '{}'.",
+                        nvram_dir.display()
+                    ));
+                }
+                guard.nvram_dir = Some(nvram_dir.clone());
+                let nvram_bak_dir = guard
+                    .overlays_dir
+                    .join(format!("{}-nvram-rollback", instance_id));
+                if let Err(e) = fs::create_dir_all(&nvram_bak_dir) {
+                    for (_, overlay_path) in overlays {
+                        guard.unswapped_overlays.push(overlay_path);
+                    }
+                    return Err(format!(
+                        "Could not stage nvram-state rollback folder '{}': {}",
+                        nvram_bak_dir.display(),
+                        e
+                    ));
+                }
+                guard.nvram_backup_dir = Some(nvram_bak_dir.clone());
+                let entries = fs::read_dir(&nvram_dir).map_err(|e| {
+                    format!("Could not read nvram-state '{}': {}", nvram_dir.display(), e)
+                });
+                let entries = match entries {
+                    Ok(rd) => rd,
+                    Err(msg) => {
+                        for (_, overlay_path) in overlays {
+                            guard.unswapped_overlays.push(overlay_path);
+                        }
+                        return Err(msg);
+                    }
+                };
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(e) => e,
+                        Err(e) => {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!("Could not scan nvram-state entry: {}", e));
+                        }
+                    };
+                    let orig = entry.path();
+                    let emeta = match fs::symlink_metadata(&orig) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!(
+                                "Could not stat nvram-state file '{}': {}",
+                                orig.display(),
+                                e
+                            ));
+                        }
+                    };
+                    if emeta.file_type().is_symlink() {
+                        for (_, overlay_path) in overlays {
+                            guard.unswapped_overlays.push(overlay_path);
+                        }
+                        return Err(format!(
+                            "Refusing restore: nvram-state contains symlink '{}'.",
+                            orig.display()
+                        ));
+                    }
+                    if emeta.is_file() {
+                        let fname = entry.file_name();
+                        let bak = nvram_bak_dir.join(&fname);
+                        if let Err(e) = copy_file_exclusive(&orig, &bak) {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!(
+                                "Could not stage nvram-state backup for '{}': {}",
+                                orig.display(),
+                                e
+                            ));
+                        }
+                        let _ = fs::set_permissions(&bak, emeta.permissions());
+                        guard.nvram_initial_names.insert(fname);
+                        guard.nvram_backups.push((orig, bak));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                for (_, overlay_path) in overlays {
+                    guard.unswapped_overlays.push(overlay_path);
+                }
+                return Err(format!(
+                    "Could not inspect nvram-state '{}': {}",
+                    nvram_dir.display(),
+                    e
+                ));
+            }
+        }
+        let mut used_targets: Vec<PathBuf> = Vec::new();
+        for (idx, (role, overlay_path)) in overlays.into_iter().enumerate() {
+            let Some(target) = resolve_active_disk_target(
+                mac_dir,
+                primary_disk,
+                secondary_disk,
+                disk_paths,
+                writable_volume_paths,
+                &role,
+            ) else {
+                guard.unswapped_overlays.push(overlay_path);
+                return Err(format!(
+                    "Snapshot disk role '{}' does not map to any managed disk in this Mac.",
+                    role
+                ));
+            };
+            if used_targets.contains(&target) {
+                guard.unswapped_overlays.push(overlay_path);
+                return Err(format!(
+                    "Multiple snapshot disks mapped to the same target disk '{}'.",
+                    target.display()
+                ));
+            }
+            let backup = match fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        guard.unswapped_overlays.push(overlay_path);
+                        return Err(format!(
+                            "Refusing to overwrite symlink or non-regular disk target '{}'.",
+                            target.display()
+                        ));
+                    }
+                    let backup_path = guard
+                        .overlays_dir
+                        .join(format!("{}-rollback-{}.img", instance_id, idx));
+                    fs::rename(&target, &backup_path).map_err(|e| {
+                        guard.unswapped_overlays.push(overlay_path.clone());
+                        format!(
+                            "Could not stage rollback backup of '{}': {}",
+                            target.display(),
+                            e
+                        )
+                    })?;
+                    Some(backup_path)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    guard.unswapped_overlays.push(overlay_path);
+                    return Err(format!(
+                        "Could not inspect disk target '{}': {}",
+                        target.display(),
+                        e
+                    ));
+                }
+            };
+            if let Err(err) = fs::rename(&overlay_path, &target) {
+                if let Some(ref b) = backup {
+                    let _ = fs::rename(b, &target);
+                }
+                guard.unswapped_overlays.push(overlay_path);
+                return Err(format!(
+                    "Could not place restored snapshot disk '{}': {}",
+                    target.display(),
+                    err
+                ));
+            }
+            used_targets.push(target.clone());
+            guard.swapped.push((target, backup));
+        }
+        Ok(guard)
+    }
+
+    pub fn commit(mut self) {
+        self.committed = true;
+        for (_, backup) in self.swapped.drain(..) {
+            if let Some(b) = backup {
+                let _ = fs::remove_file(b);
+            }
+        }
+        for leftover in self.unswapped_overlays.drain(..) {
+            let _ = fs::remove_file(leftover);
+        }
+        self.nvram_backups.clear();
+        if let Some(dir) = self.nvram_backup_dir.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        let _ = fs::remove_dir(&self.overlays_dir);
+    }
+}
+
+impl Drop for RestoredDiskSwapGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for (target, backup) in self.swapped.drain(..).rev() {
+            let _ = fs::remove_file(&target);
+            if let Some(b) = backup {
+                let _ = fs::rename(b, &target);
+            }
+        }
+        for (orig, bak) in self.nvram_backups.drain(..) {
+            let _ = fs::rename(bak, orig);
+        }
+        if let Some(ref nv_dir) = self.nvram_dir {
+            if let Ok(entries) = fs::read_dir(nv_dir) {
+                for entry in entries.flatten() {
+                    if !self.nvram_initial_names.contains(&entry.file_name()) {
+                        let p = entry.path();
+                        if let Ok(m) = fs::symlink_metadata(&p) {
+                            if !m.file_type().is_symlink() && m.is_file() {
+                                let _ = fs::remove_file(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(dir) = self.nvram_backup_dir.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        for leftover in self.unswapped_overlays.drain(..) {
+            let _ = fs::remove_file(leftover);
+        }
+        let _ = fs::remove_dir(&self.overlays_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "ss-snapshots-test-{}-{}-{}",
+                tag,
+                std::process::id(),
+                nonce
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn hex64(ch: char) -> String {
+        std::iter::repeat_n(ch, 64).collect()
+    }
+
+    fn sample_manifest(uuid: &str, created_unix_ms: u64, disks: Vec<SnapshotDisk>) -> SnapshotManifest {
+        SnapshotManifest {
+            format_version: 1,
+            snapshot_uuid: uuid.to_string(),
+            created_unix_ms,
+            build_id: "sheepstation-test".to_string(),
+            profile: "newworld-native-product-v0228".to_string(),
+            rom_digest_sha256: hex64('a'),
+            rom_version: "v02.28".to_string(),
+            machine_form_factor: "desktop".to_string(),
+            pvr: 0x000c_0000,
+            ram_size_bytes: 256 * 1024 * 1024,
+            ram_page_size: 16384,
+            ram_offset: 0,
+            ram_layout: RamLayout {
+                ram: RegionDescriptor {
+                    filename: "ram.bin".to_string(),
+                    size_bytes: 256 * 1024 * 1024,
+                    payload_bytes: 256 * 1024 * 1024,
+                    sha256: hex64('b'),
+                },
+                emu_lowmem: RegionDescriptor {
+                    filename: "emu_lowmem.bin".to_string(),
+                    size_bytes: 16384,
+                    payload_bytes: 0x3000,
+                    sha256: hex64('c'),
+                },
+                vram: VramDescriptor {
+                    filename: "vram.bin".to_string(),
+                    size_bytes: 1024 * 768 * 4,
+                    sha256: hex64('d'),
+                    width: 1024,
+                    height: 768,
+                    depth: 32,
+                    bytes_per_row: 4096,
+                },
+                nvram: RegionDescriptor {
+                    filename: "nvram.bin".to_string(),
+                    size_bytes: 8192,
+                    payload_bytes: 8192,
+                    sha256: hex64('e'),
+                },
+                state: RegionDescriptor {
+                    filename: "state.bin".to_string(),
+                    size_bytes: 4096,
+                    payload_bytes: 4096,
+                    sha256: hex64('f'),
+                },
+            },
+            disks,
+            clock_policy: ClockPolicy {
+                mode: "frozen".to_string(),
+                ticks_16a: 1234,
+                mac_time_20c: 3800000000,
+                tb_raw: 987654321,
+            },
+            network: NetworkConfig {
+                mac_address: "52:54:00:12:34:56".to_string(),
+                mode: "slirp".to_string(),
+            },
+            snapshot_digest: hex64('1'),
+        }
+    }
+
+    fn write_bundle(root: &Path, id: &str, manifest: &SnapshotManifest) -> PathBuf {
+        let dir = root.join(id);
+        fs::create_dir_all(dir.join("disks")).unwrap();
+        let json = serde_json::to_string_pretty(manifest).unwrap();
+        fs::write(dir.join(MANIFEST_FILENAME), json).unwrap();
+        dir
+    }
+
+    #[test]
+    fn manifest_round_trip_and_validation() {
+        let manifest = sample_manifest(
+            "11111111-2222-4333-8444-555555555555",
+            1_733_800_000_000,
+            vec![SnapshotDisk {
+                role: "hd0".to_string(),
+                path: "disks/hd0.img".to_string(),
+                size_bytes: 4096,
+                sha256: hex64('2'),
+                read_only: false,
+                mounted: true,
+            }],
+        );
+        let json = serde_json::to_string(&manifest).unwrap();
+        let parsed = parse_manifest_json(&json).unwrap();
+        assert_eq!(parsed, manifest);
+
+        let mut bad_ver = manifest.clone();
+        bad_ver.format_version = 99;
+        assert!(parse_manifest_json(&serde_json::to_string(&bad_ver).unwrap()).is_err());
+
+        let mut bad_digest = manifest;
+        bad_digest.snapshot_digest = "not-a-sha".to_string();
+        assert!(parse_manifest_json(&serde_json::to_string(&bad_digest).unwrap()).is_err());
+    }
+
+    #[test]
+    fn list_snapshots_sorts_newest_first_and_skips_invalid_entries() {
+        let tmp = TempDir::new("list");
+        let root = snapshots_root(tmp.path());
+        fs::create_dir_all(&root).unwrap();
+
+        let older = sample_manifest("uuid-1", 1_700_000_000_000, vec![]);
+        let newer = sample_manifest("uuid-2", 1_750_000_000_000, vec![]);
+        let middle = sample_manifest("uuid-3", 1_725_000_000_000, vec![]);
+
+        write_bundle(&root, "snap-older", &older);
+        write_bundle(&root, "snap-newer", &newer);
+        write_bundle(&root, "snap-middle", &middle);
+        set_snapshot_label(&root, "snap-newer", "Before Photoshop Install").unwrap();
+
+        // Incomplete / hidden / stray entries must be ignored gracefully.
+        fs::create_dir_all(root.join("snap-corrupt")).unwrap();
+        fs::write(root.join("snap-corrupt").join(MANIFEST_FILENAME), "{bad").unwrap();
+        fs::create_dir_all(root.join(".staging-tmp")).unwrap();
+        fs::write(root.join("stray-file.txt"), b"x").unwrap();
+
+        let listed = list_snapshots(&root).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["snap-newer", "snap-middle", "snap-older"]);
+        assert_eq!(listed[0].name.as_deref(), Some("Before Photoshop Install"));
+        assert_eq!(listed[1].name, None);
+    }
+
+    #[test]
+    fn clone_file_cow_keeps_template_independent_and_refuses_overwrite() {
+        let tmp = TempDir::new("cow");
+        let src = tmp.path().join("golden.img");
+        let dst = tmp.path().join("clone.img");
+        fs::write(&src, b"GOLDEN-DISK-CONTENT-0123456789").unwrap();
+
+        let method = clone_file_cow(&src, &dst).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(method, CloneMethod::ApfsClonefile);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(method, CloneMethod::ByteCopy);
+
+        // Mutating the clone must never modify the golden template.
+        fs::write(&dst, b"MUTATED-INSTANCE-DISK").unwrap();
+        assert_eq!(fs::read(&src).unwrap(), b"GOLDEN-DISK-CONTENT-0123456789");
+        assert_eq!(fs::read(&dst).unwrap(), b"MUTATED-INSTANCE-DISK");
+
+        // Refusing to overwrite an existing destination is mandatory.
+        let err = clone_file_cow(&src, &dst).unwrap_err();
+        assert!(err.contains("overwrite"), "unexpected error: {}", err);
+        assert_eq!(fs::read(&dst).unwrap(), b"MUTATED-INSTANCE-DISK");
+    }
+
+    #[test]
+    fn clone_file_cow_falls_back_only_on_exdev_and_enotsup() {
+        let tmp = TempDir::new("cow-fallback");
+        let src = tmp.path().join("golden.img");
+        fs::write(&src, b"payload").unwrap();
+
+        let dst_exdev = tmp.path().join("exdev.img");
+        let m1 = clone_file_cow_with(&src, &dst_exdev, |_, _| {
+            Err(io::Error::from_raw_os_error(libc::EXDEV))
+        })
+        .unwrap();
+        assert_eq!(m1, CloneMethod::ByteCopy);
+        assert_eq!(fs::read(&dst_exdev).unwrap(), b"payload");
+
+        let dst_enotsup = tmp.path().join("enotsup.img");
+        let m2 = clone_file_cow_with(&src, &dst_enotsup, |_, _| {
+            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        })
+        .unwrap();
+        assert_eq!(m2, CloneMethod::ByteCopy);
+        assert_eq!(fs::read(&dst_enotsup).unwrap(), b"payload");
+
+        // EACCES must NOT silently fall back.
+        let dst_eacces = tmp.path().join("eacces.img");
+        let err = clone_file_cow_with(&src, &dst_eacces, |_, _| {
+            Err(io::Error::from_raw_os_error(libc::EACCES))
+        })
+        .unwrap_err();
+        assert!(!dst_eacces.exists());
+        assert!(err.contains("Could not clone"), "unexpected error: {}", err);
+    }
+
+    #[test]
+    fn prepare_restore_disk_overlays_clones_writable_and_preserves_readonly_optical() {
+        let tmp = TempDir::new("overlays");
+        let root = snapshots_root(tmp.path());
+        let manifest = sample_manifest(
+            "uuid-disks",
+            1_750_000_000_000,
+            vec![
+                SnapshotDisk {
+                    role: "hd0".to_string(),
+                    path: "disks/hd0.img".to_string(),
+                    size_bytes: 16,
+                    sha256: hex64('2'),
+                    read_only: false,
+                    mounted: true,
+                },
+                SnapshotDisk {
+                    role: "cd0".to_string(),
+                    path: "disks/cd0.iso".to_string(),
+                    size_bytes: 16,
+                    sha256: hex64('3'),
+                    read_only: true,
+                    mounted: true,
+                },
+                SnapshotDisk {
+                    role: "hd1".to_string(),
+                    path: "disks/hd1.img".to_string(),
+                    size_bytes: 16,
+                    sha256: hex64('4'),
+                    read_only: false,
+                    mounted: false,
+                },
+            ],
+        );
+        let bundle = write_bundle(&root, "snap-1", &manifest);
+        fs::write(bundle.join("disks/hd0.img"), b"golden-hd0-bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(bundle.join("disks/hd0.img"), fs::Permissions::from_mode(0o444))
+                .unwrap();
+        }
+        fs::write(bundle.join("disks/cd0.iso"), b"readonly-cd-iso!").unwrap();
+
+        let overlays_dir = restore_overlays_dir(tmp.path());
+        let overlays_a = prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-a").unwrap();
+        let overlays_b = prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-b").unwrap();
+
+        assert_eq!(overlays_a.len(), 1);
+        assert_eq!(overlays_a[0].0, "hd0");
+        assert_eq!(overlays_b.len(), 1);
+        assert_ne!(overlays_a[0].1, overlays_b[0].1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::symlink_metadata(bundle.join("disks/hd0.img"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o444
+            );
+            assert_ne!(
+                fs::symlink_metadata(&overlays_a[0].1)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o200,
+                0
+            );
+        }
+
+        // Mutating instance A never affects instance B or the golden snapshot bundle.
+        fs::write(&overlays_a[0].1, b"mutated-inst-a!!").unwrap();
+        assert_eq!(fs::read(&overlays_b[0].1).unwrap(), b"golden-hd0-bytes");
+        assert_eq!(fs::read(bundle.join("disks/hd0.img")).unwrap(), b"golden-hd0-bytes");
+        assert_eq!(fs::read(bundle.join("disks/cd0.iso")).unwrap(), b"readonly-cd-iso!");
+    }
+
+    #[test]
+    fn path_traversal_ids_are_refused_and_delete_is_safe() {
+        let tmp = TempDir::new("security");
+        let root = snapshots_root(tmp.path());
+        fs::create_dir_all(&root).unwrap();
+        let sentinel = tmp.path().join("important.dsk");
+        fs::write(&sentinel, b"must-survive").unwrap();
+
+        for bad in ["", ".", "..", "../important.dsk", "a/b", "a\\b", "a\0b", ".hidden", "foo..bar"] {
+            assert!(validate_snapshot_id(bad).is_err(), "should reject {:?}", bad);
+            assert!(delete_snapshot(&root, bad).is_err(), "delete should reject {:?}", bad);
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"must-survive");
+
+        // Valid snapshot deletes cleanly and removes label metadata.
+        let manifest = sample_manifest("uuid-del", 1_750_000_000_000, vec![]);
+        let bundle = write_bundle(&root, "snap-delete-me", &manifest);
+        set_snapshot_label(&root, "snap-delete-me", "Temporary").unwrap();
+        assert!(bundle.is_dir());
+
+        delete_snapshot(&root, "snap-delete-me").unwrap();
+        assert!(!bundle.exists());
+        assert!(list_snapshots(&root).unwrap().is_empty());
+        assert!(delete_snapshot(&root, "snap-delete-me").is_err());
+    }
+
+    #[test]
+    fn disk_swap_guard_rolls_back_on_drop_and_persists_on_commit() {
+        let tmp = TempDir::new("swap-guard");
+        let mac_dir = tmp.path();
+        let active = mac_dir.join("system.dsk");
+        fs::write(&active, b"live-before-restore").unwrap();
+
+        let overlays_dir = restore_overlays_dir(mac_dir);
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let overlay = overlays_dir.join("inst-1-hd0.img");
+        fs::write(&overlay, b"restored-from-snap").unwrap();
+
+        // Dropping without commit must restore pre-restore disk and nvram-state byte-for-byte,
+        // preserving file modes and cleaning up newly created .pending-* / previous.v1 files.
+        let nvram_dir = mac_dir.join("nvram-state");
+        fs::create_dir_all(&nvram_dir).unwrap();
+        let nvram_state = nvram_dir.join("state.v1");
+        fs::write(&nvram_state, b"live-nvram-before-restore").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&nvram_state, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let stray_pending = nvram_dir.join(".pending-999-1");
+        {
+            let _guard = RestoredDiskSwapGuard::apply(
+                mac_dir,
+                overlays_dir.clone(),
+                "inst-1",
+                vec![("hd0".to_string(), overlay)],
+                Some(active.to_str().unwrap()),
+                None,
+                &[],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(fs::read(&active).unwrap(), b"restored-from-snap");
+            fs::write(&nvram_state, b"mutated-nvram-during-failed-restore").unwrap();
+            fs::write(&stray_pending, b"orphaned-pending-txn").unwrap();
+        }
+        assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+        assert_eq!(fs::read(&nvram_state).unwrap(), b"live-nvram-before-restore");
+        assert!(!stray_pending.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::symlink_metadata(&nvram_state).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // NewWorld Work Disk (`hle_disk_0`) resolves to writable_volumes without colliding with ata0 (`system.dsk`).
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let work_disk = mac_dir.join("work.dsk");
+        fs::write(&work_disk, b"live-work-disk").unwrap();
+        let ata0_overlay = overlays_dir.join("inst-wd-ata0.img");
+        let hle0_overlay = overlays_dir.join("inst-wd-hle0.img");
+        fs::write(&ata0_overlay, b"snap-ata0").unwrap();
+        fs::write(&hle0_overlay, b"snap-work").unwrap();
+        {
+            let _guard = RestoredDiskSwapGuard::apply(
+                mac_dir,
+                overlays_dir.clone(),
+                "inst-wd",
+                vec![
+                    ("ata0".to_string(), ata0_overlay),
+                    ("hle_disk_0".to_string(), hle0_overlay),
+                ],
+                Some(active.to_str().unwrap()),
+                None,
+                &[active.to_string_lossy().to_string()],
+                &[work_disk.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            assert_eq!(fs::read(&active).unwrap(), b"snap-ata0");
+            assert_eq!(fs::read(&work_disk).unwrap(), b"snap-work");
+        }
+        assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+        assert_eq!(fs::read(&work_disk).unwrap(), b"live-work-disk");
+
+        // Unknown/unmapped writable roles must fail closed and leave active disk untouched.
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let unknown_overlay = overlays_dir.join("inst-bad-usb.img");
+        fs::write(&unknown_overlay, b"wrong-disk").unwrap();
+        assert!(RestoredDiskSwapGuard::apply(
+            mac_dir,
+            overlays_dir.clone(),
+            "inst-bad",
+            vec![("usb_msd0".to_string(), unknown_overlay)],
+            Some(active.to_str().unwrap()),
+            None,
+            &[],
+            &[],
+        )
+        .is_err());
+        assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+
+        // Committing keeps the restored disk and cleans up rollback backups.
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let overlay2 = overlays_dir.join("inst-2-hd0.img");
+        fs::write(&overlay2, b"restored-committed").unwrap();
+        let guard = RestoredDiskSwapGuard::apply(
+            mac_dir,
+            overlays_dir.clone(),
+            "inst-2",
+            vec![("hd0".to_string(), overlay2)],
+            Some(active.to_str().unwrap()),
+            None,
+            &[],
+            &[],
+        )
+        .unwrap();
+        guard.commit();
+        assert_eq!(fs::read(&active).unwrap(), b"restored-committed");
+        assert!(!overlays_dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_symlinks_in_bundle_and_active_target() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("symlink-refuse");
+        let root = snapshots_root(tmp.path());
+        fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside-secret.img");
+        fs::write(&outside, b"secret-bytes").unwrap();
+
+        let disk_entry = SnapshotDisk {
+            role: "ata0".to_string(),
+            path: "disks/ata0.img".to_string(),
+            size_bytes: 12,
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
+            read_only: false,
+            mounted: true,
+        };
+        let manifest = sample_manifest("uuid-sym", 1_750_000_000_000, vec![disk_entry]);
+        let bundle = write_bundle(&root, "snap-symlink", &manifest);
+        fs::create_dir_all(bundle.join("disks")).unwrap();
+        symlink(&outside, bundle.join("disks/ata0.img")).unwrap();
+
+        let overlays_dir = restore_overlays_dir(tmp.path());
+        assert!(prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-sym").is_err());
+
+        // Also refuse overwriting a symlink active target in RestoredDiskSwapGuard.
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let real_overlay = overlays_dir.join("inst-sym-ata0.img");
+        fs::write(&real_overlay, b"overlay").unwrap();
+        let symlink_target = tmp.path().join("system.dsk");
+        symlink(&outside, &symlink_target).unwrap();
+        assert!(RestoredDiskSwapGuard::apply(
+            tmp.path(),
+            overlays_dir,
+            "inst-sym",
+            vec![("ata0".to_string(), real_overlay)],
+            Some(symlink_target.to_str().unwrap()),
+            None,
+            &[],
+            &[],
+        )
+        .is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"secret-bytes");
+    }
+
+    #[test]
+    fn mac_override_validation_accepts_hex_and_rejects_malformed() {
+        assert_eq!(normalize_mac_override(None).unwrap(), None);
+        assert_eq!(normalize_mac_override(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_mac_override(Some("52:54:00:AB:CD:ef")).unwrap(),
+            Some("52:54:00:ab:cd:ef".to_string())
+        );
+        assert!(normalize_mac_override(Some("52:54:00:12:34")).is_err());
+        assert!(normalize_mac_override(Some("ZZ:54:00:12:34:56")).is_err());
+        assert!(normalize_mac_override(Some("52-54-00-12-34-56")).is_err());
+    }
+}

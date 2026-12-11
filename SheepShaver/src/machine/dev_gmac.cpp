@@ -12,6 +12,7 @@
  */
 
 #include "dev_gmac.h"
+#include "device_state_codec.h"
 
 #include <string.h>
 
@@ -705,4 +706,235 @@ void GmacWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 	}
 	gmac_trace_write(g, off, v);
 	gmac_write32(g, off, v);
+}
+
+void GmacSetMacAddress(Gmac *g, const uint8_t mac[6])
+{
+	if (!g || !mac)
+		return;
+	memcpy(g->mac_addr, mac, 6);
+	g->macregs[MAC_ADDR0 >> 2] = ((uint32_t)mac[4] << 8) | mac[5];
+	g->macregs[MAC_ADDR1 >> 2] = ((uint32_t)mac[2] << 8) | mac[3];
+	g->macregs[MAC_ADDR2 >> 2] = ((uint32_t)mac[0] << 8) | mac[1];
+}
+
+bool GmacHasInFlightDMA(const Gmac *g)
+{
+	if (!g)
+		return false;
+	if (g->tx_size != 0)
+		return true;
+	if ((g->txdma[TXDMA_CFG >> 2] & TXDMA_CFG_ENABLE) != 0) {
+		const uint32_t kick = g->txdma[TXDMA_KICK >> 2] & g->tx_mask;
+		const uint32_t done = g->txdma[TXDMA_TXDONE >> 2] & g->tx_mask;
+		if (kick != done)
+			return true;
+	}
+	return false;
+}
+
+static const uint32_t kGmacStateTag = 0x43414D47u; /* "GMAC" */
+static const uint16_t kGmacStateVersion = 1u;
+
+bool Gmac::SaveState(DeviceStateWriter &w) const
+{
+	if (this->tx_size > GMAC_MAX_PACKET)
+		return false;
+
+	if (!w.BeginBlock(kGmacStateTag, kGmacStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteBytes(this->mac_addr, 6) ||
+	    !w.WriteU32(this->phy_addr) ||
+	    !w.WriteBool(this->link_up) ||
+	    !w.WriteBool(this->irq_asserted) ||
+	    !w.WriteU32(this->rx_mask) ||
+	    !w.WriteU32(this->tx_mask) ||
+	    !w.WriteU32(this->tx_size) ||
+	    !w.WriteBytes(this->tx_data, this->tx_size) ||
+	    !w.WriteU64(this->tx_first_ctl))
+		return false;
+
+	for (size_t i = 0; i < (GMAC_GREG_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->gregs[i])) return false;
+	}
+	for (size_t i = 0; i < (GMAC_TXDMA_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->txdma[i])) return false;
+	}
+	for (size_t i = 0; i < (GMAC_RXDMA_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->rxdma[i])) return false;
+	}
+	for (size_t i = 0; i < (GMAC_MAC_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->macregs[i])) return false;
+	}
+	for (size_t i = 0; i < (GMAC_MIF_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->mifregs[i])) return false;
+	}
+	for (size_t i = 0; i < (GMAC_PCS_SIZE >> 2); ++i) {
+		if (!w.WriteU32(this->pcsregs[i])) return false;
+	}
+
+	if (!w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->unmapped_accesses) ||
+	    !w.WriteU64(this->odd_size_accesses) ||
+	    !w.WriteU32(this->sw_resets) ||
+	    !w.WriteU64(this->mif_frames) ||
+	    !w.WriteU64(this->mif_phy_reads) ||
+	    !w.WriteU64(this->mif_phy_writes) ||
+	    !w.WriteU64(this->tx_kicks) ||
+	    !w.WriteU64(this->tx_descs) ||
+	    !w.WriteU64(this->tx_frames) ||
+	    !w.WriteU64(this->tx_dropped_no_sink) ||
+	    !w.WriteU64(this->tx_overflows) ||
+	    !w.WriteU64(this->rx_frames) ||
+	    !w.WriteU64(this->rx_dropped_disabled) ||
+	    !w.WriteU64(this->rx_dropped_size) ||
+	    !w.WriteU64(this->rx_dropped_filter) ||
+	    !w.WriteU64(this->rx_ring_full) ||
+	    !w.WriteU64(this->dma_failures) ||
+	    !w.WriteU64(this->irq_raises) ||
+	    !w.WriteU64(this->rx_irq_raises))
+		return false;
+	return w.EndBlock();
+}
+
+bool Gmac::LoadState(DeviceStateReader &r, const uint8_t *mac_override)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kGmacStateTag, kGmacStateVersion, &sub))
+		return false;
+
+	uint32_t base_v = 0, phy_addr_v = 0, rx_mask_v = 0, tx_mask_v = 0, tx_size_v = 0;
+	uint8_t mac_v[6];
+	bool link_up_v = false, irq_asserted_v = false;
+	uint64_t tx_first_ctl_v = 0;
+
+	if (!sub.ReadU32(&base_v) ||
+	    !sub.ReadBytes(mac_v, 6) ||
+	    !sub.ReadU32(&phy_addr_v) ||
+	    !sub.ReadBool(&link_up_v) ||
+	    !sub.ReadBool(&irq_asserted_v) ||
+	    !sub.ReadU32(&rx_mask_v) ||
+	    !sub.ReadU32(&tx_mask_v) ||
+	    !sub.ReadU32(&tx_size_v))
+		return false;
+
+	if (tx_size_v > GMAC_MAX_PACKET)
+		return false;
+
+	std::vector<uint8_t> tx_data_v(tx_size_v);
+	if (tx_size_v > 0 && !sub.ReadBytes(&tx_data_v[0], tx_size_v))
+		return false;
+	if (!sub.ReadU64(&tx_first_ctl_v))
+		return false;
+
+	std::vector<uint32_t> gregs_v(GMAC_GREG_SIZE >> 2);
+	std::vector<uint32_t> txdma_v(GMAC_TXDMA_SIZE >> 2);
+	std::vector<uint32_t> rxdma_v(GMAC_RXDMA_SIZE >> 2);
+	std::vector<uint32_t> macregs_v(GMAC_MAC_SIZE >> 2);
+	std::vector<uint32_t> mifregs_v(GMAC_MIF_SIZE >> 2);
+	std::vector<uint32_t> pcsregs_v(GMAC_PCS_SIZE >> 2);
+
+	for (size_t i = 0; i < gregs_v.size(); ++i) {
+		if (!sub.ReadU32(&gregs_v[i])) return false;
+	}
+	for (size_t i = 0; i < txdma_v.size(); ++i) {
+		if (!sub.ReadU32(&txdma_v[i])) return false;
+	}
+	for (size_t i = 0; i < rxdma_v.size(); ++i) {
+		if (!sub.ReadU32(&rxdma_v[i])) return false;
+	}
+	for (size_t i = 0; i < macregs_v.size(); ++i) {
+		if (!sub.ReadU32(&macregs_v[i])) return false;
+	}
+	for (size_t i = 0; i < mifregs_v.size(); ++i) {
+		if (!sub.ReadU32(&mifregs_v[i])) return false;
+	}
+	for (size_t i = 0; i < pcsregs_v.size(); ++i) {
+		if (!sub.ReadU32(&pcsregs_v[i])) return false;
+	}
+
+	uint64_t c_reads = 0, c_writes = 0, c_unmap = 0, c_odd = 0;
+	uint32_t c_swres = 0;
+	uint64_t c_miff = 0, c_mipr = 0, c_mipw = 0;
+	uint64_t c_txk = 0, c_txd = 0, c_txf = 0, c_txdn = 0, c_txov = 0;
+	uint64_t c_rxf = 0, c_rxdd = 0, c_rxds = 0, c_rxdf = 0, c_rxrf = 0;
+	uint64_t c_dmaf = 0, c_irqr = 0, c_rxirqr = 0;
+
+	if (!sub.ReadU64(&c_reads) ||
+	    !sub.ReadU64(&c_writes) ||
+	    !sub.ReadU64(&c_unmap) ||
+	    !sub.ReadU64(&c_odd) ||
+	    !sub.ReadU32(&c_swres) ||
+	    !sub.ReadU64(&c_miff) ||
+	    !sub.ReadU64(&c_mipr) ||
+	    !sub.ReadU64(&c_mipw) ||
+	    !sub.ReadU64(&c_txk) ||
+	    !sub.ReadU64(&c_txd) ||
+	    !sub.ReadU64(&c_txf) ||
+	    !sub.ReadU64(&c_txdn) ||
+	    !sub.ReadU64(&c_txov) ||
+	    !sub.ReadU64(&c_rxf) ||
+	    !sub.ReadU64(&c_rxdd) ||
+	    !sub.ReadU64(&c_rxds) ||
+	    !sub.ReadU64(&c_rxdf) ||
+	    !sub.ReadU64(&c_rxrf) ||
+	    !sub.ReadU64(&c_dmaf) ||
+	    !sub.ReadU64(&c_irqr) ||
+	    !sub.ReadU64(&c_rxirqr) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	/* Commit restored guest state; preserve host callbacks across restore. */
+	this->base = base_v;
+	memcpy(this->mac_addr, mac_v, 6);
+	this->phy_addr = phy_addr_v;
+	this->link_up = link_up_v;
+	this->irq_asserted = irq_asserted_v;
+	memcpy(this->gregs, &gregs_v[0], sizeof(this->gregs));
+	memcpy(this->txdma, &txdma_v[0], sizeof(this->txdma));
+	memcpy(this->rxdma, &rxdma_v[0], sizeof(this->rxdma));
+	memcpy(this->macregs, &macregs_v[0], sizeof(this->macregs));
+	memcpy(this->mifregs, &mifregs_v[0], sizeof(this->mifregs));
+	memcpy(this->pcsregs, &pcsregs_v[0], sizeof(this->pcsregs));
+	this->rx_mask = rx_mask_v;
+	this->tx_mask = tx_mask_v;
+	memset(this->tx_data, 0, sizeof(this->tx_data));
+	if (tx_size_v > 0)
+		memcpy(this->tx_data, &tx_data_v[0], tx_size_v);
+	this->tx_size = tx_size_v;
+	this->tx_first_ctl = tx_first_ctl_v;
+
+	this->reads = c_reads;
+	this->writes = c_writes;
+	this->unmapped_accesses = c_unmap;
+	this->odd_size_accesses = c_odd;
+	this->sw_resets = c_swres;
+	this->mif_frames = c_miff;
+	this->mif_phy_reads = c_mipr;
+	this->mif_phy_writes = c_mipw;
+	this->tx_kicks = c_txk;
+	this->tx_descs = c_txd;
+	this->tx_frames = c_txf;
+	this->tx_dropped_no_sink = c_txdn;
+	this->tx_overflows = c_txov;
+	this->rx_frames = c_rxf;
+	this->rx_dropped_disabled = c_rxdd;
+	this->rx_dropped_size = c_rxds;
+	this->rx_dropped_filter = c_rxdf;
+	this->rx_ring_full = c_rxrf;
+	this->dma_failures = c_dmaf;
+	this->irq_raises = c_irqr;
+	this->rx_irq_raises = c_rxirqr;
+
+	memset(this->write_trace_off, 0, sizeof(this->write_trace_off));
+	memset(this->write_trace_value, 0, sizeof(this->write_trace_value));
+	this->write_trace_count = 0;
+	memset(this->mif_trace, 0, sizeof(this->mif_trace));
+	this->mif_trace_count = 0;
+
+	if (mac_override)
+		GmacSetMacAddress(this, mac_override);
+	return true;
 }

@@ -60,6 +60,8 @@ extern bool SysFormat(void *fh);
 extern bool SysIsReadOnly(void *fh);
 extern bool SysIsFixedDisk(void *fh);
 extern bool SysIsDiskInserted(void *fh);
+extern bool SysFlushAll(void);
+extern const char *SysGetFilePath(void *fh);
 
 extern void SysPreventRemoval(void *fh);
 extern void SysAllowRemoval(void *fh);
