@@ -250,6 +250,9 @@ typedef void (*GmacTxFn)(void *opaque, const uint8_t *frame, size_t len);
 
 #define GMAC_TRACE_CAP 64u
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct Gmac {
 	uint32_t base;            /* guest-physical BAR0 base (0 in pure unit tests) */
 	uint8_t mac_addr[6];      /* factory address loaded into MAC_ADDR0..2 at PCI reset */
@@ -295,6 +298,9 @@ struct Gmac {
 	uint32_t write_trace_count;
 	uint32_t mif_trace[GMAC_TRACE_CAP];         /* first MIF frames as written */
 	uint32_t mif_trace_count;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, const uint8_t *mac_override = NULL);
 };
 
 /* Power-on/PCI reset. Loads mac into MAC_ADDR0..2, phy_addr=0, link up, clears
@@ -304,6 +310,13 @@ extern void GmacBindIRQOutput(Gmac *g, GmacIRQFn fn, void *opaque);
 extern void GmacBindMemory(Gmac *g, GmacMemoryFn fn, void *opaque);
 extern void GmacBindTx(Gmac *g, GmacTxFn fn, void *opaque);
 extern void GmacSetLinkUp(Gmac *g, bool up);
+/* Override the station MAC address for per-clone snapshot identity.
+ * Updates both the factory address (reloaded on PCI reset) and live MAC_ADDR0..2
+ * hardware filter registers. Caveat: a running Mac OS 9 Open Transport stack may
+ * continue using its boot-time cached MAC address read from OF `local-mac-address`
+ * or driver init until the guest network interface is reconfigured or restarted. */
+extern void GmacSetMacAddress(Gmac *g, const uint8_t mac[6]);
+extern bool GmacHasInFlightDMA(const Gmac *g);
 
 /* MMIODevice trampolines: addr is guest-physical (base-relative decode inside). */
 extern uint64_t GmacRead(void *opaque, uint32_t addr, unsigned size);

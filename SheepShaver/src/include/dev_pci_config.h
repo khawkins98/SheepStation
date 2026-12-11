@@ -111,6 +111,9 @@
 #include "dev_ati_rage128_probe.h"
 #include "mmio_bus.h"
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct PciConfigDevice {
 	uint32_t base;          // the bus base this instance was reset with (0xF2000000)
 	uint32_t config_addr_offset; // CONFIG_ADDR offset from base (default 0xC00000)
@@ -147,6 +150,9 @@ struct PciConfigDevice {
 	uint64_t addr_reads, addr_writes;
 	uint64_t data_reads, data_writes;
 	uint64_t iack_reads, iack_writes;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // Issue #336 display-function identity and fixed-resource contract.

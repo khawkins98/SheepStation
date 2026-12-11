@@ -56,6 +56,9 @@
 
 #define ADB_STUB_MAX_REPLY 8
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct ADBStub {
 	uint8_t kbd_addr, kbd_handler;     // defaults 2 / per-oracle
 	uint8_t mouse_addr, mouse_handler; // defaults 3 / per-oracle
@@ -69,6 +72,9 @@ struct ADBStub {
 	uint64_t handler_changes;  // Listen R3 handler-id changes applied
 	uint64_t listens_ignored;  // Listen R3 payloads rejected (bad length)
 	uint64_t absent_other;     // non-Talk commands addressed to absent devices
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // Reset the stub to power-on state: devices at default addresses/handlers,

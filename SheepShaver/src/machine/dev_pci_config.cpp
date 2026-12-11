@@ -4,6 +4,7 @@
  */
 
 #include "dev_pci_config.h"
+#include "device_state_codec.h"
 
 #include <stdio.h>
 
@@ -687,4 +688,103 @@ void PciConfigIackWrite(void *opaque, uint32_t addr, unsigned size, uint64_t val
 		        (unsigned long long)d->iack_writes, addr, size, (unsigned long long)value,
 		        d->iack_writes > 20 ? " [rate-limited, see total]" : "");
 	}
+}
+
+static const uint32_t kPciConfigStateTag = 0x43494350u; /* "PCIC" */
+static const uint16_t kPciConfigStateVersion = 1u;
+
+bool PciConfigDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kPciConfigStateTag, kPciConfigStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU32(this->config_addr_offset) ||
+	    !w.WriteU32(this->config_data_offset) ||
+	    !w.WriteU32(this->config_addr) ||
+	    !w.WriteBool(this->uninorth_cfa0) ||
+	    !w.WriteBool(this->agp_bridge_enabled) ||
+	    !w.WriteU32(this->agp_bridge_command) ||
+	    !w.WriteBool(this->agp_gart_base_valid) ||
+	    !w.WriteU32(this->agp_gart_base_reg) ||
+	    !w.WriteU32(this->display_bus) ||
+	    !w.WriteU32(this->display_dev) ||
+	    !w.WriteU32(this->display_fn) ||
+	    !w.WriteBool(this->display_enabled) ||
+	    !w.WriteBool(this->display_ati_identity) ||
+	    !w.WriteU16(this->display_ati_device_id) ||
+	    !w.WriteBool(this->display_ati_apertures) ||
+	    !w.WriteU16(this->display_command) ||
+	    !w.WriteU32(this->display_agp_command) ||
+	    !w.WriteBool(this->display_bar0_probe) ||
+	    !w.WriteBool(this->display_bar1_probe) ||
+	    !w.WriteBool(this->display_bar2_probe) ||
+	    !w.WriteBool(this->usb_enabled) ||
+	    !w.WriteU16(this->usb_command) ||
+	    !w.WriteBool(this->usb_bar0_probe) ||
+	    !w.WriteBool(this->gmac_enabled) ||
+	    !w.WriteU16(this->gmac_command) ||
+	    !w.WriteBool(this->gmac_bar0_probe) ||
+	    !w.WriteU64(this->addr_reads) ||
+	    !w.WriteU64(this->addr_writes) ||
+	    !w.WriteU64(this->data_reads) ||
+	    !w.WriteU64(this->data_writes) ||
+	    !w.WriteU64(this->iack_reads) ||
+	    !w.WriteU64(this->iack_writes))
+		return false;
+	return w.EndBlock();
+}
+
+bool PciConfigDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kPciConfigStateTag, kPciConfigStateVersion, &sub))
+		return false;
+
+	PciConfigDevice tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	uint32_t disp_bus = 0, disp_dev = 0, disp_fn = 0;
+
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadU32(&tmp.config_addr_offset) ||
+	    !sub.ReadU32(&tmp.config_data_offset) ||
+	    !sub.ReadU32(&tmp.config_addr) ||
+	    !sub.ReadBool(&tmp.uninorth_cfa0) ||
+	    !sub.ReadBool(&tmp.agp_bridge_enabled) ||
+	    !sub.ReadU32(&tmp.agp_bridge_command) ||
+	    !sub.ReadBool(&tmp.agp_gart_base_valid) ||
+	    !sub.ReadU32(&tmp.agp_gart_base_reg) ||
+	    !sub.ReadU32(&disp_bus) ||
+	    !sub.ReadU32(&disp_dev) ||
+	    !sub.ReadU32(&disp_fn) ||
+	    !sub.ReadBool(&tmp.display_enabled) ||
+	    !sub.ReadBool(&tmp.display_ati_identity) ||
+	    !sub.ReadU16(&tmp.display_ati_device_id) ||
+	    !sub.ReadBool(&tmp.display_ati_apertures) ||
+	    !sub.ReadU16(&tmp.display_command) ||
+	    !sub.ReadU32(&tmp.display_agp_command) ||
+	    !sub.ReadBool(&tmp.display_bar0_probe) ||
+	    !sub.ReadBool(&tmp.display_bar1_probe) ||
+	    !sub.ReadBool(&tmp.display_bar2_probe) ||
+	    !sub.ReadBool(&tmp.usb_enabled) ||
+	    !sub.ReadU16(&tmp.usb_command) ||
+	    !sub.ReadBool(&tmp.usb_bar0_probe) ||
+	    !sub.ReadBool(&tmp.gmac_enabled) ||
+	    !sub.ReadU16(&tmp.gmac_command) ||
+	    !sub.ReadBool(&tmp.gmac_bar0_probe) ||
+	    !sub.ReadU64(&tmp.addr_reads) ||
+	    !sub.ReadU64(&tmp.addr_writes) ||
+	    !sub.ReadU64(&tmp.data_reads) ||
+	    !sub.ReadU64(&tmp.data_writes) ||
+	    !sub.ReadU64(&tmp.iack_reads) ||
+	    !sub.ReadU64(&tmp.iack_writes) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (disp_bus > 0xFFu || disp_dev > 0x1Fu || disp_fn > 0x7u)
+		return false;
+	tmp.display_bus = disp_bus;
+	tmp.display_dev = disp_dev;
+	tmp.display_fn = disp_fn;
+	*this = tmp;
+	return true;
 }

@@ -206,6 +206,9 @@ struct NewWorldStorageConfig {
 	void *dbdma_irq_opaque;
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 class NewWorldMachine {
 public:
 	/* #1128: read-only VIA interrupt-state formatter handed to the Cuda stall
@@ -310,6 +313,11 @@ public:
 	 * the owner avoids leaking a mutable host-file handle merely for APM probes. */
 	bool ReadAtaBackendSector(uint64_t lba, void *buffer) const;
 
+	/* Canonical whole-machine device serialization & DMA quiesce check. */
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_now_ns);
+	bool HasInFlightDMA() const;
+
 private:
 	struct ProducerCallbackContext {
 		NewWorldMachine *machine;
@@ -391,6 +399,10 @@ private:
 	PmuDevice pmu_;
 	KeyLargoGPIO gpio_;
 	MMIODevice gpio_mmio_;
+	/* Producer next-fire deadlines in guest ns (for canonical timer delta save/restore). */
+	uint64_t display_vbl_deadline_ns_;
+	uint64_t usb_hid_deadline_ns_;
+	uint64_t usb_frame_deadline_ns_;
 };
 
 #endif

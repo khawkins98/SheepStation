@@ -220,6 +220,9 @@ enum {
 /* Checkpoint-gap histogram bucket upper bounds (ms): <2, <5, <20, <100, >=100. */
 enum { GUEST_CLOCK_GAP_BUCKETS = 5 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct GuestClock {
 	/* Configuration, written once by GuestClockInit before any other thread reads. */
 	uint64_t interp_cap_ns;
@@ -281,6 +284,11 @@ struct GuestClock {
 	/* Owner-driven host sleep/wake suspension: owner writes, heartbeat reads. */
 	std::atomic<bool>     suspend_active;
 	std::atomic<uint64_t> suspend_resume_wall_ns;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r, uint64_t fresh_wall_ns,
+	               uint64_t fresh_cpu_ns, const uint64_t *fresh_units = NULL);
+	bool LoadState(DeviceStateReader &r);
 };
 
 /* Initialise.  base_guest_ns is the guest-ns value the clock starts at (the glue passes the

@@ -173,6 +173,9 @@ enum AtapiPeripheralType {
 	ATAPI_PERIPHERAL_CDROM = 0x05
 };
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct AtapiDevice {
 	uint32_t base;
 	AtapiBackend backend;
@@ -262,6 +265,9 @@ struct AtapiDevice {
 	uint64_t dma_cmds;
 	uint64_t dma_bytes;
 	// (append any future fields HERE, last)
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 // Power-on reset: zeroes everything, sets base + backend, applies the ATAPI signature
@@ -349,5 +355,6 @@ extern void AtapiBuildIdentifyPacketForDevice(const AtapiDevice *d, uint8_t out[
 // reads, entering the status phase (with INTRQ) after the last byte. Returns
 // the bytes moved; 0 when no DMA data-in phase is active.
 extern uint32_t AtapiDmaRead(AtapiDevice *d, uint8_t *dst, uint32_t len);
+extern bool AtapiHasInFlightDMA(const AtapiDevice *d);
 
 #endif

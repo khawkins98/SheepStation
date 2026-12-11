@@ -100,6 +100,7 @@ TESTS += test_pk_vec_state
 TESTS += test_pk_device_tree test_pk_diagnostics
 TESTS += test_host_battery test_dev_pmu
 TESTS += test_vm_snapshot test_ram_cow_alias
+TESTS += test_newworld_device_save_restore
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -272,6 +273,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_dev_pmu
 	./test_vm_snapshot
 	./test_ram_cow_alias
+	./test_newworld_device_save_restore
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -503,6 +505,22 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	    usb_mass_storage.cpp \
 	    dev_display.cpp \
 	    event_sched.cpp mmio_bus.cpp machine_profile.cpp
+
+test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
+                       virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+                       dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+                       dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+                       mmio_bus.cpp machine_profile.cpp \
+                       ../include/device_state_codec.h ../include/newworld_machine.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_newworld_device_save_restore.cpp \
+	    newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+	    dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+	    dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+	    mmio_bus.cpp machine_profile.cpp
 
 # Same device set as test_newworld_machine, deliberately WITHOUT event_sched.cpp: the test
 # defines the EventScheduler members itself to record which timer IDs the production

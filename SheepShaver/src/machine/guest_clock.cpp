@@ -3,6 +3,7 @@
  *  the reasons for each rule: include/guest_clock.h.  Tests: machine/test_guest_clock.cpp.
  */
 #include "guest_clock.h"
+#include "device_state_codec.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -601,4 +602,257 @@ void GuestClockSnapshot(const GuestClock *c, uint64_t wall_now_ns, GuestClockRep
 		out->busy_hist[i] = c->clamp_busy_hist[i].load(std::memory_order_relaxed);
 	out->hb_beats = c->hb_beats.load(std::memory_order_relaxed);
 	out->hb_max_gap_ms = (double)c->hb_max_gap_ns.load(std::memory_order_relaxed) / 1e6;
+}
+
+static const uint32_t kGuestClockStateTag = 0x4B4C4347u; /* "GCLK" */
+static const uint16_t kGuestClockStateVersion = 1u;
+
+bool GuestClock::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kGuestClockStateTag, kGuestClockStateVersion))
+		return false;
+
+	if (!w.WriteI32(this->mode) ||
+	    !w.WriteU64(this->interp_cap_ns) ||
+	    !w.WriteU64(this->idle_ceiling_ns) ||
+	    !w.WriteBool(this->enforce_ceiling != 0) ||
+	    !w.WriteBool(this->credit_idle != 0) ||
+	    !w.WriteU64(this->ceiling_slack_ns) ||
+	    !w.WriteU64(this->clamp_max_step_ns) ||
+	    !w.WriteU64(this->clamp_hb_period_ns) ||
+	    !w.WriteU64(this->clamp_hb_threshold_ns))
+		return false;
+
+	for (int l = 0; l < GUEST_CLOCK_WORK_LANES; ++l) {
+		if (!w.WriteU64(this->ps_per_unit[l]))
+			return false;
+	}
+
+	if (!w.WriteU64(this->base_guest_ns) ||
+	    !w.WriteU64(this->credited_ns) ||
+	    !w.WriteU64(this->last_returned_ns) ||
+	    !w.WriteU64(this->published_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->allowance_ns) ||
+	    !w.WriteU64(this->ps_carry) ||
+	    !w.WriteU64(this->pending_idle_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteBool(this->suspend_active.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->fz_count.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->frozen_ns.load(std::memory_order_relaxed)))
+		return false;
+
+	/* Cumulative guest/report telemetry (host-anchor-independent). */
+	if (!w.WriteU64(this->checkpoints.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->cpu_credit_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clipped_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->cpu_seen_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->max_gap_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->interp_capped.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->work_credit_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->ceiling_hits.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->lead_max_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_observations.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_clips.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_max_gap_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_busy_gaps.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_busy_gaps_ckpt.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->clamp_busy_ns.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->hb_beats.load(std::memory_order_relaxed)) ||
+	    !w.WriteU64(this->hb_max_gap_ns.load(std::memory_order_relaxed)))
+		return false;
+
+	for (int i = 0; i < GUEST_CLOCK_GAP_BUCKETS; ++i) {
+		if (!w.WriteU64(this->gap_hist[i].load(std::memory_order_relaxed)) ||
+		    !w.WriteU64(this->clamp_busy_hist[i].load(std::memory_order_relaxed)))
+			return false;
+	}
+	for (int l = 0; l < GUEST_CLOCK_WORK_LANES; ++l) {
+		if (!w.WriteU64(this->units_seen[l].load(std::memory_order_relaxed)))
+			return false;
+	}
+	for (int k = 0; k < GUEST_CLOCK_IDLE_N; ++k) {
+		if (!w.WriteU64(this->idle_noted_ns[k].load(std::memory_order_relaxed)) ||
+		    !w.WriteU64(this->idle_notes[k].load(std::memory_order_relaxed)) ||
+		    !w.WriteU64(this->idle_ceiled[k].load(std::memory_order_relaxed)))
+			return false;
+	}
+	return w.EndBlock();
+}
+
+bool GuestClock::LoadState(DeviceStateReader &r, uint64_t fresh_wall_ns,
+                           uint64_t fresh_cpu_ns, const uint64_t *fresh_units)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kGuestClockStateTag, kGuestClockStateVersion, &sub))
+		return false;
+
+	int32_t mode_v = 0;
+	uint64_t interp_cap_v = 0, idle_ceiling_v = 0;
+	bool enforce_ceiling_v = false, credit_idle_v = false;
+	uint64_t ceiling_slack_v = 0;
+	uint64_t clamp_max_step_v = 0, clamp_hb_period_v = 0, clamp_hb_threshold_v = 0;
+	uint64_t ps_per_unit_v[GUEST_CLOCK_WORK_LANES];
+	uint64_t base_guest_v = 0, credited_v = 0, last_returned_v = 0, published_v = 0;
+	uint64_t allowance_v = 0, ps_carry_v = 0, pending_idle_v = 0;
+	bool suspend_active_v = false;
+	uint64_t fz_count_v = 0, frozen_v = 0;
+
+	uint64_t checkpoints_v = 0, cpu_credit_v = 0, clipped_v = 0, cpu_seen_v = 0;
+	uint64_t max_gap_v = 0, interp_capped_v = 0, work_credit_v = 0;
+	uint64_t ceiling_hits_v = 0, lead_max_v = 0;
+	uint64_t clamp_obs_v = 0, clamp_clips_v = 0, clamp_max_gap_v = 0;
+	uint64_t clamp_busy_gaps_v = 0, clamp_busy_gaps_ckpt_v = 0, clamp_busy_ns_v = 0;
+	uint64_t hb_beats_v = 0, hb_max_gap_v = 0;
+	uint64_t gap_hist_v[GUEST_CLOCK_GAP_BUCKETS];
+	uint64_t clamp_busy_hist_v[GUEST_CLOCK_GAP_BUCKETS];
+	uint64_t units_seen_v[GUEST_CLOCK_WORK_LANES];
+	uint64_t idle_noted_v[GUEST_CLOCK_IDLE_N];
+	uint64_t idle_notes_v[GUEST_CLOCK_IDLE_N];
+	uint64_t idle_ceiled_v[GUEST_CLOCK_IDLE_N];
+
+	if (!sub.ReadI32(&mode_v) ||
+	    !sub.ReadU64(&interp_cap_v) ||
+	    !sub.ReadU64(&idle_ceiling_v) ||
+	    !sub.ReadBool(&enforce_ceiling_v) ||
+	    !sub.ReadBool(&credit_idle_v) ||
+	    !sub.ReadU64(&ceiling_slack_v) ||
+	    !sub.ReadU64(&clamp_max_step_v) ||
+	    !sub.ReadU64(&clamp_hb_period_v) ||
+	    !sub.ReadU64(&clamp_hb_threshold_v))
+		return false;
+
+	for (int l = 0; l < GUEST_CLOCK_WORK_LANES; ++l) {
+		if (!sub.ReadU64(&ps_per_unit_v[l]))
+			return false;
+	}
+
+	if (!sub.ReadU64(&base_guest_v) ||
+	    !sub.ReadU64(&credited_v) ||
+	    !sub.ReadU64(&last_returned_v) ||
+	    !sub.ReadU64(&published_v) ||
+	    !sub.ReadU64(&allowance_v) ||
+	    !sub.ReadU64(&ps_carry_v) ||
+	    !sub.ReadU64(&pending_idle_v) ||
+	    !sub.ReadBool(&suspend_active_v) ||
+	    !sub.ReadU64(&fz_count_v) ||
+	    !sub.ReadU64(&frozen_v))
+		return false;
+
+	if (!sub.ReadU64(&checkpoints_v) ||
+	    !sub.ReadU64(&cpu_credit_v) ||
+	    !sub.ReadU64(&clipped_v) ||
+	    !sub.ReadU64(&cpu_seen_v) ||
+	    !sub.ReadU64(&max_gap_v) ||
+	    !sub.ReadU64(&interp_capped_v) ||
+	    !sub.ReadU64(&work_credit_v) ||
+	    !sub.ReadU64(&ceiling_hits_v) ||
+	    !sub.ReadU64(&lead_max_v) ||
+	    !sub.ReadU64(&clamp_obs_v) ||
+	    !sub.ReadU64(&clamp_clips_v) ||
+	    !sub.ReadU64(&clamp_max_gap_v) ||
+	    !sub.ReadU64(&clamp_busy_gaps_v) ||
+	    !sub.ReadU64(&clamp_busy_gaps_ckpt_v) ||
+	    !sub.ReadU64(&clamp_busy_ns_v) ||
+	    !sub.ReadU64(&hb_beats_v) ||
+	    !sub.ReadU64(&hb_max_gap_v))
+		return false;
+
+	for (int i = 0; i < GUEST_CLOCK_GAP_BUCKETS; ++i) {
+		if (!sub.ReadU64(&gap_hist_v[i]) ||
+		    !sub.ReadU64(&clamp_busy_hist_v[i]))
+			return false;
+	}
+	for (int l = 0; l < GUEST_CLOCK_WORK_LANES; ++l) {
+		if (!sub.ReadU64(&units_seen_v[l]))
+			return false;
+	}
+	for (int k = 0; k < GUEST_CLOCK_IDLE_N; ++k) {
+		if (!sub.ReadU64(&idle_noted_v[k]) ||
+		    !sub.ReadU64(&idle_notes_v[k]) ||
+		    !sub.ReadU64(&idle_ceiled_v[k]))
+			return false;
+	}
+	if (!sub.ExpectEOF())
+		return false;
+
+	if (mode_v != GUEST_CLOCK_MODE_HOST &&
+	    mode_v != GUEST_CLOCK_MODE_CPU &&
+	    mode_v != GUEST_CLOCK_MODE_WORK &&
+	    mode_v != GUEST_CLOCK_MODE_CLAMP)
+		return false;
+
+	/* Commit restored state and re-anchor host wall/CPU baselines cleanly so
+	 * guest time remains frozen across disk save/restore with zero false clips. */
+	this->mode = mode_v;
+	this->interp_cap_ns = interp_cap_v;
+	this->idle_ceiling_ns = idle_ceiling_v;
+	this->enforce_ceiling = enforce_ceiling_v ? 1 : 0;
+	this->credit_idle = credit_idle_v ? 1 : 0;
+	this->ceiling_slack_ns = ceiling_slack_v;
+	this->clamp_max_step_ns = clamp_max_step_v;
+	this->clamp_hb_period_ns = clamp_hb_period_v;
+	this->clamp_hb_threshold_ns = clamp_hb_threshold_v;
+	for (int l = 0; l < GUEST_CLOCK_WORK_LANES; ++l) {
+		this->ps_per_unit[l] = ps_per_unit_v[l];
+		const uint64_t u = fresh_units ? fresh_units[l] : 0;
+		this->base_units[l] = u;
+		this->ckpt_units[l] = u;
+		this->units_seen[l].store(units_seen_v[l], std::memory_order_relaxed);
+	}
+
+	this->base_guest_ns = base_guest_v;
+	this->base_wall_ns = fresh_wall_ns;
+	this->base_cpu_ns = fresh_cpu_ns;
+	this->credited_ns = credited_v;
+	this->ckpt_wall_ns = fresh_wall_ns;
+	this->ckpt_cpu_ns = fresh_cpu_ns;
+	this->last_returned_ns = last_returned_v;
+	this->published_ns.store(published_v, std::memory_order_relaxed);
+	this->allowance_ns = allowance_v;
+	this->ps_carry = ps_carry_v;
+	this->pending_idle_ns.store(pending_idle_v, std::memory_order_relaxed);
+
+	this->checkpoints.store(checkpoints_v, std::memory_order_relaxed);
+	this->cpu_credit_ns.store(cpu_credit_v, std::memory_order_relaxed);
+	this->clipped_ns.store(clipped_v, std::memory_order_relaxed);
+	this->cpu_seen_ns.store(cpu_seen_v, std::memory_order_relaxed);
+	this->max_gap_ns.store(max_gap_v, std::memory_order_relaxed);
+	this->interp_capped.store(interp_capped_v, std::memory_order_relaxed);
+	this->work_credit_ns.store(work_credit_v, std::memory_order_relaxed);
+	this->ceiling_hits.store(ceiling_hits_v, std::memory_order_relaxed);
+	this->lead_max_ns.store(lead_max_v, std::memory_order_relaxed);
+	this->clamp_observations.store(clamp_obs_v, std::memory_order_relaxed);
+	this->clamp_clips.store(clamp_clips_v, std::memory_order_relaxed);
+	this->clamp_max_gap_ns.store(clamp_max_gap_v, std::memory_order_relaxed);
+	this->clamp_busy_gaps.store(clamp_busy_gaps_v, std::memory_order_relaxed);
+	this->clamp_busy_gaps_ckpt.store(clamp_busy_gaps_ckpt_v, std::memory_order_relaxed);
+	this->clamp_busy_ns.store(clamp_busy_ns_v, std::memory_order_relaxed);
+	for (int i = 0; i < GUEST_CLOCK_GAP_BUCKETS; ++i) {
+		this->gap_hist[i].store(gap_hist_v[i], std::memory_order_relaxed);
+		this->clamp_busy_hist[i].store(clamp_busy_hist_v[i], std::memory_order_relaxed);
+	}
+	for (int k = 0; k < GUEST_CLOCK_IDLE_N; ++k) {
+		this->idle_noted_ns[k].store(idle_noted_v[k], std::memory_order_relaxed);
+		this->idle_notes[k].store(idle_notes_v[k], std::memory_order_relaxed);
+		this->idle_ceiled[k].store(idle_ceiled_v[k], std::memory_order_relaxed);
+	}
+
+	/* Re-anchor heartbeat & clear stale host-timestamp freeze ring entries so
+	 * future clamp observations cannot misread pre-save wall stamps as freezes. */
+	this->hb_last_ns.store(fresh_wall_ns, std::memory_order_release);
+	this->hb_beats.store(hb_beats_v, std::memory_order_relaxed);
+	this->hb_max_gap_ns.store(hb_max_gap_v, std::memory_order_relaxed);
+	this->fz_count.store(fz_count_v, std::memory_order_release);
+	this->frozen_ns.store(frozen_v, std::memory_order_relaxed);
+	for (int i = 0; i < GUEST_CLOCK_CLAMP_FREEZE_RING; ++i) {
+		this->fz_start[i].store(0, std::memory_order_relaxed);
+		this->fz_end[i].store(0, std::memory_order_relaxed);
+	}
+	this->suspend_resume_wall_ns.store(fresh_wall_ns, std::memory_order_release);
+	this->suspend_active.store(suspend_active_v, std::memory_order_release);
+	return true;
+}
+
+bool GuestClock::LoadState(DeviceStateReader &r)
+{
+	return LoadState(r, this->ckpt_wall_ns, this->ckpt_cpu_ns, this->ckpt_units);
 }
