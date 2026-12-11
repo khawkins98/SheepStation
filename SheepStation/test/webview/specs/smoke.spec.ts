@@ -927,6 +927,28 @@ describe("SheepStation packaged WebView", () => {
     expect(createdPrefs).toContain("screen win/800/600\n");
     expect(createdPrefs).toContain("dynamic_resize true\n");
     expect(createdPrefs).toContain("video_mode_list full\n");
+
+    // Golden pins Desktop through Mac Settings. Since #37 a new Mac is Automatic, which is a
+    // PowerBook on a battery-powered host, and the PowerBook's Control Strip briefly takes the
+    // front while the shared-folder stage selects Finder Special -> Restart, which that stage's
+    // foreground check refuses. Pinning keeps golden on one machine on every host; it does NOT
+    // cover the laptop default, which needs its own golden variant (tracked separately).
+    expect(manifest[0].machine_type).toBe("auto");
+    const createdId = manifest[0].id as string;
+    await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
+    await focusMacSettings(createdId);
+    await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
+    await browser.execute(() => {
+      const select = document.querySelector<HTMLSelectElement>("#setting-machine-type");
+      if (!select || select.disabled) throw new Error("Machine type is unavailable");
+      select.value = "desktop";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await browser.waitUntil(() => readManifest(library)[0].machine_type === "desktop", {
+      timeout: 10_000, timeoutMsg: "Machine type Desktop was not saved",
+    });
+    await freshClick('[data-action="back-to-library"]');
+    await browser.tauri.switchWindow("main");
   });
 
   // #2311: these windows re-render by replacing innerHTML, so an element found by one WebDriver
