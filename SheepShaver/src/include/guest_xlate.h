@@ -483,6 +483,9 @@ extern const uint32_t ns_xlate_leaf_msr_offset;
 extern uint32_t ns_xlate_leaf_fastfill_armed;
 extern uint64_t ns_xlate_leaf_hits;
 extern uint64_t ns_xlate_leaf_fallbacks;
+extern uint32_t ns_xlate_leaf_straddle_armed;
+extern uint64_t ns_xlate_leaf_straddle_hits;
+extern uint64_t ns_xlate_leaf_straddle_fallbacks;
 uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_ptr);
 
 #ifdef __cplusplus

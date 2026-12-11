@@ -487,4 +487,21 @@ rc_lf_off, text_lf_off = run({'NS_JIT_XLATE_LEAF_FASTFILL': '0'})
 m_lf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_lf_off)
 assert rc_lf_off == 0 and m_lf_off and m_lf_off.group(1) == m_lf_off.group(2) and m_lf_off.group(3) == '0', (rc_lf_off, text_lf_off[-2000:])
 print(f'xlate-fast-hit leaf-fastfill: PASS (default armed=1, =0 armed=0, {m_lf_off.group(1)} cases)')
+
+# 15. #36 Wave 3 W3-B1: Tier-1 contiguous-PA page-straddle rollback knob (NS_JIT_XLATE_LEAF_STRADDLE)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_LEAF_STRADDLE': '0'}, '0'), ({'NS_JIT_XLATE_LEAF_STRADDLE': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-LEAF-STRADDLE] armed={want} (NS_JIT_XLATE_LEAF_STRADDLE, #36; {src_word})' in t, (env, t[-2000:])
+    assert f'leaf_straddle={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+rc_ls_off, text_ls_off = run({'NS_JIT_XLATE_LEAF_STRADDLE': '0'})
+(out / 'leaf-straddle-off.log').write_text(text_ls_off)
+m_ls_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_ls_off)
+assert rc_ls_off == 0 and m_ls_off and m_ls_off.group(1) == m_ls_off.group(2) and m_ls_off.group(3) == '0', (rc_ls_off, text_ls_off[-2000:])
+assert '[JIT-XLFH-SELFTEST] case=leaf-straddle/contiguous-pa-parity PASS' in text_ls_off, text_ls_off[-2000:]
+print(f'xlate-fast-hit leaf-straddle: PASS (default armed=1, =0 armed=0, {m_ls_off.group(1)} cases)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

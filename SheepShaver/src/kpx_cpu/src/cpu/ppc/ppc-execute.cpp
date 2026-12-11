@@ -9635,10 +9635,14 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_jit_seg_clears, (unsigned long long)s_xl_jit_bat_clears,
 	        (unsigned long long)t.fetch_evicts);
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
-	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu}\n",
+	fprintf(stderr, "[XLATE] REPORT leaf_fastfill{armed=%u hits=%llu fallbacks=%llu "
+	        "straddle_armed=%u straddle_hits=%llu straddle_fallbacks=%llu}\n",
 	        ns_xlate_leaf_fastfill_armed,
 	        (unsigned long long)ns_xlate_leaf_hits,
-	        (unsigned long long)ns_xlate_leaf_fallbacks);
+	        (unsigned long long)ns_xlate_leaf_fallbacks,
+	        ns_xlate_leaf_straddle_armed,
+	        (unsigned long long)ns_xlate_leaf_straddle_hits,
+	        (unsigned long long)ns_xlate_leaf_straddle_fallbacks);
 #endif
 	fprintf(stderr, "[XLATE] REPORT hle_writes{tlb=%llu map=%llu page_list=%llu page_list_reads=%llu "
 	        "dirty_updates=%llu dirty_retries=%llu dirty_inhtab=%llu}\n",

@@ -6616,13 +6616,29 @@ extern "C" void ns_xlate_jit_unflushed_stop(void)
 #else
 #define NS_XL_SYM(x) #x
 #endif
-/* #36 Item 10.2b: 2-tier -mgeneral-regs-only leaf fast-fill rollback knob
- * (NS_JIT_XLATE_LEAF_FASTFILL, default ON, =0 forces Tier-2 full Q+FPCR+FPSR path).
+/* #36 Item 10.2b + Wave 3 W3-B1: 2-tier -mgeneral-regs-only leaf fast-fill rollback knobs
+ * (NS_JIT_XLATE_LEAF_FASTFILL, default ON, =0 forces Tier-2 full Q+FPCR+FPSR path;
+ * NS_JIT_XLATE_LEAF_STRADDLE, default ON, =0 routes 4 KiB page straddles back to Tier-2).
  * Inspired by #36 Item 10.2 retrospective and Dolphin/Ptolemy two-tier TLB fast-fill. */
 #ifndef NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT
 #define NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT 1
 #endif
+#ifndef NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT
+#define NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT 1
+#endif
 static int s_xl_leaf_fastfill = -1;
+static int s_xl_leaf_straddle = -1;
+static inline bool ns_xl_leaf_straddle_enabled(void)
+{
+	if (__builtin_expect(s_xl_leaf_straddle < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_LEAF_STRADDLE");
+		s_xl_leaf_straddle = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT;
+		ns_xlate_leaf_straddle_armed = (s_xl_leaf_straddle == 1) ? 1u : 0u;
+		fprintf(stderr, "[XL-LEAF-STRADDLE] armed=%d (NS_JIT_XLATE_LEAF_STRADDLE, #36; %s)\n",
+		        s_xl_leaf_straddle, (e && *e) ? "env" : "default");
+	}
+	return s_xl_leaf_straddle == 1;
+}
 static inline bool ns_xl_leaf_fastfill_enabled(void)
 {
 	if (__builtin_expect(s_xl_leaf_fastfill < 0, 0)) {
@@ -6631,6 +6647,7 @@ static inline bool ns_xl_leaf_fastfill_enabled(void)
 		ns_xlate_leaf_fastfill_armed = (s_xl_leaf_fastfill == 1) ? 1u : 0u;
 		fprintf(stderr, "[XL-LEAF-FASTFILL] armed=%d (NS_JIT_XLATE_LEAF_FASTFILL, #36; %s)\n",
 		        s_xl_leaf_fastfill, (e && *e) ? "env" : "default");
+		(void)ns_xl_leaf_straddle_enabled();
 	}
 	return s_xl_leaf_fastfill == 1;
 }
